@@ -9,7 +9,7 @@ use super::game_settings;
 use crate::{
     bridge::{self, Event, Loader, Subscription},
     domain::{
-        events::{GameEvent, Kind, Myself},
+        events::{GameEvent, GameEventKind, LoaderIdentity},
         packets,
     },
 };
@@ -19,7 +19,7 @@ const DELAY: Duration = Duration::from_millis(1000);
 const JITTER_MS: u64 = 500;
 
 pub(crate) fn wants(event: &Event) -> bool {
-    Kind::Afk.wants(event)
+    GameEventKind::Afk.wants(event)
 }
 
 pub(crate) async fn run(
@@ -66,7 +66,7 @@ fn later() -> Instant {
 
 fn my_afk(loader: &impl Loader, event: &Event) -> Option<bool> {
     let mut read = Vec::new();
-    Kind::Afk.read(event, &Myself(loader), &mut read);
+    GameEventKind::Afk.read(event, &LoaderIdentity(loader), &mut read);
     read.into_iter().rev().find_map(|event| match event {
         GameEvent::Afk {
             is_self: true, afk, ..

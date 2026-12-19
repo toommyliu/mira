@@ -15,7 +15,7 @@ use crate::{
     domain::{
         State,
         counter_attack::{Change, CounterAttacks, Observer},
-        events::{GameEvent, Kind, Myself, TargetType},
+        events::{GameEvent, GameEventKind, LoaderIdentity, TargetType},
     },
 };
 
@@ -33,7 +33,7 @@ pub(crate) enum Request {
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub(crate) struct Filter {
     #[serde(rename = "type")]
-    kind: Kind,
+    kind: GameEventKind,
     fields: Vec<(String, Field)>,
 }
 
@@ -114,9 +114,9 @@ impl Field {
                 | MonsterRespawn { mon_map_id }
                 | CounterAttackStart { mon_map_id }
                 | CounterAttackStop { mon_map_id },
-            ) => number((*mon_map_id).into()),
+            ) => number(mon_map_id.0.into()),
             ("monMapId", Message { mon_map_id, .. }) => {
-                mon_map_id.map_or(null, |id| number(id.into()))
+                mon_map_id.map_or(null, |id| number(id.0.into()))
             }
             ("text", Message { text: message, .. }) => text(message),
             ("targetType", AuraAdded { target_type, .. } | AuraRemoved { target_type, .. }) => {
@@ -198,17 +198,22 @@ fn deliver_row(listeners: &[Listener], row: &GameEvent) {
     );
 }
 
-fn deliver_counter(listeners: &mut Vec<Listener>, kind: Kind, packet: usize, change: Change) {
+fn deliver_counter(
+    listeners: &mut Vec<Listener>,
+    kind: GameEventKind,
+    packet: usize,
+    change: Change,
+) {
     listeners.retain(|listener| listener.queue.strong_count() > 0);
     let count = listeners.partition_point(|listener| listener.first_packet <= packet);
     let listeners = &listeners[..count];
     let (event_kind, row) = match change {
         Change::Start(mon_map_id) => (
-            Kind::CounterAttackStart,
+            GameEventKind::CounterAttackStart,
             GameEvent::CounterAttackStart { mon_map_id },
         ),
         Change::Stop(mon_map_id) => (
-            Kind::CounterAttackStop,
+            GameEventKind::CounterAttackStop,
             GameEvent::CounterAttackStop { mon_map_id },
         ),
         Change::Disconnected => return deliver(listeners.iter(), || json!({ "lost": true })),
@@ -219,7 +224,7 @@ fn deliver_counter(listeners: &mut Vec<Listener>, kind: Kind, packet: usize, cha
 }
 
 async fn drain(
-    kind: Kind,
+    kind: GameEventKind,
     loader: impl Loader,
     events: Rc<UnboundedSubscription>,
     listeners: Rc<RefCell<Vec<Listener>>>,
@@ -239,7 +244,7 @@ async fn drain(
                 deliver(active.iter(), || json!({ "lost": true }));
                 continue;
             }
-            kind.read(&event, &Myself(&loader), &mut rows);
+            kind.read(&event, &LoaderIdentity(&loader), &mut rows);
             #[cfg(test)]
             tests::ROWS.set(tests::ROWS.get() + rows.len());
             for row in rows.drain(..) {
@@ -263,7 +268,7 @@ pub(super) fn serve(
     let Filter { kind, mut fields } = filter;
     fields.retain(|(key, field)| match (key.as_str(), field) {
         ("type", Field::Text(name)) => {
-            Kind::deserialize(
+            GameEventKind::deserialize(
                 serde::de::value::StrDeserializer::<serde::de::value::Error>::new(name),
             )
             .ok()
@@ -274,7 +279,7 @@ pub(super) fn serve(
     let group = feeds.group(kind, || {
         let listeners = Rc::new(RefCell::new(Vec::<Listener>::new()));
         let source = match kind {
-            Kind::CounterAttackStart | Kind::CounterAttackStop => {
+            GameEventKind::CounterAttackStart | GameEventKind::CounterAttackStop => {
                 let listeners = listeners.clone();
                 let observer = attacks.observe(move |packet, change| {
                     deliver_counter(&mut listeners.borrow_mut(), kind, packet, change);
@@ -329,7 +334,9 @@ mod tests {
     use crate::{
         automation::packet_bench::FIGHT,
         bridge::{BridgeError, Events, Moves, Value as Flash},
-        domain::{CombatCooldown, counter_attack, events::own_state, testing::FakeLoader},
+        domain::{
+            CombatCooldown, counter_attack, events::own_state, testing::FakeLoader, world::MonMapId,
+        },
         scripting::feeds::{self, Tab},
     };
 
@@ -385,10 +392,10 @@ mod tests {
         .unwrap()
     }
 
-    fn check_fields(kind: Kind, row: &GameEvent) {
+    fn check_fields(kind: GameEventKind, row: &GameEvent) {
         let encoded = json!(row);
         assert_eq!(
-            serde_json::from_value::<Kind>(encoded["type"].clone()).unwrap(),
+            serde_json::from_value::<GameEventKind>(encoded["type"].clone()).unwrap(),
             kind
         );
         assert!(!Field::Null.matches("unknown", row));
@@ -423,65 +430,73 @@ mod tests {
         use GameEvent::*;
 
         for kind in [
-            Kind::MonsterDeath,
-            Kind::ItemDrop,
-            Kind::Afk,
-            Kind::Zone,
-            Kind::MapJoined,
-            Kind::CellChanged,
-            Kind::PlayerJoined,
-            Kind::PlayerLeft,
-            Kind::Logout,
-            Kind::PlayerState,
-            Kind::MonsterRespawn,
-            Kind::CounterAttackStart,
-            Kind::CounterAttackStop,
-            Kind::AuraAdded,
-            Kind::AuraRemoved,
-            Kind::Message,
-            Kind::ItemAdded,
-            Kind::QuestCompleted,
+            GameEventKind::MonsterDeath,
+            GameEventKind::ItemDrop,
+            GameEventKind::Afk,
+            GameEventKind::Zone,
+            GameEventKind::MapJoined,
+            GameEventKind::CellChanged,
+            GameEventKind::PlayerJoined,
+            GameEventKind::PlayerLeft,
+            GameEventKind::Logout,
+            GameEventKind::PlayerState,
+            GameEventKind::MonsterRespawn,
+            GameEventKind::CounterAttackStart,
+            GameEventKind::CounterAttackStop,
+            GameEventKind::AuraAdded,
+            GameEventKind::AuraRemoved,
+            GameEventKind::Message,
+            GameEventKind::ItemAdded,
+            GameEventKind::QuestCompleted,
         ] {
             let mut row = match kind {
-                Kind::MonsterDeath => MonsterDeath { mon_map_id: 4 },
-                Kind::ItemDrop => ItemDrop {
+                GameEventKind::MonsterDeath => MonsterDeath {
+                    mon_map_id: MonMapId(4),
+                },
+                GameEventKind::ItemDrop => ItemDrop {
                     item_id: 70,
                     name: "Gem".into(),
                     quantity: 3,
                 },
-                Kind::Afk => Afk {
+                GameEventKind::Afk => Afk {
                     username: "player1".into(),
                     is_self: false,
                     afk: true,
                 },
-                Kind::Zone => Zone { zone: "A".into() },
-                Kind::MapJoined => MapJoined {
+                GameEventKind::Zone => Zone { zone: "A".into() },
+                GameEventKind::MapJoined => MapJoined {
                     map: "battleon".into(),
                 },
-                Kind::CellChanged => CellChanged {
+                GameEventKind::CellChanged => CellChanged {
                     username: "player1".into(),
                     is_self: true,
                     cell: "Enter".into(),
                     pad: "Spawn".into(),
                 },
-                Kind::PlayerJoined => PlayerJoined {
+                GameEventKind::PlayerJoined => PlayerJoined {
                     username: "player2".into(),
                     is_self: false,
                 },
-                Kind::PlayerLeft => PlayerLeft {
+                GameEventKind::PlayerLeft => PlayerLeft {
                     username: "player3".into(),
                     is_self: false,
                 },
-                Kind::Logout => Logout,
-                Kind::PlayerState => PlayerState {
+                GameEventKind::Logout => Logout,
+                GameEventKind::PlayerState => PlayerState {
                     username: "player1".into(),
                     is_self: true,
                     state: State::Idle,
                 },
-                Kind::MonsterRespawn => MonsterRespawn { mon_map_id: 7 },
-                Kind::CounterAttackStart => CounterAttackStart { mon_map_id: 2 },
-                Kind::CounterAttackStop => CounterAttackStop { mon_map_id: 2 },
-                Kind::AuraAdded => AuraAdded {
+                GameEventKind::MonsterRespawn => MonsterRespawn {
+                    mon_map_id: MonMapId(7),
+                },
+                GameEventKind::CounterAttackStart => CounterAttackStart {
+                    mon_map_id: MonMapId(2),
+                },
+                GameEventKind::CounterAttackStop => CounterAttackStop {
+                    mon_map_id: MonMapId(2),
+                },
+                GameEventKind::AuraAdded => AuraAdded {
                     name: "Focus".into(),
                     target_type: TargetType::Monster,
                     target_id: 4,
@@ -489,23 +504,23 @@ mod tests {
                     duration: Some(3.5),
                     icon: Some("buff".into()),
                 },
-                Kind::AuraRemoved => AuraRemoved {
+                GameEventKind::AuraRemoved => AuraRemoved {
                     name: "Shield".into(),
                     target_type: TargetType::Player,
                     target_id: 5,
                     is_self: true,
                 },
-                Kind::Message => Message {
+                GameEventKind::Message => Message {
                     text: "Listen.".into(),
-                    mon_map_id: Some(2),
+                    mon_map_id: Some(MonMapId(2)),
                 },
-                Kind::ItemAdded => ItemAdded {
+                GameEventKind::ItemAdded => ItemAdded {
                     item_id: 87,
                     name: "Branch".into(),
                     quantity: 2,
                     temp: true,
                 },
-                Kind::QuestCompleted => QuestCompleted {
+                GameEventKind::QuestCompleted => QuestCompleted {
                     quest_id: 6552,
                     name: "Power Up".into(),
                 },
@@ -661,11 +676,11 @@ mod tests {
             });
             assert_eq!(loader.total_calls(), 0);
             assert_eq!(
-                own_state(&cooldown.next().await.unwrap(), &Myself(&loader)),
+                own_state(&cooldown.next().await.unwrap(), &LoaderIdentity(&loader)),
                 Some(State::Combat)
             );
             assert!(
-                counter_attack::signals(&counter.next().await.unwrap(), &Myself(&loader))
+                counter_attack::signals(&counter.next().await.unwrap(), &LoaderIdentity(&loader))
                     .is_empty()
             );
             tab.turn();

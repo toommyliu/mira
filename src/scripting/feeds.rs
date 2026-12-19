@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     bridge::{Drained, Event, Queue, UnboundedSubscription},
-    domain::events::Kind,
+    domain::events::GameEventKind,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
@@ -85,7 +85,7 @@ enum Source {
 pub(crate) struct Feeds {
     schedule: Schedule,
     open: RefCell<HashMap<FeedId, Rc<Open>>>,
-    groups: RefCell<HashMap<Kind, Weak<Group>>>,
+    groups: RefCell<HashMap<GameEventKind, Weak<Group>>>,
 }
 
 impl Feeds {
@@ -104,7 +104,7 @@ impl Feeds {
         task
     }
 
-    pub(super) fn group(&self, kind: Kind, create: impl FnOnce() -> Group) -> Rc<Group> {
+    pub(super) fn group(&self, kind: GameEventKind, create: impl FnOnce() -> Group) -> Rc<Group> {
         let mut groups = self.groups.borrow_mut();
         let entry = groups.entry(kind).or_default();
         entry.upgrade().unwrap_or_else(|| {

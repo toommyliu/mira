@@ -7,9 +7,9 @@ use super::{
     combat::{self, CtPacket, Target},
     events::{self, TargetType},
     has_avatar, inventory, player,
-    world::{self, MonsterQuery},
+    world::{self, MonMapId, MonsterQuery},
 };
-use crate::bridge::{self, BridgeError, Loader, Packets, Value, packets::wire};
+use crate::bridge::{self, BridgeError, Loader, Packets, packets::wire};
 
 const SCROLL_OF_ENRAGE: i32 = 12_917;
 const SCROLL_SLOT: i32 = 5;
@@ -24,7 +24,7 @@ pub(crate) fn is_focus(name: &str, icon: Option<&str>) -> bool {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Sighted {
-    pub(crate) mon_map_id: i32,
+    pub(crate) mon_map_id: MonMapId,
     pub(crate) alive: bool,
     pub(crate) focus: bool,
 }
@@ -33,15 +33,13 @@ pub(crate) fn sight(
     loader: &impl Loader,
     query: &MonsterQuery,
 ) -> Result<Option<Sighted>, BridgeError> {
-    Ok(world::monster_here(loader, query)?.and_then(|monster| {
-        Some(Sighted {
-            mon_map_id: wire::whole(monster.mon_map_id)?,
-            alive: monster.state != Some(State::Dead),
-            focus: monster
-                .auras
-                .iter()
-                .any(|aura| is_focus(aura.name(), aura.icon())),
-        })
+    Ok(world::monster_here(loader, query)?.map(|monster| Sighted {
+        mon_map_id: monster.mon_map_id,
+        alive: monster.state != Some(State::Dead),
+        focus: monster
+            .auras
+            .iter()
+            .any(|aura| is_focus(aura.name(), aura.icon())),
     }))
 }
 
@@ -75,17 +73,16 @@ pub(crate) fn readiness(loader: &impl Loader) -> Result<Readiness, BridgeError> 
 pub(crate) async fn cast(
     loader: &impl Loader,
     actions: Packets<CtPacket>,
-    mon_map_id: i32,
+    mon_map_id: MonMapId,
 ) -> Result<bool, BridgeError> {
     let Some(calm) = loader.moves().calm_now() else {
         return Ok(false);
     };
     let me = bridge::player::get_user_id(loader)?;
     let before = combat::target(loader)?;
-    let target = f64::from(mon_map_id);
     let dispatched = bridge::combat::cast_consumable_on_monster(
         loader,
-        combat::selector("monsterMapId", Value::Number(target)),
+        mon_map_id.selector(),
         SCROLL_OF_ENRAGE,
     )?;
     let Some(action) = inventory::row(dispatched)
@@ -99,9 +96,9 @@ pub(crate) async fn cast(
         .await
         .unwrap_or(false);
     if let Some(Target::Monster(previous)) = before
-        && previous.mon_map_id != target
+        && previous.mon_map_id != mon_map_id
         && !calm.broken()
-        && combat::targeting(loader, target)?
+        && combat::targeting(loader, mon_map_id)?
     {
         combat::attack_id(loader, previous.mon_map_id)?;
     }
@@ -179,7 +176,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        bridge::{Event, Events, Response},
+        bridge::{Event, Events, Response, Value},
         domain::testing::{FakeLoader, value},
     };
 
@@ -214,7 +211,7 @@ mod tests {
         let _moving = loader.moves().begin();
         assert_eq!(readiness(&loader), Ok(Readiness::Unable));
         let actions = Packets::subscribe(|wants| events.subscribe(wants));
-        assert_eq!(cast(&loader, actions, 7).await, Ok(false));
+        assert_eq!(cast(&loader, actions, MonMapId(7)).await, Ok(false));
         assert_eq!(loader.total_calls(), 0);
     }
 
@@ -240,7 +237,7 @@ mod tests {
             let cast = cast(
                 &loader,
                 Packets::subscribe(|wants| events.subscribe(wants)),
-                7,
+                MonMapId(7),
             );
             pin!(cast);
             assert!(timeout(Duration::from_secs(1), &mut cast).await.is_err());

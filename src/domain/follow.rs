@@ -8,7 +8,7 @@ use tokio::{
 
 use super::{
     auth::{self, Logins, SwitchError},
-    events::{GameEvent, Kind, KnownPlayer},
+    events::{GameEvent, GameEventKind, PlayerIdentity},
     player::{self, Arrival, Refusal},
     players,
     rooms::Rooms,
@@ -21,7 +21,11 @@ use crate::{
 
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LAST_RETRY: Duration = Duration::from_secs(30);
-const WATCHED: [Kind; 3] = [Kind::CellChanged, Kind::PlayerLeft, Kind::MapJoined];
+const WATCHED: [GameEventKind; 3] = [
+    GameEventKind::CellChanged,
+    GameEventKind::PlayerLeft,
+    GameEventKind::MapJoined,
+];
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Sighting {
@@ -393,7 +397,7 @@ impl Follow {
             return Heard::Leader;
         };
         let mut read = Vec::new();
-        let me = KnownPlayer {
+        let me = PlayerIdentity {
             username: Some(&self.me),
             user_id: None,
         };

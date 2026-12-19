@@ -4177,7 +4177,7 @@ export default function* () {
 
 #[test]
 fn world_requests_reach_the_player_typed() {
-    use crate::domain::world::MonsterQuery;
+    use crate::domain::world::{MonMapId, MonsterQuery};
 
     let folder = Folder::new(&[(
         "main.ts",
@@ -4216,7 +4216,9 @@ export default function* () {
             _ => None,
         })
         .collect();
-    let five = || MonsterQuery::MonMapId { mon_map_id: 5.0 };
+    let five = || MonsterQuery::MonMapId {
+        mon_map_id: MonMapId(5),
+    };
     assert_eq!(
         requests,
         [
@@ -4318,7 +4320,11 @@ export default function* () {
 #[test]
 fn combat_player_and_aura_requests_reach_the_player_typed() {
     use super::combat::Farm;
-    use crate::domain::{inventory::ItemQuery, profiles::ProfileChoice, world::MonsterQuery};
+    use crate::domain::{
+        inventory::ItemQuery,
+        profiles::ProfileChoice,
+        world::{MonMapId, MonsterQuery},
+    };
 
     let folder = Folder::new(&[(
         "main.ts",
@@ -4389,7 +4395,7 @@ export default function* () {
         },
         C::UseSkill {
             skill: skill(2),
-            target: Some(MonsterQuery::MonMapId { mon_map_id: 5.0 }),
+            target: Some(MonsterQuery::MonMapId { mon_map_id: MonMapId(5) }),
             force: None,
             wait_until_ready: Some(true),
         },
@@ -4410,7 +4416,7 @@ export default function* () {
             skills: Some(vec![skill(3), skill(1), skill(5)]),
             skill_interval_ms: None,
             target_priority: Some(vec![
-                MonsterQuery::MonMapId { mon_map_id: 1.0 },
+                MonsterQuery::MonMapId { mon_map_id: MonMapId(1) },
                 MonsterQuery::Name("Orb".into()),
             ]),
             profile: None,
@@ -4452,7 +4458,7 @@ export default function* () {
             prefer_most_matches: None,
         },
         C::Hunt {
-            query: MonsterQuery::MonMapId { mon_map_id: 4.0 },
+            query: MonsterQuery::MonMapId { mon_map_id: MonMapId(4) },
             prefer_most_matches: Some(true),
         },
         C::Farm(Box::new(Farm {
@@ -4478,7 +4484,7 @@ export default function* () {
             profile: None,
         })),
         C::Farm(Box::new(Farm {
-            monster: MonsterQuery::MonMapId { mon_map_id: 3.0 },
+            monster: MonsterQuery::MonMapId { mon_map_id: MonMapId(3) },
             item: ItemQuery::ItemId { item_id: 12 },
             quantity: Some(2),
             stay_in_cell: Some(true),

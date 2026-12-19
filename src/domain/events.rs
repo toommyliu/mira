@@ -10,13 +10,13 @@ use super::{
     player::MoveToAreaPacket,
     players::{ExitAreaLine, PlayerUpdate, PlayerUpdateLine, PlayerUpdatePacket},
     quests::CompleteQuestPacket,
-    world::{EventPacket, RespawnMonLine},
+    world::{EventPacket, MonMapId, RespawnMonLine},
 };
 use crate::bridge::{self, Event, Loader, Response, packets::disconnected};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) enum Kind {
+pub(crate) enum GameEventKind {
     MonsterDeath,
     ItemDrop,
     Afk,
@@ -52,7 +52,7 @@ pub(crate) enum TargetType {
 )]
 pub(crate) enum GameEvent {
     MonsterDeath {
-        mon_map_id: i32,
+        mon_map_id: MonMapId,
     },
     ItemDrop {
         item_id: i32,
@@ -96,13 +96,13 @@ pub(crate) enum GameEvent {
         state: State,
     },
     MonsterRespawn {
-        mon_map_id: i32,
+        mon_map_id: MonMapId,
     },
     CounterAttackStart {
-        mon_map_id: i32,
+        mon_map_id: MonMapId,
     },
     CounterAttackStop {
-        mon_map_id: i32,
+        mon_map_id: MonMapId,
     },
     AuraAdded {
         name: String,
@@ -122,7 +122,7 @@ pub(crate) enum GameEvent {
     },
     Message {
         text: String,
-        mon_map_id: Option<i32>,
+        mon_map_id: Option<MonMapId>,
     },
     ItemAdded {
         item_id: i32,
@@ -136,7 +136,7 @@ pub(crate) enum GameEvent {
     },
 }
 
-pub(crate) trait Me {
+pub(crate) trait LocalPlayerIdentity {
     fn username<'a>(&'a self, packet: &'a Response) -> Option<&'a str>;
     fn user_id(&self, packet: &Response) -> Option<i32>;
 
@@ -148,9 +148,9 @@ pub(crate) trait Me {
     }
 }
 
-pub(crate) struct Myself<'a, L>(pub(crate) &'a L);
+pub(crate) struct LoaderIdentity<'a, L>(pub(crate) &'a L);
 
-impl<L: Loader> Me for Myself<'_, L> {
+impl<L: Loader> LocalPlayerIdentity for LoaderIdentity<'_, L> {
     fn username<'a>(&'a self, packet: &'a Response) -> Option<&'a str> {
         packet.username(|| {
             auth::username(self.0).unwrap_or_else(|error| {
@@ -172,12 +172,12 @@ impl<L: Loader> Me for Myself<'_, L> {
 }
 
 #[derive(Default)]
-pub(crate) struct KnownPlayer<'a> {
+pub(crate) struct PlayerIdentity<'a> {
     pub(crate) username: Option<&'a str>,
     pub(crate) user_id: Option<i32>,
 }
 
-impl Me for KnownPlayer<'_> {
+impl LocalPlayerIdentity for PlayerIdentity<'_> {
     fn username<'a>(&'a self, _: &'a Response) -> Option<&'a str> {
         self.username
     }
@@ -187,47 +187,56 @@ impl Me for KnownPlayer<'_> {
     }
 }
 
-impl Kind {
+impl GameEventKind {
     pub(crate) fn wants(self, event: &Event) -> bool {
         let Event::ExtensionResponse { packet } = event else {
             return disconnected(event);
         };
         match self {
-            Kind::MonsterDeath | Kind::AuraAdded | Kind::AuraRemoved => packet.is::<CtPacket>(),
-            Kind::ItemDrop => packet.is::<DropItemPacket>(),
-            Kind::Afk | Kind::CellChanged => {
+            GameEventKind::MonsterDeath | GameEventKind::AuraAdded | GameEventKind::AuraRemoved => {
+                packet.is::<CtPacket>()
+            }
+            GameEventKind::ItemDrop => packet.is::<DropItemPacket>(),
+            GameEventKind::Afk | GameEventKind::CellChanged => {
                 packet.is::<PlayerUpdatePacket>() || packet.is::<PlayerUpdateLine>()
             }
-            Kind::PlayerJoined => packet.is::<PlayerUpdatePacket>(),
-            Kind::Zone => packet.is::<EventPacket>(),
-            Kind::MapJoined => packet.is::<MoveToAreaPacket>(),
-            Kind::PlayerLeft => packet.is::<ExitAreaLine>(),
-            Kind::Logout | Kind::CounterAttackStart | Kind::CounterAttackStop => false,
-            Kind::PlayerState => {
+            GameEventKind::PlayerJoined => packet.is::<PlayerUpdatePacket>(),
+            GameEventKind::Zone => packet.is::<EventPacket>(),
+            GameEventKind::MapJoined => packet.is::<MoveToAreaPacket>(),
+            GameEventKind::PlayerLeft => packet.is::<ExitAreaLine>(),
+            GameEventKind::Logout
+            | GameEventKind::CounterAttackStart
+            | GameEventKind::CounterAttackStop => false,
+            GameEventKind::PlayerState => {
                 packet.is::<CtPacket>()
                     || packet.is::<PlayerUpdatePacket>()
                     || packet.is::<PlayerUpdateLine>()
             }
-            Kind::MonsterRespawn => packet.is::<RespawnMonLine>(),
-            Kind::Message => packet.is::<CtPacket>() || packet.is::<UserMessagePacket>(),
-            Kind::ItemAdded => packet.is::<AddItemsPacket>(),
-            Kind::QuestCompleted => packet.is::<CompleteQuestPacket>(),
+            GameEventKind::MonsterRespawn => packet.is::<RespawnMonLine>(),
+            GameEventKind::Message => packet.is::<CtPacket>() || packet.is::<UserMessagePacket>(),
+            GameEventKind::ItemAdded => packet.is::<AddItemsPacket>(),
+            GameEventKind::QuestCompleted => packet.is::<CompleteQuestPacket>(),
         }
     }
 
     pub(crate) fn needs_connection(self) -> bool {
-        self != Kind::Logout
+        self != GameEventKind::Logout
     }
 
-    pub(crate) fn read(self, event: &Event, me: &impl Me, events: &mut Vec<GameEvent>) {
+    pub(crate) fn read(
+        self,
+        event: &Event,
+        me: &impl LocalPlayerIdentity,
+        events: &mut Vec<GameEvent>,
+    ) {
         let Event::ExtensionResponse { packet } = event else {
-            if self == Kind::Logout && disconnected(event) {
+            if self == GameEventKind::Logout && disconnected(event) {
                 events.push(GameEvent::Logout);
             }
             return;
         };
         match self {
-            Kind::MonsterDeath => {
+            GameEventKind::MonsterDeath => {
                 if let Some(fight) = packet.read::<CtPacket>() {
                     events.extend(
                         fight
@@ -237,11 +246,11 @@ impl Kind {
                     );
                 }
             }
-            Kind::AuraAdded | Kind::AuraRemoved => {
+            GameEventKind::AuraAdded | GameEventKind::AuraRemoved => {
                 let Some(fight) = packet.read::<CtPacket>() else {
                     return;
                 };
-                let added = self == Kind::AuraAdded;
+                let added = self == GameEventKind::AuraAdded;
                 for (target_type, target_id, aura) in fight.auras(added) {
                     let is_self =
                         target_type == TargetType::Player && me.user_id(packet) == Some(target_id);
@@ -265,7 +274,7 @@ impl Kind {
                     });
                 }
             }
-            Kind::ItemDrop => {
+            GameEventKind::ItemDrop => {
                 if let Some(dropped) = packet.read::<DropItemPacket>() {
                     events.extend(dropped.items.iter().filter_map(|item| {
                         Some(GameEvent::ItemDrop {
@@ -276,7 +285,7 @@ impl Kind {
                     }));
                 }
             }
-            Kind::Afk => {
+            GameEventKind::Afk => {
                 if let Some(PlayerUpdate {
                     username,
                     afk: Some(afk),
@@ -290,7 +299,7 @@ impl Kind {
                     });
                 }
             }
-            Kind::CellChanged => {
+            GameEventKind::CellChanged => {
                 if let Some(PlayerUpdate {
                     username,
                     cell: Some(cell),
@@ -306,7 +315,7 @@ impl Kind {
                     });
                 }
             }
-            Kind::PlayerJoined => {
+            GameEventKind::PlayerJoined => {
                 if let Some(PlayerUpdate {
                     username,
                     joined: true,
@@ -321,7 +330,7 @@ impl Kind {
                     });
                 }
             }
-            Kind::PlayerLeft => {
+            GameEventKind::PlayerLeft => {
                 if let Some(left) = packet.read::<ExitAreaLine>() {
                     let username = left.username.clone();
                     events.push(GameEvent::PlayerLeft {
@@ -330,7 +339,7 @@ impl Kind {
                     });
                 }
             }
-            Kind::MapJoined => {
+            GameEventKind::MapJoined => {
                 if let Some(joined) = packet.read::<MoveToAreaPacket>()
                     && !joined.map.is_empty()
                 {
@@ -339,8 +348,10 @@ impl Kind {
                     });
                 }
             }
-            Kind::Logout | Kind::CounterAttackStart | Kind::CounterAttackStop => {}
-            Kind::PlayerState => {
+            GameEventKind::Logout
+            | GameEventKind::CounterAttackStart
+            | GameEventKind::CounterAttackStop => {}
+            GameEventKind::PlayerState => {
                 if let Some(fight) = packet.read::<CtPacket>() {
                     let mut players: Vec<_> = player_states(&fight).collect();
                     players.sort_by_key(|(username, _)| *username);
@@ -364,7 +375,7 @@ impl Kind {
                     });
                 }
             }
-            Kind::MonsterRespawn => {
+            GameEventKind::MonsterRespawn => {
                 if let Some(respawned) = packet.read::<RespawnMonLine>() {
                     events.extend(
                         respawned
@@ -375,7 +386,7 @@ impl Kind {
                     );
                 }
             }
-            Kind::Message => {
+            GameEventKind::Message => {
                 if let Some(fight) = packet.read::<CtPacket>() {
                     events.extend(
                         fight
@@ -394,7 +405,7 @@ impl Kind {
                     });
                 }
             }
-            Kind::ItemAdded => {
+            GameEventKind::ItemAdded => {
                 if let Some(added) = packet.read::<AddItemsPacket>() {
                     events.extend(added.items.iter().filter_map(|item| {
                         Some(GameEvent::ItemAdded {
@@ -406,7 +417,7 @@ impl Kind {
                     }));
                 }
             }
-            Kind::QuestCompleted => {
+            GameEventKind::QuestCompleted => {
                 if let Some(completed) = packet.read::<CompleteQuestPacket>()
                     && completed.success
                     && let Some(quest_id) = completed.quest_id
@@ -417,7 +428,7 @@ impl Kind {
                     });
                 }
             }
-            Kind::Zone => {
+            GameEventKind::Zone => {
                 if let Some(event) = packet.read::<EventPacket>() {
                     events.push(GameEvent::Zone {
                         zone: event.args.zone_set.clone(),
@@ -450,7 +461,7 @@ impl CtPacket {
             })
     }
 
-    pub(super) fn messages(&self) -> impl Iterator<Item = (&str, Option<i32>)> {
+    pub(super) fn messages(&self) -> impl Iterator<Item = (&str, Option<MonMapId>)> {
         self.anims
             .iter()
             .flatten()
@@ -459,13 +470,13 @@ impl CtPacket {
                 let mon_map_id = targets(&anim.caster)
                     .chain(targets(&anim.target))
                     .find(|(target_type, _)| *target_type == TargetType::Monster)
-                    .map(|(_, id)| id);
+                    .map(|(_, id)| MonMapId(id));
                 (anim.msg.as_str(), mon_map_id)
             })
     }
 }
 
-pub(crate) fn own_state(event: &Event, me: &impl Me) -> Option<State> {
+pub(crate) fn own_state(event: &Event, me: &impl LocalPlayerIdentity) -> Option<State> {
     let Event::ExtensionResponse { packet } = event else {
         return None;
     };
@@ -522,7 +533,7 @@ mod tests {
         domain::testing::FakeLoader,
     };
 
-    const PLAYER: KnownPlayer = KnownPlayer {
+    const PLAYER: PlayerIdentity = PlayerIdentity {
         username: Some("Player1"),
         user_id: Some(28552),
     };
@@ -533,13 +544,13 @@ mod tests {
         }
     }
 
-    fn read(kind: Kind, packet: serde_json::Value) -> Vec<GameEvent> {
+    fn read(kind: GameEventKind, packet: serde_json::Value) -> Vec<GameEvent> {
         let mut events = Vec::new();
         kind.read(&server(packet), &PLAYER, &mut events);
         events
     }
 
-    fn wanted(kind: Kind, packet: serde_json::Value) -> bool {
+    fn wanted(kind: GameEventKind, packet: serde_json::Value) -> bool {
         kind.wants(&server(packet))
     }
 
@@ -561,7 +572,7 @@ mod tests {
             } }));
             assert_eq!(own_state(&event, &PLAYER), Some(State::Idle));
             let mut read = Vec::new();
-            Kind::Afk.read(&event, &Myself(&loader), &mut read);
+            GameEventKind::Afk.read(&event, &LoaderIdentity(&loader), &mut read);
             assert_eq!(
                 read,
                 [GameEvent::Afk {
@@ -571,7 +582,7 @@ mod tests {
                 }]
             );
             assert_eq!(
-                own_state(&event, &Myself(&loader)),
+                own_state(&event, &LoaderIdentity(&loader)),
                 is_self.then_some(State::Idle)
             );
         }
@@ -585,12 +596,15 @@ mod tests {
         let line = json!({ "type": "str", "dataObj": ["uotls", "-1", "player1", "afk:true"] });
         let zone = json!({ "type": "json", "dataObj": { "cmd": "event", "args": {} } });
         assert!(
-            wanted(Kind::MonsterDeath, ct.clone()) && !wanted(Kind::MonsterDeath, drop.clone())
+            wanted(GameEventKind::MonsterDeath, ct.clone())
+                && !wanted(GameEventKind::MonsterDeath, drop.clone())
         );
-        assert!(wanted(Kind::ItemDrop, drop) && !wanted(Kind::ItemDrop, ct.clone()));
-        assert!(wanted(Kind::Afk, line) && !wanted(Kind::Afk, ct.clone()));
-        assert!(wanted(Kind::Zone, zone) && !wanted(Kind::Zone, ct));
-        assert!(Kind::Zone.wants(&Event::Connection {
+        assert!(
+            wanted(GameEventKind::ItemDrop, drop) && !wanted(GameEventKind::ItemDrop, ct.clone())
+        );
+        assert!(wanted(GameEventKind::Afk, line) && !wanted(GameEventKind::Afk, ct.clone()));
+        assert!(wanted(GameEventKind::Zone, zone) && !wanted(GameEventKind::Zone, ct));
+        assert!(GameEventKind::Zone.wants(&Event::Connection {
             status: "OnConnectionLost".into()
         }));
     }
@@ -603,10 +617,14 @@ mod tests {
             "3": { "intState": 2, "intHP": 50 },
         } } });
         assert_eq!(
-            read(Kind::MonsterDeath, packet),
+            read(GameEventKind::MonsterDeath, packet),
             [
-                GameEvent::MonsterDeath { mon_map_id: 2 },
-                GameEvent::MonsterDeath { mon_map_id: 7 },
+                GameEvent::MonsterDeath {
+                    mon_map_id: MonMapId(2)
+                },
+                GameEvent::MonsterDeath {
+                    mon_map_id: MonMapId(7)
+                },
             ]
         );
     }
@@ -619,7 +637,7 @@ mod tests {
             "0": { "ItemID": 0, "sName": "Nothing" },
         } } });
         assert_eq!(
-            read(Kind::ItemDrop, packet),
+            read(GameEventKind::ItemDrop, packet),
             [
                 GameEvent::ItemDrop {
                     item_id: 70,
@@ -654,13 +672,17 @@ mod tests {
             (line("player2", "afk:false"), afk("player2", false, false)),
             (json("player2", true), afk("player2", false, true)),
         ] {
-            assert_eq!(read(Kind::Afk, packet.clone()), [expected], "{packet}");
+            assert_eq!(
+                read(GameEventKind::Afk, packet.clone()),
+                [expected],
+                "{packet}"
+            );
         }
         for packet in [
             line("player1", "strFrame:r2"),
             json!({ "type": "json", "dataObj": { "cmd": "uotls", "unm": "player1", "o": { "tx": 5 } } }),
         ] {
-            assert_eq!(read(Kind::Afk, packet.clone()), [], "{packet}");
+            assert_eq!(read(GameEventKind::Afk, packet.clone()), [], "{packet}");
         }
     }
 
@@ -682,25 +704,25 @@ mod tests {
             pad: pad.into(),
         };
         assert_eq!(
-            read(Kind::CellChanged, jumped),
+            read(GameEventKind::CellChanged, jumped),
             [cell("player2", false, "r2", "Right")]
         );
-        assert_eq!(read(Kind::CellChanged, walked), []);
+        assert_eq!(read(GameEventKind::CellChanged, walked), []);
         assert_eq!(
-            read(Kind::CellChanged, respawned.clone()),
+            read(GameEventKind::CellChanged, respawned.clone()),
             [cell("player1", true, "Enter", "Spawn")]
         );
-        assert_eq!(read(Kind::PlayerJoined, respawned), []);
+        assert_eq!(read(GameEventKind::PlayerJoined, respawned), []);
         assert_eq!(
-            read(Kind::PlayerJoined, entered),
+            read(GameEventKind::PlayerJoined, entered),
             [GameEvent::PlayerJoined {
                 username: "player2".into(),
                 is_self: false
             }]
         );
-        assert!(wanted(Kind::PlayerLeft, left.clone()));
+        assert!(wanted(GameEventKind::PlayerLeft, left.clone()));
         assert_eq!(
-            read(Kind::PlayerLeft, left),
+            read(GameEventKind::PlayerLeft, left),
             [GameEvent::PlayerLeft {
                 username: "player2".into(),
                 is_self: false
@@ -713,9 +735,9 @@ mod tests {
         let packet = json!({ "type": "json", "dataObj": {
             "cmd": "moveToArea", "strMapName": "battleon", "areaName": "battleon-1", "areaId": 161642
         } });
-        assert!(wanted(Kind::MapJoined, packet.clone()));
+        assert!(wanted(GameEventKind::MapJoined, packet.clone()));
         assert_eq!(
-            read(Kind::MapJoined, packet),
+            read(GameEventKind::MapJoined, packet),
             [GameEvent::MapJoined {
                 map: "battleon".into()
             }]
@@ -728,11 +750,11 @@ mod tests {
             status: "OnConnectionLost".into(),
         };
         let mut events = Vec::new();
-        Kind::Logout.read(&lost, &PLAYER, &mut events);
+        GameEventKind::Logout.read(&lost, &PLAYER, &mut events);
         assert_eq!(events, [GameEvent::Logout]);
-        assert!(Kind::Logout.wants(&lost) && !Kind::Logout.needs_connection());
+        assert!(GameEventKind::Logout.wants(&lost) && !GameEventKind::Logout.needs_connection());
         assert!(!wanted(
-            Kind::Logout,
+            GameEventKind::Logout,
             json!({ "type": "json", "dataObj": { "cmd": "ct" } })
         ));
     }
@@ -751,17 +773,18 @@ mod tests {
             state,
         };
         assert!(
-            wanted(Kind::PlayerState, fight.clone()) && wanted(Kind::PlayerState, update.clone())
+            wanted(GameEventKind::PlayerState, fight.clone())
+                && wanted(GameEventKind::PlayerState, update.clone())
         );
         assert_eq!(
-            read(Kind::PlayerState, fight),
+            read(GameEventKind::PlayerState, fight),
             [
                 state("player1", true, State::Dead),
                 state("player2", false, State::Combat),
             ]
         );
         assert_eq!(
-            read(Kind::PlayerState, update),
+            read(GameEventKind::PlayerState, update),
             [state("player1", true, State::Idle)]
         );
     }
@@ -769,16 +792,22 @@ mod tests {
     #[test]
     fn a_respawn_reports_each_monster() {
         let respawned = |ids: &str| json!({ "type": "str", "dataObj": ["respawnMon", "-1", ids] });
-        assert!(wanted(Kind::MonsterRespawn, respawned("8")));
+        assert!(wanted(GameEventKind::MonsterRespawn, respawned("8")));
         assert_eq!(
-            read(Kind::MonsterRespawn, respawned("8")),
-            [GameEvent::MonsterRespawn { mon_map_id: 8 }]
+            read(GameEventKind::MonsterRespawn, respawned("8")),
+            [GameEvent::MonsterRespawn {
+                mon_map_id: MonMapId(8)
+            }]
         );
         assert_eq!(
-            read(Kind::MonsterRespawn, respawned("2,3")),
+            read(GameEventKind::MonsterRespawn, respawned("2,3")),
             [
-                GameEvent::MonsterRespawn { mon_map_id: 2 },
-                GameEvent::MonsterRespawn { mon_map_id: 3 },
+                GameEvent::MonsterRespawn {
+                    mon_map_id: MonMapId(2)
+                },
+                GameEvent::MonsterRespawn {
+                    mon_map_id: MonMapId(3)
+                },
             ]
         );
     }
@@ -805,9 +834,9 @@ mod tests {
                 icon: icon.map(Into::into),
             }
         };
-        assert!(wanted(Kind::AuraAdded, packet.clone()));
+        assert!(wanted(GameEventKind::AuraAdded, packet.clone()));
         assert_eq!(
-            read(Kind::AuraAdded, packet.clone()),
+            read(GameEventKind::AuraAdded, packet.clone()),
             [
                 added(
                     "Focus",
@@ -837,7 +866,7 @@ mod tests {
             ]
         );
         assert_eq!(
-            read(Kind::AuraRemoved, packet),
+            read(GameEventKind::AuraRemoved, packet),
             [
                 GameEvent::AuraRemoved {
                     name: "Stacks Consumed".into(),
@@ -863,22 +892,25 @@ mod tests {
             { "fx": "p", "animStr": "Apocalypse", "msg": ["Swordhaven falls", " and so do you."], "cInf": "m:2", "tInf": "p:28552", "strFrame": "r3" },
         ] } });
         let line = json!({ "type": "json", "dataObj": { "cmd": "umsg", "s": "We move closer to wiping the slate clean." } });
-        assert!(wanted(Kind::Message, fight.clone()) && wanted(Kind::Message, line.clone()));
+        assert!(
+            wanted(GameEventKind::Message, fight.clone())
+                && wanted(GameEventKind::Message, line.clone())
+        );
         assert_eq!(
-            read(Kind::Message, fight),
+            read(GameEventKind::Message, fight),
             [
                 GameEvent::Message {
                     text: "You shall listen.".into(),
-                    mon_map_id: Some(1)
+                    mon_map_id: Some(MonMapId(1))
                 },
                 GameEvent::Message {
                     text: "Swordhaven falls, and so do you.".into(),
-                    mon_map_id: Some(2)
+                    mon_map_id: Some(MonMapId(2))
                 }
             ]
         );
         assert_eq!(
-            read(Kind::Message, line),
+            read(GameEventKind::Message, line),
             [GameEvent::Message {
                 text: "We move closer to wiping the slate clean.".into(),
                 mon_map_id: None
@@ -891,9 +923,9 @@ mod tests {
         let packet = json!({ "type": "json", "dataObj": { "cmd": "addItems", "items": {
             "87": { "ItemID": 87, "sName": "Treeant Branch", "iQty": 1, "bTemp": true, "iStk": 1 }
         } } });
-        assert!(wanted(Kind::ItemAdded, packet.clone()));
+        assert!(wanted(GameEventKind::ItemAdded, packet.clone()));
         assert_eq!(
-            read(Kind::ItemAdded, packet),
+            read(GameEventKind::ItemAdded, packet),
             [GameEvent::ItemAdded {
                 item_id: 87,
                 name: "Treeant Branch".into(),
@@ -906,15 +938,15 @@ mod tests {
     #[test]
     fn a_quest_turn_in_reports_only_when_the_server_accepts_it() {
         let done = |success: u8| json!({ "type": "json", "dataObj": { "cmd": "ccqr", "QuestID": 6552, "bSuccess": success, "sName": "Power UP!", "msg": "" } });
-        assert!(wanted(Kind::QuestCompleted, done(1)));
+        assert!(wanted(GameEventKind::QuestCompleted, done(1)));
         assert_eq!(
-            read(Kind::QuestCompleted, done(1)),
+            read(GameEventKind::QuestCompleted, done(1)),
             [GameEvent::QuestCompleted {
                 quest_id: 6552,
                 name: "Power UP!".into()
             }]
         );
-        assert_eq!(read(Kind::QuestCompleted, done(0)), []);
+        assert_eq!(read(GameEventKind::QuestCompleted, done(0)), []);
     }
 
     #[test]
@@ -922,7 +954,7 @@ mod tests {
         let packet =
             json!({ "type": "json", "dataObj": { "cmd": "event", "args": { "zoneSet": "A" } } });
         assert_eq!(
-            read(Kind::Zone, packet),
+            read(GameEventKind::Zone, packet),
             [GameEvent::Zone { zone: "A".into() }]
         );
     }

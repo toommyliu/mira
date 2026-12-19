@@ -11,7 +11,7 @@ use super::{
     quests::{self, Cadence, Quest, QuestStatus, RewardKind},
     ready,
     shops::{self, Shop, ShopItem, ShopItemQuery},
-    world::{self, Drop, Monster, MonsterDropsPacket, MonsterQuery},
+    world::{self, Drop, MonMapId, Monster, MonsterDropsPacket, MonsterQuery},
 };
 use crate::bridge::{
     self, BridgeError, Event, Loader, Packets, Subscription,
@@ -44,7 +44,7 @@ pub(crate) enum Job {
         reply: Reply<Option<Snapshot>>,
     },
     Drops {
-        mon_map_id: f64,
+        mon_map_id: MonMapId,
         reply: Reply<Option<Group>>,
     },
     Load {
@@ -355,7 +355,7 @@ pub(crate) struct Entry {
     pub(crate) groups: Vec<Group>,
     pub(crate) acts: Vec<Offer>,
     pub(crate) here: bool,
-    pub(crate) drops_from: Option<f64>,
+    pub(crate) drops_from: Option<MonMapId>,
     pub(crate) json: String,
 }
 
@@ -550,7 +550,7 @@ fn listing(entries: impl Iterator<Item = Entry>) -> Snapshot {
 async fn drops(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
-    mon_map_id: f64,
+    mon_map_id: MonMapId,
 ) -> Result<Option<Group>, BridgeError> {
     let Some(drops) = world::monster_drops(
         loader,
@@ -1187,7 +1187,7 @@ fn monster_entry(monster: &Monster, here: &str) -> Entry {
         }]
     };
     Entry {
-        key: mon_map_id as i64,
+        key: i64::from(mon_map_id.0),
         name: monster.name.clone(),
         id_label: "MonMapID",
         id: mon_map_id.to_string(),
@@ -1386,7 +1386,7 @@ mod tests {
             .map(|entry| (entry.key, entry.acts[0].act.label(), entry.acts[0].enabled))
             .collect();
         assert_eq!(offers, [(3, "Jump to", false), (4, "Jump to", true)]);
-        assert_eq!(snapshot.entries[0].drops_from, Some(3.0));
+        assert_eq!(snapshot.entries[0].drops_from, Some(MonMapId(3)));
         let here: Vec<_> = snapshot.entries.iter().map(|entry| entry.here).collect();
         assert_eq!((snapshot.heading, here), (None, vec![true, false]));
         let health = |index: usize| {

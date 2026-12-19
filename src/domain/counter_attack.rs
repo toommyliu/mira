@@ -11,7 +11,8 @@ use tokio::time::Instant;
 use super::{
     auras,
     combat::CtPacket,
-    events::{GameEvent, Kind, Me, TargetType, targets},
+    events::{GameEvent, GameEventKind, LocalPlayerIdentity, TargetType, targets},
+    world::MonMapId,
 };
 use crate::bridge::{BridgeError, Event, Loader, UnboundedSubscription, packets::disconnected};
 
@@ -44,8 +45,13 @@ fn matches(patterns: &[Regex], text: &str) -> bool {
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum Signal {
-    Begin { mon_map_id: i32, lasts: Duration },
-    End { mon_map_id: i32 },
+    Begin {
+        mon_map_id: MonMapId,
+        lasts: Duration,
+    },
+    End {
+        mon_map_id: MonMapId,
+    },
     SelfAuraFaded,
     Reset,
 }
@@ -55,14 +61,14 @@ pub(crate) fn wants(event: &Event) -> bool {
         Event::Connection { .. } => true,
         Event::ExtensionResponse { packet } => {
             packet.is::<CtPacket>()
-                || Kind::MonsterRespawn.wants(event)
-                || Kind::MapJoined.wants(event)
+                || GameEventKind::MonsterRespawn.wants(event)
+                || GameEventKind::MapJoined.wants(event)
         }
         _ => false,
     }
 }
 
-pub(crate) fn signals(event: &Event, me: &impl Me) -> Vec<Signal> {
+pub(crate) fn signals(event: &Event, me: &impl LocalPlayerIdentity) -> Vec<Signal> {
     let Event::ExtensionResponse { packet } = event else {
         return match event {
             Event::Connection { .. } => vec![Signal::Reset],
@@ -71,8 +77,8 @@ pub(crate) fn signals(event: &Event, me: &impl Me) -> Vec<Signal> {
     };
     let Some(fight) = packet.read::<CtPacket>() else {
         let mut read = Vec::new();
-        Kind::MonsterRespawn.read(event, me, &mut read);
-        Kind::MapJoined.read(event, me, &mut read);
+        GameEventKind::MonsterRespawn.read(event, me, &mut read);
+        GameEventKind::MapJoined.read(event, me, &mut read);
         return read
             .into_iter()
             .filter_map(|event| match event {
@@ -97,7 +103,7 @@ pub(crate) fn signals(event: &Event, me: &impl Me) -> Vec<Signal> {
     for (kind, id, aura) in fight.auras(true) {
         if kind == TargetType::Monster && matches(&TRIGGERS.monster_auras, &aura.name) {
             signals.push(Signal::Begin {
-                mon_map_id: id,
+                mon_map_id: MonMapId(id),
                 lasts: seconds(aura.duration) + GRACE,
             });
         }
@@ -105,7 +111,9 @@ pub(crate) fn signals(event: &Event, me: &impl Me) -> Vec<Signal> {
     for (kind, id, aura) in fight.auras(false) {
         match kind {
             TargetType::Monster if matches(&TRIGGERS.monster_auras, &aura.name) => {
-                signals.push(Signal::End { mon_map_id: id });
+                signals.push(Signal::End {
+                    mon_map_id: MonMapId(id),
+                });
             }
             TargetType::Player
                 if matches(&TRIGGERS.self_auras, &aura.name) && me.user_id(packet) == Some(id) =>
@@ -132,14 +140,14 @@ fn seconds(value: Option<f64>) -> Duration {
         })
 }
 
-fn cast_time(fight: &CtPacket, mon_map_id: i32) -> Duration {
+fn cast_time(fight: &CtPacket, mon_map_id: MonMapId) -> Duration {
     let longest = fight
         .sara
         .iter()
         .flatten()
         .filter_map(|cast| cast.result.as_ref())
         .filter(|result| {
-            targets(&result.caster).any(|target| target == (TargetType::Monster, mon_map_id))
+            targets(&result.caster).any(|target| target == (TargetType::Monster, mon_map_id.0))
         })
         .filter_map(|result| result.milliseconds)
         .fold(0.0, f64::max);
@@ -148,8 +156,8 @@ fn cast_time(fight: &CtPacket, mon_map_id: i32) -> Duration {
 
 #[derive(Clone, Copy)]
 pub(crate) enum Change {
-    Start(i32),
-    Stop(i32),
+    Start(MonMapId),
+    Stop(MonMapId),
     Disconnected,
 }
 
@@ -170,7 +178,7 @@ struct State {
 }
 
 struct Hold {
-    mon_map_id: i32,
+    mon_map_id: MonMapId,
     since: Instant,
     until: Instant,
 }
@@ -274,7 +282,7 @@ impl CounterAttacks {
             .end_where(packet, |hold| hold.until <= now);
     }
 
-    pub(crate) fn apply(&self, signal: Signal) -> Option<i32> {
+    pub(crate) fn apply(&self, signal: Signal) -> Option<MonMapId> {
         let mut state = self.state.borrow_mut();
         let packet = state.processed;
         match signal {
@@ -316,8 +324,8 @@ impl CounterAttacks {
         }
     }
 
-    pub(crate) fn countering(&self, mon_map_id: f64) -> bool {
-        self.live(|hold| f64::from(hold.mon_map_id) == mon_map_id)
+    pub(crate) fn countering(&self, mon_map_id: MonMapId) -> bool {
+        self.live(|hold| hold.mon_map_id == mon_map_id)
     }
 
     pub(crate) fn any(&self) -> bool {
@@ -368,7 +376,7 @@ mod tests {
     use crate::{
         bridge::Value,
         domain::{
-            events::{KnownPlayer, Myself},
+            events::{LoaderIdentity, PlayerIdentity},
             testing::FakeLoader,
         },
     };
@@ -376,7 +384,7 @@ mod tests {
     fn read(event: &Event) -> Vec<Signal> {
         signals(
             event,
-            &KnownPlayer {
+            &PlayerIdentity {
                 username: Some("Player1"),
                 user_id: Some(1),
             },
@@ -405,7 +413,7 @@ mod tests {
 
     fn begin(mon_map_id: i32, seconds: u64) -> Signal {
         Signal::Begin {
-            mon_map_id,
+            mon_map_id: MonMapId(mon_map_id),
             lasts: Duration::from_secs(seconds),
         }
     }
@@ -437,7 +445,7 @@ mod tests {
             assert_eq!(callback, "player.getUserId");
             replies.next().unwrap()
         });
-        let me = Myself(&loader);
+        let me = LoaderIdentity(&loader);
         let irrelevant = server(json!({ "cmd": "ct", "a": [
             { "cmd": "aura+", "tInf": "p:1", "auras": [{"nam": "Sun's Heat"}] },
             { "cmd": "aura-", "tInf": "p:1", "aura": {"nam": "Focus"} },
@@ -453,7 +461,7 @@ mod tests {
                 is_self.then_some(Signal::SelfAuraFaded).as_slice()
             );
             let mut read = Vec::new();
-            Kind::AuraRemoved.read(&event, &me, &mut read);
+            GameEventKind::AuraRemoved.read(&event, &me, &mut read);
             let removed = |target_id, is_self| GameEvent::AuraRemoved {
                 name: "Sun's Heat".into(),
                 target_type: TargetType::Player,
@@ -476,7 +484,7 @@ mod tests {
         assert_eq!(
             read(&server(packet)),
             [Signal::Begin {
-                mon_map_id: 3,
+                mon_map_id: MonMapId(3),
                 lasts: Duration::from_millis(11_500),
             }]
         );
@@ -486,13 +494,17 @@ mod tests {
     fn a_fade_death_or_respawn_ends_it_and_a_new_map_or_connection_resets_all() {
         assert_eq!(
             read(&aura("aura--", "m:2", "Counter Attack")),
-            [Signal::End { mon_map_id: 2 }]
+            [Signal::End {
+                mon_map_id: MonMapId(2)
+            }]
         );
         assert_eq!(
             read(&server(
                 json!({ "cmd": "ct", "m": { "2": { "intState": 0 } } })
             )),
-            [Signal::End { mon_map_id: 2 }]
+            [Signal::End {
+                mon_map_id: MonMapId(2)
+            }]
         );
         assert_eq!(
             read(&Event::ExtensionResponse {
@@ -500,7 +512,9 @@ mod tests {
                     .to_string()
                     .into()
             }),
-            [Signal::End { mon_map_id: 2 }]
+            [Signal::End {
+                mon_map_id: MonMapId(2)
+            }]
         );
         assert_eq!(
             read(&server(
@@ -520,15 +534,21 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_counter_holds_until_it_ends_or_its_time_runs_out() {
         let attacks = CounterAttacks::default();
-        assert_eq!(attacks.apply(begin(1, 7)), Some(1));
-        assert_eq!(attacks.apply(begin(2, 7)), Some(2));
-        assert!(attacks.countering(1.0) && attacks.countering(2.0) && !attacks.countering(3.0));
-        attacks.apply(Signal::End { mon_map_id: 2 });
-        assert!(!attacks.countering(2.0));
+        assert_eq!(attacks.apply(begin(1, 7)), Some(MonMapId(1)));
+        assert_eq!(attacks.apply(begin(2, 7)), Some(MonMapId(2)));
+        assert!(
+            attacks.countering(MonMapId(1))
+                && attacks.countering(MonMapId(2))
+                && !attacks.countering(MonMapId(3))
+        );
+        attacks.apply(Signal::End {
+            mon_map_id: MonMapId(2),
+        });
+        assert!(!attacks.countering(MonMapId(2)));
         advance(Duration::from_secs(6)).await;
         attacks.apply(begin(1, 3));
         advance(Duration::from_secs(2)).await;
-        assert!(attacks.countering(1.0));
+        assert!(attacks.countering(MonMapId(1)));
         advance(Duration::from_secs(1)).await;
         assert!(!attacks.any());
         attacks.apply(begin(1, 7));
@@ -549,11 +569,11 @@ mod tests {
             advance(Duration::from_secs(5)).await;
             attacks.apply(begin(1, 7));
         }
-        assert!(attacks.countering(1.0));
+        assert!(attacks.countering(MonMapId(1)));
         advance(Duration::from_secs(5)).await;
-        assert!(!attacks.countering(1.0));
+        assert!(!attacks.countering(MonMapId(1)));
         attacks.apply(begin(1, 7));
-        assert!(attacks.countering(1.0));
+        assert!(attacks.countering(MonMapId(1)));
     }
 
     #[test]
@@ -565,8 +585,8 @@ mod tests {
         assert_eq!(attacks.apply(begin(2, 7)), None);
         assert!(!attacks.any());
         attacks.set_enabled(true);
-        assert!(attacks.countering(1.0));
-        assert!(!attacks.countering(2.0));
+        assert!(attacks.countering(MonMapId(1)));
+        assert!(!attacks.countering(MonMapId(2)));
     }
 
     #[tokio::test(start_paused = true)]

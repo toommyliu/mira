@@ -2279,7 +2279,7 @@ mod tests {
         Entry {
             meta: "Enter".into(),
             here: true,
-            drops_from: Some(3.0),
+            drops_from: Some(crate::domain::world::MonMapId(3)),
             facts: vec![
                 ("MonMapID", "3".into()),
                 ("Monster ID", "2045".into()),

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use tokio::time::Instant;
 
 use super::IDLE_LAP_PAUSE;
-use crate::domain::rotation::normalized;
+use crate::domain::{rotation::normalized, world::MonMapId};
 
 const OFFER_TIMEOUT: Duration = Duration::from_secs(3);
 const FOCUS_GRACE: Duration = Duration::from_secs(3);
@@ -14,7 +14,7 @@ const MESSAGE_COPIES: Duration = Duration::from_secs(1);
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Assignment {
     pub(crate) group: usize,
-    pub(crate) mon_map_id: i32,
+    pub(crate) mon_map_id: MonMapId,
     pub(crate) players: Vec<usize>,
     pub(crate) on: On,
 }
@@ -65,7 +65,7 @@ pub(crate) struct Orchestrator {
 
 struct Target {
     group: usize,
-    mon_map_id: i32,
+    mon_map_id: MonMapId,
     players: Vec<usize>,
     trigger: Trigger,
     life: Life,
@@ -168,7 +168,7 @@ impl Orchestrator {
         orchestrator
     }
 
-    pub(crate) fn saw(&mut self, player: usize, mon_map_id: i32, seen: Seen, now: Instant) {
+    pub(crate) fn saw(&mut self, player: usize, mon_map_id: MonMapId, seen: Seen, now: Instant) {
         for target in &mut self.targets {
             if target.mon_map_id == mon_map_id {
                 target.saw(player, seen, now);
@@ -180,7 +180,7 @@ impl Orchestrator {
     pub(crate) fn heard(
         &mut self,
         player: usize,
-        mon_map_id: Option<i32>,
+        mon_map_id: Option<MonMapId>,
         text: &str,
         now: Instant,
     ) {
@@ -215,7 +215,7 @@ impl Orchestrator {
             })
     }
 
-    pub(crate) fn cast(&mut self, player: usize, lease: Lease) -> Option<i32> {
+    pub(crate) fn cast(&mut self, player: usize, lease: Lease) -> Option<MonMapId> {
         let (target, position) = self
             .targets
             .iter_mut()
@@ -531,11 +531,11 @@ impl Trigger {
 mod tests {
     use super::*;
 
-    const BOSS: i32 = 7;
-    const ADD: i32 = 8;
+    const BOSS: MonMapId = MonMapId(7);
+    const ADD: MonMapId = MonMapId(8);
     const NOBODY: [usize; 0] = [];
 
-    fn on(group: usize, mon_map_id: i32, players: &[usize], on: On) -> Assignment {
+    fn on(group: usize, mon_map_id: MonMapId, players: &[usize], on: On) -> Assignment {
         Assignment {
             group,
             mon_map_id,
