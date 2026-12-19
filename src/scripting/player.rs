@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use super::calls::Reply;
+use super::calls::CallResult;
 use crate::{
     bridge::{self, BridgeError, Event, Loader, Packets, Subscription},
     domain::{
@@ -153,7 +153,7 @@ pub(super) async fn serve(
     rooms: Rooms,
     roster: &Viewer,
     request: Request,
-) -> Reply {
+) -> CallResult {
     use bridge::player;
     Ok(match request {
         Request::Ready => json!(domain::ready(loader)?),
@@ -268,7 +268,7 @@ mod tests {
     use crate::domain::testing::{FakeLoader, readiness};
     use crate::roster::{Place, Roster};
 
-    async fn ask(loader: &FakeLoader, request: Request) -> Reply {
+    async fn ask(loader: &FakeLoader, request: Request) -> CallResult {
         let events = Events::default();
         serve(
             loader,
@@ -280,7 +280,7 @@ mod tests {
         .await
     }
 
-    async fn wait_for_exit(loader: &FakeLoader, events: &Events) -> Reply {
+    async fn wait_for_exit(loader: &FakeLoader, events: &Events) -> CallResult {
         serve(
             loader,
             |wants| events.subscribe(wants),
@@ -987,7 +987,7 @@ mod tests {
         (loader, state, events)
     }
 
-    async fn dress(loader: &FakeLoader, events: &Events) -> Reply {
+    async fn dress(loader: &FakeLoader, events: &Events) -> CallResult {
         serve(
             loader,
             |wants| events.subscribe(wants),

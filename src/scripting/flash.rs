@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::Value as Json;
 
-use super::{OperationError, calls::Reply};
+use super::{OperationError, calls::CallResult};
 use crate::bridge::{self, BridgeError, Loader};
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -19,7 +19,7 @@ pub(crate) enum Request {
     Call { path: String, args: Vec<Json> },
 }
 
-pub(super) fn serve(loader: &impl Loader, request: Request) -> Reply {
+pub(super) fn serve(loader: &impl Loader, request: Request) -> CallResult {
     let (method, path, reply) = match request {
         Request::Get { path } => {
             let reply = bridge::flash::get_game_object(loader, &path).and_then(parse);

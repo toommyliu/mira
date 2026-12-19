@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use super::calls::Reply;
+use super::calls::CallResult;
 use crate::{
     bridge::{Event, Loader, Subscription},
     domain::{inventory::ItemQuery, items},
@@ -29,7 +29,7 @@ pub(super) async fn serve(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     request: Request,
-) -> Reply {
+) -> CallResult {
     let wanted = |quantity: Option<i32>| quantity.unwrap_or(1).max(1);
     Ok(match request {
         Request::Contains { query, quantity } => {

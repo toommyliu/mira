@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use super::calls::Reply;
+use super::calls::CallResult;
 use crate::{
     automation::{
         auto_relogin,
@@ -92,7 +92,7 @@ impl RulePatch {
     }
 }
 
-pub(super) fn serve_relogin(automation: &Automation, request: ReloginRequest) -> Reply {
+pub(super) fn serve_relogin(automation: &Automation, request: ReloginRequest) -> CallResult {
     let settings = match request {
         ReloginRequest::Get => automation.auto_relogin(),
         ReloginRequest::Update {
@@ -117,7 +117,7 @@ pub(super) fn serve_relogin(automation: &Automation, request: ReloginRequest) ->
 pub(super) fn serve_script_options(
     automation: &Automation,
     request: ScriptOptionsRequest,
-) -> Reply {
+) -> CallResult {
     let options = match request {
         ScriptOptionsRequest::Get => automation.scripts(),
         ScriptOptionsRequest::Update {
@@ -148,7 +148,7 @@ pub(super) fn serve_settings(
     automation: &Automation,
     run: RunId,
     request: SettingsRequest,
-) -> Reply {
+) -> CallResult {
     if let SettingsRequest::Update(Change { patch, temporary }) = request {
         if temporary {
             automation.update_game_settings_for_run(run, patch);

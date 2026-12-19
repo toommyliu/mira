@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value};
 
 use super::{
-    calls::{OperationError, Reply},
+    calls::{CallResult, OperationError},
     events::Group,
 };
 use crate::{
@@ -173,7 +173,7 @@ impl Tab {
     }
 }
 
-pub(super) async fn serve(feeds: &Feeds, request: Request) -> Reply {
+pub(super) async fn serve(feeds: &Feeds, request: Request) -> CallResult {
     match request {
         Request::Next { id } => {
             let feed = feeds.open.borrow().get(&id).cloned();

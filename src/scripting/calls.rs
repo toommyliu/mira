@@ -31,7 +31,7 @@ pub(crate) struct CallId(pub(super) u64);
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(tag = "domain", rename_all = "camelCase")]
-pub(crate) enum Request {
+pub(crate) enum ScriptRequest {
     Army(army::Request),
     Auth(auth::Request),
     AutoRelogin(automation::ReloginRequest),
@@ -87,7 +87,7 @@ pub(crate) enum OperationError {
     Profile(#[from] crate::domain::profiles::ProfileError),
 }
 
-pub(crate) type Reply = Result<serde_json::Value, OperationError>;
+pub(crate) type CallResult = Result<serde_json::Value, OperationError>;
 
 pub(crate) enum ToPlayer {
     Call(Call),
@@ -98,7 +98,7 @@ pub(crate) enum ToPlayer {
 pub(crate) struct Call {
     pub(crate) run: RunId,
     pub(crate) id: CallId,
-    pub(crate) request: Request,
+    pub(crate) request: ScriptRequest,
     pub(crate) reply: Replier,
 }
 
@@ -115,11 +115,11 @@ impl Replier {
         }
     }
 
-    pub(crate) fn send(mut self, reply: Reply) {
+    pub(crate) fn send(mut self, reply: CallResult) {
         self.deliver(reply);
     }
 
-    fn deliver(&mut self, reply: Reply) {
+    fn deliver(&mut self, reply: CallResult) {
         if let Some(commands) = self.commands.take() {
             let _ = commands.send(Command::Reply { id: self.id, reply });
         }
@@ -217,53 +217,39 @@ impl Calls {
     }
 }
 
-pub(crate) async fn answer(
-    bridge: Bridge,
-    logins: Rc<Logins>,
-    armies: Armies,
-    roster: Viewer,
-    counter_attacks: CounterAttacks,
-    cooldown: CombatCooldown,
-    profiles: watch::Receiver<Arc<Library>>,
-    state: Rc<RunState>,
-    call: Call,
-) {
-    let Call { request, reply, .. } = call;
-    if !matches!(request, Request::Feeds(feeds::Request::Close { .. })) {
-        bridge.ready().await;
-    }
-    reply.send(
-        serve(
-            &bridge,
-            &logins,
-            &armies,
-            &roster,
-            &counter_attacks,
-            &cooldown,
-            &profiles,
-            &state,
-            request,
-        )
-        .await,
-    );
+pub(crate) struct GameSession {
+    pub(crate) bridge: Bridge,
+    pub(crate) logins: Rc<Logins>,
+    pub(crate) armies: Armies,
+    pub(crate) roster: Viewer,
+    pub(crate) counter_attacks: CounterAttacks,
+    pub(crate) cooldown: CombatCooldown,
+    pub(crate) profiles: watch::Receiver<Arc<Library>>,
 }
 
-async fn serve(
-    bridge: &Bridge,
-    logins: &Logins,
-    armies: &Armies,
-    roster: &Viewer,
-    counter_attacks: &CounterAttacks,
-    cooldown: &CombatCooldown,
-    profiles: &watch::Receiver<Arc<Library>>,
-    state: &RunState,
-    request: Request,
-) -> Reply {
+pub(crate) async fn answer(session: Rc<GameSession>, state: Rc<RunState>, call: Call) {
+    let Call { request, reply, .. } = call;
+    if !matches!(request, ScriptRequest::Feeds(feeds::Request::Close { .. })) {
+        session.bridge.ready().await;
+    }
+    reply.send(serve(&session, &state, request).await);
+}
+
+async fn serve(session: &GameSession, state: &RunState, request: ScriptRequest) -> CallResult {
+    let GameSession {
+        bridge,
+        logins,
+        armies,
+        roster,
+        counter_attacks,
+        cooldown,
+        profiles,
+    } = session;
     let automation = &state.automation;
     let run = state.run;
     let feeds = &state.feeds;
     match request {
-        Request::Army(request) => {
+        ScriptRequest::Army(request) => {
             army::serve(
                 armies,
                 bridge,
@@ -274,40 +260,46 @@ async fn serve(
             )
             .await
         }
-        Request::Auth(request) => auth::serve(bridge, logins, request).await,
-        Request::AutoRelogin(request) => automation::serve_relogin(automation, request),
-        Request::Settings(request) => automation::serve_settings(automation, run, request),
-        Request::ScriptOptions(request) => automation::serve_script_options(automation, request),
-        Request::QuestRegistry(request) => environment::serve_quests(automation, run, request),
-        Request::DropRegistry(request) => environment::serve_drops(automation, run, request),
-        Request::BoostRegistry(request) => environment::serve_boosts(automation, run, request),
-        Request::Packets(request) => packets::serve(
+        ScriptRequest::Auth(request) => auth::serve(bridge, logins, request).await,
+        ScriptRequest::AutoRelogin(request) => automation::serve_relogin(automation, request),
+        ScriptRequest::Settings(request) => automation::serve_settings(automation, run, request),
+        ScriptRequest::ScriptOptions(request) => {
+            automation::serve_script_options(automation, request)
+        }
+        ScriptRequest::QuestRegistry(request) => {
+            environment::serve_quests(automation, run, request)
+        }
+        ScriptRequest::DropRegistry(request) => environment::serve_drops(automation, run, request),
+        ScriptRequest::BoostRegistry(request) => {
+            environment::serve_boosts(automation, run, request)
+        }
+        ScriptRequest::Packets(request) => packets::serve(
             bridge,
             |wants| bridge.subscribe_unbounded(wants),
             feeds,
             request,
         ),
-        Request::Events(request) => events::serve(
+        ScriptRequest::Events(request) => events::serve(
             bridge,
             |wants| bridge.subscribe_unbounded(wants),
             counter_attacks,
             feeds,
             request,
         ),
-        Request::Feeds(request) => feeds::serve(feeds, request).await,
-        Request::Flash(request) => flash::serve(bridge, request),
-        Request::Fs(request) => Ok(fs::serve(&state.files, request).await),
-        Request::Http(request) => Ok(http::serve(&state.http, request).await),
-        Request::Script(request) => Ok(script::serve(request).await),
-        Request::Session(request) => Ok(session::serve(roster, request).await),
-        Request::Skua(request) => skua::serve(
+        ScriptRequest::Feeds(request) => feeds::serve(feeds, request).await,
+        ScriptRequest::Flash(request) => flash::serve(bridge, request),
+        ScriptRequest::Fs(request) => Ok(fs::serve(&state.files, request).await),
+        ScriptRequest::Http(request) => Ok(http::serve(&state.http, request).await),
+        ScriptRequest::Script(request) => Ok(script::serve(request).await),
+        ScriptRequest::Session(request) => Ok(session::serve(roster, request).await),
+        ScriptRequest::Skua(request) => skua::serve(
             bridge,
             bridge.loaded(),
             |wants| bridge.subscribe_unbounded(wants),
             feeds,
             request,
         ),
-        Request::Player(request) => {
+        ScriptRequest::Player(request) => {
             player::serve(
                 bridge,
                 |wants| bridge.subscribe(wants),
@@ -317,7 +309,7 @@ async fn serve(
             )
             .await
         }
-        Request::Follow(request) => {
+        ScriptRequest::Follow(request) => {
             follow::serve(
                 bridge,
                 |wants| bridge.subscribe(wants),
@@ -328,11 +320,11 @@ async fn serve(
             )
             .await
         }
-        Request::Players(request) => players::serve(bridge, request),
-        Request::World(request) => {
+        ScriptRequest::Players(request) => players::serve(bridge, request),
+        ScriptRequest::World(request) => {
             world::serve(bridge, |wants| bridge.subscribe(wants), request).await
         }
-        Request::Combat(request) => {
+        ScriptRequest::Combat(request) => {
             combat::serve(
                 bridge,
                 |wants| bridge.subscribe(wants),
@@ -342,24 +334,24 @@ async fn serve(
             )
             .await
         }
-        Request::Inventory(request) => {
+        ScriptRequest::Inventory(request) => {
             inventory::serve(bridge, |wants| bridge.subscribe(wants), cooldown, request).await
         }
-        Request::TempInventory(request) => inventory::serve_temp(bridge, request),
-        Request::Bank(request) => {
+        ScriptRequest::TempInventory(request) => inventory::serve_temp(bridge, request),
+        ScriptRequest::Bank(request) => {
             bank::serve(bridge, |wants| bridge.subscribe(wants), request).await
         }
-        Request::House(request) => house::serve(bridge, request),
-        Request::Items(request) => {
+        ScriptRequest::House(request) => house::serve(bridge, request),
+        ScriptRequest::Items(request) => {
             items::serve(bridge, |wants| bridge.subscribe(wants), request).await
         }
-        Request::Quests(request) => {
+        ScriptRequest::Quests(request) => {
             quests::serve(bridge, |wants| bridge.subscribe(wants), request).await
         }
-        Request::Drops(request) => {
+        ScriptRequest::Drops(request) => {
             drops::serve(bridge, |wants| bridge.subscribe(wants), request).await
         }
-        Request::Shops(request) => {
+        ScriptRequest::Shops(request) => {
             shops::serve(
                 bridge,
                 |wants| bridge.subscribe(wants),
@@ -371,7 +363,7 @@ async fn serve(
     }
 }
 
-pub(super) fn encode(reply: Reply) -> String {
+pub(super) fn encode(reply: CallResult) -> String {
     match reply {
         Ok(value) => json!({ "ok": value }),
         Err(error) => json!({ "error": error.to_string() }),
@@ -398,7 +390,7 @@ mod tests {
         let message = ToPlayer::Call(Call {
             run: RunId(run),
             id: CallId(id),
-            request: Request::Player(player::Request::Hp),
+            request: ScriptRequest::Player(player::Request::Hp),
             reply: Replier::new(CallId(id), commands),
         });
         (message, replies)
@@ -426,7 +418,7 @@ mod tests {
             json!({ "domain": "dropRegistry", "op": "unregister", "items": [], "temporary": true }),
         ] {
             assert!(
-                serde_json::from_value::<Request>(request.clone()).is_err(),
+                serde_json::from_value::<ScriptRequest>(request.clone()).is_err(),
                 "{request}"
             );
         }

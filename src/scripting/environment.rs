@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{automation::Change, calls::Reply};
+use super::{automation::Change, calls::CallResult};
 use crate::{
     automation::{
         config::{BoostPatch, DropPatch, QuestPatch},
@@ -61,7 +61,11 @@ pub(crate) enum ItemRequest<P> {
 pub(crate) type DropRequest = ItemRequest<DropPatch>;
 pub(crate) type BoostRequest = ItemRequest<BoostPatch>;
 
-pub(super) fn serve_quests(automation: &Automation, run: RunId, request: QuestRequest) -> Reply {
+pub(super) fn serve_quests(
+    automation: &Automation,
+    run: RunId,
+    request: QuestRequest,
+) -> CallResult {
     Ok(match request {
         QuestRequest::Register { quests, temporary } => {
             automation.edit_quests(temporary.then_some(run), |state| state.register(quests));
@@ -85,7 +89,7 @@ pub(super) fn serve_quests(automation: &Automation, run: RunId, request: QuestRe
     })
 }
 
-pub(super) fn serve_drops(automation: &Automation, run: RunId, request: DropRequest) -> Reply {
+pub(super) fn serve_drops(automation: &Automation, run: RunId, request: DropRequest) -> CallResult {
     Ok(match request {
         DropRequest::Register { items, temporary } => {
             automation.edit_drops(temporary.then_some(run), |state| {
@@ -111,7 +115,11 @@ pub(super) fn serve_drops(automation: &Automation, run: RunId, request: DropRequ
     })
 }
 
-pub(super) fn serve_boosts(automation: &Automation, run: RunId, request: BoostRequest) -> Reply {
+pub(super) fn serve_boosts(
+    automation: &Automation,
+    run: RunId,
+    request: BoostRequest,
+) -> CallResult {
     Ok(match request {
         BoostRequest::Register { items, temporary } => {
             automation.edit_boosts(temporary.then_some(run), |state| {

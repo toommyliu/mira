@@ -19,7 +19,7 @@ use rquickjs::{
 use tokio::sync::{oneshot, watch};
 
 use super::{
-    calls::{self, Call, CallId, Replier, Reply, Request, ToPlayer},
+    calls::{self, Call, CallId, CallResult, Replier, ScriptRequest, ToPlayer},
     dialog::{self, Dialog, ToDialogs},
     inputs::{self, Supplied},
     limits::{CappedAllocator, Clock, Limits, Tripped},
@@ -67,12 +67,12 @@ pub(crate) type Dialogs = Box<dyn Fn(ToDialogs) + Send>;
 
 pub(crate) enum Command {
     Stop,
-    Reply { id: CallId, reply: Reply },
+    Reply { id: CallId, reply: CallResult },
     Skua(skua::Event),
 }
 
 #[derive(Clone)]
-pub(super) struct Link {
+pub(super) struct RunChannels {
     pub(super) run: RunId,
     pub(super) player: Rc<dyn Fn(ToPlayer)>,
     pub(super) dialogs: Rc<dyn Fn(ToDialogs)>,
@@ -86,6 +86,15 @@ pub(crate) struct Launch {
     pub(crate) inputs: Supplied,
 }
 
+pub(crate) struct ScriptExecution {
+    pub(crate) launch: Launch,
+    pub(crate) packages: PathBuf,
+    pub(crate) limits: Limits,
+    pub(crate) log: Log,
+    pub(crate) player: Player,
+    pub(crate) dialogs: Dialogs,
+}
+
 pub(crate) struct Run {
     pub(crate) activity: watch::Receiver<Option<String>>,
     commands: mpsc::Sender<Command>,
@@ -96,14 +105,17 @@ pub(crate) struct Run {
 
 impl Run {
     pub(crate) fn start(
-        launch: Launch,
-        packages: PathBuf,
-        limits: Limits,
-        log: Log,
-        player: Player,
-        dialogs: Dialogs,
+        execution: ScriptExecution,
         finish: impl FnOnce(Outcome) + Send + 'static,
     ) -> std::io::Result<(Self, Option<oneshot::Receiver<bool>>, crate::worker::Worker)> {
+        let ScriptExecution {
+            launch,
+            packages,
+            limits,
+            log,
+            player,
+            dialogs,
+        } = execution;
         static RUNS: AtomicU64 = AtomicU64::new(0);
         let run = RunId(RUNS.fetch_add(1, Ordering::Relaxed));
         let refusing = Arc::new(AtomicBool::new(false));
@@ -129,7 +141,7 @@ impl Run {
         let span = tracing::Span::current();
         let worker = crate::worker::Worker::spawn("mira-script", move || {
             let _span = span.entered();
-            let link = Link {
+            let channels = RunChannels {
                 run,
                 player: Rc::new(player),
                 dialogs: Rc::new(dialogs),
@@ -143,7 +155,7 @@ impl Run {
                         &shared,
                         &inbox,
                         log,
-                        link.clone(),
+                        channels.clone(),
                         report,
                         &startup,
                     );
@@ -155,11 +167,11 @@ impl Run {
                     &shared,
                     &inbox,
                     log,
-                    link.clone(),
+                    channels.clone(),
                 )
             }))
             .unwrap_or_else(panicked);
-            (link.player)(ToPlayer::Ended(run));
+            (channels.player)(ToPlayer::Ended(run));
             finish(outcome);
         })?;
         let run = Self {
@@ -211,7 +223,7 @@ fn execute(
     clock: &Arc<Clock>,
     commands: &mpsc::Receiver<Command>,
     log: Log,
-    link: Link,
+    channels: RunChannels,
 ) -> Outcome {
     let modules = match Modules::for_entry(&launch.entry, packages) {
         Ok(modules) => modules,
@@ -249,7 +261,7 @@ fn execute(
         return failed("couldn't start the script runtime".into());
     };
     run(
-        &context, &modules, &entry, &values, limits, clock, commands, log, link,
+        &context, &modules, &entry, &values, limits, clock, commands, log, channels,
     )
 }
 
@@ -263,13 +275,13 @@ fn run(
     clock: &Arc<Clock>,
     commands: &mpsc::Receiver<Command>,
     log: Log,
-    link: Link,
+    channels: RunChannels,
 ) -> Outcome {
     let settled: Settled = Rc::default();
     let started = Instant::now();
     let log = Rc::new(log);
     let setup = context.with(|ctx| {
-        setup(&ctx, entry, inputs, started, log.clone(), link, clock)
+        setup(&ctx, entry, inputs, started, log.clone(), channels, clock)
             .map_err(|error| describe(error, modules))
     });
     let (hooks, start, import) = match setup {
@@ -444,7 +456,7 @@ fn setup<'js>(
     inputs: &str,
     started: Instant,
     log: Rc<Log>,
-    link: Link,
+    channels: RunChannels,
     clock: &Arc<Clock>,
 ) -> Result<
     (
@@ -481,7 +493,7 @@ fn setup<'js>(
         }),
     )
     .catch(ctx)?;
-    let activity = link.activity.clone();
+    let activity = channels.activity.clone();
     host.set(
         "status",
         Function::new(ctx.clone(), move |message: Option<String>| {
@@ -496,20 +508,20 @@ fn setup<'js>(
         }),
     )
     .catch(ctx)?;
-    let calling = link.clone();
+    let calling = channels.clone();
     let call_clock = clock.clone();
-    let asking = link.clone();
-    let dismissing = link.clone();
+    let asking = channels.clone();
+    let dismissing = channels.clone();
     host.set(
         "call",
         Function::new(
             ctx.clone(),
             move |ctx: Ctx<'js>, id: u64, request: String| -> rquickjs::Result<()> {
-                let request: Request = serde_json::from_str(&request).map_err(|error| {
+                let request: ScriptRequest = serde_json::from_str(&request).map_err(|error| {
                     Exception::throw_type(&ctx, &format!("Mira can't send {request}: {error}"))
                 })?;
                 let id = CallId(id);
-                if matches!(request, Request::Follow(super::follow::Request::Stop)) {
+                if matches!(request, ScriptRequest::Follow(super::follow::Request::Stop)) {
                     call_clock.stopping_follow(id);
                 }
                 (calling.player)(ToPlayer::Call(Call {
@@ -526,8 +538,8 @@ fn setup<'js>(
     host.set(
         "cancel",
         Function::new(ctx.clone(), move |id: u64| {
-            (link.player)(ToPlayer::Cancel {
-                run: link.run,
+            (channels.player)(ToPlayer::Cancel {
+                run: channels.run,
                 id: CallId(id),
             })
         }),

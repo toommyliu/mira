@@ -22,12 +22,12 @@ use worker::{Ended, Worker};
 
 use super::{
     OperationError,
-    calls::{self, Call, CallId, Replier, Reply, ToPlayer},
+    calls::{self, Call, CallId, CallResult, Replier, ToPlayer},
     dialog::{self, Dialog, ToDialogs},
     feeds::{Feed, FeedId, Feeds},
     inputs::{self, Supplied, Values},
     limits::Clock,
-    runtime::{Command, Launch, Level, Link, Log, Outcome, finalize},
+    runtime::{Command, Launch, Level, Log, Outcome, RunChannels, finalize},
 };
 use crate::bridge::{self, EXPORTS, Event as LoaderEvent, Loader, UnboundedSubscription};
 use crate::packages::SkuaScripts;
@@ -189,14 +189,14 @@ pub(crate) enum Request {
     },
 }
 
-fn asked(mut request: Json) -> Result<calls::Request, serde_json::Error> {
+fn asked(mut request: Json) -> Result<calls::ScriptRequest, serde_json::Error> {
     if request.get("domain").and_then(Json::as_str) != Some("skua") {
         return serde_json::from_value(request);
     }
     if let Some(fields) = request.as_object_mut() {
         fields.remove("domain");
     }
-    serde_json::from_value(request).map(calls::Request::Skua)
+    serde_json::from_value(request).map(calls::ScriptRequest::Skua)
 }
 
 pub(super) fn serve(
@@ -205,7 +205,7 @@ pub(super) fn serve(
     subscribe: impl FnOnce(Box<dyn Fn(&LoaderEvent) -> bool>) -> UnboundedSubscription,
     feeds: &Feeds,
     request: Request,
-) -> Reply {
+) -> CallResult {
     match request {
         Request::Call { function, args } => {
             let callback = EXPORTS
@@ -259,7 +259,7 @@ pub(super) fn execute(
     clock: &Arc<Clock>,
     commands: &mpsc::Receiver<Command>,
     log: Log,
-    link: Link,
+    channels: RunChannels,
     has_inputs: tokio::sync::oneshot::Sender<bool>,
     startup: &Startup,
 ) -> Outcome {
@@ -269,13 +269,15 @@ pub(super) fn execute(
     );
     let preparing = SETUP.get().is_some_and(|setup| !setup.runtime.ready());
     if preparing {
-        link.activity.send_replace(Some("Setting up .NET…".into()));
+        channels
+            .activity
+            .send_replace(Some("Setting up .NET…".into()));
     }
     let result = compile(&launch.entry, Discovery::Explicit, &|| {
         clock.stop_requested()
     });
     if preparing {
-        link.activity.send_replace(None);
+        channels.activity.send_replace(None);
     }
     let (runner, compiled, files) = match result {
         Ok(compiled) => compiled,
@@ -300,14 +302,14 @@ pub(super) fn execute(
         Ok(options) => options,
         Err(message) => return failed(message),
     };
-    let worker = match worker::attach(runner, link.run, &link.commands, clock, startup) {
+    let worker = match worker::attach(runner, channels.run, &channels.commands, clock, startup) {
         Ok(worker) => worker,
         Err(error) => return error.into_message().map_or(Outcome::Stopped, failed),
     };
     Session {
         files: Some(files),
         worker,
-        link,
+        channels,
         log,
         grace: STOP_GRACE,
     }
@@ -324,7 +326,7 @@ fn options(display: &str, compiled: &Compiled, supplied: &Supplied) -> Result<Va
 struct Session {
     files: Option<Arc<SkuaScripts>>,
     worker: Arc<Worker>,
-    link: Link,
+    channels: RunChannels,
     log: Log,
     grace: Duration,
 }
@@ -341,7 +343,7 @@ impl Session {
     fn abandon(&mut self, since: Instant) {
         if let Some(files) = self.files.take() {
             self.worker
-                .abandon(self.link.run, since + self.grace, files);
+                .abandon(self.channels.run, since + self.grace, files);
         }
     }
 
@@ -353,7 +355,7 @@ impl Session {
         clock: &Clock,
         commands: &mpsc::Receiver<Command>,
     ) -> Outcome {
-        let run = self.link.run;
+        let run = self.channels.run;
         if clock.stop_requested() {
             self.worker.leave(run);
             return Outcome::Stopped;
@@ -417,14 +419,14 @@ impl Session {
     }
 
     fn handle(&self, frame: Inbound) -> Option<Outcome> {
-        let run = self.link.run;
+        let run = self.channels.run;
         match frame {
             Inbound::Call { id, request, .. } => match asked(request) {
-                Ok(request) => (self.link.player)(ToPlayer::Call(Call {
+                Ok(request) => (self.channels.player)(ToPlayer::Call(Call {
                     run,
                     id: CallId(id),
                     request,
-                    reply: Replier::new(CallId(id), self.link.commands.clone()),
+                    reply: Replier::new(CallId(id), self.channels.commands.clone()),
                 })),
                 Err(error) => self.refuse(id, &format!("Mira can't serve that request: {error}")),
             },
@@ -443,18 +445,18 @@ impl Session {
                     }
                 }
                 let id = CallId(id);
-                (self.link.dialogs)(ToDialogs::Open(Dialog::new(
+                (self.channels.dialogs)(ToDialogs::Open(Dialog::new(
                     id,
                     request,
-                    Replier::new(id, self.link.commands.clone()),
+                    Replier::new(id, self.channels.commands.clone()),
                 )));
             }
             Inbound::Cancel { id, .. } => {
-                (self.link.player)(ToPlayer::Cancel {
+                (self.channels.player)(ToPlayer::Cancel {
                     run,
                     id: CallId(id),
                 });
-                (self.link.dialogs)(ToDialogs::Close(CallId(id)));
+                (self.channels.dialogs)(ToDialogs::Close(CallId(id)));
             }
             Inbound::Log { level, text, .. } => {
                 let message = text
@@ -476,8 +478,8 @@ impl Session {
         None
     }
 
-    fn reply(&self, id: CallId, reply: Reply) {
-        let run = self.link.run.0;
+    fn reply(&self, id: CallId, reply: CallResult) {
+        let run = self.channels.run.0;
         let sent = self.worker.send(&match reply {
             Ok(value) => json!({ "type": "reply", "run": run, "id": id.0, "ok": value }),
             Err(error) => {
@@ -492,7 +494,7 @@ impl Session {
     fn refuse(&self, id: u64, message: &str) {
         let _ = self.worker.send(&json!({
             "type": "reply",
-            "run": self.link.run.0,
+            "run": self.channels.run.0,
             "id": id,
             "error": message,
         }));

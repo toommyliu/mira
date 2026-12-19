@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use super::calls::Reply;
+use super::calls::CallResult;
 use crate::{
     bridge::Loader,
     domain::{self, players},
@@ -19,7 +19,7 @@ pub(crate) enum Request {
     Get { username: String },
 }
 
-pub(super) fn serve(loader: &impl Loader, request: Request) -> Reply {
+pub(super) fn serve(loader: &impl Loader, request: Request) -> CallResult {
     if !domain::has_avatar(loader)? {
         return Ok(match request {
             Request::All => json!([]),

@@ -27,7 +27,9 @@ use crate::{
     packages,
     ruffle::{Command, Msg},
     script_inputs,
-    scripting::{Declared, Launch, Level, Limits, Outcome, Run, Supplied, is_skua},
+    scripting::{
+        Declared, Launch, Level, Limits, Outcome, Run, ScriptExecution, Supplied, is_skua,
+    },
 };
 
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -535,22 +537,24 @@ impl RuffleView {
         let sink = self.script_log.read(cx).sink();
         let started = self.span.in_scope(|| {
             Run::start(
-                launch,
-                installed,
-                Limits::default(),
-                Box::new(move |level, message| {
-                    match level {
-                        Level::Debug => tracing::debug!(target: "mira::script", "{message}"),
-                        Level::Info => tracing::info!(target: "mira::script", "{message}"),
-                        Level::Warn => tracing::warn!(target: "mira::script", "{message}"),
-                        Level::Error => tracing::error!(target: "mira::script", "{message}"),
-                    }
-                    sink.push(level, message);
-                }),
-                Box::new(move |message| inbox.post(Msg::Script(message))),
-                Box::new(move |message| {
-                    let _ = asks.try_send(message);
-                }),
+                ScriptExecution {
+                    launch,
+                    packages: installed,
+                    limits: Limits::default(),
+                    log: Box::new(move |level, message| {
+                        match level {
+                            Level::Debug => tracing::debug!(target: "mira::script", "{message}"),
+                            Level::Info => tracing::info!(target: "mira::script", "{message}"),
+                            Level::Warn => tracing::warn!(target: "mira::script", "{message}"),
+                            Level::Error => tracing::error!(target: "mira::script", "{message}"),
+                        }
+                        sink.push(level, message);
+                    }),
+                    player: Box::new(move |message| inbox.post(Msg::Script(message))),
+                    dialogs: Box::new(move |message| {
+                        let _ = asks.try_send(message);
+                    }),
+                },
                 move |outcome| {
                     if let Outcome::Failed { message, stack } = &outcome {
                         tracing::warn!(

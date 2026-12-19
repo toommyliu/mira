@@ -1,6 +1,5 @@
 use std::borrow::Cow;
 use std::time::Duration;
-use std::{cell::RefCell, rc::Rc};
 
 use async_channel::{Receiver, Sender};
 use ruffle_core::backend::navigator::{
@@ -12,54 +11,25 @@ use ruffle_core::loader::Error;
 use ruffle_core::socket::{ConnectionState, SocketAction, SocketHandle};
 use url::{ParseError, Url};
 
+use crate::ruffle::executor::Executor;
 use crate::ruffle::net::{HttpBody, HttpRequest, HttpResponse, Method, Net, SocketEvent};
-use crate::ruffle::{Inbox, Msg, Output};
-
-pub(crate) type Tasks = Rc<RefCell<Vec<async_task::Task<()>>>>;
-
-pub(crate) fn schedule(inbox: &Inbox) -> impl Fn(async_task::Runnable) + Send + Sync + 'static {
-    let inbox = inbox.clone();
-    move |runnable| inbox.post(Msg::Poll(runnable))
-}
-
-pub(crate) fn spawn(
-    inbox: &Inbox,
-    future: impl Future<Output = ()> + 'static,
-) -> async_task::Task<()> {
-    let (runnable, task) = async_task::spawn_local(future, schedule(inbox));
-    runnable.schedule();
-    task
-}
-
-pub(crate) fn spawn_local(
-    inbox: &Inbox,
-    tasks: &Tasks,
-    future: impl Future<Output = ()> + 'static,
-) {
-    let task = spawn(inbox, future);
-    let mut tasks = tasks.borrow_mut();
-    tasks.retain(|task| !task.is_finished());
-    tasks.push(task);
-}
+use crate::ruffle::{Msg, Output};
 
 pub(crate) struct Navigator {
     net: Net,
-    inbox: Inbox,
-    tasks: Tasks,
+    executor: Executor,
     outputs: async_channel::Sender<Output>,
 }
 
 impl Navigator {
     pub(crate) fn new(
         net: Net,
-        inbox: Inbox,
-        tasks: Tasks,
+        executor: Executor,
         outputs: async_channel::Sender<Output>,
     ) -> Navigator {
         Navigator {
             net,
-            inbox,
-            tasks,
+            executor,
             outputs,
         }
     }
@@ -141,7 +111,7 @@ impl NavigatorBackend for Navigator {
     }
 
     fn spawn_future(&mut self, future: OwnedFuture<(), Error>) {
-        spawn_local(&self.inbox, &self.tasks, async move {
+        self.executor.spawn_local(async move {
             if let Err(error) = future.await {
                 tracing::error!(%error, "player task failed");
             }
@@ -161,7 +131,7 @@ impl NavigatorBackend for Navigator {
         receiver: Receiver<Vec<u8>>,
         sender: Sender<SocketAction>,
     ) {
-        let inbox = self.inbox.clone();
+        let inbox = self.executor.inbox.clone();
         self.net
             .connect(host, port, timeout, receiver, move |event| {
                 let action = match event {
