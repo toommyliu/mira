@@ -171,7 +171,7 @@ pub(super) fn jitter() -> Duration {
 #[cfg(test)]
 mod tests {
     use super::{super::jobs::Asked, *};
-    use crate::scripting::Values;
+    use crate::script_inputs::Values;
 
     fn id(name: &str) -> AccountId {
         AccountId::of(name)

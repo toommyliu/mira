@@ -51,7 +51,7 @@ pub(crate) struct Recovery {
     problem: Arc<Problem>,
 }
 
-impl Store {
+impl ScriptInputStore {
     pub(crate) fn recovery_path(&self) -> Option<&Path> {
         self.open_error().map(|_| self.legacy.as_path())
     }
@@ -100,7 +100,7 @@ impl Store {
 
 impl Recovery {
     pub(crate) fn shown(script: &Path, cx: &App) -> Self {
-        let store = cx.global::<Store>();
+        let store = cx.global::<ScriptInputStore>();
         let key = store.key(script);
         let problem = store
             .problem(key.as_deref())
@@ -114,7 +114,7 @@ impl Recovery {
     }
 
     pub(crate) fn run(&self, entry: &Path, cx: &mut App) {
-        let store = cx.global::<Store>();
+        let store = cx.global::<ScriptInputStore>();
         let key = self.key.clone();
         if !store
             .problem(key.as_deref())
@@ -135,7 +135,7 @@ impl Recovery {
         });
         let (legacy, folder) = if key.is_some() {
             (store.legacy.clone(), store.folder.clone())
-        } else if let Some(paths) = Store::begin_retry(cx) {
+        } else if let Some(paths) = ScriptInputStore::begin_retry(cx) {
             paths
         } else {
             return;
@@ -175,7 +175,7 @@ impl Recovery {
                     Reload::Single(file)
                 }
             } else {
-                Reload::All(Box::new(Store::load(legacy, folder, |_, _| {})?))
+                Reload::All(Box::new(ScriptInputStore::load(legacy, folder, |_, _| {})?))
             };
             Ok::<_, Problem>((result, fresh))
         });
@@ -184,7 +184,7 @@ impl Recovery {
         cx.spawn(async move |cx| {
             let result = job.await;
             cx.update(|cx| {
-                let store = cx.global_mut::<Store>();
+                let store = cx.global_mut::<ScriptInputStore>();
                 if !store
                     .problem(key.as_deref())
                     .is_some_and(|p| Arc::ptr_eq(p, &problem))
@@ -197,7 +197,7 @@ impl Recovery {
                     }
                     Ok((Reload::All(mut new), fresh)) => {
                         new.fresh = fresh;
-                        Store::finish_retry(*new, cx);
+                        ScriptInputStore::finish_retry(*new, cx);
                     }
                     Ok((Reload::Adopted(item, result), _)) => {
                         store.damaged.remove(&item.key);
@@ -244,13 +244,13 @@ impl Recovery {
 
 enum Reload {
     Retargeted,
-    All(Box<Store>),
+    All(Box<ScriptInputStore>),
     Single(Option<File>),
     Adopted(Adoption, migration::Adopted),
 }
 
 pub(crate) fn started_fresh(script: &Path, cx: &App) -> bool {
-    let store = cx.global::<Store>();
+    let store = cx.global::<ScriptInputStore>();
     store.key(script).is_some_and(|key| {
         !store.files.contains_key(&key.filename)
             && (store.fresh || store.reset.contains(&key.filename))

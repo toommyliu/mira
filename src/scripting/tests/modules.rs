@@ -1,7 +1,7 @@
 use super::*;
 use crate::scripting::{
-    self, feeds::Request as F, inventory::Request as I, packets::Request as PK,
-    player::Request as P, quests::Request as Q,
+    feeds::Request as F, inventory::Request as I, packets::Request as PK, player::Request as P,
+    quests::Request as Q,
 };
 
 #[test]
@@ -445,7 +445,7 @@ fn vendored_scripts() -> (Folder, Vec<String>) {
     let scripts = files
         .iter()
         .map(|(path, _)| *path)
-        .filter(|path| path.split('/').nth(2) == Some("scripts") && scripting::runnable(path))
+        .filter(|path| path.split('/').nth(2) == Some("scripts") && crate::packages::runnable(path))
         .map(str::to_owned)
         .collect();
     for (path, text) in &files {

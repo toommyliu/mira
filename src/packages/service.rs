@@ -137,7 +137,7 @@ pub(crate) async fn install(
             None => format!("{}-{}", source.owner, source.repo),
         },
         Kind::Skua => {
-            crate::scripting::install_skua_runtime().await?;
+            super::dotnet::install_for_skua().await?;
             skua::FOLDER.to_owned()
         }
     };
@@ -450,7 +450,7 @@ fn has_scripts(dir: &Path) -> bool {
         }
         match item.file_type() {
             Ok(kind) if kind.is_dir() => has_scripts(&item.path()),
-            Ok(_) => crate::scripting::runnable(&name),
+            Ok(_) => super::runnable(&name),
             Err(_) => false,
         }
     })

@@ -25,12 +25,10 @@ use crate::{
     },
     bridge::BridgeError,
     packages,
+    packages::is_skua_script,
     ruffle::{Command, Msg},
-    script_inputs,
-    scripting::{
-        Declared, Launch, Level, Limits, Outcome, Run, ScriptExecution, SkuaDiscovery, Supplied,
-        is_skua,
-    },
+    script_inputs::{self, Declared, Supplied},
+    scripting::{Launch, Level, Limits, Outcome, Run, ScriptExecution, SkuaDiscovery},
 };
 
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -305,7 +303,7 @@ impl RuffleView {
         if !self.ensure_player(cx) {
             return;
         }
-        if is_skua(&entry) {
+        if is_skua_script(&entry) {
             self.script.forget_reads();
             self.script.declares = None;
         }
@@ -373,7 +371,7 @@ impl RuffleView {
     }
 
     fn check_inputs(&mut self, entry: PathBuf, purpose: Purpose, cx: &mut Context<Self>) {
-        let options = is_skua(&entry);
+        let options = is_skua_script(&entry);
         self.read_inputs(
             entry,
             SkuaDiscovery::Automatic,
@@ -417,7 +415,7 @@ impl RuffleView {
             return;
         }
         let issued = self.script.next_read();
-        let preview = discovery == SkuaDiscovery::Automatic && is_skua(&entry);
+        let preview = discovery == SkuaDiscovery::Automatic && is_skua_script(&entry);
         let read =
             inputs_form::read_for_tab(entry.clone(), self.session.exit.clone(), discovery, cx);
         let task = cx.spawn(async move |this, cx| {
@@ -708,7 +706,7 @@ impl RuffleView {
     pub(super) fn queue_script(
         &mut self,
         script: PathBuf,
-        values: crate::scripting::Values,
+        values: crate::script_inputs::Values,
         replace: bool,
         cx: &mut Context<Self>,
     ) {
@@ -833,13 +831,14 @@ mod tests {
         },
         automation::watchdog::Trigger,
         domain::player::Identity,
-        scripting::{self, Values},
+        script_inputs::Values,
+        scripting,
     };
 
     #[test]
     fn a_script_with_an_error_or_unset_inputs_is_not_ready_to_run() {
         let read = |source: &str| -> Read {
-            scripting::extract("hunt.ts", Path::new("hunt.ts"), source).map_err(|error| {
+            script_inputs::extract("hunt.ts", Path::new("hunt.ts"), source).map_err(|error| {
                 inputs_form::InputError::Script("This script has an error", error.into_message())
             })
         };
@@ -923,7 +922,7 @@ mod tests {
         let stale = script.next_read();
         let issued = script.next_read();
         let farm = Path::new("farm.ts");
-        let definition = scripting::extract("farm.ts", farm, KILLS).unwrap();
+        let definition = script_inputs::extract("farm.ts", farm, KILLS).unwrap();
         script.read(farm, declares(definition.inputs), issued);
         assert!(script.has_inputs(), "inputs added to the file show up");
         script.read(Path::new("farm.ts"), declares(Ok(None)), stale);
@@ -1215,12 +1214,10 @@ export default function* () {
         std::fs::create_dir_all(&scripts).unwrap();
         let resources = std::env::current_dir().unwrap().join("target/Resources");
         scripting::init_skua_runner(
-            Some(resources),
+            crate::packages::dotnet::init(&resources, folder.join("private"), Default::default()),
             folder.to_owned(),
             folder.join("packages"),
             folder.join("cache"),
-            folder.join("private"),
-            Default::default(),
         );
         scripts
     }

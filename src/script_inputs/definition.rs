@@ -292,7 +292,7 @@ impl ExtractError {
     }
 }
 
-pub(super) fn prepare(
+pub(crate) fn prepare(
     display: &str,
     path: &Path,
     text: &str,
@@ -307,7 +307,7 @@ pub(super) fn prepare(
     resolve(display, &definition, supplied)
 }
 
-pub(super) fn resolve(
+pub(crate) fn resolve(
     display: &str,
     definition: &Definition,
     supplied: &Supplied,
@@ -488,7 +488,7 @@ fn declared_meta(program: &Program) -> Result<Meta, Error> {
     Ok(meta)
 }
 
-pub(super) fn position(text: &str, offset: usize) -> (usize, usize) {
+pub(crate) fn position(text: &str, offset: usize) -> (usize, usize) {
     let before = &text[..offset.min(text.len())];
     let row = before.matches('\n').count() + 1;
     let column = before

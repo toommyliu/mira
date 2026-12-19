@@ -1,5 +1,6 @@
 mod archive;
 mod bundled;
+pub(crate) mod dotnet;
 #[cfg(test)]
 pub(crate) mod fake;
 pub(crate) mod github;
@@ -10,7 +11,7 @@ mod state;
 mod store;
 mod token;
 
-use std::fmt;
+use std::{fmt, path::Path};
 
 use serde::{Deserialize, Serialize};
 
@@ -22,10 +23,23 @@ pub(crate) use skua::{
     DESCRIPTION as SKUA_DESCRIPTION, FOLDER as SKUA_FOLDER, NAME as SKUA_NAME, is as is_skua,
     listed as skua_listed,
 };
-pub(crate) use state::{Activity, BUSY, Changed, Status, init, packages, start};
+pub(crate) use state::{Activity, BUSY, Changed, PackageHooks, Status, init, packages, start};
 #[cfg(test)]
 pub(crate) use state::{init_against, skua_tests::Fixture as SkuaFixture};
 pub(crate) use store::{Edits, Receipt, SkuaScripts};
+
+pub(crate) const SCRIPT_EXTENSIONS: [&str; 4] = ["ts", "mts", "js", "mjs"];
+
+pub(crate) fn runnable(name: &str) -> bool {
+    let Some((stem, extension)) = name.rsplit_once('.') else {
+        return false;
+    };
+    SCRIPT_EXTENSIONS.contains(&extension) && !stem.ends_with(".d")
+}
+
+pub(crate) fn is_skua_script(path: &Path) -> bool {
+    path.extension().is_some_and(|extension| extension == "cs")
+}
 
 pub(crate) const RECEIPT: &str = ".mira-install.json";
 

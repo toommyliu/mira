@@ -37,7 +37,7 @@ pub(crate) fn listed(root: &Path) -> io::Result<Vec<Listed>> {
             let name = known(raw.name)?;
             let path = PackagePath::parse(&raw.path)?;
             let file = root.join(path.as_str());
-            if !(crate::scripting::is_skua(&file) && file.is_file()) {
+            if !(super::is_skua_script(&file) && file.is_file()) {
                 return None;
             }
             let mut tags: Vec<String> = Vec::new();

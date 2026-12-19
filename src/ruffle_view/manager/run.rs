@@ -23,8 +23,8 @@ use crate::{
         AccountId,
         setups::{Assignment, Setup, SetupId},
     },
-    schedules, script_inputs,
-    scripting::Definition,
+    schedules,
+    script_inputs::{self, Definition},
 };
 
 pub(crate) type Reached = Shared<Task<bool>>;
@@ -234,7 +234,7 @@ impl Runs {
             .flat_map(|run| run.members.values())
             .filter(|member| matches!(member.receipt.progress(), Progress::Finished(_)))
             .map(|member| &member.assignment.script)
-            .filter(|path| !crate::scripting::is_skua(path))
+            .filter(|path| !crate::packages::is_skua_script(path))
             .collect();
         for script in scripts {
             let path = script.clone();
@@ -285,7 +285,7 @@ impl Runs {
         current: &HashMap<Assignment, Inputs>,
     ) -> &'a mut Self {
         if cx.default_global::<Self>().inputs.is_none() {
-            let watch = cx.observe_global::<script_inputs::Store>(|cx| {
+            let watch = cx.observe_global::<script_inputs::ScriptInputStore>(|cx| {
                 let mut changed = Vec::new();
                 for (id, run) in &cx.global::<Self>().started {
                     for (assignment, inputs) in &run.inputs {
@@ -639,7 +639,7 @@ mod tests {
         };
         cx.update(|cx| {
             script_inputs::init(dir.join("inputs.json"), cx);
-            let declared = crate::scripting::extract("daily.ts", &path, &source(5)).unwrap();
+            let declared = crate::script_inputs::extract("daily.ts", &path, &source(5)).unwrap();
             let definition = declared.inputs.unwrap().unwrap();
             let values = definition
                 .resolve(&script_inputs::values(&path, cx).unwrap())
@@ -668,7 +668,7 @@ mod tests {
         // Scripts already loaded a newer definition while the focus refresh was pending.
         cx.update(|cx| {
             Runs::refresh_finished(cx);
-            let newer = crate::scripting::extract("daily.ts", &path, &source(7)).unwrap();
+            let newer = crate::script_inputs::extract("daily.ts", &path, &source(7)).unwrap();
             Runs::refresh_script(&path, &Ok(newer), cx);
         });
         cx.run_until_parked();

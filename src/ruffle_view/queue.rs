@@ -5,7 +5,7 @@ use std::{
 };
 
 use super::ScriptPhase;
-use crate::scripting::{Outcome, Values};
+use crate::{script_inputs::Values, scripting::Outcome};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) struct EntryId(u64);

@@ -84,7 +84,7 @@ impl ScheduleForm {
     pub(super) fn next_reset(&self, hours: Hours, cx: &App) -> Option<String> {
         let days = Days::of(self.days).filter(|_| self.kind == Kind::Reset)?;
         if cx
-            .global::<crate::script_inputs::Store>()
+            .global::<crate::script_inputs::ScriptInputStore>()
             .open_error()
             .is_some()
         {

@@ -723,6 +723,7 @@ mod tests {
                 scratch.join("packages"),
                 scratch.join("skua"),
                 scratch.join("token"),
+                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             cx.new(|cx| {

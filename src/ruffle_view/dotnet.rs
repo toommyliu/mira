@@ -16,7 +16,7 @@ use mira_ui::{
 };
 use tokio::sync::watch;
 
-use crate::scripting::{self, RuntimeState};
+use crate::packages::dotnet::{self, RuntimeState};
 
 const CHECK_DELAY: Duration = Duration::from_millis(150);
 const FAILED: &str = "Couldn’t set up .NET for C# scripts";
@@ -26,7 +26,7 @@ struct Runtime(Entity<Setup>);
 impl Global for Runtime {}
 
 pub(super) fn init(cx: &mut App) {
-    if let Some(progress) = scripting::skua_runtime_progress() {
+    if let Some(progress) = dotnet::progress() {
         let setup = cx.new(|cx| Setup::watch(progress, cx));
         cx.set_global(Runtime(setup));
     }
@@ -131,7 +131,7 @@ impl Setup {
         self.retry_until = Some(cx.background_executor().now() + CHECK_DELAY);
         cx.notify();
         cx.background_spawn(async {
-            scripting::retry_skua_runtime();
+            dotnet::retry();
         })
         .detach();
     }

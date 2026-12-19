@@ -23,23 +23,14 @@ use rquickjs::{
     module::Declared,
 };
 
-use super::inputs::position;
-use crate::packages::{Manifest, ManifestError};
+use crate::packages::{Manifest, ManifestError, SCRIPT_EXTENSIONS};
+use crate::script_inputs::position;
 
 include!(concat!(env!("OUT_DIR"), "/runtime_assets.rs"));
 
 pub(super) const INTERNAL: &str = "internal:/";
 pub(super) const PRELUDE: &str = "internal:/mira/prelude.js";
 pub(super) const BOOTSTRAP: &str = "internal:/mira/bootstrap.js";
-
-pub(crate) const SCRIPT_EXTENSIONS: [&str; 4] = ["ts", "mts", "js", "mjs"];
-
-pub(crate) fn runnable(name: &str) -> bool {
-    let Some((stem, extension)) = name.rsplit_once('.') else {
-        return false;
-    };
-    SCRIPT_EXTENSIONS.contains(&extension) && !stem.ends_with(".d")
-}
 
 fn asset(path: &str) -> Option<&'static str> {
     ASSETS

@@ -514,11 +514,12 @@ mod tests {
         let (form, daily, stack) = cx.update(|cx| {
             mira_ui::init(cx);
             script_inputs::init(folder.join("script-inputs.json"), cx);
-            let read =
-                Ok(
-                    scripting::extract("farm.ts", &path, include_str!("../../../examples/farm.ts"))
-                        .unwrap(),
-                );
+            let read = Ok(script_inputs::extract(
+                "farm.ts",
+                &path,
+                include_str!("../../../examples/farm.ts"),
+            )
+            .unwrap());
             let form = cx.new(|cx| InputsForm::saved(ScriptFile::new(&path, None), read, None, cx));
             let mut values = form.read(cx).edited().unwrap();
             script_inputs::edit(&path, cx, |i| {

@@ -67,7 +67,8 @@ use crate::{
     },
     domain::rooms::{PrivateRoom, Rooms},
     packages::{self, Manifest, ManifestError, Origin, Status},
-    scripting::{self, Declared, Launch, Limit, Outcome, SkuaDiscovery, Supplied, Values},
+    script_inputs::{self, Declared, Supplied, Values},
+    scripting::{self, Launch, Limit, Outcome, SkuaDiscovery},
     settings::{self, CollapsedSources},
     shortcuts,
 };
@@ -458,9 +459,9 @@ fn visit(root: &Path, dir: &Path, entries: &mut Vec<Entry>) -> io::Result<()> {
             if let Err(error) = visit(root, &path, entries) {
                 tracing::warn!(%error, path = %path.display(), "couldn't read a script folder");
             }
-        } else if scripting::runnable(name) || scripting::is_skua(&path) {
+        } else if packages::runnable(name) || packages::is_skua_script(&path) {
             let text = fs::read_to_string(&path).ok();
-            let skua = scripting::is_skua(&path);
+            let skua = packages::is_skua_script(&path);
             if skua
                 && !text
                     .as_deref()
@@ -475,7 +476,7 @@ fn visit(root: &Path, dir: &Path, entries: &mut Vec<Entry>) -> io::Result<()> {
                 .map(|folder| folder.display().to_string().into());
             let meta = text
                 .filter(|_| !skua)
-                .and_then(|text| scripting::read_meta(&path, &text))
+                .and_then(|text| script_inputs::read_meta(&path, &text))
                 .unwrap_or_default();
             entries.push(Entry::new(
                 path,
@@ -969,7 +970,7 @@ impl ScriptsWindow {
                 }
             }),
             cx.observe_global::<script_names::Names>(|_, cx| cx.notify()),
-            cx.observe_global::<crate::script_inputs::Store>(|_, cx| cx.notify()),
+            cx.observe_global::<crate::script_inputs::ScriptInputStore>(|_, cx| cx.notify()),
         ];
         let mut scripts = Self {
             client,
@@ -1382,7 +1383,7 @@ impl ScriptsWindow {
             }),
             Page::CoreBots | Page::Log => None,
         };
-        script.is_some_and(|script| scripting::is_skua(&script))
+        script.is_some_and(|script| packages::is_skua_script(&script))
     }
 
     fn run_selected(&mut self, cx: &mut Context<Self>) {
@@ -2112,7 +2113,7 @@ impl ScriptsWindow {
         let end = self.visible.end.min(rows.len());
         let start = self.visible.start.min(end);
         for path in script_paths(&rows[start..end]) {
-            if !scripting::is_skua(path) {
+            if !packages::is_skua_script(path) {
                 self.load_form(Load::Ahead(path), cx);
             }
         }
@@ -2142,7 +2143,7 @@ impl ScriptsWindow {
     fn load_form(&mut self, load: Load<'_>, cx: &mut Context<Self>) {
         if let Load::Queued(entry) = load
             && (!entry.waiting() || entry.frozen)
-            && scripting::is_skua(&entry.script)
+            && packages::is_skua_script(&entry.script)
         {
             self.forms.remove(&FormKey::Entry(entry.id));
             return;
@@ -2168,7 +2169,7 @@ impl ScriptsWindow {
         if current || self.loading.contains_key(&key) {
             return;
         }
-        if scripting::is_skua(path) {
+        if packages::is_skua_script(path) {
             if let Some(options) = self.skua_options.get(path) {
                 let unfinished = matches!(options.described, scripting::SkuaDescribed::Inputs(_))
                     .then(|| self.unfinished.remove(&key))
@@ -2339,7 +2340,7 @@ impl ScriptsWindow {
     }
 
     fn detail_entry(&mut self, source: &Option<PathBuf>, searching: bool, target: Entry) -> Entry {
-        let loaded = scripting::is_skua(&target.path)
+        let loaded = packages::is_skua_script(&target.path)
             || self
                 .forms
                 .contains_key(&FormKey::Script(target.path.clone()));
@@ -2423,7 +2424,7 @@ impl ScriptsWindow {
                 this.edit_queue(cx, |queue| queue.set_values(id, values));
             }));
             if queued.is_some_and(|entry| {
-                entry.waiting() && !entry.frozen && !scripting::is_skua(&entry.script)
+                entry.waiting() && !entry.frozen && !packages::is_skua_script(&entry.script)
             }) && inputs.read(cx).definition().is_some()
             {
                 let values = inputs.read(cx).edited();
@@ -2460,7 +2461,7 @@ impl ScriptsWindow {
         }
         let values = match self.inputs_form(&key) {
             Some(form) => form.read(cx).current_values(cx)?,
-            None if scripting::is_skua(&entry.path) => {
+            None if packages::is_skua_script(&entry.path) => {
                 crate::script_inputs::values(&entry.path, cx).ok()?
             }
             None => return None,
@@ -2474,7 +2475,7 @@ impl ScriptsWindow {
         }
         match self.inputs_form(key) {
             Some(form) => form.read(cx).ready_values(cx).is_some(),
-            None => scripting::is_skua(script) && saved,
+            None => packages::is_skua_script(script) && saved,
         }
     }
 
@@ -2631,7 +2632,7 @@ impl ScriptsWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
-        let skua = scripting::is_skua(script);
+        let skua = packages::is_skua_script(script);
         let button = self.retry_button.take().filter(|(target, _)| target == key);
         let form = self.inputs_form(key);
         let mut body = form.map_or_else(Vec::new, |form| inputs_form::elements(form, theme, cx));
@@ -2823,7 +2824,7 @@ impl ScriptsWindow {
             .aria_value(value)
             .into_any_element()
         };
-        let skua = scripting::is_skua(&queued.script);
+        let skua = packages::is_skua_script(&queued.script);
         let captured = |values: &Values| {
             let definition = form.and_then(InputsForm::definition);
             if values.is_empty() {
@@ -2925,7 +2926,7 @@ impl ScriptsWindow {
                     queue::State::Waiting => match form {
                         Some(form)
                             if matches!(form.state, FormState::Broken { .. })
-                                && scripting::is_skua(&queued.script) =>
+                                && packages::is_skua_script(&queued.script) =>
                         {
                             Some("Options unavailable".into())
                         }
@@ -4027,8 +4028,7 @@ mod tests {
     use super::*;
     use crate::{
         ruffle_view::script_form::Draft,
-        script_inputs,
-        scripting::{Definition, Kind},
+        script_inputs::{Definition, Kind},
     };
 
     fn form_of(
@@ -4431,6 +4431,7 @@ mod tests {
                 temp.join("packages"),
                 temp.join("skua"),
                 temp.join("github-token"),
+                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             crate::packages::packages(cx).update(cx, |packages, _| {
@@ -4667,13 +4668,14 @@ mod tests {
         getrandom::getrandom(&mut random).unwrap();
         let temp =
             std::env::temp_dir().join(format!("mira-skua-inputs-{:x}", u64::from_ne_bytes(random)));
-        let field = |key: &str, group: Option<&str>, label: &str, kind: Kind| scripting::Field {
-            key: key.into(),
-            group: group.map(Into::into),
-            label: label.into(),
-            description: None,
-            kind,
-        };
+        let field =
+            |key: &str, group: Option<&str>, label: &str, kind: Kind| script_inputs::Field {
+                key: key.into(),
+                group: group.map(Into::into),
+                label: label.into(),
+                description: None,
+                kind,
+            };
         let definition = Definition::new(vec![
             field(
                 "BoostReward",
@@ -4732,6 +4734,7 @@ mod tests {
                     temp.join("packages"),
                     temp.join("skua"),
                     temp.join("github-token"),
+                    crate::script_inputs::PACKAGE_HOOKS,
                     cx,
                 );
                 let script = temp.join("skua/Scripts/Dailies/FreeDailyBoost.cs");
@@ -4835,6 +4838,7 @@ mod tests {
                 temp.join("packages"),
                 temp.join("skua"),
                 temp.join("github-token"),
+                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             let scripts = cx.new(|cx| {
@@ -4936,6 +4940,7 @@ mod tests {
                 temp.join("packages"),
                 temp.join("skua"),
                 temp.join("github-token"),
+                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -5340,7 +5345,7 @@ export default function* () {}"#,
 
     fn skua_field(path: &Path, name: &str, kind: Kind) -> Arc<SkuaOptions> {
         let described =
-            scripting::SkuaDescribed::Inputs(Some(Definition::new(vec![scripting::Field {
+            scripting::SkuaDescribed::Inputs(Some(Definition::new(vec![script_inputs::Field {
                 key: name.into(),
                 group: None,
                 label: name.into(),
@@ -6192,6 +6197,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
                     temp.join("packages"),
                     temp.join("skua"),
                     temp.join("github-token"),
+                    crate::script_inputs::PACKAGE_HOOKS,
                     cx,
                 );
                 crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -6268,6 +6274,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
                 temp.join("packages"),
                 temp.join("skua"),
                 temp.join("github-token"),
+                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -6398,6 +6405,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
                 temp.join("packages"),
                 temp.join("skua"),
                 temp.join("github-token"),
+                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -6471,6 +6479,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
                 temp.join("packages"),
                 temp.join("skua"),
                 temp.join("github-token"),
+                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -6539,6 +6548,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
                 temp.join("packages"),
                 temp.join("skua"),
                 temp.join("github-token"),
+                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -6607,6 +6617,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
                 temp.join("packages"),
                 temp.join("skua"),
                 temp.join("github-token"),
+                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -6699,7 +6710,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
 
     #[gpui::test]
     fn dotnet_retry_resumes_automatic_skua_options(cx: &mut gpui::TestAppContext) {
-        use crate::{ruffle_view::dotnet::test_runtime, scripting::RuntimeState};
+        use crate::{packages::dotnet::RuntimeState, ruffle_view::dotnet::test_runtime};
         let progress = cx.update(|cx| test_runtime(RuntimeState::Failed("Offline".into()), cx));
         let (temp, _, scripts, cx) = skua_fixture(cx, "{}");
         assert!(enabled("Retry", cx));
@@ -6783,7 +6794,10 @@ Cells visited: Enter, r1, r2, r3, r4.";
         )
         .unwrap();
         let folder = temp.join("inputs.d");
-        drop(script_inputs::Store::open(legacy, folder.clone()));
+        drop(script_inputs::ScriptInputStore::open(
+            legacy,
+            folder.clone(),
+        ));
         let file = fs::read_dir(folder)
             .unwrap()
             .next()
@@ -7442,12 +7456,14 @@ fi"#,
         };
         let temp = PathBuf::from(temp);
         scripting::init_skua_runner(
-            Some(temp.join("Resources")),
+            crate::packages::dotnet::init(
+                &temp.join("Resources"),
+                temp.join("private"),
+                Default::default(),
+            ),
             temp.join("skua"),
             temp.join("packages"),
             temp.join("cache"),
-            temp.join("private"),
-            Default::default(),
         );
         Some(temp)
     }
@@ -7725,6 +7741,7 @@ fi"#,
                 temp.join("packages"),
                 temp.join("skua"),
                 temp.join("github-token"),
+                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             script_inputs::init(temp.join("inputs.json"), cx);
@@ -7973,6 +7990,7 @@ fi"#,
                 temp.join("packages"),
                 temp.join("skua"),
                 temp.join("github-token"),
+                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -8071,6 +8089,7 @@ fi"#,
                 temp.join("packages"),
                 temp.join("skua"),
                 temp.join("github-token"),
+                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -8158,6 +8177,7 @@ fi"#,
                 temp.join("packages"),
                 temp.join("skua"),
                 temp.join("github-token"),
+                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -8290,6 +8310,7 @@ fi"#,
                 temp.join("packages"),
                 temp.join("skua"),
                 temp.join("github-token"),
+                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -8401,6 +8422,7 @@ fi"#,
                 temp.join("packages"),
                 temp.join("skua"),
                 temp.join("github-token"),
+                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -8466,6 +8488,7 @@ fi"#,
                 temp.join("packages"),
                 temp.join("skua"),
                 temp.join("github-token"),
+                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             crate::script_inputs::init(temp.join("inputs.json"), cx);
@@ -8516,6 +8539,7 @@ fi"#,
                 temp.join("packages"),
                 temp.join("skua"),
                 temp.join("github-token"),
+                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             crate::script_inputs::init(temp.join("inputs.json"), cx);
