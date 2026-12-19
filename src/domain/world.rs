@@ -469,15 +469,13 @@ pub(crate) async fn track_location(
 }
 
 pub(crate) fn area_id(loader: &impl Loader) -> Result<f64, BridgeError> {
-    Ok(bridge::flash::get_game_object(loader, "world.curRoom")?
-        .and_then(|json| serde_json::from_str::<f64>(&json).ok())
-        .unwrap_or(0.0))
+    bridge::world::get_area_id(loader)
 }
 
 pub(crate) fn room_number(loader: &impl Loader) -> Result<Option<u32>, BridgeError> {
-    let area = bridge::flash::get_game_object(loader, "world.strAreaName")?
-        .and_then(|json| serde_json::from_str::<String>(&json).ok());
-    Ok(area.as_deref().and_then(room_in))
+    Ok(bridge::world::get_area_name(loader)?
+        .as_deref()
+        .and_then(room_in))
 }
 
 fn room_in(area: &str) -> Option<u32> {
@@ -992,15 +990,10 @@ mod tests {
                         })
                         .collect(),
                 ),
-                "flash.getGameObject" => match &args[0] {
-                    Value::String(path) if path == "world.strAreaName" => scene
-                        .area
-                        .map_or(Value::Null, |area| Value::String(json!(area).to_string())),
-                    Value::String(path) if path == "world.curRoom" => scene
-                        .room
-                        .map_or(Value::Null, |room| Value::String(room.to_string())),
-                    other => panic!("unexpected path {other:?}"),
-                },
+                "world.getAreaName" => scene
+                    .area
+                    .map_or(Value::Null, |area| Value::String(area.into())),
+                "world.getAreaId" => Value::Number(scene.room.unwrap_or_default()),
                 "world.requestMonsterDrops" => {
                     let [Value::Number(id)] = args else {
                         panic!("requestMonsterDrops needs an id: {args:?}");

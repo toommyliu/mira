@@ -14,12 +14,18 @@ package mira {
 
 		public function Main() {
 			ExternalInterface.addCallback("setWorld", function(world:Object):void {
-				Game = {world:world};
+				if (world) {
+					var avatar:Object = world.myAvatar || {};
+					avatar.dataLeaf ||= {};
+					avatar.objData ||= {};
+					world.myAvatar = avatar;
+				}
+				Game = {world:world, sfc:{isConnected:true}};
 			});
 			ExternalInterface.addCallback("setRestState", function(state:int):void {
-				var world:Object = {myAvatar:{dataLeaf:{intState:state}}, rests:0};
+				var world:Object = {myAvatar:{dataLeaf:{intState:state}, objData:{}}, rests:0};
 				world.rest = function():void { world.rests++; };
-				Game = {world:world};
+				Game = {world:world, sfc:{isConnected:true}};
 			});
 			ExternalInterface.addCallback("restCount", function():int { return Game.world.rests; });
 			ExternalInterface.addCallback("player.rest", Player.rest);

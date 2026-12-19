@@ -185,11 +185,11 @@ mod tests {
                     };
                     Value::Undefined
                 }
-                "flash.getGameObject" => Value::String(r#""battleon-1""#.into()),
+                "world.getAreaName" => Value::String("battleon-1".into()),
                 "flash.getGameObjectS" => Value::String(r#""Alice""#.into()),
                 "player.getMap" => Value::String("battleon".into()),
-                "player.getHp" => Value::Number(100.0),
-                "player.getState" => Value::Number(1.0),
+                "player.isAlive" => Value::Bool(true),
+                "player.getAvatarState" => Value::Number(1.0),
                 "world.isActionAvailable" => Value::Bool(true),
                 "flash.callGameFunction" => {
                     let snapshot = client.return_info.clone();

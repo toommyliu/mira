@@ -110,8 +110,15 @@ pub(super) fn from_rows(value: Value) -> Vec<Aura> {
     rows(value, aura_from)
 }
 
-pub(crate) fn find(auras: Vec<Aura>, name: &str) -> Option<Aura> {
-    auras.into_iter().find(|aura| aura.is_named(name))
+pub(crate) fn named(loader: &impl Loader, name: &str) -> Result<Option<Aura>, BridgeError> {
+    Ok(aura_from(bridge::player::get_aura(
+        loader,
+        &name.to_lowercase(),
+    )?))
+}
+
+pub(crate) fn has(loader: &impl Loader, name: &str) -> Result<bool, BridgeError> {
+    bridge::player::has_aura(loader, &name.to_lowercase())
 }
 
 pub(crate) fn has_any(auras: &[Aura], names: &[&str]) -> bool {
@@ -202,9 +209,6 @@ mod tests {
         assert!(has_any(&auras, &["Negative Charge?", "positive charge"]));
         assert!(!has_any(&auras, &["Positive Charge?"]));
         assert!(!has_any(&auras, &[" Positive Charge "]));
-        assert_eq!(
-            find(auras, "POSITIVE CHARGE").map(|aura| aura.name),
-            Some("Positive Charge".into())
-        );
+        assert!(auras[0].is_named("POSITIVE CHARGE"));
     }
 }

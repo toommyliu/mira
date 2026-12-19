@@ -101,6 +101,19 @@ public class World
     }
 
     [BridgeExport]
+    public static function getAreaId():Number
+    {
+      var id:* = Player.hasAvatar() ? Main.Game.world.curRoom : null;
+      return id is Number && isFinite(id) ? id : 0;
+    }
+
+    [BridgeExport]
+    public static function getAreaName():String
+    {
+      return Player.hasAvatar() ? Main.Game.world.strAreaName as String : null;
+    }
+
+    [BridgeExport]
     public static function getLocation():Object
     {
       var at:Object = location();
@@ -249,7 +262,7 @@ public class World
       var game:Object = Main.Game;
       var monsters:Array = [];
       var wanted:String = cell == null ? null : cell.toLowerCase();
-      if (!game || !game.world || !game.world.monsters)
+      if (!Player.hasAvatar() || !game.world.monsters)
       {
         return monsters;
       }
@@ -273,7 +286,7 @@ public class World
     {
       var game:Object = Main.Game;
       var monsters:Array = [];
-      if (!game || !game.world || !game.world.monsters)
+      if (!Player.hasAvatar() || !game.world.monsters)
       {
         return monsters;
       }

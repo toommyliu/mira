@@ -52,7 +52,11 @@ package mira.game {
     [BridgeExport]
     public static function getItems():Array {
       var rows:Array = [];
-      for each (var item:Object in Main.Game.world.myAvatar.items) {
+      var me:Object = Player.avatar();
+      if (!me) {
+        return rows;
+      }
+      for each (var item:Object in me.items) {
         rows.push(row(item));
       }
 
@@ -86,20 +90,44 @@ package mira.game {
     }
 
     [BridgeExport]
+    public static function getQuantity(selector:Object):int {
+      return ItemLookup.rawQuantity(Player.hasAvatar() ? find(selector) : null);
+    }
+
+    [BridgeExport]
     public static function getItem(selector:Object):Object {
-      var item:Object = find(selector);
+      var item:Object = Player.hasAvatar() ? find(selector) : null;
       return item ? row(item) : null;
     }
 
     [BridgeExport]
-    public static function getSlots():int {
+    public static function isEquipped(selector:Object):Boolean {
+      var item:Object = Player.hasAvatar() ? find(selector) : null;
+      return ItemLookup.validItem(item) && item.bEquip == 1;
+    }
+
+    internal static function getSlots():int {
       return Main.Game.world.myAvatar.objData.iBagSlots;
     }
 
-    [BridgeExport]
-    public static function getUsedSlots(pool:String):int {
+    internal static function getUsedSlots(pool:String):int {
       var items:Array = Main.Game.world.myAvatar.items;
       return pool == "misc" ? categories().countMisc(items) : categories().countBag(items);
+    }
+
+    [BridgeExport("getSlots")]
+    public static function slots():int {
+      return Player.hasAvatar() ? getSlots() : 0;
+    }
+
+    [BridgeExport("getUsedSlots")]
+    public static function usedSlots(pool:String):int {
+      return Player.hasAvatar() ? getUsedSlots(pool) : 0;
+    }
+
+    [BridgeExport]
+    public static function getAvailableSlots(pool:String):int {
+      return Player.hasAvatar() ? Math.max(0, getSlots() - getUsedSlots(pool)) : 0;
     }
 
     private static function isUsable(item:Object):Boolean {

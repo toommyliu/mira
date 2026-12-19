@@ -333,9 +333,8 @@ mod tests {
                 "flash.getGameObjectS" => LoaderValue::from(format!("\"{username}\"")),
                 "auth.isLoggedIn" | "player.hasAvatar" => LoaderValue::Bool(true),
                 "player.getCell" => LoaderValue::String("r1".into()),
-                "player.getHp" => LoaderValue::Number(100.0),
+                "player.isAlive" => LoaderValue::Bool(true),
                 "player.getUserId" => LoaderValue::Number(1.0),
-                "player.getState" => LoaderValue::Number(1.0),
                 "world.getMonsters" => row(json!([
                     { "monMapId": 7, "name": "Boss", "cell": "r1", "hp": 100, "state": 1 },
                 ])),
@@ -413,8 +412,8 @@ mod tests {
         assert!(turn(1, None).now_or_never().is_none());
         assert_eq!(first.count("combat.castConsumableOnMonster"), 0);
         assert_eq!(second.count("combat.castConsumableOnMonster"), 1);
-        assert_eq!(first.total_calls(), 3 + 5);
-        assert_eq!(second.total_calls(), 3 + 5 + 3);
+        assert_eq!(first.total_calls(), 3 + 3);
+        assert_eq!(second.total_calls(), 3 + 3 + 3);
         let _ = std::fs::remove_dir_all(folder);
     }
 

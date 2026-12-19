@@ -97,47 +97,6 @@ pub(crate) enum Request {
     },
 }
 
-impl Request {
-    fn without_avatar(&self) -> serde_json::Value {
-        match self {
-            Request::Hp
-            | Request::MaxHp
-            | Request::Mp
-            | Request::MaxMp
-            | Request::Level
-            | Request::Gold
-            | Request::Acs
-            | Request::UserId
-            | Request::CharId
-            | Request::FactionRank { .. }
-            | Request::FactionRep { .. } => json!(0),
-            Request::Map
-            | Request::Cell
-            | Request::Pad
-            | Request::State
-            | Request::Position
-            | Request::ClassName
-            | Request::Faction { .. }
-            | Request::Aura { .. } => serde_json::Value::Null,
-            Request::WaitForCombatExit { .. } => json!(true),
-            Request::Factions | Request::Outfits | Request::Auras => json!([]),
-            Request::Ready
-            | Request::Alive
-            | Request::Member
-            | Request::Afk
-            | Request::HasBoost { .. }
-            | Request::HasAura { .. }
-            | Request::JoinMap { .. }
-            | Request::JumpToCell { .. }
-            | Request::GoToPlayer { .. }
-            | Request::WalkTo { .. }
-            | Request::Rest { .. }
-            | Request::EquipOutfit { .. }
-            | Request::WearOutfit { .. } => json!(false),
-        }
-    }
-}
-
 fn here(loader: &impl Loader) -> Result<Here, BridgeError> {
     Ok(Here {
         server: auth::current_server(loader)?.unwrap_or_default(),
@@ -226,7 +185,6 @@ pub(super) async fn serve(
             json!(player::get_faction_rank(loader, query.selector())?)
         }
         Request::FactionRep { query } => json!(player::get_faction_rep(loader, query.selector())?),
-        request if !domain::has_avatar(loader)? => request.without_avatar(),
         Request::Map => json!(player::get_map(loader)?),
         Request::Cell => json!(player::get_cell(loader)?),
         Request::Pad => json!(player::get_pad(loader)?),
@@ -250,8 +208,8 @@ pub(super) async fn serve(
         Request::HasBoost { kind } => json!(domain::player::has_boost(loader, kind)?),
         Request::Outfits => json!(domain::player::outfit_names(loader)?),
         Request::Auras => json!(auras::player(loader)?),
-        Request::Aura { name } => json!(auras::find(auras::player(loader)?, &name)),
-        Request::HasAura { name } => json!(auras::has_any(&auras::player(loader)?, &[&name])),
+        Request::Aura { name } => json!(auras::named(loader, &name)?),
+        Request::HasAura { name } => json!(auras::has(loader, &name)?),
     })
 }
 
@@ -302,8 +260,7 @@ mod tests {
         let state = state.clone();
         FakeLoader::new(move |callback, _| {
             Ok(match callback {
-                "player.hasAvatar" => Value::Bool(true),
-                "player.getState" => Value::Number(f64::from(state.get())),
+                "player.getAvatarState" => Value::Number(f64::from(state.get())),
                 "flash.getGameObjectS" => Value::String(r#""Hero""#.into()),
                 other => panic!("unexpected call {other}"),
             })
@@ -319,14 +276,13 @@ mod tests {
         let mut wait = std::pin::pin!(ask(&loader, request));
         for _ in 0..5 {
             assert!(futures::poll!(&mut wait).is_pending());
-            assert_eq!(loader.total_calls(), 2);
+            assert_eq!(loader.total_calls(), 1);
             tokio::time::advance(Duration::from_millis(20)).await;
         }
         assert_eq!(wait.await, Ok(json!(false)));
         assert_eq!(start.elapsed(), Duration::from_millis(100));
-        assert_eq!(loader.count("player.hasAvatar"), 2);
-        assert_eq!(loader.count("player.getState"), 2);
-        assert_eq!(loader.total_calls(), 4);
+        assert_eq!(loader.count("player.getAvatarState"), 2);
+        assert_eq!(loader.total_calls(), 2);
     }
 
     #[tokio::test(start_paused = true)]
@@ -336,13 +292,12 @@ mod tests {
         let mut fighting = true;
         let loader = FakeLoader::new(move |callback, _| {
             Ok(match callback {
-                "player.hasAvatar" => Value::Bool(true),
-                "player.getState" if fighting => {
+                "player.getAvatarState" if fighting => {
                     publisher.publish(&update("HERO", 1));
                     fighting = false;
                     Value::Number(2.0)
                 }
-                "player.getState" => Value::Number(1.0),
+                "player.getAvatarState" => Value::Number(1.0),
                 "flash.getGameObjectS" => Value::String(r#""Hero""#.into()),
                 other => panic!("unexpected call {other}"),
             })
@@ -351,7 +306,7 @@ mod tests {
         let result = wait_for_exit(&loader, &events).await;
         assert_eq!(result, Ok(json!(true)));
         assert_eq!(now.elapsed(), Duration::ZERO);
-        assert_eq!(loader.count("player.getState"), 2);
+        assert_eq!(loader.count("player.getAvatarState"), 2);
         assert_eq!(events.subscribers(), 0);
     }
 
@@ -372,23 +327,23 @@ mod tests {
             });
         }
         assert!(futures::poll!(&mut wait).is_pending());
-        assert_eq!(loader.total_calls(), 2);
+        assert_eq!(loader.total_calls(), 1);
         events.publish(&update("Other", 1));
         events.publish(&update("hero", 2));
         assert!(futures::poll!(&mut cooldown).is_pending());
         assert_eq!(loader.count("flash.getGameObjectS"), 2);
         assert!(futures::poll!(&mut wait).is_pending());
-        assert_eq!(loader.total_calls(), 4);
+        assert_eq!(loader.total_calls(), 3);
         events.publish(&update("hero", 1));
         assert!(futures::poll!(&mut wait).is_pending());
-        assert_eq!(loader.count("player.getState"), 2);
+        assert_eq!(loader.count("player.getAvatarState"), 2);
         state.set(0);
         events.publish(&update("hero", 0));
         assert_eq!(
             futures::poll!(wait),
             std::task::Poll::Ready(Ok(json!(true)))
         );
-        assert_eq!(loader.count("player.getState"), 3);
+        assert_eq!(loader.count("player.getAvatarState"), 3);
     }
 
     #[tokio::test(start_paused = true)]
@@ -407,7 +362,7 @@ mod tests {
                 futures::poll!(lost),
                 std::task::Poll::Ready(Ok(json!(true)))
             );
-            assert_eq!(loader.total_calls(), 2);
+            assert_eq!(loader.total_calls(), 1);
         }
         {
             let mut lagged = std::pin::pin!(wait());
@@ -421,7 +376,7 @@ mod tests {
                 futures::poll!(lagged),
                 std::task::Poll::Ready(Ok(json!(true)))
             );
-            assert_eq!(loader.total_calls(), 6);
+            assert_eq!(loader.total_calls(), 3);
         }
         state.set(2);
         let mut silent = std::pin::pin!(wait());
@@ -432,7 +387,7 @@ mod tests {
             futures::poll!(silent),
             std::task::Poll::Ready(Ok(json!(true)))
         );
-        assert_eq!(loader.total_calls(), 10);
+        assert_eq!(loader.total_calls(), 5);
     }
 
     #[tokio::test(start_paused = true)]
@@ -448,7 +403,7 @@ mod tests {
         assert_eq!(events.subscribers(), 0);
         events.publish(&update("hero", 1));
         tokio::time::advance(Duration::from_secs(10)).await;
-        assert_eq!(loader.total_calls(), 2);
+        assert_eq!(loader.total_calls(), 1);
     }
 
     fn object(fields: &[(&str, Value)]) -> Value {
@@ -498,7 +453,7 @@ mod tests {
                 "flash.getGameObject" if args == [Value::String("objServerInfo.sName".into())] => {
                     Value::String(r#""Twilly""#.into())
                 }
-                "flash.getGameObject" => Value::String(r#""battleon-1234""#.into()),
+                "world.getAreaName" => Value::String("battleon-1234".into()),
                 "player.getMap" => Value::String("battleon".into()),
                 "player.getCell" => Value::String("Enter".into()),
                 "players.get" if args == [Value::String("Roomie".into())] => object(&[
@@ -515,8 +470,8 @@ mod tests {
                     Value::Bool(true)
                 }
                 "flash.isNull" => Value::Bool(false),
-                "player.getHp" => Value::Number(if lying.get() { 0.0 } else { 100.0 }),
-                "player.getState" => Value::Number(1.0),
+                "player.isAlive" => Value::Bool(!lying.get()),
+                "player.getAvatarState" => Value::Number(1.0),
                 "player.goToPlayer" => {
                     return Err(BridgeError::Threw {
                         callback: "player.goToPlayer",
@@ -602,7 +557,11 @@ mod tests {
         let loader = FakeLoader::new(|callback, _| match callback {
             "auth.isLoggedIn" | "player.hasAvatar" => Ok(Value::Bool(false)),
             "player.getReadiness" => Ok(readiness(false, false, false)),
-            "player.getFactions" => Ok(Value::Null),
+            "player.getFactions" | "player.getAura" | "player.getMap" => Ok(Value::Null),
+            "player.getAuras" | "outfits.getAll" => Ok(Value::List(vec![])),
+            "player.hasAura" | "player.isAlive" => Ok(Value::Bool(false)),
+            "player.getHp" | "player.getAcs" => Ok(Value::Number(0.0)),
+            "player.getAvatarState" => Ok(Value::Null),
             other => panic!("{other} was called while out of game"),
         });
         for (request, expected) in [
@@ -654,6 +613,55 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn player_reads_cross_the_loader_once_and_decode_only_the_requested_aura() {
+        let loader = FakeLoader::new(|callback, args| {
+            Ok(match callback {
+                "player.getAvatarState" => Value::Number(0.0),
+                "player.getHp" => Value::Number(50.0),
+                "player.isAlive" => Value::Bool(false),
+                "player.hasAura" | "player.getAura" => {
+                    assert_eq!(args, [Value::String("i\u{307}ce".into())]);
+                    if callback == "player.hasAura" {
+                        Value::Bool(true)
+                    } else {
+                        crate::bridge::from_json(
+                            json!({"name":"İce","seq":7,"stack":0,"value":"on"}),
+                        )
+                    }
+                }
+                other => panic!("unexpected call {other}"),
+            })
+        });
+        assert_eq!(ask(&loader, Request::State).await, Ok(json!("dead")));
+        assert_eq!(ask(&loader, Request::Hp).await, Ok(json!(50)));
+        assert_eq!(ask(&loader, Request::Alive).await, Ok(json!(false)));
+        assert_eq!(
+            ask(
+                &loader,
+                Request::HasAura {
+                    name: "İCE".into()
+                }
+            )
+            .await,
+            Ok(json!(true))
+        );
+        assert_eq!(
+            ask(
+                &loader,
+                Request::Aura {
+                    name: "İCE".into()
+                }
+            )
+            .await,
+            Ok(json!({
+                "name":"İce", "value":"on", "stack":1, "category":null, "icon":null,
+                "persistent":false, "duration":0.0, "expiresAt":null
+            }))
+        );
+        assert_eq!(loader.total_calls(), 5);
+    }
+
+    #[tokio::test]
     async fn ready_means_the_avatar_has_loaded() {
         for (avatar_loaded, expected) in [(false, false), (true, true)] {
             let loader = FakeLoader::new(move |callback, _| {
@@ -674,8 +682,7 @@ mod tests {
         let loader = FakeLoader::new(move |callback, args| {
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, true),
-                "player.hasAvatar" => Value::Bool(true),
-                "player.getState" => Value::Number(2.0),
+                "player.getAvatarState" => Value::Number(2.0),
                 "player.getAcs" => Value::Number(1250.0),
                 "player.getPosition" => Value::List(vec![Value::Number(10.5), Value::Number(20.0)]),
                 "player.getFactions" => Value::List(vec![
@@ -702,7 +709,7 @@ mod tests {
             })
         });
         assert_eq!(ask(&loader, Request::State).await, Ok(json!("combat")));
-        assert_eq!(loader.total_calls(), 2);
+        assert_eq!(loader.total_calls(), 1);
         assert_eq!(ask(&loader, Request::Acs).await, Ok(json!(1250)));
         assert_eq!(
             ask(&loader, Request::Position).await,
@@ -808,7 +815,6 @@ mod tests {
             let mut rest = seen.borrow_mut();
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, true),
-                "player.hasAvatar" => Value::Bool(true),
                 "world.isActionAvailable" => {
                     rest.allowed_after = rest.allowed_after.saturating_sub(1);
                     Value::Bool(rest.allowed_after == 0)
@@ -818,14 +824,12 @@ mod tests {
                     rest.rests += 1;
                     Value::Bool(true)
                 }
-                "player.getHp" => {
+                "player.isFullyRested" => {
                     if rest.rests > 0 {
                         rest.hp = (rest.hp + 100).min(1000);
                     }
-                    Value::Number(f64::from(rest.hp))
+                    Value::Bool(rest.hp == 1000)
                 }
-                "player.getMaxHp" => Value::Number(1000.0),
-                "player.getMp" | "player.getMaxMp" => Value::Number(100.0),
                 other => panic!("unexpected call {other}"),
             })
         });
@@ -845,12 +849,12 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn refused_rest_returns_false_without_waiting_for_recovery() {
-        for (until_full, hp_reads) in [(None, 0), (Some(true), 1)] {
+        for (until_full, recovery_reads) in [(None, 0), (Some(true), 1)] {
             let (loader, state) = rester(1, 500);
             state.borrow_mut().idle = false;
             let rest = Request::Rest { until_full };
             assert_eq!(ask(&loader, rest).await, Ok(json!(false)));
-            assert_eq!(loader.count("player.getHp"), hp_reads);
+            assert_eq!(loader.count("player.isFullyRested"), recovery_reads);
         }
     }
 
@@ -862,9 +866,34 @@ mod tests {
         let (loader, state) = rester(1, 500);
         assert_eq!(ask(&loader, rest.clone()).await, Ok(json!(true)));
         assert_eq!(state.borrow().hp, 1000);
+        assert_eq!(loader.count("player.isFullyRested"), 6);
         let (loader, state) = rester(1, 1000);
         assert_eq!(ask(&loader, rest).await, Ok(json!(true)));
         assert_eq!(state.borrow().rests, 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disconnect_during_rest_is_not_full_recovery() {
+        let mut connected = true;
+        let loader = FakeLoader::new(move |callback, _| {
+            Ok(match callback {
+                "player.getReadiness" => readiness(connected, connected, connected),
+                "world.isActionAvailable" => Value::Bool(true),
+                "player.rest" => {
+                    connected = false;
+                    Value::Bool(true)
+                }
+                "player.isFullyRested" if connected => Value::Bool(false),
+                "player.isFullyRested" => Value::Null,
+                other => panic!("unexpected call {other}"),
+            })
+        });
+        let rest = Request::Rest {
+            until_full: Some(true),
+        };
+        assert_eq!(ask(&loader, rest).await, Ok(json!(false)));
+        assert_eq!(loader.count("player.rest"), 1);
+        assert_eq!(loader.count("player.isFullyRested"), 2);
     }
 
     struct Wardrobe {

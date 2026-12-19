@@ -380,7 +380,7 @@ fn exit_cells(cells: Vec<String>, monsters: &[Monster], here: &str) -> Vec<Strin
 async fn settle(loader: &impl Loader) -> Result<Option<bool>, BridgeError> {
     let mut idle_since = None;
     poll(POLL, EXIT_TIMEOUT, || {
-        if !has_avatar(loader)? || !player::alive(loader)? {
+        if !player::alive(loader)? {
             return Ok(Some(false));
         }
         if player::state(loader)? != Some(State::Idle) {
@@ -1071,8 +1071,8 @@ mod tests {
                     Value::Bool(fight.in_game() && args == [Value::String(fight.cell.into())])
                 }
                 "player.getPad" => Value::String("Spawn".into()),
-                "player.getHp" => number(100.0),
-                "player.getState" => number(if fight.target.is_some() { 2.0 } else { 1.0 }),
+                "player.isAlive" => Value::Bool(fight.in_game()),
+                "player.getAvatarState" => number(if fight.target.is_some() { 2.0 } else { 1.0 }),
                 "world.isActionAvailable" => {
                     let locked = fight.transfer_lock > 0;
                     fight.transfer_lock = fight.transfer_lock.saturating_sub(1);
@@ -1996,7 +1996,7 @@ mod tests {
                 let mut at = state_at.borrow_mut();
                 let died = dies_after.is_some_and(|after| at.2 >= after);
                 let logged_out = logs_out_after.is_some_and(|after| at.2 >= after);
-                if logged_out && matches!(callback, "player.getState" | "player.getHp") {
+                if logged_out && callback == "player.getAvatarState" {
                     return Err(BridgeError::Threw {
                         callback,
                         message: "myAvatar is null".into(),
@@ -2010,8 +2010,8 @@ mod tests {
                         Value::Bool(!logged_out && args == [Value::String(at.0.clone())])
                     }
                     "player.getPad" => Value::String("Left".into()),
-                    "player.getHp" => number(if died { 0.0 } else { 100.0 }),
-                    "player.getState" => number(match at.1 {
+                    "player.isAlive" => Value::Bool(!logged_out && !died),
+                    "player.getAvatarState" => number(match at.1 {
                         _ if died => dead,
                         None => state,
                         Some(since)
@@ -2070,9 +2070,8 @@ mod tests {
         let loader = FakeLoader::new(|callback, _| {
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, true),
-                "player.hasAvatar" => Value::Bool(true),
-                "player.getState" => number(2.0),
-                "player.getHp" => number(100.0),
+                "player.isAlive" => Value::Bool(true),
+                "player.getAvatarState" => number(2.0),
                 "player.getCell" => Value::String("r2".into()),
                 "player.getPad" => Value::String("Left".into()),
                 "world.getCells" => Value::List(vec![

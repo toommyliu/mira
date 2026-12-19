@@ -1,6 +1,6 @@
 use tokio::sync::watch;
 
-use crate::bridge::{self, Event, Loader, Subscription};
+use crate::bridge::{BridgeError, Event, Loader, Subscription, extras};
 use crate::settings::Extras;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +106,26 @@ impl Extras {
         }
     }
 
+    fn apply(self, loader: &impl Loader, previous: Option<Self>) -> Result<(), BridgeError> {
+        for extra in Extra::ALL {
+            let enabled = self.enabled(extra);
+            if previous.is_some_and(|old| old.enabled(extra) == enabled) {
+                continue;
+            }
+            match extra {
+                Extra::CopyMenus => extras::set_copy_menus_enabled(loader, enabled),
+                Extra::ChatRecall => extras::set_chat_recall_enabled(loader, enabled),
+                Extra::BankSearch => extras::set_bank_search_enabled(loader, enabled),
+                Extra::Percentages => extras::set_percentages_enabled(loader, enabled),
+                Extra::HideMusicButton => extras::set_hide_music_button_enabled(loader, enabled),
+                Extra::DamageText => extras::set_damage_text_enabled(loader, enabled),
+                Extra::AuraText => extras::set_aura_text_enabled(loader, enabled),
+                Extra::Timers => extras::set_timers_enabled(loader, enabled),
+            }?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn toggled(mut self, extra: Extra) -> Self {
         let enabled = match extra {
             Extra::CopyMenus => &mut self.copy_menus,
@@ -157,27 +177,23 @@ pub(super) async fn run<L: Loader>(
     loads: Subscription,
     mut extras: watch::Receiver<Extras>,
 ) {
+    let mut applied = None;
     loop {
         tokio::select! {
-            _ = loads.next() => {}
+            biased;
+            _ = loads.next() => applied = None,
             changed = extras.changed() => if changed.is_err() {
                 return;
             },
         }
-        let extras = *extras.borrow_and_update();
-        let applied = bridge::extras::set_copy_menus_enabled(&loader, extras.copy_menus)
-            .and_then(|()| bridge::extras::set_chat_recall_enabled(&loader, extras.chat_recall))
-            .and_then(|()| bridge::extras::set_bank_search_enabled(&loader, extras.bank_search))
-            .and_then(|()| bridge::extras::set_percentages_enabled(&loader, extras.percentages))
-            .and_then(|()| {
-                bridge::extras::set_hide_music_button_enabled(&loader, extras.hide_music_button)
-            })
-            .and_then(|()| bridge::extras::set_damage_text_enabled(&loader, extras.damage_text))
-            .and_then(|()| bridge::extras::set_aura_text_enabled(&loader, extras.aura_text))
-            .and_then(|()| bridge::extras::set_timers_enabled(&loader, extras.timers));
-        if let Err(error) = applied {
-            tracing::debug!(%error, "AS3 extras will apply once the loader is ready");
-        }
+        let current = *extras.borrow_and_update();
+        applied = match current.apply(&loader, applied) {
+            Ok(()) => Some(current),
+            Err(error) => {
+                tracing::debug!(%error, "AS3 extras will apply once the loader is ready");
+                None
+            }
+        };
     }
 }
 
@@ -188,7 +204,7 @@ mod tests {
     use tokio::task::{LocalSet, yield_now};
 
     use super::*;
-    use crate::bridge::{BridgeError, Events, Value};
+    use crate::bridge::{Events, Value};
     use crate::domain::testing::FakeLoader;
 
     #[test]
@@ -253,6 +269,11 @@ mod tests {
 
                 store.toggle(Extra::CopyMenus);
                 yield_now().await;
+                assert_eq!(*applied.borrow(), [("extras.setCopyMenusEnabled", true)]);
+                applied.borrow_mut().clear();
+
+                events.publish(&Event::Loaded);
+                yield_now().await;
                 assert_eq!(
                     *applied.borrow(),
                     [
@@ -266,6 +287,41 @@ mod tests {
                         ("extras.setTimersEnabled", false)
                     ]
                 );
+            })
+            .await;
+    }
+
+    #[tokio::test]
+    async fn a_partial_failure_forces_a_full_sync_on_the_next_change() {
+        LocalSet::new()
+            .run_until(async {
+                let events = Events::default();
+                let store = Store::new(Extras::default());
+                let loader = Rc::new(FakeLoader::new(|callback, args| {
+                    if callback == "extras.setChatRecallEnabled" && args == [Value::Bool(true)] {
+                        return Err(BridgeError::NotReady(callback));
+                    }
+                    Ok(Value::Undefined)
+                }));
+                tokio::task::spawn_local(run(
+                    loader.clone(),
+                    events.subscribe(wants),
+                    store.watch(),
+                ));
+                events.publish(&Event::Loaded);
+                yield_now().await;
+                assert_eq!(loader.total_calls(), 8);
+
+                store.toggle(Extra::CopyMenus);
+                store.toggle(Extra::ChatRecall);
+                yield_now().await;
+                assert_eq!(loader.total_calls(), 10);
+
+                store.toggle(Extra::CopyMenus);
+                store.toggle(Extra::ChatRecall);
+                yield_now().await;
+                assert_eq!(loader.total_calls(), 18);
+                assert_eq!(loader.count("extras.setCopyMenusEnabled"), 3);
             })
             .await;
     }

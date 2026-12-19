@@ -56,7 +56,7 @@ pub(crate) async fn item(
 }
 
 pub(crate) fn available_slots(loader: &impl Loader) -> Result<i32, BridgeError> {
-    Ok((bridge::bank::get_slots(loader)? - bridge::bank::get_used_slots(loader)?).max(0))
+    bridge::bank::get_available_slots(loader)
 }
 
 pub(crate) async fn open(loader: &impl Loader) -> Result<bool, BridgeError> {

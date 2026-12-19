@@ -6,7 +6,7 @@ use super::{
     State,
     combat::{self, CtPacket, Target},
     events::{self, TargetType},
-    has_avatar, inventory, player,
+    inventory, player,
     world::{self, MonMapId, MonsterQuery},
 };
 use crate::bridge::{self, BridgeError, Loader, Packets, packets::wire};
@@ -51,7 +51,7 @@ pub(crate) enum Readiness {
 }
 
 pub(crate) fn readiness(loader: &impl Loader) -> Result<Readiness, BridgeError> {
-    if loader.moves().moving() || !has_avatar(loader)? || !player::alive(loader)? {
+    if loader.moves().moving() || !player::alive(loader)? {
         return Ok(Readiness::Unable);
     }
     let Some(slot) = inventory::row(bridge::combat::get_consumable_skill_item(loader)?) else {

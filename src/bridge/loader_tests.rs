@@ -122,7 +122,7 @@ fn game_fixture(categorized: bool) -> PathBuf {
 #[test]
 #[ignore = "requires AS3_SDK to compile the offline game"]
 fn loader_callbacks() {
-    let loader = include_bytes!("../../assets/loader.swf").as_slice();
+    let loader = LOADER;
     let baseline =
         std::env::var_os("MIRA_TEST_BASELINE_LOADER").map(|path| fs::read(path).unwrap());
     let root = game_fixture(true);
@@ -135,6 +135,11 @@ fn loader_callbacks() {
         // Ignoring the target must still honor the skill's resource requirements.
         game.set("world.actions.active.2.sp", json!(1));
         assert_eq!(game.call("skua.canUseSkill", json!([2, true])), "false");
+    });
+    with_game(&root, loader, |game, _| {
+        game.check_avatar_reads();
+        game.check_aura_lookups();
+        game.check_offline_reads();
     });
     with_game(&root, loader, |game, _| {
         game.check_cell_players();
@@ -164,13 +169,14 @@ fn loader_callbacks() {
     for bytes in std::iter::once(loader).chain(baseline.as_deref()) {
         with_game(&root, bytes, |game, _| {
             game.check_uncategorized_inventory();
-            game.check_disconnect();
+            game.check_disconnect(bytes == LOADER);
         });
     }
     fs::remove_dir_all(root).unwrap();
 }
 
 const TICK_MS: u32 = 50;
+const LOADER: &[u8] = include_bytes!("../../assets/loader.swf");
 
 fn with_game(root: &Path, loader: &[u8], check: impl FnOnce(&Callbacks, &mut dyn FnMut(u32))) {
     let mut executor = NullExecutor::new();
@@ -191,17 +197,19 @@ fn with_game(root: &Path, loader: &[u8], check: impl FnOnce(&Callbacks, &mut dyn
         }
     }
     assert!(bridge.loaded());
-    player
-        .lock()
-        .unwrap()
-        .mutate_with_update_context(|context| {
-            for &name in EXPORTS {
-                assert!(
-                    context.external_interface.get_callback(name).is_some(),
-                    "{name}"
-                );
-            }
-        });
+    if loader == LOADER {
+        player
+            .lock()
+            .unwrap()
+            .mutate_with_update_context(|context| {
+                for &name in EXPORTS {
+                    assert!(
+                        context.external_interface.get_callback(name).is_some(),
+                        "{name}"
+                    );
+                }
+            });
+    }
     let tick = ruffle_core::FloatDuration::from_std(Duration::from_millis(TICK_MS.into()));
     let mut advance = |ticks| {
         for _ in 0..ticks {
@@ -317,6 +325,192 @@ impl Callbacks<'_> {
                 ["move", 7, 8, 13]
             ])
         );
+    }
+
+    fn check_avatar_reads(&self) {
+        self.set("world.myAvatar.dataLeaf.intState", json!(0));
+        assert_eq!(self.call("player.getAvatarState", json!([])), 0.0);
+        assert_eq!(self.call("player.isAlive", json!([])), false);
+        self.set("world.myAvatar.dataLeaf.intState", json!(2));
+        assert_eq!(self.call("player.isAlive", json!([])), true);
+        self.set("world.myAvatar.dataLeaf.intHP", json!(0));
+        assert_eq!(self.call("player.isAlive", json!([])), false);
+        self.set("world.myAvatar.dataLeaf.intHPMax", json!(0));
+        assert_eq!(self.call("player.isFullyRested", json!([])), false);
+        self.set("world.myAvatar.dataLeaf.intHPMax", json!(50));
+        self.set("world.myAvatar.dataLeaf.intMPMax", json!(25));
+        assert_eq!(self.call("player.isFullyRested", json!([])), false);
+        self.set("world.myAvatar.dataLeaf.intHP", json!(50));
+        assert_eq!(self.call("player.isFullyRested", json!([])), false);
+        self.set("world.myAvatar.dataLeaf.intMP", json!(25));
+        assert_eq!(self.call("player.isFullyRested", json!([])), true);
+        self.set("world.curRoom", json!(42));
+        self.set("world.strAreaName", json!("town-15"));
+        assert_eq!(self.call("world.getAreaId", json!([])), 42.0);
+        assert_eq!(self.call("world.getAreaName", json!([])), "town-15");
+
+        let class = json!([{"itemId": 8}]);
+        self.set(
+            "world.myAvatar.items",
+            json!([
+                {"ItemID":8,"sName":"Mage","sType":"Class","iQty":1200,"bEquip":1},
+                {"ItemID":9,"sName":"Ore","iQty":3.5}
+            ]),
+        );
+        self.set("world.myAvatar.tempitems", json!([{"ItemID":8,"iQty":4}]));
+        self.set("world.myAvatar.houseitems", json!([{"ItemID":8,"iQty":2}]));
+        assert_eq!(self.call("inventory.getQuantity", class.clone()), 1200.0);
+        assert_eq!(self.call("inventory.isEquipped", class.clone()), true);
+        assert_eq!(
+            self.call("inventory.getQuantity", json!([{"name":"oRE"}])),
+            0.0
+        );
+        assert_eq!(
+            self.call("skua.hasItem", json!(["Mage", 2000, false])),
+            true
+        );
+        assert_eq!(self.call("tempInventory.getQuantity", class.clone()), 4.0);
+        assert_eq!(self.call("house.getQuantity", class), 2.0);
+
+        assert_eq!(
+            self.call("inventory.getAvailableSlots", json!(["misc"])),
+            0.0
+        );
+        self.set("world.myAvatar.objData.iBagSlots", json!(8));
+        assert_eq!(
+            self.call("inventory.getAvailableSlots", json!(["bag"])),
+            6.0
+        );
+        assert_eq!(
+            self.call("inventory.getAvailableSlots", json!(["misc"])),
+            5.0
+        );
+        self.set("world.myAvatar.objData.iBankSlots", json!(20));
+        self.set("world.myAvatar.iBankCount", json!(9));
+        assert_eq!(self.call("bank.getAvailableSlots", json!([])), 11.0);
+        self.set("world.myAvatar.objData.iHouseSlots", json!(6));
+        assert_eq!(self.call("house.getAvailableSlots", json!([])), 5.0);
+    }
+
+    fn check_aura_lookups(&self) {
+        self.set(
+            "world.myAvatar.dataLeaf.hudAuras",
+            json!({
+                "WARD":{"n":7,"seq":12,"end":0},
+                "Ward":{"n":3,"seq":2,"end":0,"persist":true,"icon":"hat","dur":6},
+                "Burn":{"n":1,"seq":1,"end":1},
+                "İce":{"n":2,"seq":13,"end":0},
+                "Empty":null
+            }),
+        );
+        self.set(
+            "world.myAvatar.dataLeaf.auras",
+            json!([
+                {"nam":"WARD","val":9}, {"nam":"Ward","val":2.5,"cat":"buff"},
+                {"nam":"Ward","val":1}, {"nam":"Hidden","val":6}
+            ]),
+        );
+        let rows = self.call("player.getAuras", json!([]));
+        let ward = self.call("player.getAura", json!(["ward"]));
+        assert_eq!(ward, rows[1]);
+        assert_eq!(ward["name"], "Ward");
+        assert_eq!(ward["value"], 2.5);
+        assert_eq!(self.call("player.hasAura", json!(["ward"])), true);
+        assert_eq!(self.call("player.hasAura", json!(["burn"])), true);
+        assert!(self.call("player.getAura", json!(["burn"]))["expiresAt"].is_number());
+        assert_eq!(self.call("player.hasAura", json!(["i\u{307}ce"])), true);
+        assert_eq!(
+            self.call("player.getAura", json!(["i\u{307}ce"]))["name"],
+            "İce"
+        );
+        for missing in [" ward", "empty", "hidden", "ice", ""] {
+            assert_eq!(self.call("player.hasAura", json!([missing])), false);
+            assert_eq!(self.call("player.getAura", json!([missing])), Json::Null);
+        }
+
+        let Bridge(shared) = self.0;
+        let player = shared.player.borrow().upgrade().unwrap();
+        player
+            .lock()
+            .unwrap()
+            .mutate_with_update_context(|context| {
+                context.start_time -= Duration::from_secs(11);
+                let mut lookup = |name: &str, aura: &'static str| {
+                    let callback = context.external_interface.get_callback(name).unwrap();
+                    to_json(callback.call_result(context, name, [aura.into()]).unwrap())
+                };
+                assert_eq!(lookup("player.hasAura", "burn"), false);
+                assert_eq!(lookup("player.getAura", "burn"), Json::Null);
+                assert_eq!(lookup("player.getAura", "ward"), ward);
+            });
+    }
+
+    fn check_offline_reads(&self) {
+        self.set("sfc.isConnected", json!(false));
+        for missing in [
+            None,
+            Some("world.myAvatar.objData"),
+            Some("world.myAvatar"),
+            Some("world"),
+        ] {
+            if let Some(field) = missing {
+                self.set(field, Json::Null);
+                self.set("sfc.isConnected", json!(true));
+            }
+            for callback in [
+                "player.getHp",
+                "player.getUserId",
+                "house.getAvailableSlots",
+                "bank.getAvailableSlots",
+                "world.getAreaId",
+            ] {
+                assert_eq!(self.call(callback, json!([])), 0.0, "{callback}");
+            }
+            for callback in [
+                "player.getMap",
+                "player.getAvatarState",
+                "player.isFullyRested",
+                "player.getPosition",
+                "player.getClassName",
+                "world.getAreaName",
+                "combat.getTarget",
+                "shops.getShop",
+            ] {
+                assert_eq!(self.call(callback, json!([])), Json::Null, "{callback}");
+            }
+            for callback in [
+                "player.getAuras",
+                "inventory.getItems",
+                "house.getItems",
+                "tempInventory.getItems",
+                "players.getAll",
+                "quests.getAccepted",
+                "drops.getItems",
+                "world.getMonsters",
+            ] {
+                assert_eq!(self.call(callback, json!([])), json!([]), "{callback}");
+            }
+            assert_eq!(self.call("player.isAlive", json!([])), false);
+            assert_eq!(self.call("player.hasAura", json!(["ward"])), false);
+            assert_eq!(self.call("player.getAura", json!(["ward"])), Json::Null);
+            assert_eq!(
+                self.call("combat.getSkillCooldownRemaining", json!([1])),
+                0.0
+            );
+            assert_eq!(
+                self.call("quests.getEligibility", json!([[42, 57]])),
+                json!([])
+            );
+            assert_eq!(self.call("quests.accept", json!([42])), false);
+            assert_eq!(
+                self.call("inventory.getQuantity", json!([{"itemId":8}])),
+                0.0
+            );
+            assert_eq!(
+                self.call("inventory.getAvailableSlots", json!(["bag"])),
+                0.0
+            );
+        }
     }
 
     fn check_cell_players(&self) {
@@ -890,15 +1084,20 @@ impl Callbacks<'_> {
         assert_eq!(self.get("world.avatars.0.pMC.mcChar.visible"), true);
     }
 
-    fn check_disconnect(&self) {
+    fn check_disconnect(&self, avatar_safe: bool) {
         self.call("flash.callGameFunction0", json!(["startCooldown"]));
-        for field in [
-            "world.myAvatar.dataLeaf.sta",
-            "world.myAvatar.dataLeaf",
-            "world.myAvatar",
-        ] {
+        self.set("world.myAvatar.dataLeaf.sta", Json::Null);
+        self.check_fresh_cooldown();
+        for field in ["world.myAvatar.dataLeaf", "world.myAvatar"] {
             self.set(field, Json::Null);
-            self.check_fresh_cooldown();
+            if avatar_safe {
+                assert_eq!(
+                    self.call("combat.getSkillCooldownRemaining", json!([1])),
+                    0.0
+                );
+            } else {
+                self.check_fresh_cooldown();
+            }
         }
 
         let missing = "Error: Couldn't get Monster Object Tree";

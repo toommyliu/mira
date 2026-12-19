@@ -128,10 +128,7 @@ package mira.game {
 
     [BridgeExport]
     public static function currentClassCandidates():String {
-      if (!Player.hasAvatar()) {
-        return null;
-      }
-      var state:int = Player.getState();
+      var state:* = Player.getAvatarState();
       if (state != 1 && state != 2) {
         return null;
       }

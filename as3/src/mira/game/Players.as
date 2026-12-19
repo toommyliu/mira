@@ -29,6 +29,9 @@ package mira.game {
 
     [BridgeExport]
     public static function getAll():Array {
+      if (!Player.hasAvatar()) {
+        return [];
+      }
       var rows:Array = [];
       for each (var leaf:Object in Main.Game.world.uoTree) {
         if (leaf) {
@@ -41,6 +44,9 @@ package mira.game {
 
     [BridgeExport]
     public static function get(username:String):Object {
+      if (!Player.hasAvatar()) {
+        return null;
+      }
       var leaf:Object = Main.Game.world.uoTree[username.toLowerCase()];
       return leaf ? row(leaf) : null;
     }

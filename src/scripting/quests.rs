@@ -63,16 +63,6 @@ pub(crate) enum Request {
     },
 }
 
-impl Request {
-    fn without_avatar(&self) -> serde_json::Value {
-        match self {
-            Request::Accepted => json!([]),
-            Request::MaxTurnIns { .. } => json!(0),
-            _ => json!(false),
-        }
-    }
-}
-
 pub(super) async fn serve(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
@@ -105,7 +95,6 @@ pub(super) async fn serve(
         Request::FakeComplete { quest_id, silent } => {
             json!(quests::fake_complete(loader, quest_id, silent.unwrap_or(false)).await?)
         }
-        request if !domain::has_avatar(loader)? => request.without_avatar(),
         Request::Accepted => json!(quests::accepted(loader)?),
         Request::InProgress { quest_id } => {
             json!(bridge::quests::is_in_progress(loader, quest_id)?)
@@ -115,7 +104,9 @@ pub(super) async fn serve(
         Request::MaxTurnIns { quest_id } => {
             json!(bridge::quests::get_max_turn_ins(loader, quest_id)?)
         }
-        Request::Abandon { quest_id } => json!(bridge::quests::abandon(loader, quest_id)?),
+        Request::Abandon { quest_id } => {
+            json!(domain::has_avatar(loader)? && bridge::quests::abandon(loader, quest_id)?)
+        }
     })
 }
 
@@ -242,6 +233,11 @@ mod tests {
         let loader = FakeLoader::new(|callback, _| match callback {
             "auth.isLoggedIn" | "player.hasAvatar" => Ok(Value::Bool(false)),
             "player.getReadiness" => Ok(readiness(false, false, false)),
+            "quests.getAccepted" => Ok(Value::List(vec![])),
+            "quests.isAvailable" | "quests.canComplete" | "quests.isInProgress" => {
+                Ok(Value::Bool(false))
+            }
+            "quests.getMaxTurnIns" => Ok(Value::Number(0.0)),
             other => panic!("{other} was called while out of game"),
         });
         let events = Events::default();

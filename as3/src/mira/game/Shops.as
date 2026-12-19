@@ -64,7 +64,7 @@ package mira.game {
 
     [BridgeExport]
     public static function getShop():Object {
-      var shop:Object = info();
+      var shop:Object = Player.hasAvatar() ? info() : null;
       if (!shop) {
         return null;
       }
@@ -86,18 +86,21 @@ package mira.game {
 
     [BridgeExport]
     public static function getItem(selector:Object):Object {
-      var item:Object = find(selector);
+      var item:Object = Player.hasAvatar() ? find(selector) : null;
       return item ? row(item) : null;
     }
 
     [BridgeExport]
     public static function getMaxBuyQuantity(selector:Object):int {
-      var item:Object = find(selector);
+      var item:Object = Player.hasAvatar() ? find(selector) : null;
       return item ? Main.Game.world.maximumShopBuys(item) : 0;
     }
 
     [BridgeExport]
     public static function isOpen(shopId:int = 0):Boolean {
+      if (!Player.hasAvatar()) {
+        return false;
+      }
       var popup:Object = Main.Game.ui.mcPopup;
       var shop:Object = info();
       if (!popup || !popup.visible || SHOP_POPUP_LABELS[popup.currentLabel] !== true || !shop) {
@@ -263,7 +266,7 @@ package mira.game {
 
     [BridgeExport]
     public static function canBuyItem(selector:Object, quantity:int = 1):Boolean {
-      var item:Object = find(selector);
+      var item:Object = Player.hasAvatar() ? find(selector) : null;
       return item != null &&
         quantity > 0 &&
         canBuyShopItem(item, quantity) &&
