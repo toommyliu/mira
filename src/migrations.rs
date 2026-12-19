@@ -1,25 +1,31 @@
+use std::sync::{Arc, LazyLock};
+
 use gpui::{
-    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels, Render,
-    ScrollHandle, SharedString, Size, StatefulInteractiveElement as _, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px, size,
+    App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, FocusHandle, Image,
+    ImageFormat, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Pixels,
+    Render, Role, SharedString, Size, StatefulInteractiveElement as _, Styled as _, Window, div,
+    img, prelude::FluentBuilder as _, px, size,
 };
 use mira_ui::{
     ActiveTheme as _, FOCUS_SCOPE, StyledExt as _, Theme, Tone, h_flex, nav,
-    primitives::{Alert, Button, Scrollbar, SegmentedProgress, Spinner, button::Variant},
-    theme::tabular,
+    primitives::{Button, Icon, SegmentedProgress, Spinner, button::Variant},
     v_flex,
 };
 
-use crate::ruffle_view::{CloseSession, bar_title, drag_area, window_bar};
+use crate::ruffle_view::{CloseSession, drag_area};
 
 mod startup;
 pub(crate) use startup::{reopen, start};
 
-const TITLE: &str = "Updating Mira";
+static APP_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
+    Arc::new(Image::from_bytes(
+        ImageFormat::Png,
+        include_bytes!("../assets/icon.png").to_vec(),
+    ))
+});
 
 fn window_size() -> Size<Pixels> {
-    size(px(440.0), px(220.0))
+    size(px(360.0), px(232.0))
 }
 
 struct Counts {
@@ -50,7 +56,6 @@ impl EventEmitter<Choice> for State {}
 struct MigrationWindow {
     state: Entity<State>,
     focus: FocusHandle,
-    scroll: ScrollHandle,
 }
 
 fn open(
@@ -63,14 +68,13 @@ fn open(
     single_window::open(
         Spec {
             name: "the migration window",
-            title: TITLE,
+            title: "Mira",
             size: window_size(),
             min_size: window_size(),
             root: |view: &MigrationWindow| &view.focus,
         },
         |view, _, cx| {
             if view.state != *state {
-                view.scroll = ScrollHandle::new();
                 view.state = state.clone();
                 cx.notify();
             }
@@ -88,138 +92,107 @@ fn close(cx: &mut App) {
     });
 }
 
+fn mark() -> gpui::Img {
+    img(APP_ICON.clone()).size(px(64.0))
+}
+
 impl MigrationWindow {
     fn new(state: Entity<State>, cx: &mut Context<Self>) -> Self {
         Self {
             state,
             focus: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
         }
     }
 
     fn choose(&self, choice: Choice, cx: &mut Context<Self>) {
         self.state.update(cx, |state, cx| {
             if let State::Failed { .. } = state {
-                self.scroll.set_offset(gpui::Point::default());
                 cx.emit(choice);
             }
         });
     }
 
-    fn body(&self, theme: &Theme, cx: &Context<Self>) -> gpui::Div {
-        let body = v_flex()
-            .flex_1()
-            .min_h_0()
-            .p(theme.space(4.0))
-            .gap(theme.space(3.0));
-
+    fn content(&self, theme: &Theme, cx: &Context<Self>) -> gpui::Div {
+        let column = v_flex().items_center().text_center();
+        let heading = |title: SharedString| {
+            div()
+                .mt(theme.space(3.0))
+                .text_heading(theme.typography)
+                .child(title)
+        };
         match self.state.read(cx) {
             State::Working { step, counts } => {
-                let row = h_flex()
-                    .gap(theme.space(2.0))
-                    .when(counts.is_none(), |row| {
-                        row.child(Spinner::new("working").label(step.clone()))
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_title(theme.typography)
-                            .child(step.clone()),
-                    );
-                let body = body.justify_center();
-                if let Some(Counts { completed, total }) = counts {
-                    let count = format!("{completed} of {total}");
-                    let label = format!("{step}, {count}");
-                    body.child(
-                        row.child(
+                let indicator = h_flex()
+                    .mt(theme.space(3.0))
+                    .w(px(156.0))
+                    .h(px(16.0))
+                    .justify_center();
+                let indicator = match counts {
+                    Some(Counts { completed, total }) => indicator.child(
+                        SegmentedProgress::new(
+                            "migration-progress",
+                            format!("{step}, {completed} of {total}"),
+                            *total,
+                        )
+                        .part(*completed, Tone::Success),
+                    ),
+                    None => indicator.child(Spinner::new("working").label(step.clone())),
+                };
+                column
+                    .child(mark())
+                    .child(heading(step.clone()))
+                    .child(indicator)
+            }
+            State::Failed { title, message, .. } => column
+                .child(mark())
+                .child(
+                    v_flex()
+                        .id("failure")
+                        .role(Role::Alert)
+                        .aria_label(title.clone())
+                        .aria_description(message.clone())
+                        .items_center()
+                        .child(heading(title.clone()))
+                        .child(
                             div()
-                                .flex_none()
+                                .mt(theme.space(1.0))
                                 .text_color(theme.muted_foreground)
-                                .font_features(tabular())
-                                .child(count),
+                                .child(message.clone()),
                         ),
-                    )
-                    .child(
-                        SegmentedProgress::new("migration-progress", label, *total)
-                            .part(*completed, Tone::Success),
-                    )
-                } else {
-                    body.child(row)
-                }
-            }
-            State::Failed {
-                title,
-                message,
-                details,
-            } => {
-                let copy = details.clone();
-                let copy_details = Button::new("copy-details", "Copy details")
-                    .variant(Variant::Ghost)
-                    .on_click(move |_, _, cx| {
-                        cx.write_to_clipboard(ClipboardItem::new_string(copy.to_string()));
-                    });
-                let retry = Button::new("retry", "Retry")
-                    .variant(Variant::Primary)
-                    .on_click(cx.listener(|view, _, _, cx| view.choose(Choice::Retry, cx)));
-                let error = v_flex()
-                    .id("failure")
-                    .pr(Scrollbar::GUTTER)
-                    .flex_1()
-                    .min_h_0()
-                    .gap(theme.space(2.0))
-                    .track_scroll(&self.scroll)
-                    .overflow_y_scroll()
-                    .child(
-                        Alert::new("storage-error", Tone::Danger, title.clone())
-                            .body(message.clone()),
-                    )
-                    .child(
-                        div()
-                            .id("migration-details")
-                            .role(gpui::Role::Label)
-                            .aria_value(details.clone())
-                            .text_caption(theme.typography)
-                            .font_family(theme.mono_family.clone())
-                            .text_color(theme.muted_foreground)
-                            .child(details.clone()),
-                    );
-                body.gap(theme.space(2.0))
-                    .child(
-                        v_flex().relative().flex_1().min_h_0().child(error).child(
-                            Scrollbar::new("error-scroll", self.scroll.clone()).persistent(),
+                )
+                .child(
+                    h_flex()
+                        .mt(theme.space(4.0))
+                        .gap(theme.space(2.0))
+                        .child(Button::new("continue", "Continue").on_click(
+                            cx.listener(|view, _, _, cx| view.choose(Choice::Continue, cx)),
+                        ))
+                        .child(
+                            Button::new("retry", "Retry")
+                                .variant(Variant::Primary)
+                                .tooltip(crate::schedules::RECOVERY_WARNING)
+                                .on_click(
+                                    cx.listener(|view, _, _, cx| view.choose(Choice::Retry, cx)),
+                                ),
                         ),
-                    )
-                    .child(
-                        h_flex()
-                            .flex_none()
-                            .gap(theme.space(2.0))
-                            .child(copy_details)
-                            .child(div().flex_1())
-                            .child(Button::new("continue", "Continue").on_click(
-                                cx.listener(|view, _, _, cx| view.choose(Choice::Continue, cx)),
-                            ))
-                            .child(retry),
-                    )
-            }
+                ),
         }
     }
 }
 
 impl Render for MigrationWindow {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        v_flex()
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let details = match self.state.read(cx) {
+            State::Failed { details, .. } => Some(details.clone()),
+            State::Working { .. } => None,
+        };
+        div()
+            .relative()
             .size_full()
-            .window_surface(cx.theme())
+            .window_surface(theme)
             .key_context(FOCUS_SCOPE)
             .on_action(|_: &CloseSession, window, _| window.remove_window())
-            .child(nav::pointer_probe())
-            .child(crate::quit::Overlay)
-            .child(
-                window_bar(window, cx)
-                    .child(bar_title(TITLE, cx))
-                    .child(drag_area().flex_1()),
-            )
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|view, event: &KeyDownEvent, window, cx| {
                 if view.focus.is_focused(window)
@@ -228,28 +201,39 @@ impl Render for MigrationWindow {
                     && event.keystroke.key == "enter"
                 {
                     view.choose(Choice::Retry, cx);
-                } else if matches!(view.state.read(cx), State::Failed { .. })
-                    && let Some(step) = nav::Step::from_key(event, nav::Axis::Vertical)
-                {
-                    let mut offset = view.scroll.offset();
-                    let end = -view.scroll.max_offset().y;
-                    let page = view.scroll.bounds().size.height;
-                    let line = window.line_height();
-                    offset.y = match step {
-                        nav::Step::First => px(0.0),
-                        nav::Step::Last => end,
-                        nav::Step::Prev => offset.y + line,
-                        nav::Step::Next => offset.y - line,
-                        nav::Step::PageUp => offset.y + page,
-                        nav::Step::PageDown => offset.y - page,
-                    }
-                    .clamp(end, px(0.0));
-                    view.scroll.set_offset(offset);
-                    cx.stop_propagation();
-                    cx.notify();
                 }
             }))
-            .child(self.body(cx.theme(), cx))
+            .child(nav::pointer_probe())
+            .child(crate::quit::Overlay)
+            .child(
+                h_flex()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(theme.layout.chrome)
+                    .pr(theme.space(2.0))
+                    .child(drag_area().flex_1())
+                    .when_some(details, |bar, details| {
+                        bar.child(
+                            Button::icon("copy-details", Icon::Copy, "Copy details").on_click(
+                                move |_, _, cx| {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(
+                                        details.to_string(),
+                                    ));
+                                },
+                            ),
+                        )
+                    }),
+            )
+            .child(
+                v_flex()
+                    .size_full()
+                    .items_center()
+                    .justify_center()
+                    .px(theme.space(6.0))
+                    .child(self.content(theme, cx)),
+            )
     }
 }
 
@@ -277,7 +261,7 @@ mod tests {
 
     fn progress(completed: usize) -> State {
         State::Working {
-            step: "Updating saved script inputs".into(),
+            step: "Restoring your saved inputs".into(),
             counts: Some(Counts {
                 completed,
                 total: 24,
@@ -304,7 +288,7 @@ mod tests {
         let mut window = VisualTestContext::from_window(first.into(), cx);
         window.simulate_accessibility_activation();
         let working = screen(&mut window);
-        assert!(working.contains("Updating saved script inputs, 17 of 24"));
+        assert!(working.contains("Restoring your saved inputs, 17 of 24"));
         assert!(!working.contains("Continue"));
         press(&mut window, "enter");
         assert!(previous.try_recv().is_err());
@@ -322,7 +306,10 @@ mod tests {
         let mut choices = cx.events(&replacement);
         let reused = cx.update(|cx| open(&replacement, cx)).await.unwrap();
         assert_eq!(second.window_id(), reused.window_id());
-        assert!(screen(&mut window).contains("Continue"));
+        let failed = screen(&mut window);
+        assert!(failed.contains("Continue"));
+        assert!(failed.contains("Saved script inputs unavailable"));
+        assert!(failed.contains("Schedules are paused."));
         press(&mut window, "tab tab space");
         assert_eq!(choices.try_recv(), Ok(Choice::Continue));
         assert!(choices.try_recv().is_err());
@@ -333,35 +320,35 @@ mod tests {
     }
 
     #[gpui::test]
-    fn retry_scrolls_the_error_details_back_to_the_top(cx: &mut TestAppContext) {
+    fn enter_retries_and_the_copy_button_copies_the_full_details(cx: &mut TestAppContext) {
         cx.update(mira_ui::init);
         let state = cx.new(|_| failure());
         let mut choices = cx.events(&state);
-        let (view, cx) = cx.add_window_view(|window, cx| {
+        let (_, cx) = cx.add_window_view(|window, cx| {
             window.activate_window();
             let view = MigrationWindow::new(state, cx);
             window.focus(&view.focus, cx);
             view
         });
         cx.simulate_resize(window_size());
-        cx.simulate_accessibility_activation();
-        let tree: serde_json::Value = serde_json::from_str(&screen(cx)).unwrap();
-        assert!(tree["nodes"].as_object().unwrap().values().any(|node| {
-            node["aria"]["value"]
-                .as_str()
-                .is_some_and(|value| value.starts_with("Permission denied"))
-        }));
-        let scroll = view.read_with(cx, |view, _| view.scroll.clone());
-        assert!(scroll.max_offset().y > px(0.0));
-        let thumb = cx.debug_bounds("scrollbar-thumb").unwrap();
-        assert!(thumb.top() >= scroll.bounds().top());
-        assert!(thumb.bottom() <= scroll.bounds().bottom());
-        press(cx, "pagedown");
-        assert_eq!(scroll.offset().y, -scroll.max_offset().y);
-        press(cx, "home");
-        assert_eq!(scroll.offset().y, px(0.0));
-        press(cx, "end enter");
+        press(cx, "enter");
         assert_eq!(choices.try_recv(), Ok(Choice::Retry));
-        assert_eq!(scroll.offset().y, px(0.0));
+        press(cx, "tab space");
+        assert_eq!(
+            cx.read_from_clipboard().and_then(|item| item.text()),
+            Some(
+                "Permission denied\nSource: script-inputs.json\nDestination: inputs/hunt.json\nTry again after granting access."
+                    .into()
+            )
+        );
+        assert!(choices.try_recv().is_err());
+    }
+
+    #[test]
+    fn snapshot_startup_migration_progress() {
+        mira_ui::snapshot("startup-migration-progress", window_size(), |_, cx| {
+            let state = cx.new(|_| progress(17));
+            cx.new(|cx| MigrationWindow::new(state, cx))
+        });
     }
 }

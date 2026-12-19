@@ -67,7 +67,7 @@ struct Step {
 
 const INPUTS: Step = Step {
     id: "script-inputs-v1",
-    label: "Updating saved script inputs",
+    label: "Restoring your saved inputs",
 };
 
 async fn open_inputs(
@@ -138,17 +138,13 @@ fn problem_state(problem: &Problem) -> State {
         Problem::Record(_) => "Damaged migration record",
         Problem::Io(_) | Problem::Adoption(_, _) => "Saved script inputs unavailable",
     };
-    let recovery = match problem {
-        Problem::Unsupported => "Update Mira to read saved inputs.",
-        _ => "Retry or open Scripts from Client to recover.",
+    let message = match problem {
+        Problem::Unsupported => "Schedules are paused until Mira is updated.",
+        _ => "Schedules are paused until saved inputs load.",
     };
     State::Failed {
         title: title.into(),
-        message: format!(
-            "Schedules are paused. {recovery} {}",
-            crate::schedules::RECOVERY_WARNING
-        )
-        .into(),
+        message: message.into(),
         details: problem.to_string().into(),
     }
 }

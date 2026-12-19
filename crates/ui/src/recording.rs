@@ -48,6 +48,7 @@ pub struct Frame {
     pub at: Duration,
     pub changed: usize,
     pub bounds: Option<Bounds<Pixels>>,
+    pub callbacks: usize,
 }
 
 impl Recording {
@@ -82,11 +83,14 @@ pub fn record<V: Render + 'static>(
     let mut cx = headless();
     let window = open(&mut cx, size, Theme::dark(), build);
     let mut images = vec![cx.capture_screenshot(window).expect("render the window")];
+    let mut callbacks = vec![0];
     act(&mut cx, window);
     for _ in 0..length.div_duration_f64(FRAME).ceil() as usize {
         cx.advance_clock(FRAME);
-        cx.update_window(window, |_, window, cx| window.simulate_next_frame(cx))
-            .expect("deliver the next frame");
+        callbacks.push(
+            cx.update_window(window, |_, window, cx| window.simulate_next_frame(cx))
+                .expect("deliver the next frame"),
+        );
         cx.run_until_parked();
         images.push(cx.capture_screenshot(window).expect("render the window"));
     }
@@ -97,12 +101,14 @@ pub fn record<V: Render + 'static>(
         .collect();
     let frames: Vec<Frame> = changes
         .iter()
+        .zip(callbacks)
         .enumerate()
-        .map(|(index, change)| Frame {
+        .map(|(index, (change, callbacks))| Frame {
             path: dir.join(format!("{index:03}.png")),
             at: FRAME * index as u32,
             changed: change.map_or(0, |change| change.pixels),
             bounds: change.map(|change| change.bounds(scale)),
+            callbacks,
         })
         .collect();
     for (image, frame) in images.iter().zip(&frames) {
