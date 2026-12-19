@@ -1,3 +1,7 @@
+pub(crate) mod account_settings;
+pub(crate) mod core_bots;
+pub(crate) mod setups;
+
 use std::{
     collections::{HashMap, HashSet},
     fmt, fs, io,
@@ -10,11 +14,8 @@ use gpui::{AppContext as _, AsyncApp, Global};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
 
-use crate::{
-    data_file,
-    domain::auth::Credentials,
-    setups::{self, Member, Setup, SetupId, Setups},
-};
+use crate::{data_file, domain::auth::Credentials};
+use setups::{Member, Setup, SetupId, Setups};
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(crate) struct AccountId(String);
@@ -687,7 +688,7 @@ mod tests {
         assert_eq!(accounts.setup(second).unwrap().name, "New setup 2");
         assert!(matches!(
             accounts.rename_setup(dailies, " "),
-            Err(SetupError::Invalid(crate::setups::Invalid::NoName))
+            Err(SetupError::Invalid(setups::Invalid::NoName))
         ));
         accounts.rename_setup(dailies, " Dailies ").unwrap();
         assert_eq!(accounts.setup(dailies).unwrap().name, "Dailies");

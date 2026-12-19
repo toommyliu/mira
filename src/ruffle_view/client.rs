@@ -40,14 +40,12 @@ use mira_ui::{
 };
 
 use crate::{
-    accounts::{Account, AccountId, Accounts},
+    accounts::{Account, AccountId, Accounts, account_settings, setups::SetupId},
     army::Armies,
-    characters,
     file_panel::{self, Pick},
     roster::Roster,
     ruffle::extras,
     settings::{self, TabFact, TabHeight, TabLine, TabRows},
-    setups::SetupId,
     shared_objects,
     shortcuts::keys_for,
 };
@@ -1394,7 +1392,7 @@ impl Client {
     ) -> anyhow::Result<Entity<RuffleView>> {
         let character = account
             .filter(|_| settings::separate_aqw_settings(cx))
-            .map(|account| characters::folder(&account.id(), cx))
+            .map(|account| account_settings::folder(&account.id(), cx))
             .transpose()?;
         let storage =
             shared_objects::PlayerStorage::new(shared_objects::seed(&self.data), character, cx);
@@ -3223,7 +3221,7 @@ mod tests {
         std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
         cx.update(|_, cx| {
             cx.set_global(DetachedTabs);
-            characters::init(folder.join("characters"), cx);
+            account_settings::init(folder.join("characters"), cx);
             script_inputs::init(folder.join("inputs.json"), cx);
         });
         client.update(cx, |client, _| {
@@ -4426,7 +4424,7 @@ mod tests {
         let kills = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
         std::fs::write(&hunt, kills).unwrap();
         cx.update(|_, cx| {
-            characters::init(folder.join("characters"), cx);
+            account_settings::init(folder.join("characters"), cx);
             script_inputs::init(folder.join("inputs.json"), cx);
         });
         let main = Account {
@@ -4509,7 +4507,7 @@ mod tests {
         let never = "import { Effect } from \"effect\";\nexport default function* () {\n  yield* Effect.never;\n}\n";
         std::fs::write(&forever, never).unwrap();
         cx.update(|_, cx| {
-            characters::init(folder.join("characters"), cx);
+            account_settings::init(folder.join("characters"), cx);
             script_inputs::init(folder.join("inputs.json"), cx);
             crate::packages::init_against(String::new(), folder.clone(), folder.clone(), cx);
         });

@@ -1902,7 +1902,11 @@ fn jump_panel(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{automation::game_settings::RenderingMode, ruffle_view::ScriptPhase};
+    use crate::{
+        accounts::account_settings::{self, AccountSettingsStore, GameOptions},
+        automation::game_settings::RenderingMode,
+        ruffle_view::ScriptPhase,
+    };
 
     #[gpui::test]
     fn loading_skua_options_keeps_load_script_on_the_keyboard(cx: &mut gpui::TestAppContext) {
@@ -1973,7 +1977,7 @@ mod tests {
         std::fs::write(&hunt, kills).unwrap();
         cx.update(|cx| {
             mira_ui::init(cx);
-            crate::characters::init(folder.join("characters"), cx);
+            account_settings::init(folder.join("characters"), cx);
             crate::script_inputs::init(folder.join("inputs.json"), cx);
         });
         let (tab, cx) = cx.add_window_view(RuffleView::detached);
@@ -2397,8 +2401,8 @@ mod tests {
         name: Option<&str>,
         rate: Option<&str>,
         cx: &mut gpui::TestAppContext,
-    ) -> crate::characters::Options {
-        use crate::{accounts::AccountId, characters, ids::RunId};
+    ) -> GameOptions {
+        use crate::{accounts::AccountId, ids::RunId};
 
         let folder = std::env::temp_dir().join(format!(
             "mira-options-{}-{}",
@@ -2409,8 +2413,8 @@ mod tests {
         cx.update(|cx| {
             mira_ui::init(cx);
             cx.set_reduce_motion(true);
-            characters::init(folder.clone(), cx);
-            characters::change(&account, cx, |settings| {
+            account_settings::init(folder.clone(), cx);
+            account_settings::change(&account, cx, |settings| {
                 settings.options.game.custom_name = Some("Saved".into());
                 settings.options.frame_rate = Some(24);
             });
@@ -2466,7 +2470,7 @@ mod tests {
             cx.run_until_parked();
             assert!(cx.debug_bounds("options-form").is_none());
         }
-        let saved = characters::Store::open(folder.clone())
+        let saved = AccountSettingsStore::open(folder.clone())
             .get(&account)
             .options;
         std::fs::remove_dir_all(folder).unwrap();

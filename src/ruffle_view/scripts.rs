@@ -5573,7 +5573,7 @@ export default function* () {}"#,
     #[test]
     fn snapshot_core_bots() {
         use super::super::core_bots::Wardrobe;
-        use crate::core_bots::Gear;
+        use crate::accounts::core_bots::Gear;
         for (name, size) in [
             ("scripts-core-bots", (WIDTH, HEIGHT)),
             ("scripts-core-bots-min", (MIN_WIDTH, MIN_HEIGHT)),

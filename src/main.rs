@@ -6,10 +6,8 @@ mod app_menu;
 mod army;
 mod automation;
 mod bridge;
-mod characters;
 mod clock;
 mod combat_profiles;
-mod core_bots;
 mod data_file;
 mod domain;
 mod file_panel;
@@ -27,7 +25,6 @@ mod schedules;
 mod script_inputs;
 mod scripting;
 mod settings;
-mod setups;
 mod shared_objects;
 mod shortcuts;
 mod single_window;
@@ -84,7 +81,7 @@ fn main() -> anyhow::Result<()> {
                     ruffle_view::bind_profile_keys(cx);
                     shortcuts::apply(cx);
                     cx.on_keyboard_layout_change(settings_changed).detach();
-                    characters::init(data.join("characters"), cx);
+                    accounts::account_settings::init(data.join("characters"), cx);
                     combat_profiles::init(data.join("combat-profiles.json"), cx);
                     packages::init(
                         installed_packages.clone(),

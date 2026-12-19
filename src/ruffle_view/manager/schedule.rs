@@ -11,10 +11,10 @@ use mira_ui::{
 
 use super::{Manager, Topic, input};
 use crate::{
+    accounts::setups::{Setup, SetupId},
     clock::Hours,
     ruffle_view,
     schedules::{self, Days, NextRun, Planned, RunResult, Trigger},
-    setups::{Setup, SetupId},
 };
 
 const TIME: &str = "Enter a time like 18:30 or 6:30 PM.";

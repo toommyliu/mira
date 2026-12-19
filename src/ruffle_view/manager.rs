@@ -37,12 +37,15 @@ use super::{
 use mira_ui::primitives::{Input, InputEvent, text_field};
 
 use crate::{
-    accounts::{Account, AccountId, Accounts, Change, Draft, Invalid, SaveError, SetupError},
-    characters, file_panel, net,
+    accounts::{
+        Account, AccountId, Accounts, Change, Draft, Invalid, SaveError, SetupError,
+        account_settings::{self, AccountSettingsStore},
+        setups::{Assignment, Launch, Member, Setup, SetupId},
+    },
+    file_panel, net,
     schedules::{self, Chosen, Request, SavedSetup, Unstarted},
     script_inputs,
     scripting::{Declared, RuntimeFailure, Values},
-    setups::{Assignment, Launch, Member, Setup, SetupId},
     single_window::{self, Spec},
 };
 
@@ -329,7 +332,7 @@ fn busy(account: &AccountId, action: &str, cx: &App) -> Option<String> {
         .any(|client| client.waiting(account).is_some())
     {
         Some(format!("Stop this account's launch before {action}."))
-    } else if let Some(store) = cx.try_global::<characters::Store>()
+    } else if let Some(store) = cx.try_global::<AccountSettingsStore>()
         && let Ok(folder) = store.folder(account)
         && crate::worker::uses_folder(&folder, cx)
     {
@@ -1908,7 +1911,7 @@ impl Manager {
         match accounts.save(form.editing.as_ref(), draft) {
             Ok(id) => {
                 if let Some(old) = renamed {
-                    characters::rename(old, &id, cx);
+                    account_settings::rename(old, &id, cx);
                 }
                 if let Some(old) = &form.editing
                     && self.checked.remove(old)
@@ -1945,7 +1948,7 @@ impl Manager {
         match accounts.remove(id) {
             Ok(()) => {
                 self.settle(Topic::Edits);
-                characters::forget(id, cx);
+                account_settings::forget(id, cx);
                 self.checked.remove(id);
                 if let Some(form) = &mut self.form
                     && form.editing.as_ref() == Some(id)

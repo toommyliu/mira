@@ -23,12 +23,14 @@ use serde::{Deserialize, Serialize};
 pub(crate) use self::schedule::{Days, Outcome, RunResult, Trigger};
 use self::schedule::{Due, Schedule};
 use crate::{
-    accounts::Accounts,
+    accounts::{
+        Accounts,
+        setups::{Assignment, Setup, SetupId},
+    },
     data_file,
     ruffle_view::{self, Attention, InputError, Reached, SetupConflicts, SetupStart, Unstartable},
     script_inputs,
     scripting::{self, Values},
-    setups::{Assignment, Setup, SetupId},
 };
 
 struct Store {

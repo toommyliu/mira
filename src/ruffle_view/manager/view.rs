@@ -36,7 +36,10 @@ use super::{
     setup_done, shared, work_of,
 };
 use crate::{
-    accounts::{Account, AccountId},
+    accounts::{
+        Account, AccountId,
+        setups::{Assignment, Launch, Setup, SetupId},
+    },
     clock::Hours,
     net,
     ruffle_view::{
@@ -46,7 +49,6 @@ use crate::{
         scripts::{fit_path_to, home_relative},
     },
     schedules, script_inputs,
-    setups::{Assignment, Setup, SetupId},
 };
 
 const CARD_GROUP: &str = "account-card";
@@ -1214,7 +1216,7 @@ impl Manager {
                 ));
                 items.push(MenuItem::separator());
             }
-            let toggle = |label: &'static str, on: bool, edit: fn(&mut crate::setups::Launch)| {
+            let toggle = |label: &'static str, on: bool, edit: fn(&mut Launch)| {
                 let this = this.clone();
                 MenuItem::action(label, move |_, cx| {
                     this.update(cx, |manager, cx| manager.set_launch(id, edit, cx))

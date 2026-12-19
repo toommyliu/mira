@@ -456,7 +456,10 @@ mod tests {
     fn tab(cx: &mut TestAppContext) -> (Entity<RuffleView>, &mut VisualTestContext) {
         cx.update(|cx| {
             mira_ui::init(cx);
-            crate::characters::init(std::env::temp_dir().join("mira-no-characters"), cx);
+            crate::accounts::account_settings::init(
+                std::env::temp_dir().join("mira-no-characters"),
+                cx,
+            );
         });
         cx.add_window_view(RuffleView::detached)
     }

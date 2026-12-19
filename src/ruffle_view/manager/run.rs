@@ -19,10 +19,12 @@ use super::super::{
     requests::{Claim, Progress, Receipt, Target},
 };
 use crate::{
-    accounts::AccountId,
+    accounts::{
+        AccountId,
+        setups::{Assignment, Setup, SetupId},
+    },
     schedules, script_inputs,
     scripting::Definition,
-    setups::{Assignment, Setup, SetupId},
 };
 
 pub(crate) type Reached = Shared<Task<bool>>;
@@ -592,6 +594,7 @@ mod tests {
 
     use super::*;
     use crate::{
+        accounts::setups::Member,
         ruffle_view::{
             Login, ScriptPhase, ScriptStatus,
             account_card::{
@@ -599,7 +602,6 @@ mod tests {
                 tests::{online, queued, signing_in},
             },
         },
-        setups::Member,
     };
 
     fn id(username: &str) -> AccountId {

@@ -17,12 +17,11 @@ use super::{
     setups,
 };
 use crate::{
-    accounts::Accounts,
+    accounts::{Accounts, setups::Setup},
     ruffle_view::{
         self, Changed, Client, Login, Manager, RuffleView, ScriptLog, ScriptNames, ScriptPhase,
         SessionsChanged, SetupRuns, Summary, Tab, Updated,
     },
-    setups::Setup,
 };
 
 const FLUSH: Duration = Duration::from_millis(100);
