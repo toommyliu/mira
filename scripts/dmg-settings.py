@@ -19,4 +19,4 @@ show_pathbar = False
 show_sidebar = False
 icon_size = 128
 text_size = 13
-icon_locations = {os.path.basename(app): (180, 180), "Applications": (460, 180)}
+icon_locations = {os.path.basename(app): (190, 180), "Applications": (450, 180)}
