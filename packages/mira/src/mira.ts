@@ -18,83 +18,37 @@ export type { AbortEvent, AbortListener, AbortSignal } from "./abort.ts";
 
 declare const console: { readonly warn: (message: string) => void };
 
-const army = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "army", op, ...args });
+const callDomain =
+  (domain: string) =>
+  <A>(op: string, args?: object): Effect.Effect<A> =>
+    call<A>({ domain, op, ...args });
 
-const auth = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "auth", op, ...args });
-
-const autoRelogin = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "autoRelogin", op, ...args });
-
-const scriptOptions = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "scriptOptions", op, ...args });
-
-const player = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "player", op, ...args });
-
-const players = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "players", op, ...args });
-
-const world = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "world", op, ...args });
-
-const combat = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "combat", op, ...args });
-
-const inventory = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "inventory", op, ...args });
-
-const tempInventory = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "tempInventory", op, ...args });
-
-const bank = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "bank", op, ...args });
-
-const house = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "house", op, ...args });
-
-const items = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "items", op, ...args });
-
-const quests = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "quests", op, ...args });
-
-const drops = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "drops", op, ...args });
-
-const questRegistry = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "questRegistry", op, ...args });
-
-const dropRegistry = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "dropRegistry", op, ...args });
-
-const boostRegistry = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "boostRegistry", op, ...args });
-
-const shops = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "shops", op, ...args });
-
-const packets = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "packets", op, ...args });
-
-const events = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "events", op, ...args });
-
-const settings = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "settings", op, ...args });
-
-const feeds = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "feeds", op, ...args });
-
-const session = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "session", op, ...args });
-
-const follow = <A>(op: string, args: object = {}): Effect.Effect<A> =>
-  call<A>({ domain: "follow", op, ...args });
-
-const flash = <A>(op: string, args: object): Effect.Effect<A> =>
-  call<A>({ domain: "flash", op, ...args });
+const army = callDomain("army");
+const auth = callDomain("auth");
+const autoRelogin = callDomain("autoRelogin");
+const scriptOptions = callDomain("scriptOptions");
+const player = callDomain("player");
+const players = callDomain("players");
+const world = callDomain("world");
+const combat = callDomain("combat");
+const inventory = callDomain("inventory");
+const tempInventory = callDomain("tempInventory");
+const bank = callDomain("bank");
+const house = callDomain("house");
+const items = callDomain("items");
+const quests = callDomain("quests");
+const drops = callDomain("drops");
+const questRegistry = callDomain("questRegistry");
+const dropRegistry = callDomain("dropRegistry");
+const boostRegistry = callDomain("boostRegistry");
+const shops = callDomain("shops");
+const packets = callDomain("packets");
+const events = callDomain("events");
+const settings = callDomain("settings");
+const feeds = callDomain("feeds");
+const session = callDomain("session");
+const follow = callDomain("follow");
+const flash: <A>(op: string, args: object) => Effect.Effect<A> = callDomain("flash");
 
 const millis = (duration: Duration | undefined): number | undefined =>
   duration === undefined ? undefined : Math.ceil(Durations.toMillis(duration));
