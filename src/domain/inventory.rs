@@ -2,6 +2,7 @@ use std::{collections::BTreeMap, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
+pub(crate) use super::same_name;
 use super::{
     CombatCooldown,
     combat::selector,
@@ -58,10 +59,6 @@ impl ItemQuery {
             _ => false,
         }
     }
-}
-
-pub(crate) fn same_name(a: &str, b: &str) -> bool {
-    a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
 pub(super) fn by_id(item_id: i32) -> Value {

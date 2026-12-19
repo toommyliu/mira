@@ -6,8 +6,8 @@ use tokio::{
 };
 
 use super::game_settings;
-use crate::bridge::{self, BridgeError, Loader, Packets};
-use crate::domain::{auras, player, world::EventPacket};
+use crate::bridge::{self, Bridge, BridgeError, Loader, Packets};
+use crate::domain::{auras, events::subscribe_while, player, world::EventPacket};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Room {
@@ -123,40 +123,58 @@ struct Pending {
     at: Instant,
 }
 
-pub(crate) async fn run(
+pub(crate) fn run(
+    bridge: Bridge,
+    zones: Packets<EventPacket>,
+    settings: watch::Receiver<game_settings::Settings>,
+    pick: impl Fn(&Area) -> (i32, i32),
+) -> impl Future<Output = ()> {
+    monitor(bridge.clone(), zones, settings, pick, move || {
+        Packets::subscribe(|wants| bridge.subscribe(wants))
+    })
+}
+
+fn monitor(
     loader: impl Loader,
     zones: Packets<EventPacket>,
-    mut settings: watch::Receiver<game_settings::Settings>,
+    settings: watch::Receiver<game_settings::Settings>,
     pick: impl Fn(&Area) -> (i32, i32),
+    subscribe: impl Fn() -> Packets<EventPacket>,
+) -> impl Future<Output = ()> {
+    subscribe_while(
+        settings,
+        |s| s.auto_zone,
+        zones,
+        subscribe,
+        async move |zones| {
+            follow_zones(&loader, zones, &pick).await;
+        },
+    )
+}
+
+async fn follow_zones(
+    loader: &impl Loader,
+    zones: Packets<EventPacket>,
+    pick: &impl Fn(&Area) -> (i32, i32),
 ) {
     let mut pending: Option<Pending> = None;
     loop {
-        let enabled = settings.borrow_and_update().auto_zone;
-        if !enabled {
-            pending = None;
-        }
         let due = pending.as_ref().map(|pending| pending.at);
         tokio::select! {
-            event = zones.next() => match event {
-                Ok(event) if enabled => {
-                    let zone = &event.args.zone_set;
-                    match current_room(&loader) {
-                        Ok(Some(room)) => {
-                            tracing::debug!(?room, zone, "auto zone received an event packet");
-                            pending = Some(Pending { room, zone: zone.clone(), at: Instant::now() + room.settle() });
-                        }
-                        Ok(None) => {}
-                        Err(error) => tracing::warn!(%error, "auto zone couldn't read the map"),
+            event = zones.next() => if let Ok(event) = event {
+                let zone = &event.args.zone_set;
+                match current_room(loader) {
+                    Ok(Some(room)) => {
+                        tracing::debug!(?room, zone, "auto zone received an event packet");
+                        pending = Some(Pending { room, zone: zone.clone(), at: Instant::now() + room.settle() });
                     }
+                    Ok(None) => {}
+                    Err(error) => tracing::warn!(%error, "auto zone couldn't read the map"),
                 }
-                Ok(_) | Err(_) => {}
-            },
-            changed = settings.changed() => if changed.is_err() {
-                return;
             },
             () = async { sleep_until(due.unwrap()).await }, if due.is_some() => {
                 if let Some(pending) = pending.take()
-                    && let Err(error) = move_to_zone(&loader, &pending, &pick)
+                    && let Err(error) = move_to_zone(loader, &pending, pick)
                 {
                     tracing::warn!(%error, "auto zone couldn't move");
                 }
@@ -231,7 +249,7 @@ mod tests {
 
     use super::*;
     use crate::bridge::{Event, Events, Value};
-    use crate::domain::testing::FakeLoader;
+    use crate::domain::testing::{FakeLoader, PacketProbe};
 
     struct Boss {
         map: &'static str,
@@ -290,9 +308,14 @@ mod tests {
             })
         });
         let zones = Packets::subscribe(|wants| events.subscribe(wants));
-        tokio::task::spawn_local(run(loader, zones, receiver, |area: &Area| {
-            (*area.0.start(), *area.1.end())
-        }));
+        let source = events.clone();
+        tokio::task::spawn_local(monitor(
+            loader,
+            zones,
+            receiver,
+            |area: &Area| (*area.0.start(), *area.1.end()),
+            move || Packets::subscribe(|wants| source.subscribe(wants)),
+        ));
         Fight {
             boss,
             events,
@@ -326,6 +349,44 @@ mod tests {
 
     async fn settle() {
         sleep(Duration::from_secs(1)).await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_enabled_auto_zone_receives_packets_and_wakes() {
+        let probe = PacketProbe::default();
+        let (settings, receiver) = watch::channel(game_settings::Settings::default());
+        let subscribe = || Packets::subscribe(|wants| probe.subscribe(wants));
+        let task = monitor(
+            Bridge::default(),
+            subscribe(),
+            receiver,
+            random_point,
+            subscribe,
+        );
+        let packet = Event::ExtensionResponse {
+            packet: r#"{"type":"json","dataObj":{"cmd":"event","args":{"zoneSet":"A"}}}"#.into(),
+        };
+        probe.check_toggles(task, settings, |s, on| s.auto_zone = on, packet);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disabling_before_a_zone_settles_cancels_the_move() {
+        LocalSet::new()
+            .run_until(async {
+                let fight = fight("queeniona");
+                fight.zone(None);
+                sleep(Duration::from_millis(100)).await;
+                fight.settings.send_modify(|s| s.auto_zone = false);
+                sleep(Duration::from_millis(100)).await;
+                fight.zone(None);
+                fight.settings.send_modify(|s| s.auto_zone = true);
+                settle().await;
+                assert!(fight.walks().is_empty());
+                fight.zone(None);
+                settle().await;
+                assert_eq!(fight.walks(), [(490, 320)]);
+            })
+            .await;
     }
 
     #[tokio::test(start_paused = true)]

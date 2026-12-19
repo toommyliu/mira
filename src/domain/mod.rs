@@ -43,6 +43,18 @@ const AFTER_COMBAT_RETRY: Duration = Duration::from_secs(1);
 const AFTER_COMBAT_LIMIT: Duration = Duration::from_secs(10);
 const AFTER_COMBAT: Duration = Duration::from_millis(1_500);
 
+pub(crate) fn same_name(a: &str, b: &str) -> bool {
+    eq_ignore_case(a.trim(), b.trim())
+}
+
+fn eq_ignore_case(a: &str, b: &str) -> bool {
+    if a.is_ascii() && b.is_ascii() {
+        a.eq_ignore_ascii_case(b)
+    } else {
+        a.to_lowercase() == b.to_lowercase()
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum State {
@@ -236,6 +248,28 @@ mod tests {
     use super::*;
     use crate::bridge::{Events, Value};
     use testing::{FakeLoader, readiness};
+
+    #[test]
+    fn names_ignore_outer_whitespace_and_case_but_preserve_accents_and_spacing() {
+        for (left, right, matches) in [
+            ("\tFrogzard ", " FROGZARD\n", true),
+            ("", " \t", true),
+            ("Frog", "Frogzard", false),
+            ("Mula  Sem Cabeça", "Mula Sem Cabeça", false),
+            ("\u{2003}Zhenzhu Shé", "ZHENZHU SHÉ ", true),
+            ("MULA SEM CABEÇA", "Mula Sem Cabeça", true),
+            ("Zhenzhu She", "Zhenzhu Shé", false),
+            ("Mula Sem Cabeca", "Mula Sem Cabeça", false),
+            ("King", "KING", true),
+            ("İ", "i\u{307}", true),
+            ("İ", "i", false),
+            ("ΟΣ", "ος", true),
+            ("Straße", "STRASSE", false),
+        ] {
+            assert_eq!(same_name(left, right), matches, "{left:?} vs {right:?}");
+            assert_eq!(same_name(right, left), matches, "{right:?} vs {left:?}");
+        }
+    }
 
     fn server(packet: serde_json::Value) -> Event {
         Event::ExtensionResponse {

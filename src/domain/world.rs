@@ -85,7 +85,7 @@ impl MonsterQuery {
         match self {
             MonsterQuery::Name(name) => {
                 let name = name.trim();
-                name == "*" || monster_name.trim().to_lowercase() == name.to_lowercase()
+                name == "*" || super::eq_ignore_case(monster_name.trim(), name)
             }
             MonsterQuery::MonMapId { mon_map_id: wanted } => mon_map_id == *wanted,
             MonsterQuery::InvalidMonMapId { .. } => false,
@@ -1105,6 +1105,15 @@ mod tests {
         ] {
             assert_eq!(monster_from(value(row)).unwrap().monster_id, MonsterId(0));
         }
+    }
+
+    #[test]
+    fn monster_names_match_accents_and_trim_the_wildcard() {
+        let id = MonMapId(1);
+        let query = MonsterQuery::Name(" ZHENZHU SHÉ ".into());
+        assert!(query.picks(id, " Zhenzhu Shé\t"));
+        assert!(!query.picks(id, "Zhenzhu She"));
+        assert!(MonsterQuery::Name(" * ".into()).picks(id, "Mula Sem Cabeça"));
     }
 
     #[test]

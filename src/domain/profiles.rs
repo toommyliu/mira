@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, fmt, time::Duration};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
 use super::combat::Skill;
+pub(crate) use super::same_name;
 
 pub(crate) const GENERIC: &str = "Generic";
 const VERSION: u32 = 1;
@@ -380,10 +381,6 @@ pub(crate) struct Issue {
 struct File<P> {
     version: u32,
     profiles: BTreeMap<String, P>,
-}
-
-pub(crate) fn same_name(a: &str, b: &str) -> bool {
-    a.trim().to_lowercase() == b.trim().to_lowercase()
 }
 
 pub(crate) fn check_name(
