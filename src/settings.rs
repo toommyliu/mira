@@ -601,9 +601,18 @@ const SETTINGS_HEIGHT: f32 = 600.0;
 const SETTINGS_MIN_WIDTH: f32 = 620.0;
 const SETTINGS_MIN_HEIGHT: f32 = 400.0;
 
+#[cfg(test)]
 pub(crate) fn init(path: PathBuf, on_change: fn(&mut App), cx: &mut App) {
+    load(path, on_change, cx);
+    bind_actions(cx);
+}
+
+pub(crate) fn load(path: PathBuf, on_change: fn(&mut App), cx: &mut App) {
     cx.set_global(Store::open(path, on_change));
     apply(cx);
+}
+
+pub(crate) fn bind_actions(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("cmd-,", OpenSettings, None)]);
     cx.on_action(|_: &OpenSettings, cx| cx.defer(open));
     cx.on_action(|_: &UseSystemAppearance, cx| choose(Appearance::System, cx));

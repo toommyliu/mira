@@ -159,12 +159,20 @@ impl InputsDialog {
         cx.notify();
     }
 
+    fn field_row(&self, field: usize, cx: &gpui::App) -> usize {
+        let recovery = cx
+            .global::<script_inputs::Store>()
+            .recovery_path()
+            .is_some();
+        usize::from(recovery) + self.form.read(cx).item_of(field, cx)
+    }
+
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         let form = self.form.read(cx);
         let Some((cursor, field)) = form.step(self.cursor, by, cx) else {
             return;
         };
-        let item = form.item_of(field, cx);
+        let item = self.field_row(field, cx);
         let focus = form.focus_handle(field, cx);
         let margin = cx.theme().space(1.0);
         reveal_item(&self.scroll, item, margin, margin);
@@ -195,7 +203,7 @@ impl Render for InputsDialog {
         let theme = cx.theme().clone();
         let body = inputs_form::elements(&self.form, &theme, cx);
         let reveal = self.reveal.map(|field| {
-            let item = self.form.read(cx).item_of(field, cx);
+            let item = self.field_row(field, cx);
             let margin = theme.space(1.0);
             let scroll = self.scroll.clone();
             let this = cx.weak_entity();
@@ -244,7 +252,8 @@ impl Render for InputsDialog {
             Dialog::header_end_slot,
         )
         .max_height((window.viewport_size().height * 0.6).min(px(480.0)))
-        .scroll(self.scroll.clone());
+        .scroll(self.scroll.clone())
+        .when_some(inputs_form::global_alert(cx), Dialog::body);
         let dialog = body
             .into_iter()
             .chain(reveal.map(IntoElement::into_any_element))
@@ -543,6 +552,27 @@ mod tests {
                 && item.bottom() + offset.y <= viewport.bottom(),
             "{item:?} shows in {viewport:?} at {offset:?}"
         );
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn recovery_banner_does_not_hide_the_focused_field(cx: &mut TestAppContext) {
+        let folder = scratch("reveal-recovery");
+        fs::write(folder.join("inputs.json"), "{").unwrap();
+        let switches = (0..12)
+            .map(|i| format!("s{i}: {{type: 'boolean', label: 'Option {i}', default: true}},"))
+            .collect::<String>();
+        let source = format!(
+            "export const inputs = {{ {switches} name: {{type: 'string', label: 'Name', required: true}}, extra: {{type: 'string', label: 'Extra'}} }};"
+        );
+        let (cx, host, _) = host(cx, &folder, &source, Purpose::Edit);
+        assert!(focused(&text(&host, 12, cx), cx));
+        host.read_with(cx, |host, cx| {
+            let scroll = &host.dialog.read(cx).scroll;
+            let field = scroll.bounds_for_item(13).unwrap();
+            assert!(field.top() + scroll.offset().y >= scroll.bounds().top());
+            assert!(field.bottom() + scroll.offset().y <= scroll.bounds().bottom());
+        });
         fs::remove_dir_all(folder).unwrap();
     }
 

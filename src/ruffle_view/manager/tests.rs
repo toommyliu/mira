@@ -2768,6 +2768,78 @@ fn open_with_due_schedules(name: &str, cx: &mut gpui::TestAppContext) -> Schedul
     open_with_schedules(name, setups, cx)
 }
 
+#[gpui::test]
+fn due_schedules_wait_for_input_recovery_then_catch_up(cx: &mut gpui::TestAppContext) {
+    let scheduled = open_with_due_schedules("input-recovery", cx);
+    let before = std::fs::read(&scheduled.schedules).unwrap();
+    let legacy = scheduled.dir.join("script-inputs.json");
+    std::fs::write(&legacy, "{").unwrap();
+    cx.update(|cx| crate::script_inputs::init(legacy.clone(), cx));
+
+    assert_warlord_farm_never_starts(&scheduled, cx);
+    assert_eq!(std::fs::read(&scheduled.schedules).unwrap(), before);
+
+    struct RecoveryAlert;
+    impl gpui::Render for RecoveryAlert {
+        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl gpui::IntoElement {
+            use gpui::ParentElement as _;
+            gpui::div().children(crate::ruffle_view::inputs_form::global_alert(cx))
+        }
+    }
+    let (_, recovery) = cx.add_window_view(|_, _| RecoveryAlert);
+    recovery.simulate_accessibility_activation();
+    recovery.run_until_parked();
+    let alert = accessibility_tree(recovery).to_string();
+    assert!(alert.contains("Start fresh"));
+    assert!(alert.contains("replace active work"));
+
+    let (_manager, cx) = cx.add_window_view(|_, cx| {
+        Manager::new(
+            scheduled.dir.join("accounts.json"),
+            HeaderValue::from_static("test"),
+            cx,
+        )
+    });
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    let card = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|cx| {
+            super::schedule::card_rows(
+                &crate::schedules::planned(scheduled.farm, cx).unwrap(),
+                crate::schedules::now(cx),
+                crate::clock::Hours::TwentyFour,
+            )
+        })
+    };
+    let screen = accessibility_tree(cx).to_string();
+    assert!(screen.contains("Schedules paused"));
+    assert!(screen.contains("View → Client, then View → Scripts"));
+    assert!(screen.contains("Overdue runs"));
+    assert_eq!(
+        card(cx)[1],
+        ("Next run", "Overdue · After recovery".into(), Tone::Warning)
+    );
+
+    std::fs::write(&legacy, "{}").unwrap();
+    cx.update(|_, cx| {
+        crate::script_inputs::Recovery::shown(&scheduled.warlord, cx).run(&scheduled.warlord, cx);
+    });
+    cx.run_until_parked();
+    assert!(
+        !accessibility_tree(cx)
+            .to_string()
+            .contains("Schedules paused")
+    );
+    assert_eq!(card(cx)[1].2, Tone::Neutral);
+    assert_eq!(
+        scheduled.saved(scheduled.farm, "last"),
+        serde_json::json!({
+            "at": "2026-12-10T05:02:00Z", "result": "started"
+        })
+    );
+    std::fs::remove_dir_all(&scheduled.dir).unwrap();
+}
+
 #[test]
 fn customized_schedules_keep_the_reason_a_member_could_not_start() {
     for (source, reason) in [
@@ -2790,9 +2862,23 @@ fn customized_schedules_keep_the_reason_a_member_could_not_start() {
             })
             .unwrap();
         if reason == "inputsUnreadable" {
-            let damaged = scheduled.dir.join("damaged.json");
-            std::fs::write(&damaged, "{").unwrap();
-            cx.update(|cx| crate::script_inputs::init(damaged, cx));
+            let legacy = scheduled.dir.join("script-inputs.json");
+            let folder = legacy.with_extension("d");
+            let script = scheduled.dir.join("override.ts");
+            std::fs::write(
+                &legacy,
+                serde_json::json!({(script.to_str().unwrap()): {"kills": 5}}).to_string(),
+            )
+            .unwrap();
+            cx.update(|cx| crate::script_inputs::init(legacy.clone(), cx));
+            let file = std::fs::read_dir(folder)
+                .unwrap()
+                .next()
+                .unwrap()
+                .unwrap()
+                .path();
+            std::fs::write(file, "{").unwrap();
+            cx.update(|cx| crate::script_inputs::init(legacy, cx));
         }
         assert_warlord_farm_never_starts(&scheduled, &mut cx);
         assert_eq!(scheduled.saved(scheduled.farm, "last")["result"], reason);
@@ -3963,6 +4049,25 @@ fn a_new_schedule_starts_at_the_reset_on_every_day_and_saves_what_was_entered(
 }
 
 #[gpui::test]
+fn first_reset_schedule_warns_when_inputs_are_unavailable(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("schedule-first-paused", None, cx);
+    let legacy = dir.join("script-inputs.json");
+    std::fs::write(&legacy, "{").unwrap();
+    manager.update(cx, |manager, cx| {
+        crate::script_inputs::init(legacy, cx);
+        manager.edit_schedule(manager.id_of("Daily"), cx);
+    });
+    let hint = schedule_form(&manager, cx, |form, cx| {
+        form.next_reset(crate::clock::Hours::Twelve, cx)
+    });
+    assert_eq!(
+        hint.as_deref(),
+        Some("Schedules paused until saved inputs are available.")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn the_reset_choice_names_the_next_run_on_the_chosen_days(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("schedule-next-reset", None, cx);
     let daily = manager.update(cx, |manager, cx| {
@@ -4921,6 +5026,27 @@ fn snapshot_scheduling_a_setup() {
         },
     );
     shoot_scheduled("manager-schedule-sidebar", |_, _| {}, |_, _, _| {});
+}
+
+#[test]
+fn snapshot_paused_schedules() {
+    let name = "manager-schedule-paused";
+    let dir = std::env::temp_dir().join(format!("mira-manager-{name}-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("script-inputs.json"), "{").unwrap();
+    std::fs::write(
+        dir.join("schedules.json"),
+        serde_json::json!({ "setups": { "2": after_reset() } }).to_string(),
+    )
+    .unwrap();
+    shoot_with(
+        name,
+        size(px(720.0), px(420.0)),
+        Scene::NotStarted,
+        Some("Warlord farm"),
+        hover_at(100.0, 225.0),
+        |_, _, _| {},
+    );
 }
 
 fn accessibility_tree(cx: &mut gpui::VisualTestContext) -> serde_json::Value {

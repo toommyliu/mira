@@ -360,6 +360,13 @@ struct Key {
     script: Identity,
 }
 
+#[derive(PartialEq)]
+enum RetryState {
+    Idle,
+    Reading,
+    PackagesChanged,
+}
+
 pub(crate) struct Store {
     legacy: PathBuf,
     folder: PathBuf,
@@ -370,6 +377,7 @@ pub(crate) struct Store {
     conflicts: HashMap<PathBuf, PathBuf>,
     failed: HashMap<PathBuf, SaveFailure>,
     unavailable: Option<Arc<Problem>>,
+    retry: RetryState,
     fresh: bool,
     reset: HashSet<PathBuf>,
     writes: RefCell<HashMap<PathBuf, Write>>,
@@ -410,6 +418,7 @@ impl Store {
             conflicts: HashMap::new(),
             failed: HashMap::new(),
             unavailable: None,
+            retry: RetryState::Idle,
             fresh: false,
             reset: HashSet::new(),
             writes: RefCell::default(),
@@ -640,6 +649,10 @@ pub(crate) fn installed(package: &packages::Installed, root: PathBuf, cx: &mut A
     }
     let executor = cx.background_executor().clone();
     let store = cx.global_mut::<Store>();
+    if store.recovering() {
+        store.retry = RetryState::PackagesChanged;
+        return Task::ready(());
+    }
     store.packages.0.insert(
         root.clone(),
         (package.repository, package.path.as_str().to_owned()),
@@ -738,6 +751,10 @@ pub(crate) fn uninstalled(root: &Path, cx: &mut App) {
         return;
     }
     let store = cx.global_mut::<Store>();
+    if store.recovering() {
+        store.retry = RetryState::PackagesChanged;
+        return;
+    }
     if let Some((repo, directory)) = store.packages.0.remove(root) {
         store.keys.get_mut().retain(|_, key| {
             !matches!(&key.script, Identity::Package { repository, package, .. }
