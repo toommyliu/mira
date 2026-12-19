@@ -91,13 +91,18 @@ impl Store {
         edit: impl FnOnce(&mut AccountSettings),
     ) -> io::Result<()> {
         let path = self.folder(character)?.join(SETTINGS);
-        let settings = self.settings.entry(character.clone()).or_default();
-        let before = settings.clone();
-        edit(settings);
-        if *settings == before {
+        let previous = self.settings.get(character);
+        let mut settings = previous.cloned().unwrap_or_default();
+        edit(&mut settings);
+        if previous.map_or_else(
+            || settings == AccountSettings::default(),
+            |saved| settings == *saved,
+        ) {
             return Ok(());
         }
-        data_file::write_json(&path, settings)
+        data_file::write_json(&path, &settings)?;
+        self.settings.insert(character.clone(), settings);
+        Ok(())
     }
 
     pub(crate) fn rename(&mut self, from: &AccountId, to: &AccountId) -> io::Result<()> {
@@ -281,6 +286,32 @@ mod tests {
             })
             .unwrap();
         assert!(!folder.exists());
+    }
+
+    #[test]
+    fn a_failed_save_can_be_retried_with_the_same_edit() {
+        let folder = temporary_folder();
+        let mut store = Store::open(folder.clone());
+        let alice = AccountId::of("alice");
+        store
+            .change(&alice, |settings| settings.options.frame_rate = Some(30))
+            .unwrap();
+        let path = store.folder(&alice).unwrap().join(SETTINGS);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+
+        let edit = |settings: &mut AccountSettings| settings.options.frame_rate = Some(60);
+        store.change(&alice, edit).unwrap_err();
+        assert_eq!(store.get(&alice).options.frame_rate, Some(30));
+
+        fs::remove_dir(path).unwrap();
+        store.change(&alice, edit).unwrap();
+        assert_eq!(store.get(&alice).options.frame_rate, Some(60));
+        assert_eq!(
+            Store::open(folder.clone()).get(&alice).options.frame_rate,
+            Some(60)
+        );
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
