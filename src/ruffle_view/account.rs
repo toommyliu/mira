@@ -369,7 +369,7 @@ impl RuffleView {
         self.bar.character()
     }
 
-    pub(crate) fn tab_id(&self) -> crate::roster::TabId {
+    pub(crate) fn tab_id(&self) -> crate::ids::TabId {
         self.seat.tab()
     }
 

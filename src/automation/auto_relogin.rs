@@ -6,7 +6,7 @@ use tokio::{
     time::{Instant, sleep},
 };
 
-use crate::bridge::{self, CallError, Event, Lagged, Loader, Subscription};
+use crate::bridge::{self, BridgeError, Event, Lagged, Loader, Subscription};
 use crate::domain::auth::{
     self, ConnectError, Credentials, LoginError, LoginOutcome, Logins, Refusal,
 };
@@ -133,7 +133,7 @@ pub(crate) enum AttemptError {
     #[error(transparent)]
     Connect(#[from] ConnectError),
     #[error(transparent)]
-    Call(#[from] CallError),
+    Call(#[from] BridgeError),
 }
 
 impl AttemptError {
@@ -990,6 +990,65 @@ pub(super) mod tests {
                 after(300).await;
                 assert_eq!(running.world.game.borrow().connects.len(), 2);
                 assert!(matches!(last_phase(&running), Some(Phase::Failed(_))));
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn auto_relogin_leaves_a_switch_alone_and_later_reconnects_to_the_server_it_reached() {
+        use crate::domain::follow::tests::{Spot, at, lost, scene, settle};
+
+        LocalSet::new()
+            .run_until(async {
+                let scene = scene(at("battleon", 1, "Enter"), at("yulgar", 5, "Enter"));
+                scene.logins.connected(&*scene.loader);
+                scene.open_leader_tab();
+                scene.world.borrow_mut().login_takes = Duration::from_secs(4);
+                let (_settings, settings) = watch::channel(Settings {
+                    enabled: true,
+                    ..Settings::default()
+                });
+                let relogin = tokio::task::spawn_local(run(
+                    scene.loader.clone(),
+                    scene.logins.clone(),
+                    scene
+                        .events
+                        .subscribe(|event| matches!(event, Event::Connection { .. })),
+                    settings,
+                    |_| {},
+                ));
+                let following = scene.follow();
+                settle().await;
+                scene.moves();
+
+                scene.leader_to(Spot {
+                    server: "Yorumi",
+                    ..at("yulgar", 7, "r3")
+                });
+                sleep(Duration::from_secs(90)).await;
+                assert_eq!(
+                    scene.moves(),
+                    [
+                        "logout",
+                        "login",
+                        "connect Yorumi",
+                        "join yulgar-7",
+                        "jump r3"
+                    ]
+                );
+
+                scene.world.borrow_mut().online = false;
+                scene.events.publish(&Event::Connection {
+                    status: "OnConnectionLost".into(),
+                });
+                scene.publish_me();
+                sleep(Duration::from_secs(90)).await;
+                assert_eq!(
+                    scene.moves(),
+                    ["login", "connect Yorumi", "join yulgar-7", "jump r3"]
+                );
+                assert!(lost(&following).is_empty());
+                relogin.abort();
             })
             .await;
     }

@@ -8,13 +8,13 @@ use super::{
     wait_until_ready,
 };
 use crate::bridge::{
-    self, CallError, Event, Format, Loader, Packet, Packets, Subscription, packets::wire,
+    self, BridgeError, Event, Format, Loader, Packet, Packets, Subscription, packets::wire,
 };
 
 const LOAD_TIMEOUT: Duration = Duration::from_secs(10);
 const OPEN_TIMEOUT: Duration = Duration::from_secs(3);
 
-pub(crate) async fn load(loader: &impl Loader) -> Result<bool, CallError> {
+pub(crate) async fn load(loader: &impl Loader) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -28,14 +28,14 @@ pub(crate) async fn load(loader: &impl Loader) -> Result<bool, CallError> {
     .await
 }
 
-pub(crate) async fn items(loader: &impl Loader) -> Result<Vec<Item>, CallError> {
+pub(crate) async fn items(loader: &impl Loader) -> Result<Vec<Item>, BridgeError> {
     if !load(loader).await? {
         return Ok(Vec::new());
     }
     Ok(rows(bridge::bank::get_items(loader)?, item_from))
 }
 
-pub(crate) async fn boost_items(loader: &impl Loader) -> Result<Vec<BoostItem>, CallError> {
+pub(crate) async fn boost_items(loader: &impl Loader) -> Result<Vec<BoostItem>, BridgeError> {
     if !load(loader).await? {
         return Ok(Vec::new());
     }
@@ -48,18 +48,18 @@ pub(crate) async fn boost_items(loader: &impl Loader) -> Result<Vec<BoostItem>, 
 pub(crate) async fn item(
     loader: &impl Loader,
     query: &ItemQuery,
-) -> Result<Option<Item>, CallError> {
+) -> Result<Option<Item>, BridgeError> {
     if !load(loader).await? {
         return Ok(None);
     }
     Ok(item_from(bridge::bank::get_item(loader, query.selector())?))
 }
 
-pub(crate) fn available_slots(loader: &impl Loader) -> Result<i32, CallError> {
+pub(crate) fn available_slots(loader: &impl Loader) -> Result<i32, BridgeError> {
     Ok((bridge::bank::get_slots(loader)? - bridge::bank::get_used_slots(loader)?).max(0))
 }
 
-pub(crate) async fn open(loader: &impl Loader) -> Result<bool, CallError> {
+pub(crate) async fn open(loader: &impl Loader) -> Result<bool, BridgeError> {
     if !load(loader).await? || !bridge::bank::open(loader)? {
         return Ok(false);
     }
@@ -110,7 +110,7 @@ pub(crate) async fn deposit(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     query: &ItemQuery,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -135,7 +135,7 @@ pub(crate) async fn withdraw(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     query: &ItemQuery,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     let Some(banked) = item(loader, query).await? else {
         return Ok(false);
     };
@@ -154,7 +154,7 @@ pub(crate) async fn swap(
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     inventory_query: &ItemQuery,
     bank_query: &ItemQuery,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     let Some(banked) = item(loader, bank_query).await? else {
         return Ok(false);
     };

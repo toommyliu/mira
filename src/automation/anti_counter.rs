@@ -2,7 +2,7 @@ use tokio::sync::watch;
 
 use super::game_settings;
 use crate::{
-    bridge::{self, CallError, Loader},
+    bridge::{self, BridgeError, Loader},
     domain::{
         combat::{self, Target},
         counter_attack::{self, CounterAttacks},
@@ -46,7 +46,7 @@ pub(crate) async fn run(
     }
 }
 
-fn stop_attacking(loader: &impl Loader, mon_map_id: i32) -> Result<(), CallError> {
+fn stop_attacking(loader: &impl Loader, mon_map_id: i32) -> Result<(), BridgeError> {
     if matches!(combat::target(loader)?, Some(Target::Monster(monster)) if monster.mon_map_id == f64::from(mon_map_id))
     {
         bridge::combat::cancel_auto_attack(loader)?;

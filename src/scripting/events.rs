@@ -327,7 +327,8 @@ mod tests {
 
     use super::*;
     use crate::{
-        bridge::{CallError, Events, Moves, Value as Flash, packet_bench::FIGHT},
+        automation::packet_bench::FIGHT,
+        bridge::{BridgeError, Events, Moves, Value as Flash},
         domain::{CombatCooldown, counter_attack, events::own_state, testing::FakeLoader},
         scripting::feeds::{self, Tab},
     };
@@ -341,7 +342,7 @@ mod tests {
     struct Offline(Rc<Moves>);
 
     impl Loader for Offline {
-        fn call(&self, callback: &'static str, _: Vec<Flash>) -> Result<Flash, CallError> {
+        fn call(&self, callback: &'static str, _: Vec<Flash>) -> Result<Flash, BridgeError> {
             panic!("{callback} was called");
         }
 

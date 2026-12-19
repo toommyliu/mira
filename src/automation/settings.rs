@@ -9,7 +9,7 @@ use super::{
     auto_attack, auto_relogin, boosts, config::SettingsPatch, drops, game_settings, quests,
     scripts, spammer,
 };
-use crate::scripting::RunId;
+use crate::ids::RunId;
 
 #[derive(Default)]
 struct Session {

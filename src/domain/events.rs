@@ -518,7 +518,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        bridge::{CallError, Value},
+        bridge::{BridgeError, Value},
         domain::testing::FakeLoader,
     };
 
@@ -546,7 +546,7 @@ mod tests {
     #[test]
     fn player_updates_share_the_username_and_retry_on_the_next_packet() {
         let mut replies = [
-            Err(CallError::Stopped),
+            Err(BridgeError::Stopped),
             Ok(Value::from(r#""Player1""#.to_owned())),
             Ok(Value::from(r#""Player2""#.to_owned())),
         ]

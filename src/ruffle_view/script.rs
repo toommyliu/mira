@@ -23,7 +23,7 @@ use crate::{
         sign_in::Status,
         watchdog::{Action, Fired},
     },
-    bridge::CallError,
+    bridge::BridgeError,
     packages,
     ruffle::{Command, Msg},
     script_inputs,
@@ -51,7 +51,7 @@ pub(super) struct Script {
 
 struct Walk {
     id: RetreatId,
-    arrived: async_channel::Receiver<Result<bool, CallError>>,
+    arrived: async_channel::Receiver<Result<bool, BridgeError>>,
     _arriving: Task<()>,
 }
 
@@ -1071,7 +1071,7 @@ export default function* () {
         (tab, folder, cx)
     }
 
-    type Reply = async_channel::Sender<Result<bool, CallError>>;
+    type Reply = async_channel::Sender<Result<bool, BridgeError>>;
 
     fn safe_tab(
         cx: &mut gpui::TestAppContext,
@@ -2446,7 +2446,7 @@ export default function* () {
                 "failed" => tab.update(cx, |tab, cx| {
                     tab.player_failed("Renderer failed".into(), cx)
                 }),
-                _ => home.try_send(Err(CallError::Refused("busy"))).unwrap(),
+                _ => home.try_send(Err(BridgeError::Stopped)).unwrap(),
             }
             cx.run_until_parked();
             assert_eq!(cx.update(|cx| client::open_tabs(cx)), 0, "{name}");

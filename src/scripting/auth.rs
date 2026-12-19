@@ -40,7 +40,7 @@ pub(super) async fn serve(loader: &impl Loader, logins: &Logins, request: Reques
 fn connected(result: Result<(), ConnectError>) -> Reply {
     let (reason, message) = match result {
         Ok(()) => return Ok(json!({ "ok": true })),
-        Err(ConnectError::Call(error)) => return Err(error),
+        Err(ConnectError::Call(error)) => return Err(error.into()),
         Err(ConnectError::Refused { refusal, message }) => (json!(refusal), message),
         Err(error @ ConnectError::SelectionNotReady) => (json!("notReady"), error.to_string()),
         Err(error @ ConnectError::PlayerUnready) => (json!("timedOut"), error.to_string()),

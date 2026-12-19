@@ -10,7 +10,7 @@ use super::{
     inventory::{Row, row},
     profiles::{Amount, Condition, Holder, Library, Measure, OnCooldown, Profile, Who},
 };
-use crate::bridge::{self, CallError, Event, Loader, Subscription, Value};
+use crate::bridge::{self, BridgeError, Event, Loader, Subscription, Value};
 
 const SLOTS: usize = 6;
 const TRIGGER_WINDOW: Duration = Duration::from_secs(3);
@@ -402,7 +402,7 @@ impl Fighter {
         id: f64,
         first_attack: bool,
         counters: &CounterAttacks,
-    ) -> Result<bool, CallError> {
+    ) -> Result<bool, BridgeError> {
         let needs = &self.rotation.needs;
         let value = bridge::combat::engage_monster(
             loader,
@@ -430,7 +430,7 @@ impl Fighter {
         &mut self,
         loader: &impl Loader,
         player_auras: Option<Vec<Aura>>,
-    ) -> Result<(), CallError> {
+    ) -> Result<(), BridgeError> {
         let needs = &self.rotation.needs;
         let value = bridge::combat::get_snapshot(
             loader,
@@ -447,7 +447,7 @@ impl Fighter {
         Ok(())
     }
 
-    fn cast(&mut self, loader: &impl Loader, snapshot: &Snapshot) -> Result<(), CallError> {
+    fn cast(&mut self, loader: &impl Loader, snapshot: &Snapshot) -> Result<(), BridgeError> {
         let now = Instant::now();
         let Some(cast) = self.rotation.decide(snapshot, now) else {
             return Ok(());

@@ -7,7 +7,7 @@ use tokio::{
 };
 
 use crate::{
-    bridge::{CallError, Loader, settings},
+    bridge::{BridgeError, Loader, settings},
     domain::auth,
 };
 
@@ -229,7 +229,7 @@ impl<L: Loader> World<L> {
         }
     }
 
-    fn apply(&self, rendering: &Rendering) -> Result<(), CallError> {
+    fn apply(&self, rendering: &Rendering) -> Result<(), BridgeError> {
         // Either call can fail after changing the game. Reapply both on the
         // next attempt, including when the user returns to the previous mode.
         self.mode.set(None);
@@ -466,7 +466,7 @@ fn step(world: &World<impl Loader>, desired: &Settings, applied: &mut Settings, 
     if !tick {
         return;
     }
-    let act = |enabled: bool, action: fn(&_) -> Result<(), CallError>| {
+    let act = |enabled: bool, action: fn(&_) -> Result<(), BridgeError>| {
         if enabled && let Err(error) = action(loader) {
             tracing::debug!(%error, "a game settings action failed");
         }
@@ -479,7 +479,7 @@ fn sync<T: Clone + PartialEq>(
     desired: &T,
     applied: &mut T,
     again: bool,
-    send: impl FnOnce(&T) -> Result<(), CallError>,
+    send: impl FnOnce(&T) -> Result<(), BridgeError>,
 ) {
     if !again && desired == applied {
         return;
@@ -495,7 +495,7 @@ fn whole(value: u32) -> i32 {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{
         cell::{Cell, RefCell},
         rc::Rc,
@@ -571,7 +571,7 @@ mod tests {
 
     type Automation = crate::automation::settings::Automation;
 
-    fn frame_rates(ready: impl Fn() -> bool + 'static) -> (Sent, Automation) {
+    pub(crate) fn frame_rates(ready: impl Fn() -> bool + 'static) -> (Sent, Automation) {
         frame_rates_with(ready, Rc::default())
     }
 
@@ -588,7 +588,7 @@ mod tests {
                 "settings.setFrameRate" | "settings.setStageFrameRate"
             ) {
                 if !ready() {
-                    return Err(CallError::NotReady(callback));
+                    return Err(BridgeError::NotReady(callback));
                 }
                 applied.set(None);
                 log.borrow_mut().push((callback, args.to_vec()));
@@ -610,19 +610,19 @@ mod tests {
         (sent, automation)
     }
 
-    fn set(fps: f64) -> (&'static str, Vec<Value>) {
+    pub(crate) fn set(fps: f64) -> (&'static str, Vec<Value>) {
         ("settings.setFrameRate", vec![Value::Number(fps)])
     }
 
-    fn stage(fps: f64) -> (&'static str, Vec<Value>) {
+    pub(crate) fn stage(fps: f64) -> (&'static str, Vec<Value>) {
         ("settings.setStageFrameRate", vec![Value::Number(fps)])
     }
 
-    async fn ticks(count: u32) {
+    pub(crate) async fn ticks(count: u32) {
         sleep(TICK * count + TICK / 2).await;
     }
 
-    fn drain(sent: &Sent) -> Vec<(&'static str, Vec<Value>)> {
+    pub(crate) fn drain(sent: &Sent) -> Vec<(&'static str, Vec<Value>)> {
         sent.borrow_mut().drain(..).collect()
     }
 
@@ -827,7 +827,7 @@ mod tests {
         LocalSet::new()
             .run_until(async {
                 let (sent, automation) = frame_rates(|| true);
-                let run = crate::scripting::RunId(1);
+                let run = crate::ids::RunId(1);
                 let configure = || {
                     automation.update_game_settings_for_run(
                         run,
@@ -953,7 +953,7 @@ mod tests {
                 "player.getReadiness" => return Ok(readiness(true, true, true)),
                 "settings.setWorldVisible" => seen.set(args[0] == Value::Bool(true)),
                 "settings.setAuraHudsActive" if !seen.get() => {
-                    return Err(CallError::NotReady(callback));
+                    return Err(BridgeError::NotReady(callback));
                 }
                 _ => {}
             }
@@ -1273,43 +1273,6 @@ mod tests {
                 automation.set_unfocused(false);
                 tokio::task::yield_now().await;
                 assert!(drain(&sent).is_empty());
-            })
-            .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn a_saved_minimal_account_keeps_its_login_rate_until_the_world_is_ready() {
-        LocalSet::new()
-            .run_until(async {
-                for saved in [2, 15] {
-                    let (sent, automation) = frame_rates(|| true);
-                    automation.set_online(false);
-                    let options: crate::characters::Options =
-                        serde_json::from_value(serde_json::json!({
-                            "game": { "rendering": "minimal" }, "frameRate": saved
-                        }))
-                        .unwrap();
-                    automation.observe_frame_rate(24.0);
-                    options.apply_to(&automation);
-                    ticks(24).await;
-                    assert!(drain(&sent).is_empty(), "a saved rate throttled sign-in");
-                    assert_eq!(automation.frame_rate(), Some(24));
-                    automation.set_online(true);
-                    tokio::task::yield_now().await;
-                    assert_eq!(
-                        drain(&sent),
-                        [if saved == 2 { set(2.0) } else { stage(2.0) }]
-                    );
-                    automation.set_online(false);
-                    ticks(1).await;
-                    assert_eq!(automation.frame_rate(), Some(saved));
-                    automation.set_online(true);
-                    ticks(1).await;
-                    assert_eq!(automation.frame_rate(), Some(2));
-                    automation.update_game_settings(|settings| settings.rendering.resume());
-                    ticks(1).await;
-                    assert_eq!(automation.frame_rate(), Some(saved));
-                }
             })
             .await;
     }

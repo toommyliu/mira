@@ -2,6 +2,7 @@ mod army;
 mod auth;
 mod automation;
 mod bank;
+mod beep;
 mod calls;
 mod combat;
 mod dialog;
@@ -32,7 +33,7 @@ mod skua;
 mod typings;
 mod world;
 
-pub(crate) use calls::{CallId, Calls, RunId, ToPlayer, answer};
+pub(crate) use calls::{CallId, Calls, OperationError, ToPlayer, answer};
 pub(crate) use dialog::{Dialog, Request as DialogRequest, ToDialogs};
 pub(crate) use fs::init as init_files;
 pub(crate) use inputs::{

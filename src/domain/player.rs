@@ -12,7 +12,7 @@ use super::{
     wait_for_action, wait_until_ready, world,
 };
 use crate::bridge::{
-    self, CallError, Event, Format, GameAction, Interruption, Loader, Packet, Packets,
+    self, BridgeError, Event, Format, GameAction, Interruption, Loader, Packet, Packets,
     Subscription, Value,
     packets::{disconnected, wire},
 };
@@ -64,7 +64,7 @@ pub(crate) struct Faction {
     rep: i32,
 }
 
-pub(crate) fn state(loader: &impl Loader) -> Result<Option<State>, CallError> {
+pub(crate) fn state(loader: &impl Loader) -> Result<Option<State>, BridgeError> {
     Ok(State::from_game(bridge::player::get_state(loader)?))
 }
 
@@ -72,7 +72,7 @@ pub(crate) async fn wait_for_combat_exit(
     loader: &impl Loader,
     subscribe: impl FnOnce(fn(&Event) -> bool) -> Subscription,
     timeout: Option<Duration>,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     let events = subscribe(|event| Kind::PlayerState.wants(event));
     let deadline = timeout.and_then(|duration| Instant::now().checked_add(duration));
     while super::has_avatar(loader)? && state(loader)? == Some(State::Combat) {
@@ -98,11 +98,11 @@ pub(crate) async fn wait_for_combat_exit(
     Ok(true)
 }
 
-pub(crate) fn alive(loader: &impl Loader) -> Result<bool, CallError> {
+pub(crate) fn alive(loader: &impl Loader) -> Result<bool, BridgeError> {
     Ok(bridge::player::get_hp(loader)? > 0 && state(loader)? != Some(State::Dead))
 }
 
-pub(crate) fn position(loader: &impl Loader) -> Result<Option<(f64, f64)>, CallError> {
+pub(crate) fn position(loader: &impl Loader) -> Result<Option<(f64, f64)>, BridgeError> {
     Ok(match bridge::player::get_position(loader)? {
         Value::List(point) => match point.as_slice() {
             [Value::Number(x), Value::Number(y)] => Some((*x, *y)),
@@ -112,7 +112,7 @@ pub(crate) fn position(loader: &impl Loader) -> Result<Option<(f64, f64)>, CallE
     })
 }
 
-pub(crate) fn has_boost(loader: &impl Loader, boost: Boost) -> Result<bool, CallError> {
+pub(crate) fn has_boost(loader: &impl Loader, boost: Boost) -> Result<bool, BridgeError> {
     let kind = match boost {
         Boost::Gold => "gold",
         Boost::Xp => "xp",
@@ -142,7 +142,7 @@ fn faction_from(value: Value) -> Option<Faction> {
     })
 }
 
-pub(crate) fn factions(loader: &impl Loader) -> Result<Vec<Faction>, CallError> {
+pub(crate) fn factions(loader: &impl Loader) -> Result<Vec<Faction>, BridgeError> {
     Ok(inventory::rows(
         bridge::player::get_factions(loader)?,
         faction_from,
@@ -152,7 +152,7 @@ pub(crate) fn factions(loader: &impl Loader) -> Result<Vec<Faction>, CallError> 
 pub(crate) fn faction(
     loader: &impl Loader,
     query: FactionQuery,
-) -> Result<Option<Faction>, CallError> {
+) -> Result<Option<Faction>, BridgeError> {
     Ok(faction_from(bridge::player::get_faction(
         loader,
         query.selector(),
@@ -167,7 +167,7 @@ pub(crate) struct Identity {
     pub(crate) class: Option<String>,
 }
 
-pub(crate) fn identity(loader: &impl Loader) -> Result<Option<Identity>, CallError> {
+pub(crate) fn identity(loader: &impl Loader) -> Result<Option<Identity>, BridgeError> {
     Ok(identity_of(&bridge::player::get_data(loader)?))
 }
 
@@ -202,7 +202,7 @@ pub(super) fn identity_of(data: &Value) -> Option<Identity> {
     })
 }
 
-pub(crate) fn outfit_names(loader: &impl Loader) -> Result<Vec<String>, CallError> {
+pub(crate) fn outfit_names(loader: &impl Loader) -> Result<Vec<String>, BridgeError> {
     let Value::List(outfits) = bridge::outfits::get_all(loader)? else {
         return Ok(Vec::new());
     };
@@ -244,7 +244,7 @@ pub(crate) async fn join(
     rooms: Rooms,
     cell: Option<&str>,
     pad: Option<&str>,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -269,7 +269,7 @@ pub(super) async fn transfer(
     map: &str,
     cell: Option<&str>,
     pad: Option<&str>,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     let (name, _) = split_room(map);
     let pad = pad.unwrap_or(DEFAULT_PAD);
     let cell = cell.unwrap_or(DEFAULT_CELL);
@@ -379,7 +379,7 @@ pub(crate) async fn go_to(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     username: &str,
-) -> Result<Arrival, CallError> {
+) -> Result<Arrival, BridgeError> {
     let username = username.trim();
     if username.is_empty() || !wait_until_ready(loader).await? {
         return Ok(Arrival::Missed);
@@ -596,7 +596,7 @@ async fn landed(loader: &impl Loader, flying: &world::Departure, departure: u64)
     }
 }
 
-pub(crate) async fn respawned(loader: &impl Loader) -> Result<bool, CallError> {
+pub(crate) async fn respawned(loader: &impl Loader) -> Result<bool, BridgeError> {
     Ok(
         poll(POLL, RESPAWN_TIMEOUT, || Ok(alive(loader)?.then_some(())))
             .await?
@@ -604,7 +604,7 @@ pub(crate) async fn respawned(loader: &impl Loader) -> Result<bool, CallError> {
     )
 }
 
-pub(super) async fn ready_to_transfer(loader: &impl Loader) -> Result<bool, CallError> {
+pub(super) async fn ready_to_transfer(loader: &impl Loader) -> Result<bool, BridgeError> {
     Ok(respawned(loader).await?
         && combat::exit(loader).await?
         && wait_for_action(loader, GameAction::Tfer).await?)
@@ -615,7 +615,7 @@ pub(crate) async fn jump(
     cell: &str,
     pad: Option<&str>,
     auto_correct: bool,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -661,7 +661,7 @@ fn corrected_pad<'a>(pad: &str, pads: &'a [String]) -> Option<&'a str> {
     named(pad).or_else(|| std::iter::once("Left").chain(world::PADS).find_map(named))
 }
 
-async fn move_to(loader: &impl Loader, cell: &str, pad: &str) -> Result<bool, CallError> {
+async fn move_to(loader: &impl Loader, cell: &str, pad: &str) -> Result<bool, BridgeError> {
     let before = loader.moves().departed();
     #[expect(clippy::disallowed_methods, reason = "waits for the landing itself")]
     bridge::player::jump(loader, cell, Some(pad))?;
@@ -685,7 +685,7 @@ pub(super) fn split_room(map: &str) -> (&str, Option<&str>) {
     }
 }
 
-pub(crate) fn walk_to(loader: &impl Loader, x: i32, y: i32) -> Result<bool, CallError> {
+pub(crate) fn walk_to(loader: &impl Loader, x: i32, y: i32) -> Result<bool, BridgeError> {
     if bridge::player::get_hp(loader)? <= 0 {
         return Ok(false);
     }
@@ -697,7 +697,7 @@ pub(crate) async fn walk_and_arrive(
     x: i32,
     y: i32,
     speed: Option<f64>,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await?
         || bridge::player::get_hp(loader)? <= 0
         || !bridge::player::walk_to(loader, x, y, speed)?
@@ -726,11 +726,11 @@ pub(crate) async fn walk_and_arrive(
     }
 }
 
-pub(crate) async fn rest(loader: &impl Loader, until_full: bool) -> Result<bool, CallError> {
+pub(crate) async fn rest(loader: &impl Loader, until_full: bool) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
-    let full = || -> Result<bool, CallError> {
+    let full = || -> Result<bool, BridgeError> {
         Ok(
             bridge::player::get_hp(loader)? >= bridge::player::get_max_hp(loader)?
                 && bridge::player::get_mp(loader)? >= bridge::player::get_max_mp(loader)?,
@@ -755,7 +755,7 @@ pub(crate) async fn equip_outfit(
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     name: &str,
     keep_colors: Option<bool>,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -795,7 +795,7 @@ pub(crate) async fn equip_outfit(
     wear_outfit(loader, Packets::subscribe(&subscribe), name, keep_colors).await
 }
 
-fn equipped(loader: &impl Loader, id: i32) -> Result<bool, CallError> {
+fn equipped(loader: &impl Loader, id: i32) -> Result<bool, BridgeError> {
     Ok(inventory::item(loader, &ItemQuery::ItemId { item_id: id })?
         .is_some_and(|item| item.equipped))
 }
@@ -817,7 +817,7 @@ pub(crate) async fn wear_outfit(
     replies: Packets<WearLoadoutPacket>,
     name: &str,
     keep_colors: Option<bool>,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? || !wait_for_action(loader, GameAction::WearLoadout).await?
     {
         return Ok(false);
@@ -841,7 +841,10 @@ mod tests {
 
     use super::Rooms::Public;
     use super::*;
-    use crate::bridge::{Event, Events, Value};
+    use crate::bridge::{
+        Event, Events, Value, from_json,
+        tests::{as3_fixture, fixture},
+    };
     use crate::domain::testing::{FakeLoader, debug_logs, readiness};
 
     fn player(hp: i32) -> (FakeLoader, Rc<RefCell<Vec<(f64, f64)>>>) {
@@ -1128,7 +1131,7 @@ mod tests {
         loader: &FakeLoader,
         place: &RefCell<Place>,
         username: &str,
-    ) -> Result<Arrival, CallError> {
+    ) -> Result<Arrival, BridgeError> {
         let events = Events::default();
         let subscribe = |wants| events.subscribe(wants);
         let answer = async {
@@ -1552,7 +1555,7 @@ mod tests {
             "world.getCells" => Ok(Value::List(vec![Value::String("r2".into())])),
             "player.jump" => Ok(Value::Undefined),
             "world.isCellReady" => Ok(Value::Bool(false)),
-            "flash.getGameObject" | "flash.isNull" => Err(CallError::Threw {
+            "flash.getGameObject" | "flash.isNull" => Err(BridgeError::Threw {
                 callback,
                 message: "the map is null".into(),
             }),
@@ -2174,5 +2177,74 @@ mod tests {
             })
         );
         assert_eq!(identity_of(&Value::Null), None);
+    }
+
+    #[test]
+    #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
+    fn player_position_is_absent_until_the_avatar_is_drawn() {
+        use serde_json::json;
+
+        let (_player, bridge) = as3_fixture("as3/tests/reads", "target/position.swf");
+        let position = || super::position(&bridge);
+        let set_world = |world| bridge.call("setWorld", vec![from_json(world)]).unwrap();
+
+        assert_eq!(position(), Ok(None));
+        set_world(json!({"myAvatar": {"pMC": null}}));
+        assert_eq!(position(), Ok(None));
+        set_world(json!({"myAvatar": {"pMC": {"x": 10.5, "y": 20}}}));
+        assert_eq!(position(), Ok(Some((10.5, 20.0))));
+        set_world(json!(null));
+        assert_eq!(position(), Ok(None));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn immediate_combat_exits_do_not_accumulate_mailboxes_between_packets() {
+        let events = Events::default();
+        let listener = events.subscribe(|_| true);
+        let initial_capacity = events.mailbox_capacity();
+        let loader = FakeLoader::new(|callback, _| match callback {
+            "player.hasAvatar" => Ok(Value::Bool(true)),
+            "player.getState" => Ok(Value::Number(1.0)),
+            other => panic!("unexpected call {other}"),
+        });
+        for _ in 0..4096 {
+            let exit = wait_for_combat_exit(&loader, |wants| events.subscribe(wants), None);
+            assert_eq!(exit.await, Ok(true));
+        }
+        assert_eq!(loader.total_calls(), 8192);
+        assert_eq!(events.mailbox_capacity(), initial_capacity);
+        events.publish(&Event::Loaded);
+        assert_eq!(listener.next().await, Ok(Event::Loaded));
+    }
+
+    #[test]
+    fn a_move_the_game_sends_during_a_call_has_stopped_fights_when_the_call_returns() {
+        use std::task::{Context, Waker};
+
+        let (_player, bridge) = fixture();
+        let subscriber = bridge.clone();
+        let mut landing = Box::pin(land_moves(bridge.clone(), move |wants| {
+            subscriber.subscribe(wants)
+        }));
+        assert!(
+            landing
+                .as_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+                .is_pending()
+        );
+        let send = |packet: &str| {
+            bridge
+                .call(
+                    "probe.send",
+                    vec![format!("[Sending - STR]: {packet}\n").into()],
+                )
+                .unwrap();
+        };
+        send("%xt%zm%afk%1%true%");
+        assert!(!bridge.moves().moving());
+        send("%xt%zm%moveToCell%1%r2%Left%");
+        assert!(bridge.moves().moving());
+        drop(landing);
+        assert!(!bridge.moves().moving());
     }
 }

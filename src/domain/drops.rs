@@ -5,14 +5,14 @@ use super::{
     wait_until_ready,
 };
 use crate::bridge::{
-    self, CallError, Event, Format, Loader, Packet, Packets, Subscription, packets::wire,
+    self, BridgeError, Event, Format, Loader, Packet, Packets, Subscription, packets::wire,
 };
 
-pub(crate) fn items(loader: &impl Loader) -> Result<Vec<Item>, CallError> {
+pub(crate) fn items(loader: &impl Loader) -> Result<Vec<Item>, BridgeError> {
     Ok(rows(bridge::drops::get_items(loader)?, item_from))
 }
 
-pub(crate) fn item(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Item>, CallError> {
+pub(crate) fn item(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Item>, BridgeError> {
     Ok(item_from(bridge::drops::get_item(
         loader,
         query.selector(),
@@ -23,7 +23,7 @@ pub(crate) fn contains(
     loader: &impl Loader,
     query: Option<&ItemQuery>,
     quantity: i32,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     bridge::drops::contains(
         loader,
         query.map_or(bridge::Value::Null, ItemQuery::selector),
@@ -31,7 +31,7 @@ pub(crate) fn contains(
     )
 }
 
-pub(crate) fn reject(loader: &impl Loader, query: &ItemQuery) -> Result<bool, CallError> {
+pub(crate) fn reject(loader: &impl Loader, query: &ItemQuery) -> Result<bool, BridgeError> {
     bridge::drops::reject(loader, query.selector())
 }
 
@@ -73,7 +73,7 @@ pub(crate) async fn accept(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     query: &ItemQuery,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }

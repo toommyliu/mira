@@ -12,7 +12,7 @@ use std::{
 };
 
 use super::{worker::read, worker::write, *};
-use crate::scripting::calls::RunId;
+use crate::ids::RunId;
 use crate::{
     bridge::{Events, Value as Flash},
     domain::testing::FakeLoader,
@@ -622,7 +622,7 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
                     args: Vec::new(),
                 }
             ),
-            Err(CallError::NotExposed(refused.into()))
+            Err(OperationError::NotExposed(refused.into()))
         );
     }
     assert_eq!(
@@ -636,7 +636,7 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
                 args: Vec::new(),
             }
         ),
-        Err(CallError::NotExposed("world.jumpToCell".into()))
+        Err(OperationError::NotExposed("world.jumpToCell".into()))
     );
     let id: FeedId = serde_json::from_value(json!(1)).unwrap();
     assert_eq!(

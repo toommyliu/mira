@@ -196,7 +196,7 @@ mod tests {
         let request = serde_json::from_value(json!({ "op": "next", "id": 1 })).unwrap();
         assert_eq!(
             feeds::serve(&feeds, request).await,
-            Err(crate::bridge::CallError::Closed)
+            Err(crate::scripting::OperationError::Closed)
         );
     }
 }
