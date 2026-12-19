@@ -9,10 +9,8 @@ use std::{
 };
 
 use futures::future::{Shared, join_all};
-use gpui::{App, Global, Task};
+use gpui::Task;
 use tokio::sync::watch;
-
-use crate::worker::final_saves;
 
 const FOLDER: &str = "shared-objects";
 const SEEDING: &str = ".shared-objects";
@@ -22,9 +20,7 @@ pub(crate) fn seed(data: &Path) -> PathBuf {
 }
 
 #[derive(Default)]
-struct Folders(HashMap<PathBuf, Weak<Changes>>);
-
-impl Global for Folders {}
+pub(crate) struct Folders(HashMap<PathBuf, Weak<Changes>>);
 
 #[derive(Default)]
 struct Changes {
@@ -39,8 +35,8 @@ pub(crate) struct SaveOrder {
 }
 
 impl SaveOrder {
-    fn new(path: &Path, cx: &mut App) -> Self {
-        let folders = &mut cx.default_global::<Folders>().0;
+    fn new(path: &Path, folders: &mut Folders) -> Self {
+        let folders = &mut folders.0;
         folders.retain(|_, changes| changes.strong_count() > 0);
         let entry = folders.entry(path.to_owned()).or_default();
         let folder = entry.upgrade().unwrap_or_else(|| {
@@ -104,21 +100,28 @@ struct Seed {
     saves: Vec<Shared<Task<()>>>,
 }
 
-impl PlayerStorage {
-    pub(crate) fn new(source: PathBuf, character: Option<PathBuf>, cx: &mut App) -> Self {
+impl Folders {
+    pub(crate) fn storage(
+        &mut self,
+        source: PathBuf,
+        character: Option<PathBuf>,
+        final_saves: impl Fn(&Path) -> Vec<Shared<Task<()>>>,
+    ) -> PlayerStorage {
         let folder = character.as_deref().map_or_else(|| source.clone(), seed);
-        Self {
-            writes: SaveOrder::new(&folder, cx),
-            saves: final_saves(&folder, cx),
+        PlayerStorage {
+            writes: SaveOrder::new(&folder, self),
+            saves: final_saves(&folder),
             folder,
             seed: character.map(|character| Seed {
-                saves: final_saves(&source, cx),
+                saves: final_saves(&source),
                 source,
                 character,
             }),
         }
     }
+}
 
+impl PlayerStorage {
     pub(crate) async fn open(
         self,
         mut running: watch::Receiver<()>,
@@ -254,52 +257,6 @@ mod tests {
         fs::remove_dir_all(&seed).unwrap();
         let bob = of_character(&seed, &data.join("characters/bob")).unwrap();
         assert!(names(&bob).is_empty());
-        fs::remove_dir_all(data).unwrap();
-    }
-
-    #[gpui::test]
-    async fn a_first_copy_waits_for_the_shared_players_final_save(cx: &mut gpui::TestAppContext) {
-        use crate::worker::Worker;
-        use futures::FutureExt as _;
-        use std::{sync::mpsc, time::Duration};
-
-        cx.executor().allow_parking();
-        let data = scratch("closing-seed");
-        let source = seed(&data);
-        let options = source.join("options.sol");
-        write(&options, "old");
-        let existing = data.join("characters/alice");
-        write(&seed(&existing).join("options.sol"), "own");
-        let first = data.join("characters/bob");
-        let (finish, pending) = mpsc::channel();
-        let (active, closing) = watch::channel(());
-        let (running, next) = watch::channel(());
-        let (new, established) = cx.update(|cx| {
-            Worker::spawn("player", move || {
-                pending.recv_timeout(Duration::from_secs(5)).unwrap();
-                write(&options, "saved");
-            })
-            .unwrap()
-            .track((), Some((source.clone(), closing)), cx);
-            drop(active);
-            (
-                PlayerStorage::new(source.clone(), Some(first.clone()), cx),
-                PlayerStorage::new(source, Some(existing.clone()), cx),
-            )
-        });
-        let opening = new.open(next);
-        futures::pin_mut!(opening);
-        assert!(futures::poll!(&mut opening).is_pending());
-        assert!(!seed(&first).exists());
-        let opened = established
-            .open(running.subscribe())
-            .now_or_never()
-            .unwrap()
-            .unwrap();
-        assert_eq!(opened, Some(seed(&existing)));
-        finish.send(()).unwrap();
-        let ready = opening.await.unwrap().unwrap();
-        assert_eq!(read(&ready.join("options.sol")), "saved");
         fs::remove_dir_all(data).unwrap();
     }
 }

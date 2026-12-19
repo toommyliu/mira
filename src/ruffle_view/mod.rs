@@ -58,8 +58,10 @@ use crate::{
         view::{Edit, StageFit, ViewEvent, Viewport},
     },
     tabs::{
-        jobs::{Queue, RunEvent},
+        jobs::RunEvent,
         presence::PresenceChanged,
+        registry::{TabPlayer, TabRegistry},
+        script::{Script, ScriptHost, TabRequest},
         script_log::ScriptLog,
     },
 };
@@ -85,22 +87,15 @@ use native::NativeView;
 use ruffle_core::backend::ui::MouseCursor;
 
 pub(crate) use client::{
-    Client, CloseSession, OpenClient, SessionsChanged, Tab, ToggleGrid, ToggleSidebar, bar_title,
-    bind_keys, clients, drag_area, init as init_client, log_in, open_initial_window,
-    open_launch_window, open_tabs, refresh_clients, show as show_client, tabs, window_bar,
+    Client, CloseSession, OpenClient, ToggleGrid, ToggleSidebar, bar_title, bind_keys, drag_area,
+    init as init_client, open_initial_window, open_launch_window, refresh_clients,
+    show as show_client, window_bar,
 };
 pub(crate) use game_bar::{
     GameOption, OpenBank, OpenJump, ToggleAutoAttack, ToggleInterfaceRendering,
     ToggleMinimalRendering, ToggleOption, ToggleOptionsMenu, ToggleScript,
 };
-#[cfg(test)]
-use manager::setup_at_work;
-#[cfg(test)]
-pub(crate) use manager::start_saved_setup;
-pub(crate) use manager::{
-    Manager, OpenManager, SETUP_WINDOWS, open as open_manager, open_manager_entity, saved_setups,
-    setup_script_label, stop_accounts, stop_saved_setup,
-};
+pub(crate) use manager::{OpenManager, open as open_manager};
 pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,
 };
@@ -110,17 +105,6 @@ pub(crate) use tools::{OpenTool, Tool, init as init_tools};
 
 const UNFOCUSED_FRAME: std::time::Duration =
     std::time::Duration::from_millis(1000 / game_settings::BACKGROUND_FPS as u64);
-
-enum TabRequest {
-    Select,
-    ShowSingle,
-    Close,
-    CancelLogin,
-    Return {
-        account: AccountId,
-        pending_jobs: Queue,
-    },
-}
 
 impl gpui::EventEmitter<TabRequest> for RuffleView {}
 
@@ -181,7 +165,8 @@ pub struct RuffleView {
     servers: Vec<String>,
     bar: game_bar::BarState,
     bar_layout: client::BarLayout,
-    script: script::Script,
+    script: Script,
+    script_ui: script::ScriptUi,
     script_log: Entity<ScriptLog>,
     account: Option<account::Link>,
     status: Result<Option<crate::automation::sign_in::Status>, String>,
@@ -230,7 +215,8 @@ impl RuffleView {
             roster: seat.viewer(),
             span: span.clone(),
         })?;
-        worker.track(
+        TabRegistry::track(
+            worker,
             (),
             session.until_stop().map(|running| (folder, running)),
             cx,
@@ -366,7 +352,8 @@ impl RuffleView {
                 servers: Vec::new(),
                 bar: game_bar::BarState::new(window, cx),
                 bar_layout: client::BarLayout::default(),
-                script: script::Script::default(),
+                script: Script::default(),
+                script_ui: script::ScriptUi::default(),
                 script_log: cx.new(ScriptLog::new),
                 account: None,
                 status: Ok(None),
@@ -617,17 +604,6 @@ impl RuffleView {
         !self.session.exit.stopped()
     }
 
-    fn ensure_player(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.session.closing() || self.status.is_err() {
-            return false;
-        }
-        if let Some(error) = self.session.exit.failure() {
-            self.player_failed(error.to_owned(), cx);
-            return false;
-        }
-        true
-    }
-
     fn player_failed(&mut self, error: String, cx: &mut Context<Self>) {
         if self.status.is_err() {
             return;
@@ -636,7 +612,7 @@ impl RuffleView {
         let Some(error) = self.session.exit.failure().map(str::to_owned) else {
             return;
         };
-        if let Some(entry) = self.script.disable(cx) {
+        if let Some(entry) = self.disable_script(cx) {
             self.log_run(&entry, RunEvent::PlayerFailed(error.clone()), cx);
         }
         self.status = Err(error);
@@ -715,7 +691,8 @@ impl RuffleView {
             servers: Vec::new(),
             bar: game_bar::BarState::new(window, cx),
             bar_layout: client::BarLayout::default(),
-            script: script::Script::default(),
+            script: Script::default(),
+            script_ui: script::ScriptUi::default(),
             script_log: cx.new(ScriptLog::new),
             account: None,
             status: Ok(None),
@@ -741,7 +718,8 @@ impl RuffleView {
         }
         self.outputs = None;
         self.settings_account = None;
-        self.script = script::Script::default();
+        self.script = Script::default();
+        self.script_ui = script::ScriptUi::default();
         self.session.stop();
         self.seat.publish(None);
         self.display = Display::Hidden;
@@ -1408,11 +1386,11 @@ impl Render for RuffleView {
             .when(!self.tiled, |root| root.child(self.bar(cx)))
             .child(player)
             .when_some(
-                self.script.inputs().filter(|_| self.selected),
+                self.script_ui.inputs().filter(|_| self.selected),
                 |root, inputs| root.child(inputs),
             )
             .when_some(
-                self.script.dialogs().filter(|_| self.selected),
+                self.script_ui.dialogs().filter(|_| self.selected),
                 |root, dialogs| root.child(dialogs),
             )
     }

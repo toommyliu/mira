@@ -39,7 +39,7 @@ use crate::{
     },
     ruffle::Command,
     shortcuts,
-    tabs::script_catalog,
+    tabs::{script::ScriptHost, script_catalog},
 };
 
 actions!(
@@ -504,7 +504,7 @@ impl RuffleView {
         let status = self.script.status();
         if status.can_stop {
             self.stop_script(cx);
-        } else if status.can_run && !self.script.asking_inputs(cx) {
+        } else if status.can_run && !self.asking_inputs(cx) {
             self.request_start(cx);
         }
     }
@@ -1894,7 +1894,7 @@ mod tests {
     use crate::{
         accounts::account_settings::{self, AccountSettingsStore, GameOptions},
         automation::game_settings::RenderingMode,
-        tabs::jobs::ScriptPhase,
+        tabs::{jobs::ScriptPhase, registry::TabPlayer},
     };
 
     #[gpui::test]
@@ -1974,12 +1974,9 @@ mod tests {
         tab.update(cx, |tab, cx| tab.load_script(hunt, true, cx));
         cx.run_until_parked();
         tab.update(cx, |tab, cx| {
-            assert!(tab.script.asking_inputs(cx));
+            assert!(tab.asking_inputs(cx));
             tab.toggle_script(cx);
-            assert!(
-                !tab.script.asking_inputs(cx),
-                "Stop left the inputs question open"
-            );
+            assert!(!tab.asking_inputs(cx), "Stop left the inputs question open");
             assert!(!tab.can_stop());
             let shown = tab.script.status().shown.clone();
             assert_eq!(

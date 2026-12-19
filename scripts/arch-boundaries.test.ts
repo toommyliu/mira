@@ -2,16 +2,7 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
-const PROD = [
-  "remote -> ruffle_view",
-  "ruffle_view -> remote",
-  "ruffle_view -> schedules",
-  "ruffle_view -> shortcuts",
-  "ruffle_view -> updates",
-  "schedules -> ruffle_view",
-  "shortcuts -> ruffle_view",
-  "updates -> ruffle_view",
-];
+const PROD = ["ruffle_view -> shortcuts", "shortcuts -> ruffle_view"];
 const TEST_ONLY: string[] = [];
 const HEADLESS = new Set(["bridge", "domain", "automation", "army", "scripting", "ruffle"]);
 

@@ -13,39 +13,9 @@ use mira_ui::{
 
 use super::inputs_form::{self, InputsForm, Submitted, reveal_item};
 use crate::{
-    script_inputs::{self, Declared, Supplied, Values},
-    tabs::{
-        inspector::{self, InputRead},
-        script_catalog,
-    },
+    script_inputs::{self, Values},
+    tabs::{inspector, script::Purpose, script_catalog},
 };
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum Purpose {
-    Fill,
-    Start,
-    Edit,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-pub(super) enum Preflight {
-    Start,
-    Ask,
-}
-
-pub(super) fn preflight(read: &InputRead, saved: &Supplied) -> Preflight {
-    let Ok(Declared {
-        inputs: Ok(Some(definition)),
-        ..
-    }) = read
-    else {
-        return Preflight::Start;
-    };
-    match saved {
-        Supplied::Values(values) if definition.resolve(values).is_ok() => Preflight::Start,
-        Supplied::Values(_) | Supplied::StoreUnreadable => Preflight::Ask,
-    }
-}
 
 pub(super) enum InputsEvent {
     Start(Values),
@@ -294,7 +264,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::scripting::{self, catalog::file_name};
+    use crate::{
+        scripting::{self, catalog::file_name},
+        tabs::inspector::InputRead,
+    };
 
     const HUNT: &str = r#"export const inputs = {
         kills: { type: "number", label: "Kills", integer: true, min: 1, default: 5 },
@@ -416,51 +389,6 @@ mod tests {
         host.read_with(cx, |host, cx| {
             (host.dialog.read(cx).open(), host.events.borrow().clone())
         })
-    }
-
-    #[test]
-    fn only_inputs_that_cant_resolve_hold_up_a_start() {
-        let folder = scratch("preflight");
-        let script = folder.join("hunt.ts");
-        fs::write(&script, HUNT).unwrap();
-        let declared = read(&script);
-        let saved = |value| Supplied::Values(values(value));
-        assert_eq!(
-            preflight(&declared, &saved(json!({ "monster": "Frogzard" }))),
-            Preflight::Start
-        );
-        assert_eq!(
-            preflight(&declared, &saved(json!({}))),
-            Preflight::Ask,
-            "Monster has no default"
-        );
-        assert_eq!(
-            preflight(
-                &declared,
-                &saved(json!({ "monster": "Frogzard", "kills": 0 }))
-            ),
-            Preflight::Ask
-        );
-        assert_eq!(
-            preflight(&declared, &Supplied::StoreUnreadable),
-            Preflight::Ask
-        );
-
-        fs::write(&script, "export default function* () {}").unwrap();
-        assert_eq!(
-            preflight(&read(&script), &Supplied::StoreUnreadable),
-            Preflight::Start
-        );
-        let broken: InputRead = Err(inspector::InputError::Script(
-            "This script has a syntax error",
-            "hunt.ts:1:1".into(),
-        ));
-        assert_eq!(
-            preflight(&broken, &saved(json!({}))),
-            Preflight::Start,
-            "the run reports it"
-        );
-        fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]

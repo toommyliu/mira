@@ -1,6 +1,6 @@
 use std::time::Instant;
 
-use gpui::{App, Context, Entity, EventEmitter, SharedString};
+use gpui::{App, Context, EventEmitter, SharedString};
 
 use super::{
     Loading, RuffleView,
@@ -17,8 +17,9 @@ use crate::{
             Character, Login, Place, PlayerIdentified, PresenceChanged, ScriptState, Summary,
             TabSummaryChanged,
         },
+        registry::TabPlayer,
+        script::ScriptHost,
         script_catalog,
-        script_log::ScriptLog,
     },
 };
 
@@ -66,12 +67,6 @@ impl RuffleView {
         self.use_account_settings(account.id(), cx);
         self.session
             .sign_in(account.credentials(), account.server.clone());
-        self.changed(cx);
-    }
-
-    pub(super) fn adopt(&mut self, account: &Account, pending_jobs: Queue, cx: &mut Context<Self>) {
-        self.link(account);
-        self.signing_in(account.id(), pending_jobs, cx);
         self.changed(cx);
     }
 
@@ -143,18 +138,6 @@ impl RuffleView {
         matches!(self.login_status(), Ok(Some(Status::Online { .. })))
     }
 
-    pub(super) fn watched_run(&self) -> Option<Instant> {
-        self.script.status().watched.filter(|_| self.online())
-    }
-
-    pub(super) fn changed(&mut self, cx: &mut Context<Self>) {
-        self.control_revision += 1;
-        self.automation.set_script_run(self.watched_run());
-        self.publish_status(cx);
-        cx.emit(TabSummaryChanged::State);
-        cx.notify();
-    }
-
     pub(super) fn publish_status(&mut self, cx: &App) {
         if self.session.closing() {
             return;
@@ -187,7 +170,50 @@ impl RuffleView {
         self.seat.publish(status);
     }
 
-    pub(crate) fn summary(&self, cx: &App) -> Summary {
+    pub(super) fn closed(&self, cx: &App) -> Option<ScriptState> {
+        let left = self.script.status().left.clone()?;
+        Some(ScriptState {
+            name: script_catalog::name(&left.entry, cx),
+            shown: ScriptSummary {
+                since: left.since.or_else(|| Some(Instant::now())),
+                ..left
+            },
+        })
+    }
+
+    pub(super) fn glance(&self, now: Instant, cx: &App) -> Glance {
+        let at_login = match self.login_status() {
+            Ok(None) => matches!(self.loading, Loading::Done),
+            Ok(Some(Status::Offline | Status::LoggedOut)) => true,
+            _ => false,
+        };
+        if at_login && self.account.is_none() {
+            return Glance::quiet("Not logged in");
+        }
+        account_card::glance(&self.summary(cx), now)
+    }
+
+    pub(super) fn character(&self) -> Option<&str> {
+        self.bar.character()
+    }
+
+    pub(super) fn username(&self) -> Option<&str> {
+        self.account.as_ref().map(|link| link.username.as_str())
+    }
+
+    pub(super) fn account_name(&self) -> Option<&str> {
+        self.account.as_ref().map(|link| link.name.as_str())
+    }
+}
+
+impl TabPlayer for RuffleView {
+    fn adopt(&mut self, account: &Account, pending_jobs: Queue, cx: &mut Context<Self>) {
+        self.link(account);
+        self.signing_in(account.id(), pending_jobs, cx);
+        self.changed(cx);
+    }
+
+    fn summary(&self, cx: &App) -> Summary {
         let status = self.login_status();
         let login = match status {
             Err(error) => Login::Broken(error.to_owned().into()),
@@ -249,89 +275,50 @@ impl RuffleView {
         }
     }
 
-    pub(super) fn closed(&self, cx: &App) -> Option<ScriptState> {
-        let left = self.script.status().left.clone()?;
-        Some(ScriptState {
-            name: script_catalog::name(&left.entry, cx),
-            shown: ScriptSummary {
-                since: left.since.or_else(|| Some(Instant::now())),
-                ..left
-            },
-        })
-    }
-
-    pub(super) fn glance(&self, now: Instant, cx: &App) -> Glance {
-        let at_login = match self.login_status() {
-            Ok(None) => matches!(self.loading, Loading::Done),
-            Ok(Some(Status::Offline | Status::LoggedOut)) => true,
-            _ => false,
-        };
-        if at_login && self.account.is_none() {
-            return Glance::quiet("Not logged in");
-        }
-        account_card::glance(&self.summary(cx), now)
-    }
-
-    pub(super) fn title(&self) -> SharedString {
+    fn title(&self) -> SharedString {
         self.account_name()
             .or_else(|| self.character())
             .map_or_else(|| "New tab".into(), |title| title.to_owned().into())
     }
 
-    pub(super) fn character(&self) -> Option<&str> {
-        self.bar.character()
-    }
-
-    pub(crate) fn tab_id(&self) -> crate::ids::TabId {
+    fn tab_id(&self) -> crate::ids::TabId {
         self.seat.tab()
     }
 
-    pub(crate) fn control_revision(&self) -> u64 {
+    fn control_revision(&self) -> u64 {
         self.control_revision
     }
 
-    pub(crate) fn can_run(&self) -> bool {
+    fn can_run(&self) -> bool {
         self.online() && self.script.status().can_run
     }
 
-    pub(crate) fn can_replace(&self) -> bool {
-        self.online() && !self.script.status().can_run
-    }
-
-    pub(crate) fn can_stop(&self) -> bool {
+    fn can_stop(&self) -> bool {
         self.script.status().can_stop && self.player_running()
     }
 
-    pub(crate) fn script_log(&self) -> &Entity<ScriptLog> {
-        &self.script_log
+    fn can_replace(&self) -> bool {
+        self.online() && !self.script.status().can_run
     }
 
-    pub(super) fn username(&self) -> Option<&str> {
-        self.account.as_ref().map(|link| link.username.as_str())
-    }
-
-    pub(super) fn account_name(&self) -> Option<&str> {
-        self.account.as_ref().map(|link| link.name.as_str())
-    }
-
-    pub(crate) fn account_id(&self) -> Option<AccountId> {
+    fn account_id(&self) -> Option<AccountId> {
         self.account.as_ref().map(Link::id)
     }
 
-    pub(crate) fn signed_out(&self) -> bool {
+    fn signed_out(&self) -> bool {
         self.account.is_some()
             && self
                 .login_status()
                 .is_ok_and(|status| signed_out(status, &self.auto_relogin))
     }
 
-    pub(super) fn sign_in_again(&mut self, account: &Account, cx: &mut Context<Self>) {
+    fn sign_in_again(&mut self, account: &Account, cx: &mut Context<Self>) {
         if self.signed_out() {
             self.sign_in(account, Queue::default(), cx);
         }
     }
 
-    pub(super) fn could_not_sign_in(&mut self, error: String, cx: &mut Context<Self>) {
+    fn could_not_sign_in(&mut self, error: String, cx: &mut Context<Self>) {
         if self.signed_out() {
             self.signed_in(Status::Failed(error), cx);
         }
@@ -354,7 +341,7 @@ fn relogging(relogin: &Phase) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use gpui::{TestAppContext, VisualTestContext};
+    use gpui::{Entity, TestAppContext, VisualTestContext};
 
     use super::*;
     use crate::{

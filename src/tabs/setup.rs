@@ -8,7 +8,7 @@ use std::{
 };
 
 use futures::{FutureExt as _, future::Shared};
-use gpui::{App, AsyncApp, BorrowAppContext as _, Global, Subscription, Task};
+use gpui::{App, AsyncApp, BorrowAppContext as _, Global, SharedString, Subscription, Task};
 
 use crate::{
     accounts::{
@@ -23,6 +23,7 @@ use crate::{
         launches::Attention,
         presence::{Home, Presence},
         queue::EntryId,
+        registry::TabRegistry,
         requests::{CancelTarget, JobClaim, MemberProgress, ProgressHandle},
     },
 };
@@ -623,6 +624,44 @@ impl SetupCoordinator {
     }
 }
 
+pub(crate) fn script_label(
+    setup: &Setup,
+    label: impl FnOnce(&Path) -> SharedString,
+) -> Option<SharedString> {
+    let default = setup.script.as_deref()?;
+    let mut scripts = setup.members.iter().map(|member| {
+        member
+            .assignment
+            .as_ref()
+            .map_or(default, |a| a.script.as_path())
+    });
+    let first = scripts.next().unwrap_or(default);
+    Some(if scripts.all(|script| script == first) {
+        label(first)
+    } else {
+        "Multiple scripts".into()
+    })
+}
+
+pub(crate) fn stop_saved_setup(setup: &Setup, cx: &mut App) {
+    if let Some(run) = setup_run(setup.id(), cx) {
+        stop_requests(setup.id(), run.targets(run.work(setup).all()), cx);
+    }
+}
+
+pub(crate) fn stop_requests(
+    setup: SetupId,
+    requests: Vec<(AccountId, CancelTarget)>,
+    cx: &mut App,
+) {
+    for (account, request) in requests {
+        if let Some(id) = request.cancel() {
+            (TabRegistry::setup_windows(cx).withdraw)(&account, id, false, cx);
+        }
+    }
+    cx.global_mut::<SetupCoordinator>().cancel_if_stopped(setup);
+}
+
 pub(crate) fn setup_started(setup: SetupId, cx: &App) -> Option<Instant> {
     cx.try_global::<SetupCoordinator>()?.started(setup)
 }
@@ -706,7 +745,6 @@ pub(crate) async fn start_as_saved(
     accounts: &Path,
     request: SetupLaunchRequest<'_>,
     wanted: impl Fn(&App) -> bool,
-    windows: &SetupWindows,
     cx: &mut AsyncApp,
 ) -> Result<DispatchFuture, Unstarted> {
     let SetupLaunchRequest {
@@ -744,6 +782,7 @@ pub(crate) async fn start_as_saved(
                 return Ok(LaunchStep::Read(script));
             }
             let inputs = definitions.resolve(&setup, Check::Start, cx)?;
+            let windows = TabRegistry::setup_windows(cx);
             let presences = (windows.presences)(&setup, cx);
             let work =
                 prepare_with_inputs(&setup, &accounts, start, &conflicts, inputs, &presences, cx)?;
@@ -753,9 +792,7 @@ pub(crate) async fn start_as_saved(
             if let Some(opening) = opening.take().filter(|opening| opening.matches(&work, cx)) {
                 return Ok(LaunchStep::Started(opening.join(attention, windows, cx)));
             }
-            Ok(LaunchStep::Started(begin_saved_setup(
-                work, attention, windows, cx,
-            )))
+            Ok(LaunchStep::Started(begin_saved_setup(work, attention, cx)))
         })?;
         match step {
             LaunchStep::Read(script) => {
@@ -852,12 +889,8 @@ pub(crate) fn prepare_with_inputs(
     })
 }
 
-pub(crate) fn begin_saved_setup(
-    work: Work,
-    attention: Attention,
-    windows: &SetupWindows,
-    cx: &mut App,
-) -> DispatchFuture {
+pub(crate) fn begin_saved_setup(work: Work, attention: Attention, cx: &mut App) -> DispatchFuture {
+    let windows = TabRegistry::setup_windows(cx);
     let (run, previous) = SetupCoordinator::watching(cx, &work.current).begin(
         work.setup,
         &work.script,
