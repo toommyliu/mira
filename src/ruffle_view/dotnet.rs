@@ -119,6 +119,10 @@ impl Setup {
         }
     }
 
+    pub(super) fn failed(&self) -> bool {
+        matches!(self.status, Status::Failed { .. })
+    }
+
     fn retry(&mut self, cx: &mut Context<Self>) {
         if !matches!(self.status, Status::Failed { .. }) {
             return;

@@ -5,10 +5,10 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs,
     io::{self, Read},
-    os::unix::fs::MetadataExt as _,
+    os::unix::{fs::MetadataExt as _, process::CommandExt as _},
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
-    process::{Child, ExitStatus, Stdio},
+    process::{Child, Stdio},
     sync::{Arc, Mutex, TryLockError, Weak, mpsc},
     thread::{self, JoinHandle},
     time::{Duration, Instant, SystemTime},
@@ -25,6 +25,7 @@ use crate::packages::{SKUA_FOLDER, SkuaScripts};
 
 const POLL: Duration = Duration::from_millis(25);
 const TIMEOUT: Duration = Duration::from_secs(120);
+const MAX_PIPE_BYTES: u64 = 8 << 20;
 const LISTED_DIAGNOSTICS: usize = 8;
 
 static COMPILING: Mutex<()> = Mutex::new(());
@@ -74,18 +75,17 @@ impl Halt {
     }
 
     pub(crate) fn changed() -> Self {
-        Self::Failed("The script changed. Load its options again.".into())
+        Self::Failed("The script changed while Mira was reading its options.".into())
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Discovery {
-    Installed([u8; 32]),
+    Automatic,
     Explicit,
 }
 
 struct Pending {
-    discovery: Discovery,
     request: cache::Request,
     callers: Weak<()>,
     replies: Vec<mpsc::Sender<Result<Compiled, Halt>>>,
@@ -113,12 +113,9 @@ pub(super) fn compile(
         .map_err(|error| Halt::Failed(format!("Couldn’t open Skua scripts: {error}")))?;
     let files = Arc::new(files);
     let request = request(entry, stopped)?;
-    if discovery != Discovery::Explicit && request.root != setup.home.join(SKUA_FOLDER) {
-        return Err(Halt::changed());
-    }
     let compiled = match request.load() {
         Some(compiled) => compiled,
-        None => shared(&request, discovery, &files, stopped)?,
+        None => shared(&request, &files, stopped)?,
     };
     if stopped() {
         return Err(Halt::Stopped);
@@ -146,7 +143,6 @@ fn request(entry: &Path, stopped: &dyn Fn() -> bool) -> Result<cache::Request, H
 
 fn shared(
     job: &cache::Request,
-    discovery: Discovery,
     files: &Arc<SkuaScripts>,
     stopped: &dyn Fn() -> bool,
 ) -> Result<Compiled, Halt> {
@@ -156,7 +152,7 @@ fn shared(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _caller = if let Some((caller, flight)) = pending
         .iter_mut()
-        .filter(|flight| flight.request == *job && flight.discovery == discovery)
+        .filter(|flight| flight.request == *job)
         .find_map(|flight| Some((flight.callers.upgrade()?, flight)))
     {
         flight.replies.push(send);
@@ -170,7 +166,7 @@ fn shared(
         thread::Builder::new()
             .spawn(move || {
                 let result = panic::catch_unwind(AssertUnwindSafe(|| {
-                    build(&request, discovery, &|| callers.strong_count() == 0)
+                    build(&request, &|| callers.strong_count() == 0)
                 }));
                 drop(reservation);
                 let mut pending = PENDING
@@ -190,7 +186,6 @@ fn shared(
             })
             .map_err(|error| Halt::Failed(format!("Couldn't start compilation: {error}.")))?;
         pending.push(Pending {
-            discovery,
             request: job.clone(),
             callers: Arc::downgrade(&caller),
             replies: vec![send],
@@ -212,11 +207,7 @@ fn shared(
     Err(Halt::Stopped)
 }
 
-fn build(
-    job: &cache::Request,
-    discovery: Discovery,
-    stopped: &dyn Fn() -> bool,
-) -> Result<Compiled, Halt> {
+fn build(job: &cache::Request, stopped: &dyn Fn() -> bool) -> Result<Compiled, Halt> {
     let _turn = loop {
         if stopped() {
             return Err(Halt::Stopped);
@@ -234,13 +225,9 @@ fn build(
     let runner = &job.runner;
     let entry = job.entry.strip_prefix(&job.root).unwrap_or(&job.entry);
     let mut process = runner.command();
-    match discovery {
-        Discovery::Explicit => process.arg("compile"),
-        Discovery::Installed(hash) => {
-            process.args(["compile-installed", "--receipt", &hex::encode(hash)])
-        }
-    };
     process
+        .process_group(0)
+        .arg("compile")
         .env("MIRA_SKUA_COMPILER_ID", &runner.identity)
         .arg("--scripts")
         .arg(&job.root)
@@ -254,14 +241,7 @@ fn build(
         return Err(Halt::Stopped);
     }
     let mut child = process.spawn().map_err(super::not_started)?;
-    let stdout = drain(child.stdout.take());
-    let stderr = drain(child.stderr.take());
-    let status = finish(&mut child, stopped, Instant::now() + TIMEOUT)?;
-    let stdout = stdout.join().unwrap_or_default();
-    let stderr = stderr.join().unwrap_or_default();
-    if !status.success() {
-        return Err(super::startup_failure(status, &stderr));
-    }
+    let stdout = finish(&mut child, stopped, Instant::now() + TIMEOUT)?;
     let output = stdout.trim_end().lines().next_back().unwrap_or_default();
     let compiled = parse(output).map_err(Halt::Failed)?;
     if &request(&job.entry, stopped)? != job {
@@ -401,42 +381,65 @@ fn finish(
     child: &mut Child,
     stopped: &dyn Fn() -> bool,
     deadline: Instant,
-) -> Result<ExitStatus, Halt> {
-    loop {
+) -> Result<String, Halt> {
+    let (failure, errors) = mpsc::channel();
+    let stdout = drain(child.stdout.take(), failure.clone());
+    let stderr = drain(child.stderr.take(), failure);
+    let halt = loop {
+        if stopped() {
+            break Halt::Stopped;
+        }
+        if Instant::now() >= deadline {
+            break Halt::Failed(format!(
+                "The Skua compiler didn't finish within {} seconds.",
+                TIMEOUT.as_secs()
+            ));
+        }
+        match errors.recv_timeout(POLL) {
+            Ok(error) => break error,
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => (),
+        }
         match child.try_wait() {
-            Ok(Some(status)) => return Ok(status),
-            Ok(None) if stopped() || Instant::now() >= deadline => {
-                let halt = if stopped() {
-                    Halt::Stopped
-                } else {
-                    Halt::Failed(format!(
-                        "The Skua compiler didn't finish within {} seconds.",
-                        TIMEOUT.as_secs()
-                    ))
-                };
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(halt);
+            Ok(Some(status)) if status.success() => return Ok(stdout.join().unwrap_or_default()),
+            Ok(Some(status)) => {
+                return Err(super::startup_failure(
+                    status,
+                    &stderr.join().unwrap_or_default(),
+                ));
             }
             Ok(None) => thread::sleep(POLL),
-            Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
-                return Err(Halt::Failed(format!(
-                    "Lost track of the Skua compiler: {error}."
-                )));
-            }
+            Err(error) => break Halt::Failed(format!("Lost track of the Skua compiler: {error}.")),
         }
-    }
+    };
+    unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+    let _ = child.wait();
+    Err(halt)
 }
 
-fn drain(pipe: Option<impl Read + Send + 'static>) -> JoinHandle<String> {
+fn drain(
+    pipe: Option<impl Read + Send + 'static>,
+    failure: mpsc::Sender<Halt>,
+) -> JoinHandle<String> {
     thread::spawn(move || {
-        let mut text = String::new();
-        if let Some(mut pipe) = pipe {
-            let _ = pipe.read_to_string(&mut text);
+        let mut bytes = Vec::new();
+        if let Some(pipe) = pipe {
+            match pipe.take(MAX_PIPE_BYTES + 1).read_to_end(&mut bytes) {
+                Ok(n) if n as u64 <= MAX_PIPE_BYTES => (),
+                Ok(_) => {
+                    let _ = failure.send(Halt::Failed(
+                        "The Skua compiler produced too much output.".into(),
+                    ));
+                }
+                Err(error) => {
+                    tracing::warn!(%error, "couldn't read Skua compiler output");
+                    let _ = failure.send(Halt::Failed(
+                        "Couldn't read the Skua compiler's output. Try again.".into(),
+                    ));
+                }
+            }
         }
-        text
+        String::from_utf8(bytes).unwrap_or_default()
     })
 }
 
@@ -790,7 +793,7 @@ JSON
         let (queued, queue) = mpsc::channel();
         thread::scope(|scope| {
             scope.spawn(|| {
-                let _ = done.send(compile(&entry, Discovery::Explicit, &|| {
+                let _ = done.send(compile(&entry, Discovery::Automatic, &|| {
                     cancelled.load(Ordering::Acquire)
                 }));
             });
@@ -800,12 +803,12 @@ JSON
                 thread::sleep(Duration::from_millis(5));
             }
             scope.spawn(|| {
-                let _ = queued.send(shared(&other, Discovery::Explicit, &reserve(), &|| {
+                let _ = queued.send(shared(&other, &reserve(), &|| {
                     cancelled.load(Ordering::Acquire)
                 }));
             });
             let second = scope.spawn(|| {
-                shared(&job, Discovery::Explicit, &reserve(), &|| {
+                shared(&job, &reserve(), &|| {
                     let _ = ready.try_send(());
                     false
                 })
@@ -931,8 +934,33 @@ JSON
     }
 
     #[test]
+    fn excessive_compiler_output_stops_the_process_before_the_deadline() {
+        for redirect in ["", ">&2"] {
+            let mut child = std::process::Command::new("/bin/sh")
+                .process_group(0)
+                .args([
+                    "-c",
+                    &format!(
+                        "/usr/bin/head -c {} /dev/zero {redirect}; exec /bin/sleep 30",
+                        MAX_PIPE_BYTES + 1
+                    ),
+                ])
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let halt = finish(&mut child, &|| false, deadline);
+            assert!(matches!(halt, Err(Halt::Failed(_))), "{halt:?}");
+            assert!(Instant::now() < deadline);
+            assert!(child.try_wait().unwrap().is_some());
+        }
+    }
+
+    #[test]
     fn a_compiler_that_never_finishes_is_killed_at_the_deadline() {
         let mut child = std::process::Command::new("sleep")
+            .process_group(0)
             .arg("30")
             .spawn()
             .unwrap();
