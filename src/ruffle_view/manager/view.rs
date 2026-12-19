@@ -2687,6 +2687,11 @@ impl Render for Manager {
                     .children(sidebar)
                     .child(content),
             )
+            .children(
+                self.dotnet
+                    .as_ref()
+                    .and_then(|notice| notice.layer(window, cx)),
+            )
             .children(form)
             .children(schedule)
             .children(confirmation)

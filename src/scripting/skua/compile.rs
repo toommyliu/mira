@@ -56,11 +56,19 @@ pub(crate) enum Described {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Halt {
     Stopped,
-    Runtime(String),
+    Runtime(super::RuntimeFailure),
     Failed(String),
 }
 
 impl Halt {
+    pub(super) fn into_message(self) -> Option<String> {
+        match self {
+            Self::Stopped => None,
+            Self::Runtime(error) => Some(error.into_message()),
+            Self::Failed(message) => Some(message),
+        }
+    }
+
     pub(super) fn unavailable() -> Self {
         Self::Failed(format!("C# support is missing or damaged. {REPAIR}"))
     }
