@@ -642,6 +642,17 @@ mod tests {
     }
 
     #[test]
+    fn the_worker_must_greet_mira_with_protocol_v1() {
+        let (mut socket, mut runner) = UnixStream::pair().unwrap();
+        let mut ready = super::super::tests::protocol()["ready"].take();
+        write(&mut runner, &ready).unwrap();
+        assert_eq!(greet(&mut socket), Ok(()));
+        ready["protocol"] = json!(2);
+        write(&mut runner, &ready).unwrap();
+        assert!(greet(&mut socket).is_err());
+    }
+
+    #[test]
     fn stopping_interrupts_an_incomplete_greeting() {
         let (socket, mut runner) = UnixStream::pair().unwrap();
         let mut reader = socket.try_clone().unwrap();

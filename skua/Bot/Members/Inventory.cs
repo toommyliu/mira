@@ -19,10 +19,11 @@ public sealed class Inventory(Game game, IFlashUtil flash, Paths paths, Func<ISc
     public int Slots => paths.Get<int>("world.myAvatar.objData.iBagSlots");
 
     public int UsedSlots => flash.Call<int>("inventoryBagUsedSlots");
+    int ILimitedInventory.FreeSlots => game.Request("skua", "bagFreeSlots")?.GetValue<int>() ?? 0;
     public bool HasCategories => flash.Call<bool>("hasInventoryCategories");
     public int MiscSlots => flash.Call<int>("inventoryMiscSlots");
     public int MiscUsedSlots => flash.Call<int>("inventoryMiscUsedSlots");
-    public int MiscFreeSlots => MiscSlots - MiscUsedSlots;
+    public int MiscFreeSlots => game.Request("skua", "miscFreeSlots")?.GetValue<int>() ?? 0;
 
     public string GetPool(ItemBase item) => flash.Call<string>("inventoryPool", JsonConvert.SerializeObject(item)) ?? "bag";
 

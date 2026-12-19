@@ -27,12 +27,12 @@ public sealed class MiraBot : IScriptInterface
         Combat = combat;
         Player = new Members.Player(game, paths, flash);
         Map = new Members.Map(game, paths, flash, () => this);
-        Monsters = new Members.Monsters(flash, Map, Player);
+        Monsters = new Members.Monsters(game, flash, Map);
         Inventory = new Members.Inventory(game, flash, paths, () => this);
         var bank = new Members.Bank(game, flash, paths, () => this);
         Bank = bank;
         TempInv = new Members.TempInventory(flash);
-        House = new Members.House(flash, paths, this);
+        House = new Members.House(game, flash, paths, this);
         InvHelper = new Members.InventoryHelper(Inventory, bank, TempInv, House);
         Reputation = new Members.Reputation(paths);
         Lite = new Members.Lite(paths);
@@ -42,8 +42,8 @@ public sealed class MiraBot : IScriptInterface
         Servers = new Members.Servers(game, paths, () => this);
         Drops = new Members.Drops(game);
         Boosts = new Members.Boosts(game, () => this);
-        Self = new Members.SelfAuras(flash, () => Player);
-        Target = new Members.TargetAuras(flash, () => Player);
+        Self = new Members.SelfAuras(flash, game);
+        Target = new Members.TargetAuras(flash, game);
         UltraBossHelper = new Members.UltraBossHelper(game, () => Combat);
         Accounts = new Members.Accounts(() => Player);
         Handlers = HandlerSource;

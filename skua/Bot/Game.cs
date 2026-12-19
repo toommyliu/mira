@@ -127,6 +127,18 @@ public sealed class Game
     public JsonNode? Request(string domain, string op, object? fields, CancellationToken cancel) =>
         Send(domain, op, fields, cancel);
 
+    internal JsonNode? TryRead(string domain, string op)
+    {
+        try
+        {
+            return Request(domain, op);
+        }
+        catch (Exception error) when (error is MiraException or OperationCanceledException)
+        {
+            return null;
+        }
+    }
+
     private JsonNode? Send(string domain, string op, object? fields, CancellationToken? cancel)
     {
         using var call = BeginCall(cancel);

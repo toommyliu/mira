@@ -9,5 +9,6 @@
     <ProjectReference Include="../Protocol/Mira.Skua.Protocol.csproj" />
     <PackageReference Include="xunit.v3" Version="4.0.3" />
     <Using Include="Xunit" />
+    <None Include="../Fixtures/*.json" Link="Fixtures/%(Filename)%(Extension)" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 </Project>

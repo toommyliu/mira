@@ -132,8 +132,8 @@ public class WaitTests
         {
             ["player.state"] = "idle",
             ["flash.getGameObject:world.strFrame"] = "\"Enter\"",
-            ["flash.getGameObject:world.strMapName"] = "\"Town\"",
-            ["flash.isNull:mcConnDetail.stage"] = true,
+            ["skua.mapName"] = "Town",
+            ["skua.mapLoaded"] = true,
         });
         var wait = game.Bot().Wait;
         wait.WAIT_SLEEP = 1;
@@ -143,7 +143,7 @@ public class WaitTests
         wait.MapActionTimeout = 3;
         game.Calls.Clear();
         Assert.False(wait.ForMapLoad("township", 1));
-        Assert.Equal(4, game.Calls.Count(call => call["args"]?[0]?.ToString() == "world.strMapName"));
+        Assert.Equal(4, game.Calls.Count(call => call["op"]?.ToString() == "mapName"));
         Assert.DoesNotContain(game.Calls, call => call["op"]?.ToString() == "state");
     }
 

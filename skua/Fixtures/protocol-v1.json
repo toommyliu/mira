@@ -1,0 +1,85 @@
+{
+  "ready": { "type": "ready", "protocol": 1 },
+  "start": {
+    "type": "start", "run": 7, "assembly": "/cache/assembly/Entry.dll", "core": "/cache/core/SkuaCore.dll",
+    "class": "Trip", "script": "/Scripts/Trip.cs",
+    "options": { "Count": 4, "Note": "hello", "Return_Trip:Start": "Last Stop", "Enabled": true, "Delay": 1.5 }
+  },
+  "events": { "type": "call", "run": 7, "id": 1, "request": { "domain": "skua", "op": "events", "id": 1 } },
+  "subscribed": { "type": "reply", "run": 7, "id": 1, "ok": null },
+  "next": { "type": "call", "run": 7, "id": 2, "request": { "domain": "feeds", "op": "next", "id": 1 } },
+  "notifications": {
+    "type": "reply", "run": 7, "id": 2,
+    "ok": {
+      "lagged": false,
+      "items": [
+        { "event": "loaded" },
+        { "event": "connection", "status": "OnConnectionLost" },
+        { "event": "loaded" },
+        { "event": "extensionResponse", "packet": "{\"type\":\"json\",\"dataObj\":{\"cmd\":\"moveToArea\",\"strMapName\":\"Town\"}}" },
+        { "event": "smartFoxDebug", "line": "[Sending - STR]: %xt%zm%acceptQuest%1%42%" }
+      ]
+    }
+  },
+  "lagged": { "type": "reply", "run": 7, "id": 5, "ok": { "lagged": true, "items": [] } },
+  "warning": {
+    "type": "log", "run": 7, "level": "warn",
+    "text": "Mira fell behind on game packets and dropped some, so this script may miss one it's waiting for."
+  },
+  "call": {
+    "type": "call", "run": 7, "id": 3,
+    "request": { "domain": "skua", "op": "call", "function": "flash.getGameObject", "args": ["world.strFrame"] }
+  },
+  "reply": { "type": "reply", "run": 7, "id": 3, "ok": "\"Enter\"" },
+  "ask": {
+    "type": "ask", "run": 7, "id": 4,
+    "request": { "op": "confirm", "title": "Trip", "message": "Continue?", "confirm": "Yes", "cancel": "No" }
+  },
+  "answer": { "type": "reply", "run": 7, "id": 4, "ok": true },
+  "log": { "type": "log", "run": 7, "level": "info", "text": "/Scripts/Trip.cs 4 hello Last_Stop True 1.5 Town 42 Enter" },
+  "stop": { "type": "stop", "run": 7 },
+  "cancel": { "type": "cancel", "run": 7, "id": 3 },
+  "error": { "type": "reply", "run": 7, "id": 1, "error": "the subscription is closed" },
+  "completed": { "type": "ended", "run": 7, "outcome": { "kind": "completed", "message": null, "stack": null } },
+  "stopped": { "type": "ended", "run": 7, "outcome": { "kind": "stopped", "message": null, "stack": null } },
+  "failed": { "type": "ended", "run": 7, "outcome": { "kind": "failed", "message": "the subscription is closed", "stack": "at Trip.ScriptMain()" } },
+  "compiled": {
+    "ok": {
+      "assembly": "/cache/assembly/Entry.dll", "core": "/cache/core/SkuaCore.dll", "class": "Trip",
+      "options": {
+        "fields": [
+          { "key": "Count", "group": null, "label": "Visits", "description": "Number of visits", "kind": "integer", "default": 2 },
+          { "key": "Note", "group": null, "label": "Note", "description": null, "kind": "text", "default": null },
+          { "key": "Enabled", "group": null, "label": "Enabled", "description": null, "kind": "boolean", "default": false },
+          { "key": "Delay", "group": null, "label": "Delay", "description": null, "kind": "number", "default": 0.5 },
+          { "key": "Return_Trip:Start", "group": "Return Trip", "label": "Start at", "description": null, "kind": "select", "default": "First Stop", "options": ["First Stop", "Last Stop"] }
+        ]
+      },
+      "sources": {
+        "/Scripts/Trip.cs": "/Scripts/Trip.cs",
+        "/Scripts/CoreFarms.cs": "/Scripts/CoreFarms.cs",
+        "/Scripts/CoreBots.cs": null,
+        "/Scripts/CoreAdvanced.cs": null,
+        "/Scripts/CoreStory.cs": null,
+        "/Scripts/CoreDailies.cs": null
+      },
+      "sourceHashes": { "/Scripts/Trip.cs": "sha256", "/Scripts/CoreFarms.cs": "sha256" },
+      "outputs": {
+        "/cache/assembly/Entry.dll": "sha256",
+        "/cache/assembly/Entry.pdb": "sha256",
+        "/cache/assembly/build.sha256": "sha256",
+        "/cache/assembly/class.txt": "sha256",
+        "/cache/assembly/options.json": "sha256",
+        "/cache/assembly/options.json.sha256": "sha256",
+        "/cache/core/SkuaCore.dll": "sha256",
+        "/cache/core/SkuaCore.pdb": "sha256",
+        "/cache/core/build.sha256": "sha256"
+      }
+    }
+  },
+  "compileError": {
+    "error": { "message": "Couldn't compile Trip.cs.", "diagnostics": [
+      { "file": "Trip.cs", "line": 2, "column": 8, "message": "#error: 'Missing name'" }
+    ] }
+  }
+}

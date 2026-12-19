@@ -236,3 +236,54 @@ impl Request {
         Ok(hex::encode(hash.finalize()))
     }
 }
+
+#[test]
+fn protocol_v1_compiler_output_resolves_the_start_options() {
+    use crate::script_inputs::{Kind, Values};
+    use serde_json::json;
+    let v1 = crate::scripting::skua::tests::protocol();
+    let compiled = parse(&v1["compiled"].to_string()).unwrap();
+    let start = &v1["start"];
+    assert_eq!(json!(compiled.assembly), start["assembly"]);
+    assert_eq!(json!(compiled.core), start["core"]);
+    assert_eq!(compiled.class, start["class"]);
+    let hashes = compiled.source_hashes.unwrap();
+    for source in [
+        Path::new("/Scripts/Trip.cs"),
+        Path::new("/Scripts/CoreFarms.cs"),
+    ] {
+        assert_eq!(compiled.sources[source].as_deref(), Some(source));
+        assert_eq!(hashes[source], "sha256");
+    }
+    assert_eq!(compiled.sources[Path::new("/Scripts/CoreBots.cs")], None);
+    assert_eq!(compiled.outputs[&compiled.assembly], "sha256");
+    assert_eq!(compiled.outputs[compiled.core.as_ref().unwrap()], "sha256");
+    let inputs = &compiled.definition;
+    let fields = inputs.fields();
+    assert_eq!(fields[0].label, "Visits");
+    assert_eq!(fields[0].description.as_deref(), Some("Number of visits"));
+    assert!(matches!(fields[0].kind, Kind::Number { integer: true, .. }));
+    assert!(matches!(
+        fields[3].kind,
+        Kind::Number { integer: false, .. }
+    ));
+    assert_eq!(fields[4].group.as_deref(), Some("Return Trip"));
+    assert_eq!(
+        json!(inputs.resolve(&Values::new()).unwrap()),
+        json!({
+            "Count": 2, "Note": "", "Enabled": false, "Delay": 0.5, "Return_Trip:Start": "First Stop",
+        })
+    );
+    assert_eq!(
+        json!(
+            inputs
+                .resolve(start["options"].as_object().unwrap())
+                .unwrap()
+        ),
+        start["options"]
+    );
+    assert_eq!(
+        parse(&v1["compileError"].to_string()).unwrap_err(),
+        "Couldn't compile Trip.cs.\nTrip.cs:2:8: #error: 'Missing name'"
+    );
+}

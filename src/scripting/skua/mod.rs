@@ -165,6 +165,18 @@ pub(crate) enum Request {
     Events {
         id: FeedId,
     },
+    BagFreeSlots,
+    MiscFreeSlots,
+    BankFreeSlots,
+    HouseFreeSlots,
+    Position,
+    MapName,
+    MapLoaded,
+    MapTitle,
+    IsConnected,
+    CurrentMonsters,
+    SelfAuras,
+    TargetAuras,
 }
 
 fn asked(mut request: Json) -> Result<calls::ScriptRequest, serde_json::Error> {
@@ -184,6 +196,8 @@ pub(super) fn serve(
     feeds: &Feeds,
     request: Request,
 ) -> CallResult {
+    use bridge::{bank, flash, house, inventory, player, skua};
+
     match request {
         Request::Call { function, args } => {
             let callback = EXPORTS
@@ -213,7 +227,126 @@ pub(super) fn serve(
             );
             Ok(Json::Null)
         }
+        Request::BagFreeSlots => Ok(json!(
+            inventory::get_slots(loader)
+                .unwrap_or_default()
+                .wrapping_sub(skua::inventory_bag_used_slots(loader)?)
+        )),
+        Request::MiscFreeSlots => Ok(json!(
+            skua::inventory_misc_slots(loader)?
+                .wrapping_sub(skua::inventory_misc_used_slots(loader)?)
+        )),
+        Request::BankFreeSlots => Ok(json!(
+            bank::get_slots(loader)
+                .unwrap_or_default()
+                .wrapping_sub(bank::get_used_slots(loader).unwrap_or_default())
+        )),
+        Request::HouseFreeSlots => Ok(json!(
+            house::get_slots(loader)
+                .unwrap_or_default()
+                .wrapping_sub(house::get_used_slots(loader).unwrap_or_default())
+        )),
+        Request::Position => Ok(json!({
+            "x": flash::get_game_object(loader, "world.myAvatar.pMC.x").unwrap_or_default(),
+            "y": flash::get_game_object(loader, "world.myAvatar.pMC.y").unwrap_or_default(),
+        })),
+        Request::MapName => {
+            if flash::is_null(loader, "world")? {
+                return Ok(Json::Null);
+            }
+            Ok(Json::from(player::get_map(loader).unwrap_or_default()))
+        }
+        Request::MapLoaded => Ok(json!(map_loaded(loader)?)),
+        Request::MapTitle => {
+            if !map_loaded(loader)? {
+                return Ok(Json::Null);
+            }
+            Ok(json!(game_value::<String>(
+                loader,
+                "ui.mcInterface.areaList.title.t1.text"
+            )))
+        }
+        Request::IsConnected => Ok(json!(
+            !flash::is_null(loader, "sfc")? && game_value::<bool>(loader, "sfc.isConnected")
+        )),
+        Request::CurrentMonsters => {
+            let Some(monsters) = skua::get_monsters(loader)? else {
+                return Ok(Json::Null);
+            };
+            if monsters == "[]" {
+                return Ok(Json::Null);
+            }
+            let cell = player::get_cell(loader).unwrap_or_default();
+            Ok(Json::Object(Map::from_iter([
+                ("cell".into(), Json::from(cell)),
+                ("monsters".into(), Json::String(monsters)),
+            ])))
+        }
+        Request::SelfAuras => {
+            let Some(name) = flash::get_game_object_s(loader, "loginInfo.strUsername")
+                .ok()
+                .flatten()
+                .and_then(|raw| serde_json::from_str::<String>(&raw).ok())
+            else {
+                return Ok(Json::Null);
+            };
+            Ok(Json::Object(aura_result(skua::get_player_aura(
+                loader,
+                &name.to_lowercase(),
+            ))))
+        }
+        Request::TargetAuras => {
+            let target = skua::get_target_monster(loader)?;
+            let mut result = match target_id(target.as_deref()) {
+                Some(id) => {
+                    let mut fields = aura_result(skua::get_monster_aura_by_id(loader, id));
+                    fields.insert("id".into(), Json::from(id));
+                    fields
+                }
+                None => Map::new(),
+            };
+            result.insert("target".into(), Json::from(target));
+            Ok(Json::Object(result))
+        }
     }
+}
+
+fn aura_result(result: Result<Option<String>, bridge::BridgeError>) -> Map<String, Json> {
+    Map::from_iter([match result {
+        Ok(auras) => ("auras".into(), Json::from(auras)),
+        Err(error) => ("error".into(), Json::String(error.to_string())),
+    }])
+}
+
+fn target_id(target: Option<&str>) -> Option<i32> {
+    let raw = target.unwrap_or_default().trim();
+    if matches!(raw, "" | "null" | "{}") {
+        return Some(0);
+    }
+    let fields = serde_json::from_str::<Map<String, Json>>(raw).ok()?;
+    let Some((_, value)) = fields
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case("MonMapID"))
+    else {
+        return Some(0);
+    };
+    match value {
+        Json::String(id) => id.trim().parse().ok(),
+        _ => value.as_i64()?.try_into().ok(),
+    }
+}
+
+fn game_value<T: serde::de::DeserializeOwned + Default>(loader: &impl Loader, path: &str) -> T {
+    bridge::flash::get_game_object(loader, path)
+        .ok()
+        .flatten()
+        .and_then(|raw| serde_json::from_str(&raw).ok())
+        .unwrap_or_default()
+}
+
+fn map_loaded(loader: &impl Loader) -> Result<bool, bridge::BridgeError> {
+    Ok(!game_value::<bool>(loader, "world.mapLoadInProgress")
+        && bridge::flash::is_null(loader, "mcConnDetail.stage")?)
 }
 
 fn item(event: LoaderEvent) -> Option<Json> {
