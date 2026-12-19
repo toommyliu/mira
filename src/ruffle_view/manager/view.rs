@@ -826,7 +826,7 @@ impl Manager {
                     id: setup.id(),
                     name: setup.name.clone().into(),
                     statuses: base(&mut setup.members.iter().map(|member| member.id())),
-                    script: super::setup_script_label(setup, home_relative),
+                    script: crate::tabs::setup::script_label(setup, home_relative),
                     card: planned
                         .as_ref()
                         .map(|planned| card_rows(planned, now, **hours))

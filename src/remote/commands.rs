@@ -1,18 +1,23 @@
+#[cfg(test)]
+use crate::tabs::registry::TabPlayer;
 use std::path::PathBuf;
 
-use gpui::{App, AppContext as _, AsyncApp, Entity};
+use gpui::{App, AppContext as _, AsyncApp};
 use serde::{
     Deserialize, Serialize,
     de::value::{Error, StrDeserializer},
 };
 use tokio::sync::oneshot;
 
-use super::{catalog, devices::DeviceId, now, tabs};
+use super::{catalog, devices::DeviceId, now};
 use crate::{
-    ruffle_view::{self, RuffleView},
     script_inputs,
     scripting::Launch,
-    tabs::inspector::{StartBlocker, ready_to_run},
+    tabs::{
+        access::{Rejected, TabCommand, TabControls, TabHandle},
+        inspector::{StartBlocker, ready_to_run},
+        registry::TabRegistry,
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -29,20 +34,20 @@ impl Action {
         Self::deserialize(StrDeserializer::<Error>::new(name)).ok()
     }
 
-    fn allowed(self, view: &RuffleView) -> bool {
+    fn allowed(self, controls: &TabControls) -> bool {
         match self {
-            Action::Run => view.can_run(),
-            Action::Replace => view.can_replace(),
-            Action::Stop => view.can_stop(),
-            Action::Login => view.signed_out(),
+            Action::Run => controls.run,
+            Action::Replace => controls.replace,
+            Action::Stop => controls.stop,
+            Action::Login => controls.login,
         }
     }
 }
 
-pub(super) fn actions(view: &RuffleView) -> Vec<Action> {
+pub(super) fn actions(controls: &TabControls) -> Vec<Action> {
     [Action::Run, Action::Replace, Action::Stop, Action::Login]
         .into_iter()
-        .filter(|action| action.allowed(view))
+        .filter(|action| action.allowed(controls))
         .collect()
 }
 
@@ -95,9 +100,13 @@ impl From<StartBlocker> for Refusal {
 
 type Reply = oneshot::Sender<Result<(), Refusal>>;
 
-// The player thread can publish a failure between eligibility and dispatch.
-fn dispatched(view: &RuffleView) -> Result<(), Refusal> {
-    view.player_running().then_some(()).ok_or(Refusal::NotNow)
+impl From<Rejected> for Refusal {
+    fn from(rejection: Rejected) -> Self {
+        match rejection {
+            Rejected::Gone => Self::Gone,
+            Rejected::Stopped => Self::NotNow,
+        }
+    }
 }
 
 pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
@@ -113,19 +122,10 @@ pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
     };
     match &command.order {
         Order::Stop => {
-            match view.read(cx).account_id() {
-                Some(account) => ruffle_view::stop_accounts(&[account], cx),
-                None => view.update(cx, |view, cx| view.stop_script(cx)),
-            }
-            let _ = reply.send(dispatched(view.read(cx)));
+            let _ = reply.send(view.dispatch(TabCommand::Stop, cx).map_err(Into::into));
         }
         Order::Login => {
-            let queued = ruffle_view::log_in(&view, cx);
-            let _ = reply.send(if queued {
-                dispatched(view.read(cx))
-            } else {
-                Err(Refusal::Gone)
-            });
+            let _ = reply.send(view.dispatch(TabCommand::Login, cx).map_err(Into::into));
         }
         Order::Run(script) | Order::Replace(script) => {
             let Some(listed) = catalog::find(script, cx) else {
@@ -142,16 +142,15 @@ pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
     }
 }
 
-fn check(command: &Command, cx: &App) -> Result<Entity<RuffleView>, Refusal> {
+fn check(command: &Command, cx: &App) -> Result<TabHandle, Refusal> {
     if !super::devices(cx).is_some_and(|devices| devices.holds(&command.device, now())) {
         return Err(Refusal::Revoked);
     }
-    let view = tabs::find(command.tab, cx).ok_or(Refusal::Gone)?;
-    let tab = view.read(cx);
-    if tab.control_revision() != command.revision {
+    let view = TabRegistry::find(command.tab, cx).ok_or(Refusal::Gone)?;
+    if view.controls.revision != command.revision {
         return Err(Refusal::Stale);
     }
-    if !command.order.action().allowed(tab) {
+    if !command.order.action().allowed(&view.controls) {
         return Err(Refusal::NotNow);
     }
     Ok(view)
@@ -186,7 +185,7 @@ async fn start(
     }
     let read = cx.update(|cx| -> Result<_, Refusal> {
         let (view, entry) = current(cx)?;
-        Ok(view.update(cx, |view, cx| view.check_script_inputs(entry, cx)))
+        Ok(view.check_inputs(entry, cx))
     })?;
     let read = read.await.ok_or(Refusal::NotNow)?;
     if !unchanged(cx).await {
@@ -196,14 +195,12 @@ async fn start(
         let (view, entry) = current(cx)?;
         let inputs = script_inputs::saved(&entry, cx);
         let inputs = ready_to_run(&read, &inputs)?;
-        view.update(cx, |view, cx| {
-            if matches!(command.order, Order::Replace(_)) {
-                view.load_script(entry, true, cx);
-            } else {
-                view.start_script(Launch { entry, inputs }, cx);
-            }
-            dispatched(view)
-        })
+        let command = if matches!(command.order, Order::Replace(_)) {
+            TabCommand::Replace(entry)
+        } else {
+            TabCommand::Run(Launch { entry, inputs })
+        };
+        Ok(view.dispatch(command, cx)?)
     })
 }
 
@@ -220,7 +217,7 @@ impl Sent {
 
 #[cfg(test)]
 pub(crate) fn send(
-    view: &Entity<RuffleView>,
+    view: &gpui::Entity<impl TabPlayer>,
     action: &str,
     script: Option<&std::path::Path>,
     cx: &mut App,

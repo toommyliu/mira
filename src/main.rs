@@ -37,6 +37,7 @@ mod worker;
 use std::{iter, path::PathBuf};
 
 use gpui::AppContext as _;
+use tabs::registry::TabRegistry;
 
 fn main() -> anyhow::Result<()> {
     let logging = logging::init();
@@ -58,7 +59,7 @@ fn main() -> anyhow::Result<()> {
         .with_assets(mira_ui::Assets)
         .run(move |cx| {
             // AppKit termination does not unwind main's stack.
-            worker::on_quit(cx, move || drop(logging));
+            TabRegistry::on_quit(cx, move || drop(logging));
             let folder = data.clone();
             cx.background_spawn(async move { data_file::sweep(&folder) })
                 .detach();
@@ -134,9 +135,9 @@ fn main() -> anyhow::Result<()> {
                     .detach();
                     app_menu::set_menus(cx);
                     let accounts = data.join("accounts.json");
-                    remote::init(data.clone(), scripts.clone(), accounts.clone(), cx);
                     let saved_schedules = data.join("schedules.json");
-                    ruffle_view::init_client(data, accounts.clone(), device.clone(), armies, cx);
+                    ruffle_view::init_client(data.clone(), accounts.clone(), device.clone(), armies, cx);
+                    remote::init(data, scripts.clone(), accounts.clone(), cx);
                     schedules::init(saved_schedules, accounts.clone(), chrono::Utc::now, cx);
                     schedules::wake_on_system_changes(cx);
                     ruffle_view::init_tools(scripts, types, cx);

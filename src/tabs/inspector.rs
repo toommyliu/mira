@@ -6,6 +6,7 @@ use std::{
 use futures::FutureExt as _;
 use gpui::{App, AppContext as _, SharedString, Task};
 
+use super::registry::TabRegistry;
 use crate::{
     script_inputs::{self, Declared, ExtractError, Meta, Supplied},
     scripting::{self, catalog::file_name},
@@ -57,7 +58,7 @@ pub(crate) fn read_for_tab(
         let read = read_skua(&script, discovery, &|| exit.stopped() || send.is_closed());
         let _ = send.send(read);
     })
-    .map(|worker| worker.track((), None, cx));
+    .map(|worker| TabRegistry::track(worker, (), None, cx));
     async move {
         if let Err(error) = started {
             return Some(skua_read(Err(error.to_string())));

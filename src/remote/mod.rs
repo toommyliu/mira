@@ -634,6 +634,11 @@ pub(crate) fn fake(
 #[cfg(test)]
 pub(crate) fn watch(folder: &std::path::Path, cx: &mut App) {
     fake(folder, &[], Some(Reach::Checking), None, cx);
+    attach(cx);
+}
+
+#[cfg(test)]
+pub(crate) fn attach(cx: &mut App) {
     let (reply, _) = oneshot::channel();
     tabs::handle(Request::Attach(reply), cx);
 }

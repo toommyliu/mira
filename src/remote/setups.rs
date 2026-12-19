@@ -10,7 +10,6 @@ use crate::{
         Accounts,
         setups::{Setup, SetupId},
     },
-    ruffle_view,
     tabs::{
         launches::Attention,
         script_catalog,
@@ -114,7 +113,6 @@ async fn commit(command: Command, accounts: &Path, cx: &mut AsyncApp) -> Result<
             script: None,
         },
         |cx| holds(&command.device, cx),
-        &ruffle_view::SETUP_WINDOWS,
         cx,
     )
     .await
@@ -162,7 +160,7 @@ fn stop(
     if revision(setup.id(), cx).as_deref() != Some(seen) {
         return Err(Refusal::Stale);
     }
-    ruffle_view::stop_saved_setup(setup, cx);
+    setup::stop_saved_setup(setup, cx);
     Ok(())
 }
 
@@ -243,9 +241,7 @@ pub(super) fn rows(setups: &[Setup], cx: &App) -> Vec<Row> {
             Row {
                 id: setup.id(),
                 name: setup.name.clone(),
-                script: ruffle_view::setup_script_label(setup, |script| {
-                    script_catalog::name(script, cx)
-                }),
+                script: setup::script_label(setup, |script| script_catalog::name(script, cx)),
                 members: setup.members.len(),
                 running,
                 waiting,

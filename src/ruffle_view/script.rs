@@ -1,69 +1,30 @@
-use std::{
-    collections::VecDeque,
-    path::{Path, PathBuf},
-    sync::Arc,
-    time::{Duration, Instant},
-};
-
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription, Task};
+use gpui::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription};
+use std::path::PathBuf;
 
 use super::{
     RuffleView,
-    inputs_dialog::{InputsDialog, InputsEvent, Preflight, Purpose, preflight},
+    inputs_dialog::{InputsDialog, InputsEvent},
     script_dialog::ScriptDialogs,
 };
 use crate::{
-    accounts::AccountId,
-    automation::{
-        sign_in::Status,
-        watchdog::{Action, Fired},
-    },
-    bridge::BridgeError,
-    packages,
-    packages::is_skua_script,
-    ruffle::{Command, Msg},
-    script_inputs::{self, Declared, Supplied},
-    scripting::{Launch, Level, Limits, Outcome, Run, ScriptExecution, SkuaDiscovery},
+    automation::sign_in::Status,
+    ruffle::Runtime,
+    script_inputs::{self, Supplied},
+    scripting::{Launch, Outcome, ToDialogs},
     tabs::{
-        inspector::{self, InputRead, StartBlocker, ready_to_run},
-        jobs::{
-            Effect, Event, JobRequest, Jobs, Queue, RetreatId, RunEvent, ScriptPhase, ScriptStatus,
-            Tab,
-        },
-        queue::{Entry, EntryId},
-        script_catalog,
+        inspector,
+        jobs::{Event, ScriptPhase, Tab},
+        script::{Finished, Purpose, Script, ScriptHost},
+        script_log::ScriptLog,
     },
 };
-
-const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
-
-pub(super) struct Finished;
 
 impl EventEmitter<Finished> for RuffleView {}
 
 #[derive(Default)]
-pub(super) struct Script {
-    jobs: Jobs<Run>,
-    activity: Option<SharedString>,
+pub(super) struct ScriptUi {
     dialogs: Option<Dialogs>,
     inputs: Option<Inputs>,
-    declares: Option<(PathBuf, bool)>,
-    pub(super) loading_options: Option<Task<()>>,
-    reads: u64,
-    walk: Option<Walk>,
-    close_timeout: Option<Task<()>>,
-}
-
-struct Walk {
-    id: RetreatId,
-    arrived: async_channel::Receiver<Result<bool, BridgeError>>,
-    _arriving: Task<()>,
-}
-
-impl Drop for Walk {
-    fn drop(&mut self) {
-        self.arrived.close();
-    }
 }
 
 struct Inputs {
@@ -76,100 +37,14 @@ struct Dialogs {
     _changes: Subscription,
 }
 
-impl Script {
-    pub(super) fn disable(&mut self, cx: &mut App) -> Option<PathBuf> {
-        self.walk = None;
-        self.activity = None;
-        self.forget_reads();
-        if let Some(inputs) = self.inputs.take() {
-            inputs.view.update(cx, |view, cx| view.close(cx));
-        }
-        if let Some(dialogs) = self.dialogs.take() {
-            dialogs.view.update(cx, |view, cx| view.end(cx));
-        }
-        if let Some(run) = self.jobs.run() {
-            run.refuse_game_calls();
-            run.stop();
-        }
-        self.jobs.disable()
-    }
-
-    pub(super) fn status(&self) -> &Arc<ScriptStatus> {
-        self.jobs.status()
-    }
-
-    pub(super) fn has_account_request(&self) -> bool {
-        self.jobs.has_account_request()
-    }
-
-    pub(super) fn entry(&self) -> Option<&PathBuf> {
-        self.jobs.script()
-    }
-
-    pub(super) fn entries(&self) -> Vec<Entry> {
-        self.jobs.entries()
-    }
-
-    pub(super) fn entry_ids(&self) -> impl Iterator<Item = EntryId> {
-        self.jobs.ids()
-    }
-
-    pub(super) fn has_inputs(&self) -> bool {
-        let Some(entry) = self.jobs.upcoming() else {
-            return false;
-        };
-        match &self.declares {
-            Some((read, declares)) if read == entry => *declares,
-            _ => true,
-        }
-    }
-
-    fn next_read(&mut self) -> u64 {
-        self.loading_options = None;
-        self.reads += 1;
-        self.reads
-    }
-
-    fn forget_reads(&mut self) {
-        self.next_read();
-    }
-
-    fn latest(&self, issued: u64) -> bool {
-        issued == self.reads
-    }
-
-    fn read(&mut self, entry: &Path, declares: bool, issued: u64) -> bool {
-        if !self.latest(issued) || self.jobs.upcoming().is_none_or(|path| path != entry) {
-            return false;
-        }
-        let before = self.has_inputs();
-        self.declares = Some((entry.to_path_buf(), declares));
-        self.has_inputs() != before
-    }
-
+impl ScriptUi {
     pub(super) fn inputs(&self) -> Option<Entity<InputsDialog>> {
         Some(self.inputs.as_ref()?.view.clone())
-    }
-
-    pub(super) fn asking_inputs(&self, cx: &App) -> bool {
-        self.inputs
-            .as_ref()
-            .is_some_and(|inputs| inputs.view.read(cx).open())
     }
 
     pub(super) fn dialogs(&self) -> Option<Entity<ScriptDialogs>> {
         Some(self.dialogs.as_ref()?.view.clone())
     }
-}
-
-fn declares_inputs(read: &InputRead) -> bool {
-    !matches!(
-        read,
-        Ok(Declared {
-            inputs: Ok(None),
-            ..
-        })
-    )
 }
 
 pub(super) fn failure(outcome: &Outcome) -> Option<SharedString> {
@@ -178,249 +53,88 @@ pub(super) fn failure(outcome: &Outcome) -> Option<SharedString> {
         .map(|message| SharedString::from(message.to_owned()))
 }
 
-impl RuffleView {
-    fn tab(&self) -> Tab {
-        Tab {
-            now: Instant::now(),
-            online: self.online(),
-            safe: self.automation.scripts().safe_start_stop,
-        }
-    }
-
-    pub(super) fn closing(&self) -> bool {
-        self.script.close_timeout.is_some()
-    }
-
-    pub(super) fn defer_close(&mut self, cx: &mut Context<Self>) -> bool {
-        if self.closing() {
-            return true;
-        }
-        let tab = self.tab();
-        if !tab.online || !tab.safe || !self.ensure_player(cx) {
+impl ScriptHost for RuffleView {
+    fn ensure_player(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.session.closing() || self.status.is_err() {
             return false;
         }
-        self.script.close_timeout = Some(cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(CLOSE_TIMEOUT).await;
-            let _ = this.update(cx, |_, cx| cx.emit(super::TabRequest::Close));
-        }));
-        self.script.forget_reads();
-        let effects = self.script.jobs.handle(Event::Close, &tab);
-        self.carry_out(effects, cx);
-        self.changed(cx);
+        if let Some(error) = self.session.exit.failure() {
+            self.player_failed(error.to_owned(), cx);
+            return false;
+        }
         true
     }
 
-    fn script_event(&mut self, event: Event<Run>, cx: &mut Context<Self>) {
-        if !self.ensure_player(cx) && !matches!(event, Event::RunEnded(_)) {
-            return;
-        }
-        let tab = self.tab();
-        let effects = self.script.jobs.handle(event, &tab);
-        self.carry_out(effects, cx);
-        if self.script.jobs.ready_to_close(&tab) {
-            cx.emit(super::TabRequest::Close);
-        }
+    fn changed(&mut self, cx: &mut Context<Self>) {
+        self.control_revision += 1;
+        self.automation.set_script_run(self.watched_run());
+        self.publish_status(cx);
+        cx.emit(crate::tabs::presence::TabSummaryChanged::State);
+        cx.notify();
     }
 
-    fn carry_out(&mut self, effects: Vec<Effect>, cx: &mut Context<Self>) {
-        let mut effects = VecDeque::from(effects);
-        while let Some(effect) = effects.pop_front() {
-            match effect {
-                Effect::Check { id, script } => self.check_start(id, script, cx),
-                Effect::Unask => {
-                    if let Some(inputs) = &self.script.inputs {
-                        inputs.view.update(cx, |view, cx| view.close(cx));
-                    }
-                }
-                Effect::Retreat(walk) => self.retreat(walk, cx),
-                Effect::Recall(walk) => drop(self.script.walk.take_if(|sent| sent.id == walk)),
-                Effect::Launch(launch) => {
-                    if !self.ensure_player(cx) {
-                        return;
-                    }
-                    let run = self.launch(launch, cx);
-                    let launched = Event::Launched(run);
-                    effects.extend(self.script.jobs.handle(launched, &self.tab()));
-                }
-                Effect::Stop => {
-                    if let Some(run) = self.script.jobs.run() {
-                        run.stop();
-                    }
-                }
-                Effect::Refuse => {
-                    if let Some(run) = self.script.jobs.run() {
-                        run.refuse_game_calls();
-                    }
-                }
-                Effect::Relog => self.session.relog(),
-                Effect::Log(script, event) => self.log_run(&script, event, cx),
-                Effect::Ended { outcome, .. } => {
-                    let close_tab = matches!(
-                        outcome,
-                        Outcome::Exited {
-                            close_tab: true,
-                            ..
-                        }
-                    );
-                    if matches!(outcome, Outcome::Completed | Outcome::Exited { .. }) {
-                        cx.emit(Finished);
-                    }
-                    if close_tab {
-                        cx.emit(super::TabRequest::Close);
-                    }
-                }
-                Effect::Return {
-                    account,
-                    pending_jobs,
-                } => {
-                    cx.emit(super::TabRequest::Return {
-                        account,
-                        pending_jobs,
-                    });
-                }
-            }
+    fn script(&self) -> &Script {
+        &self.script
+    }
+
+    fn script_mut(&mut self) -> &mut Script {
+        &mut self.script
+    }
+
+    fn runtime(&self) -> &Runtime {
+        &self.session
+    }
+
+    fn span(&self) -> &tracing::Span {
+        &self.span
+    }
+
+    fn script_log(&self) -> &Entity<ScriptLog> {
+        &self.script_log
+    }
+
+    fn login_captured(&self) -> bool {
+        self.login_captured
+    }
+
+    fn asking_inputs(&self, cx: &App) -> bool {
+        self.script_ui
+            .inputs
+            .as_ref()
+            .is_some_and(|inputs| inputs.view.read(cx).open())
+    }
+
+    fn close_inputs(&mut self, cx: &mut App) {
+        if let Some(inputs) = &self.script_ui.inputs {
+            inputs.view.update(cx, |view, cx| view.close(cx));
         }
     }
 
-    pub(crate) fn load_script(&mut self, entry: PathBuf, start: bool, cx: &mut Context<Self>) {
-        if !self.ensure_player(cx) {
-            return;
-        }
-        if is_skua_script(&entry) {
-            self.script.forget_reads();
-            self.script.declares = None;
-        }
-        let load = Event::Load {
-            script: entry.clone(),
-            start,
-        };
-        let effects = self.script.jobs.handle(load, &self.tab());
-        let checks = effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::Check { .. }));
-        self.carry_out(effects, cx);
-        if !checks {
-            self.check_inputs(entry, Purpose::Fill, cx);
-        }
-        self.changed(cx);
-    }
-
-    pub(super) fn edit_inputs(&mut self, cx: &mut Context<Self>) {
-        if self.script.asking_inputs(cx) || self.script.loading_options.is_some() {
-            return;
-        }
-        if let Some(entry) = self.script.jobs.upcoming().cloned() {
-            self.check_inputs(entry, Purpose::Edit, cx);
-        }
-    }
-
-    pub(super) fn request_start(&mut self, cx: &mut Context<Self>) {
-        self.script_event(Event::Start { again: false }, cx);
-        self.changed(cx);
-    }
-
-    pub(super) fn retry_script(&mut self, cx: &mut Context<Self>) {
-        if !self.script.status().can_retry {
-            return;
-        }
-        self.script_event(Event::Start { again: true }, cx);
-        self.changed(cx);
-    }
-
-    pub(crate) fn start_script(&mut self, launch: Launch, cx: &mut Context<Self>) {
-        self.script_event(Event::Run(launch), cx);
-        self.changed(cx);
-    }
-
-    fn check_start(&mut self, id: EntryId, entry: PathBuf, cx: &mut Context<Self>) {
-        self.read_inputs(
-            entry,
-            SkuaDiscovery::Explicit,
-            cx,
-            move |this, entry, read, _, cx| {
-                let saved = script_inputs::saved(&entry, cx);
-                let inputs = match ready_to_run(&read.0, &saved) {
-                    Ok(inputs) => Some(inputs),
-                    Err(StartBlocker::Inputs) => None,
-                    Err(StartBlocker::Broken | StartBlocker::DotnetUnavailable) => Some(saved),
-                };
-                this.script_event(Event::Checked { id, inputs }, cx);
-                if this.script.jobs.asking(id) {
-                    this.ask_inputs(entry, read, Purpose::Start, cx);
-                }
-                this.changed(cx);
-            },
-        );
-    }
-
-    fn check_inputs(&mut self, entry: PathBuf, purpose: Purpose, cx: &mut Context<Self>) {
-        let options = is_skua_script(&entry);
-        self.read_inputs(
-            entry,
-            SkuaDiscovery::Automatic,
-            cx,
-            move |this, entry, read, latest, cx| {
-                if !latest || this.script.jobs.upcoming() != Some(&entry) {
-                    return;
-                }
-                if (purpose == Purpose::Edit && (options || declares_inputs(&read.0)))
-                    || preflight(&read.0, &script_inputs::saved(&entry, cx)) == Preflight::Ask
-                {
-                    this.ask_inputs(entry, read, purpose, cx);
-                }
-            },
-        );
-    }
-
-    pub(crate) fn check_script_inputs(
-        &self,
-        entry: PathBuf,
-        cx: &mut App,
-    ) -> impl Future<Output = Option<InputRead>> + use<> {
-        let read = inspector::read_for_tab(
-            entry,
-            self.session.exit.clone(),
-            SkuaDiscovery::Explicit,
-            cx,
-        );
-        async move { read.await.map(|(read, _)| read) }
-    }
-
-    fn read_inputs(
+    fn start_dialogs(
         &mut self,
         entry: PathBuf,
-        discovery: SkuaDiscovery,
+        messages: async_channel::Receiver<ToDialogs>,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, PathBuf, inspector::Inspected, bool, &mut Context<Self>) + 'static,
     ) {
-        if !self.player_running() {
-            return;
+        self.script_dialogs(cx)
+            .update(cx, |dialogs, cx| dialogs.start(entry, messages, cx));
+    }
+
+    fn end_dialogs(&mut self, cx: &mut App) {
+        if let Some(dialogs) = &self.script_ui.dialogs {
+            dialogs.view.update(cx, |dialogs, cx| dialogs.end(cx));
         }
-        let issued = self.script.next_read();
-        let preview = discovery == SkuaDiscovery::Automatic && is_skua_script(&entry);
-        let read = inspector::read_for_tab(entry.clone(), self.session.exit.clone(), discovery, cx);
-        let task = cx.spawn(async move |this, cx| {
-            let Some(read) = read.await else {
-                return;
-            };
-            let _ = this.update(cx, |this, cx| {
-                if !this.ensure_player(cx) {
-                    return;
-                }
-                let latest = this.script.latest(issued);
-                let finished = latest && this.script.loading_options.take().is_some();
-                let declares = read.1.is_some() || declares_inputs(&read.0);
-                if this.script.read(&entry, declares, issued) || finished {
-                    this.changed(cx);
-                }
-                then(this, entry, read, latest, cx)
-            });
-        });
-        if preview {
-            self.script.loading_options = Some(task);
-            self.changed(cx);
-        } else {
-            task.detach();
+    }
+
+    fn watched_run(&self) -> Option<std::time::Instant> {
+        self.script.status().watched.filter(|_| self.online())
+    }
+
+    fn tab(&self) -> Tab {
+        Tab {
+            now: std::time::Instant::now(),
+            online: self.online(),
+            safe: self.automation.scripts().safe_start_stop,
         }
     }
 
@@ -431,7 +145,7 @@ impl RuffleView {
         purpose: Purpose,
         cx: &mut Context<Self>,
     ) {
-        if let Some(inputs) = &self.script.inputs {
+        if let Some(inputs) = &self.script_ui.inputs {
             let view = inputs.view.clone();
             let shown = view.read_with(cx, |view, _| view.open() && *view.script() == entry);
             if shown {
@@ -466,183 +180,28 @@ impl RuffleView {
                 }
             }
         });
-        self.script.inputs = Some(Inputs {
+        self.script_ui.inputs = Some(Inputs {
             view,
             _events: events,
         });
         self.changed(cx);
     }
+}
 
-    fn retreat(&mut self, walk: RetreatId, cx: &mut Context<Self>) {
-        let (moved, arrived) = async_channel::bounded(1);
-        self.command(Command::Retreat(moved));
-        let span = self.span.clone();
-        let answer = arrived.clone();
-        let arriving = cx.spawn(async move |this, cx| {
-            let failed = match answer.recv().await {
-                Ok(Err(error)) => {
-                    span.in_scope(|| tracing::warn!(%error, "couldn't move somewhere safe"));
-                    Some(error.to_string())
-                }
-                Ok(Ok(_)) => None,
-                Err(_) => {
-                    let _ = this.update(cx, |this, cx| {
-                        if this.closing() {
-                            cx.emit(super::TabRequest::Close);
-                        }
-                    });
-                    return;
-                }
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.script_event(Event::Retreated { walk, failed }, cx);
-                this.changed(cx);
-            });
-        });
-        self.script.walk = Some(Walk {
-            id: walk,
-            arrived,
-            _arriving: arriving,
-        });
-    }
-
-    pub(super) fn log_run(&self, entry: &Path, event: RunEvent, cx: &mut Context<Self>) {
-        let script = script_catalog::name(entry, cx);
-        self.script_log
-            .update(cx, |log, cx| log.run(script, event, cx));
-    }
-
-    fn launch(&mut self, launch: Launch, cx: &mut Context<Self>) -> Result<Run, String> {
-        if self.session.closing() {
-            return Err("The tab is closing.".into());
-        }
-        #[cfg(test)]
-        if launch.entry.ends_with(tests::UNLAUNCHABLE) {
-            return Err("couldn't spawn the script thread".into());
-        }
-        let entry = launch.entry.clone();
-        script_catalog::refresh(&entry, cx);
-        let inbox = self.session.inbox();
-        let path = entry.clone();
-        let (finished, outcome) = async_channel::bounded(1);
-        let (asks, asked) = async_channel::unbounded();
-        let installed = packages::packages(cx).read(cx).root().to_owned();
-        let sink = self.script_log.read(cx).sink();
-        let started = self.span.in_scope(|| {
-            Run::start(
-                ScriptExecution {
-                    launch,
-                    packages: installed,
-                    limits: Limits::default(),
-                    log: Box::new(move |level, message| {
-                        match level {
-                            Level::Debug => tracing::debug!(target: "mira::script", "{message}"),
-                            Level::Info => tracing::info!(target: "mira::script", "{message}"),
-                            Level::Warn => tracing::warn!(target: "mira::script", "{message}"),
-                            Level::Error => tracing::error!(target: "mira::script", "{message}"),
-                        }
-                        sink.push(level, message);
-                    }),
-                    player: Box::new(move |message| inbox.post(Msg::Script(message))),
-                    dialogs: Box::new(move |message| {
-                        let _ = asks.try_send(message);
-                    }),
-                },
-                move |outcome| {
-                    if let Outcome::Failed { message, stack } = &outcome {
-                        tracing::warn!(
-                            target: "mira::script",
-                            path = %path.display(),
-                            error = %message,
-                            stack = stack.as_deref(),
-                            "script failed"
-                        );
-                    }
-                    let _ = finished.try_send(outcome);
-                },
-            )
-        });
-        match started {
-            Ok((run, skua_inputs, worker)) => {
-                worker.track((), None, cx);
-                let updates = Self::watch_activity(&run, cx);
-                let dialogs = self.script_dialogs(cx);
-                dialogs.update(cx, |dialogs, cx| dialogs.start(entry.clone(), asked, cx));
-                let inputs = match skua_inputs {
-                    Some(inputs) => Some((entry, self.script.next_read(), inputs)),
-                    None => {
-                        self.read_inputs(entry, SkuaDiscovery::Automatic, cx, |_, _, _, _, _| {});
-                        None
-                    }
-                };
-                cx.spawn(async move |this, cx| {
-                    if let Some((entry, issued, inputs)) = inputs
-                        && let Ok(declares) = inputs.await
-                    {
-                        let _ = this.update(cx, |this, cx| {
-                            if this.script.read(&entry, declares, issued) {
-                                this.changed(cx);
-                            }
-                        });
-                    }
-                    let outcome = outcome.recv().await.unwrap_or_else(|_| Outcome::Failed {
-                        message: "The script stopped without reporting how it ended.".into(),
-                        stack: None,
-                    });
-                    drop(updates);
-                    let _ = this.update(cx, |this, cx| this.script_ended(outcome, cx));
-                })
-                .detach();
-                Ok(run)
+impl RuffleView {
+    pub(super) fn disable_script(&mut self, cx: &mut App) -> Option<PathBuf> {
+        self.script.disable(|| {
+            if let Some(inputs) = self.script_ui.inputs.take() {
+                inputs.view.update(cx, |view, cx| view.close(cx));
             }
-            Err(error) => {
-                self.span.in_scope(|| {
-                    tracing::warn!(
-                        target: "mira::script",
-                        path = %entry.display(),
-                        %error,
-                        "couldn't start the script"
-                    )
-                });
-                Err(error.to_string())
-            }
-        }
-    }
-
-    pub(super) fn script_activity(&self) -> Option<SharedString> {
-        self.script
-            .activity
-            .clone()
-            .filter(|_| self.watched_run().is_some())
-    }
-
-    fn watch_activity(run: &Run, cx: &mut Context<Self>) -> Task<()> {
-        let mut messages = run.activity.clone();
-        cx.spawn(async move |this, cx| {
-            while messages.changed().await.is_ok() {
-                let next = messages.borrow_and_update().clone().map(SharedString::from);
-                let result = this.update(cx, |this, cx| {
-                    if this.script.activity == next {
-                        return;
-                    }
-                    this.script.activity = next;
-                    if this.watched_run().is_some() {
-                        cx.emit(crate::tabs::presence::TabSummaryChanged::Activity);
-                        cx.notify();
-                    }
-                });
-                if result.is_err() {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(100))
-                    .await;
+            if let Some(dialogs) = self.script_ui.dialogs.take() {
+                dialogs.view.update(cx, |view, cx| view.end(cx));
             }
         })
     }
 
     fn script_dialogs(&mut self, cx: &mut Context<Self>) -> Entity<ScriptDialogs> {
-        if let Some(dialogs) = &self.script.dialogs {
+        if let Some(dialogs) = &self.script_ui.dialogs {
             return dialogs.view.clone();
         }
         let this = cx.weak_entity();
@@ -655,85 +214,11 @@ impl RuffleView {
                 this.changed(cx);
             }
         });
-        self.script.dialogs = Some(Dialogs {
+        self.script_ui.dialogs = Some(Dialogs {
             view: view.clone(),
             _changes: changes,
         });
         view
-    }
-
-    fn script_ended(&mut self, outcome: Outcome, cx: &mut Context<Self>) {
-        self.script.activity = None;
-        if self.session.closing() {
-            return;
-        }
-        if let Some(dialogs) = &self.script.dialogs {
-            dialogs.view.update(cx, |dialogs, cx| dialogs.end(cx));
-        }
-        self.script_event(Event::RunEnded(outcome), cx);
-        self.changed(cx);
-    }
-
-    pub(super) fn edit_queue(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Queue)) {
-        if !self.ensure_player(cx) {
-            return;
-        }
-        let effects = self.script.jobs.edit(edit, &self.tab());
-        self.carry_out(effects, cx);
-        self.changed(cx);
-    }
-
-    #[cfg(test)]
-    pub(super) fn queue_script(
-        &mut self,
-        script: PathBuf,
-        values: crate::script_inputs::Values,
-        replace: bool,
-        cx: &mut Context<Self>,
-    ) {
-        self.enqueue_script(
-            JobRequest {
-                script,
-                values: values.into(),
-                replace,
-                claim: None,
-            },
-            cx,
-        );
-    }
-
-    pub(super) fn withdraw_script(&mut self, id: EntryId, cx: &mut Context<Self>) -> bool {
-        if !self.ensure_player(cx) {
-            return false;
-        }
-        let effects = self.script.jobs.withdraw(id, &self.tab());
-        self.carry_out(effects, cx);
-        self.changed(cx);
-        self.script.jobs.needs_login()
-    }
-
-    pub(super) fn enqueue_script(&mut self, request: JobRequest, cx: &mut Context<Self>) {
-        if !self.ensure_player(cx) {
-            return;
-        }
-        let tab = self.tab();
-        let effects = self.script.jobs.enqueue(request, &tab);
-        self.carry_out(effects, cx);
-        self.changed(cx);
-    }
-
-    pub(super) fn signing_in(
-        &mut self,
-        account: AccountId,
-        pending_jobs: Queue,
-        cx: &mut Context<Self>,
-    ) {
-        let tab = self.tab();
-        let mut effects = self.script.jobs.handle(Event::SigningIn(account), &tab);
-        if pending_jobs.next().is_some() {
-            effects.extend(self.script.jobs.take(pending_jobs, &tab));
-        }
-        self.carry_out(effects, cx);
     }
 
     pub(super) fn connection_changed(&mut self, cx: &mut Context<Self>) {
@@ -747,190 +232,43 @@ impl RuffleView {
         };
         self.script_event(event, cx);
     }
-
-    pub(crate) fn stop_script(&mut self, cx: &mut Context<Self>) {
-        self.halt_script(cx);
-        cx.emit(super::TabRequest::CancelLogin);
-    }
-
-    pub(super) fn halt_script(&mut self, cx: &mut Context<Self>) {
-        self.script.forget_reads();
-        self.script_event(Event::Stop, cx);
-        self.changed(cx);
-    }
-
-    pub(super) fn skip_script(&mut self, cx: &mut Context<Self>) {
-        self.script_event(Event::Skip, cx);
-        self.changed(cx);
-    }
-
-    pub(super) fn watchdog_fired(&mut self, fired: Fired, cx: &mut Context<Self>) {
-        if self.watched_run() != Some(fired.run) {
-            return;
-        }
-        let action = match fired.action {
-            Action::Relogin if !self.login_captured => Action::Restart,
-            action => action,
-        };
-        self.script_event(Event::Watchdog { fired, action }, cx);
-        self.changed(cx);
-    }
-
-    pub(super) fn bind_script(&mut self, player: &str, cx: &mut Context<Self>) {
-        let published = self.script.status().clone();
-        let identified = Event::Identified(AccountId::of(player));
-        let effects = self.script.jobs.handle(identified, &self.tab());
-        if effects.is_empty() && Arc::ptr_eq(&published, self.script.status()) {
-            return;
-        }
-        for effect in &effects {
-            if let Effect::Log(entry, RunEvent::CharacterChanged) = effect {
-                self.span.in_scope(|| {
-                    tracing::warn!(
-                        target: "mira::script",
-                        path = %entry.display(),
-                        character = player,
-                        "stopped the script because a different character signed in"
-                    )
-                });
-            }
-        }
-        self.carry_out(effects, cx);
-        self.changed(cx);
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
+    use std::{
+        path::Path,
+        time::{Duration, Instant},
+    };
 
     use serde_json::json;
 
     use super::{
-        super::{account_card, client, game_bar, scripts},
+        super::{Client, account_card, client, game_bar, manager, scripts},
         *,
     };
     use crate::{
         accounts::{
-            Account, account_settings,
+            Account, AccountId, account_settings,
             setups::{Assignment, Member, Setup, SetupId},
         },
-        automation::watchdog::Trigger,
+        automation::watchdog::{Action, Fired, Trigger},
+        bridge::BridgeError,
         domain::player::Identity,
+        packages,
+        ruffle::{Command, Msg},
         script_inputs::Values,
-        scripting,
+        scripting::{self, SkuaDiscovery},
         tabs::{
+            jobs::{JobRequest, Queue, ScriptStatus},
             launches::Attention,
             presence::{Home, Presence},
-            queue,
+            queue::{self, Entry},
+            registry::{TabPlayer, TabRegistry, TabWindow},
+            script::UNLAUNCHABLE,
             setup::{Conflicts, StartMode, setup_done},
         },
     };
-
-    #[test]
-    fn a_script_with_an_error_or_unset_inputs_is_not_ready_to_run() {
-        let read = |source: &str| -> InputRead {
-            script_inputs::extract("hunt.ts", Path::new("hunt.ts"), source).map_err(|error| {
-                inspector::InputError::Script("This script has an error", error.into_message())
-            })
-        };
-        let saved = |kills: Option<u64>| {
-            let values = kills
-                .map(|kills| json!({ "kills": kills }))
-                .unwrap_or(json!({}));
-            Supplied::Values(values.as_object().unwrap().clone())
-        };
-        let kills = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
-
-        let runtime = inspector::InputError::DotnetUnavailable(scripting::RuntimeFailure::Setup(
-            "Offline".into(),
-        ));
-        assert_eq!(
-            ready_to_run(&Err(runtime), &saved(None)),
-            Err(StartBlocker::DotnetUnavailable)
-        );
-        assert_eq!(
-            ready_to_run(
-                &Err(inspector::InputError::Script(
-                    "This script can't be read",
-                    String::new()
-                )),
-                &saved(None)
-            ),
-            Err(StartBlocker::Broken)
-        );
-        assert_eq!(
-            ready_to_run(&read("Army.\nexport default function* () {}"), &saved(None)),
-            Err(StartBlocker::Broken)
-        );
-        assert_eq!(
-            ready_to_run(&read("export const inputs = { kills: {} };"), &saved(None)),
-            Err(StartBlocker::Broken)
-        );
-        assert_eq!(
-            ready_to_run(&read(kills), &saved(None)),
-            Err(StartBlocker::Inputs)
-        );
-        assert_eq!(
-            ready_to_run(&read(kills), &Supplied::StoreUnreadable),
-            Err(StartBlocker::Inputs)
-        );
-        assert_eq!(
-            ready_to_run(&read(kills), &saved(Some(5))),
-            Ok(saved(Some(5)))
-        );
-        assert_eq!(
-            ready_to_run(&read("export default function* () {}"), &saved(None)),
-            Ok(saved(None))
-        );
-    }
-
-    #[test]
-    fn a_file_without_inputs_has_none_to_edit_until_another_loads() {
-        let idle = Tab {
-            now: Instant::now(),
-            online: false,
-            safe: false,
-        };
-        let load = |script: &str| Event::Load {
-            script: script.into(),
-            start: false,
-        };
-        let declares = |inputs| {
-            declares_inputs(&Ok(Declared {
-                meta: Default::default(),
-                inputs,
-            }))
-        };
-
-        let mut script = Script::default();
-        assert!(!script.has_inputs(), "nothing is loaded");
-        script.jobs.handle(load("farm.ts"), &idle);
-        assert!(script.has_inputs(), "the file hasn't been read yet");
-        let issued = script.next_read();
-        script.read(Path::new("farm.ts"), declares(Ok(None)), issued);
-        assert!(!script.has_inputs());
-
-        let stale = script.next_read();
-        let issued = script.next_read();
-        let farm = Path::new("farm.ts");
-        let definition = script_inputs::extract("farm.ts", farm, KILLS).unwrap();
-        script.read(farm, declares(definition.inputs), issued);
-        assert!(script.has_inputs(), "inputs added to the file show up");
-        script.read(Path::new("farm.ts"), declares(Ok(None)), stale);
-        assert!(script.has_inputs(), "an older read doesn't win");
-
-        script.jobs.handle(load("hunt.ts"), &idle);
-        assert!(script.has_inputs());
-        let issued = script.next_read();
-        script.read(Path::new("hunt.ts"), declares(Err("bad".into())), issued);
-        assert!(script.has_inputs(), "invalid inputs still show their error");
-
-        let issued = script.next_read();
-        script.forget_reads();
-        script.read(Path::new("hunt.ts"), false, issued);
-        assert!(script.has_inputs(), "stopping invalidates the pending read");
-    }
 
     #[gpui::test]
     fn reloading_a_skua_script_ignores_stale_input_checks(cx: &mut gpui::TestAppContext) {
@@ -953,11 +291,9 @@ mod tests {
             assert!(tab.script.has_inputs());
         });
         cx.run_until_parked();
-        tab.read_with(cx, |tab, cx| assert!(!tab.script.asking_inputs(cx)));
+        tab.read_with(cx, |tab, cx| assert!(!tab.asking_inputs(cx)));
         std::fs::remove_dir_all(folder).unwrap();
     }
-
-    pub(super) const UNLAUNCHABLE: &str = "unlaunchable.ts";
 
     const DEFAULT_KILLS: &str =
         r#"export const inputs = { kills: { type: "number", label: "Kills", default: 5 } };"#;
@@ -1168,7 +504,7 @@ export default function* () {
         });
         assert!(tab.read_with(cx, |tab, _| tab.script.status().live));
         app.update(|cx| {
-            crate::worker::on_quit(cx, move || {
+            TabRegistry::on_quit(cx, move || {
                 let messages: Vec<_> = player.try_iter().collect();
                 assert!(messages.iter().any(|msg| matches!(msg, Msg::Stop)));
                 assert!(
@@ -1270,7 +606,7 @@ public class Hunt : Settings { public void ScriptMain(IScriptInterface bot) {} }
             assert!(failure.contains("Collect"), "{failure}");
             tab.request_start(cx);
         });
-        settle(&tab, cx, |tab, cx| tab.script.asking_inputs(cx));
+        settle(&tab, cx, |tab, cx| tab.asking_inputs(cx));
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1330,10 +666,10 @@ export default function* () { yield* Player.getMap(); }"#,
         let hunt = folder.join("hunt.ts");
         std::fs::write(&hunt, KILLS).unwrap();
         tab.update(cx, |tab, cx| tab.load_script(hunt, true, cx));
-        settle(&tab, cx, |tab, cx| tab.script.asking_inputs(cx));
+        settle(&tab, cx, |tab, cx| tab.asking_inputs(cx));
         tab.update(cx, |tab, cx| {
             tab.player_failed("Renderer failed".into(), cx);
-            assert!(!tab.script.asking_inputs(cx));
+            assert!(!tab.asking_inputs(cx));
             assert!(logged(tab, cx).is_empty());
         });
         std::fs::remove_dir_all(folder).unwrap();
@@ -1573,7 +909,7 @@ export default function* () { yield* Player.getMap(); }"#,
         });
         cx.run_until_parked();
         let (asked, same) = tab.update(cx, |tab, cx| {
-            let asked = tab.script.asking_inputs(cx);
+            let asked = tab.asking_inputs(cx);
             tab.stop_script(cx);
             let same = result(tab, cx);
             tab.load_script(farm, true, cx);
@@ -1581,7 +917,7 @@ export default function* () { yield* Player.getMap(); }"#,
         });
         cx.run_until_parked();
         let (asked_other, other) = tab.update(cx, |tab, cx| {
-            let asked = tab.script.asking_inputs(cx);
+            let asked = tab.asking_inputs(cx);
             tab.stop_script(cx);
             (asked, shown(tab, cx))
         });
@@ -1737,10 +1073,10 @@ export default function* () { yield* Player.getMap(); }"#,
         });
         cx.run_until_parked();
         tab.update(cx, |tab, cx| {
-            assert!(tab.script.asking_inputs(cx));
+            assert!(tab.asking_inputs(cx));
             assert!(tab.can_stop(), "a start waiting for inputs can be stopped");
             tab.stop_script(cx);
-            assert!(!tab.script.asking_inputs(cx));
+            assert!(!tab.asking_inputs(cx));
             assert!(!tab.can_stop());
             let loaded = Some(("hunt.ts".into(), ScriptPhase::Loaded));
             assert_eq!(shown(tab, cx), loaded, "the file is back to loaded");
@@ -1769,7 +1105,7 @@ export default function* () { yield* Player.getMap(); }"#,
         tab.update(cx, |tab, cx| {
             assert_eq!(tab.script.entry(), Some(&hunt), "hunt.ts stays loaded");
             assert!(
-                !tab.script.asking_inputs(cx),
+                !tab.asking_inputs(cx),
                 "the question opened for a file loaded before Stop"
             );
         });
@@ -2006,13 +1342,13 @@ export default function* () {
         });
         cx.run_until_parked();
         tab.update(cx, |tab, cx| {
-            assert!(!tab.script.asking_inputs(cx), "the saved inputs resolve");
+            assert!(!tab.asking_inputs(cx), "the saved inputs resolve");
             script_inputs::save(&hunt, Values::new(), cx);
             tab.request_start(cx);
         });
         cx.run_until_parked();
         tab.update(cx, |tab, cx| {
-            assert!(tab.script.asking_inputs(cx));
+            assert!(tab.asking_inputs(cx));
             assert_eq!(
                 shown(tab, cx),
                 Some(("hunt.ts".into(), ScriptPhase::Asking))
@@ -2034,7 +1370,7 @@ export default function* () {
         cx.run_until_parked();
         let question = tab.update(cx, |tab, cx| {
             tab.queue_script("farm.ts".into(), Values::default(), false, cx);
-            tab.script.inputs().expect("the tab asks for the inputs")
+            tab.script_ui.inputs().expect("the tab asks for the inputs")
         });
         question.update(cx, |_, cx| {
             cx.emit(InputsEvent::Start(kills(5)));
@@ -2242,7 +1578,7 @@ export default function* () {
             let reach = Some(crate::remote::Reach::Checking);
             crate::remote::fake(&folder, &paired, reach, None, cx);
         });
-        let opening = cx.update(|cx| client::open(Home::Shared, false, Attention::Front, cx));
+        let opening = cx.update(|cx| Client::open(Home::Shared, false, Attention::Front, cx));
         (opening.await.unwrap(), folder)
     }
 
@@ -2267,6 +1603,41 @@ export default function* () {
             });
         });
         tab
+    }
+
+    #[gpui::test]
+    async fn an_attached_dashboard_coalesces_login_changes_and_removes_closed_tabs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (game, folder) = live_client(cx).await;
+        let tab = held_tab(game, "main", Status::LoggedOut, cx);
+        cx.update(crate::remote::attach);
+        cx.run_until_parked();
+        let first = cx.read(crate::remote::published);
+        assert_eq!(first["tabs"][0]["login"], "disconnected");
+
+        let advance = |ms, cx: &mut gpui::TestAppContext| {
+            cx.run_until_parked();
+            cx.executor().advance_clock(Duration::from_millis(ms));
+            cx.run_until_parked();
+            cx.read(crate::remote::published)
+        };
+        tab.update(cx, |tab, cx| {
+            tab.signed_in(Status::LoggingIn { attempt: 1, of: 3 }, cx)
+        });
+        assert_eq!(advance(50, cx), first);
+        tab.update(cx, |tab, cx| tab.signed_in(Status::ChooseServer, cx));
+        assert_eq!(advance(49, cx), first);
+        let next = advance(1, cx);
+        assert_eq!(next["revision"], first["revision"].as_u64().unwrap() + 1);
+        assert_eq!(next["tabs"][0]["login"], "chooseServer");
+
+        game.update(cx, |client, window, cx| {
+            client.close_account(&AccountId::of("main"), window, cx);
+        })
+        .unwrap();
+        assert_eq!(advance(100, cx)["tabs"], json!([]));
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     fn waits_for_a_launch(
@@ -2356,7 +1727,7 @@ export default function* () {
         home.try_send(Ok(true)).unwrap();
         cx.run_until_parked();
         assert!(!tab.read_with(cx, |tab, _| tab.player_running()));
-        assert_eq!(cx.update(|cx| client::open_tabs(cx)), 0);
+        assert_eq!(cx.update(|cx| TabRegistry::open_tabs(cx)), 0);
         assert!(cx.windows().contains(&game.into()));
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -2396,12 +1767,12 @@ export default function* () {
         assert!(!main.read_with(cx, |tab, _| tab.player_running()));
         assert!(cx.windows().contains(&game.into()));
         assert!(
-            cx.update(|cx| client::holding(&AccountId::of("alt"), cx))
+            cx.update(|cx| Client::holding(&AccountId::of("alt"), cx))
                 .is_none()
         );
         let home = Home::Shared;
         let next = cx
-            .update(|cx| client::open(home, false, Attention::Background, cx))
+            .update(|cx| Client::open(home, false, Attention::Background, cx))
             .await
             .unwrap();
         assert_ne!(next, game);
@@ -2434,7 +1805,7 @@ export default function* () {
         assert!(walks(&player).is_empty());
         home.try_send(Ok(true)).unwrap();
         cx.run_until_parked();
-        assert_eq!(cx.update(|cx| client::open_tabs(cx)), 0);
+        assert_eq!(cx.update(|cx| TabRegistry::open_tabs(cx)), 0);
         assert!(!tab.read_with(cx, |tab, _| tab.player_running()));
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -2460,7 +1831,7 @@ export default function* () {
                 _ => home.try_send(Err(BridgeError::Stopped)).unwrap(),
             }
             cx.run_until_parked();
-            assert_eq!(cx.update(|cx| client::open_tabs(cx)), 0, "{name}");
+            assert_eq!(cx.update(|cx| TabRegistry::open_tabs(cx)), 0, "{name}");
             assert!(home.is_closed());
         }
         std::fs::remove_dir_all(folder).unwrap();
@@ -2741,7 +2112,7 @@ export default function* () {
         start: StartMode,
         cx: &mut App,
     ) {
-        let result = crate::ruffle_view::start_saved_setup(
+        let result = manager::start_saved_setup(
             setup,
             accounts,
             start,
@@ -2756,8 +2127,6 @@ export default function* () {
     async fn setup_job_player_failure_leaves_only_healthy_members_to_stop_and_finish(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ruffle_view;
-
         let (game, folder) = live_client(cx).await;
         let mut saved = main_accounts(&folder);
         saved
@@ -2771,7 +2140,7 @@ export default function* () {
         let alt = held_tab(game, "alt", online_as("alt"), cx);
         cx.update(|cx| {
             start_setup(&saved, &setup, StartMode::Fresh, cx);
-            assert_eq!(ruffle_view::setup_at_work(&setup, cx), (2, 0));
+            assert_eq!(manager::setup_at_work(&setup, cx), (2, 0));
             alt.update(cx, |tab, cx| {
                 tab.player_failed("Renderer failed".into(), cx);
                 let log = tab.script_log.read(cx).page(None);
@@ -2780,9 +2149,9 @@ export default function* () {
                     "hunt.ts stopped because the player failed"
                 );
             });
-            assert_eq!(ruffle_view::setup_at_work(&setup, cx), (1, 0));
-            ruffle_view::stop_saved_setup(&setup, cx);
-            assert_eq!(ruffle_view::setup_at_work(&setup, cx), (0, 0));
+            assert_eq!(manager::setup_at_work(&setup, cx), (1, 0));
+            crate::tabs::setup::stop_saved_setup(&setup, cx);
+            assert_eq!(manager::setup_at_work(&setup, cx), (0, 0));
         });
         until(cx, |cx| {
             main.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
@@ -2790,7 +2159,7 @@ export default function* () {
         std::fs::write(&script, QUICK).unwrap();
         cx.update(|cx| {
             start_setup(&saved, &setup, StartMode::Fresh, cx);
-            assert_eq!(ruffle_view::setup_at_work(&setup, cx), (1, 0));
+            assert_eq!(manager::setup_at_work(&setup, cx), (1, 0));
         });
         until(cx, |cx| {
             main.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
@@ -2806,8 +2175,6 @@ export default function* () {
     async fn setup_job_retry_after_failure_belongs_to_the_same_setup(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ruffle_view;
-
         let (game, folder) = live_client(cx).await;
         let saved = main_accounts(&folder);
         let script = folder.join("retry.ts");
@@ -2818,11 +2185,11 @@ export default function* () {
         until(cx, |cx| {
             tab.read_with(cx, |tab, _| tab.script.status().can_retry)
         });
-        cx.read(|cx| assert_eq!(ruffle_view::setup_at_work(&setup, cx), (0, 0)));
+        cx.read(|cx| assert_eq!(manager::setup_at_work(&setup, cx), (0, 0)));
         std::fs::write(&script, QUICK).unwrap();
         game.update(cx, |client, _, cx| {
             client.retry_script(&AccountId::of("main"), cx);
-            assert_eq!(ruffle_view::setup_at_work(&setup, cx), (1, 0));
+            assert_eq!(manager::setup_at_work(&setup, cx), (1, 0));
         })
         .unwrap();
         until(cx, |cx| {
@@ -2831,7 +2198,7 @@ export default function* () {
         cx.update(|cx| {
             assert!(setup_done(&setup, cx).contains(&AccountId::of("main")));
             start_setup(&saved, &setup, StartMode::Continue, cx);
-            assert_eq!(ruffle_view::setup_at_work(&setup, cx), (0, 0));
+            assert_eq!(manager::setup_at_work(&setup, cx), (0, 0));
         });
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -2840,8 +2207,6 @@ export default function* () {
     async fn setup_job_adopting_a_running_tab_joins_the_manual_script_once(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ruffle_view;
-
         let (game, folder) = live_client(cx).await;
         let saved = main_accounts(&folder);
         let script = folder.join("manual.ts");
@@ -2856,7 +2221,7 @@ export default function* () {
             .unwrap();
         cx.update(|cx| {
             start_setup(&saved, &setup, StartMode::Fresh, cx);
-            assert_eq!(ruffle_view::setup_at_work(&setup, cx), (0, 1));
+            assert_eq!(manager::setup_at_work(&setup, cx), (0, 1));
             tab.update(cx, |tab, cx| {
                 tab.automation
                     .update_scripts(|scripts| scripts.safe_start_stop = false);
@@ -2879,8 +2244,6 @@ export default function* () {
     async fn setup_job_queued_instead_of_joining_another_characters_run_keeps_saved_inputs(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ruffle_view;
-
         let (game, folder) = live_client(cx).await;
         let saved = main_accounts(&folder);
         let script = folder.join("hunt.ts");
@@ -2906,7 +2269,7 @@ export default function* () {
             assert_eq!(entries[0].values, Some(kills(5)));
             let main = AccountId::of("main");
             assert!(game.read(cx).unwrap().waiting(&main).is_some());
-            ruffle_view::stop_saved_setup(&setup, cx);
+            crate::tabs::setup::stop_saved_setup(&setup, cx);
             assert!(tab.read(cx).script.entries().is_empty());
             assert!(game.read(cx).unwrap().waiting(&main).is_none());
         });
@@ -2918,10 +2281,7 @@ export default function* () {
         id: SetupId,
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::{
-            ruffle_view::SETUP_WINDOWS,
-            tabs::setup::{DispatchOutcome, SavedSetup, SetupLaunchRequest, start_as_saved},
-        };
+        use crate::tabs::setup::{DispatchOutcome, SavedSetup, SetupLaunchRequest, start_as_saved};
         let request = SetupLaunchRequest {
             setup: SavedSetup::Id(id),
             start: StartMode::Continue,
@@ -2929,14 +2289,7 @@ export default function* () {
             attention: Attention::Background,
             script: None,
         };
-        let reached = start_as_saved(
-            saved.path(),
-            request,
-            |_| true,
-            &SETUP_WINDOWS,
-            &mut cx.to_async(),
-        )
-        .await;
+        let reached = start_as_saved(saved.path(), request, |_| true, &mut cx.to_async()).await;
         assert_eq!(reached.ok().unwrap().await, DispatchOutcome::Reached);
     }
 
@@ -3086,8 +2439,6 @@ export default function* () {
     async fn setup_job_joining_a_manual_run_observes_completion_without_offering_stop(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ruffle_view;
-
         let (game, folder) = live_client(cx).await;
         let saved = main_accounts(&folder);
         let script = folder.join("manual.ts");
@@ -3097,7 +2448,7 @@ export default function* () {
         cx.update(|cx| {
             tab.update(cx, |tab, cx| tab.start_script(with_no_inputs(script), cx));
             start_setup(&saved, &setup, StartMode::Fresh, cx);
-            assert_eq!(ruffle_view::setup_at_work(&setup, cx), (0, 0));
+            assert_eq!(manager::setup_at_work(&setup, cx), (0, 0));
             assert!(tab.read(cx).script.status().can_stop);
         });
         until(cx, |cx| {
@@ -3113,8 +2464,6 @@ export default function* () {
     async fn setup_job_restarting_with_a_manual_copy_ahead_leaves_only_the_manual_copy(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ruffle_view;
-
         let (game, folder) = live_client(cx).await;
         let saved = main_accounts(&folder);
         let script = folder.join("quick.ts");
@@ -3134,7 +2483,7 @@ export default function* () {
                 let manual = tab.read(cx).script.entries()[0].id;
                 assert_ne!(manual, original);
                 start_setup(&saved, &setup, restart, cx);
-                ruffle_view::stop_saved_setup(&setup, cx);
+                crate::tabs::setup::stop_saved_setup(&setup, cx);
                 let entries = tab.read(cx).script.entries();
                 assert_eq!(entries.len(), 1);
                 assert_eq!(entries[0].id, manual);
@@ -3148,8 +2497,6 @@ export default function* () {
     async fn setup_job_starting_over_and_leaving_a_conflict_withdraws_the_old_queue_entry(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ruffle_view;
-
         let (game, folder) = live_client(cx).await;
         let saved = main_accounts(&folder);
         let first = folder.join("forever.ts");
@@ -3164,10 +2511,10 @@ export default function* () {
             start_setup(&saved, &queued, StartMode::Fresh, cx);
             start_setup(&saved, &shared, StartMode::Fresh, cx);
             tab.update(cx, |tab, cx| tab.signed_in(online_as("main"), cx));
-            assert_eq!(ruffle_view::setup_at_work(&running, cx), (1, 0));
+            assert_eq!(manager::setup_at_work(&running, cx), (1, 0));
             for (setup, left) in [(&queued, 2), (&shared, 1)] {
-                assert_eq!(ruffle_view::setup_at_work(setup, cx), (0, 1));
-                let started = ruffle_view::start_saved_setup(
+                assert_eq!(manager::setup_at_work(setup, cx), (0, 1));
+                let started = manager::start_saved_setup(
                     setup,
                     &saved,
                     StartMode::Fresh,
@@ -3176,11 +2523,11 @@ export default function* () {
                     cx,
                 );
                 assert!(started.is_ok());
-                assert_eq!(ruffle_view::setup_at_work(setup, cx), (0, 0));
-                assert_eq!(ruffle_view::setup_at_work(&running, cx), (1, 0));
+                assert_eq!(manager::setup_at_work(setup, cx), (0, 0));
+                assert_eq!(manager::setup_at_work(&running, cx), (1, 0));
                 assert_eq!(tab.read(cx).script.entries().len(), left);
             }
-            ruffle_view::stop_saved_setup(&running, cx);
+            crate::tabs::setup::stop_saved_setup(&running, cx);
         });
         until(cx, |cx| {
             tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
@@ -3192,8 +2539,6 @@ export default function* () {
     async fn setup_job_stopping_after_disconnect_does_not_keep_the_login_alive(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ruffle_view;
-
         let (game, folder) = live_client(cx).await;
         let saved = main_accounts(&folder);
         let script = folder.join("forever.ts");
@@ -3211,7 +2556,7 @@ export default function* () {
                 .unwrap()
             };
             assert!(waiting(cx));
-            ruffle_view::stop_saved_setup(&setup, cx);
+            crate::tabs::setup::stop_saved_setup(&setup, cx);
             assert!(!waiting(cx));
         });
         until(cx, |cx| {
@@ -3224,8 +2569,6 @@ export default function* () {
     async fn a_shared_script_finishes_only_for_the_setup_that_kept_it(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ruffle_view;
-
         let (game, folder) = live_client(cx).await;
         let saved = main_accounts(&folder);
         let script = folder.join("quick.ts");
@@ -3235,11 +2578,11 @@ export default function* () {
         cx.update(|cx| {
             start_setup(&saved, &first, StartMode::Fresh, cx);
             start_setup(&saved, &second, StartMode::Fresh, cx);
-            assert_eq!(ruffle_view::setup_at_work(&first, cx), (1, 0));
-            assert_eq!(ruffle_view::setup_at_work(&second, cx), (1, 0));
-            ruffle_view::stop_saved_setup(&first, cx);
-            assert_eq!(ruffle_view::setup_at_work(&first, cx), (0, 0));
-            assert_eq!(ruffle_view::setup_at_work(&second, cx), (1, 0));
+            assert_eq!(manager::setup_at_work(&first, cx), (1, 0));
+            assert_eq!(manager::setup_at_work(&second, cx), (1, 0));
+            crate::tabs::setup::stop_saved_setup(&first, cx);
+            assert_eq!(manager::setup_at_work(&first, cx), (0, 0));
+            assert_eq!(manager::setup_at_work(&second, cx), (1, 0));
         });
         until(cx, |cx| {
             tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
@@ -3384,7 +2727,7 @@ export default function* () {
         scripts
             .update(cx, |scripts, _, cx| scripts.stop(cx))
             .unwrap();
-        cx.update(|cx| super::super::stop_accounts(&[AccountId::of("manager")], cx));
+        cx.update(|cx| Client::stop_accounts(&[AccountId::of("manager")], cx));
         let mut sent = cx.update(|cx| crate::remote::send(&dashboard, "stop", None, cx));
         assert_eq!(sent.reply(), Some(Ok(())));
         cx.run_until_parked();
@@ -3702,7 +3045,7 @@ export default function* () {
         let kills = folder.join("kills.ts");
         std::fs::write(&kills, format!("{KILLS}\n{QUICK}")).unwrap();
         tab.update(cx, |tab, cx| tab.load_script(kills, true, cx));
-        settle(&tab, cx, |tab, cx| tab.script.asking_inputs(cx));
+        settle(&tab, cx, |tab, cx| tab.asking_inputs(cx));
         tab.update(cx, |tab, cx| {
             let readers = readers(tab, cx);
             assert_eq!(readers.roster, None);

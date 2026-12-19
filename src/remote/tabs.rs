@@ -1,11 +1,13 @@
+#[cfg(test)]
+use crate::tabs::registry::TabPlayer;
 use std::{
     collections::HashMap,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use gpui::{
-    App, AppContext as _, BorrowAppContext as _, Entity, EntityId, Global, SharedString,
-    Subscription, Task, WeakEntity,
+    App, AppContext as _, BorrowAppContext as _, Entity, Global, SharedString, Subscription, Task,
+    WeakEntity,
 };
 use hyper::body::Bytes;
 use serde::Serialize;
@@ -18,10 +20,11 @@ use super::{
 };
 use crate::{
     accounts::{Accounts, setups::Setup},
-    ruffle_view::{self, Client, Manager, RuffleView, SessionsChanged, Tab},
     tabs::{
+        access::{TabObserver, TabSummary},
         jobs::ScriptPhase,
-        presence::{Login, PresenceChanged, Summary, TabSummaryChanged},
+        presence::{Login, Summary},
+        registry::TabRegistry,
         script_catalog::ScriptCatalog,
         script_log::ScriptLog,
         setup::SetupCoordinator,
@@ -57,13 +60,9 @@ struct Projector {
     clock: Clock,
     setups: Vec<Setup>,
     loading: Option<Vec<oneshot::Sender<()>>>,
-    clients: HashMap<EntityId, [Subscription; 2]>,
-    views: HashMap<EntityId, [Subscription; 2]>,
-    manager: Option<(EntityId, Subscription)>,
+    tabs: Option<TabObserver>,
     flush: Option<Task<()>>,
     _saved: Task<()>,
-    _new_clients: Subscription,
-    _new_managers: Subscription,
     _runs: Subscription,
     _script_catalog: Subscription,
 }
@@ -105,13 +104,13 @@ pub(super) fn handle(request: Request, cx: &mut App) {
             });
         }
         Request::Follow { tab, reply } => {
-            let view = find(tab, cx);
+            let view = TabRegistry::find(tab, cx);
             let tick = with_watching(cx, |watching, cx| {
                 let view = view?;
-                let feed = watching.feeds.entry(tab).or_insert_with(|| {
-                    let log = view.read(cx).script_log().clone();
-                    Feed::new(tab, &log, cx)
-                });
+                let feed = watching
+                    .feeds
+                    .entry(tab)
+                    .or_insert_with(|| Feed::new(tab, &view.log, cx));
                 feed.followers += 1;
                 Some(feed.tick.subscribe())
             });
@@ -150,13 +149,6 @@ fn with_watching<R>(cx: &mut App, f: impl FnOnce(&mut Watching, &mut App) -> R) 
         .then(|| cx.update_global::<Watching, _>(f))
 }
 
-pub(super) fn find(tab: u64, cx: &App) -> Option<Entity<RuffleView>> {
-    ruffle_view::tabs(cx)
-        .into_iter()
-        .map(|found| found.view)
-        .find(|view| view.read(cx).tab_id().number() == tab)
-}
-
 fn mark(cx: &mut App) {
     with_watching(cx, |watching, cx| {
         let projector = watching.projector.as_mut()?;
@@ -177,45 +169,25 @@ fn flush(cx: &mut App) {
     else {
         return;
     };
-    let Some(clock) = cx
-        .try_global::<Watching>()
-        .and_then(|watching| Some(watching.projector.as_ref()?.clock))
-    else {
-        return;
-    };
-    let tabs = ruffle_view::tabs(cx);
-    let clients = ruffle_view::clients(cx);
-    let rows: Vec<Row> = tabs
-        .iter()
-        .map(|tab| {
-            let labels = (tab.setup.clone(), tab.title.clone());
-            tab_row(&instance, labels, tab.view.read(cx), &clock, cx)
-        })
-        .collect();
-    if let Some(saved) = ruffle_view::saved_setups(cx)
-        && cx
-            .try_global::<Watching>()
-            .and_then(|watching| watching.projector.as_ref())
-            .is_some_and(|projector| projector.setups != saved)
-    {
-        let saved = saved.to_vec();
-        with_watching(cx, |watching, _| {
-            if let Some(projector) = &mut watching.projector {
-                projector.setups = saved;
-            }
-        });
-    }
-    let setups = cx
-        .try_global::<Watching>()
-        .and_then(|watching| watching.projector.as_ref())
-        .map(|projector| setups::rows(&projector.setups, cx))
-        .unwrap_or_default();
     with_watching(cx, |watching, cx| {
         let Some(projector) = watching.projector.as_mut() else {
             return;
         };
         projector.flush = None;
-        projector.follow(&clients, &tabs, cx);
+        let tabs = projector
+            .tabs
+            .as_mut()
+            .map_or_else(Vec::new, |observer| observer.summaries(cx));
+        let rows = tabs
+            .into_iter()
+            .map(|tab| tab_row(&instance, tab, &projector.clock))
+            .collect();
+        if let Some(saved) = TabRegistry::saved_setups(cx)
+            && projector.setups != saved
+        {
+            projector.setups = saved.to_vec();
+        }
+        let setups = setups::rows(&projector.setups, cx);
         let last = (rows, setups);
         if projector.last.as_ref() == Some(&last) {
             return;
@@ -233,26 +205,21 @@ fn flush(cx: &mut App) {
     });
 }
 
-fn tab_row(
-    instance: &str,
-    labels: (Option<SharedString>, SharedString),
-    view: &RuffleView,
-    clock: &Clock,
-    cx: &App,
-) -> Row {
+fn tab_row(instance: &str, tab: TabSummary, clock: &Clock) -> Row {
     row(
-        format!("{instance}-{}", view.tab_id().number()),
-        labels,
-        view.summary(cx),
-        (view.control_revision(), commands::actions(view)),
+        format!("{instance}-{}", tab.id.number()),
+        (tab.setup, tab.title),
+        tab.status,
+        (tab.controls.revision, commands::actions(&tab.controls)),
         clock,
     )
 }
 
 #[cfg(test)]
-pub(crate) fn sent(view: &RuffleView, cx: &App) -> serde_json::Value {
-    let row = tab_row("test", (None, "".into()), view, &Clock::now(), cx);
-    serde_json::to_value(row).expect("rows serialize")
+pub(crate) fn sent(view: &impl TabPlayer, cx: &App) -> serde_json::Value {
+    let mut tab = TabSummary::read(view, None, cx);
+    tab.title = "".into();
+    serde_json::to_value(tab_row("test", tab, &Clock::now())).expect("rows serialize")
 }
 
 impl Projector {
@@ -267,9 +234,7 @@ impl Projector {
             clock: Clock::now(),
             setups: Vec::new(),
             loading: Some(Vec::new()),
-            clients: HashMap::new(),
-            views: HashMap::new(),
-            manager: None,
+            tabs: TabRegistry::observe(mark, cx),
             flush: None,
             _saved: cx.spawn(async move |cx| {
                 let accounts = read.await;
@@ -292,41 +257,8 @@ impl Projector {
                     }
                 });
             }),
-            _new_clients: cx.observe_new::<Client>(|_, _, cx| mark(cx)),
-            _new_managers: cx.observe_new::<Manager>(|_, _, cx| mark(cx)),
             _runs: cx.observe_global::<SetupCoordinator>(mark),
             _script_catalog: cx.observe_global::<ScriptCatalog>(mark),
-        }
-    }
-
-    fn follow(&mut self, clients: &[Entity<Client>], tabs: &[Tab], cx: &mut App) {
-        match ruffle_view::open_manager_entity(cx) {
-            Some(manager)
-                if self.manager.as_ref().map(|(id, _)| *id) == Some(manager.entity_id()) => {}
-            Some(manager) => {
-                self.manager = Some((manager.entity_id(), cx.observe(&manager, |_, cx| mark(cx))));
-            }
-            None => self.manager = None,
-        }
-        self.clients
-            .retain(|id, _| clients.iter().any(|client| client.entity_id() == *id));
-        for client in clients {
-            self.clients.entry(client.entity_id()).or_insert_with(|| {
-                [
-                    cx.subscribe(client, |_, _: &SessionsChanged, cx| mark(cx)),
-                    cx.observe_release(client, |_, cx| mark(cx)),
-                ]
-            });
-        }
-        self.views
-            .retain(|id, _| tabs.iter().any(|tab| tab.view.entity_id() == *id));
-        for tab in tabs {
-            self.views.entry(tab.view.entity_id()).or_insert_with(|| {
-                [
-                    cx.subscribe(&tab.view, |_, _: &TabSummaryChanged, cx| mark(cx)),
-                    cx.subscribe(&tab.view, |_, _: &PresenceChanged, cx| mark(cx)),
-                ]
-            });
         }
     }
 }

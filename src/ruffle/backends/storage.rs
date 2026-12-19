@@ -78,13 +78,14 @@ mod tests {
         std::env::temp_dir().join(format!("mira-storage-{:x}", u64::from_ne_bytes(random)))
     }
 
-    #[gpui::test]
-    fn a_delayed_final_save_cannot_overwrite_a_later_close(cx: &mut gpui::TestAppContext) {
-        use crate::{ruffle::Runtime, shared_objects::PlayerStorage};
+    #[test]
+    fn a_delayed_final_save_cannot_overwrite_a_later_close() {
+        use crate::{ruffle::Runtime, shared_objects::Folders};
 
         let folder = temporary_folder();
-        let player = || {
-            let storage = cx.update(|cx| PlayerStorage::new(folder.clone(), None, cx));
+        let mut folders = Folders::default();
+        let mut player = || {
+            let storage = folders.storage(folder.clone(), None, |_| Vec::new());
             let (mut session, _) = Runtime::observed();
             session.writes = storage.writes.clone();
             (session, Storage::new(storage.folder, storage.writes))

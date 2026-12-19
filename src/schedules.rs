@@ -23,7 +23,7 @@ pub(crate) use self::schedule::{Days, Outcome, RunResult, Trigger};
 use self::schedule::{Due, Schedule};
 use crate::{
     accounts::{Accounts, setups::SetupId},
-    data_file, ruffle_view, script_inputs,
+    data_file, script_inputs,
     tabs::{
         launches::Attention,
         setup::{
@@ -423,7 +423,6 @@ async fn start(due: &Due, accounts: &Path, cx: &mut AsyncApp) -> Option<RunResul
             script: None,
         },
         |cx| cx.global::<Scheduler>().store.awaits(due),
-        &ruffle_view::SETUP_WINDOWS,
         cx,
     )
     .await;

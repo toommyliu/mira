@@ -1,4 +1,3 @@
-use futures::FutureExt as _;
 use mira_ui::StyledExt as _;
 use std::{
     collections::HashMap,
@@ -9,14 +8,14 @@ use std::{
 
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle, Focusable,
-    Global, InteractiveElement as _, IntoElement, Modifiers, ModifiersChangedEvent, MouseButton,
+    InteractiveElement as _, IntoElement, Modifiers, ModifiersChangedEvent, MouseButton,
     MouseDownEvent, ParentElement as _, Pixels, Render, Role, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Task, TitlebarOptions, WeakEntity,
     Window, WindowBounds, WindowHandle, WindowOptions, actions, div, point,
     prelude::FluentBuilder as _, px, size,
 };
 
-use super::{RuffleView, TabRequest, Target, Tool, account_card::Glance, clock, script::Finished};
+use super::{RuffleView, TabRequest, Target, Tool, account_card::Glance, clock};
 use mira_ui::{
     ActiveTheme as _, Theme, Tone,
     components::Empty,
@@ -32,7 +31,7 @@ use mira_ui::{
 };
 
 use crate::{
-    accounts::{Account, AccountId, Accounts, account_settings, setups::SetupId},
+    accounts::{Account, AccountId, account_settings},
     army::Armies,
     file_panel::{self, Pick},
     roster::Roster,
@@ -41,13 +40,16 @@ use crate::{
     shared_objects,
     shortcuts::keys_for,
     tabs::{
-        jobs::{JobRequest, Queue},
-        launches::{self, Attention, Launch, Launches, LoginPacer},
+        jobs::Queue,
+        launches::{self, Attention},
         presence::{
-            Home, MemberStatus, PlayerIdentified, Presence, PresenceChanged, ScriptState,
-            TabSummaryChanged, Waits,
+            Home, MemberStatus, PlayerIdentified, Presence, PresenceChanged, TabSummaryChanged,
         },
-        queue::EntryId,
+        registry::{
+            GameTab, TabPlayer, TabRegistry, TabResources, TabWindow, TabsChanged, WindowEffect,
+            WindowTabs,
+        },
+        script::{Finished, ScriptHost},
         script_catalog::{self, ScriptCatalog},
     },
 };
@@ -104,12 +106,12 @@ pub(crate) fn bind_keys(cx: &mut App) {
 pub struct Client {
     dotnet: Option<super::dotnet::Notice>,
     data: PathBuf,
-    accounts: PathBuf,
+    group: WindowTabs,
     device: reqwest::header::HeaderValue,
     armies: Armies,
     roster: Roster,
     extras: Rc<extras::Store>,
-    sessions: Vec<Session>,
+    sessions: Vec<GameTab<RuffleView>>,
     last_closed: Option<AccountId>,
     active: usize,
     layout: Layout,
@@ -121,11 +123,7 @@ pub struct Client {
     shortcut_hints: bool,
     shortcut_hint_delay: Option<Task<()>>,
     status: Option<Status>,
-    launches: Launches,
-    pacing: Option<Task<()>>,
-    ended: HashMap<AccountId, ScriptState>,
     closing: Option<Closing>,
-    closing_window: bool,
     replacing: Option<Replacing>,
     clock: Option<Task<()>>,
     customizing: Option<Customizing>,
@@ -182,37 +180,7 @@ struct Status {
     _hide: Task<()>,
 }
 
-struct Session {
-    number: usize,
-    view: Entity<RuffleView>,
-    unseen: bool,
-    _changes: Subscription,
-    _moved: Subscription,
-    _identified: Subscription,
-    _finished: Subscription,
-    _tab_requests: Subscription,
-}
-
-impl Session {
-    fn title(&self, cx: &App) -> SharedString {
-        self.view.read(cx).title()
-    }
-
-    fn account(&self, cx: &App) -> Option<AccountId> {
-        let view = self.view.read(cx);
-        if view.closing() {
-            return None;
-        }
-        view.account_id()
-    }
-
-    fn running_script(&self, cx: &App) -> bool {
-        let view = self.view.read(cx);
-        !view.closing() && view.script.status().live
-    }
-}
-
-struct SessionTab {
+struct TabPresentation {
     number: usize,
     view: EntityId,
     title: SharedString,
@@ -223,7 +191,7 @@ struct SessionTab {
     hint: Option<SharedString>,
 }
 
-impl SessionTab {
+impl TabPresentation {
     fn row(&self, theme: &Theme, active: bool) -> TabItem {
         let end = match &self.hint {
             Some(hint) => Kbd::new(hint.clone()).into_any_element(),
@@ -512,7 +480,7 @@ fn tab_preview(
                 ..Glance::quiet(state)
             }
         };
-    let samples: Rc<[SessionTab]> = [
+    let samples: Rc<[TabPresentation]> = [
         (
             "Artix",
             sample(
@@ -544,7 +512,7 @@ fn tab_preview(
     ]
     .into_iter()
     .enumerate()
-    .map(|(index, (title, glance))| SessionTab {
+    .map(|(index, (title, glance))| TabPresentation {
         number: index,
         view,
         title: title.into(),
@@ -682,49 +650,6 @@ impl Tile {
     }
 }
 
-struct GameWindow {
-    home: Home,
-    handle: WindowHandle<Client>,
-    client: WeakEntity<Client>,
-    shown: bool,
-}
-
-#[derive(Clone)]
-struct Shared {
-    data: PathBuf,
-    accounts: PathBuf,
-    device: reqwest::header::HeaderValue,
-    armies: Armies,
-    roster: Roster,
-    extras: Rc<extras::Store>,
-    pace: LoginPacer,
-}
-
-type Opening = futures::future::Shared<Task<Option<WindowHandle<Client>>>>;
-
-struct Game {
-    shared: Shared,
-    windows: Vec<GameWindow>,
-    opening: Vec<(Home, Opening)>,
-}
-
-impl Global for Game {}
-
-#[derive(Default)]
-struct Unopened(HashMap<AccountId, SharedString>);
-
-impl Global for Unopened {}
-
-pub(crate) fn unopened(account: &AccountId, cx: &App) -> Option<SharedString> {
-    cx.try_global::<Unopened>()?.0.get(account).cloned()
-}
-
-#[cfg(test)]
-pub(super) struct DetachedTabs;
-
-#[cfg(test)]
-impl Global for DetachedTabs {}
-
 pub(crate) fn init(
     data: PathBuf,
     accounts: PathBuf,
@@ -734,177 +659,21 @@ pub(crate) fn init(
 ) {
     script_catalog::init(cx);
     super::dotnet::init(cx);
-    cx.set_global(Game {
-        shared: Shared {
-            extras: Rc::new(extras::Store::new(settings::extras(cx))),
-            data,
-            accounts,
-            device,
-            armies,
-            roster: Roster::default(),
-            pace: LoginPacer::default(),
-        },
-        windows: Vec::new(),
-        opening: Vec::new(),
-    });
-    cx.on_window_closed(|cx, closed| {
-        let windows = &mut cx.global_mut::<Game>().windows;
-        let Some(index) = windows
-            .iter()
-            .position(|game| game.handle.window_id() == closed)
-        else {
-            return;
-        };
-        let client = windows.remove(index).client;
-        let _ = client.update(cx, |client, cx| client.shutdown(cx));
-        let client = client.entity_id();
-        cx.defer(move |cx| super::tools::close(client, cx));
-    })
-    .detach();
-}
-
-fn live(cx: &App) -> impl Iterator<Item = (&GameWindow, Entity<Client>)> {
-    cx.try_global::<Game>()
-        .into_iter()
-        .flat_map(|game| &game.windows)
-        .filter_map(|game| Some((game, game.client.upgrade()?)))
-}
-
-pub(crate) fn clients(cx: &App) -> Vec<Entity<Client>> {
-    live(cx).map(|(_, client)| client).collect()
+    Client::register(data, accounts, device, armies, cx);
 }
 
 pub(crate) fn refresh_clients(cx: &mut App) {
     cx.defer(|cx| {
-        let windows: Vec<_> = live(cx).map(|(game, _)| game.handle).collect();
+        let windows: Vec<_> = Client::live(cx).map(|game| game.handle).collect();
         for window in windows {
             let _ = window.update(cx, |_, window, _| window.refresh());
         }
     });
 }
 
-pub(super) fn presences_across(
-    clients: &[&Client],
-    accounts: impl IntoIterator<Item = AccountId>,
-    cx: &App,
-) -> HashMap<AccountId, Presence> {
-    let mut presences: HashMap<_, _> = accounts
-        .into_iter()
-        .map(|id| {
-            let presence = unopened(&id, cx).map_or(Presence::Closed(None), Presence::Unopened);
-            (id, presence)
-        })
-        .collect();
-    if presences.is_empty() {
-        return presences;
-    }
-    for client in clients {
-        let mut waiting = client.launches.waiting_scripts();
-        for session in &client.sessions {
-            if let Some(id) = session.account(cx)
-                && let Some(presence) = presences.get_mut(&id)
-                && !presence.opened()
-            {
-                let summary = session.view.read(cx).summary(cx);
-                *presence = if waiting.remove(&id).is_some() {
-                    Presence::Waiting(Waits::ToLogIn(summary))
-                } else {
-                    Presence::Open(summary)
-                };
-            }
-        }
-        for (id, script) in waiting {
-            if let Some(presence) = presences.get_mut(id)
-                && !presence.opened()
-            {
-                let queued = script.map(|entry| ScriptState::queued(entry, cx));
-                *presence = Presence::Waiting(Waits::ToOpen(queued));
-            }
-        }
-        for (id, script) in &client.ended {
-            if let Some(Presence::Closed(last @ None)) = presences.get_mut(id) {
-                *last = Some(script.clone());
-            }
-        }
-    }
-    presences
-}
-
-pub(crate) struct Tab {
-    pub(crate) setup: Option<SharedString>,
-    pub(crate) title: SharedString,
-    pub(crate) view: Entity<RuffleView>,
-}
-
-pub(crate) fn tabs(cx: &App) -> Vec<Tab> {
-    let mut windows: Vec<_> = live(cx).collect();
-    windows.sort_by_key(|(game, _)| game.home.name().cloned());
-    windows
-        .into_iter()
-        .flat_map(|(game, client)| {
-            let setup = game.home.name().cloned();
-            client
-                .read(cx)
-                .sessions
-                .iter()
-                .map(move |session| Tab {
-                    setup: setup.clone(),
-                    title: session.title(cx),
-                    view: session.view.clone(),
-                })
-                .collect::<Vec<_>>()
-        })
-        .collect()
-}
-
-pub(crate) fn open_tabs(cx: &App) -> usize {
-    live(cx)
-        .map(|(_, client)| client.read(cx).sessions.len())
-        .sum()
-}
-
-pub(crate) fn holding(account: &AccountId, cx: &App) -> Option<WindowHandle<Client>> {
-    live(cx)
-        .find(|(_, client)| client.read(cx).holds(account, cx))
-        .map(|(game, _)| game.handle)
-}
-
-pub(crate) fn log_in(view: &Entity<RuffleView>, cx: &mut App) -> bool {
-    if view.read(cx).closing() {
-        return false;
-    }
-    let Some(account) = view.read(cx).account_id() else {
-        return false;
-    };
-    let tab = view.read(cx).tab_id();
-    let Some(handle) = live(cx)
-        .find(|(_, client)| {
-            client
-                .read(cx)
-                .sessions
-                .iter()
-                .any(|session| session.view == *view)
-        })
-        .map(|(game, _)| game.handle)
-    else {
-        return false;
-    };
-    handle
-        .update(cx, |client, window, cx| {
-            client.wait_to_launch(
-                account,
-                Some(launches::Login::Tab(tab)),
-                Attention::Front,
-                window,
-                cx,
-            );
-        })
-        .is_ok()
-}
-
 pub(crate) fn open_launch_window(cx: &mut App) -> Task<bool> {
-    let front = live(cx).next().map(|(game, _)| game.handle);
-    let none_shown = live(cx).all(|(game, _)| !game.shown);
+    let front = Client::live(cx).next().map(|game| game.handle);
+    let none_shown = Client::live(cx).all(|game| !game.shown);
     if let Some(front) = front.filter(|_| none_shown) {
         front
             .update(cx, |_, window, _| window.activate_window())
@@ -918,13 +687,13 @@ pub(crate) fn open_launch_window(cx: &mut App) -> Task<bool> {
 }
 
 pub(crate) fn open_initial_window(cx: &mut App) -> Task<bool> {
-    let Some(game) = cx.try_global::<Game>() else {
+    let Some(resources) = TabRegistry::resources(cx) else {
         return Task::ready(false);
     };
-    let (accounts, device) = (game.shared.accounts.clone(), game.shared.device.clone());
+    let (accounts, device) = (resources.accounts.clone(), resources.device.clone());
     match settings::start(cx) {
         settings::Start::Client => {
-            let opening = open(Home::Shared, true, Attention::Front, cx);
+            let opening = Client::open(Home::Shared, true, Attention::Front, cx);
             cx.spawn(async move |_| opening.await.is_some())
         }
         settings::Start::Manager => {
@@ -935,129 +704,15 @@ pub(crate) fn open_initial_window(cx: &mut App) -> Task<bool> {
 }
 
 pub(super) fn frontmost(cx: &App) -> Option<Entity<Client>> {
-    live(cx).next().map(|(_, client)| client)
+    Client::live(cx).next().map(|game| game.client)
 }
 
 pub(crate) fn show(cx: &mut App) {
-    let frontmost = live(cx).next().map(|(game, _)| game.handle);
+    let frontmost = Client::live(cx).next().map(|game| game.handle);
     match frontmost {
-        Some(handle) => {
-            handle
-                .update(cx, |_, window, _| window.activate_window())
-                .ok();
-        }
-        None => open(Home::Shared, true, Attention::Front, cx).detach(),
+        Some(handle) => Client::apply(handle, WindowEffect::Activate, cx),
+        None => Client::open(Home::Shared, true, Attention::Front, cx).detach(),
     }
-}
-
-pub(crate) fn rename_setup(id: SetupId, name: &str, cx: &mut App) {
-    if !cx.has_global::<Game>() {
-        return;
-    }
-    let game = cx.global_mut::<Game>();
-    let home = Home::Setup {
-        id,
-        name: SharedString::from(name.to_owned()),
-    };
-    for (pending, _) in &mut game.opening {
-        if pending.setup() == Some(id) {
-            *pending = home.clone();
-        }
-    }
-    let Some(window) = game
-        .windows
-        .iter_mut()
-        .find(|game| game.home.setup() == Some(id))
-    else {
-        return;
-    };
-    window.home = home;
-    let (handle, title, client) = (window.handle, window.home.title(), window.client.clone());
-    client.update(cx, |_, cx| cx.emit(SessionsChanged)).ok();
-    handle
-        .update(cx, |_, window, _| window.set_window_title(&title))
-        .ok();
-}
-
-fn activated(window: gpui::WindowId, cx: &mut App) {
-    let windows = &mut cx.global_mut::<Game>().windows;
-    if let Some(index) = windows
-        .iter()
-        .position(|game| game.handle.window_id() == window)
-    {
-        let mut game = windows.remove(index);
-        game.shown = true;
-        windows.insert(0, game);
-    }
-}
-
-pub(crate) fn was_shown(window: gpui::WindowId, cx: &App) -> bool {
-    live(cx).any(|(game, _)| game.handle.window_id() == window && game.shown)
-}
-
-pub(crate) fn reveal(handle: WindowHandle<Client>, cx: &mut App) {
-    let windows = &mut cx.global_mut::<Game>().windows;
-    let Some(game) = windows
-        .iter_mut()
-        .find(|game| game.handle == handle && !game.shown)
-    else {
-        return;
-    };
-    game.shown = true;
-    handle
-        .update(cx, |_, window, _| window.activate_window())
-        .ok();
-}
-
-pub(crate) fn close(handle: WindowHandle<Client>, cx: &mut App) {
-    handle
-        .update(cx, |_, window, _| window.remove_window())
-        .ok();
-}
-
-pub(crate) fn home_window(home: &Home, cx: &App) -> Option<WindowHandle<Client>> {
-    live(cx)
-        .find(|(game, client)| game.home.setup() == home.setup() && !client.read(cx).closing_window)
-        .map(|(game, _)| game.handle)
-}
-
-pub(crate) fn open(
-    home: Home,
-    blank_tab: bool,
-    attention: Attention,
-    cx: &mut App,
-) -> Task<Option<WindowHandle<Client>>> {
-    if let Some(handle) = home_window(&home, cx) {
-        if attention == Attention::Front {
-            reveal(handle, cx);
-        }
-        return Task::ready(Some(handle));
-    }
-    let Some(game) = cx.try_global::<Game>() else {
-        tracing::error!("couldn't open the client: it isn't set up");
-        return Task::ready(None);
-    };
-    let pending = game
-        .opening
-        .iter()
-        .find(|(pending, _)| pending.setup() == home.setup());
-    let opening = match pending {
-        Some((_, opening)) => opening.clone(),
-        None => {
-            let opening = open_new(home.clone(), blank_tab, attention, game.shared.clone(), cx);
-            cx.global_mut::<Game>()
-                .opening
-                .push((home, opening.clone()));
-            opening
-        }
-    };
-    cx.spawn(async move |cx| {
-        let handle = opening.await?;
-        if attention == Attention::Front {
-            cx.update(|cx| reveal(handle, cx));
-        }
-        Some(handle)
-    })
 }
 
 fn window_options(home: &Home, attention: Attention, cx: &App) -> WindowOptions {
@@ -1082,83 +737,118 @@ fn window_options(home: &Home, attention: Attention, cx: &App) -> WindowOptions 
     }
 }
 
-fn open_new(
-    home: Home,
-    blank_tab: bool,
-    attention: Attention,
-    shared: Shared,
-    cx: &mut App,
-) -> Opening {
-    let options = window_options(&home, attention, cx);
-    let (setup, opened_as) = (home.setup(), home.title());
-    let window = cx.open_window(options, move |window, cx| {
-        settings::follow_system(window);
-        let view = Client::new(shared, blank_tab, window, cx).expect("create the AQW player view");
-        let weak = view.downgrade();
-        window.on_window_should_close(cx, move |window, cx| {
-            weak.update(cx, |client, cx| client.may_close_window(window, cx))
-                .unwrap_or(true)
-        });
-        window.focus(&view.read(cx).focus_handle(cx), cx);
-        view
-    });
-    cx.spawn(async move |cx| {
-        let window = window.await;
-        cx.update(|cx| {
-            let pending = &mut cx.global_mut::<Game>().opening;
-            let home = pending
+impl TabWindow for Client {
+    type Player = RuffleView;
+    type Manager = super::manager::Manager;
+
+    fn saved_setups(cx: &App) -> Option<&[crate::accounts::setups::Setup]> {
+        super::manager::saved_setups(cx)
+    }
+
+    fn open_manager(cx: &mut App) -> Option<Entity<Self::Manager>> {
+        super::manager::open_manager_entity(cx)
+    }
+
+    fn setup_presences(
+        setup: &crate::accounts::setups::Setup,
+        cx: &App,
+    ) -> HashMap<AccountId, Presence> {
+        super::manager::presences_of(
+            setup
+                .members
                 .iter()
-                .position(|(pending, _)| pending.setup() == setup)
-                .map_or(home, |index| pending.remove(index).0);
-            let opened = window.and_then(|window| Ok((window, window.entity(cx)?.downgrade())));
-            match opened {
-                Ok((handle, client)) => {
-                    let title = home.title();
-                    if title != opened_as {
-                        handle
-                            .update(cx, |_, window, _| window.set_window_title(&title))
-                            .ok();
-                    }
-                    let shown = attention == Attention::Front;
-                    let game = GameWindow {
-                        home,
-                        handle,
-                        client,
-                        shown,
-                    };
-                    let windows = &mut cx.global_mut::<Game>().windows;
-                    if shown {
-                        windows.insert(0, game);
-                    } else {
-                        windows.push(game);
-                    }
-                    Some(handle)
-                }
-                Err(error) => {
-                    tracing::error!(%error, "couldn't open the client");
-                    None
-                }
-            }
+                .map(crate::accounts::setups::Member::id),
+            cx,
+        )
+    }
+
+    fn show_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.set_layout(Layout::Grid, window, cx);
+    }
+
+    fn sessions(&self) -> &[GameTab<RuffleView>] {
+        &self.sessions
+    }
+
+    fn group(&self) -> &WindowTabs {
+        &self.group
+    }
+
+    fn group_mut(&mut self) -> &mut WindowTabs {
+        &mut self.group
+    }
+
+    fn apply(handle: WindowHandle<Self>, effect: WindowEffect, cx: &mut App) {
+        handle
+            .update(cx, |_, window, _| match effect {
+                WindowEffect::Title(title) => window.set_window_title(&title),
+                WindowEffect::Activate => window.activate_window(),
+                WindowEffect::Close => window.remove_window(),
+            })
+            .ok();
+    }
+
+    fn window_closed(client: EntityId, cx: &mut App) {
+        cx.defer(move |cx| super::tools::close(client, cx));
+    }
+
+    fn create_window(
+        home: &Home,
+        blank_tab: bool,
+        attention: Attention,
+        shared: TabResources,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<WindowHandle<Self>>> {
+        let options = window_options(home, attention, cx);
+        cx.open_window(options, move |window, cx| {
+            settings::follow_system(window);
+            let view =
+                Client::new(shared, blank_tab, window, cx).expect("create the AQW player view");
+            let weak = view.downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                weak.update(cx, |client, cx| client.may_close_window(window, cx))
+                    .unwrap_or(true)
+            });
+            window.focus(&view.read(cx).focus_handle(cx), cx);
+            view
         })
-    })
-    .shared()
+    }
+
+    fn open_account(
+        &mut self,
+        account: &Account,
+        pending_jobs: Queue,
+        attention: Attention,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
+        let view = self.open_session(Some(account), attention, window, cx)?;
+        view.update(cx, |view, cx| view.sign_in(account, pending_jobs, cx));
+        Ok(())
+    }
+
+    fn shutdown(&mut self, cx: &mut App) {
+        self.dotnet = None;
+        for session in &self.sessions {
+            session.view.update(cx, |tab, _| tab.shutdown());
+        }
+    }
 }
 
 impl Client {
     fn new(
-        shared: Shared,
+        shared: TabResources,
         blank_tab: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> anyhow::Result<Entity<Client>> {
-        let Shared {
+        let TabResources {
             data,
             accounts,
             device,
             armies,
             roster,
             extras,
-            pace,
         } = shared;
         let client = cx.new(|cx| {
             cx.on_release(|client: &mut Self, cx| client.shutdown(cx))
@@ -1171,7 +861,7 @@ impl Client {
                 dotnet: super::dotnet::Notice::watch(window, cx, |client| &mut client.dotnet),
                 extras,
                 data,
-                accounts,
+                group: WindowTabs::new(accounts, cx),
                 device,
                 armies,
                 roster,
@@ -1191,11 +881,7 @@ impl Client {
                 shortcut_hints: false,
                 shortcut_hint_delay: None,
                 status: None,
-                launches: Launches::paced(pace),
-                pacing: None,
-                ended: HashMap::new(),
                 closing: None,
-                closing_window: false,
                 replacing: None,
                 clock: None,
                 customizing: None,
@@ -1212,7 +898,7 @@ impl Client {
                 ),
                 _activation: cx.observe_window_activation(window, |this: &mut Self, window, cx| {
                     if window.is_window_active() {
-                        activated(window.window_handle().window_id(), cx);
+                        TabRegistry::activated(window.window_handle().window_id(), cx);
                     } else {
                         this.hide_shortcut_hints(cx);
                     }
@@ -1247,7 +933,7 @@ impl Client {
                 dotnet: None,
                 extras: Rc::new(extras::Store::new(Default::default())),
                 data: folder.to_path_buf(),
-                accounts: folder.join("accounts.json"),
+                group: WindowTabs::new(folder.join("accounts.json"), cx),
                 device: reqwest::header::HeaderValue::from_static("test"),
                 armies: Armies::new(folder.join("armies")),
                 roster: Roster::default(),
@@ -1263,11 +949,7 @@ impl Client {
                 shortcut_hints: false,
                 shortcut_hint_delay: None,
                 status: None,
-                launches: Launches::default(),
-                pacing: None,
-                ended: HashMap::new(),
                 closing: None,
-                closing_window: false,
                 replacing: None,
                 clock: None,
                 customizing: None,
@@ -1298,56 +980,54 @@ impl Client {
         cx: &mut Context<Self>,
     ) {
         self.numbered += 1;
-        self.sessions.push(Session {
+        self.sessions.push(GameTab {
             number: self.numbered,
             unseen: false,
-            _changes: cx.subscribe(&view, |_, _, _: &TabSummaryChanged, cx| cx.notify()),
-            _moved: cx.subscribe(&view, |_, _, _: &PresenceChanged, cx| {
-                cx.emit(PresenceChanged)
-            }),
-            _identified: cx.subscribe(&view, |this, view, PlayerIdentified(name), cx| {
-                this.link(&view, name, cx)
-            }),
-            _finished: cx.subscribe(&view, |this, view, _: &Finished, cx| {
-                let shown = this.sessions.get(this.active).map(|session| &session.view);
-                if this.layout == Layout::Single
-                    && shown != Some(&view)
-                    && let Some(session) = this.sessions.iter_mut().find(|s| s.view == view)
-                {
-                    session.unseen = true;
-                    cx.notify();
-                }
-            }),
-            _tab_requests: cx.subscribe_in(&view, window, |this, view, request, window, cx| {
-                if let Some(index) = this.sessions.iter().position(|s| &s.view == view) {
-                    match request {
-                        TabRequest::Select => this.select(index, window, cx),
-                        TabRequest::ShowSingle => this.show_single(index, window, cx),
-                        TabRequest::Close => this.close_session(index, window, cx),
-                        TabRequest::CancelLogin => {
-                            if view.read(cx).status.is_err()
-                                && this
-                                    .replacing
-                                    .as_ref()
-                                    .is_some_and(|request| request.view == view.entity_id())
-                            {
-                                this.dismiss_replace(cx);
+            _subscriptions: [
+                cx.subscribe(&view, |_, _, _: &TabSummaryChanged, cx| cx.notify()),
+                cx.subscribe(&view, |_, _, _: &PresenceChanged, cx| {
+                    cx.emit(PresenceChanged)
+                }),
+                cx.subscribe(&view, |this, view, PlayerIdentified(name), cx| {
+                    this.link(&view, name, cx)
+                }),
+                cx.subscribe(&view, |this, view, _: &Finished, cx| {
+                    let shown = this.sessions.get(this.active).map(|session| &session.view);
+                    if this.layout == Layout::Single
+                        && shown != Some(&view)
+                        && let Some(session) = this.sessions.iter_mut().find(|s| s.view == view)
+                    {
+                        session.unseen = true;
+                        cx.notify();
+                    }
+                }),
+                cx.subscribe_in(&view, window, |this, view, request, window, cx| {
+                    if let Some(index) = this.sessions.iter().position(|s| &s.view == view) {
+                        match request {
+                            TabRequest::Select => this.select(index, window, cx),
+                            TabRequest::ShowSingle => this.show_single(index, window, cx),
+                            TabRequest::Close => this.close_session(index, window, cx),
+                            TabRequest::CancelLogin => {
+                                if view.read(cx).status.is_err()
+                                    && this
+                                        .replacing
+                                        .as_ref()
+                                        .is_some_and(|request| request.view == view.entity_id())
+                                {
+                                    this.dismiss_replace(cx);
+                                }
+                                if let Some(account) = this.sessions[index].account(cx) {
+                                    this.cancel_launch(&account, cx);
+                                }
                             }
-                            if let Some(account) = this.sessions[index].account(cx) {
-                                this.cancel_launch(&account, cx);
-                            }
-                        }
-                        TabRequest::Return {
-                            account,
-                            pending_jobs,
-                        } => {
-                            if this.launches.reload(account, pending_jobs.clone()) {
-                                launches_changed(cx);
-                            }
+                            TabRequest::Return {
+                                account,
+                                pending_jobs,
+                            } => this.return_jobs(account, pending_jobs.clone(), cx),
                         }
                     }
-                }
-            }),
+                }),
+            ],
             view,
         });
     }
@@ -1390,8 +1070,7 @@ impl Client {
             .filter(|_| settings::separate_aqw_settings(cx))
             .map(|account| account_settings::folder(&account.id(), cx))
             .transpose()?;
-        let storage =
-            shared_objects::PlayerStorage::new(shared_objects::seed(&self.data), character, cx);
+        let storage = TabRegistry::storage(shared_objects::seed(&self.data), character, cx);
         let view = RuffleView::new(
             storage,
             self.device.clone(),
@@ -1402,7 +1081,7 @@ impl Client {
             cx,
         );
         #[cfg(test)]
-        let view = match cx.has_global::<DetachedTabs>() {
+        let view = match cx.default_global::<TabRegistry>().detached {
             true => Ok(cx.new(|cx| RuffleView::detached(window, cx))),
             false => view,
         };
@@ -1415,7 +1094,7 @@ impl Client {
         });
         let selects = attention.selects_new_tab(self.sessions.len());
         self.add_session(view.clone(), window, cx);
-        cx.emit(SessionsChanged);
+        cx.emit(TabsChanged);
         if selects {
             self.active = self.sessions.len() - 1;
             self.show(window, cx);
@@ -1425,132 +1104,10 @@ impl Client {
         Ok(view)
     }
 
-    fn held_elsewhere(account: &AccountId, cx: &Context<Self>) -> bool {
-        live(cx).any(|(_, client)| {
-            client.entity_id() != cx.entity_id() && client.read(cx).holds(account, cx)
-        })
-    }
-
-    fn link(&mut self, view: &Entity<RuffleView>, username: &str, cx: &mut Context<Self>) {
-        let id = AccountId::of(username);
-        if view.read(cx).closing()
-            || self.session_of(&id, cx).is_some()
-            || Self::held_elsewhere(&id, cx)
-        {
-            return;
-        }
-        let accounts = match Accounts::open(self.accounts.clone()) {
-            Ok(accounts) => accounts,
-            Err(error) => {
-                tracing::warn!(%error, "couldn't match the player to an account");
-                return;
-            }
-        };
-        let Some(account) = accounts.get(&id) else {
-            return;
-        };
-        let pending_jobs = self.launches.unload(&id);
-        view.update(cx, |view, cx| view.adopt(account, pending_jobs, cx));
-        if !self.needs_login(&id, cx) {
-            self.cancel_launch(&id, cx);
-        }
-        cx.default_global::<Unopened>().0.remove(&id);
-    }
-
-    fn session_of(&self, account: &AccountId, cx: &App) -> Option<usize> {
-        self.sessions
-            .iter()
-            .position(|session| session.account(cx).as_ref() == Some(account))
-    }
-
-    pub(crate) fn holds(&self, account: &AccountId, cx: &App) -> bool {
-        self.session_of(account, cx).is_some() || self.launches.position(account).is_some()
-    }
-
     pub(crate) fn uses_settings_of(&self, account: &AccountId, cx: &App) -> bool {
         self.sessions
             .iter()
             .any(|session| session.view.read(cx).settings_account.as_ref() == Some(account))
-    }
-
-    pub(crate) fn launch(
-        &mut self,
-        account: &Account,
-        attention: Attention,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if !self.closing_window && self.needs_login(&account.id(), cx) {
-            self.wait_to_launch(
-                account.id(),
-                Some(launches::Login::Account),
-                attention,
-                window,
-                cx,
-            );
-        }
-    }
-
-    pub(super) fn run_script(
-        &mut self,
-        account: &Account,
-        request: JobRequest,
-        attention: Attention,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if self.closing_window {
-            return;
-        }
-        let id = account.id();
-        let Some(index) = self.session_of(&id, cx) else {
-            self.wait_to_launch(id, None, attention, window, cx)
-                .pending_jobs
-                .enqueue_request(request);
-            return;
-        };
-        let view = self.sessions[index].view.clone();
-        let signed_out = view.read(cx).signed_out();
-        view.update(cx, |view, cx| {
-            if signed_out {
-                view.signing_in(id.clone(), Queue::default(), cx);
-            }
-            view.enqueue_script(request, cx);
-        });
-        if signed_out {
-            self.wait_to_launch(id, None, attention, window, cx);
-        } else {
-            self.cancel_launch(&id, cx);
-        }
-    }
-
-    fn needs_login(&self, account: &AccountId, cx: &App) -> bool {
-        self.session_of(account, cx)
-            .is_none_or(|index| self.sessions[index].view.read(cx).signed_out())
-    }
-
-    pub(crate) fn waiting(&self, account: &AccountId) -> Option<(usize, usize)> {
-        self.launches.position(account)
-    }
-
-    pub(super) fn withdraw_script(
-        &mut self,
-        account: &AccountId,
-        id: EntryId,
-        restarting: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let needs_login = self.session_of(account, cx).is_some_and(|index| {
-            self.sessions[index]
-                .view
-                .update(cx, |view, cx| view.withdraw_script(id, cx))
-        });
-        if self
-            .launches
-            .withdraw(account, id, needs_login || restarting)
-        {
-            launches_changed(cx);
-        }
     }
 
     pub(crate) fn loaded_scripts(&self, cx: &App) -> Vec<PathBuf> {
@@ -1558,147 +1115,6 @@ impl Client {
             .iter()
             .filter_map(|session| session.view.read(cx).script.entry().cloned())
             .collect()
-    }
-
-    fn wait_to_launch(
-        &mut self,
-        account: AccountId,
-        login: Option<launches::Login>,
-        attention: Attention,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> &mut Launch {
-        cx.default_global::<Unopened>().0.remove(&account);
-        launches_changed(cx);
-        if self.pacing.is_none() {
-            self.pace_launches(window, cx);
-        }
-        self.launches.add(account, login, attention)
-    }
-
-    fn pace_launches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let path = self.accounts.clone();
-        self.pacing = Some(cx.spawn_in(window, async move |this, cx| {
-            while let Ok(Some(wait)) =
-                this.update(cx, |client, _| client.launches.wait(Instant::now()))
-            {
-                if !wait.is_zero() {
-                    cx.background_executor().timer(wait).await;
-                    continue;
-                }
-                let accounts = Accounts::for_launch(&path, cx).await;
-                let Ok(Ok(())) = cx.update(|window, cx| {
-                    this.update(cx, |client, cx| client.launch_due(accounts, window, cx))
-                }) else {
-                    break;
-                };
-            }
-            let _ = this.update(cx, |client, _| client.pacing = None);
-        }));
-    }
-
-    #[cfg(test)]
-    pub(super) fn take_turn(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.launches.skip_the_gap();
-        self.pace_launches(window, cx);
-    }
-
-    fn launch_due(
-        &mut self,
-        accounts: Result<Option<Rc<Accounts>>, String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(launch) = self.launches.take_due(Instant::now(), launches::jitter()) else {
-            return;
-        };
-        launches_changed(cx);
-        let tab = launch.target_tab();
-        let Launch {
-            account: id,
-            pending_jobs,
-            attention,
-            ..
-        } = launch;
-        let session = self.session_of(&id, cx);
-        let kept = match (session, tab) {
-            (Some(index), Some(tab)) => {
-                let view = self.sessions[index].view.read(cx);
-                view.tab_id() == tab || view.script.has_account_request()
-            }
-            (None, Some(_)) => false,
-            (_, None) => true,
-        };
-        if !kept {
-            return;
-        }
-        let accounts = match accounts {
-            Ok(Some(accounts)) => accounts,
-            Ok(None) => return,
-            Err(error) => return self.could_not_launch(id, error, cx),
-        };
-        let Some(account) = accounts.get(&id) else {
-            return;
-        };
-        match session {
-            Some(index) => self.sessions[index]
-                .view
-                .update(cx, |view, cx| view.sign_in_again(account, cx)),
-            None => {
-                if let Err(error) = self.open_account(account, pending_jobs, attention, window, cx)
-                {
-                    self.could_not_launch(id, format!("{error:#}"), cx);
-                }
-            }
-        }
-    }
-
-    fn could_not_launch(&mut self, account: AccountId, error: String, cx: &mut Context<Self>) {
-        match self.session_of(&account, cx) {
-            Some(index) => self.sessions[index]
-                .view
-                .update(cx, |view, cx| view.could_not_sign_in(error, cx)),
-            None => {
-                let errors = cx.default_global::<Unopened>();
-                errors.0.insert(account, error.into());
-            }
-        }
-    }
-
-    fn open_account(
-        &mut self,
-        account: &Account,
-        pending_jobs: Queue,
-        attention: Attention,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> anyhow::Result<()> {
-        let view = self.open_session(Some(account), attention, window, cx)?;
-        view.update(cx, |view, cx| view.sign_in(account, pending_jobs, cx));
-        Ok(())
-    }
-
-    pub(crate) fn retry_script(&mut self, account: &AccountId, cx: &mut Context<Self>) {
-        if let Some(index) = self.session_of(account, cx) {
-            self.sessions[index]
-                .view
-                .update(cx, |view, cx| view.retry_script(cx));
-        }
-    }
-
-    pub(crate) fn stop_script(&mut self, account: &AccountId, cx: &mut Context<Self>) {
-        self.cancel_launch(account, cx);
-        if let Some(index) = self.session_of(account, cx) {
-            self.sessions[index]
-                .view
-                .update(cx, |view, cx| view.halt_script(cx));
-        }
-    }
-
-    fn cancel_launch(&mut self, account: &AccountId, cx: &mut Context<Self>) {
-        if self.launches.remove(account) {
-            launches_changed(cx);
-        }
     }
 
     pub(super) fn active_view(&self, cx: &App) -> Option<(Entity<RuffleView>, SharedString)> {
@@ -1746,7 +1162,7 @@ impl Client {
     }
 
     fn asking(&self, cx: &App) -> bool {
-        self.closing_window
+        self.group.closing
             || self.closing.as_ref().is_some_and(|closing| closing.open)
             || self
                 .customizing
@@ -1758,7 +1174,7 @@ impl Client {
                 .is_some_and(|replacing| replacing.open)
             || self
                 .active_view(cx)
-                .is_some_and(|(view, _)| view.read(cx).script.asking_inputs(cx))
+                .is_some_and(|(view, _)| view.read(cx).asking_inputs(cx))
     }
 
     fn load_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1870,7 +1286,7 @@ impl Client {
     }
 
     fn may_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.closing_window {
+        if self.group.closing {
             return false;
         }
         if settings::confirm_close(cx) {
@@ -1900,10 +1316,8 @@ impl Client {
         if waiting == 0 {
             return false;
         }
-        self.closing_window = true;
-        self.pacing = None;
-        self.launches = Launches::default();
-        launches_changed(cx);
+        self.group.close();
+        Self::launches_changed(cx);
         if waiting < self.sessions.len() {
             self.sessions.retain(|session| {
                 if session.view.read(cx).closing() {
@@ -1938,7 +1352,7 @@ impl Client {
         let last = view.closed(cx);
         self.cancel_launch(&account, cx);
         if let Some(last) = last {
-            self.ended.insert(account.clone(), last);
+            self.group.ended.insert(account.clone(), last);
         }
         self.last_closed = Some(account);
     }
@@ -2132,13 +1546,6 @@ impl Client {
         )
     }
 
-    fn shutdown(&mut self, cx: &mut App) {
-        self.dotnet = None;
-        for session in &self.sessions {
-            session.view.update(cx, |tab, _| tab.shutdown());
-        }
-    }
-
     fn close_session(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index >= self.sessions.len() {
             return;
@@ -2147,7 +1554,7 @@ impl Client {
             self.release_account(index, cx);
         }
         let session = self.sessions.remove(index);
-        cx.emit(SessionsChanged);
+        cx.emit(TabsChanged);
         if let Some(Closing {
             target: CloseTarget::Tab { view, .. },
             ..
@@ -2167,7 +1574,7 @@ impl Client {
         if index < self.active || self.active == self.sessions.len() {
             self.active = self.active.saturating_sub(1);
         }
-        if self.closing_window && self.sessions.is_empty() {
+        if self.group.closing && self.sessions.is_empty() {
             window.remove_window();
         } else {
             self.show(window, cx);
@@ -2310,7 +1717,7 @@ impl Client {
         let active = self.sessions[self.active].number;
         let session = self.sessions.remove(from);
         self.sessions.insert(to, session);
-        cx.emit(SessionsChanged);
+        cx.emit(TabsChanged);
         self.active = self
             .sessions
             .iter()
@@ -2468,12 +1875,12 @@ impl Client {
         if tab_height == TabHeight::Same && glances.iter().all(|tab| tab.activity.is_none()) {
             tab_rows = tab_rows.without_activity();
         }
-        let rows: Rc<[SessionTab]> = self
+        let rows: Rc<[TabPresentation]> = self
             .sessions
             .iter()
             .zip(glances)
             .enumerate()
-            .map(|(index, (session, glance))| SessionTab {
+            .map(|(index, (session, glance))| TabPresentation {
                 number: session.number,
                 view: session.view.entity_id(),
                 title: session.title(cx),
@@ -3128,7 +2535,7 @@ fn choose_script(view: Entity<RuffleView>, start: bool, window: &Window, cx: &Ap
 }
 
 pub(super) fn load_script(cx: &mut App) {
-    let game = live(cx).next().map(|(game, _)| game.handle);
+    let game = Client::live(cx).next().map(|game| game.handle);
     if let Some(game) = game {
         let _ = game.update(cx, |client, window, cx| client.load_script(window, cx));
     }
@@ -3136,14 +2543,7 @@ pub(super) fn load_script(cx: &mut App) {
 
 impl gpui::EventEmitter<PresenceChanged> for Client {}
 
-pub(crate) struct SessionsChanged;
-
-fn launches_changed(cx: &mut Context<Client>) {
-    cx.emit(SessionsChanged);
-    cx.notify();
-}
-
-impl gpui::EventEmitter<SessionsChanged> for Client {}
+impl gpui::EventEmitter<TabsChanged> for Client {}
 
 impl Focusable for Client {
     fn focus_handle(&self, _cx: &App) -> FocusHandle {
@@ -3155,9 +2555,14 @@ impl Focusable for Client {
 mod tests {
     use super::*;
     use crate::{
+        accounts::{Accounts, setups::SetupId},
         script_inputs::{self, Values},
-        tabs::jobs::ScriptPhase,
+        tabs::{
+            jobs::{JobRequest, ScriptPhase},
+            presence::{ScriptState, Waits},
+        },
     };
+    use futures::FutureExt as _;
     use std::path::Path;
 
     struct Shown(Entity<Client>);
@@ -3190,17 +2595,13 @@ mod tests {
         }
     }
 
-    fn session(view: Entity<RuffleView>) -> Session {
+    fn session(view: Entity<RuffleView>) -> GameTab<RuffleView> {
         let quiet = || Subscription::new(|| {});
-        Session {
+        GameTab {
             number: 1,
             view,
             unseen: false,
-            _changes: quiet(),
-            _moved: quiet(),
-            _identified: quiet(),
-            _finished: quiet(),
-            _tab_requests: quiet(),
+            _subscriptions: std::array::from_fn(|_| quiet()),
         }
     }
 
@@ -3226,14 +2627,14 @@ mod tests {
         let saved = serde_json::json!({ "accounts": accounts, "setups": [] });
         std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
         cx.update(|_, cx| {
-            cx.set_global(DetachedTabs);
+            cx.default_global::<TabRegistry>().detached = true;
             account_settings::init(folder.join("characters"), cx);
             script_inputs::init(folder.join("inputs.json"), cx);
         });
         client.update(cx, |client, _| {
-            client.accounts = folder.join("accounts.json");
+            client.group.accounts = folder.join("accounts.json");
             client.data = folder.clone();
-            client.pacing = Some(Task::ready(()));
+            client.group.launches.pacing = Some(Task::ready(()));
         });
         (client, cx, folder)
     }
@@ -3249,9 +2650,12 @@ mod tests {
         cx: &mut gpui::VisualTestContext,
     ) -> Vec<(PathBuf, Option<Values>)> {
         client.read_with(cx, |client, cx| {
-            let tab = client
-                .session_of(&account.id(), cx)
-                .unwrap_or_else(|| panic!("no tab opened: {:?}", unopened(&account.id(), cx)));
+            let tab = client.session_of(&account.id(), cx).unwrap_or_else(|| {
+                panic!(
+                    "no tab opened: {:?}",
+                    TabRegistry::unopened(&account.id(), cx)
+                )
+            });
             let entries = client.sessions[tab].view.read(cx).script.entries();
             entries
                 .into_iter()
@@ -3320,14 +2724,18 @@ mod tests {
         let last = ScriptState::test("last.ts", ScriptPhase::Finished, None);
         front.update(cx, |client, _| {
             for name in ["login", "broken", "closed"] {
-                client.ended.insert(id(name), last.clone());
+                client.group.ended.insert(id(name), last.clone());
             }
         });
         back.update(cx, |client, _| {
             for name in ["main", "login", "pending"] {
-                client.launches.add(id(name), None, Attention::Background);
+                client
+                    .group
+                    .launches
+                    .queue
+                    .add(id(name), None, Attention::Background);
             }
-            client.ended.insert(
+            client.group.ended.insert(
                 id("closed"),
                 ScriptState::test("older.ts", ScriptPhase::Finished, None),
             );
@@ -3337,11 +2745,9 @@ mod tests {
         ];
         let states = cx.update(|_, cx| {
             for name in ["main", "login", "broken"] {
-                cx.default_global::<Unopened>()
-                    .0
-                    .insert(id(name), "failed".into());
+                TabRegistry::failed(id(name), "failed".into(), cx);
             }
-            presences_across(&[front.read(cx), back.read(cx)], accounts.map(id), cx)
+            Client::presences_across(&[front.read(cx), back.read(cx)], accounts.map(id), cx)
         });
         assert_eq!(states.len(), accounts.len());
         assert!(matches!(states[&id("main")], Presence::Open(_)));
@@ -3407,7 +2813,7 @@ mod tests {
 
         let read = |account: &Account, cx: &mut gpui::VisualTestContext| {
             client.read_with(cx, |client, cx| {
-                let states = presences_across(&[client], [account.id()], cx);
+                let states = Client::presences_across(&[client], [account.id()], cx);
                 let presence = &states[&account.id()];
                 let card = account_card::card(&main, presence, false, Instant::now());
                 let line = match &card.job {
@@ -3510,7 +2916,6 @@ mod tests {
     ) {
         use crate::{
             ruffle::{Msg, Runtime},
-            shared_objects::PlayerStorage,
             worker::Worker,
         };
         use std::{fs, sync::mpsc};
@@ -3530,13 +2935,13 @@ mod tests {
                 let (session, player) = Runtime::observed();
                 tab.session = session;
                 let save = options.clone();
-                Worker::spawn("player", move || {
-                    assert!(player.into_iter().any(|msg| matches!(msg, Msg::Stop)));
-                    pending.recv_timeout(Duration::from_secs(5)).unwrap();
-                    fs::write(save, "saved").unwrap();
-                })
-                .unwrap()
-                .track(
+                TabRegistry::track(
+                    Worker::spawn("player", move || {
+                        assert!(player.into_iter().any(|msg| matches!(msg, Msg::Stop)));
+                        pending.recv_timeout(Duration::from_secs(5)).unwrap();
+                        fs::write(save, "saved").unwrap();
+                    })
+                    .unwrap(),
                     (),
                     Some((storage.clone(), tab.session.until_stop().unwrap())),
                     cx,
@@ -3545,7 +2950,7 @@ mod tests {
             });
             let (next, _) = Runtime::observed();
             let open = |path: &Path, cx: &mut gpui::VisualTestContext| {
-                cx.update(|_, cx| PlayerStorage::new(path.to_owned(), None, cx))
+                cx.update(|_, cx| TabRegistry::storage(path.to_owned(), None, cx))
                     .open(next.until_stop().unwrap())
             };
             assert_eq!(
@@ -3565,7 +2970,7 @@ mod tests {
             );
             let (mut cancelled, _) = Runtime::observed();
             let pending = cx
-                .update(|_, cx| PlayerStorage::new(storage.clone(), None, cx))
+                .update(|_, cx| TabRegistry::storage(storage.clone(), None, cx))
                 .open(cancelled.until_stop().unwrap());
             futures::pin_mut!(pending);
             assert!(futures::poll!(&mut pending).is_pending());
@@ -3634,8 +3039,8 @@ mod tests {
         let retained = Rc::new(());
         let resource = Rc::downgrade(&retained);
         app.update(|cx| {
-            crate::worker::on_quit(cx, move || assert_eq!(exit.try_recv(), Ok(Ok(()))));
-            worker.track(retained, None, cx);
+            TabRegistry::on_quit(cx, move || assert_eq!(exit.try_recv(), Ok(Ok(()))));
+            TabRegistry::track(worker, retained, None, cx);
         });
         let tab = opened_by_hand(&client, cx);
         tab.update(cx, |tab, _| tab.session = session);
@@ -3678,7 +3083,8 @@ mod tests {
     ) -> (bool, usize) {
         client.read_with(cx, |client, cx| {
             let id = account.id();
-            let carried = client.launches.waiting_scripts().get(&id) == Some(&Some(script));
+            let carried =
+                client.group.launches.queue.waiting_scripts().get(&id) == Some(&Some(script));
             let listed = client.session_of(&id, cx).map_or(0, |tab| {
                 let entries = client.sessions[tab].view.read(cx).script.entries();
                 entries.iter().filter(|e| e.script == script).count()
@@ -3696,7 +3102,7 @@ mod tests {
 
         client.read_with(cx, |client, cx| {
             let id = account.id();
-            let states = presences_across(&[client], [id.clone()], cx);
+            let states = Client::presences_across(&[client], [id.clone()], cx);
             let card = match account_card::card(account, &states[&id], false, Instant::now()).job {
                 Job::Line(line) => Some(line.text.to_string()),
                 Job::Loading(_) => None,
@@ -4117,12 +3523,12 @@ mod tests {
         });
         assert!(client.read_with(cx, |client, _| client.views().is_empty()));
         let other = app
-            .update(|cx| open(daily(), false, Attention::Background, cx))
+            .update(|cx| Client::open(daily(), false, Attention::Background, cx))
             .await
             .unwrap();
         other
             .update(&mut app, |other, window, cx| {
-                other.pacing = Some(Task::ready(()));
+                other.group.launches.pacing = Some(Task::ready(()));
                 other.launch(&main, Attention::Background, window, cx);
             })
             .unwrap();
@@ -4143,7 +3549,7 @@ mod tests {
         cx.update(|window, cx| {
             client.update(cx, |client, cx| {
                 client.close_account(&main.id(), window, cx);
-                assert!(!presences_across(&[client], [main.id()], cx)[&main.id()].opened());
+                assert!(!Client::presences_across(&[client], [main.id()], cx)[&main.id()].opened());
                 client.launch(&main, Attention::Background, window, cx);
                 assert!(client.waiting(&main.id()).is_some());
             })
@@ -4299,7 +3705,7 @@ mod tests {
         take_turn(&client, cx);
         let alt = AccountId::of("alt");
         assert!(!client.read_with(cx, |client, cx| client.holds(&alt, cx)));
-        assert!(cx.update(|_, cx| unopened(&alt, cx)).is_some());
+        assert!(cx.update(|_, cx| TabRegistry::unopened(&alt, cx)).is_some());
 
         std::fs::write(&path, valid).unwrap();
         take_turn(&client, cx);
@@ -4351,7 +3757,10 @@ mod tests {
             panic!("the tab shows {:?}", login_of(&tab, cx));
         };
         assert!(error.contains("accounts.json isn't valid"), "{error}");
-        assert_eq!(cx.update(|_, cx| unopened(&main.id(), cx)), None);
+        assert_eq!(
+            cx.update(|_, cx| TabRegistry::unopened(&main.id(), cx)),
+            None
+        );
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -4371,10 +3780,12 @@ mod tests {
             });
             take_turn(&client, cx);
             std::fs::write(folder.join("accounts.json"), &valid).unwrap();
-            let error = cx.update(|_, cx| unopened(&main.id(), cx));
+            let error = cx.update(|_, cx| TabRegistry::unopened(&main.id(), cx));
             assert!(error.is_some_and(|error| error.contains("accounts.json isn't valid")));
         };
-        let error = |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| unopened(&main.id(), cx));
+        let error = |cx: &mut gpui::VisualTestContext| {
+            cx.update(|_, cx| TabRegistry::unopened(&main.id(), cx))
+        };
 
         fail_to_open(cx);
         cx.update(|window, cx| {
@@ -4389,7 +3800,7 @@ mod tests {
         let other = cx.update(|_, cx| Client::empty_for_tests(&folder, cx));
         cx.update(|window, cx| {
             other.update(cx, |other, cx| {
-                other.pacing = Some(Task::ready(()));
+                other.group.launches.pacing = Some(Task::ready(()));
                 other.launch(&main, Attention::Background, window, cx);
             })
         });
@@ -4452,10 +3863,10 @@ mod tests {
         let close = |tab: Entity<RuffleView>, cx: &mut gpui::VisualTestContext| {
             cx.update(|window, cx| {
                 client.update(cx, |client, cx| {
-                    client.ended.clear();
+                    client.group.ended.clear();
                     client.sessions.push(session(tab));
                     client.close_session(0, window, cx);
-                    client.ended.get(&main.id()).cloned()
+                    client.group.ended.get(&main.id()).cloned()
                 })
             })
         };
@@ -4467,7 +3878,7 @@ mod tests {
         let tab = open(cx);
         tab.update(cx, |tab, cx| tab.load_script(hunt.clone(), true, cx));
         cx.run_until_parked();
-        assert!(tab.read_with(cx, |tab, cx| tab.script.asking_inputs(cx)));
+        assert!(tab.read_with(cx, |tab, cx| tab.asking_inputs(cx)));
         let asking = close(tab, cx);
 
         let tab = open(cx);
@@ -4483,7 +3894,7 @@ mod tests {
             earlier
         });
         cx.run_until_parked();
-        assert!(tab.read_with(cx, |tab, cx| tab.script.asking_inputs(cx)));
+        assert!(tab.read_with(cx, |tab, cx| tab.asking_inputs(cx)));
         let asking_again = close(tab, cx);
 
         assert_eq!(checking, None, "closed while it checked the inputs");
@@ -4569,7 +3980,7 @@ mod tests {
 
         let asking = open("asking", cx);
         asking.update(cx, |tab, cx| tab.load_script(kills.clone(), true, cx));
-        settle(cx, &|cx| asking.read(cx).script.asking_inputs(cx));
+        settle(cx, &|cx| asking.read(cx).asking_inputs(cx));
         assert!(!asks(&asking, cx), "a start that has not launched");
 
         let running = open("running", cx);
@@ -4619,12 +4030,12 @@ mod tests {
             );
         });
         let window = cx
-            .update(|cx| open(daily(), false, Attention::Front, cx))
+            .update(|cx| Client::open(daily(), false, Attention::Front, cx))
             .await
             .unwrap();
         cx.simulate_keystrokes(window.into(), "cmd-w");
         assert!(!cx.windows().contains(&window.into()));
-        assert!(cx.update(|cx| clients(cx).is_empty()));
+        assert!(cx.update(|cx| Client::clients(cx).is_empty()));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -4654,18 +4065,18 @@ mod tests {
             );
         });
         let first = cx
-            .update(|cx| open(Home::Shared, false, Attention::Front, cx))
+            .update(|cx| Client::open(Home::Shared, false, Attention::Front, cx))
             .await
             .unwrap();
         let second = cx
-            .update(|cx| open(daily(), false, Attention::Front, cx))
+            .update(|cx| Client::open(daily(), false, Attention::Front, cx))
             .await
             .unwrap();
         let unrelated_renders = Rc::new(std::cell::Cell::new(0));
         cx.add_window(|_, _| Unrelated(unrelated_renders.clone()));
         let notifications = Rc::new(std::cell::Cell::new(0));
         let _subscriptions: Vec<_> = cx.update(|cx| {
-            clients(cx)
+            Client::clients(cx)
                 .into_iter()
                 .map(|client| {
                     let notified = notifications.clone();
@@ -4726,14 +4137,14 @@ mod tests {
             );
         });
         let opening = cx.update(|cx| {
-            let opening = open(daily(), false, Attention::Front, cx);
-            rename_setup(SetupId::numbered(1), "Bosses", cx);
+            let opening = Client::open(daily(), false, Attention::Front, cx);
+            Client::rename_setup(SetupId::numbered(1), "Bosses", cx);
             opening
         });
         let window = opening.await.unwrap();
         let named: Vec<_> = cx.update(|cx| {
-            live(cx)
-                .map(|(game, _)| (game.handle, game.home.title()))
+            Client::live(cx)
+                .map(|game| (game.handle, game.home.title()))
                 .collect()
         });
         assert_eq!(named, [(window, "Bosses".into())]);
@@ -4761,7 +4172,7 @@ mod tests {
             );
         });
         let window = cx
-            .update(|cx| open(daily(), false, Attention::Front, cx))
+            .update(|cx| Client::open(daily(), false, Attention::Front, cx))
             .await
             .unwrap();
         let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
@@ -4812,7 +4223,7 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.windows().is_empty(), "Load script opened a window");
         let client = cx
-            .update(|cx| open(daily(), false, Attention::Front, cx))
+            .update(|cx| Client::open(daily(), false, Attention::Front, cx))
             .await
             .unwrap();
         cx.update(|cx| cx.dispatch_action(&LoadScript));
@@ -4870,7 +4281,7 @@ mod tests {
             test_runtime(RuntimeState::Idle, cx)
         });
         let client = cx
-            .update(|cx| open(daily(), false, Attention::Front, cx))
+            .update(|cx| Client::open(daily(), false, Attention::Front, cx))
             .await
             .unwrap();
         let mut owner = gpui::VisualTestContext::from_window(client.into(), cx);
@@ -4913,7 +4324,7 @@ mod tests {
         };
         let folder = init_tool_windows(cx);
         let client = cx
-            .update(|cx| open(daily(), false, Attention::Front, cx))
+            .update(|cx| Client::open(daily(), false, Attention::Front, cx))
             .await
             .unwrap();
         type Shows = fn(&App) -> bool;
@@ -5522,7 +4933,7 @@ mod tests {
     )]
     fn rows_in_a_sidebar(
         theme: &Theme,
-        rows: Vec<SessionTab>,
+        rows: Vec<TabPresentation>,
         current: usize,
     ) -> impl IntoElement + use<> {
         let face = theme.clone();
@@ -5559,7 +4970,7 @@ mod tests {
     impl Render for SessionRow {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let theme = cx.theme().clone();
-            let row = SessionTab {
+            let row = TabPresentation {
                 view: cx.entity_id(),
                 number: 1,
                 title: "Artix".into(),
@@ -5602,7 +5013,7 @@ mod tests {
             ]
             .into_iter()
             .enumerate()
-            .map(|(index, (title, glance, hint))| SessionTab {
+            .map(|(index, (title, glance, hint))| TabPresentation {
                 view,
                 number: index + 1,
                 title: title.into(),
@@ -5740,7 +5151,7 @@ mod tests {
             ]
             .into_iter()
             .enumerate()
-            .map(|(index, (title, glance, unseen))| SessionTab {
+            .map(|(index, (title, glance, unseen))| TabPresentation {
                 view,
                 number: index + 1,
                 title: title.into(),
@@ -7266,7 +6677,7 @@ mod tests {
         let start = async |attention, cx: &mut gpui::TestAppContext| {
             use crate::tabs::setup::{Conflicts, DispatchOutcome, StartMode};
             let started = cx.update(|cx| {
-                super::super::start_saved_setup(
+                super::super::manager::start_saved_setup(
                     setup,
                     &saved,
                     StartMode::Fresh,
@@ -7279,13 +6690,13 @@ mod tests {
                 panic!("the setup should start");
             };
             assert_eq!(started.await, DispatchOutcome::Reached);
-            let window = cx.update(|cx| home_window(&home, cx)).unwrap();
+            let window = cx.update(|cx| Client::home_window(&home, cx)).unwrap();
             let layout = window.read_with(cx, |client, _| client.layout).unwrap();
             (window, layout)
         };
 
         let seen = cx
-            .update(|cx| open(home.clone(), false, Attention::Front, cx))
+            .update(|cx| Client::open(home.clone(), false, Attention::Front, cx))
             .await
             .unwrap();
         let (window, layout) = start(Attention::Background, cx).await;

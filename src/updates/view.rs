@@ -352,7 +352,7 @@ impl RenderOnce for Restart {
         let (ask, cancel, close, accept) = (set(true), set(false), set(false), set(false));
         div()
             .child(self.button.on_click(move |_, _, cx| {
-                if crate::ruffle_view::open_tabs(cx) == 0 {
+                if crate::tabs::registry::TabRegistry::open_tabs(cx) == 0 {
                     Updates::restart(cx);
                 } else {
                     ask(cx);

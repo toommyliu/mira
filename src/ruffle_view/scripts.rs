@@ -74,6 +74,7 @@ use crate::{
         jobs::{Queue, ScriptPhase},
         presence::{PresenceChanged, TabSummaryChanged},
         queue::{self, EntryId},
+        script::ScriptHost,
         script_catalog::{self, ScriptCatalog},
         script_log::duration,
         setup::SetupCoordinator,
@@ -7370,7 +7371,7 @@ fi"#,
             cx.run_until_parked();
             let result = tree(cx).to_string();
             assert_eq!(result.matches(message).count(), 1);
-            let dialog = tab.read_with(cx, |tab, _| tab.script.inputs().unwrap());
+            let dialog = tab.read_with(cx, |tab, _| tab.script_ui.inputs().unwrap());
             dialog.update(cx, |dialog, cx| dialog.close(cx));
             cx.run_until_parked();
         }
