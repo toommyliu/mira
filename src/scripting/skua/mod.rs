@@ -47,7 +47,7 @@ const CALLABLE: [&str; 2] = ["skua.", "flash."];
 
 struct Setup {
     bundle: PathBuf,
-    runtime: dotnet::Runtime,
+    runtime: Arc<dotnet::Runtime>,
     home: PathBuf,
     packages: PathBuf,
     cache: PathBuf,
@@ -76,7 +76,7 @@ pub(crate) async fn install_runtime() -> Result<(), String> {
     if let Some(setup) = SETUP.get()
         && setup.bundle.join(HOST).is_file()
     {
-        setup.runtime.ensure().await?;
+        setup.runtime.ensure(true).await?;
     }
     Ok(())
 }
@@ -84,15 +84,8 @@ pub(crate) async fn install_runtime() -> Result<(), String> {
 pub(crate) fn update_runtime() {
     if let Some(setup) = SETUP.get()
         && setup.bundle.join(HOST).is_file()
-        && (setup.runtime.recover()
-            || setup
-                .home
-                .join(crate::packages::SKUA_FOLDER)
-                .join(crate::packages::RECEIPT)
-                .is_file())
-        && let Err(Halt::Failed(error)) = setup.runtime.wait(&|| false)
     {
-        tracing::warn!(%error, "couldn’t prepare the Skua runtime");
+        setup.runtime.startup(&setup.home);
     }
 }
 
@@ -121,19 +114,28 @@ impl Runner {
     }
 }
 
-fn not_started(error: io::Error) -> String {
-    format!("Couldn't start the C# runner ({error}). Restart Mira and try again.")
+fn not_started(error: io::Error) -> Halt {
+    let message = format!("Couldn't start the C# runner ({error}). Restart Mira and try again.");
+    if matches!(
+        error.kind(),
+        io::ErrorKind::NotFound | io::ErrorKind::PermissionDenied
+    ) || error.raw_os_error() == Some(libc::ENOEXEC)
+    {
+        Halt::Runtime(message)
+    } else {
+        Halt::Failed(message)
+    }
 }
 
-fn startup_failure(status: ExitStatus, stderr: &str) -> String {
+fn startup_failure(status: ExitStatus, stderr: &str) -> Halt {
     // macOS preserves the low byte of .NET's missing host, CoreCLR and framework exit codes.
     if matches!(status.code(), Some(131 | 135 | 150)) {
-        return format!(
+        return Halt::Runtime(format!(
             "Mira couldn’t load .NET. Quit Mira, move ~/Library/Application Support/Mira/dotnet/{} to the Trash, then retry while online to download a fresh copy.",
             dotnet::PIN.version
-        );
+        ));
     }
-    format!("{}\n{REPAIR}", quit(status, stderr))
+    Halt::Failed(format!("{}\n{REPAIR}", quit(status, stderr)))
 }
 
 fn quit(status: ExitStatus, stderr: &str) -> String {
@@ -264,7 +266,7 @@ pub(super) fn execute(
     let (runner, compiled, files) = match result {
         Ok(compiled) => compiled,
         Err(Halt::Stopped) => return Outcome::Stopped,
-        Err(Halt::Failed(message)) => {
+        Err(Halt::Runtime(message) | Halt::Failed(message)) => {
             let _ = has_inputs.send(true);
             return failed(message);
         }
@@ -285,7 +287,7 @@ pub(super) fn execute(
     let worker = match worker::attach(runner, link.run, &link.commands, clock, startup) {
         Ok(worker) => worker,
         Err(Halt::Stopped) => return Outcome::Stopped,
-        Err(Halt::Failed(message)) => return failed(message),
+        Err(Halt::Runtime(message) | Halt::Failed(message)) => return failed(message),
     };
     Session {
         files: Some(files),
