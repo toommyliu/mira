@@ -16,12 +16,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, size,
 };
 
-use super::{
-    Changed, Identified, RuffleView, ScriptState, TabRequest, Target, Tool, Updated,
-    account_card::{self, Glance, Presence, Waits},
-    clock,
-    script::Finished,
-};
+use super::{RuffleView, TabRequest, Target, Tool, account_card::Glance, clock, script::Finished};
 use mira_ui::{
     ActiveTheme as _, Theme, Tone,
     components::Empty,
@@ -48,6 +43,10 @@ use crate::{
     tabs::{
         jobs::{JobRequest, Queue},
         launches::{self, Attention, Launch, Launches, LoginPacer},
+        presence::{
+            Home, MemberStatus, PlayerIdentified, Presence, PresenceChanged, ScriptState,
+            TabSummaryChanged, Waits,
+        },
         queue::EntryId,
         script_catalog::{self, ScriptCatalog},
     },
@@ -281,7 +280,7 @@ impl SessionTab {
             .placement(Placement::new(Side::Right, Align::Start));
         if let Some(note) = note {
             let tone = match status {
-                account_card::Status::NeedsYou => Tone::Attention,
+                MemberStatus::NeedsYou => Tone::Attention,
                 _ => Tone::Neutral,
             };
             card = card.row("Status", note.clone(), tone);
@@ -410,14 +409,13 @@ struct Unsettled {
 }
 
 impl Unsettled {
-    fn among(tabs: impl IntoIterator<Item = (account_card::Status, bool)>) -> Option<Self> {
-        use account_card::Status;
+    fn among(tabs: impl IntoIterator<Item = (MemberStatus, bool)>) -> Option<Self> {
         let mut found: Option<Self> = None;
         for (status, unseen) in tabs {
             let notice = match status {
-                Status::Failed => Notice::Failed,
-                Status::NeedsYou => Notice::NeedsYou,
-                Status::Done if unseen => Notice::Finished,
+                MemberStatus::Failed => Notice::Failed,
+                MemberStatus::NeedsYou => Notice::NeedsYou,
+                MemberStatus::Done if unseen => Notice::Finished,
                 _ => continue,
             };
             match &mut found {
@@ -498,7 +496,6 @@ fn tab_preview(
     selected: usize,
     client: WeakEntity<Client>,
 ) -> impl IntoElement + use<> {
-    use account_card::Status;
     let sample =
         |status, state: &'static str, about: Option<&'static str>, time: Option<&'static str>| {
             Glance {
@@ -506,30 +503,44 @@ fn tab_preview(
                 about: about.map(Into::into),
                 time: time.map(Into::into),
                 server: Some("Twig".into()),
-                queued: if status == Status::Running { 2 } else { 0 },
-                activity: (status == Status::Running).then(|| "18/50 Bone Dust".into()),
+                queued: if status == MemberStatus::Running {
+                    2
+                } else {
+                    0
+                },
+                activity: (status == MemberStatus::Running).then(|| "18/50 Bone Dust".into()),
                 ..Glance::quiet(state)
             }
         };
     let samples: Rc<[SessionTab]> = [
         (
             "Artix",
-            sample(Status::Running, "Running", Some("daily.ts"), Some("14m")),
+            sample(
+                MemberStatus::Running,
+                "Running",
+                Some("daily.ts"),
+                Some("14m"),
+            ),
         ),
         (
             "Cysero",
-            sample(Status::NeedsYou, "Needs input", Some("daily.ts"), None),
+            sample(
+                MemberStatus::NeedsYou,
+                "Needs input",
+                Some("daily.ts"),
+                None,
+            ),
         ),
         (
             "Nythera",
             sample(
-                Status::Failed,
+                MemberStatus::Failed,
                 "Failed",
                 Some("Bank is full"),
                 Some("3m ago"),
             ),
         ),
-        ("Twilly", sample(Status::Idle, "Online", None, None)),
+        ("Twilly", sample(MemberStatus::Idle, "Online", None, None)),
     ]
     .into_iter()
     .enumerate()
@@ -668,32 +679,6 @@ impl Tile {
 
     fn game_area(&self) -> Bounds<Pixels> {
         self.bounds.extend(self.border.map(|width| -*width))
-    }
-}
-
-#[derive(Clone)]
-pub(crate) enum Home {
-    Shared,
-    Setup { id: SetupId, name: SharedString },
-}
-
-impl Home {
-    pub(crate) fn setup(&self) -> Option<SetupId> {
-        match self {
-            Home::Shared => None,
-            Home::Setup { id, .. } => Some(*id),
-        }
-    }
-
-    fn name(&self) -> Option<&SharedString> {
-        match self {
-            Home::Shared => None,
-            Home::Setup { name, .. } => Some(name),
-        }
-    }
-
-    fn title(&self) -> SharedString {
-        self.name().cloned().unwrap_or_else(|| "Mira".into())
     }
 }
 
@@ -1316,9 +1301,11 @@ impl Client {
         self.sessions.push(Session {
             number: self.numbered,
             unseen: false,
-            _changes: cx.subscribe(&view, |_, _, _: &Changed, cx| cx.notify()),
-            _moved: cx.subscribe(&view, |_, _, _: &Updated, cx| cx.emit(Updated)),
-            _identified: cx.subscribe(&view, |this, view, Identified(name), cx| {
+            _changes: cx.subscribe(&view, |_, _, _: &TabSummaryChanged, cx| cx.notify()),
+            _moved: cx.subscribe(&view, |_, _, _: &PresenceChanged, cx| {
+                cx.emit(PresenceChanged)
+            }),
+            _identified: cx.subscribe(&view, |this, view, PlayerIdentified(name), cx| {
                 this.link(&view, name, cx)
             }),
             _finished: cx.subscribe(&view, |this, view, _: &Finished, cx| {
@@ -2844,13 +2831,13 @@ struct Voice {
 fn voice(theme: &Theme, glance: &Glance, unseen: bool) -> Voice {
     let quiet = theme.muted_foreground;
     let (mark, state, about) = match glance.status {
-        account_card::Status::Failed => (
+        MemberStatus::Failed => (
             Some(Icon::CircleAlert),
             theme.destructive,
             theme.destructive,
         ),
-        account_card::Status::NeedsYou => (Some(Icon::TriangleAlert), theme.warning, theme.warning),
-        account_card::Status::Done if unseen => (Some(Icon::CircleCheck), theme.foreground, quiet),
+        MemberStatus::NeedsYou => (Some(Icon::TriangleAlert), theme.warning, theme.warning),
+        MemberStatus::Done if unseen => (Some(Icon::CircleCheck), theme.foreground, quiet),
         _ => (None, quiet, quiet),
     };
     Voice { mark, state, about }
@@ -3147,7 +3134,7 @@ pub(super) fn load_script(cx: &mut App) {
     }
 }
 
-impl gpui::EventEmitter<Updated> for Client {}
+impl gpui::EventEmitter<PresenceChanged> for Client {}
 
 pub(crate) struct SessionsChanged;
 
@@ -3284,7 +3271,7 @@ mod tests {
             let request = JobRequest {
                 claim: None,
                 script: script.to_path_buf(),
-                values: script_inputs::values(script, cx).unwrap(),
+                values: script_inputs::values(script, cx).unwrap().into(),
                 replace,
             };
             client.update(cx, |client, cx| {
@@ -3407,10 +3394,8 @@ mod tests {
     fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_out_tab(
         cx: &mut gpui::TestAppContext,
     ) {
-        use super::super::{
-            account_card::{self, Job},
-            manager::{Reach, reach},
-        };
+        use super::super::account_card::{self, Job};
+        use crate::tabs::setup::{MemberAction, reach_with_inputs};
 
         let (client, cx, folder) = launching("waiting-readers", cx);
         let (main, alt) = (account("main"), account("alt"));
@@ -3433,8 +3418,8 @@ mod tests {
                     (card.status, card.state.to_string(), line, card.actions),
                     presence.queued().map(Path::to_path_buf),
                     presence.busy_with().map(Path::to_path_buf),
-                    reach(presence, &hunt) == Reach::Start,
-                    reach(presence, &farm) == Reach::Start,
+                    reach_with_inputs(presence, &hunt, None) == MemberAction::Start,
+                    reach_with_inputs(presence, &farm, None) == MemberAction::Start,
                 )
             })
         };
@@ -3928,7 +3913,7 @@ mod tests {
     #[gpui::test]
     fn review_player_failure(cx: &mut gpui::TestAppContext) {
         use crate::ruffle::Output;
-        use crate::ruffle_view::Login;
+        use crate::tabs::presence::Login;
 
         let (client, cx, folder) = launching("player-failure", cx);
         let tab = opened_by_hand(&client, cx);
@@ -3953,10 +3938,7 @@ mod tests {
             assert!(summary.place.is_none() && summary.character.is_none());
             assert!(!tab.online() && !tab.can_run() && !tab.signed_out());
             assert!(!summary.script.can_run && !summary.script.can_stop);
-            assert_eq!(
-                tab.glance(Instant::now(), cx).status,
-                account_card::Status::Failed
-            );
+            assert_eq!(tab.glance(Instant::now(), cx).status, MemberStatus::Failed);
             assert_eq!(tab.account_id(), Some(account("main").id()));
             assert!(tab.seat.viewer().get("main").is_none());
             assert!(tab.seat.viewer().get("alt").is_none());
@@ -4028,7 +4010,7 @@ mod tests {
         queue.enqueue_request(JobRequest {
             claim: None,
             script: hunt.clone(),
-            values: kills(3),
+            values: kills(3).into(),
             replace: false,
         });
         tab.update(cx, |tab, cx| {
@@ -4040,7 +4022,7 @@ mod tests {
             assert_eq!(tab.account_id(), Some(main.id()));
             assert!(matches!(
                 tab.summary(cx).login,
-                super::super::Login::Broken(_)
+                crate::tabs::presence::Login::Broken(_)
             ));
             assert!(!tab.script.status().playing);
             assert_eq!(tab.script.status().waiting, 1);
@@ -4199,7 +4181,7 @@ mod tests {
         tab.read_with(cx, |tab, cx| {
             assert!(matches!(
                 tab.summary(cx).login,
-                crate::ruffle_view::Login::Broken(_)
+                crate::tabs::presence::Login::Broken(_)
             ));
             assert!(!tab.script.status().playing);
             assert!(crate::remote::sent(tab, cx).get("actions").is_none());
@@ -4209,7 +4191,7 @@ mod tests {
 
     #[gpui::test]
     fn player_failure_distinguishes_panics_from_shutdown(cx: &mut gpui::TestAppContext) {
-        use crate::ruffle_view::Login;
+        use crate::tabs::presence::Login;
         let (client, cx, folder) = launching("player-failure-panic", cx);
         let stopped = opened_by_hand(&client, cx);
         let (exit, _, _) = player_channels(&stopped, cx);
@@ -4340,7 +4322,10 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
-    fn login_of(tab: &Entity<RuffleView>, cx: &mut gpui::VisualTestContext) -> super::super::Login {
+    fn login_of(
+        tab: &Entity<RuffleView>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> crate::tabs::presence::Login {
         tab.read_with(cx, |tab, cx| tab.summary(cx).login)
     }
 
@@ -4348,7 +4333,7 @@ mod tests {
     fn a_tab_that_cannot_be_logged_in_says_why_and_leaves_no_error_behind(
         cx: &mut gpui::TestAppContext,
     ) {
-        use super::super::Login;
+        use crate::tabs::presence::Login;
 
         let (client, cx, folder) = launching("login-error", cx);
         let main = account("main");
@@ -5518,7 +5503,7 @@ mod tests {
     }
 
     fn glance(
-        status: account_card::Status,
+        status: MemberStatus,
         state: &'static str,
         about: Option<&'static str>,
         time: Option<&'static str>,
@@ -5583,7 +5568,7 @@ mod tests {
                     script: Some("~/Mira/scripts/daily.ts".into()),
                     activity: Some("18/50 Bone Dust".into()),
                     ..glance(
-                        account_card::Status::Running,
+                        MemberStatus::Running,
                         "Running",
                         Some("daily.ts"),
                         Some("14m"),
@@ -5606,15 +5591,14 @@ mod tests {
 
     impl Render for StressRows {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            use account_card::Status;
             let theme = cx.theme().clone();
             let view = cx.entity_id();
             let script = "legion-revenant-fealty-and-exalted-crown-farm.ts";
             let rows = [
-                ("The Legendary Hero Of Battleon And Beyond", glance(Status::Running, "Running", Some(script), Some("11h 59m")), Some("⌘1".into())),
-                ("xXx_SuperLongUsernameWithoutAnySpaces_xXx", glance(Status::NeedsYou, "Needs input", Some(script), None), Some("⌘2".into())),
-                ("a", glance(Status::Failed, "Failed", Some("Couldn't join house-12345678, the room is full"), Some("59m ago")), None),
-                ("Wwwwwwwwwwwwwwwwwwwwwwwwwwwwww", glance(Status::Starting, "Logging in 2/3", None, None), Some("⌘10".into())),
+                ("The Legendary Hero Of Battleon And Beyond", glance(MemberStatus::Running, "Running", Some(script), Some("11h 59m")), Some("⌘1".into())),
+                ("xXx_SuperLongUsernameWithoutAnySpaces_xXx", glance(MemberStatus::NeedsYou, "Needs input", Some(script), None), Some("⌘2".into())),
+                ("a", glance(MemberStatus::Failed, "Failed", Some("Couldn't join house-12345678, the room is full"), Some("59m ago")), None),
+                ("Wwwwwwwwwwwwwwwwwwwwwwwwwwwwww", glance(MemberStatus::Starting, "Logging in 2/3", None, None), Some("⌘10".into())),
             ]
             .into_iter()
             .enumerate()
@@ -5660,19 +5644,23 @@ mod tests {
 
     impl Render for StatusRows {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            use account_card::Status;
             let theme = cx.theme().clone();
             let view = cx.entity_id();
             let rows = [
                 (
                     "Artix",
-                    glance(Status::Running, "Running", Some("daily.ts"), Some("14m")),
+                    glance(
+                        MemberStatus::Running,
+                        "Running",
+                        Some("daily.ts"),
+                        Some("14m"),
+                    ),
                     false,
                 ),
                 (
                     "Alina",
                     glance(
-                        Status::Running,
+                        MemberStatus::Running,
                         "Running",
                         Some("legion-revenant.ts"),
                         Some("2h 5m"),
@@ -5681,18 +5669,23 @@ mod tests {
                 ),
                 (
                     "Cysero",
-                    glance(Status::NeedsYou, "Needs input", Some("daily.ts"), None),
+                    glance(
+                        MemberStatus::NeedsYou,
+                        "Needs input",
+                        Some("daily.ts"),
+                        None,
+                    ),
                     false,
                 ),
                 (
                     "Beleen",
-                    glance(Status::NeedsYou, "Disconnected", None, None),
+                    glance(MemberStatus::NeedsYou, "Disconnected", None, None),
                     false,
                 ),
                 (
                     "Nythera",
                     glance(
-                        Status::Failed,
+                        MemberStatus::Failed,
                         "Failed",
                         Some("Bank is full"),
                         Some("3m ago"),
@@ -5701,29 +5694,43 @@ mod tests {
                 ),
                 (
                     "Zhoom",
-                    glance(Status::Done, "Done", Some("daily.ts"), Some("20m ago")),
+                    glance(
+                        MemberStatus::Done,
+                        "Done",
+                        Some("daily.ts"),
+                        Some("20m ago"),
+                    ),
                     true,
                 ),
                 (
                     "Warlic",
-                    glance(Status::Done, "Done", Some("daily.ts"), Some("1h ago")),
+                    glance(MemberStatus::Done, "Done", Some("daily.ts"), Some("1h ago")),
                     false,
                 ),
                 (
                     "Galanoth",
-                    glance(Status::Starting, "Reconnecting", None, None),
+                    glance(MemberStatus::Starting, "Reconnecting", None, None),
                     false,
                 ),
                 (
                     "Rolith",
-                    glance(Status::Idle, "Stopped", Some("warlord.ts"), Some("2m ago")),
+                    glance(
+                        MemberStatus::Idle,
+                        "Stopped",
+                        Some("warlord.ts"),
+                        Some("2m ago"),
+                    ),
                     false,
                 ),
-                ("Twilly", glance(Status::Idle, "Online", None, None), false),
+                (
+                    "Twilly",
+                    glance(MemberStatus::Idle, "Online", None, None),
+                    false,
+                ),
                 (
                     "Robina",
                     glance(
-                        Status::NeedsYou,
+                        MemberStatus::NeedsYou,
                         "Disconnected",
                         Some("Waiting to restart daily.ts"),
                         None,
@@ -6384,33 +6391,36 @@ mod tests {
 
     #[test]
     fn the_hidden_sidebar_reports_the_tab_that_most_needs_a_look() {
-        use account_card::Status;
-        let says =
-            |tabs: &[(Status, bool)]| Unsettled::among(tabs.iter().copied()).map(Unsettled::says);
+        let says = |tabs: &[(MemberStatus, bool)]| {
+            Unsettled::among(tabs.iter().copied()).map(Unsettled::says)
+        };
         assert_eq!(
-            says(&[(Status::Running, false), (Status::Idle, false)]),
+            says(&[(MemberStatus::Running, false), (MemberStatus::Idle, false)]),
             None
         );
         assert_eq!(
-            says(&[(Status::Done, false)]),
+            says(&[(MemberStatus::Done, false)]),
             None,
             "a finished run already seen"
         );
-        assert_eq!(says(&[(Status::Done, true)]).as_deref(), Some("1 finished"));
+        assert_eq!(
+            says(&[(MemberStatus::Done, true)]).as_deref(),
+            Some("1 finished")
+        );
         assert_eq!(
             says(&[
-                (Status::Done, true),
-                (Status::NeedsYou, false),
-                (Status::NeedsYou, false)
+                (MemberStatus::Done, true),
+                (MemberStatus::NeedsYou, false),
+                (MemberStatus::NeedsYou, false)
             ])
             .as_deref(),
             Some("2 need you")
         );
         assert_eq!(
             says(&[
-                (Status::NeedsYou, false),
-                (Status::Failed, false),
-                (Status::Done, true)
+                (MemberStatus::NeedsYou, false),
+                (MemberStatus::Failed, false),
+                (MemberStatus::Done, true)
             ])
             .as_deref(),
             Some("1 failed")
@@ -7254,12 +7264,13 @@ mod tests {
             name: "Farm".into(),
         };
         let start = async |attention, cx: &mut gpui::TestAppContext| {
+            use crate::tabs::setup::{Conflicts, DispatchOutcome, StartMode};
             let started = cx.update(|cx| {
                 super::super::start_saved_setup(
                     setup,
                     &saved,
-                    super::super::SetupStart::Fresh,
-                    super::super::SetupConflicts::Ask,
+                    StartMode::Fresh,
+                    Conflicts::Ask,
                     attention,
                     cx,
                 )
@@ -7267,7 +7278,7 @@ mod tests {
             let Ok(started) = started else {
                 panic!("the setup should start");
             };
-            assert!(started.await);
+            assert_eq!(started.await, DispatchOutcome::Reached);
             let window = cx.update(|cx| home_window(&home, cx)).unwrap();
             let layout = window.read_with(cx, |client, _| client.layout).unwrap();
             (window, layout)

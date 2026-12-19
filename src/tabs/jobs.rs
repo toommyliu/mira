@@ -36,9 +36,19 @@ enum Origin {
 
 #[derive(Debug, Clone, PartialEq)]
 enum Inputs {
-    Listed(Option<Values>),
+    Listed(Option<Arc<Values>>),
     Saved,
-    Given(Supplied),
+    Given(Arc<Values>),
+    StoreUnreadable,
+}
+
+impl From<Supplied> for Inputs {
+    fn from(inputs: Supplied) -> Self {
+        match inputs {
+            Supplied::Values(values) => Self::Given(Arc::new(values)),
+            Supplied::StoreUnreadable => Self::StoreUnreadable,
+        }
+    }
 }
 
 impl Job {
@@ -53,7 +63,7 @@ impl Job {
         }
     }
 
-    fn added(script: PathBuf, values: Values) -> Self {
+    fn added(script: PathBuf, values: Arc<Values>) -> Self {
         Self::new(script, Inputs::Listed(Some(values)))
     }
 
@@ -70,9 +80,9 @@ impl Job {
         }
     }
 
-    fn values(&self) -> Option<&Values> {
+    fn values(&self) -> Option<&Arc<Values>> {
         match &self.inputs {
-            Inputs::Listed(Some(values)) | Inputs::Given(Supplied::Values(values)) => Some(values),
+            Inputs::Listed(Some(values)) | Inputs::Given(values) => Some(values),
             _ => None,
         }
     }
@@ -105,16 +115,17 @@ impl Job {
 
     fn supplied(&self) -> Option<Supplied> {
         match &self.inputs {
-            Inputs::Listed(values) => values.clone().map(Supplied::Values),
-            Inputs::Saved => None,
-            Inputs::Given(inputs) => Some(inputs.clone()),
+            Inputs::StoreUnreadable => Some(Supplied::StoreUnreadable),
+            _ => self
+                .values()
+                .map(|values| Supplied::Values((**values).clone())),
         }
     }
 
     fn row(&self, state: State) -> Entry {
         let values = match &self.inputs {
-            Inputs::Listed(values) => values.clone(),
-            Inputs::Saved | Inputs::Given(_) => None,
+            Inputs::Listed(values) => values.as_deref().cloned(),
+            _ => None,
         };
         Entry {
             id: self.id,
@@ -129,7 +140,7 @@ impl Job {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct JobRequest {
     pub(crate) script: PathBuf,
-    pub(crate) values: Values,
+    pub(crate) values: Arc<Values>,
     pub(crate) replace: bool,
     pub(crate) claim: Option<Rc<JobClaim>>,
 }
@@ -214,7 +225,7 @@ impl Queue {
     }
 
     pub(crate) fn add(&mut self, script: PathBuf, values: Values) -> EntryId {
-        self.insert(self.waiting.len(), Job::added(script, values))
+        self.insert(self.waiting.len(), Job::added(script, Arc::new(values)))
     }
 
     fn insert(&mut self, at: usize, job: Job) -> EntryId {
@@ -244,7 +255,7 @@ impl Queue {
         if let Some(job) = self.waiting.iter_mut().find(|job| job.id == id)
             && !job.claims.iter().any(|c| c.wanted())
         {
-            job.inputs = Inputs::Listed(values);
+            job.inputs = Inputs::Listed(values.map(Arc::new));
         }
     }
 
@@ -564,8 +575,8 @@ pub(crate) struct ScriptSummary {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ScriptStatus {
-    pub(crate) input_hash: Option<u64>,
     pub(crate) shown: Option<ScriptSummary>,
+    pub(crate) effective_inputs: Option<Arc<Values>>,
     pub(crate) left: Option<ScriptSummary>,
     pub(crate) watched: Option<Instant>,
     pub(crate) waiting: usize,
@@ -582,18 +593,11 @@ pub(crate) struct ScriptStatus {
     pub(crate) can_stop_queue: bool,
 }
 
-pub(crate) fn input_hash(values: &Values) -> u64 {
-    use std::hash::{DefaultHasher, Hash, Hasher};
-    let mut hash = DefaultHasher::new();
-    values.hash(&mut hash);
-    hash.finish()
-}
-
 impl Default for ScriptStatus {
     fn default() -> Self {
         Self {
-            input_hash: None,
             shown: None,
+            effective_inputs: None,
             left: None,
             watched: None,
             waiting: 0,
@@ -1011,16 +1015,16 @@ impl<R> Jobs<R> {
         };
         let can_stop = (busy && !halted) || next.is_some();
         ScriptStatus {
-            input_hash: match &self.current {
+            shown: queued.or(current),
+            effective_inputs: match &self.current {
                 Some(JobState::Held { character, .. })
                     if Some(character) != self.owner.as_ref() =>
                 {
                     None
                 }
-                Some(current) if keeps => current.job().and_then(Job::values).map(input_hash),
+                Some(current) if keeps => current.job().and_then(Job::values).cloned(),
                 _ => None,
             },
-            shown: queued.or(current),
             left,
             watched,
             waiting: self.queue.waiting.len(),
@@ -1087,13 +1091,14 @@ impl<R> Jobs<R> {
         let who = self.online_as(tab);
         match self.current.take() {
             Some(JobState::Ended(Ending { mut job, .. })) if again => {
-                let inputs = job.supplied().map_or(Inputs::Saved, Inputs::Given);
+                if let Inputs::Listed(values) = &job.inputs {
+                    job.inputs = values.clone().map_or(Inputs::Saved, Inputs::Given);
+                }
                 if job.unclaimed() {
                     job.origin = Origin::Tab;
                 }
                 let job = Job {
                     id: EntryId::next(),
-                    inputs,
                     ..job
                 };
                 self.start(job, who, None, tab, effects);
@@ -1141,7 +1146,7 @@ impl<R> Jobs<R> {
                 self.start_checked(job, character, launch.inputs, tab, effects);
             }
             None | Some(JobState::Loaded { .. } | JobState::Ended(_)) => {
-                let job = Job::new(launch.entry, Inputs::Given(launch.inputs));
+                let job = Job::new(launch.entry, launch.inputs.into());
                 self.start(job, self.online_as(tab), None, tab, effects);
             }
             current => self.current = current,
@@ -1227,7 +1232,7 @@ impl<R> Jobs<R> {
         tab: &Tab,
         effects: &mut Vec<Effect>,
     ) {
-        job.inputs = Inputs::Given(inputs);
+        job.inputs = inputs.into();
         if self.queue.playing && (character.is_none() || character == self.owner) {
             self.queue
                 .waiting

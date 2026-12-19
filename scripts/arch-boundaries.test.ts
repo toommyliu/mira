@@ -4,7 +4,6 @@ import { test } from "node:test";
 
 const PROD = [
   "remote -> ruffle_view",
-  "remote -> schedules",
   "ruffle_view -> remote",
   "ruffle_view -> schedules",
   "ruffle_view -> shortcuts",
@@ -272,6 +271,7 @@ function analyze(files: Record<string, string>) {
       if (
         (to === "windows" && from !== "app") ||
         (to === "app" && from !== "main") ||
+        (from === "tabs" && ["ruffle_view", "remote", "schedules"].includes(to)) ||
         ((to === "gpui" || to === "mira_ui") && prod && HEADLESS.has(from))
       ) {
         violations.push(file + " imports " + to);
@@ -454,6 +454,19 @@ test("only main imports app and only app imports windows, including inline modul
     "a.rs": "#[cfg(test)] mod tests { use crate::{app, windows::Thing}; }",
   });
   assert.deepEqual(result.violations, ["a.rs imports app", "a.rs imports windows"]);
+});
+
+test("tabs stays independent of views, remote and schedules, including tests", () => {
+  const result = analyze({
+    "main.rs": "mod tabs; mod ruffle_view; mod remote; mod schedules;",
+    "tabs/mod.rs": "use crate::ruffle_view::Client; #[cfg(test)] mod tests;",
+    "tabs/tests.rs": "use crate::{remote, schedules::Scheduler};",
+  });
+  assert.deepEqual(result.violations, [
+    "tabs/mod.rs imports ruffle_view",
+    "tabs/tests.rs imports remote",
+    "tabs/tests.rs imports schedules",
+  ]);
 });
 
 test("headless production code cannot use gpui or mira_ui", () => {

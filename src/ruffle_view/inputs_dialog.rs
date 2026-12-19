@@ -11,10 +11,13 @@ use mira_ui::{
     primitives::{Button, Dialog, button::Variant},
 };
 
-use super::inputs_form::{self, InputsForm, Read, Submitted, reveal_item};
+use super::inputs_form::{self, InputsForm, Submitted, reveal_item};
 use crate::{
     script_inputs::{self, Declared, Supplied, Values},
-    tabs::script_catalog,
+    tabs::{
+        inspector::{self, InputRead},
+        script_catalog,
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -30,7 +33,7 @@ pub(super) enum Preflight {
     Ask,
 }
 
-pub(super) fn preflight(read: &Read, saved: &Supplied) -> Preflight {
+pub(super) fn preflight(read: &InputRead, saved: &Supplied) -> Preflight {
     let Ok(Declared {
         inputs: Ok(Some(definition)),
         ..
@@ -68,7 +71,7 @@ pub(super) struct InputsDialog {
 impl InputsDialog {
     pub(super) fn new(
         script: PathBuf,
-        (read, unread): inputs_form::Inspected,
+        (read, unread): inspector::Inspected,
         purpose: Purpose,
         running: bool,
         cx: &mut Context<Self>,
@@ -332,7 +335,7 @@ mod tests {
         folder
     }
 
-    fn read(script: &Path) -> Read {
+    fn read(script: &Path) -> InputRead {
         let text = fs::read_to_string(script).unwrap();
         Ok(script_inputs::extract(&file_name(script), script, &text).unwrap())
     }
@@ -448,7 +451,7 @@ mod tests {
             preflight(&read(&script), &Supplied::StoreUnreadable),
             Preflight::Start
         );
-        let broken: Read = Err(inputs_form::InputError::Script(
+        let broken: InputRead = Err(inspector::InputError::Script(
             "This script has a syntax error",
             "hunt.ts:1:1".into(),
         ));
@@ -889,7 +892,7 @@ mod tests {
     }
 
     fn shown(
-        inspected: inputs_form::Inspected,
+        inspected: inspector::Inspected,
         script: PathBuf,
         purpose: Purpose,
         running: bool,
@@ -1080,7 +1083,7 @@ mod tests {
         ] {
             mira_ui::snapshot(name, gpui::size(px(920.0), px(566.0)), |window, cx| {
                 script_inputs::init(folder.join("inputs.json"), cx);
-                let inspected = inputs_form::skua_read(Ok(options.clone()));
+                let inspected = inspector::skua_read(Ok(options.clone()));
                 cx.new(|cx| {
                     shown(
                         inspected,

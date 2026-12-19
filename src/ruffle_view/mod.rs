@@ -59,6 +59,7 @@ use crate::{
     },
     tabs::{
         jobs::{Queue, RunEvent},
+        presence::PresenceChanged,
         script_log::ScriptLog,
     },
 };
@@ -83,9 +84,6 @@ use mira_ui::{
 use native::NativeView;
 use ruffle_core::backend::ui::MouseCursor;
 
-pub(crate) use account::{Changed, Identified, Login, ScriptState, Summary, Updated};
-#[cfg(test)]
-pub(crate) use account::{Character, Place};
 pub(crate) use client::{
     Client, CloseSession, OpenClient, SessionsChanged, Tab, ToggleGrid, ToggleSidebar, bar_title,
     bind_keys, clients, drag_area, init as init_client, log_in, open_initial_window,
@@ -95,23 +93,17 @@ pub(crate) use game_bar::{
     GameOption, OpenBank, OpenJump, ToggleAutoAttack, ToggleInterfaceRendering,
     ToggleMinimalRendering, ToggleOption, ToggleOptionsMenu, ToggleScript,
 };
-pub(crate) use inputs_form::{
-    InputError, Read as InputRead, read_for_start as read_inputs_for_start,
-};
 #[cfg(test)]
 use manager::setup_at_work;
 #[cfg(test)]
 pub(crate) use manager::start_saved_setup;
 pub(crate) use manager::{
-    ConflictingJobs, Conflicts as SetupConflicts, Manager, OpenManager, Reached, Runs as SetupRuns,
-    Start as SetupStart, Unstartable, begin_saved_setup, join_saved_setup, open as open_manager,
-    open_manager_entity, prepare_with_inputs, saved_setups, setup_activity, setup_done,
+    Manager, OpenManager, SETUP_WINDOWS, open as open_manager, open_manager_entity, saved_setups,
     setup_script_label, stop_accounts, stop_saved_setup,
 };
 pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,
 };
-pub(crate) use script::{Unready, ready_to_run};
 pub(crate) use scripts::LoadScript;
 pub(crate) use shown_tab::Target;
 pub(crate) use tools::{OpenTool, Tool, init as init_tools};
@@ -454,7 +446,7 @@ impl RuffleView {
                                     match report {
                                         auto_relogin::Report::Phase(phase) => {
                                             this.auto_relogin = phase;
-                                            cx.emit(Updated);
+                                            cx.emit(PresenceChanged);
                                         }
                                         auto_relogin::Report::Servers(servers) => {
                                             this.servers = servers
@@ -491,7 +483,7 @@ impl RuffleView {
                             if this
                                 .update(cx, |this: &mut Self, cx| {
                                     let identity = this.bar.located(arrival);
-                                    cx.emit(Updated);
+                                    cx.emit(PresenceChanged);
                                     if this.identified(identity, cx) {
                                         this.changed(cx);
                                     } else {
@@ -1507,12 +1499,12 @@ mod tests {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let theme = cx.theme().clone();
             let running = Glance {
-                status: account_card::Status::Running,
+                status: crate::tabs::presence::MemberStatus::Running,
                 activity: Some("18/50 Bone Dust".into()),
                 ..Glance::quiet("Running")
             };
             let waiting = Glance {
-                status: account_card::Status::NeedsYou,
+                status: crate::tabs::presence::MemberStatus::NeedsYou,
                 ..Glance::quiet("Needs input")
             };
             let tiles = [
