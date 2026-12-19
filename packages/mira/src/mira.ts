@@ -13,14 +13,19 @@ import { inputs } from "./inputs.ts";
 import { publishStatus } from "./native.ts";
 import { background, exited, exiting, failed, stopping } from "./run.ts";
 import { ask, call } from "./call.ts";
+import type { WireArgs } from "./wire.generated.ts";
 
 export type { AbortEvent, AbortListener, AbortSignal } from "./abort.ts";
 
 declare const console: { readonly warn: (message: string) => void };
 
+type DomainArgs<D extends string> = D extends keyof WireArgs
+  ? WireArgs[D]
+  : [op: string, args?: object];
+
 const callDomain =
-  (domain: string) =>
-  <A>(op: string, args?: object): Effect.Effect<A> =>
+  <D extends string>(domain: D): (<A>(...request: DomainArgs<D>) => Effect.Effect<A>) =>
+  <A>(op: string, args?: object) =>
     call<A>({ domain, op, ...args });
 
 const army = callDomain("army");
@@ -529,7 +534,9 @@ export const Combat = {
   },
 };
 
-const itemAmount = (item: ItemAmount, quantity?: number) => {
+type ContainsArgs = Extract<WireArgs["inventory"], ["contains", object]>[1];
+
+const itemAmount = (item: ItemAmount, quantity?: number): ContainsArgs => {
   if (typeof item === "string") return { query: item, quantity };
   return {
     query: "itemId" in item ? { itemId: item.itemId } : item.name,
@@ -707,7 +714,7 @@ export const Inventory = {
   getUsedSlots: (pool: InventoryPool = "bag") => inventory<number>("usedSlots", { pool }),
   getAvailableSlots: (pool: InventoryPool = "bag") => inventory<number>("availableSlots", { pool }),
   equip: (query: ItemQuery, options: EquipOptions = {}) =>
-    inventory<boolean>("equip", { query, ...options }),
+    inventory<boolean>("equip", { query, wear: options.wear }),
   /**
    * Equips the highest-level matching item in your inventory.
    *
@@ -722,7 +729,12 @@ export const Inventory = {
    * ```
    */
   equipByEnhancement: (selector: EquipEnhancementSelector, options: EquipOptions = {}) =>
-    inventory<boolean>("equipByEnhancement", { ...selector, ...options }),
+    inventory<boolean>("equipByEnhancement", {
+      enhancement: selector.enhancement,
+      special: selector.special,
+      slot: selector.slot,
+      wear: options.wear,
+    }),
   unequip: (query: ItemQuery) => inventory<boolean>("unequip", { query }),
   wear: (query: ItemQuery) => inventory<boolean>("wear", { query }),
   use: (query: ItemQuery) => inventory<boolean>("use", { query }),
