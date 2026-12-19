@@ -201,7 +201,7 @@ pub(crate) struct PlayerLaunch {
     pub(crate) captured: packet_capture::Outbox,
     pub(crate) stats: tokio::sync::watch::Sender<Option<stats::Report>>,
     pub(crate) automation: Automation,
-    pub(crate) extras: tokio::sync::watch::Receiver<extras::Extras>,
+    pub(crate) extras: tokio::sync::watch::Receiver<crate::settings::Extras>,
     pub(crate) profiles: tokio::sync::watch::Receiver<Arc<Library>>,
     pub(crate) armies: Armies,
     pub(crate) roster: Viewer,
@@ -400,7 +400,7 @@ struct PlayerLoop<'a> {
     captured: packet_capture::Outbox,
     stats: tokio::sync::watch::Sender<Option<stats::Report>>,
     automation: Automation,
-    extras: tokio::sync::watch::Receiver<extras::Extras>,
+    extras: tokio::sync::watch::Receiver<crate::settings::Extras>,
     profiles: tokio::sync::watch::Receiver<Arc<Library>>,
     armies: Armies,
     roster: Viewer,
@@ -729,7 +729,7 @@ fn install_background_tasks(
     session: &GameSession,
     automation: &Automation,
     outputs: &async_channel::Sender<Output>,
-    extras: tokio::sync::watch::Receiver<extras::Extras>,
+    extras: tokio::sync::watch::Receiver<crate::settings::Extras>,
     captured: packet_capture::Outbox,
 ) -> (Rc<sign_in::Statuses>, Rc<game_settings::World<Bridge>>) {
     let GameSession {

@@ -5,24 +5,19 @@ import { test } from "node:test";
 const PROD = [
   "packages -> script_inputs",
   "packages -> scripting",
-  "packages -> settings",
   "packages -> updates",
-  "quit -> settings",
   "remote -> packages",
   "remote -> ruffle_view",
   "remote -> schedules",
   "remote -> script_inputs",
   "remote -> scripting",
-  "remote -> settings",
   "ruffle -> scripting",
-  "ruffle -> settings",
   "ruffle_view -> packages",
-  "ruffle_view -> quit",
+  "ruffle_view -> remote",
   "ruffle_view -> ruffle",
   "ruffle_view -> schedules",
   "ruffle_view -> script_inputs",
   "ruffle_view -> scripting",
-  "ruffle_view -> settings",
   "ruffle_view -> shortcuts",
   "ruffle_view -> updates",
   "schedules -> ruffle_view",
@@ -31,21 +26,12 @@ const PROD = [
   "script_inputs -> packages",
   "script_inputs -> scripting",
   "scripting -> packages",
-  "settings -> packages",
-  "settings -> quit",
-  "settings -> remote",
-  "settings -> ruffle",
-  "settings -> ruffle_view",
-  "settings -> shortcuts",
-  "settings -> updates",
   "shortcuts -> ruffle_view",
-  "shortcuts -> settings",
   "updates -> packages",
   "updates -> ruffle_view",
   "updates -> scripting",
-  "updates -> settings",
 ];
-const TEST_ONLY = ["ruffle_view -> remote"];
+const TEST_ONLY: string[] = [];
 const HEADLESS = new Set(["bridge", "domain", "automation", "army", "scripting", "ruffle"]);
 
 function tokenize(source: string): string[] {

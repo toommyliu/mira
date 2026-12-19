@@ -4422,7 +4422,7 @@ mod tests {
         }
         let size = gpui::size(px(WIDTH), px(HEIGHT));
         let build = |window: &mut Window, cx: &mut App| {
-            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+            crate::settings::init(temp.join("settings.json"), cx);
             crate::settings::collapse_sources(cx, |sources| *sources = Default::default());
             crate::settings::add_script_folder(temp.join("community"), cx);
             crate::settings::add_script_folder(temp.join("unplugged"), cx);
@@ -4726,7 +4726,7 @@ mod tests {
             let temp = temp.clone();
             for written in mira_ui::snapshot(name, size, move |window, cx| {
                 let temp = temp.clone();
-                crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+                crate::settings::init(temp.join("settings.json"), cx);
                 crate::script_inputs::init(temp.join("script-inputs.json"), cx);
                 crate::packages::init(
                     temp.join("packages"),
@@ -4830,7 +4830,7 @@ mod tests {
         let size = gpui::size(px(2008.0), px(540.0));
         for written in mira_ui::snapshot("scripts-options", size, move |window, cx| {
             let temp = temp.clone();
-            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+            crate::settings::init(temp.join("settings.json"), cx);
             crate::packages::init(
                 temp.join("packages"),
                 temp.join("skua"),
@@ -4931,7 +4931,7 @@ mod tests {
         }
         let size = gpui::size(px(size.0), px(size.1));
         let build = |window: &mut Window, cx: &mut App| {
-            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+            crate::settings::init(temp.join("settings.json"), cx);
             crate::packages::init(
                 temp.join("packages"),
                 temp.join("skua"),
@@ -5947,7 +5947,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
             std::env::temp_dir().join(format!("mira-headers-{:x}", u64::from_ne_bytes(random)));
         let size = gpui::size(px(MIN_WIDTH), px(height));
         let build = |_: &mut Window, cx: &mut App| {
-            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+            crate::settings::init(temp.join("settings.json"), cx);
             cx.new(|cx| Headers {
                 client: Client::empty_for_tests(&temp, cx),
                 shown: ShownTab::fake("Alt 1", crate::automation::settings::Automation::default()),
@@ -6187,7 +6187,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
             }
             let size = gpui::size(px(width), px(height));
             for written in mira_ui::snapshot(name, size, |window, cx| {
-                crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+                crate::settings::init(temp.join("settings.json"), cx);
                 crate::packages::init(
                     temp.join("packages"),
                     temp.join("skua"),
@@ -6263,7 +6263,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
         );
         cx.update(mira_ui::init);
         let (scripts, cx) = cx.add_window_view(|window, cx| {
-            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+            crate::settings::init(temp.join("settings.json"), cx);
             crate::packages::init(
                 temp.join("packages"),
                 temp.join("skua"),
@@ -6393,7 +6393,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
         symlink(temp.join("first.ts"), &hunt).unwrap();
         cx.update(mira_ui::init);
         let (scripts, cx) = cx.add_window_view(|window, cx| {
-            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+            crate::settings::init(temp.join("settings.json"), cx);
             crate::packages::init(
                 temp.join("packages"),
                 temp.join("skua"),
@@ -6466,7 +6466,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
         write("scripts/hunt.ts", "");
         cx.update(mira_ui::init);
         let (scripts, cx) = cx.add_window_view(|window, cx| {
-            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+            crate::settings::init(temp.join("settings.json"), cx);
             crate::packages::init(
                 temp.join("packages"),
                 temp.join("skua"),
@@ -6534,7 +6534,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
         }
         cx.update(mira_ui::init);
         let (scripts, cx) = cx.add_window_view(|window, cx| {
-            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+            crate::settings::init(temp.join("settings.json"), cx);
             crate::packages::init(
                 temp.join("packages"),
                 temp.join("skua"),
@@ -6602,7 +6602,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
     ) -> (Entity<ScriptsWindow>, &'a mut gpui::VisualTestContext) {
         cx.update(mira_ui::init);
         let (scripts, cx) = cx.add_window_view(|window, cx| {
-            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+            crate::settings::init(temp.join("settings.json"), cx);
             crate::packages::init(
                 temp.join("packages"),
                 temp.join("skua"),
@@ -7720,7 +7720,7 @@ fi"#,
         cx.executor().allow_parking();
         cx.update(|cx| {
             mira_ui::init(cx);
-            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+            crate::settings::init(temp.join("settings.json"), cx);
             crate::packages::init(
                 temp.join("packages"),
                 temp.join("skua"),
@@ -7968,7 +7968,7 @@ fi"#,
         write("packages/dailies/scripts/spin.ts", "");
         cx.update(mira_ui::init);
         let (scripts, cx) = cx.add_window_view(|window, cx| {
-            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+            crate::settings::init(temp.join("settings.json"), cx);
             crate::packages::init(
                 temp.join("packages"),
                 temp.join("skua"),
@@ -8066,7 +8066,7 @@ fi"#,
         .unwrap();
         cx.update(mira_ui::init);
         let (scripts, cx) = cx.add_window_view(|window, cx| {
-            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+            crate::settings::init(temp.join("settings.json"), cx);
             crate::packages::init(
                 temp.join("packages"),
                 temp.join("skua"),
@@ -8153,7 +8153,7 @@ fi"#,
         fs::write(temp.join("inputs.json"), "{").unwrap();
         cx.update(mira_ui::init);
         let (scripts, cx) = cx.add_window_view(|window, cx| {
-            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+            crate::settings::init(temp.join("settings.json"), cx);
             crate::packages::init(
                 temp.join("packages"),
                 temp.join("skua"),
@@ -8285,7 +8285,7 @@ fi"#,
         .unwrap();
         cx.update(mira_ui::init);
         let (scripts, cx) = cx.add_window_view(|window, cx| {
-            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+            crate::settings::init(temp.join("settings.json"), cx);
             crate::packages::init(
                 temp.join("packages"),
                 temp.join("skua"),
@@ -8396,7 +8396,7 @@ fi"#,
         fs::write(&script, include_str!("../../examples/inputs.ts")).unwrap();
         cx.update(mira_ui::init);
         let (scripts, cx) = cx.add_window_view(|window, cx| {
-            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+            crate::settings::init(temp.join("settings.json"), cx);
             crate::packages::init(
                 temp.join("packages"),
                 temp.join("skua"),
@@ -8460,7 +8460,7 @@ fi"#,
         let missing = temp.join("a folder whose name is far wider than the sidebar row");
         cx.update(mira_ui::init);
         let (scripts, cx) = cx.add_window_view(|window, cx| {
-            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+            crate::settings::init(temp.join("settings.json"), cx);
             crate::settings::add_script_folder(missing.clone(), cx);
             crate::packages::init(
                 temp.join("packages"),
@@ -8508,7 +8508,7 @@ fi"#,
         }
         cx.update(mira_ui::init);
         let (scripts, cx) = cx.add_window_view(|window, cx| {
-            crate::settings::init(temp.join("settings.json"), |_| {}, cx);
+            crate::settings::init(temp.join("settings.json"), cx);
             for folder in &folders {
                 crate::settings::add_script_folder(folder.clone(), cx);
             }

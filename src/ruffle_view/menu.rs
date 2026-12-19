@@ -11,8 +11,9 @@ use objc2_foundation::{NSPoint, NSRunLoop, NSString};
 
 use crate::ruffle::{
     context_menu::{ContextMenu, MenuSelection},
-    extras::{Extra, Extras, Group},
+    extras::{Extra, Group},
 };
+use crate::settings::Extras;
 
 define_class!(
     #[unsafe(super(NSObject))]

@@ -76,11 +76,11 @@ fn main() -> anyhow::Result<()> {
                     ruffle_view::bind_keys(cx);
                 });
                 let launch = move |cx: &mut gpui::App| {
-                    settings::bind_actions(cx);
+                    ruffle_view::settings::bind_actions(cx);
                     updates::init(cx);
                     ruffle_view::bind_profile_keys(cx);
                     shortcuts::apply(cx);
-                    cx.on_keyboard_layout_change(settings_changed).detach();
+                    cx.on_keyboard_layout_change(keyboard_layout_changed).detach();
                     accounts::account_settings::init(data.join("characters"), cx);
                     combat_profiles::init(data.join("combat-profiles.json"), cx);
                     packages::init(
@@ -154,7 +154,23 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn settings_changed(cx: &mut gpui::App) {
+fn settings_changed(impact: settings::ChangeImpact, cx: &mut gpui::App) {
+    if impact.shortcuts {
+        shortcuts::apply(cx);
+    }
+    if impact.menus {
+        app_menu::set_menus(cx);
+    }
+    if impact.clients {
+        ruffle_view::refresh_clients(cx);
+    }
+    if impact.settings_window {
+        ruffle_view::settings::notify(cx);
+    }
+}
+
+fn keyboard_layout_changed(cx: &mut gpui::App) {
     shortcuts::apply(cx);
     app_menu::set_menus(cx);
+    cx.refresh_windows();
 }

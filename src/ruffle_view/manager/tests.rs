@@ -392,7 +392,7 @@ fn shoot_with(
         name,
         window_size,
         |window, cx| {
-            crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+            crate::settings::init(dir.join("settings.json"), cx);
             crate::script_inputs::init(dir.join("script-inputs.json"), cx);
             init_schedules(&dir, fixed_now, cx);
             let now = Instant::now();
@@ -899,7 +899,7 @@ fn snapshot_every_card_state() {
     )
     .unwrap();
     for written in mira_ui::snapshot("manager-states", size(px(1000.0), px(1160.0)), |_, cx| {
-        crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+        crate::settings::init(dir.join("settings.json"), cx);
         init_schedules(&dir, fixed_now, cx);
         let presences = states
             .iter()
@@ -939,7 +939,7 @@ fn open_manager<'a>(
     let path = write_accounts(&dir, &dir);
     cx.update(|cx| {
         mira_ui::init(cx);
-        crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+        crate::settings::init(dir.join("settings.json"), cx);
         crate::script_inputs::init(dir.join("script-inputs.json"), cx);
         let executor = cx.background_executor().clone();
         let since = executor.now();
@@ -1009,7 +1009,7 @@ fn reopening_mira_opens_the_configured_window_only_when_all_windows_are_closed()
     std::fs::write(&settings, r#"{"start":"manager"}"#).unwrap();
     let client = cx.update(|cx| {
         mira_ui::init(cx);
-        crate::settings::init(settings, |_| {}, cx);
+        crate::settings::init(settings, cx);
         init_schedules(&dir, fixed_now, cx);
         client::init(
             dir.clone(),
@@ -2924,7 +2924,7 @@ fn open_with_schedules(
     let opened: chrono::DateTime<chrono::Utc> = "2026-12-10T05:03:00Z".parse().unwrap();
     cx.update(|cx| {
         mira_ui::init(cx);
-        crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+        crate::settings::init(dir.join("settings.json"), cx);
         crate::script_inputs::init(dir.join("script-inputs.json"), cx);
         client::init(
             dir.clone(),
@@ -3729,7 +3729,7 @@ fn snapshot_accounts_that_fail_to_load() {
         "manager-accounts-invalid",
         size(px(720.0), px(420.0)),
         |_, cx| {
-            crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+            crate::settings::init(dir.join("settings.json"), cx);
             crate::script_inputs::init(dir.join("script-inputs.json"), cx);
             init_schedules(&dir, fixed_now, cx);
             cx.new(|cx| Manager::new(path.clone(), HeaderValue::from_static("test"), cx))
@@ -3748,7 +3748,7 @@ fn trying_again_loads_accounts_once_the_file_is_fixed(cx: &mut gpui::TestAppCont
     std::fs::write(&path, r#"{ "accounts": [], "setups": [], }"#).unwrap();
     cx.update(|cx| {
         mira_ui::init(cx);
-        crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+        crate::settings::init(dir.join("settings.json"), cx);
         init_schedules(&dir, fixed_now, cx);
     });
     let (manager, cx) = cx.add_window_view(|window, cx| {
@@ -3949,7 +3949,7 @@ fn snapshot_stress() {
     for (name, (w, h), view, act) in cases {
         let view = view.map(str::to_owned);
         for written in mira_ui::snapshot(name, size(px(w), px(h)), |window, cx| {
-            crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+            crate::settings::init(dir.join("settings.json"), cx);
             crate::script_inputs::init(dir.join("script-inputs.json"), cx);
             init_schedules(&dir, fixed_now, cx);
             let presences = states
@@ -4638,7 +4638,7 @@ fn accounts_whose_setup_ids_cannot_be_saved_still_load_and_start_but_take_no_sch
     let before = std::fs::read(&path).unwrap();
     cx.update(|cx| {
         mira_ui::init(cx);
-        crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+        crate::settings::init(dir.join("settings.json"), cx);
         crate::script_inputs::init(dir.join("script-inputs.json"), cx);
         crate::schedules::init(dir.join("schedules.json"), path.clone(), fixed_now, cx);
         client::init(

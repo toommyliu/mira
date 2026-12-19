@@ -1,7 +1,7 @@
-use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use crate::bridge::{self, Event, Loader, Subscription};
+use crate::settings::Extras;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Extra {
@@ -90,19 +90,6 @@ impl Extra {
             }
         }
     }
-}
-
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(default, rename_all = "camelCase")]
-pub(crate) struct Extras {
-    copy_menus: bool,
-    chat_recall: bool,
-    bank_search: bool,
-    percentages: bool,
-    hide_music_button: bool,
-    damage_text: bool,
-    aura_text: bool,
-    timers: bool,
 }
 
 impl Extras {
