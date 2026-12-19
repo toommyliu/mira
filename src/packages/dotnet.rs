@@ -14,7 +14,7 @@ use serde::Deserialize;
 use sha2::{Digest as _, Sha512};
 use tokio::sync::watch;
 
-use crate::packages::github::Account;
+use crate::{packages::github::Account, worker::AppIoRuntime};
 
 #[derive(Clone, Deserialize)]
 pub(crate) struct Pin {
@@ -43,9 +43,14 @@ pub(crate) const REPAIR: &str =
     "Reinstall Mira. If you built Mira from source, run scripts/build-skua.";
 static RUNTIME: OnceLock<Arc<DotnetProgress>> = OnceLock::new();
 
-pub(crate) fn init(resources: &Path, root: PathBuf, github: Account) -> Arc<DotnetProgress> {
+pub(crate) fn init(
+    resources: &Path,
+    root: PathBuf,
+    github: Account,
+    io: Arc<AppIoRuntime>,
+) -> Arc<DotnetProgress> {
     RUNTIME
-        .get_or_init(|| DotnetProgress::new(resources.join("skua"), root, github))
+        .get_or_init(|| DotnetProgress::new(resources.join("skua"), root, github, io))
         .clone()
 }
 
@@ -109,6 +114,7 @@ pub(crate) enum RuntimeState {
 type Attempt = watch::Receiver<Option<Result<File, String>>>;
 
 pub(crate) struct DotnetProgress {
+    io: Arc<AppIoRuntime>,
     pub(crate) bundle: PathBuf,
     root: PathBuf,
     pub(crate) executable: PathBuf,
@@ -120,7 +126,7 @@ pub(crate) struct DotnetProgress {
 }
 
 impl DotnetProgress {
-    fn new(bundle: PathBuf, root: PathBuf, github: Account) -> Arc<Self> {
+    fn new(bundle: PathBuf, root: PathBuf, github: Account, io: Arc<AppIoRuntime>) -> Arc<Self> {
         let local = if cfg!(debug_assertions) {
             Some(
                 Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -130,7 +136,7 @@ impl DotnetProgress {
         } else {
             option_env!("MIRA_LOCAL_SKUA_RUNTIME").map(PathBuf::from)
         };
-        Self::from_source(bundle, root, PIN.clone(), github, local)
+        Self::from_source(bundle, root, PIN.clone(), github, local, io)
     }
 
     fn from_source(
@@ -139,8 +145,10 @@ impl DotnetProgress {
         pin: Pin,
         github: Account,
         local: Option<PathBuf>,
+        io: Arc<AppIoRuntime>,
     ) -> Arc<Self> {
         Arc::new(Self {
+            io,
             bundle,
             executable: root.join(pin.version.to_string()).join("dotnet"),
             root,
@@ -222,9 +230,7 @@ impl DotnetProgress {
     }
 
     fn provision(&self) -> Result<File> {
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .enable_all()
-            .build()?;
+        let runtime = self.io.handle()?;
         let lease = runtime.block_on(install(
             &self.root,
             &self.pin,
@@ -276,8 +282,9 @@ impl DotnetProgress {
             }
             _ => {}
         }
-        let runtime = tokio::runtime::Builder::new_current_thread()
-            .build()
+        let runtime = self
+            .io
+            .handle()
             .map_err(|error| DotnetError::Runner(error.to_string()))?;
         runtime.block_on(async {
             tokio::select! {
@@ -623,6 +630,7 @@ mod tests {
                 pin(&data),
                 Account::against(api.url(), token.clone()),
                 None,
+                Arc::default(),
             );
             runtime.ensure(false).await.unwrap();
             let requests = api.requests();
@@ -651,6 +659,7 @@ mod tests {
             pin(&data),
             Account::against(api.url(), token.clone()),
             None,
+            Arc::default(),
         );
         for size in [data.len(), data.len() + 1] {
             release_asset(&api, RELEASE, &PIN.version, Reply::bytes(vec![0; size]));
@@ -695,6 +704,7 @@ mod tests {
             current,
             github,
             Some(local),
+            Arc::default(),
         );
         let prefetch = || runtime.prefetch(app.path(), &release);
         prefetch().await.unwrap();
@@ -721,8 +731,14 @@ mod tests {
         let github = Account::against(api.url(), token.clone());
         let data = archive(&PIN.version);
         let pin = pin(&data);
-        let runtime =
-            DotnetProgress::from_source(PathBuf::new(), root.path().to_owned(), pin, github, None);
+        let runtime = DotnetProgress::from_source(
+            PathBuf::new(),
+            root.path().to_owned(),
+            pin,
+            github,
+            None,
+            Arc::default(),
+        );
         let start = || runtime.ensure(false);
         api.route(&public_path(), Reply::status(503));
         let (first, second) = tokio::join!(start(), start());
@@ -788,6 +804,7 @@ mod tests {
             pin(&data),
             Account::against(api.url(), PathBuf::new()),
             None,
+            Arc::default(),
         );
         api.route(&public_path(), Reply::bytes(data));
         let mut state = runtime.progress.subscribe();
@@ -824,6 +841,7 @@ mod tests {
             pin(&data),
             github,
             None,
+            Arc::default(),
         );
         let mut state = runtime.progress.subscribe();
         let stop = Arc::new(tokio::sync::Notify::new());
@@ -893,6 +911,7 @@ mod tests {
             bundle.path().to_owned(),
             root.path().to_owned(),
             Account::default(),
+            Arc::default(),
         );
         let stale = root.path().join("9.0.1");
         fs::create_dir(&stale).unwrap();

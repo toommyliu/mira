@@ -5,20 +5,20 @@ use gpui::{App, AppContext as _, AsyncApp, Entity, Global, Task};
 use super::{Choice, Counts, State, close, open};
 use crate::{
     ruffle_view,
-    script_inputs::{self, Problem, ScriptInputStore},
+    script_inputs::{Problem, ScriptInputStore},
 };
 
 const SHOW_AFTER: Duration = Duration::from_millis(300);
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(33);
 
-struct Starting(Option<Entity<State>>);
+struct MigrationState(Option<Entity<State>>);
 
-impl Global for Starting {}
+impl Global for MigrationState {}
 
 pub(crate) fn reopen(cx: &mut App) {
-    match cx.try_global::<Starting>() {
-        Some(Starting(Some(state))) => open(&state.clone(), cx).detach(),
-        Some(Starting(None)) => {}
+    match cx.try_global::<MigrationState>() {
+        Some(MigrationState(Some(state))) => open(&state.clone(), cx).detach(),
+        Some(MigrationState(None)) => {}
         None => ruffle_view::open_launch_window(cx).detach(),
     }
 }
@@ -26,23 +26,22 @@ pub(crate) fn reopen(cx: &mut App) {
 pub(crate) fn start(
     legacy: PathBuf,
     folder: PathBuf,
-    launch: impl FnOnce(&mut App) -> Task<bool> + 'static,
+    launch: impl FnOnce(ScriptInputStore, &mut App) -> Task<bool> + 'static,
     cx: &mut App,
 ) {
-    cx.set_global(Starting(None));
+    cx.set_global(MigrationState(None));
     let task = cx.spawn(async move |cx| {
         let store = open_inputs(legacy, folder, None, cx).await;
         let launched = cx.update(|cx| {
             if store.open_error().is_none() {
-                cx.global_mut::<Starting>().0 = None;
+                cx.global_mut::<MigrationState>().0 = None;
                 close(cx);
             }
-            script_inputs::install(store, cx);
-            launch(cx)
+            launch(store, cx)
         });
         let opened = launched.await;
         cx.update(|cx| {
-            let Starting(progress) = cx.remove_global::<Starting>();
+            let MigrationState(progress) = cx.remove_global::<MigrationState>();
             if !opened {
                 cx.quit();
             } else if let Some(problem) = cx.global::<ScriptInputStore>().open_error() {
@@ -115,7 +114,7 @@ impl Step {
                         state.write(cx, next);
                     } else {
                         let shown = cx.new(|_| next);
-                        cx.global_mut::<Starting>().0 = Some(shown.clone());
+                        cx.global_mut::<MigrationState>().0 = Some(shown.clone());
                         open(&shown, cx).detach();
                         cx.activate(true);
                         state = Some(shown);
@@ -196,7 +195,12 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::migrations::MigrationWindow;
+    use crate::{migrations::MigrationWindow, script_inputs};
+
+    fn launch(inputs: ScriptInputStore, cx: &mut App) -> Task<bool> {
+        script_inputs::install(inputs, cx);
+        Task::ready(true)
+    }
 
     #[test]
     fn fresh_fast_and_already_imported_launches_skip_progress() {
@@ -209,12 +213,7 @@ mod tests {
                 mira_ui::init(cx);
                 cx.on_window_closed(|_, _| panic!("unexpected startup window"))
                     .detach();
-                start(
-                    legacy.clone(),
-                    dir.path().join("inputs"),
-                    |_| Task::ready(true),
-                    cx,
-                );
+                start(legacy.clone(), dir.path().join("inputs"), launch, cx);
             });
             cx.run_until_parked();
             cx.executor().advance_clock(Duration::from_secs(1));
@@ -240,7 +239,7 @@ mod tests {
             start(
                 dir.path().join("script-inputs.json"),
                 dir.path().join("inputs"),
-                |_| panic!("launched after shutdown"),
+                |_, _| panic!("launched after shutdown"),
                 cx,
             );
         });
@@ -255,7 +254,7 @@ mod tests {
         cx.update(|cx| {
             mira_ui::init(cx);
             ruffle_view::bind_keys(cx);
-            cx.set_global(Starting(None));
+            cx.set_global(MigrationState(None));
             let job = cx.background_spawn(async move { done.await.unwrap() });
             cx.spawn(async move |cx| {
                 INPUTS.run(job, updates, None, cx).await;
@@ -332,10 +331,10 @@ mod tests {
             start(
                 legacy.clone(),
                 dir.path().join("inputs"),
-                move |cx| {
-                    assert!(cx.global::<ScriptInputStore>().open_error().is_some());
+                move |inputs, cx| {
+                    assert!(inputs.open_error().is_some());
                     launches.set(launches.get() + 1);
-                    Task::ready(true)
+                    launch(inputs, cx)
                 },
                 cx,
             );
@@ -371,12 +370,7 @@ mod tests {
         fs::write(&legacy, "{").unwrap();
         cx.update(|cx| {
             mira_ui::init(cx);
-            start(
-                legacy.clone(),
-                dir.path().join("inputs"),
-                |_| Task::ready(true),
-                cx,
-            );
+            start(legacy.clone(), dir.path().join("inputs"), launch, cx);
         });
         cx.run_until_parked();
         let [failure] = cx.windows().try_into().unwrap();

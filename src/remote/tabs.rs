@@ -5,16 +5,13 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use gpui::{
-    App, AppContext as _, BorrowAppContext as _, Entity, Global, SharedString, Subscription, Task,
-    WeakEntity,
-};
+use gpui::{App, AppContext as _, Entity, SharedString, Subscription, Task, WeakEntity};
 use hyper::body::Bytes;
 use serde::Serialize;
 use tokio::sync::{oneshot, watch};
 
 use super::{
-    API, Remote, Request,
+    API, RemoteService, Request,
     commands::{self, Action},
     setups,
 };
@@ -40,8 +37,6 @@ pub(super) struct Watching {
     projector: Option<Projector>,
     feeds: HashMap<u64, Feed>,
 }
-
-impl Global for Watching {}
 
 impl Watching {
     pub(super) fn new(snapshots: watch::Sender<Bytes>) -> Self {
@@ -141,12 +136,19 @@ pub(super) fn handle(request: Request, cx: &mut App) {
 
 #[cfg(test)]
 pub(super) fn published(cx: &App) -> Bytes {
-    cx.global::<Watching>().snapshots.borrow().clone()
+    watching(cx).unwrap().read(cx).snapshots.borrow().clone()
+}
+
+fn watching(cx: &App) -> Option<&Entity<Watching>> {
+    Some(&cx.try_global::<RemoteService>()?.running.as_ref()?.watching)
 }
 
 fn with_watching<R>(cx: &mut App, f: impl FnOnce(&mut Watching, &mut App) -> R) -> Option<R> {
-    cx.has_global::<Watching>()
-        .then(|| cx.update_global::<Watching, _>(f))
+    Some(
+        watching(cx)?
+            .clone()
+            .update(cx, |watching, cx| f(watching, cx)),
+    )
 }
 
 fn mark(cx: &mut App) {
@@ -164,7 +166,7 @@ fn mark(cx: &mut App) {
 
 fn flush(cx: &mut App) {
     let Some(instance) = cx
-        .try_global::<Remote>()
+        .try_global::<RemoteService>()
         .map(|remote| remote.instance.clone())
     else {
         return;
@@ -226,7 +228,7 @@ impl Projector {
     fn new(cx: &mut App) -> Self {
         SetupCoordinator::refresh_finished(cx);
         let path = cx
-            .try_global::<Remote>()
+            .try_global::<RemoteService>()
             .map(|remote| remote.accounts.clone());
         let read = cx.background_spawn(async move { Accounts::open(path?).ok() });
         Self {
@@ -496,9 +498,8 @@ mod tests {
         let (reply, mut replied) = oneshot::channel();
         let mut heard = |cx: &mut gpui::TestAppContext| {
             replied.try_recv().ok()?;
-            let snapshot: serde_json::Value = cx.update(|cx| {
-                serde_json::from_slice(&cx.global::<Watching>().snapshots.borrow()).unwrap()
-            });
+            let snapshot: serde_json::Value =
+                cx.update(|cx| serde_json::from_slice(&published(cx)).unwrap());
             Some(snapshot["setups"].clone())
         };
         cx.update(|cx| handle(Request::Attach(reply), cx));

@@ -4,7 +4,7 @@ use gpui::{App, AsyncApp, SharedString};
 use serde::{Deserialize, Serialize};
 use tokio::sync::oneshot;
 
-use super::{Remote, devices::DeviceId, now};
+use super::{RemoteService, devices::DeviceId, now};
 use crate::{
     accounts::{
         Accounts,
@@ -71,7 +71,7 @@ pub(super) type Reply = oneshot::Sender<Result<(), Refusal>>;
 
 pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
     let Some(accounts) = cx
-        .try_global::<Remote>()
+        .try_global::<RemoteService>()
         .map(|remote| remote.accounts.clone())
         .filter(|_| !reply.is_closed())
     else {
@@ -138,7 +138,7 @@ fn revision(setup: SetupId, cx: &App) -> Option<String> {
     let version = cx
         .try_global::<SetupCoordinator>()?
         .latest_request_revision(setup)?;
-    let instance = &cx.try_global::<Remote>()?.instance;
+    let instance = &cx.try_global::<RemoteService>()?.instance;
     Some(format!("{instance}-{version}"))
 }
 

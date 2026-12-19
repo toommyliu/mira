@@ -77,17 +77,33 @@ pub(crate) fn read_for_tab(
     .right_future()
 }
 
+#[derive(Default)]
+pub(super) struct ScriptInspector {
+    stopped: tokio::sync::watch::Sender<bool>,
+}
+
+impl ScriptInspector {
+    pub(super) fn stop(&self) {
+        self.stopped.send_replace(true);
+    }
+}
+
 pub(crate) fn read_for_start(script: PathBuf, cx: &App) -> Task<InputRead> {
     if !crate::packages::is_skua_script(&script) {
         return read_static(script, cx);
     }
+    let stop = cx
+        .try_global::<TabRegistry>()
+        .map(|tabs| tabs.inspector.stopped.subscribe());
     cx.background_spawn(async move {
-        read_skua(
-            &script,
-            scripting::SkuaDiscovery::Explicit,
-            std::future::pending(),
-        )
-        .expect("nothing stops this read")
+        read_skua(&script, scripting::SkuaDiscovery::Explicit, async {
+            if let Some(mut stop) = stop {
+                let _ = stop.wait_for(|stopped| *stopped).await;
+            } else {
+                std::future::pending().await
+            }
+        })
+        .unwrap_or_else(|| skua_read(Err("The input check stopped unexpectedly.".into())))
         .0
     })
 }

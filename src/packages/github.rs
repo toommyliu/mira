@@ -186,7 +186,7 @@ pub(crate) struct Account {
 }
 
 impl Account {
-    pub(super) fn new(token_path: PathBuf) -> Self {
+    pub(crate) fn new(token_path: PathBuf) -> Self {
         Self {
             token_path,
             api: API.into(),

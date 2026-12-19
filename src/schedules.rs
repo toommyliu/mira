@@ -125,25 +125,26 @@ struct Retry {
     _task: Task<()>,
 }
 
-pub(crate) struct Scheduler {
+pub(crate) struct ScheduleDriver {
     store: Store,
     accounts: PathBuf,
     now: Box<dyn Fn() -> DateTime<Utc>>,
     wake: async_channel::Sender<()>,
+    woken: async_channel::Receiver<()>,
     retry: Option<Retry>,
 }
 
-impl Global for Scheduler {}
+impl Global for ScheduleDriver {}
 
 pub(crate) fn unsaved(cx: &App) -> Option<SharedString> {
-    cx.global::<Scheduler>()
+    cx.global::<ScheduleDriver>()
         .retry
         .as_ref()
         .map(|retry| retry.warning.clone())
 }
 
 fn persist(cx: &mut App) -> Result<(), Unsaved> {
-    let scheduler = cx.global_mut::<Scheduler>();
+    let scheduler = cx.global_mut::<ScheduleDriver>();
     let Err(error) = scheduler.store.save() else {
         scheduler.retry = None;
         return Ok(());
@@ -163,7 +164,7 @@ fn persist(cx: &mut App) -> Result<(), Unsaved> {
                 wait = (wait * 2).min(Duration::from_secs(60));
             }
         });
-        cx.global_mut::<Scheduler>().retry = Some(Retry {
+        cx.global_mut::<ScheduleDriver>().retry = Some(Retry {
             warning,
             _task: task,
         });
@@ -171,61 +172,78 @@ fn persist(cx: &mut App) -> Result<(), Unsaved> {
     Err(error)
 }
 
+impl ScheduleDriver {
+    pub(crate) fn open(
+        path: PathBuf,
+        accounts: PathBuf,
+        now: impl Fn() -> DateTime<Utc> + 'static,
+    ) -> Self {
+        let (wake, woken) = async_channel::bounded(1);
+        Self {
+            store: Store::open(path),
+            accounts,
+            now: Box::new(now),
+            wake,
+            woken,
+            retry: None,
+        }
+    }
+
+    pub(crate) fn start(self, cx: &mut App) {
+        let woken = self.woken.clone();
+        cx.set_global(self);
+        cx.spawn(async move |cx| {
+            while let Some(_recovery) = cx.update(|cx| {
+                cx.try_global::<script_inputs::ScriptInputStore>()?
+                    .open_error()?;
+                Some(cx.observe_global::<script_inputs::ScriptInputStore>(|cx| {
+                    if cx
+                        .global::<script_inputs::ScriptInputStore>()
+                        .open_error()
+                        .is_none()
+                    {
+                        let _ = cx.global::<ScheduleDriver>().wake.try_send(());
+                    }
+                }))
+            }) {
+                if woken.recv().await.is_err() {
+                    return;
+                }
+            }
+            loop {
+                let wait = cx.update(evaluate);
+                let timer = async {
+                    match wait {
+                        Some(wait) => cx.background_executor().timer(wait).await,
+                        None => future::pending().await,
+                    }
+                };
+                tokio::select! {
+                    () = timer => {}
+                    woke = woken.recv() => {
+                        if woke.is_err() {
+                            return;
+                        }
+                    }
+                }
+            }
+        })
+        .detach();
+    }
+}
+
+#[cfg(test)]
 pub(crate) fn init(
     path: PathBuf,
     accounts: PathBuf,
     now: impl Fn() -> DateTime<Utc> + 'static,
     cx: &mut App,
 ) {
-    let (wake, woken) = async_channel::bounded(1);
-    cx.set_global(Scheduler {
-        store: Store::open(path),
-        accounts,
-        now: Box::new(now),
-        wake,
-        retry: None,
-    });
-    cx.spawn(async move |cx| {
-        while let Some(_recovery) = cx.update(|cx| {
-            cx.try_global::<script_inputs::ScriptInputStore>()?
-                .open_error()?;
-            Some(cx.observe_global::<script_inputs::ScriptInputStore>(|cx| {
-                if cx
-                    .global::<script_inputs::ScriptInputStore>()
-                    .open_error()
-                    .is_none()
-                {
-                    let _ = cx.global::<Scheduler>().wake.try_send(());
-                }
-            }))
-        }) {
-            if woken.recv().await.is_err() {
-                return;
-            }
-        }
-        loop {
-            let wait = cx.update(evaluate);
-            let timer = async {
-                match wait {
-                    Some(wait) => cx.background_executor().timer(wait).await,
-                    None => future::pending().await,
-                }
-            };
-            tokio::select! {
-                () = timer => {}
-                woke = woken.recv() => {
-                    if woke.is_err() {
-                        return;
-                    }
-                }
-            }
-        }
-    })
-    .detach();
+    ScheduleDriver::open(path, accounts, now).start(cx);
 }
 
 pub(crate) fn wake_on_system_changes(cx: &App) {
-    let wake = cx.global::<Scheduler>().wake.clone();
+    let wake = cx.global::<ScheduleDriver>().wake.clone();
     let woken = RcBlock::new(move |_: NonNull<NSNotification>| {
         let _ = wake.try_send(());
     });
@@ -267,11 +285,15 @@ pub(crate) fn paused_by(cx: &App) -> Option<&script_inputs::Problem> {
     let problem = cx
         .try_global::<script_inputs::ScriptInputStore>()?
         .open_error()?;
-    (!cx.try_global::<Scheduler>()?.store.schedules.is_empty()).then_some(problem)
+    (!cx.try_global::<ScheduleDriver>()?
+        .store
+        .schedules
+        .is_empty())
+    .then_some(problem)
 }
 
 pub(crate) fn planned(setup: SetupId, cx: &App) -> Option<Planned> {
-    let scheduler = cx.global::<Scheduler>();
+    let scheduler = cx.global::<ScheduleDriver>();
     let schedule = scheduler.store.schedules.get(&setup)?;
     let now = (scheduler.now)();
     let next = if paused_by(cx).is_some() {
@@ -304,7 +326,7 @@ fn after(trigger: Trigger, from: DateTime<Utc>) -> Option<DateTime<Utc>> {
 }
 
 pub(crate) fn save(setup: SetupId, trigger: Trigger, cx: &mut App) -> Result<(), Unsaved> {
-    let scheduler = cx.global_mut::<Scheduler>();
+    let scheduler = cx.global_mut::<ScheduleDriver>();
     Accounts::open(scheduler.accounts.clone())
         .and_then(|mut accounts| accounts.save_setup_ids().map_err(|error| error.to_string()))
         .map_err(Unsaved::Ids)?;
@@ -327,7 +349,7 @@ pub(crate) fn save(setup: SetupId, trigger: Trigger, cx: &mut App) -> Result<(),
 }
 
 pub(crate) fn sharing_a_start(setup: SetupId, trigger: Trigger, cx: &App) -> Vec<SetupId> {
-    let scheduler = cx.global::<Scheduler>();
+    let scheduler = cx.global::<ScheduleDriver>();
     let now = (scheduler.now)();
     let zone = system_zone();
     let within = TimeDelta::days(7);
@@ -348,7 +370,7 @@ pub(crate) fn sharing_a_start(setup: SetupId, trigger: Trigger, cx: &App) -> Vec
 }
 
 pub(crate) fn now(cx: &App) -> DateTime<Utc> {
-    (cx.global::<Scheduler>().now)()
+    (cx.global::<ScheduleDriver>().now)()
 }
 
 pub(crate) fn local(at: DateTime<Utc>) -> NaiveDateTime {
@@ -359,7 +381,7 @@ pub(crate) fn local(at: DateTime<Utc>) -> NaiveDateTime {
 }
 
 pub(crate) fn forget(setup: SetupId, cx: &mut App) -> Result<(), Unsaved> {
-    let scheduler = cx.global_mut::<Scheduler>();
+    let scheduler = cx.global_mut::<ScheduleDriver>();
     if scheduler.store.schedules.remove(&setup).is_none() {
         return Ok(());
     }
@@ -371,7 +393,7 @@ pub(crate) fn forget(setup: SetupId, cx: &mut App) -> Result<(), Unsaved> {
 const LONGEST_WAIT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
 fn evaluate(cx: &mut App) -> Option<Duration> {
-    let scheduler = cx.global_mut::<Scheduler>();
+    let scheduler = cx.global_mut::<ScheduleDriver>();
     let now = (scheduler.now)();
     let schedules = &mut scheduler.store.schedules;
     NSTimeZone::resetSystemTimeZone();
@@ -400,7 +422,7 @@ fn fire(due: Due, accounts: PathBuf, cx: &mut App) {
             return;
         };
         cx.update(|cx| {
-            let store = &mut cx.global_mut::<Scheduler>().store;
+            let store = &mut cx.global_mut::<ScheduleDriver>().store;
             if store.awaits(&due)
                 && let Some(schedule) = store.schedules.get_mut(&due.setup)
             {
@@ -422,7 +444,7 @@ async fn start(due: &Due, accounts: &Path, cx: &mut AsyncApp) -> Option<RunResul
             attention: Attention::Background,
             script: None,
         },
-        |cx| cx.global::<Scheduler>().store.awaits(due),
+        |cx| cx.global::<ScheduleDriver>().store.awaits(due),
         cx,
     )
     .await;

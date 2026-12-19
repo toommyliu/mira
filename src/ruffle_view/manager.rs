@@ -497,7 +497,7 @@ fn plural(count: usize, word: &str) -> String {
 
 impl Manager {
     fn new(path: PathBuf, device: HeaderValue, cx: &mut Context<Self>) -> Self {
-        cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify())
+        cx.observe_global::<crate::updates::UpdateController>(|_, cx| cx.notify())
             .detach();
         cx.observe_global::<ScriptCatalog>(|_, cx| cx.notify())
             .detach();
@@ -505,7 +505,7 @@ impl Manager {
             .detach();
         cx.observe_global::<SetupCoordinator>(|_, cx| cx.notify())
             .detach();
-        cx.observe_global::<schedules::Scheduler>(|_, cx| cx.notify())
+        cx.observe_global::<schedules::ScheduleDriver>(|_, cx| cx.notify())
             .detach();
         let focus = cx.focus_handle();
         let search = cx.new(|cx| {
@@ -578,9 +578,14 @@ impl Manager {
         if !self.servers.ready() {
             return;
         }
+        let Some(resources) = TabRegistry::resources(cx) else {
+            return;
+        };
         self.servers.check = Check::Running;
         let device = self.device.clone();
-        let checked = cx.background_spawn(async move { net::servers(device) });
+        let io = resources.io.clone();
+        let checked =
+            cx.background_spawn(async move { io.handle()?.block_on(net::servers(device)) });
         cx.spawn(async move |this, cx| {
             let checked = checked.await;
             let updated = this.update(cx, |this, cx| {

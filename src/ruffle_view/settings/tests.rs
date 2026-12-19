@@ -17,7 +17,11 @@ fn settings_reflects_confirmation_changes_from_other_windows(cx: &mut gpui::Test
     let dir = crate::test_support::scratch("settings-confirmation-notifications");
     cx.update(|cx| {
         mira_ui::init(cx);
-        settings::load(dir.join("settings.json"), crate::settings_changed, cx);
+        settings::load(
+            dir.join("settings.json"),
+            crate::ruffle_view::settings::apply_changes,
+            cx,
+        );
         packages::init(
             dir.join("packages"),
             dir.join("skua"),
@@ -276,7 +280,11 @@ fn a_recorded_shortcut_is_saved_and_bound_and_a_taken_one_is_not(cx: &mut gpui::
         std::thread::current().id()
     ));
     cx.update(|cx| {
-        settings::load(path.clone(), crate::settings_changed, cx);
+        settings::load(
+            path.clone(),
+            crate::ruffle_view::settings::apply_changes,
+            cx,
+        );
         bind_actions(cx);
         crate::shortcuts::apply(cx);
         let keys = |keys: &'static str| Some(Keystroke::parse(keys).unwrap());
@@ -297,33 +305,40 @@ fn a_recorded_shortcut_is_saved_and_bound_and_a_taken_one_is_not(cx: &mut gpui::
     fs::remove_file(path).unwrap();
 }
 
-fn update_states() -> Vec<(&'static str, crate::updates::Updates)> {
-    use crate::updates::Updates;
+fn update_states() -> Vec<(&'static str, crate::updates::UpdateState)> {
+    use crate::updates::UpdateState;
     use semver::Version;
     let next = Version::new(0, 2, 0);
     let error = || Some("Couldn’t download Mira 0.2.0: GitHub took too long to answer".into());
     vec![
-        ("idle", Updates::Idle),
-        ("checking", Updates::Checking),
-        ("current", Updates::Current(std::time::Instant::now())),
-        ("available", Updates::available_preview(next.clone(), None)),
+        ("idle", UpdateState::Idle),
+        ("checking", UpdateState::Checking),
+        ("current", UpdateState::Current(std::time::Instant::now())),
+        (
+            "available",
+            UpdateState::available_preview(next.clone(), None),
+        ),
         (
             "download-failed",
-            Updates::available_preview(next.clone(), error()),
+            UpdateState::available_preview(next.clone(), error()),
         ),
         (
             "downloading",
-            Updates::downloading_preview(next.clone(), 0.4),
+            UpdateState::downloading_preview(next.clone(), 0.4),
         ),
-        ("ready", Updates::ready_preview(next.clone())),
-        ("restarting", Updates::Restarting(next)),
+        ("ready", UpdateState::ready_preview(next.clone())),
+        ("restarting", UpdateState::Restarting(next)),
         (
             "failed",
-            Updates::Failed(
+            UpdateState::Failed(
                 "Couldn’t check GitHub for updates: GitHub took too long to answer".into(),
             ),
         ),
-        ("unavailable", Updates::Unavailable(None)),
+        ("unavailable", UpdateState::Unavailable(None)),
+        (
+            "unavailable-with-reason",
+            UpdateState::Unavailable(Some("Move Mira to Applications to get updates.".into())),
+        ),
     ]
 }
 
@@ -340,7 +355,9 @@ fn the_update_footer_keeps_its_place_in_every_state(cx: &mut gpui::TestAppContex
             crate::script_inputs::PACKAGE_HOOKS,
             cx,
         );
-        cx.set_global(crate::updates::Updates::Idle);
+        cx.set_global(crate::updates::UpdateController::preview(
+            crate::updates::UpdateState::Idle,
+        ));
     });
     let (_, cx) = cx.add_window_view(|_, cx| SettingsWindow::new(cx));
     cx.run_until_parked();
@@ -351,7 +368,7 @@ fn the_update_footer_keeps_its_place_in_every_state(cx: &mut gpui::TestAppContex
     };
     let idle = bounds(cx);
     for (name, state) in update_states() {
-        cx.update(|_, cx| cx.set_global(state));
+        cx.update(|_, cx| cx.set_global(crate::updates::UpdateController::preview(state)));
         cx.run_until_parked();
         assert_eq!(bounds(cx), idle, "{name}");
     }
@@ -367,7 +384,7 @@ fn snapshot_settings_updates() {
             move |_, cx| {
                 settings::preview(PathBuf::new(), Settings::default(), cx);
                 let found = update_states().into_iter().find(|(s, _)| *s == state);
-                cx.set_global(found.unwrap().1);
+                cx.set_global(crate::updates::UpdateController::preview(found.unwrap().1));
                 let dir = crate::test_support::scratch(&format!("settings-update-{state}"));
                 packages::init(
                     dir.join("packages"),
@@ -576,12 +593,13 @@ fn launch_with_the_dashboard_on(dir: &Path, cx: &mut gpui::TestAppContext) {
             },
             cx,
         );
-        remote::init(
+        remote::RemoteService::new(
             dir.to_owned(),
             dir.join("scripts"),
             dir.join("accounts.json"),
-            cx,
-        );
+            Default::default(),
+        )
+        .start(cx);
     });
 }
 
@@ -645,7 +663,7 @@ fn a_copy_of_mira_waiting_for_the_dashboard_takes_it_over_when_the_other_quits(
         matches!(remote::status(cx), remote::Status::Failed(_))
     });
 
-    first.update(|cx| cx.remove_global::<remote::Remote>());
+    first.update(|cx| cx.remove_global::<remote::RemoteService>());
     until("the second copy serves", second, |cx| {
         remote::status(cx) == remote::Status::On
     });

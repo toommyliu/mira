@@ -17,13 +17,14 @@ use crate::{
     ruffle::extras,
     settings,
     shared_objects::Folders,
+    worker::AppIoRuntime,
 };
 use futures::FutureExt as _;
 use gpui::{
     AnyWeakEntity, AnyWindowHandle, App, Context, Entity, EntityId, EventEmitter, Global, Render,
     SharedString, Subscription, Task, Window, WindowHandle, WindowId,
 };
-use std::{collections::HashMap, path::PathBuf, rc::Rc, time::Instant};
+use std::{collections::HashMap, path::PathBuf, rc::Rc, sync::Arc, time::Instant};
 
 pub(crate) struct TabsChanged;
 
@@ -73,6 +74,7 @@ pub(crate) struct TabResources {
     pub(crate) data: PathBuf,
     pub(crate) accounts: PathBuf,
     pub(crate) device: reqwest::header::HeaderValue,
+    pub(crate) io: Arc<AppIoRuntime>,
     pub(crate) armies: Armies,
     pub(crate) roster: Roster,
     pub(crate) extras: Rc<extras::Store>,
@@ -128,6 +130,7 @@ type Opening = futures::future::Shared<Task<Option<AnyWindowHandle>>>;
 
 #[derive(Default)]
 pub(crate) struct TabRegistry {
+    pub(super) inspector: super::inspector::ScriptInspector,
     resources: Option<TabResources>,
     pub(super) access: Option<super::access::TabAccess>,
     pace: LoginPacer,
@@ -143,6 +146,29 @@ pub(crate) struct TabRegistry {
 impl Global for TabRegistry {}
 
 impl TabRegistry {
+    pub(crate) fn new(
+        data: PathBuf,
+        accounts: PathBuf,
+        device: reqwest::header::HeaderValue,
+        armies: Armies,
+        io: Arc<AppIoRuntime>,
+        cx: &App,
+    ) -> Self {
+        let resources = TabResources {
+            extras: Rc::new(extras::Store::new(settings::extras(cx))),
+            data,
+            accounts,
+            device,
+            io,
+            armies,
+            roster: Roster::default(),
+        };
+        Self {
+            resources: Some(resources),
+            ..Self::default()
+        }
+    }
+
     pub(crate) fn resources(cx: &App) -> Option<&TabResources> {
         cx.try_global::<Self>()?.resources.as_ref()
     }
@@ -248,22 +274,8 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()>;
 
-    fn register(
-        data: PathBuf,
-        accounts: PathBuf,
-        device: reqwest::header::HeaderValue,
-        armies: Armies,
-        cx: &mut App,
-    ) {
-        let resources = TabResources {
-            extras: Rc::new(extras::Store::new(settings::extras(cx))),
-            data,
-            accounts,
-            device,
-            armies,
-            roster: Roster::default(),
-        };
-        cx.default_global::<TabRegistry>().resources = Some(resources);
+    fn register(tabs: TabRegistry, cx: &mut App) {
+        cx.set_global(tabs);
         Self::bind(cx);
         cx.on_window_closed(|cx, closed| {
             let windows = &mut cx.global_mut::<TabRegistry>().windows;

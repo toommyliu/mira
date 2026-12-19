@@ -53,6 +53,7 @@ objc2 = "0.6"
 objc2-core-foundation = { version = "0.3.2", default-features = false, features = ["CFDictionary", "CFNumber", "CFBase", "std"] }
 objc2-core-video = { version = "0.3.2", default-features = false, features = ["CVBase", "CVPixelBuffer", "CVPixelBufferPool", "CVReturn"] }
 objc2-metal = { version = "0.3.2", default-features = false, features = ["MTLTexture", "MTLEvent", "block2", "MTLDevice"] }
+once_cell = "1"
 percent-encoding = "2"
 oxc = { version = "0.157", features = ["ast_visit", "codegen", "semantic", "transformer"] }
 objc2-app-kit = { version = "0.3", features = ["NSAlert", "NSApplication", "NSButton", "NSColor", "NSControl", "NSView", "NSResponder", "NSGraphics", "NSWindow"] }

@@ -16,6 +16,7 @@ use super::{
     skua,
     store::{self, Store},
 };
+use crate::worker::AppIoRuntime;
 
 pub(crate) const BUSY: &str = "Wait for the current package action to finish.";
 type InstallResult = Result<Installed, Failure>;
@@ -59,6 +60,7 @@ impl PackageHooks {
 }
 
 pub(crate) struct Packages {
+    io: Arc<AppIoRuntime>,
     hooks: PackageHooks,
     github: Account,
     resources: Option<PathBuf>,
@@ -71,40 +73,32 @@ pub(crate) struct Packages {
     queued_check: Option<bool>,
 }
 
-struct PackageManager(Entity<Packages>);
+pub(crate) struct PackageManager(Entity<Packages>);
 
 impl Global for PackageManager {}
 
-pub(crate) fn init(
-    root: PathBuf,
-    skua: PathBuf,
-    token_path: PathBuf,
-    hooks: PackageHooks,
-    cx: &mut App,
-) {
-    init_account(root, skua, Account::new(token_path), hooks, cx);
+impl PackageManager {
+    pub(crate) fn new(
+        root: PathBuf,
+        skua: PathBuf,
+        github: Account,
+        hooks: PackageHooks,
+        io: Arc<AppIoRuntime>,
+        cx: &mut App,
+    ) -> Self {
+        let trash: store::Trash = Arc::new(store::move_to_trash);
+        let mira = Store::new(root, trash.clone(), Kind::Mira);
+        let skua = Store::new(skua, trash, Kind::Skua);
+        Self(cx.new(|_| Packages::new(github, mira, skua, hooks, io)))
+    }
+
+    pub(crate) fn start(self, cx: &mut App) -> Task<()> {
+        cx.set_global(self);
+        prepare(cx)
+    }
 }
 
-fn init_account(root: PathBuf, skua: PathBuf, github: Account, hooks: PackageHooks, cx: &mut App) {
-    let trash: store::Trash = Arc::new(store::move_to_trash);
-    let mira = Store::new(root, trash.clone(), Kind::Mira);
-    let skua = Store::new(skua, trash, Kind::Skua);
-    let packages = cx.new(|_| Packages::new(github, mira, skua, hooks));
-    cx.set_global(PackageManager(packages));
-}
-
-#[cfg(test)]
-pub(crate) fn init_against(api: String, root: PathBuf, skua: PathBuf, cx: &mut App) {
-    init_account(
-        root,
-        skua,
-        Account::against(api, PathBuf::new()),
-        PackageHooks::NONE,
-        cx,
-    );
-}
-
-pub(crate) fn start(cx: &mut App) -> Task<()> {
+pub(crate) fn prepare(cx: &mut App) -> Task<()> {
     let resources = bundled::resources();
     let (done, ready) = oneshot::channel();
     packages(cx).update(cx, |packages, cx| {
@@ -127,13 +121,52 @@ pub(crate) fn start(cx: &mut App) -> Task<()> {
     })
 }
 
+#[cfg(test)]
+pub(crate) fn init(
+    root: PathBuf,
+    skua: PathBuf,
+    token_path: PathBuf,
+    hooks: PackageHooks,
+    cx: &mut App,
+) {
+    let manager = PackageManager::new(
+        root,
+        skua,
+        Account::new(token_path),
+        hooks,
+        Arc::default(),
+        cx,
+    );
+    cx.set_global(manager);
+}
+
+#[cfg(test)]
+pub(crate) fn init_against(api: String, root: PathBuf, skua: PathBuf, cx: &mut App) {
+    let manager = PackageManager::new(
+        root,
+        skua,
+        Account::against(api, PathBuf::new()),
+        PackageHooks::NONE,
+        Arc::default(),
+        cx,
+    );
+    cx.set_global(manager);
+}
+
 pub(crate) fn packages(cx: &App) -> Entity<Packages> {
     cx.global::<PackageManager>().0.clone()
 }
 
 impl Packages {
-    fn new(github: Account, mira: Store, skua: Store, hooks: PackageHooks) -> Self {
+    fn new(
+        github: Account,
+        mira: Store,
+        skua: Store,
+        hooks: PackageHooks,
+        io: Arc<AppIoRuntime>,
+    ) -> Self {
         Self {
+            io,
             hooks,
             token: github.token(),
             github,
@@ -412,15 +445,15 @@ impl Packages {
         cx.notify();
         let github = self.github();
         let (mut finish, done) = oneshot::channel();
+        let io = self.io.clone();
         let work = cx.background_spawn(async move {
-            let result = download(github, |github| async {
+            let result = download(&io, github, |github| async {
                 tokio::select! {
                     biased;
                     _ = finish.closed() => Err(E::from("Cancelled.".to_owned())),
                     result = work(github) => result,
                 }
-            })
-            .await;
+            });
             (finish, result)
         });
         cx.spawn(async move |this, cx| {
@@ -441,22 +474,20 @@ impl Packages {
     }
 }
 
-async fn download<T, E: From<String>, Fut: Future<Output = Result<T, E>>>(
+fn download<T, E: From<String>, Fut: Future<Output = Result<T, E>>>(
+    io: &AppIoRuntime,
     account: Account,
     work: impl FnOnce(GitHub) -> Fut,
 ) -> Result<T, E> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
+    let runtime = io
+        .handle()
         .map_err(|error| E::from(format!("Couldn't start the download: {error}.")))?;
-    let result = runtime.block_on(async {
+    runtime.block_on(async {
         let github = account
             .client()
             .map_err(|error| E::from(format!("{error}.")))?;
         work(github).await
-    });
-    runtime.shutdown_background();
-    result
+    })
 }
 
 const NOT_INSTALLED: &str = "This package isn't installed anymore.";
@@ -487,11 +518,11 @@ mod tests {
                 store.clone(),
                 skua,
                 PackageHooks::NONE,
+                Arc::default(),
             )
         });
         cx.update(|cx| {
-            cx.set_global(PackageManager(packages.clone()));
-            start(cx).detach();
+            PackageManager(packages.clone()).start(cx).detach();
         });
         let early = packages
             .update(cx, |packages, cx| {
@@ -517,7 +548,7 @@ mod tests {
             .await
             .unwrap();
         cx.update(|cx| {
-            start(cx).detach();
+            prepare(cx).detach();
             state.update(cx, |p, cx| {
                 assert_eq!(p.activity(), Some(&Activity::Preparing));
                 p.check_when_idle(true, cx);
@@ -636,6 +667,7 @@ mod tests {
                 store.clone(),
                 skua,
                 PackageHooks::NONE,
+                Arc::default(),
             )
         });
         let uninstall = packages.update(cx, |packages, cx| {
@@ -673,6 +705,7 @@ mod tests {
                 store,
                 skua,
                 PackageHooks::NONE,
+                Arc::default(),
             )
         });
         let (uninstall, check) = packages.update(cx, |packages, cx| {
@@ -741,6 +774,7 @@ mod tests {
                 store.clone(),
                 skua,
                 PackageHooks::NONE,
+                Arc::default(),
             )
         });
 

@@ -80,7 +80,9 @@ impl TabRegistry {
         let mut after = Some(after);
         cx.on_app_quit(move |cx| {
             let executor = cx.foreground_executor().clone();
-            let workers = std::mem::take(&mut cx.default_global::<Self>().workers.pending);
+            let registry = cx.default_global::<Self>();
+            registry.inspector.stop();
+            let workers = std::mem::take(&mut registry.workers.pending);
             let after = after.take();
             async move {
                 executor.block_on(join_all(

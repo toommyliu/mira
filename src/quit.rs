@@ -26,7 +26,7 @@ const HOLD: Duration = Duration::from_millis(1200);
 const HINT_LINGER: Duration = Duration::from_millis(1500);
 
 #[derive(Clone, Copy)]
-enum Signal {
+enum QuitController {
     Pressed {
         window: WindowId,
         hold: bool,
@@ -37,7 +37,7 @@ enum Signal {
     },
 }
 
-impl Global for Signal {}
+impl Global for QuitController {}
 
 struct Hint {
     hold: bool,
@@ -81,25 +81,27 @@ impl RenderOnce for Overlay {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let hint = window.use_state(cx, |window, cx: &mut Context<Option<Hint>>| {
             let owner = window.window_handle().window_id();
-            cx.observe_global::<Signal>(move |hint, cx| match *cx.global::<Signal>() {
-                Signal::Pressed { window, hold, at } if window == owner => {
-                    *hint = Some(Hint {
-                        hold,
-                        at,
-                        phase: Phase::Held,
-                    });
-                    cx.notify();
-                }
-                Signal::Released { at } => {
-                    if let Some(hint) = hint
-                        .as_mut()
-                        .filter(|hint| hint.at == at && matches!(hint.phase, Phase::Held))
-                    {
-                        hint.release(cx);
+            cx.observe_global::<QuitController>(move |hint, cx| {
+                match *cx.global::<QuitController>() {
+                    QuitController::Pressed { window, hold, at } if window == owner => {
+                        *hint = Some(Hint {
+                            hold,
+                            at,
+                            phase: Phase::Held,
+                        });
                         cx.notify();
                     }
+                    QuitController::Released { at } => {
+                        if let Some(hint) = hint
+                            .as_mut()
+                            .filter(|hint| hint.at == at && matches!(hint.phase, Phase::Held))
+                        {
+                            hint.release(cx);
+                            cx.notify();
+                        }
+                    }
+                    QuitController::Pressed { .. } => {}
                 }
-                Signal::Pressed { .. } => {}
             })
             .detach();
             cx.observe_window_activation(window, |hint, window, cx| {
@@ -150,7 +152,7 @@ impl Confirmation {
             Response::Quit => cx.quit(),
             Response::Hint { hold } => {
                 if let (Some(window), Some(press)) = (cx.active_window(), self.first.get()) {
-                    cx.set_global(Signal::Pressed {
+                    cx.set_global(QuitController::Pressed {
                         window: window.window_id(),
                         hold,
                         at: press.at,
@@ -198,7 +200,7 @@ impl Confirmation {
         response
     }
 
-    fn observe(&self, event: &NSEvent) -> Option<Signal> {
+    fn observe(&self, event: &NSEvent) -> Option<QuitController> {
         let press = self.first.get()?;
         match event.r#type() {
             NSEventType::KeyUp if event.keyCode() == press.key_code => {}
@@ -218,7 +220,7 @@ impl Confirmation {
             held: false,
             ..press
         }));
-        Some(Signal::Released { at: press.at })
+        Some(QuitController::Released { at: press.at })
     }
 }
 

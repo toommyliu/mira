@@ -321,7 +321,19 @@ fn colors(
     })
 }
 
-pub(crate) fn notify(cx: &mut App) {
+pub(crate) fn apply_changes(impact: settings::ChangeImpact, cx: &mut App) {
+    if impact.shortcuts {
+        crate::shortcuts::apply(cx);
+    }
+    if impact.clients {
+        super::refresh_clients(cx);
+    }
+    if impact.settings_window {
+        notify(cx);
+    }
+}
+
+fn notify(cx: &mut App) {
     cx.defer(|cx| {
         if let Some(window) = single_window::shown::<SettingsWindow>(cx) {
             let _ = window.update(cx, |_, _, cx| cx.notify());
@@ -629,9 +641,9 @@ struct Pairing {
 
 impl SettingsWindow {
     fn new(cx: &mut Context<Self>) -> Self {
-        cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify())
+        cx.observe_global::<crate::updates::UpdateController>(|_, cx| cx.notify())
             .detach();
-        cx.observe_global::<remote::Remote>(|_, cx| cx.notify())
+        cx.observe_global::<remote::RemoteService>(|_, cx| cx.notify())
             .detach();
         let saved = packages::packages(cx)
             .read(cx)
@@ -824,7 +836,7 @@ impl SettingsWindow {
                     .hide_label()
                     .on_toggle(|on, _, cx| {
                         if settings::set_check_updates(on, cx) && on {
-                            crate::updates::Updates::check(false, cx).detach();
+                            crate::updates::UpdateController::check(false, cx).detach();
                             crate::packages::packages(cx)
                                 .update(cx, |packages, cx| packages.check_when_idle(true, cx));
                         }
@@ -841,14 +853,14 @@ impl SettingsWindow {
                     )
                     .width(px(136.0))
                     .disabled(matches!(
-                        cx.try_global::<crate::updates::Updates>(),
-                        Some(crate::updates::Updates::Restarting(_))
+                        crate::updates::UpdateController::state(cx),
+                        Some(crate::updates::UpdateState::Restarting(_))
                     ))
                     .on_select(|index, _, cx| {
                         let picked = Channel::ALL[index];
                         if crate::updates::channel(cx) != picked {
                             settings::set_update_channel(picked, cx);
-                            crate::updates::Updates::channel_changed(cx);
+                            crate::updates::UpdateController::channel_changed(cx);
                         }
                     }),
                 )),

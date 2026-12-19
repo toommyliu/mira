@@ -31,32 +31,41 @@ impl GameHost {
     }
 }
 
-pub(crate) fn device_id(path: &Path) -> anyhow::Result<HeaderValue> {
-    if !path.exists() {
-        let mut bytes = [0; 16];
-        getrandom::getrandom(&mut bytes).map_err(|e| anyhow::anyhow!(e.to_string()))?;
-        let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
-        match fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(path)
-        {
-            Ok(mut file) => writeln!(file, "{id}")?,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
-            Err(e) => return Err(e.into()),
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct DeviceId(HeaderValue);
+
+impl DeviceId {
+    pub(crate) fn load(path: &Path) -> anyhow::Result<Self> {
+        if !path.exists() {
+            let mut bytes = [0; 16];
+            getrandom::getrandom(&mut bytes).map_err(|e| anyhow::anyhow!(e.to_string()))?;
+            let id: String = bytes.iter().map(|b| format!("{b:02x}")).collect();
+            match fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(path)
+            {
+                Ok(mut file) => writeln!(file, "{id}")?,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(e) => return Err(e.into()),
+            }
         }
+        let text = fs::read_to_string(path)?;
+        let id = text.trim();
+        anyhow::ensure!(
+            id.len() == 32
+                && id
+                    .bytes()
+                    .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
+            "Invalid device ID in {}. Delete the file to generate a new ID.",
+            path.display()
+        );
+        Ok(Self(HeaderValue::from_str(id)?))
     }
-    let text = fs::read_to_string(path)?;
-    let id = text.trim();
-    anyhow::ensure!(
-        id.len() == 32
-            && id
-                .bytes()
-                .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c)),
-        "Invalid device ID in {}. Delete the file to generate a new ID.",
-        path.display()
-    );
-    Ok(HeaderValue::from_str(id)?)
+
+    pub(crate) fn into_header(self) -> HeaderValue {
+        self.0
+    }
 }
 
 pub(crate) fn identify(url: &Url, headers: &mut HeaderMap, device: &HeaderValue) -> bool {
@@ -105,38 +114,33 @@ impl Server {
     }
 }
 
-pub(crate) fn servers(device: HeaderValue) -> anyhow::Result<Vec<Server>> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?;
-    runtime.block_on(async {
-        let url = Url::parse(SERVERS)?;
-        let mut headers = HeaderMap::new();
-        identify(&url, &mut headers, &device);
-        let body = reqwest::Client::builder()
-            .timeout(Duration::from_secs(10))
-            .build()?
-            .get(url)
-            .headers(headers)
-            .send()
-            .await?
-            .error_for_status()?
-            .bytes()
-            .await?;
-        let mut servers = parse_servers(&body)?;
-        let mut pings = tokio::task::JoinSet::new();
-        for (index, server) in servers.iter().enumerate() {
-            if server.online
-                && let Some((host, port)) = server.address.clone()
-            {
-                pings.spawn(async move { (index, ping(&host, port).await) });
-            }
+pub(crate) async fn servers(device: HeaderValue) -> anyhow::Result<Vec<Server>> {
+    let url = Url::parse(SERVERS)?;
+    let mut headers = HeaderMap::new();
+    identify(&url, &mut headers, &device);
+    let body = reqwest::Client::builder()
+        .timeout(Duration::from_secs(10))
+        .build()?
+        .get(url)
+        .headers(headers)
+        .send()
+        .await?
+        .error_for_status()?
+        .bytes()
+        .await?;
+    let mut servers = parse_servers(&body)?;
+    let mut pings = tokio::task::JoinSet::new();
+    for (index, server) in servers.iter().enumerate() {
+        if server.online
+            && let Some((host, port)) = server.address.clone()
+        {
+            pings.spawn(async move { (index, ping(&host, port).await) });
         }
-        while let Some(Ok((index, ping))) = pings.join_next().await {
-            servers[index].ping = ping;
-        }
-        Ok(servers)
-    })
+    }
+    while let Some(Ok((index, ping))) = pings.join_next().await {
+        servers[index].ping = ping;
+    }
+    Ok(servers)
 }
 
 fn parse_servers(json: &[u8]) -> serde_json::Result<Vec<Server>> {
@@ -264,10 +268,10 @@ mod tests {
         getrandom::getrandom(&mut random).unwrap();
         let path =
             std::env::temp_dir().join(format!("mira-device-{:x}", u64::from_ne_bytes(random)));
-        let first = device_id(&path).unwrap();
-        assert_eq!(first, device_id(&path).unwrap());
+        let first = DeviceId::load(&path).unwrap();
+        assert_eq!(first, DeviceId::load(&path).unwrap());
         fs::write(&path, "invalid").unwrap();
-        assert!(device_id(&path).is_err());
+        assert!(DeviceId::load(&path).is_err());
         fs::remove_file(path).unwrap();
     }
 }

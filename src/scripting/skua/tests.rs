@@ -992,7 +992,12 @@ fn free_daily_boost_runs_through_the_real_worker() {
     let resources = env::current_dir().unwrap().join("target/Resources");
     let runtimes = tempfile::tempdir().unwrap();
     init(
-        crate::packages::dotnet::init(&resources, runtimes.path().to_owned(), Default::default()),
+        crate::packages::dotnet::init(
+            &resources,
+            runtimes.path().to_owned(),
+            Default::default(),
+            Default::default(),
+        ),
         home.clone(),
         home.join("../packages"),
         home.join("../cache"),
@@ -1149,6 +1154,7 @@ echo '{"ok":{"assembly":"Example.dll","class":"Example","options":{"fields":[]}}
             &root.join("Resources"),
             root.join("private"),
             Default::default(),
+            Default::default(),
         ),
         home.clone(),
         root.join("packages"),
@@ -1227,7 +1233,12 @@ fn private_runtime_keeps_running_jobs_on_their_compiler_version() {
     fs::create_dir_all(&bundle).unwrap();
     fs::write(&entry, "class Example {}").unwrap();
     init(
-        crate::packages::dotnet::init(&resources, root.join("private"), Default::default()),
+        crate::packages::dotnet::init(
+            &resources,
+            root.join("private"),
+            Default::default(),
+            Default::default(),
+        ),
         root.clone(),
         root.join("packages"),
         root.join("cache"),

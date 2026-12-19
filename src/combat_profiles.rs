@@ -22,7 +22,7 @@ pub(crate) struct CombatProfileStore {
 impl Global for CombatProfileStore {}
 
 impl CombatProfileStore {
-    fn open(path: PathBuf) -> Self {
+    pub(crate) fn open(path: PathBuf) -> Self {
         let (library, issues) = match fs::read(&path) {
             Ok(bytes) => Library::parse(&bytes).unwrap_or_else(|problem| {
                 data_file::set_aside(&path, &problem);
@@ -81,6 +81,7 @@ impl CombatProfileStore {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn init(path: PathBuf, cx: &mut App) {
     cx.set_global(CombatProfileStore::open(path));
 }

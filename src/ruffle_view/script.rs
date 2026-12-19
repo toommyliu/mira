@@ -542,7 +542,12 @@ export default function* () {
         std::fs::create_dir_all(&scripts).unwrap();
         let resources = std::env::current_dir().unwrap().join("target/Resources");
         scripting::init_skua_runner(
-            crate::packages::dotnet::init(&resources, folder.join("private"), Default::default()),
+            crate::packages::dotnet::init(
+                &resources,
+                folder.join("private"),
+                Default::default(),
+                Default::default(),
+            ),
             folder.to_owned(),
             folder.join("packages"),
             folder.join("cache"),
