@@ -166,7 +166,7 @@ impl Packages {
         self.status.get(root)
     }
 
-    #[cfg(any(test, feature = "storyboard"))]
+    #[cfg(test)]
     pub(crate) fn mark(&mut self, root: PathBuf, status: Status) {
         self.status.insert(root, status);
     }

@@ -495,7 +495,7 @@ pub(crate) fn install(store: Store, cx: &mut App) {
     .detach();
 }
 
-#[cfg(any(test, feature = "storyboard"))]
+#[cfg(test)]
 pub(crate) fn init(path: PathBuf, cx: &mut App) {
     let folder = path.with_extension("d");
     cx.set_global(Store::open(path, folder));

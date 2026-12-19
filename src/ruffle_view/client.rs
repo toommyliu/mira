@@ -1242,7 +1242,7 @@ impl Client {
         Ok(client)
     }
 
-    #[cfg(any(test, feature = "storyboard"))]
+    #[cfg(test)]
     pub(crate) fn empty_for_tests(folder: &std::path::Path, cx: &mut App) -> Entity<Client> {
         cx.new(|cx| {
             cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify())
@@ -4870,7 +4870,7 @@ mod tests {
             ("client-close-running-tab", false),
             ("client-close-window", true),
         ] {
-            let folder = crate::storyboard::scratch(name);
+            let folder = crate::test_support::scratch(name);
             for path in mira_ui::snapshot(name, gpui::size(px(920.0), px(568.0)), move |_, cx| {
                 crate::settings::init(folder.join("settings.json"), |_| {}, cx);
                 let client = Client::empty_for_tests(&folder, cx);
@@ -4959,7 +4959,7 @@ mod tests {
 
     #[test]
     fn right_clicking_the_sidebar_space_leads_to_the_tab_layout() {
-        let folder = crate::storyboard::scratch("client-customize-tabs");
+        let folder = crate::test_support::scratch("client-customize-tabs");
         mira_ui::snapshot_with(
             "client-customize-tabs",
             TABS_DIALOG,
@@ -4998,7 +4998,7 @@ mod tests {
 
     #[test]
     fn dropping_a_fact_on_a_line_moves_it_there_in_the_sidebar_and_the_preview() {
-        let folder = crate::storyboard::scratch("client-customize-tabs-drop");
+        let folder = crate::test_support::scratch("client-customize-tabs-drop");
         let left = Some(MouseButton::Left);
         let (from, to) = (SERVER_CHIP, THIRD_LINE_START);
         mira_ui::snapshot_with(
@@ -5083,7 +5083,7 @@ mod tests {
             );
         };
 
-        let folder = crate::storyboard::scratch("client-customize-tabs-make-room");
+        let folder = crate::test_support::scratch("client-customize-tabs-make-room");
         let making_room = mira_ui::record(
             "client-customize-tabs-make-room",
             TABS_DIALOG,
@@ -5096,7 +5096,7 @@ mod tests {
         );
         eased("client-customize-tabs-make-room", &making_room);
 
-        let folder = crate::storyboard::scratch("client-customize-tabs-settle");
+        let folder = crate::test_support::scratch("client-customize-tabs-settle");
         let settling = mira_ui::record(
             "client-customize-tabs-settle",
             TABS_DIALOG,
@@ -5124,7 +5124,7 @@ mod tests {
 
     #[test]
     fn snapshot_a_lane_wrapping_the_facts_its_row_has_no_room_for() {
-        let folder = crate::storyboard::scratch("client-customize-tabs-wrapped");
+        let folder = crate::test_support::scratch("client-customize-tabs-wrapped");
         let crowded = |status: TabLine| {
             TabFact::ALL
                 .into_iter()
@@ -5177,7 +5177,7 @@ mod tests {
 
     #[test]
     fn a_preview_row_answers_the_pointer_like_a_sidebar_row() {
-        let folder = crate::storyboard::scratch("client-customize-tabs-hover");
+        let folder = crate::test_support::scratch("client-customize-tabs-hover");
         mira_ui::snapshot_with(
             "client-customize-tabs-hover",
             TABS_DIALOG,
@@ -5273,7 +5273,7 @@ mod tests {
             "download-failed",
             "collapsed",
         ] {
-            let folder = crate::storyboard::scratch(&format!("client-update-{state}"));
+            let folder = crate::test_support::scratch(&format!("client-update-{state}"));
             for path in mira_ui::snapshot(
                 &format!("client-update-{state}"),
                 gpui::size(px(720.0), px(360.0)),
@@ -5295,7 +5295,7 @@ mod tests {
     #[test]
     fn snapshot_sidebar_update_card() {
         use crate::updates::Updates;
-        let folder = crate::storyboard::scratch("client-update-card");
+        let folder = crate::test_support::scratch("client-update-card");
         for path in mira_ui::snapshot_with(
             "client-update-card",
             gpui::size(px(720.0), px(360.0)),
@@ -5652,7 +5652,7 @@ mod tests {
 
     #[test]
     fn snapshot_large_text_in_the_tab_layout() {
-        let folder = crate::storyboard::scratch("client-customize-tabs-large-text");
+        let folder = crate::test_support::scratch("client-customize-tabs-large-text");
         mira_ui::snapshot_with(
             "client-customize-tabs-large-text",
             gpui::size(px(860.0), px(640.0)),
@@ -5847,7 +5847,7 @@ mod tests {
                 gpui::size(px(920.0), px(566.0)),
             ),
         ] {
-            let folder = crate::storyboard::scratch(name);
+            let folder = crate::test_support::scratch(name);
             mira_ui::snapshot_with(
                 name,
                 size,
@@ -5901,7 +5901,7 @@ mod tests {
     #[test]
     fn snapshot_player_and_chrome_share_the_same_frame() {
         use crate::ruffle::{Runtime, Surface};
-        let folder = crate::storyboard::scratch("player-frame");
+        let folder = crate::test_support::scratch("player-frame");
         let messages = std::cell::RefCell::new(None);
         mira_ui::snapshot_with(
             "player-frame",
@@ -5947,7 +5947,7 @@ mod tests {
     #[test]
     fn snapshot_focusing_a_grid_tile_keeps_thin_strokes_visible() {
         use crate::ruffle::{Runtime, Surface};
-        let folder = crate::storyboard::scratch("grid-focus");
+        let folder = crate::test_support::scratch("grid-focus");
         let channels = std::cell::RefCell::new(Vec::new());
         mira_ui::snapshot_with(
             "grid-focus",
@@ -6022,7 +6022,7 @@ mod tests {
     #[test]
     fn snapshot_grid_and_sidebar_restore_one_pixel_detail_without_a_new_game_frame() {
         use crate::ruffle::{Runtime, Surface};
-        let folder = crate::storyboard::scratch("stage-detail");
+        let folder = crate::test_support::scratch("stage-detail");
         let channel = std::cell::RefCell::new(None);
         mira_ui::snapshot_with(
             "stage-detail",
@@ -6138,7 +6138,7 @@ mod tests {
                 name,
                 gpui::size(px(720.0), px(360.0)),
                 Duration::from_millis(400),
-                client_with(crate::storyboard::scratch(name), sidebar),
+                client_with(crate::test_support::scratch(name), sidebar),
                 |cx, _| cx.update(|cx| cx.set_global(update())),
             );
             let moving = arriving.frames.iter().filter(|f| f.changed > 0).count();
@@ -6155,7 +6155,7 @@ mod tests {
             gpui::size(px(720.0), px(360.0)),
             Duration::from_millis(400),
             client_with(
-                crate::storyboard::scratch("client-update-revealed"),
+                crate::test_support::scratch("client-update-revealed"),
                 Sidebar::Hidden,
             ),
             |cx, owner| {
@@ -6185,7 +6185,7 @@ mod tests {
             ("client-collapsed-bar", None),
             ("client-collapsed-bar-needs-you", Some(needs_you)),
         ] {
-            let folder = crate::storyboard::scratch(name);
+            let folder = crate::test_support::scratch(name);
             for path in mira_ui::snapshot(name, gpui::size(px(720.0), px(80.0)), move |_, cx| {
                 crate::settings::init(folder.join("settings.json"), |_| {}, cx);
                 let client = Client::empty_for_tests(&folder, cx);
@@ -6290,7 +6290,7 @@ mod tests {
 
     #[test]
     fn snapshot_tab_menu() {
-        let folder = crate::storyboard::scratch("client-tab-menu");
+        let folder = crate::test_support::scratch("client-tab-menu");
         mira_ui::snapshot_with(
             "client-tab-menu",
             gpui::size(px(480.0), px(260.0)),
@@ -6324,7 +6324,7 @@ mod tests {
 
     #[test]
     fn snapshot_long_tab_menu() {
-        let folder = crate::storyboard::scratch("client-tab-menu-long");
+        let folder = crate::test_support::scratch("client-tab-menu-long");
         for path in mira_ui::snapshot(
             "client-tab-menu-long",
             gpui::size(px(480.0), px(400.0)),
@@ -6441,7 +6441,7 @@ mod tests {
 
     #[test]
     fn snapshot_unavailable_game_frame() {
-        let folder = crate::storyboard::scratch("unavailable-frame");
+        let folder = crate::test_support::scratch("unavailable-frame");
         mira_ui::snapshot(
             "unavailable-frame",
             size(px(700.), px(380.)),
@@ -6934,7 +6934,7 @@ mod tests {
     ) {
         use crate::ruffle::{Runtime, Surface};
         use ruffle_core::Color;
-        let folder = crate::storyboard::scratch("leaving-grid");
+        let folder = crate::test_support::scratch("leaving-grid");
         let (player, messages) = Runtime::observed();
         let recording = mira_ui::record(
             name,

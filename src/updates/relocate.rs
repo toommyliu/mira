@@ -286,7 +286,7 @@ mod tests {
 
     #[test]
     fn moving_copies_without_quarantine_and_replaces_an_installed_copy() {
-        let root = crate::storyboard::scratch("relocate");
+        let root = crate::test_support::scratch("relocate");
         let target = root.join("Applications").join(bundle::APP);
 
         let downloaded = app(&root.join("Downloads"), "new");
@@ -310,7 +310,7 @@ mod tests {
 
     #[test]
     fn an_installed_copy_is_replaced_only_when_it_is_an_older_mira() {
-        let root = crate::storyboard::scratch("relocate-existing");
+        let root = crate::test_support::scratch("relocate-existing");
         let target = root.join("Applications").join(bundle::APP);
         assert_eq!(Existing::at(&target), Existing::Missing);
 
