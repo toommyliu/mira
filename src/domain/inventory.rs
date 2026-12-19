@@ -2,13 +2,12 @@ use std::{collections::BTreeMap, time::Duration};
 
 use serde::{Deserialize, Serialize};
 
-pub(crate) use super::same_name;
 use super::{
     CombatCooldown,
     combat::selector,
     enhancements::{self, Kind, Slot},
     player::Boost,
-    retry_after_combat, wait_for_action, wait_until_ready,
+    retry_after_combat, same_name, wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
     self, BridgeError, Event, Format, GameAction, Loader, Packet, Packets, Subscription, Value,

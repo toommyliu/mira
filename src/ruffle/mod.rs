@@ -18,7 +18,8 @@ use std::{
 
 use ruffle_core::{
     FloatDuration, Player, PlayerBuilder, StageScaleMode, backend::ui::MouseCursor,
-    config::Letterbox, tag_utils::SwfMovie,
+    config::Letterbox, context::UpdateContext, external::ExternalInterfaceProvider,
+    tag_utils::SwfMovie,
 };
 use ruffle_render::backend::RenderBackend;
 
@@ -453,13 +454,30 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
         None,
     )?;
     let bridge = Bridge::default();
+    let (anti_afk, refresh_afk) = anti_afk::run(
+        bridge.clone(),
+        subscribe(&bridge),
+        automation.watch_anti_afk(),
+    );
+    let (auto_zone, refresh_zones) = auto_zone::run(
+        bridge.clone(),
+        subscribe(&bridge),
+        automation.watch_auto_zone(),
+        auto_zone::random_point,
+    );
     pacing.minimal = automation.minimal_rendering();
     let output = Rc::new(surface::Output::default());
     let player = PlayerBuilder::new()
         .with_boxed_renderer(renderer(&output, viewport, pacing.minimal)?)
         .with_navigator(Navigator::new(net, executor.clone(), outputs.clone()))
         .with_boxed_audio(Box::new(backends::audio::audio()))
-        .with_external_interface(Box::new(bridge.clone()))
+        .with_external_interface(Box::new(PlayerEvents {
+            bridge: bridge.clone(),
+            before_dispatch: move || {
+                refresh_afk();
+                refresh_zones();
+            },
+        }))
         .with_ui(Ui::new(
             arboard::Clipboard::new()?,
             outputs.clone(),
@@ -488,6 +506,8 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
         cooldown: CombatCooldown::default(),
         profiles,
     });
+    executor.spawn_local(anti_afk);
+    executor.spawn_local(auto_zone);
     let (statuses, world) = install_background_tasks(
         &executor,
         &player,
@@ -716,6 +736,31 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
     result
 }
 
+struct PlayerEvents<F> {
+    bridge: Bridge,
+    before_dispatch: F,
+}
+
+impl<F: Fn()> ExternalInterfaceProvider for PlayerEvents<F> {
+    fn call_method(
+        &self,
+        context: &mut UpdateContext<'_>,
+        name: &str,
+        args: &[bridge::Value],
+    ) -> bridge::Value {
+        (self.before_dispatch)();
+        self.bridge.call_method(context, name, args)
+    }
+
+    fn on_callback_available(&self, name: &str) {
+        self.bridge.on_callback_available(name);
+    }
+
+    fn get_id(&self) -> Option<String> {
+        self.bridge.get_id()
+    }
+}
+
 fn subscribe<F: Fn(&Event) -> bool + 'static>(
     bridge: &Bridge,
 ) -> impl Fn(F) -> bridge::Subscription + 'static {
@@ -751,11 +796,6 @@ fn install_background_tasks(
         automation.watch_game_settings(),
         counter_attacks.clone(),
     ));
-    executor.spawn_local(anti_afk::run(
-        bridge.clone(),
-        bridge.subscribe(anti_afk::wants),
-        automation.watch_game_settings(),
-    ));
     executor.spawn_local(auto_relogin::run(
         bridge.clone(),
         logins.clone(),
@@ -785,12 +825,6 @@ fn install_background_tasks(
     executor.spawn_local(server_clock::watch(
         Packets::subscribe(|wants| bridge.subscribe(wants)),
         chrono::Utc::now,
-    ));
-    executor.spawn_local(auto_zone::run(
-        bridge.clone(),
-        Packets::subscribe(|wants| bridge.subscribe(wants)),
-        automation.watch_game_settings(),
-        auto_zone::random_point,
     ));
     executor.spawn_local(auto_attack::run(
         bridge.clone(),
@@ -1031,6 +1065,60 @@ fn stage_fit(player: &mut Player) -> Option<view::StageFit> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn zone_packets_follow_the_setting_at_dispatch_even_between_task_polls() {
+        use ruffle_core::external::ExternalInterface;
+
+        use crate::{bridge::Value, domain::testing::FakeLoader};
+
+        let automation = Automation::default();
+        let bridge = Bridge::default();
+        let loader = Rc::new(FakeLoader::new(|callback, _| {
+            assert_eq!(callback, "player.getMap");
+            Ok(Value::String("battleon".into()))
+        }));
+        let (task, before_dispatch) = auto_zone::run(
+            loader.clone(),
+            subscribe(&bridge),
+            automation.watch_auto_zone(),
+            auto_zone::random_point,
+        );
+        let player = PlayerBuilder::new()
+            .with_external_interface(Box::new(PlayerEvents {
+                bridge,
+                before_dispatch,
+            }))
+            .build();
+        let publish = || {
+            player.lock().unwrap().mutate_with_update_context(|cx| {
+                ExternalInterface::call_method(
+                    cx,
+                    "onExtensionResponse",
+                    &[Value::List(vec![
+                        "json".into(),
+                        "event".into(),
+                        r#"{"type":"json","dataObj":{"cmd":"event","args":{"zoneSet":"A"}}}"#
+                            .into(),
+                    ])],
+                );
+            });
+        };
+        let mut task = std::pin::pin!(task);
+        assert!(futures::poll!(&mut task).is_pending());
+        automation.update_game_settings(|s| s.auto_zone = true);
+        publish();
+        assert!(futures::poll!(&mut task).is_pending());
+        assert_eq!(loader.total_calls(), 1);
+
+        publish();
+        automation.update_game_settings(|s| s.auto_zone = false);
+        publish();
+        automation.update_game_settings(|s| s.auto_zone = true);
+        publish();
+        assert!(futures::poll!(&mut task).is_pending());
+        assert_eq!(loader.total_calls(), 2);
+    }
 
     #[test]
     fn player_failure_blocks_cleanup_calls_while_the_player_is_still_alive() {

@@ -1,5 +1,4 @@
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
 
 use super::{
     State,
@@ -14,34 +13,6 @@ use super::{
     world::{EventPacket, MonMapId, RespawnMonLine},
 };
 use crate::bridge::{self, Event, Loader, Response, packets::disconnected};
-
-pub(crate) fn subscribe_while<S, T>(
-    mut settings: watch::Receiver<S>,
-    enabled: impl Fn(&S) -> bool,
-    initial: T,
-    subscribe: impl Fn() -> T,
-    listen: impl AsyncFn(T),
-) -> impl Future<Output = ()> {
-    let mut initial = enabled(&settings.borrow()).then_some(initial);
-    async move {
-        loop {
-            if !enabled(&settings.borrow_and_update()) {
-                initial = None;
-                if settings.wait_for(&enabled).await.is_err() {
-                    return;
-                }
-            }
-            let events = initial.take().unwrap_or_else(&subscribe);
-            tokio::select! {
-                biased;
-                disabled = settings.wait_for(|s| !enabled(s)) => if disabled.is_err() {
-                    return;
-                },
-                () = listen(events) => return,
-            }
-        }
-    }
-}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -558,7 +529,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        bridge::{BridgeError, Events, Value},
+        bridge::{BridgeError, Value},
         domain::testing::FakeLoader,
     };
 
@@ -566,26 +537,6 @@ mod tests {
         username: Some("Player1"),
         user_id: Some(28552),
     };
-
-    #[tokio::test]
-    async fn disabling_before_the_first_poll_releases_the_initial_subscription() {
-        let events = Events::default();
-        let subscribe = || events.subscribe(|_| true);
-        let (settings, receiver) = watch::channel(true);
-        let mut task = std::pin::pin!(subscribe_while(
-            receiver,
-            |on| *on,
-            subscribe(),
-            subscribe,
-            async |_| panic!("disabled listener started"),
-        ));
-        assert_eq!(events.subscribers(), 1);
-        settings.send(false).unwrap();
-        assert!(futures::poll!(&mut task).is_pending());
-        assert_eq!(events.subscribers(), 0);
-        drop(settings);
-        assert!(futures::poll!(task).is_ready());
-    }
 
     fn server(packet: serde_json::Value) -> Event {
         Event::ExtensionResponse {

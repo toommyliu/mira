@@ -1,13 +1,13 @@
-use std::{ops::RangeInclusive, time::Duration};
+use std::{convert::Infallible, ops::RangeInclusive, time::Duration};
 
 use tokio::{
     sync::watch,
     time::{Instant, sleep_until},
 };
 
-use super::game_settings;
-use crate::bridge::{self, Bridge, BridgeError, Loader, Packets};
-use crate::domain::{auras, events::subscribe_while, player, world::EventPacket};
+use super::{Active, subscribe_while};
+use crate::bridge::{self, BridgeError, Event, Loader, Packets, Subscription};
+use crate::domain::{auras, player, world::EventPacket};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Room {
@@ -124,44 +124,28 @@ struct Pending {
 }
 
 pub(crate) fn run(
-    bridge: Bridge,
-    zones: Packets<EventPacket>,
-    settings: watch::Receiver<game_settings::Settings>,
-    pick: impl Fn(&Area) -> (i32, i32),
-) -> impl Future<Output = ()> {
-    monitor(bridge.clone(), zones, settings, pick, move || {
-        Packets::subscribe(|wants| bridge.subscribe(wants))
-    })
-}
-
-fn monitor(
     loader: impl Loader,
-    zones: Packets<EventPacket>,
-    settings: watch::Receiver<game_settings::Settings>,
+    subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
+    enabled: watch::Receiver<bool>,
     pick: impl Fn(&Area) -> (i32, i32),
-    subscribe: impl Fn() -> Packets<EventPacket>,
-) -> impl Future<Output = ()> {
+) -> (impl Future<Output = ()>, impl Fn()) {
     subscribe_while(
-        settings,
-        |s| s.auto_zone,
-        zones,
-        subscribe,
-        async move |zones| {
-            follow_zones(&loader, zones, &pick).await;
-        },
+        enabled,
+        move || Packets::subscribe(&subscribe),
+        async move |zones| follow_zones(&loader, zones, &pick).await,
     )
 }
 
 async fn follow_zones(
     loader: &impl Loader,
-    zones: Packets<EventPacket>,
+    zones: Active<Packets<EventPacket>>,
     pick: &impl Fn(&Area) -> (i32, i32),
-) {
+) -> Infallible {
     let mut pending: Option<Pending> = None;
     loop {
         let due = pending.as_ref().map(|pending| pending.at);
         tokio::select! {
-            event = zones.next() => if let Ok(event) = event {
+            event = zones.next(Packets::next) => if let Ok(event) = event {
                 let zone = &event.args.zone_set;
                 match current_room(loader) {
                     Ok(Some(room)) => {
@@ -248,8 +232,9 @@ mod tests {
     use tokio::{task::LocalSet, time::sleep};
 
     use super::*;
-    use crate::bridge::{Event, Events, Value};
-    use crate::domain::testing::{FakeLoader, PacketProbe};
+    use crate::automation::settings::Automation;
+    use crate::bridge::{Events, Value};
+    use crate::domain::testing::FakeLoader;
 
     struct Boss {
         map: &'static str,
@@ -261,10 +246,15 @@ mod tests {
     struct Fight {
         boss: Rc<RefCell<Boss>>,
         events: Rc<Events>,
-        settings: watch::Sender<game_settings::Settings>,
+        settings: Automation,
+        before_dispatch: Box<dyn Fn()>,
     }
 
     fn fight(map: &'static str) -> Fight {
+        start(map, true)
+    }
+
+    fn start(map: &'static str, enabled: bool) -> Fight {
         let boss = Rc::new(RefCell::new(Boss {
             map,
             hp: 100,
@@ -272,10 +262,8 @@ mod tests {
             walks: Vec::new(),
         }));
         let events = Rc::new(Events::default());
-        let (settings, receiver) = watch::channel(game_settings::Settings {
-            auto_zone: true,
-            ..game_settings::Settings::default()
-        });
+        let settings = Automation::default();
+        settings.update_game_settings(|s| s.auto_zone = enabled);
         let state = boss.clone();
         let start = Instant::now();
         let loader = FakeLoader::new(move |callback, args| {
@@ -307,19 +295,19 @@ mod tests {
                 (other, _) => panic!("unexpected call {other} {path}"),
             })
         });
-        let zones = Packets::subscribe(|wants| events.subscribe(wants));
         let source = events.clone();
-        tokio::task::spawn_local(monitor(
+        let (task, before_dispatch) = run(
             loader,
-            zones,
-            receiver,
+            move |wants| source.subscribe(wants),
+            settings.watch_auto_zone(),
             |area: &Area| (*area.0.start(), *area.1.end()),
-            move || Packets::subscribe(|wants| source.subscribe(wants)),
-        ));
+        );
+        tokio::task::spawn_local(task);
         Fight {
             boss,
             events,
             settings,
+            before_dispatch: Box::new(before_dispatch),
         }
     }
 
@@ -329,6 +317,7 @@ mod tests {
         }
 
         fn event(&self, args: &str) {
+            (self.before_dispatch)();
             self.events.publish(&Event::ExtensionResponse {
                 packet: format!(
                     r#"{{"type":"json","dataObj":{{"cmd":"event","args":{{{args}}}}}}}"#
@@ -352,21 +341,33 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn only_enabled_auto_zone_receives_packets_and_wakes() {
-        let probe = PacketProbe::default();
-        let (settings, receiver) = watch::channel(game_settings::Settings::default());
-        let subscribe = || Packets::subscribe(|wants| probe.subscribe(wants));
-        let task = monitor(
-            Bridge::default(),
-            subscribe(),
-            receiver,
-            random_point,
-            subscribe,
-        );
-        let packet = Event::ExtensionResponse {
-            packet: r#"{"type":"json","dataObj":{"cmd":"event","args":{"zoneSet":"A"}}}"#.into(),
-        };
-        probe.check_toggles(task, settings, |s, on| s.auto_zone = on, packet);
+    async fn the_first_zone_after_enabling_arrives_before_the_next_task_poll() {
+        LocalSet::new()
+            .run_until(async {
+                let fight = start("UltraDage", false);
+                settle().await;
+                assert_eq!(fight.events.subscribers(), 0);
+                fight.settings.update_game_settings(|s| s.auto_zone = true);
+                fight.zone(Some("A"));
+                settle().await;
+                assert_eq!(fight.walks(), [(49, 412)]);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn toggling_between_polls_cancels_the_settling_zone() {
+        LocalSet::new()
+            .run_until(async {
+                let fight = fight("queeniona");
+                fight.zone(None);
+                sleep(Duration::from_millis(100)).await;
+                fight.settings.update_game_settings(|s| s.auto_zone = false);
+                fight.settings.update_game_settings(|s| s.auto_zone = true);
+                settle().await;
+                assert!(fight.walks().is_empty());
+            })
+            .await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -376,10 +377,10 @@ mod tests {
                 let fight = fight("queeniona");
                 fight.zone(None);
                 sleep(Duration::from_millis(100)).await;
-                fight.settings.send_modify(|s| s.auto_zone = false);
+                fight.settings.update_game_settings(|s| s.auto_zone = false);
                 sleep(Duration::from_millis(100)).await;
                 fight.zone(None);
-                fight.settings.send_modify(|s| s.auto_zone = true);
+                fight.settings.update_game_settings(|s| s.auto_zone = true);
                 settle().await;
                 assert!(fight.walks().is_empty());
                 fight.zone(None);
@@ -447,14 +448,14 @@ mod tests {
                 fight.boss.borrow_mut().hp = 100;
                 fight
                     .settings
-                    .send_modify(|settings| settings.auto_zone = false);
+                    .update_game_settings(|settings| settings.auto_zone = false);
                 settle().await;
                 fight.zone(Some("A"));
                 settle().await;
                 assert!(fight.walks().is_empty());
                 fight
                     .settings
-                    .send_modify(|settings| settings.auto_zone = true);
+                    .update_game_settings(|settings| settings.auto_zone = true);
                 settle().await;
                 fight.zone(Some("A"));
                 settle().await;

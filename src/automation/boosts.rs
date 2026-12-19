@@ -7,8 +7,8 @@ use crate::{
     bridge::{BridgeError, Event, Loader, Subscription},
     domain::{
         self, bank,
-        inventory::{self, ItemQuery, same_name},
-        player,
+        inventory::{self, ItemQuery},
+        player, same_name,
     },
 };
 

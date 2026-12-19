@@ -83,10 +83,7 @@ impl MonsterQuery {
 
     fn picks(&self, mon_map_id: MonMapId, monster_name: &str) -> bool {
         match self {
-            MonsterQuery::Name(name) => {
-                let name = name.trim();
-                name == "*" || super::eq_ignore_case(monster_name.trim(), name)
-            }
+            MonsterQuery::Name(name) => name.trim() == "*" || super::same_name(monster_name, name),
             MonsterQuery::MonMapId { mon_map_id: wanted } => mon_map_id == *wanted,
             MonsterQuery::InvalidMonMapId { .. } => false,
         }

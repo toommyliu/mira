@@ -33,6 +33,8 @@ pub(crate) struct Automation {
     relogin: watch::Sender<auto_relogin::Settings>,
     attack: watch::Sender<auto_attack::Settings>,
     game: watch::Sender<game_settings::Settings>,
+    anti_afk: watch::Sender<bool>,
+    auto_zone: watch::Sender<bool>,
     frame_rate: watch::Sender<Option<u32>>,
     stage_frame_rate: watch::Sender<Option<u32>>,
     frame_rate_requests: watch::Sender<Option<u32>>,
@@ -67,7 +69,7 @@ impl Automation {
             ..GameOverrides::default()
         });
         game.configure(patch);
-        publish(&self.game, game.effective());
+        self.publish_game_settings(game.effective());
     }
 
     pub(crate) fn end_run(&self, run: RunId) {
@@ -79,7 +81,9 @@ impl Automation {
 
     fn restore(&self, overrides: &mut RunOverrides) {
         overrides.run = None;
-        restore(&self.game, overrides.game.take().map(|game| game.saved));
+        if let Some(game) = overrides.game.take() {
+            self.publish_game_settings(game.saved);
+        }
         restore(&self.quests, overrides.quests.take());
         restore(&self.drops, overrides.drops.take());
         restore(&self.boosts, overrides.boosts.take());
@@ -126,6 +130,30 @@ impl Automation {
         self.game.subscribe()
     }
 
+    pub(crate) fn watch_anti_afk(&self) -> watch::Receiver<bool> {
+        self.anti_afk.subscribe()
+    }
+
+    pub(crate) fn watch_auto_zone(&self) -> watch::Receiver<bool> {
+        self.auto_zone.subscribe()
+    }
+
+    fn publish_game_settings(&self, next: game_settings::Settings) {
+        self.game.send_if_modified(|current| {
+            if *current == next {
+                return false;
+            }
+            if current.anti_afk != next.anti_afk {
+                self.anti_afk.send_replace(next.anti_afk);
+            }
+            if current.auto_zone != next.auto_zone {
+                self.auto_zone.send_replace(next.auto_zone);
+            }
+            *current = next;
+            true
+        });
+    }
+
     pub(crate) fn load_game_settings(
         &self,
         settings: game_settings::Settings,
@@ -138,7 +166,7 @@ impl Automation {
             settings = game.effective();
         }
         let rate_overridden = settings.run_frame_rate.is_some();
-        publish(&self.game, settings);
+        self.publish_game_settings(settings);
         if let Some(fps) = frame_rate {
             let fps = self.request_frame_rate(fps);
             if !rate_overridden {
@@ -157,7 +185,10 @@ impl Automation {
             *settings = std::mem::take(settings).normalized();
         };
         let Some(game) = &mut overrides.game else {
-            return update(&self.game, edit);
+            let mut live = self.game_settings();
+            edit(&mut live);
+            self.publish_game_settings(live.clone());
+            return live;
         };
         let before = game.saved.clone();
         edit.clone()(&mut game.saved);
@@ -168,7 +199,7 @@ impl Automation {
         if game.overrides.rendering.is_none() {
             game.resume = None;
         }
-        publish(&self.game, live);
+        self.publish_game_settings(live);
         game.saved.clone()
     }
 
@@ -558,6 +589,38 @@ mod tests {
         automation::{quests::Registered, register_items},
         domain::inventory::ItemQuery,
     };
+
+    #[test]
+    fn feature_watches_follow_only_effective_changes_across_loads_and_overrides() {
+        let tab = Automation::default();
+        let mut afk = tab.watch_anti_afk();
+        let mut zones = tab.watch_auto_zone();
+        tab.load_game_settings(
+            game_settings::Settings {
+                auto_zone: true,
+                ..Default::default()
+            },
+            None,
+        );
+        assert!(*zones.borrow_and_update());
+        assert!(!afk.has_changed().unwrap());
+        tab.update_game_settings_for_run(
+            RunId(1),
+            SettingsPatch {
+                anti_afk: Some(true),
+                auto_zone: Some(false),
+                ..Default::default()
+            },
+        );
+        assert!(*afk.borrow_and_update());
+        assert!(!*zones.borrow_and_update());
+        tab.update_game_settings(|s| s.hide_players = true);
+        assert!(!afk.has_changed().unwrap());
+        assert!(!zones.has_changed().unwrap());
+        tab.end_run(RunId(1));
+        assert!(!*afk.borrow_and_update());
+        assert!(*zones.borrow_and_update());
+    }
 
     #[test]
     fn temporary_changes_accumulate_and_keep_user_edits_separate() {
