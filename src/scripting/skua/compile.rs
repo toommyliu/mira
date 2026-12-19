@@ -2,31 +2,36 @@ mod cache;
 pub(super) use cache::compiler_id;
 
 use std::{
-    collections::{BTreeMap, HashMap},
-    fs,
-    io::{self, Read},
+    collections::{BTreeMap, HashMap, VecDeque},
+    fs, io,
     os::unix::{fs::MetadataExt as _, process::CommandExt as _},
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
-    process::{Child, Stdio},
-    sync::{Arc, Mutex, TryLockError, Weak, mpsc},
-    thread::{self, JoinHandle},
+    process::{Child, Command, Stdio},
+    sync::{Arc, Mutex, Weak},
+    thread,
     time::{Duration, Instant, SystemTime},
 };
 
+use futures::FutureExt as _;
 use serde::Deserialize;
 use serde_json::Value as Json;
+use tokio::{
+    io::{AsyncRead, AsyncReadExt as _},
+    process::{ChildStderr, ChildStdout},
+    signal::unix::{SignalKind, signal},
+    sync::watch,
+};
 
 use super::{REPAIR, Runner};
 use crate::packages::{SKUA_FOLDER, SkuaScripts};
 use crate::script_inputs::{Definition, Field, Kind};
 
-const POLL: Duration = Duration::from_millis(25);
 const TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_PIPE_BYTES: u64 = 8 << 20;
 const LISTED_DIAGNOSTICS: usize = 8;
 
-static COMPILING: Mutex<()> = Mutex::new(());
+static COMPILER: Compiler<Arc<cache::Request>> = Compiler::new();
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Compiled {
@@ -83,20 +88,105 @@ pub(crate) enum Discovery {
     Explicit,
 }
 
-struct Pending {
-    request: cache::Request,
-    callers: Weak<()>,
-    replies: Vec<mpsc::Sender<Result<Compiled, Halt>>>,
+type Reply = watch::Sender<Option<Result<Compiled, Halt>>>;
+type Build = dyn Fn(&Reply) -> Result<Compiled, Halt> + Send + Sync;
+
+struct Compilation {
+    build: Arc<Build>,
+    result: watch::Receiver<Option<Result<Compiled, Halt>>>,
 }
 
-static PENDING: Mutex<Vec<Pending>> = Mutex::new(Vec::new());
+struct Pending<K> {
+    key: K,
+    callers: Weak<Compilation>,
+    reply: Option<Reply>,
+}
+
+struct Compiler<K>(Mutex<VecDeque<Pending<K>>>);
+
+impl<K: Eq + Send + 'static> Compiler<K> {
+    const fn new() -> Self {
+        Self(Mutex::new(VecDeque::new()))
+    }
+
+    fn queue(&self) -> std::sync::MutexGuard<'_, VecDeque<Pending<K>>> {
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn submit(
+        &'static self,
+        key: K,
+        build: impl Fn(&Reply) -> Result<Compiled, Halt> + Send + Sync + 'static,
+    ) -> Result<Arc<Compilation>, Halt> {
+        let mut queue = self.queue();
+        let start = queue.is_empty();
+        queue.retain(|job| job.reply.is_none() || job.callers.strong_count() != 0);
+        if let Some(existing) = queue
+            .iter()
+            .filter(|job| job.key == key)
+            .find_map(|job| job.callers.upgrade())
+        {
+            return Ok(existing);
+        }
+        if start {
+            thread::Builder::new()
+                .name("mira-skua-compiler".into())
+                .spawn(move || self.drive())
+                .map_err(|error| Halt::Failed(format!("Couldn't start compilation: {error}.")))?;
+        }
+        let (reply, result) = watch::channel(None);
+        let compilation = Arc::new(Compilation {
+            build: Arc::new(build),
+            result,
+        });
+        queue.push_back(Pending {
+            key,
+            callers: Arc::downgrade(&compilation),
+            reply: Some(reply),
+        });
+        Ok(compilation)
+    }
+
+    fn drive(&self) {
+        loop {
+            let mut queue = self.queue();
+            let Some(job) = queue.front_mut() else { return };
+            let Some(build) = job.callers.upgrade().map(|caller| caller.build.clone()) else {
+                queue.pop_front();
+                if queue.is_empty() {
+                    return;
+                }
+                continue;
+            };
+            let reply = job.reply.take().unwrap();
+            drop(queue);
+
+            let result = panic::catch_unwind(AssertUnwindSafe(|| build(&reply)));
+            drop(build);
+            let finished = {
+                let mut queue = self.queue();
+                queue.pop_front();
+                queue.is_empty()
+            };
+            if let Ok(result) = result {
+                let _ = reply.send(Some(result));
+            }
+            if finished {
+                return;
+            }
+        }
+    }
+}
 
 pub(super) fn compile(
     entry: &Path,
     discovery: Discovery,
-    stopped: &dyn Fn() -> bool,
+    cancelled: impl Future<Output = ()>,
 ) -> Result<(Runner, Compiled, Arc<SkuaScripts>), Halt> {
-    if stopped() {
+    tokio::pin!(cancelled);
+    if cancelled.as_mut().now_or_never().is_some() {
         return Err(Halt::Stopped);
     }
     let setup = super::setup()?;
@@ -105,23 +195,23 @@ pub(super) fn compile(
     }
     setup
         .runtime
-        .wait(discovery == Discovery::Explicit, stopped)?;
+        .wait(discovery == Discovery::Explicit, cancelled.as_mut())?;
     // Even an external entry can read managed data through ClientFileSources at run time.
     let files = SkuaScripts::acquire(&setup.home, &setup.packages, entry)
         .map_err(|error| Halt::Failed(format!("Couldn’t open Skua scripts: {error}")))?;
     let files = Arc::new(files);
-    let request = request(entry, stopped)?;
+    let request = request(entry, || cancelled.as_mut().now_or_never().is_some())?;
     let compiled = match request.load() {
         Some(compiled) => compiled,
-        None => shared(&request, &files, stopped)?,
+        None => futures::executor::block_on(wait(shared(&request, &files)?, cancelled.as_mut()))?,
     };
-    if stopped() {
+    if cancelled.as_mut().now_or_never().is_some() {
         return Err(Halt::Stopped);
     }
     Ok((request.runner, compiled, files))
 }
 
-fn request(entry: &Path, stopped: &dyn Fn() -> bool) -> Result<cache::Request, Halt> {
+fn request(entry: &Path, stopped: impl FnOnce() -> bool) -> Result<cache::Request, Halt> {
     let setup = super::setup()?;
     let scripts = setup.home.join(SKUA_FOLDER);
     let (root, _) = locate(entry, &scripts);
@@ -139,83 +229,31 @@ fn request(entry: &Path, stopped: &dyn Fn() -> bool) -> Result<cache::Request, H
     cache::Request::new(entry, root, cache, runner)
 }
 
-fn shared(
-    job: &cache::Request,
-    files: &Arc<SkuaScripts>,
-    stopped: &dyn Fn() -> bool,
-) -> Result<Compiled, Halt> {
-    let (send, receive) = mpsc::channel();
-    let mut pending = PENDING
-        .lock()
-        .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let _caller = if let Some((caller, flight)) = pending
-        .iter_mut()
-        .filter(|flight| flight.request == *job)
-        .find_map(|flight| Some((flight.callers.upgrade()?, flight)))
-    {
-        flight.replies.push(send);
-        caller
-    } else {
-        let caller = Arc::new(());
-        let callers = Arc::downgrade(&caller);
-        let request = job.clone();
-        // The last caller may cancel before the compiler process has exited.
-        let reservation = Arc::clone(files);
-        thread::Builder::new()
-            .spawn(move || {
-                let result = panic::catch_unwind(AssertUnwindSafe(|| {
-                    build(&request, &|| callers.strong_count() == 0)
-                }));
-                drop(reservation);
-                let mut pending = PENDING
-                    .lock()
-                    .unwrap_or_else(std::sync::PoisonError::into_inner);
-                let index = pending
-                    .iter()
-                    .position(|flight| flight.callers.ptr_eq(&callers))
-                    .unwrap();
-                let flight = pending.swap_remove(index);
-                drop(pending);
-                if let Ok(result) = result {
-                    for reply in flight.replies {
-                        let _ = reply.send(result.clone());
-                    }
-                }
-            })
-            .map_err(|error| Halt::Failed(format!("Couldn't start compilation: {error}.")))?;
-        pending.push(Pending {
-            request: job.clone(),
-            callers: Arc::downgrade(&caller),
-            replies: vec![send],
-        });
-        caller
-    };
-    drop(pending);
-    while !stopped() {
-        match receive.recv_timeout(POLL) {
-            Ok(result) => return result,
-            Err(mpsc::RecvTimeoutError::Timeout) => (),
-            Err(mpsc::RecvTimeoutError::Disconnected) => {
-                return Err(Halt::Failed(
-                    "The Skua compiler stopped unexpectedly.".into(),
-                ));
-            }
-        }
-    }
-    Err(Halt::Stopped)
+fn shared(job: &cache::Request, files: &Arc<SkuaScripts>) -> Result<Arc<Compilation>, Halt> {
+    let request = Arc::new(job.clone());
+    let files = Arc::clone(files);
+    COMPILER.submit(request.clone(), move |reply| {
+        let _reservation = &files;
+        build(&request, reply)
+    })
 }
 
-fn build(job: &cache::Request, stopped: &dyn Fn() -> bool) -> Result<Compiled, Halt> {
-    let _turn = loop {
-        if stopped() {
-            return Err(Halt::Stopped);
-        }
-        match COMPILING.try_lock() {
-            Ok(guard) => break guard,
-            Err(TryLockError::Poisoned(poisoned)) => break poisoned.into_inner(),
-            Err(TryLockError::WouldBlock) => thread::sleep(POLL),
-        }
-    };
+async fn wait(
+    compilation: Arc<Compilation>,
+    cancelled: impl Future<Output = ()>,
+) -> Result<Compiled, Halt> {
+    let mut result = compilation.result.clone();
+    tokio::select! {
+        biased;
+        () = cancelled => Err(Halt::Stopped),
+        result = result.wait_for(Option::is_some) => match result {
+            Ok(value) => value.as_ref().unwrap().clone(),
+            Err(_) => Err(Halt::Failed("The Skua compiler stopped unexpectedly.".into())),
+        },
+    }
+}
+
+fn build(job: &cache::Request, reply: &Reply) -> Result<Compiled, Halt> {
     if let Some(compiled) = job.load() {
         return Ok(compiled);
     }
@@ -224,7 +262,6 @@ fn build(job: &cache::Request, stopped: &dyn Fn() -> bool) -> Result<Compiled, H
     let entry = job.entry.strip_prefix(&job.root).unwrap_or(&job.entry);
     let mut process = runner.command();
     process
-        .process_group(0)
         .arg("compile")
         .env("MIRA_SKUA_COMPILER_ID", &runner.identity)
         .arg("--scripts")
@@ -232,17 +269,21 @@ fn build(job: &cache::Request, stopped: &dyn Fn() -> bool) -> Result<Compiled, H
         .arg("--cache")
         .arg(&job.cache)
         .arg("--entry")
-        .arg(entry)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
-    if stopped() {
+        .arg(entry);
+    if reply.is_closed() {
         return Err(Halt::Stopped);
     }
-    let mut child = process.spawn().map_err(super::not_started)?;
-    let stdout = finish(&mut child, stopped, Instant::now() + TIMEOUT)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(super::not_started)?;
+    let stdout = runtime.block_on(async {
+        let child = CompilerChild::spawn(&mut process)?;
+        child.finish(reply.closed(), Instant::now() + TIMEOUT).await
+    })?;
     let output = stdout.trim_end().lines().next_back().unwrap_or_default();
     let compiled = parse(output).map_err(Halt::Failed)?;
-    if &request(&job.entry, stopped)? != job {
+    if &request(&job.entry, || reply.is_closed())? != job {
         return Err(Halt::changed());
     }
     job.save(&compiled, output, started)?;
@@ -336,17 +377,15 @@ impl Sources {
 pub(crate) fn describe(
     entry: &Path,
     discovery: Discovery,
-    stopped: &dyn Fn() -> bool,
+    cancelled: impl Future<Output = ()>,
 ) -> Result<(Described, Sources), Halt> {
-    if stopped() {
+    tokio::pin!(cancelled);
+    if cancelled.as_mut().now_or_never().is_some() {
         return Err(Halt::Stopped);
     }
     let started = SystemTime::now();
     let selected = SourceStamp::read(entry)?.ok_or_else(Halt::changed)?;
-    let (_, mut compiled, _reservation) = compile(entry, discovery, stopped)?;
-    if stopped() {
-        return Err(Halt::Stopped);
-    }
+    let (_, mut compiled, _reservation) = compile(entry, discovery, cancelled)?;
     if let Some(target) = compiled.sources.remove(entry)
         && target.as_ref() != Some(&selected.target)
     {
@@ -375,70 +414,87 @@ pub(crate) fn describe(
     ))
 }
 
-fn finish(
-    child: &mut Child,
-    stopped: &dyn Fn() -> bool,
-    deadline: Instant,
-) -> Result<String, Halt> {
-    let (failure, errors) = mpsc::channel();
-    let stdout = drain(child.stdout.take(), failure.clone());
-    let stderr = drain(child.stderr.take(), failure);
-    let halt = loop {
-        if stopped() {
-            break Halt::Stopped;
-        }
-        if Instant::now() >= deadline {
-            break Halt::Failed(format!(
-                "The Skua compiler didn't finish within {} seconds.",
-                TIMEOUT.as_secs()
-            ));
-        }
-        match errors.recv_timeout(POLL) {
-            Ok(error) => break error,
-            Err(mpsc::RecvTimeoutError::Timeout) => continue,
-            Err(mpsc::RecvTimeoutError::Disconnected) => (),
-        }
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return Ok(stdout.join().unwrap_or_default()),
-            Ok(Some(status)) => {
-                return Err(super::startup_failure(
-                    status,
-                    &stderr.join().unwrap_or_default(),
-                ));
-            }
-            Ok(None) => thread::sleep(POLL),
-            Err(error) => break Halt::Failed(format!("Lost track of the Skua compiler: {error}.")),
-        }
-    };
-    unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
-    let _ = child.wait();
-    Err(halt)
+struct CompilerChild {
+    child: Child,
+    reaped: bool,
 }
 
-fn drain(
-    pipe: Option<impl Read + Send + 'static>,
-    failure: mpsc::Sender<Halt>,
-) -> JoinHandle<String> {
-    thread::spawn(move || {
-        let mut bytes = Vec::new();
-        if let Some(pipe) = pipe {
-            match pipe.take(MAX_PIPE_BYTES + 1).read_to_end(&mut bytes) {
-                Ok(n) if n as u64 <= MAX_PIPE_BYTES => (),
-                Ok(_) => {
-                    let _ = failure.send(Halt::Failed(
-                        "The Skua compiler produced too much output.".into(),
-                    ));
-                }
-                Err(error) => {
-                    tracing::warn!(%error, "couldn't read Skua compiler output");
-                    let _ = failure.send(Halt::Failed(
-                        "Couldn't read the Skua compiler's output. Try again.".into(),
-                    ));
-                }
-            }
+impl Drop for CompilerChild {
+    fn drop(&mut self) {
+        if !self.reaped {
+            unsafe { libc::killpg(self.child.id() as libc::pid_t, libc::SIGKILL) };
+            let _ = self.child.wait();
         }
-        String::from_utf8(bytes).unwrap_or_default()
-    })
+    }
+}
+
+impl CompilerChild {
+    fn spawn(process: &mut Command) -> Result<Self, Halt> {
+        let child = process
+            .process_group(0)
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(super::not_started)?;
+        Ok(Self {
+            child,
+            reaped: false,
+        })
+    }
+
+    async fn finish(
+        mut self,
+        cancelled: impl Future<Output = ()>,
+        deadline: Instant,
+    ) -> Result<String, Halt> {
+        let stdout =
+            ChildStdout::from_std(self.child.stdout.take().unwrap()).map_err(super::not_started)?;
+        let stderr =
+            ChildStderr::from_std(self.child.stderr.take().unwrap()).map_err(super::not_started)?;
+        let mut exited = signal(SignalKind::child()).map_err(super::not_started)?;
+        tokio::select! {
+            biased;
+            () = cancelled => Err(Halt::Stopped),
+            () = tokio::time::sleep_until(deadline.into()) => Err(Halt::Failed(format!(
+                "The Skua compiler didn't finish within {} seconds.",
+                TIMEOUT.as_secs()
+            ))),
+            result = async {
+                let (stdout, stderr) = tokio::try_join!(drain(stdout), drain(stderr))?;
+                loop {
+                    if let Some(status) = self.child.try_wait().map_err(|error| {
+                        Halt::Failed(format!("Lost track of the Skua compiler: {error}."))
+                    })? {
+                        self.reaped = true;
+                        return if status.success() {
+                            Ok(stdout)
+                        } else {
+                            Err(super::startup_failure(status, &stderr))
+                        };
+                    }
+                    exited.recv().await.ok_or_else(|| Halt::Failed("Lost track of the Skua compiler.".into()))?;
+                }
+            } => result,
+        }
+    }
+}
+
+async fn drain(pipe: impl AsyncRead + Unpin) -> Result<String, Halt> {
+    let mut bytes = Vec::new();
+    let n = pipe
+        .take(MAX_PIPE_BYTES + 1)
+        .read_to_end(&mut bytes)
+        .await
+        .map_err(|error| {
+            tracing::warn!(%error, "couldn't read Skua compiler output");
+            Halt::Failed("Couldn't read the Skua compiler's output. Try again.".into())
+        })?;
+    if n as u64 > MAX_PIPE_BYTES {
+        return Err(Halt::Failed(
+            "The Skua compiler produced too much output.".into(),
+        ));
+    }
+    Ok(String::from_utf8(bytes).unwrap_or_default())
 }
 
 #[derive(Deserialize)]
@@ -592,7 +648,158 @@ fn explain(failure: Failure) -> String {
 
 #[cfg(test)]
 mod tests {
+    use std::{
+        future::{pending, poll_fn},
+        sync::mpsc,
+        task::Poll,
+    };
+
+    use tokio::sync::{Notify, oneshot};
+
     use super::*;
+
+    #[tokio::test]
+    async fn compiler_turns_are_fifo_and_skip_cancelled_callers() {
+        static COMPILER: Compiler<&str> = Compiler::new();
+        let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        let release = Arc::new(Notify::new());
+        let enqueue = |name| {
+            let started = started.clone();
+            let release = release.clone();
+            COMPILER
+                .submit(name, move |_| {
+                    started.send(name).unwrap();
+                    if name == "active" {
+                        futures::executor::block_on(release.notified());
+                    }
+                    Err(Halt::changed())
+                })
+                .unwrap()
+        };
+        let active = tokio::spawn(wait(enqueue("active"), pending()));
+        assert_eq!(starts.recv().await, Some("active"));
+        let stop = Arc::new(Notify::new());
+        let cancelled = tokio::spawn(wait(enqueue("cancelled"), stop.clone().notified_owned()));
+        let (checked, mut checks) = tokio::sync::mpsc::unbounded_channel();
+        let next = tokio::spawn(wait(
+            enqueue("next"),
+            poll_fn(move |_| {
+                checked.send(()).unwrap();
+                Poll::Pending
+            }),
+        ));
+        let last = tokio::spawn(wait(enqueue("last"), pending()));
+        assert_eq!(checks.recv().await, Some(()));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), checks.recv())
+                .await
+                .is_err()
+        );
+        stop.notify_one();
+        assert_eq!(cancelled.await.unwrap(), Err(Halt::Stopped));
+        assert!(starts.try_recv().is_err());
+        release.notify_one();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            assert_eq!(active.await.unwrap(), Err(Halt::changed()));
+            assert_eq!(next.await.unwrap(), Err(Halt::changed()));
+            assert_eq!(last.await.unwrap(), Err(Halt::changed()));
+        })
+        .await
+        .unwrap();
+        assert_eq!(starts.try_recv(), Ok("next"));
+        assert_eq!(starts.try_recv(), Ok("last"));
+        assert!(starts.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_shared_build_advances_while_its_first_caller_is_inside_poll_and_cancels() {
+        static COMPILER: Compiler<&str> = Compiler::new();
+        let release = Arc::new(Notify::new());
+        let active = COMPILER
+            .submit("active", {
+                let release = release.clone();
+                move |_| {
+                    futures::executor::block_on(release.notified());
+                    Err(Halt::changed())
+                }
+            })
+            .unwrap();
+        let finish = Arc::new(Notify::new());
+        let (started, mut starts) = tokio::sync::mpsc::unbounded_channel();
+        let enqueue = || {
+            let started = started.clone();
+            let finish = finish.clone();
+            COMPILER
+                .submit("shared", move |_| {
+                    started.send(()).unwrap();
+                    futures::executor::block_on(finish.notified());
+                    Err(Halt::changed())
+                })
+                .unwrap()
+        };
+        let stop = Arc::new(Notify::new());
+        let (entered, paused) = oneshot::channel();
+        let (resume, proceed) = mpsc::channel();
+        let first = wait(enqueue(), stop.clone().notified_owned());
+        let first = tokio::task::spawn_blocking(move || {
+            let mut first = std::pin::pin!(first);
+            let mut entered = Some(entered);
+            futures::executor::block_on(poll_fn(|cx| {
+                let result = first.as_mut().poll(cx);
+                if let Some(entered) = entered.take() {
+                    assert!(result.is_pending());
+                    entered.send(()).unwrap();
+                    proceed.recv_timeout(Duration::from_secs(5)).unwrap();
+                }
+                result
+            }))
+        });
+        paused.await.unwrap();
+        release.notify_one();
+        assert_eq!(wait(active, pending()).await, Err(Halt::changed()));
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), starts.recv())
+                .await
+                .unwrap(),
+            Some(())
+        );
+        let (joined, waiting) = oneshot::channel();
+        let second = tokio::spawn(wait(enqueue(), async {
+            joined.send(()).unwrap();
+            pending().await
+        }));
+        waiting.await.unwrap();
+        stop.notify_one();
+        resume.send(()).unwrap();
+        assert_eq!(first.await.unwrap(), Err(Halt::Stopped));
+        finish.notify_one();
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), second)
+                .await
+                .unwrap()
+                .unwrap(),
+            Err(Halt::changed())
+        );
+        assert!(starts.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn a_panicking_compiler_releases_its_turn() {
+        static COMPILER: Compiler<&str> = Compiler::new();
+        let failed = COMPILER
+            .submit("failed", |_| panic!("compiler panic"))
+            .unwrap();
+        let next = COMPILER.submit("next", |_| Err(Halt::changed())).unwrap();
+        assert!(
+            matches!(wait(failed, pending()).await, Err(Halt::Failed(message)) if message.contains("unexpectedly"))
+        );
+        assert_eq!(
+            tokio::time::timeout(Duration::from_secs(2), wait(next, pending()))
+                .await
+                .unwrap(),
+            Err(Halt::changed())
+        );
+    }
 
     #[test]
     fn compiler_output_becomes_an_entry_and_its_inputs() {
@@ -697,12 +904,7 @@ mod tests {
     #[test]
     fn warm_launch_checks_sources_outputs_and_each_callers_cancellation() {
         use crate::scripting::fake_skua_runner;
-        use std::{
-            env,
-            os::unix::fs::symlink,
-            process::Command as Process,
-            sync::atomic::{AtomicBool, Ordering},
-        };
+        use std::{env, os::unix::fs::symlink, process::Command as Process};
         const CHILD: &str = "MIRA_TEST_COMPILE_CACHE";
         let Some(root) = env::var_os(CHILD) else {
             let root = fs::canonicalize(env::temp_dir())
@@ -779,48 +981,50 @@ JSON
                 .lines()
                 .count()
         };
-        let cancelled = AtomicBool::new(false);
+        let stop = Notify::new();
+        let cancel = Notify::new();
         let (done, finished) = mpsc::channel();
-        let (ready, joined) = mpsc::sync_channel(1);
+        let (ready, joined) = mpsc::channel();
         let reserve =
             || Arc::new(SkuaScripts::acquire(&root, &root.join("packages"), &entry).unwrap());
-        let job = request(&entry, &|| false).unwrap();
-        let other = request(&scripts.join("Waiting.cs"), &|| false).unwrap();
+        let job = request(&entry, || false).unwrap();
+        let other = request(&scripts.join("Waiting.cs"), || false).unwrap();
         let (queued, queue) = mpsc::channel();
         thread::scope(|scope| {
             scope.spawn(|| {
-                let _ = done.send(compile(&entry, Discovery::Automatic, &|| {
-                    cancelled.load(Ordering::Acquire)
-                }));
+                let _ = done.send(compile(&entry, Discovery::Automatic, stop.notified()));
             });
             let deadline = Instant::now() + Duration::from_secs(5);
             while starts() == 0 {
                 assert!(Instant::now() < deadline);
                 thread::sleep(Duration::from_millis(5));
             }
+            let second = shared(&job, &reserve()).unwrap();
             scope.spawn(|| {
-                let _ = queued.send(shared(&other, &reserve(), &|| {
-                    cancelled.load(Ordering::Acquire)
-                }));
-            });
-            let second = scope.spawn(|| {
-                shared(&job, &reserve(), &|| {
-                    let _ = ready.try_send(());
-                    false
-                })
+                let waiting = wait(shared(&other, &reserve()).unwrap(), async {
+                    ready.send(()).unwrap();
+                    cancel.notified().await;
+                });
+                let _ = queued.send(futures::executor::block_on(waiting));
             });
             joined.recv_timeout(Duration::from_secs(5)).unwrap();
-            cancelled.store(true, Ordering::Release);
+            stop.notify_one();
+            cancel.notify_one();
             let stopped = finished.recv_timeout(Duration::from_secs(2));
             let waiting = queue.recv_timeout(Duration::from_secs(2));
             fs::write(root.join("release"), "").unwrap();
             assert!(matches!(stopped, Ok(Err(Halt::Stopped))));
             assert!(matches!(waiting, Ok(Err(Halt::Stopped))));
-            assert_eq!(second.join().unwrap().unwrap().class, "Probe");
+            assert_eq!(
+                futures::executor::block_on(wait(second, pending()))
+                    .unwrap()
+                    .class,
+                "Probe"
+            );
         });
         let check = |expected: usize, count: i32| {
             let (runner, compiled, _files) =
-                compile(&entry, Discovery::Explicit, &|| false).unwrap();
+                compile(&entry, Discovery::Explicit, pending()).unwrap();
             let values = compiled
                 .definition
                 .resolve(&serde_json::Map::new())
@@ -831,7 +1035,7 @@ JSON
         };
         check(1, 1);
         let home = fs::File::open(&root).unwrap();
-        let (_, _, reservation) = compile(&entry, Discovery::Explicit, &|| false).unwrap();
+        let (_, _, reservation) = compile(&entry, Discovery::Explicit, pending()).unwrap();
         assert!(matches!(home.try_lock(), Err(fs::TryLockError::WouldBlock)));
         drop(reservation);
         home.try_lock().unwrap();
@@ -879,7 +1083,7 @@ JSON
         fs::write(&replace, "").unwrap();
         fs::write(&target, "7\n").unwrap();
         assert!(
-            matches!(compile(&entry, Discovery::Explicit, &|| false), Err(error) if error == Halt::changed())
+            matches!(compile(&entry, Discovery::Explicit, pending()), Err(error) if error == Halt::changed())
         );
         fs::remove_file(replace).unwrap();
         check(15, 7);
@@ -911,7 +1115,7 @@ JSON
         fs::write(scripts.join("Next/Helper.cs"), "8\n").unwrap();
         fs::write(&entry, "//edit").unwrap();
         assert!(
-            matches!(compile(&entry, Discovery::Explicit, &|| false), Err(error) if error == Halt::changed())
+            matches!(compile(&entry, Discovery::Explicit, pending()), Err(error) if error == Halt::changed())
         );
         check(20, 8);
         check(20, 8);
@@ -929,43 +1133,102 @@ JSON
         assert_ne!(compilers.next(), compilers.next());
     }
 
-    #[test]
-    fn excessive_compiler_output_stops_the_process_before_the_deadline() {
-        for redirect in ["", ">&2"] {
-            let mut child = std::process::Command::new("/bin/sh")
-                .process_group(0)
-                .args([
-                    "-c",
-                    &format!(
-                        "/usr/bin/head -c {} /dev/zero {redirect}; exec /bin/sleep 30",
-                        MAX_PIPE_BYTES + 1
-                    ),
-                ])
-                .stdout(Stdio::piped())
-                .stderr(Stdio::piped())
-                .spawn()
-                .unwrap();
-            let deadline = Instant::now() + Duration::from_secs(3);
-            let halt = finish(&mut child, &|| false, deadline);
-            assert!(matches!(halt, Err(Halt::Failed(_))), "{halt:?}");
-            assert!(Instant::now() < deadline);
-            assert!(child.try_wait().unwrap().is_some());
-        }
+    fn assert_reaped(pid: u32) {
+        assert_eq!(
+            unsafe { libc::waitpid(pid as libc::pid_t, std::ptr::null_mut(), libc::WNOHANG) },
+            -1
+        );
+        assert_eq!(
+            io::Error::last_os_error().raw_os_error(),
+            Some(libc::ECHILD)
+        );
     }
 
     #[test]
-    fn a_compiler_that_never_finishes_is_killed_at_the_deadline() {
-        let mut child = std::process::Command::new("sleep")
-            .process_group(0)
-            .arg("30")
-            .spawn()
+    fn abandoning_a_child_before_pipe_setup_kills_and_reaps_it() {
+        let child = CompilerChild::spawn(Command::new("/bin/sleep").arg("30")).unwrap();
+        let pid = child.child.id();
+        drop(child);
+        assert_reaped(pid);
+    }
+
+    #[tokio::test]
+    async fn the_last_caller_leaving_reaps_a_silent_compiler_before_handoff() {
+        static COMPILER: Compiler<&str> = Compiler::new();
+        let (checked, mut checks) = tokio::sync::mpsc::unbounded_channel();
+        let active = COMPILER
+            .submit("active", move |reply| {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .unwrap();
+                let child = CompilerChild::spawn(Command::new("/bin/sleep").arg("30"))?;
+                let pid = child.child.id();
+                let mut closed = std::pin::pin!(reply.closed());
+                let stopped = poll_fn(|cx| {
+                    checked.send(pid).unwrap();
+                    closed.as_mut().poll(cx)
+                });
+                runtime.block_on(child.finish(stopped, Instant::now() + TIMEOUT))?;
+                Err(Halt::changed())
+            })
             .unwrap();
+        let stop = Arc::new(Notify::new());
+        let active = tokio::spawn(wait(active, stop.clone().notified_owned()));
+        let pid = checks.recv().await.unwrap();
+        let next = COMPILER
+            .submit("next", move |_| {
+                assert_reaped(pid);
+                Err(Halt::changed())
+            })
+            .unwrap();
+        let next = tokio::spawn(wait(next, pending()));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(100), checks.recv())
+                .await
+                .is_err()
+        );
+        stop.notify_one();
+        tokio::time::timeout(Duration::from_secs(2), async {
+            assert_eq!(active.await.unwrap(), Err(Halt::Stopped));
+            assert_eq!(next.await.unwrap(), Err(Halt::changed()));
+        })
+        .await
+        .unwrap();
+    }
+
+    #[tokio::test]
+    async fn excessive_compiler_output_stops_the_process_before_the_deadline() {
+        for redirect in ["", ">&2"] {
+            let child = CompilerChild::spawn(Command::new("/bin/sh").args([
+                "-c",
+                &format!(
+                    "/usr/bin/head -c {} /dev/zero {redirect}; exec /bin/sleep 30",
+                    MAX_PIPE_BYTES + 1
+                ),
+            ]))
+            .unwrap();
+            let pid = child.child.id();
+            let deadline = Instant::now() + Duration::from_secs(3);
+            let halt = child.finish(pending(), deadline).await;
+            assert!(matches!(halt, Err(Halt::Failed(_))), "{halt:?}");
+            assert!(Instant::now() < deadline);
+            assert_reaped(pid);
+        }
+    }
+
+    #[tokio::test]
+    async fn a_compiler_that_never_finishes_is_killed_at_the_deadline() {
+        let child = CompilerChild::spawn(Command::new("/bin/sleep").arg("30")).unwrap();
+        let pid = child.child.id();
         let started = Instant::now();
-        let halt = finish(&mut child, &|| false, started + Duration::from_millis(100));
+        let halt = child
+            .finish(pending(), started + Duration::from_millis(100))
+            .await;
         assert!(matches!(halt, Err(Halt::Failed(_))), "{halt:?}");
         assert!(started.elapsed() >= Duration::from_millis(100));
         assert!(started.elapsed() < Duration::from_secs(5));
-        assert!(child.try_wait().unwrap().is_some());
+        assert_reaped(pid);
     }
 
     #[test]

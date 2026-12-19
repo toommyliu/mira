@@ -29,9 +29,9 @@ pub(crate) type Inspected = (InputRead, Option<SharedString>);
 fn read_skua(
     script: &Path,
     discovery: scripting::SkuaDiscovery,
-    stopped: &dyn Fn() -> bool,
+    cancelled: impl Future<Output = ()>,
 ) -> Option<Inspected> {
-    match scripting::describe_skua(script, discovery, stopped) {
+    match scripting::describe_skua(script, discovery, cancelled) {
         Ok((described, _)) => Some(skua_read(Ok(described))),
         Err(scripting::SkuaHalt::Failed(message)) => Some(skua_read(Err(message))),
         Err(scripting::SkuaHalt::Runtime(message)) => {
@@ -52,9 +52,14 @@ pub(crate) fn read_for_tab(
             .map(|read| Some((read, None)))
             .left_future();
     }
-    let (send, result) = tokio::sync::oneshot::channel();
+    let (mut send, result) = tokio::sync::oneshot::channel();
     let started = crate::worker::Worker::spawn("mira-skua-inputs", move || {
-        let read = read_skua(&script, discovery, &|| exit.stopped() || send.is_closed());
+        let read = read_skua(&script, discovery, async {
+            tokio::select! {
+                () = exit.wait() => (),
+                () = send.closed() => (),
+            }
+        });
         let _ = send.send(read);
     })
     .map(|worker| worker.track((), None, cx));
@@ -76,9 +81,13 @@ pub(crate) fn read_for_start(script: PathBuf, cx: &App) -> Task<InputRead> {
         return read_static(script, cx);
     }
     cx.background_spawn(async move {
-        read_skua(&script, scripting::SkuaDiscovery::Explicit, &|| false)
-            .expect("nothing stops this read")
-            .0
+        read_skua(
+            &script,
+            scripting::SkuaDiscovery::Explicit,
+            std::future::pending(),
+        )
+        .expect("nothing stops this read")
+        .0
     })
 }
 

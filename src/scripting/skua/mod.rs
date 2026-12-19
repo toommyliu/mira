@@ -251,9 +251,7 @@ pub(super) fn execute(
             .activity
             .send_replace(Some("Setting up .NET…".into()));
     }
-    let result = compile(&launch.entry, Discovery::Explicit, &|| {
-        clock.stop_requested()
-    });
+    let result = compile(&launch.entry, Discovery::Explicit, startup.cancelled());
     if preparing {
         channels.activity.send_replace(None);
     }

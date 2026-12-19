@@ -7,10 +7,7 @@ use std::{
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     rc::Rc,
-    sync::{
-        Arc,
-        atomic::{AtomicBool, Ordering},
-    },
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -593,7 +590,7 @@ enum Load<'a> {
 struct Inspection {
     script: PathBuf,
     entry: Option<EntryId>,
-    cancelled: Arc<AtomicBool>,
+    _cancel: tokio::sync::oneshot::Sender<()>,
     recheck: Rc<Cell<bool>>,
     _task: Task<()>,
 }
@@ -624,12 +621,6 @@ impl SkuaRoot {
 impl SkuaOptions {
     fn unchanged<'a>(&'a self, skua: &Path, scan: &mut scripting::SkuaSourceScan<'a>) -> bool {
         self.root == SkuaRoot::locate(&self.entry, skua) && self.sources.unchanged(scan)
-    }
-}
-
-impl Drop for Inspection {
-    fn drop(&mut self) {
-        self.cancelled.store(true, Ordering::SeqCst);
     }
 }
 
@@ -2000,11 +1991,10 @@ impl ScriptsWindow {
             FormKey::Entry(id) => Some(id),
         };
         let exit = entry.and_then(|_| self.shown.as_ref().map(|tab| tab.exit.clone()));
-        let cancelled = Arc::new(AtomicBool::new(false));
+        let (cancel, cancelled) = tokio::sync::oneshot::channel();
         let retry = self.forms.remove(&key).is_some();
         let read = cx.background_spawn({
             let script = script.clone();
-            let cancelled = cancelled.clone();
             let skua = self.skua.clone();
             let delay = (!retry).then(|| cx.background_executor().timer(SKUA_OPTIONS_DELAY));
             async move {
@@ -2013,9 +2003,15 @@ impl ScriptsWindow {
                 }
                 let root = SkuaRoot::locate(&script, &skua);
                 let (described, sources) =
-                    scripting::describe_skua(&script, SkuaDiscovery::Automatic, &|| {
-                        cancelled.load(Ordering::SeqCst)
-                            || exit.as_ref().is_some_and(|exit| exit.stopped())
+                    scripting::describe_skua(&script, SkuaDiscovery::Automatic, async {
+                        if let Some(exit) = exit {
+                            tokio::select! {
+                                () = exit.wait() => (),
+                                _ = cancelled => (),
+                            }
+                        } else {
+                            let _ = cancelled.await;
+                        }
                     })?;
                 if root != SkuaRoot::locate(&script, &skua) {
                     return Err(scripting::SkuaHalt::changed());
@@ -2085,7 +2081,7 @@ impl ScriptsWindow {
         self.inspecting = Some(Inspection {
             script,
             entry,
-            cancelled,
+            _cancel: cancel,
             recheck,
             _task: task,
         });
