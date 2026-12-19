@@ -1,7 +1,7 @@
 use std::{
     ffi::CString,
     fs::{self, File},
-    io::{self, Write as _},
+    io,
     os::unix::{ffi::OsStrExt as _, fs::PermissionsExt as _},
     path::{Path, PathBuf},
     process::Command,
@@ -16,6 +16,7 @@ use sha2::{Digest as _, Sha512};
 use tokio::sync::watch;
 
 use super::{Halt, RuntimeFailure};
+use crate::packages::github::Account;
 
 #[derive(Clone, Deserialize)]
 pub(super) struct Pin {
@@ -31,18 +32,11 @@ pub(super) static PIN: LazyLock<Pin> = LazyLock::new(|| {
 pub(super) const RECEIPT: &str = ".mira-sha512";
 const STAGING: &str = ".install-";
 const SUFFIX_LEN: usize = 6;
-const REPOSITORY: &str = env!("CARGO_PKG_REPOSITORY");
+const RELEASE: &str = env!("CARGO_PKG_VERSION");
 
 impl Pin {
     fn archive(&self) -> String {
         format!("dotnet-runtime-{}-osx-arm64.tar.gz", self.version)
-    }
-
-    fn url(&self, repository: &str, release: &str) -> String {
-        format!(
-            "{repository}/releases/download/v{release}/{}",
-            self.archive()
-        )
     }
 }
 
@@ -69,7 +63,7 @@ pub(crate) fn retry_runtime() {
 
 pub(crate) async fn prefetch_runtime(app: &Path, release: &Version) -> Result<()> {
     if let Some(setup) = super::SETUP.get() {
-        setup.runtime.prefetch(app, release, REPOSITORY).await?;
+        setup.runtime.prefetch(app, release).await?;
     }
     Ok(())
 }
@@ -93,14 +87,14 @@ pub(super) struct Runtime {
     root: PathBuf,
     pub(super) executable: PathBuf,
     pin: Pin,
-    url: String,
+    github: Account,
     local: Option<PathBuf>,
     progress: watch::Sender<RuntimeState>,
     attempt: Mutex<Option<Attempt>>,
 }
 
 impl Runtime {
-    pub(super) fn new(root: PathBuf) -> Arc<Self> {
+    pub(super) fn new(root: PathBuf, github: Account) -> Arc<Self> {
         let local = if cfg!(debug_assertions) {
             Some(
                 Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -110,16 +104,15 @@ impl Runtime {
         } else {
             option_env!("MIRA_LOCAL_SKUA_RUNTIME").map(PathBuf::from)
         };
-        let url = PIN.url(REPOSITORY, env!("CARGO_PKG_VERSION"));
-        Self::from_source(root, PIN.clone(), url, local)
+        Self::from_source(root, PIN.clone(), github, local)
     }
 
-    fn from_source(root: PathBuf, pin: Pin, url: String, local: Option<PathBuf>) -> Arc<Self> {
+    fn from_source(root: PathBuf, pin: Pin, github: Account, local: Option<PathBuf>) -> Arc<Self> {
         Arc::new(Self {
             executable: root.join(pin.version.to_string()).join("dotnet"),
             root,
             pin,
-            url,
+            github,
             local,
             progress: watch::Sender::new(RuntimeState::Idle),
             attempt: Mutex::default(),
@@ -143,15 +136,22 @@ impl Runtime {
         }
     }
 
-    async fn prefetch(&self, app: &Path, release: &Version, repository: &str) -> Result<()> {
+    async fn prefetch(&self, app: &Path, release: &Version) -> Result<()> {
         if !self.ready() {
             return Ok(());
         }
         let manifest = app.join("Contents/Resources/skua/runtime.json");
         let next: Pin = serde_json::from_slice(&fs::read(manifest)?)?;
         if next.version != self.pin.version {
-            let url = next.url(repository, &release.to_string());
-            install(&self.root, &next, &url, None, |_| {}).await?;
+            install(
+                &self.root,
+                &next,
+                &self.github,
+                &release.to_string(),
+                None,
+                |_| {},
+            )
+            .await?;
         }
         Ok(())
     }
@@ -188,7 +188,8 @@ impl Runtime {
         let lease = runtime.block_on(install(
             &self.root,
             &self.pin,
-            &self.url,
+            &self.github,
+            RELEASE,
             self.local.as_deref(),
             |state| {
                 self.progress.send_replace(state);
@@ -302,7 +303,8 @@ fn installed(dir: &Path, pin: &Pin) -> Option<File> {
 async fn install(
     root: &Path,
     pin: &Pin,
-    url: &str,
+    github: &Account,
+    release: &str,
     local: Option<&Path>,
     progress: impl Fn(RuntimeState),
 ) -> Result<File> {
@@ -329,7 +331,17 @@ async fn install(
     if let Some(path) = local.filter(|p| p.is_file()) {
         fs::copy(path, &archive)?;
     } else {
-        download(url, &archive, pin.size, &progress)
+        let total = pin.size;
+        progress(RuntimeState::Downloading { received: 0, total });
+        let mut reported = 0;
+        github
+            .download_release_asset(release, &pin.archive(), &archive, total, |received| {
+                if reported == 0 || received == total || received - reported >= total.div_ceil(100)
+                {
+                    progress(RuntimeState::Downloading { received, total });
+                    reported = received;
+                }
+            })
             .await
             .context("Couldn’t download .NET from GitHub. Check your connection")?;
     }
@@ -385,50 +397,6 @@ fn rename(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
     } else {
         Err(io::Error::last_os_error())
     }
-}
-
-async fn download(
-    url: &str,
-    archive: &Path,
-    size: u64,
-    progress: &impl Fn(RuntimeState),
-) -> Result<()> {
-    progress(RuntimeState::Downloading {
-        received: 0,
-        total: size,
-    });
-    let mut response = reqwest::Client::builder()
-        .user_agent(concat!("Mira/", env!("CARGO_PKG_VERSION")))
-        .connect_timeout(Duration::from_secs(15))
-        .read_timeout(Duration::from_secs(30))
-        .build()?
-        .get(url)
-        .send()
-        .await
-        .and_then(reqwest::Response::error_for_status)
-        .map_err(reqwest::Error::without_url)?;
-    let mut file = File::create(archive)?;
-    let mut remaining = size;
-    let mut reported = 0;
-    while let Some(bytes) = response
-        .chunk()
-        .await
-        .map_err(reqwest::Error::without_url)?
-    {
-        remaining = remaining
-            .checked_sub(bytes.len() as u64)
-            .context("The runtime download was larger than expected")?;
-        file.write_all(&bytes)?;
-        let received = size - remaining;
-        if reported == 0 || remaining == 0 || received - reported >= size.div_ceil(100) {
-            progress(RuntimeState::Downloading {
-                received,
-                total: size,
-            });
-            reported = received;
-        }
-    }
-    Ok(())
 }
 
 fn sweep(root: &Path, installed: Option<&Version>) {
@@ -491,6 +459,31 @@ mod tests {
     use super::*;
     use crate::packages::fake::{Fake, Reply};
 
+    fn public_path() -> String {
+        format!("/releases/download/v{RELEASE}/{}", PIN.archive())
+    }
+
+    fn release_asset(api: &Fake, version: &str, runtime: &Version, reply: Reply) {
+        let (owner, repo) = *crate::packages::github::REPOSITORY;
+        let path = format!("/repos/{owner}/{repo}/releases");
+        let tag = format!("v{version}");
+        api.route(
+            &format!("{path}/tags/{tag}"),
+            Reply::json(
+                serde_json::json!({
+                    "tag_name": tag,
+                    "assets": [
+                        { "id": 1, "name": "Mira.zip" },
+                        { "id": 42, "name": format!("dotnet-runtime-{runtime}-osx-arm64.tar.gz"),
+                          "browser_download_url": format!("{}/untrusted", api.url()) }
+                    ]
+                })
+                .to_string(),
+            ),
+        );
+        api.route(&format!("{path}/assets/42"), reply);
+    }
+
     fn pin(data: &[u8]) -> Pin {
         Pin {
             version: PIN.version.clone(),
@@ -519,22 +512,22 @@ mod tests {
     async fn only_a_verified_complete_runtime_is_published_and_reused_offline() {
         let api = Fake::start();
         let root = tempfile::tempdir().unwrap();
-        let url = api.url() + "/runtime";
+        let github = Account::against(api.url(), PathBuf::new());
         let data = archive(&PIN.version);
         let pin = pin(&data);
-        let get = || install(root.path(), &pin, &url, None, |_| {});
+        let get = || install(root.path(), &pin, &github, RELEASE, None, |_| {});
         for bad in [
             vec![0; data.len()],
             data[1..].to_vec(),
             vec![0; data.len() + 1],
         ] {
-            api.route("/runtime", Reply::bytes(bad));
+            api.route(&public_path(), Reply::bytes(bad));
             assert!(get().await.is_err());
             assert_eq!(root.path().read_dir().unwrap().count(), 0);
         }
-        api.route("/runtime", Reply::bytes(data.clone()));
+        api.route(&public_path(), Reply::bytes(data.clone()));
         let phases = std::cell::RefCell::new(Vec::new());
-        let observe = install(root.path(), &pin, &url, None, |state| {
+        let observe = install(root.path(), &pin, &github, RELEASE, None, |state| {
             phases.borrow_mut().push(state)
         });
         let (first, second) = tokio::join!(get(), observe);
@@ -545,13 +538,13 @@ mod tests {
         let dir = root.path().join(pin.version.to_string());
         assert!(!dir.join("runtime.tar.gz").exists());
         let hits = api.requests().len();
-        api.route("/runtime", Reply::status(503));
+        api.route(&public_path(), Reply::status(503));
         get().await.unwrap();
         assert_eq!(api.requests().len(), hits);
         let framework = dir.join("shared");
         fs::remove_dir_all(&framework).unwrap();
         assert!(get().await.is_err());
-        api.route("/runtime", Reply::bytes(data.clone()));
+        api.route(&public_path(), Reply::bytes(data.clone()));
         let lease = File::open(&dir).unwrap();
         lease.try_lock_shared().unwrap();
         assert!(get().await.is_err());
@@ -559,13 +552,74 @@ mod tests {
         drop(lease);
         get().await.unwrap();
         assert!(framework.exists());
-        api.route("/runtime", Reply::status(503));
+        api.route(&public_path(), Reply::status(503));
         let host = dir.join("dotnet");
         fs::remove_file(&host).unwrap();
         assert!(get().await.is_err());
-        api.route("/runtime", Reply::bytes(data));
+        api.route(&public_path(), Reply::bytes(data));
         get().await.unwrap();
         assert_eq!(Command::new(host).output().unwrap().stdout, b"private\n");
+    }
+
+    #[tokio::test]
+    async fn a_failed_api_request_falls_back_to_the_public_archive_without_credentials() {
+        let root = tempfile::tempdir().unwrap();
+        let token = root.path().join("github-token");
+        fs::write(&token, "synthetic").unwrap();
+        let data = archive(&PIN.version);
+        for status in [401, 403, 404, 429, 503] {
+            let api = Fake::start();
+            if status == 401 {
+                api.reject("synthetic");
+            }
+            release_asset(&api, RELEASE, &PIN.version, Reply::status(status));
+            api.route(&public_path(), Reply::bytes(data.clone()));
+            let runtime = Runtime::from_source(
+                root.path().join(status.to_string()),
+                pin(&data),
+                Account::against(api.url(), token.clone()),
+                None,
+            );
+            runtime.ensure(false).await.unwrap();
+            let requests = api.requests();
+            assert_eq!(requests.len(), if status == 401 { 2 } else { 3 });
+            let (public, api) = requests.split_last().unwrap();
+            assert!(
+                api.iter()
+                    .all(|r| r.contains("authorization: Bearer synthetic\r\n"))
+            );
+            assert!(public.starts_with(&format!("GET {} ", public_path())));
+            assert!(!public.contains("synthetic"));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_invalid_authenticated_archive_is_never_retried_or_published() {
+        let root = tempfile::tempdir().unwrap();
+        let token = root.path().join("github-token");
+        fs::write(&token, "synthetic").unwrap();
+        let data = archive(&PIN.version);
+        let api = Fake::start();
+        api.route(&public_path(), Reply::bytes(data.clone()));
+        let runtime = Runtime::from_source(
+            root.path().join("private"),
+            pin(&data),
+            Account::against(api.url(), token.clone()),
+            None,
+        );
+        for size in [data.len(), data.len() + 1] {
+            release_asset(&api, RELEASE, &PIN.version, Reply::bytes(vec![0; size]));
+            let error = runtime.ensure(true).await.unwrap_err();
+            assert!(!error.contains("synthetic"));
+            assert!(!runtime.executable.exists());
+            assert_eq!(runtime.root.read_dir().unwrap().count(), 0);
+        }
+        assert_eq!(api.requests().len(), 4);
+        fs::remove_file(token).unwrap();
+        runtime.ensure(true).await.unwrap();
+        let requests = api.requests();
+        assert_eq!(requests.len(), 5);
+        assert!(!requests[4].contains("authorization:"));
     }
 
     #[tokio::test]
@@ -576,29 +630,34 @@ mod tests {
         fs::create_dir_all(&resources).unwrap();
         let root = tempfile::tempdir().unwrap();
         let release = Version::parse("0.6.1-nightly.20261217.3").unwrap();
-        let repository = api.url();
+        let token = app.path().join("github-token");
+        let github = Account::against(api.url(), token.clone());
         let next = Version::new(PIN.version.major, PIN.version.minor, PIN.version.patch + 1);
         let data = archive(&next);
         let manifest = serde_json::json!({
             "version": next, "size": data.len(), "sha512": hex::encode(Sha512::digest(&data)),
         });
         fs::write(resources.join("runtime.json"), manifest.to_string()).unwrap();
-        let path = format!("/releases/download/v{release}/dotnet-runtime-{next}-osx-arm64.tar.gz");
-        api.route(&path, Reply::bytes(data.clone()));
+        release_asset(&api, &release.to_string(), &next, Reply::bytes(data));
 
         let data = archive(&PIN.version);
         let current = pin(&data);
         let local = app.path().join("current.tar.gz");
         fs::write(&local, data).unwrap();
-        let runtime =
-            Runtime::from_source(root.path().to_owned(), current, String::new(), Some(local));
-        let prefetch = || runtime.prefetch(app.path(), &release, &repository);
+        let runtime = Runtime::from_source(root.path().to_owned(), current, github, Some(local));
+        let prefetch = || runtime.prefetch(app.path(), &release);
         prefetch().await.unwrap();
         assert!(api.requests().is_empty());
         runtime.ensure(false).await.unwrap();
+        fs::write(&token, "prefetch-token").unwrap();
         prefetch().await.unwrap();
         prefetch().await.unwrap();
-        assert_eq!(api.requests().len(), 1);
+        assert_eq!(api.requests().len(), 2);
+        assert!(
+            api.requests()
+                .iter()
+                .all(|r| r.contains("authorization: Bearer prefetch-token\r\n"))
+        );
         assert!(runtime.executable.is_file());
         assert!(complete(&root.path().join(next.to_string()), &next));
     }
@@ -606,13 +665,14 @@ mod tests {
     #[tokio::test]
     async fn simultaneous_starts_share_a_failed_download_and_can_retry() {
         let api = Fake::start();
-        let url = api.url() + "/runtime";
         let root = tempfile::tempdir().unwrap();
+        let token = root.path().join("github-token");
+        let github = Account::against(api.url(), token.clone());
         let data = archive(&PIN.version);
         let pin = pin(&data);
-        let runtime = Runtime::from_source(root.path().to_owned(), pin, url, None);
+        let runtime = Runtime::from_source(root.path().to_owned(), pin, github, None);
         let start = || runtime.ensure(false);
-        api.route("/runtime", Reply::status(503));
+        api.route(&public_path(), Reply::status(503));
         let (first, second) = tokio::join!(start(), start());
         assert!(first.is_err());
         assert_eq!(first, second);
@@ -627,13 +687,38 @@ mod tests {
         );
         assert_eq!(api.requests().len(), 1);
 
-        api.route("/runtime", Reply::bytes(data));
+        fs::write(&token, "retry-token").unwrap();
+        let cdn = Fake::start();
+        cdn.route("/runtime", Reply::bytes(data));
+        release_asset(
+            &api,
+            RELEASE,
+            &PIN.version,
+            Reply::status(301).header("location", "/repositories/7/releases/assets/42"),
+        );
+        api.route(
+            "/repositories/7/releases/assets/42",
+            Reply::status(302).header("location", &format!("{}/runtime", cdn.url())),
+        );
         let (first, second) = tokio::join!(runtime.ensure(true), runtime.ensure(true));
         first.unwrap();
         second.unwrap();
         assert!(runtime.ready());
         start().await.unwrap();
-        assert_eq!(api.requests().len(), 2);
+        let requests = api.requests();
+        let [public, tag, asset, redirect] = &requests[..] else {
+            panic!("unexpected requests: {requests:?}")
+        };
+        assert!(!public.contains("authorization:"));
+        for request in [tag, asset, redirect] {
+            assert!(request.contains("authorization: Bearer retry-token\r\n"));
+            assert_eq!(request.matches("retry-token").count(), 1);
+        }
+        assert!(asset.contains("accept: application/octet-stream\r\n"));
+        assert!(redirect.contains("accept: application/octet-stream\r\n"));
+        assert!(redirect.contains("x-github-api-version: 2022-11-28\r\n"));
+        assert_eq!(cdn.requests().len(), 1);
+        assert!(!cdn.requests()[0].contains("retry-token"));
     }
 
     #[tokio::test]
@@ -648,10 +733,10 @@ mod tests {
         let runtime = Runtime::from_source(
             home.path().join("private"),
             pin(&data),
-            api.url() + "/runtime",
+            Account::against(api.url(), PathBuf::new()),
             None,
         );
-        api.route("/runtime", Reply::bytes(data));
+        api.route(&public_path(), Reply::bytes(data));
         let mut state = runtime.progress.subscribe();
         runtime.startup(home.path());
         tokio::time::timeout(
@@ -673,9 +758,12 @@ mod tests {
 
         let root = tempfile::tempdir().unwrap();
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/runtime", server.local_addr().unwrap());
+        let github = Account::against(
+            format!("http://{}", server.local_addr().unwrap()),
+            PathBuf::new(),
+        );
         let data = archive(&PIN.version);
-        let runtime = Runtime::from_source(root.path().to_owned(), pin(&data), url, None);
+        let runtime = Runtime::from_source(root.path().to_owned(), pin(&data), github, None);
         let mut state = runtime.progress.subscribe();
         let stop = Arc::new(AtomicBool::new(false));
         let first = tokio::task::spawn_blocking({
@@ -713,7 +801,7 @@ mod tests {
     #[test]
     fn startup_clears_interrupted_first_installs_without_enabling_skua() {
         let root = tempfile::tempdir().unwrap();
-        let runtime = Runtime::new(root.path().to_owned());
+        let runtime = Runtime::new(root.path().to_owned(), Account::default());
         let stale = root.path().join("9.0.1");
         fs::create_dir(&stale).unwrap();
         fs::write(stale.join(RECEIPT), &PIN.sha512).unwrap();
@@ -735,10 +823,13 @@ mod tests {
     async fn cancelling_a_pending_download_leaves_no_partial_install() {
         let root = tempfile::tempdir().unwrap();
         let server = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
-        let url = format!("http://{}/runtime", server.local_addr().unwrap());
+        let github = Account::against(
+            format!("http://{}", server.local_addr().unwrap()),
+            PathBuf::new(),
+        );
         tokio::select! {
             incoming = server.accept() => { incoming.unwrap(); }
-            result = install(root.path(), &PIN, &url, None, |_| {}) => panic!("unexpected result {result:?}"),
+            result = install(root.path(), &PIN, &github, RELEASE, None, |_| {}) => panic!("unexpected result {result:?}"),
         }
         assert_eq!(root.path().read_dir().unwrap().count(), 0);
     }
@@ -752,7 +843,8 @@ mod tests {
         fs::write(&local, bytes).unwrap();
         let dir = root.path().join(pin.version.to_string());
         fs::create_dir(&dir).unwrap();
-        let get = || install(root.path(), &pin, "", Some(&local), |_| {});
+        let github = Account::default();
+        let get = || install(root.path(), &pin, &github, RELEASE, Some(&local), |_| {});
         assert!(get().await.is_err());
         assert!(dir.read_dir().unwrap().next().is_none());
         let other = root.path().join(".install-photos");

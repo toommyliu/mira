@@ -1198,6 +1198,7 @@ export default function* () {
             folder.join("packages"),
             folder.join("cache"),
             folder.join("private"),
+            Default::default(),
         );
         scripts
     }

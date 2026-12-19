@@ -61,11 +61,12 @@ pub(crate) fn init(
     packages: PathBuf,
     cache: PathBuf,
     runtimes: PathBuf,
+    github: crate::packages::github::Account,
 ) {
     let Some(resources) = resources else { return };
     let _ = SETUP.set(Setup {
         bundle: resources.join("skua"),
-        runtime: dotnet::Runtime::new(runtimes),
+        runtime: dotnet::Runtime::new(runtimes, github),
         home,
         packages,
         cache,
