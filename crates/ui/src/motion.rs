@@ -6,8 +6,8 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    Animation, AnimationElement, AnimationExt as _, AnyElement, App, ElementId, IntoElement,
-    Styled, Svg, Transformation, Window, percentage, px,
+    Animation, AnimationElement, AnimationExt as _, AnyElement, App, Canvas, ElementId,
+    IntoElement, Styled, Svg, Transformation, Window, canvas, percentage, px,
 };
 
 pub const ARRIVE: Duration = Duration::from_millis(100);
@@ -16,7 +16,9 @@ pub const TRAVEL: Duration = Duration::from_millis(150);
 pub const GLIDE: Duration = Duration::from_millis(400);
 pub const SETTLE: Duration = Duration::from_millis(200);
 pub const PATIENCE: Duration = Duration::from_millis(300);
+pub const FOLLOW: Duration = Duration::from_millis(100);
 const SPIN: Duration = Duration::from_millis(1000);
+const FOLLOW_REST: f32 = 0.001;
 const ARRIVE_DISTANCE: f32 = 8.0;
 const SETTLE_DISTANCE: f32 = 4.0;
 
@@ -176,6 +178,51 @@ pub fn glide(
     cx: &mut App,
 ) -> f32 {
     tween(id, from, target, GLIDE, ease, window, cx)
+}
+
+struct Follow {
+    value: f32,
+    to: f32,
+    at: Instant,
+}
+
+pub fn follow_fraction(
+    id: impl Into<ElementId>,
+    target: f32,
+    window: &mut Window,
+    cx: &mut App,
+) -> f32 {
+    if cx.reduce_motion() {
+        return target;
+    }
+    let now = cx.background_executor().now();
+    let state = window.use_keyed_state(id, cx, |_, _| Follow {
+        value: target,
+        to: target,
+        at: now,
+    });
+    state.update(cx, |follow, _| {
+        let elapsed = now.saturating_duration_since(follow.at).as_secs_f32();
+        follow.value =
+            follow.to + (follow.value - follow.to) * (-elapsed / FOLLOW.as_secs_f32()).exp();
+        if (follow.value - follow.to).abs() < FOLLOW_REST {
+            follow.value = follow.to;
+        }
+        follow.to = target;
+        follow.at = now;
+        follow.value
+    })
+}
+
+pub fn frame_if_visible() -> Canvas<()> {
+    canvas(
+        |bounds, window, _| {
+            if window.content_mask().bounds.intersects(&bounds) {
+                window.request_animation_frame();
+            }
+        },
+        |_, _, _, _| {},
+    )
 }
 
 fn tween(
