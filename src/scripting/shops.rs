@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use super::calls::Reply;
+use super::calls::CallResult;
 use crate::{
     bridge::{self, Event, Loader, Subscription},
     domain::{
@@ -75,7 +75,7 @@ pub(super) async fn serve(
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     rooms: Rooms,
     request: Request,
-) -> Reply {
+) -> CallResult {
     Ok(match request {
         Request::Load { shop_id } => json!(shops::load(loader, shop_id).await?),
         Request::LoadHairShop { shop_id } => json!(shops::load_hair_shop(loader, shop_id).await?),

@@ -74,7 +74,7 @@ struct Harness {
     session: Session,
     commands: mpsc::Receiver<Command>,
     inbox: mpsc::Sender<Command>,
-    calls: Rc<RefCell<Vec<calls::Request>>>,
+    calls: Rc<RefCell<Vec<calls::ScriptRequest>>>,
     logs: mpsc::Receiver<String>,
 }
 
@@ -85,7 +85,7 @@ fn harness(worker: Arc<Worker>, grace: Duration) -> Harness {
     let calls = Rc::new(RefCell::new(Vec::new()));
     let seen = calls.clone();
     let (logged, logs) = mpsc::channel();
-    let link = Link {
+    let channels = RunChannels {
         activity: tokio::sync::watch::Sender::new(None),
         run,
         player: Rc::new(move |message| {
@@ -108,7 +108,7 @@ fn harness(worker: Arc<Worker>, grace: Duration) -> Harness {
                 SkuaScripts::acquire(&home.0, &packages, &entry).unwrap(),
             )),
             worker,
-            link,
+            channels,
             log: Box::new(move |_, text| {
                 let _ = logged.send(text.to_owned());
             }),
@@ -203,11 +203,11 @@ fn a_run_starts_relays_calls_and_ends_when_the_worker_says() {
     assert_eq!(
         *harness.calls.borrow(),
         [
-            calls::Request::Skua(Request::Call {
+            calls::ScriptRequest::Skua(Request::Call {
                 function: "skua.availableMonsters".into(),
                 args: Vec::new(),
             }),
-            calls::Request::Player(crate::scripting::player::Request::Cell),
+            calls::ScriptRequest::Player(crate::scripting::player::Request::Cell),
         ]
     );
     assert_eq!(
@@ -225,7 +225,7 @@ fn only_skua_alerts_are_logged_when_dialogs_open() {
     let (ours, _theirs) = UnixStream::pair().unwrap();
     let mut harness = harness(Worker::connected(ours), STOP_GRACE);
     let (opened, dialogs) = mpsc::channel();
-    harness.session.link.dialogs = Rc::new(move |message| opened.send(message).unwrap());
+    harness.session.channels.dialogs = Rc::new(move |message| opened.send(message).unwrap());
     let requests = [
         json!({
             "op": "alert", "title": "EnhanceEquipped crashed",
@@ -838,7 +838,7 @@ impl Fighting {
         self.room.borrow().fired
     }
 
-    fn skua(&self, (function, args): (&str, Vec<Json>)) -> Reply {
+    fn skua(&self, (function, args): (&str, Vec<Json>)) -> CallResult {
         let request = Request::Call {
             function: function.into(),
             args,
@@ -1010,7 +1010,7 @@ fn free_daily_boost_runs_through_the_real_worker() {
         inputs: crate::scripting::Supplied::Values(Values::new()),
     };
     let (inbox, commands) = mpsc::channel();
-    let link = Link {
+    let channels = RunChannels {
         activity: tokio::sync::watch::Sender::new(None),
         run: RunId(99),
         player: Rc::new(move |message| {
@@ -1018,7 +1018,7 @@ fn free_daily_boost_runs_through_the_real_worker() {
                 return;
             };
             let answer = match &call.request {
-                calls::Request::Skua(Request::Call { function, args }) => {
+                calls::ScriptRequest::Skua(Request::Call { function, args }) => {
                     let key = match args.first().and_then(Json::as_str) {
                         Some(path) => format!("{function}:{path}"),
                         None => function.clone(),
@@ -1028,12 +1028,14 @@ fn free_daily_boost_runs_through_the_real_worker() {
                         _ => Json::Null,
                     })
                 }
-                calls::Request::Feeds(_) => {
+                calls::ScriptRequest::Feeds(_) => {
                     thread::sleep(Duration::from_millis(50));
                     json!({ "items": [], "lagged": false })
                 }
-                calls::Request::Auth(_) => json!(true),
-                calls::Request::Player(crate::scripting::player::Request::State) => json!("idle"),
+                calls::ScriptRequest::Auth(_) => json!(true),
+                calls::ScriptRequest::Player(crate::scripting::player::Request::State) => {
+                    json!("idle")
+                }
                 _ => Json::Null,
             };
             call.reply.send(Ok(answer));
@@ -1053,7 +1055,7 @@ fn free_daily_boost_runs_through_the_real_worker() {
         Box::new(move |_, text| {
             let _ = logged.send(text.to_owned());
         }),
-        link,
+        channels,
         tokio::sync::oneshot::channel().0,
         &Startup::default(),
     );
@@ -1175,7 +1177,7 @@ echo '{"ok":{"assembly":"Example.dll","class":"Example","options":{"fields":[]}}
         &Clock::new(),
         &commands,
         Box::new(|_, _| {}),
-        Link {
+        RunChannels {
             activity: tokio::sync::watch::Sender::new(None),
             run: RunId(1),
             player: Rc::new(|_| {}),

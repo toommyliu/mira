@@ -1,5 +1,6 @@
 mod backends;
 pub(crate) mod context_menu;
+mod executor;
 pub(crate) mod extras;
 mod net;
 mod pacing;
@@ -40,10 +41,11 @@ use crate::{
         world::{self, Location},
     },
     roster::Viewer,
-    scripting::{self, Calls, ToPlayer},
+    scripting::{self, Calls, GameSession, ToPlayer},
 };
-use backends::{Headless, Navigator, Storage, Tasks, Ui, schedule, spawn, spawn_local};
+use backends::{Headless, Navigator, Storage, Ui};
 use context_menu::{ContextMenu, MenuSelection, OpenMenu, PlayerInput};
+use executor::{Executor, Tasks, schedule, spawn};
 pub(crate) use surface::Surface;
 use view::{Effect, ViewEvent, Viewport};
 
@@ -190,6 +192,22 @@ impl Drop for PlayerCalls<'_> {
     }
 }
 
+pub(crate) struct PlayerLaunch {
+    pub(crate) preferences: crate::settings::Player,
+    pub(crate) storage: crate::shared_objects::PlayerStorage,
+    pub(crate) device: reqwest::header::HeaderValue,
+    pub(crate) exited: tokio::sync::oneshot::Sender<anyhow::Result<Shutdown>>,
+    pub(crate) outputs: async_channel::Sender<Output>,
+    pub(crate) captured: packet_capture::Outbox,
+    pub(crate) stats: tokio::sync::watch::Sender<Option<stats::Report>>,
+    pub(crate) automation: Automation,
+    pub(crate) extras: tokio::sync::watch::Receiver<extras::Extras>,
+    pub(crate) profiles: tokio::sync::watch::Receiver<Arc<Library>>,
+    pub(crate) armies: Armies,
+    pub(crate) roster: Viewer,
+    pub(crate) span: tracing::Span,
+}
+
 pub(crate) struct Runtime {
     inbox: Inbox,
     pub(crate) exit: PlayerExit,
@@ -199,21 +217,7 @@ pub(crate) struct Runtime {
 }
 
 impl Runtime {
-    pub(crate) fn spawn(
-        preferences: crate::settings::Player,
-        storage: crate::shared_objects::PlayerStorage,
-        device: reqwest::header::HeaderValue,
-        exited: tokio::sync::oneshot::Sender<anyhow::Result<Shutdown>>,
-        outputs: async_channel::Sender<Output>,
-        captured: packet_capture::Outbox,
-        stats: tokio::sync::watch::Sender<Option<stats::Report>>,
-        automation: Automation,
-        extras: tokio::sync::watch::Receiver<extras::Extras>,
-        profiles: tokio::sync::watch::Receiver<Arc<Library>>,
-        armies: Armies,
-        roster: Viewer,
-        span: tracing::Span,
-    ) -> std::io::Result<(Self, crate::worker::Worker)> {
+    pub(crate) fn spawn(launch: PlayerLaunch) -> std::io::Result<(Self, crate::worker::Worker)> {
         let (tx, rx) = mpsc::channel();
         let inbox = Inbox {
             messages: tx,
@@ -223,35 +227,35 @@ impl Runtime {
         let exit = PlayerExit::default();
         let worker_exit = exit.clone();
         let (running, active) = tokio::sync::watch::channel(());
-        let writes = storage.writes.clone();
+        let writes = launch.storage.writes.clone();
         let saving = writes.clone();
         let worker = crate::worker::Worker::spawn("mira-player", move || {
-            let _session = span.entered();
-            let result = match futures::executor::block_on(storage.open(active)) {
+            let _session = launch.span.entered();
+            let result = match futures::executor::block_on(launch.storage.open(active)) {
                 Ok(None) => Ok(Shutdown),
                 Err(error) => Err(error.into()),
-                Ok(Some(storage)) => run(
-                    preferences,
-                    Storage::new(storage, saving),
-                    device,
-                    &rx,
-                    &worker_exit,
-                    outbox,
-                    outputs,
-                    captured,
-                    stats,
-                    automation,
-                    extras,
-                    profiles,
-                    armies,
-                    roster,
-                ),
+                Ok(Some(storage)) => run(PlayerLoop {
+                    preferences: launch.preferences,
+                    storage: Storage::new(storage, saving),
+                    device: launch.device,
+                    rx: &rx,
+                    exit: &worker_exit,
+                    inbox: outbox,
+                    outputs: launch.outputs,
+                    captured: launch.captured,
+                    stats: launch.stats,
+                    automation: launch.automation,
+                    extras: launch.extras,
+                    profiles: launch.profiles,
+                    armies: launch.armies,
+                    roster: launch.roster,
+                }),
             };
             if let Err(error) = &result {
                 worker_exit.fail(error);
                 tracing::error!(%error, "player failed");
             }
-            let _ = exited.send(result);
+            let _ = launch.exited.send(result);
         })?;
         Ok((
             Self {
@@ -385,12 +389,12 @@ impl Drop for Runtime {
     }
 }
 
-fn run(
+struct PlayerLoop<'a> {
     preferences: crate::settings::Player,
     storage: Storage,
     device: reqwest::header::HeaderValue,
-    rx: &mpsc::Receiver<Msg>,
-    exit: &PlayerExit,
+    rx: &'a mpsc::Receiver<Msg>,
+    exit: &'a PlayerExit,
     inbox: Inbox,
     outputs: async_channel::Sender<Output>,
     captured: packet_capture::Outbox,
@@ -400,7 +404,25 @@ fn run(
     profiles: tokio::sync::watch::Receiver<Arc<Library>>,
     armies: Armies,
     roster: Viewer,
-) -> anyhow::Result<Shutdown> {
+}
+
+fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
+    let PlayerLoop {
+        preferences,
+        storage,
+        device,
+        rx,
+        exit,
+        inbox,
+        outputs,
+        captured,
+        stats,
+        automation,
+        extras,
+        profiles,
+        armies,
+        roster,
+    } = player_loop;
     let mut pacing = pacing::Pacing::new(Instant::now());
     let mut early = Vec::new();
     let mut full_screen = false;
@@ -423,7 +445,7 @@ fn run(
         .build()?;
     let _timers = runtime.enter();
     let net = net::Net::new(runtime.handle().clone(), device)?;
-    let tasks = Tasks::default();
+    let executor = Executor::new(inbox.clone());
     let movie = SwfMovie::from_data(
         include_bytes!("../../assets/loader.swf"),
         "file:///mira/loader.swf".into(),
@@ -435,12 +457,7 @@ fn run(
     let output = Rc::new(surface::Output::default());
     let player = PlayerBuilder::new()
         .with_boxed_renderer(renderer(&output, viewport, pacing.minimal)?)
-        .with_navigator(Navigator::new(
-            net,
-            inbox.clone(),
-            tasks.clone(),
-            outputs.clone(),
-        ))
+        .with_navigator(Navigator::new(net, executor.clone(), outputs.clone()))
         .with_boxed_audio(Box::new(backends::audio::audio()))
         .with_external_interface(Box::new(bridge.clone()))
         .with_ui(Ui::new(
@@ -462,245 +479,24 @@ fn run(
         player.set_mouse_in_stage(false);
     }
     bridge.attach(&player);
-    let phases = outputs.clone();
-    let logins = Rc::new(Logins::gated(&LOGIN_GATE));
-    let counter_attacks = CounterAttacks::new(bridge.subscribe_unbounded(counter_attack::wants));
-    let cooldown = CombatCooldown::default();
-    spawn_local(
-        &inbox,
-        &tasks,
-        cooldown
-            .clone()
-            .track(bridge.clone(), bridge.subscribe(CombatCooldown::wants)),
-    );
-    spawn_local(
-        &inbox,
-        &tasks,
-        anti_counter::run(
-            bridge.clone(),
-            automation.watch_game_settings(),
-            counter_attacks.clone(),
-        ),
-    );
-    spawn_local(
-        &inbox,
-        &tasks,
-        anti_afk::run(
-            bridge.clone(),
-            bridge.subscribe(anti_afk::wants),
-            automation.watch_game_settings(),
-        ),
-    );
-    spawn_local(
-        &inbox,
-        &tasks,
-        auto_relogin::run(
-            bridge.clone(),
-            logins.clone(),
-            bridge.subscribe(auto_relogin::wants),
-            automation.watch_auto_relogin(),
-            move |phase| {
-                let _ = phases.try_send(Output::AutoRelogin(phase));
-            },
-        ),
-    );
-    let reported = outputs.clone();
-    let session = automation.clone();
-    let statuses = Rc::new(sign_in::Statuses::new(move |status| {
-        session.set_online(matches!(status, sign_in::Status::Online { .. }));
-        let _ = reported.try_send(Output::SignIn(status));
-    }));
-    let watched = bridge.clone();
-    let watch = sign_in::watch(
-        bridge.clone(),
-        logins.clone(),
-        bridge.subscribe(auto_relogin::wants),
-        statuses.clone(),
-    );
-    spawn_local(&inbox, &tasks, async move {
-        watched.ready().await;
-        watch.await
+    let session = Rc::new(GameSession {
+        bridge: bridge.clone(),
+        logins: Rc::new(Logins::gated(&LOGIN_GATE)),
+        armies,
+        roster,
+        counter_attacks: CounterAttacks::new(bridge.subscribe_unbounded(counter_attack::wants)),
+        cooldown: CombatCooldown::default(),
+        profiles,
     });
-    spawn_local(
-        &inbox,
-        &tasks,
-        server_clock::watch(
-            Packets::subscribe(|wants| bridge.subscribe(wants)),
-            chrono::Utc::now,
-        ),
-    );
-    spawn_local(
-        &inbox,
-        &tasks,
-        auto_zone::run(
-            bridge.clone(),
-            Packets::subscribe(|wants| bridge.subscribe(wants)),
-            automation.watch_game_settings(),
-            auto_zone::random_point,
-        ),
-    );
-    let subscriber = bridge.clone();
-    spawn_local(
-        &inbox,
-        &tasks,
-        auto_attack::run(
-            bridge.clone(),
-            automation.watch_auto_attack(),
-            counter_attacks.clone(),
-            move |wants| subscriber.subscribe(wants),
-            profiles.clone(),
-        ),
-    );
-    let subscriber = bridge.clone();
-    spawn_local(
-        &inbox,
-        &tasks,
-        quests::run(
-            bridge.clone(),
-            move |wants| subscriber.subscribe(wants),
-            automation.watch_quests(),
-        ),
-    );
-    let subscriber = bridge.clone();
-    let beeps = outputs.clone();
-    spawn_local(
-        &inbox,
-        &tasks,
-        drops::run(
-            bridge.clone(),
-            move |wants| subscriber.subscribe(wants),
-            automation.watch_drops(),
-            automation.watch_quests(),
-            move || {
-                let _ = beeps.try_send(Output::Beep);
-            },
-            {
-                let automation = automation.clone();
-                move |released: &[i32]| {
-                    automation.update_drops(|state| {
-                        state.held.retain(|id| !released.contains(id));
-                    });
-                }
-            },
-            {
-                let automation = automation.clone();
-                move |names: &[String]| automation.report_quest_items(names.to_vec())
-            },
-        ),
-    );
-    let subscriber = bridge.clone();
-    spawn_local(
-        &inbox,
-        &tasks,
-        boosts::run(
-            bridge.clone(),
-            move |wants| subscriber.subscribe(wants),
-            automation.watch_boosts(),
-        ),
-    );
-    let subscriber = bridge.clone();
-    let fired = outputs.clone();
-    spawn_local(
-        &inbox,
-        &tasks,
-        watchdog::run(
-            move |wants| subscriber.subscribe(wants),
-            automation.watch_scripts(),
-            automation.watch_script_run(),
-            move |fire| {
-                let _ = fired.try_send(Output::Watchdog(fire));
-            },
-        ),
-    );
-    let subscriber = bridge.clone();
-    spawn_local(
-        &inbox,
-        &tasks,
-        player::land_moves(bridge.clone(), move |wants| subscriber.subscribe(wants)),
-    );
-    let located = outputs.clone();
-    spawn_local(
-        &inbox,
-        &tasks,
-        world::track_location(
-            bridge.clone(),
-            bridge.subscribe(world::moves),
-            move |location| {
-                let _ = located.try_send(Output::Location(location));
-            },
-        ),
-    );
-    let world = game_settings::World::new(bridge.clone());
-    spawn_local(
-        &inbox,
-        &tasks,
-        game_settings::run(
-            world.clone(),
-            automation.watch_game_settings(),
-            {
-                let player = Arc::downgrade(&player);
-                move || {
-                    let player = player.upgrade()?;
-                    let rate = player.try_lock().ok()?.frame_rate();
-                    Some(rate.round() as u32)
-                }
-            },
-            automation.watch_stage_frame_rate(),
-            automation.watch_frame_rate_requests(),
-            automation.watch_presentation(),
-            {
-                let automation = automation.clone();
-                move |fps| automation.settle_frame_rate(fps)
-            },
-        ),
-    );
-    spawn_local(
-        &inbox,
-        &tasks,
-        extras::run(bridge.clone(), bridge.subscribe(extras::wants), extras),
-    );
-    let spammer_reports = automation.clone();
-    let spammer_stops = automation.clone();
-    spawn_local(
-        &inbox,
-        &tasks,
-        spammer::run(
-            bridge.clone(),
-            automation.watch_spammer(),
-            move |status| spammer_reports.report_spammer(status),
-            move || {
-                spammer_stops.update_spammer(|settings| settings.enabled = false);
-            },
-        ),
-    );
-    let capture_bridge = bridge.clone();
-    let capture = packet_capture::capture(
-        bridge.clone(),
-        move || capture_bridge.subscribe(packet_capture::wants),
-        automation.watch_capture(),
+    let (statuses, world) = install_background_tasks(
+        &executor,
+        &player,
+        &session,
+        &automation,
+        &outputs,
+        extras,
         captured,
     );
-    let capture_ready = bridge.clone();
-    spawn_local(&inbox, &tasks, async move {
-        capture_ready.ready().await;
-        capture.await
-    });
-    let loading = bridge.subscribe(|event| matches!(event, Event::Progress { .. } | Event::Loaded));
-    let loading_bridge = bridge.clone();
-    let loading_outputs = outputs.clone();
-    spawn_local(&inbox, &tasks, async move {
-        loop {
-            match loading.next().await {
-                Ok(Event::Progress { percent }) => {
-                    let _ = loading_outputs.try_send(Output::Loading(percent.clamp(0, 100) as u8));
-                }
-                Ok(_) => break,
-                Err(_) if loading_bridge.loaded() => break,
-                Err(_) => {}
-            }
-        }
-        let _ = loading_outputs.try_send(Output::Loaded);
-    });
     player
         .lock()
         .unwrap()
@@ -742,17 +538,7 @@ fn run(
                     task.run();
                 }
                 Some(Msg::Script(message)) => calls.scripts.handle(message, |call, state| {
-                    scripting::answer(
-                        bridge.clone(),
-                        logins.clone(),
-                        armies.clone(),
-                        roster.clone(),
-                        counter_attacks.clone(),
-                        cooldown.clone(),
-                        profiles.clone(),
-                        state,
-                        call,
-                    )
+                    scripting::answer(session.clone(), state, call)
                 }),
                 Some(Msg::SignIn {
                     credentials,
@@ -761,7 +547,7 @@ fn run(
                     let bridge = bridge.clone();
                     let attempt = sign_in::run(
                         bridge.clone(),
-                        logins.clone(),
+                        session.logins.clone(),
                         credentials,
                         server,
                         automation.auto_relogin(),
@@ -772,7 +558,7 @@ fn run(
                         attempt.await
                     })));
                 }
-                Some(Msg::Relog) => match logins.last() {
+                Some(Msg::Relog) => match session.logins.last() {
                     Some(last) => {
                         if let Err(error) = bridge::auth::logout(&bridge) {
                             tracing::warn!(%error, "couldn't log out to relog");
@@ -784,16 +570,12 @@ fn run(
                     }
                     None => tracing::warn!("couldn't relog without a captured login"),
                 },
-                Some(Msg::Command(command)) => spawn_local(
-                    &inbox,
-                    &tasks,
-                    run_command(
-                        bridge.clone(),
-                        automation.clone(),
-                        cooldown.clone(),
-                        command,
-                    ),
-                ),
+                Some(Msg::Command(command)) => executor.spawn_local(run_command(
+                    bridge.clone(),
+                    automation.clone(),
+                    session.cooldown.clone(),
+                    command,
+                )),
                 Some(Msg::FullScreen(full)) => Ui::follow_window(&mut player.lock().unwrap(), full),
                 Some(Msg::Hide) => {
                     pacing.shown = false;
@@ -901,7 +683,7 @@ fn run(
             let _ = outputs.try_send(Output::FrameClock(frame_clock));
             frame_clock_enabled = frame_clock;
         }
-        let fresh = pacing.resized;
+        let force_full_render = pacing.resized;
         if let Some(stream) = &frames
             && !stream.is_closed()
             && output.has_capacity()
@@ -916,7 +698,7 @@ fn run(
             if fit != stage && outputs.try_send(Output::Stage(fit)).is_ok() {
                 stage = fit;
             }
-            if output.render(&mut player, stream, fresh) {
+            if output.render(&mut player, stream, force_full_render) {
                 retrying = false;
             } else if retrying {
                 frames = None;
@@ -930,8 +712,207 @@ fn run(
         wait = player.time_til_next_frame();
     };
     calls.finish(&result);
-    cancel_player_tasks(signing_in, &tasks, rx);
+    cancel_player_tasks(signing_in, &executor.tasks, rx);
     result
+}
+
+fn subscribe<F: Fn(&Event) -> bool + 'static>(
+    bridge: &Bridge,
+) -> impl Fn(F) -> bridge::Subscription + 'static {
+    let bridge = bridge.clone();
+    move |wants| bridge.subscribe(wants)
+}
+
+fn install_background_tasks(
+    executor: &Executor,
+    player: &Arc<Mutex<Player>>,
+    session: &GameSession,
+    automation: &Automation,
+    outputs: &async_channel::Sender<Output>,
+    extras: tokio::sync::watch::Receiver<extras::Extras>,
+    captured: packet_capture::Outbox,
+) -> (Rc<sign_in::Statuses>, Rc<game_settings::World<Bridge>>) {
+    let GameSession {
+        bridge,
+        logins,
+        counter_attacks,
+        cooldown,
+        profiles,
+        ..
+    } = session;
+    let phases = outputs.clone();
+    executor.spawn_local(
+        cooldown
+            .clone()
+            .track(bridge.clone(), bridge.subscribe(CombatCooldown::wants)),
+    );
+    executor.spawn_local(anti_counter::run(
+        bridge.clone(),
+        automation.watch_game_settings(),
+        counter_attacks.clone(),
+    ));
+    executor.spawn_local(anti_afk::run(
+        bridge.clone(),
+        bridge.subscribe(anti_afk::wants),
+        automation.watch_game_settings(),
+    ));
+    executor.spawn_local(auto_relogin::run(
+        bridge.clone(),
+        logins.clone(),
+        bridge.subscribe(auto_relogin::wants),
+        automation.watch_auto_relogin(),
+        move |phase| {
+            let _ = phases.try_send(Output::AutoRelogin(phase));
+        },
+    ));
+    let reported = outputs.clone();
+    let online = automation.clone();
+    let statuses = Rc::new(sign_in::Statuses::new(move |status| {
+        online.set_online(matches!(status, sign_in::Status::Online { .. }));
+        let _ = reported.try_send(Output::SignIn(status));
+    }));
+    let watched = bridge.clone();
+    let watch = sign_in::watch(
+        bridge.clone(),
+        logins.clone(),
+        bridge.subscribe(auto_relogin::wants),
+        statuses.clone(),
+    );
+    executor.spawn_local(async move {
+        watched.ready().await;
+        watch.await
+    });
+    executor.spawn_local(server_clock::watch(
+        Packets::subscribe(|wants| bridge.subscribe(wants)),
+        chrono::Utc::now,
+    ));
+    executor.spawn_local(auto_zone::run(
+        bridge.clone(),
+        Packets::subscribe(|wants| bridge.subscribe(wants)),
+        automation.watch_game_settings(),
+        auto_zone::random_point,
+    ));
+    executor.spawn_local(auto_attack::run(
+        bridge.clone(),
+        automation.watch_auto_attack(),
+        counter_attacks.clone(),
+        subscribe(bridge),
+        profiles.clone(),
+    ));
+    executor.spawn_local(quests::run(
+        bridge.clone(),
+        subscribe(bridge),
+        automation.watch_quests(),
+    ));
+    let beeps = outputs.clone();
+    executor.spawn_local(drops::run(
+        bridge.clone(),
+        subscribe(bridge),
+        automation.watch_drops(),
+        automation.watch_quests(),
+        move || {
+            let _ = beeps.try_send(Output::Beep);
+        },
+        {
+            let automation = automation.clone();
+            move |released: &[i32]| {
+                automation.update_drops(|state| {
+                    state.held.retain(|id| !released.contains(id));
+                });
+            }
+        },
+        {
+            let automation = automation.clone();
+            move |names: &[String]| automation.report_quest_items(names.to_vec())
+        },
+    ));
+    executor.spawn_local(boosts::run(
+        bridge.clone(),
+        subscribe(bridge),
+        automation.watch_boosts(),
+    ));
+    let fired = outputs.clone();
+    executor.spawn_local(watchdog::run(
+        subscribe(bridge),
+        automation.watch_scripts(),
+        automation.watch_script_run(),
+        move |fire| {
+            let _ = fired.try_send(Output::Watchdog(fire));
+        },
+    ));
+    executor.spawn_local(player::land_moves(bridge.clone(), subscribe(bridge)));
+    let located = outputs.clone();
+    executor.spawn_local(world::track_location(
+        bridge.clone(),
+        bridge.subscribe(world::moves),
+        move |location| {
+            let _ = located.try_send(Output::Location(location));
+        },
+    ));
+    let world = game_settings::World::new(bridge.clone());
+    executor.spawn_local(game_settings::run(
+        world.clone(),
+        automation.watch_game_settings(),
+        {
+            let player = Arc::downgrade(player);
+            move || {
+                let player = player.upgrade()?;
+                let rate = player.try_lock().ok()?.frame_rate();
+                Some(rate.round() as u32)
+            }
+        },
+        automation.watch_stage_frame_rate(),
+        automation.watch_frame_rate_requests(),
+        automation.watch_presentation(),
+        {
+            let automation = automation.clone();
+            move |fps| automation.settle_frame_rate(fps)
+        },
+    ));
+    executor.spawn_local(extras::run(
+        bridge.clone(),
+        bridge.subscribe(extras::wants),
+        extras,
+    ));
+    let spammer_reports = automation.clone();
+    let spammer_stops = automation.clone();
+    executor.spawn_local(spammer::run(
+        bridge.clone(),
+        automation.watch_spammer(),
+        move |status| spammer_reports.report_spammer(status),
+        move || {
+            spammer_stops.update_spammer(|settings| settings.enabled = false);
+        },
+    ));
+    let capture_bridge = bridge.clone();
+    let capture = packet_capture::capture(
+        bridge.clone(),
+        move || capture_bridge.subscribe(packet_capture::wants),
+        automation.watch_capture(),
+        captured,
+    );
+    let capture_ready = bridge.clone();
+    executor.spawn_local(async move {
+        capture_ready.ready().await;
+        capture.await
+    });
+    let loading = bridge.subscribe(|event| matches!(event, Event::Progress { .. } | Event::Loaded));
+    let loading_bridge = bridge.clone();
+    let loading_outputs = outputs.clone();
+    executor.spawn_local(async move {
+        loop {
+            match loading.next().await {
+                Ok(Event::Progress { percent }) => {
+                    let _ = loading_outputs.try_send(Output::Loading(percent.clamp(0, 100) as u8));
+                }
+                Ok(_) => break,
+                Err(_) if loading_bridge.loaded() => break,
+                Err(_) => {}
+            }
+        }
+        let _ = loading_outputs.try_send(Output::Loaded);
+    });
+    (statuses, world)
 }
 
 fn cancel_player_tasks(
@@ -1067,7 +1048,7 @@ mod tests {
 
         let (_player, bridge) = bridge::tests::fixture();
         let (session, rx) = Runtime::observed();
-        let tasks = Tasks::default();
+        let executor = Executor::new(session.inbox.clone());
         let calls = PlayerCalls {
             exit: &session.exit,
             bridge: &bridge,
@@ -1076,7 +1057,7 @@ mod tests {
         let start = || {
             let (send, reply) = mpsc::channel();
             let cleanup = Cleanup(bridge.clone(), send);
-            spawn_local(&session.inbox, &tasks, async move {
+            executor.spawn_local(async move {
                 let _cleanup = cleanup;
                 std::future::pending::<()>().await;
             });
@@ -1087,12 +1068,12 @@ mod tests {
             reply
         };
         let healthy = start();
-        cancel_player_tasks(None, &tasks, &rx);
+        cancel_player_tasks(None, &executor.tasks, &rx);
         assert_eq!(healthy.try_recv().unwrap(), Ok("cleanup".into()));
 
         let interrupted = start();
         calls.finish(&Err(anyhow::anyhow!("Renderer failed")));
-        cancel_player_tasks(None, &tasks, &rx);
+        cancel_player_tasks(None, &executor.tasks, &rx);
         assert_eq!(interrupted.try_recv().unwrap(), Err(BridgeError::Stopped));
     }
 

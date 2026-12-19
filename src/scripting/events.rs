@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
 
 use super::{
-    calls::Reply,
+    calls::CallResult,
     feeds::{FeedId, Feeds},
 };
 use crate::{
@@ -263,7 +263,7 @@ pub(super) fn serve(
     attacks: &CounterAttacks,
     feeds: &Feeds,
     request: Request,
-) -> Reply {
+) -> CallResult {
     let Request::Subscribe { id, filter } = request;
     let Filter { kind, mut fields } = filter;
     fields.retain(|(key, field)| match (key.as_str(), field) {

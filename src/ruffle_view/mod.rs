@@ -54,7 +54,7 @@ use crate::{
     },
     characters::{self, Options},
     ruffle::{
-        Msg, Output, Runtime, Surface,
+        Msg, Output, PlayerLaunch, Runtime, Surface,
         context_menu::MenuSelection,
         extras,
         view::{Edit, StageFit, ViewEvent, Viewport},
@@ -226,21 +226,21 @@ impl RuffleView {
         let span = tracing::error_span!("session", id = SESSIONS.fetch_add(1, Ordering::Relaxed));
         let preferences = crate::settings::player(cx);
         let folder = storage.folder.clone();
-        let (session, worker) = Runtime::spawn(
+        let (session, worker) = Runtime::spawn(PlayerLaunch {
             preferences,
             storage,
             device,
-            exit,
-            outputs_tx,
-            captured_tx,
-            stats_tx,
-            Automation::clone(&automation),
-            extras.watch(),
-            crate::combat_profiles::watch(cx),
+            exited: exit,
+            outputs: outputs_tx,
+            captured: captured_tx,
+            stats: stats_tx,
+            automation: Automation::clone(&automation),
+            extras: extras.watch(),
+            profiles: crate::combat_profiles::watch(cx),
             armies,
-            seat.viewer(),
-            span.clone(),
-        )?;
+            roster: seat.viewer(),
+            span: span.clone(),
+        })?;
         worker.track(
             (),
             session.until_stop().map(|running| (folder, running)),

@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use super::calls::Reply;
+use super::calls::CallResult;
 use crate::{
     bridge::{Event, Loader, Packets, Subscription},
     domain::{
@@ -68,7 +68,7 @@ pub(super) async fn serve(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     request: Request,
-) -> Reply {
+) -> CallResult {
     Ok(match request {
         Request::MonsterDrops { query } => {
             json!(world::monster_drops(loader, Packets::subscribe(&subscribe), &query).await?)

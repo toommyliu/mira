@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use super::calls::Reply;
+use super::calls::CallResult;
 use crate::{
     bridge::{self, Event, Loader, Subscription},
     domain::{
@@ -86,7 +86,7 @@ pub(super) async fn serve(
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     cooldown: &CombatCooldown,
     request: Request,
-) -> Reply {
+) -> CallResult {
     Ok(match request {
         Request::Equip { query, wear } => {
             json!(
@@ -165,7 +165,7 @@ pub(crate) enum TempRequest {
     },
 }
 
-pub(super) fn serve_temp(loader: &impl Loader, request: TempRequest) -> Reply {
+pub(super) fn serve_temp(loader: &impl Loader, request: TempRequest) -> CallResult {
     if !domain::has_avatar(loader)? {
         return Ok(match request {
             TempRequest::Items => json!([]),

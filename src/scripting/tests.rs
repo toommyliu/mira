@@ -8,13 +8,14 @@ use std::{
 use serde_json::json;
 
 use super::{
-    Launch, Level, Limit, Limits, OperationError, Outcome, Run, Supplied, ToPlayer, Values,
+    Launch, Level, Limit, Limits, OperationError, Outcome, Run, ScriptExecution, Supplied,
+    ToPlayer, Values,
     auth::Request as A,
     automation::{
         Change, ReloginRequest as AR, RulePatch, ScriptOptionsRequest as SO, SettingsRequest as GS,
     },
     bank::Request as B,
-    calls::{Call, Reply, Request},
+    calls::{Call, CallResult, ScriptRequest as Request},
     combat::Request as C,
     dialog::{Dialog, Request as DG, ToDialogs},
     drops::Request as D,
@@ -123,23 +124,25 @@ fn start_with(
     let (finished, outcome) = mpsc::channel();
     let started = Instant::now();
     let (run, _, worker) = Run::start(
-        Launch {
-            entry: folder.0.join(entry),
-            inputs,
+        ScriptExecution {
+            launch: Launch {
+                entry: folder.0.join(entry),
+                inputs,
+            },
+            packages: folder.0.join("packages"),
+            limits,
+            log: Box::new(move |level, message| {
+                let prefix = match level {
+                    Level::Debug => "debug: ",
+                    Level::Info => "",
+                    Level::Warn => "warn: ",
+                    Level::Error => "error: ",
+                };
+                sink.lock().unwrap().push(format!("{prefix}{message}"));
+            }),
+            player,
+            dialogs,
         },
-        folder.0.join("packages"),
-        limits,
-        Box::new(move |level, message| {
-            let prefix = match level {
-                Level::Debug => "debug: ",
-                Level::Info => "",
-                Level::Warn => "warn: ",
-                Level::Error => "error: ",
-            };
-            sink.lock().unwrap().push(format!("{prefix}{message}"));
-        }),
-        player,
-        dialogs,
         move |outcome| {
             let _ = finished.send(outcome);
         },
@@ -174,7 +177,7 @@ struct FakePlayer {
 impl FakePlayer {
     fn answering(
         &self,
-        answer: impl Fn(&Request, &mut Vec<Call>) -> Option<Reply> + Send + 'static,
+        answer: impl Fn(&Request, &mut Vec<Call>) -> Option<CallResult> + Send + 'static,
     ) -> Player {
         let fake = self.clone();
         Box::new(move |message| {
@@ -1571,18 +1574,20 @@ fn dropping_a_run_cancels_it_without_waiting_for_a_blocked_script() {
         let (resume, stalled) = mpsc::channel();
         let (finished, outcome) = mpsc::channel();
         let (run, _, worker) = Run::start(
-            Launch {
-                entry: folder.0.join("main.js"),
-                inputs: Supplied::Values(Values::new()),
+            ScriptExecution {
+                launch: Launch {
+                    entry: folder.0.join("main.js"),
+                    inputs: Supplied::Values(Values::new()),
+                },
+                packages: folder.0.join("packages"),
+                limits: Limits::default(),
+                log: Box::new(move |_, _| {
+                    entered.send(()).unwrap();
+                    stalled.recv_timeout(Duration::from_secs(5)).unwrap();
+                }),
+                player: Box::new(drop),
+                dialogs: Box::new(drop),
             },
-            folder.0.join("packages"),
-            Limits::default(),
-            Box::new(move |_, _| {
-                entered.send(()).unwrap();
-                stalled.recv_timeout(Duration::from_secs(5)).unwrap();
-            }),
-            Box::new(drop),
-            Box::new(drop),
             move |result| finished.send(result).unwrap(),
         )
         .unwrap();
@@ -2029,7 +2034,7 @@ export default function* () {
     assert!(*third >= *second + Duration::from_millis(150));
 }
 
-fn batch(items: serde_json::Value) -> Option<Reply> {
+fn batch(items: serde_json::Value) -> Option<CallResult> {
     Some(Ok(json!({ "items": items, "lagged": false })))
 }
 

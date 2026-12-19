@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    calls::Reply,
+    calls::CallResult,
     loop_taunt::{self, Answered, Taunting},
 };
 use crate::{
@@ -109,7 +109,7 @@ pub(super) async fn serve(
     run: RunId,
     membership: &Membership,
     request: Request,
-) -> Reply {
+) -> CallResult {
     if let Request::Start { name, timeout_ms } = request {
         return start(armies, loader, run, membership, &name, timeout(timeout_ms)).await;
     }
@@ -181,7 +181,7 @@ async fn start(
     membership: &Membership,
     name: &str,
     timeout: Option<Duration>,
-) -> Reply {
+) -> CallResult {
     {
         let mut slot = membership.slot.borrow_mut();
         if !matches!(*slot, Slot::Idle) {
@@ -215,7 +215,7 @@ mod tests {
         })
     }
 
-    fn refused(message: &str) -> Reply {
+    fn refused(message: &str) -> CallResult {
         Err(refuse(message).into())
     }
 

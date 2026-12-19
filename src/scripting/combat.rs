@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::json;
 use tokio::sync::watch;
 
-use super::calls::Reply;
+use super::calls::CallResult;
 use crate::{
     bridge::{self, Event, Loader, Packets, Subscription},
     domain::{
@@ -99,7 +99,7 @@ pub(super) async fn serve(
     counter_attacks: &CounterAttacks,
     profiles: &watch::Receiver<Arc<Library>>,
     request: Request,
-) -> Reply {
+) -> CallResult {
     Ok(match request {
         Request::UseSkill {
             skill,

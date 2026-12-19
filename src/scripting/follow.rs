@@ -4,7 +4,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, watch};
 
-use super::{OperationError, calls::Reply};
+use super::{OperationError, calls::CallResult};
 use crate::{
     bridge::{self, Event, Loader, Subscription},
     domain::{
@@ -42,7 +42,7 @@ pub(super) async fn serve(
     logins: &Logins,
     following: &Following,
     request: Request,
-) -> Reply {
+) -> CallResult {
     match request {
         Request::Start { username } => {
             if following.0.borrow().is_some() {
