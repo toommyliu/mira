@@ -282,7 +282,7 @@ mod tests {
         use sha2::{Digest, Sha256};
         use std::os::unix::fs::PermissionsExt as _;
 
-        let root = crate::storyboard::scratch("update-fallback");
+        let root = crate::test_support::scratch("update-fallback");
         let target = app(&root.join("Applications"), "0.1.0", "old");
         let api = Fake::start();
         let github = GitHub::at(&api.url(), None).unwrap();
@@ -337,7 +337,7 @@ mod tests {
 
     #[test]
     fn quarantine_on_a_bundle_or_its_contents_rules_out_a_patch() {
-        let root = crate::storyboard::scratch("update-quarantine");
+        let root = crate::test_support::scratch("update-quarantine");
         for (folder, path) in [("bundle", ""), ("binary", "Contents/MacOS/mira")] {
             let target = app(&root.join(folder), "0.1.0", "old");
             fs::write(target.join(BINARY_DELTA), "helper").unwrap();
@@ -354,7 +354,7 @@ mod tests {
     fn installs_a_verified_patch_over_the_running_app() {
         use std::os::unix::fs::PermissionsExt as _;
 
-        let root = crate::storyboard::scratch("update-patch");
+        let root = crate::test_support::scratch("update-patch");
         let target = app(&root.join("Applications"), "0.1.0", "old");
         let tool = target.join(BINARY_DELTA);
         fs::write(
@@ -392,7 +392,7 @@ mod tests {
 
     #[test]
     fn installs_a_downloaded_zip_over_the_running_app() {
-        let root = crate::storyboard::scratch("update-install");
+        let root = crate::test_support::scratch("update-install");
         let target = app(&root.join("Applications"), "0.1.0", "old");
         let new = Version::new(0, 2, 0);
 

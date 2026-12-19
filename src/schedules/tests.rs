@@ -10,7 +10,7 @@ use super::{
     Days, Scheduler, Store,
     schedule::{Outcome, RunResult, Trigger},
 };
-use crate::{data_file, setups::SetupId, storyboard::scratch};
+use crate::{data_file, setups::SetupId, test_support::scratch};
 
 fn id(number: u64) -> SetupId {
     SetupId::numbered(number)
