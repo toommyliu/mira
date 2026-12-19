@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 
 use super::{
     calls::CallResult,
-    feeds::{FeedId, Feeds},
+    feeds::{FeedId, Feeds, Topic},
 };
 use crate::{
     bridge::{Event, Loader, Queue, UnboundedSubscription, packets::disconnected},
@@ -224,31 +224,18 @@ fn deliver_counter(
 }
 
 async fn drain(
-    kind: GameEventKind,
-    loader: impl Loader,
     events: Rc<UnboundedSubscription>,
     listeners: Rc<RefCell<Vec<Listener>>>,
+    mut read: impl FnMut(&[Listener], Event),
 ) {
-    let mut rows = Vec::new();
     loop {
         let batch = events.drain().await;
         let mut listeners = listeners.borrow_mut();
         listeners.retain(|listener| listener.queue.strong_count() > 0);
         for (index, event) in batch.into_iter().enumerate() {
             let count = listeners.partition_point(|listener| listener.first_packet <= index);
-            let active = &listeners[..count];
-            if active.is_empty() {
-                continue;
-            }
-            if kind.needs_connection() && disconnected(&event) {
-                deliver(active.iter(), || json!({ "lost": true }));
-                continue;
-            }
-            kind.read(&event, &LoaderIdentity(&loader), &mut rows);
-            #[cfg(test)]
-            tests::ROWS.set(tests::ROWS.get() + rows.len());
-            for row in rows.drain(..) {
-                deliver_row(active, &row);
+            if count > 0 {
+                read(&listeners[..count], event);
             }
         }
         for listener in &mut *listeners {
@@ -276,41 +263,80 @@ pub(super) fn serve(
         }
         _ => true,
     });
-    let group = feeds.group(kind, || {
-        let listeners = Rc::new(RefCell::new(Vec::<Listener>::new()));
-        let source = match kind {
-            GameEventKind::CounterAttackStart | GameEventKind::CounterAttackStop => {
+    let group = feeds.group(Topic::Game(kind), || match kind {
+        GameEventKind::CounterAttackStart | GameEventKind::CounterAttackStop => {
+            let listeners = Rc::new(RefCell::new(Vec::new()));
+            let observer = attacks.observe({
                 let listeners = listeners.clone();
-                let observer = attacks.observe(move |packet, change| {
-                    deliver_counter(&mut listeners.borrow_mut(), kind, packet, change);
-                });
-                Source::Counters {
+                move |packet, change| {
+                    deliver_counter(&mut listeners.borrow_mut(), kind, packet, change)
+                }
+            });
+            Group {
+                listeners,
+                source: Source::Counters {
                     attacks: attacks.clone(),
                     _observer: observer,
-                }
+                },
             }
-            _ => {
-                let events = Rc::new(subscribe(Box::new(move |event| kind.wants(event))));
-                let task = feeds.spawn(drain(
-                    kind,
-                    loader.clone(),
-                    events.clone(),
-                    listeners.clone(),
-                ));
-                Source::Packets {
-                    events,
-                    _task: task,
+        }
+        _ => {
+            let events = subscribe(Box::new(move |event| kind.wants(event)));
+            let loader = loader.clone();
+            let mut rows = Vec::new();
+            Group::packets(feeds, events, move |active, event| {
+                if kind.needs_connection() && disconnected(&event) {
+                    return deliver(active.iter(), || json!({ "lost": true }));
                 }
-            }
-        };
-        Group { source, listeners }
+                kind.read(&event, &LoaderIdentity(&loader), &mut rows);
+                #[cfg(test)]
+                tests::ROWS.set(tests::ROWS.get() + rows.len());
+                for row in rows.drain(..) {
+                    deliver_row(active, &row);
+                }
+            })
+        }
     });
     let matches = group.listen(fields);
     feeds.open_events(id, group, matches);
     Ok(Value::Null)
 }
 
+pub(super) fn open_packets(
+    feeds: &Feeds,
+    id: FeedId,
+    subscribe: impl FnOnce() -> UnboundedSubscription,
+    read: fn(Event) -> Option<Value>,
+) {
+    let group = feeds.group(Topic::Packets, || {
+        Group::packets(feeds, subscribe(), move |active, event| {
+            if let Some(item) = read(event) {
+                deliver(active.iter(), || item);
+            }
+        })
+    });
+    let matches = group.listen(Vec::new());
+    feeds.open_events(id, group, matches);
+}
+
 impl Group {
+    fn packets(
+        feeds: &Feeds,
+        events: UnboundedSubscription,
+        read: impl FnMut(&[Listener], Event) + 'static,
+    ) -> Self {
+        let listeners = Rc::new(RefCell::new(Vec::new()));
+        let events = Rc::new(events);
+        let task = feeds.spawn(drain(events.clone(), listeners.clone(), read));
+        Self {
+            source: Source::Packets {
+                events,
+                _task: task,
+            },
+            listeners,
+        }
+    }
+
     fn listen(&self, fields: Vec<(String, Field)>) -> Rc<Queue<Value>> {
         let matches = Rc::new(Queue::default());
         let mut listeners = self.listeners.borrow_mut();

@@ -82,10 +82,16 @@ enum Source {
     Events { _group: Rc<Group> },
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(super) enum Topic {
+    Game(GameEventKind),
+    Packets,
+}
+
 pub(crate) struct Feeds {
     schedule: Schedule,
     open: RefCell<HashMap<FeedId, Rc<Open>>>,
-    groups: RefCell<HashMap<GameEventKind, Weak<Group>>>,
+    groups: RefCell<HashMap<Topic, Weak<Group>>>,
 }
 
 impl Feeds {
@@ -104,9 +110,9 @@ impl Feeds {
         task
     }
 
-    pub(super) fn group(&self, kind: GameEventKind, create: impl FnOnce() -> Group) -> Rc<Group> {
+    pub(super) fn group(&self, topic: Topic, create: impl FnOnce() -> Group) -> Rc<Group> {
         let mut groups = self.groups.borrow_mut();
-        let entry = groups.entry(kind).or_default();
+        let entry = groups.entry(topic).or_default();
         entry.upgrade().unwrap_or_else(|| {
             let group = Rc::new(create());
             *entry = Rc::downgrade(&group);

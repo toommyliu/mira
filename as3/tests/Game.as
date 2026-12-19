@@ -129,6 +129,28 @@ package {
       }
     }
 
+    public var hudReads:int = 0;
+
+    public function get pAurasUI():Object {
+      hudReads++;
+      return null;
+    }
+
+    public function setupExtras():void {
+      world = new MovieClip();
+      world.map = new MovieClip();
+      world.CHARS = world.addChild(new MovieClip());
+      sfc = new MovieClip();
+    }
+
+    public function addCombatClips():void {
+      var actor:MovieClip = new MovieClip();
+      world.CHARS.addChild(actor);
+      world.hit = actor.addChild(new hitDisplay());
+      world.aura = actor.addChild(new auraDisplay());
+      world.other = actor.addChild(new MovieClip());
+    }
+
     public function account(value:Object):void { objLogin = value; }
 
     public function lockPotion():void {

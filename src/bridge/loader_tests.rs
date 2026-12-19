@@ -152,6 +152,9 @@ fn loader_callbacks() {
         game.check_farm_goals();
     });
     with_game(&root, loader, |game, advance| {
+        game.check_extras(advance);
+    });
+    with_game(&root, loader, |game, advance| {
         game.check_frame_effects(advance);
     });
     with_game(&root, loader, |game, advance| {
@@ -265,6 +268,61 @@ impl Callbacks<'_> {
 
     fn set(&self, path: &str, value: Json) {
         self.call("flash.setGameObject", json!([path, value]));
+    }
+
+    fn check_extras(&self, advance: &mut dyn FnMut(u32)) {
+        self.call("flash.callGameFunction0", json!(["setupExtras"]));
+        let Bridge(shared) = self.0;
+        let player = shared.player.borrow().upgrade().unwrap();
+        for enabled in [true, false, true] {
+            for setter in [
+                "extras.setPercentagesEnabled",
+                "extras.setHideMusicButtonEnabled",
+                "extras.setDamageTextEnabled",
+                "extras.setAuraTextEnabled",
+                "extras.setTimersEnabled",
+            ] {
+                self.call(setter, json!([enabled]));
+            }
+            player
+                .lock()
+                .unwrap()
+                .handle_event(ruffle_core::PlayerEvent::FocusLost);
+            for (object, event) in [
+                ("stage", "enterFrame"),
+                ("stage", "exitFrame"),
+                ("stage", "added"),
+                ("world", "added"),
+                ("sfc", "onExtensionResponse"),
+            ] {
+                let method = format!("{object}.hasEventListener");
+                assert_eq!(
+                    self.json_text("flash.callGameFunction", json!([method, event])),
+                    enabled,
+                    "{object} {event}"
+                );
+            }
+            let reads = self.get("hudReads").as_f64().unwrap();
+            advance(10);
+            let additional = self.get("hudReads").as_f64().unwrap() - reads;
+            assert_eq!(additional > 0.0, enabled, "{additional} HUD reads");
+        }
+
+        self.call("extras.setDamageTextEnabled", json!([false]));
+        self.call("extras.setAuraTextEnabled", json!([false]));
+        self.call("flash.callGameFunction0", json!(["addCombatClips"]));
+        assert_eq!(self.get("world.hit.visible"), true);
+        assert_eq!(self.get("world.aura.visible"), true);
+        self.call("extras.setDamageTextEnabled", json!([true]));
+        assert_eq!(self.get("world.hit.visible"), false);
+        assert_eq!(self.get("world.aura.visible"), true);
+        self.call("extras.setAuraTextEnabled", json!([true]));
+        assert_eq!(self.get("world.aura.visible"), false);
+        assert_eq!(self.get("world.other.visible"), true);
+        self.call("flash.callGameFunction0", json!(["addCombatClips"]));
+        assert_eq!(self.get("world.hit.visible"), false);
+        assert_eq!(self.get("world.aura.visible"), false);
+        assert_eq!(self.get("world.other.visible"), true);
     }
 
     fn check_server_selection(&self, advance: &mut dyn FnMut(u32)) {

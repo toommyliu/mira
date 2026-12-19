@@ -42,11 +42,16 @@ pub(super) fn serve(
 ) -> CallResult {
     Ok(match request {
         Request::Subscribe { id, from, cmds } => {
-            let events = subscribe(Box::new(wants(from, cmds)));
-            feeds.open(
-                id,
-                Feed::new(events, |event, items| items.extend(read(event))),
-            );
+            let unfiltered = from.is_none() && cmds.is_none();
+            let events = || subscribe(Box::new(wants(from, cmds)));
+            if unfiltered {
+                super::events::open_packets(feeds, id, events, read);
+            } else {
+                feeds.open(
+                    id,
+                    Feed::new(events(), |event, items| items.extend(read(event))),
+                );
+            }
             Value::Null
         }
         Request::SendToServer { packet } => json!(packets::send_to_server(loader, &packet)?),
@@ -93,7 +98,7 @@ fn read(event: Event) -> Option<Value> {
 mod tests {
     use super::*;
     use crate::{
-        bridge::Events,
+        bridge::{Events, MAILBOX_CAPACITY},
         domain::testing::FakeLoader,
         scripting::feeds::{self, Tab},
     };
@@ -182,6 +187,78 @@ mod tests {
         );
         let everything = next(&feeds, 3).await;
         assert_eq!(everything["items"].as_array().unwrap().len(), 6);
+    }
+
+    #[tokio::test]
+    async fn unfiltered_feeds_share_one_source_only_while_they_are_open() {
+        let events = Events::default();
+        let tab = Tab::default();
+        let feeds = tab.feeds();
+        let send = |line: &str| {
+            events.publish(&Event::SmartFoxDebug {
+                line: format!("[Sending]: {line}"),
+            })
+        };
+        subscribe(&events, &feeds, 1, json!({}));
+        send("first");
+        subscribe(&events, &feeds, 2, json!({}));
+        send("second");
+        tab.turn();
+        assert_eq!(events.subscribers(), 1);
+        let first = json!({"from":"client","packet":"first"});
+        let second = json!({"from":"client","packet":"second"});
+        assert_eq!(next(&feeds, 1).await["items"], json!([first, second]));
+        assert_eq!(next(&feeds, 2).await["items"], json!([second]));
+
+        feeds::serve(&feeds, feeds::Request::Close { id: FeedId(1) })
+            .await
+            .unwrap();
+        events.publish(&Event::Connection {
+            status: "OnConnectionLost".into(),
+        });
+        tab.turn();
+        assert_eq!(next(&feeds, 2).await["items"], json!([{"lost":true}]));
+        feeds::serve(&feeds, feeds::Request::Close { id: FeedId(2) })
+            .await
+            .unwrap();
+        tab.turn();
+        assert_eq!(events.subscribers(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_slow_unfiltered_listener_does_not_lag_its_peer() {
+        let events = Events::default();
+        let tab = Tab::default();
+        let feeds = tab.feeds();
+        subscribe(&events, &feeds, 1, json!({}));
+        subscribe(&events, &feeds, 2, json!({}));
+        assert_eq!(events.subscribers(), 1);
+
+        for i in 0..=MAILBOX_CAPACITY + 1 {
+            events.publish(&Event::SmartFoxDebug {
+                line: format!("[Sending]: {i}"),
+            });
+            tab.turn();
+            assert_eq!(
+                next(&feeds, 1).await,
+                json!({"lagged": false, "items": [{"from": "client", "packet": i.to_string()}]})
+            );
+        }
+        let last = (MAILBOX_CAPACITY + 1).to_string();
+        assert_eq!(
+            next(&feeds, 2).await,
+            json!({"lagged": true, "items": [{"from": "client", "packet": last}]})
+        );
+        events.publish(&Event::Connection {
+            status: "OnConnectionLost".into(),
+        });
+        tab.turn();
+        for id in [1, 2] {
+            assert_eq!(
+                next(&feeds, id).await,
+                json!({"lagged": false, "items": [{"lost": true}]})
+            );
+        }
     }
 
     #[tokio::test]

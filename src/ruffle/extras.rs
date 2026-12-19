@@ -1,3 +1,5 @@
+use std::{cell::Cell, rc::Rc};
+
 use tokio::sync::watch;
 
 use crate::bridge::{BridgeError, Event, Loader, Subscription, extras};
@@ -43,6 +45,18 @@ impl Extra {
         Extra::AuraText,
         Extra::Timers,
     ];
+
+    fn runs_while_hidden(self) -> bool {
+        match self {
+            Self::ChatRecall | Self::BankSearch => true,
+            Self::CopyMenus
+            | Self::Percentages
+            | Self::HideMusicButton
+            | Self::DamageText
+            | Self::AuraText
+            | Self::Timers => false,
+        }
+    }
 
     pub(crate) fn group(self) -> Group {
         match self {
@@ -106,26 +120,6 @@ impl Extras {
         }
     }
 
-    fn apply(self, loader: &impl Loader, previous: Option<Self>) -> Result<(), BridgeError> {
-        for extra in Extra::ALL {
-            let enabled = self.enabled(extra);
-            if previous.is_some_and(|old| old.enabled(extra) == enabled) {
-                continue;
-            }
-            match extra {
-                Extra::CopyMenus => extras::set_copy_menus_enabled(loader, enabled),
-                Extra::ChatRecall => extras::set_chat_recall_enabled(loader, enabled),
-                Extra::BankSearch => extras::set_bank_search_enabled(loader, enabled),
-                Extra::Percentages => extras::set_percentages_enabled(loader, enabled),
-                Extra::HideMusicButton => extras::set_hide_music_button_enabled(loader, enabled),
-                Extra::DamageText => extras::set_damage_text_enabled(loader, enabled),
-                Extra::AuraText => extras::set_aura_text_enabled(loader, enabled),
-                Extra::Timers => extras::set_timers_enabled(loader, enabled),
-            }?;
-        }
-        Ok(())
-    }
-
     pub(crate) fn toggled(mut self, extra: Extra) -> Self {
         let enabled = match extra {
             Extra::CopyMenus => &mut self.copy_menus,
@@ -172,34 +166,99 @@ pub(super) fn wants(event: &Event) -> bool {
     *event == Event::Loaded
 }
 
-pub(super) async fn run<L: Loader>(
-    loader: L,
-    loads: Subscription,
-    mut extras: watch::Receiver<Extras>,
-) {
-    let mut applied = None;
-    loop {
-        tokio::select! {
-            biased;
-            _ = loads.next() => applied = None,
-            changed = extras.changed() => if changed.is_err() {
-                return;
-            },
-        }
-        let current = *extras.borrow_and_update();
-        applied = match current.apply(&loader, applied) {
-            Ok(()) => Some(current),
-            Err(error) => {
-                tracing::debug!(%error, "AS3 extras will apply once the loader is ready");
-                None
+#[derive(Clone, Copy)]
+struct Active {
+    settings: Extras,
+    visible: bool,
+}
+
+impl Active {
+    fn enabled(self, extra: Extra) -> bool {
+        self.settings.enabled(extra) && (self.visible || extra.runs_while_hidden())
+    }
+
+    fn apply(self, loader: &impl Loader, previous: Option<Self>) -> Result<(), BridgeError> {
+        for extra in Extra::ALL {
+            let enabled = self.enabled(extra);
+            if previous.is_some_and(|old| old.enabled(extra) == enabled) {
+                continue;
             }
+            match extra {
+                Extra::CopyMenus => extras::set_copy_menus_enabled(loader, enabled),
+                Extra::ChatRecall => extras::set_chat_recall_enabled(loader, enabled),
+                Extra::BankSearch => extras::set_bank_search_enabled(loader, enabled),
+                Extra::Percentages => extras::set_percentages_enabled(loader, enabled),
+                Extra::HideMusicButton => extras::set_hide_music_button_enabled(loader, enabled),
+                Extra::DamageText => extras::set_damage_text_enabled(loader, enabled),
+                Extra::AuraText => extras::set_aura_text_enabled(loader, enabled),
+                Extra::Timers => extras::set_timers_enabled(loader, enabled),
+            }?;
+        }
+        Ok(())
+    }
+}
+
+pub(super) struct Listeners<L> {
+    loader: L,
+    visible: Cell<bool>,
+    saved: Cell<Option<Extras>>,
+    applied: Cell<Option<Active>>,
+}
+
+impl<L: Loader> Listeners<L> {
+    pub(super) fn new(loader: L) -> Rc<Self> {
+        Rc::new(Self {
+            loader,
+            visible: Cell::new(false),
+            saved: Cell::new(None),
+            applied: Cell::new(None),
+        })
+    }
+
+    pub(super) fn set_visible(&self, visible: bool) {
+        if self.visible.get() != visible {
+            self.visible.set(visible);
+            self.apply();
+        }
+    }
+
+    fn apply(&self) {
+        let Some(saved) = self.saved.get() else {
+            return;
         };
+        let current = Active {
+            settings: saved,
+            visible: self.visible.get(),
+        };
+        match current.apply(&self.loader, self.applied.take()) {
+            Ok(()) => self.applied.set(Some(current)),
+            Err(error) => tracing::debug!(%error, "AS3 extras will apply once the loader is ready"),
+        }
+    }
+
+    pub(super) async fn run(
+        self: Rc<Self>,
+        loads: Subscription,
+        mut extras: watch::Receiver<Extras>,
+    ) {
+        let _ = loads.next().await;
+        loop {
+            self.saved.set(Some(*extras.borrow_and_update()));
+            self.apply();
+            tokio::select! {
+                biased;
+                _ = loads.next() => self.applied.set(None),
+                changed = extras.changed() => if changed.is_err() {
+                    return;
+                },
+            }
+        }
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
+    use std::cell::RefCell;
 
     use tokio::task::{LocalSet, yield_now};
 
@@ -243,7 +302,9 @@ mod tests {
                 });
                 let events = Events::default();
                 let store = Store::new(Extras::default());
-                tokio::task::spawn_local(run(loader, events.subscribe(wants), store.watch()));
+                let listeners = Listeners::new(loader);
+                listeners.set_visible(true);
+                tokio::task::spawn_local(listeners.run(events.subscribe(wants), store.watch()));
                 yield_now().await;
 
                 store.toggle(Extra::ChatRecall);
@@ -292,6 +353,145 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn hiding_preserves_chat_and_bank_state_and_reveals_the_latest_visual_choices() {
+        let calls = Rc::new(RefCell::new(Vec::new()));
+        let listeners = Listeners::new(FakeLoader::new({
+            let calls = calls.clone();
+            move |callback, args| {
+                let [Value::Bool(enabled)] = args else {
+                    panic!()
+                };
+                calls.borrow_mut().push((callback, *enabled));
+                Ok(Value::Undefined)
+            }
+        }));
+        let store = Store::new(Extras {
+            chat_recall: true,
+            bank_search: true,
+            damage_text: true,
+            timers: true,
+            ..Extras::default()
+        });
+        let events = Events::default();
+        let mut task = std::pin::pin!(
+            listeners
+                .clone()
+                .run(events.subscribe(wants), store.watch())
+        );
+        events.publish(&Event::Loaded);
+        assert!(futures::poll!(&mut task).is_pending());
+        assert_eq!(calls.borrow().len(), Extra::ALL.len());
+        assert_eq!(
+            calls
+                .borrow_mut()
+                .drain(..)
+                .filter(|(_, on)| *on)
+                .collect::<Vec<_>>(),
+            [
+                ("extras.setChatRecallEnabled", true),
+                ("extras.setBankSearchEnabled", true),
+            ]
+        );
+
+        listeners.set_visible(true);
+        listeners.set_visible(true);
+        assert_eq!(
+            *calls.borrow(),
+            [
+                ("extras.setDamageTextEnabled", true),
+                ("extras.setTimersEnabled", true)
+            ]
+        );
+        calls.borrow_mut().clear();
+        listeners.set_visible(false);
+        assert_eq!(
+            *calls.borrow(),
+            [
+                ("extras.setDamageTextEnabled", false),
+                ("extras.setTimersEnabled", false)
+            ]
+        );
+        calls.borrow_mut().clear();
+        store.toggle(Extra::DamageText);
+        store.toggle(Extra::AuraText);
+        assert!(futures::poll!(&mut task).is_pending());
+        listeners.set_visible(false);
+        assert!(calls.borrow().is_empty());
+        listeners.set_visible(true);
+        assert_eq!(
+            *calls.borrow(),
+            [
+                ("extras.setAuraTextEnabled", true),
+                ("extras.setTimersEnabled", true)
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn reloading_while_hidden_reapplies_only_nonvisual_choices_until_reveal() {
+        let events = Events::default();
+        let store = Store::new(Extras {
+            bank_search: true,
+            percentages: true,
+            ..Extras::default()
+        });
+        let enabled = Rc::new(RefCell::new(Vec::new()));
+        let loader = Rc::new(FakeLoader::new({
+            let enabled = enabled.clone();
+            move |callback, args| {
+                if args == [Value::Bool(true)] {
+                    enabled.borrow_mut().push(callback);
+                }
+                Ok(Value::Undefined)
+            }
+        }));
+        let listeners = Listeners::new(loader.clone());
+        let mut task = std::pin::pin!(
+            listeners
+                .clone()
+                .run(events.subscribe(wants), store.watch())
+        );
+        for load in 1..=2 {
+            events.publish(&Event::Loaded);
+            assert!(futures::poll!(&mut task).is_pending());
+            assert_eq!(loader.total_calls(), load * Extra::ALL.len());
+            assert_eq!(enabled.take(), ["extras.setBankSearchEnabled"]);
+        }
+        listeners.set_visible(true);
+        assert_eq!(enabled.take(), ["extras.setPercentagesEnabled"]);
+    }
+
+    #[tokio::test]
+    async fn a_failed_hide_forces_a_full_sync_on_reveal() {
+        let events = Events::default();
+        let store = Store::new(Extras {
+            damage_text: true,
+            timers: true,
+            ..Extras::default()
+        });
+        let loader = Rc::new(FakeLoader::new(|callback, args| {
+            if callback == "extras.setTimersEnabled" && args == [Value::Bool(false)] {
+                return Err(BridgeError::NotReady(callback));
+            }
+            Ok(Value::Undefined)
+        }));
+        let listeners = Listeners::new(loader.clone());
+        listeners.set_visible(true);
+        let mut task = std::pin::pin!(
+            listeners
+                .clone()
+                .run(events.subscribe(wants), store.watch())
+        );
+        events.publish(&Event::Loaded);
+        assert!(futures::poll!(&mut task).is_pending());
+        listeners.set_visible(false);
+        assert_eq!(loader.total_calls(), Extra::ALL.len() + 2);
+        listeners.set_visible(true);
+        let calls = loader.calls();
+        assert_eq!(&calls[Extra::ALL.len() + 2..], &calls[..Extra::ALL.len()]);
+    }
+
+    #[tokio::test]
     async fn a_partial_failure_forces_a_full_sync_on_the_next_change() {
         LocalSet::new()
             .run_until(async {
@@ -303,11 +503,9 @@ mod tests {
                     }
                     Ok(Value::Undefined)
                 }));
-                tokio::task::spawn_local(run(
-                    loader.clone(),
-                    events.subscribe(wants),
-                    store.watch(),
-                ));
+                let listeners = Listeners::new(loader.clone());
+                listeners.set_visible(true);
+                tokio::task::spawn_local(listeners.run(events.subscribe(wants), store.watch()));
                 events.publish(&Event::Loaded);
                 yield_now().await;
                 assert_eq!(loader.total_calls(), 8);

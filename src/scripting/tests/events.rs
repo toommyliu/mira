@@ -856,3 +856,46 @@ export default function* () {
         })
     );
 }
+
+#[tokio::test]
+#[ignore = "manual packet benchmark"]
+async fn packet_pipeline_benchmark() {
+    crate::automation::packet_bench::run(packet_feeds).await;
+}
+
+fn packet_feeds(events: &Events, count: u64) -> impl Fn() -> usize + use<> {
+    use crate::scripting::{feeds, packets};
+    use futures::FutureExt;
+
+    let tab = feeds::Tab::default();
+    let feeds = tab.feeds();
+    let loader = FakeLoader::new(|callback, _| panic!("{callback} was called"));
+    for id in 0..count {
+        packets::serve(
+            &loader,
+            |wants| events.subscribe_unbounded(wants),
+            &feeds,
+            PK::Subscribe {
+                id: FeedId(id),
+                from: None,
+                cmds: None,
+            },
+        )
+        .unwrap();
+    }
+    tab.turn();
+    move || {
+        tab.turn();
+        (0..count)
+            .map(|id| {
+                let request = F::Next { id: FeedId(id) };
+                let result = feeds::serve(&feeds, request)
+                    .now_or_never()
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(result["lagged"], false);
+                result["items"].as_array().unwrap().len()
+            })
+            .sum()
+    }
+}

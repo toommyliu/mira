@@ -523,13 +523,18 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
     });
     executor.spawn_local(anti_afk);
     executor.spawn_local(auto_zone);
+    let listeners = extras::Listeners::new(bridge.clone());
+    executor.spawn_local(
+        listeners
+            .clone()
+            .run(bridge.subscribe(extras::wants), extras),
+    );
     let (statuses, world) = install_background_tasks(
         &executor,
         &player,
         &session,
         &automation,
         &outputs,
-        extras,
         captured,
     );
     player
@@ -702,6 +707,7 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
                 let _ = bridge::flash::call_game_function0(&bridge, "world.applySmoothBG");
             }
         }
+        listeners.set_visible(pacing.presenting());
         if pacing.refresh_interface(now, rendering.mode()) && automation.online() {
             world.refresh_interface();
         }
@@ -789,7 +795,6 @@ fn install_background_tasks(
     session: &GameSession,
     automation: &Automation,
     outputs: &async_channel::Sender<Output>,
-    extras: tokio::sync::watch::Receiver<crate::settings::Extras>,
     captured: packet_capture::Outbox,
 ) -> (Rc<sign_in::Statuses>, Rc<game_settings::World<Bridge>>) {
     let GameSession {
@@ -917,11 +922,6 @@ fn install_background_tasks(
             let automation = automation.clone();
             move |fps| automation.settle_frame_rate(fps)
         },
-    ));
-    executor.spawn_local(extras::run(
-        bridge.clone(),
-        bridge.subscribe(extras::wants),
-        extras,
     ));
     let spammer_reports = automation.clone();
     let spammer_stops = automation.clone();
