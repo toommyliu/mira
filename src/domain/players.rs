@@ -5,7 +5,7 @@ use super::{
     auras::{self, Aura},
     inventory::{row, rows},
 };
-use crate::bridge::{self, CallError, Format, Loader, Packet, Value, packets::wire};
+use crate::bridge::{self, BridgeError, Format, Loader, Packet, Value, packets::wire};
 
 pub(crate) struct PlayerUpdate {
     pub(crate) username: String,
@@ -176,11 +176,11 @@ pub(crate) fn player_from(value: Value) -> Option<RoomPlayer> {
     })
 }
 
-pub(crate) fn all(loader: &impl Loader) -> Result<Vec<RoomPlayer>, CallError> {
+pub(crate) fn all(loader: &impl Loader) -> Result<Vec<RoomPlayer>, BridgeError> {
     Ok(rows(bridge::players::get_all(loader)?, player_from))
 }
 
-pub(crate) fn get(loader: &impl Loader, username: &str) -> Result<Option<RoomPlayer>, CallError> {
+pub(crate) fn get(loader: &impl Loader, username: &str) -> Result<Option<RoomPlayer>, BridgeError> {
     Ok(player_from(bridge::players::get(loader, username.trim())?))
 }
 

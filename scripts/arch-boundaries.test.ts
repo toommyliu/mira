@@ -3,49 +3,20 @@ import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
 const PROD = [
-  "accounts -> domain",
   "accounts -> setups",
-  "army -> domain",
-  "army -> scripting",
-  "automation -> bridge",
-  "automation -> domain",
-  "automation -> scripting",
-  "bridge -> army",
-  "bridge -> domain",
-  "characters -> accounts",
-  "characters -> automation",
-  "characters -> domain",
-  "combat_profiles -> characters",
-  "combat_profiles -> domain",
-  "core_bots -> accounts",
-  "domain -> bridge",
   "packages -> script_inputs",
   "packages -> scripting",
   "packages -> settings",
   "packages -> updates",
   "quit -> settings",
-  "remote -> accounts",
   "remote -> packages",
   "remote -> ruffle_view",
   "remote -> schedules",
   "remote -> script_inputs",
   "remote -> scripting",
   "remote -> settings",
-  "remote -> setups",
-  "ruffle -> army",
-  "ruffle -> automation",
-  "ruffle -> bridge",
-  "ruffle -> domain",
   "ruffle -> scripting",
   "ruffle -> settings",
-  "ruffle_view -> accounts",
-  "ruffle_view -> army",
-  "ruffle_view -> automation",
-  "ruffle_view -> bridge",
-  "ruffle_view -> characters",
-  "ruffle_view -> combat_profiles",
-  "ruffle_view -> core_bots",
-  "ruffle_view -> domain",
   "ruffle_view -> packages",
   "ruffle_view -> quit",
   "ruffle_view -> ruffle",
@@ -53,20 +24,13 @@ const PROD = [
   "ruffle_view -> script_inputs",
   "ruffle_view -> scripting",
   "ruffle_view -> settings",
-  "ruffle_view -> setups",
   "ruffle_view -> shortcuts",
   "ruffle_view -> updates",
-  "schedules -> accounts",
   "schedules -> ruffle_view",
   "schedules -> script_inputs",
   "schedules -> scripting",
-  "schedules -> setups",
   "script_inputs -> packages",
   "script_inputs -> scripting",
-  "scripting -> army",
-  "scripting -> automation",
-  "scripting -> bridge",
-  "scripting -> domain",
   "scripting -> packages",
   "settings -> packages",
   "settings -> quit",
@@ -83,13 +47,7 @@ const PROD = [
   "updates -> scripting",
   "updates -> settings",
 ];
-const TEST_ONLY = [
-  "automation -> characters",
-  "bridge -> automation",
-  "characters -> scripting",
-  "domain -> automation",
-  "ruffle_view -> remote",
-];
+const TEST_ONLY = ["ruffle_view -> remote"];
 const HEADLESS = new Set(["bridge", "domain", "automation", "army", "scripting", "ruffle"]);
 
 function tokenize(source: string): string[] {
@@ -112,7 +70,10 @@ function tokenize(source: string): string[] {
       const end = '"' + match[1];
       const index = source.indexOf(end, lex.lastIndex);
       assert.notEqual(index, -1, "unterminated raw string");
+      tokens.push('"' + source.slice(lex.lastIndex, index) + '"');
       lex.lastIndex = index + end.length;
+    } else if (token.startsWith('"')) {
+      tokens.push(token);
     } else if (!token.startsWith("//") && !token.includes('"') && !token.includes("'")) {
       tokens.push(token.replace(/^r#/, ""));
     }
@@ -122,6 +83,7 @@ function tokenize(source: string): string[] {
 
 type Reference = { from: string; path: string[]; test: boolean };
 type Module = { path: string[]; test: boolean; visible: boolean };
+type PacketImpl = { format: string | undefined; command: string | undefined; test: boolean };
 
 function resolve(scope: string[], path: string[]): string[] {
   if (path[0] === "crate") return path.slice(1);
@@ -138,6 +100,8 @@ function parse(source: string, scope: string[]) {
   const tokens = tokenize(source);
   const modules: Module[] = [];
   const references: Reference[] = [];
+  const packets: PacketImpl[] = [];
+  const packetAliases: boolean[] = [];
   let i = 0;
 
   function take(token: string) {
@@ -179,14 +143,55 @@ function parse(source: string, scope: string[]) {
     } else {
       if (parts.at(-1) === "self" && parts.length > 1) parts.pop();
       reference(scope, parts, test);
-      if (take("as")) i++;
+      if (take("as")) {
+        const alias = tokens[i++];
+        if (alias && parts.at(-1) === "Packet") packetAliases.push(test);
+      }
     }
   }
 
-  function scan(scope: string[], inherited: boolean, end?: string) {
+  function isPacketImpl(start: number): boolean {
+    let depth = 0;
+    for (let j = start; j < tokens.length; j++) {
+      const token = tokens[j]!;
+      if (token === "<") depth++;
+      else if (token === ">" && depth > 0) depth--;
+      else if (depth === 0) {
+        if (token === "{" || token === ";") return false;
+        if (token === "Packet" && tokens[j + 1] === "for") return true;
+      }
+    }
+    return false;
+  }
+
+  function scan(scope: string[], inherited: boolean, end?: string, packetImpl = false) {
     let test = inherited;
+    let nextBlockIsPacket = false;
+    let format: string | undefined;
+    let command: string | undefined;
+    let formatCount = 0;
+    let commandCount = 0;
     while (i < tokens.length) {
-      if (end && take(end)) return;
+      if (end && take(end)) break;
+      if (
+        packetImpl &&
+        !test &&
+        tokens[i] === "const" &&
+        (tokens[i + 1] === "FORMAT" || tokens[i + 1] === "CMD")
+      ) {
+        const declaration = tokens.slice(i, tokens.indexOf(";", i));
+        const equals = declaration.indexOf("=");
+        if (equals !== -1) {
+          const value = declaration.slice(equals + 1).join("");
+          if (tokens[i + 1] === "FORMAT") {
+            format = value;
+            formatCount++;
+          } else {
+            command = value;
+            commandCount++;
+          }
+        }
+      }
       if (take("#")) {
         const inner = take("!");
         if (!take("[")) continue;
@@ -205,14 +210,20 @@ function parse(source: string, scope: string[]) {
       } else if (tokens[i] === "use" && tokens[i + 1] !== "<") {
         i++;
         imports([], scope, test);
+      } else if (tokens[i] === "impl") {
+        nextBlockIsPacket = isPacketImpl(i + 1);
+        i++;
       } else if (take("mod")) {
         const visible = tokens[i - 2] === "pub" || tokens[i - 2] === ")";
         const path = [...scope, tokens[i++]!];
         modules.push({ path, test, visible });
         if (take("{")) scan(path, test, "}");
         test = inherited;
+        nextBlockIsPacket = false;
       } else if (take("{")) {
-        scan(scope, test, "}");
+        const isPacket = nextBlockIsPacket;
+        nextBlockIsPacket = false;
+        scan(scope, test, "}", isPacket);
         test = inherited;
       } else if (take("(")) {
         scan(scope, test, ")");
@@ -220,16 +231,24 @@ function parse(source: string, scope: string[]) {
         scan(scope, test, "]");
       } else if (take(";")) {
         test = inherited;
+        nextBlockIsPacket = false;
       } else if (tokens[i + 1] === "::" && /^\w+$/.test(tokens[i]!)) {
         reference(scope, path([]), test);
       } else {
         i++;
       }
     }
+    if (packetImpl) {
+      packets.push({
+        format: formatCount === 1 ? format : undefined,
+        command: commandCount === 1 ? command : undefined,
+        test: inherited,
+      });
+    }
   }
 
   scan(scope, false);
-  return { modules, references };
+  return { modules, references, packets, packetAliases };
 }
 
 type Graph = Map<string, Set<string>>;
@@ -239,9 +258,10 @@ function analyze(files: Record<string, string>) {
   const inclusive: Graph = new Map();
   const violations: string[] = [];
   const testModules = new Set<string>();
+  const owners = new Map<string, string>();
   const parsed = Object.entries(files).map(([file, source]) => {
     const scope = file === "main.rs" ? [] : file.replace(/(\/mod)?\.rs$/, "").split("/");
-    const { modules, references } = parse(source, scope);
+    const { modules, references, packets, packetAliases } = parse(source, scope);
     for (const { path, test, visible } of modules) {
       if (path.length === 1) {
         production.set(path[0]!, new Set());
@@ -251,14 +271,31 @@ function analyze(files: Record<string, string>) {
       if (visible && path.join("/") === "bridge/generated")
         violations.push(file + " exposes bridge::generated");
     }
-    return { file, scope, references };
+    return { file, scope, references, packets, packetAliases };
   });
   production.set("main", new Set());
   inclusive.set("main", new Set());
-  for (const { file, scope, references } of parsed) {
+  for (const { file, scope, references, packets, packetAliases } of parsed) {
     const fileModule = scope[0] ?? "main";
     assert.ok(production.has(fileModule), "Undeclared top-level module for " + file);
     const testFile = scope.some((_, i) => testModules.has(scope.slice(0, i + 1).join("/")));
+    if (!testFile) {
+      for (const test of packetAliases) {
+        if (!test) violations.push("Aliased Packet import in " + file);
+      }
+      for (const { format, command, test } of packets) {
+        if (test) continue;
+        const variant = format?.match(/^(?:\w+::)*Format::(\w+)$/)?.[1];
+        if (!variant || !command || !/^"[^"\\]*"$/.test(command)) {
+          violations.push("Non-literal packet key in " + file);
+          continue;
+        }
+        const key = variant + " " + command;
+        const owner = owners.get(key);
+        if (owner) violations.push(`Duplicate packet ${key} in ${owner} and ${file}`);
+        owners.set(key, file);
+      }
+    }
     for (const {
       from,
       path: [to],
@@ -335,6 +372,34 @@ test("src respects layer boundaries and introduces no new cycles", () => {
   );
   assert.deepEqual(result.violations, []);
   assert.deepEqual(cycles(result), { prod: PROD, testOnly: TEST_ONLY });
+});
+
+test("production packet types have unique literal format and command pairs", () => {
+  const packet = (name: string, format: string) => `
+    impl Packet for ${name} {
+      const FORMAT: Format = Format::${format};
+      const CMD: &'static str = "mtls";
+    }
+  `;
+  const result = analyze({
+    "main.rs": 'const CMD: &str = "mtls"; mod a; mod b; #[cfg(test)] mod fixtures;',
+    "a.rs": packet("Update", "Json") + packet("Line", "Str"),
+    "b.rs":
+      "use crate::bridge::Packet as WirePacket;" +
+      packet("Other", "Json") +
+      'impl bridge::Packet for MacroKey { format_macro!(); const CMD: &\'static str = "x"; }' +
+      "#[cfg(test)] mod tests { use crate::bridge::Packet as TestPacket; }" +
+      "#[cfg(test)]" +
+      packet("Fake", "Str"),
+    "fixtures.rs":
+      packet("Fixture", "Json") +
+      "impl Packet for Alias { const FORMAT: Format = Format::Json; const CMD: &'static str = Other::CMD; }",
+  });
+  assert.deepEqual(result.violations, [
+    "Aliased Packet import in b.rs",
+    'Duplicate packet Json "mtls" in a.rs and b.rs',
+    "Non-literal packet key in b.rs",
+  ]);
 });
 
 test("grouped imports expand nested paths, aliases and relative roots", () => {

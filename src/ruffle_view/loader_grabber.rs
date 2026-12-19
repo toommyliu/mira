@@ -30,7 +30,7 @@ use super::{
 };
 use crate::{
     automation::{quests::Registered, register_items},
-    bridge::CallError,
+    bridge::BridgeError,
     domain::{
         grabber::{
             Act, Action, Entry, Group, Heading, Job, Line, Load, LoadKind, Reply, Snapshot, Source,
@@ -362,7 +362,7 @@ impl LoaderGrabber {
         &self,
         job: impl FnOnce(Reply<T>) -> Job,
         cx: &mut Context<Self>,
-    ) -> Option<super::PlayerReply<Result<T, CallError>>> {
+    ) -> Option<super::PlayerReply<Result<T, BridgeError>>> {
         let view = self.shown.as_ref()?.player()?;
         Some(view.read(cx).request(|reply| Command::Grabber(job(reply))))
     }

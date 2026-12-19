@@ -33,7 +33,7 @@ use crate::{
         register_items,
         settings::Automation,
     },
-    bridge::CallError,
+    bridge::BridgeError,
     domain::{inventory::ItemQuery, player::Boost},
     ruffle::Command,
     single_window::Spec,
@@ -46,7 +46,7 @@ const MIN_HEIGHT: f32 = 280.0;
 
 const MAX_LIST: usize = 1024;
 
-type Answer<T> = super::PlayerReply<Result<T, CallError>>;
+type Answer<T> = super::PlayerReply<Result<T, BridgeError>>;
 
 pub(super) fn close(client: gpui::EntityId, cx: &mut App) {
     shown_tab::close(client, |environment: &Environment| &environment.client, cx);
@@ -369,7 +369,7 @@ impl Environment {
 
     fn ask<T>(
         &self,
-        command: impl FnOnce(async_channel::Sender<Result<T, CallError>>) -> Command,
+        command: impl FnOnce(async_channel::Sender<Result<T, BridgeError>>) -> Command,
         cx: &mut App,
     ) -> Option<Answer<T>> {
         let view = self.shown.as_ref()?.player()?;
@@ -1730,7 +1730,7 @@ mod tests {
     #[gpui::test]
     fn removing_a_script_drop_keeps_the_one_added_after_it(cx: &mut TestAppContext) {
         let (environment, tab, cx) = open(cx);
-        let run = crate::scripting::RunId(1);
+        let run = crate::ids::RunId(1);
         tab.edit_drops(Some(run), |state| {
             register_items(&mut state.items, items("Gem"))
         });

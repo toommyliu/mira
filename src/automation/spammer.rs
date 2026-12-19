@@ -114,7 +114,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        bridge::{CallError, Value},
+        bridge::{BridgeError, Value},
         domain::testing::{FakeLoader, readiness},
     };
 
@@ -143,7 +143,7 @@ mod tests {
             match callback {
                 "player.getReadiness" => Ok(readiness(game.in_game, game.in_game, game.in_game)),
                 "flash.sendClientPacket" => Ok(Value::Null),
-                "flash.callGameFunction" if game.broken => Err(CallError::Stopped),
+                "flash.callGameFunction" if game.broken => Err(BridgeError::Stopped),
                 "flash.callGameFunction" => {
                     let Value::String(packet) = &args[1] else {
                         panic!("a packet is text");
@@ -243,7 +243,7 @@ mod tests {
                 assert!(!settings.borrow().enabled);
                 assert_eq!(
                     *status.borrow(),
-                    Status::Failed(CallError::Stopped.to_string())
+                    Status::Failed(BridgeError::Stopped.to_string())
                 );
                 assert!(sent(&game).is_empty());
 

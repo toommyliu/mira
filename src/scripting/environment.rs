@@ -1,10 +1,7 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use super::{
-    automation::Change,
-    calls::{Reply, RunId},
-};
+use super::{automation::Change, calls::Reply};
 use crate::{
     automation::{
         config::{BoostPatch, DropPatch, QuestPatch},
@@ -14,6 +11,7 @@ use crate::{
         unregister_items,
     },
     domain::inventory::ItemQuery,
+    ids::RunId,
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]

@@ -12,7 +12,7 @@ use super::{
     wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
-    self, CallError, Event, Format, GameAction, Loader, Packet, Packets, Subscription, Value,
+    self, BridgeError, Event, Format, GameAction, Loader, Packet, Packets, Subscription, Value,
     packets::wire,
 };
 
@@ -144,14 +144,14 @@ fn shop_from(value: Value) -> Option<Shop> {
     })
 }
 
-pub(crate) fn current(loader: &impl Loader) -> Result<Option<Shop>, CallError> {
+pub(crate) fn current(loader: &impl Loader) -> Result<Option<Shop>, BridgeError> {
     Ok(shop_from(bridge::shops::get_shop(loader)?))
 }
 
 pub(crate) fn item(
     loader: &impl Loader,
     query: &ShopItemQuery,
-) -> Result<Option<ShopItem>, CallError> {
+) -> Result<Option<ShopItem>, BridgeError> {
     Ok(item_from(bridge::shops::get_item(
         loader,
         query.selector(),
@@ -162,18 +162,18 @@ pub(crate) fn can_buy(
     loader: &impl Loader,
     query: &ShopItemQuery,
     quantity: i32,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     bridge::shops::can_buy_item(loader, query.selector(), Some(quantity))
 }
 
 pub(crate) fn max_buy_quantity(
     loader: &impl Loader,
     query: &ShopItemQuery,
-) -> Result<i32, CallError> {
+) -> Result<i32, BridgeError> {
     bridge::shops::get_max_buy_quantity(loader, query.selector())
 }
 
-pub(crate) async fn load(loader: &impl Loader, shop_id: i32) -> Result<bool, CallError> {
+pub(crate) async fn load(loader: &impl Loader, shop_id: i32) -> Result<bool, BridgeError> {
     if shop_id <= 0 || !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -193,7 +193,10 @@ pub(crate) async fn load(loader: &impl Loader, shop_id: i32) -> Result<bool, Cal
     .await
 }
 
-pub(crate) async fn load_hair_shop(loader: &impl Loader, shop_id: i32) -> Result<bool, CallError> {
+pub(crate) async fn load_hair_shop(
+    loader: &impl Loader,
+    shop_id: i32,
+) -> Result<bool, BridgeError> {
     if shop_id <= 0
         || !wait_until_ready(loader).await?
         || !wait_for_action(loader, GameAction::LoadHairShop).await?
@@ -204,7 +207,7 @@ pub(crate) async fn load_hair_shop(loader: &impl Loader, shop_id: i32) -> Result
     Ok(true)
 }
 
-pub(crate) async fn open_armor_customizer(loader: &impl Loader) -> Result<bool, CallError> {
+pub(crate) async fn open_armor_customizer(loader: &impl Loader) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -241,7 +244,7 @@ pub(crate) async fn buy(
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     query: &ShopItemQuery,
     quantity: i32,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     if quantity < 1 || !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -273,7 +276,7 @@ pub(crate) async fn sell(
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     query: &ItemQuery,
     quantity: Option<i32>,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     if quantity.is_some_and(|quantity| quantity < 1) {
         return Ok(false);
     }
@@ -318,7 +321,7 @@ pub(crate) async fn enhance_item(
     rooms: Rooms,
     enhancement: &str,
     special: Option<&str>,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     let Some(item) = ready_item(loader, query).await? else {
         return Ok(false);
     };

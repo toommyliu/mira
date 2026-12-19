@@ -28,7 +28,7 @@ use crate::{
         packets as packet_capture, quests, register_items, settings::Automation, sign_in, spammer,
         watchdog,
     },
-    bridge::{self, Bridge, CallError, Event, Packets},
+    bridge::{self, Bridge, BridgeError, Event, Packets},
     domain::{
         CombatCooldown,
         auth::{Credentials, LOGIN_GATE, Logins},
@@ -97,22 +97,22 @@ pub(crate) enum Command {
     SendPacket {
         target: packets::Target,
         packet: String,
-        sent: async_channel::Sender<Result<packets::Delivery, CallError>>,
+        sent: async_channel::Sender<Result<packets::Delivery, BridgeError>>,
     },
     OpenBank,
     ReloadMap,
     SetSpawnPoint,
-    FetchBoosts(async_channel::Sender<Result<Vec<boosts::Owned>, CallError>>),
+    FetchBoosts(async_channel::Sender<Result<Vec<boosts::Owned>, BridgeError>>),
     TakeBoosts {
         picked: Vec<boosts::Owned>,
-        missed: async_channel::Sender<Result<Vec<String>, CallError>>,
+        missed: async_channel::Sender<Result<Vec<String>, BridgeError>>,
     },
     QuestPickups {
         after: quests::State,
-        waiting: async_channel::Sender<Result<Vec<drops::Waiting>, CallError>>,
+        waiting: async_channel::Sender<Result<Vec<drops::Waiting>, BridgeError>>,
     },
     Grabber(grabber::Job),
-    Retreat(async_channel::Sender<Result<bool, CallError>>),
+    Retreat(async_channel::Sender<Result<bool, BridgeError>>),
 }
 
 #[derive(Clone)]
@@ -1055,7 +1055,7 @@ mod tests {
     fn player_failure_blocks_cleanup_calls_while_the_player_is_still_alive() {
         use crate::bridge::{Loader, Value};
 
-        struct Cleanup(Bridge, mpsc::Sender<Result<Value, CallError>>);
+        struct Cleanup(Bridge, mpsc::Sender<Result<Value, BridgeError>>);
 
         impl Drop for Cleanup {
             fn drop(&mut self) {
@@ -1093,7 +1093,7 @@ mod tests {
         let interrupted = start();
         calls.finish(&Err(anyhow::anyhow!("Renderer failed")));
         cancel_player_tasks(None, &tasks, &rx);
-        assert_eq!(interrupted.try_recv().unwrap(), Err(CallError::Stopped));
+        assert_eq!(interrupted.try_recv().unwrap(), Err(BridgeError::Stopped));
     }
 
     #[tokio::test(start_paused = true)]
@@ -1102,7 +1102,7 @@ mod tests {
 
         static GATE: LoginGate = LoginGate::new();
         let (session, rx) = Runtime::observed();
-        let loader = Rc::new(FakeLoader::new(|_, _| Err(CallError::Stopped)));
+        let loader = Rc::new(FakeLoader::new(|_, _| Err(BridgeError::Stopped)));
         let settings = auto_relogin::Settings::default();
         let delay = Duration::from_secs(settings.delay_seconds.into());
         let signing_in = spawn(&session.inbox, {

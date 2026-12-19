@@ -201,7 +201,7 @@ mod tests {
     use tokio::task::{LocalSet, yield_now};
 
     use super::*;
-    use crate::bridge::{CallError, Events, Value};
+    use crate::bridge::{BridgeError, Events, Value};
     use crate::domain::testing::FakeLoader;
 
     #[test]
@@ -229,7 +229,7 @@ mod tests {
                     let applied = applied.clone();
                     move |callback, args| {
                         if !*loaded.borrow() {
-                            return Err(CallError::Unavailable(callback));
+                            return Err(BridgeError::Unavailable(callback));
                         }
                         let [Value::Bool(enabled)] = args else {
                             panic!("the setter takes a flag: {args:?}");

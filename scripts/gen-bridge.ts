@@ -439,7 +439,7 @@ function renderRustExport(entry: Entry): string {
     ? [`let mut call_args = ${values};`, `call_args.extend(${restArgument.value});`]
     : [`let call_args = ${values};`];
   return [
-    `pub(crate) fn ${name}(${signature.join(", ")}) -> Result<${rustReturnType(entry.returnType)}, CallError> {`,
+    `pub(crate) fn ${name}(${signature.join(", ")}) -> Result<${rustReturnType(entry.returnType)}, BridgeError> {`,
     ...body,
     `let reply = loader.call(${JSON.stringify(entry.name)}, call_args)?;`,
     `Ok(decode(${JSON.stringify(entry.name)}, reply)?)`,
@@ -497,7 +497,7 @@ export function renderRust(bridge: Bridge): string {
   const modules = [...namespaces].map(([namespace, entries]) =>
     [
       `pub(crate) mod ${snakeCase(namespace, entries[0]?.location ?? namespace)} {`,
-      "use crate::bridge::{CallError, Loader, Value, decode};",
+      "use crate::bridge::{BridgeError, Loader, Value, decode};",
       "",
       entries.map(renderRustExport).join("\n\n"),
       "}",

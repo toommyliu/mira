@@ -21,6 +21,7 @@ pub(super) use worker::Startup;
 use worker::{Ended, Worker};
 
 use super::{
+    OperationError,
     calls::{self, Call, CallId, Replier, Reply, ToPlayer},
     dialog::{self, Dialog, ToDialogs},
     feeds::{Feed, FeedId, Feeds},
@@ -28,9 +29,7 @@ use super::{
     limits::Clock,
     runtime::{Command, Launch, Level, Link, Log, Outcome, finalize},
 };
-use crate::bridge::{
-    self, CallError, EXPORTS, Event as LoaderEvent, Loader, UnboundedSubscription,
-};
+use crate::bridge::{self, EXPORTS, Event as LoaderEvent, Loader, UnboundedSubscription};
 use crate::packages::SkuaScripts;
 
 const STOP_GRACE: Duration = Duration::from_secs(10);
@@ -214,7 +213,7 @@ pub(super) fn serve(
                 .copied()
                 .find(|name| *name == function)
                 .filter(|name| CALLABLE.iter().any(|prefix| name.starts_with(prefix)))
-                .ok_or(CallError::NotExposed(function))?;
+                .ok_or(OperationError::NotExposed(function))?;
             let value = loader.call(callback, args.into_iter().map(bridge::from_json).collect())?;
             Ok(bridge::to_json(value))
         }

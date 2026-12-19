@@ -2398,7 +2398,7 @@ mod tests {
         rate: Option<&str>,
         cx: &mut gpui::TestAppContext,
     ) -> crate::characters::Options {
-        use crate::{accounts::AccountId, characters, scripting::RunId};
+        use crate::{accounts::AccountId, characters, ids::RunId};
 
         let folder = std::env::temp_dir().join(format!(
             "mira-options-{}-{}",

@@ -4,13 +4,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    calls::{Reply, RunId},
+    calls::Reply,
     loop_taunt::{self, Answered, Taunting},
 };
 use crate::{
     army::{Armies, ArmyError, Member},
     bridge::{Event, Loader, Subscription},
     domain::auth,
+    ids::RunId,
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -203,7 +204,7 @@ async fn start(
 mod tests {
     use super::*;
     use crate::{
-        bridge::{CallError, Events, Value as LoaderValue},
+        bridge::{Events, Value as LoaderValue},
         domain::testing::FakeLoader,
     };
 
@@ -215,7 +216,7 @@ mod tests {
     }
 
     fn refused(message: &str) -> Reply {
-        Err(CallError::Army(refuse(message)))
+        Err(refuse(message).into())
     }
 
     #[tokio::test]

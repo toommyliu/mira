@@ -9,7 +9,7 @@ use super::{
     player, poll, wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
-    self, CallError, Event, Format, GameAction, Lagged, Loader, Packet, Packets, Subscription,
+    self, BridgeError, Event, Format, GameAction, Lagged, Loader, Packet, Packets, Subscription,
     Value,
     packets::{disconnected, wire},
 };
@@ -118,11 +118,11 @@ pub(crate) fn cell_state(loader: &impl Loader) -> String {
     state.join(" ")
 }
 
-pub(crate) fn cells(loader: &impl Loader) -> Result<Vec<String>, CallError> {
+pub(crate) fn cells(loader: &impl Loader) -> Result<Vec<String>, BridgeError> {
     Ok(texts(bridge::world::get_cells(loader)?))
 }
 
-pub(crate) fn cell_pads(loader: &impl Loader) -> Result<Vec<String>, CallError> {
+pub(crate) fn cell_pads(loader: &impl Loader) -> Result<Vec<String>, BridgeError> {
     Ok(texts(bridge::world::get_cell_pads(loader)?))
 }
 
@@ -178,12 +178,12 @@ pub(crate) async fn jump_choices(
     loader: &impl Loader,
     here: &Location,
     include_cells: bool,
-) -> Result<Option<JumpChoices>, CallError> {
+) -> Result<Option<JumpChoices>, BridgeError> {
     let choices = poll(POLL, MOVE_TIMEOUT, || {
         let mut fields = match bridge::world::get_jump_choices(loader, include_cells) {
             Ok(Value::Null) => return Ok(Some(None)),
             Ok(Value::Object(fields)) => fields,
-            Ok(_) | Err(CallError::Threw { .. } | CallError::NotReady(_)) => return Ok(None),
+            Ok(_) | Err(BridgeError::Threw { .. } | BridgeError::NotReady(_)) => return Ok(None),
             Err(error) => return Err(error),
         };
         let Some(at) = Location::read(&fields) else {
@@ -350,7 +350,7 @@ fn shows(fields: &BTreeMap<String, Value>, settle: &Settle) -> bool {
         && matches!(fields.get("pad"), Some(Value::String(at)) if at.eq_ignore_ascii_case(pad))
 }
 
-async fn settled(loader: &impl Loader, settle: &Settle) -> Result<Option<Arrival>, CallError> {
+async fn settled(loader: &impl Loader, settle: &Settle) -> Result<Option<Arrival>, BridgeError> {
     let within = match settle {
         Settle::Left => return Ok(None),
         Settle::Map { .. } => LOAD_TIMEOUT,
@@ -361,7 +361,7 @@ async fn settled(loader: &impl Loader, settle: &Settle) -> Result<Option<Arrival
         last = bridge::world::get_location(loader);
         let done = match &last {
             Ok(Value::Object(fields)) => shows(fields, settle),
-            Err(CallError::Threw { .. } | CallError::NotReady(_)) => false,
+            Err(BridgeError::Threw { .. } | BridgeError::NotReady(_)) => false,
             _ => true,
         };
         Ok(done.then_some(()))
@@ -420,13 +420,13 @@ pub(crate) async fn track_location(
     }
 }
 
-pub(crate) fn area_id(loader: &impl Loader) -> Result<f64, CallError> {
+pub(crate) fn area_id(loader: &impl Loader) -> Result<f64, BridgeError> {
     Ok(bridge::flash::get_game_object(loader, "world.curRoom")?
         .and_then(|json| serde_json::from_str::<f64>(&json).ok())
         .unwrap_or(0.0))
 }
 
-pub(crate) fn room_number(loader: &impl Loader) -> Result<Option<u32>, CallError> {
+pub(crate) fn room_number(loader: &impl Loader) -> Result<Option<u32>, BridgeError> {
     let area = bridge::flash::get_game_object(loader, "world.strAreaName")?
         .and_then(|json| serde_json::from_str::<String>(&json).ok());
     Ok(area.as_deref().and_then(room_in))
@@ -440,7 +440,7 @@ fn room_in(area: &str) -> Option<u32> {
 pub(crate) fn monsters(
     loader: &impl Loader,
     cell: Option<&str>,
-) -> Result<Vec<Monster>, CallError> {
+) -> Result<Vec<Monster>, BridgeError> {
     // Ruffle replaces unpaired UTF-16 surrogates when a cell name reaches Rust.
     let scope = cell.filter(|name| !name.contains(char::REPLACEMENT_CHARACTER));
     let Value::List(rows) = bridge::world::get_monsters(loader, scope)? else {
@@ -456,7 +456,7 @@ pub(crate) fn monsters(
 pub(crate) fn monster(
     loader: &impl Loader,
     query: &MonsterQuery,
-) -> Result<Option<Monster>, CallError> {
+) -> Result<Option<Monster>, BridgeError> {
     let cell = bridge::player::get_cell(loader)?.unwrap_or_default();
     Ok(monsters(loader, None)?
         .into_iter()
@@ -467,7 +467,7 @@ pub(crate) fn monster(
 pub(crate) fn monster_here(
     loader: &impl Loader,
     query: &MonsterQuery,
-) -> Result<Option<Monster>, CallError> {
+) -> Result<Option<Monster>, BridgeError> {
     let cell = bridge::player::get_cell(loader)?.unwrap_or_default();
     Ok(monsters(loader, Some(&cell))?
         .into_iter()
@@ -477,14 +477,14 @@ pub(crate) fn monster_here(
 pub(crate) fn monster_available(
     loader: &impl Loader,
     query: &MonsterQuery,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     Ok(available_mon_map_id(loader, query)?.is_some())
 }
 
 pub(crate) fn available_mon_map_id(
     loader: &impl Loader,
     query: &MonsterQuery,
-) -> Result<Option<f64>, CallError> {
+) -> Result<Option<f64>, BridgeError> {
     first_available_mon_map_id(loader, std::slice::from_ref(query), |_| true)
 }
 
@@ -492,7 +492,7 @@ pub(crate) fn first_available_mon_map_id(
     loader: &impl Loader,
     queries: &[MonsterQuery],
     keep: impl Fn(f64) -> bool,
-) -> Result<Option<f64>, CallError> {
+) -> Result<Option<f64>, BridgeError> {
     if queries.is_empty() {
         return Ok(None);
     }
@@ -547,7 +547,7 @@ pub(crate) async fn monster_drops(
     loader: &impl Loader,
     replies: Packets<MonsterDropsPacket>,
     query: &MonsterQuery,
-) -> Result<Option<Vec<Drop>>, CallError> {
+) -> Result<Option<Vec<Drop>>, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(None);
     }
@@ -570,7 +570,7 @@ pub(crate) async fn set_spawn_point(
     loader: &impl Loader,
     cell: Option<&str>,
     pad: Option<&str>,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -578,7 +578,7 @@ pub(crate) async fn set_spawn_point(
     Ok(true)
 }
 
-pub(crate) async fn get_map_item(loader: &impl Loader, item_id: i32) -> Result<bool, CallError> {
+pub(crate) async fn get_map_item(loader: &impl Loader, item_id: i32) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? || !wait_for_action(loader, GameAction::GetMapItem).await? {
         return Ok(false);
     }
@@ -586,7 +586,7 @@ pub(crate) async fn get_map_item(loader: &impl Loader, item_id: i32) -> Result<b
     Ok(true)
 }
 
-pub(crate) async fn load_swf(loader: &impl Loader, swf: &str) -> Result<bool, CallError> {
+pub(crate) async fn load_swf(loader: &impl Loader, swf: &str) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -601,7 +601,7 @@ pub(crate) async fn load_swf(loader: &impl Loader, swf: &str) -> Result<bool, Ca
     Ok(loaded)
 }
 
-pub(crate) async fn reload(loader: &impl Loader) -> Result<bool, CallError> {
+pub(crate) async fn reload(loader: &impl Loader) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -609,7 +609,7 @@ pub(crate) async fn reload(loader: &impl Loader) -> Result<bool, CallError> {
     map_loaded(loader).await
 }
 
-async fn map_loaded(loader: &impl Loader) -> Result<bool, CallError> {
+async fn map_loaded(loader: &impl Loader) -> Result<bool, BridgeError> {
     arrive(loader, LOAD_TIMEOUT, |readiness| {
         if readiness != Readiness::Ready {
             return Ok(None);
@@ -1269,7 +1269,7 @@ mod tests {
             pad: "Left".into(),
         };
         let mut replies = [
-            Err(CallError::NotReady("world.getLocation")),
+            Err(BridgeError::NotReady("world.getLocation")),
             Ok(value(json!({}))),
             Ok(value(
                 json!({"map":"battleon","cell":"r3","label":"r3","pad":"Right"}),
@@ -1467,7 +1467,7 @@ mod tests {
                 state.set(false);
                 Ok(Value::Undefined)
             }
-            "flash.getGameObject" | "flash.isNull" => Err(CallError::Threw {
+            "flash.getGameObject" | "flash.isNull" => Err(BridgeError::Threw {
                 callback,
                 message: "the map is null".into(),
             }),
@@ -1475,5 +1475,50 @@ mod tests {
         });
         assert_eq!(load_swf(&loader, "missing.swf").await, Ok(false));
         assert!(loader.count("flash.getGameObject") > 0);
+    }
+
+    #[test]
+    #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
+    fn monster_rows_cross_the_bridge_only_for_the_requested_cell() {
+        use crate::bridge::{from_json, tests::as3_fixture, to_json};
+
+        let (_player, bridge) = as3_fixture("as3/tests/reads", "target/monsters.swf");
+        let world = serde_json::json!({"monsters": [
+            {"objData": {}, "dataLeaf": {"MonMapID": 1, "strFrame": "Éa"}},
+            null, {"objData": {}}, {"dataLeaf": {"MonMapID": 2}},
+            {"objData": {}, "dataLeaf": {"MonMapID": 3, "strFrame": "éA"}},
+            {"objData": {}, "dataLeaf": {"MonMapID": 4}},
+            {"objData": {}, "dataLeaf": {"MonMapID": 5, "strFrame": "ÉA"}},
+            {"objData": {}, "dataLeaf": {"MonMapID": 6, "strFrame": ""}},
+            {"objData": {}, "dataLeaf": {"MonMapID": 7, "strFrame": "r1"}}
+        ]});
+        bridge.call("setWorld", vec![from_json(world)]).unwrap();
+        let ids = |cell| {
+            let rows = to_json(bridge::world::get_monsters(&bridge, cell).unwrap());
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["monMapId"].as_f64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(None), [1.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+        assert_eq!(ids(Some("R1")), [7.0]);
+        assert_eq!(ids(Some("")), [4.0, 6.0]);
+        assert!(ids(Some("É")).is_empty());
+
+        let matches = |cell| {
+            monsters(&bridge, Some(cell))
+                .unwrap()
+                .into_iter()
+                .map(|monster| monster.mon_map_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(matches("ÉA"), [1.0, 5.0]);
+        assert_eq!(matches("éa"), [3.0]);
+
+        bridge
+            .call("setCellCodeUnit", vec![Value::Number(f64::from(0xd800))])
+            .unwrap();
+        assert_eq!(matches("\u{fffd}"), [1.0]);
     }
 }

@@ -9,7 +9,7 @@ use super::{
     has_avatar, inventory, player,
     world::{self, MonsterQuery},
 };
-use crate::bridge::{self, CallError, Loader, Packets, Value, packets::wire};
+use crate::bridge::{self, BridgeError, Loader, Packets, Value, packets::wire};
 
 const SCROLL_OF_ENRAGE: i32 = 12_917;
 const SCROLL_SLOT: i32 = 5;
@@ -32,7 +32,7 @@ pub(crate) struct Sighted {
 pub(crate) fn sight(
     loader: &impl Loader,
     query: &MonsterQuery,
-) -> Result<Option<Sighted>, CallError> {
+) -> Result<Option<Sighted>, BridgeError> {
     Ok(world::monster_here(loader, query)?.and_then(|monster| {
         Some(Sighted {
             mon_map_id: wire::whole(monster.mon_map_id)?,
@@ -52,7 +52,7 @@ pub(crate) enum Readiness {
     Unable,
 }
 
-pub(crate) fn readiness(loader: &impl Loader) -> Result<Readiness, CallError> {
+pub(crate) fn readiness(loader: &impl Loader) -> Result<Readiness, BridgeError> {
     if loader.moves().moving() || !has_avatar(loader)? || !player::alive(loader)? {
         return Ok(Readiness::Unable);
     }
@@ -76,7 +76,7 @@ pub(crate) async fn cast(
     loader: &impl Loader,
     actions: Packets<CtPacket>,
     mon_map_id: i32,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     let Some(calm) = loader.moves().calm_now() else {
         return Ok(false);
     };

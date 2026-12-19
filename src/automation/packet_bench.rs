@@ -1,8 +1,8 @@
 use std::{hint::black_box, time::Instant};
 
-use super::{Event, Events, Packets, Value};
+use super::{anti_afk, auto_relogin, game_settings};
 use crate::{
-    automation::{anti_afk, auto_relogin, game_settings},
+    bridge::{Event, Events, Packets, Value},
     domain::{
         CombatCooldown, counter_attack,
         drops::{DropItemPacket, GetDropPacket},

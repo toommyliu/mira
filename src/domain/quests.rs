@@ -8,7 +8,7 @@ use super::{
     wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
-    self, CallError, Event, Format, GameAction, Loader, Packet, Packets, Subscription, Value,
+    self, BridgeError, Event, Format, GameAction, Loader, Packet, Packets, Subscription, Value,
     packets::wire,
 };
 
@@ -130,7 +130,7 @@ pub(crate) async fn get(
     loader: &impl Loader,
     quest_id: i32,
     silent: bool,
-) -> Result<Option<Quest>, CallError> {
+) -> Result<Option<Quest>, BridgeError> {
     read_or_load(loader, quest_id, silent, || {
         Ok(quest_from(bridge::quests::get(loader, quest_id)?))
     })
@@ -142,7 +142,7 @@ pub(crate) fn drop_names(
     quest_ids: &[i32],
     include_rewards: bool,
     include_requirements: bool,
-) -> Result<Vec<String>, CallError> {
+) -> Result<Vec<String>, BridgeError> {
     let names = bridge::quests::get_drop_names(
         loader,
         id_list(quest_ids),
@@ -155,11 +155,11 @@ pub(crate) fn drop_names(
     }))
 }
 
-pub(crate) fn accepted(loader: &impl Loader) -> Result<Vec<Quest>, CallError> {
+pub(crate) fn accepted(loader: &impl Loader) -> Result<Vec<Quest>, BridgeError> {
     Ok(rows(bridge::quests::get_accepted(loader)?, quest_from))
 }
 
-pub(crate) fn loaded_quests(loader: &impl Loader) -> Result<Vec<Quest>, CallError> {
+pub(crate) fn loaded_quests(loader: &impl Loader) -> Result<Vec<Quest>, BridgeError> {
     Ok(rows(bridge::quests::get_loaded(loader)?, quest_from))
 }
 
@@ -167,7 +167,7 @@ pub(crate) async fn fake_complete(
     loader: &impl Loader,
     quest_id: i32,
     silent: bool,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     if !load(loader, quest_id, silent).await? {
         return Ok(false);
     }
@@ -178,7 +178,7 @@ pub(crate) async fn history(
     loader: &impl Loader,
     quest_id: i32,
     silent: bool,
-) -> Result<Option<History>, CallError> {
+) -> Result<Option<History>, BridgeError> {
     read_or_load(loader, quest_id, silent, || {
         let history = row(bridge::quests::get_history(loader, quest_id)?);
         Ok(history.map(|history| History {
@@ -193,8 +193,8 @@ async fn read_or_load<T>(
     loader: &impl Loader,
     quest_id: i32,
     silent: bool,
-    read: impl Fn() -> Result<Option<T>, CallError>,
-) -> Result<Option<T>, CallError> {
+    read: impl Fn() -> Result<Option<T>, BridgeError>,
+) -> Result<Option<T>, BridgeError> {
     if quest_id <= 0 {
         return Ok(None);
     }
@@ -227,7 +227,7 @@ pub(crate) enum Action {
 pub(crate) fn eligibility(
     loader: &impl Loader,
     quest_ids: &[i32],
-) -> Result<Vec<(i32, Action)>, CallError> {
+) -> Result<Vec<(i32, Action)>, BridgeError> {
     if !super::ready(loader)? {
         return Ok(Vec::new());
     }
@@ -246,14 +246,14 @@ pub(crate) fn eligibility(
     }))
 }
 
-fn presence(loader: &impl Loader, quest_ids: &[i32]) -> Result<Vec<bool>, CallError> {
+fn presence(loader: &impl Loader, quest_ids: &[i32]) -> Result<Vec<bool>, BridgeError> {
     let flags = bridge::quests::get_presence(loader, id_list(quest_ids))?;
     let mut present = rows(flags, |flag| Some(flag == Value::Bool(true)));
     present.resize(quest_ids.len(), false);
     Ok(present)
 }
 
-fn all_loaded(loader: &impl Loader, quest_ids: &[i32]) -> Result<bool, CallError> {
+fn all_loaded(loader: &impl Loader, quest_ids: &[i32]) -> Result<bool, BridgeError> {
     Ok(presence(loader, quest_ids)?
         .into_iter()
         .all(|present| present))
@@ -263,7 +263,7 @@ pub(crate) async fn load_batch(
     loader: &impl Loader,
     quest_ids: &[i32],
     silent: bool,
-) -> Result<Vec<bool>, CallError> {
+) -> Result<Vec<bool>, BridgeError> {
     if quest_ids.iter().all(|&id| id > 0) {
         return load_valid_batch(loader, quest_ids, silent).await;
     }
@@ -279,7 +279,7 @@ async fn load_valid_batch(
     loader: &impl Loader,
     quest_ids: &[i32],
     silent: bool,
-) -> Result<Vec<bool>, CallError> {
+) -> Result<Vec<bool>, BridgeError> {
     if quest_ids.is_empty() || !wait_until_ready(loader).await? {
         return Ok(vec![false; quest_ids.len()]);
     }
@@ -301,7 +301,7 @@ pub(crate) async fn load_missing(
     loader: &impl Loader,
     missing: &[i32],
     silent: bool,
-) -> Result<(), CallError> {
+) -> Result<(), BridgeError> {
     for batch in missing.chunks(BATCH) {
         let list = batch
             .iter()
@@ -331,7 +331,7 @@ pub(crate) async fn load_missing(
     Ok(())
 }
 
-async fn load(loader: &impl Loader, quest_id: i32, silent: bool) -> Result<bool, CallError> {
+async fn load(loader: &impl Loader, quest_id: i32, silent: bool) -> Result<bool, BridgeError> {
     Ok(load_batch(loader, &[quest_id], silent).await?[0])
 }
 
@@ -368,7 +368,7 @@ pub(crate) async fn accept(
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     quest_id: i32,
     silent: bool,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     if !load(loader, quest_id, silent).await? {
         return Ok(false);
     }
@@ -393,7 +393,7 @@ pub(crate) async fn accept_batch(
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     quest_ids: &[i32],
     silent: bool,
-) -> Result<Vec<bool>, CallError> {
+) -> Result<Vec<bool>, BridgeError> {
     let loaded = load_batch(loader, quest_ids, silent).await?;
     let mut accepted = Vec::with_capacity(quest_ids.len());
     for (&quest_id, loaded) in quest_ids.iter().zip(loaded) {
@@ -429,7 +429,7 @@ pub(crate) async fn complete(
     quest_id: i32,
     turn_ins: TurnIns,
     reward_item_id: Option<i32>,
-) -> Result<Completion, CallError> {
+) -> Result<Completion, BridgeError> {
     if !wait_until_ready(loader).await?
         || !wait_for_action(loader, GameAction::TryQuestComplete).await?
     {

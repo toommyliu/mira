@@ -1,9 +1,9 @@
 use serde_json::json;
 
 use super::auth;
-use crate::bridge::{self, CallError, Loader, Value};
+use crate::bridge::{self, BridgeError, Loader, Value};
 
-pub(crate) fn send_to_server(loader: &impl Loader, packet: &str) -> Result<bool, CallError> {
+pub(crate) fn send_to_server(loader: &impl Loader, packet: &str) -> Result<bool, BridgeError> {
     if !bridge::auth::is_logged_in(loader)? {
         return Ok(false);
     }
@@ -18,7 +18,7 @@ pub(crate) fn send_to_server(loader: &impl Loader, packet: &str) -> Result<bool,
 pub(crate) fn send_to_client(
     loader: &impl Loader,
     data: &serde_json::Map<String, serde_json::Value>,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     if !auth::in_game(loader)? {
         return Ok(false);
     }
@@ -80,7 +80,7 @@ pub(crate) fn send(
     loader: &impl Loader,
     target: Target,
     packet: &str,
-) -> Result<Delivery, CallError> {
+) -> Result<Delivery, BridgeError> {
     if let Err(problem) = check(target, packet) {
         return Ok(Delivery::Refused(problem));
     }
@@ -106,9 +106,9 @@ pub(crate) fn send(
 
 const ROOM: &str = "{room}";
 
-fn fill(loader: &impl Loader, packet: &str) -> Result<String, CallError> {
+fn fill(loader: &impl Loader, packet: &str) -> Result<String, BridgeError> {
     let mut packet = packet.to_owned();
-    let game_object = |path| -> Result<String, CallError> {
+    let game_object = |path| -> Result<String, BridgeError> {
         Ok(
             match bridge::flash::get_game_object(loader, path)?
                 .and_then(|json| serde_json::from_str(&json).ok())

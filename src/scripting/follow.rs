@@ -4,9 +4,9 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::sync::{Mutex, watch};
 
-use super::calls::Reply;
+use super::{OperationError, calls::Reply};
 use crate::{
-    bridge::{self, CallError, Event, Loader, Subscription},
+    bridge::{self, Event, Loader, Subscription},
     domain::{
         auth::{self, Logins},
         follow::Follow,
@@ -46,20 +46,20 @@ pub(super) async fn serve(
     match request {
         Request::Start { username } => {
             if following.0.borrow().is_some() {
-                return Err(CallError::Refused(
+                return Err(OperationError::Refused(
                     "This script is already following a player. Stop it first.",
                 ));
             }
             let leader = username.trim();
             if leader.is_empty() {
-                return Err(CallError::Refused("Player.follow needs a username."));
+                return Err(OperationError::Refused("Player.follow needs a username."));
             }
             let me = match auth::username(loader)? {
                 Some(me) if bridge::auth::is_logged_in(loader)? => me,
-                _ => return Err(CallError::Refused("Log in before following a player.")),
+                _ => return Err(OperationError::Refused("Log in before following a player.")),
             };
             if me.eq_ignore_ascii_case(leader) {
-                return Err(CallError::Refused(
+                return Err(OperationError::Refused(
                     "Player.follow can't follow this tab's own character.",
                 ));
             }
@@ -136,7 +136,7 @@ mod tests {
         .await;
         assert_eq!(
             started,
-            Err(CallError::Refused("Log in before following a player."))
+            Err(OperationError::Refused("Log in before following a player."))
         );
     }
 
@@ -197,7 +197,7 @@ mod tests {
                         .await
                     })
                 };
-                let refused = |message| Err(CallError::Refused(message));
+                let refused = |message| Err(OperationError::Refused(message));
 
                 assert_eq!(
                     ask(start(" follower ")).await.unwrap(),

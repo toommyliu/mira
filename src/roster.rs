@@ -9,8 +9,7 @@ use std::{
 use serde::Serialize;
 use tokio::sync::watch;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub(crate) struct TabId(u64);
+use crate::ids::TabId;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -81,7 +80,6 @@ pub(crate) struct Roster(Arc<Shared>);
 
 #[derive(Default)]
 struct Shared {
-    tabs: AtomicU64,
     versions: AtomicU64,
     entries: Mutex<HashMap<String, watch::Sender<Entry>>>,
 }
@@ -94,7 +92,7 @@ impl Roster {
     pub(crate) fn seat(&self) -> Seat {
         Seat {
             roster: self.clone(),
-            tab: TabId(self.0.tabs.fetch_add(1, Ordering::Relaxed)),
+            tab: TabId::next(),
             key: None,
         }
     }
@@ -147,12 +145,6 @@ pub(crate) struct Seat {
     roster: Roster,
     tab: TabId,
     key: Option<String>,
-}
-
-impl TabId {
-    pub(crate) fn number(self) -> u64 {
-        self.0
-    }
 }
 
 impl Seat {

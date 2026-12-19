@@ -13,7 +13,7 @@ use super::{
     combat::CtPacket,
     events::{GameEvent, Kind, Me, TargetType, targets},
 };
-use crate::bridge::{CallError, Event, Loader, UnboundedSubscription, packets::disconnected};
+use crate::bridge::{BridgeError, Event, Loader, UnboundedSubscription, packets::disconnected};
 
 const GRACE: Duration = Duration::from_secs(7);
 const LONGEST: Duration = Duration::from_secs(30);
@@ -338,7 +338,7 @@ impl CounterAttacks {
         self.state.borrow().enabled
     }
 
-    pub(crate) fn holds_skills(&self, loader: &impl Loader) -> Result<bool, CallError> {
+    pub(crate) fn holds_skills(&self, loader: &impl Loader) -> Result<bool, BridgeError> {
         Ok(self.enabled() && self.held_by(&auras::player(loader)?))
     }
 
@@ -428,7 +428,7 @@ mod tests {
     #[test]
     fn only_a_self_trigger_fading_needs_the_player_id() {
         let mut replies = [
-            Err(CallError::Stopped),
+            Err(BridgeError::Stopped),
             Ok(Value::Number(1.0)),
             Ok(Value::Number(3.0)),
         ]
