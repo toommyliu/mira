@@ -5,7 +5,7 @@ use std::{
     collections::{BTreeMap, HashMap},
     fs,
     io::{self, Read},
-    os::unix::fs::MetadataExt as _,
+    os::unix::{fs::MetadataExt as _, process::CommandExt as _},
     panic::{self, AssertUnwindSafe},
     path::{Path, PathBuf},
     process::{Child, ExitStatus, Stdio},
@@ -74,18 +74,17 @@ impl Halt {
     }
 
     pub(crate) fn changed() -> Self {
-        Self::Failed("The script changed. Load its options again.".into())
+        Self::Failed("The script changed while Mira was reading its options.".into())
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Discovery {
-    Installed([u8; 32]),
+    Automatic,
     Explicit,
 }
 
 struct Pending {
-    discovery: Discovery,
     request: cache::Request,
     callers: Weak<()>,
     replies: Vec<mpsc::Sender<Result<Compiled, Halt>>>,
@@ -112,13 +111,10 @@ pub(super) fn compile(
     let files = SkuaScripts::acquire(&setup.home, &setup.packages, entry)
         .map_err(|error| Halt::Failed(format!("Couldn’t open Skua scripts: {error}")))?;
     let files = Arc::new(files);
-    let request = request(entry, stopped)?;
-    if discovery != Discovery::Explicit && request.root != setup.home.join(SKUA_FOLDER) {
-        return Err(Halt::changed());
-    }
+    let request = request(entry, discovery, stopped)?;
     let compiled = match request.load() {
         Some(compiled) => compiled,
-        None => shared(&request, discovery, &files, stopped)?,
+        None => shared(&request, &files, stopped)?,
     };
     if stopped() {
         return Err(Halt::Stopped);
@@ -126,7 +122,11 @@ pub(super) fn compile(
     Ok((request.runner, compiled, files))
 }
 
-fn request(entry: &Path, stopped: &dyn Fn() -> bool) -> Result<cache::Request, Halt> {
+fn request(
+    entry: &Path,
+    discovery: Discovery,
+    stopped: &dyn Fn() -> bool,
+) -> Result<cache::Request, Halt> {
     let setup = super::setup()?;
     let scripts = setup.home.join(SKUA_FOLDER);
     let (root, _) = locate(entry, &scripts);
@@ -141,12 +141,11 @@ fn request(entry: &Path, stopped: &dyn Fn() -> bool) -> Result<cache::Request, H
         home: &setup.home,
         identity,
     };
-    cache::Request::new(entry, root, cache, runner)
+    cache::Request::new(entry, root, cache, runner, discovery)
 }
 
 fn shared(
     job: &cache::Request,
-    discovery: Discovery,
     files: &Arc<SkuaScripts>,
     stopped: &dyn Fn() -> bool,
 ) -> Result<Compiled, Halt> {
@@ -156,7 +155,7 @@ fn shared(
         .unwrap_or_else(std::sync::PoisonError::into_inner);
     let _caller = if let Some((caller, flight)) = pending
         .iter_mut()
-        .filter(|flight| flight.request == *job && flight.discovery == discovery)
+        .filter(|flight| flight.request == *job)
         .find_map(|flight| Some((flight.callers.upgrade()?, flight)))
     {
         flight.replies.push(send);
@@ -170,7 +169,7 @@ fn shared(
         thread::Builder::new()
             .spawn(move || {
                 let result = panic::catch_unwind(AssertUnwindSafe(|| {
-                    build(&request, discovery, &|| callers.strong_count() == 0)
+                    build(&request, &|| callers.strong_count() == 0)
                 }));
                 drop(reservation);
                 let mut pending = PENDING
@@ -190,7 +189,6 @@ fn shared(
             })
             .map_err(|error| Halt::Failed(format!("Couldn't start compilation: {error}.")))?;
         pending.push(Pending {
-            discovery,
             request: job.clone(),
             callers: Arc::downgrade(&caller),
             replies: vec![send],
@@ -212,11 +210,7 @@ fn shared(
     Err(Halt::Stopped)
 }
 
-fn build(
-    job: &cache::Request,
-    discovery: Discovery,
-    stopped: &dyn Fn() -> bool,
-) -> Result<Compiled, Halt> {
+fn build(job: &cache::Request, stopped: &dyn Fn() -> bool) -> Result<Compiled, Halt> {
     let _turn = loop {
         if stopped() {
             return Err(Halt::Stopped);
@@ -234,13 +228,12 @@ fn build(
     let runner = &job.runner;
     let entry = job.entry.strip_prefix(&job.root).unwrap_or(&job.entry);
     let mut process = runner.command();
-    match discovery {
-        Discovery::Explicit => process.arg("compile"),
-        Discovery::Installed(hash) => {
-            process.args(["compile-installed", "--receipt", &hex::encode(hash)])
-        }
-    };
     process
+        .process_group(0)
+        .arg(match job.discovery {
+            Discovery::Explicit => "compile",
+            Discovery::Automatic => "inspect",
+        })
         .env("MIRA_SKUA_COMPILER_ID", &runner.identity)
         .arg("--scripts")
         .arg(&job.root)
@@ -264,7 +257,7 @@ fn build(
     }
     let output = stdout.trim_end().lines().next_back().unwrap_or_default();
     let compiled = parse(output).map_err(Halt::Failed)?;
-    if &request(&job.entry, stopped)? != job {
+    if &request(&job.entry, job.discovery, stopped)? != job {
         return Err(Halt::changed());
     }
     job.save(&compiled, output, started)?;
@@ -414,20 +407,24 @@ fn finish(
                         TIMEOUT.as_secs()
                     ))
                 };
-                let _ = child.kill();
-                let _ = child.wait();
+                stop_compiler(child);
                 return Err(halt);
             }
             Ok(None) => thread::sleep(POLL),
             Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                stop_compiler(child);
                 return Err(Halt::Failed(format!(
                     "Lost track of the Skua compiler: {error}."
                 )));
             }
         }
     }
+}
+
+fn stop_compiler(child: &mut Child) {
+    // The compiler may be waiting for a sandboxed option reader in its process group.
+    unsafe { libc::killpg(child.id() as libc::pid_t, libc::SIGKILL) };
+    let _ = child.wait();
 }
 
 fn drain(pipe: Option<impl Read + Send + 'static>) -> JoinHandle<String> {
@@ -725,14 +722,14 @@ mod tests {
             &resources,
             r#"#!/bin/sh
 set -eu
-[ "$1" = compile ]
+[ "$1" = compile ] || [ "$1" = inspect ]
 echo "$MIRA_SKUA_COMPILER_ID" >> "$MIRA_SKUA_DIR/starts"
 while [ ! -f "$MIRA_SKUA_DIR/release" ]; do /bin/sleep .01; done
 /bin/mkdir -p "$5/entry" "$5/core"
 outputs=
 digest=dc51b8c96c2d745df3bd5590d990230a482fd247123599548e0632fdbf97fc22
 for file in entry/Entry.dll entry/Entry.pdb entry/class.txt entry/options.json entry/options.json.sha256 core/SkuaCore.dll core/SkuaCore.pdb entry/build.sha256 core/build.sha256; do
-    echo ok > "$5/$file"
+    if [ "$1" = compile ]; then echo ok > "$5/$file"; fi
     outputs="${outputs:+$outputs,}\"$5/$file\":\"$digest\""
 done
 if [ -f "$MIRA_SKUA_DIR/replace" ]; then
@@ -750,6 +747,7 @@ if [ -f "$3/CoreFarms.cs" ]; then
     hashes="$hashes,\"$3/CoreFarms.cs\":\"$(hash "$3/CoreFarms.cs")\""
 fi
 read -r count < "$helper"
+if [ "$1" = inspect ]; then count=42; fi
 if [ -d "$3/Next" ]; then
     /bin/mv "$3/Sub" "$3/Old"
     /bin/mv "$3/Next" "$3/Sub"
@@ -785,8 +783,8 @@ JSON
         let (ready, joined) = mpsc::sync_channel(1);
         let reserve =
             || Arc::new(SkuaScripts::acquire(&root, &root.join("packages"), &entry).unwrap());
-        let job = request(&entry, &|| false).unwrap();
-        let other = request(&scripts.join("Waiting.cs"), &|| false).unwrap();
+        let job = request(&entry, Discovery::Explicit, &|| false).unwrap();
+        let other = request(&scripts.join("Waiting.cs"), Discovery::Explicit, &|| false).unwrap();
         let (queued, queue) = mpsc::channel();
         thread::scope(|scope| {
             scope.spawn(|| {
@@ -800,12 +798,12 @@ JSON
                 thread::sleep(Duration::from_millis(5));
             }
             scope.spawn(|| {
-                let _ = queued.send(shared(&other, Discovery::Explicit, &reserve(), &|| {
+                let _ = queued.send(shared(&other, &reserve(), &|| {
                     cancelled.load(Ordering::Acquire)
                 }));
             });
             let second = scope.spawn(|| {
-                shared(&job, Discovery::Explicit, &reserve(), &|| {
+                shared(&job, &reserve(), &|| {
                     let _ = ready.try_send(());
                     false
                 })
@@ -928,11 +926,19 @@ JSON
         let starts = fs::read_to_string(root.join("starts")).unwrap();
         let mut compilers = starts.lines().rev();
         assert_ne!(compilers.next(), compilers.next());
+
+        let (_, preview, _) = compile(&entry, Discovery::Automatic, &|| false).unwrap();
+        assert_eq!(
+            preview.definition.resolve(&Default::default()).unwrap()["N"],
+            42
+        );
+        check(22, 9);
     }
 
     #[test]
     fn a_compiler_that_never_finishes_is_killed_at_the_deadline() {
         let mut child = std::process::Command::new("sleep")
+            .process_group(0)
             .arg("30")
             .spawn()
             .unwrap();

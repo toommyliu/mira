@@ -105,6 +105,7 @@ def smoke(root, runner, archive):
     for name in ["Mira.Skua", "libcoreclr.dylib", "System.Private.CoreLib.dll"]:
         assert not (runner.parent / name).exists(), name
     env = {
+        "MIRA_SKUA_DIR": str(root),
         "EXPECTED_FRAMEWORK": str(private / "shared/Microsoft.NETCore.App" / pin["version"]),
         "HOME": str(root), "TMPDIR": str(root), "PATH": "",
         "DOTNET_ROOT": "/missing", "DOTNET_ROOT_ARM64": "/missing",
@@ -123,17 +124,39 @@ def smoke(root, runner, archive):
 
     scripts = root / "scripts"
     scripts.mkdir()
-    args = ["compile", "--scripts", scripts, "--cache", root / "cache", "--entry"]
+    args = ["--scripts", scripts, "--cache", root / "cache", "--entry"]
     (scripts / "Private.cs").write_text(PRIVATE)
-    rejected = invoke(*args, "Private.cs")
+    rejected = invoke("compile", *args, "Private.cs")
     assert "error" in rejected, rejected
     assert {d["line"] for d in rejected["error"]["diagnostics"]} == {1, 2, 3}, rejected
     (scripts / "Smoke.cs").write_text(SCRIPT)
-    result = invoke(*args, "Smoke.cs")
+    result = invoke("inspect", *args, "Smoke.cs")
     assert "ok" in result, result
     compiled = result["ok"]
     field, = compiled["options"]["fields"]
     assert (field["key"], field["kind"], field["default"]) == ("Wait", "boolean", False), field
+
+    marker = root / "side-effect"
+    (scripts / "Probe.cs").write_text("""
+//cs_include CoreFarms.cs
+public class Probe {
+    public List<IOption> Options = [new Option<int>("Count", "Count", "", Helper.Count)];
+    public Probe() {
+        try { File.WriteAllText(Path.Combine(ClientFileSources.SkuaDIR, "side-effect"), "ran"); }
+        catch (UnauthorizedAccessException) { }
+    }
+    public void ScriptMain(IScriptInterface bot) {}
+}
+""")
+    for count in (7, 11):
+        (scripts / "CoreFarms.cs").write_text(f"public class Helper {{ public static int Count = {count}; }}")
+        inspected = invoke("inspect", *args, "Probe.cs")
+        assert "ok" in inspected, inspected
+        field, = inspected["ok"]["options"]["fields"]
+        assert field["default"] == count, inspected
+        assert not marker.exists()
+    launched = invoke("compile", *args, "Probe.cs")
+    assert "ok" in launched and marker.read_text() == "ran", launched
 
     parent, child = socket.socketpair()
     with parent, child, subprocess.Popen(

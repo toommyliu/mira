@@ -9,7 +9,7 @@ use std::{
 
 use sha2::{Digest as _, Sha256};
 
-use super::{Compiled, Halt, SourceStamp, parse};
+use super::{Compiled, Discovery, Halt, SourceStamp, parse};
 use crate::scripting::skua::{REQUIRED, Runner, dotnet};
 
 #[derive(PartialEq, Eq)]
@@ -85,6 +85,7 @@ pub(in crate::scripting::skua) fn compiler_id(bundle: &Path) -> Result<String, H
 
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Request {
+    pub(super) discovery: Discovery,
     pub(super) entry: PathBuf,
     pub(super) root: PathBuf,
     pub(super) cache: PathBuf,
@@ -99,6 +100,7 @@ impl Request {
         root: &Path,
         cache: PathBuf,
         runner: Runner,
+        discovery: Discovery,
     ) -> Result<Self, Halt> {
         let mut hash = Sha256::new();
         hash.update(&runner.identity);
@@ -110,10 +112,15 @@ impl Request {
             hash.update(folder.identity.1.to_le_bytes());
         }
         let key = hex::encode(Sha256::digest(entry.as_os_str().as_encoded_bytes()));
+        let record = match discovery {
+            Discovery::Automatic => format!("preview-{key}"),
+            Discovery::Explicit => format!("launch-{key}"),
+        };
         Ok(Self {
+            discovery,
             entry: entry.into(),
             root: root.into(),
-            record: cache.join(format!("launch-{key}")),
+            record: cache.join(record),
             cache,
             runner,
             context: hash.finalize().into(),

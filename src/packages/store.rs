@@ -38,13 +38,9 @@ pub(crate) struct Receipt {
 
 impl Receipt {
     pub(crate) fn read(package: &Path) -> Result<Option<Self>, String> {
-        Ok(Self::read_with_bytes(package)?.map(|(receipt, _)| receipt))
-    }
-
-    pub(crate) fn read_with_bytes(package: &Path) -> Result<Option<(Self, Vec<u8>)>, String> {
         match fs::read(package.join(RECEIPT)) {
             Ok(bytes) => serde_json::from_slice(&bytes)
-                .map(|receipt| Some((receipt, bytes)))
+                .map(Some)
                 .map_err(|error| format!("Its install record is damaged: {error}.")),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(format!("Couldn't read its install record: {error}.")),

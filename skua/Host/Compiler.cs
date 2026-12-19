@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Security.Cryptography;
 using System.Text;
@@ -39,12 +40,12 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
 
     private static readonly CSharpParseOptions Parsing = new(LanguageVersion.Latest);
 
-    public static int Run(string scripts, string cache, string entry, string? receiptHash)
+    public static int Run(string scripts, string cache, string entry, bool inspect)
     {
         JsonObject printed;
         try
         {
-            printed = new JsonObject { ["ok"] = Compile(scripts, cache, entry.Replace('\\', '/'), receiptHash) };
+            printed = new JsonObject { ["ok"] = Compile(scripts, cache, entry.Replace('\\', '/'), inspect) };
         }
         catch (Failure failure)
         {
@@ -54,11 +55,9 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
         return 0;
     }
 
-    internal static JsonObject Compile(string scripts, string cache, string entry, string? receiptHash = null)
+    internal static JsonObject Compile(string scripts, string cache, string entry, bool inspect = false)
     {
         var compiler = new Compiler(scripts, cache);
-        if (receiptHash is not null)
-            compiler.files.RequireInstalledSources(receiptHash);
         var (built, core, _) = compiler.CompileOnly(entry);
         Prune(cache);
         return new JsonObject
@@ -68,7 +67,7 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
             ["class"] = built.Class,
             ["sources"] = compiler.files.Sources,
             ["sourceHashes"] = compiler.files.SourceHashes,
-            ["options"] = compiler.Describe(built, core),
+            ["options"] = compiler.Describe(built, core, inspect),
             ["outputs"] = compiler.outputs,
         };
     }
@@ -252,9 +251,9 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
         return type.ContainingNamespace is { IsGlobalNamespace: false } space ? space.ToDisplayString() + "." + name : name;
     }
 
-    private JsonNode Describe(Built entry, Built? core)
+    private JsonNode Describe(Built entry, Built? core, bool inspect)
     {
-        var described = Path.Combine(entry.Folder, "options.json");
+        var described = Path.Combine(entry.Folder, inspect ? "preview.json" : "options.json");
         string Checksum(byte[] digest) =>
             Convert.ToHexString(SHA256.HashData([.. Encoding.UTF8.GetBytes(entry.Key), .. digest]));
 
@@ -282,27 +281,9 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
         catch (Exception error) when (error is IOException or JsonException)
         {
         }
-        byte[] options;
-        var context = new RunContext("describe", core?.Assembly);
-        try
-        {
-            options = context.Runner().Describe(new Start(0, entry.Assembly, core?.Assembly, entry.Class!, entry.Assembly, "{}"u8.ToArray()));
-        }
-        catch (Exception error)
-        {
-            Console.Error.WriteLine($"Couldn't read the script's options: {error}");
-            var cause = error is System.Reflection.TargetInvocationException { InnerException: { } inner } ? inner : error;
-            var origin = cause.StackTrace?.Split('\n', StringSplitOptions.TrimEntries).FirstOrDefault();
-            return new JsonObject
-            {
-                ["fields"] = new JsonArray(),
-                ["unread"] = string.IsNullOrEmpty(origin) ? cause.Message : $"{cause.Message} ({origin})",
-            };
-        }
-        finally
-        {
-            context.Unload();
-        }
+        var options = inspect
+            ? Inspect(entry, core)
+            : ReadOptions(entry.Assembly, entry.Class!, core?.Assembly);
         var result = JsonNode.Parse(options)!;
         if (result["unread"] is null)
         {
@@ -316,6 +297,80 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
             Record(digest, checksum);
         }
         return result;
+    }
+
+    public static int Describe(string assembly, string type, string core)
+    {
+        var output = Console.OpenStandardOutput();
+        Console.SetOut(TextWriter.Null);
+        output.Write(ReadOptions(assembly, type, core.Length == 0 ? null : core));
+        return 0;
+    }
+
+    private static byte[] ReadOptions(string assembly, string type, string? core)
+    {
+        var context = new RunContext("describe", core);
+        try
+        {
+            return context.Runner().Describe(new Start(0, assembly, core, type, assembly, "{}"u8.ToArray()));
+        }
+        catch (Exception error)
+        {
+            Console.Error.WriteLine($"Couldn't read the script's options: {error}");
+            var cause = error is System.Reflection.TargetInvocationException { InnerException: { } inner } ? inner : error;
+            var origin = cause.StackTrace?.Split('\n', StringSplitOptions.TrimEntries).FirstOrDefault();
+            return JsonSerializer.SerializeToUtf8Bytes(new JsonObject
+            {
+                ["fields"] = new JsonArray(),
+                ["unread"] = string.IsNullOrEmpty(origin) ? cause.Message : $"{cause.Message} ({origin})",
+            });
+        }
+        finally
+        {
+            context.Unload();
+        }
+    }
+
+    // Script constructors run while reading options. Only the compiler may write to the cache.
+    private static byte[] Inspect(Built entry, Built? core)
+    {
+        const string profile = """
+            (version 1)
+            (deny default)
+            (import "dyld-support.sb")
+            (allow process-exec (literal (param "DOTNET")))
+            (allow sysctl-read file-read-metadata)
+            (allow file-read* file-map-executable
+                (subpath "/System") (subpath "/usr/lib") (subpath "/usr/share")
+                (literal "/dev/urandom") (literal "/dev/random") (literal "/dev/null")
+                (subpath (param "RUNTIME")) (subpath (param "BUNDLE"))
+                (literal (param "ENTRY")) (literal (param "CORE")))
+            """;
+        var dotnet = Environment.ProcessPath!;
+        var start = new ProcessStartInfo("/usr/bin/sandbox-exec") { RedirectStandardOutput = true };
+        start.Environment.Clear();
+        start.Environment["DOTNET_EnableDiagnostics"] = "0";
+        start.Environment["MIRA_SKUA_DIR"] = Environment.GetEnvironmentVariable("MIRA_SKUA_DIR");
+        void Allow(string key, string path)
+        {
+            var actual = RealPath(path, 0) ?? throw new Failure($"Couldn't resolve {path}.");
+            start.ArgumentList.Add("-D");
+            start.ArgumentList.Add($"{key}={actual}");
+        }
+        Allow("DOTNET", dotnet);
+        Allow("RUNTIME", Path.GetDirectoryName(dotnet)!);
+        Allow("BUNDLE", AppContext.BaseDirectory);
+        Allow("ENTRY", entry.Assembly);
+        Allow("CORE", core?.Assembly ?? entry.Assembly);
+        foreach (var arg in new[] { "-p", profile, dotnet, typeof(Compiler).Assembly.Location, "describe", entry.Assembly, entry.Class!, core?.Assembly ?? "" })
+            start.ArgumentList.Add(arg);
+        using var child = Process.Start(start)!;
+        using var buffer = new MemoryStream();
+        child.StandardOutput.BaseStream.CopyTo(buffer);
+        child.WaitForExit();
+        if (child.ExitCode != 0 || buffer.Length == 0)
+            throw new Failure("Couldn’t read this script’s options.");
+        return buffer.ToArray();
     }
 
     private static List<MetadataReference> References()
@@ -373,25 +428,6 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
 
         private readonly HashSet<string> indexed = new(StringComparer.OrdinalIgnoreCase);
         private readonly Dictionary<string, Source> read = new();
-        private sealed record Receipt(Dictionary<string, string> Files);
-        private Dictionary<string, string>? installed;
-
-        public void RequireInstalledSources(string receiptHash)
-        {
-            try
-            {
-                var bytes = File.ReadAllBytes(Path.Combine(root, ".mira-install.json"));
-                if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != receiptHash)
-                    throw new Failure("The Skua package changed. Load its options again.");
-                installed = JsonSerializer.Deserialize<Receipt>(bytes, JsonSerializerOptions.Web)?.Files
-                    ?? throw new Failure("Missing Skua package files.");
-            }
-            catch (Exception error) when (error is IOException or JsonException or UnauthorizedAccessException)
-            {
-                throw new Failure("Couldn’t verify the Skua package.");
-            }
-        }
-
         public JsonObject Sources { get; } = new();
         public JsonObject SourceHashes { get; } = new();
 
@@ -460,8 +496,6 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
             var bytes = File.ReadAllBytes(target);
             Sources[path] = target;
             var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
-            if (installed is not null && installed.GetValueOrDefault(name) != hash)
-                throw new Failure($"{name} differs from the installed Skua package.");
             SourceHashes[path] = hash;
             using var reader = new StreamReader(new MemoryStream(bytes));
             return read[name] = new Source(name, reader.ReadToEnd(), target);

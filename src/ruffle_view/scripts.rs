@@ -36,7 +36,6 @@ use mira_ui::{
     theme::RING_ROOM,
     v_flex,
 };
-use sha2::{Digest as _, Sha256};
 
 use crate::{
     file_panel::{self, Pick},
@@ -102,7 +101,6 @@ struct Entry {
     tags: Arc<[SharedString]>,
     folder: Option<SharedString>,
     source: Option<usize>,
-    discovery: SkuaDiscovery,
     searched: SharedString,
 }
 
@@ -131,7 +129,6 @@ impl Entry {
             tags,
             folder,
             source: None,
-            discovery: SkuaDiscovery::Explicit,
             searched,
         }
     }
@@ -142,7 +139,6 @@ impl Entry {
 }
 
 struct About {
-    discovery: SkuaDiscovery,
     name: SharedString,
     description: Option<SharedString>,
     tags: Arc<[SharedString]>,
@@ -331,21 +327,13 @@ fn scan_all(built_in: &Path, added: &[PathBuf], packages: &Path, skua: &Path) ->
 }
 
 fn skua_package(root: PathBuf) -> Option<(Source, io::Result<Vec<Entry>>)> {
-    let (receipt, problem) = match packages::Receipt::read_with_bytes(&root) {
+    let (receipt, problem) = match packages::Receipt::read(&root) {
         Ok(None) => return None,
         Ok(receipt) => (receipt, None),
         Err(problem) => (None, Some(SharedString::from(problem))),
     };
-    let origin = receipt.as_ref().map(|(receipt, _)| receipt.origin());
-    let package = receipt
-        .filter(|(receipt, _)| receipt.installed_skua(&root))
-        .map(|(receipt, bytes)| {
-            (
-                receipt,
-                SkuaDiscovery::Installed(Sha256::digest(bytes).into()),
-            )
-        });
-    let scripts = skua_entries(&root, package.as_ref());
+    let origin = receipt.as_ref().map(packages::Receipt::origin);
+    let scripts = skua_entries(&root);
     let source = Source {
         root,
         name: packages::SKUA_NAME.into(),
@@ -355,27 +343,18 @@ fn skua_package(root: PathBuf) -> Option<(Source, io::Result<Vec<Entry>>)> {
     Some((source, scripts))
 }
 
-fn skua_entries(
-    root: &Path,
-    package: Option<&(packages::Receipt, SkuaDiscovery)>,
-) -> io::Result<Vec<Entry>> {
+fn skua_entries(root: &Path) -> io::Result<Vec<Entry>> {
     let mut entries: Vec<Entry> = packages::skua_listed(root)?
         .into_iter()
         .filter_map(|listed| {
             let (folder, _) = listed.path.split_last()?;
-            let mut entry = Entry::new(
+            Some(Entry::new(
                 root.join(listed.path.as_str()),
                 listed.name.into(),
                 (!folder.is_root()).then(|| folder.to_string().into()),
                 listed.description.map(Into::into),
                 listed.tags.into_iter().map(SharedString::from).collect(),
-            );
-            if let Some((receipt, discovery)) = package
-                && receipt.files.contains_key(&listed.path)
-            {
-                entry.discovery = *discovery;
-            }
-            Some(entry)
+            ))
         })
         .collect();
     entries.sort_by_cached_key(|entry| {
@@ -721,7 +700,7 @@ pub(super) struct ScriptsWindow {
     loading: HashMap<FormKey, Task<()>>,
     skua_options: HashMap<PathBuf, Arc<SkuaOptions>>,
     unfinished: HashMap<FormKey, inputs_form::Unfinished>,
-    load_button: Option<(FormKey, FocusHandle)>,
+    retry_button: Option<(FormKey, FocusHandle)>,
     inspecting: Option<Inspection>,
     visible: Range<usize>,
     waiting: Option<(PathBuf, Instant, Task<()>)>,
@@ -751,7 +730,7 @@ struct Form {
 enum FormSource {
     Static(u64),
     Skua(Arc<SkuaOptions>),
-    Unverified(SkuaDiscovery),
+    Failed(u64),
 }
 
 #[derive(Default)]
@@ -857,7 +836,6 @@ enum Load<'a> {
 }
 
 struct Inspection {
-    discovery: SkuaDiscovery,
     script: PathBuf,
     entry: Option<EntryId>,
     cancelled: Arc<AtomicBool>,
@@ -920,6 +898,10 @@ impl ScriptsWindow {
         let package_dialogs = cx.new(|cx| PackageDialogs::new(toasts.clone(), cx));
         let skua = packages::packages(cx).read(cx).skua_scripts();
         let core_bots = cx.new(|cx| CoreBotsPage::new(skua.clone(), window, cx));
+        let dotnet = super::dotnet::Setup::current(cx);
+        if let Some(setup) = &dotnet {
+            cx.observe(setup, |_, _, cx| cx.notify()).detach();
+        }
         let subscriptions = [
             cx.observe(&packages::packages(cx), |_, _, cx| cx.notify()),
             cx.subscribe(&package_dialogs, |this, _, event: &PackageEvent, cx| {
@@ -1017,7 +999,7 @@ impl ScriptsWindow {
             loading: HashMap::new(),
             skua_options: HashMap::new(),
             unfinished: HashMap::new(),
-            load_button: None,
+            retry_button: None,
             inspecting: None,
             visible: 0..0,
             waiting: None,
@@ -1027,7 +1009,7 @@ impl ScriptsWindow {
             core_bots,
             log: cx.new(LogPage::new),
             toasts,
-            dotnet: super::dotnet::Setup::current(cx),
+            dotnet,
             _view_changes: None,
             _subscriptions: subscriptions,
         };
@@ -2179,7 +2161,9 @@ impl ScriptsWindow {
                 .skua_options
                 .get(path)
                 .is_some_and(|options| Arc::ptr_eq(options, loaded)),
-            FormSource::Unverified(_) => !self.skua_options.contains_key(path),
+            FormSource::Failed(generation) => {
+                *generation == self.generation && !self.skua_options.contains_key(path)
+            }
         });
         if current || self.loading.contains_key(&key) {
             return;
@@ -2246,34 +2230,29 @@ impl ScriptsWindow {
         self.loading.insert(key, task);
     }
 
-    fn load_options(
-        &mut self,
-        key: FormKey,
-        script: PathBuf,
-        discovery: SkuaDiscovery,
-        cx: &mut Context<Self>,
-    ) {
+    fn load_options(&mut self, key: FormKey, script: PathBuf, cx: &mut Context<Self>) {
         let entry = match key {
             FormKey::Script(_) => None,
             FormKey::Entry(id) => Some(id),
         };
         let exit = entry.and_then(|_| self.shown.as_ref().map(|tab| tab.exit.clone()));
         let cancelled = Arc::new(AtomicBool::new(false));
+        let retry = self.forms.remove(&key).is_some();
         let read = cx.background_spawn({
             let script = script.clone();
             let cancelled = cancelled.clone();
             let skua = self.skua.clone();
-            let delay = (discovery != SkuaDiscovery::Explicit)
-                .then(|| cx.background_executor().timer(SKUA_OPTIONS_DELAY));
+            let delay = (!retry).then(|| cx.background_executor().timer(SKUA_OPTIONS_DELAY));
             async move {
                 if let Some(delay) = delay {
                     delay.await;
                 }
                 let root = SkuaRoot::locate(&script, &skua);
-                let (described, sources) = scripting::describe_skua(&script, discovery, &|| {
-                    cancelled.load(Ordering::SeqCst)
-                        || exit.as_ref().is_some_and(|exit| exit.stopped())
-                })?;
+                let (described, sources) =
+                    scripting::describe_skua(&script, SkuaDiscovery::Automatic, &|| {
+                        cancelled.load(Ordering::SeqCst)
+                            || exit.as_ref().is_some_and(|exit| exit.stopped())
+                    })?;
                 if root != SkuaRoot::locate(&script, &skua) {
                     return Err(scripting::SkuaHalt::changed());
                 }
@@ -2286,7 +2265,6 @@ impl ScriptsWindow {
             }
         });
         self.skua_options.remove(&script);
-        self.forms.remove(&key);
         let recheck = Rc::new(Cell::new(false));
         let task = cx.spawn({
             let script = script.clone();
@@ -2319,24 +2297,17 @@ impl ScriptsWindow {
                         Err(error) => {
                             let message = match error {
                                 SkuaHalt::Stopped => return,
-                                SkuaHalt::Runtime(RuntimeFailure::Setup(_)) => {
-                                    "Load options again to review this script’s inputs.".into()
-                                }
+                                SkuaHalt::Runtime(RuntimeFailure::Setup(_)) => return,
                                 SkuaHalt::Runtime(RuntimeFailure::Runner(message))
                                 | SkuaHalt::Failed(message) => message,
                             };
-                            let (read, unread) = inputs_form::skua_read(match discovery {
-                                SkuaDiscovery::Installed(_) => {
-                                    Ok(scripting::SkuaDescribed::Unread(message))
-                                }
-                                SkuaDiscovery::Explicit => Err(message),
-                            });
+                            let (read, unread) = inputs_form::skua_read(Err(message));
                             let queued = entry.and_then(|id| {
                                 this.queue(cx).into_iter().find(|item| item.id == id)
                             });
                             this.loaded(
                                 key,
-                                FormSource::Unverified(discovery),
+                                FormSource::Failed(this.generation),
                                 read,
                                 unread,
                                 queued.as_ref(),
@@ -2348,7 +2319,6 @@ impl ScriptsWindow {
             }
         });
         self.inspecting = Some(Inspection {
-            discovery,
             script,
             entry,
             cancelled,
@@ -2409,7 +2379,7 @@ impl ScriptsWindow {
             && match &source {
                 FormSource::Static(generation) => *generation == self.generation,
                 FormSource::Skua(_) => true,
-                FormSource::Unverified(_) => false,
+                FormSource::Failed(_) => false,
             }
         {
             super::SetupRuns::refresh_script(path, &read, cx);
@@ -2658,18 +2628,11 @@ impl ScriptsWindow {
         theme: &Theme,
         key: &FormKey,
         script: &Path,
-        discovery: SkuaDiscovery,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Vec<AnyElement> {
         let skua = scripting::is_skua(script);
-        let button = self.load_button.take().filter(|(target, _)| target == key);
-        if let Some(FormSource::Unverified(previous @ SkuaDiscovery::Installed(_))) =
-            self.forms.get(key).map(|form| &form.source)
-            && *previous != discovery
-        {
-            self.forms.remove(key);
-        }
+        let button = self.retry_button.take().filter(|(target, _)| target == key);
         let form = self.inputs_form(key);
         let mut body = form.map_or_else(Vec::new, |form| inputs_form::elements(form, theme, cx));
         if skua
@@ -2702,40 +2665,34 @@ impl ScriptsWindow {
         } else if !skua {
             return vec![muted(theme, "Reading inputs…").into_any_element()];
         }
-        let busy = self
-            .inspecting
-            .as_ref()
-            .is_some_and(|load| load.script == script && load.discovery == SkuaDiscovery::Explicit);
-        if discovery != SkuaDiscovery::Explicit && form.is_none() && !busy {
-            if self.inspecting.is_none() {
-                self.load_options(key.clone(), script.to_owned(), discovery, cx);
+        if form.is_none() && (button.is_none() || self.inspecting.is_none()) {
+            if self
+                .dotnet
+                .as_ref()
+                .is_some_and(|setup| setup.read(cx).failed())
+            {
+                return body;
             }
-            body.push(muted(theme, "Loading options…").into_any_element());
+            if self.inspecting.is_none() {
+                self.load_options(key.clone(), script.to_owned(), cx);
+            }
+            body.push(
+                inputs_form::status_text("loading-options", "Loading options…").into_any_element(),
+            );
             return body;
         }
         let (target, focus) = button.unwrap_or_else(|| (key.clone(), cx.focus_handle()));
-        self.load_button = Some((target, focus.clone()));
-        let pending = self.draft_blocks_launch(key, cx);
+        self.retry_button = Some((target, focus.clone()));
         let key = key.clone();
         let script = script.to_owned();
-        const WARNING: &str = "Loading options runs C#.";
-        let load = Button::new("load-options", "Load options")
-            .tooltip(WARNING)
+        let retry = Button::new("retry-options", "Try again")
             .focus(focus)
-            .busy(busy)
+            .busy(self.inspecting.is_some())
             .on_click(cx.listener(move |this, _, _, cx| {
-                this.load_options(key.clone(), script.clone(), SkuaDiscovery::Explicit, cx)
+                this.load_options(key.clone(), script.clone(), cx)
             }));
-        let mut controls = Vec::new();
-        if pending {
-            controls.push(
-                note("Load options to review unfinished inputs.", true, theme).into_any_element(),
-            );
-        }
-        controls.push(note(WARNING, true, theme).into_any_element());
-        controls.push(h_flex().child(load).into_any_element());
-        controls.extend(body);
-        controls
+        body.push(h_flex().child(retry).into_any_element());
+        body
     }
 
     fn input_errors(&self, path: &Path, cx: &App) -> usize {
@@ -2796,7 +2753,6 @@ impl ScriptsWindow {
             .flat_map(|library| &library.entries)
             .find(|entry| entry.path == path);
         About {
-            discovery: listed.map_or(SkuaDiscovery::Explicit, |entry| entry.discovery),
             name: meta
                 .and_then(|meta| meta.name.clone())
                 .map(SharedString::from)
@@ -2831,7 +2787,7 @@ impl ScriptsWindow {
                     .and_then(|form| inputs_form::presets::control(form, true, cx)),
             )
             .into_any_element(),
-            body: self.inputs(theme, &key, &entry.path, entry.discovery, window, cx),
+            body: self.inputs(theme, &key, &entry.path, window, cx),
             bar,
         })
     }
@@ -2911,7 +2867,7 @@ impl ScriptsWindow {
                         .into_any_element(),
                 );
             }
-            body.extend(self.inputs(theme, &key, &queued.script, about.discovery, window, cx));
+            body.extend(self.inputs(theme, &key, &queued.script, window, cx));
             body
         } else {
             match &queued.values {
@@ -3322,12 +3278,11 @@ impl Render for ScriptsWindow {
             index
         });
         if let Some(load) = &self.inspecting {
-            let keep = match (load.discovery, load.entry) {
-                (SkuaDiscovery::Explicit, id) => id.is_none_or(|id| queued.contains(&id)),
-                (SkuaDiscovery::Installed(_), None) => chosen.as_ref().is_some_and(|entry| {
-                    entry.discovery == load.discovery && entry.path == load.script
-                }),
-                (SkuaDiscovery::Installed(_), Some(id)) => {
+            let keep = match load.entry {
+                None => chosen
+                    .as_ref()
+                    .is_some_and(|entry| entry.path == load.script),
+                Some(id) => {
                     page == Page::Queue
                         && available
                         && selected.is_some_and(|i| {
@@ -3338,6 +3293,7 @@ impl Render for ScriptsWindow {
             };
             if !keep {
                 self.inspecting = None;
+                self.retry_button = None;
             }
         }
         let valid = chosen.as_ref().is_some_and(|entry| {
@@ -4690,7 +4646,7 @@ mod tests {
             let script = &self.1;
             let key = FormKey::Script(script.clone());
             let inputs = self.0.update(cx, |scripts, cx| {
-                scripts.inputs(&theme, &key, script, SkuaDiscovery::Explicit, window, cx)
+                scripts.inputs(&theme, &key, script, window, cx)
             });
             div()
                 .size_full()
@@ -4795,7 +4751,7 @@ mod tests {
                 scripts.update(cx, |scripts, cx| {
                     scripts.loaded(
                         shown,
-                        FormSource::Unverified(SkuaDiscovery::Explicit),
+                        FormSource::Failed(scripts.generation),
                         read,
                         unread,
                         None,
@@ -5566,7 +5522,13 @@ export default function* () {}"#,
             (MIN_WIDTH, MIN_HEIGHT),
             "Alt 1",
             SKUA,
-            |scripts| scripts.page = Page::Library(Some(scripts.skua.clone())),
+            |scripts| {
+                scripts.page = Page::Library(Some(scripts.skua.clone()));
+                let path = scripts.skua.join("Dailies/FreeDailyBoost.cs");
+                scripts
+                    .skua_options
+                    .insert(path.clone(), count_options(&path));
+            },
         );
     }
 
@@ -6650,17 +6612,18 @@ Cells visited: Enter, r1, r2, r3, r4.";
             crate::script_inputs::init(temp.join("inputs.json"), cx);
             let client = Client::empty_for_tests(temp, cx);
             let tab = cx.new(|cx| RuffleView::detached(window, cx));
-            tab.update(cx, |tab, cx| tab.load_script(script.to_owned(), false, cx));
             client.update(cx, |client, cx| client.hold(tab, window, cx));
             window.activate_window();
-            ScriptsWindow::new(
+            let mut scripts = ScriptsWindow::new(
                 client,
                 temp.join("scripts"),
                 temp.join("types"),
                 Target::Selected,
                 window,
                 cx,
-            )
+            );
+            scripts.pick(script.to_owned());
+            scripts
         });
         cx.simulate_resize(gpui::size(px(MIN_WIDTH), px(MIN_HEIGHT)));
         cx.simulate_accessibility_activation();
@@ -6735,9 +6698,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
     }
 
     #[gpui::test]
-    fn dotnet_retry_restores_setup_without_loading_or_running_c_sharp(
-        cx: &mut gpui::TestAppContext,
-    ) {
+    fn dotnet_retry_resumes_automatic_skua_options(cx: &mut gpui::TestAppContext) {
         use crate::{ruffle_view::dotnet::test_runtime, scripting::RuntimeState};
         let progress = cx.update(|cx| test_runtime(RuntimeState::Failed("Offline".into()), cx));
         let (temp, _, scripts, cx) = skua_fixture(cx, "{}");
@@ -6758,29 +6719,42 @@ Cells visited: Enter, r1, r2, r3, r4.";
         cx.run_until_parked();
         let screen = tree(cx).to_string();
         assert!(!screen.contains(".NET"));
-        assert!(enabled("Load options", cx));
+        assert!(screen.contains("Loading options"));
         assert!(enabled("Run", cx));
         assert!(!screen.contains("Couldn't load Skua options"));
         fs::remove_dir_all(temp).unwrap();
     }
 
+    fn settle_options(cx: &mut gpui::VisualTestContext) {
+        cx.run_until_parked();
+        cx.executor().advance_clock(SKUA_OPTIONS_DELAY);
+        cx.run_until_parked();
+    }
+
     #[gpui::test]
-    fn skua_load_options_warns_keyboard_users_in_library_and_queue(cx: &mut gpui::TestAppContext) {
-        let (temp, _, scripts, cx) = skua_fixture(cx, "{}");
-        for page in [Page::Library(None), Page::Queue] {
-            scripts.update(cx, |scripts, cx| {
-                if page == Page::Queue {
-                    scripts.add_to_queue(cx);
-                }
-                scripts.set_page(page, cx);
-            });
-            cx.run_until_parked();
-            tab_to(&scripts, "Load options", cx);
-            let tree = tree(cx);
-            let focused = &tree["nodes"][tree["gpui_focus"].as_str().unwrap()];
-            assert_eq!(focused["aria"]["description"], "Loading options runs C#.");
-        }
-        fs::remove_dir_all(temp).unwrap();
+    fn local_skua_options_load_on_selection_in_library_and_queue(cx: &mut gpui::TestAppContext) {
+        let Some(temp) = fake_skua_runner() else {
+            return;
+        };
+        let path = temp.join("scripts/daily.cs");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "// ScriptMain(").unwrap();
+        let (scripts, cx) = open_skua(&temp, &path, cx);
+        settle_options(cx);
+        tab_to(&scripts, "Count", cx);
+        scripts.update(cx, |scripts, cx| {
+            scripts.add_to_queue(cx);
+            scripts.set_page(Page::Queue, cx);
+        });
+        cx.run_until_parked();
+        tab_to(&scripts, "Count", cx);
+        fs::write(&path, "// ScriptMain( edited").unwrap();
+        scripts.update(cx, |scripts, cx| scripts.rescan(cx));
+        settle_options(cx);
+        tab_to(&scripts, "Count", cx);
+        let calls = fs::read_to_string(temp.join("calls")).unwrap();
+        assert_eq!(calls.lines().count(), 2);
+        assert!(calls.lines().all(|call| call.starts_with("inspect ")));
     }
 
     fn skua_alias() -> (PathBuf, PathBuf, PathBuf, PathBuf) {
@@ -7046,8 +7020,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
             fs::write(&path, "// ScriptMain(").unwrap();
             fs::write(dir.join("inputs.json"), "{").unwrap();
             let (scripts, cx) = open_skua(&dir, &path, cx);
-            tab_to(&scripts, "Load options", cx);
-            press_enter(cx);
+            settle_options(cx);
             let field = form_of(&scripts, &path, cx).read_with(cx, |form, _| form.text(0).unwrap());
             field.update(cx, |input, cx| input.set_text(draft, cx));
             cx.run_until_parked();
@@ -7071,8 +7044,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
                     )
                 });
             }
-            tab_to(&scripts, "Load options", cx);
-            press_enter(cx);
+            settle_options(cx);
             scripts.read_with(cx, |scripts, cx| {
                 let launched = scripts
                     .launch(cx)
@@ -7237,7 +7209,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
             cx.deactivate_window();
             cx.update(|window, _| window.activate_window());
             cx.run_until_parked();
-            tab_to(&scripts, "Load options", cx);
+            assert!(tree(cx).to_string().contains("Loading options"));
             assert!(!tree(cx).to_string().contains("\"Count\""));
             count.update(cx, |input, cx| input.set_text("9", cx));
             cx.run_until_parked();
@@ -7247,7 +7219,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
             });
             scripts.update(cx, |scripts, cx| scripts.set_page(Page::Queue, cx));
             cx.run_until_parked();
-            tab_to(&scripts, "Load options", cx);
+            assert!(tree(cx).to_string().contains("Loading options"));
             let options = if changed {
                 skua_field(&include, "Items", Kind::Boolean { default: true })
             } else {
@@ -7293,7 +7265,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
         cx.simulate_accessibility_activation();
         cx.run_until_parked();
         let shown = tree(cx).to_string();
-        assert!(shown.contains("Load options") && shown.contains("\"Defaults\""));
+        assert!(shown.contains("Loading options") && shown.contains("\"Defaults\""));
         for state in [
             queue::State::Underway(ScriptPhase::Running),
             queue::State::Ended {
@@ -7341,7 +7313,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
             assert!(!labels.clone().any(|row| row["label"] == "Items"));
             assert!(labels.any(|row| row["label"] == "Count" && row["value"] == "7"));
         };
-        assert!(tree(cx).to_string().contains("Load options"));
+        assert!(tree(cx).to_string().contains("Loading options"));
         shows_count(cx);
         scripts.update(cx, |scripts, _| {
             scripts.skua_options.insert(
@@ -7363,7 +7335,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
                 cx.notify();
             });
             cx.run_until_parked();
-            assert!(!tree(cx).to_string().contains("Load options"));
+            assert!(!tree(cx).to_string().contains("Loading options"));
             shows_count(cx);
         }
         page.update(cx, |page, cx| {
@@ -7380,7 +7352,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
         cx: &mut gpui::TestAppContext,
     ) {
         let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
-        tab_to(&scripts, "Load options", cx);
+        assert!(tree(cx).to_string().contains("Loading options"));
         let search = scripts.read_with(cx, |scripts, cx| scripts.search.focus_handle(cx));
         cx.update(|window, cx| window.focus(&search, cx));
         scripts.update(cx, |scripts, cx| {
@@ -7397,7 +7369,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
             scripts.set_page(Page::Queue, cx);
         });
         cx.run_until_parked();
-        tab_to(&scripts, "Load options", cx);
+        assert!(tree(cx).to_string().contains("Loading options"));
         scripts.update(cx, |scripts, cx| {
             scripts
                 .skua_options
@@ -7426,12 +7398,8 @@ Cells visited: Enter, r1, r2, r3, r4.";
                 &temp.join("Resources"),
                 r#"#!/bin/sh
 echo "$*" >> "$MIRA_SKUA_INSPECT_TEST/calls"
-[ "$1" = compile ] || [ "$1" = compile-installed ] || exit 1
-command=$1
-if [ "$command" = compile-installed ]; then shift 2; fi
-if [ "$command" = compile-installed ] && [ -f "$MIRA_SKUA_INSPECT_TEST/edited" ]; then
-    echo '{"error":{"message":"The helper differs from the installed Skua package."}}'
-elif [ "$7" = "empty.cs" ]; then
+[ "$1" = compile ] || [ "$1" = inspect ] || exit 1
+if [ "$7" = "empty.cs" ]; then
     echo '{"ok":{"assembly":"Daily.dll","class":"Daily","options":{"fields":[]}}}'
 elif [ "$7" = "unreadable.cs" ] && [ ! -f "$MIRA_SKUA_INSPECT_TEST/recovered" ]; then
     echo '{"ok":{"assembly":"Daily.dll","class":"Daily","options":{"fields":[],"unread":"Inventory unavailable"}}}'
@@ -7496,16 +7464,15 @@ fi"#,
         fs::write(folder.join("CoreBots.cs"), "").unwrap();
         fs::write(&script, "// ScriptMain(").unwrap();
         let (scripts, cx) = open_skua(&temp, &script, cx);
-        tab_to(&scripts, "Load options", cx);
-        press_enter(cx);
+        settle_options(cx);
         assert!(tree(cx).to_string().contains("Inventory unavailable"));
-        assert_eq!(focused_label(cx).as_deref(), Some("Load options"));
+        tab_to(&scripts, "Try again", cx);
         cx.simulate_keystrokes("tab");
         cx.run_until_parked();
         assert_eq!(focused_label(cx).as_deref(), Some("Add to queue"));
         cx.simulate_keystrokes("shift-tab");
         cx.run_until_parked();
-        assert_eq!(focused_label(cx).as_deref(), Some("Load options"));
+        assert_eq!(focused_label(cx).as_deref(), Some("Try again"));
         fs::write(temp.join("recovered"), "").unwrap();
         cx.deactivate_window();
         cx.update(|window, _| window.activate_window());
@@ -7537,8 +7504,7 @@ fi"#,
         let recovered = temp.join("recovered");
         fs::write(&recovered, "").unwrap();
         let (scripts, cx) = open_skua(&temp, &script, cx);
-        tab_to(&scripts, "Load options", cx);
-        press_enter(cx);
+        settle_options(cx);
         let count = form_of(&scripts, &script, cx).read_with(cx, |form, _| form.text(0).unwrap());
         for text in ["7", ""] {
             count.update(cx, |input, cx| input.set_text(text, cx));
@@ -7550,7 +7516,8 @@ fi"#,
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
         assert!(!enabled("Run", cx));
-        tab_to(&scripts, "Load options", cx);
+        settle_options(cx);
+        tab_to(&scripts, "Try again", cx);
         for _ in 0..2 {
             press_enter(cx);
             assert!(tree(cx).to_string().contains("Inventory unavailable"));
@@ -7569,7 +7536,7 @@ fi"#,
     }
 
     #[gpui::test]
-    fn skua_empty_options_return_focus_to_the_scripts_list(cx: &mut gpui::TestAppContext) {
+    fn skua_empty_options_leave_focus_on_the_scripts_list(cx: &mut gpui::TestAppContext) {
         let Some(temp) = fake_skua_runner() else {
             return;
         };
@@ -7579,8 +7546,8 @@ fi"#,
         fs::write(folder.join("CoreBots.cs"), "").unwrap();
         fs::write(&script, "// ScriptMain(").unwrap();
         let (scripts, cx) = open_skua(&temp, &script, cx);
-        tab_to(&scripts, "Load options", cx);
-        press_enter(cx);
+        tab_to(&scripts, "Scripts", cx);
+        settle_options(cx);
         assert!(tree(cx).to_string().contains("No inputs"));
         assert_eq!(focused_label(cx).as_deref(), Some("Scripts"));
         cx.simulate_keystrokes("tab");
@@ -7613,9 +7580,8 @@ fi"#,
             symlink(&new, folder.join("replacement")).unwrap();
             let script = if link == &entry { &entry } else { &local };
             let (scripts, cx) = open_skua(&temp, script, cx);
-            tab_to(&scripts, "Load options", cx);
-            press_enter(cx);
-            assert_eq!(focused_label(cx).as_deref(), Some("Load options"));
+            settle_options(cx);
+            tab_to(&scripts, "Try again", cx);
             assert!(tree(cx).to_string().contains("The script changed"));
             scripts.read_with(cx, |scripts, cx| {
                 assert!(scripts.launch(cx).is_none());
@@ -7632,7 +7598,7 @@ fi"#,
     }
 
     #[gpui::test]
-    fn skua_rechecks_missing_core_helpers_without_running_discovery(cx: &mut gpui::TestAppContext) {
+    fn skua_reloads_options_when_a_missing_core_helper_appears(cx: &mut gpui::TestAppContext) {
         let Some(temp) = fake_skua_runner() else {
             return;
         };
@@ -7643,8 +7609,7 @@ fi"#,
         fs::write(&script, "// ScriptMain(").unwrap();
         let (scripts, cx) = open_skua(&temp, &script, cx);
         let load = |count, cx: &mut gpui::VisualTestContext| {
-            tab_to(&scripts, "Load options", cx);
-            press_enter(cx);
+            settle_options(cx);
             scripts.read_with(cx, |scripts, cx| {
                 assert_eq!(scripts.launch(cx).unwrap().1["Count"], count)
             });
@@ -7679,11 +7644,10 @@ fi"#,
         let script = local.join("local.cs");
         fs::write(&script, "// ScriptMain(").unwrap();
         let (scripts, cx) = open_skua(&temp, &script, cx);
-        tab_to(&scripts, "Load options", cx);
-        press_enter(cx);
-        assert_eq!(focused_label(cx).as_deref(), Some("Load options"));
+        settle_options(cx);
+        tab_to(&scripts, "Try again", cx);
         let result = tree(cx).to_string();
-        assert!(result.contains("The script changed. Load its options again."));
+        assert!(result.contains("The script changed while Mira was reading its options."));
         assert!(!result.contains("This Skua script can't start"));
         press_enter(cx);
         scripts.read_with(cx, |scripts, cx| {
@@ -7691,13 +7655,16 @@ fi"#,
         });
         let calls = temp.join("calls");
         let previous = fs::read(&calls).unwrap();
-        fs::rename(&package, &staged).unwrap();
+        fs::rename(&package, temp.join("previous")).unwrap();
         fs::rename(temp.join("old"), &package).unwrap();
         let dialogs = scripts.read_with(cx, |scripts, _| scripts.package_dialogs.clone());
         dialogs.update(cx, |_, cx| cx.emit(PackageEvent::Changed));
         cx.run_until_parked();
-        tab_to(&scripts, "Load options", cx);
         assert_eq!(fs::read(&calls).unwrap(), previous);
+        settle_options(cx);
+        scripts.read_with(cx, |scripts, cx| {
+            assert_eq!(scripts.launch(cx).unwrap().1["Count"], 5)
+        });
     }
 
     #[gpui::test]
@@ -7714,8 +7681,7 @@ fi"#,
         fs::write(&script, "// ScriptMain(\n//cs_include Scripts/Settings.cs").unwrap();
         let (scripts, cx) = open_skua(&temp, &script, cx);
         let load = |count, cx: &mut gpui::VisualTestContext| {
-            tab_to(&scripts, "Load options", cx);
-            press_enter(cx);
+            settle_options(cx);
             scripts.read_with(cx, |scripts, cx| {
                 assert_eq!(scripts.launch(cx).unwrap().1["Count"], count);
             });
@@ -7793,7 +7759,7 @@ fi"#,
     }
 
     #[gpui::test]
-    fn only_selected_installed_skua_scripts_load_automatically(cx: &mut gpui::TestAppContext) {
+    fn only_selected_skua_scripts_load_automatically(cx: &mut gpui::TestAppContext) {
         let Some(temp) = fake_skua_runner() else {
             return;
         };
@@ -7810,18 +7776,11 @@ fi"#,
         }
         let (scripts, cx) = open_skua(&temp, &skua.join("s00.cs"), cx);
         let dialogs = scripts.read_with(cx, |scripts, _| scripts.package_dialogs.clone());
-        let settle = |cx: &mut gpui::VisualTestContext| {
-            cx.run_until_parked();
-            cx.executor().advance_clock(Duration::from_secs(1));
-            cx.run_until_parked();
-        };
-        settle(cx);
-        assert!(tree(cx).to_string().contains("Load options"));
+        assert!(tree(cx).to_string().contains("Loading options"));
         fs::write(skua.join(packages::RECEIPT), SKUA_RECEIPT).unwrap();
         fs::write(skua.join("CoreBots.cs"), "").unwrap();
         dialogs.update(cx, |_, cx| cx.emit(PackageEvent::Installed(skua.clone())));
-        settle(cx);
-        assert!(tree(cx).to_string().contains("Load options"));
+        cx.run_until_parked();
         assert!(!calls.exists());
 
         scripts.update(cx, |scripts, cx| {
@@ -7829,7 +7788,7 @@ fi"#,
             cx.notify();
         });
         cx.run_until_parked();
-        assert!(!tree(cx).to_string().contains("Load options"));
+        assert!(tree(cx).to_string().contains("Loading options"));
         cx.executor().advance_clock(Duration::from_millis(250));
         cx.run_until_parked();
         let script = skua.join("s39.cs");
@@ -7873,12 +7832,9 @@ fi"#,
             assert_eq!(entries, expected);
             log
         };
-        settle(cx);
+        settle_options(cx);
         let inspected = assert_compiles(&["s39.cs"]);
-        assert!(inspected.starts_with(&format!(
-            "compile-installed --receipt {} ",
-            hex::encode(Sha256::digest(SKUA_RECEIPT))
-        )));
+        assert!(inspected.starts_with("inspect "));
         tab_to(&scripts, "Count", cx);
         cx.deactivate_window();
         cx.update(|window, _| window.activate_window());
@@ -7912,24 +7868,10 @@ fi"#,
         scripts.update(cx, |scripts, cx| scripts.step(-1, cx));
         cx.run_until_parked();
         assert_eq!(fs::read_to_string(&calls).unwrap(), inspected);
-        fs::write(temp.join("edited"), "").unwrap();
-        settle(cx);
+        settle_options(cx);
+        tab_to(&scripts, "Count", cx);
         assert!(enabled("Run", cx));
-        dialogs.update(cx, |_, cx| cx.emit(PackageEvent::Changed));
-        settle(cx);
-        assert_compiles(&["s39.cs", "s38.cs"]);
-        fs::write(
-            skua.join(packages::RECEIPT),
-            SKUA_RECEIPT.replace("11111111", "33333333"),
-        )
-        .unwrap();
-        dialogs.update(cx, |_, cx| cx.emit(PackageEvent::Changed));
-        settle(cx);
-        assert_compiles(&["s39.cs", "s38.cs", "s38.cs"]);
-        tab_to(&scripts, "Load options", cx);
-        press_enter(cx);
-        assert_eq!(focused_label(cx).as_deref(), Some("Count"));
-        let inspected = assert_compiles(&["s39.cs", "s38.cs", "s38.cs", "s38.cs"]);
+        let inspected = assert_compiles(&["s39.cs", "s38.cs"]);
         scripts.update(cx, |scripts, cx| {
             scripts.rescan(cx);
             scripts.set_page(Page::Queue, cx);
@@ -7941,22 +7883,15 @@ fi"#,
         });
         scripts.update(cx, |scripts, cx| {
             scripts.set_page(Page::Library(Some(skua.clone())), cx);
-            let other = skua.join("s37.cs");
-            scripts.pick(other.clone());
-            scripts.load_options(
-                FormKey::Script(other.clone()),
-                other,
-                SkuaDiscovery::Explicit,
-                cx,
-            );
-            scripts
-                .package_dialogs
-                .update(cx, |_, cx| cx.emit(PackageEvent::Changed));
+            scripts.pick(skua.join("s37.cs"));
+            cx.notify();
         });
         cx.run_until_parked();
+        dialogs.update(cx, |_, cx| cx.emit(PackageEvent::Changed));
+        settle_options(cx);
         let other = skua.join("s37.cs");
         form_of(&scripts, &other, cx);
-        let inspected = assert_compiles(&["s39.cs", "s38.cs", "s38.cs", "s38.cs", "s37.cs"]);
+        let inspected = assert_compiles(&["s39.cs", "s38.cs", "s37.cs"]);
         fs::write(&other, "// changed").unwrap();
         cx.deactivate_window();
         cx.update(|window, _| window.activate_window());
@@ -7981,8 +7916,9 @@ fi"#,
             scripts.rescan(cx);
             scripts.set_page(Page::Queue, cx);
         });
-        settle(cx);
-        assert!(tree(cx).to_string().contains("Load options"));
+        settle_options(cx);
+        assert_compiles(&["s39.cs", "s38.cs", "s37.cs", "s39.cs"]);
+        tab_to(&scripts, "Count", cx);
         assert!(enabled("Start queue", cx));
         tab_to(&scripts, "Start queue", cx);
         press_enter(cx);

@@ -5,12 +5,11 @@ using Mira.Skua;
 
 return args switch
 {
-    [var command, .. var rest] when Named(rest) is { } named
-        && (command == "compile" && !named.ContainsKey("--receipt")
-            || command == "compile-installed" && named.ContainsKey("--receipt"))
+    [var command, .. var rest] when command is "compile" or "inspect" && Named(rest) is { } named
         && named.GetValueOrDefault("--scripts") is { } scripts
         && named.GetValueOrDefault("--cache") is { } cache
-        && named.GetValueOrDefault("--entry") is { } entry => Compiler.Run(scripts, cache, entry, named.GetValueOrDefault("--receipt")),
+        && named.GetValueOrDefault("--entry") is { } entry => Compiler.Run(scripts, cache, entry, command == "inspect"),
+    ["describe", var assembly, var type, var core] => Compiler.Describe(assembly, type, core),
     ["worker"] => Worker.Run(),
     ["identity"] => Identity(),
     _ => Usage(),
@@ -35,6 +34,6 @@ static Dictionary<string, string>? Named(string[] rest) =>
 
 static int Usage()
 {
-    Console.Error.WriteLine("Usage: Mira.Skua (compile | compile-installed --receipt <sha256>) --scripts <dir> --cache <dir> --entry <path> | worker | identity");
+    Console.Error.WriteLine("Usage: Mira.Skua (compile | inspect) --scripts <dir> --cache <dir> --entry <path> | worker | identity");
     return 2;
 }
