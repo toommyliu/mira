@@ -86,6 +86,7 @@ impl ChangeImpact {
     }
 
     fn apply(self, cx: &mut App) {
+        #[cfg(not(test))]
         if self.font_smoothing {
             mira_platform::set_font_smoothing(get(cx).font_smoothing);
         }
