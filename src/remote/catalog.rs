@@ -14,7 +14,7 @@ use hyper::body::Bytes;
 use serde::Serialize;
 use tokio::sync::oneshot;
 
-use super::Remote;
+use super::RemoteService;
 use crate::scripting::catalog::runnable_scripts;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -46,7 +46,7 @@ struct Roots {
 }
 
 fn roots(cx: &App) -> Option<Roots> {
-    let remote = cx.try_global::<Remote>()?;
+    let remote = cx.try_global::<RemoteService>()?;
     let packages = crate::packages::packages(cx).read(cx);
     Some(Roots {
         built_in: remote.scripts.clone(),
@@ -101,10 +101,10 @@ pub(super) struct Catalog {
 }
 
 fn with_catalog<R>(cx: &mut App, f: impl FnOnce(&mut Catalog) -> R) -> Option<R> {
-    if !cx.has_global::<Remote>() {
+    if !cx.has_global::<RemoteService>() {
         return None;
     }
-    let running = cx.global_mut::<Remote>().running.as_mut()?;
+    let running = cx.global_mut::<RemoteService>().running.as_mut()?;
     Some(f(&mut running.catalog))
 }
 

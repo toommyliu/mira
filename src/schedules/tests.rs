@@ -7,7 +7,7 @@ use objc2_foundation::{
 };
 
 use super::{
-    Days, Scheduler, Store,
+    Days, ScheduleDriver, Store,
     schedule::{Outcome, RunResult, Trigger},
 };
 use crate::{accounts::setups::SetupId, data_file, test_support::scratch};
@@ -341,7 +341,7 @@ fn a_due_schedule_still_starts_when_the_file_cannot_be_saved(cx: &mut gpui::Test
         at: "2026-12-10T05:02:00Z".parse().unwrap(),
         result: RunResult::NoSetup,
     });
-    let last = cx.read(|cx| cx.global::<Scheduler>().store.schedules[&id(7)].last);
+    let last = cx.read(|cx| cx.global::<ScheduleDriver>().store.schedules[&id(7)].last);
     assert_eq!(last, ran);
 
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();

@@ -39,6 +39,7 @@ impl Fixture {
                 Store::new(self.root.join("packages"), trash.clone(), Kind::Mira),
                 Store::new(self.root.join("skua"), trash, Kind::Skua),
                 hooks,
+                Arc::default(),
             )
         })
     }

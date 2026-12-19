@@ -20,7 +20,7 @@ use tokio::{
     io::{AsyncRead, AsyncReadExt as _},
     process::{ChildStderr, ChildStdout},
     signal::unix::{SignalKind, signal},
-    sync::watch,
+    sync::{Notify, watch},
 };
 
 use super::{REPAIR, Runner};
@@ -102,17 +102,68 @@ struct Pending<K> {
     reply: Option<Reply>,
 }
 
-struct Compiler<K>(Mutex<VecDeque<Pending<K>>>);
+struct Compiler<K> {
+    queue: Mutex<Option<VecDeque<Pending<K>>>>,
+    child: Mutex<()>,
+    stop: Notify,
+}
+
+pub(crate) fn drain_compiler() {
+    COMPILER.shutdown();
+}
 
 impl<K: Eq + Send + 'static> Compiler<K> {
     const fn new() -> Self {
-        Self(Mutex::new(VecDeque::new()))
+        Self {
+            queue: Mutex::new(Some(VecDeque::new())),
+            child: Mutex::new(()),
+            stop: Notify::const_new(),
+        }
     }
 
-    fn queue(&self) -> std::sync::MutexGuard<'_, VecDeque<Pending<K>>> {
-        self.0
+    fn queue(&self) -> std::sync::MutexGuard<'_, Option<VecDeque<Pending<K>>>> {
+        self.queue
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
+    }
+
+    fn shutdown(&self) {
+        let Some(queue) = self.queue().take() else {
+            return;
+        };
+        self.stop.notify_one();
+        for job in queue {
+            if let Some(reply) = job.reply {
+                let _ = reply.send(Some(Err(Halt::Stopped)));
+            }
+        }
+        drop(self.child.lock());
+    }
+
+    fn run_child(
+        &self,
+        reply: &Reply,
+        spawn: impl FnOnce() -> Result<CompilerChild, Halt>,
+    ) -> Result<String, Halt> {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .map_err(super::not_started)?;
+        let _child = self
+            .child
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if self.queue().is_none() || reply.is_closed() {
+            return Err(Halt::Stopped);
+        }
+        let child = spawn()?;
+        let cancelled = async {
+            tokio::select! {
+                () = reply.closed() => (),
+                () = self.stop.notified() => (),
+            }
+        };
+        runtime.block_on(child.finish(cancelled, Instant::now() + TIMEOUT))
     }
 
     fn submit(
@@ -120,7 +171,8 @@ impl<K: Eq + Send + 'static> Compiler<K> {
         key: K,
         build: impl Fn(&Reply) -> Result<Compiled, Halt> + Send + Sync + 'static,
     ) -> Result<Arc<Compilation>, Halt> {
-        let mut queue = self.queue();
+        let mut state = self.queue();
+        let queue = state.as_mut().ok_or(Halt::Stopped)?;
         let start = queue.is_empty();
         queue.retain(|job| job.reply.is_none() || job.callers.strong_count() != 0);
         if let Some(existing) = queue
@@ -151,7 +203,8 @@ impl<K: Eq + Send + 'static> Compiler<K> {
 
     fn drive(&self) {
         loop {
-            let mut queue = self.queue();
+            let mut state = self.queue();
+            let Some(queue) = state.as_mut() else { return };
             let Some(job) = queue.front_mut() else { return };
             let Some(build) = job.callers.upgrade().map(|caller| caller.build.clone()) else {
                 queue.pop_front();
@@ -161,15 +214,18 @@ impl<K: Eq + Send + 'static> Compiler<K> {
                 continue;
             };
             let reply = job.reply.take().unwrap();
-            drop(queue);
+            drop(state);
 
             let result = panic::catch_unwind(AssertUnwindSafe(|| build(&reply)));
             drop(build);
-            let finished = {
-                let mut queue = self.queue();
-                queue.pop_front();
-                queue.is_empty()
+            let mut state = self.queue();
+            let Some(queue) = state.as_mut() else {
+                let _ = reply.send(Some(Err(Halt::Stopped)));
+                return;
             };
+            queue.pop_front();
+            let finished = queue.is_empty();
+            drop(state);
             if let Ok(result) = result {
                 let _ = reply.send(Some(result));
             }
@@ -273,14 +329,7 @@ fn build(job: &cache::Request, reply: &Reply) -> Result<Compiled, Halt> {
     if reply.is_closed() {
         return Err(Halt::Stopped);
     }
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
-        .map_err(super::not_started)?;
-    let stdout = runtime.block_on(async {
-        let child = CompilerChild::spawn(&mut process)?;
-        child.finish(reply.closed(), Instant::now() + TIMEOUT).await
-    })?;
+    let stdout = COMPILER.run_child(reply, || CompilerChild::spawn(&mut process))?;
     let output = stdout.trim_end().lines().next_back().unwrap_or_default();
     let compiled = parse(output).map_err(Halt::Failed)?;
     if &request(&job.entry, || reply.is_closed())? != job {
@@ -963,7 +1012,12 @@ JSON
 "#,
         );
         super::super::init(
-            crate::packages::dotnet::init(&resources, root.join("private"), Default::default()),
+            crate::packages::dotnet::init(
+                &resources,
+                root.join("private"),
+                Default::default(),
+                Default::default(),
+            ),
             root.clone(),
             root.join("packages"),
             root.join("cache"),
@@ -1150,6 +1204,78 @@ JSON
         let pid = child.child.id();
         drop(child);
         assert_reaped(pid);
+    }
+
+    fn shutdown_with_deadline(compiler: &'static Compiler<&'static str>) {
+        let (done, drained) = mpsc::channel();
+        thread::spawn(move || {
+            compiler.shutdown();
+            let _ = done.send(());
+        });
+        drained.recv_timeout(Duration::from_secs(2)).unwrap();
+    }
+
+    #[test]
+    fn shutdown_skips_a_stalled_cache_read_and_prevents_a_late_spawn() {
+        static COMPILER: Compiler<&str> = Compiler::new();
+        let (started, reading) = mpsc::channel();
+        let (attempt, result) = mpsc::channel();
+        let resume = Arc::new(Notify::new());
+        let active = COMPILER
+            .submit("active", {
+                let resume = resume.clone();
+                move |reply| {
+                    started.send(()).unwrap();
+                    futures::executor::block_on(resume.notified());
+                    let child = COMPILER.run_child(reply, || Err(Halt::changed()));
+                    attempt.send(child).unwrap();
+                    Err(Halt::changed())
+                }
+            })
+            .unwrap();
+        reading.recv_timeout(Duration::from_secs(2)).unwrap();
+        shutdown_with_deadline(&COMPILER);
+        resume.notify_one();
+        assert_eq!(
+            result.recv_timeout(Duration::from_secs(2)).unwrap(),
+            Err(Halt::Stopped)
+        );
+        assert_eq!(
+            futures::executor::block_on(wait(active, pending())),
+            Err(Halt::Stopped)
+        );
+    }
+
+    #[test]
+    fn shutdown_reaps_the_compiler_and_rejects_pending_and_late_builds() {
+        static COMPILER: Compiler<&str> = Compiler::new();
+        let (started, pid) = mpsc::channel();
+        let active = COMPILER
+            .submit("active", move |reply| {
+                COMPILER.run_child(reply, || {
+                    let child = CompilerChild::spawn(Command::new("/bin/sleep").arg("30"))?;
+                    started.send(child.child.id()).unwrap();
+                    Ok(child)
+                })?;
+                Err(Halt::changed())
+            })
+            .unwrap();
+        let pid = pid.recv_timeout(Duration::from_secs(2)).unwrap();
+        let queued = COMPILER
+            .submit("queued", |_| panic!("started during shutdown"))
+            .unwrap();
+        shutdown_with_deadline(&COMPILER);
+        assert_reaped(pid);
+        for build in [active, queued] {
+            assert_eq!(
+                futures::executor::block_on(wait(build, pending())),
+                Err(Halt::Stopped)
+            );
+        }
+        assert!(matches!(
+            COMPILER.submit("late", |_| unreachable!()),
+            Err(Halt::Stopped)
+        ));
     }
 
     #[tokio::test]

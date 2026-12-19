@@ -131,42 +131,6 @@ mod tests {
     use crate::{settings, shortcuts};
 
     #[gpui::test]
-    fn settings_and_keyboard_layout_changes_rebuild_the_right_bindings_and_menus(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use crate::{
-            ruffle_view::OpenBank,
-            settings::{Overrides, Shortcut, theme::Appearance},
-        };
-        let dir = crate::test_support::scratch("menu-changes");
-        cx.update(|cx| {
-            settings::load(dir.join("settings.json"), crate::settings_changed, cx);
-            let has_menus = |cx: &gpui::App| cx.get_menus().is_some_and(|menus| !menus.is_empty());
-            let bank = |cx: &gpui::App| shortcuts::keys_for(&OpenBank, cx);
-            settings::set_confirm_close(false, cx);
-            settings::set_pointer_cursors(true, cx);
-            assert!(!has_menus(cx));
-            assert_eq!(bank(cx), None);
-            settings::set_appearance(Appearance::Dark, cx);
-            assert!(has_menus(cx));
-            assert_eq!(bank(cx), None);
-            cx.set_menus([]);
-            settings::set_shortcuts(
-                Overrides::from([(Shortcut::Bank, Some("cmd-k".into()))]),
-                cx,
-            );
-            assert!(has_menus(cx));
-            assert_eq!(bank(cx).as_deref(), Some("⌘K"));
-            cx.set_menus([]);
-            cx.key_bindings().borrow_mut().clear();
-            crate::keyboard_layout_changed(cx);
-            assert!(has_menus(cx));
-            assert_eq!(bank(cx).as_deref(), Some("⌘K"));
-        });
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[gpui::test]
     fn the_view_menu_lists_each_window_with_its_saved_shortcut(cx: &mut gpui::TestAppContext) {
         let path = std::env::temp_dir().join(format!("mira-view-menu-{}.json", std::process::id()));
         std::fs::write(

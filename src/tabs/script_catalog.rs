@@ -30,10 +30,6 @@ impl ScriptCatalog {
     }
 }
 
-pub(crate) fn init(cx: &mut App) {
-    cx.set_global(ScriptCatalog::default());
-}
-
 pub(crate) fn begin_scan(cx: &App) -> u64 {
     cx.try_global::<ScriptCatalog>()
         .map_or(0, ScriptCatalog::next_revision)
@@ -118,7 +114,7 @@ mod tests {
         let temp = tempfile::tempdir().unwrap();
         let path = temp.path().join("hunt.ts");
         fs::write(&path, "export const meta = { name: 'Old' };").unwrap();
-        cx.update(init);
+        cx.update(|cx| cx.set_global(ScriptCatalog::default()));
         let changes = Rc::new(Cell::new(0));
         let _watch = cx.update(|cx| {
             let changes = changes.clone();
@@ -148,7 +144,7 @@ mod tests {
         let hunt = dir.path().join("hunt.ts");
         let other = dir.path().join("other.ts");
         fs::write(&hunt, "export const meta = { name: 'New' };").unwrap();
-        cx.update(init);
+        cx.update(|cx| cx.set_global(ScriptCatalog::default()));
         let changes = Rc::new(Cell::new(0));
         let _watch = cx.update(|cx| {
             let changes = changes.clone();
@@ -207,7 +203,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("hunt.ts");
         fs::write(&path, "export const meta = { name: 'New' };").unwrap();
-        cx.update(init);
+        cx.update(|cx| cx.set_global(ScriptCatalog::default()));
         let (finish, wait) = futures::channel::oneshot::channel();
         cx.update(|cx| {
             resolve(
@@ -238,7 +234,7 @@ mod tests {
         let plain = temp.join("plain.ts");
         fs::write(&hunt, "export const meta = { name: \"Hunt\" };").unwrap();
         fs::write(&plain, "export default function* () {}").unwrap();
-        cx.update(init);
+        cx.update(|cx| cx.set_global(ScriptCatalog::default()));
         let changes = Rc::new(Cell::new(0));
         let _watch = cx.update(|cx| {
             let changes = changes.clone();

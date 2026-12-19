@@ -26,7 +26,7 @@ use crate::{
         presence::{Character, Home, Login, Place, Presence, ScriptState, Summary, Waits},
         registry::{TabRegistry, TabWindow},
         script::ScriptHost,
-        script_catalog,
+        script_catalog::ScriptCatalog,
         setup::{
             Conflicts, DispatchFuture, DispatchOutcome, SetupCoordinator, StartMode, Unstarted,
             home_of, join_saved_setup, setup_activity, setup_done, setup_started,
@@ -1061,7 +1061,7 @@ fn reopening_mira_opens_the_configured_window_only_when_all_windows_are_closed()
 #[gpui::test]
 fn stopping_a_script_names_it_by_its_meta(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("meta-name", None, cx);
-    cx.update(|_, cx| script_catalog::init(cx));
+    cx.update(|_, cx| cx.set_global(ScriptCatalog::default()));
     let hunt = dir.join("hunt.ts");
     std::fs::write(&hunt, "export const meta = { name: \"Hunt\" };").unwrap();
     cx.update(|_, cx| {
@@ -2254,7 +2254,12 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
     let resources = dir.join("Resources");
     crate::scripting::fake_skua_runner(&resources, "#!/bin/sh\nexit 150\n");
     crate::scripting::init_skua_runner(
-        crate::packages::dotnet::init(&resources, dir.join("private"), Default::default()),
+        crate::packages::dotnet::init(
+            &resources,
+            dir.join("private"),
+            Default::default(),
+            Default::default(),
+        ),
         dir.clone(),
         dir.join("packages"),
         dir.join("cache"),
@@ -3745,8 +3750,8 @@ fn snapshot_an_update_in_the_sidebar() {
         Scene::NotStarted,
         Some("Daily"),
         |_, _, cx| {
-            cx.set_global(crate::updates::Updates::ready_preview(
-                semver::Version::new(0, 2, 0),
+            cx.set_global(crate::updates::UpdateController::preview(
+                crate::updates::UpdateState::ready_preview(semver::Version::new(0, 2, 0)),
             ))
         },
     );

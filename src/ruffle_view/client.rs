@@ -650,6 +650,7 @@ impl Tile {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn init(
     data: PathBuf,
     accounts: PathBuf,
@@ -657,9 +658,14 @@ pub(crate) fn init(
     armies: Armies,
     cx: &mut App,
 ) {
-    script_catalog::init(cx);
+    cx.set_global(ScriptCatalog::default());
+    let tabs = TabRegistry::new(data, accounts, device, armies, Default::default(), cx);
+    register(tabs, cx);
+}
+
+pub(crate) fn register(tabs: TabRegistry, cx: &mut App) {
     super::dotnet::init(cx);
-    Client::register(data, accounts, device, armies, cx);
+    Client::register(tabs, cx);
 }
 
 pub(crate) fn refresh_clients(cx: &mut App) {
@@ -849,11 +855,12 @@ impl Client {
             armies,
             roster,
             extras,
+            ..
         } = shared;
         let client = cx.new(|cx| {
             cx.on_release(|client: &mut Self, cx| client.shutdown(cx))
                 .detach();
-            cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify())
+            cx.observe_global::<crate::updates::UpdateController>(|_, cx| cx.notify())
                 .detach();
             cx.observe_global::<ScriptCatalog>(|_, cx| cx.notify())
                 .detach();
@@ -925,7 +932,7 @@ impl Client {
     #[cfg(test)]
     pub(crate) fn empty_for_tests(folder: &std::path::Path, cx: &mut App) -> Entity<Client> {
         cx.new(|cx| {
-            cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify())
+            cx.observe_global::<crate::updates::UpdateController>(|_, cx| cx.notify())
                 .detach();
             cx.observe_global::<ScriptCatalog>(|_, cx| cx.notify())
                 .detach();
@@ -4055,7 +4062,11 @@ mod tests {
         cx.update(|cx| {
             mira_ui::init(cx);
             bind_keys(cx);
-            settings::load(folder.join("settings.json"), crate::settings_changed, cx);
+            settings::load(
+                folder.join("settings.json"),
+                crate::ruffle_view::settings::apply_changes,
+                cx,
+            );
             init(
                 folder.clone(),
                 folder.join("accounts.json"),
@@ -4826,9 +4837,8 @@ mod tests {
         cx.run_until_parked();
         assert!(cx.debug_bounds("bar-update").is_none());
         cx.update(|_, cx| {
-            cx.set_global(crate::updates::Updates::available_preview(
-                semver::Version::new(0, 2, 0),
-                None,
+            cx.set_global(crate::updates::UpdateController::preview(
+                crate::updates::UpdateState::available_preview(semver::Version::new(0, 2, 0), None),
             ))
         });
         cx.run_until_parked();
@@ -4837,15 +4847,18 @@ mod tests {
 
     #[test]
     fn snapshot_bar_updates() {
-        use crate::updates::Updates;
+        use crate::updates::UpdateState;
         use semver::Version;
         let update = |state: &str| {
             let next = Version::new(0, 2, 0);
             match state {
-                "available" | "collapsed" => Updates::available_preview(next, None),
-                "downloading" => Updates::downloading_preview(next, 0.4),
-                "ready" => Updates::ready_preview(next),
-                _ => Updates::available_preview(next, Some("Couldn’t download Mira 0.2.0".into())),
+                "available" | "collapsed" => UpdateState::available_preview(next, None),
+                "downloading" => UpdateState::downloading_preview(next, 0.4),
+                "ready" => UpdateState::ready_preview(next),
+                _ => UpdateState::available_preview(
+                    next,
+                    Some("Couldn’t download Mira 0.2.0".into()),
+                ),
             }
         };
         for state in [
@@ -4861,7 +4874,7 @@ mod tests {
                 gpui::size(px(720.0), px(360.0)),
                 move |_, cx| {
                     crate::settings::init(folder.join("settings.json"), cx);
-                    cx.set_global(update(state));
+                    cx.set_global(crate::updates::UpdateController::preview(update(state)));
                     let client = Client::empty_for_tests(&folder, cx);
                     if state != "collapsed" {
                         client.update(cx, |client, _| client.sidebar = Sidebar::Full);
@@ -4876,16 +4889,15 @@ mod tests {
 
     #[test]
     fn snapshot_sidebar_update_card() {
-        use crate::updates::Updates;
+        use crate::updates::UpdateState;
         let folder = crate::test_support::scratch("client-update-card");
         for path in mira_ui::snapshot_with(
             "client-update-card",
             gpui::size(px(720.0), px(360.0)),
             move |_, cx| {
                 crate::settings::init(folder.join("settings.json"), cx);
-                cx.set_global(Updates::available_preview(
-                    semver::Version::new(0, 2, 0),
-                    None,
+                cx.set_global(crate::updates::UpdateController::preview(
+                    UpdateState::available_preview(semver::Version::new(0, 2, 0), None),
                 ));
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, _| client.sidebar = Sidebar::Full);
@@ -5722,12 +5734,12 @@ mod tests {
 
     #[test]
     fn an_update_settles_into_the_sidebar_once() {
-        use crate::updates::Updates;
-        let update = || Updates::available_preview(semver::Version::new(0, 2, 0), None);
+        use crate::updates::UpdateState;
+        let update = || UpdateState::available_preview(semver::Version::new(0, 2, 0), None);
         let client_with = |folder: std::path::PathBuf, sidebar: Sidebar| {
             move |_: &mut Window, cx: &mut App| {
                 crate::settings::init(folder.join("settings.json"), cx);
-                crate::updates::init(cx);
+                cx.set_global(crate::updates::UpdateController::preview(UpdateState::Idle));
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, _| client.sidebar = sidebar);
                 cx.new(|_| Shown(client))
@@ -5743,7 +5755,7 @@ mod tests {
                 gpui::size(px(720.0), px(360.0)),
                 Duration::from_millis(400),
                 client_with(crate::test_support::scratch(name), sidebar),
-                |cx, _| cx.update(|cx| cx.set_global(update())),
+                |cx, _| cx.update(|cx| crate::updates::UpdateController::set(cx, update())),
             );
             let moving = arriving.frames.iter().filter(|f| f.changed > 0).count();
             assert!(moving > 3, "{name} eased in over {moving} frames");
@@ -5763,7 +5775,7 @@ mod tests {
                 Sidebar::Hidden,
             ),
             |cx, owner| {
-                cx.update(|cx| cx.set_global(update()));
+                cx.update(|cx| crate::updates::UpdateController::set(cx, update()));
                 cx.advance_clock(Duration::from_secs(1));
                 cx.update_window(owner, |root, window, cx| {
                     let client = root.downcast::<Shown>().unwrap().read(cx).0.clone();

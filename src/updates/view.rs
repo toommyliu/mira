@@ -15,7 +15,7 @@ use mira_ui::{
     v_flex,
 };
 
-use super::{CURRENT, Channel, Offered, Updates, version_label};
+use super::{CURRENT, Channel, UpdateController, UpdateState, version_label};
 
 static INSTALLED: LazyLock<SharedString> =
     LazyLock::new(|| format!("Mira {}", version_label(&CURRENT)).into());
@@ -33,25 +33,31 @@ fn retry(error: &SharedString) -> SharedString {
     format!("{error}. Click to try again.").into()
 }
 
+fn footer_status(state: &UpdateState) -> String {
+    match state {
+        UpdateState::Unavailable(None) => "Development build".to_owned(),
+        UpdateState::Unavailable(Some(_)) => "Updates unavailable".to_owned(),
+        UpdateState::Idle => "Not checked yet".to_owned(),
+        UpdateState::Checking => "Checking…".to_owned(),
+        UpdateState::Current(_) => "Up to date".to_owned(),
+        UpdateState::Failed(_) => "Couldn’t check".to_owned(),
+        UpdateState::Available { error: Some(_), .. } => "Download failed".to_owned(),
+        UpdateState::Available { .. } => "Update available".to_owned(),
+        UpdateState::Downloading { progress, .. } => {
+            format!("Downloading… {:.0}%", progress * 100.0)
+        }
+        UpdateState::Ready { error: Some(_), .. } => "Install failed".to_owned(),
+        UpdateState::Ready { .. } => "Ready to restart".to_owned(),
+        UpdateState::Restarting(_) => "Restarting…".to_owned(),
+    }
+}
+
 pub(crate) fn footer(cx: &App) -> impl IntoElement {
     let theme = cx.theme();
-    let fallback = Updates::Unavailable(None);
-    let state = cx.try_global::<Updates>().unwrap_or(&fallback);
-    let status = match state {
-        Updates::Unavailable(None) => "Development build".to_owned(),
-        Updates::Unavailable(Some(_)) => "Updates unavailable".to_owned(),
-        Updates::Idle => "Not checked yet".to_owned(),
-        Updates::Checking => "Checking…".to_owned(),
-        Updates::Current(_) => "Up to date".to_owned(),
-        Updates::Failed(_) => "Couldn’t check".to_owned(),
-        Updates::Available { error: Some(_), .. } => "Download failed".to_owned(),
-        Updates::Available { .. } => "Update available".to_owned(),
-        Updates::Downloading { progress, .. } => format!("Downloading… {:.0}%", progress * 100.0),
-        Updates::Ready { error: Some(_), .. } => "Install failed".to_owned(),
-        Updates::Ready { .. } => "Ready to restart".to_owned(),
-        Updates::Restarting(_) => "Restarting…".to_owned(),
-    };
-    let failed = matches!(state, Updates::Failed(_));
+    let fallback = UpdateState::Unavailable(None);
+    let state = UpdateController::state(cx).unwrap_or(&fallback);
+    let status = footer_status(state);
+    let failed = matches!(state, UpdateState::Failed(_));
     let action = match button(Placement::new(Side::Top, Align::Start), cx) {
         Some(update) => update.into_any_element(),
         None => {
@@ -59,14 +65,14 @@ pub(crate) fn footer(cx: &App) -> impl IntoElement {
                 .variant(Variant::Ghost)
                 .size(Size::Small)
                 .icon_size(px(14.0))
-                .busy(matches!(state, Updates::Checking))
-                .disabled(matches!(state, Updates::Unavailable(_)))
-                .on_click(|_, _, cx| Updates::check(true, cx).detach());
+                .busy(matches!(state, UpdateState::Checking))
+                .disabled(matches!(state, UpdateState::Unavailable(_)))
+                .on_click(|_, _, cx| UpdateController::check(true, cx).detach());
             match state {
-                Updates::Unavailable(None) => button.hide_tooltip(),
-                Updates::Unavailable(Some(reason)) => button.tooltip(reason.clone()),
-                Updates::Failed(error) => button.tooltip(retry(error)),
-                Updates::Checking => button.tooltip("Checking for updates…"),
+                UpdateState::Unavailable(None) => button.hide_tooltip(),
+                UpdateState::Unavailable(Some(reason)) => button.tooltip(reason.clone()),
+                UpdateState::Failed(error) => button.tooltip(retry(error)),
+                UpdateState::Checking => button.tooltip("Checking for updates…"),
                 _ => button.tooltip("Check for updates"),
             }
             .into_any_element()
@@ -178,11 +184,10 @@ fn with_notes(card: HoverCard, text: &str) -> HoverCard {
 
 pub(crate) fn dot(cx: &App) -> Option<Div> {
     let theme = cx.theme();
-    let color = match cx.try_global::<Updates>()? {
-        Updates::Available { error: None, .. } => theme.foreground,
-        Updates::Available { error: Some(_), .. } | Updates::Ready { error: Some(_), .. } => {
-            theme.warning
-        }
+    let color = match UpdateController::state(cx)? {
+        UpdateState::Available { error: None, .. } => theme.foreground,
+        UpdateState::Available { error: Some(_), .. }
+        | UpdateState::Ready { error: Some(_), .. } => theme.warning,
         _ => return None,
     };
     Some(
@@ -199,8 +204,8 @@ pub(crate) fn dot(cx: &App) -> Option<Div> {
 fn ready_badge(cx: &App) -> Option<Div> {
     let theme = cx.theme();
     matches!(
-        cx.try_global::<Updates>(),
-        Some(Updates::Ready { error: None, .. })
+        UpdateController::state(cx),
+        Some(UpdateState::Ready { error: None, .. })
     )
     .then(|| {
         div()
@@ -218,7 +223,7 @@ fn ready_badge(cx: &App) -> Option<Div> {
 }
 
 pub(crate) fn button(placement: Placement, cx: &App) -> Option<impl IntoElement> {
-    let state = cx.try_global::<Updates>()?;
+    let state = UpdateController::state(cx)?;
     let version = state.version()?;
     let card = |title: String| {
         let card = HoverCard::new("update-card", title)
@@ -242,9 +247,9 @@ pub(crate) fn button(placement: Placement, cx: &App) -> Option<impl IntoElement>
         None => card,
     };
     let (button, card) = match state {
-        Updates::Available { update, error } => (
+        UpdateState::Available { update, error } => (
             Button::icon("bar-update", Icon::Download, "Download update")
-                .on_click(|_, _, cx| Updates::download(cx)),
+                .on_click(|_, _, cx| UpdateController::download(cx)),
             with_error(
                 card(if error.is_some() {
                     "Download failed. Click to try again.".into()
@@ -259,13 +264,13 @@ pub(crate) fn button(placement: Placement, cx: &App) -> Option<impl IntoElement>
                 Tone::Neutral,
             ),
         ),
-        Updates::Downloading { progress, .. } => (
+        UpdateState::Downloading { progress, .. } => (
             Button::icon("bar-update", Icon::Download, "Downloading update")
                 .progress(*progress)
                 .cursor_not_allowed(),
             card(format!("Downloading… {:.0}%", progress * 100.0)),
         ),
-        Updates::Ready { error, .. } => (
+        UpdateState::Ready { error, .. } => (
             Button::icon("bar-update", Icon::RotateCw, "Restart to update"),
             with_error(
                 card(if error.is_some() {
@@ -288,7 +293,7 @@ pub(crate) fn button(placement: Placement, cx: &App) -> Option<impl IntoElement>
         .hide_tooltip();
     let dot = dot(cx).or_else(|| ready_badge(cx));
     let button = match state {
-        Updates::Ready { .. } => Restart::new("bar-restart", button).into_any_element(),
+        UpdateState::Ready { .. } => Restart::new("bar-restart", button).into_any_element(),
         _ => button.into_any_element(),
     };
     Some(Arriving(
@@ -302,8 +307,8 @@ pub(crate) fn button(placement: Placement, cx: &App) -> Option<impl IntoElement>
 }
 
 pub(crate) fn arrival(window: &mut Window, cx: &App) -> f32 {
-    match cx.try_global::<Offered>() {
-        Some(&Offered(Some(since))) => motion::settling(since, window, cx),
+    match cx.try_global::<UpdateController>().and_then(|u| u.offered) {
+        Some(since) => motion::settling(since, window, cx),
         _ => 1.0,
     }
 }
@@ -336,9 +341,8 @@ impl RenderOnce for Restart {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let asking = window.use_keyed_state(self.id.clone(), cx, |_, _| false);
         let open = *asking.read(cx);
-        let version = cx
-            .try_global::<Updates>()
-            .and_then(Updates::version)
+        let version = UpdateController::state(cx)
+            .and_then(UpdateState::version)
             .map(version_label);
         let set = move |to: bool| {
             let asking = asking.clone();
@@ -353,7 +357,7 @@ impl RenderOnce for Restart {
         div()
             .child(self.button.on_click(move |_, _, cx| {
                 if crate::tabs::registry::TabRegistry::open_tabs(cx) == 0 {
-                    Updates::restart(cx);
+                    UpdateController::restart(cx);
                 } else {
                     ask(cx);
                 }
@@ -379,7 +383,7 @@ impl RenderOnce for Restart {
                         .variant(Variant::Primary)
                         .on_click(move |_, _, cx| {
                             accept(cx);
-                            Updates::restart(cx);
+                            UpdateController::restart(cx);
                         }),
                 )
                 .on_close(move |_, cx| close(cx)),
@@ -390,6 +394,17 @@ impl RenderOnce for Restart {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn unavailable_updates_are_distinct_from_a_development_build() {
+        let unavailable =
+            UpdateState::Unavailable(Some("Move Mira to Applications to get updates.".into()));
+        assert_eq!(footer_status(&unavailable), "Updates unavailable");
+        assert_eq!(
+            footer_status(&UpdateState::Unavailable(None)),
+            "Development build"
+        );
+    }
 
     #[test]
     fn notes_keep_their_sections_and_stop_at_the_full_changelog() {

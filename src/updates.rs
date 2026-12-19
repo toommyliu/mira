@@ -4,8 +4,9 @@ mod relocate;
 mod view;
 
 use std::{
+    cell::RefCell,
     fmt,
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
     time::{Duration, Instant},
 };
 
@@ -21,7 +22,7 @@ use release::Update;
 pub(crate) use relocate::offer as offer_move;
 pub(crate) use view::{arrival, button, dot, footer};
 
-use crate::{packages::packages, settings::Channel};
+use crate::{packages::packages, settings::Channel, worker::AppIoRuntime};
 
 actions!(mira, [CheckForUpdates]);
 
@@ -102,7 +103,7 @@ fn dated_label(version: &Version) -> String {
 }
 
 #[derive(Clone)]
-pub(crate) enum Updates {
+pub(crate) enum UpdateState {
     Unavailable(Option<SharedString>),
     Idle,
     Checking,
@@ -124,120 +125,121 @@ pub(crate) enum Updates {
     Restarting(Version),
 }
 
-impl Global for Updates {}
-
-#[derive(Default)]
-struct ChannelGeneration(u64);
-
-impl Global for ChannelGeneration {}
-
-struct Offered(Option<Instant>);
-
-impl Global for Offered {}
-
-#[derive(Default)]
-struct InFlight(Option<(Vec<async_channel::Sender<()>>, bool)>);
-
-impl Global for InFlight {}
-
-impl InFlight {
-    fn join(manual: bool, cx: &mut App) -> Option<Task<()>> {
-        let (done, waiting) = async_channel::bounded::<()>(1);
-        let (waiters, asked) = cx.default_global::<Self>().0.as_mut()?;
-        waiters.push(done);
-        *asked |= manual;
-        Some(cx.background_spawn(async move {
-            let _ = waiting.recv().await;
-        }))
-    }
-
-    fn begin(manual: bool, cx: &mut App) {
-        cx.default_global::<Self>().0 = Some((Vec::new(), manual));
-    }
-
-    fn finish(cx: &mut App) -> bool {
-        cx.default_global::<Self>()
-            .0
-            .take()
-            .is_some_and(|(_, manual)| manual)
-    }
+struct Check {
+    manual: bool,
+    waiters: Vec<async_channel::Sender<()>>,
 }
 
-pub(crate) fn init(cx: &mut App) {
-    cx.on_action(|_: &CheckForUpdates, cx| {
-        crate::packages::packages(cx)
-            .update(cx, |packages, cx| packages.check_when_idle(false, cx));
-        let generation = cx.default_global::<ChannelGeneration>().0;
-        let checking = Updates::check(true, cx);
+pub(crate) struct UpdateController {
+    io: Arc<AppIoRuntime>,
+    state: UpdateState,
+    generation: u64,
+    offered: Option<Instant>,
+    checking: RefCell<Option<Check>>,
+}
+
+impl Global for UpdateController {}
+
+impl UpdateController {
+    pub(crate) fn new(io: Arc<AppIoRuntime>) -> Self {
+        let state = match bundle::locate() {
+            Ok(_) => UpdateState::Idle,
+            Err(reason) => UpdateState::Unavailable(reason.map(Into::into)),
+        };
+        Self {
+            io,
+            state,
+            generation: 0,
+            offered: None,
+            checking: RefCell::default(),
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn preview(state: UpdateState) -> Self {
+        Self {
+            state,
+            io: Arc::default(),
+            generation: 0,
+            offered: None,
+            checking: RefCell::default(),
+        }
+    }
+
+    pub(crate) fn state(cx: &App) -> Option<&UpdateState> {
+        Some(&cx.try_global::<Self>()?.state)
+    }
+
+    pub(crate) fn set(cx: &mut App, state: UpdateState) {
+        let offered = state.version().map(|_| {
+            cx.global::<Self>()
+                .offered
+                .unwrap_or_else(|| cx.background_executor().now())
+        });
+        let controller = cx.global_mut::<Self>();
+        controller.offered = offered;
+        controller.state = state;
+    }
+
+    pub(crate) fn start(self, prepared: Task<()>, cx: &mut App) {
+        cx.set_global(self);
+        cx.on_action(|_: &CheckForUpdates, cx| {
+            crate::packages::packages(cx)
+                .update(cx, |packages, cx| packages.check_when_idle(false, cx));
+            let generation = cx.global::<Self>().generation;
+            let checking = UpdateController::check(true, cx);
+            cx.spawn(async move |cx| {
+                checking.await;
+                if cx.update(|cx| cx.global::<Self>().generation == generation) {
+                    announce(cx);
+                }
+            })
+            .detach();
+        });
+        cx.on_app_quit(|cx| {
+            if let Some(UpdateState::Ready { staged, .. }) = UpdateController::state(cx) {
+                staged.discard();
+            }
+            async {}
+        })
+        .detach();
+
         cx.spawn(async move |cx| {
-            checking.await;
-            if cx.update(|cx| cx.global::<ChannelGeneration>().0 == generation) {
-                announce(cx);
+            loop {
+                cx.update(|cx| {
+                    if crate::settings::check_updates(cx) {
+                        UpdateController::check(false, cx).detach();
+                    }
+                });
+                cx.background_executor().timer(EVERY).await;
             }
         })
         .detach();
-    });
-    cx.observe_global::<Updates>(|cx| {
-        let offered = cx.global::<Updates>().version().is_some();
-        if offered
-            != cx
-                .try_global::<Offered>()
-                .is_some_and(|since| since.0.is_some())
-        {
-            let now = cx.background_executor().now();
-            cx.set_global(Offered(offered.then_some(now)));
-        }
-    })
-    .detach();
-    cx.set_global(match bundle::locate() {
-        Ok(_) => Updates::Idle,
-        Err(reason) => Updates::Unavailable(reason.map(Into::into)),
-    });
-    cx.on_app_quit(|cx| {
-        if let Some(Updates::Ready { staged, .. }) = cx.try_global::<Updates>() {
-            staged.discard();
-        }
-        async {}
-    })
-    .detach();
-}
-
-pub(crate) fn start(prepared: Task<()>, cx: &mut App) {
-    cx.spawn(async move |cx| {
-        loop {
-            cx.update(|cx| {
-                if crate::settings::check_updates(cx) {
-                    Updates::check(false, cx).detach();
-                }
-            });
-            cx.background_executor().timer(EVERY).await;
-        }
-    })
-    .detach();
-    cx.spawn(async move |cx| {
-        prepared.await;
-        loop {
-            cx.update(|cx| {
-                if crate::settings::check_updates(cx) {
-                    packages(cx).update(cx, |packages, cx| packages.check_when_idle(true, cx));
-                }
-            });
-            cx.background_executor().timer(EVERY).await;
-        }
-    })
-    .detach();
+        cx.spawn(async move |cx| {
+            prepared.await;
+            loop {
+                cx.update(|cx| {
+                    if crate::settings::check_updates(cx) {
+                        packages(cx).update(cx, |packages, cx| packages.check_when_idle(true, cx));
+                    }
+                });
+                cx.background_executor().timer(EVERY).await;
+            }
+        })
+        .detach();
+    }
 }
 
 fn announce(cx: &AsyncApp) {
     let Some(main) = MainThreadMarker::new() else {
         return;
     };
-    let Some(state) = cx.update(|cx| cx.try_global::<Updates>().cloned()) else {
+    let Some(state) = cx.update(|cx| UpdateController::state(cx).cloned()) else {
         return;
     };
     let installed = version_label(&CURRENT);
     let (style, message, detail, buttons): (_, String, Option<String>, &[&str]) = match &state {
-        Updates::Current(_) => (
+        UpdateState::Current(_) => (
             NSAlertStyle::Informational,
             "You’re up to date!".into(),
             Some(format!(
@@ -245,13 +247,13 @@ fn announce(cx: &AsyncApp) {
             )),
             &["OK"],
         ),
-        Updates::Available { update, .. } => (
+        UpdateState::Available { update, .. } => (
             NSAlertStyle::Informational,
             format!("Mira {} is available.", version_label(&update.version)),
             Some(format!("You’re running Mira {installed}.")),
             &["Download", "Later"],
         ),
-        Updates::Downloading { update, .. } => (
+        UpdateState::Downloading { update, .. } => (
             NSAlertStyle::Informational,
             format!(
                 "Mira {} is already downloading.",
@@ -260,7 +262,7 @@ fn announce(cx: &AsyncApp) {
             None,
             &["OK"],
         ),
-        Updates::Ready { update, .. } => (
+        UpdateState::Ready { update, .. } => (
             NSAlertStyle::Informational,
             format!(
                 "Mira {} is ready to install.",
@@ -271,13 +273,13 @@ fn announce(cx: &AsyncApp) {
             ),
             &["Restart", "Later"],
         ),
-        Updates::Failed(error) => (
+        UpdateState::Failed(error) => (
             NSAlertStyle::Warning,
             "Could not check for updates.".into(),
             Some(error.to_string()),
             &["OK"],
         ),
-        Updates::Unavailable(reason) => (
+        UpdateState::Unavailable(reason) => (
             NSAlertStyle::Informational,
             "Automatic updates are not available right now.".into(),
             Some(
@@ -287,20 +289,20 @@ fn announce(cx: &AsyncApp) {
             ),
             &["OK"],
         ),
-        Updates::Idle => (
+        UpdateState::Idle => (
             NSAlertStyle::Warning,
             "Could not check for updates.".into(),
             Some("Try again in a moment.".into()),
             &["OK"],
         ),
-        Updates::Checking | Updates::Restarting(_) => return,
+        UpdateState::Checking | UpdateState::Restarting(_) => return,
     };
     if !alert(main, style, &message, detail.as_deref(), buttons) {
         return;
     }
     cx.update(|cx| match state {
-        Updates::Available { .. } => Updates::download(cx),
-        Updates::Ready { .. } => Updates::restart(cx),
+        UpdateState::Available { .. } => UpdateController::download(cx),
+        UpdateState::Ready { .. } => UpdateController::restart(cx),
         _ => {}
     });
 }
@@ -329,11 +331,8 @@ fn alert(
     alert.runModal() == NSAlertFirstButtonReturn
 }
 
-fn block_on<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
-    tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()?
-        .block_on(work)
+fn block_on<T>(io: &AppIoRuntime, work: impl Future<Output = Result<T>>) -> Result<T> {
+    io.handle()?.block_on(work)
 }
 
 fn message(error: &anyhow::Error) -> SharedString {
@@ -342,7 +341,7 @@ fn message(error: &anyhow::Error) -> SharedString {
     message.into()
 }
 
-impl Updates {
+impl UpdateState {
     #[cfg(test)]
     pub(crate) fn available_preview(version: Version, error: Option<SharedString>) -> Self {
         Self::Available {
@@ -386,60 +385,79 @@ impl Updates {
             _ => None,
         }
     }
+}
 
+impl UpdateController {
     pub(crate) fn channel_changed(cx: &mut App) {
-        match cx.try_global::<Self>() {
-            Some(Self::Unavailable(_) | Self::Restarting(_)) | None => return,
-            Some(Self::Ready { staged, .. }) => staged.discard(),
+        match Self::state(cx) {
+            Some(UpdateState::Unavailable(_) | UpdateState::Restarting(_)) | None => return,
+            Some(UpdateState::Ready { staged, .. }) => staged.discard(),
             _ => {}
         }
-        cx.default_global::<ChannelGeneration>().0 += 1;
-        InFlight::finish(cx);
-        cx.set_global(Self::Idle);
+        let controller = cx.global_mut::<Self>();
+        controller.generation += 1;
+        controller.checking.take();
+        Self::set(cx, UpdateState::Idle);
         Self::check(false, cx).detach();
     }
 
     pub(crate) fn check(manual: bool, cx: &mut App) -> Task<()> {
-        if let Some(running) = InFlight::join(manual, cx) {
-            return running;
+        let Some(controller) = cx.try_global::<Self>() else {
+            return Task::ready(());
+        };
+        if let Some(check) = controller.checking.borrow_mut().as_mut() {
+            let (done, waiting) = async_channel::bounded(1);
+            check.waiters.push(done);
+            check.manual |= manual;
+            return cx.background_spawn(async move {
+                let _ = waiting.recv().await;
+            });
         }
         let started = cx.background_executor().now();
-        let generation = cx.default_global::<ChannelGeneration>().0;
-        let offered = match cx.try_global::<Self>() {
-            Some(&Self::Current(at)) if started.duration_since(at) < COOLDOWN => {
-                cx.set_global(Self::Checking);
-                InFlight::begin(manual, cx);
+        let generation = controller.generation;
+        let checking = Some(Check {
+            manual,
+            waiters: Vec::new(),
+        });
+        let offered = match &controller.state {
+            &UpdateState::Current(at) if started.duration_since(at) < COOLDOWN => {
+                controller.checking.replace(checking);
+                Self::set(cx, UpdateState::Checking);
                 return cx.spawn(async move |cx| {
                     cx.background_executor().timer(SPIN).await;
                     cx.update(|cx| {
-                        if cx.global::<ChannelGeneration>().0 != generation {
+                        if cx.global::<Self>().generation != generation {
                             return;
                         }
-                        InFlight::finish(cx);
-                        if matches!(cx.try_global::<Self>(), Some(Self::Checking)) {
-                            cx.set_global(Self::Current(at));
+                        cx.global::<Self>().checking.take();
+                        if matches!(Self::state(cx), Some(UpdateState::Checking)) {
+                            Self::set(cx, UpdateState::Current(at));
                         }
                     });
                 });
             }
-            Some(Self::Idle | Self::Current(_) | Self::Failed(_)) => false,
-            Some(Self::Available { .. }) => true,
+            UpdateState::Idle | UpdateState::Current(_) | UpdateState::Failed(_) => false,
+            UpdateState::Available { .. } => true,
             _ => return Task::ready(()),
         };
-        let github = packages(cx).read(cx).github();
-        let previous = cx.try_global::<Self>().cloned();
+        let io = controller.io.clone();
+        let previous = controller.state.clone();
+        controller.checking.replace(checking);
         if !offered {
-            cx.set_global(Self::Checking);
+            Self::set(cx, UpdateState::Checking);
         }
-        InFlight::begin(manual, cx);
+        let github = packages(cx).read(cx).github();
         let channel = channel(cx);
         let task = cx.background_spawn(async move {
-            block_on(release::latest(
-                &github.client()?,
-                &CURRENT,
-                channel,
-                bundle::packaged().as_deref(),
-            ))
+            block_on(
+                &io,
+                release::latest(
+                    &github.client()?,
+                    &CURRENT,
+                    channel,
+                    bundle::packaged().as_deref(),
+                ),
+            )
         });
         cx.spawn(async move |cx| {
             let result = task.await;
@@ -448,23 +466,24 @@ impl Updates {
                 executor.timer(left).await;
             }
             cx.update(|cx| {
-                if cx.global::<ChannelGeneration>().0 != generation {
+                if cx.global::<Self>().generation != generation {
                     return;
                 }
-                let manual = InFlight::finish(cx);
+                let controller = cx.global::<Self>();
+                let manual = controller.checking.take().is_some_and(|check| check.manual);
                 if !matches!(
-                    cx.try_global::<Self>(),
-                    Some(Self::Checking | Self::Available { .. })
+                    controller.state,
+                    UpdateState::Checking | UpdateState::Available { .. }
                 ) {
                     return;
                 }
-                cx.set_global(match result {
-                    Ok(Some(update)) => Self::Available {
+                let state = match result {
+                    Ok(Some(update)) => UpdateState::Available {
                         update,
                         error: None,
                     },
-                    Ok(None) => Self::Current(cx.background_executor().now()),
-                    Err(error) if manual && !offered => Self::Failed(message(&error)),
+                    Ok(None) => UpdateState::Current(cx.background_executor().now()),
+                    Err(error) if manual && !offered => UpdateState::Failed(message(&error)),
                     Err(error) => {
                         tracing::info!(
                             error = format!("{error:#}"),
@@ -473,24 +492,29 @@ impl Updates {
                         if offered {
                             return;
                         }
-                        previous.unwrap_or(Self::Idle)
+                        previous
                     }
-                })
+                };
+                Self::set(cx, state)
             });
         })
     }
 
-    pub(crate) fn download(cx: &mut App) {
-        let Some(Self::Available { update, .. }) = cx.try_global::<Self>() else {
+    fn download(cx: &mut App) {
+        let Some(UpdateState::Available { update, .. }) = Self::state(cx) else {
             return;
         };
         let update = update.clone();
-        let generation = cx.default_global::<ChannelGeneration>().0;
+        let generation = cx.global::<Self>().generation;
+        let io = cx.global::<Self>().io.clone();
         let github = packages(cx).read(cx).github();
-        cx.set_global(Self::Downloading {
-            update: update.clone(),
-            progress: 0.0,
-        });
+        Self::set(
+            cx,
+            UpdateState::Downloading {
+                update: update.clone(),
+                progress: 0.0,
+            },
+        );
         let (report, progress) = async_channel::unbounded();
         let mut fetching = update.clone();
         let task = cx.background_spawn(async move {
@@ -501,7 +525,7 @@ impl Updates {
                     let _ = report.try_send(fraction);
                 }
             };
-            let result = block_on(async {
+            let result = block_on(&io, async {
                 let target = bundle::locate().map_err(|reason| {
                     anyhow::anyhow!(reason.unwrap_or_else(|| "Mira isn’t packaged".into()))
                 })?;
@@ -512,57 +536,62 @@ impl Updates {
         cx.spawn(async move |cx| {
             while let Ok(progress) = progress.recv().await {
                 cx.update(|cx| {
-                    if cx.global::<ChannelGeneration>().0 != generation {
+                    if cx.global::<Self>().generation != generation {
                         return;
                     }
-                    cx.set_global(Self::Downloading {
-                        update: update.clone(),
-                        progress,
-                    })
+                    Self::set(
+                        cx,
+                        UpdateState::Downloading {
+                            update: update.clone(),
+                            progress,
+                        },
+                    )
                 });
             }
             let (update, result) = task.await;
             cx.update(|cx| {
-                if cx.global::<ChannelGeneration>().0 != generation {
+                if cx.global::<Self>().generation != generation {
                     if let Ok(staged) = result {
                         staged.discard();
                     }
                     return;
                 }
-                cx.set_global(match result {
+                let state = match result {
                     Ok(staged) => {
+                        let io = cx.global::<Self>().io.clone();
                         let app = staged.app();
                         let version = staged.version.clone();
                         cx.background_spawn(async move {
                             if let Err(error) =
-                                block_on(crate::packages::dotnet::prefetch(&app, &version))
+                                block_on(&io, crate::packages::dotnet::prefetch(&app, &version))
                             {
                                 tracing::warn!(%error, "couldn’t prefetch .NET for the update");
                             }
                         })
                         .detach();
-                        Self::Ready {
+                        UpdateState::Ready {
                             update,
                             staged,
                             error: None,
                         }
                     }
-                    Err(error) => Self::Available {
+                    Err(error) => UpdateState::Available {
                         update,
                         error: Some(message(&error)),
                     },
-                })
+                };
+                Self::set(cx, state)
             });
         })
         .detach();
     }
 
-    pub(crate) fn restart(cx: &mut App) {
-        let Some(Self::Ready { update, staged, .. }) = cx.try_global::<Self>() else {
+    fn restart(cx: &mut App) {
+        let Some(UpdateState::Ready { update, staged, .. }) = Self::state(cx) else {
             return;
         };
         let (update, staged) = (update.clone(), staged.clone());
-        cx.set_global(Self::Restarting(staged.version.clone()));
+        Self::set(cx, UpdateState::Restarting(staged.version.clone()));
         let installing = staged.clone();
         let task = cx.background_spawn(async move {
             installing.install()?;
@@ -575,11 +604,14 @@ impl Updates {
             let result = task.await;
             cx.update(|cx| match result {
                 Ok(()) => cx.quit(),
-                Err(error) => cx.set_global(Self::Ready {
-                    update,
-                    staged,
-                    error: Some(message(&error)),
-                }),
+                Err(error) => Self::set(
+                    cx,
+                    UpdateState::Ready {
+                        update,
+                        staged,
+                        error: Some(message(&error)),
+                    },
+                ),
             });
         })
         .detach();
@@ -605,9 +637,8 @@ mod tests {
             .unwrap();
         cx.update(|cx| {
             crate::settings::init(fixture.root.join("settings.json"), cx);
-            cx.set_global(Updates::Unavailable(None));
-            let prepared = crate::packages::start(cx);
-            start(prepared, cx);
+            let prepared = crate::packages::prepare(cx);
+            UpdateController::preview(UpdateState::Unavailable(None)).start(prepared, cx);
         });
         cx.run_until_parked();
         let status = |cx: &gpui::TestAppContext| {
@@ -643,9 +674,8 @@ mod tests {
         cx.update(|cx| {
             crate::settings::init(fixture.root.join("settings.json"), cx);
             crate::settings::set_check_updates(false, cx);
-            cx.set_global(Updates::Unavailable(None));
-            let prepared = crate::packages::start(cx);
-            start(prepared, cx);
+            let prepared = crate::packages::prepare(cx);
+            UpdateController::preview(UpdateState::Unavailable(None)).start(prepared, cx);
         });
         cx.run_until_parked();
         assert_eq!(fixture.requests(), requests);
@@ -677,11 +707,10 @@ mod tests {
         let (done, ready) = tokio::sync::oneshot::channel::<()>();
         cx.update(|cx| {
             crate::settings::init(fixture.root.join("settings.json"), cx);
-            cx.set_global(Updates::Unavailable(None));
             let prepared = cx.spawn(async move |_| {
                 let _ = ready.await;
             });
-            start(prepared, cx);
+            UpdateController::preview(UpdateState::Unavailable(None)).start(prepared, cx);
         });
         cx.run_until_parked();
         assert_eq!(fixture.requests(), requests);
@@ -713,11 +742,10 @@ mod tests {
         let (done, ready) = tokio::sync::oneshot::channel::<()>();
         cx.update(|cx| {
             crate::settings::init(fixture.root.join("settings.json"), cx);
-            cx.set_global(Updates::Unavailable(None));
             let prepared = cx.spawn(async move |_| {
                 let _ = ready.await;
             });
-            start(prepared, cx);
+            UpdateController::preview(UpdateState::Unavailable(None)).start(prepared, cx);
         });
         let prep_time = Duration::from_secs(60 * 60);
         cx.executor().advance_clock(prep_time);
@@ -772,26 +800,33 @@ mod tests {
     fn a_check_soon_after_one_spins_without_asking_github(cx: &mut gpui::TestAppContext) {
         let checked = cx.update(|cx| {
             let now = cx.background_executor().now();
-            cx.set_global(Updates::Current(now));
+            cx.set_global(UpdateController::preview(UpdateState::Current(now)));
             now
         });
         cx.executor().advance_clock(COOLDOWN / 2);
-        cx.update(|cx| Updates::check(true, cx).detach());
-        assert!(cx.update(|cx| matches!(cx.global::<Updates>(), Updates::Checking)));
+        cx.update(|cx| UpdateController::check(true, cx).detach());
+        assert!(cx.update(|cx| matches!(
+            &cx.global::<UpdateController>().state,
+            UpdateState::Checking
+        )));
         cx.executor().advance_clock(SPIN);
         cx.run_until_parked();
         assert!(
             cx.update(
-                |cx| matches!(cx.global::<Updates>(), &Updates::Current(at) if at == checked)
+                |cx| matches!(&cx.global::<UpdateController>().state, &UpdateState::Current(at) if at == checked)
             )
         );
     }
 
     #[gpui::test]
     fn a_second_check_waits_for_the_one_already_running(cx: &mut gpui::TestAppContext) {
-        cx.update(|cx| cx.set_global(Updates::Current(cx.background_executor().now())));
-        cx.update(|cx| Updates::check(true, cx).detach());
-        let second = cx.update(|cx| Updates::check(true, cx));
+        cx.update(|cx| {
+            cx.set_global(UpdateController::preview(UpdateState::Current(
+                cx.background_executor().now(),
+            )))
+        });
+        cx.update(|cx| UpdateController::check(true, cx).detach());
+        let second = cx.update(|cx| UpdateController::check(true, cx));
         let answered = std::rc::Rc::new(std::cell::Cell::new(false));
         let flag = answered.clone();
         cx.update(|cx| {
@@ -806,6 +841,9 @@ mod tests {
         cx.executor().advance_clock(SPIN);
         cx.run_until_parked();
         assert!(answered.get());
-        assert!(cx.update(|cx| matches!(cx.global::<Updates>(), Updates::Current(_))));
+        assert!(cx.update(|cx| matches!(
+            &cx.global::<UpdateController>().state,
+            UpdateState::Current(_)
+        )));
     }
 }

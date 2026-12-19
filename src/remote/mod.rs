@@ -19,7 +19,9 @@ use std::{
     time::{Duration, Instant},
 };
 
-use gpui::{App, AppContext as _, AsyncApp, BorrowAppContext as _, Global, SharedString, Task};
+use gpui::{
+    App, AppContext as _, AsyncApp, BorrowAppContext as _, Entity, Global, SharedString, Task,
+};
 use hyper::body::Bytes;
 use tokio::sync::{oneshot, watch};
 
@@ -34,7 +36,7 @@ pub(crate) use setups::{start_fresh, stop_setup};
 pub(crate) use tabs::sent;
 use tailscale::Problem;
 
-use crate::tabs::script_log;
+use crate::{tabs::script_log, worker::AppIoRuntime};
 
 pub(crate) const PORT: u16 = 47613;
 pub(crate) const LOOPBACK: &str = "http://127.0.0.1:47613";
@@ -98,6 +100,7 @@ enum Claim {
 }
 
 struct Running {
+    watching: Entity<tabs::Watching>,
     serve: watch::Sender<Option<server::Serve>>,
     reach: Reach,
     route: Option<tailscale::Route>,
@@ -107,7 +110,8 @@ struct Running {
     _requests: Task<()>,
 }
 
-pub(crate) struct Remote {
+pub(crate) struct RemoteService {
+    io: Arc<AppIoRuntime>,
     wanted: bool,
     owner: Owner,
     data: PathBuf,
@@ -120,28 +124,40 @@ pub(crate) struct Remote {
     unsaved: Option<SharedString>,
 }
 
-impl Global for Remote {}
+impl Global for RemoteService {}
 
-pub(crate) fn init(data: PathBuf, scripts: PathBuf, accounts: PathBuf, cx: &mut App) {
-    let mut random = [0; 4];
-    getrandom::getrandom(&mut random).expect("the system random source works");
-    cx.set_global(Remote {
-        wanted: false,
-        owner: Owner::Idle,
-        data,
-        instance: hex::encode(random).into(),
-        scripts,
-        accounts,
-        running: None,
-        failure: None,
-        saves: 0,
-        unsaved: None,
-    });
-    sync(cx);
+impl RemoteService {
+    pub(crate) fn new(
+        data: PathBuf,
+        scripts: PathBuf,
+        accounts: PathBuf,
+        io: Arc<AppIoRuntime>,
+    ) -> Self {
+        let mut random = [0; 4];
+        getrandom::getrandom(&mut random).expect("the system random source works");
+        Self {
+            io,
+            wanted: false,
+            owner: Owner::Idle,
+            data,
+            instance: hex::encode(random).into(),
+            scripts,
+            accounts,
+            running: None,
+            failure: None,
+            saves: 0,
+            unsaved: None,
+        }
+    }
+
+    pub(crate) fn start(self, cx: &mut App) {
+        cx.set_global(self);
+        sync(cx);
+    }
 }
 
 fn claim(cx: &mut App) {
-    let remote = cx.global_mut::<Remote>();
+    let remote = cx.global_mut::<RemoteService>();
     let data = remote.data.clone();
     let (steps, claimed) = async_channel::bounded(2);
     let waiting = thread::Builder::new()
@@ -162,7 +178,7 @@ fn claim(cx: &mut App) {
     cx.spawn(async move |cx| {
         while let Ok(step) = claimed.recv().await {
             cx.update(|cx| {
-                let remote = cx.global_mut::<Remote>();
+                let remote = cx.global_mut::<RemoteService>();
                 remote.owner = match step {
                     Claim::Busy => Owner::Elsewhere,
                     Claim::Done(Ok(devices)) if remote.wanted => Owner::Ready(Arc::new(devices)),
@@ -208,7 +224,7 @@ fn flock(lock: &File, mode: libc::c_int) -> io::Result<bool> {
 
 pub(crate) fn sync(cx: &mut App) {
     let wanted = crate::settings::remote_access(cx);
-    let remote = cx.global_mut::<Remote>();
+    let remote = cx.global_mut::<RemoteService>();
     remote.wanted = wanted;
     if wanted {
         match &remote.owner {
@@ -218,7 +234,7 @@ pub(crate) fn sync(cx: &mut App) {
         }
     } else {
         remote.failure = None;
-        let stopped = remote.running.take().is_some();
+        remote.running = None;
         match &remote.owner {
             Owner::Ready(devices) => {
                 devices.cancel_grant();
@@ -228,15 +244,12 @@ pub(crate) fn sync(cx: &mut App) {
             Owner::Broken(_) => remote.owner = Owner::Idle,
             Owner::Idle | Owner::Loading | Owner::Elsewhere => {}
         }
-        if stopped {
-            cx.remove_global::<tabs::Watching>();
-        }
     }
     let serving = reach(cx).map(|reach| reach != Reach::Off);
     match (crate::settings::tailscale(cx), serving) {
         (true, Some(false)) => keep_serving(tailscale::Cli::find, cx),
         (false, Some(true)) => {
-            if let Some(running) = cx.global_mut::<Remote>().running.as_mut() {
+            if let Some(running) = cx.global_mut::<RemoteService>().running.as_mut() {
                 running.connecting = None;
             }
             stop_serving(Reach::Off, cx);
@@ -247,11 +260,11 @@ pub(crate) fn sync(cx: &mut App) {
 }
 
 fn changed(cx: &mut App) {
-    cx.update_global::<Remote, _>(|_, _| {});
+    cx.update_global::<RemoteService, _>(|_, _| {});
 }
 
 fn start(cx: &mut App) {
-    let remote = cx.global_mut::<Remote>();
+    let remote = cx.global_mut::<RemoteService>();
     let Owner::Ready(devices) = &remote.owner else {
         return;
     };
@@ -295,10 +308,11 @@ fn start(cx: &mut App) {
             cx.update(|cx| tabs::handle(request, cx));
         }
     });
-    cx.set_global(tabs::Watching::new(snapshots));
-    let remote = cx.global_mut::<Remote>();
+    let watching = cx.new(|_| tabs::Watching::new(snapshots));
+    let remote = cx.global_mut::<RemoteService>();
     remote.failure = None;
     remote.running = Some(Running {
+        watching,
         serve,
         reach: Reach::Off,
         route: None,
@@ -311,11 +325,18 @@ fn start(cx: &mut App) {
 }
 
 pub(crate) fn reach(cx: &App) -> Option<Reach> {
-    Some(cx.try_global::<Remote>()?.running.as_ref()?.reach.clone())
+    Some(
+        cx.try_global::<RemoteService>()?
+            .running
+            .as_ref()?
+            .reach
+            .clone(),
+    )
 }
 
 fn keep_serving(find: impl Fn() -> Option<tailscale::Cli> + Clone + Send + 'static, cx: &mut App) {
-    let remote = cx.global_mut::<Remote>();
+    let remote = cx.global_mut::<RemoteService>();
+    let io = remote.io.clone();
     let instance = remote.instance.clone();
     let Some(running) = remote.running.as_mut() else {
         return;
@@ -324,26 +345,28 @@ fn keep_serving(find: impl Fn() -> Option<tailscale::Cli> + Clone + Send + 'stat
     let (stop, stopped) = watch::channel(());
     let task = cx.spawn(async move |cx| {
         loop {
-            let problem = connect(find.clone(), instance.clone(), stopped.clone(), cx).await;
+            let problem = connect(&io, find.clone(), instance.clone(), stopped.clone(), cx).await;
             cx.update(|cx| fail(problem, cx));
             cx.background_executor().timer(RETRY).await;
         }
     });
-    if let Some(running) = cx.global_mut::<Remote>().running.as_mut() {
+    if let Some(running) = cx.global_mut::<RemoteService>().running.as_mut() {
         running.connecting = Some((stop, task));
     }
 }
 
 async fn connect(
+    io: &Arc<AppIoRuntime>,
     find: impl FnOnce() -> Option<tailscale::Cli> + Send + 'static,
     instance: Arc<str>,
     mut stopped: watch::Receiver<()>,
     cx: &mut AsyncApp,
 ) -> Problem {
+    let runtime = io.clone();
     let found = cx
         .background_spawn(async move {
             let cli = find().ok_or(Problem::Missing)?;
-            let name = block_on(async {
+            let name = block_on(&runtime, async {
                 tokio::select! {
                     biased;
                     _ = stopped.changed() => Err(Problem::Stopped(String::new())),
@@ -362,7 +385,7 @@ async fn connect(
     let exited = match cli.serve(LOOPBACK) {
         Ok((route, exited)) => {
             cx.update(|cx| {
-                if let Some(running) = cx.global_mut::<Remote>().running.as_mut() {
+                if let Some(running) = cx.global_mut::<RemoteService>().running.as_mut() {
                     running.route = Some(route);
                     running.serve.send_replace(Some(server::Serve {
                         host,
@@ -378,9 +401,10 @@ async fn connect(
         }
     };
     let verified = {
+        let io = io.clone();
         let exited = exited.clone();
         cx.background_spawn(async move {
-            block_on(async {
+            block_on(&io, async {
                 tokio::select! {
                     verified = cli.verify(&name, LOOPBACK, &instance) => verified,
                     said = exited.recv() => Err(Problem::Stopped(said.unwrap_or_default())),
@@ -393,7 +417,7 @@ async fn connect(
         return problem;
     }
     cx.update(|cx| {
-        let remote = cx.global_mut::<Remote>();
+        let remote = cx.global_mut::<RemoteService>();
         let Some(running) = remote.running.as_mut() else {
             return;
         };
@@ -413,10 +437,9 @@ async fn connect(
     Problem::Stopped(exited.recv().await.unwrap_or_default())
 }
 
-fn block_on<T>(future: impl Future<Output = T>) -> Result<T, Problem> {
-    let runtime = tokio::runtime::Builder::new_current_thread()
-        .enable_all()
-        .build()
+fn block_on<T>(io: &AppIoRuntime, future: impl Future<Output = T>) -> Result<T, Problem> {
+    let runtime = io
+        .handle()
         .map_err(|error| Problem::Failed(format!("Couldn’t check Tailscale: {error}")))?;
     Ok(runtime.block_on(future))
 }
@@ -424,7 +447,7 @@ fn block_on<T>(future: impl Future<Output = T>) -> Result<T, Problem> {
 fn fail(problem: Problem, cx: &mut App) {
     let failed = Reach::Failed(problem.message().into());
     let unchanged = cx
-        .global::<Remote>()
+        .global::<RemoteService>()
         .running
         .as_ref()
         .is_some_and(|running| running.reach == failed && running.route.is_none());
@@ -439,7 +462,7 @@ fn stop_serving(reach: Reach, cx: &mut App) {
     if let Some(devices) = devices(cx) {
         devices.cancel_grant_except(LOOPBACK);
     }
-    if let Some(running) = cx.global_mut::<Remote>().running.as_mut() {
+    if let Some(running) = cx.global_mut::<RemoteService>().running.as_mut() {
         running.route = None;
         running.serve.send_replace(None);
         running.reach = reach;
@@ -447,7 +470,10 @@ fn stop_serving(reach: Reach, cx: &mut App) {
 }
 
 pub(crate) fn status(cx: &App) -> Status {
-    let Some(remote) = cx.try_global::<Remote>().filter(|remote| remote.wanted) else {
+    let Some(remote) = cx
+        .try_global::<RemoteService>()
+        .filter(|remote| remote.wanted)
+    else {
         return Status::Off;
     };
     match (&remote.owner, &remote.failure, &remote.running) {
@@ -462,7 +488,7 @@ pub(crate) fn status(cx: &App) -> Status {
 }
 
 fn devices(cx: &App) -> Option<Arc<Devices>> {
-    match &cx.try_global::<Remote>()?.owner {
+    match &cx.try_global::<RemoteService>()?.owner {
         Owner::Ready(devices) => Some(devices.clone()),
         Owner::Idle | Owner::Loading | Owner::Elsewhere | Owner::Broken(_) => None,
     }
@@ -486,7 +512,7 @@ impl Invite {
 }
 
 pub(crate) fn invite(cx: &App) -> Option<Invite> {
-    let origin: SharedString = match &cx.try_global::<Remote>()?.running.as_ref()?.reach {
+    let origin: SharedString = match &cx.try_global::<RemoteService>()?.running.as_ref()?.reach {
         Reach::Connected(origin) => origin.clone(),
         Reach::Off | Reach::Checking | Reach::Failed(_) => LOOPBACK.into(),
     };
@@ -494,7 +520,7 @@ pub(crate) fn invite(cx: &App) -> Option<Invite> {
 }
 
 pub(crate) fn invite_here(cx: &App) -> Option<Invite> {
-    cx.try_global::<Remote>()?.running.as_ref()?;
+    cx.try_global::<RemoteService>()?.running.as_ref()?;
     invite_on(LOOPBACK.into(), cx)
 }
 
@@ -516,7 +542,7 @@ fn invite_on(origin: SharedString, cx: &App) -> Option<Invite> {
 
 pub(crate) fn waiting(invite: &Invite, cx: &App) -> bool {
     let Some(running) = cx
-        .try_global::<Remote>()
+        .try_global::<RemoteService>()
         .and_then(|remote| remote.running.as_ref())
     else {
         return false;
@@ -529,7 +555,7 @@ pub(crate) fn waiting(invite: &Invite, cx: &App) -> bool {
 }
 
 pub(crate) fn unsaved(cx: &App) -> Option<SharedString> {
-    cx.try_global::<Remote>()?.unsaved.clone()
+    cx.try_global::<RemoteService>()?.unsaved.clone()
 }
 
 pub(crate) fn revoke(device: Option<DeviceId>, cx: &mut App) {
@@ -550,14 +576,14 @@ pub(crate) fn save_devices(cx: &mut App) {
 }
 
 fn save(devices: Arc<Devices>, cx: &mut App) {
-    let remote = cx.global_mut::<Remote>();
+    let remote = cx.global_mut::<RemoteService>();
     remote.saves += 1;
     let save = remote.saves;
     let saved = cx.background_spawn(async move { devices.persist() });
     cx.spawn(async move |cx| {
         let saved = saved.await;
         cx.update(|cx| {
-            let remote = cx.global_mut::<Remote>();
+            let remote = cx.global_mut::<RemoteService>();
             if remote.saves != save {
                 return;
             }
@@ -595,9 +621,9 @@ pub(crate) fn fake(
         listener.set_nonblocking(true).unwrap();
         let snapshots = watch::Sender::new(Bytes::new());
         let (requests, _) = async_channel::unbounded();
-        cx.set_global(tabs::Watching::new(snapshots.clone()));
         let serve = watch::Sender::new(None);
         Running {
+            watching: cx.new(|_| tabs::Watching::new(snapshots.clone())),
             _server: server::spawn(
                 listener,
                 server::Shared {
@@ -617,7 +643,8 @@ pub(crate) fn fake(
             _requests: Task::ready(()),
         }
     });
-    cx.set_global(Remote {
+    cx.set_global(RemoteService {
+        io: Arc::default(),
         wanted: running.is_some(),
         owner: Owner::Ready(devices),
         data: folder.to_owned(),
@@ -704,7 +731,13 @@ mod tests {
         let folder = crate::test_support::scratch("remote-route-stopped");
         let origin = "https://studio.example.ts.net:8443";
         let reach = |reach: Reach, cx: &mut gpui::TestAppContext| {
-            cx.update(|cx| cx.global_mut::<Remote>().running.as_mut().unwrap().reach = reach);
+            cx.update(|cx| {
+                cx.global_mut::<RemoteService>()
+                    .running
+                    .as_mut()
+                    .unwrap()
+                    .reach = reach
+            });
         };
         let connected = || Reach::Connected(origin.into());
         cx.update(|cx| fake(&folder, &[], Some(connected()), None, cx));
@@ -735,7 +768,7 @@ mod tests {
         let shown = Rc::new(Cell::new(true));
         let _settings = cx.update(|cx| {
             let shown = shown.clone();
-            cx.observe_global::<Remote>(move |cx| shown.set(waiting(&link, cx)))
+            cx.observe_global::<RemoteService>(move |cx| shown.set(waiting(&link, cx)))
         });
 
         cx.executor().advance_clock(minutes(1));

@@ -13,7 +13,9 @@ use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
 
 use compile::{Compiled, compile};
-pub(crate) use compile::{Described, Discovery, Halt, SourceScan, Sources, describe, locate};
+pub(crate) use compile::{
+    Described, Discovery, Halt, SourceScan, Sources, describe, drain_compiler, locate,
+};
 pub(crate) use worker::Inbound;
 pub(super) use worker::Startup;
 use worker::{Ended, Worker};

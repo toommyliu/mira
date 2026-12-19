@@ -164,6 +164,7 @@ fn remove(folder: &Path) -> io::Result<()> {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn init(root: PathBuf, cx: &mut App) {
     cx.set_global(AccountSettingsStore::open(root));
 }
