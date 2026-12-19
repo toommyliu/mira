@@ -765,7 +765,7 @@ mod tests {
         let folder = crate::test_support::scratch("dashboard-snapshot");
         let setups = cx.update(|cx| {
             crate::remote::fake(&folder, &[], None, None, cx);
-            cx.global_mut::<Remote>().instance = "abc".into();
+            cx.global_mut::<RemoteService>().instance = "abc".into();
             cx.set_global(runs);
             setups::rows(&saved, cx)
         });
