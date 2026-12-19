@@ -1096,6 +1096,7 @@ pub(crate) fn fake_runner(resources: &Path, script: &str) {
         .join("private")
         .join(dotnet::PIN.version.to_string());
     fs::create_dir_all(&dir).unwrap();
+    dotnet::fake_libraries(&dir, &dotnet::PIN.version);
     fs::write(dir.join(dotnet::RECEIPT), &dotnet::PIN.sha512).unwrap();
     let host = dir.join("dotnet");
     fs::write(&host, "#!/bin/sh\nexec /bin/sh \"$@\"\n").unwrap();
@@ -1241,7 +1242,7 @@ fn private_runtime_keeps_running_jobs_on_their_compiler_version() {
     }
     for status in [131, 135, 150] {
         fake_runner(&resources, &format!("#!/bin/sh\nexit {status}\n"));
-        assert!(matches!(check(), Err(Halt::Failed(message))
+        assert!(matches!(check(), Err(Halt::Runtime(message))
             if message.contains(&format!("Mira/dotnet/{}", dotnet::PIN.version))));
     }
     fake_runner(
