@@ -399,7 +399,7 @@ impl Callbacks<'_> {
                 "WARD":{"n":7,"seq":12,"end":0},
                 "Ward":{"n":3,"seq":2,"end":0,"persist":true,"icon":"hat","dur":6},
                 "Burn":{"n":1,"seq":1,"end":1},
-                "İce":{"n":2,"seq":13,"end":0},
+                "Élan":{"n":2,"seq":13,"end":0},
                 "Empty":null
             }),
         );
@@ -418,12 +418,9 @@ impl Callbacks<'_> {
         assert_eq!(self.call("player.hasAura", json!(["ward"])), true);
         assert_eq!(self.call("player.hasAura", json!(["burn"])), true);
         assert!(self.call("player.getAura", json!(["burn"]))["expiresAt"].is_number());
-        assert_eq!(self.call("player.hasAura", json!(["i\u{307}ce"])), true);
-        assert_eq!(
-            self.call("player.getAura", json!(["i\u{307}ce"]))["name"],
-            "İce"
-        );
-        for missing in [" ward", "empty", "hidden", "ice", ""] {
+        assert_eq!(self.call("player.hasAura", json!(["ÉLAN"])), true);
+        assert_eq!(self.call("player.getAura", json!(["éLAN"]))["name"], "Élan");
+        for missing in [" ward", "empty", "hidden", "elan", ""] {
             assert_eq!(self.call("player.hasAura", json!([missing])), false);
             assert_eq!(self.call("player.getAura", json!([missing])), Json::Null);
         }

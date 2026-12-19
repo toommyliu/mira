@@ -1,15 +1,9 @@
 package mira.game {
-  import flash.external.ExternalInterface;
   import flash.utils.getTimer;
 
   [BridgeNamespace("player")]
   public class Auras {
     private static const STALE_MS:int = 10000;
-    private static const NON_ASCII:RegExp = /[^\x00-\x7f]/;
-
-    private static function lowercase(name:String):String {
-      return NON_ASCII.test(name) ? ExternalInterface.call("lowercaseAuraName", name) : name.toLowerCase();
-    }
 
     private static function appliedByName(leaf:Object):Object {
       var byName:Object = {};
@@ -45,10 +39,11 @@ package mira.game {
         return null;
       }
 
+      wanted = wanted.toLowerCase();
       var best:String = null;
       for (var name:String in leaf.hudAuras) {
         var hud:Object = leaf.hudAuras[name];
-        if (!active(hud, clock) || lowercase(name) != wanted) {
+        if (!active(hud, clock) || name.toLowerCase() != wanted) {
           continue;
         }
         if (!earliest) {
@@ -62,17 +57,17 @@ package mira.game {
     }
 
     [BridgeExport]
-    public static function hasAura(lowercaseName:String):Boolean {
+    public static function hasAura(name:String):Boolean {
       var me:Object = Player.avatar();
-      return me != null && matchName(me.dataLeaf, lowercaseName, getTimer(), false) != null;
+      return me != null && matchName(me.dataLeaf, name, getTimer(), false) != null;
     }
 
     [BridgeExport]
-    public static function getAura(lowercaseName:String):Object {
+    public static function getAura(name:String):Object {
       var me:Object = Player.avatar();
       var leaf:Object = me ? me.dataLeaf : null;
       var clock:int = getTimer();
-      var key:String = matchName(leaf, lowercaseName, clock, true);
+      var key:String = matchName(leaf, name, clock, true);
       if (key == null) {
         return null;
       }

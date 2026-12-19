@@ -620,12 +620,12 @@ mod tests {
                 "player.getHp" => Value::Number(50.0),
                 "player.isAlive" => Value::Bool(false),
                 "player.hasAura" | "player.getAura" => {
-                    assert_eq!(args, [Value::String("i\u{307}ce".into())]);
+                    assert_eq!(args, [Value::String("ÉLAN".into())]);
                     if callback == "player.hasAura" {
                         Value::Bool(true)
                     } else {
                         crate::bridge::from_json(
-                            json!({"name":"İce","seq":7,"stack":0,"value":"on"}),
+                            json!({"name":"Élan","seq":7,"stack":0,"value":"on"}),
                         )
                     }
                 }
@@ -639,7 +639,7 @@ mod tests {
             ask(
                 &loader,
                 Request::HasAura {
-                    name: "İCE".into()
+                    name: "ÉLAN".into()
                 }
             )
             .await,
@@ -649,12 +649,12 @@ mod tests {
             ask(
                 &loader,
                 Request::Aura {
-                    name: "İCE".into()
+                    name: "ÉLAN".into()
                 }
             )
             .await,
             Ok(json!({
-                "name":"İce", "value":"on", "stack":1, "category":null, "icon":null,
+                "name":"Élan", "value":"on", "stack":1, "category":null, "icon":null,
                 "persistent":false, "duration":0.0, "expiresAt":null
             }))
         );

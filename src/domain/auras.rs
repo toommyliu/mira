@@ -111,14 +111,11 @@ pub(super) fn from_rows(value: Value) -> Vec<Aura> {
 }
 
 pub(crate) fn named(loader: &impl Loader, name: &str) -> Result<Option<Aura>, BridgeError> {
-    Ok(aura_from(bridge::player::get_aura(
-        loader,
-        &name.to_lowercase(),
-    )?))
+    Ok(aura_from(bridge::player::get_aura(loader, name)?))
 }
 
 pub(crate) fn has(loader: &impl Loader, name: &str) -> Result<bool, BridgeError> {
-    bridge::player::has_aura(loader, &name.to_lowercase())
+    bridge::player::has_aura(loader, name)
 }
 
 pub(crate) fn has_any(auras: &[Aura], names: &[&str]) -> bool {
