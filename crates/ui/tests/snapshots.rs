@@ -378,6 +378,124 @@ fn a_clicked_switch_animates_for_the_travel_time_then_rests_on() {
     );
 }
 
+fn progress_bar(done: usize) -> gpui::AnyElement {
+    mira_ui::primitives::SegmentedProgress::new("progress", "Restoring", 100)
+        .part(done, Tone::Success)
+        .into_any_element()
+}
+
+fn filled_fraction(path: &std::path::Path) -> f32 {
+    let image = image::open(path).unwrap().to_rgba8();
+    let background = *image.get_pixel(0, 0);
+    let near = |a: &image::Rgba<u8>, b: &image::Rgba<u8>, by: u8| {
+        a.0.iter().zip(b.0).all(|(a, b)| a.abs_diff(b) <= by)
+    };
+    let track: Vec<(u32, u32)> = image
+        .enumerate_pixels()
+        .filter(|(_, _, pixel)| !near(pixel, &background, 8))
+        .map(|(x, y, _)| (x, y))
+        .collect();
+    let left = track.iter().map(|(x, _)| *x).min().unwrap();
+    let right = track.iter().map(|(x, _)| *x).max().unwrap();
+    let top = track.iter().map(|(_, y)| *y).min().unwrap();
+    let bottom = track.iter().map(|(_, y)| *y).max().unwrap();
+    let row = (top + bottom) / 2;
+    let fill = *image.get_pixel(left + (bottom - top), row);
+    let end = (left..=right)
+        .rfind(|x| near(image.get_pixel(*x, row), &fill, 32))
+        .unwrap();
+    (end + 1 - left) as f32 / (right + 1 - left) as f32
+}
+
+#[test]
+fn a_progress_bar_glides_to_a_new_count_and_rests_on_it() {
+    use mira_ui::motion::FOLLOW;
+    use std::{cell::Cell, rc::Rc};
+
+    let done = Rc::new(Cell::new(20));
+    let shown = done.clone();
+    let recording = mira_ui::record(
+        "progress-follow",
+        size(px(200.0), px(36.0)),
+        FOLLOW * 10,
+        |window, cx| Scene::open(move |_, _| progress_bar(shown.get()), window, cx),
+        |cx, owner| {
+            cx.advance_clock(std::time::Duration::from_secs(1));
+            done.set(60);
+            cx.update_window(owner, |_, window, _| window.refresh())
+                .unwrap();
+        },
+    );
+    let sixty = snapshot("progress-sixty", size(px(200.0), px(36.0)), |window, cx| {
+        Scene::open(move |_, _| progress_bar(60), window, cx)
+    });
+    let filled = filled_fraction(&sixty[0]);
+    assert!(
+        (filled - 0.6).abs() < 0.02,
+        "{} fills {filled} of its track",
+        sixty[0].display()
+    );
+    let settled = recording.frames.last().unwrap();
+    assert!(
+        std::fs::read(&settled.path).unwrap() == std::fs::read(&sixty[0]).unwrap(),
+        "{} should match the bar drawn at 60, {}",
+        settled.path.display(),
+        sixty[0].display()
+    );
+    let summary = std::fs::read_to_string(&recording.summary).unwrap();
+    let moving = recording
+        .frames
+        .iter()
+        .filter(|frame| frame.changed > 0)
+        .count();
+    assert!(moving > 8, "the bar jumped instead of gliding\n{summary}");
+    assert!(
+        recording.settled_at() < FOLLOW * 8,
+        "the bar kept moving after it reached 60\n{summary}"
+    );
+    assert_eq!(
+        settled.callbacks, 0,
+        "the bar kept requesting frames after it settled\n{summary}"
+    );
+}
+
+#[test]
+fn a_progress_bar_scrolled_out_of_view_requests_no_frames() {
+    use std::{cell::Cell, rc::Rc};
+
+    let done = Rc::new(Cell::new(20));
+    let shown = done.clone();
+    let recording = mira_ui::record(
+        "progress-hidden",
+        size(px(200.0), px(36.0)),
+        mira_ui::motion::FOLLOW * 4,
+        |window, cx| {
+            Scene::open(
+                move |_, _| {
+                    div()
+                        .size_full()
+                        .overflow_hidden()
+                        .child(div().h(px(100.0)))
+                        .child(progress_bar(shown.get()))
+                        .into_any_element()
+                },
+                window,
+                cx,
+            )
+        },
+        |cx, owner| {
+            done.set(60);
+            cx.update_window(owner, |_, window, _| window.refresh())
+                .unwrap();
+        },
+    );
+    assert!(
+        recording.frames.iter().all(|frame| frame.callbacks == 0),
+        "{}",
+        std::fs::read_to_string(&recording.summary).unwrap()
+    );
+}
+
 #[test]
 fn a_hovered_path_rewinds_to_its_start_reads_through_and_rests_on_its_end() {
     use mira_ui::{
