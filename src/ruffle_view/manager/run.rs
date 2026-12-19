@@ -14,9 +14,6 @@ use super::super::{
     InputRead,
     account_card::{Presence, Status},
     client::Home,
-    jobs::{ScriptStatus, input_hash},
-    queue::EntryId,
-    requests::{Claim, Progress, Receipt, Target},
 };
 use crate::{
     accounts::{
@@ -25,6 +22,11 @@ use crate::{
     },
     schedules,
     script_inputs::{self, Definition},
+    tabs::{
+        jobs::{ScriptStatus, input_hash},
+        queue::EntryId,
+        requests::{CancelTarget, JobClaim, MemberProgress, ProgressHandle},
+    },
 };
 
 pub(crate) type Reached = Shared<Task<bool>>;
@@ -46,7 +48,7 @@ pub(crate) struct Run {
 }
 
 struct MemberRun {
-    receipt: Receipt,
+    handle: ProgressHandle,
     assignment: Assignment,
     hash: u64,
 }
@@ -80,7 +82,7 @@ impl Inputs {
 
 impl Run {
     #[cfg(test)]
-    pub(super) fn fixture(&mut self, member: AccountId, progress: Progress) {
+    pub(super) fn fixture(&mut self, member: AccountId, progress: MemberProgress) {
         let assignment = Assignment {
             script: self.script.clone(),
             preset: None,
@@ -96,7 +98,7 @@ impl Run {
         self.members.insert(
             member,
             MemberRun {
-                receipt: Receipt::at(progress),
+                handle: ProgressHandle::at(progress),
                 assignment,
                 hash,
             },
@@ -108,17 +110,17 @@ impl Run {
         member: AccountId,
         assignment: Assignment,
         hash: u64,
-    ) -> (Rc<Claim>, Option<EntryId>) {
-        let (receipt, claim) = Receipt::with_preset(assignment.preset);
+    ) -> (Rc<JobClaim>, Option<EntryId>) {
+        let (handle, claim) = ProgressHandle::with_preset(assignment.preset);
         let previous = self.members.insert(
             member,
             MemberRun {
-                receipt,
+                handle,
                 assignment,
                 hash,
             },
         );
-        (claim, previous.and_then(|m| m.receipt.queued()))
+        (claim, previous.and_then(|m| m.handle.queued()))
     }
 
     pub(super) fn retain_inputs(&mut self) {
@@ -128,7 +130,7 @@ impl Run {
     }
 
     pub(super) fn queued(&self, account: &AccountId) -> Option<EntryId> {
-        self.members.get(account)?.receipt.queued()
+        self.members.get(account)?.handle.queued()
     }
 
     pub(super) fn reusable(
@@ -138,20 +140,20 @@ impl Run {
         hash: u64,
     ) -> Option<EntryId> {
         let old = self.members.get(account)?;
-        let entry = old.receipt.queued()?;
+        let entry = old.handle.queued()?;
         (old.assignment.script == script && old.hash == hash).then_some(entry)
     }
 
     pub(super) fn into_queued(self) -> Vec<(AccountId, EntryId)> {
         self.members
             .into_iter()
-            .filter_map(|(account, member)| Some((account, member.receipt.queued()?)))
+            .filter_map(|(account, member)| Some((account, member.handle.queued()?)))
             .collect()
     }
 
     pub(super) fn finished(&self, member: &AccountId) -> Option<Instant> {
-        match self.members.get(member)?.receipt.progress() {
-            Progress::Finished(at) => Some(at),
+        match self.members.get(member)?.handle.progress() {
+            MemberProgress::Finished(at) => Some(at),
             _ => None,
         }
     }
@@ -167,7 +169,7 @@ impl Run {
             .filter_map(|member| {
                 let id = member.id();
                 let old = self.members.get(&id)?;
-                if !matches!(old.receipt.progress(), Progress::Finished(_)) {
+                if !matches!(old.handle.progress(), MemberProgress::Finished(_)) {
                     return None;
                 }
                 let matches = match &member.assignment {
@@ -189,9 +191,9 @@ impl Run {
             let Some(member) = self.members.get(&id) else {
                 continue;
             };
-            match member.receipt.progress() {
-                Progress::Running(_) => found.running.push(id),
-                Progress::Waiting(_) | Progress::Held(_) | Progress::Opening => {
+            match member.handle.progress() {
+                MemberProgress::Running(_) => found.running.push(id),
+                MemberProgress::Waiting(_) | MemberProgress::Held(_) | MemberProgress::Opening => {
                     found.waiting.push(id)
                 }
                 _ => {}
@@ -200,11 +202,11 @@ impl Run {
         found
     }
 
-    pub(super) fn targets(&self, accounts: Vec<AccountId>) -> Vec<(AccountId, Target)> {
+    pub(super) fn targets(&self, accounts: Vec<AccountId>) -> Vec<(AccountId, CancelTarget)> {
         accounts
             .into_iter()
             .map(|id| {
-                let target = self.members[&id].receipt.target();
+                let target = self.members[&id].handle.target();
                 (id, target)
             })
             .collect()
@@ -232,7 +234,7 @@ impl Runs {
             .started
             .values()
             .flat_map(|run| run.members.values())
-            .filter(|member| matches!(member.receipt.progress(), Progress::Finished(_)))
+            .filter(|member| matches!(member.handle.progress(), MemberProgress::Finished(_)))
             .map(|member| &member.assignment.script)
             .filter(|path| !crate::packages::is_skua_script(path))
             .collect();
@@ -326,7 +328,7 @@ impl Runs {
         self.run(setup)?
             .members
             .values()
-            .map(|m| m.receipt.revision())
+            .map(|m| m.handle.revision())
             .max()
     }
 
@@ -353,12 +355,12 @@ impl Runs {
         run.latest_opening = Weak::new();
         if opening.is_some() {
             run.members
-                .retain(|_, member| member.receipt.progress() != Progress::Opening);
+                .retain(|_, member| member.handle.progress() != MemberProgress::Opening);
         }
         if !fresh && let Some(old) = &mut previous {
             run.inputs = std::mem::take(&mut old.inputs);
             run.members.extend(old.members.extract_if(|_, member| {
-                matches!(member.receipt.progress(), Progress::Finished(_))
+                matches!(member.handle.progress(), MemberProgress::Finished(_))
             }));
         }
         (run, previous)
@@ -371,10 +373,10 @@ impl Runs {
 
     pub(super) fn remove_member(&mut self, setup: SetupId, member: &AccountId) -> Option<EntryId> {
         let run = self.started.get_mut(&setup)?;
-        let receipt = run.members.remove(member)?.receipt;
+        let handle = run.members.remove(member)?.handle;
         run.retain_inputs();
         self.cancel_if_stopped(setup);
-        receipt.queued()
+        handle.queued()
     }
 
     pub(super) fn cancel_if_stopped(&mut self, setup: SetupId) {
@@ -382,7 +384,7 @@ impl Runs {
             && self.run(setup).is_none_or(|run| {
                 !run.members
                     .values()
-                    .any(|m| m.receipt.progress() == Progress::Opening)
+                    .any(|m| m.handle.progress() == MemberProgress::Opening)
             })
         {
             self.starting.remove(&setup);
@@ -596,12 +598,13 @@ mod tests {
     use crate::{
         accounts::setups::Member,
         ruffle_view::{
-            Login, ScriptPhase, ScriptStatus,
+            Login,
             account_card::{
                 Waits,
                 tests::{online, queued, signing_in},
             },
         },
+        tabs::jobs::ScriptPhase,
     };
 
     fn id(username: &str) -> AccountId {
@@ -656,7 +659,7 @@ mod tests {
                 Runs::watching(cx, &current).begin(setup.id(), &path, true, Instant::now());
             run.inputs = current;
             let (claim, _) = run.request(id("main"), assignment, hash);
-            claim.update(Progress::Finished(Instant::now()));
+            claim.update(MemberProgress::Finished(Instant::now()));
             assert_eq!(crate::ruffle_view::setup_done(&setup, cx).len(), 1);
         });
         for (kills, done) in [(6, 0), (5, 1)] {

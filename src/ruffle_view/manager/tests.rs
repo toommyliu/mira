@@ -21,10 +21,15 @@ use crate::{
     },
     data_file::block_replacement,
     ruffle_view::{
-        Login, ScriptPhase, ScriptState, Summary,
+        Login, ScriptState, Summary,
         account::{Character, Place},
         account_card::{Presence, Waits},
-        client::{self, Attention, Home},
+        client::{self, Home},
+    },
+    tabs::{
+        jobs::{JobRequest, ScriptPhase, input_hash},
+        launches::Attention,
+        script_catalog,
     },
 };
 
@@ -67,7 +72,7 @@ fn script(name: &str) -> PathBuf {
 fn start_run(manager: &Manager, setup: &str, at: Instant, cx: &mut gpui::App) {
     let id = manager.id_of(setup);
     let script = manager.setup_by(id).unwrap().script.clone().unwrap();
-    use crate::ruffle_view::{queue::EntryId, requests::Progress};
+    use crate::tabs::{queue::EntryId, requests::MemberProgress};
     let fake = cx.global::<Fake>();
     let states: Vec<_> = manager
         .setup_by(id)
@@ -81,13 +86,13 @@ fn start_run(manager: &Manager, setup: &str, at: Instant, cx: &mut gpui::App) {
                 .get(&(account.clone(), script.clone()))
                 .filter(|time| **time >= at)
             {
-                Progress::Finished(*time)
+                MemberProgress::Finished(*time)
             } else {
                 let presence = fake.presences.get(&account)?;
                 if presence.running() == Some(&script) {
-                    Progress::Running(EntryId::next())
+                    MemberProgress::Running(EntryId::next())
                 } else if presence.queued() == Some(&script) {
-                    Progress::Waiting(EntryId::next())
+                    MemberProgress::Waiting(EntryId::next())
                 } else {
                     return None;
                 }
@@ -1018,7 +1023,7 @@ fn reopening_mira_opens_the_configured_window_only_when_all_windows_are_closed()
             crate::army::Armies::new(dir.join("armies")),
             cx,
         );
-        client::open(client::Home::Shared, false, client::Attention::Front, cx)
+        client::open(client::Home::Shared, false, Attention::Front, cx)
     });
     let client = cx.foreground_executor().block_test(client).unwrap();
     let launched = cx.update(client::open_launch_window);
@@ -1052,7 +1057,7 @@ fn reopening_mira_opens_the_configured_window_only_when_all_windows_are_closed()
 #[gpui::test]
 fn stopping_a_script_names_it_by_its_meta(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("meta-name", None, cx);
-    cx.update(|_, cx| crate::ruffle_view::script_catalog::init(cx));
+    cx.update(|_, cx| script_catalog::init(cx));
     let hunt = dir.join("hunt.ts");
     std::fs::write(&hunt, "export const meta = { name: \"Hunt\" };").unwrap();
     cx.update(|_, cx| {
@@ -1427,8 +1432,7 @@ fn a_manual_run_matches_effective_inputs_and_asks_before_replacing_different_val
     manager.update(cx, |manager, cx| {
         let state = ScriptState::test(hunt.to_str().unwrap(), ScriptPhase::Running, None);
         let mut summary = Summary::test(Login::Online, Some(state));
-        std::sync::Arc::make_mut(&mut summary.script).input_hash =
-            Some(super::super::jobs::input_hash(&kills(500)));
+        std::sync::Arc::make_mut(&mut summary.script).input_hash = Some(input_hash(&kills(500)));
         cx.global_mut::<Fake>()
             .presences
             .insert(id("main"), Presence::Open(summary));
@@ -1748,7 +1752,7 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
     let (manager, cx, dir) = open_manager("new-window", None, cx);
     init_client(&dir, cx);
     for home in [Home::Shared, farm_home(&dir)] {
-        cx.update(|_, cx| client::open(home, false, client::Attention::Front, cx).detach());
+        cx.update(|_, cx| client::open(home, false, Attention::Front, cx).detach());
     }
     cx.run_until_parked();
     let window = |username: &str, cx: &mut gpui::VisualTestContext| {
@@ -1947,8 +1951,7 @@ fn a_setup_only_replaces_the_jobs_confirmed_by_the_user(cx: &mut gpui::TestAppCo
     let running = |name: &str| {
         let state = ScriptState::test(dir.join(name).to_str().unwrap(), ScriptPhase::Running, None);
         let mut summary = Summary::test(Login::Online, Some(state));
-        std::sync::Arc::make_mut(&mut summary.script).input_hash =
-            Some(super::super::jobs::input_hash(&kills(500)));
+        std::sync::Arc::make_mut(&mut summary.script).input_hash = Some(input_hash(&kills(500)));
         Presence::Open(summary)
     };
     manager.update(cx, |m, cx| {
@@ -3144,7 +3147,7 @@ fn a_stale_dashboard_stop_is_refused_when_a_member_joins_manual_work(
             .update(cx, |client, window, cx| {
                 client.run_script(
                     saved.get(&id("alt2")).unwrap(),
-                    super::Asked {
+                    JobRequest {
                         script: scheduled.warlord.clone(),
                         values: crate::script_inputs::Values::new(),
                         replace: true,

@@ -12,8 +12,10 @@ use mira_ui::{
     v_flex,
 };
 
-use super::script_catalog;
-use crate::scripting::{CallId, Dialog as Asked, DialogRequest, ToDialogs};
+use crate::{
+    scripting::{CallId, Dialog as Asked, DialogRequest, ToDialogs},
+    tabs::script_catalog,
+};
 
 const CONTEXT: &str = "ScriptDialog";
 

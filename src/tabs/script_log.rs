@@ -7,8 +7,9 @@ use std::{
 use chrono::{DateTime, Local};
 use gpui::{Context, SharedString, Task};
 
+use super::jobs::RunEvent;
 use crate::{
-    automation::watchdog::{Action, Fired, Trigger},
+    automation::watchdog::{Action, Trigger},
     scripting::{Level, Limit, Outcome},
 };
 
@@ -18,18 +19,18 @@ const MAX_TEXT: usize = 16 << 10;
 const FRAME: Duration = Duration::from_millis(16);
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct EntryId(u64);
+pub(crate) struct EntryId(u64);
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) struct Entry {
-    pub(super) id: EntryId,
-    pub(super) at: DateTime<Local>,
-    pub(super) level: Level,
-    pub(super) body: Body,
+pub(crate) struct Entry {
+    pub(crate) id: EntryId,
+    pub(crate) at: DateTime<Local>,
+    pub(crate) level: Level,
+    pub(crate) body: Body,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(super) enum Body {
+pub(crate) enum Body {
     Output {
         text: SharedString,
         repeats: u32,
@@ -43,7 +44,7 @@ pub(super) enum Body {
 }
 
 impl Entry {
-    pub(super) fn matches(&self, query: &str) -> bool {
+    pub(crate) fn matches(&self, query: &str) -> bool {
         if query.is_empty() {
             return true;
         }
@@ -173,28 +174,16 @@ impl Budget {
     }
 }
 
-#[derive(Debug, Clone, PartialEq)]
-pub(super) enum Event {
-    Started { place: Option<(usize, usize)> },
-    Ended { outcome: Outcome, took: Duration },
-    PlayerFailed(String),
-    Interrupted,
-    NotRestarted,
-    CharacterChanged,
-    RetreatFailed(String),
-    Watchdog { fired: Fired, action: Action },
-}
-
-impl Event {
+impl RunEvent {
     fn describe(&self) -> (Level, String, Option<String>) {
         let info = |says: &str| (Level::Info, says.to_owned(), None);
         let warn = |says: &str| (Level::Warn, says.to_owned(), None);
         match self {
-            Event::Started { place: None } => info("started"),
-            Event::Started {
+            RunEvent::Started { place: None } => info("started"),
+            RunEvent::Started {
                 place: Some((at, of)),
             } => info(&format!("started · {at} of {of} in the queue")),
-            Event::Ended { outcome, took } => match outcome {
+            RunEvent::Ended { outcome, took } => match outcome {
                 Outcome::Completed => info(&format!("finished in {}", duration(*took))),
                 Outcome::Stopped => info("stopped"),
                 Outcome::Exited { logout: true, .. } => info("exited and logged out"),
@@ -218,16 +207,20 @@ impl Event {
                     None,
                 ),
             },
-            Event::PlayerFailed(error) => (
+            RunEvent::PlayerFailed(error) => (
                 Level::Error,
                 "stopped because the player failed".into(),
                 Some(error.clone()),
             ),
-            Event::Interrupted => warn("lost the connection and restarts after reconnecting"),
-            Event::NotRestarted => warn("didn't restart because a different account signed in"),
-            Event::CharacterChanged => warn("is stopping because a different character signed in"),
-            Event::RetreatFailed(error) => warn(&format!("couldn't move somewhere safe: {error}")),
-            Event::Watchdog { fired, action } => {
+            RunEvent::Interrupted => warn("lost the connection and restarts after reconnecting"),
+            RunEvent::NotRestarted => warn("didn't restart because a different account signed in"),
+            RunEvent::CharacterChanged => {
+                warn("is stopping because a different character signed in")
+            }
+            RunEvent::RetreatFailed(error) => {
+                warn(&format!("couldn't move somewhere safe: {error}"))
+            }
+            RunEvent::Watchdog { fired, action } => {
                 let minutes = match fired.minutes {
                     1 => "1 minute".to_owned(),
                     minutes => format!("{minutes} minutes"),
@@ -249,7 +242,7 @@ impl Event {
     }
 }
 
-pub(super) fn duration(took: Duration) -> String {
+pub(crate) fn duration(took: Duration) -> String {
     let seconds = took.as_secs();
     match seconds {
         0..60 => format!("{seconds}s"),
@@ -295,10 +288,10 @@ struct Inbox {
 }
 
 #[derive(Clone)]
-pub(super) struct Sink(Arc<Inbox>);
+pub(crate) struct Sink(Arc<Inbox>);
 
 impl Sink {
-    pub(super) fn push(&self, level: Level, text: &str) {
+    pub(crate) fn push(&self, level: Level, text: &str) {
         let entry = Entry {
             id: EntryId(0),
             at: Local::now(),
@@ -332,7 +325,7 @@ pub(crate) struct ScriptLog {
 }
 
 impl ScriptLog {
-    pub(super) fn new(cx: &mut Context<Self>) -> Self {
+    pub(crate) fn new(cx: &mut Context<Self>) -> Self {
         let (wake, woken) = async_channel::bounded(1);
         let drain = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
@@ -353,29 +346,29 @@ impl ScriptLog {
         }
     }
 
-    pub(super) fn sink(&self) -> Sink {
+    pub(crate) fn sink(&self) -> Sink {
         Sink(self.inbox.clone())
     }
 
-    pub(super) fn entries(&self) -> &VecDeque<Entry> {
+    pub(crate) fn entries(&self) -> &VecDeque<Entry> {
         &self.entries.items
     }
 
-    pub(super) fn get(&self, id: EntryId) -> Option<&Entry> {
+    pub(crate) fn get(&self, id: EntryId) -> Option<&Entry> {
         let first = self.entries.items.front()?.id.0;
         let index = usize::try_from(id.0.checked_sub(first)?).ok()?;
         self.entries.items.get(index)
     }
 
-    pub(super) fn next_id(&self) -> EntryId {
+    pub(crate) fn next_id(&self) -> EntryId {
         EntryId(self.entries.next)
     }
 
-    pub(super) fn cleared(&self) -> u64 {
+    pub(crate) fn cleared(&self) -> u64 {
         self.cleared
     }
 
-    pub(super) fn run(&mut self, script: SharedString, event: Event, cx: &mut Context<Self>) {
+    pub(crate) fn run(&mut self, script: SharedString, event: RunEvent, cx: &mut Context<Self>) {
         self.take(cx);
         let (level, says, detail) = event.describe();
         self.entries.push(Entry {
@@ -386,14 +379,14 @@ impl ScriptLog {
                 script,
                 says: says.into(),
                 detail: detail.map(|detail| clip(&detail).into()),
-                starts: matches!(event, Event::Started { .. }),
+                starts: matches!(event, RunEvent::Started { .. }),
             },
         });
         cx.notify();
     }
 
     #[cfg(test)]
-    pub(super) fn record(
+    pub(crate) fn record(
         &mut self,
         at: DateTime<Local>,
         level: Level,
@@ -462,7 +455,7 @@ impl ScriptLog {
         page
     }
 
-    pub(super) fn clear(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn clear(&mut self, cx: &mut Context<Self>) {
         self.inbox.pending.lock().unwrap().clear();
         self.entries.clear();
         self.cleared += 1;
@@ -576,7 +569,7 @@ mod tests {
         log.update(cx, |log, cx| {
             log.run(
                 "Hunt".into(),
-                Event::Ended {
+                RunEvent::Ended {
                     outcome: Outcome::Completed,
                     took: Duration::from_secs(192),
                 },
@@ -610,7 +603,7 @@ mod tests {
             };
             log.run(
                 "Hunt".into(),
-                Event::Ended {
+                RunEvent::Ended {
                     outcome: failed,
                     took: Duration::ZERO,
                 },

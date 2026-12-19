@@ -727,11 +727,11 @@ fn a_device_revoked_while_a_log_page_is_read_never_receives_it() {
         }
         Request::Read { reply, .. } => {
             revoke_everyone(devices);
-            let _ = reply.send(Some(LogPage {
+            let _ = reply.send(Some(script_log::Page {
                 reset: Some(0),
                 gap: false,
                 repeat: None,
-                lines: vec![LogLine {
+                lines: vec![script_log::Line {
                     id: 1,
                     at: 0,
                     level: Level::Info,
@@ -741,7 +741,7 @@ fn a_device_revoked_while_a_log_page_is_read_never_receives_it() {
                     repeats: 1,
                 }],
                 more: false,
-                cursor: LogCursor::default(),
+                cursor: script_log::Cursor::default(),
             }));
         }
         request => answer(request),

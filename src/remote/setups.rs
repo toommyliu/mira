@@ -10,8 +10,9 @@ use crate::{
         Accounts,
         setups::{Setup, SetupId},
     },
-    ruffle_view::{self, Attention, SetupConflicts, SetupStart},
+    ruffle_view::{self, SetupConflicts, SetupStart},
     schedules::{self, Request, SavedSetup, Unstarted},
+    tabs::{launches::Attention, script_catalog},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -233,7 +234,7 @@ pub(super) fn rows(setups: &[Setup], cx: &App) -> Vec<Row> {
                 id: setup.id(),
                 name: setup.name.clone(),
                 script: ruffle_view::setup_script_label(setup, |script| {
-                    ruffle_view::script_name(script, cx)
+                    script_catalog::name(script, cx)
                 }),
                 members: setup.members.len(),
                 running,

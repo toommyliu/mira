@@ -11,11 +11,11 @@ use mira_ui::{
     primitives::{Button, Dialog, button::Variant},
 };
 
-use super::{
-    inputs_form::{self, InputsForm, Read, Submitted, reveal_item},
-    script_catalog,
+use super::inputs_form::{self, InputsForm, Read, Submitted, reveal_item};
+use crate::{
+    script_inputs::{self, Declared, Supplied, Values},
+    tabs::script_catalog,
 };
-use crate::script_inputs::{self, Declared, Supplied, Values};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Purpose {

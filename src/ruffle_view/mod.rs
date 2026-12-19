@@ -10,8 +10,6 @@ mod game_bar;
 mod input;
 mod inputs_dialog;
 mod inputs_form;
-mod jobs;
-mod launches;
 mod loader_grabber;
 mod log_page;
 mod manager;
@@ -22,13 +20,9 @@ mod packet_log;
 mod packets;
 mod profile_form;
 mod profiles;
-mod queue;
-mod requests;
 mod script;
-mod script_catalog;
 mod script_dialog;
 mod script_form;
-mod script_log;
 mod scripts;
 pub(crate) mod settings;
 mod shown_tab;
@@ -63,6 +57,10 @@ use crate::{
         extras,
         view::{Edit, StageFit, ViewEvent, Viewport},
     },
+    tabs::{
+        jobs::{Queue, RunEvent},
+        script_log::ScriptLog,
+    },
 };
 use account_card::Glance;
 use gpui::{
@@ -89,8 +87,8 @@ pub(crate) use account::{Changed, Identified, Login, ScriptState, Summary, Updat
 #[cfg(test)]
 pub(crate) use account::{Character, Place};
 pub(crate) use client::{
-    Attention, Client, CloseSession, OpenClient, SessionsChanged, Tab, ToggleGrid, ToggleSidebar,
-    bar_title, bind_keys, clients, drag_area, init as init_client, log_in, open_initial_window,
+    Client, CloseSession, OpenClient, SessionsChanged, Tab, ToggleGrid, ToggleSidebar, bar_title,
+    bind_keys, clients, drag_area, init as init_client, log_in, open_initial_window,
     open_launch_window, open_tabs, refresh_clients, show as show_client, tabs, window_bar,
 };
 pub(crate) use game_bar::{
@@ -100,9 +98,6 @@ pub(crate) use game_bar::{
 pub(crate) use inputs_form::{
     InputError, Read as InputRead, read_for_start as read_inputs_for_start,
 };
-#[cfg(test)]
-pub(crate) use jobs::ScriptStatus;
-pub(crate) use jobs::{ScriptPhase, Shown};
 #[cfg(test)]
 use manager::setup_at_work;
 #[cfg(test)]
@@ -117,8 +112,6 @@ pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,
 };
 pub(crate) use script::{Unready, ready_to_run};
-pub(crate) use script_catalog::{ScriptCatalog, name as script_name};
-pub(crate) use script_log::{Cursor as LogCursor, Line as LogLine, Page as LogPage, ScriptLog};
 pub(crate) use scripts::LoadScript;
 pub(crate) use shown_tab::Target;
 pub(crate) use tools::{OpenTool, Tool, init as init_tools};
@@ -133,7 +126,7 @@ enum TabRequest {
     CancelLogin,
     Return {
         account: AccountId,
-        asked: jobs::Queue,
+        pending_jobs: Queue,
     },
 }
 
@@ -197,7 +190,7 @@ pub struct RuffleView {
     bar: game_bar::BarState,
     bar_layout: client::BarLayout,
     script: script::Script,
-    script_log: Entity<script_log::ScriptLog>,
+    script_log: Entity<ScriptLog>,
     account: Option<account::Link>,
     status: Result<Option<crate::automation::sign_in::Status>, String>,
     seat: crate::roster::Seat,
@@ -382,7 +375,7 @@ impl RuffleView {
                 bar: game_bar::BarState::new(window, cx),
                 bar_layout: client::BarLayout::default(),
                 script: script::Script::default(),
-                script_log: cx.new(script_log::ScriptLog::new),
+                script_log: cx.new(ScriptLog::new),
                 account: None,
                 status: Ok(None),
                 seat,
@@ -652,7 +645,7 @@ impl RuffleView {
             return;
         };
         if let Some(entry) = self.script.disable(cx) {
-            self.log_run(&entry, script_log::Event::PlayerFailed(error.clone()), cx);
+            self.log_run(&entry, RunEvent::PlayerFailed(error.clone()), cx);
         }
         self.status = Err(error);
         self.bar.located(None);
@@ -731,7 +724,7 @@ impl RuffleView {
             bar: game_bar::BarState::new(window, cx),
             bar_layout: client::BarLayout::default(),
             script: script::Script::default(),
-            script_log: cx.new(script_log::ScriptLog::new),
+            script_log: cx.new(ScriptLog::new),
             account: None,
             status: Ok(None),
             seat: crate::roster::Roster::default().seat(),

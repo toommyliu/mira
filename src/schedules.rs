@@ -28,9 +28,10 @@ use crate::{
         setups::{Assignment, Setup, SetupId},
     },
     data_file,
-    ruffle_view::{self, Attention, InputError, Reached, SetupConflicts, SetupStart, Unstartable},
+    ruffle_view::{self, InputError, Reached, SetupConflicts, SetupStart, Unstartable},
     script_inputs::{self, Values},
     scripting,
+    tabs::launches::Attention,
 };
 
 struct Store {

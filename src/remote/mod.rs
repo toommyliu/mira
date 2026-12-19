@@ -34,7 +34,7 @@ pub(crate) use setups::{start_fresh, stop_setup};
 pub(crate) use tabs::sent;
 use tailscale::Problem;
 
-use crate::ruffle_view::{LogCursor, LogPage};
+use crate::tabs::script_log;
 
 pub(crate) const PORT: u16 = 47613;
 pub(crate) const LOOPBACK: &str = "http://127.0.0.1:47613";
@@ -54,8 +54,8 @@ enum Request {
     },
     Read {
         tab: u64,
-        after: Option<LogCursor>,
-        reply: oneshot::Sender<Option<LogPage>>,
+        after: Option<script_log::Cursor>,
+        reply: oneshot::Sender<Option<script_log::Page>>,
     },
     Command {
         command: commands::Command,

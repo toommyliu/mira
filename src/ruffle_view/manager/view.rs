@@ -45,10 +45,10 @@ use crate::{
     ruffle_view::{
         account_card::{About, Action, Card, Job, Line, Mood, Presence, Status, ago, card, status},
         client::{CloseSession, bar_title, drag_area, window_bar},
-        script_catalog,
         scripts::{fit_path_to, home_relative},
     },
     schedules, script_inputs,
+    tabs::script_catalog,
 };
 
 const CARD_GROUP: &str = "account-card";

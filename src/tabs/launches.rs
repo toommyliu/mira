@@ -7,52 +7,64 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{client::Attention, jobs::Queue, queue::EntryId};
+use super::{jobs::Queue, queue::EntryId};
 use crate::{accounts::AccountId, ids::TabId};
 
 const GAP: Duration = Duration::from_secs(1);
 const JITTER: Duration = Duration::from_millis(250);
 
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) enum Attention {
+    Front,
+    Background,
+}
+
+impl Attention {
+    pub(crate) fn selects_new_tab(self, open_tabs: usize) -> bool {
+        self == Attention::Front || open_tabs == 0
+    }
+}
+
 #[derive(Clone, Copy)]
-pub(super) enum Login {
+pub(crate) enum Login {
     Tab(TabId),
     Account,
 }
 
-pub(super) struct Launch {
-    pub(super) account: AccountId,
-    pub(super) asked: Queue,
+pub(crate) struct Launch {
+    pub(crate) account: AccountId,
+    pub(crate) pending_jobs: Queue,
     login: Option<Login>,
-    pub(super) attention: Attention,
+    pub(crate) attention: Attention,
 }
 
 impl Launch {
-    pub(super) fn target_tab(&self) -> Option<TabId> {
+    pub(crate) fn target_tab(&self) -> Option<TabId> {
         match self.login {
-            Some(Login::Tab(tab)) if !self.asked.has_account_request() => Some(tab),
+            Some(Login::Tab(tab)) if !self.pending_jobs.has_account_request() => Some(tab),
             _ => None,
         }
     }
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Pace(Rc<Cell<Option<Instant>>>);
+pub(crate) struct LoginPacer(Rc<Cell<Option<Instant>>>);
 
 #[derive(Default)]
-pub(super) struct Launches {
+pub(crate) struct Launches {
     waiting: VecDeque<Launch>,
-    next: Pace,
+    next: LoginPacer,
 }
 
 impl Launches {
-    pub(super) fn paced(next: Pace) -> Self {
+    pub(crate) fn paced(next: LoginPacer) -> Self {
         Self {
             waiting: VecDeque::new(),
             next,
         }
     }
 
-    pub(super) fn add(
+    pub(crate) fn add(
         &mut self,
         account: AccountId,
         login: Option<Login>,
@@ -65,7 +77,7 @@ impl Launches {
         let at = waiting.unwrap_or_else(|| {
             self.waiting.push_back(Launch {
                 account,
-                asked: Queue::default(),
+                pending_jobs: Queue::default(),
                 login,
                 attention,
             });
@@ -81,30 +93,30 @@ impl Launches {
         launch
     }
 
-    pub(super) fn withdraw(&mut self, account: &AccountId, id: EntryId, needs_login: bool) -> bool {
+    pub(crate) fn withdraw(&mut self, account: &AccountId, id: EntryId, needs_login: bool) -> bool {
         let Some(launch) = self.waiting_mut(account) else {
             return false;
         };
-        launch.asked.withdraw(id);
-        if launch.login.is_none() && !needs_login && launch.asked.next().is_none() {
+        launch.pending_jobs.withdraw(id);
+        if launch.login.is_none() && !needs_login && launch.pending_jobs.next().is_none() {
             self.remove(account);
         }
         true
     }
 
-    pub(super) fn unload(&mut self, account: &AccountId) -> Queue {
+    pub(crate) fn unload(&mut self, account: &AccountId) -> Queue {
         self.waiting_mut(account)
-            .map_or_else(Queue::default, |launch| mem::take(&mut launch.asked))
+            .map_or_else(Queue::default, |launch| mem::take(&mut launch.pending_jobs))
     }
 
-    pub(super) fn reload(&mut self, account: &AccountId, asked: Queue) -> bool {
+    pub(crate) fn reload(&mut self, account: &AccountId, pending_jobs: Queue) -> bool {
         let Some(launch) = self.waiting_mut(account) else {
             return false;
         };
-        if !asked.has_account_request() && !launch.asked.has_account_request() {
+        if !pending_jobs.has_account_request() && !launch.pending_jobs.has_account_request() {
             return false;
         }
-        launch.asked.take(asked);
+        launch.pending_jobs.take(pending_jobs);
         true
     }
 
@@ -114,20 +126,20 @@ impl Launches {
             .find(|launch| &launch.account == account)
     }
 
-    pub(super) fn remove(&mut self, account: &AccountId) -> bool {
+    pub(crate) fn remove(&mut self, account: &AccountId) -> bool {
         let before = self.waiting.len();
         self.waiting.retain(|launch| &launch.account != account);
         self.waiting.len() != before
     }
 
-    pub(super) fn waiting_scripts(&self) -> HashMap<&AccountId, Option<&Path>> {
+    pub(crate) fn waiting_scripts(&self) -> HashMap<&AccountId, Option<&Path>> {
         self.waiting
             .iter()
-            .map(|launch| (&launch.account, launch.asked.next()))
+            .map(|launch| (&launch.account, launch.pending_jobs.next()))
             .collect()
     }
 
-    pub(super) fn position(&self, account: &AccountId) -> Option<(usize, usize)> {
+    pub(crate) fn position(&self, account: &AccountId) -> Option<(usize, usize)> {
         let index = self
             .waiting
             .iter()
@@ -135,7 +147,7 @@ impl Launches {
         Some((index + 1, self.waiting.len()))
     }
 
-    pub(super) fn wait(&self, now: Instant) -> Option<Duration> {
+    pub(crate) fn wait(&self, now: Instant) -> Option<Duration> {
         if self.waiting.is_empty() {
             return None;
         }
@@ -147,7 +159,7 @@ impl Launches {
         )
     }
 
-    pub(super) fn take_due(&mut self, now: Instant, jitter: Duration) -> Option<Launch> {
+    pub(crate) fn take_due(&mut self, now: Instant, jitter: Duration) -> Option<Launch> {
         if self.next.0.get().is_some_and(|next| now < next) {
             return None;
         }
@@ -159,18 +171,18 @@ impl Launches {
 
 #[cfg(test)]
 impl Launches {
-    pub(super) fn skip_the_gap(&mut self) {
+    pub(crate) fn skip_the_gap(&mut self) {
         self.next.0.set(None);
     }
 }
 
-pub(super) fn jitter() -> Duration {
+pub(crate) fn jitter() -> Duration {
     crate::domain::auth::jitter_up_to(JITTER)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{super::jobs::Asked, *};
+    use super::{super::jobs::JobRequest, *};
     use crate::script_inputs::Values;
 
     fn id(name: &str) -> AccountId {
@@ -184,11 +196,11 @@ mod tests {
     }
 
     fn add<'a>(launches: &'a mut Launches, name: &str) -> &'a mut Queue {
-        &mut launches.add(id(name), None, Attention::Front).asked
+        &mut launches.add(id(name), None, Attention::Front).pending_jobs
     }
 
-    fn ask(launches: &mut Launches, name: &str, script: &str, replace: bool) {
-        add(launches, name).ask(Asked {
+    fn enqueue_request(launches: &mut Launches, name: &str, script: &str, replace: bool) {
+        add(launches, name).enqueue_request(JobRequest {
             claim: None,
             script: script.into(),
             values: Values::new(),
@@ -233,7 +245,7 @@ mod tests {
     #[test]
     fn queues_sharing_a_pace_take_turns() {
         let start = Instant::now();
-        let pace = Pace::default();
+        let pace = LoginPacer::default();
         let mut first = Launches::paced(pace.clone());
         let mut second = Launches::paced(pace);
         add(&mut first, "main");
@@ -287,9 +299,9 @@ mod tests {
     fn launching_a_waiting_account_again_keeps_its_place_and_scripts() {
         let mut launches = Launches::default();
         add(&mut launches, "main");
-        ask(&mut launches, "alt1", "daily.ts", false);
+        enqueue_request(&mut launches, "alt1", "daily.ts", false);
         add(&mut launches, "alt1");
-        ask(&mut launches, "main", "hunt.ts", true);
+        enqueue_request(&mut launches, "main", "hunt.ts", true);
         add(&mut launches, "main");
         assert_eq!(launches.position(&id("main")), Some((1, 2)));
         assert_eq!(launches.position(&id("alt1")), Some((2, 2)));
@@ -301,18 +313,18 @@ mod tests {
     #[test]
     fn a_waiting_account_runs_first_the_script_last_asked_to_replace() {
         let mut launches = Launches::default();
-        ask(&mut launches, "main", "a.ts", false);
-        ask(&mut launches, "main", "b.ts", false);
+        enqueue_request(&mut launches, "main", "a.ts", false);
+        enqueue_request(&mut launches, "main", "b.ts", false);
         assert_eq!(
             launches.waiting_scripts()[&id("main")],
             Some(Path::new("a.ts"))
         );
-        ask(&mut launches, "main", "b.ts", true);
+        enqueue_request(&mut launches, "main", "b.ts", true);
         assert_eq!(
             launches.waiting_scripts()[&id("main")],
             Some(Path::new("b.ts"))
         );
-        ask(&mut launches, "main", "a.ts", false);
+        enqueue_request(&mut launches, "main", "a.ts", false);
         assert_eq!(
             launches.waiting_scripts()[&id("main")],
             Some(Path::new("b.ts"))
@@ -328,7 +340,7 @@ mod tests {
         }
         launches.add(id("main"), Some(Login::Tab(tab)), Attention::Front);
         launches.add(id("alt1"), Some(Login::Account), Attention::Front);
-        ask(&mut launches, "alt2", "daily.ts", false);
+        enqueue_request(&mut launches, "alt2", "daily.ts", false);
 
         let start = Instant::now();
         let targets = [0, 1, 2].map(|step| {
