@@ -171,6 +171,35 @@ async fn existing_scripts_and_their_receipt_survive_repeated_installs(cx: &mut T
 }
 
 #[gpui::test]
+async fn install_completes_with_the_saved_inputs_attached_to_the_package(cx: &mut TestAppContext) {
+    use crate::script_inputs;
+
+    let fixture = Fixture::new();
+    fixture.scripts();
+    let packages = fixture.packages(cx);
+    let root = &fixture.root;
+    let legacy = root.join("inputs.json");
+    let entry = root.join("skua/Scripts/Example.cs");
+    cx.update(|cx| {
+        script_inputs::init(legacy.clone(), cx);
+        script_inputs::edit(&entry, cx, |i| i.create("Daily", Default::default()));
+    });
+    let install = packages.update(cx, |state, cx| state.install(skua::locator(), cx).1);
+    let installed = install.await.unwrap();
+    cx.read(|cx| {
+        let saved = script_inputs::inputs(&entry, cx).unwrap();
+        assert_eq!(saved.selected().unwrap().name, "Daily");
+    });
+    let renamed = root.join("skua/new-name");
+    fs::rename(installed.root, &renamed).unwrap();
+    cx.update(|cx| {
+        script_inputs::init(legacy, cx);
+        let saved = script_inputs::inputs(&renamed.join("Example.cs"), cx).unwrap();
+        assert_eq!(saved.selected().unwrap().name, "Daily");
+    });
+}
+
+#[gpui::test]
 async fn installation_preserves_unmanaged_scripts(cx: &mut TestAppContext) {
     let fixture = Fixture::new();
     let packages = fixture.packages(cx);

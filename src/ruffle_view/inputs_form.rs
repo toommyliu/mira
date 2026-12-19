@@ -210,6 +210,7 @@ pub(super) struct InputsForm {
     pub(super) state: FormState,
     saved: Option<Values>,
     touched: bool,
+    reload_requested: bool,
     presets: presets::State,
     _store: Option<Subscription>,
 }
@@ -351,6 +352,7 @@ impl InputsForm {
             state,
             saved: None,
             touched: false,
+            reload_requested: false,
             presets: presets::State::default(),
             _store: None,
         }
@@ -579,8 +581,12 @@ impl InputsForm {
     }
 
     pub(super) fn restore(&mut self, unfinished: Unfinished, cx: &mut Context<Self>) {
-        let recovered =
-            unfinished.saved.is_none() && self.saved.as_ref().is_some_and(Values::is_empty);
+        let recovered = unfinished.saved.is_none()
+            && self.saved.as_ref().is_some_and(Values::is_empty)
+            && self
+                .source
+                .script()
+                .is_some_and(|script| script_inputs::started_fresh(script, cx));
         if let FormState::Fields {
             definition,
             drafts,
@@ -601,6 +607,7 @@ impl InputsForm {
     }
 
     fn store(&mut self, cx: &mut Context<Self>) {
+        self.reload_requested = false;
         self.presets.undo = None;
         if !self.current() {
             return;
@@ -621,8 +628,13 @@ impl InputsForm {
         };
         cx.notify();
         let saved = saved_values(script, cx);
-        if saved == self.saved || !self.current() {
+        let reloaded = self.reload_requested && !script_inputs::unsaved(script, cx);
+        if (!reloaded && saved == self.saved) || !self.current() {
             return;
+        }
+        if reloaded {
+            self.reload_requested = false;
+            self.touched = false;
         }
         self.presets.undo = None;
         let unfinished = self.holds_edits() && self.edited().is_none();
@@ -643,14 +655,14 @@ impl InputsForm {
             return;
         };
         let own = values(definition, shown);
-        if !readable_before && saved.is_empty() {
+        if !readable_before && saved.is_empty() && script_inputs::started_fresh(script, cx) {
             if let Some(own) = own {
                 script_inputs::save(script, own, cx);
             }
             return;
         }
         let fresh = drafts(definition, &saved);
-        if own.as_ref() == Some(&saved) || fresh == *shown {
+        if (!reloaded && own.as_ref() == Some(&saved)) || fresh == *shown {
             return;
         }
         *shown = fresh;
@@ -668,10 +680,11 @@ impl InputsForm {
             FormState::Fields { drafts, .. } => drafts.iter().any(|draft| draft.stale.is_some()),
             FormState::Broken { .. } | FormState::Plain { .. } => false,
         };
-        let store = self
-            .source
-            .script()
-            .is_some_and(|s| script_inputs::unreadable(s, cx) || script_inputs::unsaved(s, cx));
+        let store = self.source.script().is_some_and(|s| {
+            script_inputs::unreadable(s, cx)
+                || script_inputs::unsaved(s, cx)
+                || script_inputs::conflict(s, cx).is_some()
+        });
         (store, stale)
     }
 }
@@ -704,17 +717,46 @@ fn show_drafts(
 
 pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert {
     let recovery = script_inputs::Recovery::shown(shown, cx);
-    Alert::new(
-        "inputs-unreadable",
-        Tone::Warning,
-        "Saved inputs couldn't be read",
-    )
-    .body("Start fresh to back up the file and use default values.")
-    .action(
-        Button::new("inputs-start-fresh", "Start fresh")
-            .size(Size::Small)
-            .on_click(move |_, _, cx| recovery.start_fresh(&entry, cx)),
-    )
+    use script_inputs::Problem;
+    use std::io::ErrorKind;
+    let (title, message, button) = match recovery.problem() {
+        Problem::Unsupported => {
+            return Alert::new("inputs-unreadable", Tone::Warning, "Newer input format")
+                .body("Update Mira to read these inputs.");
+        }
+        Problem::Io(error) | Problem::Adoption(_, error) => (
+            "Inputs unavailable",
+            match error.kind() {
+                ErrorKind::PermissionDenied => "Allow access to your Mira folder.".into(),
+                ErrorKind::StorageFull => "Free up disk space and try again.".into(),
+                ErrorKind::IsADirectory | ErrorKind::NotADirectory => {
+                    "Check the files in your Mira folder.".into()
+                }
+                _ => error.to_string(),
+            },
+            Button::new("inputs-retry", "Retry"),
+        ),
+        Problem::Record(path) => (
+            "Damaged migration record",
+            format!(
+                "Restore {} from backup.",
+                path.file_name().unwrap().display()
+            ),
+            Button::new("inputs-retry", "Retry"),
+        ),
+        Problem::Corrupt(_) => (
+            "Damaged inputs",
+            "Back up and reset.".into(),
+            Button::new("inputs-start-fresh", "Start fresh"),
+        ),
+    };
+    Alert::new("inputs-unreadable", Tone::Warning, title)
+        .body(message)
+        .action(
+            button
+                .size(Size::Small)
+                .on_click(move |_, _, cx| recovery.run(&entry, cx)),
+        )
 }
 
 pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Vec<AnyElement> {
@@ -745,6 +787,74 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
             && inputs.unreadable(cx)
         {
             unreadable_alert(file.entry.clone(), &file.selected, cx)
+        } else if let Some(script) = inputs.source.script()
+            && let Some(change) = script_inputs::disk_change(script, cx)
+        {
+            use script_inputs::DiskChange;
+            let (title, body) = match change {
+                DiskChange::Modified => (
+                    "Inputs changed on disk",
+                    "Reload discards unsaved inputs and preset changes.",
+                ),
+                DiskChange::Deleted => (
+                    "Saved inputs deleted",
+                    "Reload discards unsaved changes and restores defaults.",
+                ),
+                DiskChange::Damaged => (
+                    "Unsaved changes",
+                    "Repair the damaged inputs before reloading.",
+                ),
+                DiskChange::Newer => (
+                    "Unsaved changes",
+                    "Update Mira to read the newer input format.",
+                ),
+                DiskChange::Unavailable => (
+                    "Unsaved changes",
+                    "Couldn’t reload inputs. Check access to your Mira folder.",
+                ),
+            };
+            let this = this.clone();
+            Alert::new("inputs-unsaved", Tone::Warning, title)
+                .body(body)
+                .action(
+                    Button::new("inputs-reload", "Reload")
+                        .size(Size::Small)
+                        .on_click(move |_, _, cx| {
+                            let _ = this.update(cx, |form, cx| {
+                                if let Some(script) = form.source.script() {
+                                    form.reload_requested = true;
+                                    script_inputs::reload(script, cx);
+                                }
+                            });
+                        }),
+                )
+        } else if let Some(script) = inputs.source.script()
+            && !script_inputs::unsaved(script, cx)
+            && let Some(backup) = script_inputs::conflict(script, cx)
+        {
+            let backup = backup.to_owned();
+            let shown = backup.clone();
+            let script = script.to_owned();
+            Alert::new("inputs-conflict", Tone::Warning, "Some saved inputs differ")
+                .body("Review the other values in Finder.")
+                .action(
+                    h_flex()
+                        .gap(layout.space(1.0))
+                        .child(
+                            Button::new("show-backup", "Show backup")
+                                .size(Size::Small)
+                                .on_click(move |_, _, cx| cx.reveal_path(&backup)),
+                        )
+                        .child(
+                            Button::icon("dismiss-conflict", Icon::X, "Dismiss warning")
+                                .variant(Variant::Ghost)
+                                .size(Size::Small)
+                                .tooltip("Dismiss warning and keep the backup")
+                                .on_click(move |_, _, cx| {
+                                    script_inputs::dismiss_conflict(&script, &shown, cx)
+                                }),
+                        ),
+                )
         } else {
             Alert::new("inputs-unsaved", Tone::Warning, "Inputs couldn't be saved")
                 .body("They apply until Mira quits. Your next change tries saving them again.")

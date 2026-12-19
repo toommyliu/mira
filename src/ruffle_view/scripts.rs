@@ -6997,11 +6997,7 @@ Cells visited: Enter, r1, r2, r3, r4.";
         cx: &mut gpui::TestAppContext,
     ) {
         let (temp, path, scripts, cx) = skua_fixture(cx, "{");
-        assert!(
-            tree(cx)
-                .to_string()
-                .contains("Saved inputs couldn't be read")
-        );
+        assert!(tree(cx).to_string().contains("Damaged inputs"));
         scripts.read_with(cx, |scripts, cx| assert!(scripts.launch(cx).is_none()));
         tab_to(&scripts, "Start fresh", cx);
         press_enter(cx);
@@ -7020,10 +7016,11 @@ Cells visited: Enter, r1, r2, r3, r4.";
         let Some(temp) = fake_skua_runner() else {
             return;
         };
-        for (draft, newer, expected) in [
-            ("12", None, Some(12)),
-            ("-", None, None),
-            ("12", Some(7), Some(7)),
+        for (draft, repaired, newer, expected) in [
+            ("12", false, None, Some(12)),
+            ("-", false, None, None),
+            ("12", false, Some(7), Some(7)),
+            ("12", true, None, Some(1)),
         ] {
             let dir = temp.join(uuid::Uuid::new_v4().to_string());
             let path = dir.join("scripts/daily.cs");
@@ -7041,6 +7038,10 @@ Cells visited: Enter, r1, r2, r3, r4.";
             fs::write(&path, "// ScriptMain( edited").unwrap();
             cx.update(|window, _| window.activate_window());
             cx.run_until_parked();
+            if repaired {
+                // Another copy repaired the file while the options were detached.
+                fs::write(dir.join("inputs.json"), "{}").unwrap();
+            }
             tab_to(&scripts, "Start fresh", cx);
             press_enter(cx);
             if let Some(value) = newer {
@@ -7060,12 +7061,16 @@ Cells visited: Enter, r1, r2, r3, r4.";
                     .map(|(_, values)| values["Count"].clone());
                 assert_eq!(launched, expected.map(Into::into));
                 let saved = script_inputs::values(&path, cx).unwrap();
-                assert_eq!(saved.get("Count").cloned(), launched);
+                if repaired {
+                    assert!(saved.is_empty());
+                } else {
+                    assert_eq!(saved.get("Count").cloned(), launched);
+                }
             });
             let field = form_of(&scripts, &path, cx).read_with(cx, |form, _| form.text(0).unwrap());
             assert_eq!(
                 field.read_with(cx, |input, _| input.text().to_owned()),
-                newer.map_or_else(|| draft.to_owned(), |value| value.to_string())
+                expected.map_or_else(|| draft.to_owned(), |value| value.to_string())
             );
         }
     }
@@ -8220,7 +8225,8 @@ fi"#,
             .update(cx, |form, cx| form.set_draft(0, Draft::Toggle(false), cx));
         select(&hunt, cx);
 
-        cx.update(|_, cx| script_inputs::Recovery::shown(&hunt, cx).start_fresh(&hunt, cx));
+        cx.update(|_, cx| script_inputs::Recovery::shown(&hunt, cx).run(&hunt, cx));
+        cx.run_until_parked();
         let saved = |script: &Path, cx: &mut gpui::VisualTestContext| {
             cx.update(|_, cx| script_inputs::values(script, cx).unwrap())
         };
