@@ -22,7 +22,7 @@ use release::Update;
 pub(crate) use relocate::offer as offer_move;
 pub(crate) use view::{arrival, button, dot, footer};
 
-use crate::packages::github::{API, GitHub};
+use crate::packages::packages;
 
 actions!(mira, [CheckForUpdates]);
 
@@ -320,14 +320,6 @@ fn alert(
     alert.runModal() == NSAlertFirstButtonReturn
 }
 
-fn github(cx: &App) -> Result<GitHub> {
-    let token = crate::packages::packages(cx)
-        .read(cx)
-        .token()
-        .map(str::to_owned);
-    Ok(GitHub::at(API, token)?)
-}
-
 fn block_on<T>(work: impl Future<Output = Result<T>>) -> Result<T> {
     tokio::runtime::Builder::new_current_thread()
         .enable_all()
@@ -425,13 +417,7 @@ impl Updates {
             Some(Self::Available { .. }) => true,
             _ => return Task::ready(()),
         };
-        let github = match github(cx) {
-            Ok(github) => github,
-            Err(error) => {
-                cx.set_global(Self::Failed(message(&error)));
-                return Task::ready(());
-            }
-        };
+        let github = packages(cx).read(cx).github();
         let previous = cx.try_global::<Self>().cloned();
         if !offered {
             cx.set_global(Self::Checking);
@@ -440,7 +426,7 @@ impl Updates {
         let channel = crate::settings::update_channel(cx);
         let task = cx.background_spawn(async move {
             block_on(release::latest(
-                &github,
+                &github.client()?,
                 &CURRENT,
                 channel,
                 bundle::packaged().as_deref(),
@@ -491,7 +477,7 @@ impl Updates {
         };
         let update = update.clone();
         let generation = cx.default_global::<ChannelGeneration>().0;
-        let github = github(cx);
+        let github = packages(cx).read(cx).github();
         cx.set_global(Self::Downloading {
             update: update.clone(),
             progress: 0.0,
@@ -510,7 +496,7 @@ impl Updates {
                 let target = bundle::locate().map_err(|reason| {
                     anyhow::anyhow!(reason.unwrap_or_else(|| "Mira isn’t packaged".into()))
                 })?;
-                fetching.stage(&github?, &target, progress).await
+                fetching.stage(&github.client()?, &target, progress).await
             });
             (fetching, result)
         });
