@@ -140,7 +140,7 @@ function parseFallback(raw: string, location: string): Fallback {
 }
 
 function parseParameters(raw: string, location: string): Parameter[] {
-  return splitTopLevel(raw.replace(/\/\*[\s\S]*?\*\//g, "")).map((chunk): Parameter => {
+  return splitTopLevel(raw).map((chunk): Parameter => {
     if (chunk.startsWith("...")) return { kind: "rest", name: chunk.slice(3).trim() };
     const match = chunk.match(/^([A-Za-z_]\w*)\s*(?::\s*([^=]+?))?\s*(?:=\s*(.+))?$/);
     if (!match?.[1]) throw new Error(`Unable to parse parameter "${chunk}" in ${location}`);
@@ -152,13 +152,24 @@ function parseParameters(raw: string, location: string): Parameter[] {
 }
 
 function parseMethods({ path, text }: Source): Method[] {
-  const packageName = text.match(/package\s+([\w.]+)\s*\{/)?.[1] ?? "";
+  const source = text
+    .replace(/\r\n/g, "\n")
+    .replace(/"(?:\\.|[^"\\\n])*"|'(?:\\.|[^'\\\n])*'|\/\/[^\n]*|\/\*[\s\S]*?\*\//g, (token) =>
+      token.startsWith("/") ? token.replace(/[^\n]/g, " ") : token,
+    );
+  const signature =
+    /[ \t]*public\s+(static\s+)?function\s+([A-Za-z_]\w*)\s*\(((?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^"')])*)\)\s*(?::\s*([\w*]+))?/y;
+  const packageName = source.match(/package\s+([\w.]+)\s*\{/)?.[1] ?? "";
   const methods: Method[] = [];
   let pending: Metadata[] = [];
   let className: string | null = null;
   let namespace: string | null = null;
-  for (const [index, line] of text.split(/\r?\n/).entries()) {
-    const location = `${path}:${index + 1}`;
+  let lineNumber = 0;
+  for (const match of source.matchAll(/^.*$/gm)) {
+    lineNumber++;
+    if (match.index < signature.lastIndex) continue;
+    const line = match[0];
+    const location = `${path}:${lineNumber}`;
     const metadata = parseMetadata(line);
     if (metadata) {
       pending.push(metadata);
@@ -171,9 +182,8 @@ function parseMethods({ path, text }: Source): Method[] {
       pending = [];
       continue;
     }
-    const methodMatch = line.match(
-      /^\s*public\s+(static\s+)?function\s+([A-Za-z_]\w*)\s*\(([^)]*)\)\s*(?::\s*([\w*]+))?/,
-    );
+    signature.lastIndex = match.index;
+    const methodMatch = signature.exec(source);
     if (methodMatch?.[2]) {
       if (!className) throw new Error(`Found a method before its class in ${location}`);
       methods.push({
@@ -190,8 +200,7 @@ function parseMethods({ path, text }: Source): Method[] {
       pending = [];
       continue;
     }
-    const trimmed = line.trim();
-    if (trimmed && !trimmed.startsWith("//")) pending = [];
+    if (line.trim()) pending = [];
   }
   return methods;
 }
@@ -430,7 +439,7 @@ function renderRustExport(entry: Entry): string {
     ? [`let mut call_args = ${values};`, `call_args.extend(${restArgument.value});`]
     : [`let call_args = ${values};`];
   return [
-    `pub(crate) fn ${name}(${signature.join(", ")}) -> Result<${rustReturnType(entry.returnType)}, CallError> {`,
+    `pub(crate) fn ${name}(${signature.join(", ")}) -> Result<${rustReturnType(entry.returnType)}, BridgeError> {`,
     ...body,
     `let reply = loader.call(${JSON.stringify(entry.name)}, call_args)?;`,
     `Ok(decode(${JSON.stringify(entry.name)}, reply)?)`,
@@ -488,7 +497,7 @@ export function renderRust(bridge: Bridge): string {
   const modules = [...namespaces].map(([namespace, entries]) =>
     [
       `pub(crate) mod ${snakeCase(namespace, entries[0]?.location ?? namespace)} {`,
-      "use crate::bridge::{CallError, Loader, Value, decode};",
+      "use crate::bridge::{BridgeError, Loader, Value, decode};",
       "",
       entries.map(renderRustExport).join("\n\n"),
       "}",

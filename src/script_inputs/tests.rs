@@ -2,8 +2,8 @@ use serde_json::json;
 
 use super::*;
 
-fn open(path: &Path) -> Store {
-    Store::open(path.to_owned(), path.with_extension("d"))
+fn open(path: &Path) -> ScriptInputStore {
+    ScriptInputStore::open(path.to_owned(), path.with_extension("d"))
 }
 
 fn scratch() -> PathBuf {
@@ -246,6 +246,71 @@ fn package(root: &Path, repository: u64) -> packages::Installed {
     }
 }
 
+#[gpui::test]
+async fn install_completes_with_the_saved_inputs_attached_to_the_package(
+    cx: &mut gpui::TestAppContext,
+) {
+    let fixture = packages::SkuaFixture::new();
+    fixture.scripts();
+    fixture.init(PACKAGE_HOOKS, cx);
+    let packages = cx.read(packages::packages);
+    let root = &fixture.root;
+    let legacy = root.join("inputs.json");
+    let entry = root.join("skua/Scripts/Example.cs");
+    cx.update(|cx| {
+        init(legacy.clone(), cx);
+        edit(&entry, cx, |i| i.create("Daily", Default::default()));
+    });
+    let install = packages.update(cx, |state, cx| {
+        state
+            .install(packages::Locator::parse("auqw/Scripts").unwrap(), cx)
+            .1
+    });
+    let installed = install.await.unwrap();
+    cx.read(|cx| {
+        let saved = inputs(&entry, cx).unwrap();
+        assert_eq!(saved.selected().unwrap().name, "Daily");
+    });
+    let renamed = root.join("skua/new-name");
+    fs::rename(installed.root, &renamed).unwrap();
+    cx.update(|cx| {
+        init(legacy, cx);
+        let saved = inputs(&renamed.join("Example.cs"), cx).unwrap();
+        assert_eq!(saved.selected().unwrap().name, "Daily");
+    });
+}
+
+#[gpui::test]
+async fn uninstall_detaches_saved_inputs_from_a_loose_copy(cx: &mut gpui::TestAppContext) {
+    let fixture = packages::SkuaFixture::new();
+    fixture.init(PACKAGE_HOOKS, cx);
+    let library = fixture.root.join("library");
+    fs::create_dir(&library).unwrap();
+    std::os::unix::fs::symlink(&library, fixture.root.join("packages")).unwrap();
+    let root = fixture.root.join("packages/dailies");
+    package(&root, 7);
+    let script = root.join("hunt.ts");
+    cx.update(|cx| {
+        init(fixture.root.join("inputs.json"), cx);
+        edit(&script, cx, |i| i.create("Daily", Default::default()));
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        assert_eq!(
+            inputs(&script, cx).unwrap().selected().unwrap().name,
+            "Daily"
+        )
+    });
+    let state = cx.read(packages::packages);
+    state
+        .update(cx, |p, cx| p.uninstall(root.clone(), cx))
+        .await
+        .unwrap();
+    fs::create_dir(&root).unwrap();
+    fs::write(&script, "loose copy").unwrap();
+    cx.read(|cx| assert!(inputs(&script, cx).unwrap().presets.is_empty()));
+}
+
 fn legacy_count(legacy: &Path, script: &Path, count: u32) {
     data_file::write_json(
         legacy,
@@ -343,12 +408,13 @@ fn retry_reconciles_a_reverted_edit_at_the_new_package_path() {
     fs::rename(root, &renamed).unwrap();
     let new = renamed.join("hunt.ts");
     legacy_count(&legacy, &new, 8);
-    let failed = Store::open_with_progress(legacy.clone(), store.folder, |done, total| {
-        if done == total {
-            assert_eq!(File::read(&target).unwrap().inputs.current["count"], 8);
-            legacy_count(&legacy, &new, 7);
-        }
-    });
+    let failed =
+        ScriptInputStore::open_with_progress(legacy.clone(), store.folder, |done, total| {
+            if done == total {
+                assert_eq!(File::read(&target).unwrap().inputs.current["count"], 8);
+                legacy_count(&legacy, &new, 7);
+            }
+        });
     assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
     let retry = open(&legacy);
     assert_eq!(retry.inputs(&new).unwrap().current["count"], 7);
@@ -568,12 +634,13 @@ fn matching_package_fields_survive_separate_edits_after_adoption() {
         assert_eq!(adopted.conflicts.len(), 1);
 
         write(8, "x");
-        let first = Store::open_with_progress(legacy.clone(), loose.folder, |done, total| {
-            if interrupt && done == total {
-                assert_eq!(File::read(&file).unwrap().inputs.current["count"], 8);
-                write(8, "y");
-            }
-        });
+        let first =
+            ScriptInputStore::open_with_progress(legacy.clone(), loose.folder, |done, total| {
+                if interrupt && done == total {
+                    assert_eq!(File::read(&file).unwrap().inputs.current["count"], 8);
+                    write(8, "y");
+                }
+            });
         assert_eq!(first.open_error().is_some(), interrupt);
         if !interrupt {
             write(8, "y");
@@ -694,14 +761,15 @@ fn package_baseline_survives_retiring_multiple_adopted_paths() {
     let file = store.folder.join(&store.key(&a).unwrap().filename);
     old.insert(&b, json!({"count":8}));
     data_file::write_json(&legacy, &old).unwrap();
-    let failed = Store::open_with_progress(legacy.clone(), store.folder, |done, total| {
-        if done == total {
-            assert_eq!(File::read(&file).unwrap().inputs.current["count"], 8);
-            fs::remove_dir_all(a.parent().unwrap()).unwrap();
-            fs::rename(b.parent().unwrap(), c.parent().unwrap()).unwrap();
-            legacy_count(&legacy, &c, 7);
-        }
-    });
+    let failed =
+        ScriptInputStore::open_with_progress(legacy.clone(), store.folder, |done, total| {
+            if done == total {
+                assert_eq!(File::read(&file).unwrap().inputs.current["count"], 8);
+                fs::remove_dir_all(a.parent().unwrap()).unwrap();
+                fs::rename(b.parent().unwrap(), c.parent().unwrap()).unwrap();
+                legacy_count(&legacy, &c, 7);
+            }
+        });
     assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
     let retry = open(&legacy);
     assert_eq!(retry.inputs(&c).unwrap().current["count"], 7);
@@ -1155,14 +1223,15 @@ fn interrupted_import_retries_and_two_copies_only_publish_once() {
     ]);
     data_file::write_json(&legacy, &old).unwrap();
     let mut events = Vec::new();
-    let failed = Store::open_with_progress(legacy.clone(), folder.clone(), |done, total| {
-        events.push((done, total));
-        if done == 1 {
-            let mut permissions = fs::metadata(&folder).unwrap().permissions();
-            permissions.set_readonly(true);
-            fs::set_permissions(&folder, permissions).unwrap();
-        }
-    });
+    let failed =
+        ScriptInputStore::open_with_progress(legacy.clone(), folder.clone(), |done, total| {
+            events.push((done, total));
+            if done == 1 {
+                let mut permissions = fs::metadata(&folder).unwrap().permissions();
+                permissions.set_readonly(true);
+                fs::set_permissions(&folder, permissions).unwrap();
+            }
+        });
     assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
     assert_eq!(failed.saved(&first), Supplied::StoreUnreadable);
     assert_eq!(events, [(0, 2), (1, 2)]);
@@ -1172,9 +1241,10 @@ fn interrupted_import_retries_and_two_copies_only_publish_once() {
     let launch = || {
         let mut events = Vec::new();
         ready.wait();
-        let store = Store::open_with_progress(legacy.clone(), folder.clone(), |done, total| {
-            events.push((done, total))
-        });
+        let store =
+            ScriptInputStore::open_with_progress(legacy.clone(), folder.clone(), |done, total| {
+                events.push((done, total))
+            });
         assert_eq!(store.inputs(&first).unwrap().current, old[&first]);
         assert_eq!(store.inputs(&last).unwrap().current, old[&last]);
         events
@@ -1229,11 +1299,15 @@ fn a_legacy_edit_during_publication_is_seen_on_retry() {
         .unwrap()
     };
     write(3);
-    let store = Store::open_with_progress(legacy.clone(), legacy.with_extension("d"), |done, _| {
-        if done == 1 {
-            write(7);
-        }
-    });
+    let store = ScriptInputStore::open_with_progress(
+        legacy.clone(),
+        legacy.with_extension("d"),
+        |done, _| {
+            if done == 1 {
+                write(7);
+            }
+        },
+    );
     assert!(matches!(store.open_error(), Some(Problem::Io(_))));
     let retry = open(&legacy);
     let file = &retry.key(&script).unwrap().filename;
@@ -1350,17 +1424,17 @@ fn retry_waits_for_package_changes_before_resuming_launches(cx: &mut gpui::TestA
     fs::write(&legacy, "{").unwrap();
     cx.update(|cx| {
         init(legacy.clone(), cx);
-        Store::begin_retry(cx).unwrap();
+        ScriptInputStore::begin_retry(cx).unwrap();
         legacy_count(&legacy, &script, 7);
         let stale = open(&legacy);
         let package = package(&root, 7);
         installed(&package, root.clone(), cx).detach();
-        Store::finish_retry(stale, cx);
+        ScriptInputStore::finish_retry(stale, cx);
         assert!(for_launch(&script, cx).is_none());
     });
     cx.run_until_parked();
     cx.read(|cx| {
-        let store = cx.global::<Store>();
+        let store = cx.global::<ScriptInputStore>();
         assert!(matches!(
             store.key(&script).unwrap().script,
             Identity::Package { .. }
@@ -1485,12 +1559,16 @@ fn retry_distinguishes_unpublished_fields_from_local_deletions() {
             };
             write("x");
             let block = (!published).then(|| data_file::block_replacement(&target));
-            let failed = Store::open_with_progress(legacy.clone(), store.folder, |done, total| {
-                if published && done == total {
-                    assert_eq!(File::read(&target).unwrap().inputs.current["mode"], "x");
-                    fs::write(&legacy, "{}").unwrap();
-                }
-            });
+            let failed = ScriptInputStore::open_with_progress(
+                legacy.clone(),
+                store.folder,
+                |done, total| {
+                    if published && done == total {
+                        assert_eq!(File::read(&target).unwrap().inputs.current["mode"], "x");
+                        fs::write(&legacy, "{}").unwrap();
+                    }
+                },
+            );
             assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
             drop(block);
             if published {
@@ -1532,24 +1610,25 @@ fn pending_import_follows_a_package_renamed_before_retry() {
     write(&script, 8);
     let renamed = root.with_file_name("a");
     let new = renamed.join("hunt.ts");
-    let failed = Store::open_with_progress(legacy.clone(), store.folder, |done, total| {
-        if done == total {
-            let mut published = File::read(&target).unwrap();
-            assert_eq!(published.inputs.current["count"], 8);
-            published.inputs.current.insert("edited".into(), json!(9));
-            data_file::write_json(&target, &published).unwrap();
-            fs::rename(&root, &renamed).unwrap();
-            package(&root, 8);
-            data_file::write_json(
-                &legacy,
-                &BTreeMap::from([
-                    (&script, json!({"count":8, "edited":8})),
-                    (&new, json!({"count":7, "edited":7})),
-                ]),
-            )
-            .unwrap();
-        }
-    });
+    let failed =
+        ScriptInputStore::open_with_progress(legacy.clone(), store.folder, |done, total| {
+            if done == total {
+                let mut published = File::read(&target).unwrap();
+                assert_eq!(published.inputs.current["count"], 8);
+                published.inputs.current.insert("edited".into(), json!(9));
+                data_file::write_json(&target, &published).unwrap();
+                fs::rename(&root, &renamed).unwrap();
+                package(&root, 8);
+                data_file::write_json(
+                    &legacy,
+                    &BTreeMap::from([
+                        (&script, json!({"count":8, "edited":8})),
+                        (&new, json!({"count":7, "edited":7})),
+                    ]),
+                )
+                .unwrap();
+            }
+        });
     assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
     for _ in 0..2 {
         let retry = open(&legacy);
@@ -1691,14 +1770,15 @@ fn retry_keeps_a_restored_pre_import_value() {
         let original = fs::read(&target).unwrap();
         legacy_count(&legacy, &script, 8);
         let mut blocked = None;
-        let failed = Store::open_with_progress(legacy.clone(), store.folder, |done, total| {
-            if done == total {
-                assert_eq!(File::read(&target).unwrap().inputs.current["count"], 8);
-                blocked = Some(data_file::block_replacement(
-                    legacy.with_extension("migration.json"),
-                ));
-            }
-        });
+        let failed =
+            ScriptInputStore::open_with_progress(legacy.clone(), store.folder, |done, total| {
+                if done == total {
+                    assert_eq!(File::read(&target).unwrap().inputs.current["count"], 8);
+                    blocked = Some(data_file::block_replacement(
+                        legacy.with_extension("migration.json"),
+                    ));
+                }
+            });
         assert!(failed.open_error().is_some());
         drop(blocked);
         data_file::write(&target, &original).unwrap();

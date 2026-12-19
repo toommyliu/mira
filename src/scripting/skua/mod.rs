@@ -1,5 +1,4 @@
 mod compile;
-mod dotnet;
 mod worker;
 
 use std::{
@@ -15,27 +14,26 @@ use serde_json::{Map, Value as Json, json};
 
 use compile::{Compiled, compile};
 pub(crate) use compile::{Described, Discovery, Halt, SourceScan, Sources, describe, locate};
-pub(crate) use dotnet::{RuntimeState, prefetch_runtime, retry_runtime, runtime_progress};
 pub(crate) use worker::Inbound;
 pub(super) use worker::Startup;
 use worker::{Ended, Worker};
 
 use super::{
-    calls::{self, Call, CallId, Replier, Reply, ToPlayer},
+    OperationError,
+    calls::{self, Call, CallId, CallResult, Replier, ToPlayer},
     dialog::{self, Dialog, ToDialogs},
     feeds::{Feed, FeedId, Feeds},
-    inputs::{self, Supplied, Values},
     limits::Clock,
-    runtime::{Command, Launch, Level, Link, Log, Outcome, finalize},
+    runtime::{Command, Launch, Level, Log, Outcome, RunChannels, finalize},
 };
-use crate::bridge::{
-    self, CallError, EXPORTS, Event as LoaderEvent, Loader, UnboundedSubscription,
+use crate::bridge::{self, EXPORTS, Event as LoaderEvent, Loader, UnboundedSubscription};
+use crate::packages::{
+    SkuaScripts,
+    dotnet::{self, DotnetError, DotnetProgress, HOST, REPAIR},
 };
-use crate::packages::SkuaScripts;
+use crate::script_inputs::{self, Supplied, Values};
 
 const STOP_GRACE: Duration = Duration::from_secs(10);
-const REPAIR: &str = "Reinstall Mira. If you built Mira from source, run scripts/build-skua.";
-const HOST: &str = "Mira.Skua.dll";
 const REQUIRED: &[&str] = &[
     HOST,
     "Mira.Skua.Api.dll",
@@ -46,8 +44,7 @@ const REQUIRED: &[&str] = &[
 const CALLABLE: [&str; 2] = ["skua.", "flash."];
 
 struct Setup {
-    bundle: PathBuf,
-    runtime: Arc<dotnet::Runtime>,
+    runtime: Arc<DotnetProgress>,
     home: PathBuf,
     packages: PathBuf,
     cache: PathBuf,
@@ -55,43 +52,23 @@ struct Setup {
 
 static SETUP: OnceLock<Setup> = OnceLock::new();
 
-pub(crate) fn init(
-    resources: Option<PathBuf>,
-    home: PathBuf,
-    packages: PathBuf,
-    cache: PathBuf,
-    runtimes: PathBuf,
-    github: crate::packages::github::Account,
-) {
-    let Some(resources) = resources else { return };
+pub(crate) fn init(runtime: Arc<DotnetProgress>, home: PathBuf, packages: PathBuf, cache: PathBuf) {
     let _ = SETUP.set(Setup {
-        bundle: resources.join("skua"),
-        runtime: dotnet::Runtime::new(runtimes, github),
+        runtime,
         home,
         packages,
         cache,
     });
 }
 
-pub(crate) async fn install_runtime() -> Result<(), String> {
-    if let Some(setup) = SETUP.get()
-        && setup.bundle.join(HOST).is_file()
-    {
-        setup.runtime.ensure(true).await?;
+impl From<DotnetError> for Halt {
+    fn from(error: DotnetError) -> Self {
+        match error {
+            DotnetError::Stopped => Self::Stopped,
+            DotnetError::Setup(message) => Self::Runtime(RuntimeFailure::Setup(message)),
+            DotnetError::Runner(message) => Self::Runtime(RuntimeFailure::Runner(message)),
+        }
     }
-    Ok(())
-}
-
-pub(crate) fn update_runtime() {
-    if let Some(setup) = SETUP.get()
-        && setup.bundle.join(HOST).is_file()
-    {
-        setup.runtime.startup(&setup.home);
-    }
-}
-
-pub(crate) fn is_entry(path: &Path) -> bool {
-    path.extension().is_some_and(|extension| extension == "cs")
 }
 
 fn setup() -> Result<&'static Setup, Halt> {
@@ -190,14 +167,14 @@ pub(crate) enum Request {
     },
 }
 
-fn asked(mut request: Json) -> Result<calls::Request, serde_json::Error> {
+fn asked(mut request: Json) -> Result<calls::ScriptRequest, serde_json::Error> {
     if request.get("domain").and_then(Json::as_str) != Some("skua") {
         return serde_json::from_value(request);
     }
     if let Some(fields) = request.as_object_mut() {
         fields.remove("domain");
     }
-    serde_json::from_value(request).map(calls::Request::Skua)
+    serde_json::from_value(request).map(calls::ScriptRequest::Skua)
 }
 
 pub(super) fn serve(
@@ -206,7 +183,7 @@ pub(super) fn serve(
     subscribe: impl FnOnce(Box<dyn Fn(&LoaderEvent) -> bool>) -> UnboundedSubscription,
     feeds: &Feeds,
     request: Request,
-) -> Reply {
+) -> CallResult {
     match request {
         Request::Call { function, args } => {
             let callback = EXPORTS
@@ -214,7 +191,7 @@ pub(super) fn serve(
                 .copied()
                 .find(|name| *name == function)
                 .filter(|name| CALLABLE.iter().any(|prefix| name.starts_with(prefix)))
-                .ok_or(CallError::NotExposed(function))?;
+                .ok_or(OperationError::NotExposed(function))?;
             let value = loader.call(callback, args.into_iter().map(bridge::from_json).collect())?;
             Ok(bridge::to_json(value))
         }
@@ -260,7 +237,7 @@ pub(super) fn execute(
     clock: &Arc<Clock>,
     commands: &mpsc::Receiver<Command>,
     log: Log,
-    link: Link,
+    channels: RunChannels,
     has_inputs: tokio::sync::oneshot::Sender<bool>,
     startup: &Startup,
 ) -> Outcome {
@@ -270,13 +247,15 @@ pub(super) fn execute(
     );
     let preparing = SETUP.get().is_some_and(|setup| !setup.runtime.ready());
     if preparing {
-        link.activity.send_replace(Some("Setting up .NET…".into()));
+        channels
+            .activity
+            .send_replace(Some("Setting up .NET…".into()));
     }
     let result = compile(&launch.entry, Discovery::Explicit, &|| {
         clock.stop_requested()
     });
     if preparing {
-        link.activity.send_replace(None);
+        channels.activity.send_replace(None);
     }
     let (runner, compiled, files) = match result {
         Ok(compiled) => compiled,
@@ -301,14 +280,14 @@ pub(super) fn execute(
         Ok(options) => options,
         Err(message) => return failed(message),
     };
-    let worker = match worker::attach(runner, link.run, &link.commands, clock, startup) {
+    let worker = match worker::attach(runner, channels.run, &channels.commands, clock, startup) {
         Ok(worker) => worker,
         Err(error) => return error.into_message().map_or(Outcome::Stopped, failed),
     };
     Session {
         files: Some(files),
         worker,
-        link,
+        channels,
         log,
         grace: STOP_GRACE,
     }
@@ -318,14 +297,14 @@ pub(super) fn execute(
 fn options(display: &str, compiled: &Compiled, supplied: &Supplied) -> Result<Values, String> {
     match (&compiled.unread, supplied) {
         (Some(_), Supplied::Values(values)) => Ok(values.clone()),
-        _ => inputs::resolve(display, &compiled.definition, supplied),
+        _ => script_inputs::resolve(display, &compiled.definition, supplied),
     }
 }
 
 struct Session {
     files: Option<Arc<SkuaScripts>>,
     worker: Arc<Worker>,
-    link: Link,
+    channels: RunChannels,
     log: Log,
     grace: Duration,
 }
@@ -342,7 +321,7 @@ impl Session {
     fn abandon(&mut self, since: Instant) {
         if let Some(files) = self.files.take() {
             self.worker
-                .abandon(self.link.run, since + self.grace, files);
+                .abandon(self.channels.run, since + self.grace, files);
         }
     }
 
@@ -354,7 +333,7 @@ impl Session {
         clock: &Clock,
         commands: &mpsc::Receiver<Command>,
     ) -> Outcome {
-        let run = self.link.run;
+        let run = self.channels.run;
         if clock.stop_requested() {
             self.worker.leave(run);
             return Outcome::Stopped;
@@ -418,14 +397,14 @@ impl Session {
     }
 
     fn handle(&self, frame: Inbound) -> Option<Outcome> {
-        let run = self.link.run;
+        let run = self.channels.run;
         match frame {
             Inbound::Call { id, request, .. } => match asked(request) {
-                Ok(request) => (self.link.player)(ToPlayer::Call(Call {
+                Ok(request) => (self.channels.player)(ToPlayer::Call(Call {
                     run,
                     id: CallId(id),
                     request,
-                    reply: Replier::new(CallId(id), self.link.commands.clone()),
+                    reply: Replier::new(CallId(id), self.channels.commands.clone()),
                 })),
                 Err(error) => self.refuse(id, &format!("Mira can't serve that request: {error}")),
             },
@@ -444,18 +423,18 @@ impl Session {
                     }
                 }
                 let id = CallId(id);
-                (self.link.dialogs)(ToDialogs::Open(Dialog::new(
+                (self.channels.dialogs)(ToDialogs::Open(Dialog::new(
                     id,
                     request,
-                    Replier::new(id, self.link.commands.clone()),
+                    Replier::new(id, self.channels.commands.clone()),
                 )));
             }
             Inbound::Cancel { id, .. } => {
-                (self.link.player)(ToPlayer::Cancel {
+                (self.channels.player)(ToPlayer::Cancel {
                     run,
                     id: CallId(id),
                 });
-                (self.link.dialogs)(ToDialogs::Close(CallId(id)));
+                (self.channels.dialogs)(ToDialogs::Close(CallId(id)));
             }
             Inbound::Log { level, text, .. } => {
                 let message = text
@@ -477,8 +456,8 @@ impl Session {
         None
     }
 
-    fn reply(&self, id: CallId, reply: Reply) {
-        let run = self.link.run.0;
+    fn reply(&self, id: CallId, reply: CallResult) {
+        let run = self.channels.run.0;
         let sent = self.worker.send(&match reply {
             Ok(value) => json!({ "type": "reply", "run": run, "id": id.0, "ok": value }),
             Err(error) => {
@@ -493,7 +472,7 @@ impl Session {
     fn refuse(&self, id: u64, message: &str) {
         let _ = self.worker.send(&json!({
             "type": "reply",
-            "run": self.link.run.0,
+            "run": self.channels.run.0,
             "id": id,
             "error": message,
         }));

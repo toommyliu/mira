@@ -1,5 +1,6 @@
 use super::*;
 use crate::{accounts::Accounts, ruffle_view::script_form::shown, script_inputs::MAX_PRESET_NAME};
+use gpui::Task;
 use mira_ui::{
     ActiveTheme as _,
     primitives::{Dialog, DropdownMenu, MenuItem, icon, small_icon},
@@ -504,6 +505,7 @@ pub(in crate::ruffle_view) fn control(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[gpui::test]
     fn switching_and_undo_restore_the_selection_and_unfinished_draft(
@@ -514,11 +516,12 @@ mod tests {
         let (form, daily, stack) = cx.update(|cx| {
             mira_ui::init(cx);
             script_inputs::init(folder.join("script-inputs.json"), cx);
-            let read =
-                Ok(
-                    scripting::extract("farm.ts", &path, include_str!("../../../examples/farm.ts"))
-                        .unwrap(),
-                );
+            let read = Ok(script_inputs::extract(
+                "farm.ts",
+                &path,
+                include_str!("../../../examples/farm.ts"),
+            )
+            .unwrap());
             let form = cx.new(|cx| InputsForm::saved(ScriptFile::new(&path, None), read, None, cx));
             let mut values = form.read(cx).edited().unwrap();
             script_inputs::edit(&path, cx, |i| {

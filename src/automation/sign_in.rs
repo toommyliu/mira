@@ -234,7 +234,7 @@ mod tests {
     use super::*;
     use crate::{
         automation::auto_relogin::tests::World,
-        bridge::{CallError, Value},
+        bridge::{BridgeError, Value},
         domain::testing::FakeLoader,
     };
 
@@ -560,7 +560,7 @@ mod tests {
                 asked += 1;
                 Ok(Value::Bool(asked < 1000))
             }
-            callback => Err(CallError::Threw {
+            callback => Err(BridgeError::Threw {
                 callback,
                 message: "the game isn't ready".into(),
             }),

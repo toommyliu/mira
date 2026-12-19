@@ -11,13 +11,13 @@ use mira_ui::{
     primitives::{Button, Dialog, button::Variant},
 };
 
-use super::{
-    inputs_form::{self, InputsForm, Read, Submitted, reveal_item},
-    script_names,
-};
+use super::inputs_form::{self, InputsForm, Submitted, reveal_item};
 use crate::{
-    script_inputs,
-    scripting::{Declared, Supplied, Values},
+    script_inputs::{self, Declared, Supplied, Values},
+    tabs::{
+        inspector::{self, InputRead},
+        script_catalog,
+    },
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,7 +33,7 @@ pub(super) enum Preflight {
     Ask,
 }
 
-pub(super) fn preflight(read: &Read, saved: &Supplied) -> Preflight {
+pub(super) fn preflight(read: &InputRead, saved: &Supplied) -> Preflight {
     let Ok(Declared {
         inputs: Ok(Some(definition)),
         ..
@@ -71,7 +71,7 @@ pub(super) struct InputsDialog {
 impl InputsDialog {
     pub(super) fn new(
         script: PathBuf,
-        (read, unread): inputs_form::Inspected,
+        (read, unread): inspector::Inspected,
         purpose: Purpose,
         running: bool,
         cx: &mut Context<Self>,
@@ -161,7 +161,7 @@ impl InputsDialog {
 
     fn field_row(&self, field: usize, cx: &gpui::App) -> usize {
         let recovery = cx
-            .global::<script_inputs::Store>()
+            .global::<script_inputs::ScriptInputStore>()
             .recovery_path()
             .is_some();
         usize::from(recovery) + self.form.read(cx).item_of(field, cx)
@@ -221,7 +221,7 @@ impl Render for InputsDialog {
             .size_0()
         });
         let errors = self.form.read(cx).errored(cx).len();
-        let title: SharedString = script_names::name(&self.script, cx);
+        let title: SharedString = script_catalog::name(&self.script, cx);
         let start = self.purpose == Purpose::Start;
         let blocked = start && script_inputs::unreadable(&self.script, cx);
         let steps = (errors > 0).then(|| {
@@ -294,7 +294,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::{ruffle_view::account::file_name, scripting};
+    use crate::scripting::{self, catalog::file_name};
 
     const HUNT: &str = r#"export const inputs = {
         kills: { type: "number", label: "Kills", integer: true, min: 1, default: 5 },
@@ -335,9 +335,9 @@ mod tests {
         folder
     }
 
-    fn read(script: &Path) -> Read {
+    fn read(script: &Path) -> InputRead {
         let text = fs::read_to_string(script).unwrap();
-        Ok(scripting::extract(&file_name(script), script, &text).unwrap())
+        Ok(script_inputs::extract(&file_name(script), script, &text).unwrap())
     }
 
     fn values(value: serde_json::Value) -> Values {
@@ -451,7 +451,7 @@ mod tests {
             preflight(&read(&script), &Supplied::StoreUnreadable),
             Preflight::Start
         );
-        let broken: Read = Err(inputs_form::InputError::Script(
+        let broken: InputRead = Err(inspector::InputError::Script(
             "This script has a syntax error",
             "hunt.ts:1:1".into(),
         ));
@@ -892,7 +892,7 @@ mod tests {
     }
 
     fn shown(
-        inspected: inputs_form::Inspected,
+        inspected: inspector::Inspected,
         script: PathBuf,
         purpose: Purpose,
         running: bool,
@@ -932,7 +932,10 @@ mod tests {
                     };
                     write(7);
                     let inputs = legacy.with_extension("d");
-                    drop(script_inputs::Store::open(legacy.clone(), inputs.clone()));
+                    drop(script_inputs::ScriptInputStore::open(
+                        legacy.clone(),
+                        inputs.clone(),
+                    ));
                     fs::remove_dir_all(inputs).unwrap();
                     write(9);
                 }
@@ -965,7 +968,7 @@ mod tests {
             json!({(script.display().to_string()): {"monster": "Slime"}}).to_string(),
         )
         .unwrap();
-        drop(script_inputs::Store::open(
+        drop(script_inputs::ScriptInputStore::open(
             legacy.to_owned(),
             legacy.with_extension("d"),
         ));
@@ -1080,7 +1083,7 @@ mod tests {
         ] {
             mira_ui::snapshot(name, gpui::size(px(920.0), px(566.0)), |window, cx| {
                 script_inputs::init(folder.join("inputs.json"), cx);
-                let inspected = inputs_form::skua_read(Ok(options.clone()));
+                let inspected = inspector::skua_read(Ok(options.clone()));
                 cx.new(|cx| {
                     shown(
                         inspected,

@@ -6,11 +6,12 @@ use super::{
     auras::{self, Aura},
     combat::Skill,
     counter_attack::CounterAttacks,
-    events::{GameEvent, Kind, Myself},
+    events::{GameEvent, GameEventKind, LoaderIdentity},
     inventory::{Row, row},
     profiles::{Amount, Condition, Holder, Library, Measure, OnCooldown, Profile, Who},
+    world::MonMapId,
 };
-use crate::bridge::{self, CallError, Event, Loader, Subscription, Value};
+use crate::bridge::{self, BridgeError, Event, Loader, Subscription, Value};
 
 const SLOTS: usize = 6;
 const TRIGGER_WINDOW: Duration = Duration::from_secs(3);
@@ -399,15 +400,15 @@ impl Fighter {
         &mut self,
         loader: &impl Loader,
         cell: &str,
-        id: f64,
+        id: MonMapId,
         first_attack: bool,
         counters: &CounterAttacks,
-    ) -> Result<bool, CallError> {
+    ) -> Result<bool, BridgeError> {
         let needs = &self.rotation.needs;
         let value = bridge::combat::engage_monster(
             loader,
             cell,
-            id,
+            f64::from(id.0),
             first_attack,
             needs.player_auras || counters.enabled(),
             needs.target_auras,
@@ -430,7 +431,7 @@ impl Fighter {
         &mut self,
         loader: &impl Loader,
         player_auras: Option<Vec<Aura>>,
-    ) -> Result<(), CallError> {
+    ) -> Result<(), BridgeError> {
         let needs = &self.rotation.needs;
         let value = bridge::combat::get_snapshot(
             loader,
@@ -447,7 +448,7 @@ impl Fighter {
         Ok(())
     }
 
-    fn cast(&mut self, loader: &impl Loader, snapshot: &Snapshot) -> Result<(), CallError> {
+    fn cast(&mut self, loader: &impl Loader, snapshot: &Snapshot) -> Result<(), BridgeError> {
         let now = Instant::now();
         let Some(cast) = self.rotation.decide(snapshot, now) else {
             return Ok(());
@@ -480,7 +481,7 @@ impl Fighter {
 
 fn heard(event: &Event, loader: &impl Loader) -> Vec<String> {
     let mut read = Vec::new();
-    Kind::Message.read(event, &Myself(loader), &mut read);
+    GameEventKind::Message.read(event, &LoaderIdentity(loader), &mut read);
     read.into_iter()
         .filter_map(|event| match event {
             GameEvent::Message { text, .. } => Some(text),
@@ -490,7 +491,7 @@ fn heard(event: &Event, loader: &impl Loader) -> Vec<String> {
 }
 
 pub(crate) fn wants(event: &Event) -> bool {
-    Kind::Message.wants(event)
+    GameEventKind::Message.wants(event)
 }
 
 #[cfg(test)]

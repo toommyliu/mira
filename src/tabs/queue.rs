@@ -4,41 +4,41 @@ use std::{
     time::Duration,
 };
 
-use super::ScriptPhase;
-use crate::scripting::{Outcome, Values};
+use super::jobs::ScriptPhase;
+use crate::{script_inputs::Values, scripting::Outcome};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(super) struct EntryId(u64);
+pub(crate) struct EntryId(u64);
 
 impl EntryId {
-    pub(super) fn next() -> Self {
+    pub(crate) fn next() -> Self {
         static IDS: AtomicU64 = AtomicU64::new(0);
         Self(IDS.fetch_add(1, Ordering::Relaxed))
     }
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) struct Entry {
-    pub(super) id: EntryId,
-    pub(super) script: PathBuf,
-    pub(super) values: Option<Values>,
-    pub(super) state: State,
-    pub(super) frozen: bool,
+pub(crate) struct Entry {
+    pub(crate) id: EntryId,
+    pub(crate) script: PathBuf,
+    pub(crate) values: Option<Values>,
+    pub(crate) state: State,
+    pub(crate) frozen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(super) enum State {
+pub(crate) enum State {
     Waiting,
     Underway(ScriptPhase),
     Ended { outcome: Outcome, took: Duration },
 }
 
 impl Entry {
-    pub(super) fn waiting(&self) -> bool {
+    pub(crate) fn waiting(&self) -> bool {
         matches!(self.state, State::Waiting)
     }
 
-    pub(super) fn underway(&self) -> bool {
+    pub(crate) fn underway(&self) -> bool {
         matches!(self.state, State::Underway(_))
     }
 }

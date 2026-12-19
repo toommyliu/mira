@@ -15,29 +15,26 @@ use objc2::MainThreadMarker;
 use objc2_app_kit::{NSAlert, NSAlertFirstButtonReturn, NSAlertStyle, NSView};
 use objc2_foundation::{NSString, ns_string};
 use semver::Version;
-use serde::{Deserialize, Serialize};
 
 use bundle::Staged;
 use release::Update;
 pub(crate) use relocate::offer as offer_move;
 pub(crate) use view::{arrival, button, dot, footer};
 
-use crate::packages::packages;
+use crate::{packages::packages, settings::Channel};
 
 actions!(mira, [CheckForUpdates]);
 
-pub(crate) const EVERY: Duration = Duration::from_secs(4 * 60 * 60);
+const EVERY: Duration = Duration::from_secs(4 * 60 * 60);
 const SPIN: Duration = Duration::from_secs(1);
 const COOLDOWN: Duration = Duration::from_secs(30);
 static CURRENT: LazyLock<Version> =
     LazyLock::new(|| Version::parse(env!("CARGO_PKG_VERSION")).expect("Cargo package version"));
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub(crate) enum Channel {
-    #[default]
-    Stable,
-    Nightly,
+pub(crate) fn channel(cx: &App) -> Channel {
+    crate::settings::get(cx)
+        .update_channel
+        .unwrap_or_else(Channel::running)
 }
 
 impl Channel {
@@ -205,12 +202,24 @@ pub(crate) fn init(cx: &mut App) {
     .detach();
 }
 
-pub(crate) fn start(cx: &mut App) {
+pub(crate) fn start(prepared: Task<()>, cx: &mut App) {
     cx.spawn(async move |cx| {
         loop {
             cx.update(|cx| {
                 if crate::settings::check_updates(cx) {
                     Updates::check(false, cx).detach();
+                }
+            });
+            cx.background_executor().timer(EVERY).await;
+        }
+    })
+    .detach();
+    cx.spawn(async move |cx| {
+        prepared.await;
+        loop {
+            cx.update(|cx| {
+                if crate::settings::check_updates(cx) {
+                    packages(cx).update(cx, |packages, cx| packages.check_when_idle(true, cx));
                 }
             });
             cx.background_executor().timer(EVERY).await;
@@ -423,7 +432,7 @@ impl Updates {
             cx.set_global(Self::Checking);
         }
         InFlight::begin(manual, cx);
-        let channel = crate::settings::update_channel(cx);
+        let channel = channel(cx);
         let task = cx.background_spawn(async move {
             block_on(release::latest(
                 &github.client()?,
@@ -526,7 +535,7 @@ impl Updates {
                         let version = staged.version.clone();
                         cx.background_spawn(async move {
                             if let Err(error) =
-                                block_on(crate::scripting::prefetch_skua_runtime(&app, &version))
+                                block_on(crate::packages::dotnet::prefetch(&app, &version))
                             {
                                 tracing::warn!(%error, "couldn’t prefetch .NET for the update");
                             }
@@ -580,6 +589,168 @@ impl Updates {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[gpui::test]
+    async fn package_checks_follow_the_automatic_update_setting(cx: &mut gpui::TestAppContext) {
+        use crate::packages::{Locator, PackageHooks, SkuaFixture, Status};
+
+        let fixture = SkuaFixture::new();
+        fixture.scripts();
+        fixture.init(PackageHooks::NONE, cx);
+        let state = cx.read(packages);
+        let locator = Locator::parse("auqw/Scripts").unwrap();
+        let installed = state
+            .update(cx, |p, cx| p.install(locator, cx).1)
+            .await
+            .unwrap();
+        cx.update(|cx| {
+            crate::settings::init(fixture.root.join("settings.json"), cx);
+            cx.set_global(Updates::Unavailable(None));
+            let prepared = crate::packages::start(cx);
+            start(prepared, cx);
+        });
+        cx.run_until_parked();
+        let status = |cx: &gpui::TestAppContext| {
+            state.read_with(cx, |p, _| p.status(&installed.root).cloned())
+        };
+        assert_eq!(status(cx), Some(Status::Current));
+        fixture.newer_scripts();
+        cx.update(|cx| crate::settings::set_check_updates(false, cx));
+        let requests = fixture.requests();
+        cx.executor().advance_clock(EVERY);
+        cx.run_until_parked();
+        assert_eq!(fixture.requests(), requests);
+        cx.update(|cx| crate::settings::set_check_updates(true, cx));
+        cx.executor().advance_clock(EVERY);
+        cx.run_until_parked();
+        assert!(matches!(status(cx), Some(Status::Available(_))));
+    }
+
+    #[gpui::test]
+    async fn automatic_package_checks_start_disabled_and_stay_off(cx: &mut gpui::TestAppContext) {
+        use crate::packages::{Locator, PackageHooks, SkuaFixture};
+
+        let fixture = SkuaFixture::new();
+        fixture.scripts();
+        fixture.init(PackageHooks::NONE, cx);
+        let state = cx.read(packages);
+        let locator = Locator::parse("auqw/Scripts").unwrap();
+        let installed = state
+            .update(cx, |p, cx| p.install(locator, cx).1)
+            .await
+            .unwrap();
+        let requests = fixture.requests();
+        cx.update(|cx| {
+            crate::settings::init(fixture.root.join("settings.json"), cx);
+            crate::settings::set_check_updates(false, cx);
+            cx.set_global(Updates::Unavailable(None));
+            let prepared = crate::packages::start(cx);
+            start(prepared, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.requests(), requests);
+        assert_eq!(
+            state.read_with(cx, |p, _| p.status(&installed.root).cloned()),
+            None
+        );
+        cx.executor().advance_clock(EVERY);
+        cx.run_until_parked();
+        assert_eq!(fixture.requests(), requests);
+    }
+
+    #[gpui::test]
+    async fn disabling_automatic_checks_during_preparation_skips_the_first_check(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::packages::{Locator, PackageHooks, SkuaFixture};
+
+        let fixture = SkuaFixture::new();
+        fixture.scripts();
+        fixture.init(PackageHooks::NONE, cx);
+        let state = cx.read(packages);
+        let locator = Locator::parse("auqw/Scripts").unwrap();
+        let installed = state
+            .update(cx, |p, cx| p.install(locator, cx).1)
+            .await
+            .unwrap();
+        let requests = fixture.requests();
+        let (done, ready) = tokio::sync::oneshot::channel::<()>();
+        cx.update(|cx| {
+            crate::settings::init(fixture.root.join("settings.json"), cx);
+            cx.set_global(Updates::Unavailable(None));
+            let prepared = cx.spawn(async move |_| {
+                let _ = ready.await;
+            });
+            start(prepared, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(fixture.requests(), requests);
+        cx.update(|cx| crate::settings::set_check_updates(false, cx));
+        let _ = done.send(());
+        cx.run_until_parked();
+        assert_eq!(fixture.requests(), requests);
+        assert_eq!(
+            state.read_with(cx, |p, _| p.status(&installed.root).cloned()),
+            None
+        );
+    }
+
+    #[gpui::test]
+    async fn package_check_cadence_starts_after_preparation_finishes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::packages::{Locator, PackageHooks, SkuaFixture, Status};
+
+        let fixture = SkuaFixture::new();
+        fixture.scripts();
+        fixture.init(PackageHooks::NONE, cx);
+        let state = cx.read(packages);
+        let locator = Locator::parse("auqw/Scripts").unwrap();
+        let installed = state
+            .update(cx, |p, cx| p.install(locator, cx).1)
+            .await
+            .unwrap();
+        let (done, ready) = tokio::sync::oneshot::channel::<()>();
+        cx.update(|cx| {
+            crate::settings::init(fixture.root.join("settings.json"), cx);
+            cx.set_global(Updates::Unavailable(None));
+            let prepared = cx.spawn(async move |_| {
+                let _ = ready.await;
+            });
+            start(prepared, cx);
+        });
+        let prep_time = Duration::from_secs(60 * 60);
+        cx.executor().advance_clock(prep_time);
+        cx.run_until_parked();
+        assert_eq!(
+            state.read_with(cx, |p, _| p.status(&installed.root).cloned()),
+            None
+        );
+
+        let _ = done.send(());
+        cx.run_until_parked();
+        assert_eq!(
+            state.read_with(cx, |p, _| p.status(&installed.root).cloned()),
+            Some(Status::Current)
+        );
+
+        fixture.newer_scripts();
+        let after_first = fixture.requests();
+        cx.executor().advance_clock(EVERY - Duration::from_secs(60));
+        cx.run_until_parked();
+        assert_eq!(fixture.requests(), after_first);
+        assert_eq!(
+            state.read_with(cx, |p, _| p.status(&installed.root).cloned()),
+            Some(Status::Current)
+        );
+
+        cx.executor().advance_clock(Duration::from_secs(60));
+        cx.run_until_parked();
+        assert!(matches!(
+            state.read_with(cx, |p, _| p.status(&installed.root).cloned()),
+            Some(Status::Available(_))
+        ));
+    }
 
     #[test]
     fn nightly_labels_distinguish_builds_on_the_same_day() {

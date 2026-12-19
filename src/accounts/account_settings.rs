@@ -18,19 +18,19 @@ use crate::{
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct AccountSettings {
     pub(crate) scripts: scripts::Settings,
-    pub(crate) options: Options,
+    pub(crate) options: GameOptions,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
-pub(crate) struct Options {
+pub(crate) struct GameOptions {
     pub(crate) game: game_settings::Settings,
     pub(crate) frame_rate: Option<u32>,
     pub(crate) relogin: auto_relogin::Settings,
     pub(crate) auto_attack_profile: Option<String>,
 }
 
-impl Options {
+impl GameOptions {
     pub(crate) fn apply_to(&self, automation: &Automation) {
         automation.load_game_settings(self.game.clone(), self.frame_rate);
         automation.update_auto_attack(|settings| {
@@ -48,14 +48,14 @@ impl Options {
 
 const SETTINGS: &str = "settings.json";
 
-pub(crate) struct Store {
+pub(crate) struct AccountSettingsStore {
     root: PathBuf,
     settings: HashMap<AccountId, AccountSettings>,
 }
 
-impl Global for Store {}
+impl Global for AccountSettingsStore {}
 
-impl Store {
+impl AccountSettingsStore {
     pub(crate) fn open(root: PathBuf) -> Self {
         let entries = match fs::read_dir(&root) {
             Ok(entries) => entries,
@@ -81,23 +81,28 @@ impl Store {
         Self { root, settings }
     }
 
-    pub(crate) fn get(&self, character: &AccountId) -> AccountSettings {
-        self.settings.get(character).cloned().unwrap_or_default()
+    pub(crate) fn get(&self, account_id: &AccountId) -> AccountSettings {
+        self.settings.get(account_id).cloned().unwrap_or_default()
     }
 
     pub(crate) fn change(
         &mut self,
-        character: &AccountId,
+        account_id: &AccountId,
         edit: impl FnOnce(&mut AccountSettings),
     ) -> io::Result<()> {
-        let path = self.folder(character)?.join(SETTINGS);
-        let settings = self.settings.entry(character.clone()).or_default();
-        let before = settings.clone();
-        edit(settings);
-        if *settings == before {
+        let path = self.folder(account_id)?.join(SETTINGS);
+        let previous = self.settings.get(account_id);
+        let mut settings = previous.cloned().unwrap_or_default();
+        edit(&mut settings);
+        if previous.map_or_else(
+            || settings == AccountSettings::default(),
+            |saved| settings == *saved,
+        ) {
             return Ok(());
         }
-        data_file::write_json(&path, settings)
+        data_file::write_json(&path, &settings)?;
+        self.settings.insert(account_id.clone(), settings);
+        Ok(())
     }
 
     pub(crate) fn rename(&mut self, from: &AccountId, to: &AccountId) -> io::Result<()> {
@@ -114,13 +119,13 @@ impl Store {
         Ok(())
     }
 
-    pub(crate) fn forget(&mut self, character: &AccountId) -> io::Result<()> {
-        self.settings.remove(character);
-        remove(&self.folder(character)?)
+    pub(crate) fn forget(&mut self, account_id: &AccountId) -> io::Result<()> {
+        self.settings.remove(account_id);
+        remove(&self.folder(account_id)?)
     }
 
-    pub(crate) fn folder(&self, character: &AccountId) -> io::Result<PathBuf> {
-        let name = character.as_str();
+    pub(crate) fn folder(&self, account_id: &AccountId) -> io::Result<PathBuf> {
+        let name = account_id.as_str();
         if name.is_empty() || name.starts_with('.') || name.contains(['/', '\0']) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
@@ -160,37 +165,43 @@ fn remove(folder: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn init(root: PathBuf, cx: &mut App) {
-    cx.set_global(Store::open(root));
+    cx.set_global(AccountSettingsStore::open(root));
 }
 
-pub(crate) fn folder(character: &AccountId, cx: &App) -> io::Result<PathBuf> {
-    cx.global::<Store>().folder(character)
+pub(crate) fn folder(account_id: &AccountId, cx: &App) -> io::Result<PathBuf> {
+    cx.global::<AccountSettingsStore>().folder(account_id)
 }
 
 pub(crate) fn get(account: &AccountId, cx: &App) -> AccountSettings {
-    cx.global::<Store>().get(account)
+    cx.global::<AccountSettingsStore>().get(account)
 }
 
 pub(crate) fn change(account: &AccountId, cx: &mut App, edit: impl FnOnce(&mut AccountSettings)) {
-    if let Err(error) = cx.global_mut::<Store>().change(account, edit) {
+    if let Err(error) = cx
+        .global_mut::<AccountSettingsStore>()
+        .change(account, edit)
+    {
         tracing::error!(%error, "couldn't save account settings");
     }
 }
 
 pub(crate) fn rename(from: &AccountId, to: &AccountId, cx: &mut App) {
-    if let Err(error) = cx.global_mut::<Store>().rename(from, to) {
+    if let Err(error) = cx.global_mut::<AccountSettingsStore>().rename(from, to) {
         tracing::error!(%error, "couldn't move a character's settings and shared objects to the new username");
     }
 }
 
 pub(crate) fn forget(account: &AccountId, cx: &mut App) {
-    if let Err(error) = cx.global_mut::<Store>().forget(account) {
+    if let Err(error) = cx.global_mut::<AccountSettingsStore>().forget(account) {
         tracing::error!(%error, "couldn't delete a removed account's settings and shared objects");
     }
 }
 
 pub(crate) fn move_auto_attack_profile(from: &str, to: Option<&str>, cx: &mut App) {
-    if let Err(error) = cx.global_mut::<Store>().move_auto_attack_profile(from, to) {
+    if let Err(error) = cx
+        .global_mut::<AccountSettingsStore>()
+        .move_auto_attack_profile(from, to)
+    {
         tracing::error!(%error, "couldn't save account settings");
     }
 }
@@ -203,7 +214,7 @@ mod tests {
     use crate::{
         automation::game_settings::RenderingMode,
         domain::rooms::{PrivateRoom, Rooms},
-        scripting::RunId,
+        ids::RunId,
     };
 
     fn temporary_folder() -> PathBuf {
@@ -224,7 +235,7 @@ mod tests {
     #[test]
     fn each_account_keeps_its_own_settings_file_across_restarts() {
         let folder = temporary_folder();
-        let mut store = Store::open(folder.clone());
+        let mut store = AccountSettingsStore::open(folder.clone());
         let alice = AccountId::of("Alice");
         let bob = AccountId::of("bob");
         assert_eq!(store.get(&alice).scripts, scripts::Settings::default());
@@ -251,7 +262,7 @@ mod tests {
             .unwrap();
         assert_eq!(files(&folder), ["alice", "bob"]);
         assert_eq!(files(&folder.join("alice")), ["settings.json"]);
-        let reopened = Store::open(folder.clone());
+        let reopened = AccountSettingsStore::open(folder.clone());
         let saved = reopened.get(&AccountId::of("ALICE"));
         assert!(saved.scripts.restart_after_reconnect);
         assert_eq!(
@@ -274,13 +285,42 @@ mod tests {
     #[test]
     fn an_unchanged_value_does_not_write() {
         let folder = temporary_folder();
-        let mut store = Store::open(folder.clone());
+        let mut store = AccountSettingsStore::open(folder.clone());
         store
             .change(&AccountId::of("alice"), |settings| {
                 settings.scripts.safe_start_stop = true
             })
             .unwrap();
         assert!(!folder.exists());
+    }
+
+    #[test]
+    fn a_failed_save_can_be_retried_with_the_same_edit() {
+        let folder = temporary_folder();
+        let mut store = AccountSettingsStore::open(folder.clone());
+        let alice = AccountId::of("alice");
+        store
+            .change(&alice, |settings| settings.options.frame_rate = Some(30))
+            .unwrap();
+        let path = store.folder(&alice).unwrap().join(SETTINGS);
+        fs::remove_file(&path).unwrap();
+        fs::create_dir(&path).unwrap();
+
+        let edit = |settings: &mut AccountSettings| settings.options.frame_rate = Some(60);
+        store.change(&alice, edit).unwrap_err();
+        assert_eq!(store.get(&alice).options.frame_rate, Some(30));
+
+        fs::remove_dir(path).unwrap();
+        store.change(&alice, edit).unwrap();
+        assert_eq!(store.get(&alice).options.frame_rate, Some(60));
+        assert_eq!(
+            AccountSettingsStore::open(folder.clone())
+                .get(&alice)
+                .options
+                .frame_rate,
+            Some(60)
+        );
+        fs::remove_dir_all(folder).unwrap();
     }
 
     #[test]
@@ -300,7 +340,7 @@ mod tests {
             fs::create_dir_all(folder.join(name)).unwrap();
             fs::write(folder.join(name).join(SETTINGS), contents).unwrap();
         }
-        let store = Store::open(folder.clone());
+        let store = AccountSettingsStore::open(folder.clone());
         assert_eq!(
             store.get(&AccountId::of("alice")),
             AccountSettings::default()
@@ -323,7 +363,7 @@ mod tests {
     #[test]
     fn a_username_that_cant_name_a_file_is_not_saved() {
         let folder = temporary_folder();
-        let mut store = Store::open(folder.clone());
+        let mut store = AccountSettingsStore::open(folder.clone());
         let error = store
             .change(&AccountId::of("../escape"), |settings| {
                 settings.scripts.safe_start_stop = false
@@ -345,7 +385,7 @@ mod tests {
             r#"{"options": {"frameRate": 12}}"#,
         )
         .unwrap();
-        let mut store = Store::open(folder.clone());
+        let mut store = AccountSettingsStore::open(folder.clone());
         let (alice, alicia, bob, robert) = (
             AccountId::of("alice"),
             AccountId::of("alicia"),
@@ -366,7 +406,10 @@ mod tests {
             "alice's own"
         );
         assert_eq!(
-            Store::open(folder.clone()).get(&alicia).options.frame_rate,
+            AccountSettingsStore::open(folder.clone())
+                .get(&alicia)
+                .options
+                .frame_rate,
             Some(30)
         );
         store.forget(&alicia).unwrap();
@@ -386,14 +429,14 @@ mod tests {
             r#"{"options": {"frameRate": 12}}"#,
         )
         .unwrap();
-        let mut store = Store::open(folder.clone());
+        let mut store = AccountSettingsStore::open(folder.clone());
         let (alice, bob) = (AccountId::of("alice"), AccountId::of("bob"));
         store
             .change(&alice, |settings| settings.options.frame_rate = Some(30))
             .unwrap();
         store.rename(&alice, &bob).unwrap();
         assert_eq!(store.get(&bob).options.frame_rate, Some(12));
-        let reopened = Store::open(folder.clone());
+        let reopened = AccountSettingsStore::open(folder.clone());
         assert_eq!(reopened.get(&bob).options.frame_rate, Some(12));
         assert_eq!(reopened.get(&alice).options.frame_rate, Some(30));
         fs::remove_dir_all(folder).unwrap();
@@ -409,7 +452,7 @@ mod tests {
         configure(json!({ "walkSpeed": 20, "rendering": "minimal", "frameRate": 48 }));
         tab.settle_frame_rate(48);
 
-        let mut options: Options = from_value(json!({
+        let mut options: GameOptions = from_value(json!({
             "game": {
                 "hidePlayers": true, "customName": "Alice", "walkSpeed": 14,
                 "rendering": "interface-only", "skipCutscenes": true
@@ -419,7 +462,7 @@ mod tests {
         .unwrap();
         let folder = temporary_folder();
         let alice = AccountId::of("Alice");
-        let mut store = Store::open(folder.clone());
+        let mut store = AccountSettingsStore::open(folder.clone());
         store
             .change(&alice, |account| account.options = options.clone())
             .unwrap();
@@ -444,7 +487,12 @@ mod tests {
         store
             .change(&alice, |account| account.options.game = saved)
             .unwrap();
-        assert_eq!(Store::open(folder.clone()).get(&alice).options, options);
+        assert_eq!(
+            AccountSettingsStore::open(folder.clone())
+                .get(&alice)
+                .options,
+            options
+        );
         configure(json!({ "ads": false }));
         assert_eq!(tab.game_settings().walk_speed, 18);
         assert!(tab.game_settings().anti_afk);
@@ -456,7 +504,12 @@ mod tests {
         );
         tab.end_run(run);
         assert_eq!(tab.game_settings(), options.game);
-        assert_eq!(Store::open(folder.clone()).get(&alice).options, options);
+        assert_eq!(
+            AccountSettingsStore::open(folder.clone())
+                .get(&alice)
+                .options,
+            options
+        );
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -470,7 +523,7 @@ mod tests {
         );
         tab.update_game_settings(|settings| settings.walk_speed = 12);
         tab.set_frame_rate(40);
-        let options: Options = from_value(json!({
+        let options: GameOptions = from_value(json!({
             "game": { "walkSpeed": 16 }, "frameRate": 30
         }))
         .unwrap();
@@ -488,7 +541,7 @@ mod tests {
     fn auto_relogin_stays_off_and_keeps_its_server_when_an_account_loads() {
         let automation = Automation::default();
         automation.update_auto_relogin(|settings| settings.server = Some("Twilly".into()));
-        let mut options = Options::default();
+        let mut options = GameOptions::default();
         options.relogin.enabled = true;
         options.relogin.server = Some("Yorumi".into());
         options.relogin.retries = 7;
@@ -504,7 +557,7 @@ mod tests {
     #[test]
     fn renaming_or_deleting_a_profile_follows_every_account_that_uses_it() {
         let folder = temporary_folder();
-        let mut store = Store::open(folder.clone());
+        let mut store = AccountSettingsStore::open(folder.clone());
         let (alice, bob, carol) = (
             AccountId::of("alice"),
             AccountId::of("bob"),
@@ -521,11 +574,50 @@ mod tests {
             .move_auto_attack_profile("BOSS", Some("Raid"))
             .unwrap();
         store.move_auto_attack_profile("Solo", None).unwrap();
-        let reopened = Store::open(folder.clone());
+        let reopened = AccountSettingsStore::open(folder.clone());
         let profile = |account| reopened.get(account).options.auto_attack_profile;
         assert_eq!(profile(&alice).as_deref(), Some("Raid"));
         assert_eq!(profile(&bob).as_deref(), Some("Raid"));
         assert_eq!(profile(&carol), None);
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_saved_minimal_account_keeps_its_login_rate_until_the_world_is_ready() {
+        use crate::automation::game_settings::tests::{drain, frame_rates, set, stage, ticks};
+        use tokio::task::LocalSet;
+
+        LocalSet::new()
+            .run_until(async {
+                for saved in [2, 15] {
+                    let (sent, automation) = frame_rates(|| true);
+                    automation.set_online(false);
+                    let options: GameOptions = from_value(json!({
+                        "game": { "rendering": "minimal" }, "frameRate": saved
+                    }))
+                    .unwrap();
+                    automation.observe_frame_rate(24.0);
+                    options.apply_to(&automation);
+                    ticks(24).await;
+                    assert!(drain(&sent).is_empty(), "a saved rate throttled sign-in");
+                    assert_eq!(automation.frame_rate(), Some(24));
+                    automation.set_online(true);
+                    tokio::task::yield_now().await;
+                    assert_eq!(
+                        drain(&sent),
+                        [if saved == 2 { set(2.0) } else { stage(2.0) }]
+                    );
+                    automation.set_online(false);
+                    ticks(1).await;
+                    assert_eq!(automation.frame_rate(), Some(saved));
+                    automation.set_online(true);
+                    ticks(1).await;
+                    assert_eq!(automation.frame_rate(), Some(2));
+                    automation.update_game_settings(|settings| settings.rendering.resume());
+                    ticks(1).await;
+                    assert_eq!(automation.frame_rate(), Some(saved));
+                }
+            })
+            .await;
     }
 }

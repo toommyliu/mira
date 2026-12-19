@@ -5,16 +5,13 @@ mod accounts;
 mod app_menu;
 mod army;
 mod automation;
-mod beep;
 mod bridge;
-mod characters;
 mod clock;
 mod combat_profiles;
-mod core_bots;
 mod data_file;
 mod domain;
 mod file_panel;
-mod jitter;
+mod ids;
 mod logging;
 mod migrations;
 mod net;
@@ -28,10 +25,10 @@ mod schedules;
 mod script_inputs;
 mod scripting;
 mod settings;
-mod setups;
 mod shared_objects;
 mod shortcuts;
 mod single_window;
+mod tabs;
 #[cfg(test)]
 mod test_support;
 mod updates;
@@ -80,29 +77,36 @@ fn main() -> anyhow::Result<()> {
                     ruffle_view::bind_keys(cx);
                 });
                 let launch = move |cx: &mut gpui::App| {
-                    settings::bind_actions(cx);
+                    ruffle_view::settings::bind_actions(cx);
                     updates::init(cx);
                     ruffle_view::bind_profile_keys(cx);
                     shortcuts::apply(cx);
-                    cx.on_keyboard_layout_change(settings_changed).detach();
-                    characters::init(data.join("characters"), cx);
+                    cx.on_keyboard_layout_change(keyboard_layout_changed).detach();
+                    accounts::account_settings::init(data.join("characters"), cx);
                     combat_profiles::init(data.join("combat-profiles.json"), cx);
                     packages::init(
                         installed_packages.clone(),
                         files.join("skua"),
                         data.join("github-token"),
+                        script_inputs::PACKAGE_HOOKS,
                         cx,
                     );
                     scripting::init_files(files.join("data"));
-                    scripting::init_skua_runner(
-                        packages::resources(),
-                        files.join("skua"),
-                        installed_packages.clone(),
-                        dirs::cache_dir().unwrap_or_else(|| data.clone()).join("Mira/skua"),
-                        data.join("dotnet"),
-                        packages::packages(cx).read(cx).github(),
-                    );
-                    cx.background_spawn(async { scripting::update_skua_runtime() }).detach();
+                    if let Some(resources) = packages::resources() {
+                        let runtime = packages::dotnet::init(
+                            &resources,
+                            data.join("dotnet"),
+                            packages::packages(cx).read(cx).github(),
+                        );
+                        let home = files.join("skua");
+                        scripting::init_skua_runner(
+                            runtime.clone(),
+                            home.clone(),
+                            installed_packages.clone(),
+                            dirs::cache_dir().unwrap_or_else(|| data.clone()).join("Mira/skua"),
+                        );
+                        cx.background_spawn(async move { runtime.startup(&home) }).detach();
+                    }
                     let (mapped, mapping) = (types.clone(), installed_packages.clone());
                     cx.observe(&packages::packages(cx), move |state, cx| {
                         if state.read(cx).activity().is_none() {
@@ -114,8 +118,8 @@ fn main() -> anyhow::Result<()> {
                         }
                     })
                     .detach();
-                    packages::start(cx);
-                    updates::start(cx);
+                    let prepared = packages::start(cx);
+                    updates::start(prepared, cx);
                     let installed = types.clone();
                     let folders: Vec<_> = iter::once(scripts.clone())
                         .chain(settings::script_folders(cx).iter().cloned())
@@ -158,7 +162,23 @@ fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn settings_changed(cx: &mut gpui::App) {
+fn settings_changed(impact: settings::ChangeImpact, cx: &mut gpui::App) {
+    if impact.shortcuts {
+        shortcuts::apply(cx);
+    }
+    if impact.menus {
+        app_menu::set_menus(cx);
+    }
+    if impact.clients {
+        ruffle_view::refresh_clients(cx);
+    }
+    if impact.settings_window {
+        ruffle_view::settings::notify(cx);
+    }
+}
+
+fn keyboard_layout_changed(cx: &mut gpui::App) {
     shortcuts::apply(cx);
     app_menu::set_menus(cx);
+    cx.refresh_windows();
 }

@@ -27,7 +27,7 @@ use super::{
     profile_form::{Form, FormStep, FormTrigger, Item, Rule, Subject},
 };
 use crate::{
-    combat_profiles,
+    combat_profiles::{self, CombatProfileStore},
     domain::{
         combat::Skill,
         profiles::{GENERIC, Library, Measure, OnCooldown, Profile, check_name, same_name},
@@ -323,7 +323,7 @@ impl Editor {
         });
         let subscriptions = [
             cx.subscribe_in(&name, window, Self::name_event),
-            cx.observe_global::<combat_profiles::Store>(|this, cx| {
+            cx.observe_global::<CombatProfileStore>(|this, cx| {
                 this.library = combat_profiles::library(cx);
                 cx.notify();
             }),
@@ -1873,7 +1873,7 @@ mod tests {
             mira_ui::init(cx);
             bind_keys(cx);
             combat_profiles::init(path, cx);
-            crate::characters::init(characters, cx);
+            crate::accounts::account_settings::init(characters, cx);
         });
         let (editor, cx) = cx.add_window_view(|window, cx| {
             window.activate_window();

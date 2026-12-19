@@ -7,7 +7,7 @@ use chrono::{
 use chrono_tz::America::New_York;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::setups::SetupId;
+use crate::accounts::setups::SetupId;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

@@ -4,13 +4,14 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    calls::{Reply, RunId},
+    calls::CallResult,
     loop_taunt::{self, Answered, Taunting},
 };
 use crate::{
     army::{Armies, ArmyError, Member},
     bridge::{Event, Loader, Subscription},
     domain::auth,
+    ids::RunId,
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -108,7 +109,7 @@ pub(super) async fn serve(
     run: RunId,
     membership: &Membership,
     request: Request,
-) -> Reply {
+) -> CallResult {
     if let Request::Start { name, timeout_ms } = request {
         return start(armies, loader, run, membership, &name, timeout(timeout_ms)).await;
     }
@@ -180,7 +181,7 @@ async fn start(
     membership: &Membership,
     name: &str,
     timeout: Option<Duration>,
-) -> Reply {
+) -> CallResult {
     {
         let mut slot = membership.slot.borrow_mut();
         if !matches!(*slot, Slot::Idle) {
@@ -203,7 +204,7 @@ async fn start(
 mod tests {
     use super::*;
     use crate::{
-        bridge::{CallError, Events, Value as LoaderValue},
+        bridge::{Events, Value as LoaderValue},
         domain::testing::FakeLoader,
     };
 
@@ -214,8 +215,8 @@ mod tests {
         })
     }
 
-    fn refused(message: &str) -> Reply {
-        Err(CallError::Army(refuse(message)))
+    fn refused(message: &str) -> CallResult {
+        Err(refuse(message).into())
     }
 
     #[tokio::test]

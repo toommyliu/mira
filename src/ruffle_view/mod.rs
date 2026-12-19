@@ -10,8 +10,6 @@ mod game_bar;
 mod input;
 mod inputs_dialog;
 mod inputs_form;
-mod jobs;
-mod launches;
 mod loader_grabber;
 mod log_page;
 mod manager;
@@ -22,14 +20,11 @@ mod packet_log;
 mod packets;
 mod profile_form;
 mod profiles;
-mod queue;
-mod requests;
 mod script;
 mod script_dialog;
 mod script_form;
-mod script_log;
-mod script_names;
 mod scripts;
+pub(crate) mod settings;
 mod shown_tab;
 mod stats;
 mod text_input;
@@ -47,17 +42,25 @@ use std::{
 };
 
 use crate::{
-    accounts::AccountId,
+    accounts::{
+        AccountId,
+        account_settings::{self, GameOptions},
+    },
     automation::{
         auto_attack, auto_relogin, game_settings, scripts::Settings as ScriptOptions,
         settings::Automation,
     },
-    characters::{self, Options},
+    combat_profiles::CombatProfileStore,
     ruffle::{
-        Msg, Output, Runtime, Surface,
+        Msg, Output, PlayerLaunch, Runtime, Surface,
         context_menu::MenuSelection,
         extras,
         view::{Edit, StageFit, ViewEvent, Viewport},
+    },
+    tabs::{
+        jobs::{Queue, RunEvent},
+        presence::PresenceChanged,
+        script_log::ScriptLog,
     },
 };
 use account_card::Glance;
@@ -81,41 +84,27 @@ use mira_ui::{
 use native::NativeView;
 use ruffle_core::backend::ui::MouseCursor;
 
-pub(crate) use account::{Changed, Identified, Login, ScriptState, Summary, Updated};
-#[cfg(test)]
-pub(crate) use account::{Character, Place};
 pub(crate) use client::{
-    Attention, Client, CloseSession, OpenClient, SessionsChanged, Tab, ToggleGrid, ToggleSidebar,
-    bar_title, bind_keys, clients, drag_area, init as init_client, log_in, open_initial_window,
-    open_launch_window, open_tabs, show as show_client, tabs, window_bar,
+    Client, CloseSession, OpenClient, SessionsChanged, Tab, ToggleGrid, ToggleSidebar, bar_title,
+    bind_keys, clients, drag_area, init as init_client, log_in, open_initial_window,
+    open_launch_window, open_tabs, refresh_clients, show as show_client, tabs, window_bar,
 };
 pub(crate) use game_bar::{
     GameOption, OpenBank, OpenJump, ToggleAutoAttack, ToggleInterfaceRendering,
     ToggleMinimalRendering, ToggleOption, ToggleOptionsMenu, ToggleScript,
 };
-pub(crate) use inputs_form::{
-    InputError, Read as InputRead, read_for_start as read_inputs_for_start,
-};
-#[cfg(test)]
-pub(crate) use jobs::ScriptStatus;
-pub(crate) use jobs::{ScriptPhase, Shown};
 #[cfg(test)]
 use manager::setup_at_work;
 #[cfg(test)]
 pub(crate) use manager::start_saved_setup;
 pub(crate) use manager::{
-    ConflictingJobs, Conflicts as SetupConflicts, Manager, OpenManager, Reached, Runs as SetupRuns,
-    Start as SetupStart, Unstartable, begin_saved_setup, join_saved_setup, open as open_manager,
-    open_manager_entity, prepare_with_inputs, saved_setups, setup_activity, setup_done,
+    Manager, OpenManager, SETUP_WINDOWS, open as open_manager, open_manager_entity, saved_setups,
     setup_script_label, stop_accounts, stop_saved_setup,
 };
 pub(crate) use profiles::{
     OpenCombatProfiles, bind_keys as bind_profile_keys, open as open_combat_profiles,
 };
-pub(crate) use script::{Unready, ready_to_run};
-pub(crate) use script_log::{Cursor as LogCursor, Line as LogLine, Page as LogPage, ScriptLog};
-pub(crate) use script_names::{Names as ScriptNames, name as script_name};
-pub(crate) use scripts::{LoadScript, runnable_scripts};
+pub(crate) use scripts::LoadScript;
 pub(crate) use shown_tab::Target;
 pub(crate) use tools::{OpenTool, Tool, init as init_tools};
 
@@ -129,7 +118,7 @@ enum TabRequest {
     CancelLogin,
     Return {
         account: AccountId,
-        asked: jobs::Queue,
+        pending_jobs: Queue,
     },
 }
 
@@ -193,7 +182,7 @@ pub struct RuffleView {
     bar: game_bar::BarState,
     bar_layout: client::BarLayout,
     script: script::Script,
-    script_log: Entity<script_log::ScriptLog>,
+    script_log: Entity<ScriptLog>,
     account: Option<account::Link>,
     status: Result<Option<crate::automation::sign_in::Status>, String>,
     seat: crate::roster::Seat,
@@ -226,21 +215,21 @@ impl RuffleView {
         let span = tracing::error_span!("session", id = SESSIONS.fetch_add(1, Ordering::Relaxed));
         let preferences = crate::settings::player(cx);
         let folder = storage.folder.clone();
-        let (session, worker) = Runtime::spawn(
+        let (session, worker) = Runtime::spawn(PlayerLaunch {
             preferences,
             storage,
             device,
-            exit,
-            outputs_tx,
-            captured_tx,
-            stats_tx,
-            Automation::clone(&automation),
-            extras.watch(),
-            crate::combat_profiles::watch(cx),
+            exited: exit,
+            outputs: outputs_tx,
+            captured: captured_tx,
+            stats: stats_tx,
+            automation: Automation::clone(&automation),
+            extras: extras.watch(),
+            profiles: crate::combat_profiles::watch(cx),
             armies,
-            seat.viewer(),
-            span.clone(),
-        )?;
+            roster: seat.viewer(),
+            span: span.clone(),
+        })?;
         worker.track(
             (),
             session.until_stop().map(|running| (folder, running)),
@@ -287,7 +276,7 @@ impl RuffleView {
                         .update(cx, |this: &mut Self, cx| {
                             if let Some(account) = &this.settings_account {
                                 let options = this.automation.scripts();
-                                characters::change(account, cx, |settings| {
+                                account_settings::change(account, cx, |settings| {
                                     settings.scripts = options
                                 });
                             }
@@ -308,7 +297,7 @@ impl RuffleView {
             session.set_full_screen(full_screen);
             let focus = cx.focus_handle();
             let subscriptions = [
-                cx.observe_global::<crate::combat_profiles::Store>(|this: &mut Self, cx| {
+                cx.observe_global::<CombatProfileStore>(|this: &mut Self, cx| {
                     this.follow_moved_profile(cx);
                     cx.notify();
                 }),
@@ -378,7 +367,7 @@ impl RuffleView {
                 bar: game_bar::BarState::new(window, cx),
                 bar_layout: client::BarLayout::default(),
                 script: script::Script::default(),
-                script_log: cx.new(script_log::ScriptLog::new),
+                script_log: cx.new(ScriptLog::new),
                 account: None,
                 status: Ok(None),
                 seat,
@@ -457,7 +446,7 @@ impl RuffleView {
                                     match report {
                                         auto_relogin::Report::Phase(phase) => {
                                             this.auto_relogin = phase;
-                                            cx.emit(Updated);
+                                            cx.emit(PresenceChanged);
                                         }
                                         auto_relogin::Report::Servers(servers) => {
                                             this.servers = servers
@@ -494,7 +483,7 @@ impl RuffleView {
                             if this
                                 .update(cx, |this: &mut Self, cx| {
                                     let identity = this.bar.located(arrival);
-                                    cx.emit(Updated);
+                                    cx.emit(PresenceChanged);
                                     if this.identified(identity, cx) {
                                         this.changed(cx);
                                     } else {
@@ -648,7 +637,7 @@ impl RuffleView {
             return;
         };
         if let Some(entry) = self.script.disable(cx) {
-            self.log_run(&entry, script_log::Event::PlayerFailed(error.clone()), cx);
+            self.log_run(&entry, RunEvent::PlayerFailed(error.clone()), cx);
         }
         self.status = Err(error);
         self.bar.located(None);
@@ -727,7 +716,7 @@ impl RuffleView {
             bar: game_bar::BarState::new(window, cx),
             bar_layout: client::BarLayout::default(),
             script: script::Script::default(),
-            script_log: cx.new(script_log::ScriptLog::new),
+            script_log: cx.new(ScriptLog::new),
             account: None,
             status: Ok(None),
             seat: crate::roster::Roster::default().seat(),
@@ -893,7 +882,7 @@ impl RuffleView {
         if self.settings_account.as_ref() == Some(&account) {
             return;
         }
-        let settings = characters::get(&account, cx);
+        let settings = account_settings::get(&account, cx);
         settings.options.apply_to(&self.automation);
         self.automation
             .update_scripts(|scripts| *scripts = settings.scripts);
@@ -901,9 +890,9 @@ impl RuffleView {
         cx.notify();
     }
 
-    fn save_options(&self, edit: impl FnOnce(&mut Options), cx: &mut Context<Self>) {
+    fn save_options(&self, edit: impl FnOnce(&mut GameOptions), cx: &mut Context<Self>) {
         if let Some(account) = &self.settings_account {
-            characters::change(account, cx, |settings| edit(&mut settings.options));
+            account_settings::change(account, cx, |settings| edit(&mut settings.options));
         }
     }
 
@@ -946,7 +935,7 @@ impl RuffleView {
     }
 
     fn follow_moved_profile(&mut self, cx: &mut Context<Self>) {
-        let store = cx.global::<crate::combat_profiles::Store>();
+        let store = cx.global::<CombatProfileStore>();
         if let Some(name) = self.automation.auto_attack().profile
             && let Some(to) = store.moved_to(&name)
         {
@@ -1510,12 +1499,12 @@ mod tests {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let theme = cx.theme().clone();
             let running = Glance {
-                status: account_card::Status::Running,
+                status: crate::tabs::presence::MemberStatus::Running,
                 activity: Some("18/50 Bone Dust".into()),
                 ..Glance::quiet("Running")
             };
             let waiting = Glance {
-                status: account_card::Status::NeedsYou,
+                status: crate::tabs::presence::MemberStatus::NeedsYou,
                 ..Glance::quiet("Needs input")
             };
             let tiles = [

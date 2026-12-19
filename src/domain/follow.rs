@@ -8,20 +8,24 @@ use tokio::{
 
 use super::{
     auth::{self, Logins, SwitchError},
-    events::{GameEvent, Kind, KnownPlayer},
+    events::{GameEvent, GameEventKind, PlayerIdentity},
     player::{self, Arrival, Refusal},
     players,
     rooms::Rooms,
     world,
 };
 use crate::{
-    bridge::{self, CallError, Event, Lagged, Loader, Subscription},
+    bridge::{self, BridgeError, Event, Lagged, Loader, Subscription},
     roster::{Place, Viewer},
 };
 
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LAST_RETRY: Duration = Duration::from_secs(30);
-const WATCHED: [Kind; 3] = [Kind::CellChanged, Kind::PlayerLeft, Kind::MapJoined];
+const WATCHED: [GameEventKind; 3] = [
+    GameEventKind::CellChanged,
+    GameEventKind::PlayerLeft,
+    GameEventKind::MapJoined,
+];
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Sighting {
@@ -67,7 +71,7 @@ pub(crate) fn sight(
     loader: &impl Loader,
     roster: &Viewer,
     username: &str,
-) -> Result<Sighting, CallError> {
+) -> Result<Sighting, BridgeError> {
     if let Some(place) = tab(roster, username) {
         return Ok(Sighting::Tab(place));
     }
@@ -126,7 +130,7 @@ pub(crate) async fn reach(
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     username: &str,
     step: Step,
-) -> Result<Option<Lost>, CallError> {
+) -> Result<Option<Lost>, BridgeError> {
     Ok(match step {
         Step::Stay => None,
         Step::Jump { cell, pad } => {
@@ -217,14 +221,14 @@ impl Follow {
         roster: &Viewer,
         logins: &Logins,
         stop: &mut watch::Receiver<bool>,
-    ) -> Result<Option<Lost>, CallError> {
+    ) -> Result<Option<Lost>, BridgeError> {
         loop {
             if *stop.borrow_and_update() {
                 return Ok(None);
             }
             if std::mem::take(&mut self.due) {
                 let lost = match self.act(loader, subscribe, roster, logins, stop).await {
-                    Err(CallError::Threw { .. })
+                    Err(BridgeError::Threw { .. })
                         if self.switching.is_none() && !bridge::auth::is_logged_in(loader)? =>
                     {
                         None
@@ -271,7 +275,7 @@ impl Follow {
         roster: &Viewer,
         logins: &Logins,
         stop: &mut watch::Receiver<bool>,
-    ) -> Result<Option<Lost>, CallError> {
+    ) -> Result<Option<Lost>, BridgeError> {
         let attempt = self
             .attempt(loader, subscribe, roster, logins, stop)
             .await?;
@@ -285,7 +289,7 @@ impl Follow {
         roster: &Viewer,
         logins: &Logins,
         stop: &mut watch::Receiver<bool>,
-    ) -> Result<Attempt, CallError> {
+    ) -> Result<Attempt, BridgeError> {
         self.leader_seen = roster.version(&self.leader);
         self.own_seen = roster.version(&self.me);
         let own = match roster.get(&self.me).and_then(|listed| listed.status.place) {
@@ -323,7 +327,7 @@ impl Follow {
         logins: &Logins,
         server: &str,
         stop: &mut watch::Receiver<bool>,
-    ) -> Result<Attempt, CallError> {
+    ) -> Result<Attempt, BridgeError> {
         if matches!(
             &self.failed,
             Some(Failure { lost: Lost::Server { server: refused, .. }, retry_at })
@@ -354,7 +358,7 @@ impl Follow {
         &mut self,
         loader: &impl Loader,
         attempt: Attempt,
-    ) -> Result<Option<Lost>, CallError> {
+    ) -> Result<Option<Lost>, BridgeError> {
         let failed = self.failed.take();
         let lost = match attempt {
             Attempt::Idle => {
@@ -393,7 +397,7 @@ impl Follow {
             return Heard::Leader;
         };
         let mut read = Vec::new();
-        let me = KnownPlayer {
+        let me = PlayerIdentity {
             username: Some(&self.me),
             user_id: None,
         };
@@ -420,7 +424,7 @@ impl Follow {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use serde_json::json;
@@ -437,14 +441,14 @@ mod tests {
     };
 
     #[derive(Debug, Clone, Copy, PartialEq)]
-    struct Spot {
-        server: &'static str,
-        map: &'static str,
-        room: u32,
-        cell: &'static str,
+    pub(crate) struct Spot {
+        pub(crate) server: &'static str,
+        pub(crate) map: &'static str,
+        pub(crate) room: u32,
+        pub(crate) cell: &'static str,
     }
 
-    fn at(map: &'static str, room: u32, cell: &'static str) -> Spot {
+    pub(crate) fn at(map: &'static str, room: u32, cell: &'static str) -> Spot {
         Spot {
             server: "Twilly",
             map,
@@ -477,12 +481,12 @@ mod tests {
         Silent,
     }
 
-    struct World {
+    pub(crate) struct World {
         me: Spot,
         leader: Spot,
-        online: bool,
+        pub(crate) online: bool,
         selection: Option<Instant>,
-        login_takes: Duration,
+        pub(crate) login_takes: Duration,
         login_throws: bool,
         idle_checks: Option<usize>,
         answer: Answer,
@@ -494,14 +498,14 @@ mod tests {
         fighting: bool,
     }
 
-    struct Scene {
-        world: Rc<RefCell<World>>,
-        loader: Rc<FakeLoader>,
-        events: Rc<Events>,
+    pub(crate) struct Scene {
+        pub(crate) world: Rc<RefCell<World>>,
+        pub(crate) loader: Rc<FakeLoader>,
+        pub(crate) events: Rc<Events>,
         roster: Roster,
         mine: Rc<RefCell<Seat>>,
         tab: RefCell<Option<Seat>>,
-        logins: Rc<Logins>,
+        pub(crate) logins: Rc<Logins>,
     }
 
     fn packet(data: serde_json::Value) -> Event {
@@ -547,7 +551,7 @@ mod tests {
         Value::String(serde_json::to_string(text).unwrap())
     }
 
-    fn scene(me: Spot, leader: Spot) -> Scene {
+    pub(crate) fn scene(me: Spot, leader: Spot) -> Scene {
         let world = Rc::new(RefCell::new(World {
             me,
             leader,
@@ -581,7 +585,7 @@ mod tests {
                         "player.getCell" | "players.get" | "player.getHp" | "player.getState"
                     )
                 {
-                    return Err(CallError::Threw {
+                    return Err(BridgeError::Threw {
                         callback,
                         message: "world is null".into(),
                     });
@@ -698,7 +702,7 @@ mod tests {
                     }
                     "auth.isTemporarilyKicked" => Value::Bool(false),
                     "auth.login" if world.login_throws => {
-                        return Err(CallError::Threw {
+                        return Err(BridgeError::Threw {
                             callback,
                             message: "login is not a function".into(),
                         });
@@ -760,18 +764,18 @@ mod tests {
         }
     }
 
-    struct Following {
+    pub(crate) struct Following {
         lost: Rc<RefCell<Vec<Lost>>>,
         stop: watch::Sender<bool>,
         done: JoinHandle<()>,
     }
 
     impl Scene {
-        fn moves(&self) -> Vec<String> {
+        pub(crate) fn moves(&self) -> Vec<String> {
             std::mem::take(&mut self.world.borrow_mut().moves)
         }
 
-        fn open_leader_tab(&self) {
+        pub(crate) fn open_leader_tab(&self) {
             let mut seat = self.roster.seat();
             seat.publish(Some(self.leader_status()));
             *self.tab.borrow_mut() = Some(seat);
@@ -785,7 +789,7 @@ mod tests {
             }
         }
 
-        fn leader_to(&self, to: Spot) {
+        pub(crate) fn leader_to(&self, to: Spot) {
             let (from, me) = {
                 let mut world = self.world.borrow_mut();
                 let from = std::mem::replace(&mut world.leader, to);
@@ -813,13 +817,13 @@ mod tests {
             self.publish_me();
         }
 
-        fn publish_me(&self) {
+        pub(crate) fn publish_me(&self) {
             self.mine
                 .borrow_mut()
                 .publish(Some(own_status(&self.world.borrow())));
         }
 
-        fn follow(&self) -> Following {
+        pub(crate) fn follow(&self) -> Following {
             let lost = Rc::new(RefCell::new(Vec::new()));
             let (stop, mut stopped) = watch::channel(false);
             let (loader, events, logins) = (
@@ -844,7 +848,7 @@ mod tests {
         }
     }
 
-    async fn settle() {
+    pub(crate) async fn settle() {
         sleep(Duration::from_millis(500)).await;
     }
 
@@ -866,7 +870,7 @@ mod tests {
         }
     }
 
-    fn lost(following: &Following) -> Vec<Lost> {
+    pub(crate) fn lost(following: &Following) -> Vec<Lost> {
         following.lost.borrow().clone()
     }
 
@@ -1364,7 +1368,7 @@ mod tests {
         assert!(
             matches!(
                 ended,
-                Ok(Err(CallError::Threw {
+                Ok(Err(BridgeError::Threw {
                     callback: "auth.login",
                     ..
                 }))
@@ -1506,65 +1510,6 @@ mod tests {
                 scene.leader_to(at("yulgar", 5, "Enter"));
                 settle().await;
                 assert_eq!(scene.moves(), ["connect Twilly", "join yulgar-5"]);
-            })
-            .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn auto_relogin_leaves_a_switch_alone_and_later_reconnects_to_the_server_it_reached() {
-        use crate::automation::auto_relogin::{self, Settings};
-
-        LocalSet::new()
-            .run_until(async {
-                let scene = scene(at("battleon", 1, "Enter"), at("yulgar", 5, "Enter"));
-                scene.logins.connected(&*scene.loader);
-                scene.open_leader_tab();
-                scene.world.borrow_mut().login_takes = Duration::from_secs(4);
-                let (_settings, settings) = watch::channel(Settings {
-                    enabled: true,
-                    ..Settings::default()
-                });
-                let relogin = spawn_local(auto_relogin::run(
-                    scene.loader.clone(),
-                    scene.logins.clone(),
-                    scene
-                        .events
-                        .subscribe(|event| matches!(event, Event::Connection { .. })),
-                    settings,
-                    |_| {},
-                ));
-                let following = scene.follow();
-                settle().await;
-                scene.moves();
-
-                scene.leader_to(Spot {
-                    server: "Yorumi",
-                    ..at("yulgar", 7, "r3")
-                });
-                sleep(Duration::from_secs(90)).await;
-                assert_eq!(
-                    scene.moves(),
-                    [
-                        "logout",
-                        "login",
-                        "connect Yorumi",
-                        "join yulgar-7",
-                        "jump r3"
-                    ]
-                );
-
-                scene.world.borrow_mut().online = false;
-                scene.events.publish(&Event::Connection {
-                    status: "OnConnectionLost".into(),
-                });
-                scene.publish_me();
-                sleep(Duration::from_secs(90)).await;
-                assert_eq!(
-                    scene.moves(),
-                    ["login", "connect Yorumi", "join yulgar-7", "jump r3"]
-                );
-                assert!(lost(&following).is_empty());
-                relogin.abort();
             })
             .await;
     }

@@ -30,7 +30,7 @@ use super::{
 };
 use crate::{
     automation::{quests::Registered, register_items},
-    bridge::CallError,
+    bridge::BridgeError,
     domain::{
         grabber::{
             Act, Action, Entry, Group, Heading, Job, Line, Load, LoadKind, Reply, Snapshot, Source,
@@ -362,7 +362,7 @@ impl LoaderGrabber {
         &self,
         job: impl FnOnce(Reply<T>) -> Job,
         cx: &mut Context<Self>,
-    ) -> Option<super::PlayerReply<Result<T, CallError>>> {
+    ) -> Option<super::PlayerReply<Result<T, BridgeError>>> {
         let view = self.shown.as_ref()?.player()?;
         Some(view.read(cx).request(|reply| Command::Grabber(job(reply))))
     }
@@ -1751,7 +1751,7 @@ mod tests {
         let settings = folder.join(format!("settings-{:x}.json", u64::from_ne_bytes(random)));
         cx.update(|cx| {
             mira_ui::init(cx);
-            settings::init(settings, |_| {}, cx);
+            settings::init(settings, cx);
         });
         let (grabber, cx) = cx.add_window_view(|window, cx| {
             window.activate_window();
@@ -2279,7 +2279,7 @@ mod tests {
         Entry {
             meta: "Enter".into(),
             here: true,
-            drops_from: Some(3.0),
+            drops_from: Some(crate::domain::world::MonMapId(3)),
             facts: vec![
                 ("MonMapID", "3".into()),
                 ("Monster ID", "2045".into()),

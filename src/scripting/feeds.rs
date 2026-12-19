@@ -8,10 +8,13 @@ use std::{
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
-use super::{calls::Reply, events::Group};
+use super::{
+    calls::{CallResult, OperationError},
+    events::Group,
+};
 use crate::{
-    bridge::{CallError, Drained, Event, Queue, UnboundedSubscription},
-    domain::events::Kind,
+    bridge::{Drained, Event, Queue, UnboundedSubscription},
+    domain::events::GameEventKind,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
@@ -82,7 +85,7 @@ enum Source {
 pub(crate) struct Feeds {
     schedule: Schedule,
     open: RefCell<HashMap<FeedId, Rc<Open>>>,
-    groups: RefCell<HashMap<Kind, Weak<Group>>>,
+    groups: RefCell<HashMap<GameEventKind, Weak<Group>>>,
 }
 
 impl Feeds {
@@ -101,7 +104,7 @@ impl Feeds {
         task
     }
 
-    pub(super) fn group(&self, kind: Kind, create: impl FnOnce() -> Group) -> Rc<Group> {
+    pub(super) fn group(&self, kind: GameEventKind, create: impl FnOnce() -> Group) -> Rc<Group> {
         let mut groups = self.groups.borrow_mut();
         let entry = groups.entry(kind).or_default();
         entry.upgrade().unwrap_or_else(|| {
@@ -170,11 +173,12 @@ impl Tab {
     }
 }
 
-pub(super) async fn serve(feeds: &Feeds, request: Request) -> Reply {
+pub(super) async fn serve(feeds: &Feeds, request: Request) -> CallResult {
     match request {
         Request::Next { id } => {
             let feed = feeds.open.borrow().get(&id).cloned();
-            let Drained { events, lagged } = feed.ok_or(CallError::Closed)?.matches.drain().await;
+            let Drained { events, lagged } =
+                feed.ok_or(OperationError::Closed)?.matches.drain().await;
             Ok(Value::Object(Map::from_iter([
                 ("items".into(), Value::Array(events)),
                 ("lagged".into(), Value::Bool(lagged)),

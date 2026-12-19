@@ -4,7 +4,7 @@ use super::{
     bank,
     inventory::{ItemQuery, row},
 };
-use crate::bridge::{self, CallError, Event, Loader, Subscription};
+use crate::bridge::{self, BridgeError, Event, Loader, Subscription};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "lowercase")]
@@ -27,7 +27,7 @@ struct Stacks {
     bank: Option<i32>,
 }
 
-fn locate(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Stacks>, CallError> {
+fn locate(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Stacks>, BridgeError> {
     Ok(
         row(bridge::items::locate(loader, query.selector())?).map(|row| {
             let count = |key: &str| row.integer(key).unwrap_or(0);
@@ -59,8 +59,8 @@ impl Stacks {
     }
 }
 
-async fn find(loader: &impl Loader, query: &ItemQuery, wanted: i32) -> Result<Found, CallError> {
-    let look = || -> Result<Option<Found>, CallError> {
+async fn find(loader: &impl Loader, query: &ItemQuery, wanted: i32) -> Result<Found, BridgeError> {
+    let look = || -> Result<Option<Found>, BridgeError> {
         Ok(match locate(loader, query)? {
             Some(stacks) => stacks.found(wanted),
             None => Some(Found::Missing),
@@ -81,7 +81,7 @@ pub(crate) struct Held {
     pub(crate) max_stack: Option<i32>,
 }
 
-pub(crate) fn held(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Held>, CallError> {
+pub(crate) fn held(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Held>, BridgeError> {
     Ok(
         row(bridge::items::held(loader, query.selector())?).map(|row| Held {
             item_id: row.positive("itemId"),
@@ -95,7 +95,7 @@ pub(crate) async fn contains(
     loader: &impl Loader,
     query: &ItemQuery,
     wanted: i32,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     Ok(match find(loader, query, wanted).await? {
         Found::InReach => true,
         Found::Banked(banked) => banked >= wanted,
@@ -108,7 +108,7 @@ pub(crate) async fn ensure(
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     query: &ItemQuery,
     wanted: i32,
-) -> Result<Ensured, CallError> {
+) -> Result<Ensured, BridgeError> {
     let banked = match find(loader, query, wanted).await? {
         Found::InReach => return Ok(Ensured::Held),
         Found::Missing => return Ok(Ensured::Missing),

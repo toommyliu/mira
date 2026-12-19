@@ -84,7 +84,7 @@ impl Receipt {
 
     // Check the original destination before adoption can change its identity.
     // A new revision with the old contents may be a deliberate local restore.
-    fn reconcile(&mut self, store: &Store) -> Result<(), Problem> {
+    fn reconcile(&mut self, store: &ScriptInputStore) -> Result<(), Problem> {
         if self.pending.is_empty() {
             return Ok(());
         }
@@ -188,7 +188,7 @@ impl Receipt {
 }
 
 pub(crate) fn dismiss_conflict(script: &Path, shown: &Path, cx: &mut App) {
-    let store = cx.global::<Store>();
+    let store = cx.global::<ScriptInputStore>();
     let Some(key) = store.key(script) else { return };
     let key = key.filename.clone();
     let shown = shown.to_owned();
@@ -210,8 +210,8 @@ pub(crate) fn dismiss_conflict(script: &Path, shown: &Path, cx: &mut App) {
     });
     cx.spawn(async move |cx| match job.await {
         Ok((key, shown)) => cx.update(|cx| {
-            if cx.global::<Store>().conflicts.get(&key) == Some(&shown) {
-                cx.global_mut::<Store>().conflicts.remove(&key);
+            if cx.global::<ScriptInputStore>().conflicts.get(&key) == Some(&shown) {
+                cx.global_mut::<ScriptInputStore>().conflicts.remove(&key);
             }
         }),
         Err(error) => tracing::error!(%error, "couldn't dismiss the input conflict"),
@@ -430,7 +430,7 @@ impl Receipt {
     }
 }
 
-impl Store {
+impl ScriptInputStore {
     pub(super) fn migrate(
         &mut self,
         mut progress: impl FnMut(usize, usize),
@@ -646,7 +646,7 @@ mod tests {
         let folder = legacy.with_extension("d");
         let reset = dir.path().join("daily-hunt.ts");
         let missing = dir.path().join("daily.ts");
-        let open = || Store::open(legacy.clone(), folder.clone());
+        let open = || ScriptInputStore::open(legacy.clone(), folder.clone());
         let key = open().key(&reset).unwrap().filename.clone();
         let file = folder.join(&key);
         fs::write(&file, "{").unwrap();
@@ -677,7 +677,7 @@ mod tests {
         let folder = legacy.with_extension("d");
         let first = dir.path().join("a.ts");
         let last = dir.path().join("b.ts");
-        let open = || Store::open(legacy.clone(), folder.clone());
+        let open = || ScriptInputStore::open(legacy.clone(), folder.clone());
         let write = |a, b| {
             data_file::write_json(
                 &legacy,
@@ -712,7 +712,7 @@ mod tests {
             let dir = tempfile::tempdir().unwrap();
             let legacy = dir.path().join("inputs.json");
             let folder = legacy.with_extension("d");
-            let open = || Store::open(legacy.clone(), folder.clone());
+            let open = || ScriptInputStore::open(legacy.clone(), folder.clone());
             let first = dir.path().join("a.ts");
             let last = dir.path().join("b.ts");
             let write = |count| {
@@ -734,8 +734,10 @@ mod tests {
             let last_path = folder.join(&store.key(&last).unwrap().filename);
             write(2);
             let blocked = interrupt.then(|| data_file::block_replacement(&last_path));
-            let failed =
-                Store::open_with_progress(legacy.clone(), folder.clone(), |done, total| {
+            let failed = ScriptInputStore::open_with_progress(
+                legacy.clone(),
+                folder.clone(),
+                |done, total| {
                     let revert_at = if interrupt { 1 } else { total };
                     if done == revert_at {
                         let mut published = File::read(&path).unwrap();
@@ -744,7 +746,8 @@ mod tests {
                         data_file::write_json(&path, &published).unwrap();
                         fs::write(&legacy, &original).unwrap();
                     }
-                });
+                },
+            );
             assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
             drop(blocked);
 

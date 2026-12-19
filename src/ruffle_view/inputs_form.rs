@@ -1,16 +1,14 @@
 pub(super) mod presets;
 use std::{
-    fs,
     path::{Path, PathBuf},
     rc::Rc,
 };
 
-use futures::FutureExt as _;
 use gpui::{
     AnyElement, App, AppContext as _, Context, Entity, EventEmitter, FocusHandle, Focusable as _,
     FontWeight, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, WeakEntity,
-    Window, div, prelude::FluentBuilder as _, px,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     StyledExt as _, Theme, Tone,
@@ -24,131 +22,13 @@ use mira_ui::{
 };
 
 use super::{
-    account::file_name,
     form::{muted, note},
     script_form::{Draft, FieldDraft, drafts, error, starting, values, with_entries},
 };
 use crate::{
-    script_inputs,
-    scripting::{self, Declared, Definition, ExtractError, Kind, Meta, Values},
+    script_inputs::{self, Declared, Definition, Kind, Meta, Values},
+    tabs::inspector::{InputError, InputRead},
 };
-
-#[derive(Debug)]
-pub(crate) enum InputError {
-    Script(&'static str, String),
-    DotnetUnavailable(scripting::RuntimeFailure),
-}
-
-impl InputError {
-    pub(crate) fn invalid(message: String) -> Self {
-        Self::Script("This script's inputs are invalid", message)
-    }
-}
-
-pub(crate) type Read = Result<Declared, InputError>;
-pub(super) type Inspected = (Read, Option<SharedString>);
-
-fn read_skua(
-    script: &Path,
-    discovery: scripting::SkuaDiscovery,
-    stopped: &dyn Fn() -> bool,
-) -> Option<Inspected> {
-    match scripting::describe_skua(script, discovery, stopped) {
-        Ok((described, _)) => Some(skua_read(Ok(described))),
-        Err(scripting::SkuaHalt::Failed(message)) => Some(skua_read(Err(message))),
-        Err(scripting::SkuaHalt::Runtime(message)) => {
-            Some((Err(InputError::DotnetUnavailable(message)), None))
-        }
-        Err(scripting::SkuaHalt::Stopped) => None,
-    }
-}
-
-pub(super) fn read_for_tab(
-    script: PathBuf,
-    exit: crate::ruffle::PlayerExit,
-    discovery: scripting::SkuaDiscovery,
-    cx: &mut App,
-) -> impl Future<Output = Option<Inspected>> + use<> {
-    if !scripting::is_skua(&script) {
-        return read_static(script, cx)
-            .map(|read| Some((read, None)))
-            .left_future();
-    }
-    let (send, result) = tokio::sync::oneshot::channel();
-    let started = crate::worker::Worker::spawn("mira-skua-inputs", move || {
-        let read = read_skua(&script, discovery, &|| exit.stopped() || send.is_closed());
-        let _ = send.send(read);
-    })
-    .map(|worker| worker.track((), None, cx));
-    async move {
-        if let Err(error) = started {
-            return Some(skua_read(Err(error.to_string())));
-        }
-        result.await.unwrap_or_else(|_| {
-            Some(skua_read(Err(
-                "The input check stopped unexpectedly.".into()
-            )))
-        })
-    }
-    .right_future()
-}
-
-pub(crate) fn read_for_start(script: PathBuf, cx: &App) -> Task<Read> {
-    if !scripting::is_skua(&script) {
-        return read_static(script, cx);
-    }
-    cx.background_spawn(async move {
-        read_skua(&script, scripting::SkuaDiscovery::Explicit, &|| false)
-            .expect("nothing stops this read")
-            .0
-    })
-}
-
-pub(super) fn read_static(script: PathBuf, cx: &App) -> Task<Read> {
-    cx.background_spawn(async move {
-        let display = file_name(&script);
-        let unreadable = |error| {
-            InputError::Script(
-                "This script can't be read",
-                format!("Couldn't read {display}: {error}"),
-            )
-        };
-        if scripting::is_skua(&script) {
-            fs::File::open(&script).map_err(unreadable)?;
-            return Ok(Declared {
-                meta: Meta::default(),
-                inputs: Ok(None),
-            });
-        }
-        let text = fs::read_to_string(&script).map_err(unreadable)?;
-        scripting::extract(&display, &script, &text).map_err(|error| match error {
-            ExtractError::Syntax(message) => {
-                InputError::Script("This script has a syntax error", message)
-            }
-            ExtractError::Meta(message) => {
-                InputError::Script("This script's meta is invalid", message)
-            }
-        })
-    })
-}
-
-pub(super) fn skua_read(described: Result<scripting::SkuaDescribed, String>) -> Inspected {
-    let (inputs, unread) = match described {
-        Err(message) => {
-            return (
-                Err(InputError::Script("Couldn't load Skua options", message)),
-                None,
-            );
-        }
-        Ok(scripting::SkuaDescribed::Inputs(definition)) => (definition, None),
-        Ok(scripting::SkuaDescribed::Unread(reason)) => (None, Some(reason.into())),
-    };
-    let declared = Declared {
-        meta: Meta::default(),
-        inputs: Ok(inputs),
-    };
-    (Ok(declared), unread)
-}
 
 pub(super) enum FormState {
     Broken {
@@ -177,7 +57,7 @@ impl ScriptFile {
     pub(super) fn new(entry: &Path, selected: Option<&Path>) -> Self {
         Self {
             entry: entry.to_owned(),
-            selected: selected.map_or_else(|| script_inputs::canonical(entry), Path::to_owned),
+            selected: selected.map_or_else(|| crate::data_file::canonical(entry), Path::to_owned),
         }
     }
 }
@@ -203,7 +83,7 @@ impl Source {
     fn current(&self) -> bool {
         match self {
             Self::Saved(file) | Self::Queued(Some(file)) => {
-                script_inputs::canonical(&file.entry) == file.selected
+                crate::data_file::canonical(&file.entry) == file.selected
             }
             Self::Queued(None) => false,
         }
@@ -239,7 +119,7 @@ impl EventEmitter<Submitted> for InputsForm {}
 impl InputsForm {
     pub(super) fn saved(
         file: ScriptFile,
-        read: Read,
+        read: InputRead,
         unread: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -247,7 +127,7 @@ impl InputsForm {
         let shown = saved.clone().unwrap_or_default();
         let mut form = Self::new(Source::Saved(file), read, unread, &shown, cx);
         form.saved = saved;
-        form._store = Some(cx.observe_global::<script_inputs::Store>(Self::sync_saved));
+        form._store = Some(cx.observe_global::<script_inputs::ScriptInputStore>(Self::sync_saved));
         form
     }
 
@@ -258,7 +138,7 @@ impl InputsForm {
     pub(super) fn queued(
         file: Option<ScriptFile>,
         values: &Values,
-        read: Read,
+        read: InputRead,
         unread: Option<SharedString>,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -267,7 +147,7 @@ impl InputsForm {
 
     fn new(
         source: Source,
-        read: Read,
+        read: InputRead,
         unread: Option<SharedString>,
         shown: &Values,
         cx: &mut Context<Self>,
@@ -722,12 +602,16 @@ fn show_drafts(
 }
 
 pub(super) fn needs_script_recovery(script: &Path, cx: &App) -> bool {
-    cx.global::<script_inputs::Store>().open_error().is_none()
+    cx.global::<script_inputs::ScriptInputStore>()
+        .open_error()
+        .is_none()
         && script_inputs::unreadable(script, cx)
 }
 
 pub(super) fn global_alert(cx: &App) -> Option<Alert> {
-    let path = cx.global::<script_inputs::Store>().recovery_path()?;
+    let path = cx
+        .global::<script_inputs::ScriptInputStore>()
+        .recovery_path()?;
     Some(unreadable_alert(path.to_owned(), path, cx))
 }
 
@@ -778,7 +662,7 @@ pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert 
         .action(
             button
                 .size(Size::Small)
-                .busy(cx.global::<script_inputs::Store>().recovering())
+                .busy(cx.global::<script_inputs::ScriptInputStore>().recovering())
                 .on_click(move |_, _, cx| recovery.run(&entry, cx)),
         )
 }

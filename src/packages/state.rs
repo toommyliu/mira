@@ -45,7 +45,21 @@ pub(crate) struct Checked {
     pub(crate) failed: usize,
 }
 
+pub(crate) struct PackageHooks {
+    pub(crate) on_installed: fn(&Installed, PathBuf, &mut App) -> Task<()>,
+    pub(crate) on_uninstalled: fn(&Path, &mut App),
+}
+
+#[cfg(test)]
+impl PackageHooks {
+    pub(crate) const NONE: Self = Self {
+        on_installed: |_, _, _| Task::ready(()),
+        on_uninstalled: |_, _| {},
+    };
+}
+
 pub(crate) struct Packages {
+    hooks: PackageHooks,
     github: Account,
     resources: Option<PathBuf>,
     mira: Store,
@@ -57,29 +71,42 @@ pub(crate) struct Packages {
     queued_check: Option<bool>,
 }
 
-struct Shared(Entity<Packages>);
+struct PackageManager(Entity<Packages>);
 
-impl Global for Shared {}
+impl Global for PackageManager {}
 
-pub(crate) fn init(root: PathBuf, skua: PathBuf, token_path: PathBuf, cx: &mut App) {
-    init_account(root, skua, Account::new(token_path), cx);
+pub(crate) fn init(
+    root: PathBuf,
+    skua: PathBuf,
+    token_path: PathBuf,
+    hooks: PackageHooks,
+    cx: &mut App,
+) {
+    init_account(root, skua, Account::new(token_path), hooks, cx);
 }
 
-fn init_account(root: PathBuf, skua: PathBuf, github: Account, cx: &mut App) {
+fn init_account(root: PathBuf, skua: PathBuf, github: Account, hooks: PackageHooks, cx: &mut App) {
     let trash: store::Trash = Arc::new(store::move_to_trash);
     let mira = Store::new(root, trash.clone(), Kind::Mira);
     let skua = Store::new(skua, trash, Kind::Skua);
-    let packages = cx.new(|_| Packages::new(github, mira, skua));
-    cx.set_global(Shared(packages));
+    let packages = cx.new(|_| Packages::new(github, mira, skua, hooks));
+    cx.set_global(PackageManager(packages));
 }
 
 #[cfg(test)]
 pub(crate) fn init_against(api: String, root: PathBuf, skua: PathBuf, cx: &mut App) {
-    init_account(root, skua, Account::against(api, PathBuf::new()), cx);
+    init_account(
+        root,
+        skua,
+        Account::against(api, PathBuf::new()),
+        PackageHooks::NONE,
+        cx,
+    );
 }
 
-pub(crate) fn start(cx: &mut App) {
+pub(crate) fn start(cx: &mut App) -> Task<()> {
     let resources = bundled::resources();
+    let (done, ready) = oneshot::channel();
     packages(cx).update(cx, |packages, cx| {
         packages.resources = resources;
         packages.activity = Some(Activity::Preparing);
@@ -90,33 +117,24 @@ pub(crate) fn start(cx: &mut App) {
             if let Err(error) = prepared.await {
                 tracing::warn!(%error, "couldn't clean up unfinished package downloads");
             }
-            let _ = this.update(cx, |this, cx| {
-                this.activity = None;
-                cx.notify();
-            });
-            loop {
-                let checking = this.update(cx, |this, cx| {
-                    if crate::settings::check_updates(cx) {
-                        this.check_when_idle(true, cx);
-                    }
-                });
-                if checking.is_err() {
-                    return;
-                }
-                cx.background_executor().timer(crate::updates::EVERY).await;
-            }
+            let _ = this.update(cx, |this, cx| this.finish(cx));
+            let _ = done.send(());
         })
         .detach();
     });
+    cx.spawn(async move |_| {
+        let _ = ready.await;
+    })
 }
 
 pub(crate) fn packages(cx: &App) -> Entity<Packages> {
-    cx.global::<Shared>().0.clone()
+    cx.global::<PackageManager>().0.clone()
 }
 
 impl Packages {
-    fn new(github: Account, mira: Store, skua: Store) -> Self {
+    fn new(github: Account, mira: Store, skua: Store, hooks: PackageHooks) -> Self {
         Self {
+            hooks,
             token: github.token(),
             github,
             resources: None,
@@ -199,6 +217,7 @@ impl Packages {
             (self.mira.clone(), locator)
         };
         let (cancel, cancelled) = oneshot::channel();
+        let on_installed = self.hooks.on_installed;
         let work = self.start_with(
             Activity::Installing,
             cx,
@@ -207,12 +226,12 @@ impl Packages {
                     biased;
                     Ok(()) = cancelled => Err(Failure::Cancelled),
                     result = service::install(&github, &store, &locator) => result.map(|installed| {
-                        let root = crate::script_inputs::canonical(&installed.root);
+                        let root = crate::data_file::canonical(&installed.root);
                         (installed, root)
                     }),
                 }
             },
-            |(installed, root), cx| crate::script_inputs::installed(installed, root.clone(), cx),
+            move |(installed, root), cx| on_installed(installed, root.clone(), cx),
         );
         let task = cx.spawn(async move |this, cx| {
             let (installed, _) = work.await?;
@@ -340,7 +359,7 @@ impl Packages {
             return Task::ready(Err(NOT_INSTALLED.into()));
         };
         let work = self.start(Activity::Removing(root.clone()), cx, async move |_| {
-            let canonical = crate::script_inputs::canonical(&store.package(&dir));
+            let canonical = crate::data_file::canonical(&store.package(&dir));
             store
                 .uninstall(&dir)
                 .map_err(|error| format!("Couldn't move it to the Trash: {error}."))?;
@@ -350,7 +369,7 @@ impl Packages {
             let canonical = work.await?;
             let _ = this.update(cx, |this, cx| {
                 this.status.remove(&root);
-                crate::script_inputs::uninstalled(&canonical, cx);
+                (this.hooks.on_uninstalled)(&canonical, cx);
                 cx.emit(Changed);
                 cx.notify();
             });
@@ -467,12 +486,12 @@ mod tests {
                 Account::against(fake.url(), root.join("token")),
                 store.clone(),
                 skua,
+                PackageHooks::NONE,
             )
         });
         cx.update(|cx| {
-            crate::settings::init(root.join("settings.json"), |_| {}, cx);
-            cx.set_global(Shared(packages.clone()));
-            start(cx);
+            cx.set_global(PackageManager(packages.clone()));
+            start(cx).detach();
         });
         let early = packages
             .update(cx, |packages, cx| {
@@ -488,56 +507,98 @@ mod tests {
     }
 
     #[gpui::test]
-    async fn launch_checks_follow_the_check_automatically_switch(cx: &mut TestAppContext) {
-        let newer = "c".repeat(40);
-        for (automatic, expected) in [
-            (false, None),
-            (true, Some(Status::Available(Sha::parse(&newer).unwrap()))),
-        ] {
-            let root = scratch("state");
-            let (_bin, trash) = Bin::new(&root);
-            let store = Store::new(root.join("packages"), trash.clone(), Kind::Mira);
-            let skua = Store::new(root.join("skua"), trash, Kind::Skua);
-            let (staged, files) = stage_files(&store, &[("scripts/a.ts", "a")]);
-            store.publish(staged, "o-r", &receipt(files)).unwrap();
-            let fake = Fake::start();
-            fake.route(
-                "/repositories/7",
-                Reply::json(r#"{"id":7,"name":"r","owner":{"login":"o"},"default_branch":"main"}"#),
-            );
-            fake.route(
-                "/repos/o/r/branches/main",
-                Reply::json(format!(
-                    r#"{{"commit":{{"sha":"{newer}","commit":{{"tree":{{"sha":"{newer}"}}}}}}}}"#
-                )),
-            );
-            fs::write(
-                root.join("settings.json"),
-                format!(r#"{{"skipUpdateChecks":{}}}"#, !automatic),
-            )
+    async fn a_check_requested_during_preparation_runs_after_the_sweep(cx: &mut TestAppContext) {
+        let fixture = skua_tests::Fixture::new();
+        fixture.scripts();
+        fixture.init(PackageHooks::NONE, cx);
+        let state = cx.read(packages);
+        let installed = state
+            .update(cx, |p, cx| p.install(skua::locator(), cx).1)
+            .await
             .unwrap();
-            let packages = cx.new(|_| {
-                Packages::new(
-                    Account::against(fake.url(), root.join("token")),
-                    store.clone(),
-                    skua,
-                )
+        cx.update(|cx| {
+            start(cx).detach();
+            state.update(cx, |p, cx| {
+                assert_eq!(p.activity(), Some(&Activity::Preparing));
+                p.check_when_idle(true, cx);
             });
-            cx.update(|cx| {
-                crate::settings::init(root.join("settings.json"), |_| {}, cx);
-                cx.set_global(Shared(packages.clone()));
-                start(cx);
-            });
-            cx.run_until_parked();
-            packages.read_with(cx, |packages, _| {
-                assert_eq!(
-                    packages.status(&store.package("o-r")),
-                    expected.as_ref(),
-                    "automatic: {automatic}"
-                );
-            });
-            fs::remove_dir_all(root).unwrap();
-        }
+        });
+        cx.run_until_parked();
+        state.read_with(cx, |p, _| {
+            assert_eq!(p.status(&installed.root), Some(&Status::Current))
+        });
+    }
+
+    #[gpui::test]
+    async fn install_waits_for_the_installation_hook(cx: &mut TestAppContext) {
+        struct Adoption(oneshot::Receiver<()>);
+        impl Global for Adoption {}
+
+        let fixture = skua_tests::Fixture::new();
+        fixture.scripts();
+        let (release, pending) = oneshot::channel();
+        cx.update(|cx| cx.set_global(Adoption(pending)));
+        fixture.init(
+            PackageHooks {
+                on_installed: |installed, root, cx| {
+                    assert_eq!(root, installed.root.canonicalize().unwrap());
+                    let Adoption(pending) = cx.remove_global::<Adoption>();
+                    cx.spawn(async move |_| pending.await.unwrap())
+                },
+                ..PackageHooks::NONE
+            },
+            cx,
+        );
+        let state = cx.read(packages);
+        let mut install = state.update(cx, |p, cx| p.install(skua::locator(), cx).1);
+        cx.run_until_parked();
+        assert!(!cx.read(|cx| cx.has_global::<Adoption>()));
+        assert!(futures::poll!(&mut install).is_pending());
+        state.read_with(cx, |p, _| {
+            assert_eq!(p.activity(), Some(&Activity::Installing))
+        });
+        release.send(()).unwrap();
+        install.await.unwrap();
+        state.read_with(cx, |p, _| assert_eq!(p.activity(), None));
+    }
+
+    #[gpui::test]
+    async fn uninstall_reports_the_canonical_path_after_trashing_the_package(
+        cx: &mut TestAppContext,
+    ) {
+        struct Removed(PathBuf);
+        impl Global for Removed {}
+
+        let fixture = skua_tests::Fixture::new();
+        let library = fixture.root.join("library");
+        fs::create_dir(&library).unwrap();
+        std::os::unix::fs::symlink(&library, fixture.root.join("packages")).unwrap();
+        let root = fixture.root.join("packages/o-r");
+        fs::create_dir(&root).unwrap();
+        let expected = root.canonicalize().unwrap();
+        fixture.init(
+            PackageHooks {
+                on_uninstalled: |path, cx| {
+                    assert!(!path.exists());
+                    cx.set_global(Removed(path.to_owned()));
+                },
+                ..PackageHooks::NONE
+            },
+            cx,
+        );
+        let state = cx.read(packages);
+        state
+            .update(cx, |p, cx| p.uninstall(root.clone(), cx))
+            .await
+            .unwrap();
+        assert_eq!(cx.update(|cx| cx.remove_global::<Removed>().0), expected);
+        assert!(
+            state
+                .update(cx, |p, cx| p.uninstall(root, cx))
+                .await
+                .is_err()
+        );
+        assert!(!cx.read(|cx| cx.has_global::<Removed>()));
     }
 
     #[gpui::test]
@@ -574,6 +635,7 @@ mod tests {
                 Account::against(fake.url(), root.join("token")),
                 store.clone(),
                 skua,
+                PackageHooks::NONE,
             )
         });
         let uninstall = packages.update(cx, |packages, cx| {
@@ -598,28 +660,19 @@ mod tests {
         cx: &mut TestAppContext,
     ) {
         let root = scratch("state");
-        fs::create_dir_all(root.join("library")).unwrap();
-        std::os::unix::fs::symlink(root.join("library"), root.join("packages")).unwrap();
         let (_bin, trash) = Bin::new(&root);
         let store = Store::new(root.join("packages"), trash.clone(), Kind::Mira);
         let skua = Store::new(root.join("skua"), trash, Kind::Skua);
         let (staged, files) = stage_files(&store, &[("package.json", "{}"), ("scripts/a.ts", "a")]);
         store.publish(staged, "o-r", &receipt(files)).unwrap();
         let installed = store.package("o-r");
-        let script = installed.join("scripts/a.ts");
-        cx.update(|cx| {
-            crate::script_inputs::init(root.join("script-inputs.json"), cx);
-            crate::script_inputs::edit(&script, cx, |inputs| {
-                inputs.create("Daily", Default::default());
-            });
-        });
-        cx.run_until_parked();
         let fake = Fake::start();
         let packages = cx.new(|_| {
             Packages::new(
                 Account::against(fake.url(), root.join("token")),
                 store,
                 skua,
+                PackageHooks::NONE,
             )
         });
         let (uninstall, check) = packages.update(cx, |packages, cx| {
@@ -637,16 +690,6 @@ mod tests {
         assert_eq!(check.await, Err(BUSY.into()));
         assert_eq!(uninstall.await, Ok(()));
         assert!(!installed.exists());
-        fs::create_dir_all(script.parent().unwrap()).unwrap();
-        fs::write(&script, "loose copy").unwrap();
-        cx.read(|cx| {
-            assert!(
-                crate::script_inputs::inputs(&script, cx)
-                    .unwrap()
-                    .presets
-                    .is_empty()
-            )
-        });
         packages.read_with(cx, |packages, _| {
             assert_eq!(packages.activity(), None);
             assert_eq!(packages.status(&installed), None);
@@ -697,6 +740,7 @@ mod tests {
                 Account::against(fake.url(), root.join("token")),
                 store.clone(),
                 skua,
+                PackageHooks::NONE,
             )
         });
 

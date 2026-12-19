@@ -1,34 +1,32 @@
-use std::{path::Path, sync::Arc, time::Instant};
+use std::time::Instant;
 
 use gpui::{App, Context, Entity, EventEmitter, SharedString};
 
 use super::{
     Loading, RuffleView,
     account_card::{self, Glance},
-    jobs::{Queue, ScriptPhase, ScriptStatus, Shown},
-    script_names,
 };
 use crate::{
     accounts::{Account, AccountId},
     automation::{auto_relogin::Phase, sign_in::Status},
     domain::player::Identity,
     roster,
+    tabs::{
+        jobs::{Queue, ScriptSummary},
+        presence::{
+            Character, Login, Place, PlayerIdentified, PresenceChanged, ScriptState, Summary,
+            TabSummaryChanged,
+        },
+        script_catalog,
+        script_log::ScriptLog,
+    },
 };
 
-pub(crate) enum Changed {
-    State,
-    Activity,
-}
+impl EventEmitter<TabSummaryChanged> for RuffleView {}
 
-impl EventEmitter<Changed> for RuffleView {}
+impl EventEmitter<PresenceChanged> for RuffleView {}
 
-pub(crate) struct Updated;
-
-impl EventEmitter<Updated> for RuffleView {}
-
-pub(crate) struct Identified(pub(crate) String);
-
-impl EventEmitter<Identified> for RuffleView {}
+impl EventEmitter<PlayerIdentified> for RuffleView {}
 
 pub(super) struct Link {
     name: String,
@@ -48,105 +46,20 @@ impl Link {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum Login {
-    Loading(Option<u8>),
-    LoggingIn { attempt: u32, of: u32 },
-    Retrying { attempt: u32, of: u32 },
-    ChooseServer,
-    Online,
-    Reconnecting,
-    Disconnected,
-    Failed(SharedString),
-    Broken(SharedString),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Place {
-    pub(crate) server: Option<SharedString>,
-    pub(crate) area: Option<SharedString>,
-    pub(crate) cell: Option<SharedString>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Character {
-    pub(crate) level: Option<u32>,
-    pub(crate) class: Option<SharedString>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct ScriptState {
-    pub(crate) name: SharedString,
-    pub(crate) shown: Shown,
-}
-
-impl ScriptState {
-    pub(crate) fn queued(entry: &Path, cx: &App) -> Self {
-        Self {
-            name: script_names::name(entry, cx),
-            shown: Shown {
-                entry: entry.to_path_buf(),
-                phase: ScriptPhase::Queued,
-                since: None,
-            },
-        }
-    }
-}
-
-#[cfg(test)]
-impl ScriptState {
-    pub(crate) fn test(entry: &str, phase: ScriptPhase, since: Option<Instant>) -> Self {
-        Self {
-            name: file_name(Path::new(entry)).into(),
-            shown: Shown {
-                entry: entry.into(),
-                phase,
-                since,
-            },
-        }
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Summary {
-    pub(crate) login: Login,
-    pub(crate) place: Option<Place>,
-    pub(crate) character: Option<Character>,
-    pub(crate) script: Arc<ScriptStatus>,
-    pub(crate) name: Option<SharedString>,
-    pub(crate) activity: Option<SharedString>,
-}
-
-#[cfg(test)]
-impl Summary {
-    pub(crate) fn test(login: Login, script: Option<ScriptState>) -> Self {
-        let (name, status) = match script {
-            Some(ScriptState { name, shown }) => (
-                Some(name),
-                ScriptStatus::showing(shown.entry, shown.phase, shown.since),
-            ),
-            None => (None, ScriptStatus::default()),
-        };
-        Self {
-            login,
-            place: None,
-            character: None,
-            script: Arc::new(status),
-            activity: None,
-            name,
-        }
-    }
-}
-
 impl RuffleView {
-    pub(super) fn sign_in(&mut self, account: &Account, asked: Queue, cx: &mut Context<Self>) {
+    pub(super) fn sign_in(
+        &mut self,
+        account: &Account,
+        pending_jobs: Queue,
+        cx: &mut Context<Self>,
+    ) {
         if self.status.is_err() {
             return;
         }
         // The launch belongs to this tab even if player initialization failed.
         self.link(account);
         self.status = Ok(None);
-        self.signing_in(account.id(), asked, cx);
+        self.signing_in(account.id(), pending_jobs, cx);
         if !self.ensure_player(cx) {
             return;
         }
@@ -156,9 +69,9 @@ impl RuffleView {
         self.changed(cx);
     }
 
-    pub(super) fn adopt(&mut self, account: &Account, asked: Queue, cx: &mut Context<Self>) {
+    pub(super) fn adopt(&mut self, account: &Account, pending_jobs: Queue, cx: &mut Context<Self>) {
         self.link(account);
-        self.signing_in(account.id(), asked, cx);
+        self.signing_in(account.id(), pending_jobs, cx);
         self.changed(cx);
     }
 
@@ -196,7 +109,7 @@ impl RuffleView {
             self.span
                 .in_scope(|| tracing::trace!(account = %link.username, "unlinked the account"));
         }
-        cx.emit(Identified(player.to_owned()));
+        cx.emit(PlayerIdentified(player.to_owned()));
         true
     }
 
@@ -238,7 +151,7 @@ impl RuffleView {
         self.control_revision += 1;
         self.automation.set_script_run(self.watched_run());
         self.publish_status(cx);
-        cx.emit(Changed::State);
+        cx.emit(TabSummaryChanged::State);
         cx.notify();
     }
 
@@ -269,7 +182,7 @@ impl RuffleView {
                 .shown
                 .as_ref()
                 .filter(|_| self.script.status().live)
-                .map(|shown| script_names::name(&shown.entry, cx).into()),
+                .map(|shown| script_catalog::name(&shown.entry, cx).into()),
         });
         self.seat.publish(status);
     }
@@ -325,7 +238,7 @@ impl RuffleView {
         let name = script
             .shown
             .as_ref()
-            .map(|shown| script_names::name(&shown.entry, cx));
+            .map(|shown| script_catalog::name(&shown.entry, cx));
         Summary {
             login,
             place,
@@ -339,8 +252,8 @@ impl RuffleView {
     pub(super) fn closed(&self, cx: &App) -> Option<ScriptState> {
         let left = self.script.status().left.clone()?;
         Some(ScriptState {
-            name: script_names::name(&left.entry, cx),
-            shown: Shown {
+            name: script_catalog::name(&left.entry, cx),
+            shown: ScriptSummary {
                 since: left.since.or_else(|| Some(Instant::now())),
                 ..left
             },
@@ -369,7 +282,7 @@ impl RuffleView {
         self.bar.character()
     }
 
-    pub(crate) fn tab_id(&self) -> crate::roster::TabId {
+    pub(crate) fn tab_id(&self) -> crate::ids::TabId {
         self.seat.tab()
     }
 
@@ -389,7 +302,7 @@ impl RuffleView {
         self.script.status().can_stop && self.player_running()
     }
 
-    pub(crate) fn script_log(&self) -> &Entity<super::ScriptLog> {
+    pub(crate) fn script_log(&self) -> &Entity<ScriptLog> {
         &self.script_log
     }
 
@@ -439,24 +352,22 @@ fn relogging(relogin: &Phase) -> bool {
     )
 }
 
-pub(crate) fn file_name(path: &std::path::Path) -> String {
-    path.file_name().map_or_else(
-        || path.display().to_string(),
-        |name| name.display().to_string(),
-    )
-}
-
 #[cfg(test)]
 mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
-    use crate::{automation::auto_relogin::Countdown, scripting::Values};
+    use crate::{
+        automation::auto_relogin::Countdown, script_inputs::Values, tabs::jobs::ScriptPhase,
+    };
 
     fn tab(cx: &mut TestAppContext) -> (Entity<RuffleView>, &mut VisualTestContext) {
         cx.update(|cx| {
             mira_ui::init(cx);
-            crate::characters::init(std::env::temp_dir().join("mira-no-characters"), cx);
+            crate::accounts::account_settings::init(
+                std::env::temp_dir().join("mira-no-characters"),
+                cx,
+            );
         });
         cx.add_window_view(RuffleView::detached)
     }

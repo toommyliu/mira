@@ -39,6 +39,7 @@ use crate::{
     },
     ruffle::Command,
     shortcuts,
+    tabs::script_catalog,
 };
 
 actions!(
@@ -923,7 +924,7 @@ pub(super) fn script_control(view: &RuffleView, cx: &App) -> ScriptControl {
     let Some(shown) = &status.shown else {
         return ScriptControl::Start(None);
     };
-    let name = super::script_names::name(&shown.entry, cx);
+    let name = script_catalog::name(&shown.entry, cx);
     match (status.can_stop, status.can_run) {
         (true, _) => ScriptControl::Stop(name),
         (false, true) => ScriptControl::Start(Some(name)),
@@ -1890,7 +1891,11 @@ fn jump_panel(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{automation::game_settings::RenderingMode, ruffle_view::ScriptPhase};
+    use crate::{
+        accounts::account_settings::{self, AccountSettingsStore, GameOptions},
+        automation::game_settings::RenderingMode,
+        tabs::jobs::ScriptPhase,
+    };
 
     #[gpui::test]
     fn loading_skua_options_keeps_load_script_on_the_keyboard(cx: &mut gpui::TestAppContext) {
@@ -1962,7 +1967,7 @@ mod tests {
         std::fs::write(&hunt, kills).unwrap();
         cx.update(|cx| {
             mira_ui::init(cx);
-            crate::characters::init(folder.join("characters"), cx);
+            account_settings::init(folder.join("characters"), cx);
             crate::script_inputs::init(folder.join("inputs.json"), cx);
         });
         let (tab, cx) = cx.add_window_view(RuffleView::detached);
@@ -2386,8 +2391,8 @@ mod tests {
         name: Option<&str>,
         rate: Option<&str>,
         cx: &mut gpui::TestAppContext,
-    ) -> crate::characters::Options {
-        use crate::{accounts::AccountId, characters, scripting::RunId};
+    ) -> GameOptions {
+        use crate::{accounts::AccountId, ids::RunId};
 
         let folder = std::env::temp_dir().join(format!(
             "mira-options-{}-{}",
@@ -2398,8 +2403,8 @@ mod tests {
         cx.update(|cx| {
             mira_ui::init(cx);
             cx.set_reduce_motion(true);
-            characters::init(folder.clone(), cx);
-            characters::change(&account, cx, |settings| {
+            account_settings::init(folder.clone(), cx);
+            account_settings::change(&account, cx, |settings| {
                 settings.options.game.custom_name = Some("Saved".into());
                 settings.options.frame_rate = Some(24);
             });
@@ -2455,7 +2460,7 @@ mod tests {
             cx.run_until_parked();
             assert!(cx.debug_bounds("options-form").is_none());
         }
-        let saved = characters::Store::open(folder.clone())
+        let saved = AccountSettingsStore::open(folder.clone())
             .get(&account)
             .options;
         std::fs::remove_dir_all(folder).unwrap();
@@ -2600,7 +2605,6 @@ mod tests {
     fn options_fixture_with(rendering: RenderingMode, live: bool, cx: &mut App) -> Scene {
         crate::settings::init(
             std::env::temp_dir().join("mira-options-snapshot-settings.json"),
-            |_| {},
             cx,
         );
         shortcuts::apply(cx);
@@ -2707,7 +2711,6 @@ mod tests {
             |_, cx| {
                 crate::settings::init(
                     std::env::temp_dir().join("mira-skua-menu-settings.json"),
-                    |_| {},
                     cx,
                 );
                 shortcuts::apply(cx);
@@ -2723,7 +2726,7 @@ mod tests {
             "game-windows-menu",
             gpui::size(px(320.0), px(260.0)),
             move |_, cx| {
-                crate::settings::init(settings.clone(), |_| {}, cx);
+                crate::settings::init(settings.clone(), cx);
                 shortcuts::apply(cx);
                 cx.new(|_| TestMenu::Windows)
             },

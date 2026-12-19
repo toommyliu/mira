@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use super::calls::Reply;
+use super::calls::CallResult;
 use crate::{
     bridge::{self, Loader},
     domain::auth::{self, ConnectError, Logins},
@@ -24,7 +24,7 @@ pub(crate) enum Request {
     Logout,
 }
 
-pub(super) async fn serve(loader: &impl Loader, logins: &Logins, request: Request) -> Reply {
+pub(super) async fn serve(loader: &impl Loader, logins: &Logins, request: Request) -> CallResult {
     Ok(match request {
         Request::LoggedIn => json!(bridge::auth::is_logged_in(loader)?),
         Request::Username => json!(auth::username(loader)?),
@@ -37,10 +37,10 @@ pub(super) async fn serve(loader: &impl Loader, logins: &Logins, request: Reques
     })
 }
 
-fn connected(result: Result<(), ConnectError>) -> Reply {
+fn connected(result: Result<(), ConnectError>) -> CallResult {
     let (reason, message) = match result {
         Ok(()) => return Ok(json!({ "ok": true })),
-        Err(ConnectError::Call(error)) => return Err(error),
+        Err(ConnectError::Call(error)) => return Err(error.into()),
         Err(ConnectError::Refused { refusal, message }) => (json!(refusal), message),
         Err(error @ ConnectError::SelectionNotReady) => (json!("notReady"), error.to_string()),
         Err(error @ ConnectError::PlayerUnready) => (json!("timedOut"), error.to_string()),

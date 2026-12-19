@@ -9,9 +9,10 @@ use tokio::sync::oneshot;
 
 use super::{catalog, devices::DeviceId, now, tabs};
 use crate::{
-    ruffle_view::{self, RuffleView, Unready},
+    ruffle_view::{self, RuffleView},
     script_inputs,
-    scripting::{self, Launch},
+    scripting::Launch,
+    tabs::inspector::{StartBlocker, ready_to_run},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
@@ -82,12 +83,12 @@ pub(super) enum Refusal {
     Inputs,
 }
 
-impl From<Unready> for Refusal {
-    fn from(unready: Unready) -> Self {
-        match unready {
-            Unready::DotnetUnavailable => Refusal::DotnetUnavailable,
-            Unready::Broken => Refusal::Broken,
-            Unready::Inputs => Refusal::Inputs,
+impl From<StartBlocker> for Refusal {
+    fn from(blocker: StartBlocker) -> Self {
+        match blocker {
+            StartBlocker::DotnetUnavailable => Refusal::DotnetUnavailable,
+            StartBlocker::Broken => Refusal::Broken,
+            StartBlocker::Inputs => Refusal::Inputs,
         }
     }
 }
@@ -180,7 +181,7 @@ async fn start(
     };
 
     // Reading Skua options can run the script's constructor.
-    if scripting::is_skua(&entry) && !unchanged(cx).await {
+    if crate::packages::is_skua_script(&entry) && !unchanged(cx).await {
         return Err(Refusal::Script);
     }
     let read = cx.update(|cx| -> Result<_, Refusal> {
@@ -194,7 +195,7 @@ async fn start(
     cx.update(|cx| {
         let (view, entry) = current(cx)?;
         let inputs = script_inputs::saved(&entry, cx);
-        let inputs = ruffle_view::ready_to_run(&read, &inputs)?;
+        let inputs = ready_to_run(&read, &inputs)?;
         view.update(cx, |view, cx| {
             if matches!(command.order, Order::Replace(_)) {
                 view.load_script(entry, true, cx);

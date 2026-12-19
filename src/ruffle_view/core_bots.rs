@@ -20,8 +20,10 @@ use mira_ui::{
 
 use super::{RuffleView, form::note};
 use crate::{
-    accounts::AccountId,
-    core_bots::{self, ClassModes, Field, Gear, Kind, Options, Role},
+    accounts::{
+        AccountId,
+        core_bots::{self, ClassModes, Field, Gear, Kind, Options, Role},
+    },
     domain::{grabber::Job, inventory::Item},
     ruffle::Command,
 };

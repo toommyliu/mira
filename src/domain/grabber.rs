@@ -11,10 +11,10 @@ use super::{
     quests::{self, Cadence, Quest, QuestStatus, RewardKind},
     ready,
     shops::{self, Shop, ShopItem, ShopItemQuery},
-    world::{self, Drop, Monster, MonsterDropsPacket, MonsterQuery},
+    world::{self, Drop, MonMapId, Monster, MonsterDropsPacket, MonsterQuery},
 };
 use crate::bridge::{
-    self, CallError, Event, Loader, Packets, Subscription,
+    self, BridgeError, Event, Loader, Packets, Subscription,
     packets::{Format, wire},
 };
 
@@ -35,7 +35,7 @@ const HOLDINGS: [&str; 12] = [
     "loadBank",
 ];
 
-pub(crate) type Reply<T> = async_channel::Sender<Result<T, CallError>>;
+pub(crate) type Reply<T> = async_channel::Sender<Result<T, BridgeError>>;
 
 #[derive(Clone)]
 pub(crate) enum Job {
@@ -44,7 +44,7 @@ pub(crate) enum Job {
         reply: Reply<Option<Snapshot>>,
     },
     Drops {
-        mon_map_id: f64,
+        mon_map_id: MonMapId,
         reply: Reply<Option<Group>>,
     },
     Load {
@@ -355,7 +355,7 @@ pub(crate) struct Entry {
     pub(crate) groups: Vec<Group>,
     pub(crate) acts: Vec<Offer>,
     pub(crate) here: bool,
-    pub(crate) drops_from: Option<f64>,
+    pub(crate) drops_from: Option<MonMapId>,
     pub(crate) json: String,
 }
 
@@ -431,7 +431,7 @@ async fn watch(
     }
 }
 
-async fn run_load(loader: &impl Loader, load: Load) -> Result<bool, CallError> {
+async fn run_load(loader: &impl Loader, load: Load) -> Result<bool, BridgeError> {
     match load {
         Load::Shop(shop_id) => shops::load(loader, shop_id).await,
         Load::Quests(quest_ids) => Ok(quests::load_batch(loader, &quest_ids, false)
@@ -447,7 +447,7 @@ async fn act(
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     cooldown: &CombatCooldown,
     action: Action,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     match action {
         Action::Buy { shop_item_id } => {
             shops::buy(
@@ -480,7 +480,7 @@ async fn act(
     }
 }
 
-async fn read(loader: &impl Loader, source: Source) -> Result<Option<Snapshot>, CallError> {
+async fn read(loader: &impl Loader, source: Source) -> Result<Option<Snapshot>, BridgeError> {
     if !ready(loader)? {
         return Ok(None);
     }
@@ -550,8 +550,8 @@ fn listing(entries: impl Iterator<Item = Entry>) -> Snapshot {
 async fn drops(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
-    mon_map_id: f64,
-) -> Result<Option<Group>, CallError> {
+    mon_map_id: MonMapId,
+) -> Result<Option<Group>, BridgeError> {
     let Some(drops) = world::monster_drops(
         loader,
         Packets::<MonsterDropsPacket>::subscribe(subscribe),
@@ -717,14 +717,14 @@ pub(crate) fn percent(value: f64) -> String {
     format!("{}%", (value * 100.0).round() / 100.0)
 }
 
-fn items(loader: &impl Loader) -> Result<Option<Vec<Item>>, CallError> {
+fn items(loader: &impl Loader) -> Result<Option<Vec<Item>>, BridgeError> {
     if !ready(loader)? {
         return Ok(None);
     }
     inventory::items(loader).map(Some)
 }
 
-fn raw(loader: &impl Loader, source: Source) -> Result<Option<String>, CallError> {
+fn raw(loader: &impl Loader, source: Source) -> Result<Option<String>, BridgeError> {
     if !ready(loader)? {
         return Ok(None);
     }
@@ -758,7 +758,7 @@ impl Holdings {
     }
 }
 
-async fn holdings(loader: &impl Loader) -> Result<Holdings, CallError> {
+async fn holdings(loader: &impl Loader) -> Result<Holdings, BridgeError> {
     let mut held = Holdings::default();
     for item in inventory::items(loader)? {
         held.add_item(&item, |holding| &mut holding.inventory);
@@ -1004,7 +1004,7 @@ struct Pattern {
 }
 
 impl Patterns {
-    fn read(loader: &impl Loader) -> Result<Self, CallError> {
+    fn read(loader: &impl Loader) -> Result<Self, BridgeError> {
         let patterns: Vec<Pattern> = bridge::flash::get_game_object(loader, "world.enhp")?
             .and_then(|json| serde_json::from_str(&json).ok())
             .unwrap_or_default();
@@ -1187,7 +1187,7 @@ fn monster_entry(monster: &Monster, here: &str) -> Entry {
         }]
     };
     Entry {
-        key: mon_map_id as i64,
+        key: i64::from(mon_map_id.0),
         name: monster.name.clone(),
         id_label: "MonMapID",
         id: mon_map_id.to_string(),
@@ -1386,7 +1386,7 @@ mod tests {
             .map(|entry| (entry.key, entry.acts[0].act.label(), entry.acts[0].enabled))
             .collect();
         assert_eq!(offers, [(3, "Jump to", false), (4, "Jump to", true)]);
-        assert_eq!(snapshot.entries[0].drops_from, Some(3.0));
+        assert_eq!(snapshot.entries[0].drops_from, Some(MonMapId(3)));
         let here: Vec<_> = snapshot.entries.iter().map(|entry| entry.here).collect();
         assert_eq!((snapshot.heading, here), (None, vec![true, false]));
         let health = |index: usize| {

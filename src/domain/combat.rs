@@ -20,10 +20,12 @@ use super::{
     poll,
     rotation::Fighter,
     taunt::{Acknowledged, Applied},
-    world::{self, Monster, MonsterQuery, MonsterStateLine, MonsterStatePacket, RespawnMonLine},
+    world::{
+        self, MonMapId, Monster, MonsterQuery, MonsterStateLine, MonsterStatePacket, RespawnMonLine,
+    },
 };
 use crate::bridge::{
-    self, CallError, Event, Format, Interruption, Lagged, Loader, Packet, Packets, Subscription,
+    self, BridgeError, Event, Format, Interruption, Lagged, Loader, Packet, Packets, Subscription,
     Value, packets::wire,
 };
 
@@ -74,7 +76,7 @@ pub(crate) enum Target {
     Player(RoomPlayer),
 }
 
-pub(crate) fn target(loader: &impl Loader) -> Result<Option<Target>, CallError> {
+pub(crate) fn target(loader: &impl Loader) -> Result<Option<Target>, BridgeError> {
     let target = bridge::combat::get_target(loader)?;
     let Value::Object(fields) = &target else {
         return Ok(None);
@@ -94,7 +96,7 @@ pub(crate) async fn attack(
     loader: &impl Loader,
     counter_attacks: &CounterAttacks,
     query: &MonsterQuery,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     loader.moves().calm().await;
     match world::available_mon_map_id(loader, query)? {
         Some(id) if !counter_attacks.countering(id) => attack_id(loader, id),
@@ -105,7 +107,7 @@ pub(crate) async fn attack(
 pub(crate) fn targets_countering(
     loader: &impl Loader,
     counter_attacks: &CounterAttacks,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     Ok(counter_attacks.any()
         && matches!(target(loader)?, Some(Target::Monster(monster)) if counter_attacks.countering(monster.mon_map_id)))
 }
@@ -114,7 +116,7 @@ pub(crate) fn fight_any(
     loader: &impl Loader,
     counter_attacks: &CounterAttacks,
     fighter: &mut Fighter,
-) -> Result<(), CallError> {
+) -> Result<(), BridgeError> {
     if loader.moves().moving() || !auth::in_game(loader)? {
         return Ok(());
     }
@@ -141,16 +143,18 @@ pub(crate) fn fight_any(
     Ok(())
 }
 
-pub(super) fn targeting(loader: &impl Loader, id: f64) -> Result<bool, CallError> {
+pub(super) fn targeting(loader: &impl Loader, id: MonMapId) -> Result<bool, BridgeError> {
     Ok(matches!(target(loader)?, Some(Target::Monster(monster)) if monster.mon_map_id == id))
 }
 
-fn attack_any(loader: &impl Loader, counter_attacks: &CounterAttacks) -> Result<bool, CallError> {
+fn attack_any(loader: &impl Loader, counter_attacks: &CounterAttacks) -> Result<bool, BridgeError> {
     let Value::List(ids) = bridge::world::get_available_monster_map_ids(loader)? else {
         return Ok(false);
     };
     match ids.into_iter().find_map(|id| match id {
-        Value::Number(id) if !counter_attacks.countering(id) => Some(id),
+        Value::Number(id) => {
+            MonMapId::from_number(id).filter(|id| !counter_attacks.countering(*id))
+        }
         _ => None,
     }) {
         Some(id) => attack_id(loader, id),
@@ -158,8 +162,14 @@ fn attack_any(loader: &impl Loader, counter_attacks: &CounterAttacks) -> Result<
     }
 }
 
-pub(super) fn attack_id(loader: &impl Loader, id: f64) -> Result<bool, CallError> {
-    bridge::combat::attack_monster(loader, selector("monsterMapId", Value::Number(id)))
+impl MonMapId {
+    pub(super) fn selector(self) -> Value {
+        selector("monsterMapId", Value::Number(f64::from(self.0)))
+    }
+}
+
+pub(super) fn attack_id(loader: &impl Loader, id: MonMapId) -> Result<bool, BridgeError> {
+    bridge::combat::attack_monster(loader, id.selector())
 }
 
 pub(crate) async fn hunt(
@@ -167,7 +177,7 @@ pub(crate) async fn hunt(
     subscribe: impl FnOnce(fn(&Event) -> bool) -> Subscription,
     query: &MonsterQuery,
     most_matches: bool,
-) -> Result<Option<Monster>, CallError> {
+) -> Result<Option<Monster>, BridgeError> {
     let Sought::Found { here, prey } = wait_for_target(
         loader,
         subscribe(target_changes),
@@ -213,7 +223,7 @@ async fn wait_for_target(
     changes: Subscription,
     query: &MonsterQuery,
     search: TargetSearch,
-) -> Result<Sought, CallError> {
+) -> Result<Sought, BridgeError> {
     let mut calm = loader.moves().calm().await;
     changes.clear();
     if !auth::in_game(loader)? {
@@ -296,12 +306,12 @@ async fn wait_for_target(
 }
 
 fn monster_returned(event: &Event, matches: &[Monster]) -> bool {
-    let matching = |id: f64| matches.iter().any(|monster| monster.mon_map_id == id);
+    let matching = |id: MonMapId| matches.iter().any(|monster| monster.mon_map_id == id);
     let Event::ExtensionResponse { packet } = event else {
         return false;
     };
     if let Some(respawn) = packet.read::<RespawnMonLine>() {
-        return respawn.ids.iter().copied().map(f64::from).any(matching);
+        return respawn.ids.iter().copied().any(matching);
     }
     if let Some(line) = packet.read::<MonsterStateLine>() {
         return line.id.is_some_and(matching);
@@ -311,12 +321,17 @@ fn monster_returned(event: &Event, matches: &[Monster]) -> bool {
     }
     packet.read::<CtPacket>().is_some_and(|packet| {
         packet.monsters.iter().any(|(id, monster)| {
-            monster.state.is_some_and(|state| state > 0.0) && id.parse().is_ok_and(matching)
+            monster.state.is_some_and(|state| state > 0.0)
+                && id
+                    .parse()
+                    .ok()
+                    .and_then(MonMapId::from_number)
+                    .is_some_and(matching)
         })
     })
 }
 
-pub(crate) async fn exit(loader: &impl Loader) -> Result<bool, CallError> {
+pub(crate) async fn exit(loader: &impl Loader) -> Result<bool, BridgeError> {
     match player::state(loader)? {
         Some(State::Idle) => return Ok(true),
         Some(State::Combat) => {}
@@ -362,7 +377,7 @@ fn exit_cells(cells: Vec<String>, monsters: &[Monster], here: &str) -> Vec<Strin
     cells
 }
 
-async fn settle(loader: &impl Loader) -> Result<Option<bool>, CallError> {
+async fn settle(loader: &impl Loader) -> Result<Option<bool>, BridgeError> {
     let mut idle_since = None;
     poll(POLL, EXIT_TIMEOUT, || {
         if !has_avatar(loader)? || !player::alive(loader)? {
@@ -386,7 +401,7 @@ pub(crate) async fn use_skill(
     target: Option<&MonsterQuery>,
     force: bool,
     wait_until_ready: bool,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     if wait_until_ready && !ready(loader, skill).await? {
         return Ok(false);
     }
@@ -398,9 +413,7 @@ pub(crate) async fn use_skill(
         None if targets_countering(loader, counter_attacks)? => return Ok(false),
         None => None,
         Some(query) => match world::available_mon_map_id(loader, query)? {
-            Some(id) if !counter_attacks.countering(id) => {
-                Some(selector("monsterMapId", Value::Number(id)))
-            }
+            Some(id) if !counter_attacks.countering(id) => Some(id.selector()),
             _ => return Ok(false),
         },
     };
@@ -427,14 +440,14 @@ pub(crate) async fn use_skill(
         .is_some())
 }
 
-fn slotted_item(loader: &impl Loader) -> Result<Option<i32>, CallError> {
+fn slotted_item(loader: &impl Loader) -> Result<Option<i32>, BridgeError> {
     Ok(
         inventory::row(bridge::combat::get_consumable_skill_item(loader)?)
             .and_then(|row| row.positive("itemId")),
     )
 }
 
-async fn ready(loader: &impl Loader, skill: Skill) -> Result<bool, CallError> {
+async fn ready(loader: &impl Loader, skill: Skill) -> Result<bool, BridgeError> {
     loop {
         if !has_avatar(loader)? {
             return Ok(false);
@@ -524,21 +537,19 @@ impl Packet for UserMessagePacket {
 }
 
 impl CtPacket {
-    pub(crate) fn deaths(&self) -> Vec<i32> {
-        let mut deaths: Vec<i32> = self
+    pub(crate) fn deaths(&self) -> Vec<MonMapId> {
+        let mut deaths: Vec<MonMapId> = self
             .monsters
             .iter()
             .filter(|(_, monster)| monster.state == Some(0.0))
-            .filter_map(|(id, _)| id.parse().ok())
+            .filter_map(|(id, _)| id.parse().ok().map(MonMapId))
             .collect();
         deaths.sort_unstable();
         deaths
     }
 
-    fn killed(&self, id: f64) -> bool {
-        self.deaths()
-            .into_iter()
-            .any(|death| f64::from(death) == id)
+    fn killed(&self, id: MonMapId) -> bool {
+        self.deaths().contains(&id)
     }
 }
 
@@ -550,7 +561,7 @@ pub(crate) async fn kill(
     mut fighter: Fighter,
     interval: Duration,
     priority: &[MonsterQuery],
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     let Sought::Found { prey, .. } =
         wait_for_target(loader, subscribe(target_changes), query, TargetSearch::Cell).await?
     else {
@@ -596,7 +607,7 @@ pub(crate) async fn farm(
     mut fighter: Fighter,
     interval: Duration,
     priority: &[MonsterQuery],
-) -> Result<Farmed, CallError> {
+) -> Result<Farmed, BridgeError> {
     loader.moves().calm().await;
     let Some(start) = bridge::player::get_cell(loader)? else {
         return Ok(Farmed::Interrupted);
@@ -682,7 +693,7 @@ impl<L: Loader> Tally<'_, L> {
         ours
     }
 
-    fn recount(&mut self) -> Result<Option<Farmed>, CallError> {
+    fn recount(&mut self) -> Result<Option<Farmed>, BridgeError> {
         let Some(held) = items::held(self.loader, self.item)? else {
             return Ok(Some(Farmed::Interrupted));
         };
@@ -700,7 +711,7 @@ impl<L: Loader> Tally<'_, L> {
     async fn take(
         &mut self,
         subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
-    ) -> Result<Option<Farmed>, CallError> {
+    ) -> Result<Option<Farmed>, BridgeError> {
         if drops::accept(self.loader, subscribe, self.item).await? {
             return Ok(None);
         }
@@ -716,7 +727,7 @@ impl<L: Loader> Tally<'_, L> {
         &mut self,
         event: Result<Event, Lagged>,
         subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
-    ) -> Result<Option<Farmed>, CallError> {
+    ) -> Result<Option<Farmed>, BridgeError> {
         let Ok(Event::ExtensionResponse { packet }) = event else {
             if event.is_err() {
                 if let Some(done) = self.recount()? {
@@ -770,7 +781,7 @@ struct Farming<'a, L, S> {
 }
 
 impl<L: Loader, S: Fn(fn(&Event) -> bool) -> Subscription> Farming<'_, L, S> {
-    async fn round(&self, fighter: &mut Fighter) -> Result<Option<Farmed>, CallError> {
+    async fn round(&self, fighter: &mut Fighter) -> Result<Option<Farmed>, BridgeError> {
         let (loader, goal) = (self.loader, self.goal);
         if goal.search == TargetSearch::Cell && !self.at_start()? {
             return self.recover().await;
@@ -809,7 +820,7 @@ impl<L: Loader, S: Fn(fn(&Event) -> bool) -> Subscription> Farming<'_, L, S> {
         }
     }
 
-    async fn recover(&self) -> Result<Option<Farmed>, CallError> {
+    async fn recover(&self) -> Result<Option<Farmed>, BridgeError> {
         let loader = self.loader;
         loader.moves().calm().await;
         if !auth::in_game(loader)? || !player::respawned(loader).await? {
@@ -824,7 +835,7 @@ impl<L: Loader, S: Fn(fn(&Event) -> bool) -> Subscription> Farming<'_, L, S> {
         Ok((!back).then_some(Farmed::Interrupted))
     }
 
-    fn at_start(&self) -> Result<bool, CallError> {
+    fn at_start(&self) -> Result<bool, BridgeError> {
         Ok(bridge::player::get_cell(self.loader)?
             .is_some_and(|cell| cell.eq_ignore_ascii_case(self.start)))
     }
@@ -833,9 +844,9 @@ impl<L: Loader, S: Fn(fn(&Event) -> bool) -> Subscription> Farming<'_, L, S> {
 fn wanted(
     loader: &impl Loader,
     counter_attacks: &CounterAttacks,
-    id: f64,
+    id: MonMapId,
     priority: &[MonsterQuery],
-) -> Result<Option<f64>, CallError> {
+) -> Result<Option<MonMapId>, BridgeError> {
     Ok(
         world::first_available_mon_map_id(loader, priority, |other| {
             !counter_attacks.countering(other)
@@ -848,11 +859,11 @@ async fn fight(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     counter_attacks: &CounterAttacks,
-    id: f64,
+    id: MonMapId,
     fighter: &mut Fighter,
     interval: Duration,
     priority: &[MonsterQuery],
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     let fights = Packets::<CtPacket>::subscribe(subscribe);
     let mut calm = loader.moves().calm().await;
     let Some(cell) = bridge::player::get_cell(loader)? else {
@@ -885,7 +896,7 @@ async fn fight(
                 event = fights.next() => match event {
                     Ok(packet) if packet.killed(id) => return Ok(true),
                     Ok(_) => {}
-                    Err(Interruption::Lagged) => if !bridge::world::is_monster_available(loader, id)? {
+                    Err(Interruption::Lagged) => if !bridge::world::is_monster_available(loader, f64::from(id.0))? {
                         return Ok(true);
                     },
                     Err(Interruption::Disconnected) => return Ok(false),
@@ -1463,7 +1474,9 @@ mod tests {
             ..Fight::default()
         });
         let counter_attacks = CounterAttacks::default();
-        let prey = MonsterQuery::MonMapId { mon_map_id: 1.0 };
+        let prey = MonsterQuery::MonMapId {
+            mon_map_id: MonMapId(1),
+        };
         let kill = kill(
             &loader,
             |wants| events.subscribe(wants),
@@ -1504,7 +1517,9 @@ mod tests {
             ..Fight::default()
         });
         let counter_attacks = CounterAttacks::default();
-        let prey = MonsterQuery::MonMapId { mon_map_id: 2.0 };
+        let prey = MonsterQuery::MonMapId {
+            mon_map_id: MonMapId(2),
+        };
         let kill = kill(
             &loader,
             |wants| events.subscribe(wants),
@@ -1550,7 +1565,9 @@ mod tests {
                 ..Fight::default()
             });
             let counter_attacks = CounterAttacks::default();
-            let prey = MonsterQuery::MonMapId { mon_map_id: 1.0 };
+            let prey = MonsterQuery::MonMapId {
+                mon_map_id: MonMapId(1),
+            };
             let kill = kill(
                 &loader,
                 |wants| events.subscribe(wants),
@@ -1580,7 +1597,9 @@ mod tests {
             monsters: frogzards(),
             ..Fight::default()
         });
-        let prey = MonsterQuery::MonMapId { mon_map_id: 1.0 };
+        let prey = MonsterQuery::MonMapId {
+            mon_map_id: MonMapId(1),
+        };
         let hunt = hunt(&loader, |wants| events.subscribe(wants), &prey, true);
         pin!(hunt);
         assert!(timeout(TICK, &mut hunt).await.is_err());
@@ -1596,7 +1615,7 @@ mod tests {
                 .unwrap()
                 .unwrap()
                 .mon_map_id,
-            1.0
+            MonMapId(1)
         );
     }
 
@@ -1638,7 +1657,9 @@ mod tests {
                 &loader,
                 |wants| events.subscribe(wants),
                 &counter_attacks,
-                &MonsterQuery::MonMapId { mon_map_id: 3.0 },
+                &MonsterQuery::MonMapId {
+                    mon_map_id: MonMapId(3),
+                },
                 Fighter::fixed(Profile::generic()),
                 TICK,
                 &[],
@@ -1803,12 +1824,12 @@ mod tests {
             ("Slime", "r3", 1.0),
         ];
         for (cell, query, most_matches, expected) in [
-            ("r2", named("Frogzard"), false, Some(("r3", 3.0))),
-            ("r3", named("Frogzard"), false, Some(("r3", 3.0))),
-            ("r2", named("Frogzard"), true, Some(("r4", 4.0))),
-            ("r3", named("Frogzard"), true, Some(("r4", 4.0))),
-            ("r4", named("*"), true, Some(("r4", 4.0))),
-            ("r3", named("*"), true, Some(("r3", 3.0))),
+            ("r2", named("Frogzard"), false, Some(("r3", MonMapId(3)))),
+            ("r3", named("Frogzard"), false, Some(("r3", MonMapId(3)))),
+            ("r2", named("Frogzard"), true, Some(("r4", MonMapId(4)))),
+            ("r3", named("Frogzard"), true, Some(("r4", MonMapId(4)))),
+            ("r4", named("*"), true, Some(("r4", MonMapId(4)))),
+            ("r3", named("*"), true, Some(("r3", MonMapId(3)))),
             ("r2", named("Dragon"), true, None),
         ] {
             let here = Rc::new(RefCell::new(cell.to_owned()));
@@ -1976,7 +1997,7 @@ mod tests {
                 let died = dies_after.is_some_and(|after| at.2 >= after);
                 let logged_out = logs_out_after.is_some_and(|after| at.2 >= after);
                 if logged_out && matches!(callback, "player.getState" | "player.getHp") {
-                    return Err(CallError::Threw {
+                    return Err(BridgeError::Threw {
                         callback,
                         message: "myAvatar is null".into(),
                     });
@@ -2073,7 +2094,7 @@ mod tests {
         let counter_attacks = CounterAttacks::default();
         for id in ids {
             counter_attacks.apply(Signal::Begin {
-                mon_map_id: *id,
+                mon_map_id: MonMapId(*id),
                 lasts: Duration::from_secs(7),
             });
         }
@@ -2189,7 +2210,7 @@ mod tests {
         events: &Events,
         quantity: i32,
         search: TargetSearch,
-    ) -> Result<Farmed, CallError> {
+    ) -> Result<Farmed, BridgeError> {
         let (monster, item) = (named("Frogzard"), ItemQuery::Name("frog tooth".into()));
         let counter_attacks = CounterAttacks::default();
         let farmed = farm(
@@ -2431,7 +2452,9 @@ mod tests {
             });
             let (counter_attacks, dead) = (
                 CounterAttacks::default(),
-                MonsterQuery::MonMapId { mon_map_id: 1.0 },
+                MonsterQuery::MonMapId {
+                    mon_map_id: MonMapId(1),
+                },
             );
             let subscribe = |wants| events.subscribe(wants);
             let moving = loader.moves().begin();
@@ -2504,7 +2527,9 @@ mod tests {
         });
         let (counter_attacks, dead) = (
             CounterAttacks::default(),
-            MonsterQuery::MonMapId { mon_map_id: 1.0 },
+            MonsterQuery::MonMapId {
+                mon_map_id: MonMapId(1),
+            },
         );
         let kill = kill(
             &loader,
@@ -2705,7 +2730,9 @@ mod tests {
             monsters: frogzards(),
             ..Fight::default()
         });
-        let dead = MonsterQuery::MonMapId { mon_map_id: 1.0 };
+        let dead = MonsterQuery::MonMapId {
+            mon_map_id: MonMapId(1),
+        };
         let hunted_and_jumped = timeout(Duration::from_secs(60), async {
             tokio::join!(
                 hunt(&loader, |wants| events.subscribe(wants), &dead, false),
@@ -2728,7 +2755,9 @@ mod tests {
                 transfer_lock: 1,
                 ..Fight::default()
             });
-            let dead = MonsterQuery::MonMapId { mon_map_id: 1.0 };
+            let dead = MonsterQuery::MonMapId {
+                mon_map_id: MonMapId(1),
+            };
             let subscribe = |wants| events.subscribe(wants);
             let hunted_and_arrived = timeout(Duration::from_secs(60), async {
                 tokio::join!(

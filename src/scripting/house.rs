@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use super::calls::Reply;
+use super::calls::CallResult;
 use crate::{
     bridge::{self, Loader},
     domain::{self, house, inventory::ItemQuery},
@@ -31,7 +31,7 @@ pub(crate) enum Request {
     AvailableSlots,
 }
 
-pub(super) fn serve(loader: &impl Loader, request: Request) -> Reply {
+pub(super) fn serve(loader: &impl Loader, request: Request) -> CallResult {
     if !domain::has_avatar(loader)? {
         return Ok(match request {
             Request::Items => json!([]),

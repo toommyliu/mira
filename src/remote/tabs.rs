@@ -17,12 +17,15 @@ use super::{
     setups,
 };
 use crate::{
-    accounts::Accounts,
-    ruffle_view::{
-        self, Changed, Client, Login, Manager, RuffleView, ScriptLog, ScriptNames, ScriptPhase,
-        SessionsChanged, SetupRuns, Summary, Tab, Updated,
+    accounts::{Accounts, setups::Setup},
+    ruffle_view::{self, Client, Manager, RuffleView, SessionsChanged, Tab},
+    tabs::{
+        jobs::ScriptPhase,
+        presence::{Login, PresenceChanged, Summary, TabSummaryChanged},
+        script_catalog::ScriptCatalog,
+        script_log::ScriptLog,
+        setup::SetupCoordinator,
     },
-    setups::Setup,
 };
 
 const FLUSH: Duration = Duration::from_millis(100);
@@ -62,7 +65,7 @@ struct Projector {
     _new_clients: Subscription,
     _new_managers: Subscription,
     _runs: Subscription,
-    _names: Subscription,
+    _script_catalog: Subscription,
 }
 
 struct Feed {
@@ -254,7 +257,7 @@ pub(crate) fn sent(view: &RuffleView, cx: &App) -> serde_json::Value {
 
 impl Projector {
     fn new(cx: &mut App) -> Self {
-        SetupRuns::refresh_finished(cx);
+        SetupCoordinator::refresh_finished(cx);
         let path = cx
             .try_global::<Remote>()
             .map(|remote| remote.accounts.clone());
@@ -291,8 +294,8 @@ impl Projector {
             }),
             _new_clients: cx.observe_new::<Client>(|_, _, cx| mark(cx)),
             _new_managers: cx.observe_new::<Manager>(|_, _, cx| mark(cx)),
-            _runs: cx.observe_global::<SetupRuns>(mark),
-            _names: cx.observe_global::<ScriptNames>(mark),
+            _runs: cx.observe_global::<SetupCoordinator>(mark),
+            _script_catalog: cx.observe_global::<ScriptCatalog>(mark),
         }
     }
 
@@ -320,8 +323,8 @@ impl Projector {
         for tab in tabs {
             self.views.entry(tab.view.entity_id()).or_insert_with(|| {
                 [
-                    cx.subscribe(&tab.view, |_, _: &Changed, cx| mark(cx)),
-                    cx.subscribe(&tab.view, |_, _: &Updated, cx| mark(cx)),
+                    cx.subscribe(&tab.view, |_, _: &TabSummaryChanged, cx| mark(cx)),
+                    cx.subscribe(&tab.view, |_, _: &PresenceChanged, cx| mark(cx)),
                 ]
             });
         }
@@ -516,7 +519,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::ruffle_view::{Character, Place, ScriptStatus};
+    use crate::{
+        tabs::jobs::ScriptStatus,
+        tabs::presence::{Character, Place},
+    };
 
     #[gpui::test]
     fn a_viewer_hears_back_once_the_saved_setups_are_in_the_snapshot(

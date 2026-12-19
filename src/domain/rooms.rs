@@ -3,7 +3,7 @@ use std::ops::RangeInclusive;
 use serde::{Deserialize, Serialize};
 
 use super::{player, world};
-use crate::bridge::{self, CallError, Loader};
+use crate::bridge::{self, BridgeError, Loader};
 
 const PRIVATE: RangeInclusive<u32> = 1_001..=99_999;
 const RANDOM: RangeInclusive<u32> = 10_000..=99_999;
@@ -61,7 +61,7 @@ pub(super) fn destination(
     loader: &impl Loader,
     map: &str,
     rooms: Rooms,
-) -> Result<Option<String>, CallError> {
+) -> Result<Option<String>, BridgeError> {
     let map = map.trim();
     let (name, explicit) = player::split_room(map);
     let same_map =

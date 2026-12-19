@@ -29,25 +29,88 @@ use mira_ui::{
 use super::{
     AddAccount, Ask, Check, ClearSelection, Confirming, Form, Manager, NewSetup, Pick, PickServer,
     Problem, StartSetup, View, join_names, plural,
-    run::{
-        Conflicts, Filter, ROSTER_FILTERS, RUN_FILTERS, Runs, Start, any_failed, count, stoppable,
-    },
     schedule::{CardRow, card_rows},
-    setup_done, shared, work_of,
+    shared,
 };
 use crate::{
-    accounts::{Account, AccountId},
+    accounts::{
+        Account, AccountId,
+        setups::{Assignment, Launch, Setup, SetupId},
+    },
     clock::Hours,
     net,
     ruffle_view::{
-        account_card::{About, Action, Card, Job, Line, Mood, Presence, Status, ago, card, status},
+        account_card::{About, Action, Card, Job, Line, Mood, ago, card},
         client::{CloseSession, bar_title, drag_area, window_bar},
-        script_names,
         scripts::{fit_path_to, home_relative},
     },
     schedules, script_inputs,
-    setups::{Assignment, Setup, SetupId},
+    tabs::{
+        presence::{MemberStatus, Presence, status},
+        script_catalog,
+        setup::{Conflicts, SetupCoordinator, StartMode, setup_done, stoppable, work_of},
+    },
 };
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Filter {
+    Done,
+    Running,
+    Starting,
+    Needs,
+    Rest,
+    NotOpen,
+}
+
+const RUN_FILTERS: [Filter; 5] = [
+    Filter::Done,
+    Filter::Running,
+    Filter::Starting,
+    Filter::Needs,
+    Filter::Rest,
+];
+
+const ROSTER_FILTERS: [Filter; 4] = [
+    Filter::Running,
+    Filter::Starting,
+    Filter::Needs,
+    Filter::NotOpen,
+];
+
+impl Filter {
+    pub(super) fn admits(self, status: MemberStatus) -> bool {
+        match self {
+            Filter::Done => status == MemberStatus::Done,
+            Filter::Running => status == MemberStatus::Running,
+            Filter::Starting => status == MemberStatus::Starting,
+            Filter::Needs => status.needs_you(),
+            Filter::Rest => matches!(status, MemberStatus::Idle | MemberStatus::NotOpen),
+            Filter::NotOpen => status == MemberStatus::NotOpen,
+        }
+    }
+
+    fn name(self) -> &'static str {
+        match self {
+            Filter::Done => "Done",
+            Filter::Running => "Running",
+            Filter::Starting => "Starting",
+            Filter::Needs => "Needs you",
+            Filter::Rest => "Not started",
+            Filter::NotOpen => "Not open",
+        }
+    }
+}
+
+fn count(statuses: &[MemberStatus], filter: Filter) -> usize {
+    statuses
+        .iter()
+        .filter(|status| filter.admits(**status))
+        .count()
+}
+
+fn any_failed(statuses: &[MemberStatus]) -> bool {
+    statuses.contains(&MemberStatus::Failed)
+}
 
 const CARD_GROUP: &str = "account-card";
 const NO_SERVER: &str = "Choose a server";
@@ -77,10 +140,10 @@ fn mood_color(theme: &Theme, mood: Mood) -> Hsla {
     }
 }
 
-fn status_color(theme: &Theme, status: Status) -> Hsla {
+fn status_color(theme: &Theme, status: MemberStatus) -> Hsla {
     match status {
-        Status::Failed => theme.destructive,
-        Status::NeedsYou => theme.warning,
+        MemberStatus::Failed => theme.destructive,
+        MemberStatus::NeedsYou => theme.warning,
         _ => theme.muted_foreground,
     }
 }
@@ -103,10 +166,10 @@ fn card_height(theme: &Theme) -> gpui::Pixels {
         + (typography.secondary_line + px(2.0)) * 3.0
 }
 
-fn attention(theme: &Theme, statuses: &[Status]) -> Option<AnyElement> {
-    let (glyph, color, label) = if statuses.contains(&Status::Failed) {
+fn attention(theme: &Theme, statuses: &[MemberStatus]) -> Option<AnyElement> {
+    let (glyph, color, label) = if statuses.contains(&MemberStatus::Failed) {
         (Icon::CircleAlert, theme.destructive, "Something failed")
-    } else if statuses.contains(&Status::NeedsYou) {
+    } else if statuses.contains(&MemberStatus::NeedsYou) {
         (Icon::TriangleAlert, theme.warning, "Something needs you")
     } else {
         return None;
@@ -263,7 +326,7 @@ struct StartLabel {
     verb: &'static str,
     name: SharedString,
     again: bool,
-    start: Start,
+    start: StartMode,
     tooltip: Option<String>,
 }
 
@@ -334,7 +397,7 @@ fn script_items(
         items.push(MenuItem::header(header));
         items.extend(listed.into_iter().map(|script| {
             let folder = script.parent().map(home_relative).unwrap_or_default();
-            let row = item(script_names::name(script, cx), Some(script.to_path_buf()))
+            let row = item(script_catalog::name(script, cx), Some(script.to_path_buf()))
                 .description(fit_path_to(&folder, room, window, theme));
             match recents {
                 Recents::Removable => {
@@ -377,11 +440,11 @@ fn script_picker(
         "None"
     };
     let title = match current.as_deref() {
-        Some(script) => script_names::name(script, cx),
+        Some(script) => script_catalog::name(script, cx),
         None if member.is_some()
             && let Some(default) = &setup.script =>
         {
-            format!("Default · {}", script_names::name(default, cx)).into()
+            format!("Default · {}", script_catalog::name(default, cx)).into()
         }
         None => initial.into(),
     };
@@ -657,7 +720,7 @@ struct Frame {
 struct SetupRow {
     id: SetupId,
     name: SharedString,
-    statuses: Vec<Status>,
+    statuses: Vec<MemberStatus>,
     script: Option<SharedString>,
     card: Vec<CardRow>,
     scheduled: bool,
@@ -716,23 +779,23 @@ impl Manager {
         let typography = theme.typography;
         let accounts = self.account_list();
         let setups = self.setups();
-        let base = |ids: &mut dyn Iterator<Item = AccountId>| -> Vec<Status> {
+        let base = |ids: &mut dyn Iterator<Item = AccountId>| -> Vec<MemberStatus> {
             ids.map(|id| {
                 presences
                     .get(&id)
-                    .map_or(Status::NotOpen, |presence| status(presence, false))
+                    .map_or(MemberStatus::NotOpen, |presence| status(presence, false))
             })
             .collect()
         };
         let tertiary = theme.muted_foreground;
         let marked = {
             let theme = theme.clone();
-            move |tab: Tab, statuses: &[Status]| match attention(&theme, statuses) {
+            move |tab: Tab, statuses: &[MemberStatus]| match attention(&theme, statuses) {
                 Some(mark) => tab.end_slot(mark),
                 None => tab,
             }
         };
-        let all_statuses: Rc<[Status]> = base(&mut accounts.iter().map(Account::id)).into();
+        let all_statuses: Rc<[MemberStatus]> = base(&mut accounts.iter().map(Account::id)).into();
         let all = Tabs::new("all-accounts", "Accounts", 1, move |_| {
             marked(Tab::new("All accounts"), &all_statuses)
         })
@@ -888,7 +951,7 @@ impl Manager {
             )
     }
 
-    fn shown_filters(&self, filters: &'static [Filter], statuses: &[Status]) -> ShownFilters {
+    fn shown_filters(&self, filters: &'static [Filter], statuses: &[MemberStatus]) -> ShownFilters {
         std::iter::once((None, statuses.len()))
             .chain(
                 filters
@@ -903,16 +966,16 @@ impl Manager {
         &self,
         theme: &Theme,
         shown: ShownFilters,
-        statuses: &[Status],
+        statuses: &[MemberStatus],
         compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let ink = status_color(
             theme,
             if any_failed(statuses) {
-                Status::Failed
+                MemberStatus::Failed
             } else {
-                Status::NeedsYou
+                MemberStatus::NeedsYou
             },
         );
         let quiet = theme.muted_foreground;
@@ -999,7 +1062,7 @@ impl Manager {
     fn roster_header(
         &self,
         theme: &Theme,
-        statuses: &[Status],
+        statuses: &[MemberStatus],
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -1035,12 +1098,12 @@ impl Manager {
         theme: &Theme,
         setup: &Setup,
         frame: &Frame,
-        statuses: &[Status],
+        statuses: &[MemberStatus],
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let complete = !statuses.is_empty() && count(statuses, Filter::Done) == statuses.len();
-        let when = cx.global::<Runs>().run(setup.id()).map(|run| {
+        let when = cx.global::<SetupCoordinator>().run(setup.id()).map(|run| {
             let finished = setup
                 .members
                 .iter()
@@ -1131,13 +1194,13 @@ impl Manager {
                 .and_then(|i| i.preset(id))
                 .map_or_else(|| "Missing preset".into(), |p| p.name.clone().into())
         } else {
-            script_names::name(script, cx)
+            script_catalog::name(script, cx)
         };
         Some(match Self::primary_start(setup, done) {
-            Some(Start::Fresh) => StartLabel {
+            Some(StartMode::Fresh) => StartLabel {
                 verb: "Start",
                 again: true,
-                start: Start::Fresh,
+                start: StartMode::Fresh,
                 tooltip: Some(if setup.customized() {
                     "Runs each account’s assignment again".into()
                 } else {
@@ -1148,14 +1211,14 @@ impl Manager {
             _ if done > 0 => StartLabel {
                 verb: "Continue",
                 again: false,
-                start: Start::Continue,
+                start: StartMode::Continue,
                 tooltip: Some(format!("Skips the {done} already done")),
                 name,
             },
             _ => StartLabel {
                 verb: "Start",
                 again: false,
-                start: Start::Continue,
+                start: StartMode::Continue,
                 tooltip: None,
                 name,
             },
@@ -1176,7 +1239,10 @@ impl Manager {
         let id = setup.id();
         let current = setup.script.clone();
         let launch = setup.launch;
-        let started = cx.global::<Runs>().started(setup.id()).is_some();
+        let started = cx
+            .global::<SetupCoordinator>()
+            .started(setup.id())
+            .is_some();
         let scripts = scripts.to_vec();
         let empty = setup.members.is_empty();
         let scheduled = schedules::planned(id, cx).is_some();
@@ -1189,7 +1255,7 @@ impl Manager {
                 let this = this.clone();
                 items.push(MenuItem::action("Start over", move |_, cx| {
                     this.update(cx, |manager, cx| {
-                        manager.start_setup(id, Start::Fresh, Conflicts::Ask, None, cx)
+                        manager.start_setup(id, StartMode::Fresh, Conflicts::Ask, None, cx)
                     })
                     .ok();
                 }));
@@ -1214,7 +1280,7 @@ impl Manager {
                 ));
                 items.push(MenuItem::separator());
             }
-            let toggle = |label: &'static str, on: bool, edit: fn(&mut crate::setups::Launch)| {
+            let toggle = |label: &'static str, on: bool, edit: fn(&mut Launch)| {
                 let this = this.clone();
                 MenuItem::action(label, move |_, cx| {
                     this.update(cx, |manager, cx| manager.set_launch(id, edit, cx))
@@ -2318,7 +2384,7 @@ impl Manager {
             } => {
                 let one = conflicts.len() == 1;
                 (
-                    format!("Run {}?", script_names::name(script, cx)),
+                    format!("Run {}?", script_catalog::name(script, cx)),
                     match conflicts.as_slice() {
                         [(name, running)] => format!("{name} is already running {running}."),
                         many => format!(
@@ -2468,19 +2534,20 @@ impl Render for Manager {
                 .as_ref()
                 .is_some_and(|editing| editing.setup == setup.id())
         });
-        let statuses: Vec<Status> = frame.cards.iter().map(|(_, card)| card.status).collect();
-        let ticking = setup
-            .as_ref()
-            .is_some_and(|setup| cx.global::<Runs>().started(setup.id()).is_some())
-            || frame.presences.values().any(|presence| {
-                match presence {
-                    Presence::Closed(last) => last.as_ref().map(|last| &last.shown),
-                    other => other
-                        .live()
-                        .and_then(|summary| summary.script.shown.as_ref()),
-                }
-                .is_some_and(|script| script.since.is_some())
-            });
+        let statuses: Vec<MemberStatus> = frame.cards.iter().map(|(_, card)| card.status).collect();
+        let ticking = setup.as_ref().is_some_and(|setup| {
+            cx.global::<SetupCoordinator>()
+                .started(setup.id())
+                .is_some()
+        }) || frame.presences.values().any(|presence| {
+            match presence {
+                Presence::Closed(last) => last.as_ref().map(|last| &last.shown),
+                other => other
+                    .live()
+                    .and_then(|summary| summary.script.shown.as_ref()),
+            }
+            .is_some_and(|script| script.since.is_some())
+        });
         self.keep_clock(ticking, cx);
         self.columns = theme.account_columns(window.viewport_size().width - layout.sidebar);
         mira_ui::nav::set_scroll_root(&self.grid_scroll, window, cx);
@@ -2710,5 +2777,29 @@ impl Render for Manager {
             .children(form)
             .children(schedule)
             .children(confirmation)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn filters_count_the_statuses_they_name() {
+        let statuses = [
+            MemberStatus::Done,
+            MemberStatus::Running,
+            MemberStatus::NeedsYou,
+            MemberStatus::Failed,
+            MemberStatus::Idle,
+            MemberStatus::NotOpen,
+        ];
+        let counts: Vec<_> = RUN_FILTERS
+            .iter()
+            .map(|filter| count(&statuses, *filter))
+            .collect();
+        assert_eq!(counts, [1, 1, 0, 2, 2]);
+        assert_eq!(count(&statuses, Filter::NotOpen), 1);
+        assert!(any_failed(&statuses));
     }
 }

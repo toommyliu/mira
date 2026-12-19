@@ -16,15 +16,7 @@ use gpui::{
     prelude::FluentBuilder as _, px, size,
 };
 
-use super::{
-    Changed, Identified, RuffleView, ScriptState, TabRequest, Target, Tool, Updated,
-    account_card::{self, Glance, Presence, Waits},
-    clock,
-    jobs::{Asked, Queue},
-    launches::{self, Launch, Launches, Pace},
-    queue::EntryId,
-    script::Finished,
-};
+use super::{RuffleView, TabRequest, Target, Tool, account_card::Glance, clock, script::Finished};
 use mira_ui::{
     ActiveTheme as _, Theme, Tone,
     components::Empty,
@@ -40,16 +32,24 @@ use mira_ui::{
 };
 
 use crate::{
-    accounts::{Account, AccountId, Accounts},
+    accounts::{Account, AccountId, Accounts, account_settings, setups::SetupId},
     army::Armies,
-    characters,
     file_panel::{self, Pick},
     roster::Roster,
     ruffle::extras,
     settings::{self, TabFact, TabHeight, TabLine, TabRows},
-    setups::SetupId,
     shared_objects,
     shortcuts::keys_for,
+    tabs::{
+        jobs::{JobRequest, Queue},
+        launches::{self, Attention, Launch, Launches, LoginPacer},
+        presence::{
+            Home, MemberStatus, PlayerIdentified, Presence, PresenceChanged, ScriptState,
+            TabSummaryChanged, Waits,
+        },
+        queue::EntryId,
+        script_catalog::{self, ScriptCatalog},
+    },
 };
 
 actions!(
@@ -129,6 +129,8 @@ pub struct Client {
     replacing: Option<Replacing>,
     clock: Option<Task<()>>,
     customizing: Option<Customizing>,
+    #[cfg(test)]
+    renders: usize,
     _activation: Subscription,
     _visibility: Subscription,
     _focus_lost: Subscription,
@@ -278,7 +280,7 @@ impl SessionTab {
             .placement(Placement::new(Side::Right, Align::Start));
         if let Some(note) = note {
             let tone = match status {
-                account_card::Status::NeedsYou => Tone::Attention,
+                MemberStatus::NeedsYou => Tone::Attention,
                 _ => Tone::Neutral,
             };
             card = card.row("Status", note.clone(), tone);
@@ -407,14 +409,13 @@ struct Unsettled {
 }
 
 impl Unsettled {
-    fn among(tabs: impl IntoIterator<Item = (account_card::Status, bool)>) -> Option<Self> {
-        use account_card::Status;
+    fn among(tabs: impl IntoIterator<Item = (MemberStatus, bool)>) -> Option<Self> {
         let mut found: Option<Self> = None;
         for (status, unseen) in tabs {
             let notice = match status {
-                Status::Failed => Notice::Failed,
-                Status::NeedsYou => Notice::NeedsYou,
-                Status::Done if unseen => Notice::Finished,
+                MemberStatus::Failed => Notice::Failed,
+                MemberStatus::NeedsYou => Notice::NeedsYou,
+                MemberStatus::Done if unseen => Notice::Finished,
                 _ => continue,
             };
             match &mut found {
@@ -495,7 +496,6 @@ fn tab_preview(
     selected: usize,
     client: WeakEntity<Client>,
 ) -> impl IntoElement + use<> {
-    use account_card::Status;
     let sample =
         |status, state: &'static str, about: Option<&'static str>, time: Option<&'static str>| {
             Glance {
@@ -503,30 +503,44 @@ fn tab_preview(
                 about: about.map(Into::into),
                 time: time.map(Into::into),
                 server: Some("Twig".into()),
-                queued: if status == Status::Running { 2 } else { 0 },
-                activity: (status == Status::Running).then(|| "18/50 Bone Dust".into()),
+                queued: if status == MemberStatus::Running {
+                    2
+                } else {
+                    0
+                },
+                activity: (status == MemberStatus::Running).then(|| "18/50 Bone Dust".into()),
                 ..Glance::quiet(state)
             }
         };
     let samples: Rc<[SessionTab]> = [
         (
             "Artix",
-            sample(Status::Running, "Running", Some("daily.ts"), Some("14m")),
+            sample(
+                MemberStatus::Running,
+                "Running",
+                Some("daily.ts"),
+                Some("14m"),
+            ),
         ),
         (
             "Cysero",
-            sample(Status::NeedsYou, "Needs input", Some("daily.ts"), None),
+            sample(
+                MemberStatus::NeedsYou,
+                "Needs input",
+                Some("daily.ts"),
+                None,
+            ),
         ),
         (
             "Nythera",
             sample(
-                Status::Failed,
+                MemberStatus::Failed,
                 "Failed",
                 Some("Bank is full"),
                 Some("3m ago"),
             ),
         ),
-        ("Twilly", sample(Status::Idle, "Online", None, None)),
+        ("Twilly", sample(MemberStatus::Idle, "Online", None, None)),
     ]
     .into_iter()
     .enumerate()
@@ -668,44 +682,6 @@ impl Tile {
     }
 }
 
-#[derive(Clone)]
-pub(crate) enum Home {
-    Shared,
-    Setup { id: SetupId, name: SharedString },
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum Attention {
-    Front,
-    Background,
-}
-
-impl Attention {
-    fn selects_new_tab(self, open_tabs: usize) -> bool {
-        self == Attention::Front || open_tabs == 0
-    }
-}
-
-impl Home {
-    pub(crate) fn setup(&self) -> Option<SetupId> {
-        match self {
-            Home::Shared => None,
-            Home::Setup { id, .. } => Some(*id),
-        }
-    }
-
-    fn name(&self) -> Option<&SharedString> {
-        match self {
-            Home::Shared => None,
-            Home::Setup { name, .. } => Some(name),
-        }
-    }
-
-    fn title(&self) -> SharedString {
-        self.name().cloned().unwrap_or_else(|| "Mira".into())
-    }
-}
-
 struct GameWindow {
     home: Home,
     handle: WindowHandle<Client>,
@@ -721,7 +697,7 @@ struct Shared {
     armies: Armies,
     roster: Roster,
     extras: Rc<extras::Store>,
-    pace: Pace,
+    pace: LoginPacer,
 }
 
 type Opening = futures::future::Shared<Task<Option<WindowHandle<Client>>>>;
@@ -756,7 +732,7 @@ pub(crate) fn init(
     armies: Armies,
     cx: &mut App,
 ) {
-    super::script_names::init(cx);
+    script_catalog::init(cx);
     super::dotnet::init(cx);
     cx.set_global(Game {
         shared: Shared {
@@ -766,7 +742,7 @@ pub(crate) fn init(
             device,
             armies,
             roster: Roster::default(),
-            pace: Pace::default(),
+            pace: LoginPacer::default(),
         },
         windows: Vec::new(),
         opening: Vec::new(),
@@ -796,6 +772,15 @@ fn live(cx: &App) -> impl Iterator<Item = (&GameWindow, Entity<Client>)> {
 
 pub(crate) fn clients(cx: &App) -> Vec<Entity<Client>> {
     live(cx).map(|(_, client)| client).collect()
+}
+
+pub(crate) fn refresh_clients(cx: &mut App) {
+    cx.defer(|cx| {
+        let windows: Vec<_> = live(cx).map(|(game, _)| game.handle).collect();
+        for window in windows {
+            let _ = window.update(cx, |_, window, _| window.refresh());
+        }
+    });
 }
 
 pub(super) fn presences_across(
@@ -1180,7 +1165,7 @@ impl Client {
                 .detach();
             cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify())
                 .detach();
-            cx.observe_global::<super::script_names::Names>(|_, cx| cx.notify())
+            cx.observe_global::<ScriptCatalog>(|_, cx| cx.notify())
                 .detach();
             Client {
                 dotnet: super::dotnet::Notice::watch(window, cx, |client| &mut client.dotnet),
@@ -1214,6 +1199,8 @@ impl Client {
                 replacing: None,
                 clock: None,
                 customizing: None,
+                #[cfg(test)]
+                renders: 0,
                 _visibility: cx.observe_window_visibility(
                     window,
                     |this: &mut Self, visibility, _, cx| {
@@ -1254,7 +1241,7 @@ impl Client {
         cx.new(|cx| {
             cx.observe_global::<crate::updates::Updates>(|_, cx| cx.notify())
                 .detach();
-            cx.observe_global::<super::script_names::Names>(|_, cx| cx.notify())
+            cx.observe_global::<ScriptCatalog>(|_, cx| cx.notify())
                 .detach();
             Client {
                 dotnet: None,
@@ -1284,6 +1271,8 @@ impl Client {
                 replacing: None,
                 clock: None,
                 customizing: None,
+                #[cfg(test)]
+                renders: 0,
                 _activation: Subscription::new(|| {}),
                 _visibility: Subscription::new(|| {}),
                 _focus_lost: Subscription::new(|| {}),
@@ -1312,9 +1301,11 @@ impl Client {
         self.sessions.push(Session {
             number: self.numbered,
             unseen: false,
-            _changes: cx.subscribe(&view, |_, _, _: &Changed, cx| cx.notify()),
-            _moved: cx.subscribe(&view, |_, _, _: &Updated, cx| cx.emit(Updated)),
-            _identified: cx.subscribe(&view, |this, view, Identified(name), cx| {
+            _changes: cx.subscribe(&view, |_, _, _: &TabSummaryChanged, cx| cx.notify()),
+            _moved: cx.subscribe(&view, |_, _, _: &PresenceChanged, cx| {
+                cx.emit(PresenceChanged)
+            }),
+            _identified: cx.subscribe(&view, |this, view, PlayerIdentified(name), cx| {
                 this.link(&view, name, cx)
             }),
             _finished: cx.subscribe(&view, |this, view, _: &Finished, cx| {
@@ -1346,8 +1337,11 @@ impl Client {
                                 this.cancel_launch(&account, cx);
                             }
                         }
-                        TabRequest::Return { account, asked } => {
-                            if this.launches.reload(account, asked.clone()) {
+                        TabRequest::Return {
+                            account,
+                            pending_jobs,
+                        } => {
+                            if this.launches.reload(account, pending_jobs.clone()) {
                                 launches_changed(cx);
                             }
                         }
@@ -1394,7 +1388,7 @@ impl Client {
     ) -> anyhow::Result<Entity<RuffleView>> {
         let character = account
             .filter(|_| settings::separate_aqw_settings(cx))
-            .map(|account| characters::folder(&account.id(), cx))
+            .map(|account| account_settings::folder(&account.id(), cx))
             .transpose()?;
         let storage =
             shared_objects::PlayerStorage::new(shared_objects::seed(&self.data), character, cx);
@@ -1455,8 +1449,8 @@ impl Client {
         let Some(account) = accounts.get(&id) else {
             return;
         };
-        let asked = self.launches.unload(&id);
-        view.update(cx, |view, cx| view.adopt(account, asked, cx));
+        let pending_jobs = self.launches.unload(&id);
+        view.update(cx, |view, cx| view.adopt(account, pending_jobs, cx));
         if !self.needs_login(&id, cx) {
             self.cancel_launch(&id, cx);
         }
@@ -1500,7 +1494,7 @@ impl Client {
     pub(super) fn run_script(
         &mut self,
         account: &Account,
-        asked: Asked,
+        request: JobRequest,
         attention: Attention,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1511,8 +1505,8 @@ impl Client {
         let id = account.id();
         let Some(index) = self.session_of(&id, cx) else {
             self.wait_to_launch(id, None, attention, window, cx)
-                .asked
-                .ask(asked);
+                .pending_jobs
+                .enqueue_request(request);
             return;
         };
         let view = self.sessions[index].view.clone();
@@ -1521,7 +1515,7 @@ impl Client {
             if signed_out {
                 view.signing_in(id.clone(), Queue::default(), cx);
             }
-            view.enqueue_script(asked, cx);
+            view.enqueue_script(request, cx);
         });
         if signed_out {
             self.wait_to_launch(id, None, attention, window, cx);
@@ -1622,7 +1616,7 @@ impl Client {
         let tab = launch.target_tab();
         let Launch {
             account: id,
-            asked,
+            pending_jobs,
             attention,
             ..
         } = launch;
@@ -1651,7 +1645,8 @@ impl Client {
                 .view
                 .update(cx, |view, cx| view.sign_in_again(account, cx)),
             None => {
-                if let Err(error) = self.open_account(account, asked, attention, window, cx) {
+                if let Err(error) = self.open_account(account, pending_jobs, attention, window, cx)
+                {
                     self.could_not_launch(id, format!("{error:#}"), cx);
                 }
             }
@@ -1673,13 +1668,13 @@ impl Client {
     fn open_account(
         &mut self,
         account: &Account,
-        asked: Queue,
+        pending_jobs: Queue,
         attention: Attention,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> anyhow::Result<()> {
         let view = self.open_session(Some(account), attention, window, cx)?;
-        view.update(cx, |view, cx| view.sign_in(account, asked, cx));
+        view.update(cx, |view, cx| view.sign_in(account, pending_jobs, cx));
         Ok(())
     }
 
@@ -1779,7 +1774,7 @@ impl Client {
             .shown
             .as_ref()
             .filter(|_| !status.can_run)
-            .map(|shown| super::script_names::name(&shown.entry, cx));
+            .map(|shown| script_catalog::name(&shown.entry, cx));
         let queue = status.playing;
         if running.is_none() && !queue {
             return choose_script(view, false, window, cx);
@@ -2065,8 +2060,9 @@ impl Client {
             TabHeight::ALL.iter().position(|choice| *choice == height),
         )
         .captioned()
-        .on_select(move |index, _, cx| {
+        .on_select(move |index, window, cx| {
             settings::set_tab_height(TabHeight::ALL[index], cx);
+            window.refresh();
         });
         let id = |fact: TabFact| TabFact::ALL.iter().position(|other| *other == fact);
         let lanes = Lanes::new(
@@ -2082,9 +2078,10 @@ impl Client {
             |fact| TabFact::ALL[fact].label().into(),
         )
         .accepts(|fact, line| TabFact::ALL[fact].fits(TabLine::ALL[line]))
-        .on_move(move |fact, line, index, _, cx| {
+        .on_move(move |fact, line, index, window, cx| {
             let rows = settings::tab_rows(cx).moved(TabFact::ALL[fact], TabLine::ALL[line], index);
             settings::set_tab_rows(rows, cx);
+            window.refresh();
         });
         let dismiss = client.clone();
         Some(
@@ -2117,9 +2114,9 @@ impl Client {
                 .footer_start_slot(
                     Button::new("customize-tabs-reset", "Reset")
                         .disabled(rows == TabRows::default() && height == TabHeight::default())
-                        .on_click(move |_, _, cx| {
-                            settings::set_tab_rows(TabRows::default(), cx);
-                            settings::set_tab_height(TabHeight::default(), cx);
+                        .on_click(move |_, window, cx| {
+                            settings::reset_tab_layout(cx);
+                            window.refresh();
                         }),
                 )
                 .default_action(
@@ -2834,13 +2831,13 @@ struct Voice {
 fn voice(theme: &Theme, glance: &Glance, unseen: bool) -> Voice {
     let quiet = theme.muted_foreground;
     let (mark, state, about) = match glance.status {
-        account_card::Status::Failed => (
+        MemberStatus::Failed => (
             Some(Icon::CircleAlert),
             theme.destructive,
             theme.destructive,
         ),
-        account_card::Status::NeedsYou => (Some(Icon::TriangleAlert), theme.warning, theme.warning),
-        account_card::Status::Done if unseen => (Some(Icon::CircleCheck), theme.foreground, quiet),
+        MemberStatus::NeedsYou => (Some(Icon::TriangleAlert), theme.warning, theme.warning),
+        MemberStatus::Done if unseen => (Some(Icon::CircleCheck), theme.foreground, quiet),
         _ => (None, quiet, quiet),
     };
     Voice { mark, state, about }
@@ -2973,6 +2970,10 @@ pub(crate) fn bar_separator(cx: &App) -> gpui::Div {
 
 impl Render for Client {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[cfg(test)]
+        {
+            self.renders += 1;
+        }
         if self.expanding.is_some() && !self.needs_full_frame(window, cx) {
             self.layout = Layout::Single;
             self.show(window, cx);
@@ -3133,7 +3134,7 @@ pub(super) fn load_script(cx: &mut App) {
     }
 }
 
-impl gpui::EventEmitter<Updated> for Client {}
+impl gpui::EventEmitter<PresenceChanged> for Client {}
 
 pub(crate) struct SessionsChanged;
 
@@ -3153,7 +3154,10 @@ impl Focusable for Client {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{script_inputs, scripting::Values};
+    use crate::{
+        script_inputs::{self, Values},
+        tabs::jobs::ScriptPhase,
+    };
     use std::path::Path;
 
     struct Shown(Entity<Client>);
@@ -3171,7 +3175,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         cx.update(mira_ui::init);
         let client = cx.update(|cx| {
-            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+            crate::settings::init(folder.join("settings.json"), cx);
             Client::empty_for_tests(&folder, cx)
         });
         let (_, cx) = cx.add_window_view(|_, _| Shown(client.clone()));
@@ -3223,7 +3227,7 @@ mod tests {
         std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
         cx.update(|_, cx| {
             cx.set_global(DetachedTabs);
-            characters::init(folder.join("characters"), cx);
+            account_settings::init(folder.join("characters"), cx);
             script_inputs::init(folder.join("inputs.json"), cx);
         });
         client.update(cx, |client, _| {
@@ -3264,14 +3268,14 @@ mod tests {
         cx: &mut gpui::VisualTestContext,
     ) {
         cx.update(|window, cx| {
-            let asked = Asked {
+            let request = JobRequest {
                 claim: None,
                 script: script.to_path_buf(),
-                values: script_inputs::values(script, cx).unwrap(),
+                values: script_inputs::values(script, cx).unwrap().into(),
                 replace,
             };
             client.update(cx, |client, cx| {
-                client.run_script(account, asked, Attention::Background, window, cx);
+                client.run_script(account, request, Attention::Background, window, cx);
             })
         });
     }
@@ -3298,14 +3302,12 @@ mod tests {
     fn queued(tab: &Entity<RuffleView>, cx: &mut gpui::VisualTestContext) -> Option<PathBuf> {
         tab.read_with(cx, |tab, _| {
             let shown = tab.script.status().shown.clone()?;
-            (shown.phase == super::super::ScriptPhase::Queued).then_some(shown.entry)
+            (shown.phase == ScriptPhase::Queued).then_some(shown.entry)
         })
     }
 
     #[gpui::test]
     fn manager_presences_use_the_first_window_holding_each_account(cx: &mut gpui::TestAppContext) {
-        use super::super::ScriptPhase;
-
         let (front, cx, folder) = launching("manager-presences", cx);
         let back = cx.update(|_, cx| Client::empty_for_tests(&folder, cx));
         let id = AccountId::of;
@@ -3392,10 +3394,8 @@ mod tests {
     fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_out_tab(
         cx: &mut gpui::TestAppContext,
     ) {
-        use super::super::{
-            account_card::{self, Job},
-            manager::{Reach, reach},
-        };
+        use super::super::account_card::{self, Job};
+        use crate::tabs::setup::{MemberAction, reach_with_inputs};
 
         let (client, cx, folder) = launching("waiting-readers", cx);
         let (main, alt) = (account("main"), account("alt"));
@@ -3418,8 +3418,8 @@ mod tests {
                     (card.status, card.state.to_string(), line, card.actions),
                     presence.queued().map(Path::to_path_buf),
                     presence.busy_with().map(Path::to_path_buf),
-                    reach(presence, &hunt) == Reach::Start,
-                    reach(presence, &farm) == Reach::Start,
+                    reach_with_inputs(presence, &hunt, None) == MemberAction::Start,
+                    reach_with_inputs(presence, &farm, None) == MemberAction::Start,
                 )
             })
         };
@@ -3913,7 +3913,7 @@ mod tests {
     #[gpui::test]
     fn review_player_failure(cx: &mut gpui::TestAppContext) {
         use crate::ruffle::Output;
-        use crate::ruffle_view::Login;
+        use crate::tabs::presence::Login;
 
         let (client, cx, folder) = launching("player-failure", cx);
         let tab = opened_by_hand(&client, cx);
@@ -3938,10 +3938,7 @@ mod tests {
             assert!(summary.place.is_none() && summary.character.is_none());
             assert!(!tab.online() && !tab.can_run() && !tab.signed_out());
             assert!(!summary.script.can_run && !summary.script.can_stop);
-            assert_eq!(
-                tab.glance(Instant::now(), cx).status,
-                account_card::Status::Failed
-            );
+            assert_eq!(tab.glance(Instant::now(), cx).status, MemberStatus::Failed);
             assert_eq!(tab.account_id(), Some(account("main").id()));
             assert!(tab.seat.viewer().get("main").is_none());
             assert!(tab.seat.viewer().get("alt").is_none());
@@ -4010,10 +4007,10 @@ mod tests {
         let main = account("main");
         let hunt = folder.join("hunt.ts");
         let mut queue = Queue::default();
-        queue.ask(Asked {
+        queue.enqueue_request(JobRequest {
             claim: None,
             script: hunt.clone(),
-            values: kills(3),
+            values: kills(3).into(),
             replace: false,
         });
         tab.update(cx, |tab, cx| {
@@ -4025,7 +4022,7 @@ mod tests {
             assert_eq!(tab.account_id(), Some(main.id()));
             assert!(matches!(
                 tab.summary(cx).login,
-                super::super::Login::Broken(_)
+                crate::tabs::presence::Login::Broken(_)
             ));
             assert!(!tab.script.status().playing);
             assert_eq!(tab.script.status().waiting, 1);
@@ -4184,7 +4181,7 @@ mod tests {
         tab.read_with(cx, |tab, cx| {
             assert!(matches!(
                 tab.summary(cx).login,
-                crate::ruffle_view::Login::Broken(_)
+                crate::tabs::presence::Login::Broken(_)
             ));
             assert!(!tab.script.status().playing);
             assert!(crate::remote::sent(tab, cx).get("actions").is_none());
@@ -4194,7 +4191,7 @@ mod tests {
 
     #[gpui::test]
     fn player_failure_distinguishes_panics_from_shutdown(cx: &mut gpui::TestAppContext) {
-        use crate::ruffle_view::Login;
+        use crate::tabs::presence::Login;
         let (client, cx, folder) = launching("player-failure-panic", cx);
         let stopped = opened_by_hand(&client, cx);
         let (exit, _, _) = player_channels(&stopped, cx);
@@ -4325,7 +4322,10 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
-    fn login_of(tab: &Entity<RuffleView>, cx: &mut gpui::VisualTestContext) -> super::super::Login {
+    fn login_of(
+        tab: &Entity<RuffleView>,
+        cx: &mut gpui::VisualTestContext,
+    ) -> crate::tabs::presence::Login {
         tab.read_with(cx, |tab, cx| tab.summary(cx).login)
     }
 
@@ -4333,7 +4333,7 @@ mod tests {
     fn a_tab_that_cannot_be_logged_in_says_why_and_leaves_no_error_behind(
         cx: &mut gpui::TestAppContext,
     ) {
-        use super::super::Login;
+        use crate::tabs::presence::Login;
 
         let (client, cx, folder) = launching("login-error", cx);
         let main = account("main");
@@ -4416,7 +4416,6 @@ mod tests {
     fn closing_a_tab_before_its_start_began_leaves_what_the_manager_showed(
         cx: &mut gpui::TestAppContext,
     ) {
-        use super::super::ScriptPhase;
         use crate::{automation::sign_in::Status, domain::player::Identity, scripting};
 
         let (client, cx) = client_window(cx);
@@ -4426,7 +4425,7 @@ mod tests {
         let kills = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
         std::fs::write(&hunt, kills).unwrap();
         cx.update(|_, cx| {
-            characters::init(folder.join("characters"), cx);
+            account_settings::init(folder.join("characters"), cx);
             script_inputs::init(folder.join("inputs.json"), cx);
         });
         let main = Account {
@@ -4473,7 +4472,7 @@ mod tests {
 
         let tab = open(cx);
         let earlier = tab.update(cx, |tab, cx| {
-            let inputs = scripting::Supplied::Values(scripting::Values::new());
+            let inputs = script_inputs::Supplied::Values(script_inputs::Values::new());
             let entry = hunt.clone();
             tab.automation
                 .update_scripts(|scripts| scripts.safe_start_stop = true);
@@ -4509,7 +4508,7 @@ mod tests {
         let never = "import { Effect } from \"effect\";\nexport default function* () {\n  yield* Effect.never;\n}\n";
         std::fs::write(&forever, never).unwrap();
         cx.update(|_, cx| {
-            characters::init(folder.join("characters"), cx);
+            account_settings::init(folder.join("characters"), cx);
             script_inputs::init(folder.join("inputs.json"), cx);
             crate::packages::init_against(String::new(), folder.clone(), folder.clone(), cx);
         });
@@ -4565,7 +4564,7 @@ mod tests {
         };
         let launch = |entry: &PathBuf| scripting::Launch {
             entry: entry.clone(),
-            inputs: scripting::Supplied::Values(scripting::Values::new()),
+            inputs: script_inputs::Supplied::Values(script_inputs::Values::new()),
         };
 
         let asking = open("asking", cx);
@@ -4610,7 +4609,7 @@ mod tests {
         cx.update(|cx| {
             mira_ui::init(cx);
             bind_keys(cx);
-            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+            crate::settings::init(folder.join("settings.json"), cx);
             init(
                 folder.clone(),
                 folder.join("accounts.json"),
@@ -4630,6 +4629,86 @@ mod tests {
     }
 
     #[gpui::test]
+    async fn tab_layout_changes_refresh_client_windows_without_notifying_observers_or_other_windows(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        struct Unrelated(Rc<std::cell::Cell<usize>>);
+        impl Render for Unrelated {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                self.0.set(self.0.get() + 1);
+                div()
+            }
+        }
+
+        let folder = crate::test_support::scratch("client-tab-layout-refresh");
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            bind_keys(cx);
+            settings::load(folder.join("settings.json"), crate::settings_changed, cx);
+            init(
+                folder.clone(),
+                folder.join("accounts.json"),
+                reqwest::header::HeaderValue::from_static("test"),
+                Armies::new(folder.join("armies")),
+                cx,
+            );
+        });
+        let first = cx
+            .update(|cx| open(Home::Shared, false, Attention::Front, cx))
+            .await
+            .unwrap();
+        let second = cx
+            .update(|cx| open(daily(), false, Attention::Front, cx))
+            .await
+            .unwrap();
+        let unrelated_renders = Rc::new(std::cell::Cell::new(0));
+        cx.add_window(|_, _| Unrelated(unrelated_renders.clone()));
+        let notifications = Rc::new(std::cell::Cell::new(0));
+        let _subscriptions: Vec<_> = cx.update(|cx| {
+            clients(cx)
+                .into_iter()
+                .map(|client| {
+                    let notified = notifications.clone();
+                    cx.observe(&client, move |_, _| notified.set(notified.get() + 1))
+                })
+                .collect()
+        });
+        let renders = |cx: &mut gpui::TestAppContext| {
+            [first, second].map(|window| cx.update(|cx| window.root(cx).unwrap().read(cx).renders))
+        };
+        cx.run_until_parked();
+        let unrelated_before = unrelated_renders.get();
+        let before = renders(cx);
+
+        cx.update(|cx| {
+            settings::set_tab_rows(TabRows::default().without_activity(), cx);
+        });
+        cx.run_until_parked();
+        let after_rows = renders(cx);
+        assert_eq!(notifications.get(), 0);
+        assert_eq!(unrelated_renders.get(), unrelated_before);
+        assert!(after_rows[0] > before[0] && after_rows[1] > before[1]);
+
+        cx.update(|cx| {
+            settings::set_tab_height(TabHeight::Same, cx);
+        });
+        cx.run_until_parked();
+        let after_height = renders(cx);
+        assert_eq!(notifications.get(), 0);
+        assert_eq!(unrelated_renders.get(), unrelated_before);
+        assert!(after_height[0] > after_rows[0] && after_height[1] > after_rows[1]);
+
+        cx.update(settings::reset_tab_layout);
+        cx.run_until_parked();
+        let after_reset = renders(cx);
+        assert_eq!(notifications.get(), 0);
+        assert_eq!(unrelated_renders.get(), unrelated_before);
+        assert!(after_reset[0] > after_height[0] && after_reset[1] > after_height[1]);
+
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
     async fn a_setup_renamed_while_its_window_opens_names_that_window(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -4637,7 +4716,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         cx.update(|cx| {
             mira_ui::init(cx);
-            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+            crate::settings::init(folder.join("settings.json"), cx);
             init(
                 folder.clone(),
                 folder.join("accounts.json"),
@@ -4670,7 +4749,7 @@ mod tests {
         cx.update(|cx| {
             mira_ui::init(cx);
             bind_keys(cx);
-            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+            crate::settings::init(folder.join("settings.json"), cx);
             crate::shortcuts::apply(cx);
             crate::settings::set_sidebar(false, cx);
             init(
@@ -4714,7 +4793,7 @@ mod tests {
         std::fs::create_dir_all(&folder).unwrap();
         cx.update(|cx| {
             mira_ui::init(cx);
-            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+            crate::settings::init(folder.join("settings.json"), cx);
             init(
                 folder.clone(),
                 folder.join("accounts.json"),
@@ -4757,12 +4836,13 @@ mod tests {
         .unwrap();
         cx.update(|cx| {
             mira_ui::init(cx);
-            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+            crate::settings::init(folder.join("settings.json"), cx);
             crate::shortcuts::apply(cx);
             crate::packages::init(
                 folder.join("packages"),
                 folder.join("skua"),
                 folder.join("github-token"),
+                crate::script_inputs::PACKAGE_HOOKS,
                 cx,
             );
             crate::script_inputs::init(folder.join("inputs.json"), cx);
@@ -4782,8 +4862,8 @@ mod tests {
     async fn dotnet_retry_stays_in_the_client_after_scripts_reads_it(
         cx: &mut gpui::TestAppContext,
     ) {
+        use crate::packages::dotnet::RuntimeState;
         use crate::ruffle_view::{dotnet::test_runtime, scripts::ScriptsWindow};
-        use crate::scripting::RuntimeState;
         let folder = init_tool_windows(cx);
         let progress = cx.update(|cx| {
             cx.set_reduce_motion(true);
@@ -4909,15 +4989,15 @@ mod tests {
     #[test]
     fn snapshot_dotnet_download() {
         use crate::{
+            packages::dotnet::RuntimeState,
             ruffle_view::dotnet::{Notice, test_runtime},
-            scripting::RuntimeState,
         };
         let folder = crate::test_support::scratch("client-dotnet");
         mira_ui::snapshot_with(
             "client-dotnet",
             size(px(920.), px(566.)),
             |window, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 test_runtime(
                     RuntimeState::Downloading {
                         received: 11_000_000,
@@ -4943,7 +5023,7 @@ mod tests {
             "hotkey-status",
             gpui::size(px(640.0), px(300.0)),
             move |_, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, cx| {
                     client.show_status("Infinite range", true, cx)
@@ -4963,7 +5043,7 @@ mod tests {
         ] {
             let folder = crate::test_support::scratch(name);
             for path in mira_ui::snapshot(name, gpui::size(px(920.0), px(568.0)), move |_, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, cx| {
                     client.closing = Some(if window {
@@ -5027,7 +5107,7 @@ mod tests {
     }
 
     fn customizing(folder: &Path, cx: &mut App) -> Entity<Shown> {
-        crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+        crate::settings::init(folder.join("settings.json"), cx);
         settings::set_tab_rows(TabRows::default(), cx);
         settings::set_tab_height(TabHeight::default(), cx);
         let client = Client::empty_for_tests(folder, cx);
@@ -5055,7 +5135,7 @@ mod tests {
             "client-customize-tabs",
             TABS_DIALOG,
             |_, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, _| client.sidebar = Sidebar::Full);
                 cx.new(|_| Shown(client))
@@ -5308,7 +5388,7 @@ mod tests {
             "client-replace-running-script",
             gpui::size(px(720.0), px(420.0)),
             move |_, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, cx| {
                     client.replacing = Some(Replacing {
@@ -5369,7 +5449,7 @@ mod tests {
                 &format!("client-update-{state}"),
                 gpui::size(px(720.0), px(360.0)),
                 move |_, cx| {
-                    crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                    crate::settings::init(folder.join("settings.json"), cx);
                     cx.set_global(update(state));
                     let client = Client::empty_for_tests(&folder, cx);
                     if state != "collapsed" {
@@ -5391,7 +5471,7 @@ mod tests {
             "client-update-card",
             gpui::size(px(720.0), px(360.0)),
             move |_, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 cx.set_global(Updates::available_preview(
                     semver::Version::new(0, 2, 0),
                     None,
@@ -5423,7 +5503,7 @@ mod tests {
     }
 
     fn glance(
-        status: account_card::Status,
+        status: MemberStatus,
         state: &'static str,
         about: Option<&'static str>,
         time: Option<&'static str>,
@@ -5488,7 +5568,7 @@ mod tests {
                     script: Some("~/Mira/scripts/daily.ts".into()),
                     activity: Some("18/50 Bone Dust".into()),
                     ..glance(
-                        account_card::Status::Running,
+                        MemberStatus::Running,
                         "Running",
                         Some("daily.ts"),
                         Some("14m"),
@@ -5511,15 +5591,14 @@ mod tests {
 
     impl Render for StressRows {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            use account_card::Status;
             let theme = cx.theme().clone();
             let view = cx.entity_id();
             let script = "legion-revenant-fealty-and-exalted-crown-farm.ts";
             let rows = [
-                ("The Legendary Hero Of Battleon And Beyond", glance(Status::Running, "Running", Some(script), Some("11h 59m")), Some("⌘1".into())),
-                ("xXx_SuperLongUsernameWithoutAnySpaces_xXx", glance(Status::NeedsYou, "Needs input", Some(script), None), Some("⌘2".into())),
-                ("a", glance(Status::Failed, "Failed", Some("Couldn't join house-12345678, the room is full"), Some("59m ago")), None),
-                ("Wwwwwwwwwwwwwwwwwwwwwwwwwwwwww", glance(Status::Starting, "Logging in 2/3", None, None), Some("⌘10".into())),
+                ("The Legendary Hero Of Battleon And Beyond", glance(MemberStatus::Running, "Running", Some(script), Some("11h 59m")), Some("⌘1".into())),
+                ("xXx_SuperLongUsernameWithoutAnySpaces_xXx", glance(MemberStatus::NeedsYou, "Needs input", Some(script), None), Some("⌘2".into())),
+                ("a", glance(MemberStatus::Failed, "Failed", Some("Couldn't join house-12345678, the room is full"), Some("59m ago")), None),
+                ("Wwwwwwwwwwwwwwwwwwwwwwwwwwwwww", glance(MemberStatus::Starting, "Logging in 2/3", None, None), Some("⌘10".into())),
             ]
             .into_iter()
             .enumerate()
@@ -5565,19 +5644,23 @@ mod tests {
 
     impl Render for StatusRows {
         fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            use account_card::Status;
             let theme = cx.theme().clone();
             let view = cx.entity_id();
             let rows = [
                 (
                     "Artix",
-                    glance(Status::Running, "Running", Some("daily.ts"), Some("14m")),
+                    glance(
+                        MemberStatus::Running,
+                        "Running",
+                        Some("daily.ts"),
+                        Some("14m"),
+                    ),
                     false,
                 ),
                 (
                     "Alina",
                     glance(
-                        Status::Running,
+                        MemberStatus::Running,
                         "Running",
                         Some("legion-revenant.ts"),
                         Some("2h 5m"),
@@ -5586,18 +5669,23 @@ mod tests {
                 ),
                 (
                     "Cysero",
-                    glance(Status::NeedsYou, "Needs input", Some("daily.ts"), None),
+                    glance(
+                        MemberStatus::NeedsYou,
+                        "Needs input",
+                        Some("daily.ts"),
+                        None,
+                    ),
                     false,
                 ),
                 (
                     "Beleen",
-                    glance(Status::NeedsYou, "Disconnected", None, None),
+                    glance(MemberStatus::NeedsYou, "Disconnected", None, None),
                     false,
                 ),
                 (
                     "Nythera",
                     glance(
-                        Status::Failed,
+                        MemberStatus::Failed,
                         "Failed",
                         Some("Bank is full"),
                         Some("3m ago"),
@@ -5606,29 +5694,43 @@ mod tests {
                 ),
                 (
                     "Zhoom",
-                    glance(Status::Done, "Done", Some("daily.ts"), Some("20m ago")),
+                    glance(
+                        MemberStatus::Done,
+                        "Done",
+                        Some("daily.ts"),
+                        Some("20m ago"),
+                    ),
                     true,
                 ),
                 (
                     "Warlic",
-                    glance(Status::Done, "Done", Some("daily.ts"), Some("1h ago")),
+                    glance(MemberStatus::Done, "Done", Some("daily.ts"), Some("1h ago")),
                     false,
                 ),
                 (
                     "Galanoth",
-                    glance(Status::Starting, "Reconnecting", None, None),
+                    glance(MemberStatus::Starting, "Reconnecting", None, None),
                     false,
                 ),
                 (
                     "Rolith",
-                    glance(Status::Idle, "Stopped", Some("warlord.ts"), Some("2m ago")),
+                    glance(
+                        MemberStatus::Idle,
+                        "Stopped",
+                        Some("warlord.ts"),
+                        Some("2m ago"),
+                    ),
                     false,
                 ),
-                ("Twilly", glance(Status::Idle, "Online", None, None), false),
+                (
+                    "Twilly",
+                    glance(MemberStatus::Idle, "Online", None, None),
+                    false,
+                ),
                 (
                     "Robina",
                     glance(
-                        Status::NeedsYou,
+                        MemberStatus::NeedsYou,
                         "Disconnected",
                         Some("Waiting to restart daily.ts"),
                         None,
@@ -5943,7 +6045,7 @@ mod tests {
                 name,
                 size,
                 |_, cx| {
-                    crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                    crate::settings::init(folder.join("settings.json"), cx);
                     let client = Client::empty_for_tests(&folder, cx);
                     client.update(cx, |client, _| client.sidebar = sidebar);
                     cx.new(|_| Shown(client))
@@ -5998,7 +6100,7 @@ mod tests {
             "player-frame",
             gpui::size(px(960.0), px(588.0)),
             |window, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 let (runtime, received) = Runtime::observed();
                 messages.replace(Some(received));
@@ -6044,7 +6146,7 @@ mod tests {
             "grid-focus",
             size(px(960.), px(600.)),
             |window, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, cx| {
                     client.sidebar = Sidebar::Full;
@@ -6119,7 +6221,7 @@ mod tests {
             "stage-detail",
             size(px(960.), px(600.)),
             |window, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 let (runtime, messages) = Runtime::observed();
                 client.update(cx, |client, cx| {
@@ -6213,7 +6315,7 @@ mod tests {
         let update = || Updates::available_preview(semver::Version::new(0, 2, 0), None);
         let client_with = |folder: std::path::PathBuf, sidebar: Sidebar| {
             move |_: &mut Window, cx: &mut App| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 crate::updates::init(cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, _| client.sidebar = sidebar);
@@ -6278,7 +6380,7 @@ mod tests {
         ] {
             let folder = crate::test_support::scratch(name);
             for path in mira_ui::snapshot(name, gpui::size(px(720.0), px(80.0)), move |_, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 cx.new(|_| CollapsedBar(client, unsettled))
             }) {
@@ -6289,33 +6391,36 @@ mod tests {
 
     #[test]
     fn the_hidden_sidebar_reports_the_tab_that_most_needs_a_look() {
-        use account_card::Status;
-        let says =
-            |tabs: &[(Status, bool)]| Unsettled::among(tabs.iter().copied()).map(Unsettled::says);
+        let says = |tabs: &[(MemberStatus, bool)]| {
+            Unsettled::among(tabs.iter().copied()).map(Unsettled::says)
+        };
         assert_eq!(
-            says(&[(Status::Running, false), (Status::Idle, false)]),
+            says(&[(MemberStatus::Running, false), (MemberStatus::Idle, false)]),
             None
         );
         assert_eq!(
-            says(&[(Status::Done, false)]),
+            says(&[(MemberStatus::Done, false)]),
             None,
             "a finished run already seen"
         );
-        assert_eq!(says(&[(Status::Done, true)]).as_deref(), Some("1 finished"));
+        assert_eq!(
+            says(&[(MemberStatus::Done, true)]).as_deref(),
+            Some("1 finished")
+        );
         assert_eq!(
             says(&[
-                (Status::Done, true),
-                (Status::NeedsYou, false),
-                (Status::NeedsYou, false)
+                (MemberStatus::Done, true),
+                (MemberStatus::NeedsYou, false),
+                (MemberStatus::NeedsYou, false)
             ])
             .as_deref(),
             Some("2 need you")
         );
         assert_eq!(
             says(&[
-                (Status::NeedsYou, false),
-                (Status::Failed, false),
-                (Status::Done, true)
+                (MemberStatus::NeedsYou, false),
+                (MemberStatus::Failed, false),
+                (MemberStatus::Done, true)
             ])
             .as_deref(),
             Some("1 failed")
@@ -6386,7 +6491,7 @@ mod tests {
             "client-tab-menu",
             gpui::size(px(480.0), px(260.0)),
             move |_, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 bind_keys(cx);
                 crate::shortcuts::apply(cx);
                 cx.new(|_| TabMenu {
@@ -6420,7 +6525,7 @@ mod tests {
             "client-tab-menu-long",
             gpui::size(px(480.0), px(400.0)),
             move |_, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 bind_keys(cx);
                 crate::shortcuts::apply(cx);
                 cx.new(|_| TabMenu {
@@ -6537,7 +6642,7 @@ mod tests {
             "unavailable-frame",
             size(px(700.), px(380.)),
             |window, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 let (runtime, _) = crate::ruffle::Runtime::observed();
                 client.update(cx, |client, cx| {
@@ -7032,7 +7137,7 @@ mod tests {
             size(px(921.), px(569.)),
             mira_ui::FRAME * 5,
             |window, cx| {
-                crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+                crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, cx| {
                     let active = hold_player(client, player, window, cx);
@@ -7142,7 +7247,7 @@ mod tests {
         .unwrap();
         cx.update(|cx| {
             mira_ui::init(cx);
-            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
+            crate::settings::init(folder.join("settings.json"), cx);
             crate::script_inputs::init(folder.join("script-inputs.json"), cx);
             init(
                 folder.clone(),
@@ -7159,12 +7264,13 @@ mod tests {
             name: "Farm".into(),
         };
         let start = async |attention, cx: &mut gpui::TestAppContext| {
+            use crate::tabs::setup::{Conflicts, DispatchOutcome, StartMode};
             let started = cx.update(|cx| {
                 super::super::start_saved_setup(
                     setup,
                     &saved,
-                    super::super::SetupStart::Fresh,
-                    super::super::SetupConflicts::Ask,
+                    StartMode::Fresh,
+                    Conflicts::Ask,
                     attention,
                     cx,
                 )
@@ -7172,7 +7278,7 @@ mod tests {
             let Ok(started) = started else {
                 panic!("the setup should start");
             };
-            assert!(started.await);
+            assert_eq!(started.await, DispatchOutcome::Reached);
             let window = cx.update(|cx| home_window(&home, cx)).unwrap();
             let layout = window.read_with(cx, |client, _| client.layout).unwrap();
             (window, layout)

@@ -10,7 +10,10 @@ use std::{
 use sha2::{Digest as _, Sha256};
 
 use super::{Compiled, Halt, SourceStamp, parse};
-use crate::scripting::skua::{REQUIRED, Runner, dotnet};
+use crate::{
+    packages::dotnet,
+    scripting::skua::{REQUIRED, Runner},
+};
 
 #[derive(PartialEq, Eq)]
 struct Stamp {

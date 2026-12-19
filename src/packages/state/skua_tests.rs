@@ -15,7 +15,7 @@ use crate::packages::{
 };
 
 pub(crate) struct Fixture {
-    root: PathBuf,
+    pub(crate) root: PathBuf,
     api: Fake,
 }
 
@@ -28,19 +28,24 @@ impl Fixture {
     }
 
     fn packages(&self, cx: &mut TestAppContext) -> Entity<Packages> {
+        self.with_hooks(PackageHooks::NONE, cx)
+    }
+
+    fn with_hooks(&self, hooks: PackageHooks, cx: &mut TestAppContext) -> Entity<Packages> {
         let (_, trash) = Bin::new(&self.root);
         cx.new(|_| {
             Packages::new(
                 Account::against(self.api.url(), self.root.join("data/github-token")),
                 Store::new(self.root.join("packages"), trash.clone(), Kind::Mira),
                 Store::new(self.root.join("skua"), trash, Kind::Skua),
+                hooks,
             )
         })
     }
 
-    pub(crate) fn init(&self, cx: &mut TestAppContext) {
-        let state = self.packages(cx);
-        cx.update(|cx| cx.set_global(Shared(state)));
+    pub(crate) fn init(&self, hooks: PackageHooks, cx: &mut TestAppContext) {
+        let state = self.with_hooks(hooks, cx);
+        cx.update(|cx| cx.set_global(PackageManager(state)));
     }
 
     pub(crate) fn scripts(&self) {
@@ -168,35 +173,6 @@ async fn existing_scripts_and_their_receipt_survive_repeated_installs(cx: &mut T
     );
     assert_eq!(Receipt::read(&root).unwrap().unwrap(), receipt);
     assert_eq!(fixture.requests(), before);
-}
-
-#[gpui::test]
-async fn install_completes_with_the_saved_inputs_attached_to_the_package(cx: &mut TestAppContext) {
-    use crate::script_inputs;
-
-    let fixture = Fixture::new();
-    fixture.scripts();
-    let packages = fixture.packages(cx);
-    let root = &fixture.root;
-    let legacy = root.join("inputs.json");
-    let entry = root.join("skua/Scripts/Example.cs");
-    cx.update(|cx| {
-        script_inputs::init(legacy.clone(), cx);
-        script_inputs::edit(&entry, cx, |i| i.create("Daily", Default::default()));
-    });
-    let install = packages.update(cx, |state, cx| state.install(skua::locator(), cx).1);
-    let installed = install.await.unwrap();
-    cx.read(|cx| {
-        let saved = script_inputs::inputs(&entry, cx).unwrap();
-        assert_eq!(saved.selected().unwrap().name, "Daily");
-    });
-    let renamed = root.join("skua/new-name");
-    fs::rename(installed.root, &renamed).unwrap();
-    cx.update(|cx| {
-        script_inputs::init(legacy, cx);
-        let saved = script_inputs::inputs(&renamed.join("Example.cs"), cx).unwrap();
-        assert_eq!(saved.selected().unwrap().name, "Daily");
-    });
 }
 
 #[gpui::test]

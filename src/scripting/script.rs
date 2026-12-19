@@ -16,6 +16,6 @@ pub(crate) enum Request {
 
 pub(super) async fn serve(request: Request) -> Value {
     let Request::Beep { times } = request;
-    crate::beep::beep(times).await;
+    super::beep::beep(times).await;
     Value::Null
 }

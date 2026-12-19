@@ -10,7 +10,7 @@ use super::{
     retry_after_combat, wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
-    self, CallError, Event, Format, GameAction, Loader, Packet, Packets, Subscription, Value,
+    self, BridgeError, Event, Format, GameAction, Loader, Packet, Packets, Subscription, Value,
     packets::wire,
 };
 
@@ -413,25 +413,25 @@ pub(super) fn rows<T>(value: Value, parse: fn(Value) -> Option<T>) -> Vec<T> {
     }
 }
 
-pub(crate) fn items(loader: &impl Loader) -> Result<Vec<Item>, CallError> {
+pub(crate) fn items(loader: &impl Loader) -> Result<Vec<Item>, BridgeError> {
     Ok(rows(bridge::inventory::get_items(loader)?, item_from))
 }
 
-pub(crate) fn boost_items(loader: &impl Loader) -> Result<Vec<BoostItem>, CallError> {
+pub(crate) fn boost_items(loader: &impl Loader) -> Result<Vec<BoostItem>, BridgeError> {
     Ok(rows(
         bridge::inventory::get_boost_candidates(loader)?,
         boost_item_from,
     ))
 }
 
-pub(crate) fn item(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Item>, CallError> {
+pub(crate) fn item(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Item>, BridgeError> {
     Ok(item_from(bridge::inventory::get_item(
         loader,
         query.selector(),
     )?))
 }
 
-pub(crate) fn temp_items(loader: &impl Loader) -> Result<Vec<TempItem>, CallError> {
+pub(crate) fn temp_items(loader: &impl Loader) -> Result<Vec<TempItem>, BridgeError> {
     Ok(rows(
         bridge::temp_inventory::get_items(loader)?,
         temp_item_from,
@@ -441,14 +441,14 @@ pub(crate) fn temp_items(loader: &impl Loader) -> Result<Vec<TempItem>, CallErro
 pub(crate) fn temp_item(
     loader: &impl Loader,
     query: &ItemQuery,
-) -> Result<Option<TempItem>, CallError> {
+) -> Result<Option<TempItem>, BridgeError> {
     Ok(temp_item_from(bridge::temp_inventory::get_item(
         loader,
         query.selector(),
     )?))
 }
 
-pub(crate) fn used_slots(loader: &impl Loader, pool: Pool) -> Result<i32, CallError> {
+pub(crate) fn used_slots(loader: &impl Loader, pool: Pool) -> Result<i32, BridgeError> {
     let pool = match pool {
         Pool::Bag => "bag",
         Pool::Misc => "misc",
@@ -456,7 +456,7 @@ pub(crate) fn used_slots(loader: &impl Loader, pool: Pool) -> Result<i32, CallEr
     bridge::inventory::get_used_slots(loader, pool)
 }
 
-pub(crate) fn available_slots(loader: &impl Loader, pool: Pool) -> Result<i32, CallError> {
+pub(crate) fn available_slots(loader: &impl Loader, pool: Pool) -> Result<i32, BridgeError> {
     Ok((bridge::inventory::get_slots(loader)? - used_slots(loader, pool)?).max(0))
 }
 
@@ -588,7 +588,7 @@ pub(super) async fn reply<T: Packet>(
 pub(super) async fn ready_item(
     loader: &impl Loader,
     query: &ItemQuery,
-) -> Result<Option<Item>, CallError> {
+) -> Result<Option<Item>, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(None);
     }
@@ -601,7 +601,7 @@ pub(crate) async fn equip(
     cooldown: &CombatCooldown,
     query: &ItemQuery,
     wear: bool,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     let Some(item) = ready_item(loader, query).await? else {
         return Ok(false);
     };
@@ -631,7 +631,7 @@ pub(crate) async fn equip_by_enhancement(
     special: Option<&str>,
     slot: Option<Slot>,
     wear: bool,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     if (slot.is_none() && enhancements::is_plain_forge(enhancement, special))
         || !wait_until_ready(loader).await?
     {
@@ -667,7 +667,7 @@ async fn equip_gear(
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     cooldown: &CombatCooldown,
     item: &Item,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     retry_after_combat(subscribe, cooldown, async || {
         if !wait_for_action(loader, GameAction::EquipItem).await? {
             return Ok(false);
@@ -690,7 +690,7 @@ async fn equip_consumable(
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     cooldown: &CombatCooldown,
     item: &Item,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     let Some(action) = item.consumable_action() else {
         return Ok(false);
     };
@@ -721,7 +721,7 @@ async fn wear_item(
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     cooldown: &CombatCooldown,
     item: &Item,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     retry_after_combat(subscribe, cooldown, async || {
         if !wait_for_action(loader, GameAction::WearItem).await? {
             return Ok(false);
@@ -745,7 +745,7 @@ pub(crate) async fn wear(
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     cooldown: &CombatCooldown,
     query: &ItemQuery,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     match ready_item(loader, query).await? {
         Some(item) if item.worn => Ok(true),
         Some(item) => wear_item(loader, &subscribe, cooldown, &item).await,
@@ -758,7 +758,7 @@ pub(crate) async fn unequip(
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     cooldown: &CombatCooldown,
     query: &ItemQuery,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     let Some(item) = ready_item(loader, query).await? else {
         return Ok(false);
     };
@@ -789,7 +789,7 @@ pub(crate) async fn use_item(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     query: &ItemQuery,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     let Some(item) = ready_item(loader, query).await? else {
         return Ok(false);
     };
@@ -800,7 +800,7 @@ pub(crate) async fn use_ready_item(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     item: &Item,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     let replies = Packets::<TurnInPacket>::subscribe(&subscribe);
     if !bridge::inventory::r#use(loader, by_id(item.item_id))? {
         return Ok(false);

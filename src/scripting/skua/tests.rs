@@ -12,13 +12,13 @@ use std::{
 };
 
 use super::{worker::read, worker::write, *};
-use crate::scripting::calls::RunId;
+use crate::ids::RunId;
 use crate::{
     bridge::{Events, Value as Flash},
     domain::testing::FakeLoader,
+    script_inputs::Definition,
     scripting::{
         feeds::{self, Tab},
-        inputs::Definition,
         limits::Clock,
     },
 };
@@ -74,7 +74,7 @@ struct Harness {
     session: Session,
     commands: mpsc::Receiver<Command>,
     inbox: mpsc::Sender<Command>,
-    calls: Rc<RefCell<Vec<calls::Request>>>,
+    calls: Rc<RefCell<Vec<calls::ScriptRequest>>>,
     logs: mpsc::Receiver<String>,
 }
 
@@ -85,7 +85,7 @@ fn harness(worker: Arc<Worker>, grace: Duration) -> Harness {
     let calls = Rc::new(RefCell::new(Vec::new()));
     let seen = calls.clone();
     let (logged, logs) = mpsc::channel();
-    let link = Link {
+    let channels = RunChannels {
         activity: tokio::sync::watch::Sender::new(None),
         run,
         player: Rc::new(move |message| {
@@ -108,7 +108,7 @@ fn harness(worker: Arc<Worker>, grace: Duration) -> Harness {
                 SkuaScripts::acquire(&home.0, &packages, &entry).unwrap(),
             )),
             worker,
-            link,
+            channels,
             log: Box::new(move |_, text| {
                 let _ = logged.send(text.to_owned());
             }),
@@ -203,11 +203,11 @@ fn a_run_starts_relays_calls_and_ends_when_the_worker_says() {
     assert_eq!(
         *harness.calls.borrow(),
         [
-            calls::Request::Skua(Request::Call {
+            calls::ScriptRequest::Skua(Request::Call {
                 function: "skua.availableMonsters".into(),
                 args: Vec::new(),
             }),
-            calls::Request::Player(crate::scripting::player::Request::Cell),
+            calls::ScriptRequest::Player(crate::scripting::player::Request::Cell),
         ]
     );
     assert_eq!(
@@ -225,7 +225,7 @@ fn only_skua_alerts_are_logged_when_dialogs_open() {
     let (ours, _theirs) = UnixStream::pair().unwrap();
     let mut harness = harness(Worker::connected(ours), STOP_GRACE);
     let (opened, dialogs) = mpsc::channel();
-    harness.session.link.dialogs = Rc::new(move |message| opened.send(message).unwrap());
+    harness.session.channels.dialogs = Rc::new(move |message| opened.send(message).unwrap());
     let requests = [
         json!({
             "op": "alert", "title": "EnhanceEquipped crashed",
@@ -622,7 +622,7 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
                     args: Vec::new(),
                 }
             ),
-            Err(CallError::NotExposed(refused.into()))
+            Err(OperationError::NotExposed(refused.into()))
         );
     }
     assert_eq!(
@@ -636,7 +636,7 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
                 args: Vec::new(),
             }
         ),
-        Err(CallError::NotExposed("world.jumpToCell".into()))
+        Err(OperationError::NotExposed("world.jumpToCell".into()))
     );
     let id: FeedId = serde_json::from_value(json!(1)).unwrap();
     assert_eq!(
@@ -838,7 +838,7 @@ impl Fighting {
         self.room.borrow().fired
     }
 
-    fn skua(&self, (function, args): (&str, Vec<Json>)) -> Reply {
+    fn skua(&self, (function, args): (&str, Vec<Json>)) -> CallResult {
         let request = Request::Call {
             function: function.into(),
             args,
@@ -991,12 +991,10 @@ fn free_daily_boost_runs_through_the_real_worker() {
     let resources = env::current_dir().unwrap().join("target/Resources");
     let runtimes = tempfile::tempdir().unwrap();
     init(
-        Some(resources),
+        crate::packages::dotnet::init(&resources, runtimes.path().to_owned(), Default::default()),
         home.clone(),
         home.join("../packages"),
         home.join("../cache"),
-        runtimes.path().to_owned(),
-        Default::default(),
     );
     let game: serde_json::Map<String, Json> = serde_json::from_value(json!({
         "skua.isLoggedIn": true, "skua.isPlayerLoaded": true, "skua.isKicked": false,
@@ -1007,10 +1005,10 @@ fn free_daily_boost_runs_through_the_real_worker() {
     .unwrap();
     let launch = Launch {
         entry: home.join("Scripts/Dailies/FreeDailyBoost[Mem].cs"),
-        inputs: crate::scripting::Supplied::Values(Values::new()),
+        inputs: crate::script_inputs::Supplied::Values(Values::new()),
     };
     let (inbox, commands) = mpsc::channel();
-    let link = Link {
+    let channels = RunChannels {
         activity: tokio::sync::watch::Sender::new(None),
         run: RunId(99),
         player: Rc::new(move |message| {
@@ -1018,7 +1016,7 @@ fn free_daily_boost_runs_through_the_real_worker() {
                 return;
             };
             let answer = match &call.request {
-                calls::Request::Skua(Request::Call { function, args }) => {
+                calls::ScriptRequest::Skua(Request::Call { function, args }) => {
                     let key = match args.first().and_then(Json::as_str) {
                         Some(path) => format!("{function}:{path}"),
                         None => function.clone(),
@@ -1028,12 +1026,14 @@ fn free_daily_boost_runs_through_the_real_worker() {
                         _ => Json::Null,
                     })
                 }
-                calls::Request::Feeds(_) => {
+                calls::ScriptRequest::Feeds(_) => {
                     thread::sleep(Duration::from_millis(50));
                     json!({ "items": [], "lagged": false })
                 }
-                calls::Request::Auth(_) => json!(true),
-                calls::Request::Player(crate::scripting::player::Request::State) => json!("idle"),
+                calls::ScriptRequest::Auth(_) => json!(true),
+                calls::ScriptRequest::Player(crate::scripting::player::Request::State) => {
+                    json!("idle")
+                }
                 _ => Json::Null,
             };
             call.reply.send(Ok(answer));
@@ -1053,7 +1053,7 @@ fn free_daily_boost_runs_through_the_real_worker() {
         Box::new(move |_, text| {
             let _ = logged.send(text.to_owned());
         }),
-        link,
+        channels,
         tokio::sync::oneshot::channel().0,
         &Startup::default(),
     );
@@ -1097,8 +1097,7 @@ pub(crate) fn fake_runner(resources: &Path, script: &str) {
         .join("private")
         .join(dotnet::PIN.version.to_string());
     fs::create_dir_all(&dir).unwrap();
-    dotnet::fake_libraries(&dir, &dotnet::PIN.version);
-    fs::write(dir.join(dotnet::RECEIPT), &dotnet::PIN.sha512).unwrap();
+    dotnet::install_fake_runtime(&dir);
     let host = dir.join("dotnet");
     fs::write(&host, "#!/bin/sh\nexec /bin/sh \"$@\"\n").unwrap();
     fs::set_permissions(host, fs::Permissions::from_mode(0o755)).unwrap();
@@ -1145,12 +1144,14 @@ echo '{"ok":{"assembly":"Example.dll","class":"Example","options":{"fields":[]}}
     fs::create_dir_all(home.join("Scripts")).unwrap();
     fs::write(home.join("Scripts/CoreBots.cs"), "").unwrap();
     init(
-        Some(root.join("Resources")),
+        crate::packages::dotnet::init(
+            &root.join("Resources"),
+            root.join("private"),
+            Default::default(),
+        ),
         home.clone(),
         root.join("packages"),
         root.join("cache"),
-        root.join("private"),
-        Default::default(),
     );
     fs::create_dir_all(&package).unwrap();
     let entry = root.join("Example.cs");
@@ -1175,7 +1176,7 @@ echo '{"ok":{"assembly":"Example.dll","class":"Example","options":{"fields":[]}}
         &Clock::new(),
         &commands,
         Box::new(|_, _| {}),
-        Link {
+        RunChannels {
             activity: tokio::sync::watch::Sender::new(None),
             run: RunId(1),
             player: Rc::new(|_| {}),
@@ -1225,12 +1226,10 @@ fn private_runtime_keeps_running_jobs_on_their_compiler_version() {
     fs::create_dir_all(&bundle).unwrap();
     fs::write(&entry, "class Example {}").unwrap();
     init(
-        Some(resources.clone()),
+        crate::packages::dotnet::init(&resources, root.join("private"), Default::default()),
         root.clone(),
         root.join("packages"),
         root.join("cache"),
-        root.join("private"),
-        Default::default(),
     );
     let check =
         || describe(&entry, Discovery::Explicit, &|| false).map(|(description, _)| description);

@@ -7,6 +7,8 @@ pub(crate) mod boosts;
 pub(crate) mod config;
 pub(crate) mod drops;
 pub(crate) mod game_settings;
+#[cfg(test)]
+pub(crate) mod packet_bench;
 pub(crate) mod packets;
 pub(crate) mod quests;
 pub(crate) mod scripts;

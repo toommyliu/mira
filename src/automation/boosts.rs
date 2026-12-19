@@ -4,7 +4,7 @@ use serde::Serialize;
 use tokio::{sync::watch, time::sleep};
 
 use crate::{
-    bridge::{CallError, Event, Loader, Subscription},
+    bridge::{BridgeError, Event, Loader, Subscription},
     domain::{
         self, bank,
         inventory::{self, ItemQuery, same_name},
@@ -46,7 +46,7 @@ pub(crate) struct Taken {
     pub(crate) missed: Vec<String>,
 }
 
-pub(crate) async fn fetch(loader: &impl Loader) -> Result<Vec<Owned>, CallError> {
+pub(crate) async fn fetch(loader: &impl Loader) -> Result<Vec<Owned>, BridgeError> {
     if !domain::ready(loader)? {
         return Ok(Vec::new());
     }
@@ -77,7 +77,7 @@ pub(crate) async fn take(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     picked: Vec<Owned>,
-) -> Result<Taken, CallError> {
+) -> Result<Taken, BridgeError> {
     let mut taken = Taken {
         usable: Vec::new(),
         missed: Vec::new(),
@@ -123,7 +123,7 @@ async fn settle(
     state: &watch::Receiver<State>,
     items: &[ItemQuery],
     warned: &mut Vec<ItemQuery>,
-) -> Result<(), CallError> {
+) -> Result<(), BridgeError> {
     let mut check_readiness = true;
     let mut checked = Vec::new();
     for query in items {
@@ -451,7 +451,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn fetching_keeps_carried_boosts_on_bank_timeout_and_propagates_load_errors() {
-        let mut loads = [Ok(Value::Null), Err(CallError::Stopped)].into_iter();
+        let mut loads = [Ok(Value::Null), Err(BridgeError::Stopped)].into_iter();
         let loader = FakeLoader::new(move |callback, _| {
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, true),
@@ -470,7 +470,7 @@ mod tests {
         );
         assert_eq!(started.elapsed(), Duration::from_secs(10));
         assert_eq!(loader.count("bank.loadItems"), 1);
-        assert_eq!(fetch(&loader).await, Err(CallError::Stopped));
+        assert_eq!(fetch(&loader).await, Err(BridgeError::Stopped));
         assert_eq!(loader.count("inventory.getBoostCandidates"), 2);
     }
 

@@ -10,12 +10,7 @@ use gpui::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Su
 use super::{
     RuffleView,
     inputs_dialog::{InputsDialog, InputsEvent, Preflight, Purpose, preflight},
-    inputs_form::{self, Read},
-    jobs::{Asked, Effect, Event, Jobs, Queue, RetreatId, ScriptPhase, ScriptStatus, Tab},
-    queue::{Entry, EntryId},
     script_dialog::ScriptDialogs,
-    script_log::Event as Logged,
-    script_names,
 };
 use crate::{
     accounts::AccountId,
@@ -23,11 +18,21 @@ use crate::{
         sign_in::Status,
         watchdog::{Action, Fired},
     },
-    bridge::CallError,
+    bridge::BridgeError,
     packages,
+    packages::is_skua_script,
     ruffle::{Command, Msg},
-    script_inputs,
-    scripting::{Declared, Launch, Level, Limits, Outcome, Run, SkuaDiscovery, Supplied, is_skua},
+    script_inputs::{self, Declared, Supplied},
+    scripting::{Launch, Level, Limits, Outcome, Run, ScriptExecution, SkuaDiscovery},
+    tabs::{
+        inspector::{self, InputRead, StartBlocker, ready_to_run},
+        jobs::{
+            Effect, Event, JobRequest, Jobs, Queue, RetreatId, RunEvent, ScriptPhase, ScriptStatus,
+            Tab,
+        },
+        queue::{Entry, EntryId},
+        script_catalog,
+    },
 };
 
 const CLOSE_TIMEOUT: Duration = Duration::from_secs(5);
@@ -51,7 +56,7 @@ pub(super) struct Script {
 
 struct Walk {
     id: RetreatId,
-    arrived: async_channel::Receiver<Result<bool, CallError>>,
+    arrived: async_channel::Receiver<Result<bool, BridgeError>>,
     _arriving: Task<()>,
 }
 
@@ -157,7 +162,7 @@ impl Script {
     }
 }
 
-fn declares_inputs(read: &Read) -> bool {
+fn declares_inputs(read: &InputRead) -> bool {
     !matches!(
         read,
         Ok(Declared {
@@ -168,36 +173,9 @@ fn declares_inputs(read: &Read) -> bool {
 }
 
 pub(super) fn failure(outcome: &Outcome) -> Option<SharedString> {
-    ScriptPhase::ended(outcome).failure()
-}
-
-#[derive(Debug, PartialEq)]
-pub(crate) enum Unready {
-    Broken,
-    DotnetUnavailable,
-    Inputs,
-}
-
-pub(crate) fn ready_to_run(read: &Read, saved: &Supplied) -> Result<Supplied, Unready> {
-    let definition = read
-        .as_ref()
-        .map_err(|error| match error {
-            inputs_form::InputError::DotnetUnavailable(_) => Unready::DotnetUnavailable,
-            inputs_form::InputError::Script(..) => Unready::Broken,
-        })?
-        .inputs
-        .as_ref()
-        .map_err(|_| Unready::Broken)?;
-    let Some(definition) = definition else {
-        return Ok(saved.clone());
-    };
-    let Supplied::Values(values) = saved else {
-        return Err(Unready::Inputs);
-    };
-    definition
-        .resolve(values)
-        .map(Supplied::Values)
-        .map_err(|_| Unready::Inputs)
+    ScriptPhase::ended(outcome)
+        .failure()
+        .map(|message| SharedString::from(message.to_owned()))
 }
 
 impl RuffleView {
@@ -291,8 +269,14 @@ impl RuffleView {
                         cx.emit(super::TabRequest::Close);
                     }
                 }
-                Effect::Return { account, asked } => {
-                    cx.emit(super::TabRequest::Return { account, asked });
+                Effect::Return {
+                    account,
+                    pending_jobs,
+                } => {
+                    cx.emit(super::TabRequest::Return {
+                        account,
+                        pending_jobs,
+                    });
                 }
             }
         }
@@ -302,7 +286,7 @@ impl RuffleView {
         if !self.ensure_player(cx) {
             return;
         }
-        if is_skua(&entry) {
+        if is_skua_script(&entry) {
             self.script.forget_reads();
             self.script.declares = None;
         }
@@ -357,8 +341,8 @@ impl RuffleView {
                 let saved = script_inputs::saved(&entry, cx);
                 let inputs = match ready_to_run(&read.0, &saved) {
                     Ok(inputs) => Some(inputs),
-                    Err(Unready::Inputs) => None,
-                    Err(Unready::Broken | Unready::DotnetUnavailable) => Some(saved),
+                    Err(StartBlocker::Inputs) => None,
+                    Err(StartBlocker::Broken | StartBlocker::DotnetUnavailable) => Some(saved),
                 };
                 this.script_event(Event::Checked { id, inputs }, cx);
                 if this.script.jobs.asking(id) {
@@ -370,7 +354,7 @@ impl RuffleView {
     }
 
     fn check_inputs(&mut self, entry: PathBuf, purpose: Purpose, cx: &mut Context<Self>) {
-        let options = is_skua(&entry);
+        let options = is_skua_script(&entry);
         self.read_inputs(
             entry,
             SkuaDiscovery::Automatic,
@@ -392,8 +376,8 @@ impl RuffleView {
         &self,
         entry: PathBuf,
         cx: &mut App,
-    ) -> impl Future<Output = Option<Read>> + use<> {
-        let read = inputs_form::read_for_tab(
+    ) -> impl Future<Output = Option<InputRead>> + use<> {
+        let read = inspector::read_for_tab(
             entry,
             self.session.exit.clone(),
             SkuaDiscovery::Explicit,
@@ -407,16 +391,14 @@ impl RuffleView {
         entry: PathBuf,
         discovery: SkuaDiscovery,
         cx: &mut Context<Self>,
-        then: impl FnOnce(&mut Self, PathBuf, inputs_form::Inspected, bool, &mut Context<Self>)
-        + 'static,
+        then: impl FnOnce(&mut Self, PathBuf, inspector::Inspected, bool, &mut Context<Self>) + 'static,
     ) {
         if !self.player_running() {
             return;
         }
         let issued = self.script.next_read();
-        let preview = discovery == SkuaDiscovery::Automatic && is_skua(&entry);
-        let read =
-            inputs_form::read_for_tab(entry.clone(), self.session.exit.clone(), discovery, cx);
+        let preview = discovery == SkuaDiscovery::Automatic && is_skua_script(&entry);
+        let read = inspector::read_for_tab(entry.clone(), self.session.exit.clone(), discovery, cx);
         let task = cx.spawn(async move |this, cx| {
             let Some(read) = read.await else {
                 return;
@@ -445,7 +427,7 @@ impl RuffleView {
     fn ask_inputs(
         &mut self,
         entry: PathBuf,
-        read: inputs_form::Inspected,
+        read: inspector::Inspected,
         purpose: Purpose,
         cx: &mut Context<Self>,
     ) {
@@ -524,8 +506,8 @@ impl RuffleView {
         });
     }
 
-    pub(super) fn log_run(&self, entry: &Path, event: Logged, cx: &mut Context<Self>) {
-        let script = script_names::name(entry, cx);
+    pub(super) fn log_run(&self, entry: &Path, event: RunEvent, cx: &mut Context<Self>) {
+        let script = script_catalog::name(entry, cx);
         self.script_log
             .update(cx, |log, cx| log.run(script, event, cx));
     }
@@ -539,7 +521,7 @@ impl RuffleView {
             return Err("couldn't spawn the script thread".into());
         }
         let entry = launch.entry.clone();
-        script_names::refresh(&entry, cx);
+        script_catalog::refresh(&entry, cx);
         let inbox = self.session.inbox();
         let path = entry.clone();
         let (finished, outcome) = async_channel::bounded(1);
@@ -548,22 +530,24 @@ impl RuffleView {
         let sink = self.script_log.read(cx).sink();
         let started = self.span.in_scope(|| {
             Run::start(
-                launch,
-                installed,
-                Limits::default(),
-                Box::new(move |level, message| {
-                    match level {
-                        Level::Debug => tracing::debug!(target: "mira::script", "{message}"),
-                        Level::Info => tracing::info!(target: "mira::script", "{message}"),
-                        Level::Warn => tracing::warn!(target: "mira::script", "{message}"),
-                        Level::Error => tracing::error!(target: "mira::script", "{message}"),
-                    }
-                    sink.push(level, message);
-                }),
-                Box::new(move |message| inbox.post(Msg::Script(message))),
-                Box::new(move |message| {
-                    let _ = asks.try_send(message);
-                }),
+                ScriptExecution {
+                    launch,
+                    packages: installed,
+                    limits: Limits::default(),
+                    log: Box::new(move |level, message| {
+                        match level {
+                            Level::Debug => tracing::debug!(target: "mira::script", "{message}"),
+                            Level::Info => tracing::info!(target: "mira::script", "{message}"),
+                            Level::Warn => tracing::warn!(target: "mira::script", "{message}"),
+                            Level::Error => tracing::error!(target: "mira::script", "{message}"),
+                        }
+                        sink.push(level, message);
+                    }),
+                    player: Box::new(move |message| inbox.post(Msg::Script(message))),
+                    dialogs: Box::new(move |message| {
+                        let _ = asks.try_send(message);
+                    }),
+                },
                 move |outcome| {
                     if let Outcome::Failed { message, stack } = &outcome {
                         tracing::warn!(
@@ -643,7 +627,7 @@ impl RuffleView {
                     }
                     this.script.activity = next;
                     if this.watched_run().is_some() {
-                        cx.emit(super::Changed::Activity);
+                        cx.emit(crate::tabs::presence::TabSummaryChanged::Activity);
                         cx.notify();
                     }
                 });
@@ -703,14 +687,14 @@ impl RuffleView {
     pub(super) fn queue_script(
         &mut self,
         script: PathBuf,
-        values: crate::scripting::Values,
+        values: crate::script_inputs::Values,
         replace: bool,
         cx: &mut Context<Self>,
     ) {
         self.enqueue_script(
-            Asked {
+            JobRequest {
                 script,
-                values,
+                values: values.into(),
                 replace,
                 claim: None,
             },
@@ -728,21 +712,26 @@ impl RuffleView {
         self.script.jobs.needs_login()
     }
 
-    pub(super) fn enqueue_script(&mut self, asked: Asked, cx: &mut Context<Self>) {
+    pub(super) fn enqueue_script(&mut self, request: JobRequest, cx: &mut Context<Self>) {
         if !self.ensure_player(cx) {
             return;
         }
         let tab = self.tab();
-        let effects = self.script.jobs.enqueue(asked, &tab);
+        let effects = self.script.jobs.enqueue(request, &tab);
         self.carry_out(effects, cx);
         self.changed(cx);
     }
 
-    pub(super) fn signing_in(&mut self, account: AccountId, asked: Queue, cx: &mut Context<Self>) {
+    pub(super) fn signing_in(
+        &mut self,
+        account: AccountId,
+        pending_jobs: Queue,
+        cx: &mut Context<Self>,
+    ) {
         let tab = self.tab();
         let mut effects = self.script.jobs.handle(Event::SigningIn(account), &tab);
-        if asked.next().is_some() {
-            effects.extend(self.script.jobs.take(asked, &tab));
+        if pending_jobs.next().is_some() {
+            effects.extend(self.script.jobs.take(pending_jobs, &tab));
         }
         self.carry_out(effects, cx);
     }
@@ -795,7 +784,7 @@ impl RuffleView {
             return;
         }
         for effect in &effects {
-            if let Effect::Log(entry, Logged::CharacterChanged) = effect {
+            if let Effect::Log(entry, RunEvent::CharacterChanged) = effect {
                 self.span.in_scope(|| {
                     tracing::warn!(
                         target: "mira::script",
@@ -822,17 +811,27 @@ mod tests {
         *,
     };
     use crate::{
-        accounts::Account,
+        accounts::{
+            Account, account_settings,
+            setups::{Assignment, Member, Setup, SetupId},
+        },
         automation::watchdog::Trigger,
         domain::player::Identity,
-        scripting::{self, Values},
+        script_inputs::Values,
+        scripting,
+        tabs::{
+            launches::Attention,
+            presence::{Home, Presence},
+            queue,
+            setup::{Conflicts, StartMode, setup_done},
+        },
     };
 
     #[test]
     fn a_script_with_an_error_or_unset_inputs_is_not_ready_to_run() {
-        let read = |source: &str| -> Read {
-            scripting::extract("hunt.ts", Path::new("hunt.ts"), source).map_err(|error| {
-                inputs_form::InputError::Script("This script has an error", error.into_message())
+        let read = |source: &str| -> InputRead {
+            script_inputs::extract("hunt.ts", Path::new("hunt.ts"), source).map_err(|error| {
+                inspector::InputError::Script("This script has an error", error.into_message())
             })
         };
         let saved = |kills: Option<u64>| {
@@ -843,38 +842,38 @@ mod tests {
         };
         let kills = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
 
-        let runtime = inputs_form::InputError::DotnetUnavailable(scripting::RuntimeFailure::Setup(
+        let runtime = inspector::InputError::DotnetUnavailable(scripting::RuntimeFailure::Setup(
             "Offline".into(),
         ));
         assert_eq!(
             ready_to_run(&Err(runtime), &saved(None)),
-            Err(Unready::DotnetUnavailable)
+            Err(StartBlocker::DotnetUnavailable)
         );
         assert_eq!(
             ready_to_run(
-                &Err(inputs_form::InputError::Script(
+                &Err(inspector::InputError::Script(
                     "This script can't be read",
                     String::new()
                 )),
                 &saved(None)
             ),
-            Err(Unready::Broken)
+            Err(StartBlocker::Broken)
         );
         assert_eq!(
             ready_to_run(&read("Army.\nexport default function* () {}"), &saved(None)),
-            Err(Unready::Broken)
+            Err(StartBlocker::Broken)
         );
         assert_eq!(
             ready_to_run(&read("export const inputs = { kills: {} };"), &saved(None)),
-            Err(Unready::Broken)
+            Err(StartBlocker::Broken)
         );
         assert_eq!(
             ready_to_run(&read(kills), &saved(None)),
-            Err(Unready::Inputs)
+            Err(StartBlocker::Inputs)
         );
         assert_eq!(
             ready_to_run(&read(kills), &Supplied::StoreUnreadable),
-            Err(Unready::Inputs)
+            Err(StartBlocker::Inputs)
         );
         assert_eq!(
             ready_to_run(&read(kills), &saved(Some(5))),
@@ -915,7 +914,7 @@ mod tests {
         let stale = script.next_read();
         let issued = script.next_read();
         let farm = Path::new("farm.ts");
-        let definition = scripting::extract("farm.ts", farm, KILLS).unwrap();
+        let definition = script_inputs::extract("farm.ts", farm, KILLS).unwrap();
         script.read(farm, declares(definition.inputs), issued);
         assert!(script.has_inputs(), "inputs added to the file show up");
         script.read(Path::new("farm.ts"), declares(Ok(None)), stale);
@@ -985,7 +984,7 @@ export default function* () {
         let folder = scratch("tab-script");
         cx.update(|cx| {
             mira_ui::init(cx);
-            crate::characters::init(folder.join("characters"), cx);
+            account_settings::init(folder.join("characters"), cx);
             script_inputs::init(folder.join("inputs.json"), cx);
             packages::init_against(String::new(), folder.clone(), folder.clone(), cx);
         });
@@ -1022,7 +1021,7 @@ export default function* () {
         let script = tab.summary(cx).script;
         let shown = script.shown.as_ref()?;
         Some((
-            super::super::account::file_name(&shown.entry),
+            crate::scripting::catalog::file_name(&shown.entry),
             shown.phase.clone(),
         ))
     }
@@ -1085,7 +1084,7 @@ export default function* () {
         (tab, folder, cx)
     }
 
-    type Reply = async_channel::Sender<Result<bool, CallError>>;
+    type Reply = async_channel::Sender<Result<bool, BridgeError>>;
 
     fn safe_tab(
         cx: &mut gpui::TestAppContext,
@@ -1135,7 +1134,7 @@ export default function* () {
         let read = tab.update(cx, |tab, cx| {
             let exit = tab.session.exit.clone();
             tab.session.exit.fail("Renderer failed");
-            inputs_form::read_for_tab(folder.join("hunt.cs"), exit, SkuaDiscovery::Automatic, cx)
+            inspector::read_for_tab(folder.join("hunt.cs"), exit, SkuaDiscovery::Automatic, cx)
         });
         assert!(read.await.is_none());
         std::fs::remove_dir_all(folder).unwrap();
@@ -1148,7 +1147,7 @@ export default function* () {
         let read = tab.update(cx, |tab, cx| {
             let exit = tab.session.exit.clone();
             tab.shutdown();
-            inputs_form::read_for_tab(folder.join("hunt.cs"), exit, SkuaDiscovery::Automatic, cx)
+            inspector::read_for_tab(folder.join("hunt.cs"), exit, SkuaDiscovery::Automatic, cx)
         });
         assert!(read.await.is_none());
         std::fs::remove_dir_all(folder).unwrap();
@@ -1207,12 +1206,10 @@ export default function* () {
         std::fs::create_dir_all(&scripts).unwrap();
         let resources = std::env::current_dir().unwrap().join("target/Resources");
         scripting::init_skua_runner(
-            Some(resources),
+            crate::packages::dotnet::init(&resources, folder.join("private"), Default::default()),
             folder.to_owned(),
             folder.join("packages"),
             folder.join("cache"),
-            folder.join("private"),
-            Default::default(),
         );
         scripts
     }
@@ -1268,7 +1265,8 @@ public class Hunt : Settings { public void ScriptMain(IScriptInterface bot) {} }
         settle(&tab, cx, failed);
         tab.update(cx, |tab, cx| {
             assert!(tab.script.has_inputs());
-            let failure = shown(tab, cx).unwrap().1.failure().unwrap();
+            let shown = shown(tab, cx).unwrap();
+            let failure = shown.1.failure().unwrap();
             assert!(failure.contains("Collect"), "{failure}");
             tab.request_start(cx);
         });
@@ -1361,7 +1359,7 @@ export default function* () { yield* Player.getMap(); }"#,
             assert_eq!(rows[0].values, Some(kills(7)));
             assert!(matches!(
                 rows[0].state,
-                super::super::queue::State::Ended {
+                queue::State::Ended {
                     outcome: Outcome::Stopped,
                     ..
                 }
@@ -2066,7 +2064,7 @@ export default function* () {
 
     fn readers(tab: &RuffleView, cx: &App) -> Readers {
         let now = Instant::now();
-        let presence = account_card::Presence::Open(tab.summary(cx));
+        let presence = Presence::Open(tab.summary(cx));
         let card = account_card::card(&account("main"), &presence, false, now);
         let line = match &card.job {
             account_card::Job::Line(line) => line.text.to_string(),
@@ -2151,7 +2149,7 @@ export default function* () {
             assert!(offers(&readers.dashboard, "run"), "the dashboard refuses");
             assert!(offers_stop(&readers.dashboard));
             assert_eq!(readers.bar, "Stop kills.ts");
-            let manager = account_card::Presence::Open(tab.summary(cx));
+            let manager = Presence::Open(tab.summary(cx));
             assert_eq!(manager.busy_with(), None);
             tab.start_script(with_no_inputs(forever), cx);
         });
@@ -2229,8 +2227,8 @@ export default function* () {
         let folder = scratch("live-client");
         cx.update(|cx| {
             mira_ui::init(cx);
-            crate::settings::init(folder.join("settings.json"), |_| {}, cx);
-            crate::characters::init(folder.join("characters"), cx);
+            crate::settings::init(folder.join("settings.json"), cx);
+            account_settings::init(folder.join("characters"), cx);
             script_inputs::init(folder.join("inputs.json"), cx);
             packages::init_against(String::new(), folder.clone(), folder.clone(), cx);
             client::init(
@@ -2244,8 +2242,7 @@ export default function* () {
             let reach = Some(crate::remote::Reach::Checking);
             crate::remote::fake(&folder, &paired, reach, None, cx);
         });
-        let opening =
-            cx.update(|cx| client::open(client::Home::Shared, false, client::Attention::Front, cx));
+        let opening = cx.update(|cx| client::open(Home::Shared, false, Attention::Front, cx));
         (opening.await.unwrap(), folder)
     }
 
@@ -2402,9 +2399,9 @@ export default function* () {
             cx.update(|cx| client::holding(&AccountId::of("alt"), cx))
                 .is_none()
         );
-        let home = client::Home::Shared;
+        let home = Home::Shared;
         let next = cx
-            .update(|cx| client::open(home, false, client::Attention::Background, cx))
+            .update(|cx| client::open(home, false, Attention::Background, cx))
             .await
             .unwrap();
         assert_ne!(next, game);
@@ -2460,7 +2457,7 @@ export default function* () {
                 "failed" => tab.update(cx, |tab, cx| {
                     tab.player_failed("Renderer failed".into(), cx)
                 }),
-                _ => home.try_send(Err(CallError::Refused("busy"))).unwrap(),
+                _ => home.try_send(Err(BridgeError::Stopped)).unwrap(),
             }
             cx.run_until_parked();
             assert_eq!(cx.update(|cx| client::open_tabs(cx)), 0, "{name}");
@@ -2567,7 +2564,7 @@ export default function* () {
             assert!(crate::remote::sent(tab, cx).get("actions").is_none());
             assert!(matches!(
                 tab.summary(cx).login,
-                super::super::Login::Broken(_)
+                crate::tabs::presence::Login::Broken(_)
             ));
             assert!(tab.script.jobs.run().is_none());
             assert!(logged(tab, cx).is_empty());
@@ -2718,8 +2715,7 @@ export default function* () {
         }
     }
 
-    fn setup_for_main(n: u64, script: &Path) -> crate::setups::Setup {
-        use crate::setups::{Member, Setup, SetupId};
+    fn setup_for_main(n: u64, script: &Path) -> Setup {
         Setup::new(
             SetupId::numbered(n),
             format!("Setup {n}"),
@@ -2741,16 +2737,16 @@ export default function* () {
 
     fn start_setup(
         accounts: &crate::accounts::Accounts,
-        setup: &crate::setups::Setup,
-        start: crate::ruffle_view::SetupStart,
+        setup: &Setup,
+        start: StartMode,
         cx: &mut App,
     ) {
         let result = crate::ruffle_view::start_saved_setup(
             setup,
             accounts,
             start,
-            crate::ruffle_view::SetupConflicts::Ask,
-            client::Attention::Background,
+            Conflicts::Ask,
+            Attention::Background,
             cx,
         );
         assert!(result.is_ok());
@@ -2760,7 +2756,7 @@ export default function* () {
     async fn setup_job_player_failure_leaves_only_healthy_members_to_stop_and_finish(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ruffle_view::{self, SetupStart};
+        use crate::ruffle_view;
 
         let (game, folder) = live_client(cx).await;
         let mut saved = main_accounts(&folder);
@@ -2774,7 +2770,7 @@ export default function* () {
         let main = held_tab(game, "main", online_as("main"), cx);
         let alt = held_tab(game, "alt", online_as("alt"), cx);
         cx.update(|cx| {
-            start_setup(&saved, &setup, SetupStart::Fresh, cx);
+            start_setup(&saved, &setup, StartMode::Fresh, cx);
             assert_eq!(ruffle_view::setup_at_work(&setup, cx), (2, 0));
             alt.update(cx, |tab, cx| {
                 tab.player_failed("Renderer failed".into(), cx);
@@ -2793,17 +2789,14 @@ export default function* () {
         });
         std::fs::write(&script, QUICK).unwrap();
         cx.update(|cx| {
-            start_setup(&saved, &setup, SetupStart::Fresh, cx);
+            start_setup(&saved, &setup, StartMode::Fresh, cx);
             assert_eq!(ruffle_view::setup_at_work(&setup, cx), (1, 0));
         });
         until(cx, |cx| {
             main.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
         });
         cx.read(|cx| {
-            assert_eq!(
-                ruffle_view::setup_done(&setup, cx),
-                [AccountId::of("main")].into()
-            );
+            assert_eq!(setup_done(&setup, cx), [AccountId::of("main")].into());
             assert_eq!(starts(alt.read(cx), cx), 1);
         });
         std::fs::remove_dir_all(folder).unwrap();
@@ -2813,7 +2806,7 @@ export default function* () {
     async fn setup_job_retry_after_failure_belongs_to_the_same_setup(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ruffle_view::{self, SetupStart};
+        use crate::ruffle_view;
 
         let (game, folder) = live_client(cx).await;
         let saved = main_accounts(&folder);
@@ -2821,7 +2814,7 @@ export default function* () {
         std::fs::write(&script, BROKEN).unwrap();
         let tab = held_tab(game, "main", online_as("main"), cx);
         let setup = setup_for_main(1, &script);
-        cx.update(|cx| start_setup(&saved, &setup, SetupStart::Fresh, cx));
+        cx.update(|cx| start_setup(&saved, &setup, StartMode::Fresh, cx));
         until(cx, |cx| {
             tab.read_with(cx, |tab, _| tab.script.status().can_retry)
         });
@@ -2836,8 +2829,8 @@ export default function* () {
             tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
         });
         cx.update(|cx| {
-            assert!(ruffle_view::setup_done(&setup, cx).contains(&AccountId::of("main")));
-            start_setup(&saved, &setup, SetupStart::Continue, cx);
+            assert!(setup_done(&setup, cx).contains(&AccountId::of("main")));
+            start_setup(&saved, &setup, StartMode::Continue, cx);
             assert_eq!(ruffle_view::setup_at_work(&setup, cx), (0, 0));
         });
         std::fs::remove_dir_all(folder).unwrap();
@@ -2847,7 +2840,7 @@ export default function* () {
     async fn setup_job_adopting_a_running_tab_joins_the_manual_script_once(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ruffle_view::{self, SetupStart};
+        use crate::ruffle_view;
 
         let (game, folder) = live_client(cx).await;
         let saved = main_accounts(&folder);
@@ -2862,7 +2855,7 @@ export default function* () {
             })
             .unwrap();
         cx.update(|cx| {
-            start_setup(&saved, &setup, SetupStart::Fresh, cx);
+            start_setup(&saved, &setup, StartMode::Fresh, cx);
             assert_eq!(ruffle_view::setup_at_work(&setup, cx), (0, 1));
             tab.update(cx, |tab, cx| {
                 tab.automation
@@ -2877,7 +2870,7 @@ export default function* () {
         });
         cx.read(|cx| {
             assert!(tab.read(cx).script.entries().is_empty());
-            assert!(ruffle_view::setup_done(&setup, cx).contains(&AccountId::of("main")));
+            assert!(setup_done(&setup, cx).contains(&AccountId::of("main")));
         });
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -2886,7 +2879,7 @@ export default function* () {
     async fn setup_job_queued_instead_of_joining_another_characters_run_keeps_saved_inputs(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ruffle_view::{self, SetupStart};
+        use crate::ruffle_view;
 
         let (game, folder) = live_client(cx).await;
         let saved = main_accounts(&folder);
@@ -2907,7 +2900,7 @@ export default function* () {
                 tab.adopt(&account("main"), Queue::default(), cx);
             });
             script_inputs::save(&script, kills(5), cx);
-            start_setup(&saved, &setup, SetupStart::Fresh, cx);
+            start_setup(&saved, &setup, StartMode::Fresh, cx);
             let entries = tab.read(cx).script.entries();
             assert_eq!(entries.len(), 1);
             assert_eq!(entries[0].values, Some(kills(5)));
@@ -2922,30 +2915,35 @@ export default function* () {
 
     async fn continue_saved_setup(
         saved: &crate::accounts::Accounts,
-        id: crate::setups::SetupId,
+        id: SetupId,
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::{
-            ruffle_view::{SetupConflicts, SetupStart},
-            schedules::{Request, SavedSetup, start_as_saved},
+            ruffle_view::SETUP_WINDOWS,
+            tabs::setup::{DispatchOutcome, SavedSetup, SetupLaunchRequest, start_as_saved},
         };
-        let request = Request {
+        let request = SetupLaunchRequest {
             setup: SavedSetup::Id(id),
-            start: SetupStart::Continue,
-            conflicts: SetupConflicts::Ask,
-            attention: client::Attention::Background,
+            start: StartMode::Continue,
+            conflicts: Conflicts::Ask,
+            attention: Attention::Background,
             script: None,
         };
-        let reached = start_as_saved(saved.path(), request, |_| true, &mut cx.to_async()).await;
-        assert!(reached.ok().unwrap().await);
+        let reached = start_as_saved(
+            saved.path(),
+            request,
+            |_| true,
+            &SETUP_WINDOWS,
+            &mut cx.to_async(),
+        )
+        .await;
+        assert_eq!(reached.ok().unwrap().await, DispatchOutcome::Reached);
     }
 
     #[gpui::test]
     async fn setup_job_continue_keeps_completed_overrides_until_their_effective_inputs_change(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::{ruffle_view, setups::Assignment};
-
         let (game, folder) = live_client(cx).await;
         let mut saved = main_accounts(&folder);
         saved
@@ -2970,9 +2968,8 @@ export default function* () {
         let id = saved.create_setup(setup.script, setup.members).unwrap();
         let main = held_tab(game, "main", online_as("main"), cx);
         let alt = held_tab(game, "alt", online_as("alt"), cx);
-        let done = |saved: &crate::accounts::Accounts, cx: &App| {
-            ruffle_view::setup_done(saved.setup(id).unwrap(), cx)
-        };
+        let done =
+            |saved: &crate::accounts::Accounts, cx: &App| setup_done(saved.setup(id).unwrap(), cx);
         for step in 0..2 {
             if step == 1 {
                 saved
@@ -3089,7 +3086,7 @@ export default function* () {
     async fn setup_job_joining_a_manual_run_observes_completion_without_offering_stop(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ruffle_view::{self, SetupStart};
+        use crate::ruffle_view;
 
         let (game, folder) = live_client(cx).await;
         let saved = main_accounts(&folder);
@@ -3099,7 +3096,7 @@ export default function* () {
         let setup = setup_for_main(1, &script);
         cx.update(|cx| {
             tab.update(cx, |tab, cx| tab.start_script(with_no_inputs(script), cx));
-            start_setup(&saved, &setup, SetupStart::Fresh, cx);
+            start_setup(&saved, &setup, StartMode::Fresh, cx);
             assert_eq!(ruffle_view::setup_at_work(&setup, cx), (0, 0));
             assert!(tab.read(cx).script.status().can_stop);
         });
@@ -3107,7 +3104,7 @@ export default function* () {
             tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
         });
         cx.read(|cx| {
-            assert!(ruffle_view::setup_done(&setup, cx).contains(&AccountId::of("main")));
+            assert!(setup_done(&setup, cx).contains(&AccountId::of("main")));
         });
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -3116,7 +3113,7 @@ export default function* () {
     async fn setup_job_restarting_with_a_manual_copy_ahead_leaves_only_the_manual_copy(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ruffle_view::{self, SetupStart};
+        use crate::ruffle_view;
 
         let (game, folder) = live_client(cx).await;
         let saved = main_accounts(&folder);
@@ -3125,8 +3122,8 @@ export default function* () {
         let tab = held_tab(game, "main", Status::LoggedOut, cx);
         let setup = setup_for_main(1, &script);
         cx.update(|cx| {
-            for restart in [SetupStart::Fresh, SetupStart::Continue] {
-                start_setup(&saved, &setup, SetupStart::Fresh, cx);
+            for restart in [StartMode::Fresh, StartMode::Continue] {
+                start_setup(&saved, &setup, StartMode::Fresh, cx);
                 let original = tab.read(cx).script.entries()[0].id;
                 tab.update(cx, |tab, cx| {
                     tab.edit_queue(cx, |queue| {
@@ -3151,7 +3148,7 @@ export default function* () {
     async fn setup_job_starting_over_and_leaving_a_conflict_withdraws_the_old_queue_entry(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ruffle_view::{self, SetupConflicts, SetupStart};
+        use crate::ruffle_view;
 
         let (game, folder) = live_client(cx).await;
         let saved = main_accounts(&folder);
@@ -3163,9 +3160,9 @@ export default function* () {
         let running = setup_for_main(1, &first);
         let [queued, shared] = [2, 3].map(|n| setup_for_main(n, &second));
         cx.update(|cx| {
-            start_setup(&saved, &running, SetupStart::Fresh, cx);
-            start_setup(&saved, &queued, SetupStart::Fresh, cx);
-            start_setup(&saved, &shared, SetupStart::Fresh, cx);
+            start_setup(&saved, &running, StartMode::Fresh, cx);
+            start_setup(&saved, &queued, StartMode::Fresh, cx);
+            start_setup(&saved, &shared, StartMode::Fresh, cx);
             tab.update(cx, |tab, cx| tab.signed_in(online_as("main"), cx));
             assert_eq!(ruffle_view::setup_at_work(&running, cx), (1, 0));
             for (setup, left) in [(&queued, 2), (&shared, 1)] {
@@ -3173,9 +3170,9 @@ export default function* () {
                 let started = ruffle_view::start_saved_setup(
                     setup,
                     &saved,
-                    SetupStart::Fresh,
-                    SetupConflicts::Leave,
-                    client::Attention::Background,
+                    StartMode::Fresh,
+                    Conflicts::Leave,
+                    Attention::Background,
                     cx,
                 );
                 assert!(started.is_ok());
@@ -3195,7 +3192,7 @@ export default function* () {
     async fn setup_job_stopping_after_disconnect_does_not_keep_the_login_alive(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ruffle_view::{self, SetupStart};
+        use crate::ruffle_view;
 
         let (game, folder) = live_client(cx).await;
         let saved = main_accounts(&folder);
@@ -3204,9 +3201,9 @@ export default function* () {
         let tab = held_tab(game, "main", online_as("main"), cx);
         let setup = setup_for_main(1, &script);
         cx.update(|cx| {
-            start_setup(&saved, &setup, SetupStart::Fresh, cx);
+            start_setup(&saved, &setup, StartMode::Fresh, cx);
             tab.update(cx, |tab, cx| tab.signed_in(Status::LoggedOut, cx));
-            start_setup(&saved, &setup, SetupStart::Continue, cx);
+            start_setup(&saved, &setup, StartMode::Continue, cx);
             let waiting = |cx: &mut App| {
                 game.update(cx, |client, _, _| {
                     client.waiting(&AccountId::of("main")).is_some()
@@ -3227,7 +3224,7 @@ export default function* () {
     async fn a_shared_script_finishes_only_for_the_setup_that_kept_it(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::ruffle_view::{self, SetupStart};
+        use crate::ruffle_view;
 
         let (game, folder) = live_client(cx).await;
         let saved = main_accounts(&folder);
@@ -3236,8 +3233,8 @@ export default function* () {
         let tab = held_tab(game, "main", online_as("main"), cx);
         let [first, second] = [1, 2].map(|n| setup_for_main(n, &script));
         cx.update(|cx| {
-            start_setup(&saved, &first, SetupStart::Fresh, cx);
-            start_setup(&saved, &second, SetupStart::Fresh, cx);
+            start_setup(&saved, &first, StartMode::Fresh, cx);
+            start_setup(&saved, &second, StartMode::Fresh, cx);
             assert_eq!(ruffle_view::setup_at_work(&first, cx), (1, 0));
             assert_eq!(ruffle_view::setup_at_work(&second, cx), (1, 0));
             ruffle_view::stop_saved_setup(&first, cx);
@@ -3252,8 +3249,8 @@ export default function* () {
             .unwrap();
         cx.run_until_parked();
         cx.read(|cx| {
-            assert!(ruffle_view::setup_done(&first, cx).is_empty());
-            assert!(ruffle_view::setup_done(&second, cx).contains(&AccountId::of("main")));
+            assert!(setup_done(&first, cx).is_empty());
+            assert!(setup_done(&second, cx).contains(&AccountId::of("main")));
         });
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -3277,25 +3274,19 @@ export default function* () {
             tab
         });
         game.update(cx, |client, window, cx| {
-            client.launch(&account("first"), client::Attention::Background, window, cx);
+            client.launch(&account("first"), Attention::Background, window, cx);
         })
         .unwrap();
         cx.run_until_parked();
         game.update(cx, |client, window, cx| {
             for name in ["main", "alt"] {
-                let asked = Asked {
+                let request = JobRequest {
                     claim: None,
                     script: farm.clone(),
-                    values: Values::default(),
+                    values: Default::default(),
                     replace: true,
                 };
-                client.run_script(
-                    &account(name),
-                    asked,
-                    client::Attention::Background,
-                    window,
-                    cx,
-                );
+                client.run_script(&account(name), request, Attention::Background, window, cx);
             }
         })
         .unwrap();
@@ -3347,21 +3338,21 @@ export default function* () {
         let saved = json!({ "accounts": accounts, "setups": [] });
         std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
         game.update(cx, |client, window, cx| {
-            client.launch(&account("first"), client::Attention::Background, window, cx);
+            client.launch(&account("first"), Attention::Background, window, cx);
         })
         .unwrap();
         cx.run_until_parked();
         let signed_out_and_asked = |name: &str, cx: &mut gpui::TestAppContext| {
             let tab = held_tab(game, name, Status::Offline, cx);
             game.update(cx, |client, window, cx| {
-                let asked = Asked {
+                let request = JobRequest {
                     claim: None,
                     script: hunt.clone(),
-                    values: Values::default(),
+                    values: Default::default(),
                     replace: false,
                 };
-                let attention = client::Attention::Background;
-                client.run_script(&account(name), asked, attention, window, cx);
+                let attention = Attention::Background;
+                client.run_script(&account(name), request, attention, window, cx);
             })
             .unwrap();
             tab
@@ -3421,7 +3412,7 @@ export default function* () {
         let kills = folder.join("kills.ts");
         std::fs::write(&kills, format!("{KILLS}\n{QUICK}")).unwrap();
         let stoppable = |tab: &RuffleView, cx: &App| {
-            let manager = account_card::Presence::Open(tab.summary(cx));
+            let manager = Presence::Open(tab.summary(cx));
             let found = manager.running().or_else(|| manager.queued());
             found.map(Path::to_path_buf)
         };
@@ -3477,7 +3468,7 @@ export default function* () {
                 tab.stop_script(cx);
                 let stopping = Some(("forever.ts".into(), ScriptPhase::Stopping));
                 assert_eq!(shown(tab, cx), stopping);
-                let manager = account_card::Presence::Open(tab.summary(cx));
+                let manager = Presence::Open(tab.summary(cx));
                 assert_eq!(manager.busy_with(), None, "the Manager skips the tab");
                 tab.queue_script(forever.clone(), Values::new(), replace, cx);
                 assert_eq!(started(tab, cx), runs, "it started before the stop ended");
@@ -3504,7 +3495,7 @@ export default function* () {
     ) {
         let (tab, _, cx) = running_tab(cx);
         let busy_with = |tab: &RuffleView, cx: &App| {
-            let manager = account_card::Presence::Open(tab.summary(cx));
+            let manager = Presence::Open(tab.summary(cx));
             manager.busy_with().map(Path::to_path_buf)
         };
         tab.update(cx, |tab, cx| {

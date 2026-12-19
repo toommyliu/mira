@@ -9,19 +9,19 @@ use super::{
     auto_attack, auto_relogin, boosts, config::SettingsPatch, drops, game_settings, quests,
     scripts, spammer,
 };
-use crate::scripting::RunId;
+use crate::ids::RunId;
 
 #[derive(Default)]
-struct Session {
+struct RunOverrides {
     run: Option<RunId>,
-    game: Option<RunSettings>,
+    game: Option<GameOverrides>,
     quests: Option<quests::State>,
     drops: Option<drops::State>,
     boosts: Option<boosts::State>,
 }
 
 #[derive(Default)]
-struct RunSettings {
+struct GameOverrides {
     saved: game_settings::Settings,
     overrides: SettingsPatch,
     resume: Option<game_settings::RenderingMode>,
@@ -29,7 +29,7 @@ struct RunSettings {
 
 #[derive(Clone, Default)]
 pub(crate) struct Automation {
-    session: Arc<Mutex<Session>>,
+    overrides: Arc<Mutex<RunOverrides>>,
     relogin: watch::Sender<auto_relogin::Settings>,
     attack: watch::Sender<auto_attack::Settings>,
     game: watch::Sender<game_settings::Settings>,
@@ -49,40 +49,40 @@ pub(crate) struct Automation {
 }
 
 impl Automation {
-    fn session_for(&self, run: Option<RunId>) -> MutexGuard<'_, Session> {
-        let mut session = self.session.lock().unwrap();
+    fn overrides_for(&self, run: Option<RunId>) -> MutexGuard<'_, RunOverrides> {
+        let mut overrides = self.overrides.lock().unwrap();
         if let Some(run) = run {
-            if session.run.is_some_and(|active| active != run) {
-                self.restore(&mut session);
+            if overrides.run.is_some_and(|active| active != run) {
+                self.restore(&mut overrides);
             }
-            session.run = Some(run);
+            overrides.run = Some(run);
         }
-        session
+        overrides
     }
 
     pub(crate) fn update_game_settings_for_run(&self, run: RunId, patch: SettingsPatch) {
-        let mut session = self.session_for(Some(run));
-        let game = session.game.get_or_insert_with(|| RunSettings {
+        let mut overrides = self.overrides_for(Some(run));
+        let game = overrides.game.get_or_insert_with(|| GameOverrides {
             saved: self.game_settings(),
-            ..RunSettings::default()
+            ..GameOverrides::default()
         });
         game.configure(patch);
         publish(&self.game, game.effective());
     }
 
     pub(crate) fn end_run(&self, run: RunId) {
-        let mut session = self.session.lock().unwrap();
-        if session.run == Some(run) {
-            self.restore(&mut session);
+        let mut overrides = self.overrides.lock().unwrap();
+        if overrides.run == Some(run) {
+            self.restore(&mut overrides);
         }
     }
 
-    fn restore(&self, session: &mut Session) {
-        session.run = None;
-        restore(&self.game, session.game.take().map(|game| game.saved));
-        restore(&self.quests, session.quests.take());
-        restore(&self.drops, session.drops.take());
-        restore(&self.boosts, session.boosts.take());
+    fn restore(&self, overrides: &mut RunOverrides) {
+        overrides.run = None;
+        restore(&self.game, overrides.game.take().map(|game| game.saved));
+        restore(&self.quests, overrides.quests.take());
+        restore(&self.drops, overrides.drops.take());
+        restore(&self.boosts, overrides.boosts.take());
     }
 
     pub(crate) fn auto_relogin(&self) -> auto_relogin::Settings {
@@ -131,9 +131,9 @@ impl Automation {
         settings: game_settings::Settings,
         frame_rate: Option<u32>,
     ) {
-        let mut session = self.session.lock().unwrap();
+        let mut overrides = self.overrides.lock().unwrap();
         let mut settings = settings.normalized();
-        if let Some(game) = &mut session.game {
+        if let Some(game) = &mut overrides.game {
             game.saved = settings;
             settings = game.effective();
         }
@@ -151,12 +151,12 @@ impl Automation {
         &self,
         change: impl FnOnce(&mut game_settings::Settings) + Clone,
     ) -> game_settings::Settings {
-        let mut session = self.session.lock().unwrap();
+        let mut overrides = self.overrides.lock().unwrap();
         let edit = |settings: &mut game_settings::Settings| {
             change(settings);
             *settings = std::mem::take(settings).normalized();
         };
-        let Some(game) = &mut session.game else {
+        let Some(game) = &mut overrides.game else {
             return update(&self.game, edit);
         };
         let before = game.saved.clone();
@@ -176,12 +176,12 @@ impl Automation {
         &self,
         run: Option<RunId>,
         live: &watch::Sender<T>,
-        registry: impl FnOnce(&mut Session) -> &mut Option<T>,
+        registry: impl FnOnce(&mut RunOverrides) -> &mut Option<T>,
         change: impl FnOnce(&mut T) + Clone,
         read: impl FnOnce(&T) -> R,
     ) -> R {
-        let mut session = self.session_for(run);
-        let saved = registry(&mut session);
+        let mut overrides = self.overrides_for(run);
+        let saved = registry(&mut overrides);
         if run.is_some() {
             return modify(live, Some(saved), change, read);
         }
@@ -370,11 +370,11 @@ impl Automation {
 
     pub(crate) fn copy_environment_from(&self, source: &Automation) {
         let (quests, drops, boosts) = {
-            let session = source.session.lock().unwrap();
+            let overrides = source.overrides.lock().unwrap();
             (
-                session.quests.clone().unwrap_or_else(|| source.quests()),
-                session.drops.clone().unwrap_or_else(|| source.drops()),
-                session.boosts.clone().unwrap_or_else(|| source.boosts()),
+                overrides.quests.clone().unwrap_or_else(|| source.quests()),
+                overrides.drops.clone().unwrap_or_else(|| source.drops()),
+                overrides.boosts.clone().unwrap_or_else(|| source.boosts()),
             )
         };
         self.update_quests(|state| {
@@ -415,13 +415,13 @@ impl Automation {
     }
 
     pub(crate) fn set_frame_rate(&self, fps: u32) -> Option<u32> {
-        let mut session = self.session.lock().unwrap();
+        let mut overrides = self.overrides.lock().unwrap();
         if self.minimal_rendering() {
             return self.frame_rate();
         }
         let fps = self.request_frame_rate(fps);
         self.frame_rate.send_replace(Some(fps));
-        if let Some(game) = &mut session.game {
+        if let Some(game) = &mut overrides.game {
             game.overrides.frame_rate = None;
             self.game
                 .send_if_modified(|game| game.run_frame_rate.take().is_some());
@@ -488,7 +488,7 @@ impl Automation {
     }
 }
 
-impl RunSettings {
+impl GameOverrides {
     fn configure(&mut self, patch: SettingsPatch) {
         if let Some(mode) = patch.rendering
             && mode != game_settings::RenderingMode::Minimal
@@ -509,9 +509,9 @@ impl RunSettings {
     }
 }
 
-fn restore<T: PartialEq>(live: &watch::Sender<T>, session: Option<T>) {
-    if let Some(session) = session {
-        publish(live, session);
+fn restore<T: PartialEq>(live: &watch::Sender<T>, saved: Option<T>) {
+    if let Some(saved) = saved {
+        publish(live, saved);
     }
 }
 
@@ -560,7 +560,7 @@ mod tests {
     };
 
     #[test]
-    fn temporary_changes_accumulate_and_keep_session_edits_separate() {
+    fn temporary_changes_accumulate_and_keep_user_edits_separate() {
         let tab = Automation::default();
         let run = RunId(1);
         let configure =

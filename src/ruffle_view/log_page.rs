@@ -12,8 +12,11 @@ use mira_ui::{
     v_flex,
 };
 
-use super::script_log::{Body, Entry, EntryId, ScriptLog};
-use crate::{clock, scripting::Level};
+use crate::{
+    clock,
+    scripting::Level,
+    tabs::script_log::{Body, Entry, EntryId, ScriptLog},
+};
 
 pub(super) struct LogPage {
     search: Entity<Input>,
@@ -418,9 +421,11 @@ mod tests {
 
     use gpui::TestAppContext;
 
-    use super::super::script_log::{Event, Sink};
     use super::*;
-    use crate::scripting::Outcome;
+    use crate::{
+        scripting::Outcome,
+        tabs::{jobs::RunEvent, script_log::Sink},
+    };
 
     fn page_for(log: &Entity<ScriptLog>, cx: &mut TestAppContext) -> Entity<LogPage> {
         let log = log.clone();
@@ -451,7 +456,7 @@ mod tests {
     fn hunt(log: &Entity<ScriptLog>, sink: &Sink, rounds: usize, cx: &mut TestAppContext) {
         for round in 0..rounds {
             log.update(cx, |log, cx| {
-                log.run("Hunt".into(), Event::Started { place: None }, cx)
+                log.run("Hunt".into(), RunEvent::Started { place: None }, cx)
             });
             for kill in 0..40 {
                 sink.push(Level::Info, &format!("round {round} killed {kill}"));
@@ -462,7 +467,7 @@ mod tests {
             log.update(cx, |log, cx| {
                 log.run(
                     "Hunt".into(),
-                    Event::Ended {
+                    RunEvent::Ended {
                         outcome: Outcome::Completed,
                         took: Duration::from_secs(61),
                     },
@@ -505,7 +510,7 @@ mod tests {
         log.update(cx, |log, cx| {
             log.run(
                 "Hunt".into(),
-                Event::Started {
+                RunEvent::Started {
                     place: Some((1, 2)),
                 },
                 cx,
@@ -522,7 +527,7 @@ mod tests {
             };
             log.run(
                 "Hunt".into(),
-                Event::Ended {
+                RunEvent::Ended {
                     outcome: failed,
                     took: Duration::ZERO,
                 },

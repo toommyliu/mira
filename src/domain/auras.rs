@@ -1,7 +1,7 @@
 use serde::{Deserialize, Serialize};
 
 use super::inventory::{row, rows};
-use crate::bridge::{self, CallError, Loader, Value, packets::wire};
+use crate::bridge::{self, BridgeError, Loader, Value, packets::wire};
 
 #[derive(Deserialize)]
 pub(crate) struct AuraChange {
@@ -102,7 +102,7 @@ fn aura_from(value: Value) -> Option<Aura> {
     })
 }
 
-pub(crate) fn player(loader: &impl Loader) -> Result<Vec<Aura>, CallError> {
+pub(crate) fn player(loader: &impl Loader) -> Result<Vec<Aura>, BridgeError> {
     Ok(from_rows(bridge::player::get_auras(loader)?))
 }
 

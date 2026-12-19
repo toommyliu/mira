@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use super::calls::Reply;
+use super::calls::CallResult;
 use crate::{
     bridge::{self, Event, Loader, Subscription},
     domain::{self, quests},
@@ -77,7 +77,7 @@ pub(super) async fn serve(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     request: Request,
-) -> Reply {
+) -> CallResult {
     Ok(match request {
         Request::Get { quest_id, silent } => {
             json!(quests::get(loader, quest_id, silent.unwrap_or(true)).await?)

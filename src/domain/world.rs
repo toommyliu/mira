@@ -1,15 +1,15 @@
-use std::{cmp::Reverse, collections::BTreeMap, time::Duration};
+use std::{cmp::Reverse, collections::BTreeMap, fmt, time::Duration};
 
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{
     POLL, Readiness, State, arrive,
     auras::{self, Aura},
-    events::{GameEvent, Kind, Myself},
+    events::{GameEvent, GameEventKind, LoaderIdentity},
     player, poll, wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
-    self, CallError, Event, Format, GameAction, Lagged, Loader, Packet, Packets, Subscription,
+    self, BridgeError, Event, Format, GameAction, Lagged, Loader, Packet, Packets, Subscription,
     Value,
     packets::{disconnected, wire},
 };
@@ -18,13 +18,61 @@ const LOAD_TIMEOUT: Duration = Duration::from_secs(20);
 const DROPS_TIMEOUT: Duration = Duration::from_secs(5);
 const MOVE_TIMEOUT: Duration = Duration::from_secs(5);
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct MonMapId(pub(crate) i32);
+
+impl fmt::Display for MonMapId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl MonMapId {
+    pub(super) fn from_number(number: f64) -> Option<Self> {
+        wire::whole(number).map(Self)
+    }
+
+    fn deserialize_query<'de, D: Deserializer<'de>>(input: D) -> Result<Self, D::Error> {
+        Self::from_number(f64::deserialize(input)?)
+            .ok_or_else(|| serde::de::Error::custom("invalid monster map ID"))
+    }
+
+    fn serialize_number<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_f64(f64::from(self.0))
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(transparent)]
+pub(crate) struct MonsterId(pub(crate) i32);
+
+impl fmt::Display for MonsterId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl MonsterId {
+    fn serialize_number<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_f64(f64::from(self.0))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(untagged)]
+#[serde(untagged, rename_all_fields = "camelCase")]
 pub(crate) enum MonsterQuery {
     Name(String),
     MonMapId {
+        #[serde(
+            deserialize_with = "MonMapId::deserialize_query",
+            serialize_with = "MonMapId::serialize_number"
+        )]
+        mon_map_id: MonMapId,
+    },
+    InvalidMonMapId {
         #[serde(rename = "monMapId")]
-        mon_map_id: f64,
+        value: f64,
     },
 }
 
@@ -33,13 +81,14 @@ impl MonsterQuery {
         self.picks(monster.mon_map_id, &monster.name)
     }
 
-    fn picks(&self, mon_map_id: f64, monster_name: &str) -> bool {
+    fn picks(&self, mon_map_id: MonMapId, monster_name: &str) -> bool {
         match self {
             MonsterQuery::Name(name) => {
                 let name = name.trim();
                 name == "*" || monster_name.trim().to_lowercase() == name.to_lowercase()
             }
             MonsterQuery::MonMapId { mon_map_id: wanted } => mon_map_id == *wanted,
+            MonsterQuery::InvalidMonMapId { .. } => false,
         }
     }
 }
@@ -47,8 +96,10 @@ impl MonsterQuery {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) struct Monster {
-    pub(crate) mon_map_id: f64,
-    pub(super) monster_id: f64,
+    #[serde(serialize_with = "MonMapId::serialize_number")]
+    pub(crate) mon_map_id: MonMapId,
+    #[serde(serialize_with = "MonsterId::serialize_number")]
+    pub(super) monster_id: MonsterId,
     pub(super) name: String,
     pub(super) race: String,
     pub(crate) cell: String,
@@ -118,11 +169,11 @@ pub(crate) fn cell_state(loader: &impl Loader) -> String {
     state.join(" ")
 }
 
-pub(crate) fn cells(loader: &impl Loader) -> Result<Vec<String>, CallError> {
+pub(crate) fn cells(loader: &impl Loader) -> Result<Vec<String>, BridgeError> {
     Ok(texts(bridge::world::get_cells(loader)?))
 }
 
-pub(crate) fn cell_pads(loader: &impl Loader) -> Result<Vec<String>, CallError> {
+pub(crate) fn cell_pads(loader: &impl Loader) -> Result<Vec<String>, BridgeError> {
     Ok(texts(bridge::world::get_cell_pads(loader)?))
 }
 
@@ -178,12 +229,12 @@ pub(crate) async fn jump_choices(
     loader: &impl Loader,
     here: &Location,
     include_cells: bool,
-) -> Result<Option<JumpChoices>, CallError> {
+) -> Result<Option<JumpChoices>, BridgeError> {
     let choices = poll(POLL, MOVE_TIMEOUT, || {
         let mut fields = match bridge::world::get_jump_choices(loader, include_cells) {
             Ok(Value::Null) => return Ok(Some(None)),
             Ok(Value::Object(fields)) => fields,
-            Ok(_) | Err(CallError::Threw { .. } | CallError::NotReady(_)) => return Ok(None),
+            Ok(_) | Err(BridgeError::Threw { .. } | BridgeError::NotReady(_)) => return Ok(None),
             Err(error) => return Err(error),
         };
         let Some(at) = Location::read(&fields) else {
@@ -215,7 +266,7 @@ pub(crate) async fn jump_choices(
 pub(crate) fn moves(event: &Event) -> bool {
     match event {
         Event::SmartFoxDebug { .. } => sent_move(event).is_some(),
-        event => Kind::MapJoined.wants(event) || Kind::CellChanged.wants(event),
+        event => GameEventKind::MapJoined.wants(event) || GameEventKind::CellChanged.wants(event),
     }
 }
 
@@ -297,8 +348,8 @@ fn own_move(loader: &impl Loader, next: Result<Event, Lagged>) -> Option<Settle>
         return sent_move(&event);
     }
     let mut moved = Vec::new();
-    Kind::MapJoined.read(&event, &Myself(loader), &mut moved);
-    Kind::CellChanged.read(&event, &Myself(loader), &mut moved);
+    GameEventKind::MapJoined.read(&event, &LoaderIdentity(loader), &mut moved);
+    GameEventKind::CellChanged.read(&event, &LoaderIdentity(loader), &mut moved);
     moved.into_iter().find_map(|event| match event {
         GameEvent::MapJoined { map } => Some(Settle::Map {
             name: map,
@@ -350,7 +401,7 @@ fn shows(fields: &BTreeMap<String, Value>, settle: &Settle) -> bool {
         && matches!(fields.get("pad"), Some(Value::String(at)) if at.eq_ignore_ascii_case(pad))
 }
 
-async fn settled(loader: &impl Loader, settle: &Settle) -> Result<Option<Arrival>, CallError> {
+async fn settled(loader: &impl Loader, settle: &Settle) -> Result<Option<Arrival>, BridgeError> {
     let within = match settle {
         Settle::Left => return Ok(None),
         Settle::Map { .. } => LOAD_TIMEOUT,
@@ -361,7 +412,7 @@ async fn settled(loader: &impl Loader, settle: &Settle) -> Result<Option<Arrival
         last = bridge::world::get_location(loader);
         let done = match &last {
             Ok(Value::Object(fields)) => shows(fields, settle),
-            Err(CallError::Threw { .. } | CallError::NotReady(_)) => false,
+            Err(BridgeError::Threw { .. } | BridgeError::NotReady(_)) => false,
             _ => true,
         };
         Ok(done.then_some(()))
@@ -420,13 +471,13 @@ pub(crate) async fn track_location(
     }
 }
 
-pub(crate) fn area_id(loader: &impl Loader) -> Result<f64, CallError> {
+pub(crate) fn area_id(loader: &impl Loader) -> Result<f64, BridgeError> {
     Ok(bridge::flash::get_game_object(loader, "world.curRoom")?
         .and_then(|json| serde_json::from_str::<f64>(&json).ok())
         .unwrap_or(0.0))
 }
 
-pub(crate) fn room_number(loader: &impl Loader) -> Result<Option<u32>, CallError> {
+pub(crate) fn room_number(loader: &impl Loader) -> Result<Option<u32>, BridgeError> {
     let area = bridge::flash::get_game_object(loader, "world.strAreaName")?
         .and_then(|json| serde_json::from_str::<String>(&json).ok());
     Ok(area.as_deref().and_then(room_in))
@@ -440,7 +491,7 @@ fn room_in(area: &str) -> Option<u32> {
 pub(crate) fn monsters(
     loader: &impl Loader,
     cell: Option<&str>,
-) -> Result<Vec<Monster>, CallError> {
+) -> Result<Vec<Monster>, BridgeError> {
     // Ruffle replaces unpaired UTF-16 surrogates when a cell name reaches Rust.
     let scope = cell.filter(|name| !name.contains(char::REPLACEMENT_CHARACTER));
     let Value::List(rows) = bridge::world::get_monsters(loader, scope)? else {
@@ -456,7 +507,7 @@ pub(crate) fn monsters(
 pub(crate) fn monster(
     loader: &impl Loader,
     query: &MonsterQuery,
-) -> Result<Option<Monster>, CallError> {
+) -> Result<Option<Monster>, BridgeError> {
     let cell = bridge::player::get_cell(loader)?.unwrap_or_default();
     Ok(monsters(loader, None)?
         .into_iter()
@@ -467,7 +518,7 @@ pub(crate) fn monster(
 pub(crate) fn monster_here(
     loader: &impl Loader,
     query: &MonsterQuery,
-) -> Result<Option<Monster>, CallError> {
+) -> Result<Option<Monster>, BridgeError> {
     let cell = bridge::player::get_cell(loader)?.unwrap_or_default();
     Ok(monsters(loader, Some(&cell))?
         .into_iter()
@@ -477,29 +528,29 @@ pub(crate) fn monster_here(
 pub(crate) fn monster_available(
     loader: &impl Loader,
     query: &MonsterQuery,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     Ok(available_mon_map_id(loader, query)?.is_some())
 }
 
 pub(crate) fn available_mon_map_id(
     loader: &impl Loader,
     query: &MonsterQuery,
-) -> Result<Option<f64>, CallError> {
+) -> Result<Option<MonMapId>, BridgeError> {
     first_available_mon_map_id(loader, std::slice::from_ref(query), |_| true)
 }
 
 pub(crate) fn first_available_mon_map_id(
     loader: &impl Loader,
     queries: &[MonsterQuery],
-    keep: impl Fn(f64) -> bool,
-) -> Result<Option<f64>, CallError> {
+    keep: impl Fn(MonMapId) -> bool,
+) -> Result<Option<MonMapId>, BridgeError> {
     if queries.is_empty() {
         return Ok(None);
     }
     let Value::List(rows) = bridge::world::get_available_monsters_here(loader)? else {
         return Ok(None);
     };
-    let here: Vec<(f64, String)> = rows
+    let here: Vec<(MonMapId, String)> = rows
         .into_iter()
         .filter_map(|row| {
             let Value::Object(mut fields) = row else {
@@ -511,7 +562,8 @@ pub(crate) fn first_available_mon_map_id(
             let Some(Value::String(name)) = fields.remove("name") else {
                 return None;
             };
-            (id > 0.0).then_some((id, name))
+            let id = MonMapId::from_number(id)?;
+            (id.0 > 0).then_some((id, name))
         })
         .collect();
     Ok(queries.iter().find_map(|query| {
@@ -547,7 +599,7 @@ pub(crate) async fn monster_drops(
     loader: &impl Loader,
     replies: Packets<MonsterDropsPacket>,
     query: &MonsterQuery,
-) -> Result<Option<Vec<Drop>>, CallError> {
+) -> Result<Option<Vec<Drop>>, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(None);
     }
@@ -555,7 +607,7 @@ pub(crate) async fn monster_drops(
         return Ok(None);
     };
     replies.clear();
-    if !bridge::world::request_monster_drops(loader, monster.mon_map_id)? {
+    if !bridge::world::request_monster_drops(loader, f64::from(monster.mon_map_id.0))? {
         return Ok(None);
     }
     Ok(replies
@@ -570,7 +622,7 @@ pub(crate) async fn set_spawn_point(
     loader: &impl Loader,
     cell: Option<&str>,
     pad: Option<&str>,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -578,7 +630,7 @@ pub(crate) async fn set_spawn_point(
     Ok(true)
 }
 
-pub(crate) async fn get_map_item(loader: &impl Loader, item_id: i32) -> Result<bool, CallError> {
+pub(crate) async fn get_map_item(loader: &impl Loader, item_id: i32) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? || !wait_for_action(loader, GameAction::GetMapItem).await? {
         return Ok(false);
     }
@@ -586,7 +638,7 @@ pub(crate) async fn get_map_item(loader: &impl Loader, item_id: i32) -> Result<b
     Ok(true)
 }
 
-pub(crate) async fn load_swf(loader: &impl Loader, swf: &str) -> Result<bool, CallError> {
+pub(crate) async fn load_swf(loader: &impl Loader, swf: &str) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -601,7 +653,7 @@ pub(crate) async fn load_swf(loader: &impl Loader, swf: &str) -> Result<bool, Ca
     Ok(loaded)
 }
 
-pub(crate) async fn reload(loader: &impl Loader) -> Result<bool, CallError> {
+pub(crate) async fn reload(loader: &impl Loader) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -609,7 +661,7 @@ pub(crate) async fn reload(loader: &impl Loader) -> Result<bool, CallError> {
     map_loaded(loader).await
 }
 
-async fn map_loaded(loader: &impl Loader) -> Result<bool, CallError> {
+async fn map_loaded(loader: &impl Loader) -> Result<bool, BridgeError> {
     arrive(loader, LOAD_TIMEOUT, |readiness| {
         if readiness != Readiness::Ready {
             return Ok(None);
@@ -648,10 +700,10 @@ pub(crate) fn monster_from(value: Value) -> Option<Monster> {
         Some(Value::String(text)) => text.clone(),
         _ => String::new(),
     };
-    let mon_map_id = number("monMapId");
-    (mon_map_id > 0.0).then(|| Monster {
+    let mon_map_id = MonMapId::from_number(number("monMapId"))?;
+    (mon_map_id.0 > 0).then(|| Monster {
         mon_map_id,
-        monster_id: number("monsterId"),
+        monster_id: MonsterId(wire::whole(number("monsterId")).unwrap_or_default()),
         name: text("name"),
         race: text("race"),
         cell: text("cell"),
@@ -686,7 +738,7 @@ pub(crate) struct RespawnMonLine {
     _cmd: String,
     _room: serde::de::IgnoredAny,
     #[serde(deserialize_with = "id_list")]
-    pub(crate) ids: Vec<i32>,
+    pub(crate) ids: Vec<MonMapId>,
 }
 
 impl Packet for RespawnMonLine {
@@ -698,8 +750,8 @@ impl Packet for RespawnMonLine {
 pub(crate) struct MonsterStateLine {
     _cmd: String,
     _room: serde::de::IgnoredAny,
-    #[serde(deserialize_with = "wire::number")]
-    pub(crate) id: Option<f64>,
+    #[serde(deserialize_with = "packet_mon_map_id")]
+    pub(crate) id: Option<MonMapId>,
     _state: serde::de::IgnoredAny,
 }
 
@@ -710,8 +762,8 @@ impl Packet for MonsterStateLine {
 
 #[derive(Deserialize)]
 pub(crate) struct MonsterStatePacket {
-    #[serde(default, deserialize_with = "wire::number")]
-    pub(crate) id: Option<f64>,
+    #[serde(default, deserialize_with = "packet_mon_map_id")]
+    pub(crate) id: Option<MonMapId>,
 }
 
 impl Packet for MonsterStatePacket {
@@ -719,7 +771,11 @@ impl Packet for MonsterStatePacket {
     const CMD: &'static str = "mtls";
 }
 
-fn id_list<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<i32>, D::Error> {
+fn packet_mon_map_id<'de, D: Deserializer<'de>>(input: D) -> Result<Option<MonMapId>, D::Error> {
+    Ok(wire::integer(input)?.map(MonMapId))
+}
+
+fn id_list<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<MonMapId>, D::Error> {
     let ids = match serde_json::Value::deserialize(input)? {
         serde_json::Value::String(ids) => ids,
         serde_json::Value::Number(id) => id.to_string(),
@@ -727,14 +783,14 @@ fn id_list<'de, D: Deserializer<'de>>(input: D) -> Result<Vec<i32>, D::Error> {
     };
     Ok(ids
         .split(',')
-        .filter_map(|id| id.trim().parse().ok())
+        .filter_map(|id| id.trim().parse().ok().map(MonMapId))
         .collect())
 }
 
 #[derive(Deserialize)]
 pub(crate) struct MonsterDropsPacket {
-    #[serde(rename = "MonMapID", default, deserialize_with = "wire::number")]
-    mon_map_id: Option<f64>,
+    #[serde(rename = "MonMapID", default, deserialize_with = "packet_mon_map_id")]
+    mon_map_id: Option<MonMapId>,
     #[serde(default, deserialize_with = "wire::values")]
     items: Vec<DropItem>,
 }
@@ -1034,6 +1090,36 @@ mod tests {
     }
 
     #[test]
+    fn monster_rows_require_a_positive_map_id_and_default_missing_monster_ids() {
+        let row = monster_from(value(json!({ "monMapId": 7, "monsterId": 2045 }))).unwrap();
+        assert_eq!(row.mon_map_id, MonMapId(7));
+        assert_eq!(row.monster_id, MonsterId(2045));
+        assert!(monster_from(value(json!({ "monsterId": 7 }))).is_none());
+        for id in [0.0, -1.0, 1.5, 2147483648.0, f64::INFINITY] {
+            assert!(monster_from(monster_row(id, "Broken", "r2", 1.0, true)).is_none());
+        }
+        for row in [
+            json!({"monMapId": 1}),
+            json!({"monMapId": 1, "monsterId": 1.5}),
+            json!({"monMapId": 1, "monsterId": 1e20}),
+        ] {
+            assert_eq!(monster_from(value(row)).unwrap().monster_id, MonsterId(0));
+        }
+    }
+
+    #[test]
+    fn numeric_selectors_match_only_whole_map_ids() {
+        let (loader, _) = scene(quiet("r2"), Rc::default(), Vec::new());
+        for id in [1.0, 1.5, 1e20, -1.2, 2147483648.0, -2147483649.0] {
+            let selector = json!({ "monMapId": id });
+            let query: MonsterQuery = serde_json::from_value(selector.clone()).unwrap();
+            assert_eq!(serde_json::to_value(&query).unwrap(), selector);
+            assert_eq!(monster(&loader, &query).unwrap().is_some(), id == 1.0);
+            assert_eq!(monster_available(&loader, &query).unwrap(), id == 1.0);
+        }
+    }
+
+    #[test]
     fn queries_prefer_the_current_cell_and_search_the_whole_map() {
         let (loader, _) = scene(quiet("r2"), Rc::default(), Vec::new());
         let id = |query: MonsterQuery| {
@@ -1041,22 +1127,37 @@ mod tests {
                 .unwrap()
                 .map(|monster| monster.mon_map_id)
         };
-        assert_eq!(id(MonsterQuery::Name("  FROGZARD ".into())), Some(1.0));
-        assert_eq!(id(MonsterQuery::Name("*".into())), Some(1.0));
-        assert_eq!(id(MonsterQuery::MonMapId { mon_map_id: 2.0 }), Some(2.0));
-        assert_eq!(id(MonsterQuery::MonMapId { mon_map_id: 3.0 }), Some(3.0));
-        assert_eq!(id(MonsterQuery::Name("Slime".into())), Some(3.0));
+        assert_eq!(
+            id(MonsterQuery::Name("  FROGZARD ".into())),
+            Some(MonMapId(1))
+        );
+        assert_eq!(id(MonsterQuery::Name("*".into())), Some(MonMapId(1)));
+        assert_eq!(
+            id(MonsterQuery::MonMapId {
+                mon_map_id: MonMapId(2)
+            }),
+            Some(MonMapId(2))
+        );
+        assert_eq!(
+            id(MonsterQuery::MonMapId {
+                mon_map_id: MonMapId(3)
+            }),
+            Some(MonMapId(3))
+        );
+        assert_eq!(id(MonsterQuery::Name("Slime".into())), Some(MonMapId(3)));
         assert_eq!(id(MonsterQuery::Name("Goblin".into())), None);
         let slime = MonsterQuery::Name("Slime".into());
         assert_eq!(crate::domain::taunt::sight(&loader, &slime).unwrap(), None);
         let (elsewhere, _) = scene(quiet("r3"), Rc::default(), Vec::new());
         let nearest = monster(&elsewhere, &MonsterQuery::Name("*".into())).unwrap();
-        assert_eq!(nearest.map(|monster| monster.mon_map_id), Some(3.0));
+        assert_eq!(nearest.map(|monster| monster.mon_map_id), Some(MonMapId(3)));
         let available = |query: MonsterQuery| monster_available(&loader, &query).unwrap();
         let calls = loader.total_calls();
         assert!(available(MonsterQuery::Name("frogzard".into())));
         assert_eq!(loader.total_calls() - calls, 1);
-        assert!(!available(MonsterQuery::MonMapId { mon_map_id: 2.0 }));
+        assert!(!available(MonsterQuery::MonMapId {
+            mon_map_id: MonMapId(2)
+        }));
         assert!(!available(MonsterQuery::Name("Slime".into())));
     }
 
@@ -1269,7 +1370,7 @@ mod tests {
             pad: "Left".into(),
         };
         let mut replies = [
-            Err(CallError::NotReady("world.getLocation")),
+            Err(BridgeError::NotReady("world.getLocation")),
             Ok(value(json!({}))),
             Ok(value(
                 json!({"map":"battleon","cell":"r3","label":"r3","pad":"Right"}),
@@ -1467,7 +1568,7 @@ mod tests {
                 state.set(false);
                 Ok(Value::Undefined)
             }
-            "flash.getGameObject" | "flash.isNull" => Err(CallError::Threw {
+            "flash.getGameObject" | "flash.isNull" => Err(BridgeError::Threw {
                 callback,
                 message: "the map is null".into(),
             }),
@@ -1475,5 +1576,50 @@ mod tests {
         });
         assert_eq!(load_swf(&loader, "missing.swf").await, Ok(false));
         assert!(loader.count("flash.getGameObject") > 0);
+    }
+
+    #[test]
+    #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
+    fn monster_rows_cross_the_bridge_only_for_the_requested_cell() {
+        use crate::bridge::{from_json, tests::as3_fixture, to_json};
+
+        let (_player, bridge) = as3_fixture("as3/tests/reads", "target/monsters.swf");
+        let world = serde_json::json!({"monsters": [
+            {"objData": {}, "dataLeaf": {"MonMapID": 1, "strFrame": "Éa"}},
+            null, {"objData": {}}, {"dataLeaf": {"MonMapID": 2}},
+            {"objData": {}, "dataLeaf": {"MonMapID": 3, "strFrame": "éA"}},
+            {"objData": {}, "dataLeaf": {"MonMapID": 4}},
+            {"objData": {}, "dataLeaf": {"MonMapID": 5, "strFrame": "ÉA"}},
+            {"objData": {}, "dataLeaf": {"MonMapID": 6, "strFrame": ""}},
+            {"objData": {}, "dataLeaf": {"MonMapID": 7, "strFrame": "r1"}}
+        ]});
+        bridge.call("setWorld", vec![from_json(world)]).unwrap();
+        let ids = |cell| {
+            let rows = to_json(bridge::world::get_monsters(&bridge, cell).unwrap());
+            rows.as_array()
+                .unwrap()
+                .iter()
+                .map(|row| row["monMapId"].as_f64().unwrap())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(None), [1.0, 3.0, 4.0, 5.0, 6.0, 7.0]);
+        assert_eq!(ids(Some("R1")), [7.0]);
+        assert_eq!(ids(Some("")), [4.0, 6.0]);
+        assert!(ids(Some("É")).is_empty());
+
+        let matches = |cell| {
+            monsters(&bridge, Some(cell))
+                .unwrap()
+                .into_iter()
+                .map(|monster| monster.mon_map_id)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(matches("ÉA"), [MonMapId(1), MonMapId(5)]);
+        assert_eq!(matches("éa"), [MonMapId(3)]);
+
+        bridge
+            .call("setCellCodeUnit", vec![Value::Number(f64::from(0xd800))])
+            .unwrap();
+        assert_eq!(matches("\u{fffd}"), [MonMapId(1)]);
     }
 }

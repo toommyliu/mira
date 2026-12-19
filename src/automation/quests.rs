@@ -7,7 +7,7 @@ use tokio::{
 };
 
 use crate::{
-    bridge::{CallError, Event, Loader, Packets, Subscription},
+    bridge::{BridgeError, Event, Loader, Packets, Subscription},
     domain::{
         drops::GetDropPacket,
         inventory::AddItemsPacket,
@@ -89,7 +89,7 @@ impl State {
     pub(super) async fn drop_names(
         &self,
         loader: &impl Loader,
-    ) -> Result<(Vec<String>, bool), CallError> {
+    ) -> Result<(Vec<String>, bool), BridgeError> {
         let Config {
             accept_rewards,
             accept_requirements,
@@ -179,7 +179,7 @@ async fn settle(
     state: &watch::Receiver<State>,
     quest_ids: &[i32],
     memory: &mut Memory,
-) -> Result<(), CallError> {
+) -> Result<(), BridgeError> {
     let mut actions = quests::eligibility(loader, quest_ids)?;
     let missing: Vec<_> = actions
         .iter()
@@ -219,7 +219,7 @@ async fn advance(
     state: &watch::Receiver<State>,
     memory: &mut Memory,
     actions: Vec<(i32, Action)>,
-) -> Result<bool, CallError> {
+) -> Result<bool, BridgeError> {
     let mut acted = false;
     for (quest_id, action) in actions {
         let Some(Registered { reward_item_id, .. }) = still_registered(state, quest_id) else {
@@ -269,8 +269,8 @@ async fn advance(
 
 async fn unless_changed<T>(
     state: &watch::Receiver<State>,
-    action: impl Future<Output = Result<T, CallError>>,
-) -> Result<Option<T>, CallError> {
+    action: impl Future<Output = Result<T, BridgeError>>,
+) -> Result<Option<T>, BridgeError> {
     let mut changes = state.clone();
     tokio::select! {
         biased;

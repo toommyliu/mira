@@ -2,11 +2,12 @@ use tokio::sync::watch;
 
 use super::game_settings;
 use crate::{
-    bridge::{self, CallError, Loader},
+    bridge::{self, BridgeError, Loader},
     domain::{
         combat::{self, Target},
         counter_attack::{self, CounterAttacks},
-        events::{KnownPlayer, Myself},
+        events::{LoaderIdentity, PlayerIdentity},
+        world::MonMapId,
     },
 };
 
@@ -32,9 +33,9 @@ pub(crate) async fn run(
             continue;
         }
         let signals = if enabled {
-            counter_attack::signals(&event, &Myself(&loader))
+            counter_attack::signals(&event, &LoaderIdentity(&loader))
         } else {
-            counter_attack::signals(&event, &KnownPlayer::default())
+            counter_attack::signals(&event, &PlayerIdentity::default())
         };
         for signal in signals {
             if let Some(id) = attacks.apply(signal)
@@ -46,8 +47,8 @@ pub(crate) async fn run(
     }
 }
 
-fn stop_attacking(loader: &impl Loader, mon_map_id: i32) -> Result<(), CallError> {
-    if matches!(combat::target(loader)?, Some(Target::Monster(monster)) if monster.mon_map_id == f64::from(mon_map_id))
+fn stop_attacking(loader: &impl Loader, mon_map_id: MonMapId) -> Result<(), BridgeError> {
+    if matches!(combat::target(loader)?, Some(Target::Monster(monster)) if monster.mon_map_id == mon_map_id)
     {
         bridge::combat::cancel_auto_attack(loader)?;
         bridge::combat::cancel_target(loader)?;
@@ -139,11 +140,11 @@ mod tests {
                 let running = start(Some(2.0));
                 warn(&running.events, 3).await;
                 assert_eq!(*running.target.borrow(), Some(2.0));
-                assert!(running.attacks.countering(3.0));
+                assert!(running.attacks.countering(MonMapId(3)));
                 warn(&running.events, 2).await;
                 assert_eq!(*running.target.borrow(), None);
                 assert_eq!(running.loader.count("combat.cancelAutoAttack"), 1);
-                assert!(running.attacks.countering(2.0));
+                assert!(running.attacks.countering(MonMapId(2)));
             })
             .await;
     }
@@ -191,7 +192,7 @@ mod tests {
                     .send_modify(|settings| settings.anti_counter = true);
                 warn(&running.events, 2).await;
                 assert_eq!(*running.target.borrow(), None);
-                assert!(running.attacks.countering(2.0));
+                assert!(running.attacks.countering(MonMapId(2)));
                 let lookups = running.loader.count("player.getUserId");
                 publish(&running.events, fade).await;
                 assert_eq!(running.loader.count("player.getUserId"), lookups + 1);

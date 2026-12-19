@@ -10,7 +10,7 @@ use tokio::{
 };
 
 use super::{Readiness, poll};
-use crate::bridge::{self, CallError, Loader, Value};
+use crate::bridge::{self, BridgeError, Loader, Value};
 
 const POLL: Duration = Duration::from_millis(500);
 const KICK_DEFAULT: Duration = Duration::from_secs(60);
@@ -43,7 +43,7 @@ pub(crate) enum LoginError {
     #[error("login didn't reach server selection")]
     NoServerSelection,
     #[error(transparent)]
-    Call(#[from] CallError),
+    Call(#[from] BridgeError),
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -55,7 +55,7 @@ pub(crate) enum ConnectError {
     #[error("the player didn't become ready")]
     PlayerUnready,
     #[error(transparent)]
-    Call(#[from] CallError),
+    Call(#[from] BridgeError),
 }
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -67,7 +67,7 @@ pub(crate) enum SwitchError {
     #[error(transparent)]
     Connect(ConnectError),
     #[error(transparent)]
-    Call(#[from] CallError),
+    Call(#[from] BridgeError),
 }
 
 impl From<LoginError> for SwitchError {
@@ -159,24 +159,24 @@ impl Server {
     }
 }
 
-pub(crate) fn servers(loader: &impl Loader) -> Result<Vec<Server>, CallError> {
+pub(crate) fn servers(loader: &impl Loader) -> Result<Vec<Server>, BridgeError> {
     let Value::List(rows) = bridge::auth::get_servers(loader)? else {
         return Ok(Vec::new());
     };
     Ok(rows.into_iter().filter_map(Server::parse).collect())
 }
 
-pub(crate) fn connection_dialog(loader: &impl Loader) -> Result<Option<String>, CallError> {
+pub(crate) fn connection_dialog(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
     Ok(bridge::flash::get_conn_mc_text(loader)?.filter(|text| text != "null"))
 }
 
-pub(crate) fn username(loader: &impl Loader) -> Result<Option<String>, CallError> {
+pub(crate) fn username(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
     Ok(game_class_string(loader, "loginInfo.strUsername")?
         .map(|username| username.trim().to_owned())
         .filter(|username| !username.is_empty()))
 }
 
-pub(crate) fn credentials(loader: &impl Loader) -> Result<Option<Credentials>, CallError> {
+pub(crate) fn credentials(loader: &impl Loader) -> Result<Option<Credentials>, BridgeError> {
     let username = username(loader)?;
     let password =
         game_class_string(loader, "loginInfo.strPassword")?.filter(|password| !password.is_empty());
@@ -185,16 +185,16 @@ pub(crate) fn credentials(loader: &impl Loader) -> Result<Option<Credentials>, C
         .map(|(username, password)| Credentials { username, password }))
 }
 
-pub(crate) fn current_server(loader: &impl Loader) -> Result<Option<String>, CallError> {
+pub(crate) fn current_server(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
     let json = bridge::flash::get_game_object(loader, "objServerInfo.sName")?;
     Ok(json_string(json).filter(|server| !server.is_empty()))
 }
 
-pub(crate) fn in_game(loader: &impl Loader) -> Result<bool, CallError> {
+pub(crate) fn in_game(loader: &impl Loader) -> Result<bool, BridgeError> {
     Ok(Readiness::read(loader)? >= Readiness::InWorld)
 }
 
-pub(crate) fn server_selection_shown(loader: &impl Loader) -> Result<bool, CallError> {
+pub(crate) fn server_selection_shown(loader: &impl Loader) -> Result<bool, BridgeError> {
     Ok(!bridge::flash::is_null(loader, "mcLogin.sl.iList")?)
 }
 
@@ -239,6 +239,16 @@ pub(crate) async fn player_ready(loader: &impl Loader) -> Result<(), ConnectErro
 pub(crate) struct LastLogin {
     pub(crate) credentials: Credentials,
     pub(crate) server: String,
+}
+
+pub(crate) fn jitter_up_to(max: Duration) -> Duration {
+    let mut bytes = [0; 8];
+    let random = match getrandom::getrandom(&mut bytes) {
+        Ok(()) => u64::from_le_bytes(bytes),
+        Err(_) => 0,
+    };
+    let max = u64::try_from(max.as_millis()).unwrap_or(u64::MAX).max(1);
+    Duration::from_millis(random % max)
 }
 
 const LOGIN_GAP: Duration = Duration::from_secs(1);
@@ -290,10 +300,7 @@ impl Logins {
 
     pub(crate) fn reserve_slot(&self) -> Duration {
         self.gate.map_or(Duration::ZERO, |gate| {
-            gate.reserve(
-                Instant::now(),
-                LOGIN_GAP + crate::jitter::up_to(LOGIN_JITTER),
-            )
+            gate.reserve(Instant::now(), LOGIN_GAP + jitter_up_to(LOGIN_JITTER))
         })
     }
 
@@ -319,12 +326,12 @@ impl Logins {
         self.last.borrow().clone()
     }
 
-    pub(crate) async fn log_out(&self, loader: &impl Loader) -> Result<(), CallError> {
+    pub(crate) async fn log_out(&self, loader: &impl Loader) -> Result<(), BridgeError> {
         let _turn = self.turn().await;
         self.log_out_now(loader)
     }
 
-    fn log_out_now(&self, loader: &impl Loader) -> Result<(), CallError> {
+    fn log_out_now(&self, loader: &impl Loader) -> Result<(), BridgeError> {
         let connected = bridge::auth::is_logged_in(loader).unwrap_or(false);
         bridge::auth::logout(loader)?;
         if connected {
@@ -339,7 +346,7 @@ impl Logins {
         pending > 0
     }
 
-    pub(crate) async fn log_in(&self, loader: &impl Loader) -> Result<bool, CallError> {
+    pub(crate) async fn log_in(&self, loader: &impl Loader) -> Result<bool, BridgeError> {
         self.space_out().await;
         let _turn = self.turn().await;
         if bridge::auth::is_logged_in(loader)? || server_selection_shown(loader)? {
@@ -426,7 +433,7 @@ fn kicked(loader: &impl Loader) -> bool {
     matches!(bridge::auth::is_temporarily_kicked(loader), Ok(true))
 }
 
-fn game_class_string(loader: &impl Loader, path: &str) -> Result<Option<String>, CallError> {
+fn game_class_string(loader: &impl Loader, path: &str) -> Result<Option<String>, BridgeError> {
     Ok(json_string(bridge::flash::get_game_object_s(loader, path)?))
 }
 

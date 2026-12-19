@@ -4,16 +4,17 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::time::{Instant, sleep_until};
 
+use super::OperationError;
 use crate::{
     army::{
         Answer, ArmyError, Assignment, Lease, Member, Offer, On, Orchestrator, Seen, Sighting,
         Taunter,
     },
-    bridge::{CallError, Drained, Event, Loader, Packets, Subscription},
+    bridge::{Drained, Event, Loader, Packets, Subscription},
     domain::{
-        events::{GameEvent, Kind, KnownPlayer, TargetType},
+        events::{GameEvent, GameEventKind, PlayerIdentity, TargetType},
         taunt::{self, Readiness, Sighted},
-        world::MonsterQuery,
+        world::{MonMapId, MonsterQuery},
     },
 };
 
@@ -43,19 +44,19 @@ pub(crate) struct Answered {
 
 pub(crate) struct Taunting {
     taunter: Taunter,
-    monsters: Vec<i32>,
+    monsters: Vec<MonMapId>,
     skips: Vec<bool>,
     events: Subscription,
 }
 
-const WATCHED: [Kind; 7] = [
-    Kind::MonsterDeath,
-    Kind::MonsterRespawn,
-    Kind::AuraAdded,
-    Kind::AuraRemoved,
-    Kind::Message,
-    Kind::MapJoined,
-    Kind::Logout,
+const WATCHED: [GameEventKind; 7] = [
+    GameEventKind::MonsterDeath,
+    GameEventKind::MonsterRespawn,
+    GameEventKind::AuraAdded,
+    GameEventKind::AuraRemoved,
+    GameEventKind::Message,
+    GameEventKind::MapJoined,
+    GameEventKind::Logout,
 ];
 
 fn watched(event: &Event) -> bool {
@@ -68,7 +69,7 @@ pub(super) async fn join(
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     plan: Vec<Vec<Target>>,
     timeout: Option<Duration>,
-) -> Result<Taunting, CallError> {
+) -> Result<Taunting, OperationError> {
     check(&plan, member.size())?;
     member.sync("loopTaunt", timeout).await?;
     let events = subscribe(watched);
@@ -221,6 +222,7 @@ fn describe(query: &MonsterQuery) -> String {
     match query {
         MonsterQuery::Name(name) => format!("\"{}\"", name.trim()),
         MonsterQuery::MonMapId { mon_map_id } => format!("monster {mon_map_id}"),
+        MonsterQuery::InvalidMonMapId { value } => format!("monster {value}"),
     }
 }
 
@@ -234,7 +236,7 @@ impl Taunting {
         loader: &impl Loader,
         subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
         mut answered: Option<Answered>,
-    ) -> Result<Option<Offer>, CallError> {
+    ) -> Result<Option<Offer>, OperationError> {
         let player = self.taunter.player();
         let mut changes = self.taunter.changes();
         loop {
@@ -288,7 +290,7 @@ impl Taunting {
         loader: &impl Loader,
         subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
         lease: Lease,
-    ) -> Result<(), CallError> {
+    ) -> Result<(), OperationError> {
         let player = self.taunter.player();
         let Some(mon_map_id) = self.taunter.with(|taunt| taunt.cast(player, lease))? else {
             return Ok(());
@@ -300,22 +302,22 @@ impl Taunting {
             Answer::Passed
         };
         self.answer(lease, answer)?;
-        landed.map(drop)
+        landed?;
+        Ok(())
     }
 
-    fn answer(&self, lease: Lease, answer: Answer) -> Result<(), CallError> {
+    fn answer(&self, lease: Lease, answer: Answer) -> Result<(), ArmyError> {
         let player = self.taunter.player();
         let now = Instant::now();
-        Ok(self
-            .taunter
-            .with(|taunt| taunt.answer(player, lease, answer, now))?)
+        self.taunter
+            .with(|taunt| taunt.answer(player, lease, answer, now))
     }
 
-    fn observe(&self, loader: &impl Loader, drained: Drained) -> Result<bool, CallError> {
+    fn observe(&self, loader: &impl Loader, drained: Drained) -> Result<bool, OperationError> {
         let mut seen = Vec::new();
         for event in &drained.events {
             for kind in WATCHED.iter().filter(|kind| kind.wants(event)) {
-                kind.read(event, &KnownPlayer::default(), &mut seen);
+                kind.read(event, &PlayerIdentity::default(), &mut seen);
             }
         }
         if seen
@@ -327,14 +329,7 @@ impl Taunting {
         let resighted = if drained.lagged {
             self.monsters
                 .iter()
-                .map(|id| {
-                    taunt::sight(
-                        loader,
-                        &MonsterQuery::MonMapId {
-                            mon_map_id: f64::from(*id),
-                        },
-                    )
-                })
+                .map(|id| taunt::sight(loader, &MonsterQuery::MonMapId { mon_map_id: *id }))
                 .collect::<Result<Vec<_>, _>>()?
         } else {
             Vec::new()
@@ -360,7 +355,7 @@ impl Taunting {
                     } if taunt::is_focus(&name, icon.as_deref()) => {
                         let lasts =
                             duration.and_then(|secs| Duration::try_from_secs_f64(secs).ok());
-                        taunt.saw(player, target_id, Seen::FocusAdded(lasts), now);
+                        taunt.saw(player, MonMapId(target_id), Seen::FocusAdded(lasts), now);
                     }
                     GameEvent::AuraRemoved {
                         name,
@@ -368,7 +363,7 @@ impl Taunting {
                         target_id,
                         ..
                     } if taunt::is_focus(&name, None) => {
-                        taunt.saw(player, target_id, Seen::FocusRemoved, now);
+                        taunt.saw(player, MonMapId(target_id), Seen::FocusRemoved, now);
                     }
                     GameEvent::Message { text, mon_map_id } => {
                         taunt.heard(player, mon_map_id, &text, now);

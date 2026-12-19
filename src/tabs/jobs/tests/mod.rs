@@ -1,0 +1,230 @@
+mod claims;
+mod randomized;
+mod reconnect;
+mod transitions;
+mod watchdog;
+
+use super::*;
+use crate::automation::watchdog::Trigger;
+
+struct Scene {
+    jobs: Jobs<u32>,
+    tab: Tab,
+    runs: u32,
+    unlaunchable: Vec<PathBuf>,
+    launches: Vec<Launch>,
+    log: Vec<String>,
+    done: Vec<Effect>,
+}
+
+fn launch(script: &str) -> Launch {
+    Launch {
+        entry: script.into(),
+        inputs: given(),
+    }
+}
+
+fn load(script: &str, start: bool) -> Event<u32> {
+    Event::Load {
+        script: script.into(),
+        start,
+    }
+}
+
+impl Scene {
+    fn offline() -> Self {
+        Self {
+            jobs: Jobs::default(),
+            tab: Tab {
+                now: Instant::now(),
+                online: false,
+                safe: false,
+            },
+            runs: 0,
+            unlaunchable: Vec::new(),
+            launches: Vec::new(),
+            log: Vec::new(),
+            done: Vec::new(),
+        }
+    }
+
+    fn online(who: &str) -> Self {
+        let mut scene = Self::offline();
+        scene.come_online(who);
+        scene
+    }
+
+    fn send(&mut self, event: Event<u32>) {
+        self.tab.now += Duration::from_secs(1);
+        let effects = self.jobs.handle(event, &self.tab);
+        self.carry_out(effects);
+    }
+
+    fn edit(&mut self, edit: impl FnOnce(&mut Queue)) {
+        let effects = self.jobs.edit(edit, &self.tab);
+        self.carry_out(effects);
+    }
+
+    fn carry_out(&mut self, effects: Vec<Effect>) {
+        for effect in effects {
+            match effect {
+                Effect::Launch(launch) if self.unlaunchable.contains(&launch.entry) => {
+                    self.send(Event::Launched(Err("no thread".into())));
+                }
+                Effect::Launch(launch) => {
+                    self.launches.push(launch);
+                    self.runs += 1;
+                    self.send(Event::Launched(Ok(self.runs)));
+                }
+                Effect::Log(script, logged) => {
+                    let what = match logged {
+                        RunEvent::Started { place: None } => "started".to_owned(),
+                        RunEvent::Started {
+                            place: Some((at, of)),
+                        } => format!("started {at} of {of}"),
+                        RunEvent::Ended { outcome, .. } => format!("ended {outcome:?}"),
+                        RunEvent::Watchdog { .. } => "watchdog".to_owned(),
+                        other => format!("{other:?}"),
+                    };
+                    self.log.push(format!("{} {what}", script.display()));
+                }
+                effect => self.done.push(effect),
+            }
+        }
+    }
+
+    fn come_online(&mut self, who: &str) {
+        self.send(Event::Identified(AccountId::of(who)));
+        self.tab.online = true;
+        self.send(Event::Online);
+    }
+
+    fn go_offline(&mut self) {
+        self.tab.online = false;
+        self.send(Event::Offline { lost: false });
+    }
+
+    fn lose_connection(&mut self) {
+        self.tab.online = false;
+        self.send(Event::Offline { lost: true });
+    }
+
+    fn run(&mut self, script: &str) {
+        self.send(Event::Run(launch(script)));
+    }
+
+    fn queue(&mut self, scripts: &[&str]) {
+        self.edit(|queue| {
+            for script in scripts {
+                queue.add(script.into(), Values::new());
+            }
+            queue.play();
+        });
+    }
+
+    fn end(&mut self, outcome: Outcome) {
+        self.send(Event::RunEnded(outcome));
+    }
+
+    fn watchdog(&mut self, action: Action) {
+        let run = self.jobs.status.watched.unwrap_or(self.tab.now);
+        let fired = Fired {
+            run,
+            trigger: Trigger::Stalled,
+            action,
+            minutes: 15,
+        };
+        self.send(Event::Watchdog { fired, action });
+    }
+
+    fn checking(&self) -> EntryId {
+        let check = self.done.iter().rev().find_map(|effect| match effect {
+            Effect::Check { id, .. } => Some(*id),
+            _ => None,
+        });
+        check.expect("the tab asked to check a script's inputs")
+    }
+
+    fn answer_check(&mut self, inputs: Option<Supplied>) {
+        let id = self.checking();
+        self.send(Event::Checked { id, inputs });
+    }
+
+    fn walk(&self) -> RetreatId {
+        let moving = self.done.iter().rev().find_map(|effect| match effect {
+            Effect::Retreat(walk) => Some(*walk),
+            _ => None,
+        });
+        moving.expect("the tab asked to retreat")
+    }
+
+    fn walks(&self) -> usize {
+        let walk = |effect: &&Effect| matches!(effect, Effect::Retreat(_));
+        self.done.iter().filter(walk).count()
+    }
+
+    fn recalled(&self, walk: RetreatId) -> bool {
+        self.done.contains(&Effect::Recall(walk))
+    }
+
+    fn answer(&mut self, walk: RetreatId) {
+        self.send(Event::Retreated { walk, failed: None });
+    }
+
+    fn arrive(&mut self) {
+        self.answer(self.walk());
+    }
+
+    fn shows(&self) -> Option<(&str, ScriptPhase)> {
+        let shown = self.jobs.status.shown.as_ref()?;
+        Some((shown.entry.to_str()?, shown.phase.clone()))
+    }
+
+    fn can_stop(&self) -> bool {
+        self.jobs.status.can_stop
+    }
+
+    fn rows(&self) -> Vec<String> {
+        let row = |entry: Entry| {
+            let state = match entry.state {
+                State::Waiting => "waiting",
+                State::Underway(ScriptPhase::Held) => "held",
+                State::Underway(_) => "running",
+                State::Ended { .. } => "ended",
+            };
+            format!("{} {state}", entry.script.display())
+        };
+        self.jobs.entries().into_iter().map(row).collect()
+    }
+}
+
+fn given() -> Supplied {
+    Supplied::Values(Values::new())
+}
+
+fn kills(count: u32) -> Values {
+    let mut values = Values::new();
+    values.insert("kills".into(), count.into());
+    values
+}
+
+fn request(script: &str, count: u32, replace: bool) -> JobRequest {
+    JobRequest {
+        claim: None,
+        script: script.into(),
+        values: kills(count).into(),
+        replace,
+    }
+}
+
+fn waiting(queue: &Queue) -> Vec<(&str, Option<Values>)> {
+    let listed = |job: &Job| match &job.inputs {
+        Inputs::Listed(values) => values.as_deref().cloned(),
+        _ => None,
+    };
+    queue
+        .waiting
+        .iter()
+        .map(|job| (job.script.to_str().unwrap(), listed(job)))
+        .collect()
+}

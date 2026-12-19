@@ -11,19 +11,25 @@ use reqwest::header::HeaderValue;
 
 use super::{
     Ask, Fake, Manager, View, games,
-    run::{Conflicts, Runs, Start},
     schedule::{Kind, Part},
 };
 use crate::{
-    accounts::{Account, AccountId, Accounts},
-    data_file::block_replacement,
-    ruffle_view::{
-        Login, ScriptPhase, ScriptState, Summary,
-        account::{Character, Place},
-        account_card::{Presence, Waits},
-        client::{self, Attention, Home},
+    accounts::{
+        Account, AccountId, Accounts, account_settings,
+        setups::{Assignment, Member, Setup, SetupId},
     },
-    setups::SetupId,
+    data_file::block_replacement,
+    ruffle_view::client,
+    tabs::{
+        jobs::{JobRequest, ScriptPhase},
+        launches::Attention,
+        presence::{Character, Home, Login, Place, Presence, ScriptState, Summary, Waits},
+        script_catalog,
+        setup::{
+            Conflicts, DispatchFuture, DispatchOutcome, SetupCoordinator, StartMode, Unstarted,
+            home_of, join_saved_setup, setup_activity, setup_done, setup_started,
+        },
+    },
 };
 
 const ROSTER: [(&str, &str, u32, &str); 10] = [
@@ -65,7 +71,7 @@ fn script(name: &str) -> PathBuf {
 fn start_run(manager: &Manager, setup: &str, at: Instant, cx: &mut gpui::App) {
     let id = manager.id_of(setup);
     let script = manager.setup_by(id).unwrap().script.clone().unwrap();
-    use crate::ruffle_view::{queue::EntryId, requests::Progress};
+    use crate::tabs::{queue::EntryId, requests::MemberProgress};
     let fake = cx.global::<Fake>();
     let states: Vec<_> = manager
         .setup_by(id)
@@ -79,13 +85,13 @@ fn start_run(manager: &Manager, setup: &str, at: Instant, cx: &mut gpui::App) {
                 .get(&(account.clone(), script.clone()))
                 .filter(|time| **time >= at)
             {
-                Progress::Finished(*time)
+                MemberProgress::Finished(*time)
             } else {
                 let presence = fake.presences.get(&account)?;
                 if presence.running() == Some(&script) {
-                    Progress::Running(EntryId::next())
+                    MemberProgress::Running(EntryId::next())
                 } else if presence.queued() == Some(&script) {
-                    Progress::Waiting(EntryId::next())
+                    MemberProgress::Waiting(EntryId::next())
                 } else {
                     return None;
                 }
@@ -93,7 +99,9 @@ fn start_run(manager: &Manager, setup: &str, at: Instant, cx: &mut gpui::App) {
             Some((account, progress))
         })
         .collect();
-    let (run, _) = cx.global_mut::<Runs>().begin(id, &script, true, at);
+    let (run, _) = cx
+        .global_mut::<SetupCoordinator>()
+        .begin(id, &script, true, at);
     for (account, progress) in states {
         run.fixture(account, progress);
     }
@@ -390,7 +398,7 @@ fn shoot_with(
         name,
         window_size,
         |window, cx| {
-            crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+            crate::settings::init(dir.join("settings.json"), cx);
             crate::script_inputs::init(dir.join("script-inputs.json"), cx);
             init_schedules(&dir, fixed_now, cx);
             let now = Instant::now();
@@ -432,8 +440,8 @@ fn accounts(manager: &Manager, usernames: &[&str]) -> Vec<Account> {
 #[test]
 fn snapshot_dotnet_failure() {
     use crate::{
+        packages::dotnet::RuntimeState,
         ruffle_view::dotnet::{Notice, test_runtime},
-        scripting::RuntimeState,
     };
     shoot_with(
         "manager-dotnet-failed",
@@ -672,8 +680,8 @@ fn snapshot_every_confirmation() {
             );
             let daily = manager.setup().unwrap();
             let accounts = manager.accounts.as_ref().ok().unwrap();
-            let start = Start::Continue;
-            let Err(super::Unstartable::Conflicts(conflicts)) =
+            let start = StartMode::Continue;
+            let Err(Unstarted::Conflicts(conflicts)) =
                 super::prepare_saved_setup(daily, accounts, start, Conflicts::Ask, cx)
             else {
                 panic!("an account keeps another script");
@@ -897,7 +905,7 @@ fn snapshot_every_card_state() {
     )
     .unwrap();
     for written in mira_ui::snapshot("manager-states", size(px(1000.0), px(1160.0)), |_, cx| {
-        crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+        crate::settings::init(dir.join("settings.json"), cx);
         init_schedules(&dir, fixed_now, cx);
         let presences = states
             .iter()
@@ -937,7 +945,7 @@ fn open_manager<'a>(
     let path = write_accounts(&dir, &dir);
     cx.update(|cx| {
         mira_ui::init(cx);
-        crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+        crate::settings::init(dir.join("settings.json"), cx);
         crate::script_inputs::init(dir.join("script-inputs.json"), cx);
         let executor = cx.background_executor().clone();
         let since = executor.now();
@@ -1007,7 +1015,7 @@ fn reopening_mira_opens_the_configured_window_only_when_all_windows_are_closed()
     std::fs::write(&settings, r#"{"start":"manager"}"#).unwrap();
     let client = cx.update(|cx| {
         mira_ui::init(cx);
-        crate::settings::init(settings, |_| {}, cx);
+        crate::settings::init(settings, cx);
         init_schedules(&dir, fixed_now, cx);
         client::init(
             dir.clone(),
@@ -1016,7 +1024,7 @@ fn reopening_mira_opens_the_configured_window_only_when_all_windows_are_closed()
             crate::army::Armies::new(dir.join("armies")),
             cx,
         );
-        client::open(client::Home::Shared, false, client::Attention::Front, cx)
+        client::open(Home::Shared, false, Attention::Front, cx)
     });
     let client = cx.foreground_executor().block_test(client).unwrap();
     let launched = cx.update(client::open_launch_window);
@@ -1050,7 +1058,7 @@ fn reopening_mira_opens_the_configured_window_only_when_all_windows_are_closed()
 #[gpui::test]
 fn stopping_a_script_names_it_by_its_meta(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("meta-name", None, cx);
-    cx.update(|_, cx| crate::ruffle_view::script_names::init(cx));
+    cx.update(|_, cx| script_catalog::init(cx));
     let hunt = dir.join("hunt.ts");
     std::fs::write(&hunt, "export const meta = { name: \"Hunt\" };").unwrap();
     cx.update(|_, cx| {
@@ -1301,7 +1309,7 @@ fn running_a_script_logs_in_a_signed_out_tab_that_waits_to_restart_it(
 fn listed_in(
     client: &gpui::Entity<crate::ruffle_view::Client>,
     cx: &mut gpui::VisualTestContext,
-) -> Vec<(PathBuf, Option<crate::scripting::Values>)> {
+) -> Vec<(PathBuf, Option<crate::script_inputs::Values>)> {
     client.read_with(cx, |client, cx| {
         let [tab] = client.views().try_into().expect("one tab opened");
         let entries = tab.read(cx).script.entries();
@@ -1312,8 +1320,8 @@ fn listed_in(
     })
 }
 
-fn kills(count: u32) -> crate::scripting::Values {
-    let mut values = crate::scripting::Values::new();
+fn kills(count: u32) -> crate::script_inputs::Values {
+    let mut values = crate::script_inputs::Values::new();
     values.insert("kills".into(), count.into());
     values
 }
@@ -1328,19 +1336,19 @@ fn a_run_and_a_setup_start_keep_the_inputs_saved_when_they_were_asked_for(
         let hunt = dir.join("warlord.ts");
         cx.update(|_, cx| {
             cx.set_global(client::DetachedTabs);
-            crate::characters::init(dir.join("characters"), cx);
+            account_settings::init(dir.join("characters"), cx);
             crate::script_inputs::save(&hunt, kills(1), cx);
         });
         let farm = manager.read_with(cx, |manager, _| manager.id_of("Warlord farm"));
         manager.update(cx, |manager, cx| {
             unfake(cx);
             if start_setup {
-                manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+                manager.start_setup(farm, StartMode::Fresh, Conflicts::Ask, None, cx);
             } else {
                 manager.run(accounts(manager, &["main"]), hunt.clone(), cx);
             }
         });
-        while start_setup && cx.update(|_, cx| super::setup_started(farm, cx).is_none()) {
+        while start_setup && cx.update(|_, cx| setup_started(farm, cx).is_none()) {
             assert!(cx.executor().tick());
         }
         cx.update(|_, cx| crate::script_inputs::save(&hunt, kills(2), cx));
@@ -1377,7 +1385,7 @@ fn a_manual_run_checks_live_work_after_reading_and_again_at_confirmation(
     };
     manager.update(cx, |manager, cx| {
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         cx.global_mut::<Fake>().presences.clear();
         crate::script_inputs::save(&hunt, kills(500), cx);
         manager.run(accounts(manager, &["main"]), hunt.clone(), cx);
@@ -1425,8 +1433,7 @@ fn a_manual_run_matches_effective_inputs_and_asks_before_replacing_different_val
     manager.update(cx, |manager, cx| {
         let state = ScriptState::test(hunt.to_str().unwrap(), ScriptPhase::Running, None);
         let mut summary = Summary::test(Login::Online, Some(state));
-        std::sync::Arc::make_mut(&mut summary.script).input_hash =
-            Some(super::super::jobs::input_hash(&kills(500)));
+        std::sync::Arc::make_mut(&mut summary.script).effective_inputs = Some(kills(500).into());
         cx.global_mut::<Fake>()
             .presences
             .insert(id("main"), Presence::Open(summary));
@@ -1479,7 +1486,7 @@ fn closing_an_account_during_input_checks_cancels_only_its_manual_run(
     manager.update(cx, |manager, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         manager.launch(accounts(manager, &["main"]), cx);
     });
     cx.run_until_parked();
@@ -1505,7 +1512,7 @@ fn a_later_manual_run_supersedes_an_unfinished_check_for_the_same_account(
     manager.update(cx, |manager, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         for script in ["daily.ts", "hunt.ts"] {
             manager.run(accounts(manager, &["main"]), dir.join(script), cx);
         }
@@ -1528,7 +1535,7 @@ fn a_manual_run_on_an_idle_tab_goes_before_a_paused_job_missing_inputs(
     manager.update(cx, |manager, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         manager.launch(accounts(manager, &["main"]), cx);
     });
     cx.run_until_parked();
@@ -1569,7 +1576,7 @@ fn a_manual_account_queue_freezes_untouched_defaults_before_a_setup_joins(
     manager.update(cx, |manager, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         let setup = manager.id_of("Warlord farm");
         manager.change_setup(setup, cx, |s| s.members.truncate(1));
         manager.run(accounts(manager, &["main"]), hunt.clone(), cx);
@@ -1608,12 +1615,12 @@ fn leaving_a_conflict_keeps_the_completion_of_the_original_assignment(
                 Instant::now() - Duration::from_secs(3600),
                 cx,
             );
-            assert!(super::setup_done(&original, cx).contains(&id("alt4")));
+            assert!(setup_done(&original, cx).contains(&id("alt4")));
             let mut changed = original.clone();
             if change_default {
                 changed.set_script(Some(dir.join("hunt.ts")));
             } else {
-                changed.members[0].assignment = Some(crate::setups::Assignment {
+                changed.members[0].assignment = Some(Assignment {
                     script: dir.join("hunt.ts"),
                     preset: None,
                 });
@@ -1622,17 +1629,22 @@ fn leaving_a_conflict_keeps_the_completion_of_the_original_assignment(
                 super::start_saved_setup(
                     &changed,
                     saved,
-                    Start::Continue,
+                    StartMode::Continue,
                     Conflicts::Leave,
                     Attention::Background,
                     cx
                 )
                 .is_ok()
             );
-            assert!(super::setup_done(&changed, cx).is_empty());
-            assert!(super::setup_done(&original, cx).contains(&id("alt4")));
-            let work =
-                super::prepare_saved_setup(&original, saved, Start::Continue, Conflicts::Ask, cx);
+            assert!(setup_done(&changed, cx).is_empty());
+            assert!(setup_done(&original, cx).contains(&id("alt4")));
+            let work = super::prepare_saved_setup(
+                &original,
+                saved,
+                StartMode::Continue,
+                Conflicts::Ask,
+                cx,
+            );
             assert!(work.is_ok_and(|work| work.runs.is_empty()));
         }
     });
@@ -1649,16 +1661,16 @@ fn changing_the_script_preserves_stop_but_requires_new_completions(cx: &mut gpui
             let work = super::prepare_saved_setup(
                 setup,
                 manager.accounts.as_ref().ok().unwrap(),
-                Start::Continue,
+                StartMode::Continue,
                 Conflicts::Leave,
                 cx,
             );
             let starts = work.ok().unwrap().runs;
             let starts_alt4 = starts.iter().any(|run| run.account.id() == id("alt4"));
-            let at_work = super::setup_activity(&manager.setups(), cx)
+            let at_work = setup_activity(&manager.setups(), cx)
                 .map(|(_, running, waiting)| (running, waiting))
                 .collect::<Vec<_>>();
-            (at_work, super::setup_done(setup, cx), starts_alt4)
+            (at_work, setup_done(setup, cx), starts_alt4)
         })
     };
     manager.update(cx, |manager, cx| start_run(manager, "Daily", began, cx));
@@ -1694,7 +1706,7 @@ fn launches_before_a_window_opens_share_the_one_that_opens(cx: &mut gpui::TestAp
     manager.update(cx, |manager, cx| {
         manager.start_setup(
             manager.id_of("Warlord farm"),
-            Start::Fresh,
+            StartMode::Fresh,
             Conflicts::Ask,
             None,
             cx,
@@ -1746,7 +1758,7 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
     let (manager, cx, dir) = open_manager("new-window", None, cx);
     init_client(&dir, cx);
     for home in [Home::Shared, farm_home(&dir)] {
-        cx.update(|_, cx| client::open(home, false, client::Attention::Front, cx).detach());
+        cx.update(|_, cx| client::open(home, false, Attention::Front, cx).detach());
     }
     cx.run_until_parked();
     let window = |username: &str, cx: &mut gpui::VisualTestContext| {
@@ -1756,7 +1768,7 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
         manager.update(cx, |manager, cx| {
             manager.start_setup(
                 manager.id_of("Warlord farm"),
-                Start::Fresh,
+                StartMode::Fresh,
                 Conflicts::Ask,
                 None,
                 cx,
@@ -1803,7 +1815,7 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
         super::start_saved_setup(
             farm,
             &saved,
-            Start::Continue,
+            StartMode::Continue,
             Conflicts::Ask,
             Attention::Front,
             cx,
@@ -1811,7 +1823,10 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
     }) else {
         panic!("the setup should start");
     };
-    assert!(app.foreground_executor().block_test(started));
+    assert_eq!(
+        app.foreground_executor().block_test(started),
+        DispatchOutcome::Reached
+    );
     assert_eq!(held("alt2", app), Some(setup), "starting needs no Manager");
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1822,9 +1837,9 @@ fn start_until_its_window_opens(
     cx: &mut gpui::VisualTestContext,
 ) {
     manager.update(cx, |manager, cx| {
-        manager.start_setup(setup, Start::Fresh, Conflicts::Ask, None, cx);
+        manager.start_setup(setup, StartMode::Fresh, Conflicts::Ask, None, cx);
     });
-    while cx.update(|_, cx| super::setup_started(setup, cx).is_none()) {
+    while cx.update(|_, cx| setup_started(setup, cx).is_none()) {
         assert!(cx.executor().tick());
     }
 }
@@ -1863,7 +1878,7 @@ fn a_setup_renamed_while_its_window_opens_starts_in_that_window_again(
     manager.update(cx, |manager, cx| {
         let members = accounts(manager, &["main", "alt2"]);
         manager.close_now(members, cx);
-        manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+        manager.start_setup(farm, StartMode::Fresh, Conflicts::Ask, None, cx);
     });
     cx.run_until_parked();
     assert_eq!(
@@ -1910,7 +1925,7 @@ fn a_new_setup_never_starts_in_the_window_of_a_deleted_one_with_its_name(
             unfake(cx);
             let members = accounts(manager, &["main", "alt2"]);
             manager.close_now(members, cx);
-            manager.start_setup(setup, Start::Fresh, Conflicts::Ask, None, cx);
+            manager.start_setup(setup, StartMode::Fresh, Conflicts::Ask, None, cx);
         });
         cx.run_until_parked();
         cx.update(|_, cx| client::holding(&id("alt2"), cx)).unwrap()
@@ -1920,7 +1935,7 @@ fn a_new_setup_never_starts_in_the_window_of_a_deleted_one_with_its_name(
     let created = cx.update(|window, cx| {
         manager.update(cx, |manager, cx| {
             manager.delete_setup(deleted, window, cx);
-            let members = ["main", "alt2"].map(|username| crate::setups::Member {
+            let members = ["main", "alt2"].map(|username| Member {
                 assignment: None,
                 username: username.into(),
             });
@@ -1945,13 +1960,12 @@ fn a_setup_only_replaces_the_jobs_confirmed_by_the_user(cx: &mut gpui::TestAppCo
     let running = |name: &str| {
         let state = ScriptState::test(dir.join(name).to_str().unwrap(), ScriptPhase::Running, None);
         let mut summary = Summary::test(Login::Online, Some(state));
-        std::sync::Arc::make_mut(&mut summary.script).input_hash =
-            Some(super::super::jobs::input_hash(&kills(500)));
+        std::sync::Arc::make_mut(&mut summary.script).effective_inputs = Some(kills(500).into());
         Presence::Open(summary)
     };
     manager.update(cx, |m, cx| {
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         cx.global_mut::<Fake>().presences = HashMap::from([
             (id("main"), running("hunt.ts")),
             (id("alt2"), running("warlord.ts")),
@@ -2004,14 +2018,14 @@ fn an_account_keeping_another_script_is_asked_about_replaced_or_left(
     let farm = saved.setup_named("Warlord farm").unwrap();
     let mut runs = |conflicts| {
         cx.update(|_, cx| {
-            super::prepare_saved_setup(farm, &saved, Start::Fresh, conflicts, cx)
+            super::prepare_saved_setup(farm, &saved, StartMode::Fresh, conflicts, cx)
                 .map(|work| {
                     let runs = work.runs.iter();
                     runs.map(|run| (run.account.id(), run.replace))
                         .collect::<Vec<_>>()
                 })
                 .map_err(|unstartable| match unstartable {
-                    super::Unstartable::Conflicts(conflicts) => conflicts.names,
+                    Unstarted::Conflicts(conflicts) => conflicts.names,
                     _ => panic!("only the conflict can refuse this start"),
                 })
         })
@@ -2034,14 +2048,14 @@ fn a_setup_with_eight_logins_reads_an_unchanged_accounts_file_once(cx: &mut gpui
     cx.update(|_, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
     });
     cx.run_until_parked();
     let before = READS.get();
     manager.update(cx, |manager, cx| {
         manager.start_setup(
             manager.id_of("Daily"),
-            Start::Fresh,
+            StartMode::Fresh,
             Conflicts::Ask,
             None,
             cx,
@@ -2074,10 +2088,10 @@ fn the_manager_starts_a_setup_as_the_file_holds_it_and_says_when_it_cannot(
     let farm = manager.read_with(cx, |manager, _| manager.id_of("Warlord farm"));
     let start = |cx: &mut gpui::VisualTestContext| {
         manager.update(cx, |manager, cx| {
-            manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+            manager.start_setup(farm, StartMode::Fresh, Conflicts::Ask, None, cx);
         });
         cx.run_until_parked();
-        let started = cx.update(|_, cx| super::setup_started(farm, cx).is_some());
+        let started = cx.update(|_, cx| setup_started(farm, cx).is_some());
         (started, notice(&manager, cx))
     };
     let path = dir.join("accounts.json");
@@ -2116,14 +2130,14 @@ fn the_manager_says_when_the_saved_setup_has_no_script(cx: &mut gpui::TestAppCon
     std::fs::write(&path, saved.to_string()).unwrap();
 
     manager.update(cx, |manager, cx| {
-        manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+        manager.start_setup(farm, StartMode::Fresh, Conflicts::Ask, None, cx);
     });
     cx.run_until_parked();
     assert_eq!(
         notice(&manager, cx).as_deref(),
         Some("This setup has no script. Choose one, then start again.")
     );
-    assert_eq!(cx.update(|_, cx| super::setup_started(farm, cx)), None);
+    assert_eq!(cx.update(|_, cx| setup_started(farm, cx)), None);
     assert_eq!(cx.update(|_, cx| client::clients(cx).len()), 0);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -2144,7 +2158,7 @@ fn a_chosen_script_that_cannot_be_saved_starts_nothing_and_the_manager_says_why(
     cx.run_until_parked();
     let said = notice(&manager, cx).unwrap();
     assert!(said.starts_with("couldn't save the setups"), "{said}");
-    assert_eq!(cx.update(|_, cx| super::setup_started(farm, cx)), None);
+    assert_eq!(cx.update(|_, cx| setup_started(farm, cx)), None);
     assert_eq!(cx.update(|_, cx| client::clients(cx).len()), 0);
     drop(blocked);
     std::fs::remove_dir_all(dir).unwrap();
@@ -2167,10 +2181,10 @@ fn the_manager_refuses_a_script_that_is_broken_or_needs_inputs_and_says_why(
         std::fs::write(&script, source).unwrap();
         manager.update(cx, |manager, cx| {
             manager.set_setup_script(farm, Some(script), cx);
-            manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+            manager.start_setup(farm, StartMode::Fresh, Conflicts::Ask, None, cx);
         });
         cx.run_until_parked();
-        let started = cx.update(|_, cx| super::setup_started(farm, cx).is_some());
+        let started = cx.update(|_, cx| setup_started(farm, cx).is_some());
         let windows = cx.update(|_, cx| client::clients(cx).len());
         (started, windows, notice(&manager, cx))
     };
@@ -2243,12 +2257,10 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
     let resources = dir.join("Resources");
     crate::scripting::fake_skua_runner(&resources, "#!/bin/sh\nexit 150\n");
     crate::scripting::init_skua_runner(
-        Some(resources),
+        crate::packages::dotnet::init(&resources, dir.join("private"), Default::default()),
         dir.clone(),
         dir.join("packages"),
         dir.join("cache"),
-        dir.join("private"),
-        Default::default(),
     );
     let runtime = dir.join("private");
     let saved = dir.join("saved-runtime");
@@ -2283,7 +2295,7 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
     let launch = |setup: bool, cx: &mut gpui::TestAppContext| {
         manager.update(cx, |manager, cx| {
             if setup {
-                manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+                manager.start_setup(farm, StartMode::Fresh, Conflicts::Ask, None, cx);
             } else {
                 manager.run(accounts(manager, &["alt2"]), script.clone(), cx);
             }
@@ -2326,7 +2338,7 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
     manager.update(&mut cx, |manager, cx| manager.refuse("Unrelated error", cx));
     fs::remove_file(&runtime).unwrap();
     fs::rename(&saved, &runtime).unwrap();
-    futures::executor::block_on(crate::scripting::install_skua_runtime()).unwrap();
+    futures::executor::block_on(crate::packages::dotnet::install_for_skua()).unwrap();
     window.executor().advance_clock(Duration::from_secs(1));
     assert_warlord_farm_never_starts(&scheduled, &mut cx);
     let screen = accessibility_tree(&mut window).to_string();
@@ -2408,7 +2420,7 @@ fn farm_home(dir: &std::path::Path) -> Home {
 }
 
 fn start_farm(
-    start: Start,
+    start: StartMode,
     attention: Attention,
     dir: &std::path::Path,
     cx: &mut gpui::VisualTestContext,
@@ -2421,7 +2433,10 @@ fn start_farm(
     }) else {
         panic!("the setup should start");
     };
-    assert!(cx.foreground_executor().block_test(started));
+    assert_eq!(
+        cx.foreground_executor().block_test(started),
+        DispatchOutcome::Reached
+    );
     cx.run_until_parked();
     cx.update(|_, cx| client::home_window(&farm_home(dir), cx))
         .unwrap()
@@ -2442,7 +2457,7 @@ fn a_background_start_opens_its_window_behind_the_client_in_use(cx: &mut gpui::T
     };
     let shared_client = cx.update(|_, cx| shared.entity(cx).unwrap().entity_id());
 
-    let farm = start_farm(Start::Fresh, Attention::Background, &dir, cx);
+    let farm = start_farm(StartMode::Fresh, Attention::Background, &dir, cx);
     assert_ne!(farm, shared);
     assert_eq!(
         cx.update(|_, cx| client::holding(&id("alt2"), cx)),
@@ -2454,7 +2469,7 @@ fn a_background_start_opens_its_window_behind_the_client_in_use(cx: &mut gpui::T
     farm.update(cx, |_, window, _| window.remove_window())
         .unwrap();
     cx.run_until_parked();
-    let farm = start_farm(Start::Fresh, Attention::Front, &dir, cx);
+    let farm = start_farm(StartMode::Fresh, Attention::Front, &dir, cx);
     let farm_client = cx.update(|_, cx| farm.entity(cx).unwrap().entity_id());
     assert_eq!(frontmost(cx), Some(farm_client));
     std::fs::remove_dir_all(dir).unwrap();
@@ -2470,14 +2485,14 @@ fn a_manual_start_shows_a_window_only_a_background_start_opened(cx: &mut gpui::T
     let manager = active(cx);
     assert!(manager.is_some());
 
-    let farm = start_farm(Start::Fresh, Attention::Background, &dir, cx);
+    let farm = start_farm(StartMode::Fresh, Attention::Background, &dir, cx);
     assert_eq!(active(cx), manager);
-    start_farm(Start::Continue, Attention::Front, &dir, cx);
+    start_farm(StartMode::Continue, Attention::Front, &dir, cx);
     assert_eq!(active(cx), Some(farm.into()));
 
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
-    start_farm(Start::Continue, Attention::Front, &dir, cx);
+    start_farm(StartMode::Continue, Attention::Front, &dir, cx);
     assert_eq!(
         active(cx),
         manager,
@@ -2494,7 +2509,7 @@ fn closing_an_account_leaves_the_hidden_window_that_holds_it_hidden(cx: &mut gpu
     cx.run_until_parked();
     let active = cx.update(|_, cx| cx.active_window());
 
-    let farm = start_farm(Start::Fresh, Attention::Background, &dir, cx);
+    let farm = start_farm(StartMode::Fresh, Attention::Background, &dir, cx);
     manager.update(cx, |manager, cx| {
         let alt2 = accounts(manager, &["alt2"]);
         manager.close_now(alt2, cx);
@@ -2526,14 +2541,14 @@ fn a_manual_start_shows_the_hidden_window_that_holds_its_account(cx: &mut gpui::
     cx.run_until_parked();
     let manager = cx.update(|_, cx| cx.active_window());
 
-    let farm = start_farm(Start::Fresh, Attention::Background, &dir, cx);
+    let farm = start_farm(StartMode::Fresh, Attention::Background, &dir, cx);
     assert_eq!(cx.update(|_, cx| cx.active_window()), manager);
     let saved = Accounts::open(path).unwrap();
     let Ok(started) = cx.update(|_, cx| {
         super::start_saved_setup(
             saved.setup_named("Hunt").unwrap(),
             &saved,
-            Start::Fresh,
+            StartMode::Fresh,
             Conflicts::Replace,
             Attention::Front,
             cx,
@@ -2541,7 +2556,10 @@ fn a_manual_start_shows_the_hidden_window_that_holds_its_account(cx: &mut gpui::
     }) else {
         panic!("the setup should start");
     };
-    assert!(cx.foreground_executor().block_test(started));
+    assert_eq!(
+        cx.foreground_executor().block_test(started),
+        DispatchOutcome::Reached
+    );
     cx.run_until_parked();
     assert_eq!(
         cx.update(|_, cx| client::holding(&id("alt2"), cx)),
@@ -2563,7 +2581,7 @@ fn a_saved_setup_reports_whether_the_window_it_had_to_open_opened(cx: &mut gpui:
             super::start_saved_setup(
                 farm,
                 &saved,
-                Start::Fresh,
+                StartMode::Fresh,
                 Conflicts::Ask,
                 Attention::Front,
                 cx,
@@ -2573,13 +2591,14 @@ fn a_saved_setup_reports_whether_the_window_it_had_to_open_opened(cx: &mut gpui:
         };
         cx.foreground_executor().block_test(started)
     };
-    assert!(
-        !start(cx),
+    assert_eq!(
+        start(cx),
+        DispatchOutcome::Unreached,
         "no game window opens before the client is set up"
     );
 
     init_client(&dir, cx);
-    assert!(start(cx));
+    assert_eq!(start(cx), DispatchOutcome::Reached);
     let held = cx.update(|_, cx| client::holding(&id("alt2"), cx));
     assert!(held.is_some());
     let setup = cx.update(|_, cx| client::home_window(&farm_home(&dir), cx));
@@ -2631,7 +2650,7 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
         super::start_saved_setup(
             farm,
             &saved,
-            Start::Continue,
+            StartMode::Continue,
             Conflicts::Ask,
             Attention::Front,
             cx,
@@ -2639,7 +2658,10 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
     }) else {
         panic!("the setup should start");
     };
-    assert!(app.foreground_executor().block_test(started));
+    assert_eq!(
+        app.foreground_executor().block_test(started),
+        DispatchOutcome::Reached
+    );
     let first = waiting(app);
     assert_eq!(first["waiting"], 2);
     assert!(first["revision"].is_string());
@@ -2725,7 +2747,7 @@ fn edited_at_each_moment_before_its_scheduled_start(
         for _ in 0..moment {
             assert!(cx.executor().tick());
         }
-        let started = cx.read(|cx| super::setup_started(scheduled.farm, cx).is_some());
+        let started = cx.read(|cx| setup_started(scheduled.farm, cx).is_some());
         if !started {
             cx.update(|cx| edit(&scheduled, cx));
             check(&scheduled, &mut cx);
@@ -2742,7 +2764,7 @@ fn edited_at_each_moment_before_its_scheduled_start(
 fn assert_warlord_farm_never_starts(scheduled: &Scheduled, cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     cx.read(|cx| {
-        assert_eq!(super::setup_started(scheduled.farm, cx), None);
+        assert_eq!(setup_started(scheduled.farm, cx), None);
         assert_eq!(client::holding(&id("main"), cx), None);
         assert_eq!(client::holding(&id("alt2"), cx), None);
     });
@@ -2855,7 +2877,7 @@ fn customized_schedules_keep_the_reason_a_member_could_not_start() {
         std::fs::write(&script, source).unwrap();
         accounts
             .edit_setup(scheduled.farm, |setup| {
-                setup.members[0].assignment = Some(crate::setups::Assignment {
+                setup.members[0].assignment = Some(Assignment {
                     script,
                     preset: None,
                 });
@@ -2922,7 +2944,7 @@ fn open_with_schedules(
     let opened: chrono::DateTime<chrono::Utc> = "2026-12-10T05:03:00Z".parse().unwrap();
     cx.update(|cx| {
         mira_ui::init(cx);
-        crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+        crate::settings::init(dir.join("settings.json"), cx);
         crate::script_inputs::init(dir.join("script-inputs.json"), cx);
         client::init(
             dir.clone(),
@@ -3027,7 +3049,7 @@ fn started_once_by_two_sources(
             assert!(cx.executor().tick());
         }
         let started =
-            |cx: &mut gpui::TestAppContext| cx.read(|cx| super::setup_started(scheduled.farm, cx));
+            |cx: &mut gpui::TestAppContext| cx.read(|cx| setup_started(scheduled.farm, cx));
         let late = started(&mut cx).is_some();
         let mut reached = other(&scheduled, &mut cx);
         let mut first = started(&mut cx);
@@ -3042,7 +3064,7 @@ fn started_once_by_two_sources(
             landed = queued("alt2", &mut cx).is_some();
         }
         assert!(landed && reached());
-        assert!(cx.read(|cx| super::join_saved_setup(scheduled.farm, cx).is_none()));
+        assert!(cx.read(|cx| join_saved_setup(scheduled.farm, cx).is_none()));
         assert_eq!(
             scheduled.saved(scheduled.farm, "last"),
             serde_json::json!({ "at": "2026-12-10T05:02:00Z", "result": "started" })
@@ -3064,7 +3086,7 @@ fn a_schedule_coming_due_as_the_manager_starts_the_same_setup_starts_it_once() {
         let farm = scheduled.farm;
         let manager = cx.new(|cx| Manager::new(path, HeaderValue::from_static("test"), cx));
         manager.update(cx, |manager, cx| {
-            manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+            manager.start_setup(farm, StartMode::Fresh, Conflicts::Ask, None, cx);
         });
         let cx = cx.clone();
         Box::new(move || manager.read_with(&cx, |manager, _| manager.notice.is_none()))
@@ -3076,7 +3098,7 @@ fn dashboard_farm(name: &str, cx: &mut gpui::TestAppContext) -> Scheduled {
     cx.update(|cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(scheduled.dir.join("characters"), cx);
+        account_settings::init(scheduled.dir.join("characters"), cx);
         let phone = [("Phone", "https://phone.test", 0)];
         crate::remote::fake(&scheduled.dir, &phone, None, None, cx);
     });
@@ -3120,7 +3142,7 @@ fn a_dashboard_start_refuses_a_replacement_while_reading_inputs(cx: &mut gpui::T
     assert_eq!(sent.reply(), Some(Err("Gone".into())));
     assert_warlord_farm_never_starts(&scheduled, cx);
     cx.read(|cx| {
-        assert_eq!(super::setup_started(replacement, cx), None);
+        assert_eq!(setup_started(replacement, cx), None);
         assert_eq!(client::holding(&id("alt3"), cx), None);
     });
     std::fs::remove_dir_all(scheduled.dir).unwrap();
@@ -3144,9 +3166,9 @@ fn a_stale_dashboard_stop_is_refused_when_a_member_joins_manual_work(
             .update(cx, |client, window, cx| {
                 client.run_script(
                     saved.get(&id("alt2")).unwrap(),
-                    super::Asked {
+                    JobRequest {
                         script: scheduled.warlord.clone(),
-                        values: crate::scripting::Values::new(),
+                        values: Default::default(),
                         replace: true,
                         claim: None,
                     },
@@ -3237,7 +3259,7 @@ fn shown_by_a_front_start_at_each_moment_of_a_scheduled_one(
             cx.read(|cx| client::home_window(&farm_home(&scheduled.dir), cx))
         };
         let late = home(&mut cx).is_some();
-        let opening = cx.read(|cx| super::join_saved_setup(scheduled.farm, cx).is_some());
+        let opening = cx.read(|cx| join_saved_setup(scheduled.farm, cx).is_some());
         joined += usize::from(opening);
         let mut reached = front(&scheduled, &mut cx);
         cx.run_until_parked();
@@ -3267,7 +3289,7 @@ fn a_manager_start_shows_the_window_a_scheduled_start_of_the_same_setup_is_openi
         let farm = scheduled.farm;
         let manager = cx.new(|cx| Manager::new(path, HeaderValue::from_static("test"), cx));
         manager.update(cx, |manager, cx| {
-            manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+            manager.start_setup(farm, StartMode::Fresh, Conflicts::Ask, None, cx);
         });
         let cx = cx.clone();
         Box::new(move || manager.read_with(&cx, |manager, _| manager.notice.is_none()))
@@ -3293,30 +3315,37 @@ fn join_start(
     path: &std::path::Path,
     id: SetupId,
     attention: Attention,
-    first: super::Reached,
+    first: DispatchFuture,
     cx: &mut gpui::VisualTestContext,
-) -> Result<super::Reached, crate::schedules::Unstarted> {
-    use crate::schedules::{Request, SavedSetup, start_as_saved};
+) -> Result<DispatchFuture, Unstarted> {
+    use crate::tabs::setup::{SavedSetup, SetupLaunchRequest, start_as_saved};
 
-    let request = Request {
+    let request = SetupLaunchRequest {
         setup: SavedSetup::Id(id),
-        start: Start::Fresh,
+        start: StartMode::Fresh,
         conflicts: Conflicts::Replace,
         attention,
         script: None,
     };
     let mut app = cx.to_async();
-    let mut joining = std::pin::pin!(start_as_saved(path, request, |_| true, &mut app));
+    let mut joining = std::pin::pin!(start_as_saved(
+        path,
+        request,
+        |_| true,
+        &super::SETUP_WINDOWS,
+        &mut app
+    ));
     assert!(joining.as_mut().now_or_never().is_none());
-    assert!(cx.foreground_executor().block_test(first));
-    assert!(cx.update(|_, cx| super::join_saved_setup(id, cx).is_none()));
+    assert_eq!(
+        cx.foreground_executor().block_test(first),
+        DispatchOutcome::Reached
+    );
+    assert!(cx.update(|_, cx| join_saved_setup(id, cx).is_none()));
     cx.foreground_executor().block_test(joining)
 }
 
 #[gpui::test]
 fn joining_an_opening_window_still_requires_a_saved_setup(cx: &mut gpui::TestAppContext) {
-    use crate::schedules::Unstarted;
-
     let (_, cx, dir) = open_manager("join-missing", None, cx);
     init_client(&dir, cx);
     cx.update(|_, cx| unfake(cx));
@@ -3328,7 +3357,7 @@ fn joining_an_opening_window_still_requires_a_saved_setup(cx: &mut gpui::TestApp
             super::start_saved_setup(
                 farm,
                 &saved,
-                Start::Fresh,
+                StartMode::Fresh,
                 Conflicts::Ask,
                 Attention::Background,
                 cx,
@@ -3336,7 +3365,7 @@ fn joining_an_opening_window_still_requires_a_saved_setup(cx: &mut gpui::TestApp
         }) else {
             panic!("the setup should start");
         };
-        assert!(cx.update(|_, cx| super::join_saved_setup(farm.id(), cx).is_some()));
+        assert!(cx.update(|_, cx| join_saved_setup(farm.id(), cx).is_some()));
         std::fs::write(&path, contents).unwrap();
         let joined = join_start(&path, farm.id(), Attention::Front, first, cx);
         assert!(matches!(
@@ -3345,7 +3374,7 @@ fn joining_an_opening_window_still_requires_a_saved_setup(cx: &mut gpui::TestApp
         ));
         cx.run_until_parked();
         let home = cx
-            .update(|_, cx| client::home_window(&super::home_of(farm), cx))
+            .update(|_, cx| client::home_window(&home_of(farm), cx))
             .unwrap();
         assert!(!cx.update(|_, cx| client::was_shown(home.window_id(), cx)));
         cx.update(|_, cx| client::close(home, cx));
@@ -3364,7 +3393,7 @@ fn joining_an_opening_setup_rechecks_the_saved_preset(cx: &mut gpui::TestAppCont
     let first = cx.update(|_, cx| {
         unfake(cx);
         start_one(farm, &saved, cx);
-        super::join_saved_setup(farm.id(), cx).unwrap().reached
+        join_saved_setup(farm.id(), cx).unwrap().reached
     });
     let id = farm.id();
     saved
@@ -3372,7 +3401,7 @@ fn joining_an_opening_setup_rechecks_the_saved_preset(cx: &mut gpui::TestAppCont
         .unwrap();
     assert!(matches!(
         join_start(&path, id, Attention::Front, first, cx),
-        Err(crate::schedules::Unstarted::NeedsInputs(_))
+        Err(Unstarted::NeedsInputs(_))
     ));
     cx.run_until_parked();
     std::fs::remove_dir_all(dir).unwrap();
@@ -3387,7 +3416,7 @@ fn swapping_member_scripts_while_opening_starts_the_new_assignments(cx: &mut gpu
     let farm = saved.setup_named("Warlord farm").unwrap().id();
     saved
         .edit_setup(farm, |setup| {
-            setup.members[0].assignment = Some(crate::setups::Assignment {
+            setup.members[0].assignment = Some(Assignment {
                 script: dir.join("hunt.ts"),
                 preset: None,
             });
@@ -3397,9 +3426,9 @@ fn swapping_member_scripts_while_opening_starts_the_new_assignments(cx: &mut gpu
     let first = cx.update(|_, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         start_one(saved.setup(farm).unwrap(), &saved, cx);
-        super::join_saved_setup(farm, cx).unwrap()
+        join_saved_setup(farm, cx).unwrap()
     });
     saved
         .edit_setup(farm, |setup| {
@@ -3416,7 +3445,10 @@ fn swapping_member_scripts_while_opening_starts_the_new_assignments(cx: &mut gpu
         panic!("the edited setup should start");
     };
     assert!(!next.ptr_eq(&first.reached));
-    assert!(cx.foreground_executor().block_test(next));
+    assert_eq!(
+        cx.foreground_executor().block_test(next),
+        DispatchOutcome::Reached
+    );
     assert_eq!(
         queued("main", &mut cx.cx).unwrap().1,
         dir.join("warlord.ts")
@@ -3425,7 +3457,7 @@ fn swapping_member_scripts_while_opening_starts_the_new_assignments(cx: &mut gpu
     // A request still reading the original assignments must not join the superseded opening.
     cx.update(|_, cx| {
         let Ok(work) =
-            super::prepare_saved_setup(&original, &saved, Start::Fresh, Conflicts::Replace, cx)
+            super::prepare_saved_setup(&original, &saved, StartMode::Fresh, Conflicts::Replace, cx)
         else {
             panic!("the original assignments should still be valid");
         };
@@ -3444,7 +3476,7 @@ fn a_preset_edit_during_opening_does_not_reuse_the_old_inputs(cx: &mut gpui::Tes
     let farm = manager.update(cx, |manager, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         crate::script_inputs::edit(&script, cx, |i| i.create("Daily", kills(500)));
         let preset = crate::script_inputs::inputs(&script, cx)
             .unwrap()
@@ -3459,13 +3491,16 @@ fn a_preset_edit_during_opening_does_not_reuse_the_old_inputs(cx: &mut gpui::Tes
     start_until_its_window_opens(&manager, farm, cx);
     let first = cx.update(|_, cx| {
         crate::script_inputs::edit(&script, cx, |i| i.presets[0].values = kills(750));
-        super::join_saved_setup(farm, cx).unwrap().reached
+        join_saved_setup(farm, cx).unwrap().reached
     });
     let Ok(next) = join_start(&path, farm, Attention::Background, first.clone(), cx) else {
         panic!("the edited setup should start");
     };
     assert!(!next.ptr_eq(&first));
-    assert!(cx.foreground_executor().block_test(next));
+    assert_eq!(
+        cx.foreground_executor().block_test(next),
+        DispatchOutcome::Reached
+    );
     cx.run_until_parked();
     let [client] = cx.update(|_, cx| client::clients(cx)).try_into().unwrap();
     assert_eq!(listed_in(&client, cx), [(script, Some(kills(750)))]);
@@ -3481,15 +3516,15 @@ fn a_superseded_opening_does_not_launch_a_removed_member(cx: &mut gpui::TestAppC
     let first = cx.update(|_, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         start_one(&farm, &saved, cx);
-        let first = super::join_saved_setup(farm.id(), cx).unwrap().reached;
+        let first = join_saved_setup(farm.id(), cx).unwrap().reached;
         farm.members.truncate(1);
         assert!(
             super::start_saved_setup(
                 &farm,
                 &saved,
-                Start::Continue,
+                StartMode::Continue,
                 Conflicts::Ask,
                 Attention::Background,
                 cx
@@ -3498,7 +3533,10 @@ fn a_superseded_opening_does_not_launch_a_removed_member(cx: &mut gpui::TestAppC
         );
         first
     });
-    assert!(cx.foreground_executor().block_test(first));
+    assert_eq!(
+        cx.foreground_executor().block_test(first),
+        DispatchOutcome::Reached
+    );
     cx.run_until_parked();
     assert!(queued("main", &mut cx.cx).is_some());
     assert!(queued("alt2", &mut cx.cx).is_none());
@@ -3519,7 +3557,7 @@ fn a_background_start_joins_the_window_that_opens_during_its_account_read(
         super::start_saved_setup(
             farm,
             &saved,
-            Start::Fresh,
+            StartMode::Fresh,
             Conflicts::Ask,
             Attention::Background,
             cx,
@@ -3531,7 +3569,10 @@ fn a_background_start_joins_the_window_that_opens_during_its_account_read(
         panic!("the second start should join the opening window");
     };
     assert!(joined.ptr_eq(&first));
-    assert!(cx.foreground_executor().block_test(joined));
+    assert_eq!(
+        cx.foreground_executor().block_test(joined),
+        DispatchOutcome::Reached
+    );
     cx.run_until_parked();
     let home = cx.update(|_, cx| client::home_window(&farm_home(&dir), cx));
     assert!(!cx.update(|_, cx| client::was_shown(home.unwrap().window_id(), cx)));
@@ -3555,7 +3596,7 @@ fn shown_after_a_window_change(
         super::start_saved_setup(
             farm,
             &saved,
-            Start::Fresh,
+            StartMode::Fresh,
             Conflicts::Ask,
             Attention::Background,
             cx,
@@ -3563,15 +3604,18 @@ fn shown_after_a_window_change(
     }) else {
         panic!("the setup should start");
     };
-    let started = cx.read(|cx| super::setup_started(scheduled.farm, cx));
+    let started = cx.read(|cx| setup_started(scheduled.farm, cx));
     saved
         .edit_setup(scheduled.farm, |setup| setup.launch.new_window = false)
         .unwrap();
     let app = cx.to_async();
     let mut reading = std::pin::pin!(Accounts::for_launch(&path, &app));
     assert!(reading.as_mut().now_or_never().is_none());
-    assert!(cx.foreground_executor().block_test(first));
-    assert!(cx.read(|cx| super::join_saved_setup(scheduled.farm, cx).is_none()));
+    assert_eq!(
+        cx.foreground_executor().block_test(first),
+        DispatchOutcome::Reached
+    );
+    assert!(cx.read(|cx| join_saved_setup(scheduled.farm, cx).is_none()));
     cx.foreground_executor()
         .block_test(reading)
         .unwrap()
@@ -3579,7 +3623,7 @@ fn shown_after_a_window_change(
     cx.run_until_parked();
     assert!(reached());
     cx.read(|cx| {
-        assert_eq!(super::setup_started(scheduled.farm, cx), started);
+        assert_eq!(setup_started(scheduled.farm, cx), started);
         let home = client::home_window(&farm_home(&scheduled.dir), cx).unwrap();
         assert!(client::was_shown(home.window_id(), cx));
         assert!(!client::was_shown(shared.window_id(), cx));
@@ -3727,7 +3771,7 @@ fn snapshot_accounts_that_fail_to_load() {
         "manager-accounts-invalid",
         size(px(720.0), px(420.0)),
         |_, cx| {
-            crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+            crate::settings::init(dir.join("settings.json"), cx);
             crate::script_inputs::init(dir.join("script-inputs.json"), cx);
             init_schedules(&dir, fixed_now, cx);
             cx.new(|cx| Manager::new(path.clone(), HeaderValue::from_static("test"), cx))
@@ -3746,7 +3790,7 @@ fn trying_again_loads_accounts_once_the_file_is_fixed(cx: &mut gpui::TestAppCont
     std::fs::write(&path, r#"{ "accounts": [], "setups": [], }"#).unwrap();
     cx.update(|cx| {
         mira_ui::init(cx);
-        crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+        crate::settings::init(dir.join("settings.json"), cx);
         init_schedules(&dir, fixed_now, cx);
     });
     let (manager, cx) = cx.add_window_view(|window, cx| {
@@ -3947,7 +3991,7 @@ fn snapshot_stress() {
     for (name, (w, h), view, act) in cases {
         let view = view.map(str::to_owned);
         for written in mira_ui::snapshot(name, size(px(w), px(h)), |window, cx| {
-            crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+            crate::settings::init(dir.join("settings.json"), cx);
             crate::script_inputs::init(dir.join("script-inputs.json"), cx);
             init_schedules(&dir, fixed_now, cx);
             let presences = states
@@ -4377,7 +4421,7 @@ fn saving_a_skua_schedule_defers_the_runner_check_until_start(cx: &mut gpui::Tes
     assert_eq!(save_shown(&manager, cx), (false, None));
     assert!(cx.read(|cx| crate::schedules::planned(farm, cx).is_some()));
     manager.update(cx, |manager, cx| {
-        manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx)
+        manager.start_setup(farm, StartMode::Fresh, Conflicts::Ask, None, cx)
     });
     cx.run_until_parked();
     assert_eq!(notice(&manager, cx).as_deref(), Some(super::SCRIPT_BROKEN));
@@ -4388,7 +4432,7 @@ fn saving_a_skua_schedule_defers_the_runner_check_until_start(cx: &mut gpui::Tes
 fn saving_a_skua_schedule_checks_member_presets_without_inspecting_options(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::{script_inputs, setups::Assignment};
+    use crate::script_inputs;
     let (manager, cx, dir) = open_manager("schedule-skua-presets", None, cx);
     let script = dir.join("Farm.cs");
     std::fs::write(&script, "public class Farm {}").unwrap();
@@ -4636,7 +4680,7 @@ fn accounts_whose_setup_ids_cannot_be_saved_still_load_and_start_but_take_no_sch
     let before = std::fs::read(&path).unwrap();
     cx.update(|cx| {
         mira_ui::init(cx);
-        crate::settings::init(dir.join("settings.json"), |_| {}, cx);
+        crate::settings::init(dir.join("settings.json"), cx);
         crate::script_inputs::init(dir.join("script-inputs.json"), cx);
         crate::schedules::init(dir.join("schedules.json"), path.clone(), fixed_now, cx);
         client::init(
@@ -4652,7 +4696,7 @@ fn accounts_whose_setup_ids_cannot_be_saved_still_load_and_start_but_take_no_sch
         .add_window_view(|_, cx| Manager::new(path.clone(), HeaderValue::from_static("test"), cx));
     let farm = manager.update(cx, |manager, cx| {
         let farm = manager.id_of("Warlord farm");
-        manager.start_setup(farm, Start::Fresh, Conflicts::Ask, None, cx);
+        manager.start_setup(farm, StartMode::Fresh, Conflicts::Ask, None, cx);
         farm
     });
     cx.run_until_parked();
@@ -5168,15 +5212,21 @@ fn an_older_action_finishing_fine_keeps_a_newer_ones_failure_until_the_next_acti
     let (older, older_done) = futures::channel::oneshot::channel();
     let (newer, newer_done) = futures::channel::oneshot::channel();
     manager.update(cx, |manager, cx| {
-        let older_done = cx.background_spawn(async move { older_done.await.unwrap_or(false) });
-        let newer_done = cx.background_spawn(async move { newer_done.await.unwrap_or(false) });
+        let older_done =
+            cx.background_spawn(
+                async move { older_done.await.unwrap_or(DispatchOutcome::Unreached) },
+            );
+        let newer_done =
+            cx.background_spawn(
+                async move { newer_done.await.unwrap_or(DispatchOutcome::Unreached) },
+            );
         manager.report(older_done, cx);
         manager.report(newer_done, cx);
     });
-    newer.send(false).unwrap();
+    newer.send(DispatchOutcome::Unreached).unwrap();
     cx.run_until_parked();
     assert_eq!(notice(&manager, cx).as_deref(), Some(super::UNAVAILABLE));
-    older.send(true).unwrap();
+    older.send(DispatchOutcome::Reached).unwrap();
     cx.run_until_parked();
     assert_eq!(notice(&manager, cx).as_deref(), Some(super::UNAVAILABLE));
     manager.update(cx, |manager, cx| manager.launch(Vec::new(), cx));
@@ -5230,7 +5280,7 @@ fn saving_the_account_form_clears_an_earlier_save_error(cx: &mut gpui::TestAppCo
 async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_removed(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::{characters, shared_objects, worker::Worker};
+    use crate::{shared_objects, worker::Worker};
     use std::{fs, sync::mpsc};
 
     cx.executor().allow_parking();
@@ -5240,7 +5290,7 @@ async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_remo
     let (finish, pending) = mpsc::channel();
     let (released, joined) = tokio::sync::oneshot::channel::<()>();
     cx.update(|_, cx| {
-        characters::init(root.clone(), cx);
+        account_settings::init(root.clone(), cx);
         let folder = storage.clone();
         Worker::spawn("player", move || {
             pending.recv_timeout(Duration::from_secs(5)).unwrap();
@@ -5277,19 +5327,14 @@ async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_remo
 fn overlapping_setups(
     name: &str,
     cx: &mut gpui::TestAppContext,
-    check: impl FnOnce(
-        &[crate::setups::Setup; 2],
-        &Accounts,
-        &gpui::Entity<Manager>,
-        &mut gpui::VisualTestContext,
-    ),
+    check: impl FnOnce(&[Setup; 2], &Accounts, &gpui::Entity<Manager>, &mut gpui::VisualTestContext),
 ) {
     let (manager, cx, dir) = open_manager(name, Some("Daily"), cx);
     init_client(&dir, cx);
     cx.update(|_, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         client::open(Home::Shared, false, Attention::Front, cx).detach();
     });
     cx.run_until_parked();
@@ -5304,11 +5349,11 @@ fn overlapping_setups(
     std::fs::remove_dir_all(dir).unwrap();
 }
 
-fn start_one(setup: &crate::setups::Setup, saved: &Accounts, cx: &mut gpui::App) {
+fn start_one(setup: &Setup, saved: &Accounts, cx: &mut gpui::App) {
     let started = super::start_saved_setup(
         setup,
         saved,
-        Start::Fresh,
+        StartMode::Fresh,
         Conflicts::Ask,
         Attention::Background,
         cx,
@@ -5488,7 +5533,7 @@ fn stopping_a_setup_keeps_a_tab_login_bound_to_its_original_tab(cx: &mut gpui::T
             assert!(client::log_in(&tab, cx));
             tab.update(cx, |tab, cx| {
                 tab.edit_queue(cx, |queue| {
-                    queue.add("own.ts".into(), crate::scripting::Values::new());
+                    queue.add("own.ts".into(), crate::script_inputs::Values::new());
                 });
             });
             start_one(setup, saved, cx);
@@ -5630,9 +5675,9 @@ fn setup_stop_before_a_second_start_reads_accounts_does_not_cancel_the_new_run(
     let first = cx.update(|_, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         start_one(farm, &saved, cx);
-        let first = super::join_saved_setup(farm.id(), cx).unwrap().reached;
+        let first = join_saved_setup(farm.id(), cx).unwrap().reached;
         super::stop_saved_setup(farm, cx);
         first
     });
@@ -5641,7 +5686,10 @@ fn setup_stop_before_a_second_start_reads_accounts_does_not_cancel_the_new_run(
         panic!("the setup should start again");
     };
     assert!(!restarted.ptr_eq(&first));
-    assert!(cx.foreground_executor().block_test(restarted));
+    assert_eq!(
+        cx.foreground_executor().block_test(restarted),
+        DispatchOutcome::Reached
+    );
     cx.run_until_parked();
     cx.update(|_, cx| {
         assert_eq!(super::setup_at_work(farm, cx), (0, 2));
@@ -5662,7 +5710,7 @@ fn setup_stop_while_the_window_opens_withdraws_the_launch(cx: &mut gpui::TestApp
         start_one(setup, &saved, cx);
         assert_eq!(super::setup_at_work(setup, cx), (0, 2));
         super::stop_saved_setup(setup, cx);
-        assert!(super::join_saved_setup(setup.id(), cx).is_none());
+        assert!(join_saved_setup(setup.id(), cx).is_none());
     });
     cx.run_until_parked();
     cx.update(|_, cx| {
@@ -5688,7 +5736,7 @@ fn snapshot_setup_assignments_min() {
             .selected_preset_id;
         manager.change_setup(id, cx, |setup| {
             setup.preset = preset;
-            setup.members[1].assignment = Some(crate::setups::Assignment {
+            setup.members[1].assignment = Some(Assignment {
                 script: script("hunt.ts"),
                 preset: None,
             });
@@ -5733,7 +5781,7 @@ fn snapshot_setup_assignments_min() {
 fn per_member_presets_are_validated_together_and_frozen_before_opening_tabs(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::{script_inputs, setups::Assignment};
+    use crate::script_inputs;
     let (manager, cx, dir) = open_manager("member-presets", Some("Warlord farm"), cx);
     init_client(&dir, cx);
     let farm = dir.join("warlord.ts");
@@ -5752,7 +5800,7 @@ fn per_member_presets_are_validated_together_and_frozen_before_opening_tabs(
     let alt = manager.update(cx, |m, cx| {
         unfake(cx);
         cx.set_global(client::DetachedTabs);
-        crate::characters::init(dir.join("characters"), cx);
+        account_settings::init(dir.join("characters"), cx);
         for (script, count) in [(&farm, 500), (&hunt, 300)] {
             script_inputs::edit(script, cx, |i| i.create("Daily", kills(count)));
             script_inputs::save(script, kills(750), cx);
@@ -5766,7 +5814,7 @@ fn per_member_presets_are_validated_together_and_frozen_before_opening_tabs(
                 preset: Some(uuid::Uuid::new_v4()),
             });
         });
-        m.start_setup(id, Start::Fresh, Conflicts::Ask, None, cx);
+        m.start_setup(id, StartMode::Fresh, Conflicts::Ask, None, cx);
         alt
     });
     cx.run_until_parked();
@@ -5788,9 +5836,9 @@ fn per_member_presets_are_validated_together_and_frozen_before_opening_tabs(
         m.change_setup(id, cx, |s| {
             s.members[1].assignment.as_mut().unwrap().preset = alt
         });
-        m.start_setup(id, Start::Fresh, Conflicts::Ask, None, cx);
+        m.start_setup(id, StartMode::Fresh, Conflicts::Ask, None, cx);
     });
-    while cx.update(|_, cx| super::setup_started(id, cx).is_none()) {
+    while cx.update(|_, cx| setup_started(id, cx).is_none()) {
         assert!(cx.executor().tick());
     }
     cx.update(|_, cx| script_inputs::edit(&farm, cx, |i| i.presets[0].values = kills(900)));

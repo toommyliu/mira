@@ -2,7 +2,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
-    calls::Reply,
+    calls::CallResult,
     feeds::{Feed, FeedId, Feeds},
 };
 use crate::{
@@ -39,7 +39,7 @@ pub(super) fn serve(
     subscribe: impl FnOnce(Box<dyn Fn(&Event) -> bool>) -> UnboundedSubscription,
     feeds: &Feeds,
     request: Request,
-) -> Reply {
+) -> CallResult {
     Ok(match request {
         Request::Subscribe { id, from, cmds } => {
             let events = subscribe(Box::new(wants(from, cmds)));
@@ -196,7 +196,7 @@ mod tests {
         let request = serde_json::from_value(json!({ "op": "next", "id": 1 })).unwrap();
         assert_eq!(
             feeds::serve(&feeds, request).await,
-            Err(crate::bridge::CallError::Closed)
+            Err(crate::scripting::OperationError::Closed)
         );
     }
 }

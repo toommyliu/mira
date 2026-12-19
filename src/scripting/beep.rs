@@ -212,7 +212,7 @@ struct Request {
     done: oneshot::Sender<()>,
 }
 
-pub(crate) async fn beep(times: NonZeroU32) {
+pub(super) async fn beep(times: NonZeroU32) {
     let Some(requests) = requests() else {
         return;
     };

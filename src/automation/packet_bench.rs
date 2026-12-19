@@ -1,19 +1,19 @@
 use std::{hint::black_box, time::Instant};
 
-use super::{Event, Events, Packets, Value};
+use super::{anti_afk, auto_relogin, game_settings};
 use crate::{
-    automation::{anti_afk, auto_relogin, game_settings},
+    bridge::{Event, Events, Packets, Value},
     domain::{
         CombatCooldown, counter_attack,
         drops::{DropItemPacket, GetDropPacket},
-        events::{Kind, KnownPlayer, own_state},
+        events::{GameEventKind, PlayerIdentity, own_state},
         inventory::AddItemsPacket,
         rotation,
         world::{self, EventPacket},
     },
 };
 
-const PLAYER: KnownPlayer = KnownPlayer {
+const PLAYER: PlayerIdentity = PlayerIdentity {
     username: Some("player1"),
     user_id: Some(1),
 };
@@ -68,7 +68,7 @@ async fn packet_pipeline_benchmark() {
             outputs += usize::from(
                 black_box(own_state(&cooldown.next().await.unwrap(), &PLAYER)).is_some(),
             );
-            Kind::Message.read(&messages.next().await.unwrap(), &PLAYER, &mut read);
+            GameEventKind::Message.read(&messages.next().await.unwrap(), &PLAYER, &mut read);
             outputs += black_box(&read).len();
             read.clear();
             if let Some(counter) = &counter {

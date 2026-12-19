@@ -1,9 +1,9 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use super::calls::Reply;
+use super::calls::CallResult;
 use crate::{
-    bridge::{self, CallError, Event, Loader, Packets, Subscription},
+    bridge::{self, BridgeError, Event, Loader, Packets, Subscription},
     domain::{
         self, auras, auth,
         follow::{self, Here, Step},
@@ -138,7 +138,7 @@ impl Request {
     }
 }
 
-fn here(loader: &impl Loader) -> Result<Here, CallError> {
+fn here(loader: &impl Loader) -> Result<Here, BridgeError> {
     Ok(Here {
         server: auth::current_server(loader)?.unwrap_or_default(),
         map: bridge::player::get_map(loader)?.unwrap_or_default(),
@@ -153,7 +153,7 @@ pub(super) async fn serve(
     rooms: Rooms,
     roster: &Viewer,
     request: Request,
-) -> Reply {
+) -> CallResult {
     use bridge::player;
     Ok(match request {
         Request::Ready => json!(domain::ready(loader)?),
@@ -268,7 +268,7 @@ mod tests {
     use crate::domain::testing::{FakeLoader, readiness};
     use crate::roster::{Place, Roster};
 
-    async fn ask(loader: &FakeLoader, request: Request) -> Reply {
+    async fn ask(loader: &FakeLoader, request: Request) -> CallResult {
         let events = Events::default();
         serve(
             loader,
@@ -280,7 +280,7 @@ mod tests {
         .await
     }
 
-    async fn wait_for_exit(loader: &FakeLoader, events: &Events) -> Reply {
+    async fn wait_for_exit(loader: &FakeLoader, events: &Events) -> CallResult {
         serve(
             loader,
             |wants| events.subscribe(wants),
@@ -518,7 +518,7 @@ mod tests {
                 "player.getHp" => Value::Number(if lying.get() { 0.0 } else { 100.0 }),
                 "player.getState" => Value::Number(1.0),
                 "player.goToPlayer" => {
-                    return Err(CallError::Threw {
+                    return Err(BridgeError::Threw {
                         callback: "player.goToPlayer",
                         message: "sent /goto".into(),
                     });
@@ -987,7 +987,7 @@ mod tests {
         (loader, state, events)
     }
 
-    async fn dress(loader: &FakeLoader, events: &Events) -> Reply {
+    async fn dress(loader: &FakeLoader, events: &Events) -> CallResult {
         serve(
             loader,
             |wants| events.subscribe(wants),

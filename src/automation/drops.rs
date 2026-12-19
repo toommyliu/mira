@@ -3,7 +3,7 @@ use tokio::sync::watch;
 
 use super::{quests, unregister_items};
 use crate::{
-    bridge::{CallError, Event, Loader, Packets, Subscription},
+    bridge::{BridgeError, Event, Loader, Packets, Subscription},
     domain::{
         self,
         drops::{self, DropItemPacket, DroppedItem},
@@ -174,7 +174,7 @@ async fn settle(
     release: &impl Fn(&[i32]),
     report: &impl Fn(&[String]),
     quest_items: &mut Vec<String>,
-) -> Result<(), CallError> {
+) -> Result<(), BridgeError> {
     let state = live.borrow().clone();
     let quests = live_quests.borrow().clone();
     let config = state.config;
@@ -262,7 +262,7 @@ pub(crate) async fn newly_taken(
     drops: &State,
     before: &quests::State,
     after: &quests::State,
-) -> Result<Vec<Waiting>, CallError> {
+) -> Result<Vec<Waiting>, BridgeError> {
     if !drops.config.enabled || !domain::has_avatar(loader)? {
         return Ok(Vec::new());
     }

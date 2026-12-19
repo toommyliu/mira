@@ -14,6 +14,10 @@ const TEMPORARY_PREFIX: &str = ".mira-";
 const TEMPORARY_SUFFIX: &str = ".tmp";
 const RANDOM_CHARS: usize = 12;
 
+pub(crate) fn canonical(path: &Path) -> PathBuf {
+    fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
+}
+
 pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T>> {
     match fs::read(path) {
         Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),

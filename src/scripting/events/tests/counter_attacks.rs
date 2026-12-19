@@ -189,12 +189,12 @@ async fn a_counter_survives_the_gap_between_start_and_stop_waits() {
         .settings
         .send_modify(|settings| settings.anti_counter = true);
     fight.tab.turn();
-    assert!(fight.attacks.countering(2.0));
+    assert!(fight.attacks.countering(MonMapId(2)));
     fight
         .settings
         .send_modify(|settings| settings.anti_counter = false);
     fight.tab.turn();
-    assert!(!fight.attacks.countering(2.0));
+    assert!(!fight.attacks.countering(MonMapId(2)));
     fight.listen(2, "counterAttackStop");
     fight.publish(json!({ "cmd": "ct", "a": [
         { "cmd": "aura-", "tInf": "m:2", "aura": { "nam": "Counter Attack" } }
