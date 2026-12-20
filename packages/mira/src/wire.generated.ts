@@ -1,16 +1,6 @@
-import type {
-  Condition,
-  EnhancementSlot,
-  FactionQuery,
-  InventoryPool,
-  ItemQuery,
-  Json,
-  MonsterQuery,
-  Rooms,
-  ShopItemQuery,
-  Skill,
-} from "./mira.ts";
+import type { Amount, Bound, Json, Skill } from "./mira.ts";
 
+type MonsterQuery = string | { monMapId: number };
 type Target = {
   target: MonsterQuery;
   players: ReadonlyArray<number>;
@@ -19,12 +9,22 @@ type Target = {
 };
 type Answered = { lease: number; cast: boolean };
 type RenderingMode = "full" | "interface-only" | "minimal";
+type Rooms = { kind: "public" } | { kind: "private"; room?: number | null | undefined };
 type Action = "restart" | "relogin";
 type RulePatch = { action?: Action | null | undefined; minutes?: number | null | undefined };
 type Registered = { questId: number; rewardItemId?: number | null | undefined };
+type ItemQuery = string | { itemId: number };
+type FactionQuery = string | { factionId: number };
 type Boost = "gold" | "xp" | "rep" | "classPoints";
 type OnCooldown = "skip" | "wait";
 type Trigger = { includes: string; skill: Skill };
+type Who = "me" | "anyAlly";
+type Holder = "me" | "target";
+type Measure = "stacks" | "value";
+type Condition =
+  | ({ type: "hp"; of: Who } & Bound<Amount>)
+  | ({ type: "mp" } & Bound<Amount>)
+  | ({ type: "aura"; on: Holder; name: string; measure?: Measure | undefined } & Bound<number>);
 type PriorityStep = {
   skill: Skill;
   when?: ReadonlyArray<Condition> | undefined;
@@ -42,6 +42,9 @@ type Profile = {
   priority?: ReadonlyArray<PriorityStep> | undefined;
   steps: ReadonlyArray<Step>;
 };
+type Pool = "bag" | "misc";
+type Slot = "weapon" | "class" | "helm" | "cape";
+type ShopItemQuery = { shopItemId: number } | ItemQuery;
 type Sender = "client" | "server";
 type GameEventKind =
   | "monsterDeath"
@@ -62,10 +65,8 @@ type GameEventKind =
   | "message"
   | "itemAdded"
   | "questCompleted";
-type Filter = {
-  type: GameEventKind;
-  fields: ReadonlyArray<readonly [string, string | boolean | { number: string } | null]>;
-};
+type Field = string | boolean | { number: string } | null;
+type Filter = { type: GameEventKind; fields: ReadonlyArray<readonly [string, Field]> };
 type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
 
 export type WireArgs = {
@@ -299,15 +300,15 @@ export type WireArgs = {
     | [op: "contains", args: { query: ItemQuery; quantity?: number | null | undefined }]
     | [op: "equipped", args: { query: ItemQuery }]
     | [op: "slots"]
-    | [op: "usedSlots", args?: { pool?: InventoryPool | null | undefined }]
-    | [op: "availableSlots", args?: { pool?: InventoryPool | null | undefined }]
+    | [op: "usedSlots", args?: { pool?: Pool | null | undefined }]
+    | [op: "availableSlots", args?: { pool?: Pool | null | undefined }]
     | [op: "equip", args: { query: ItemQuery; wear?: boolean | null | undefined }]
     | [
         op: "equipByEnhancement",
         args: {
           enhancement: string;
           special?: string | null | undefined;
-          slot?: EnhancementSlot | null | undefined;
+          slot?: Slot | null | undefined;
           wear?: boolean | null | undefined;
         },
       ]
@@ -406,7 +407,7 @@ export type WireArgs = {
         },
       ]
     | [op: "sendToServer", args: { packet: string }]
-    | [op: "sendToClient", args: { data: Readonly<Record<string, unknown>> }];
+    | [op: "sendToClient", args: { data: Readonly<Record<string, Json>> }];
   events: [op: "subscribe", args: { id: number; filter: Filter }];
   feeds: [op: "next", args: { id: number }] | [op: "close", args: { id: number }];
   flash:

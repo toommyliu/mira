@@ -3,188 +3,80 @@ import { parseArgs } from "node:util";
 
 import { format } from "oxfmt";
 
+import { RustModule, split, tokens } from "./rust-wire.ts";
+
 const output = new URL("../packages/mira/src/wire.generated.ts", import.meta.url);
 const rust = (module: string) =>
   readFileSync(new URL(`../src/scripting/${module}.rs`, import.meta.url), "utf8");
 
-function tokens(source: string): string[] {
-  const result: string[] = [];
-  const lex =
-    /\/\/[^\n]*|\/\*|[bc]?r(#*)"|[bc]?"(?:\\[\s\S]|[^"\\])*"|b?'(?:\\(?:x\w\w|u\{[\da-f_]+\}|.)|[^'\\\n])'|(?:r#)?\w+|::|\S/gu;
-  for (let match; (match = lex.exec(source));) {
-    const token = match[0];
-    if (token.startsWith("//")) continue;
-    if (token === "/*") {
-      const comment = /\/\*|\*\//g;
-      comment.lastIndex = lex.lastIndex;
-      let depth = 1;
-      while (depth) {
-        const delimiter = comment.exec(source);
-        if (!delimiter) throw new Error("Unterminated Rust comment");
-        depth += delimiter[0] === "/*" ? 1 : -1;
-      }
-      lex.lastIndex = comment.lastIndex;
-    } else if (match[1] !== undefined) {
-      const end = '"' + match[1];
-      const index = source.indexOf(end, lex.lastIndex);
-      if (index === -1) throw new Error("Unterminated Rust string");
-      result.push('"' + source.slice(lex.lastIndex, index) + '"');
-      lex.lastIndex = index + end.length;
-    } else {
-      result.push(token.replace(/^r#/, ""));
-    }
-  }
-  return result;
-}
-
-function split(input: string[], context: string): string[] {
-  const members: string[] = [];
-  const stack: string[] = [];
-  const closing = new Map([
-    ["(", ")"],
-    ["{", "}"],
-    ["[", "]"],
-    ["<", ">"],
-  ]);
-  let from = 0;
-  for (const [i, token] of input.entries()) {
-    const end = closing.get(token);
-    if (end) stack.push(end);
-    else if (/^[)\]}>]$/.test(token)) {
-      if (stack.pop() !== token) throw new Error(`Unmatched ${token} in ${context}`);
-    } else if (!stack.length && token === ",") {
-      if (from === i) throw new Error(`Empty member in ${context}`);
-      members.push(input.slice(from, i).join(""));
-      from = i + 1;
-    }
-  }
-  if (stack.length) throw new Error(`Unterminated member in ${context}`);
-  if (from < input.length) members.push(input.slice(from).join(""));
-  if (!members.length) throw new Error(`Empty ${context}`);
-  return members;
-}
-
-function declaration(source: string, name: string) {
-  const input = tokens(source);
-  let start = -1;
-  let depth = 0;
-  for (const [i, token] of input.entries()) {
-    if (token === "{") depth++;
-    else if (token === "}") depth--;
-    else if (!depth && ["enum", "struct", "type"].includes(token) && input[i + 1] === name) {
-      if (start !== -1) throw new Error(`Multiple top-level declarations named ${name}`);
-      start = i;
-    }
-  }
-  if (start === -1) throw new Error(`Missing top-level declaration ${name}`);
-  const previous = Math.max(input.lastIndexOf(";", start), input.lastIndexOf("}", start));
-  const header = input
-    .slice(previous + 1, start)
-    .join("")
-    .replace(/#\[derive\([\w,:]*\)\]/g, "")
-    .replace(/pub(?:\((?:crate|super)\))?$/, "");
-  const kind = input[start];
-  if (kind === "type") {
-    const end = input.indexOf(";", start);
-    const alias = input
-      .slice(start + 2, end)
-      .join("")
-      .match(/^=(\w+)<(\w+)>$/);
-    if (header || end < 0 || !alias?.[1] || !alias[2]) throw new Error(`Unsupported alias ${name}`);
-    return { kind, base: alias[1], argument: alias[2] } as const;
-  }
-  const generic = input.slice(start + 2, start + 5).join("") === "<P>";
-  const open = start + (generic ? 5 : 2);
-  const serde = header.match(/^#\[serde\(([^)]*)\)\]$/)?.[1];
-  if (input[open] !== "{" || (header && !serde))
-    throw new Error(`Unsupported declaration for ${name}: ${header}`);
-  depth = 1;
-  for (let i = open + 1; i < input.length; i++) {
-    if (input[i] === "{") depth++;
-    if (input[i] === "}" && --depth === 0) {
-      return {
-        kind,
-        generic,
-        rules: serde ? split(tokens(serde), name) : [],
-        members: split(input.slice(open + 1, i), name),
-      };
-    }
-  }
-  throw new Error(`Unterminated ${name}`);
-}
-
-function members(
-  source: string,
-  kind: "enum" | "struct",
-  name: string,
-  expected: readonly string[],
-  argument?: string,
-): string[] {
-  const item = declaration(source, name);
-  if ("base" in item) {
-    if (kind !== "enum" || argument) throw new Error(`Unsupported alias ${name}`);
-    return members(source, kind, item.base, expected, item.argument);
-  }
-  if (
-    item.kind !== kind ||
-    item.generic !== (argument !== undefined) ||
-    item.rules.toSorted().join() !== expected.toSorted().join()
-  ) {
-    throw new Error(
-      `Missing or unsupported serde declaration for ${name}: ${item.rules.join(", ")}`,
-    );
-  }
-  return argument
-    ? item.members.map((field) => field.replace(/(?<=[:<])P(?=[>,}]|$)/g, argument))
-    : item.members;
-}
-
-export const serdeVariants = (source: string, name: string, expected: readonly string[]) =>
-  members(source, "enum", name, expected);
-
 const camelCase = (variant: string) => variant.charAt(0).toLowerCase() + variant.slice(1);
 const structRules = ['rename_all="camelCase"', "deny_unknown_fields"];
 const requestRules = [...structRules, 'tag="op"', 'rename_all_fields="camelCase"'];
+const visibility = /^(?:pub |pub\((?:crate|super)\))/;
 
-const sdkTypes = new Map([
-  ["ItemQuery", "ItemQuery"],
-  ["Pool", "InventoryPool"],
-  ["Slot", "EnhancementSlot"],
-  ["MonsterQuery", "MonsterQuery"],
-  ["FactionQuery", "FactionQuery"],
-  ["ShopItemQuery", "ShopItemQuery"],
-  ["Rooms", "Rooms"],
-  ["Skill", "Skill"],
-  ["Condition", "Condition"],
-  ["Value", "Json"],
-  ["Json", "Json"],
-  ["serde_json::Value", "Json"],
+const structs = new Map<string, readonly string[]>([
+  ["scripting::automation::RulePatch", structRules],
+  ["automation::quests::Registered", structRules],
+  ["scripting::events::Filter", []],
+  ["scripting::loop_taunt::Target", structRules],
+  ["scripting::loop_taunt::Answered", ["deny_unknown_fields"]],
+  ["domain::profiles::Profile", structRules],
+  ["domain::profiles::PriorityStep", structRules],
+  ["domain::profiles::Step", structRules],
+  ["domain::profiles::Trigger", structRules],
 ]);
 
-const structs = new Map<string, readonly [string, readonly string[]]>([
-  ["RulePatch", ["automation", structRules]],
-  ["Registered", ["../automation/quests", structRules]],
-  ["Filter", ["events", []]],
-  ["loop_taunt::Target", ["loop_taunt", structRules]],
-  ["Answered", ["loop_taunt", ["deny_unknown_fields"]]],
-  ["Profile", ["../domain/profiles", structRules]],
-  ["PriorityStep", ["../domain/profiles", structRules]],
-  ["Step", ["../domain/profiles", structRules]],
-  ["Trigger", ["../domain/profiles", structRules]],
+const newtypes = new Map<string, readonly [string, ...string[]]>([
+  ["scripting::feeds::FeedId", ["u64", "transparent"]],
+  ["army::loop_taunt::Lease", ["u64", "transparent"]],
+  ["domain::world::MonMapId", ["i32", "transparent"]],
+  ["domain::profiles::Count", ["f64", 'try_from="f64"']],
+  ["domain::profiles::Text", ["String", 'try_from="String"', 'into="String"']],
+  ["domain::combat::Skill", ["u8", 'try_from="u8"', 'into="u8"']],
+  ["domain::rooms::PrivateRoom", ["u32", 'try_from="u32"', 'into="u32"']],
 ]);
 
-const enums = new Map<
-  string,
-  readonly [string, "lowercase" | "UPPERCASE" | "camelCase" | "kebab-case"]
->([
-  ["Sender", ["../bridge/packets", "lowercase"]],
-  ["Method", ["http", "UPPERCASE"]],
-  ["RenderingMode", ["../automation/game_settings", "kebab-case"]],
-  ["Boost", ["../domain/player", "camelCase"]],
-  ["Action", ["../automation/watchdog", "camelCase"]],
-  ["GameEventKind", ["../domain/events", "camelCase"]],
-  ["OnCooldown", ["../domain/profiles", "camelCase"]],
+type Casing = "lowercase" | "UPPERCASE" | "camelCase" | "kebab-case";
+const enums = new Map<string, Casing>([
+  ["bridge::packets::Sender", "lowercase"],
+  ["scripting::http::Method", "UPPERCASE"],
+  ["automation::game_settings::RenderingMode", "kebab-case"],
+  ["domain::player::Boost", "camelCase"],
+  ["automation::watchdog::Action", "camelCase"],
+  ["domain::events::GameEventKind", "camelCase"],
+  ["domain::profiles::OnCooldown", "camelCase"],
+  ["domain::profiles::Who", "camelCase"],
+  ["domain::profiles::Holder", "camelCase"],
+  ["domain::profiles::Measure", "camelCase"],
+  ["domain::inventory::Pool", "lowercase"],
+  ["domain::enhancements::Slot", "lowercase"],
 ]);
+
+function rename(value: string, casing: Casing) {
+  switch (casing) {
+    case "UPPERCASE":
+      return value.toUpperCase();
+    case "lowercase":
+      return value.toLowerCase();
+    case "camelCase":
+      return camelCase(value);
+    case "kebab-case":
+      return value.replace(/(?!^)[A-Z]/g, "-$&").toLowerCase();
+  }
+}
+
+function checkEnum(
+  module: RustModule,
+  name: string,
+  rules: string[],
+  variants: string[],
+  argument?: string,
+) {
+  const actual = module.members("enum", name, rules, argument);
+  if (actual.length !== variants.length || actual.some((v, i) => v !== variants[i])) {
+    throw new Error(`Unsupported ${module.path}::${name} variants: ${actual.join(", ")}`);
+  }
+}
 
 type Field = { key: string; type: string; optional: boolean };
 
@@ -198,23 +90,40 @@ function objectType(fields: Field[], context: string) {
   return `{ ${parts.join("; ")} }`;
 }
 
-function fieldType(type: string, rule: string | undefined, context: string): string {
+function fieldType(
+  module: RustModule,
+  type: string,
+  rule: string | undefined,
+  context: string,
+): string {
   switch (rule) {
     case undefined:
     case "default":
     case "skip_serializing":
       return type;
     case 'default,deserialize_with="present"':
-      if (type.startsWith("Option<Option<")) return type.slice(7, -1);
+    case 'default,deserialize_with="rounded"': {
+      const method = rule.includes("present") ? "present" : "rounded";
+      if (
+        (module.path === "automation::config" ||
+          module.resolve(method) === `automation::config::${method}`) &&
+        (method === "present" ? type.startsWith("Option<Option<") : type === "Option<u32>")
+      )
+        return type;
       break;
-    case 'default,deserialize_with="rounded"':
-      if (type === "Option<u32>") return type;
-      break;
+    }
     case 'deserialize_with="decimal"':
-      if (type === "f64") return "String";
+      if (module.path === "scripting::events" && type === "f64") return "String";
       break;
     case 'default,with="millis",skip_serializing_if="Duration::is_zero"':
-      if (type === "Duration") return "u64";
+      if (module.path === "domain::profiles" && module.resolve(type) === "std::time::Duration")
+        return "u64";
+      break;
+    case 'deserialize_with="MonMapId::deserialize_query",serialize_with="MonMapId::serialize_number"':
+      if (module.resolve(type) === "domain::world::MonMapId") return type;
+      break;
+    case 'default,skip_serializing_if="Measure::is_stacks"':
+      if (module.resolve(type) === "domain::profiles::Measure") return type;
       break;
     case 'default,skip_serializing_if="Vec::is_empty"':
       if (type.startsWith("Vec<")) return type;
@@ -229,205 +138,304 @@ function fieldType(type: string, rule: string | undefined, context: string): str
 class WireTypes {
   readonly imports = new Set<string>();
   readonly definitions = new Map<string, string>();
+  readonly modules = new Map<string, RustModule>();
   readonly read: typeof rust;
 
   constructor(read = rust) {
     this.read = read;
   }
 
-  resolve(type: string, context: string): string {
-    const sdk = sdkTypes.get(type);
-    if (sdk) {
-      this.imports.add(sdk);
-      return sdk;
-    }
-    if (type === "String" || type === "Text") return "string";
-    if (type === "bool") return "boolean";
-    if (/^(?:[iu](?:8|16|32|64|size)|f32|f64|FeedId|Lease|NonZeroU32|quests::TurnIns)$/.test(type))
-      return "number";
-    if (type === "serde_json::Map<String,Value>") return "Readonly<Record<string, unknown>>";
-    if (type === "ProfileChoice") return `string | ${this.resolve("Profile", context)}`;
-    const container = type.match(/^(Option|Vec|HashMap|BTreeMap|serde_json::Map)<(.+)>$/);
-    if (container?.[2]) {
-      const args = split(tokens(container[2]), context);
-      if (args.length === 1 && args[0]) {
-        if (container[1] === "Option") {
-          const inner = this.resolve(args[0], context);
-          return args[0].startsWith("Option<") ? inner : `${inner} | null`;
-        }
-        if (container[1] === "Vec") return `ReadonlyArray<${this.resolve(args[0], context)}>`;
-      } else if (
-        args.length === 2 &&
-        args[0] === "String" &&
-        args[1] &&
-        container[1]?.endsWith("Map")
-      ) {
-        return `Readonly<Record<string, ${this.resolve(args[1], context)}>>`;
-      }
-    }
+  module(path: string): RustModule {
+    const cached = this.modules.get(path);
+    if (cached) return cached;
+    const file = path.startsWith("scripting::")
+      ? path.slice("scripting::".length)
+      : "../" + path.replaceAll("::", "/");
+    const module = new RustModule(path, this.read(path === "army" ? "../army/mod" : file));
+    this.modules.set(path, module);
+    return module;
+  }
+
+  resolve(module: RustModule, type: string, context: string): string {
     if (type.startsWith("(") && type.endsWith(")")) {
       const tuple = split(tokens(type.slice(1, -1)), context);
       if (tuple.length >= 2)
-        return `readonly [${tuple.map((t) => this.resolve(t, context)).join(", ")}]`;
+        return `readonly [${tuple.map((t) => this.resolve(module, t, context)).join(", ")}]`;
     }
-    if (type === "Field" || type === "loop_taunt::Trigger") return this.union(type);
-    const name = type.replace(/^loop_taunt::/, "");
-    if ((enums.has(type) || structs.has(type)) && this.definitions.has(name)) return name;
-    const variants = enums.get(type);
-    if (variants) {
-      const [path, casing] = variants;
-      const values = serdeVariants(this.read(path), type, [`rename_all="${casing}"`]).map(
-        (variant) => {
+    const container = type.match(/^([\w:]+)<(.+)>$/);
+    if (container?.[1] && container[2]) {
+      const kind = module.resolve(container[1], context);
+      const args = split(tokens(container[2]), context);
+      if (args.length === 1 && args[0]) {
+        if (kind === "Option") {
+          const inner = this.resolve(module, args[0], context);
+          return args[0].startsWith("Option<") ? inner : `${inner} | null`;
+        }
+        if (kind === "Vec") return `ReadonlyArray<${this.resolve(module, args[0], context)}>`;
+      }
+      if (
+        ["std::collections::HashMap", "std::collections::BTreeMap", "serde_json::Map"].includes(
+          kind,
+        ) &&
+        args.length === 2 &&
+        args[0] &&
+        module.resolve(args[0]) === "String" &&
+        args[1]
+      ) {
+        return `Readonly<Record<string, ${this.resolve(module, args[1], context)}>>`;
+      }
+      throw new Error(`Unsupported container ${type} in ${context}`);
+    }
+    const path = module.resolve(type, context);
+    if (path === "String") return "string";
+    if (path === "bool") return "boolean";
+    if (/^(?:[iu](?:8|16|32|64|size)|f32|f64|std::num::NonZeroU32)$/.test(path)) return "number";
+    if (path === "serde_json::Value") {
+      this.imports.add("Json");
+      return "Json";
+    }
+    if (path === "army::Lease") {
+      const origin = this.module("army").resolve("Lease");
+      if (origin !== "army::loop_taunt::Lease")
+        throw new Error(`Unexpected army::Lease re-export: ${origin}`);
+      return this.named(origin, context);
+    }
+    return this.named(path, context);
+  }
+
+  named(path: string, context: string): string {
+    const name = path.slice(path.lastIndexOf("::") + 2);
+    if (this.definitions.has(path)) return name;
+    const owner = path.slice(0, path.lastIndexOf("::"));
+    const wrapped = newtypes.get(path);
+    if (wrapped) {
+      const [inner, ...rules] = wrapped;
+      const module = this.module(owner);
+      const members = module.members("newtype", name, rules);
+      if (
+        members.length !== 1 ||
+        members[0]?.replace(visibility, "") !== inner ||
+        module.resolve(inner) !== inner
+      )
+        throw new Error(`Unsupported ${path} newtype: ${members.join(", ")}`);
+      if (path === "domain::combat::Skill") {
+        this.imports.add("Skill");
+        return "Skill";
+      }
+      return this.resolve(module, inner, context);
+    }
+    if (path === "domain::quests::TurnIns") {
+      checkEnum(this.module(owner), name, ['from="i32"'], ["Exact(i32)", "#[default]Maximum"]);
+      return "number";
+    }
+    if (path === "domain::profiles::Amount") {
+      checkEnum(this.module(owner), name, [], ["Points(u32)", "Percent(u8)"]);
+      this.imports.add("Amount");
+      return "Amount";
+    }
+    if (path === "domain::profiles::ProfileChoice") {
+      const module = this.module(owner);
+      checkEnum(module, name, [], ["Named(String)", "Inline(Profile)"]);
+      return `${this.resolve(module, "String", context)} | ${this.resolve(module, "Profile", context)}`;
+    }
+    const casing = enums.get(path);
+    const rules = structs.get(path);
+    let definition: string;
+    if (casing) {
+      const values = this.module(owner)
+        .members("enum", name, [`rename_all="${casing}"`])
+        .map((variant) => {
           const value = variant.replace(/^#\[default\]/, "");
-          if (!/^[A-Z]\w*$/.test(value)) throw new Error(`Unsupported ${type}::${variant}`);
-          switch (casing) {
-            case "UPPERCASE":
-              return value.toUpperCase();
-            case "lowercase":
-              return value.toLowerCase();
-            case "camelCase":
-              return camelCase(value);
-            case "kebab-case":
-              return value.replace(/(?!^)[A-Z]/g, "-$&").toLowerCase();
-          }
-        },
-      );
-      this.definitions.set(type, values.map((v) => JSON.stringify(v)).join(" | "));
-      return name;
-    }
-    const struct = structs.get(type);
-    if (struct) {
-      const [path, rules] = struct;
-      const fields = members(this.read(path), "struct", name, rules);
-      this.definitions.set(
+          if (!/^[A-Z]\w*$/.test(value)) throw new Error(`Unsupported ${name}::${variant}`);
+          return JSON.stringify(rename(value, casing));
+        });
+      definition = values.join(" | ");
+    } else if (rules) {
+      const module = this.module(owner);
+      const fields = module.members("struct", name, rules);
+      definition = objectType(
+        this.fields(module, fields, name, rules.includes('rename_all="camelCase"')),
         name,
-        objectType(this.fields(fields, name, rules.includes('rename_all="camelCase"')), name),
       );
-      return name;
+    } else {
+      switch (path) {
+        case "scripting::loop_taunt::Trigger":
+          return this.union(this.module(owner), name, ['tag="type"', ...structRules], "type");
+        case "scripting::events::Field":
+        case "domain::inventory::ItemQuery":
+        case "domain::player::FactionQuery":
+        case "domain::shops::ShopItemQuery":
+          definition = this.union(this.module(owner), name, ["untagged"]);
+          break;
+        case "domain::world::MonsterQuery":
+          definition = this.union(this.module(owner), name, [
+            "untagged",
+            'rename_all_fields="camelCase"',
+          ]);
+          break;
+        case "domain::rooms::Rooms":
+          definition = this.union(
+            this.module(owner),
+            name,
+            ['tag="kind"', 'rename_all="kebab-case"'],
+            "kind",
+          );
+          break;
+        case "domain::profiles::Condition":
+          definition = this.union(
+            this.module(owner),
+            name,
+            ['tag="type"', 'rename_all="camelCase"', 'rename_all_fields="camelCase"'],
+            "type",
+          );
+          break;
+        default:
+          throw new Error(`Unsupported type ${path} in ${context}`);
+      }
     }
-    throw new Error(`Unsupported type ${type} in ${context}`);
+    this.definitions.set(path, definition);
+    return name;
   }
 
-  union(type: "Field" | "loop_taunt::Trigger"): string {
-    const tagged = type === "loop_taunt::Trigger";
-    const variants = tagged
-      ? serdeVariants(this.read("loop_taunt"), "Trigger", ['tag="type"', ...structRules])
-      : serdeVariants(this.read("events"), "Field", ["untagged"]);
-    return variants
-      .map((variant) => {
-        if (!tagged && variant === "Null") return "null";
-        const scalar = variant.match(/^[A-Z]\w*\((\w+)\)$/)?.[1];
-        if (!tagged && scalar) return this.resolve(scalar, type);
-        const parts = variant.match(/^([A-Z]\w*)(?:\{(.+)\})?$/);
-        if (!parts?.[1] || (!tagged && !parts[2]))
-          throw new Error(`Unsupported ${type}::${variant}`);
-        const fields = parts[2] ? this.fields(split(tokens(parts[2]), type), type, false) : [];
-        if (tagged)
-          fields.unshift({
-            key: "type",
-            type: JSON.stringify(camelCase(parts[1])),
-            optional: false,
-          });
-        return objectType(fields, type);
-      })
-      .join(" | ");
-  }
-
-  fields(input: string[], context: string, camel = true): Field[] {
-    return input.map((field) => {
-      const match = field.match(
-        /^(?:#\[serde\(([^)]*)\)\])?(?:pub\((?:crate|super)\))?([a-z][a-z0-9]*(?:_[a-z0-9]+)*):(.+)$/,
+  union(module: RustModule, name: string, rules: string[], tag?: "type" | "kind"): string {
+    const values = module.members("enum", name, rules).map((variant) => {
+      if (!tag && variant === "Null") return "null";
+      const scalar = variant.match(/^[A-Z]\w*\((\w+)\)$/)?.[1];
+      if (!tag && scalar) return this.resolve(module, scalar, name);
+      const parts = variant.match(/^([A-Z]\w*)(?:\{(.+)\})?$/);
+      if (!parts?.[1] || (!tag && !parts[2])) throw new Error(`Unsupported ${name}::${variant}`);
+      const fields = parts[2] ? split(tokens(parts[2]), name) : [];
+      let bound = "";
+      if (name === "Condition") {
+        const inner = fields.at(-1)?.match(/^#\[serde\(flatten\)\]bound:Bound<(\w+)>$/)?.[1];
+        if (!inner) throw new Error(`Unsupported bound in ${name}::${variant}`);
+        fields.pop();
+        checkEnum(module, "Bound", ['rename_all="camelCase"'], ["AtMost(T)", "AtLeast(T)"], "T");
+        this.imports.add("Bound");
+        bound = ` & Bound<${this.resolve(module, inner, name)}>`;
+      }
+      const output = this.fields(
+        module,
+        fields,
+        name,
+        rules.includes('rename_all_fields="camelCase"'),
       );
-      if (!match?.[2] || !match[3]) throw new Error(`Unsupported field in ${context}: ${field}`);
-      const [, rules, raw, type] = match;
+      if (tag)
+        output.unshift({
+          key: tag,
+          type: JSON.stringify(rename(parts[1], tag === "kind" ? "kebab-case" : "camelCase")),
+          optional: false,
+        });
+      return objectType(output, name) + bound;
+    });
+    return [...new Set(values)].join(" | ");
+  }
+
+  fields(module: RustModule, input: string[], context: string, camel = true): Field[] {
+    return input.map((field) => {
+      const attribute = field.match(/^#\[serde\(([^)]*)\)\]/);
+      const rules = attribute?.[1];
+      const raw = field.slice(attribute?.[0].length ?? 0).replace(visibility, "");
+      const match = raw.match(/^([a-z][a-z0-9]*(?:_[a-z0-9]+)*):(.+)$/);
+      if (!match?.[1] || !match[2]) throw new Error(`Unsupported field in ${context}: ${field}`);
+      const [, keyName, type] = match;
       const rename = rules?.match(/^rename="([A-Za-z_]\w*)"$/)?.[1];
       const key =
-        rename ?? (camel ? raw.replace(/_(\w)/g, (_, c: string) => c.toUpperCase()) : raw);
+        rename ?? (camel ? keyName.replace(/_(\w)/g, (_, c: string) => c.toUpperCase()) : keyName);
       const optional = type.startsWith("Option<") || rules?.startsWith("default") === true;
-      const value = fieldType(type, rename ? undefined : rules, `${context}.${key}`);
-      return {
-        key,
-        optional,
-        type: this.resolve(
-          context === "Target" && value === "Trigger" ? "loop_taunt::Trigger" : value,
-          `${context}.${key}`,
-        ),
-      };
+      const value = fieldType(module, type, rename ? undefined : rules, `${context}.${key}`);
+      return { key, optional, type: this.resolve(module, value, `${context}.${key}`) };
+    });
+  }
+
+  change(module: RustModule, patch: string): Field[] {
+    const path = module.resolve(patch);
+    if (
+      module.resolve("Change") !== "scripting::automation::Change" ||
+      !/^automation::config::\w+Patch$/.test(path)
+    )
+      throw new Error(`Unsupported Change<${path}> in ${module.path}`);
+    const wrapper = this.module("scripting::automation");
+    const fields = wrapper.members("struct", "Change", ["deny_unknown_fields"], patch);
+    const config = this.module("automation::config");
+    const name = path.slice(path.lastIndexOf("::") + 2);
+    const flattened = fields.filter((field) => field.startsWith("#[serde(flatten)]"));
+    if (
+      flattened.length !== 1 ||
+      flattened[0]?.slice("#[serde(flatten)]".length).replace(visibility, "") !== `patch:${patch}`
+    )
+      throw new Error(`Unsupported Change flatten fields: ${fields.join(", ")}`);
+    return fields.flatMap((field) =>
+      field === flattened[0]
+        ? this.fields(config, config.members("struct", name, structRules), name)
+        : this.fields(wrapper, [field], "Change", false),
+    );
+  }
+
+  requests(module: RustModule, name: string): string[] {
+    const operations = new Set<string>();
+    return module.members("enum", name, requestRules).map((variant) => {
+      const match = variant.match(/^([A-Z]\w*)(?:\{(.+)\}|\(Box<(\w+)>\)|\(Change<(\w+)>\))?$/);
+      if (!match?.[1]) throw new Error(`Unsupported variant ${name}::${variant}`);
+      const operation = camelCase(match[1]);
+      const context = `${module.path}::${name}::${match[1]}`;
+      if (operations.has(operation)) throw new Error(`Duplicate operation ${context}`);
+      operations.add(operation);
+      const op = `op: "${operation}"`;
+      let fields: Field[];
+      if (match[2]) fields = this.fields(module, split(tokens(match[2]), context), context);
+      else if (match[3]) {
+        if (module.resolve("Box") !== "Box") throw new Error(`Unsupported Box in ${context}`);
+        fields = this.fields(module, module.members("struct", match[3], structRules), context);
+      } else if (match[4]) fields = this.change(module, match[4]);
+      else return `[${op}]`;
+      for (const { key } of fields) {
+        if (key === "op" || key === "domain") throw new Error(`Reserved field ${context}.${key}`);
+      }
+      const optional = fields.every((field) => field.optional);
+      return `[${op}, args${optional ? "?" : ""}: ${objectType(fields, context)}]`;
     });
   }
 }
 
-function changeFields(patch: string, types: WireTypes): Field[] {
-  const fields = members(
-    types.read("automation"),
-    "struct",
-    "Change",
-    ["deny_unknown_fields"],
-    patch,
-  );
-  return fields.flatMap((field) => {
-    if (field === `#[serde(flatten)]pub(super)patch:${patch}`) {
-      return types.fields(
-        members(types.read("../automation/config"), "struct", patch, structRules),
-        patch,
-      );
-    }
-    return types.fields([field], "Change", false);
-  });
-}
-
-export function requestTuples(source: string, name: string, types = new WireTypes()): string[] {
-  const operations = new Set<string>();
-  return serdeVariants(source, name, requestRules).map((variant) => {
-    const match = variant.match(/^([A-Z]\w*)(?:\{(.+)\}|\(Box<(\w+)>\)|\(Change<(\w+)>\))?$/);
-    if (!match?.[1]) throw new Error(`Unsupported variant ${name}::${variant}`);
-    const operation = camelCase(match[1]);
-    const context = `${name}::${match[1]}`;
-    if (operations.has(operation)) throw new Error(`Duplicate operation ${context}`);
-    operations.add(operation);
-    const op = `op: "${operation}"`;
-    let fields: Field[];
-    if (match[2]) fields = types.fields(split(tokens(match[2]), context), context);
-    else if (match[3])
-      fields = types.fields(members(source, "struct", match[3], structRules), context);
-    else if (match[4]) fields = changeFields(match[4], types);
-    else return `[${op}]`;
-    for (const { key } of fields) {
-      if (key === "op" || key === "domain") throw new Error(`Reserved field ${context}.${key}`);
-    }
-    const optional = fields.every((field) => field.optional);
-    return `[${op}, args${optional ? "?" : ""}: ${objectType(fields, context)}]`;
-  });
+export function requestTuples(source: string, name: string): string[] {
+  return new WireTypes().requests(new RustModule(`scripting::${name}`, source), name);
 }
 
 export async function generateWire(read = rust): Promise<string> {
-  const calls = serdeVariants(read("calls"), "ScriptRequest", [
+  const types = new WireTypes(read);
+  const calls = types.module("scripting::calls");
+  const domains = new Map<string, string>();
+  for (const call of calls.members("enum", "ScriptRequest", [
     'tag="domain"',
     'rename_all="camelCase"',
-  ]);
-  const types = new WireTypes(read);
-  const domains = new Map<string, string>();
-  for (const call of calls) {
+  ])) {
     if (call === "#[serde(skip)]Skua(skua::Request)") continue;
     const path = call.match(/^([A-Z]\w*)\((\w+)::(\w+)\)$/);
     if (!path?.[1] || !path[2] || !path[3]) throw new Error(`Unsupported ScriptRequest::${call}`);
     const domain = camelCase(path[1]);
     if (domains.has(domain)) throw new Error(`Duplicate ScriptRequest::${domain}`);
-    const source = read(path[2]);
+    const origin = calls.resolve(path[2]);
+    if (!/^scripting::\w+$/.test(origin))
+      throw new Error(`Unsupported ScriptRequest module ${origin}`);
+    const module = types.module(origin);
     if (domain === "http") {
-      const fields = types.fields(members(source, "struct", path[3], structRules), domain);
+      const fields = types.fields(module, module.members("struct", path[3], structRules), domain);
       fields.unshift({ key: "domain", type: '"http"', optional: false });
       domains.set(domain, objectType(fields, domain));
     } else {
-      domains.set(domain, requestTuples(source, path[3], types).join(" | "));
+      domains.set(domain, types.requests(module, path[3]).join(" | "));
     }
   }
   const header = types.imports.size
     ? `import type { ${[...types.imports].sort().join(", ")} } from "./mira.ts";`
     : "";
+  const definitions = [...types.definitions].map(
+    ([path, type]) => `type ${path.slice(path.lastIndexOf("::") + 2)} = ${type};`,
+  );
   const source = `${header}
 
-${[...types.definitions].map(([name, type]) => `type ${name} = ${type};`).join("\n")}
+${definitions.join("\n")}
 
 export type WireArgs = {
 ${[...domains].map(([name, args]) => `${name}: ${args};`).join("\n")}

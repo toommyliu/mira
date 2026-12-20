@@ -34,7 +34,7 @@ export const callDomain =
     domain: D,
   ): (<A>(...request: WireArgs[D]) => Effect.Effect<A>) =>
   <A>(op: WireArgs[D][0], args?: WireArgs[D][1]) =>
-    call<A>({ domain, op, ...args });
+    call<A>({ ...args, domain, op });
 
 export const callHttp: <A>(request: WireArgs["http"]) => Effect.Effect<A> = call;
 

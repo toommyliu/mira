@@ -12,6 +12,7 @@ import {
   Flash,
   House,
   Inventory,
+  Packets,
   Quests,
   Script,
   Settings,
@@ -19,7 +20,8 @@ import {
 } from "../packages/mira/src/mira.ts";
 import { connect, deliver } from "../packages/mira/src/native.ts";
 import type { WireArgs } from "../packages/mira/src/wire.generated.ts";
-import { generateWire, requestTuples, serdeVariants } from "./gen-wire.ts";
+import { generateWire, requestTuples } from "./gen-wire.ts";
+import { RustModule } from "./rust-wire.ts";
 
 type Domain = Exclude<keyof WireArgs, "http">;
 
@@ -37,6 +39,7 @@ const request = (body: string) => `
 
 test("unit and struct variants keep their operation and argument names together", () => {
   const source = `
+    use crate::domain::inventory::ItemQuery;
     /* ${request("Ignored,")} */
     const TEXT: &str = r#"${request("Ignored,")}"#;
     ${request(`
@@ -69,7 +72,9 @@ test("only the module's own request enum defines its operations", () => {
 });
 
 test("renamed fields, defaults, nested options and collections preserve their JSON shapes", () => {
-  const source = request(`
+  const source =
+    `use std::collections::HashMap; use crate::automation::config::{rounded, present};` +
+    request(`
     Store {
       #[serde(rename = "type")] kind: String,
       #[serde(default)] temporary: bool,
@@ -92,7 +97,7 @@ test("boxed structs use the fields and serde rules of the payload", () => {
       pub(crate) skill_interval_ms: Option<u64>,
     }
   `;
-  const source = request("Farm(Box<Farm>)") + farm;
+  const source = "use crate::domain::world::MonsterQuery;" + request("Farm(Box<Farm>)") + farm;
   assert.deepEqual(requestTuples(source, "Request"), [
     '[op: "farm", args: { monster: MonsterQuery; skillIntervalMs?: number | null | undefined }]',
   ]);
@@ -121,6 +126,7 @@ test("unsupported serde rules, variants and field types never produce a partial 
 });
 
 const scriptRequest = (body: string) => `
+  use super::{new_domain, environment, skua};
   #[serde(tag = "domain", rename_all = "camelCase")]
   enum ScriptRequest { ${body} }
 `;
@@ -147,6 +153,8 @@ test("a registry alias flattens its own patch and derives enum values", async ()
     [
       "environment",
       `
+      use super::automation::Change;
+      use crate::automation::config::DropPatch;
       ${request("Configure(Change<P>)").replace("enum Request", "enum ItemRequest<P>")}
       pub(crate) type DropRequest = ItemRequest<DropPatch>;
     `,
@@ -166,6 +174,7 @@ test("a registry alias flattens its own patch and derives enum values", async ()
       `
       #[serde(rename_all="camelCase", deny_unknown_fields)]
       struct DropPatch { render_mode: Option<RenderingMode> }
+      use super::game_settings::RenderingMode;
     `,
     ],
     [
@@ -197,7 +206,8 @@ test("the checked-in wire types cover every deserializable Rust domain", async (
   );
   assert.equal(code, await generateWire(), "Run pnpm gen:wire");
   const calls = readFileSync(new URL("../src/scripting/calls.rs", import.meta.url), "utf8");
-  const domains = serdeVariants(calls, "ScriptRequest", ['tag="domain"', 'rename_all="camelCase"'])
+  const domains = new RustModule("scripting::calls", calls)
+    .members("enum", "ScriptRequest", ['tag="domain"', 'rename_all="camelCase"'])
     .filter((variant) => variant !== "#[serde(skip)]Skua(skua::Request)")
     .map((variant) => variant.split("(")[0]?.replace(/^./, (letter) => letter.toLowerCase()));
   const wire = code.slice(code.indexOf("export type WireArgs"));
@@ -207,40 +217,99 @@ test("the checked-in wire types cover every deserializable Rust domain", async (
   );
 });
 
-test("item queries, inventory pools and enhancement slots match the SDK aliases", () => {
-  const sdk = readFileSync(new URL("../packages/mira/src/mira.ts", import.meta.url), "utf8");
-  const inventory = readFileSync(new URL("../src/domain/inventory.rs", import.meta.url), "utf8");
-  const enhancements = readFileSync(
-    new URL("../src/domain/enhancements.rs", import.meta.url),
-    "utf8",
-  );
-
-  function members(name: string) {
-    const alias = sdk.match(new RegExp(`^export type ${name}\\s*=\\s*([^;]+);`, "m"))?.[1];
-    assert.ok(alias, `Missing SDK alias ${name}`);
-    return alias
-      .split("|")
-      .map((part) => part.trim())
-      .filter(Boolean)
-      .sort();
-  }
-
-  const queries = serdeVariants(inventory, "ItemQuery", ["untagged"]).map((variant) => {
-    if (/^\w+\(String\)$/.test(variant)) return "string";
-    const key = variant.match(/^\w+\{#\[serde\(rename="(\w+)"\)\]\w+:i32,?\}$/)?.[1];
-    assert.ok(key, `Unsupported ItemQuery variant ${variant}`);
-    return `{ readonly ${key}: number }`;
+function mutate(file: string, from: string, to: string) {
+  return generateWire((module) => {
+    const source = readFileSync(new URL(`../src/scripting/${module}.rs`, import.meta.url), "utf8");
+    if (module !== file) return source;
+    assert.ok(source.includes(from), `Missing ${from} in ${file}`);
+    return source.replace(from, to);
   });
-  assert.deepEqual(queries.sort(), members("ItemQuery"));
+}
 
-  for (const [source, name, alias] of [
-    [inventory, "Pool", "InventoryPool"],
-    [enhancements, "Slot", "EnhancementSlot"],
-  ] as const) {
-    const values = serdeVariants(source, name, ['rename_all="lowercase"']).map((variant) =>
-      JSON.stringify(variant.replace(/^#\[default\]/, "").toLowerCase()),
+test("Rust visibility never becomes part of a serialized key", () => {
+  for (const visibility of ["pub", "pub(crate)", "pub(super)", ""]) {
+    const source =
+      request("Send(Box<Payload>)") +
+      `
+      #[serde(rename_all = "camelCase", deny_unknown_fields)]
+      pub struct Payload { ${visibility} timeout_ms: u64, published: bool }
+    `;
+    assert.deepEqual(requestTuples(source, "Request"), [
+      '[op: "send", args: { timeoutMs: number; published: boolean }]',
+    ]);
+  }
+  for (const visibility of ["pub(self)", "pub(in crate::scripting)"]) {
+    assert.throws(
+      () => requestTuples(request(`Send { ${visibility} timeout_ms: u64 }`), "Request"),
+      /Unsupported field/,
     );
-    assert.deepEqual(values.sort(), members(alias));
+  }
+});
+
+test("field types resolve in their declaring module even inside containers", async () => {
+  for (const name of ["Slot", "Action"]) {
+    const source = `enum ${name} { Other } ${request(`Set { value: Option<Vec<${name}>> }`)}`;
+    assert.throws(
+      () => requestTuples(source, "Request"),
+      new RegExp(`Unsupported type .*::${name}`),
+    );
+  }
+  const aliased =
+    "use crate::domain::enhancements::Slot as Position;" + request("Set { slot: Position }");
+  assert.deepEqual(requestTuples(aliased, "Request"), ['[op: "set", args: { slot: Slot }]']);
+  await assert.rejects(
+    mutate("inventory", "enhancements::Slot", "other::Slot"),
+    /domain::other::Slot/,
+  );
+  await assert.rejects(
+    mutate("automation", "watchdog::{Action, Rule}", "watchdog::Rule"),
+    /Unresolved Action/,
+  );
+  await assert.rejects(
+    mutate("script", "std::num::NonZeroU32", "crate::ids::NonZeroU32"),
+    /ids::NonZeroU32/,
+  );
+  await assert.rejects(
+    mutate("environment", "automation::Change", "other::Change"),
+    /Unsupported Change/,
+  );
+});
+
+test("nested Rust field changes alter the generated contract", async () => {
+  const faction = await mutate("../domain/player", 'rename = "factionId"', 'rename = "groupId"');
+  assert.match(faction, /type FactionQuery = string \| \{ groupId: number \}/);
+  const conditions = await mutate("../domain/profiles", "of: Who,", "of: Who, new_flag: bool,");
+  assert.match(conditions, /type: "hp"; of: Who; newFlag: boolean/);
+  const fields = await mutate("events", "Flag(bool)", "Flag(u32)");
+  assert.match(fields, /type Field = string \| number \| \{ number: string \} \| null/);
+  const trigger = await mutate(
+    "loop_taunt",
+    "Message { includes: String }",
+    "Message { includes: String, urgent: bool }",
+  );
+  assert.match(
+    trigger,
+    /on: \{ type: "focus" \} \| \{ type: "message"; includes: string; urgent: boolean \}/,
+  );
+  assert.match(trigger, /type Trigger = \{ includes: string; skill: Skill \}/);
+});
+
+test("newtype and custom serde mappings reject incompatible Rust declarations", async () => {
+  for (const [module, before, after, error] of [
+    ["feeds", "FeedId(pub(super) u64)", "FeedId(pub(super) String)", /FeedId/],
+    ["../army/loop_taunt", "struct Lease(u64)", "struct Lease(u32)", /Lease/],
+    ["../army/mod", "use loop_taunt::{Answer", "use other::{Answer", /Lease re-export/],
+    ["../domain/combat", 'try_from = "u8"', 'try_from = "String"', /Skill/],
+    ["../domain/profiles", "struct Text(String)", "struct Text(u32)", /Text/],
+    ["../domain/quests", 'from = "i32"', 'from = "String"', /TurnIns/],
+    [
+      "automation",
+      "pub(super) patch: P,",
+      "pub(super) patch: P, #[serde(flatten)] extra: P,",
+      /Change flatten/,
+    ],
+  ] as const) {
+    await assert.rejects(mutate(module, before, after), error);
   }
 });
 
@@ -363,4 +432,35 @@ test("SDK requests preserve nested filters, profiles, patches and untagged HTTP 
       body: '{"done":true}',
     } satisfies WireArgs["http"],
   ]);
+});
+
+test("extra patch keys cannot replace the requested domain or operation", async () => {
+  const requests = captureRequests();
+  function* script() {
+    const patch = { domain: "boostRegistry", op: "configure", hidePlayers: true };
+    yield* Settings.update(patch);
+  }
+  assert.equal(await new Promise<string>((resolve) => start(script, resolve)), "completed");
+  assert.deepEqual(requests, [{ domain: "settings", op: "update", hidePlayers: true }]);
+});
+
+test("only JSON packets reach the client", async () => {
+  const requests = captureRequests();
+  const row = { ok: true, n: 3 };
+  const data = { cmd: "test", payload: [row, null, row] };
+  const cycle: unknown[] = [];
+  cycle.push(cycle);
+  function* script() {
+    yield* Packets.sendToClient(data);
+    for (const payload of [cycle, [Symbol()], { n: Infinity }, new Map(), 1n]) {
+      try {
+        yield* Packets.sendToClient({ cmd: "test", payload });
+        assert.fail("Expected a non-JSON value to fail");
+      } catch (error) {
+        assert.match(String(error), /JSON packet/);
+      }
+    }
+  }
+  assert.equal(await new Promise<string>((resolve) => start(script, resolve)), "completed");
+  assert.deepEqual(requests, [{ domain: "packets", op: "sendToClient", data }]);
 });

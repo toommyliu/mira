@@ -10,6 +10,7 @@ import * as Scope from "effect/Scope";
 
 import { drive, type Yielded } from "./drive.ts";
 import { inputs } from "./inputs.ts";
+import { isJsonObject } from "./json.ts";
 import { publishStatus } from "./native.ts";
 import { background, exited, exiting, failed, stopping } from "./run.ts";
 import { ask, callDomain } from "./call.ts";
@@ -1512,7 +1513,11 @@ export const Packets = {
   sendToServer: (packet: `%xt%zm%${string}%`) => packets<boolean>("sendToServer", { packet }),
   /** Injects a JSON packet into the client as if it came from the server. */
   sendToClient: (data: { readonly cmd: string; readonly [key: string]: unknown }) =>
-    packets<boolean>("sendToClient", { data }),
+    Effect.suspend(() =>
+      isJsonObject(data)
+        ? packets<boolean>("sendToClient", { data })
+        : Effect.die(new TypeError("Expected a JSON packet.")),
+    ),
 };
 
 /** @group Events */
