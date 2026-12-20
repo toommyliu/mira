@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     State,
-    combat::{self, CtPacket, Target},
+    combat::{self, CombatTarget, CtPacket},
     events::{self, TargetType},
     inventory, player,
     world::{self, MonMapId, MonsterQuery},
@@ -95,7 +95,7 @@ pub(crate) async fn cast(
         .answer(ACKNOWLEDGED_WITHIN, |packet| packet.landed(action, me))
         .await
         .unwrap_or(false);
-    if let Some(Target::Monster(previous)) = before
+    if let Some(CombatTarget::Monster(previous)) = before
         && previous.mon_map_id != mon_map_id
         && !calm.broken()
         && combat::targeting(loader, mon_map_id)?

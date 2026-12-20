@@ -771,13 +771,13 @@ impl World {
                     _ => self.tab.now,
                 };
                 let action = if self.dice.chance(1, 2) {
-                    Action::Restart
+                    WatchdogAction::Restart
                 } else {
-                    Action::Relogin
+                    WatchdogAction::Relogin
                 };
                 let fired = Fired {
                     run,
-                    trigger: Trigger::Stalled,
+                    trigger: WatchdogTrigger::Stalled,
                     action,
                     minutes: 15,
                 };

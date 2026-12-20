@@ -31,7 +31,7 @@ use crate::{
     accounts::combat_profiles::{self, CombatProfileStore},
     domain::{
         combat::Skill,
-        profiles::{GENERIC, Library, Measure, OnCooldown, Profile, check_name},
+        profiles::{GENERIC, Measure, OnCooldown, Profile, ProfileLibrary, check_name},
         rotation::Lane,
         same_name,
     },
@@ -182,7 +182,7 @@ struct Draft {
 }
 
 impl Draft {
-    fn of(saved: &str, library: &Library) -> Option<Self> {
+    fn of(saved: &str, library: &ProfileLibrary) -> Option<Self> {
         let saved = library.names().find(|name| same_name(name, saved))?;
         Some(Self {
             origin: Origin::Saved(saved.to_owned()),
@@ -199,7 +199,7 @@ impl Draft {
         }
     }
 
-    fn changed(&self, library: &Library) -> bool {
+    fn changed(&self, library: &ProfileLibrary) -> bool {
         match &self.origin {
             Origin::Saved(saved) => {
                 self.name != *saved || self.form.parse().ok() != library.get(saved)
@@ -215,7 +215,7 @@ impl Draft {
         }
     }
 
-    fn unsaved(&self, library: &Library) -> Option<(&'static str, Tone)> {
+    fn unsaved(&self, library: &ProfileLibrary) -> Option<(&'static str, Tone)> {
         match (&self.origin, self.changed(library)) {
             (Origin::New { .. }, _) => Some(("Not saved yet", Tone::Accent)),
             (Origin::Saved(_), true) => Some(("Unsaved changes", Tone::Warning)),
@@ -223,17 +223,17 @@ impl Draft {
         }
     }
 
-    fn taken<'a>(&'a self, library: &'a Library) -> impl Iterator<Item = &'a str> + 'a {
+    fn taken<'a>(&'a self, library: &'a ProfileLibrary) -> impl Iterator<Item = &'a str> + 'a {
         library
             .names()
             .filter(move |name| self.saved().is_none_or(|saved| !same_name(saved, name)))
     }
 
-    fn name_rejected(&self, library: &Library) -> bool {
+    fn name_rejected(&self, library: &ProfileLibrary) -> bool {
         check_name(&self.name, self.taken(library)).is_err()
     }
 
-    fn name_note(&self, library: &Library) -> Option<(String, Tone)> {
+    fn name_note(&self, library: &ProfileLibrary) -> Option<(String, Tone)> {
         match check_name(&self.name, self.taken(library)) {
             Err(problem) => Some((problem, Tone::Danger)),
             Ok(name) => self
@@ -293,7 +293,7 @@ enum Leave {
 
 struct Editor {
     focus: FocusHandle,
-    library: Arc<Library>,
+    library: Arc<ProfileLibrary>,
     draft: Option<Draft>,
     previous: Option<String>,
     name: Entity<Input>,
@@ -1730,7 +1730,7 @@ mod tests {
     use super::*;
 
     fn library_file(name: &str) -> std::path::PathBuf {
-        let mut library = Library::default();
+        let mut library = ProfileLibrary::default();
         let profile = |value| serde_json::from_value::<Profile>(value).unwrap();
         library.put(
             None,
@@ -2133,7 +2133,7 @@ mod tests {
 
     #[test]
     fn a_saved_draft_with_equivalent_text_is_not_changed() {
-        let mut library = Library::default();
+        let mut library = ProfileLibrary::default();
         library.put(None, "Generic".into(), Profile::generic());
         let mut draft = Draft::of("Generic", &library).unwrap();
         draft.form.steps[0].pause = "0".into();

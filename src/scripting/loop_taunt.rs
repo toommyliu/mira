@@ -7,8 +7,8 @@ use tokio::time::{Instant, sleep_until};
 use super::OperationError;
 use crate::{
     army::{
-        Answer, ArmyError, Assignment, Lease, Member, Offer, On, Orchestrator, Seen, Sighting,
-        Taunter,
+        Answer, ArmyError, Assignment, Lease, Member, Offer, Orchestrator, Seen, Sighting,
+        TauntCondition, Taunter,
     },
     bridge::{Drained, Event, Loader, Packets, Subscription},
     domain::{
@@ -197,8 +197,8 @@ fn agree(
             mon_map_id,
             players: target.players.iter().map(|number| number - 1).collect(),
             on: match &target.on {
-                Trigger::Focus => On::Focus,
-                Trigger::Message { includes } => On::Message(includes.clone()),
+                Trigger::Focus => TauntCondition::Focus,
+                Trigger::Message { includes } => TauntCondition::Message(includes.clone()),
             },
         });
     }

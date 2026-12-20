@@ -16,11 +16,11 @@ pub(crate) struct Assignment {
     pub(crate) group: usize,
     pub(crate) mon_map_id: MonMapId,
     pub(crate) players: Vec<usize>,
-    pub(crate) on: On,
+    pub(crate) on: TauntCondition,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum On {
+pub(crate) enum TauntCondition {
     Focus,
     Message(String),
 }
@@ -57,17 +57,17 @@ pub(crate) enum Answer {
 }
 
 pub(crate) struct Orchestrator {
-    targets: Vec<Target>,
+    targets: Vec<TauntTarget>,
     here: Vec<bool>,
     ready_at: Vec<Option<Instant>>,
     leases: u64,
 }
 
-struct Target {
+struct TauntTarget {
     group: usize,
     mon_map_id: MonMapId,
     players: Vec<usize>,
-    trigger: Trigger,
+    trigger: TauntTrigger,
     life: Life,
     lives: Vec<Life>,
     next: usize,
@@ -81,7 +81,7 @@ struct Life {
     over: bool,
 }
 
-enum Trigger {
+enum TauntTrigger {
     Focus {
         up: bool,
         casts: u32,
@@ -132,20 +132,20 @@ impl Orchestrator {
                     })
                     .collect();
                 let trigger = match assignment.on {
-                    On::Focus => Trigger::Focus {
+                    TauntCondition::Focus => TauntTrigger::Focus {
                         up: sightings.iter().any(|sighted| sighted[index].focus),
                         casts: 0,
                         seen: vec![0; size],
                         landed_at: None,
                         ends_at: None,
                     },
-                    On::Message(text) => Trigger::Message {
+                    TauntCondition::Message(text) => TauntTrigger::Message {
                         text: normalized(&text),
                         pending: false,
                         counted_at: None,
                     },
                 };
-                Target {
+                TauntTarget {
                     group: assignment.group,
                     mon_map_id: assignment.mon_map_id,
                     tried: vec![false; assignment.players.len()],
@@ -188,7 +188,7 @@ impl Orchestrator {
         for target in &mut self.targets {
             if mon_map_id.is_none_or(|id| id == target.mon_map_id)
                 && target.lives[player] == target.life
-                && let Trigger::Message {
+                && let TauntTrigger::Message {
                     text: wanted,
                     pending,
                     counted_at,
@@ -321,7 +321,7 @@ impl Orchestrator {
     }
 }
 
-impl Target {
+impl TauntTarget {
     fn saw(&mut self, player: usize, seen: Seen, now: Instant) {
         match seen {
             Seen::Died => self.lives[player].over = true,
@@ -426,16 +426,16 @@ impl Turn {
     }
 }
 
-impl Trigger {
+impl TauntTrigger {
     fn armed(&self) -> bool {
         match self {
-            Trigger::Focus { up, .. } => !up,
-            Trigger::Message { pending, .. } => *pending,
+            TauntTrigger::Focus { up, .. } => !up,
+            TauntTrigger::Message { pending, .. } => *pending,
         }
     }
 
     fn focus(&mut self, player: usize, seen: Seen, now: Instant) {
-        let Trigger::Focus {
+        let TauntTrigger::Focus {
             up,
             casts,
             seen: seen_at,
@@ -462,7 +462,7 @@ impl Trigger {
 
     fn landed(&mut self, now: Instant) {
         match self {
-            Trigger::Focus {
+            TauntTrigger::Focus {
                 up,
                 casts,
                 landed_at,
@@ -472,19 +472,19 @@ impl Trigger {
                 *casts += 1;
                 *landed_at = Some(now);
             }
-            Trigger::Message { .. } => self.absorb(),
+            TauntTrigger::Message { .. } => self.absorb(),
         }
     }
 
     fn absorb(&mut self) {
-        if let Trigger::Message { pending, .. } = self {
+        if let TauntTrigger::Message { pending, .. } = self {
             *pending = false;
         }
     }
 
     fn renew(&mut self) {
         match self {
-            Trigger::Focus {
+            TauntTrigger::Focus {
                 up,
                 landed_at,
                 ends_at,
@@ -494,12 +494,12 @@ impl Trigger {
                 *landed_at = None;
                 *ends_at = None;
             }
-            Trigger::Message { .. } => self.absorb(),
+            TauntTrigger::Message { .. } => self.absorb(),
         }
     }
 
     fn expire(&mut self, now: Instant) {
-        if let Trigger::Focus {
+        if let TauntTrigger::Focus {
             up,
             landed_at,
             ends_at,
@@ -516,13 +516,13 @@ impl Trigger {
 
     fn deadline(&self) -> Option<Instant> {
         match self {
-            Trigger::Focus {
+            TauntTrigger::Focus {
                 landed_at, ends_at, ..
             } => [landed_at.map(|at| at + FOCUS_GRACE), *ends_at]
                 .into_iter()
                 .flatten()
                 .min(),
-            Trigger::Message { .. } => None,
+            TauntTrigger::Message { .. } => None,
         }
     }
 }
@@ -535,7 +535,7 @@ mod tests {
     const ADD: MonMapId = MonMapId(8);
     const NOBODY: [usize; 0] = [];
 
-    fn on(group: usize, mon_map_id: MonMapId, players: &[usize], on: On) -> Assignment {
+    fn on(group: usize, mon_map_id: MonMapId, players: &[usize], on: TauntCondition) -> Assignment {
         Assignment {
             group,
             mon_map_id,
@@ -575,7 +575,12 @@ mod tests {
     #[test]
     fn focus_taunts_go_around_the_players_each_time_focus_wears_off() {
         let now = Instant::now();
-        let mut taunt = start(vec![on(0, BOSS, &[1, 0], On::Focus)], 3, false, now);
+        let mut taunt = start(
+            vec![on(0, BOSS, &[1, 0], TauntCondition::Focus)],
+            3,
+            false,
+            now,
+        );
         assert_eq!(
             offered(&taunt, 3),
             [1],
@@ -601,7 +606,12 @@ mod tests {
     #[test]
     fn a_removal_from_before_the_latest_cast_does_not_trigger_another() {
         let now = Instant::now();
-        let mut taunt = start(vec![on(0, BOSS, &[0, 1], On::Focus)], 2, true, now);
+        let mut taunt = start(
+            vec![on(0, BOSS, &[0, 1], TauntCondition::Focus)],
+            2,
+            true,
+            now,
+        );
         assert_eq!(offered(&taunt, 2), NOBODY, "focus is already up");
         taunt.saw(0, BOSS, Seen::FocusRemoved, now);
         land(&mut taunt, 0, now);
@@ -619,7 +629,12 @@ mod tests {
     #[test]
     fn a_landed_cast_that_nobody_sees_focus_from_tries_again_after_a_grace_period() {
         let now = Instant::now();
-        let mut taunt = start(vec![on(0, BOSS, &[0, 1], On::Focus)], 2, false, now);
+        let mut taunt = start(
+            vec![on(0, BOSS, &[0, 1], TauntCondition::Focus)],
+            2,
+            false,
+            now,
+        );
         land(&mut taunt, 0, now);
         assert_eq!(taunt.deadline(), Some(now + FOCUS_GRACE));
         taunt.tick(now + FOCUS_GRACE - Duration::from_millis(1));
@@ -631,7 +646,12 @@ mod tests {
     #[test]
     fn focus_that_disappears_without_a_removal_ends_when_its_duration_runs_out() {
         let now = Instant::now();
-        let mut taunt = start(vec![on(0, BOSS, &[0, 1], On::Focus)], 2, false, now);
+        let mut taunt = start(
+            vec![on(0, BOSS, &[0, 1], TauntCondition::Focus)],
+            2,
+            false,
+            now,
+        );
         land(&mut taunt, 0, now);
         let lasts = Duration::from_secs(6);
         taunt.saw(1, BOSS, Seen::FocusAdded(Some(lasts)), now);
@@ -651,7 +671,12 @@ mod tests {
     #[test]
     fn players_that_cannot_cast_pass_and_cooling_players_are_waited_for() {
         let now = Instant::now();
-        let mut taunt = start(vec![on(0, BOSS, &[0, 1, 2], On::Focus)], 3, false, now);
+        let mut taunt = start(
+            vec![on(0, BOSS, &[0, 1, 2], TauntCondition::Focus)],
+            3,
+            false,
+            now,
+        );
         pass(&mut taunt, 0, Answer::Passed, now);
         pass(&mut taunt, 1, Answer::Cooling(Duration::from_secs(2)), now);
         pass(&mut taunt, 2, Answer::Passed, now);
@@ -668,7 +693,12 @@ mod tests {
     #[test]
     fn a_lap_where_nobody_can_cast_pauses_before_the_next() {
         let now = Instant::now();
-        let mut taunt = start(vec![on(0, BOSS, &[0, 1], On::Focus)], 2, false, now);
+        let mut taunt = start(
+            vec![on(0, BOSS, &[0, 1], TauntCondition::Focus)],
+            2,
+            false,
+            now,
+        );
         pass(&mut taunt, 0, Answer::Passed, now);
         let lease = taunt.offer(1).unwrap().lease;
         assert_eq!(taunt.cast(1, lease), Some(BOSS));
@@ -683,7 +713,12 @@ mod tests {
     #[test]
     fn an_unanswered_offer_moves_to_the_next_player() {
         let now = Instant::now();
-        let mut taunt = start(vec![on(0, BOSS, &[0, 1], On::Focus)], 2, false, now);
+        let mut taunt = start(
+            vec![on(0, BOSS, &[0, 1], TauntCondition::Focus)],
+            2,
+            false,
+            now,
+        );
         let stale = taunt.offer(0).unwrap().lease;
         taunt.tick(now + OFFER_TIMEOUT);
         assert_eq!(offered(&taunt, 2), [1]);
@@ -699,7 +734,12 @@ mod tests {
     #[test]
     fn an_offer_is_withdrawn_when_someone_else_taunts_first() {
         let now = Instant::now();
-        let mut taunt = start(vec![on(0, BOSS, &[0, 1], On::Focus)], 2, false, now);
+        let mut taunt = start(
+            vec![on(0, BOSS, &[0, 1], TauntCondition::Focus)],
+            2,
+            false,
+            now,
+        );
         let lease = taunt.offer(0).unwrap().lease;
         taunt.saw(1, BOSS, Seen::FocusAdded(None), now);
         assert_eq!(taunt.cast(0, lease), None);
@@ -709,7 +749,12 @@ mod tests {
     #[test]
     fn a_leaving_player_passes_the_turn() {
         let now = Instant::now();
-        let mut taunt = start(vec![on(0, BOSS, &[0, 1], On::Focus)], 2, false, now);
+        let mut taunt = start(
+            vec![on(0, BOSS, &[0, 1], TauntCondition::Focus)],
+            2,
+            false,
+            now,
+        );
         taunt.leave(0, now);
         assert_eq!(offered(&taunt, 2), [1]);
         assert!(!taunt.deserted());
@@ -720,7 +765,7 @@ mod tests {
     #[test]
     fn one_cast_answers_a_message_every_player_heard() {
         let now = Instant::now();
-        let message = On::Message("Prepares a  HEAVY attack".into());
+        let message = TauntCondition::Message("Prepares a  HEAVY attack".into());
         let mut taunt = start(vec![on(0, BOSS, &[0, 1], message)], 3, false, now);
         assert_eq!(offered(&taunt, 3), NOBODY);
         taunt.heard(2, Some(ADD), "The boss prepares a heavy attack!", now);
@@ -762,8 +807,8 @@ mod tests {
         let now = Instant::now();
         let mut taunt = start(
             vec![
-                on(0, BOSS, &[0, 1], On::Focus),
-                on(1, ADD, &[2, 0], On::Focus),
+                on(0, BOSS, &[0, 1], TauntCondition::Focus),
+                on(1, ADD, &[2, 0], TauntCondition::Focus),
             ],
             3,
             false,
@@ -789,7 +834,12 @@ mod tests {
     #[test]
     fn a_late_death_report_does_not_end_the_next_life() {
         let now = Instant::now();
-        let mut taunt = start(vec![on(0, BOSS, &[0, 1], On::Focus)], 2, false, now);
+        let mut taunt = start(
+            vec![on(0, BOSS, &[0, 1], TauntCondition::Focus)],
+            2,
+            false,
+            now,
+        );
         land(&mut taunt, 0, now);
         taunt.saw(0, BOSS, Seen::Died, now);
         taunt.saw(0, BOSS, Seen::Respawned, now);

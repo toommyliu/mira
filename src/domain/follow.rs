@@ -41,7 +41,7 @@ pub(crate) struct Here {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Step {
+pub(crate) enum FollowStep {
     Stay,
     Jump { cell: String, pad: String },
     Join(PlayerPlace),
@@ -93,22 +93,22 @@ fn same(a: &str, b: &str) -> bool {
     a.eq_ignore_ascii_case(b)
 }
 
-fn toward(cell: &str, pad: &str, here: &Here) -> Step {
+fn toward(cell: &str, pad: &str, here: &Here) -> FollowStep {
     if cell.is_empty() || same(cell, &here.cell) {
-        Step::Stay
+        FollowStep::Stay
     } else {
-        Step::Jump {
+        FollowStep::Jump {
             cell: cell.to_owned(),
             pad: pad.to_owned(),
         }
     }
 }
 
-pub(crate) fn step(sighting: &Sighting, here: &Here) -> Step {
+pub(crate) fn step(sighting: &Sighting, here: &Here) -> FollowStep {
     match sighting {
-        Sighting::Unseen => Step::Goto,
+        Sighting::Unseen => FollowStep::Goto,
         Sighting::Room { cell, pad } => toward(cell, pad, here),
-        Sighting::Tab(there) if !same(&there.server, &here.server) => Step::Switch {
+        Sighting::Tab(there) if !same(&there.server, &here.server) => FollowStep::Switch {
             server: there.server.clone(),
         },
         Sighting::Tab(there)
@@ -117,9 +117,9 @@ pub(crate) fn step(sighting: &Sighting, here: &Here) -> Step {
             toward(&there.cell, &there.pad, here)
         }
         Sighting::Tab(there) if there.room.is_none() || same(&there.map, world::HOUSE) => {
-            Step::Goto
+            FollowStep::Goto
         }
-        Sighting::Tab(there) => Step::Join(there.clone()),
+        Sighting::Tab(there) => FollowStep::Join(there.clone()),
     }
 }
 
@@ -127,17 +127,17 @@ pub(crate) async fn reach(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     username: &str,
-    step: Step,
+    step: FollowStep,
 ) -> Result<Option<Lost>, BridgeError> {
     Ok(match step {
-        Step::Stay => None,
-        Step::Jump { cell, pad } => {
+        FollowStep::Stay => None,
+        FollowStep::Jump { cell, pad } => {
             let pad = (!pad.is_empty()).then_some(pad.as_str());
             let jumped =
                 player::respawned(loader).await? && player::jump(loader, &cell, pad, true).await?;
             (!jumped).then_some(Lost::Cell)
         }
-        Step::Join(place) => {
+        FollowStep::Join(place) => {
             let joined = player::join(
                 loader,
                 subscribe,
@@ -150,14 +150,15 @@ pub(crate) async fn reach(
                 && world::room_number(loader)? == place.room;
             (!joined).then_some(Lost::Room)
         }
-        Step::Switch { .. } | Step::Goto => match player::go_to(loader, subscribe, username).await?
-        {
-            Arrival::Arrived => None,
-            Arrival::Refused(Refusal::LockedZone) => Some(Lost::LockedZone),
-            Arrival::Refused(Refusal::RoomFull) => Some(Lost::RoomFull),
-            Arrival::Refused(Refusal::IgnoringGoto) => Some(Lost::IgnoringGoto),
-            Arrival::Missed => Some(Lost::NotFound),
-        },
+        FollowStep::Switch { .. } | FollowStep::Goto => {
+            match player::go_to(loader, subscribe, username).await? {
+                Arrival::Arrived => None,
+                Arrival::Refused(Refusal::LockedZone) => Some(Lost::LockedZone),
+                Arrival::Refused(Refusal::RoomFull) => Some(Lost::RoomFull),
+                Arrival::Refused(Refusal::IgnoringGoto) => Some(Lost::IgnoringGoto),
+                Arrival::Missed => Some(Lost::NotFound),
+            }
+        }
     })
 }
 
@@ -309,8 +310,8 @@ impl Follow {
             cell: bridge::player::get_cell(loader)?.unwrap_or_default(),
         };
         match step(&sighting, &here) {
-            Step::Stay => Ok(Attempt::Stayed),
-            Step::Switch { server } => self.switch(loader, logins, &server, stop).await,
+            FollowStep::Stay => Ok(Attempt::Stayed),
+            FollowStep::Switch { server } => self.switch(loader, logins, &server, stop).await,
             step => Ok(match reach(loader, subscribe, &self.leader, step).await? {
                 None => Attempt::Moved,
                 Some(_) if !auth::in_game(loader)? => Attempt::Idle,
@@ -866,8 +867,8 @@ pub(crate) mod tests {
         }
     }
 
-    fn jump(cell: &str) -> Step {
-        Step::Jump {
+    fn jump(cell: &str) -> FollowStep {
+        FollowStep::Jump {
             cell: cell.into(),
             pad: "Left".into(),
         }
@@ -1671,25 +1672,28 @@ pub(crate) mod tests {
             ..place("Twilly", "house", Some(77), "Basement")
         };
         let cases = [
-            (room("enter"), Step::Stay),
-            (room(""), Step::Stay),
+            (room("enter"), FollowStep::Stay),
+            (room(""), FollowStep::Stay),
             (room("r2"), jump("r2")),
-            (Sighting::Unseen, Step::Goto),
-            (tab("twilly", "Battleon", Some(1234), "ENTER"), Step::Stay),
+            (Sighting::Unseen, FollowStep::Goto),
+            (
+                tab("twilly", "Battleon", Some(1234), "ENTER"),
+                FollowStep::Stay,
+            ),
             (tab("Twilly", "battleon", Some(1234), "r2"), jump("r2")),
             (
                 tab("Twilly", "battleon", Some(5), "r2"),
-                Step::Join(place("Twilly", "battleon", Some(5), "r2")),
+                FollowStep::Join(place("Twilly", "battleon", Some(5), "r2")),
             ),
             (
                 tab("Twilly", "yulgar", Some(1234), "r2"),
-                Step::Join(place("Twilly", "yulgar", Some(1234), "r2")),
+                FollowStep::Join(place("Twilly", "yulgar", Some(1234), "r2")),
             ),
-            (tab("Twilly", "battleon", None, "r2"), Step::Goto),
-            (Sighting::Tab(house.clone()), Step::Goto),
+            (tab("Twilly", "battleon", None, "r2"), FollowStep::Goto),
+            (Sighting::Tab(house.clone()), FollowStep::Goto),
             (
                 tab("Yorumi", "battleon", Some(1234), "Enter"),
-                Step::Switch {
+                FollowStep::Switch {
                     server: "Yorumi".into(),
                 },
             ),
@@ -1698,7 +1702,7 @@ pub(crate) mod tests {
                     server: "Yorumi".into(),
                     ..house.clone()
                 }),
-                Step::Switch {
+                FollowStep::Switch {
                     server: "Yorumi".into(),
                 },
             ),
@@ -1724,7 +1728,7 @@ pub(crate) mod tests {
                     ..in_house
                 }
             ),
-            Step::Stay
+            FollowStep::Stay
         );
     }
 }

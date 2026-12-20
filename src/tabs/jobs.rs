@@ -12,7 +12,7 @@ use super::{
 };
 use crate::{
     accounts::AccountId,
-    automation::watchdog::{Action, Fired},
+    automation::watchdog::{Fired, WatchdogAction},
     script_inputs::{Supplied, Values},
     scripting::{Launch, Limit, Outcome},
 };
@@ -405,7 +405,7 @@ enum StopReason {
     User,
     Skipped,
     Replaced { by: PathBuf, start: bool },
-    Watchdog(Action),
+    Watchdog(WatchdogAction),
     ConnectionLost,
     CharacterChanged,
 }
@@ -473,7 +473,7 @@ pub(crate) enum JobEvent<R> {
     Skip,
     Watchdog {
         fired: Fired,
-        action: Action,
+        action: WatchdogAction,
     },
     SigningIn(AccountId),
     Identified(AccountId),
@@ -485,14 +485,22 @@ pub(crate) enum JobEvent<R> {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum RunEvent {
-    Started { place: Option<(usize, usize)> },
-    Ended { outcome: Outcome, took: Duration },
+    Started {
+        place: Option<(usize, usize)>,
+    },
+    Ended {
+        outcome: Outcome,
+        took: Duration,
+    },
     PlayerFailed(String),
     Interrupted,
     NotRestarted,
     CharacterChanged,
     RetreatFailed(String),
-    Watchdog { fired: Fired, action: Action },
+    Watchdog {
+        fired: Fired,
+        action: WatchdogAction,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1367,8 +1375,8 @@ impl<R> Jobs<R> {
         match (why, character) {
             (Some(StopReason::Watchdog(action)), Some(character)) if stopped => {
                 let until = match action {
-                    Action::Restart => ResumeCondition::Online,
-                    Action::Relogin => {
+                    WatchdogAction::Restart => ResumeCondition::Online,
+                    WatchdogAction::Relogin => {
                         effects.push(Effect::Relog);
                         ResumeCondition::Dropped
                     }
@@ -1500,7 +1508,13 @@ impl<R> Jobs<R> {
         }));
     }
 
-    fn watchdog(&mut self, fired: Fired, action: Action, tab: &Tab, effects: &mut Vec<Effect>) {
+    fn watchdog(
+        &mut self,
+        fired: Fired,
+        action: WatchdogAction,
+        tab: &Tab,
+        effects: &mut Vec<Effect>,
+    ) {
         if !tab.online {
             return;
         }

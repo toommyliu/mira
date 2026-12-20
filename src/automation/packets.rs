@@ -37,13 +37,13 @@ impl Captured {
 }
 
 #[derive(Default)]
-pub(crate) struct Pending {
+pub(crate) struct PendingPacket {
     pub(crate) captured: VecDeque<Captured>,
     pub(crate) evicted: u64,
     bytes: usize,
 }
 
-impl Pending {
+impl PendingPacket {
     fn push(&mut self, captured: Captured) {
         self.bytes += captured.bytes();
         self.captured.push_back(captured);
@@ -57,30 +57,30 @@ impl Pending {
     }
 }
 
-pub(crate) struct Outbox {
-    pending: Arc<Mutex<Pending>>,
+pub(crate) struct PacketOutbox {
+    pending: Arc<Mutex<PendingPacket>>,
     wake: async_channel::Sender<()>,
 }
 
 #[derive(Clone)]
-pub(crate) struct Inbox {
-    pending: Arc<Mutex<Pending>>,
+pub(crate) struct PacketInbox {
+    pending: Arc<Mutex<PendingPacket>>,
     woken: async_channel::Receiver<()>,
 }
 
-pub(crate) fn pending() -> (Outbox, Inbox) {
+pub(crate) fn pending() -> (PacketOutbox, PacketInbox) {
     let pending = Arc::default();
     let (wake, woken) = async_channel::bounded(1);
     (
-        Outbox {
+        PacketOutbox {
             pending: Arc::clone(&pending),
             wake,
         },
-        Inbox { pending, woken },
+        PacketInbox { pending, woken },
     )
 }
 
-impl Outbox {
+impl PacketOutbox {
     pub(crate) fn send(&self, drained: &Drained, at: SystemTime) {
         let batch: Vec<_> = captured(drained, at).collect();
         let mut pending = self.pending.lock().unwrap();
@@ -92,13 +92,13 @@ impl Outbox {
     }
 }
 
-impl Inbox {
-    pub(crate) async fn recv(&self) -> Option<Pending> {
+impl PacketInbox {
+    pub(crate) async fn recv(&self) -> Option<PendingPacket> {
         self.woken.recv().await.ok()?;
         Some(self.take())
     }
 
-    pub(crate) fn take(&self) -> Pending {
+    pub(crate) fn take(&self) -> PendingPacket {
         mem::take(&mut *self.pending.lock().unwrap())
     }
 }
@@ -111,7 +111,7 @@ pub(crate) async fn capture(
     loader: impl Loader,
     subscribe: impl Fn() -> Subscription,
     mut capturing: watch::Receiver<bool>,
-    outbox: Outbox,
+    outbox: PacketOutbox,
 ) {
     let send_server_lines = |on| {
         if let Err(error) = bridge::flash::set_server_packet_lines(&loader, on) {
@@ -194,7 +194,7 @@ mod tests {
         sleep(Duration::from_millis(10))
     }
 
-    fn capturing(events: &Rc<Events>, loader: FakeLoader) -> (watch::Sender<bool>, Inbox) {
+    fn capturing(events: &Rc<Events>, loader: FakeLoader) -> (watch::Sender<bool>, PacketInbox) {
         let (capturing, watching) = watch::channel(false);
         let (outbox, inbox) = pending();
         let subscriber = Rc::clone(events);

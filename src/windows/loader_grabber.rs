@@ -35,8 +35,8 @@ use crate::{
     bridge::BridgeError,
     domain::{
         grabber::{
-            Act, Action, Entry, Group, Heading, Job, Line, Load, LoadKind, Reply, Snapshot, Source,
-            grouped, percent,
+            Act, Entry, GrabAction, GrabGroup, GrabJob, GrabLine, GrabReply, GrabSnapshot,
+            GrabSource, Heading, Load, LoadKind, grouped, percent,
         },
         inventory::ItemQuery,
         world::Location,
@@ -80,7 +80,7 @@ enum Problem {
 
 enum Drops {
     Reading,
-    Ready(Group),
+    Ready(GrabGroup),
     Unavailable,
 }
 
@@ -125,7 +125,7 @@ impl Loader {
     fn new(
         kind: LoadKind,
         label: &'static str,
-        source: Source,
+        source: GrabSource,
         cx: &mut Context<LoaderGrabber>,
     ) -> Self {
         let input = cx.new(|cx| {
@@ -192,9 +192,9 @@ pub(super) struct LoaderGrabber {
     shop: Loader,
     quests: Loader,
     search: Entity<Input>,
-    source: Source,
-    snapshot: Option<Snapshot>,
-    shelved: HashMap<Source, Snapshot>,
+    source: GrabSource,
+    snapshot: Option<GrabSnapshot>,
+    shelved: HashMap<GrabSource, GrabSnapshot>,
     problem: Option<Problem>,
     sources: HashMap<(EntityId, SelectionSource), SourceNavigation>,
     drops: HashMap<i64, Drops>,
@@ -213,7 +213,7 @@ pub(super) struct LoaderGrabber {
 
 #[derive(PartialEq, Eq, Hash)]
 enum SelectionSource {
-    Items(Source),
+    Items(GrabSource),
     Monsters(String),
 }
 
@@ -299,10 +299,10 @@ impl LoaderGrabber {
             focus: cx.focus_handle(),
             tab,
             shown: None,
-            shop: Loader::new(LoadKind::Shop, "Shop ID", Source::Shop, cx),
-            quests: Loader::new(LoadKind::Quests, "Quest IDs", Source::Quests, cx),
+            shop: Loader::new(LoadKind::Shop, "Shop ID", GrabSource::Shop, cx),
+            quests: Loader::new(LoadKind::Quests, "Quest IDs", GrabSource::Quests, cx),
             search,
-            source: Source::Shop,
+            source: GrabSource::Shop,
             snapshot: None,
             shelved: HashMap::new(),
             problem: None,
@@ -333,31 +333,31 @@ impl LoaderGrabber {
         let entered_or_left = location.is_some() != self.located.is_some();
         self.located = location;
         if new_map {
-            self.shelved.remove(&Source::Monsters);
+            self.shelved.remove(&GrabSource::Monsters);
             self.drops.clear();
             self.reading_drops.clear();
         }
         if entered_or_left {
             self.shelved.clear();
         }
-        if entered_or_left || (new_map && self.source == Source::Monsters) {
+        if entered_or_left || (new_map && self.source == GrabSource::Monsters) {
             self.start_over(cx);
-        } else if self.source == Source::Monsters {
+        } else if self.source == GrabSource::Monsters {
             self.read(cx);
         }
     }
 
-    fn loader_mut(&mut self, source: Source) -> Option<&mut Loader> {
+    fn loader_mut(&mut self, source: GrabSource) -> Option<&mut Loader> {
         match source {
-            Source::Shop => Some(&mut self.shop),
-            Source::Quests => Some(&mut self.quests),
+            GrabSource::Shop => Some(&mut self.shop),
+            GrabSource::Quests => Some(&mut self.quests),
             _ => None,
         }
     }
 
     fn send<T>(
         &self,
-        job: impl FnOnce(Reply<T>) -> Job,
+        job: impl FnOnce(GrabReply<T>) -> GrabJob,
         cx: &mut Context<Self>,
     ) -> Option<super::PlayerReply<Result<T, BridgeError>>> {
         let view = self.shown.as_ref()?.player()?;
@@ -369,7 +369,7 @@ impl LoaderGrabber {
         self.open_source(self.source, cx);
     }
 
-    fn open_source(&mut self, source: Source, cx: &mut Context<Self>) {
+    fn open_source(&mut self, source: GrabSource, cx: &mut Context<Self>) {
         if source != self.source {
             self.search.update(cx, |search, cx| search.set_text("", cx));
             if let Some(left) = self.snapshot.take() {
@@ -394,7 +394,7 @@ impl LoaderGrabber {
         let (changed, changes) = async_channel::bounded(1);
         let source = self.source;
         view.update(cx, |view, _| {
-            view.command(Command::Grabber(Job::Watch { source, changed }))
+            view.command(Command::Grabber(GrabJob::Watch { source, changed }))
         });
         self.watching = Some(cx.spawn(async move |this, cx| {
             while changes.recv().await.is_ok() {
@@ -409,7 +409,7 @@ impl LoaderGrabber {
 
     fn read(&mut self, cx: &mut Context<Self>) {
         let source = self.source;
-        let Some(answer) = self.send(|reply| Job::Read { source, reply }, cx) else {
+        let Some(answer) = self.send(|reply| GrabJob::Read { source, reply }, cx) else {
             self.reading = None;
             cx.notify();
             return;
@@ -435,7 +435,7 @@ impl LoaderGrabber {
         cx.notify();
     }
 
-    fn take(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+    fn take(&mut self, snapshot: GrabSnapshot, cx: &mut Context<Self>) {
         self.problem = None;
         self.snapshot = Some(snapshot);
         let selected = self
@@ -457,7 +457,7 @@ impl LoaderGrabber {
     fn selection_key(&self) -> Option<(EntityId, SelectionSource)> {
         let target = self.shown.as_ref()?.id;
         let source = match self.source {
-            Source::Monsters => {
+            GrabSource::Monsters => {
                 let map = self.snapshot.as_ref()?.map.as_ref()?;
                 if map != &self.located.as_ref()?.map {
                     return None;
@@ -501,7 +501,7 @@ impl LoaderGrabber {
         let Some(mon_map_id) = entry.drops_from else {
             return;
         };
-        let Some(answer) = self.send(|reply| Job::Drops { mon_map_id, reply }, cx) else {
+        let Some(answer) = self.send(|reply| GrabJob::Drops { mon_map_id, reply }, cx) else {
             return;
         };
         self.drops.insert(key, Drops::Reading);
@@ -520,7 +520,7 @@ impl LoaderGrabber {
         self.reading_drops.insert(key, task);
     }
 
-    fn load(&mut self, source: Source, kind: LoadKind, cx: &mut Context<Self>) {
+    fn load(&mut self, source: GrabSource, kind: LoadKind, cx: &mut Context<Self>) {
         let Some(loader) = self.loader_mut(source) else {
             return;
         };
@@ -557,7 +557,7 @@ impl LoaderGrabber {
         if warning.quiet {
             settings::set_shop_warning(false, cx);
         }
-        self.start(Source::Shop, warning.load, cx);
+        self.start(GrabSource::Shop, warning.load, cx);
     }
 
     fn dismiss_shop_warning(&mut self, cx: &mut Context<Self>) {
@@ -565,14 +565,14 @@ impl LoaderGrabber {
         cx.notify();
     }
 
-    fn start(&mut self, source: Source, load: Load, cx: &mut Context<Self>) {
+    fn start(&mut self, source: GrabSource, load: Load, cx: &mut Context<Self>) {
         let described = describe(&load);
         let lists = matches!(load, Load::Shop(_) | Load::Quests(_));
         let first = match &load {
             Load::Quests(ids) => ids.first().map(|id| i64::from(*id)),
             _ => None,
         };
-        let Some(answer) = self.send(|reply| Job::Load { load, reply }, cx) else {
+        let Some(answer) = self.send(|reply| GrabJob::Load { load, reply }, cx) else {
             return;
         };
         let task = cx.spawn(async move |this, cx| {
@@ -647,7 +647,7 @@ impl LoaderGrabber {
         }
         let request = action.clone();
         let Some(answer) = self.send(
-            |reply| Job::Act {
+            |reply| GrabJob::Act {
                 action: request,
                 reply,
             },
@@ -683,7 +683,7 @@ impl LoaderGrabber {
 
     fn take_all(&mut self, save: bool, window: &Window, cx: &mut Context<Self>) {
         let source = self.source;
-        let Some(answer) = self.send(|reply| Job::Raw { source, reply }, cx) else {
+        let Some(answer) = self.send(|reply| GrabJob::Raw { source, reply }, cx) else {
             return;
         };
         self.status = None;
@@ -780,19 +780,19 @@ impl LoaderGrabber {
 
     fn toolbar(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let this = cx.weak_entity();
-        let selected = Source::ALL
+        let selected = GrabSource::ALL
             .iter()
             .position(|source| *source == self.source)
             .unwrap_or_default();
-        let sources = Tabs::new("grab-sources", "Sources", Source::ALL.len(), |index| {
-            Tab::new(Source::ALL[index].name())
+        let sources = Tabs::new("grab-sources", "Sources", GrabSource::ALL.len(), |index| {
+            Tab::new(GrabSource::ALL[index].name())
         })
         .line()
         .selected(selected)
         .on_select(move |index, _, cx| {
             let _ = this.update(cx, |this, cx| {
-                if this.source != Source::ALL[index] {
-                    this.open_source(Source::ALL[index], cx);
+                if this.source != GrabSource::ALL[index] {
+                    this.open_source(GrabSource::ALL[index], cx);
                 }
             });
         });
@@ -805,21 +805,21 @@ impl LoaderGrabber {
 
     fn source_header(&self, theme: &Theme, cx: &mut Context<Self>) -> Option<Div> {
         let loader = match self.source {
-            Source::Shop => &self.shop,
-            Source::Quests => &self.quests,
+            GrabSource::Shop => &self.shop,
+            GrabSource::Quests => &self.quests,
             _ => return None,
         };
         let layout = theme.layout;
         let typography = theme.typography;
         let (name, facts) = match (self.source, &self.snapshot) {
             (
-                Source::Shop,
-                Some(Snapshot {
+                GrabSource::Shop,
+                Some(GrabSnapshot {
                     heading: Some(Heading { name, facts }),
                     ..
                 }),
             ) => (Some(name.clone()), Some(facts.clone())),
-            (Source::Quests, Some(snapshot)) => match snapshot.entries.len() {
+            (GrabSource::Quests, Some(snapshot)) => match snapshot.entries.len() {
                 0 => (None, None),
                 1 => (Some("1 quest".to_owned()), None),
                 count => (Some(format!("{count} quests")), None),
@@ -872,12 +872,12 @@ impl LoaderGrabber {
             .disabled(empty)
             .on_click(cx.listener(move |this, _, _, cx| {
                 let kind = match source {
-                    Source::Quests => LoadKind::Quests,
+                    GrabSource::Quests => LoadKind::Quests,
                     _ => LoadKind::Shop,
                 };
                 this.load(source, kind, cx)
             }));
-        let control = if source == Source::Shop {
+        let control = if source == GrabSource::Shop {
             let this = cx.weak_entity();
             let more = DropdownMenu::new("load-more")
                 .trigger(
@@ -898,7 +898,8 @@ impl LoaderGrabber {
                     .map(|(label, kind, off)| {
                         let this = this.clone();
                         MenuItem::action(label, move |_, cx| {
-                            let _ = this.update(cx, |this, cx| this.load(Source::Shop, kind, cx));
+                            let _ =
+                                this.update(cx, |this, cx| this.load(GrabSource::Shop, kind, cx));
                         })
                         .disabled(off)
                     })
@@ -916,7 +917,11 @@ impl LoaderGrabber {
             .gap(layout.space(2.0))
             .child(
                 div()
-                    .w(px(if source == Source::Shop { 120.0 } else { 160.0 }))
+                    .w(px(if source == GrabSource::Shop {
+                        120.0
+                    } else {
+                        160.0
+                    }))
                     .child(loader.input.clone()),
             )
             .child(control)
@@ -1151,7 +1156,7 @@ impl LoaderGrabber {
                     .text_color(theme.destructive)
                     .child(text.clone())
             });
-        let drops = (self.source == Source::Monsters)
+        let drops = (self.source == GrabSource::Monsters)
             .then(|| self.drops.get(&entry.key))
             .flatten();
         let unseen = drops.is_none() && entry.drops_from.is_none();
@@ -1211,7 +1216,7 @@ impl LoaderGrabber {
                         .into_any_element(),
                 }
             }))
-            .when(unseen && self.source == Source::Monsters, |inspector| {
+            .when(unseen && self.source == GrabSource::Monsters, |inspector| {
                 inspector.child(quiet(theme, "Drops show for monsters in your cell."))
             })
             .into_any_element()
@@ -1281,7 +1286,7 @@ impl LoaderGrabber {
         &self,
         theme: &Theme,
         id: usize,
-        line: &Line,
+        line: &GrabLine,
         register: Option<AnyElement>,
         registered: bool,
         cx: &mut Context<Self>,
@@ -1371,7 +1376,7 @@ impl LoaderGrabber {
     fn line_menu(
         &self,
         id: usize,
-        line: &Line,
+        line: &GrabLine,
         registered: bool,
         row: impl IntoElement,
         cx: &mut Context<Self>,
@@ -1411,7 +1416,7 @@ impl LoaderGrabber {
         &self,
         theme: &Theme,
         index: usize,
-        group: &Group,
+        group: &GrabGroup,
         listed: &Listed,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -1500,7 +1505,7 @@ fn describe(load: &Load) -> String {
 
 fn tooltip(act: &Act) -> Option<&'static str> {
     match act {
-        Act::Game(Action::FakeComplete { .. }) => Some("Marks it done on this client only"),
+        Act::Game(GrabAction::FakeComplete { .. }) => Some("Marks it done on this client only"),
         Act::Register { .. } | Act::RegisterDrop { .. } | Act::Game(_) => None,
     }
 }
@@ -1536,7 +1541,7 @@ fn line(entry: &Entry, theme: &Theme) -> ListItem {
 fn record_menu(
     this: &WeakEntity<LoaderGrabber>,
     entry: &Entry,
-    source: Source,
+    source: GrabSource,
     taking: bool,
 ) -> Vec<MenuItem> {
     let copies = [
@@ -1571,7 +1576,7 @@ fn record_menu(
         .collect()
 }
 
-fn amount(theme: &Theme, line: &Line) -> (String, Hsla) {
+fn amount(theme: &Theme, line: &GrabLine) -> (String, Hsla) {
     let held = line.held.total();
     if line.needed {
         let color = if held >= line.quantity {
@@ -1591,7 +1596,7 @@ fn amount(theme: &Theme, line: &Line) -> (String, Hsla) {
     }
 }
 
-fn detail(line: &Line) -> Option<String> {
+fn detail(line: &GrabLine) -> Option<String> {
     let mut parts = Vec::new();
     if line.needed {
         if line.held.bank > 0 {
@@ -1646,19 +1651,19 @@ fn problem_note(problem: &Problem) -> Empty {
     }
 }
 
-fn empty_note(source: Source) -> Empty {
+fn empty_note(source: GrabSource) -> Empty {
     match source {
-        Source::Shop => Empty::new("No shop open", "Load a shop above to see what it sells."),
-        Source::Quests => Empty::new(
+        GrabSource::Shop => Empty::new("No shop open", "Load a shop above to see what it sells."),
+        GrabSource::Quests => Empty::new(
             "No quests loaded",
             "Load quests above, or open them in game.",
         ),
-        Source::Inventory => Empty::new("Inventory empty", "Nothing in your inventory."),
-        Source::TempInventory => {
+        GrabSource::Inventory => Empty::new("Inventory empty", "Nothing in your inventory."),
+        GrabSource::TempInventory => {
             Empty::new("No temporary items", "Temporary quest items show here.")
         }
-        Source::Bank => Empty::new("Bank empty", "Nothing in your bank."),
-        Source::Monsters => Empty::new("No monsters", "This map has no monsters."),
+        GrabSource::Bank => Empty::new("Bank empty", "Nothing in your bank."),
+        GrabSource::Monsters => Empty::new("No monsters", "This map has no monsters."),
     }
 }
 
@@ -1774,7 +1779,7 @@ mod tests {
         let reply = player
             .try_iter()
             .find_map(|msg| match msg {
-                Msg::Command(Command::Grabber(Job::Raw { reply, .. })) => Some(reply),
+                Msg::Command(Command::Grabber(GrabJob::Raw { reply, .. })) => Some(reply),
                 _ => None,
             })
             .expect("the player was asked for the source");
@@ -1848,8 +1853,8 @@ mod tests {
         assert_eq!(shop_field(&grabber, cx), ("12a4".into(), None));
     }
 
-    fn results(key: i64, name: &str) -> Snapshot {
-        Snapshot {
+    fn results(key: i64, name: &str) -> GrabSnapshot {
+        GrabSnapshot {
             heading: None,
             map: None,
             entries: vec![Entry {
@@ -1869,7 +1874,7 @@ mod tests {
         }
     }
 
-    fn tall_shop() -> Snapshot {
+    fn tall_shop() -> GrabSnapshot {
         let mut shop = results(12, "Potion");
         shop.heading = Some(Heading {
             name: "Blacksmith Shop".into(),
@@ -1926,7 +1931,7 @@ mod tests {
         assert!(cx.debug_bounds("row-0").is_none());
 
         grabber.update(cx, |grabber, cx| {
-            grabber.open_source(Source::Inventory, cx);
+            grabber.open_source(GrabSource::Inventory, cx);
             grabber.take(results(12, "Sword"), cx);
         });
         cx.run_until_parked();
@@ -1934,7 +1939,7 @@ mod tests {
         pick(cx);
         assert_eq!(shown(cx).as_deref(), Some("Sword"));
 
-        grabber.update(cx, |grabber, cx| grabber.open_source(Source::Shop, cx));
+        grabber.update(cx, |grabber, cx| grabber.open_source(GrabSource::Shop, cx));
         cx.run_until_parked();
         assert_eq!(shown(cx).as_deref(), Some("Potion"));
         assert_eq!(cx.debug_bounds("row-12"), Some(place));
@@ -1951,9 +1956,9 @@ mod tests {
         };
         grabber.update(cx, |grabber, cx| {
             grabber.located = Some(location("forest"));
-            grabber.open_source(Source::Monsters, cx);
+            grabber.open_source(GrabSource::Monsters, cx);
             grabber.take(
-                Snapshot {
+                GrabSnapshot {
                     map: Some("forest".into()),
                     ..results(12, "Wolf")
                 },
@@ -1966,7 +1971,7 @@ mod tests {
 
         grabber.update(cx, |grabber, cx| {
             grabber.take(
-                Snapshot {
+                GrabSnapshot {
                     map: Some("graveyard".into()),
                     ..results(12, "Skeleton")
                 },
@@ -2018,7 +2023,7 @@ mod tests {
         focus_shop_field(&grabber, cx);
         typed(cx, "1234");
         grabber.update(cx, |grabber, cx| {
-            grabber.load(Source::Shop, LoadKind::HairShop, cx)
+            grabber.load(GrabSource::Shop, LoadKind::HairShop, cx)
         });
         assert_eq!(shop_warning(&grabber, cx), None);
         press(cx, "enter");
@@ -2096,7 +2101,7 @@ mod tests {
         }
     }
 
-    fn blacksmith() -> Snapshot {
+    fn blacksmith() -> GrabSnapshot {
         let item = |key: i32, name: &str, price: &str, badges: Vec<&'static str>| Entry {
             key: i64::from(key),
             name: name.into(),
@@ -2112,7 +2117,7 @@ mod tests {
             ],
             groups: Vec::new(),
             acts: vec![
-                Act::Game(Action::Buy {
+                Act::Game(GrabAction::Buy {
                     shop_item_id: 44100 + key,
                 })
                 .into(),
@@ -2121,7 +2126,7 @@ mod tests {
             drops_from: None,
             json: "{}".into(),
         };
-        Snapshot {
+        GrabSnapshot {
             heading: Some(Heading {
                 name: "Blacksmith Shop".into(),
                 facts: "Shop ID 1234 · 6 items · Merge".into(),
@@ -2215,8 +2220,8 @@ mod tests {
         }
     }
 
-    fn line(item_id: i32, name: &str, quantity: i32) -> Line {
-        Line {
+    fn line(item_id: i32, name: &str, quantity: i32) -> GrabLine {
+        GrabLine {
             item_id: Some(item_id),
             name: name.into(),
             quantity,
@@ -2280,16 +2285,16 @@ mod tests {
         }
     }
 
-    fn frogzard_drops() -> Group {
-        Group {
+    fn frogzard_drops() -> GrabGroup {
+        GrabGroup {
             title: "Drops",
             lines: vec![
-                Line {
+                GrabLine {
                     chance: Some(2.5),
                     facts: vec![("Category", "Helm".into()), ("Rarity", "Rare".into())],
                     ..line(12, "Frog Hat", 1)
                 },
-                Line {
+                GrabLine {
                     chance: Some(50.0),
                     varies: true,
                     facts: vec![("Category", "Item".into())],
@@ -2304,10 +2309,10 @@ mod tests {
         use gpui::{Modifiers, MouseButton};
         let (grabber, cx) = open(cx);
         grabber.update(cx, |grabber, cx| {
-            grabber.source = Source::Monsters;
+            grabber.source = GrabSource::Monsters;
             grabber.located = Some(located("battleontown"));
             grabber.take(
-                Snapshot {
+                GrabSnapshot {
                     heading: None,
                     map: Some("battleontown".into()),
                     entries: vec![frogzard()],
@@ -2357,10 +2362,10 @@ mod tests {
                 ("Status", "In progress".into()),
             ],
             groups: vec![
-                Group {
+                GrabGroup {
                     title: "Requirements",
                     lines: vec![
-                        Line {
+                        GrabLine {
                             needed: true,
                             held: crate::domain::grabber::Holding {
                                 inventory: 3,
@@ -2370,7 +2375,7 @@ mod tests {
                             },
                             ..line(1, "Bone Dust", 10)
                         },
-                        Line {
+                        GrabLine {
                             needed: true,
                             held: crate::domain::grabber::Holding {
                                 inventory: 0,
@@ -2382,10 +2387,10 @@ mod tests {
                         },
                     ],
                 },
-                Group {
+                GrabGroup {
                     title: "Rewards",
                     lines: vec![
-                        Line {
+                        GrabLine {
                             chance: Some(25.0),
                             ..line(11, "Dragon Blade", 1)
                         },
@@ -2395,7 +2400,7 @@ mod tests {
             ],
             acts: vec![
                 Act::Register { quest_id: 4570 }.into(),
-                Act::Game(Action::FakeComplete { quest_id: 4570 }).into(),
+                Act::Game(GrabAction::FakeComplete { quest_id: 4570 }).into(),
             ],
             ..record(4570, "Gather Bone Dust", "Quest ID")
         };
@@ -2426,9 +2431,9 @@ mod tests {
                     let client = Client::empty_for_tests(&folder, cx);
                     let mut grabber = LoaderGrabber::new(client, ToolTarget::Selected, window, cx);
                     grabber.shown = Some(tab());
-                    grabber.source = Source::Quests;
+                    grabber.source = GrabSource::Quests;
                     grabber.take(
-                        Snapshot {
+                        GrabSnapshot {
                             heading: None,
                             map: None,
                             entries: vec![quest],
@@ -2451,10 +2456,10 @@ mod tests {
                     let client = Client::empty_for_tests(&folder, cx);
                     let mut grabber = LoaderGrabber::new(client, ToolTarget::Selected, window, cx);
                     grabber.shown = Some(tab());
-                    grabber.source = Source::Monsters;
+                    grabber.source = GrabSource::Monsters;
                     grabber.located = Some(located("battleontown"));
                     grabber.take(
-                        Snapshot {
+                        GrabSnapshot {
                             heading: None,
                             map: Some("battleontown".into()),
                             entries: vec![monster],
@@ -2483,14 +2488,14 @@ mod tests {
                 let client = Client::empty_for_tests(&folder, cx);
                 let mut grabber = LoaderGrabber::new(client, ToolTarget::Selected, window, cx);
                 grabber.shown = Some(ShownTab::fake("Alt 1", Automation::default()));
-                grabber.source = Source::Quests;
+                grabber.source = GrabSource::Quests;
                 let quest = |key: i64, name: &str, status: &str| Entry {
                     id_label: "Quest ID",
                     meta: status.into(),
                     ..results(key, name).entries.remove(0)
                 };
                 grabber.take(
-                    Snapshot {
+                    GrabSnapshot {
                         heading: None,
                         map: None,
                         entries: vec![
@@ -2536,17 +2541,17 @@ mod tests {
                 cx.update_window(window, |root, _, cx| {
                     let grabber = root.downcast::<LoaderGrabber>().unwrap();
                     grabber.update(cx, |grabber, cx| {
-                        grabber.open_source(Source::Inventory, cx);
+                        grabber.open_source(GrabSource::Inventory, cx);
                         cx.spawn(async move |this, cx| {
                             let mut at = Duration::ZERO;
                             for (when, step) in [
                                 (80, Step::Rows(results(1, "Bone Dust"))),
-                                (300, Step::Open(Source::Bank)),
+                                (300, Step::Open(GrabSource::Bank)),
                                 (900, Step::Rows(results(4, "Bone Dust"))),
-                                (1000, Step::Open(Source::TempInventory)),
-                                (1150, Step::Open(Source::Monsters)),
+                                (1000, Step::Open(GrabSource::TempInventory)),
+                                (1150, Step::Open(GrabSource::Monsters)),
                                 (1400, Step::Rows(results(3, "Frogzard"))),
-                                (1500, Step::Open(Source::Quests)),
+                                (1500, Step::Open(GrabSource::Quests)),
                             ] {
                                 cx.background_executor().timer(ms(when) - at).await;
                                 at = ms(when);
@@ -2589,8 +2594,8 @@ mod tests {
     }
 
     enum Step {
-        Rows(Snapshot),
-        Open(Source),
+        Rows(GrabSnapshot),
+        Open(GrabSource),
     }
 
     #[test]
@@ -2604,7 +2609,7 @@ mod tests {
                 let mut grabber = LoaderGrabber::new(client, ToolTarget::Selected, window, cx);
                 grabber.shown = Some(ShownTab::fake("Alt 1", Automation::default()));
                 grabber.take(
-                    Snapshot {
+                    GrabSnapshot {
                         heading: None,
                         map: None,
                         entries: Vec::new(),

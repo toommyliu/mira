@@ -6,18 +6,18 @@ const MAX_ROOM: u32 = 99_999;
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 #[error("{0}")]
-pub(crate) struct ConfigError(String);
+pub(crate) struct ArmyConfigError(String);
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct Config {
+pub(crate) struct ArmyConfig {
     pub(crate) players: Vec<String>,
     pub(crate) room: u32,
     items: BTreeMap<String, String>,
-    sets: BTreeMap<String, Set>,
+    sets: BTreeMap<String, GearSet>,
 }
 
 #[derive(Debug, PartialEq)]
-struct Set {
+struct GearSet {
     default: Gear,
     players: Vec<Option<Gear>>,
 }
@@ -38,7 +38,8 @@ pub(crate) struct Gear {
 }
 
 #[derive(Deserialize)]
-struct File {
+#[serde(expecting = "struct File")]
+struct ArmyConfigFile {
     players: Option<Vec<String>>,
     room: Option<String>,
     #[serde(default)]
@@ -47,7 +48,7 @@ struct File {
     sets: BTreeMap<String, BTreeMap<String, Gear>>,
 }
 
-pub(crate) fn check_name(name: &str) -> Result<(), ConfigError> {
+pub(crate) fn check_name(name: &str) -> Result<(), ArmyConfigError> {
     let mut characters = name.chars();
     let valid = characters
         .next()
@@ -56,29 +57,29 @@ pub(crate) fn check_name(name: &str) -> Result<(), ConfigError> {
     if valid {
         Ok(())
     } else {
-        Err(ConfigError(format!(
+        Err(ArmyConfigError(format!(
             "\"{name}\" isn't an army name. Names start with a letter or digit and use only letters, digits, '.', '_' and '-'."
         )))
     }
 }
 
-impl Config {
-    pub(crate) fn load(folder: &Path, name: &str) -> Result<Self, ConfigError> {
+impl ArmyConfig {
+    pub(crate) fn load(folder: &Path, name: &str) -> Result<Self, ArmyConfigError> {
         check_name(name)?;
         let file = format!("{name}.yaml");
         let path = folder.join(&file);
         let source = std::fs::read_to_string(&path).map_err(|error| {
-            ConfigError(match error.kind() {
+            ArmyConfigError(match error.kind() {
                 io::ErrorKind::NotFound => format!("{} doesn't exist", path.display()),
                 _ => format!("couldn't read {}: {error}", path.display()),
             })
         })?;
-        Self::parse(&source).map_err(|message| ConfigError(format!("{file}: {message}")))
+        Self::parse(&source).map_err(|message| ArmyConfigError(format!("{file}: {message}")))
     }
 
     fn parse(source: &str) -> Result<Self, String> {
         let options = serde_saphyr::options! { with_snippet: false };
-        let file: File = serde_saphyr::from_str_with_options(source, options)
+        let file: ArmyConfigFile = serde_saphyr::from_str_with_options(source, options)
             .map_err(|error| error.to_string())?;
         let players = parse_players(file.players)?;
         let room = parse_room(file.room)?;
@@ -153,8 +154,8 @@ fn parse_room(room: Option<String>) -> Result<u32, String> {
         .ok_or_else(|| format!("room must be a whole number from 1 to {MAX_ROOM}"))
 }
 
-fn parse_set(name: &str, entries: BTreeMap<String, Gear>, size: usize) -> Result<Set, String> {
-    let mut set = Set {
+fn parse_set(name: &str, entries: BTreeMap<String, Gear>, size: usize) -> Result<GearSet, String> {
+    let mut set = GearSet {
         default: Gear::default(),
         players: vec![None; size],
     };
@@ -254,12 +255,12 @@ sets:
 "#;
 
     fn error(source: &str) -> String {
-        Config::parse(source).unwrap_err()
+        ArmyConfig::parse(source).unwrap_err()
     }
 
     #[test]
     fn a_player_wears_the_default_gear_with_its_own_entry_over_it() {
-        let config = Config::parse(ARMY).unwrap();
+        let config = ArmyConfig::parse(ARMY).unwrap();
         assert_eq!(config.players, ["player1", "player2", "player3"]);
         assert_eq!(config.room, 48213);
         let default = config.gear("boss", 0).unwrap();
@@ -275,7 +276,7 @@ sets:
 
     #[test]
     fn a_value_that_isnt_an_alias_is_the_item_name() {
-        let config = Config::parse(
+        let config = ArmyConfig::parse(
             "players: [player1]\nroom: 1\nitems:\n  sword: Example Sword\nsets:\n  boss:\n    default:\n      weapon: \" Sword \"\n      cape: \" sword \"\n",
         )
         .unwrap();
@@ -286,21 +287,21 @@ sets:
 
     #[test]
     fn usernames_and_rooms_that_look_like_other_types_are_text() {
-        let config = Config::parse("players: [1234, true, 007]\nroom: \"8421\"\n").unwrap();
+        let config = ArmyConfig::parse("players: [1234, true, 007]\nroom: \"8421\"\n").unwrap();
         assert_eq!(config.players, ["1234", "true", "007"]);
         assert_eq!(config.room, 8421);
     }
 
     #[test]
     fn players_are_matched_ignoring_case_and_spaces() {
-        let config = Config::parse("players: [Player1, player2]\nroom: 1\n").unwrap();
+        let config = ArmyConfig::parse("players: [Player1, player2]\nroom: 1\n").unwrap();
         assert_eq!(config.seat_of(" PLAYER2 "), Some(1));
         assert_eq!(config.seat_of("player3"), None);
     }
 
     #[test]
     fn unknown_top_level_keys_are_ignored() {
-        let config = Config::parse("players: [player1]\nroom: 1\nnotes: anything\n").unwrap();
+        let config = ArmyConfig::parse("players: [player1]\nroom: 1\nnotes: anything\n").unwrap();
         assert_eq!(config.players, ["player1"]);
     }
 

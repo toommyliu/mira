@@ -35,41 +35,41 @@ const HOLDINGS: [&str; 12] = [
     "loadBank",
 ];
 
-pub(crate) type Reply<T> = async_channel::Sender<Result<T, BridgeError>>;
+pub(crate) type GrabReply<T> = async_channel::Sender<Result<T, BridgeError>>;
 
 #[derive(Clone)]
-pub(crate) enum Job {
+pub(crate) enum GrabJob {
     Read {
-        source: Source,
-        reply: Reply<Option<Snapshot>>,
+        source: GrabSource,
+        reply: GrabReply<Option<GrabSnapshot>>,
     },
     Drops {
         mon_map_id: MonMapId,
-        reply: Reply<Option<Group>>,
+        reply: GrabReply<Option<GrabGroup>>,
     },
     Load {
         load: Load,
-        reply: Reply<bool>,
+        reply: GrabReply<bool>,
     },
     Act {
-        action: Action,
-        reply: Reply<bool>,
+        action: GrabAction,
+        reply: GrabReply<bool>,
     },
     Raw {
-        source: Source,
-        reply: Reply<Option<String>>,
+        source: GrabSource,
+        reply: GrabReply<Option<String>>,
     },
     Items {
-        reply: Reply<Option<Vec<Item>>>,
+        reply: GrabReply<Option<Vec<Item>>>,
     },
     Watch {
-        source: Source,
+        source: GrabSource,
         changed: async_channel::Sender<()>,
     },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) enum Source {
+pub(crate) enum GrabSource {
     Shop,
     Quests,
     Inventory,
@@ -78,40 +78,42 @@ pub(crate) enum Source {
     Monsters,
 }
 
-impl Source {
-    pub(crate) const ALL: [Source; 6] = [
-        Source::Shop,
-        Source::Quests,
-        Source::Inventory,
-        Source::TempInventory,
-        Source::Bank,
-        Source::Monsters,
+impl GrabSource {
+    pub(crate) const ALL: [GrabSource; 6] = [
+        GrabSource::Shop,
+        GrabSource::Quests,
+        GrabSource::Inventory,
+        GrabSource::TempInventory,
+        GrabSource::Bank,
+        GrabSource::Monsters,
     ];
 
     pub(crate) fn columns(self) -> [&'static str; 2] {
         match self {
-            Source::Shop => ["Price", "Item ID"],
-            Source::Quests => ["Status", "Quest ID"],
-            Source::Inventory | Source::TempInventory | Source::Bank => ["Quantity", "Item ID"],
-            Source::Monsters => ["Cell", "MonMapID"],
+            GrabSource::Shop => ["Price", "Item ID"],
+            GrabSource::Quests => ["Status", "Quest ID"],
+            GrabSource::Inventory | GrabSource::TempInventory | GrabSource::Bank => {
+                ["Quantity", "Item ID"]
+            }
+            GrabSource::Monsters => ["Cell", "MonMapID"],
         }
     }
 
     fn game_path(self) -> Option<&'static str> {
         match self {
-            Source::Shop => Some("world.shopinfo"),
-            Source::Quests => Some("world.questTree"),
-            Source::Inventory => Some("world.myAvatar.items"),
-            Source::TempInventory => Some("world.myAvatar.tempitems"),
-            Source::Bank => Some("world.bankinfo.BankArray"),
-            Source::Monsters => None,
+            GrabSource::Shop => Some("world.shopinfo"),
+            GrabSource::Quests => Some("world.questTree"),
+            GrabSource::Inventory => Some("world.myAvatar.items"),
+            GrabSource::TempInventory => Some("world.myAvatar.tempitems"),
+            GrabSource::Bank => Some("world.bankinfo.BankArray"),
+            GrabSource::Monsters => None,
         }
     }
 
     fn changed_by(self) -> Option<fn(&Event) -> bool> {
         Some(match self {
-            Source::Shop => |event| changes(event, &["loadShop"]),
-            Source::Quests => |event| {
+            GrabSource::Shop => |event| changes(event, &["loadShop"]),
+            GrabSource::Quests => |event| {
                 changes(
                     event,
                     &[
@@ -124,7 +126,7 @@ impl Source {
                     ],
                 )
             },
-            Source::Inventory => |event| {
+            GrabSource::Inventory => |event| {
                 changes(
                     event,
                     &[
@@ -137,20 +139,20 @@ impl Source {
                     ],
                 )
             },
-            Source::TempInventory => |event| changes(event, &["ccqr"]),
-            Source::Bank => |event| changes(event, &[]),
-            Source::Monsters => return None,
+            GrabSource::TempInventory => |event| changes(event, &["ccqr"]),
+            GrabSource::Bank => |event| changes(event, &[]),
+            GrabSource::Monsters => return None,
         })
     }
 
     pub(crate) fn name(self) -> &'static str {
         match self {
-            Source::Shop => "Shop",
-            Source::Quests => "Quests",
-            Source::Inventory => "Inventory",
-            Source::TempInventory => "Temp inventory",
-            Source::Bank => "Bank",
-            Source::Monsters => "Monsters",
+            GrabSource::Shop => "Shop",
+            GrabSource::Quests => "Quests",
+            GrabSource::Inventory => "Inventory",
+            GrabSource::TempInventory => "Temp inventory",
+            GrabSource::Bank => "Bank",
+            GrabSource::Monsters => "Monsters",
         }
     }
 }
@@ -252,7 +254,7 @@ fn quest_ids(text: &str) -> Result<Vec<i32>, LoadProblem> {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Action {
+pub(crate) enum GrabAction {
     Buy { shop_item_id: i32 },
     Accept { quest_id: i32 },
     FakeComplete { quest_id: i32 },
@@ -264,7 +266,7 @@ pub(crate) enum Action {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Act {
-    Game(Action),
+    Game(GrabAction),
     Register { quest_id: i32 },
     RegisterDrop { name: String },
 }
@@ -284,29 +286,29 @@ impl From<Act> for Offer {
 impl Act {
     pub(crate) fn label(&self) -> &'static str {
         match self {
-            Act::Game(Action::Buy { .. }) => "Buy",
-            Act::Game(Action::Accept { .. }) => "Accept",
-            Act::Game(Action::FakeComplete { .. }) => "Fake complete",
-            Act::Game(Action::Equip { .. }) => "Equip",
-            Act::Game(Action::Deposit { .. }) => "To bank",
-            Act::Game(Action::Withdraw { .. }) => "To inventory",
-            Act::Game(Action::Jump { .. }) => "Jump to",
+            Act::Game(GrabAction::Buy { .. }) => "Buy",
+            Act::Game(GrabAction::Accept { .. }) => "Accept",
+            Act::Game(GrabAction::FakeComplete { .. }) => "Fake complete",
+            Act::Game(GrabAction::Equip { .. }) => "Equip",
+            Act::Game(GrabAction::Deposit { .. }) => "To bank",
+            Act::Game(GrabAction::Withdraw { .. }) => "To inventory",
+            Act::Game(GrabAction::Jump { .. }) => "Jump to",
             Act::Register { .. } => "Register quest",
             Act::RegisterDrop { .. } => "Register drop",
         }
     }
 }
 
-impl Action {
+impl GrabAction {
     pub(crate) fn failed(&self) -> &'static str {
         match self {
-            Action::Buy { .. } => "Couldn't buy it",
-            Action::Accept { .. } => "Couldn't accept it",
-            Action::FakeComplete { .. } => "Couldn't mark it done",
-            Action::Equip { .. } => "Couldn't equip it",
-            Action::Deposit { .. } => "Couldn't move it to the bank",
-            Action::Withdraw { .. } => "Couldn't move it to the inventory",
-            Action::Jump { .. } => "Couldn't jump there",
+            GrabAction::Buy { .. } => "Couldn't buy it",
+            GrabAction::Accept { .. } => "Couldn't accept it",
+            GrabAction::FakeComplete { .. } => "Couldn't mark it done",
+            GrabAction::Equip { .. } => "Couldn't equip it",
+            GrabAction::Deposit { .. } => "Couldn't move it to the bank",
+            GrabAction::Withdraw { .. } => "Couldn't move it to the inventory",
+            GrabAction::Jump { .. } => "Couldn't jump there",
         }
     }
 }
@@ -326,7 +328,7 @@ impl Holding {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Line {
+pub(crate) struct GrabLine {
     pub(crate) item_id: Option<i32>,
     pub(crate) name: String,
     pub(crate) quantity: i32,
@@ -338,9 +340,9 @@ pub(crate) struct Line {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Group {
+pub(crate) struct GrabGroup {
     pub(crate) title: &'static str,
-    pub(crate) lines: Vec<Line>,
+    pub(crate) lines: Vec<GrabLine>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -352,7 +354,7 @@ pub(crate) struct Entry {
     pub(crate) meta: String,
     pub(crate) badges: Vec<&'static str>,
     pub(crate) facts: Vec<(&'static str, String)>,
-    pub(crate) groups: Vec<Group>,
+    pub(crate) groups: Vec<GrabGroup>,
     pub(crate) acts: Vec<Offer>,
     pub(crate) here: bool,
     pub(crate) drops_from: Option<MonMapId>,
@@ -366,7 +368,7 @@ pub(crate) struct Heading {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Snapshot {
+pub(crate) struct GrabSnapshot {
     pub(crate) heading: Option<Heading>,
     pub(crate) map: Option<String>,
     pub(crate) entries: Vec<Entry>,
@@ -376,28 +378,28 @@ pub(crate) async fn run(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     cooldown: &CombatCooldown,
-    job: Job,
+    job: GrabJob,
 ) {
     match job {
-        Job::Read { source, reply } => {
+        GrabJob::Read { source, reply } => {
             let _ = reply.try_send(read(loader, source).await);
         }
-        Job::Drops { mon_map_id, reply } => {
+        GrabJob::Drops { mon_map_id, reply } => {
             let _ = reply.try_send(drops(loader, &subscribe, mon_map_id).await);
         }
-        Job::Load { load, reply } => {
+        GrabJob::Load { load, reply } => {
             let _ = reply.try_send(run_load(loader, load).await);
         }
-        Job::Act { action, reply } => {
+        GrabJob::Act { action, reply } => {
             let _ = reply.try_send(act(loader, subscribe, cooldown, action).await);
         }
-        Job::Raw { source, reply } => {
+        GrabJob::Raw { source, reply } => {
             let _ = reply.try_send(raw(loader, source));
         }
-        Job::Items { reply } => {
+        GrabJob::Items { reply } => {
             let _ = reply.try_send(items(loader));
         }
-        Job::Watch { source, changed } => watch(&subscribe, source, &changed).await,
+        GrabJob::Watch { source, changed } => watch(&subscribe, source, &changed).await,
     }
 }
 
@@ -413,7 +415,7 @@ fn changes(event: &Event, also: &[&str]) -> bool {
 
 async fn watch(
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
-    source: Source,
+    source: GrabSource,
     changed: &async_channel::Sender<()>,
 ) {
     let Some(wants) = source.changed_by() else {
@@ -446,10 +448,10 @@ async fn act(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     cooldown: &CombatCooldown,
-    action: Action,
+    action: GrabAction,
 ) -> Result<bool, BridgeError> {
     match action {
-        Action::Buy { shop_item_id } => {
+        GrabAction::Buy { shop_item_id } => {
             shops::buy(
                 loader,
                 subscribe,
@@ -458,9 +460,11 @@ async fn act(
             )
             .await
         }
-        Action::Accept { quest_id } => quests::accept(loader, subscribe, quest_id, true).await,
-        Action::FakeComplete { quest_id } => quests::fake_complete(loader, quest_id, true).await,
-        Action::Equip { item_id } => {
+        GrabAction::Accept { quest_id } => quests::accept(loader, subscribe, quest_id, true).await,
+        GrabAction::FakeComplete { quest_id } => {
+            quests::fake_complete(loader, quest_id, true).await
+        }
+        GrabAction::Equip { item_id } => {
             inventory::equip(
                 loader,
                 subscribe,
@@ -470,25 +474,28 @@ async fn act(
             )
             .await
         }
-        Action::Deposit { item_id } => {
+        GrabAction::Deposit { item_id } => {
             bank::deposit(loader, subscribe, &ItemQuery::ItemId { item_id }).await
         }
-        Action::Withdraw { item_id } => {
+        GrabAction::Withdraw { item_id } => {
             bank::withdraw(loader, subscribe, &ItemQuery::ItemId { item_id }).await
         }
-        Action::Jump { cell } => player::jump(loader, &cell, None, true).await,
+        GrabAction::Jump { cell } => player::jump(loader, &cell, None, true).await,
     }
 }
 
-async fn read(loader: &impl Loader, source: Source) -> Result<Option<Snapshot>, BridgeError> {
+async fn read(
+    loader: &impl Loader,
+    source: GrabSource,
+) -> Result<Option<GrabSnapshot>, BridgeError> {
     if !ready(loader)? {
         return Ok(None);
     }
     Ok(Some(match source {
-        Source::Shop => {
+        GrabSource::Shop => {
             let shop = shops::current(loader)?;
             let held = holdings(loader).await?;
-            Snapshot {
+            GrabSnapshot {
                 heading: shop.as_ref().map(shop_heading),
                 map: None,
                 entries: shop
@@ -498,13 +505,13 @@ async fn read(loader: &impl Loader, source: Source) -> Result<Option<Snapshot>, 
                     .collect(),
             }
         }
-        Source::Quests => {
+        GrabSource::Quests => {
             let mut loaded = quests::loaded_quests(loader)?;
             loaded.sort_by_key(|quest| quest.id);
             let held = holdings(loader).await?;
             listing(loaded.iter().map(|quest| quest_entry(quest, &held)))
         }
-        Source::Inventory => {
+        GrabSource::Inventory => {
             let patterns = Patterns::read(loader)?;
             listing(
                 inventory::items(loader)?
@@ -512,8 +519,8 @@ async fn read(loader: &impl Loader, source: Source) -> Result<Option<Snapshot>, 
                     .map(|item| inventory_entry(item, &patterns)),
             )
         }
-        Source::TempInventory => listing(inventory::temp_items(loader)?.iter().map(temp_entry)),
-        Source::Bank => {
+        GrabSource::TempInventory => listing(inventory::temp_items(loader)?.iter().map(temp_entry)),
+        GrabSource::Bank => {
             let patterns = Patterns::read(loader)?;
             listing(
                 bank::items(loader)
@@ -522,12 +529,12 @@ async fn read(loader: &impl Loader, source: Source) -> Result<Option<Snapshot>, 
                     .map(|item| bank_entry(item, &patterns)),
             )
         }
-        Source::Monsters => {
+        GrabSource::Monsters => {
             let map = bridge::player::get_map(loader)?;
             let here = bridge::player::get_cell(loader)?.unwrap_or_default();
             let mut monsters = world::monsters(loader, None)?;
             monsters.sort_by_key(|monster| !monster.cell.eq_ignore_ascii_case(&here));
-            Snapshot {
+            GrabSnapshot {
                 heading: None,
                 map,
                 entries: monsters
@@ -539,8 +546,8 @@ async fn read(loader: &impl Loader, source: Source) -> Result<Option<Snapshot>, 
     }))
 }
 
-fn listing(entries: impl Iterator<Item = Entry>) -> Snapshot {
-    Snapshot {
+fn listing(entries: impl Iterator<Item = Entry>) -> GrabSnapshot {
+    GrabSnapshot {
         heading: None,
         map: None,
         entries: entries.collect(),
@@ -551,7 +558,7 @@ async fn drops(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
     mon_map_id: MonMapId,
-) -> Result<Option<Group>, BridgeError> {
+) -> Result<Option<GrabGroup>, BridgeError> {
     let Some(drops) = world::monster_drops(
         loader,
         Packets::<MonsterDropsPacket>::subscribe(subscribe),
@@ -562,7 +569,7 @@ async fn drops(
         return Ok(None);
     };
     let held = holdings(loader).await?;
-    Ok(Some(Group {
+    Ok(Some(GrabGroup {
         title: "Drops",
         lines: drops
             .iter()
@@ -571,7 +578,7 @@ async fn drops(
     }))
 }
 
-fn aura_line(aura: &Aura) -> Line {
+fn aura_line(aura: &Aura) -> GrabLine {
     let mut facts = Vec::new();
     if let Some(value) = aura.number() {
         facts.push(("Value", value.to_string()));
@@ -585,7 +592,7 @@ fn aura_line(aura: &Aura) -> Line {
     if aura.persistent {
         facts.push(("Tags", "Persistent".into()));
     }
-    Line {
+    GrabLine {
         item_id: None,
         name: aura.name().to_owned(),
         quantity: aura.stack(),
@@ -650,7 +657,7 @@ fn rarity(rarity: i32) -> Option<&'static str> {
     })
 }
 
-fn drop_line(drop: &Drop, held: Holding) -> Line {
+fn drop_line(drop: &Drop, held: Holding) -> GrabLine {
     let mut facts = Vec::new();
     if !drop.category.is_empty() {
         facts.push(("Category", drop.category.clone()));
@@ -701,7 +708,7 @@ fn drop_line(drop: &Drop, held: Holding) -> Line {
     if !drop.objective_of.is_empty() {
         facts.push(("Objective for", drop.objective_of.join(", ")));
     }
-    Line {
+    GrabLine {
         item_id: Some(drop.item_id),
         name: drop.name.clone(),
         quantity: drop.quantity,
@@ -724,7 +731,7 @@ fn items(loader: &impl Loader) -> Result<Option<Vec<Item>>, BridgeError> {
     inventory::items(loader).map(Some)
 }
 
-fn raw(loader: &impl Loader, source: Source) -> Result<Option<String>, BridgeError> {
+fn raw(loader: &impl Loader, source: GrabSource) -> Result<Option<String>, BridgeError> {
     if !ready(loader)? {
         return Ok(None);
     }
@@ -809,10 +816,10 @@ pub(crate) fn grouped(number: i32) -> String {
     text
 }
 
-fn needs(requirements: &[ItemCount], held: &Holdings) -> Vec<Line> {
+fn needs(requirements: &[ItemCount], held: &Holdings) -> Vec<GrabLine> {
     requirements
         .iter()
-        .map(|need| Line {
+        .map(|need| GrabLine {
             item_id: Some(need.item_id),
             name: need.name.clone(),
             quantity: need.quantity,
@@ -880,7 +887,7 @@ fn shop_entry(item: &ShopItem, held: &Holdings) -> Entry {
     let groups = if item.requirements.is_empty() {
         Vec::new()
     } else {
-        vec![Group {
+        vec![GrabGroup {
             title: "Costs",
             lines: needs(&item.requirements, held),
         }]
@@ -895,7 +902,7 @@ fn shop_entry(item: &ShopItem, held: &Holdings) -> Entry {
         facts,
         groups,
         acts: vec![
-            Act::Game(Action::Buy {
+            Act::Game(GrabAction::Buy {
                 shop_item_id: item.shop_item_id,
             })
             .into(),
@@ -937,18 +944,18 @@ fn quest_entry(quest: &Quest, held: &Holdings) -> Entry {
     }
     let mut groups = Vec::new();
     if !quest.requirements.is_empty() {
-        groups.push(Group {
+        groups.push(GrabGroup {
             title: "Requirements",
             lines: needs(&quest.requirements, held),
         });
     }
     if !quest.rewards.is_empty() {
-        groups.push(Group {
+        groups.push(GrabGroup {
             title: "Rewards",
             lines: quest
                 .rewards
                 .iter()
-                .map(|reward| Line {
+                .map(|reward| GrabLine {
                     item_id: Some(reward.item.item_id),
                     name: reward.item.name.clone(),
                     quantity: reward.item.quantity,
@@ -964,11 +971,11 @@ fn quest_entry(quest: &Quest, held: &Holdings) -> Entry {
     }
     let mut acts = Vec::new();
     if status == QuestStatus::Available {
-        acts.push(Act::Game(Action::Accept { quest_id: quest.id }).into());
+        acts.push(Act::Game(GrabAction::Accept { quest_id: quest.id }).into());
     }
     acts.push(Act::Register { quest_id: quest.id }.into());
     if status != QuestStatus::Done {
-        acts.push(Act::Game(Action::FakeComplete { quest_id: quest.id }).into());
+        acts.push(Act::Game(GrabAction::FakeComplete { quest_id: quest.id }).into());
     }
     Entry {
         key: i64::from(quest.id),
@@ -1076,13 +1083,13 @@ fn inventory_entry(item: &Item, patterns: &Patterns) -> Entry {
     let mut acts = Vec::new();
     if !item.equipped {
         acts.push(
-            Act::Game(Action::Equip {
+            Act::Game(GrabAction::Equip {
                 item_id: item.item_id,
             })
             .into(),
         );
         acts.push(
-            Act::Game(Action::Deposit {
+            Act::Game(GrabAction::Deposit {
                 item_id: item.item_id,
             })
             .into(),
@@ -1115,7 +1122,7 @@ fn bank_entry(item: &Item, patterns: &Patterns) -> Entry {
         facts: item_facts(item, patterns),
         groups: Vec::new(),
         acts: vec![
-            Act::Game(Action::Withdraw {
+            Act::Game(GrabAction::Withdraw {
                 item_id: item.item_id,
             })
             .into(),
@@ -1181,7 +1188,7 @@ fn monster_entry(monster: &Monster, here: &str) -> Entry {
     let groups = if monster.auras.is_empty() {
         Vec::new()
     } else {
-        vec![Group {
+        vec![GrabGroup {
             title: "Auras",
             lines: monster.auras.iter().map(aura_line).collect(),
         }]
@@ -1196,7 +1203,7 @@ fn monster_entry(monster: &Monster, here: &str) -> Entry {
         facts,
         groups,
         acts: vec![Offer {
-            act: Act::Game(Action::Jump {
+            act: Act::Game(GrabAction::Jump {
                 cell: monster.cell.clone(),
             }),
             enabled: !in_cell,
@@ -1298,7 +1305,7 @@ mod tests {
                     let events = events.clone();
                     tokio::task::spawn_local(async move {
                         let loader = FakeLoader::new(|callback, _| panic!("unexpected {callback}"));
-                        let job = Job::Watch { source, changed };
+                        let job = GrabJob::Watch { source, changed };
                         let subscribe = |wants| events.subscribe(wants);
                         run(&loader, subscribe, &CombatCooldown::default(), job).await;
                     });
@@ -1310,10 +1317,10 @@ mod tests {
                     }
                 };
                 let (shop, quests, bank, monsters) = (
-                    watching(Source::Shop),
-                    watching(Source::Quests),
-                    watching(Source::Bank),
-                    watching(Source::Monsters),
+                    watching(GrabSource::Shop),
+                    watching(GrabSource::Quests),
+                    watching(GrabSource::Bank),
+                    watching(GrabSource::Monsters),
                 );
                 settle().await;
                 let heard = |events: &[&async_channel::Receiver<()>]| {
@@ -1341,7 +1348,7 @@ mod tests {
     #[tokio::test]
     async fn loaded_quests_list_in_id_order_with_what_you_hold() {
         let loader = game(json!([quest(30, "done"), quest(12, "available")]));
-        let snapshot = read(&loader, Source::Quests).await.unwrap().unwrap();
+        let snapshot = read(&loader, GrabSource::Quests).await.unwrap().unwrap();
         let ids: Vec<_> = snapshot.entries.iter().map(|entry| entry.key).collect();
         assert_eq!(ids, [12, 30]);
         let needs = &snapshot.entries[0].groups[0].lines;
@@ -1362,7 +1369,7 @@ mod tests {
             quest(2, "inProgress"),
             quest(3, "done")
         ]));
-        let snapshot = read(&loader, Source::Quests).await.unwrap().unwrap();
+        let snapshot = read(&loader, GrabSource::Quests).await.unwrap().unwrap();
         let labels = |index: usize| {
             snapshot.entries[index]
                 .acts
@@ -1378,7 +1385,7 @@ mod tests {
     #[tokio::test]
     async fn monsters_in_your_cell_list_first_and_offer_jump_to_only_elsewhere() {
         let loader = game(json!([]));
-        let snapshot = read(&loader, Source::Monsters).await.unwrap().unwrap();
+        let snapshot = read(&loader, GrabSource::Monsters).await.unwrap().unwrap();
         assert_eq!(snapshot.map.as_deref(), Some("lair"));
         let offers: Vec<_> = snapshot
             .entries
@@ -1408,7 +1415,11 @@ mod tests {
     async fn held_items_offer_moving_them_but_not_picking_them_up() {
         let loader = game(json!([]));
         let mut offered = Vec::new();
-        for source in [Source::Inventory, Source::TempInventory, Source::Bank] {
+        for source in [
+            GrabSource::Inventory,
+            GrabSource::TempInventory,
+            GrabSource::Bank,
+        ] {
             let snapshot = read(&loader, source).await.unwrap().unwrap();
             let labels: Vec<_> = snapshot.entries[0]
                 .acts
@@ -1426,7 +1437,7 @@ mod tests {
     #[tokio::test]
     async fn classes_show_their_rank_and_gear_names_its_enhancement() {
         let loader = game(json!([]));
-        let snapshot = read(&loader, Source::Inventory).await.unwrap().unwrap();
+        let snapshot = read(&loader, GrabSource::Inventory).await.unwrap().unwrap();
         let entry = |key: i64| {
             let entry = snapshot
                 .entries
@@ -1489,7 +1500,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_shop_item_leaves_its_currency_to_the_price() {
-        let snapshot = read(&blacksmith(), Source::Shop).await.unwrap().unwrap();
+        let snapshot = read(&blacksmith(), GrabSource::Shop)
+            .await
+            .unwrap()
+            .unwrap();
         let dragon_blade = &snapshot.entries[1];
         assert_eq!(
             (dragon_blade.meta.as_str(), dragon_blade.badges.as_slice()),
@@ -1499,7 +1513,10 @@ mod tests {
 
     #[tokio::test]
     async fn a_shop_counts_class_points_and_reputation_in_ranks() {
-        let snapshot = read(&blacksmith(), Source::Shop).await.unwrap().unwrap();
+        let snapshot = read(&blacksmith(), GrabSource::Shop)
+            .await
+            .unwrap()
+            .unwrap();
         let fact = |index: usize, label: &str| {
             snapshot.entries[index]
                 .facts
@@ -1517,7 +1534,10 @@ mod tests {
 
     #[tokio::test]
     async fn every_shop_listing_offers_buy() {
-        let snapshot = read(&blacksmith(), Source::Shop).await.unwrap().unwrap();
+        let snapshot = read(&blacksmith(), GrabSource::Shop)
+            .await
+            .unwrap()
+            .unwrap();
         let offers: Vec<_> = snapshot
             .entries
             .iter()
@@ -1526,14 +1546,14 @@ mod tests {
         assert_eq!(
             offers,
             [7, 8, 9, 11, 12]
-                .map(|shop_item_id| Offer::from(Act::Game(Action::Buy { shop_item_id })))
+                .map(|shop_item_id| Offer::from(Act::Game(GrabAction::Buy { shop_item_id })))
         );
     }
 
     #[test]
     fn a_whole_shop_exports_as_the_game_holds_it() {
         let loader = game(json!([]));
-        let text = raw(&loader, Source::Shop).unwrap().unwrap();
+        let text = raw(&loader, GrabSource::Shop).unwrap().unwrap();
         let shop: serde_json::Value = serde_json::from_str(&text).unwrap();
         assert_eq!(shop["Location"], "alchemy,alchemyacademy");
         assert!(text.contains('\n'));

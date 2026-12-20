@@ -134,12 +134,12 @@ fn signed_out_tab(
     account: &Account,
     cx: &mut gpui::VisualTestContext,
 ) -> Entity<PlayerView> {
-    use crate::automation::sign_in::Status;
+    use crate::automation::sign_in::SignInStatus;
 
     let tab = cx.update(|window, cx| cx.new(|cx| PlayerView::detached(window, cx)));
     tab.update(cx, |tab, cx| {
         tab.adopt(account, Queue::default(), cx);
-        tab.signed_in(Status::Offline, cx);
+        tab.signed_in(SignInStatus::Offline, cx);
     });
     cx.update(|_, cx| {
         client.update(cx, |client, _| client.sessions.push(session(tab.clone())));
@@ -162,8 +162,8 @@ fn opened_by_hand(client: &Entity<Client>, cx: &mut gpui::VisualTestContext) -> 
     })
 }
 
-fn online_as(name: &str) -> crate::automation::sign_in::Status {
-    crate::automation::sign_in::Status::Online {
+fn online_as(name: &str) -> crate::automation::sign_in::SignInStatus {
+    crate::automation::sign_in::SignInStatus::Online {
         server: None,
         player: crate::domain::player::Identity {
             name: name.into(),
@@ -177,7 +177,7 @@ fn online_as(name: &str) -> crate::automation::sign_in::Status {
 fn drops_while_signing_in(tab: &Entity<PlayerView>, name: &str, cx: &mut gpui::VisualTestContext) {
     tab.update(cx, |tab, cx| {
         tab.signed_in(online_as(name), cx);
-        tab.signed_in(crate::automation::sign_in::Status::Offline, cx);
+        tab.signed_in(crate::automation::sign_in::SignInStatus::Offline, cx);
     });
 }
 

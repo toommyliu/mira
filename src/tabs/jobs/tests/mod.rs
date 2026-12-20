@@ -5,7 +5,7 @@ mod transitions;
 mod watchdog;
 
 use super::*;
-use crate::automation::watchdog::Trigger;
+use crate::automation::watchdog::WatchdogTrigger;
 
 struct Scene {
     jobs: Jobs<u32>,
@@ -126,11 +126,11 @@ impl Scene {
         self.send(JobEvent::RunEnded(outcome));
     }
 
-    fn watchdog(&mut self, action: Action) {
+    fn watchdog(&mut self, action: WatchdogAction) {
         let run = self.jobs.status.watched.unwrap_or(self.tab.now);
         let fired = Fired {
             run,
-            trigger: Trigger::Stalled,
+            trigger: WatchdogTrigger::Stalled,
             action,
             minutes: 15,
         };

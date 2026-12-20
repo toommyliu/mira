@@ -71,22 +71,22 @@ impl TryFrom<u8> for Skill {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
-pub(crate) enum Target {
+pub(crate) enum CombatTarget {
     Monster(Monster),
     Player(RoomPlayer),
 }
 
-pub(crate) fn target(loader: &impl Loader) -> Result<Option<Target>, BridgeError> {
+pub(crate) fn target(loader: &impl Loader) -> Result<Option<CombatTarget>, BridgeError> {
     let target = bridge::combat::get_target(loader)?;
     let Value::Object(fields) = &target else {
         return Ok(None);
     };
     Ok(match fields.get("type") {
         Some(Value::String(kind)) if kind == "monster" => {
-            world::monster_from(target).map(Target::Monster)
+            world::monster_from(target).map(CombatTarget::Monster)
         }
         Some(Value::String(kind)) if kind == "player" => {
-            players::player_from(target).map(Target::Player)
+            players::player_from(target).map(CombatTarget::Player)
         }
         _ => None,
     })
@@ -109,7 +109,7 @@ pub(crate) fn targets_countering(
     counter_attacks: &CounterAttacks,
 ) -> Result<bool, BridgeError> {
     Ok(counter_attacks.any()
-        && matches!(target(loader)?, Some(Target::Monster(monster)) if counter_attacks.countering(monster.mon_map_id)))
+        && matches!(target(loader)?, Some(CombatTarget::Monster(monster)) if counter_attacks.countering(monster.mon_map_id)))
 }
 
 pub(crate) fn fight_any(
@@ -144,7 +144,7 @@ pub(crate) fn fight_any(
 }
 
 pub(super) fn targeting(loader: &impl Loader, id: MonMapId) -> Result<bool, BridgeError> {
-    Ok(matches!(target(loader)?, Some(Target::Monster(monster)) if monster.mon_map_id == id))
+    Ok(matches!(target(loader)?, Some(CombatTarget::Monster(monster)) if monster.mon_map_id == id))
 }
 
 fn attack_any(loader: &impl Loader, counter_attacks: &CounterAttacks) -> Result<bool, BridgeError> {
@@ -492,14 +492,14 @@ fn section<'de, D: serde::Deserializer<'de>, T: Deserialize<'de> + Default>(
 ) -> Result<T, D::Error> {
     #[derive(Deserialize)]
     #[serde(untagged)]
-    enum Section<T> {
+    enum CombatSection<T> {
         Valid(T),
         Invalid(serde::de::IgnoredAny),
     }
 
-    Ok(match Section::deserialize(input)? {
-        Section::Valid(section) => section,
-        Section::Invalid(_) => T::default(),
+    Ok(match CombatSection::deserialize(input)? {
+        CombatSection::Valid(section) => section,
+        CombatSection::Invalid(_) => T::default(),
     })
 }
 
@@ -2886,7 +2886,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_overdue_tick_uses_the_latest_saved_profile() {
-        use crate::domain::profiles::Library;
+        use crate::domain::profiles::ProfileLibrary;
         use std::sync::Arc;
 
         let (loader, fight, events) = fighting(Fight {
@@ -2895,7 +2895,7 @@ mod tests {
             ..Fight::default()
         });
         let profile = |skill| {
-            let mut library = Library::default();
+            let mut library = ProfileLibrary::default();
             library.put(None, "Solo".into(), Profile::from_skills(&[Skill(skill)]));
             Arc::new(library)
         };

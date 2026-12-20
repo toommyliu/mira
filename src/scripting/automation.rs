@@ -7,7 +7,7 @@ use crate::{
         auto_relogin,
         config::{SettingsPatch, apply, present, rounded},
         settings::Automation,
-        watchdog::{Action, Rule},
+        watchdog::{Rule, WatchdogAction},
     },
     domain::rooms::Rooms,
     ids::RunId,
@@ -80,7 +80,7 @@ pub(crate) enum ScriptOptionsRequest {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 pub(crate) struct RulePatch {
     #[serde(default, deserialize_with = "present")]
-    pub(crate) action: Option<Option<Action>>,
+    pub(crate) action: Option<Option<WatchdogAction>>,
     #[serde(default, deserialize_with = "rounded")]
     pub(crate) minutes: Option<u32>,
 }

@@ -163,7 +163,7 @@ fn a_script_asked_for_an_account_follows_it_when_another_character_takes_its_tab
     let tab = opened_by_hand(&client, cx);
     tab.update(cx, |tab, cx| {
         tab.adopt(&main, Queue::default(), cx);
-        tab.signed_in(crate::automation::sign_in::Status::Offline, cx);
+        tab.signed_in(crate::automation::sign_in::SignInStatus::Offline, cx);
         tab.edit_queue(cx, |queue| {
             queue.add(own.clone(), Values::new());
         });

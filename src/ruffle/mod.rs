@@ -38,7 +38,7 @@ use crate::{
         bank,
         counter_attack::{self, CounterAttacks},
         grabber, packets, player,
-        profiles::Library,
+        profiles::ProfileLibrary,
         retreat,
         roster::Viewer,
         server_clock,
@@ -81,7 +81,7 @@ pub(crate) enum Output {
     Loading(u8),
     Loaded,
     Location(Option<world::Arrival>),
-    SignIn(sign_in::Status),
+    SignIn(sign_in::SignInStatus),
     Stage(Option<view::StageFit>),
     Beep,
     Link(url::Url),
@@ -100,7 +100,7 @@ pub(crate) enum Command {
         pad: String,
     },
     SendPacket {
-        target: packets::Target,
+        target: packets::PacketTarget,
         packet: String,
         sent: async_channel::Sender<Result<packets::Delivery, BridgeError>>,
     },
@@ -113,10 +113,10 @@ pub(crate) enum Command {
         missed: async_channel::Sender<Result<Vec<String>, BridgeError>>,
     },
     QuestPickups {
-        after: quests::State,
+        after: quests::QuestRegistryState,
         waiting: async_channel::Sender<Result<Vec<drops::Waiting>, BridgeError>>,
     },
-    Grabber(grabber::Job),
+    Grabber(grabber::GrabJob),
     Retreat(async_channel::Sender<Result<bool, BridgeError>>),
 }
 
@@ -216,11 +216,11 @@ pub(crate) struct PlayerLaunch {
     pub(crate) device: reqwest::header::HeaderValue,
     pub(crate) exited: tokio::sync::oneshot::Sender<anyhow::Result<Shutdown>>,
     pub(crate) outputs: async_channel::Sender<Output>,
-    pub(crate) captured: packet_capture::Outbox,
+    pub(crate) captured: packet_capture::PacketOutbox,
     pub(crate) stats: tokio::sync::watch::Sender<Option<stats::Report>>,
     pub(crate) automation: Automation,
     pub(crate) extras: tokio::sync::watch::Receiver<crate::settings::Extras>,
-    pub(crate) profiles: tokio::sync::watch::Receiver<Arc<Library>>,
+    pub(crate) profiles: tokio::sync::watch::Receiver<Arc<ProfileLibrary>>,
     pub(crate) armies: Armies,
     pub(crate) roster: Viewer,
     pub(crate) span: tracing::Span,
@@ -415,11 +415,11 @@ struct PlayerLoop<'a> {
     exit: &'a PlayerExit,
     inbox: Inbox,
     outputs: async_channel::Sender<Output>,
-    captured: packet_capture::Outbox,
+    captured: packet_capture::PacketOutbox,
     stats: tokio::sync::watch::Sender<Option<stats::Report>>,
     automation: Automation,
     extras: tokio::sync::watch::Receiver<crate::settings::Extras>,
-    profiles: tokio::sync::watch::Receiver<Arc<Library>>,
+    profiles: tokio::sync::watch::Receiver<Arc<ProfileLibrary>>,
     armies: Armies,
     roster: Viewer,
 }
@@ -797,7 +797,7 @@ fn install_background_tasks(
     session: &GameSession,
     automation: &Automation,
     outputs: &async_channel::Sender<Output>,
-    captured: packet_capture::Outbox,
+    captured: packet_capture::PacketOutbox,
 ) -> (Rc<sign_in::Statuses>, Rc<game_settings::World<Bridge>>) {
     let GameSession {
         bridge,
@@ -830,7 +830,7 @@ fn install_background_tasks(
     let reported = outputs.clone();
     let online = automation.clone();
     let statuses = Rc::new(sign_in::Statuses::new(move |status| {
-        online.set_online(matches!(status, sign_in::Status::Online { .. }));
+        online.set_online(matches!(status, sign_in::SignInStatus::Online { .. }));
         let _ = reported.try_send(Output::SignIn(status));
     }));
     let watched = bridge.clone();

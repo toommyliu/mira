@@ -143,11 +143,11 @@ fn watching() -> ScriptOptions {
             room: PrivateRoom::parse("4242"),
         },
         stalled: Rule {
-            action: Some(Action::Relogin),
+            action: Some(WatchdogAction::Relogin),
             minutes: 20,
         },
         every: Rule {
-            action: Some(Action::Restart),
+            action: Some(WatchdogAction::Restart),
             minutes: 1440,
         },
         ..ScriptOptions::default()

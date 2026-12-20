@@ -174,14 +174,17 @@ impl Serialize for Amount {
 impl<'de> Deserialize<'de> for Amount {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(untagged)]
-        enum Raw {
+        #[serde(
+            untagged,
+            expecting = "data did not match any variant of untagged enum Raw"
+        )]
+        enum RawProfile {
             Number(f64),
             Text(String),
         }
-        match Raw::deserialize(deserializer)? {
-            Raw::Number(number) => points(number).map_err(de::Error::custom),
-            Raw::Text(text) => Amount::parse(&text).map_err(de::Error::custom),
+        match RawProfile::deserialize(deserializer)? {
+            RawProfile::Number(number) => points(number).map_err(de::Error::custom),
+            RawProfile::Text(text) => Amount::parse(&text).map_err(de::Error::custom),
         }
     }
 }
@@ -366,7 +369,7 @@ pub(crate) enum ProfileError {
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct Library {
+pub(crate) struct ProfileLibrary {
     profiles: Vec<(String, Profile)>,
 }
 
@@ -377,7 +380,8 @@ pub(crate) struct Issue {
 }
 
 #[derive(Serialize, Deserialize)]
-struct File<P> {
+#[serde(expecting = "struct File")]
+struct ProfilesFile<P> {
     version: u32,
     profiles: BTreeMap<String, P>,
 }
@@ -404,14 +408,24 @@ pub(crate) fn check_name(
     Ok(name.to_owned())
 }
 
-impl Library {
+impl ProfileLibrary {
     pub(crate) fn parse(bytes: &[u8]) -> Result<(Self, Vec<Issue>), String> {
-        let file: File<serde_json::Value> =
-            serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
+        let file: ProfilesFile<serde_json::Value> =
+            serde_json::from_slice(bytes).map_err(|error| {
+                let message = error.to_string();
+                if message.starts_with("invalid length ") {
+                    message.replace(
+                        "expected struct File",
+                        "expected struct File with 2 elements",
+                    )
+                } else {
+                    message
+                }
+            })?;
         if file.version != VERSION {
             return Err(format!("version {} isn't one Mira reads", file.version));
         }
-        let mut library = Library::default();
+        let mut library = ProfileLibrary::default();
         let mut issues = Vec::new();
         for (name, value) in file.profiles {
             let checked = check_name(&name, library.names()).and_then(|name| {
@@ -429,7 +443,7 @@ impl Library {
     }
 
     pub(crate) fn to_json(&self) -> Vec<u8> {
-        let file = File {
+        let file = ProfilesFile {
             version: VERSION,
             profiles: self
                 .profiles
@@ -574,6 +588,18 @@ mod tests {
     }
 
     #[test]
+    fn malformed_profile_files_report_the_expected_shape() {
+        assert_eq!(
+            ProfileLibrary::parse(b"null").unwrap_err(),
+            "invalid type: null, expected struct File at line 1 column 4"
+        );
+        assert_eq!(
+            ProfileLibrary::parse(b"[1]").unwrap_err(),
+            "invalid length 1, expected struct File with 2 elements at line 1 column 3"
+        );
+    }
+
+    #[test]
     fn a_library_keeps_good_profiles_and_reports_the_rest() {
         let bytes = serde_json::to_vec(&json!({
             "version": 1,
@@ -586,7 +612,7 @@ mod tests {
             }
         }))
         .unwrap();
-        let (library, issues) = Library::parse(&bytes).unwrap();
+        let (library, issues) = ProfileLibrary::parse(&bytes).unwrap();
         assert_eq!(
             library.names().collect::<Vec<_>>(),
             ["ArchMage farm", "Boss healer"]
@@ -601,15 +627,15 @@ mod tests {
         assert!(library.get("archmage FARM").is_some());
         assert_eq!(library.get("Generic"), Some(Profile::generic()));
         assert_eq!(library.get("Nope"), None);
-        let (again, issues) = Library::parse(&library.to_json()).unwrap();
+        let (again, issues) = ProfileLibrary::parse(&library.to_json()).unwrap();
         assert!(issues.is_empty());
         assert_eq!(again, library);
-        assert!(Library::parse(br#"{"version":2,"profiles":{}}"#).is_err());
+        assert!(ProfileLibrary::parse(br#"{"version":2,"profiles":{}}"#).is_err());
     }
 
     #[test]
     fn saving_under_a_new_name_replaces_the_old_entry() {
-        let mut library = Library::default();
+        let mut library = ProfileLibrary::default();
         library.put(None, "Solo".into(), Profile::generic());
         library.put(
             Some("solo"),

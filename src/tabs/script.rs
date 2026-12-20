@@ -7,7 +7,7 @@ use std::{
 
 use crate::{
     accounts::AccountId,
-    automation::watchdog::{Action, Fired},
+    automation::watchdog::{Fired, WatchdogAction},
     bridge::BridgeError,
     packages::{self, is_skua_script},
     ruffle::{Command, Msg, Runtime},
@@ -691,7 +691,7 @@ pub(crate) trait ScriptHost:
             return;
         }
         let action = match fired.action {
-            Action::Relogin if !self.login_captured() => Action::Restart,
+            WatchdogAction::Relogin if !self.login_captured() => WatchdogAction::Restart,
             action => action,
         };
         self.script_event(JobEvent::Watchdog { fired, action }, cx);

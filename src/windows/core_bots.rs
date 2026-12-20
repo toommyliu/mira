@@ -24,7 +24,7 @@ use crate::{
         AccountId,
         core_bots::{self, ClassModes, CoreBotField, CoreBotFieldKind, CoreBotOptions, Gear, Role},
     },
-    domain::{grabber::Job, inventory::Item},
+    domain::{grabber::GrabJob, inventory::Item},
     ruffle::Command,
 };
 
@@ -250,7 +250,7 @@ impl CoreBotsPage {
         };
         let answer = view
             .read(cx)
-            .request(|reply| Command::Grabber(Job::Items { reply }));
+            .request(|reply| Command::Grabber(GrabJob::Items { reply }));
         self.wardrobe = Reading::Waiting {
             _task: cx.spawn(async move |this, cx| {
                 let items = answer.recv().await.ok().and_then(Result::ok).flatten();

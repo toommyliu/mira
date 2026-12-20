@@ -28,7 +28,7 @@ use crate::{
     accounts::combat_profiles,
     automation::{
         auto_attack,
-        auto_relogin::{self, Countdown, Phase},
+        auto_relogin::{self, Countdown, ReloginPhase},
         game_settings::{FrameRate, RenderingMode, Settings as GameSettings},
         settings::Automation,
     },
@@ -806,26 +806,28 @@ fn relogin_value(view: &PlayerView) -> Option<Detail> {
         return None;
     }
     match &view.auto_relogin {
-        Phase::Attempt { attempt, of } => {
+        ReloginPhase::Attempt { attempt, of } => {
             Some(Detail::Working(format!("Attempt {attempt} of {of}").into()))
         }
-        Phase::Waiting(countdown) | Phase::Backoff { countdown, .. } => {
+        ReloginPhase::Waiting(countdown) | ReloginPhase::Backoff { countdown, .. } => {
             Some(Detail::Counting("Waiting".into(), *countdown))
         }
-        Phase::Failed(_) => Some(Detail::Stopped),
-        Phase::Off | Phase::Armed => None,
+        ReloginPhase::Failed(_) => Some(Detail::Stopped),
+        ReloginPhase::Off | ReloginPhase::Armed => None,
     }
 }
 
-fn status(phase: &Phase) -> Option<String> {
+fn status(phase: &ReloginPhase) -> Option<String> {
     match phase {
-        Phase::Off | Phase::Armed => None,
-        Phase::Waiting(_) => Some("Connection lost, waiting to log in".into()),
-        Phase::Attempt { attempt, of } => Some(format!("Logging in, attempt {attempt} of {of}")),
-        Phase::Backoff { attempt, of, .. } => Some(format!(
+        ReloginPhase::Off | ReloginPhase::Armed => None,
+        ReloginPhase::Waiting(_) => Some("Connection lost, waiting to log in".into()),
+        ReloginPhase::Attempt { attempt, of } => {
+            Some(format!("Logging in, attempt {attempt} of {of}"))
+        }
+        ReloginPhase::Backoff { attempt, of, .. } => Some(format!(
             "Attempt {attempt} of {of} failed, waiting to retry"
         )),
-        Phase::Failed(reason) => Some(format!("Stopped: {}", super::capitalized(reason))),
+        ReloginPhase::Failed(reason) => Some(format!("Stopped: {}", super::capitalized(reason))),
     }
 }
 
@@ -2732,7 +2734,7 @@ mod tests {
     }
 
     fn attack_fixture(name: &str, names: &[&str], live: bool, cx: &mut App) -> Scene {
-        let mut library = profiles::Library::default();
+        let mut library = profiles::ProfileLibrary::default();
         for name in names {
             library.put(None, (*name).into(), profiles::Profile::generic());
         }
@@ -2860,15 +2862,15 @@ mod tests {
 
     fn relogin_scene(tuned: bool, servers: Vec<String>, inputs: GameBarInputs) -> Scene {
         let phase = if tuned {
-            Phase::Armed
+            ReloginPhase::Armed
         } else {
-            Phase::Attempt { attempt: 2, of: 3 }
+            ReloginPhase::Attempt { attempt: 2, of: 3 }
         };
         relogin_scene_in(phase, tuned, servers, inputs)
     }
 
     fn relogin_scene_in(
-        phase: Phase,
+        phase: ReloginPhase,
         tuned: bool,
         servers: Vec<String>,
         inputs: GameBarInputs,
@@ -2907,7 +2909,7 @@ mod tests {
             relogin_fixture(true, Vec::new(), cx)
         });
         snapshot("game-relogin-stopped", 400.0, move |cx| {
-            let failed = Phase::Failed("login didn't reach server selection".into());
+            let failed = ReloginPhase::Failed("login didn't reach server selection".into());
             relogin_scene_in(failed, false, few(), GameBarInputs::new(cx))
         });
         for (name, keys) in [

@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     CombatCooldown,
     combat::selector,
-    enhancements::{self, Kind, Slot},
+    enhancements::{self, EnhancementKind, Slot},
     player::Boost,
     retry_after_combat, same_name, wait_for_action, wait_until_ready,
 };
@@ -242,11 +242,11 @@ impl Item {
         Slot::of(&self.slot)
     }
 
-    pub(super) fn enhancement_level(&self, kind: Kind) -> Option<i32> {
+    pub(super) fn enhancement_level(&self, kind: EnhancementKind) -> Option<i32> {
         self.enhancement
             .as_ref()
             .filter(|enhancement| {
-                kind == Kind {
+                kind == EnhancementKind {
                     pattern_id: enhancement.pattern_id.unwrap_or(0),
                     proc_id: enhancement.proc_id.unwrap_or(0),
                 }

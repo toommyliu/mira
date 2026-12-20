@@ -28,34 +28,34 @@ pub(crate) fn send_to_client(
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) enum Target {
+pub(crate) enum PacketTarget {
     #[default]
     Server,
     Client,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Problem {
+pub(crate) enum PacketProblem {
     Empty,
     NotForClient,
 }
 
-impl Problem {
+impl PacketProblem {
     pub(crate) fn message(self) -> &'static str {
         match self {
-            Problem::Empty => "Type a packet",
-            Problem::NotForClient => "The client reads %xt% text, JSON or XML",
+            PacketProblem::Empty => "Type a packet",
+            PacketProblem::NotForClient => "The client reads %xt% text, JSON or XML",
         }
     }
 }
 
-pub(crate) fn check(target: Target, packet: &str) -> Result<(), Problem> {
+pub(crate) fn check(target: PacketTarget, packet: &str) -> Result<(), PacketProblem> {
     let packet = packet.trim();
     if packet.is_empty() {
-        return Err(Problem::Empty);
+        return Err(PacketProblem::Empty);
     }
-    if target == Target::Client && client_format(packet).is_none() {
-        return Err(Problem::NotForClient);
+    if target == PacketTarget::Client && client_format(packet).is_none() {
+        return Err(PacketProblem::NotForClient);
     }
     Ok(())
 }
@@ -73,12 +73,12 @@ fn client_format(packet: &str) -> Option<&'static str> {
 pub(crate) enum Delivery {
     Sent,
     NotInGame,
-    Refused(Problem),
+    Refused(PacketProblem),
 }
 
 pub(crate) fn send(
     loader: &impl Loader,
-    target: Target,
+    target: PacketTarget,
     packet: &str,
 ) -> Result<Delivery, BridgeError> {
     if let Err(problem) = check(target, packet) {
@@ -90,7 +90,7 @@ pub(crate) fn send(
     let packet = packet.trim();
     let filled = fill(loader, packet)?;
     match (target, client_format(packet)) {
-        (Target::Client, Some(format)) => {
+        (PacketTarget::Client, Some(format)) => {
             bridge::flash::send_client_packet(loader, &filled, format)?;
         }
         _ => {
@@ -222,7 +222,7 @@ mod tests {
         assert_eq!(
             send(
                 &loader,
-                Target::Server,
+                PacketTarget::Server,
                 " %xt%zm%cmd%{room}%tfer%{player}%{map}%{other}% "
             ),
             Ok(Delivery::Sent)
@@ -237,7 +237,7 @@ mod tests {
             "player.getReadiness" => Ok(readiness(true, false, false)),
             other => panic!("{other} was called while the map loaded"),
         });
-        for target in [Target::Server, Target::Client] {
+        for target in [PacketTarget::Server, PacketTarget::Client] {
             assert_eq!(
                 send(&loading, target, "%xt%zm%cmd%{room}%"),
                 Ok(Delivery::NotInGame)
@@ -253,7 +253,10 @@ mod tests {
             r#"{"t":"xt","b":{"r":-1,"o":{"cmd":"levelUp"}}}"#,
             "<msg t='sys'><body action='apiOK' r='0'></body></msg>",
         ] {
-            assert_eq!(send(&loader, Target::Client, packet), Ok(Delivery::Sent));
+            assert_eq!(
+                send(&loader, PacketTarget::Client, packet),
+                Ok(Delivery::Sent)
+            );
         }
         let formats: Vec<Value> = sent
             .borrow()
@@ -262,12 +265,12 @@ mod tests {
             .collect();
         assert_eq!(formats, ["str".into(), "json".into(), "xml".into()]);
         assert_eq!(
-            send(&loader, Target::Client, "hello"),
-            Ok(Delivery::Refused(Problem::NotForClient))
+            send(&loader, PacketTarget::Client, "hello"),
+            Ok(Delivery::Refused(PacketProblem::NotForClient))
         );
         assert_eq!(
-            send(&loader, Target::Server, "  "),
-            Ok(Delivery::Refused(Problem::Empty))
+            send(&loader, PacketTarget::Server, "  "),
+            Ok(Delivery::Refused(PacketProblem::Empty))
         );
         assert_eq!(formats.len(), 3);
     }

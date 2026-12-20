@@ -14,7 +14,7 @@ use crate::{
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Config {
+pub(crate) struct DropConfig {
     pub(crate) enabled: bool,
     pub(crate) accept_ac: bool,
     pub(crate) accept_ac_member_only: bool,
@@ -23,7 +23,7 @@ pub(crate) struct Config {
     pub(crate) reject_others: bool,
 }
 
-impl Default for Config {
+impl Default for DropConfig {
     fn default() -> Self {
         Self {
             enabled: true,
@@ -36,7 +36,7 @@ impl Default for Config {
     }
 }
 
-impl Config {
+impl DropConfig {
     fn accepts(&self, item: &Item) -> bool {
         match (item.coins(), item.member()) {
             (true, false) => self.accept_ac,
@@ -56,11 +56,11 @@ impl Config {
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct State {
+pub(crate) struct DropRegistryState {
     pub(crate) items: Vec<ItemQuery>,
     pub(crate) sounds: Vec<ItemQuery>,
     pub(crate) held: Vec<i32>,
-    pub(crate) config: Config,
+    pub(crate) config: DropConfig,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -70,7 +70,7 @@ pub(crate) struct Waiting {
     pub(crate) quantity: i32,
 }
 
-impl State {
+impl DropRegistryState {
     pub(crate) fn unregister(&mut self, items: &[ItemQuery]) {
         unregister_items(&mut self.items, items);
         unregister_items(&mut self.sounds, items);
@@ -102,7 +102,7 @@ impl State {
     }
 }
 
-enum Action {
+enum DropAction {
     Accept,
     Reject,
 }
@@ -110,8 +110,8 @@ enum Action {
 pub(crate) async fn run(
     loader: impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
-    mut state: watch::Receiver<State>,
-    mut quest_state: watch::Receiver<quests::State>,
+    mut state: watch::Receiver<DropRegistryState>,
+    mut quest_state: watch::Receiver<quests::QuestRegistryState>,
     ring: impl Fn(),
     release: impl Fn(&[i32]),
     report: impl Fn(&[String]),
@@ -170,8 +170,8 @@ pub(crate) async fn run(
 async fn settle(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
-    live: &watch::Receiver<State>,
-    live_quests: &watch::Receiver<quests::State>,
+    live: &watch::Receiver<DropRegistryState>,
+    live_quests: &watch::Receiver<quests::QuestRegistryState>,
     release: &impl Fn(&[i32]),
     report: &impl Fn(&[String]),
     quest_items: &mut Vec<String>,
@@ -212,9 +212,9 @@ async fn settle(
         }
         let action = if registered.iter().any(|query| item.matches(query)) || config.accepts(&item)
         {
-            Action::Accept
+            DropAction::Accept
         } else if config.reject_others && all_quests_loaded {
-            Action::Reject
+            DropAction::Reject
         } else {
             continue;
         };
@@ -223,7 +223,7 @@ async fn settle(
         }
         let query = item.query();
         let done = match action {
-            Action::Accept => {
+            DropAction::Accept => {
                 let (mut changes, mut quest_changes) = (live.clone(), live_quests.clone());
                 tokio::select! {
                     biased;
@@ -232,7 +232,7 @@ async fn settle(
                     done = drops::accept(loader, subscribe, &query) => done?,
                 }
             }
-            Action::Reject => drops::reject(loader, &query)?,
+            DropAction::Reject => drops::reject(loader, &query)?,
         };
         if !done {
             tracing::debug!(?query, "drop rules couldn't handle a drop");
@@ -260,9 +260,9 @@ fn show(quest_items: &mut Vec<String>, names: &[String], report: &impl Fn(&[Stri
 
 pub(crate) async fn newly_taken(
     loader: &impl Loader,
-    drops: &State,
-    before: &quests::State,
-    after: &quests::State,
+    drops: &DropRegistryState,
+    before: &quests::QuestRegistryState,
+    after: &quests::QuestRegistryState,
 ) -> Result<Vec<Waiting>, BridgeError> {
     if !drops.config.enabled || !domain::has_avatar(loader)? {
         return Ok(Vec::new());
@@ -380,13 +380,13 @@ mod tests {
     type Fixture = (
         Rc<RefCell<List>>,
         Rc<Events>,
-        Rc<watch::Sender<State>>,
-        watch::Sender<quests::State>,
+        Rc<watch::Sender<DropRegistryState>>,
+        watch::Sender<quests::QuestRegistryState>,
     );
 
     fn fake(
         state: Rc<RefCell<List>>,
-        script: Rc<watch::Sender<State>>,
+        script: Rc<watch::Sender<DropRegistryState>>,
         publisher: Rc<Events>,
     ) -> FakeLoader {
         FakeLoader::new(move |callback, args| {
@@ -438,11 +438,11 @@ mod tests {
             waiting,
             ..List::default()
         }));
-        let (rules, receiver) = watch::channel(State::default());
+        let (rules, receiver) = watch::channel(DropRegistryState::default());
         let rules = Rc::new(rules);
         let events = Rc::new(Events::default());
         let loader = fake(list.clone(), rules.clone(), events.clone());
-        let (quests, quest_receiver) = watch::channel(quests::State::default());
+        let (quests, quest_receiver) = watch::channel(quests::QuestRegistryState::default());
         let subscriber = events.clone();
         let (rings, releasing, reporting) = (list.clone(), rules.clone(), list.clone());
         tokio::task::spawn_local(run(
@@ -473,7 +473,7 @@ mod tests {
         sleep(Duration::from_millis(50)).await;
     }
 
-    fn register(rules: &watch::Sender<State>, name: &str) {
+    fn register(rules: &watch::Sender<DropRegistryState>, name: &str) {
         rules.send_modify(|state| {
             register_items(&mut state.items, vec![ItemQuery::Name(name.into())])
         });
@@ -675,18 +675,18 @@ mod tests {
         }));
         let loader = fake(
             list,
-            Rc::new(watch::channel(State::default()).0),
+            Rc::new(watch::channel(DropRegistryState::default()).0),
             Rc::new(Events::default()),
         );
-        let mut drops = State::default();
+        let mut drops = DropRegistryState::default();
         register_items(&mut drops.items, vec![ItemQuery::Name("Gem".into())]);
         drops.config.accept_ac = true;
-        let before = quests::State {
+        let before = quests::QuestRegistryState {
             quests: vec![Registered {
                 quest_id: 7,
                 reward_item_id: None,
             }],
-            ..quests::State::default()
+            ..quests::QuestRegistryState::default()
         };
         let mut after = before.clone();
         after.config.accept_rewards = true;

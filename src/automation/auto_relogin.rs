@@ -71,7 +71,7 @@ impl Settings {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Phase {
+pub(crate) enum ReloginPhase {
     Off,
     Armed,
     Waiting(Countdown),
@@ -112,7 +112,7 @@ impl Countdown {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Report {
-    Phase(Phase),
+    Phase(ReloginPhase),
     Servers(Vec<String>),
     LoginCaptured,
 }
@@ -154,11 +154,11 @@ enum Wake {
 
 struct Reporter<F> {
     report: F,
-    phase: RefCell<Option<Phase>>,
+    phase: RefCell<Option<ReloginPhase>>,
 }
 
 impl<F: Fn(Report)> Reporter<F> {
-    fn phase(&self, phase: Phase) {
+    fn phase(&self, phase: ReloginPhase) {
         if self.phase.borrow().as_ref() != Some(&phase) {
             self.phase.replace(Some(phase.clone()));
             (self.report)(Report::Phase(phase));
@@ -197,9 +197,9 @@ pub(crate) async fn run(
             wake
         } else {
             reporter.phase(match (&failure, current.enabled) {
-                (_, false) => Phase::Off,
-                (Some(failure), true) => Phase::Failed(failure.clone()),
-                (None, true) => Phase::Armed,
+                (_, false) => ReloginPhase::Off,
+                (Some(failure), true) => ReloginPhase::Failed(failure.clone()),
+                (None, true) => ReloginPhase::Armed,
             });
             let watching = current.enabled && connected;
             tokio::select! {
@@ -273,7 +273,7 @@ pub(crate) async fn recover(
     credentials: &Credentials,
     server: Option<&str>,
     settings: &Settings,
-    phase: impl Fn(Phase),
+    phase: impl Fn(ReloginPhase),
 ) -> Result<(), AttemptError> {
     let of = settings.retries + 1;
     let cap = Duration::from_secs(settings.backoff_cap_seconds.into());
@@ -282,8 +282,8 @@ pub(crate) async fn recover(
     let mut attempt = 1;
     loop {
         let waiting = |countdown| match attempt {
-            1 => Phase::Waiting(countdown),
-            _ => Phase::Backoff {
+            1 => ReloginPhase::Waiting(countdown),
+            _ => ReloginPhase::Backoff {
                 attempt: attempt - 1,
                 of,
                 countdown,
@@ -297,7 +297,7 @@ pub(crate) async fn recover(
             phase(waiting(countdown.extended(queued)));
             sleep(queued).await;
         }
-        phase(Phase::Attempt { attempt, of });
+        phase(ReloginPhase::Attempt { attempt, of });
         let turn = logins.turn().await;
         let result = attempt_once(loader, credentials, server).await;
         drop(turn);
@@ -557,9 +557,9 @@ pub(super) mod tests {
         let mut last: Option<Countdown> = None;
         for report in running.reports.borrow().iter() {
             let countdown = match report {
-                Report::Phase(Phase::Waiting(countdown) | Phase::Backoff { countdown, .. }) => {
-                    *countdown
-                }
+                Report::Phase(
+                    ReloginPhase::Waiting(countdown) | ReloginPhase::Backoff { countdown, .. },
+                ) => *countdown,
                 _ => continue,
             };
             let end = countdown.until - start;
@@ -573,7 +573,7 @@ pub(super) mod tests {
         ends
     }
 
-    fn last_phase(running: &Running) -> Option<Phase> {
+    fn last_phase(running: &Running) -> Option<ReloginPhase> {
         running
             .reports
             .borrow()
@@ -600,7 +600,7 @@ pub(super) mod tests {
                 assert_eq!(game.connects, ["Twilly"]);
                 assert!(game.connected);
                 drop(game);
-                assert_eq!(last_phase(&running), Some(Phase::Armed));
+                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
             })
             .await;
     }
@@ -698,7 +698,9 @@ pub(super) mod tests {
                 assert_eq!(running.world.game.borrow().logins.len(), 3);
                 assert_eq!(
                     last_phase(&running),
-                    Some(Phase::Failed(LoginError::NoServerSelection.to_string()))
+                    Some(ReloginPhase::Failed(
+                        LoginError::NoServerSelection.to_string()
+                    ))
                 );
             })
             .await;
@@ -714,7 +716,7 @@ pub(super) mod tests {
                 running.world.lose_connection();
                 after(60).await;
                 assert!(running.world.game.borrow().logins.is_empty());
-                assert_eq!(last_phase(&running), Some(Phase::Off));
+                assert_eq!(last_phase(&running), Some(ReloginPhase::Off));
             })
             .await;
     }
@@ -859,7 +861,7 @@ pub(super) mod tests {
                 assert_eq!(running.world.game.borrow().connects.len(), 1);
                 assert_eq!(
                     last_phase(&running),
-                    Some(Phase::Failed(
+                    Some(ReloginPhase::Failed(
                         "account is not authorized for member-only servers".into()
                     ))
                 );
@@ -989,7 +991,10 @@ pub(super) mod tests {
                 running.world.lose_connection();
                 after(300).await;
                 assert_eq!(running.world.game.borrow().connects.len(), 2);
-                assert!(matches!(last_phase(&running), Some(Phase::Failed(_))));
+                assert!(matches!(
+                    last_phase(&running),
+                    Some(ReloginPhase::Failed(_))
+                ));
             })
             .await;
     }
