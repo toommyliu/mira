@@ -100,6 +100,7 @@ pub(crate) struct Bridge(Rc<Shared>);
 struct Shared {
     player: RefCell<sync::Weak<Mutex<Player>>>,
     loaded: Cell<bool>,
+    identity: RefCell<Rc<packets::SessionIdentity>>,
     events: Events,
     moves: Moves,
 }
@@ -111,6 +112,7 @@ impl Bridge {
 
     pub(crate) fn detach(&self) {
         self.0.player.take();
+        self.0.identity.take();
     }
 
     pub(crate) fn loaded(&self) -> bool {
@@ -230,8 +232,15 @@ impl ExternalInterfaceProvider for Bridge {
     fn call_method(&self, _context: &mut UpdateContext<'_>, name: &str, args: &[Value]) -> Value {
         match Event::parse(name, args) {
             Ok(Some(event)) => {
-                if event == Event::Loaded {
-                    self.0.loaded.set(true);
+                match &event {
+                    Event::Loaded => self.0.loaded.set(true),
+                    Event::Connection { .. } => {
+                        self.0.identity.take();
+                    }
+                    Event::ExtensionResponse { packet } => {
+                        packet.set_identity(self.0.identity.borrow().clone())
+                    }
+                    _ => {}
                 }
                 self.0.events.publish(&event);
             }
@@ -797,6 +806,59 @@ pub(crate) mod tests {
             bridge.call("probe.echo", vec!["hello".into()]),
             Err(BridgeError::Stopped)
         );
+    }
+
+    #[test]
+    fn packets_share_successful_identity_reads_until_connection_changes_or_detach() {
+        use crate::domain::{
+            events::{LoaderIdentity, LocalPlayerIdentity},
+            testing::FakeLoader,
+        };
+        use ruffle_core::external::ExternalInterface;
+
+        let (player, bridge) = fixture();
+        let events = bridge.subscribe(|event| matches!(event, Event::ExtensionResponse { .. }));
+        let packet = || {
+            player.lock().unwrap().mutate_with_update_context(|cx| {
+                ExternalInterface::call_method(
+                    cx,
+                    "onExtensionResponse",
+                    &[Value::List(vec!["json".into(), "ct".into(), "{}".into()])],
+                );
+            });
+            let Event::ExtensionResponse { packet } = ready(events.next()).unwrap().unwrap() else {
+                unreachable!()
+            };
+            packet
+        };
+        let mut names = ["", "First", "Second", "Third"].into_iter();
+        let mut ids = [None, Some(0), Some(1), Some(2), Some(3)].into_iter();
+        let loader = FakeLoader::new(move |callback, _| match callback {
+            "flash.getGameObjectS" => Ok(Value::String(format!(r#""{}""#, names.next().unwrap()))),
+            "player.getUserId" => ids
+                .next()
+                .unwrap()
+                .map(|id| Value::Number(f64::from(id)))
+                .ok_or(BridgeError::NotReady(callback)),
+            _ => unreachable!(),
+        });
+        let me = LoaderIdentity(&loader);
+        let check = |name, id, calls| {
+            let packet = packet();
+            assert_eq!(me.username(&packet), name);
+            assert_eq!(me.user_id(&packet), id);
+            assert_eq!(loader.total_calls(), calls);
+        };
+        check(None, None, 2);
+        check(Some("First"), None, 4);
+        check(Some("First"), Some(1), 5);
+        check(Some("First"), Some(1), 5);
+        bridge
+            .call("probe.raise", vec!["OnConnection".into()])
+            .unwrap();
+        check(Some("Second"), Some(2), 7);
+        bridge.detach();
+        check(Some("Third"), Some(3), 9);
     }
 
     #[test]

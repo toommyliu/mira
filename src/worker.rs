@@ -15,7 +15,7 @@ impl AppIoRuntime {
     pub(crate) fn handle(&self) -> io::Result<Handle> {
         self.start(|| {
             Builder::new_multi_thread()
-                .worker_threads(1)
+                .worker_threads(2)
                 .thread_name("mira-app-io")
                 .enable_all()
                 .build()

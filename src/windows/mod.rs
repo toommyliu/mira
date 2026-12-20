@@ -191,7 +191,7 @@ pub struct PlayerView {
 impl PlayerView {
     pub fn new(
         storage: PlayerStorage,
-        device: reqwest::header::HeaderValue,
+        network: std::sync::Arc<crate::ruffle::net::PlayerNetwork>,
         armies: crate::army::Armies,
         roster: &Roster,
         extras: Rc<ExtrasStore>,
@@ -213,7 +213,7 @@ impl PlayerView {
         let (session, worker) = Runtime::spawn(PlayerLaunch {
             preferences,
             storage,
-            device,
+            network,
             exited: exit,
             outputs: outputs_tx,
             captured: captured_tx,

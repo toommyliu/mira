@@ -167,6 +167,7 @@ impl<L: Loader> LocalPlayerIdentity for LoaderIdentity<'_, L> {
                     |error| tracing::debug!(%error, "couldn't read the user id for an event"),
                 )
                 .ok()
+                .filter(|id| *id != 0)
         })
     }
 }

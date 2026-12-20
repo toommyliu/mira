@@ -219,7 +219,7 @@ impl Drop for PlayerCalls<'_> {
 pub(crate) struct PlayerLaunch {
     pub(crate) preferences: crate::settings::Player,
     pub(crate) storage: shared_objects::PlayerStorage,
-    pub(crate) device: reqwest::header::HeaderValue,
+    pub(crate) network: Arc<net::PlayerNetwork>,
     pub(crate) exited: tokio::sync::oneshot::Sender<anyhow::Result<Shutdown>>,
     pub(crate) outputs: async_channel::Sender<Output>,
     pub(crate) captured: PacketOutbox,
@@ -261,7 +261,7 @@ impl Runtime {
                 Ok(Some(storage)) => run(PlayerLoop {
                     preferences: launch.preferences,
                     storage: Storage::new(storage, saving),
-                    device: launch.device,
+                    network: launch.network,
                     rx: &rx,
                     exit: &worker_exit,
                     inbox: outbox,
@@ -416,7 +416,7 @@ impl Drop for Runtime {
 struct PlayerLoop<'a> {
     preferences: crate::settings::Player,
     storage: Storage,
-    device: reqwest::header::HeaderValue,
+    network: Arc<net::PlayerNetwork>,
     rx: &'a mpsc::Receiver<Msg>,
     exit: &'a PlayerExit,
     inbox: Inbox,
@@ -434,7 +434,7 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
     let PlayerLoop {
         preferences,
         storage,
-        device,
+        network,
         rx,
         exit,
         inbox,
@@ -463,12 +463,9 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
             _ => {}
         }
     };
-    let runtime = tokio::runtime::Builder::new_multi_thread()
-        .worker_threads(2)
-        .enable_all()
-        .build()?;
+    let runtime = network.io.handle()?;
     let _timers = runtime.enter();
-    let net = net::Net::new(runtime.handle().clone(), device)?;
+    let net = network.open(runtime.clone())?;
     let executor = Executor::new(inbox.clone());
     let movie = SwfMovie::from_data(
         include_bytes!("../../assets/loader.swf"),

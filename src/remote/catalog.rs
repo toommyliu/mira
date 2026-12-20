@@ -6,7 +6,7 @@ use std::{
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     sync::Arc,
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use gpui::{App, AppContext as _, Task};
@@ -16,6 +16,8 @@ use tokio::sync::oneshot;
 
 use super::RemoteService;
 use crate::scripting::catalog::runnable_scripts;
+
+const LISTING_TTL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Identity {
@@ -45,6 +47,14 @@ struct Roots {
     skua: PathBuf,
 }
 
+impl Roots {
+    fn paths(&self) -> impl Iterator<Item = &PathBuf> {
+        iter::once(&self.built_in)
+            .chain(&self.added)
+            .chain([&self.packages, &self.skua])
+    }
+}
+
 fn roots(cx: &App) -> Option<Roots> {
     let remote = cx.try_global::<RemoteService>()?;
     let packages = crate::packages::packages(cx).read(cx);
@@ -59,6 +69,8 @@ fn roots(cx: &App) -> Option<Roots> {
 pub(super) struct Listing {
     pub(super) json: Bytes,
     roots: Roots,
+    modified: Vec<Option<SystemTime>>,
+    expires: Instant,
     scripts: HashMap<String, (PathBuf, Identity)>,
 }
 
@@ -68,6 +80,8 @@ impl Listing {
         Self {
             json: Bytes::from_static(json.as_bytes()),
             roots: Roots::default(),
+            modified: vec![],
+            expires: Instant::now(),
             scripts: HashMap::new(),
         }
     }
@@ -79,6 +93,8 @@ pub(super) fn list_only(script: &Path, cx: &mut App) -> String {
     let listing = Listing {
         json: Bytes::new(),
         roots: roots(cx).expect("the remote is set up"),
+        modified: vec![],
+        expires: Instant::now(),
         scripts: HashMap::from([(
             id.clone(),
             (
@@ -112,16 +128,34 @@ pub(super) fn list(reply: oneshot::Sender<Arc<Listing>>, cx: &mut App) {
     let Some(roots) = roots(cx) else {
         return;
     };
-    let key = with_catalog(cx, |catalog| {
+    let now = cx.background_executor().now();
+    let request = with_catalog(cx, |catalog| {
         catalog.waiting.push(reply);
-        catalog.scan.is_none().then(|| catalog.key.clone())
+        catalog.scan.is_none().then(|| {
+            let cached = catalog
+                .latest
+                .as_ref()
+                .filter(|listing| listing.roots == roots && now < listing.expires);
+            (catalog.key.clone(), cached.cloned())
+        })
     });
-    let Some(Some(key)) = key else {
+    let Some(Some((key, cached))) = request else {
         return;
     };
-    let scanned = cx.background_spawn(async move { scan(&key, roots) });
+    let scanned = cx.background_spawn(async move {
+        let modified = roots
+            .paths()
+            .map(|path| fs::metadata(path).and_then(|m| m.modified()).ok())
+            .collect();
+        if let Some(listing) = cached
+            && listing.modified == modified
+        {
+            return listing;
+        }
+        Arc::new(scan(&key, roots, modified, now + LISTING_TTL))
+    });
     let task = cx.spawn(async move |cx| {
-        let listing = Arc::new(scanned.await);
+        let listing = scanned.await;
         cx.update(|cx| {
             with_catalog(cx, |catalog| {
                 catalog.scan = None;
@@ -162,10 +196,14 @@ struct Script<'a> {
     source: Option<&'a str>,
 }
 
-fn scan(key: &RandomState, roots: Roots) -> Listing {
-    let real: Vec<PathBuf> = iter::once(&roots.built_in)
-        .chain(&roots.added)
-        .chain([&roots.packages, &roots.skua])
+fn scan(
+    key: &RandomState,
+    roots: Roots,
+    modified: Vec<Option<SystemTime>>,
+    expires: Instant,
+) -> Listing {
+    let real: Vec<PathBuf> = roots
+        .paths()
         .filter_map(|root| fs::canonicalize(root).ok())
         .collect();
     let listed: Vec<_> =
@@ -195,6 +233,8 @@ fn scan(key: &RandomState, roots: Roots) -> Listing {
     Listing {
         json: Bytes::from(json),
         roots,
+        modified,
+        expires,
         scripts: listed
             .into_iter()
             .map(|(id, identity, listed)| (id, (listed.path, identity)))
@@ -209,6 +249,49 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    #[gpui::test]
+    fn consecutive_lists_reuse_the_scan_until_a_root_changes_or_the_listing_expires(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root = crate::test_support::scratch("remote-catalog-cache");
+        let scripts = root.join("scripts");
+        fs::create_dir_all(&scripts).unwrap();
+        let script = scripts.join("hunt.ts");
+        fs::write(&script, "export default function* () {}").unwrap();
+        cx.update(|cx| {
+            crate::settings::init(root.join("settings.json"), cx);
+            crate::packages::init_against(
+                String::new(),
+                root.join("packages"),
+                root.join("skua"),
+                cx,
+            );
+            crate::remote::fake(&root, &[], Some(crate::remote::Reach::Checking), None, cx);
+        });
+        let request = |cx: &mut gpui::TestAppContext| {
+            let (reply, mut result) = oneshot::channel();
+            cx.update(|cx| list(reply, cx));
+            cx.run_until_parked();
+            result.try_recv().unwrap()
+        };
+        let first = request(cx);
+        assert_eq!(first.scripts.len(), 1);
+        assert!(Arc::ptr_eq(&first, &request(cx)));
+
+        fs::write(scripts.join("daily.ts"), "export default function* () {}").unwrap();
+        fs::File::open(&scripts)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH)
+            .unwrap();
+        let added = request(cx);
+        assert_eq!(added.scripts.len(), 2);
+
+        fs::write(script, "export default function* () { yield; }").unwrap();
+        cx.executor().advance_clock(LISTING_TTL);
+        let edited = request(cx);
+        assert_ne!(added.json, edited.json);
+    }
 
     #[test]
     fn the_catalog_lists_library_scripts_under_its_roots_with_ids_bound_to_each_file() {
@@ -266,7 +349,7 @@ mod tests {
                 packages: packages.clone(),
                 skua: root.join("skua/Scripts"),
             };
-            scan(&key, roots)
+            scan(&key, roots, vec![], Instant::now())
         };
         let listed = |listing: &Listing| -> Vec<Value> {
             let body: Value = serde_json::from_slice(&listing.json).unwrap();

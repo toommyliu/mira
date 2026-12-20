@@ -1,5 +1,5 @@
 use super::Cache;
-use crate::ruffle::net::{HttpRequest, Method, Net, NetError, TIMEOUTS};
+use crate::ruffle::net::{HttpRequest, Method, Net, NetError, PlayerNetwork, http_client};
 use reqwest::header::HeaderValue;
 use std::fs;
 use std::io::Write;
@@ -19,6 +19,7 @@ fn ok(headers: &str, body: &str) -> String {
 }
 
 struct Origin {
+    network: PlayerNetwork,
     address: std::net::SocketAddr,
     requests: tokio::sync::mpsc::UnboundedReceiver<String>,
 }
@@ -46,19 +47,33 @@ impl Origin {
                     .unwrap();
             }
         });
-        Self { address, requests }
+        let network = PlayerNetwork::new(
+            Arc::default(),
+            HeaderValue::from_static("0123456789abcdef0123456789abcdef"),
+        );
+        network
+            .http
+            .set(
+                http_client(
+                    reqwest::Client::builder()
+                        .no_proxy()
+                        .resolve("game.aq.com", address),
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        Self {
+            address,
+            requests,
+            network,
+        }
     }
 
     fn client(&self, cache: Arc<Cache>) -> Net {
-        let mut net = Net::build(
-            tokio::runtime::Handle::current(),
-            TIMEOUTS,
-            reqwest::Client::builder()
-                .no_proxy()
-                .resolve("game.aq.com", self.address),
-            HeaderValue::from_static("0123456789abcdef0123456789abcdef"),
-        )
-        .unwrap();
+        let mut net = self
+            .network
+            .open(tokio::runtime::Handle::current())
+            .unwrap();
         net.cache = Some(cache);
         net
     }
