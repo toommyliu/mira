@@ -173,6 +173,38 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn re_enabling_extends_a_queued_counter_without_dropping_the_target() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(None);
+                warn(&running.events, 2).await;
+                running
+                    .settings
+                    .send_modify(|settings| settings.anti_counter = false);
+                (running.before_dispatch)();
+                *running.target.borrow_mut() = Some(2.0);
+                let before = running.loader.total_calls();
+                let packet = json!({ "type": "json", "dataObj": { "cmd": "ct", "a": [
+                    { "cmd": "aura+", "tInf": "m:2", "auras": [{ "nam": "Counter Attack", "dur": 5 }] }
+                ] } });
+                running.events.publish(&Event::ExtensionResponse {
+                    packet: packet.to_string().into(),
+                });
+                running
+                    .settings
+                    .send_modify(|settings| settings.anti_counter = true);
+                (running.before_dispatch)();
+                sleep(Duration::from_secs(8)).await;
+                assert!(running.attacks.countering(MonMapId(2)));
+                assert_eq!(running.loader.total_calls(), before);
+                assert_eq!(*running.target.borrow(), Some(2.0));
+                warn(&running.events, 2).await;
+                assert_eq!(*running.target.borrow(), None);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn reconnecting_forgets_every_counter() {
         LocalSet::new()
             .run_until(async {

@@ -375,7 +375,7 @@ impl CounterAttacks {
                         CounterAttackChange::Start(mon_map_id),
                     );
                 }
-                state.enabled.is_some().then_some(mon_map_id)
+                (state.enabled.is_some() && packet >= state.first_warning).then_some(mon_map_id)
             }
             Signal::End { mon_map_id } => {
                 state.end_where(packet, |hold| hold.mon_map_id == mon_map_id);
