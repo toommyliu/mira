@@ -1082,9 +1082,22 @@ impl Callbacks<'_> {
         assert_eq!(self.call("skua.monsterDeath", json!([])), false);
         self.set("world.myAvatar.target.dataLeaf.intHP", json!(0));
         assert_eq!(self.call("skua.monsterDeath", json!([])), true);
-        assert_eq!(self.call("skua.targetAuras", json!([])), "[]");
+        self.history();
+        let check_empty_target = || {
+            assert_eq!(self.call("skua.targetAuras", json!([])), "[]");
+            assert_eq!(
+                self.call("skua.hasActiveAura", json!(["Target", ["A,B", "Weak"]])),
+                false
+            );
+            assert_eq!(
+                self.call("skua.getAuraStacks", json!(["Target", "Weak"])),
+                0.0
+            );
+            assert_eq!(self.history(), json!([]));
+        };
+        check_empty_target();
         self.set("world.myAvatar.target", Json::Null);
-        assert_eq!(self.call("skua.targetAuras", json!([])), "[]");
+        check_empty_target();
 
         self.call("flash.callGameFunction0", json!(["startSelfAttack"]));
         assert_eq!(self.call("skua.monsterDeath", json!([])), true);

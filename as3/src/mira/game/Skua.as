@@ -213,14 +213,16 @@ package mira.game {
       return JSON.stringify(rows);
     }
 
-    internal static function currentTarget():Object {
+    internal static function currentTarget(cancelInvalid:Boolean = true):Object {
       var world:Object = Main.Game.world;
       if (!world || !world.myAvatar) {
         return null;
       }
       var target:Object = world.myAvatar.target;
       if (!target || (target.dataLeaf && target.dataLeaf.intHP <= 0)) {
-        world.cancelTarget();
+        if (cancelInvalid) {
+          world.cancelTarget();
+        }
         return null;
       }
       return target;

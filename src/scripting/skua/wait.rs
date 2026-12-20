@@ -36,7 +36,9 @@ pub(crate) enum Condition {
 
 fn target_changed(packet: &bridge::Response) -> bool {
     match packet.command() {
-        Some("mtls" | "exitArea" | "cb") => true,
+        Some(
+            "mtls" | "exitArea" | "cb" | "spcs" | "moveToArea" | "gtc" | "mtcid" | "dungeonMTC",
+        ) => true,
         Some("ct" | "uotls") => {
             static TARGET_LOSS: LazyLock<Regex> =
                 LazyLock::new(|| Regex::new(r#"int(?:HP|State)"?\s*:\s*"?0|strFrame"#).unwrap());
@@ -196,6 +198,11 @@ mod tests {
             json!(["uotls", "-1", "Rival", "intState:0"]),
             json!(["uotls", "-1", "Rival", "strFrame:r2,strPad:Left"]),
             json!(["exitArea", "-1", "4", "Rival"]),
+            json!(["spcs", "-1", "9", "52"]),
+            json!({"cmd":"moveToArea","areaName":"battleon-1"}),
+            json!(["gtc", "-1", "r2", "Left"]),
+            json!(["mtcid", "-1", "42"]),
+            json!(["dungeonMTC", "-1", "true", "r2,Left"]),
             json!({"cmd":"mtls","id":9,"o":{"intHP":0}}),
             json!(["mtls", "-1", "9", "intHP:0"]),
         ] {

@@ -41,7 +41,7 @@ package mira.game {
     }
 
     private static function targetLeaf():Object {
-      var target:Object = Skua.currentTarget();
+      var target:Object = Skua.currentTarget(false);
       if (!target || !target.objData) {
         return null;
       }
