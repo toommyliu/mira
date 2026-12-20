@@ -254,6 +254,7 @@ pub(crate) const EXPORTS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Event {
     Connection { status: String },
+    ConnectionDialog { mounted: bool },
     Debug { message: String },
     ExtensionResponse { packet: crate::bridge::Response },
     Loaded,
@@ -266,6 +267,9 @@ impl Event {
         Ok(Some(match name {
             "onConnection" => Self::Connection {
                 status: decode("onConnection", arg(args, 0))?,
+            },
+            "onConnectionDialog" => Self::ConnectionDialog {
+                mounted: decode("onConnectionDialog", arg(args, 0))?,
             },
             "onDebug" => Self::Debug {
                 message: decode("onDebug", arg(args, 0))?,

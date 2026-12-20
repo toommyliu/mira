@@ -15,6 +15,10 @@ package mira.module {
 		private var combatPending:Boolean;
 		private var stoppedClips:Dictionary = new Dictionary(true);
 
+		override protected function get needsFrames():Boolean {
+			return enabled;
+		}
+
 		override protected function onToggle(game:*):void {
 			if (running) {
 				game.stage.addEventListener(Event.RENDER, onRender);

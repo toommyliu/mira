@@ -98,7 +98,7 @@ package mira {
 		}
 
 		private function onConnectionDialog(event:Event):void {
-			external.call("onConnectionDialog", event.type == Event.ADDED_TO_STAGE);
+			emitConnectionDialog(event.type == Event.ADDED_TO_STAGE);
 		}
 
 		private function onConnection(evt:*):void {
@@ -163,6 +163,11 @@ package mira {
 		[BridgeEvent("onConnection")]
 		public function emitConnection(status:String):void {
 			this.external.call("onConnection", status);
+		}
+
+		[BridgeEvent("onConnectionDialog")]
+		public function emitConnectionDialog(mounted:Boolean):void {
+			this.external.call("onConnectionDialog", mounted);
 		}
 
 		[BridgeEvent("onDebug")]

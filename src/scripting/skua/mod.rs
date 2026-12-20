@@ -276,7 +276,9 @@ fn item(event: LoaderEvent) -> Option<Json> {
         LoaderEvent::SmartFoxDebug { line } => ("smartFoxDebug", "line", line),
         LoaderEvent::Loaded => return Some(json!({ "event": "loaded" })),
         LoaderEvent::Connection { status } => ("connection", "status", status),
-        LoaderEvent::Debug { .. } | LoaderEvent::Progress { .. } => return None,
+        LoaderEvent::ConnectionDialog { .. }
+        | LoaderEvent::Debug { .. }
+        | LoaderEvent::Progress { .. } => return None,
     };
     Some(Json::Object(Map::from_iter([
         ("event".into(), name.into()),

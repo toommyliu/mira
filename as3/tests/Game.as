@@ -141,6 +141,20 @@ package {
       return LPFFrameBankAQ.reads;
     }
 
+    public var bank:LPFFrameBankAQ;
+    public var previousBank:LPFFrameBankAQ;
+
+    public function openBank():void {
+      previousBank = bank;
+      bank = new LPFFrameBankAQ();
+    }
+
+    public function get favoriteListeners():int { return FavStore.listeners.length; }
+
+    public function combatPacket():void {
+      sfc.dispatchEvent(new CombatPacket());
+    }
+
     public function setupNames():void {
       world.myAvatar.pMC.pname = {ti: new NameField(), tg: new NameField()};
       ui.mcPortrait = {strName: new NameField()};
@@ -273,4 +287,10 @@ class NameField {
     writes++;
     value = name;
   }
+}
+
+class CombatPacket extends flash.events.Event {
+  public var params:Object = {type: "json", dataObj: {cmd: "ct"}};
+
+  public function CombatPacket() { super("onExtensionResponse"); }
 }

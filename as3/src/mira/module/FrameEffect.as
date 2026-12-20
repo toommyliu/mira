@@ -32,8 +32,12 @@ package mira.module {
       return active && visible;
     }
 
+    protected function get needsFrames():Boolean {
+      return running;
+    }
+
     private function sync():void {
-      if (running) {
+      if (needsFrames) {
         Main.getInstance().getStage().addEventListener(Event.ENTER_FRAME, update);
       } else {
         Main.getInstance().getStage().removeEventListener(Event.ENTER_FRAME, update);

@@ -52,8 +52,15 @@ package mira.module {
 
     override protected function onToggle(game:*):void {
       if (running) {
+        game.sfc.addEventListener("onExtensionResponse", onPacket, false, -1);
         onFrame(game);
+      } else {
+        game.sfc.removeEventListener("onExtensionResponse", onPacket);
       }
+    }
+
+    private function onPacket(event:*):void {
+      onFrame(Main.Game);
     }
 
     override protected function onFrame(game:*):void {

@@ -5,7 +5,7 @@ use tokio::sync::watch;
 
 use super::auto_relogin::{self, ReloginPhase};
 use crate::{
-    bridge::{self, Event, Lagged, Loader, Subscription},
+    bridge::{self, Event, Loader, Subscription},
     domain::{
         auth::{self, Credentials, Logins},
         player::{self, Identity},
@@ -197,8 +197,7 @@ pub(crate) async fn watch(
     loop {
         let connected = match event {
             Some(Ok(Event::Connection { status })) => status == "OnConnection",
-            Some(Err(Lagged)) | None => bridge::auth::is_logged_in(&loader).unwrap_or(false),
-            Some(Ok(_)) => unreachable!(),
+            _ => bridge::auth::is_logged_in(&loader).unwrap_or(false),
         };
         statuses.connected.send_replace(connected);
         if connected {
@@ -510,6 +509,23 @@ mod tests {
                 SignInStatus::Offline,
             ]
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disconnect_interrupts_the_wait_for_the_world() {
+        LocalSet::new()
+            .run_until(async {
+                let running = watching(true, Some("Loading"));
+                settle().await;
+                assert!(running.reports.borrow().is_empty());
+                running.world.lose_connection();
+                settle().await;
+                assert_eq!(*running.reports.borrow(), [SignInStatus::Offline]);
+                let calls = running.loader.total_calls();
+                settle().await;
+                assert_eq!(running.loader.total_calls(), calls);
+            })
+            .await;
     }
 
     #[tokio::test(start_paused = true)]

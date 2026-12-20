@@ -170,7 +170,8 @@ pub(crate) async fn run(
             if settings.wait_for(|s| s.enabled).await.is_err() {
                 return;
             }
-            needs_recovery = !*connections.borrow_and_update();
+            connections.mark_unchanged();
+            needs_recovery = !bridge::auth::is_logged_in(&loader).unwrap_or(false);
             continue;
         }
 
@@ -198,7 +199,7 @@ pub(crate) async fn run(
                 }
                 changed = settings.changed() => {
                     if changed.is_err() { return; }
-                    needs_recovery = !*connections.borrow_and_update();
+                    needs_recovery = !bridge::auth::is_logged_in(&loader).unwrap_or(false);
                     continue;
                 }
             }
@@ -207,10 +208,13 @@ pub(crate) async fn run(
         let watching = !needs_recovery && *connections.borrow();
         needs_recovery = tokio::select! {
             biased;
-            changed = connections.changed() => {
-                if changed.is_err() { return; }
-                !*connections.borrow_and_update()
-            }
+            next = async {
+                connections.changed().await?;
+                connections.wait_for(|connected| *connected || !needs_recovery).await
+            } => match next {
+                Ok(connected) => !*connected,
+                Err(_) => return,
+            },
             changed = settings.changed() => {
                 if changed.is_err() { return; }
                 !watching
@@ -359,6 +363,7 @@ pub(super) mod tests {
         pub(crate) failing_logins: u32,
         pub(crate) nameless: bool,
         missing_login: bool,
+        loading: bool,
         failing_connects: u32,
         refusals: HashMap<String, Vec<(&'static str, &'static str)>>,
         pub(crate) logins: Vec<Duration>,
@@ -396,7 +401,7 @@ pub(super) mod tests {
                 Ok(match callback {
                     "auth.isLoggedIn" => Value::Bool(game.connected),
                     "player.getReadiness" => {
-                        let in_world = game.dialog.is_none();
+                        let in_world = !game.loading && game.dialog.is_none();
                         readiness(game.connected, in_world, in_world)
                     }
                     "auth.isTemporarilyKicked" => Value::Bool(false),
@@ -716,6 +721,70 @@ pub(super) mod tests {
                         LoginError::NoServerSelection.to_string()
                     ))
                 );
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn logging_out_after_a_world_timeout_does_not_restart_recovery() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 0,
+                    retries: 0,
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().loading = true;
+                running.world.lose_connection();
+                after(600).await;
+                assert_eq!(running.world.game.borrow().connects.len(), 1);
+                assert_eq!(
+                    last_phase(&running),
+                    Some(ReloginPhase::Failed(
+                        ConnectError::PlayerUnready.to_string()
+                    ))
+                );
+                running.world.game.borrow_mut().loading = false;
+                running.world.connect();
+                after(1).await;
+                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn changing_settings_during_login_after_a_silent_disconnect_resumes_recovery() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 0,
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().connected = false;
+                running.world.game.borrow_mut().failing_logins = 1;
+                running.world.show_dialog(Some("Connection has been lost"));
+                after(1).await;
+                assert_eq!(running.world.game.borrow().logins.len(), 1);
+                assert!(running.world.game.borrow().dialog.is_none());
+
+                running
+                    .settings
+                    .send(Settings {
+                        server: Some("Yorumi".into()),
+                        ..enabled()
+                    })
+                    .unwrap();
+                after(1).await;
+                running.world.game.borrow_mut().listed = true;
+                after(30).await;
+                let game = running.world.game.borrow();
+                assert_eq!(game.logins.len(), 1);
+                assert_eq!(game.connects, ["Yorumi"]);
+                assert!(game.connected);
             })
             .await;
     }

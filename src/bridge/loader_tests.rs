@@ -159,6 +159,9 @@ fn loader_callbacks() {
         game.check_frame_effects(advance);
     });
     with_game(&root, loader, |game, advance| {
+        game.check_bank_search(advance);
+    });
+    with_game(&root, loader, |game, advance| {
         game.check_visuals(advance);
         let mounted = game.0.watch_connection_dialog();
         for shown in [true, false, true, false] {
@@ -1236,6 +1239,49 @@ impl Callbacks<'_> {
         assert!((29_000.0..=30_000.0).contains(&ms), "{ms}");
     }
 
+    fn check_bank_search(&self, advance: &mut dyn FnMut(u32)) {
+        let open = || self.call("flash.callGameFunction0", json!(["openBank"]));
+        let presenting = |visible: bool| self.call("settings.setPresenting", json!([visible]));
+        let listeners = |expected: u32| {
+            assert_eq!(self.get("favoriteListeners"), expected);
+            for event in ["refreshItems", "refreshBank", "refreshInventory"] {
+                assert_eq!(
+                    self.get(&format!("bank.layout.events.{event}.length")),
+                    expected
+                );
+            }
+        };
+        self.set(
+            "world.bankinfo",
+            json!({"BankArray": [{
+                "sName":"Sword", "_aqk":"1", "_aqn":"sword", "sMeta":"gold:1.2"
+            }]}),
+        );
+        let name = "world.bankinfo.BankArray.0._aqn";
+        open();
+        self.call("extras.setBankSearchEnabled", json!([true]));
+        listeners(1);
+        assert_eq!(self.get(name), "sword\u{1}gold +20%");
+        assert_eq!(self.get("bank.refreshes"), 1);
+        presenting(false);
+        listeners(0);
+        assert_eq!(self.get(name), "sword\u{1}gold +20%");
+        presenting(true);
+        listeners(1);
+        assert_eq!(self.get("bank.refreshes"), 1);
+        open();
+        advance(2);
+        assert_eq!(
+            self.get("previousBank.layout.events.refreshInventory.length"),
+            0
+        );
+        listeners(1);
+        self.call("extras.setBankSearchEnabled", json!([false]));
+        listeners(0);
+        assert_eq!(self.get(name), "sword");
+        assert_eq!(self.get("bank.refreshes"), 1);
+    }
+
     fn check_visuals(&self, advance: &mut dyn FnMut(u32)) {
         self.call("flash.callGameFunction0", json!(["setupNames"]));
         self.call("settings.setCustomName", json!(["Hero"]));
@@ -1255,6 +1301,18 @@ impl Callbacks<'_> {
             assert_eq!(self.get(&format!("{field}.text")), text);
             assert_eq!(self.get(&format!("{field}.writes")), 1);
         }
+        advance(1);
+        self.set("world.myAvatar.pMC.pname.ti.text", json!("Original"));
+        self.set("ui.mcPortrait.strName.text", json!("ORIGINAL"));
+        for _ in 0..2 {
+            self.call("flash.callGameFunction0", json!(["combatPacket"]));
+            player.lock().unwrap().render();
+            assert_eq!(self.get("world.myAvatar.pMC.pname.ti.text"), "Hero");
+            assert_eq!(self.get("ui.mcPortrait.strName.text"), "HERO");
+            assert_eq!(self.get("world.myAvatar.pMC.pname.ti.writes"), 3);
+            assert_eq!(self.get("ui.mcPortrait.strName.writes"), 3);
+            assert_eq!(self.get("world.myAvatar.pMC.pname.tg.writes"), 1);
+        }
         self.call("extras.setBankSearchEnabled", json!([true]));
         self.call("settings.setOtherPlayersVisible", json!([false]));
         self.call("settings.setAdsVisible", json!([false]));
@@ -1262,6 +1320,7 @@ impl Callbacks<'_> {
         self.set("world.myAvatar.pMC.pname.ti.text", json!("Original"));
         self.set("world.avatars.4.pMC.mcChar", json!({"visible":true}));
         self.set("mcGameMenu", json!({"mcImages":{"visible":true}}));
+        self.call("flash.callGameFunction0", json!(["combatPacket"]));
         let reads = self.get("bankReads").as_u64().unwrap();
         assert!(reads > 0);
         advance(10);
