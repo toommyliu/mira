@@ -8,15 +8,14 @@ use tokio::{
 };
 use url::{Host, Url};
 
-use super::USER_AGENT;
-
+const USER_AGENT: &str = "Ruffle/0.7.1 (https://ruffle.rs)";
 const SERVERS: &str = "https://game.aq.com/game/api/data/servers";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct GameHost(String);
+pub(super) struct GameHost(String);
 
 impl GameHost {
-    pub(crate) fn parse(host: &str) -> Option<Self> {
+    pub(super) fn parse(host: &str) -> Option<Self> {
         let Host::Domain(host) = Host::parse(host).ok()? else {
             return None;
         };
@@ -27,7 +26,7 @@ impl GameHost {
             .then(|| Self(host.to_owned()))
     }
 
-    pub(crate) fn as_str(&self) -> &str {
+    pub(super) fn as_str(&self) -> &str {
         &self.0
     }
 }
@@ -69,7 +68,7 @@ impl DeviceId {
     }
 }
 
-pub(crate) fn identify(url: &Url, headers: &mut HeaderMap, device: &HeaderValue) -> bool {
+pub(super) fn identify(url: &Url, headers: &mut HeaderMap, device: &HeaderValue) -> bool {
     headers.insert(header::USER_AGENT, HeaderValue::from_static(USER_AGENT));
     headers.insert(header::ACCEPT, HeaderValue::from_static("*/*"));
     headers.remove(header::ACCEPT_ENCODING);
@@ -81,7 +80,7 @@ pub(crate) fn identify(url: &Url, headers: &mut HeaderMap, device: &HeaderValue)
     game
 }
 
-pub(crate) async fn dial(host: &GameHost, port: u16) -> std::io::Result<tokio::net::TcpStream> {
+pub(super) async fn dial(host: &GameHost, port: u16) -> std::io::Result<tokio::net::TcpStream> {
     tokio::net::TcpStream::connect((host.as_str(), port)).await
 }
 

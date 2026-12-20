@@ -10,11 +10,10 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::Instrument as _;
 use url::Url;
 
-pub(crate) use aqw::{DeviceId, GameHost, Server, dial, identify, servers};
+pub(crate) use aqw::{DeviceId, Server, servers};
+use aqw::{GameHost, dial, identify};
 
-pub(crate) const USER_AGENT: &str = "Ruffle/0.7.1 (https://ruffle.rs)";
-
-pub(crate) struct Timeouts {
+pub(super) struct Timeouts {
     pub connect: Duration,
     pub read: Duration,
     pub request: Duration,
@@ -26,7 +25,7 @@ const TIMEOUTS: Timeouts = Timeouts {
     request: Duration::from_secs(300),
 };
 
-pub(crate) struct Net {
+pub(super) struct Net {
     rt: tokio::runtime::Handle,
     http: reqwest::Client,
     cookies: Arc<reqwest::cookie::Jar>,
@@ -37,19 +36,19 @@ pub(crate) struct Net {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Method {
+pub(super) enum Method {
     Get,
     Post,
 }
 
-pub(crate) struct HttpRequest {
+pub(super) struct HttpRequest {
     pub method: Method,
     pub url: Url,
     pub headers: Vec<(String, String)>,
     pub body: Option<(Vec<u8>, String)>,
 }
 
-pub(crate) struct HttpResponse {
+pub(super) struct HttpResponse {
     pub url: Url,
     pub status: u16,
     pub content_type: Option<String>,
@@ -58,13 +57,13 @@ pub(crate) struct HttpResponse {
 }
 
 #[derive(Clone)]
-pub(crate) struct HttpBody {
+pub(super) struct HttpBody {
     chunks: async_channel::Receiver<Vec<u8>>,
     failure: Arc<OnceLock<NetError>>,
 }
 
 impl HttpBody {
-    pub(crate) async fn next_chunk(&self) -> Result<Option<Vec<u8>>, NetError> {
+    pub(super) async fn next_chunk(&self) -> Result<Option<Vec<u8>>, NetError> {
         match self.chunks.recv().await {
             Ok(bytes) => Ok(Some(bytes)),
             Err(_) => match self.failure.get() {
@@ -76,7 +75,7 @@ impl HttpBody {
 }
 
 #[derive(Clone, Debug, thiserror::Error)]
-pub(crate) enum NetError {
+pub(super) enum NetError {
     #[error("{0}")]
     Http(String),
     #[error("the request timed out")]
@@ -96,7 +95,7 @@ impl From<reqwest::Error> for NetError {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum SocketEvent {
+pub(super) enum SocketEvent {
     Connected,
     Failed,
     TimedOut,
@@ -105,7 +104,7 @@ pub(crate) enum SocketEvent {
 }
 
 impl Net {
-    pub(crate) fn new(
+    pub(super) fn new(
         rt: tokio::runtime::Handle,
         device: reqwest::header::HeaderValue,
     ) -> Result<Net, NetError> {
@@ -138,7 +137,7 @@ impl Net {
         })
     }
 
-    pub(crate) fn connect(
+    pub(super) fn connect(
         &self,
         host: String,
         port: u16,
