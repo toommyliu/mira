@@ -160,6 +160,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "settings.setFrameRate",
     "settings.setInfiniteRange",
     "settings.setOtherPlayersVisible",
+    "settings.setPresenting",
     "settings.setSkipCutscenes",
     "settings.setStageFrameRate",
     "settings.setWalkSpeed",
@@ -253,6 +254,7 @@ pub(crate) const EXPORTS: &[&str] = &[
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Event {
     Connection { status: String },
+    ConnectionDialog { mounted: bool },
     Debug { message: String },
     ExtensionResponse { packet: crate::bridge::Response },
     Loaded,
@@ -265,6 +267,9 @@ impl Event {
         Ok(Some(match name {
             "onConnection" => Self::Connection {
                 status: decode("onConnection", arg(args, 0))?,
+            },
+            "onConnectionDialog" => Self::ConnectionDialog {
+                mounted: decode("onConnectionDialog", arg(args, 0))?,
             },
             "onDebug" => Self::Debug {
                 message: decode("onDebug", arg(args, 0))?,
@@ -1525,6 +1530,12 @@ pub(crate) mod settings {
         let call_args = vec![Value::Bool(visible)];
         let reply = loader.call("settings.setOtherPlayersVisible", call_args)?;
         Ok(decode("settings.setOtherPlayersVisible", reply)?)
+    }
+
+    pub(crate) fn set_presenting(loader: &impl Loader, visible: bool) -> Result<(), BridgeError> {
+        let call_args = vec![Value::Bool(visible)];
+        let reply = loader.call("settings.setPresenting", call_args)?;
+        Ok(decode("settings.setPresenting", reply)?)
     }
 
     pub(crate) fn set_skip_cutscenes(

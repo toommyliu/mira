@@ -15,8 +15,12 @@ package mira.module {
 		private var combatPending:Boolean;
 		private var stoppedClips:Dictionary = new Dictionary(true);
 
+		override protected function get needsFrames():Boolean {
+			return enabled;
+		}
+
 		override protected function onToggle(game:*):void {
-			if (enabled) {
+			if (running) {
 				game.stage.addEventListener(Event.RENDER, onRender);
 				game.sfc.addEventListener("onExtensionResponse", onPacket);
 				reconcileAnimations(game);
@@ -25,8 +29,10 @@ package mira.module {
 				game.stage.removeEventListener(Event.RENDER, onRender);
 				game.sfc.removeEventListener("onExtensionResponse", onPacket);
 				combatPending = false;
-				restoreStoppedClips(game.litePreference.data);
-				stoppedClips = new Dictionary(true);
+				if (!enabled) {
+					restoreStoppedClips(game.litePreference.data);
+					stoppedClips = new Dictionary(true);
+				}
 			}
 		}
 

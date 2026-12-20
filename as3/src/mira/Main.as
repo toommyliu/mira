@@ -76,6 +76,7 @@ package mira {
 
 			stg = stage;
 			stg.removeChild(this);
+			game.addEventListener(Event.ADDED_TO_STAGE, watchConnectionDialog);
 			stg.addChild(game);
 
 			var connection:Object = game.sfc;
@@ -89,6 +90,15 @@ package mira {
 			CopyMenu.init(gameDomain);
 			QuestTrackerWheel.init(stg);
 			emitLoaded();
+		}
+
+		private function watchConnectionDialog(event:Event):void {
+			game.mcConnDetail.addEventListener(Event.ADDED_TO_STAGE, onConnectionDialog);
+			game.mcConnDetail.addEventListener(Event.REMOVED_FROM_STAGE, onConnectionDialog);
+		}
+
+		private function onConnectionDialog(event:Event):void {
+			emitConnectionDialog(event.type == Event.ADDED_TO_STAGE);
 		}
 
 		private function onConnection(evt:*):void {
@@ -153,6 +163,11 @@ package mira {
 		[BridgeEvent("onConnection")]
 		public function emitConnection(status:String):void {
 			this.external.call("onConnection", status);
+		}
+
+		[BridgeEvent("onConnectionDialog")]
+		public function emitConnectionDialog(mounted:Boolean):void {
+			this.external.call("onConnectionDialog", mounted);
 		}
 
 		[BridgeEvent("onDebug")]

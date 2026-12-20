@@ -101,6 +101,7 @@ struct Shared {
     player: RefCell<sync::Weak<Mutex<Player>>>,
     loaded: Cell<bool>,
     identity: RefCell<Rc<packets::SessionIdentity>>,
+    dialog: tokio::sync::watch::Sender<bool>,
     events: Events,
     moves: Moves,
 }
@@ -117,6 +118,10 @@ impl Bridge {
 
     pub(crate) fn loaded(&self) -> bool {
         self.0.loaded.get()
+    }
+
+    pub(crate) fn watch_connection_dialog(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.0.dialog.subscribe()
     }
 
     pub(crate) async fn ready(&self) {
@@ -231,6 +236,9 @@ impl Loader for Bridge {
 impl ExternalInterfaceProvider for Bridge {
     fn call_method(&self, _context: &mut UpdateContext<'_>, name: &str, args: &[Value]) -> Value {
         match Event::parse(name, args) {
+            Ok(Some(Event::ConnectionDialog { mounted })) => {
+                self.0.dialog.send_replace(mounted);
+            }
             Ok(Some(event)) => {
                 match &event {
                     Event::Loaded => self.0.loaded.set(true),
@@ -751,6 +759,27 @@ pub(crate) mod tests {
         player.lock().unwrap().run_frame();
         assert_eq!(attack("ct"), serde_json::json!(["Idle", false, false]));
         assert_eq!(attack("cb"), serde_json::json!(["Idle", false, false]));
+        bridge.call("present", vec![Value::Bool(false)]).unwrap();
+        for _ in 0..10 {
+            for _ in 0..4 {
+                bridge.call("attack", vec!["ct".into()]).unwrap();
+            }
+            let mut hidden = player.lock().unwrap();
+            hidden.run_frame();
+            assert!(!hidden.mutate_with_update_context(|context| context.stage.invalidated()));
+        }
+        assert_eq!(bridge.call("pendingSpells", vec![]), Ok(Value::Number(0.0)));
+        assert_eq!(
+            to_json(bridge.call("effects", vec![]).unwrap()),
+            serde_json::json!(["Idle", false, false])
+        );
+        assert_eq!(attack("ct"), serde_json::json!(["Attack", true, true]));
+        bridge.call("present", vec![Value::Bool(true)]).unwrap();
+        assert_eq!(
+            to_json(bridge.call("effects", vec![]).unwrap()),
+            serde_json::json!(["Idle", false, false])
+        );
+        assert_eq!(attack("ct"), serde_json::json!(["Idle", false, false]));
         bridge.call("resume", vec![]).unwrap();
         assert_eq!(attack("ct"), serde_json::json!(["Attack", true, true]));
     }

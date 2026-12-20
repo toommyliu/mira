@@ -8,6 +8,7 @@ package mira.game {
   import mira.module.DisableCollisions;
   import mira.module.HideAds;
   import mira.module.HidePlayers;
+  import mira.ui.BankSearch;
 
   [BridgeNamespace("settings")]
   public class Settings {
@@ -194,6 +195,15 @@ package mira.game {
     [BridgeExport]
     public static function setStageFrameRate(fps:int):void {
       Main.getInstance().getStage().frameRate = fps;
+    }
+
+    [BridgeExport]
+    public static function setPresenting(visible:Boolean):void {
+      ads.presenting = visible;
+      players.presenting = visible;
+      animations.presenting = visible;
+      CustomName.instance.presenting = visible;
+      BankSearch.setPresenting(visible);
     }
 
     [BridgeExport]

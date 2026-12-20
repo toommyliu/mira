@@ -1,6 +1,6 @@
 use std::{hint::black_box, time::Instant};
 
-use super::{anti_afk, auto_relogin, game_settings};
+use super::{anti_afk, game_settings, sign_in};
 use crate::{
     bridge::{Event, Events, Packets, Value},
     domain::{
@@ -67,8 +67,7 @@ pub(crate) async fn run<F: Fn() -> usize>(packet_feeds: impl Fn(&Events, u64) ->
         .anti_counter
         .then(|| events.subscribe(counter_attack::wants));
     let _afk = events.subscribe(anti_afk::wants);
-    let _relogin = events.subscribe(auto_relogin::wants);
-    let _sign_in = events.subscribe(auto_relogin::wants);
+    let _sign_in = events.subscribe(sign_in::wants);
     let _zone = Packets::<EventPacket>::subscribe(|wants| events.subscribe(wants));
     let messages = events.subscribe(rotation::wants);
     let _quests = events.subscribe(|event| {

@@ -311,15 +311,16 @@ impl Logins {
         }
     }
 
-    pub(crate) fn connected(&self, loader: &impl Loader) {
+    pub(crate) fn connected(&self, loader: &impl Loader) -> Option<String> {
         let credentials = credentials(loader).ok().flatten();
         let server = current_server(loader).ok().flatten();
-        if let Some((credentials, server)) = credentials.zip(server) {
+        if let Some((credentials, server)) = credentials.zip(server.clone()) {
             self.last.replace(Some(LastLogin {
                 credentials,
                 server,
             }));
         }
+        server
     }
 
     pub(crate) fn last(&self) -> Option<LastLogin> {

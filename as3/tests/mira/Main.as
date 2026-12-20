@@ -21,6 +21,9 @@ package mira {
 			monster.addChild(monster.fx);
 			monster.addChild(body);
 			var avatar:Object = {objData:{}, pMC:{mcChar:{}, fx:new MovieClip()}};
+			var queue:Array = [];
+			avatar.pMC.spFX = {strl:""};
+			avatar.pMC.clearSpFXQueue = function():void { queue.length = 0; };
 			var world:Object = {
 				strFrame:"A", myAvatar:avatar, avatars:[avatar],
 				monsters:[{pMC:monster, dataLeaf:{intState:1, strFrame:"A"}}]
@@ -33,14 +36,26 @@ package mira {
 			limiter.enabled = true;
 
 			ExternalInterface.addCallback("attack", function(command:String):void {
+				var spell:Object = {strl:"Fire", avts:[avatar]};
+				if (avatar.pMC.spFX.strl != "") {
+					queue.push(spell);
+				} else {
+					avatar.pMC.spFX = spell;
+				}
 				body.gotoAndPlay("Attack");
 				monster.fx.addChild(new MovieClip());
 				avatar.pMC.fx.addChild(new MovieClip());
 				var combat:Object = {cmd:command, anims:[{cInf:"m:1"}], a:[{cmd:"aura+"}]};
 				Game.sfc.dispatchEvent(new CombatPacket("onExtensionResponse", combat));
 			});
+			ExternalInterface.addCallback("pendingSpells", function():int {
+				return queue.length + (avatar.pMC.spFX.strl == "" ? 0 : 1);
+			});
 			ExternalInterface.addCallback("effects", function():Array {
 				return [body.currentLabel, monster.fx.numChildren > 0, avatar.pMC.fx.numChildren > 0];
+			});
+			ExternalInterface.addCallback("present", function(visible:Boolean):void {
+				limiter.presenting = visible;
 			});
 			ExternalInterface.addCallback("resume", function():void {
 				limiter.enabled = false;

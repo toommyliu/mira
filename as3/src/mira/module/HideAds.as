@@ -4,7 +4,10 @@ package mira.module {
 		private var carousel:*;
 
 		override protected function onToggle(game:*):void {
-			if (!enabled) {
+			if (running) {
+				onFrame(game);
+			}
+			else if (!enabled) {
 				newsInfo = null;
 				carousel = null;
 			}

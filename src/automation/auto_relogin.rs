@@ -6,7 +6,8 @@ use tokio::{
     time::{Instant, sleep},
 };
 
-use crate::bridge::{self, BridgeError, Event, Lagged, Loader, Subscription};
+use super::sign_in::Connection;
+use crate::bridge::{self, BridgeError, Loader};
 use crate::domain::auth::{
     self, ConnectError, Credentials, LoginError, LoginOutcome, Logins, Refusal,
 };
@@ -117,15 +118,6 @@ pub(crate) enum Report {
     LoginCaptured,
 }
 
-pub(crate) fn wants(event: &Event) -> bool {
-    matches!(event, Event::Connection { .. })
-}
-
-struct Dialog {
-    text: String,
-    since: Instant,
-}
-
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AttemptError {
     #[error(transparent)]
@@ -145,13 +137,6 @@ impl AttemptError {
     }
 }
 
-enum Wake {
-    Recovered(Result<(), AttemptError>),
-    Event(Result<Event, Lagged>),
-    Settings { open: bool },
-    Dialog,
-}
-
 struct Reporter<F> {
     report: F,
     phase: RefCell<Option<ReloginPhase>>,
@@ -169,7 +154,8 @@ impl<F: Fn(Report)> Reporter<F> {
 pub(crate) async fn run(
     loader: impl Loader,
     logins: Rc<Logins>,
-    connections: Subscription,
+    mut connections: watch::Receiver<Connection>,
+    mut mounted: watch::Receiver<bool>,
     mut settings: watch::Receiver<Settings>,
     report: impl Fn(Report),
 ) {
@@ -177,93 +163,108 @@ pub(crate) async fn run(
         report,
         phase: RefCell::default(),
     };
-    let mut connected = bridge::auth::is_logged_in(&loader).unwrap_or(false);
-    let mut failure: Option<String> = None;
-    let mut dialog: Option<Dialog> = None;
+    let mut needs_recovery = !connections.borrow().connected;
     loop {
         let current = settings.borrow_and_update().clone();
-        let recovering = (current.enabled && !connected && failure.is_none())
-            .then(|| logins.last())
-            .flatten();
-        let wake = if let Some(last) = recovering {
+        if !current.enabled {
+            reporter.phase(ReloginPhase::Off);
+            if settings.wait_for(|s| s.enabled).await.is_err() {
+                return;
+            }
+            needs_recovery = !bridge::auth::is_logged_in(&loader).unwrap_or(false);
+            continue;
+        }
+
+        let mut phase = ReloginPhase::Armed;
+        if needs_recovery && let Some(last) = logins.last() {
             let server = current.server.as_deref().unwrap_or(&last.server);
-            let wake = tokio::select! {
-                result = recover(&loader, &logins, &last.credentials, Some(server), &current, |phase| reporter.phase(phase)) => Wake::Recovered(result),
-                changed = settings.changed() => Wake::Settings { open: changed.is_ok() },
-            };
-            connections.clear();
-            dialog = None;
-            connected = bridge::auth::is_logged_in(&loader).unwrap_or(false);
-            wake
-        } else {
-            reporter.phase(match (&failure, current.enabled) {
-                (_, false) => ReloginPhase::Off,
-                (Some(failure), true) => ReloginPhase::Failed(failure.clone()),
-                (None, true) => ReloginPhase::Armed,
-            });
-            let watching = current.enabled && connected;
+            let attempt = recover(
+                &loader,
+                &logins,
+                &last.credentials,
+                Some(server),
+                &current,
+                |phase| reporter.phase(phase),
+            );
             tokio::select! {
-                event = connections.next() => Wake::Event(event),
-                changed = settings.changed() => Wake::Settings { open: changed.is_ok() },
-                () = sleep(DIALOG_POLL), if watching => Wake::Dialog,
+                result = attempt => {
+                    match result {
+                        Ok(()) => needs_recovery = false,
+                        Err(error) => {
+                            tracing::warn!(%error, "auto relogin gave up");
+                            phase = ReloginPhase::Failed(error.to_string());
+                        }
+                    }
+                }
+                changed = settings.changed() => {
+                    if changed.is_err() { return; }
+                    needs_recovery = !bridge::auth::is_logged_in(&loader).unwrap_or(false);
+                    continue;
+                }
+            }
+        }
+        reporter.phase(phase);
+        let connection = *connections.borrow();
+        let watching = !needs_recovery && connection.connected;
+        let settings_changed = async {
+            if watching {
+                settings.wait_for(|next| !next.enabled).await.map(drop)
+            } else {
+                settings.changed().await
             }
         };
-        match wake {
-            Wake::Settings { open: false } => return,
-            Wake::Settings { open: true } => failure = None,
-            Wake::Event(Ok(Event::Connection { status })) => match status.as_str() {
-                "OnConnection" => {
-                    connected = true;
-                    failure = None;
-                    dialog = None;
-                    logins.connected(&loader);
-                    if logins.last().is_some() {
-                        (reporter.report)(Report::LoginCaptured);
-                    }
-                    if let Ok(servers) = auth::servers(&loader)
-                        && !servers.is_empty()
-                    {
-                        (reporter.report)(Report::Servers(
-                            servers.into_iter().map(|server| server.name).collect(),
-                        ));
-                    }
-                }
-                "OnConnectionLost" => {
-                    connected = false;
-                    failure = None;
-                }
-                _ => {}
+        needs_recovery = tokio::select! {
+            biased;
+            next = connections.wait_for(|next| {
+                next.generation != connection.generation || (watching && !next.connected)
+            }) => match next {
+                Ok(next) => !next.connected,
+                Err(_) => return,
             },
-            Wake::Event(Ok(_)) => {}
-            Wake::Event(Err(Lagged)) => {
-                connected = bridge::auth::is_logged_in(&loader).unwrap_or(false);
+            changed = settings_changed => {
+                if changed.is_err() { return; }
+                !watching
             }
-            Wake::Recovered(Ok(())) => connected = true,
-            Wake::Recovered(Err(error)) => {
-                tracing::warn!(%error, "auto relogin gave up");
-                failure = Some(error.to_string());
+            result = wait_for_stuck_dialog(&loader, &mut mounted), if watching => {
+                if result.is_err() { return; }
+                true
             }
-            Wake::Dialog => match auth::connection_dialog(&loader) {
-                Ok(Some(text)) => {
-                    let since = match dialog {
-                        Some(Dialog { text: seen, since }) if seen == text => since,
-                        _ => Instant::now(),
-                    };
-                    let lower = text.to_lowercase();
-                    if LOST_DIALOG.iter().any(|phrase| lower.contains(phrase))
-                        || since.elapsed() >= STUCK_DIALOG
-                    {
-                        tracing::info!(dialog = %text, "auto relogin found the game stuck on a connection dialog");
-                        connected = false;
-                        failure = None;
-                        dialog = None;
-                    } else {
-                        dialog = Some(Dialog { text, since });
-                    }
-                }
-                Ok(None) | Err(_) => dialog = None,
-            },
+        };
+    }
+}
+
+async fn wait_for_stuck_dialog(
+    loader: &impl Loader,
+    mounted: &mut watch::Receiver<bool>,
+) -> Result<(), watch::error::RecvError> {
+    mounted.mark_unchanged();
+    let mut previous = None;
+    let mut since = Instant::now();
+    loop {
+        if let Ok(Some(text)) = auth::connection_dialog(loader) {
+            if previous.as_ref() != Some(&text) {
+                since = Instant::now();
+            }
+            let lower = text.to_lowercase();
+            if LOST_DIALOG.iter().any(|phrase| lower.contains(phrase))
+                || since.elapsed() >= STUCK_DIALOG
+            {
+                tracing::info!(dialog = %text, "auto relogin found the game stuck on a connection dialog");
+                return Ok(());
+            }
+            previous = Some(text);
+        } else {
+            previous = None;
         }
+        if previous.is_some() || *mounted.borrow() {
+            tokio::select! {
+                biased;
+                changed = mounted.changed() => changed?,
+                () = sleep(DIALOG_POLL) => continue,
+            }
+        }
+        previous = None;
+        mounted.wait_for(|shown| *shown).await?;
     }
 }
 
@@ -356,7 +357,8 @@ pub(super) mod tests {
     use tokio::{task::LocalSet, time::Instant};
 
     use super::*;
-    use crate::bridge::{Events, Value};
+    use crate::automation::sign_in;
+    use crate::bridge::{Event, Events, Value};
     use crate::domain::testing::{FakeLoader, readiness};
 
     #[derive(Default)]
@@ -366,6 +368,8 @@ pub(super) mod tests {
         pub(crate) dialog: Option<String>,
         pub(crate) failing_logins: u32,
         pub(crate) nameless: bool,
+        missing_login: bool,
+        loading: bool,
         failing_connects: u32,
         refusals: HashMap<String, Vec<(&'static str, &'static str)>>,
         pub(crate) logins: Vec<Duration>,
@@ -376,6 +380,7 @@ pub(super) mod tests {
     pub(crate) struct World {
         pub(crate) game: Rc<RefCell<Game>>,
         pub(crate) events: Rc<Events>,
+        mounted: watch::Sender<bool>,
         start: Instant,
     }
 
@@ -386,6 +391,8 @@ pub(super) mod tests {
             let start = Instant::now();
             let state = game.clone();
             let publish = events.clone();
+            let mounted = watch::Sender::default();
+            let dialog = mounted.clone();
             let loader = FakeLoader::new(move |callback, args| {
                 let mut game = state.borrow_mut();
                 let text = |value: &str| Value::String(value.to_owned());
@@ -400,7 +407,7 @@ pub(super) mod tests {
                 Ok(match callback {
                     "auth.isLoggedIn" => Value::Bool(game.connected),
                     "player.getReadiness" => {
-                        let in_world = game.dialog.is_none();
+                        let in_world = !game.loading && game.dialog.is_none();
                         readiness(game.connected, in_world, in_world)
                     }
                     "auth.isTemporarilyKicked" => Value::Bool(false),
@@ -410,6 +417,7 @@ pub(super) mod tests {
                         object(&[("sName", "Twilly")]),
                         object(&[("sName", "Yorumi")]),
                     ]),
+                    "flash.getGameObjectS" if game.missing_login => Value::Null,
                     "flash.getGameObjectS" if args == [text("loginInfo.strUsername")] => {
                         text(r#""player1""#)
                     }
@@ -463,7 +471,9 @@ pub(super) mod tests {
                         game.logouts += 1;
                         let was_connected = std::mem::take(&mut game.connected);
                         game.listed = false;
-                        game.dialog = None;
+                        if game.dialog.take().is_some() {
+                            dialog.send_replace(false);
+                        }
                         drop(game);
                         if was_connected {
                             publish.publish(&connection("OnConnectionLost"));
@@ -477,6 +487,7 @@ pub(super) mod tests {
                 World {
                     game,
                     events,
+                    mounted,
                     start,
                 },
                 loader,
@@ -491,6 +502,11 @@ pub(super) mod tests {
         pub(crate) fn lose_connection(&self) {
             self.game.borrow_mut().connected = false;
             self.events.publish(&connection("OnConnectionLost"));
+        }
+
+        fn show_dialog(&self, text: Option<&str>) {
+            self.game.borrow_mut().dialog = text.map(str::to_owned);
+            self.mounted.send_replace(text.is_some());
         }
 
         fn since_start(&self) -> Duration {
@@ -530,13 +546,22 @@ pub(super) mod tests {
         let (sender, receiver) = watch::channel(settings);
         let reports = Rc::new(RefCell::new(Vec::new()));
         let seen = reports.clone();
-        let connections = world.events.subscribe(wants);
+        let report = move |report| seen.borrow_mut().push(report);
+        let statuses = Rc::new(sign_in::Statuses::new(|_| {}));
+        tokio::task::spawn_local(sign_in::watch(
+            loader.clone(),
+            logins.clone(),
+            world.events.subscribe(sign_in::wants),
+            statuses.clone(),
+            report.clone(),
+        ));
         tokio::task::spawn_local(run(
             loader.clone(),
             logins.clone(),
-            connections,
+            statuses.watch_connection(),
+            world.mounted.subscribe(),
             receiver,
-            move |report| seen.borrow_mut().push(report),
+            report,
         ));
         Running {
             world,
@@ -702,6 +727,148 @@ pub(super) mod tests {
                         LoginError::NoServerSelection.to_string()
                     ))
                 );
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn logging_out_after_a_world_timeout_does_not_restart_recovery() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 0,
+                    retries: 0,
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().loading = true;
+                running.world.lose_connection();
+                after(600).await;
+                assert_eq!(running.world.game.borrow().connects.len(), 1);
+                assert_eq!(
+                    last_phase(&running),
+                    Some(ReloginPhase::Failed(
+                        ConnectError::PlayerUnready.to_string()
+                    ))
+                );
+                running.world.game.borrow_mut().loading = false;
+                running.world.connect();
+                after(1).await;
+                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+            })
+            .await;
+    }
+
+    async fn exhausted_relogin() -> Running {
+        let running = start(Settings {
+            delay_seconds: 0,
+            retries: 0,
+            ..enabled()
+        });
+        running.world.connect();
+        after(1).await;
+        running.world.game.borrow_mut().failing_logins = 1;
+        running.world.lose_connection();
+        after(30).await;
+        assert!(matches!(
+            last_phase(&running),
+            Some(ReloginPhase::Failed(_))
+        ));
+        running
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_brief_reconnection_rearms_recovery_after_exhaustion() {
+        LocalSet::new()
+            .run_until(async {
+                let running = exhausted_relogin().await;
+                running.world.connect();
+                running.world.lose_connection();
+                after(30).await;
+                let game = running.world.game.borrow();
+                assert_eq!(game.connects, ["Twilly"]);
+                assert!(game.connected);
+                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_quick_toggle_rearms_recovery_after_exhaustion() {
+        LocalSet::new()
+            .run_until(async {
+                let running = exhausted_relogin().await;
+                running
+                    .settings
+                    .send_modify(|settings| settings.enabled = false);
+                running
+                    .settings
+                    .send_modify(|settings| settings.enabled = true);
+                after(30).await;
+                let game = running.world.game.borrow();
+                assert_eq!(game.logins.len(), 2);
+                assert_eq!(game.connects, ["Twilly"]);
+                assert!(game.connected);
+                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn changing_settings_during_login_after_a_silent_disconnect_resumes_recovery() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 0,
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().connected = false;
+                running.world.game.borrow_mut().failing_logins = 1;
+                running.world.show_dialog(Some("Connection has been lost"));
+                after(1).await;
+                assert_eq!(running.world.game.borrow().logins.len(), 1);
+                assert!(running.world.game.borrow().dialog.is_none());
+
+                running
+                    .settings
+                    .send(Settings {
+                        server: Some("Yorumi".into()),
+                        ..enabled()
+                    })
+                    .unwrap();
+                after(1).await;
+                running.world.game.borrow_mut().listed = true;
+                after(30).await;
+                let game = running.world.game.borrow();
+                assert_eq!(game.logins.len(), 1);
+                assert_eq!(game.connects, ["Yorumi"]);
+                assert!(game.connected);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn idle_online_time_needs_no_dialog_reads() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(enabled());
+                after(1).await;
+                running.world.connect();
+                after(1).await;
+                let initial = running.loader.count("flash.getConnMcText");
+                running
+                    .settings
+                    .send_modify(|settings| settings.retries += 1);
+                after(10).await;
+                assert_eq!(running.loader.count("flash.getConnMcText") - initial, 0);
+                assert_eq!(initial, 1);
+                running.world.lose_connection();
+                after(10).await;
+                assert_eq!(running.world.game.borrow().connects, ["Twilly"]);
+                assert_eq!(running.loader.count("flash.getConnMcText"), 3);
             })
             .await;
     }
@@ -898,7 +1065,23 @@ pub(super) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_connection_lost_dialog_triggers_relogin_without_an_event() {
+    async fn a_lost_dialog_without_credentials_waits_for_a_new_connection() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(enabled());
+                running.world.game.borrow_mut().missing_login = true;
+                running.world.connect();
+                after(1).await;
+                running.world.show_dialog(Some("Server restart"));
+                after(10).await;
+                assert_eq!(running.loader.count("flash.getConnMcText"), 2);
+                assert!(running.world.game.borrow().logins.is_empty());
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn mounting_a_lost_dialog_triggers_relogin_without_a_disconnect() {
         LocalSet::new()
             .run_until(async {
                 let running = start(Settings {
@@ -907,16 +1090,35 @@ pub(super) mod tests {
                 });
                 running.world.connect();
                 after(1).await;
-                {
-                    let mut game = running.world.game.borrow_mut();
-                    game.connected = false;
-                    game.dialog = Some("Connection to the server has been lost.".into());
-                }
+                running.world.game.borrow_mut().connected = false;
+                running
+                    .world
+                    .show_dialog(Some("Connection to the server has been lost."));
                 after(30).await;
                 let game = running.world.game.borrow();
                 assert!(game.logouts >= 1, "the dialog is cleared first");
                 assert_eq!(game.logins.len(), 1);
                 assert!(game.connected);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn enabling_during_loading_detects_a_later_error_without_remounting() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings::default());
+                running.world.connect();
+                after(1).await;
+                running.world.show_dialog(Some("Loading"));
+                after(5).await;
+                assert_eq!(running.loader.count("flash.getConnMcText"), 0);
+                running.settings.send(enabled()).unwrap();
+                after(2).await;
+                assert!(running.loader.count("flash.getConnMcText") > 0);
+                running.world.game.borrow_mut().dialog = Some("Server maintenance".into());
+                after(6).await;
+                assert_eq!(running.world.game.borrow().logins.len(), 1);
             })
             .await;
     }
@@ -931,10 +1133,14 @@ pub(super) mod tests {
                 });
                 running.world.connect();
                 after(1).await;
-                running.world.game.borrow_mut().dialog = Some("Loading Map...".into());
+                running.world.show_dialog(Some("Loading Map..."));
                 after(20).await;
+                running
+                    .settings
+                    .send_modify(|settings| settings.retries += 1);
+                after(9).await;
                 assert!(running.world.game.borrow().logins.is_empty());
-                after(40).await;
+                after(2).await;
                 let game = running.world.game.borrow();
                 assert!(game.logouts >= 1);
                 assert_eq!(game.logins.len(), 1);
@@ -949,10 +1155,12 @@ pub(super) mod tests {
                 let running = start(enabled());
                 running.world.connect();
                 after(1).await;
-                running.world.game.borrow_mut().dialog = Some("Loading Map...".into());
+                running.world.show_dialog(Some("Loading Map..."));
                 after(5).await;
-                running.world.game.borrow_mut().dialog = None;
+                running.world.show_dialog(None);
+                let reads = running.loader.count("flash.getConnMcText");
                 after(60).await;
+                assert_eq!(running.loader.count("flash.getConnMcText"), reads);
                 let game = running.world.game.borrow();
                 assert_eq!(game.logouts, 0);
                 assert!(game.logins.is_empty());
@@ -969,6 +1177,8 @@ pub(super) mod tests {
                 assert!(!running.reports.borrow().contains(&Report::LoginCaptured));
                 running.world.connect();
                 after(1).await;
+                assert_eq!(running.loader.count("flash.getGameObject"), 1);
+                assert_eq!(running.world.events.subscribers(), 1);
                 let reports = running.reports.borrow();
                 assert!(reports.contains(&Report::Servers(vec!["Twilly".into(), "Yorumi".into()])));
                 assert!(reports.contains(&Report::LoginCaptured));
@@ -1013,12 +1223,26 @@ pub(super) mod tests {
                     enabled: true,
                     ..Settings::default()
                 });
+                let statuses = Rc::new(sign_in::Statuses::new(|_| {}));
+                let loader = scene.loader.clone();
+                tokio::task::spawn_local(sign_in::watch(
+                    FakeLoader::new(move |callback, args| match callback {
+                        "player.getData" => Ok(crate::domain::testing::value(
+                            serde_json::json!({"strUsername":"Follower"}),
+                        )),
+                        _ => loader.call(callback, args.to_vec()),
+                    }),
+                    scene.logins.clone(),
+                    scene.events.subscribe(sign_in::wants),
+                    statuses.clone(),
+                    |_| {},
+                ));
+                let (_dialog, mounted) = watch::channel(false);
                 let relogin = tokio::task::spawn_local(run(
                     scene.loader.clone(),
                     scene.logins.clone(),
-                    scene
-                        .events
-                        .subscribe(|event| matches!(event, Event::Connection { .. })),
+                    statuses.watch_connection(),
+                    mounted,
                     settings,
                     |_| {},
                 ));
