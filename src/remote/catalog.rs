@@ -6,7 +6,7 @@ use std::{
     os::unix::fs::MetadataExt as _,
     path::{Path, PathBuf},
     sync::Arc,
-    time::SystemTime,
+    time::{Duration, Instant, SystemTime},
 };
 
 use gpui::{App, AppContext as _, Task};
@@ -16,6 +16,8 @@ use tokio::sync::oneshot;
 
 use super::RemoteService;
 use crate::scripting::catalog::runnable_scripts;
+
+const LISTING_TTL: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(super) struct Identity {
@@ -45,6 +47,14 @@ struct Roots {
     skua: PathBuf,
 }
 
+impl Roots {
+    fn paths(&self) -> impl Iterator<Item = &PathBuf> {
+        iter::once(&self.built_in)
+            .chain(&self.added)
+            .chain([&self.packages, &self.skua])
+    }
+}
+
 fn roots(cx: &App) -> Option<Roots> {
     let remote = cx.try_global::<RemoteService>()?;
     let packages = crate::packages::packages(cx).read(cx);
@@ -59,6 +69,8 @@ fn roots(cx: &App) -> Option<Roots> {
 pub(super) struct Listing {
     pub(super) json: Bytes,
     roots: Roots,
+    modified: Vec<Option<SystemTime>>,
+    expires: Instant,
     scripts: HashMap<String, (PathBuf, Identity)>,
 }
 
@@ -68,6 +80,8 @@ impl Listing {
         Self {
             json: Bytes::from_static(json.as_bytes()),
             roots: Roots::default(),
+            modified: vec![],
+            expires: Instant::now(),
             scripts: HashMap::new(),
         }
     }
@@ -79,6 +93,8 @@ pub(super) fn list_only(script: &Path, cx: &mut App) -> String {
     let listing = Listing {
         json: Bytes::new(),
         roots: roots(cx).expect("the remote is set up"),
+        modified: vec![],
+        expires: cx.background_executor().now(),
         scripts: HashMap::from([(
             id.clone(),
             (
@@ -96,6 +112,7 @@ pub(super) fn list_only(script: &Path, cx: &mut App) -> String {
 pub(super) struct Catalog {
     key: RandomState,
     latest: Option<Arc<Listing>>,
+    invalidated: bool,
     waiting: Vec<oneshot::Sender<Arc<Listing>>>,
     scan: Option<Task<()>>,
 }
@@ -108,28 +125,69 @@ fn with_catalog<R>(cx: &mut App, f: impl FnOnce(&mut Catalog) -> R) -> Option<R>
     Some(f(&mut running.catalog))
 }
 
+pub(super) fn expire(cx: &mut App) {
+    with_catalog(cx, |catalog| catalog.invalidated = true);
+}
+
 pub(super) fn list(reply: oneshot::Sender<Arc<Listing>>, cx: &mut App) {
-    let Some(roots) = roots(cx) else {
-        return;
-    };
-    let key = with_catalog(cx, |catalog| {
+    let start = with_catalog(cx, |catalog| {
         catalog.waiting.push(reply);
-        catalog.scan.is_none().then(|| catalog.key.clone())
+        catalog.scan.is_none()
     });
-    let Some(Some(key)) = key else {
+    if start == Some(true) {
+        refresh(cx);
+    }
+}
+
+fn refresh(cx: &mut App) {
+    let Some(requested) = roots(cx) else {
         return;
     };
-    let scanned = cx.background_spawn(async move { scan(&key, roots) });
+    let now = cx.background_executor().now();
+    let Some((key, cached)) = with_catalog(cx, |catalog| {
+        let invalidated = std::mem::take(&mut catalog.invalidated);
+        let cached = catalog
+            .latest
+            .as_ref()
+            .filter(|listing| !invalidated && listing.roots == requested && now < listing.expires);
+        (catalog.key.clone(), cached.cloned())
+    }) else {
+        return;
+    };
+    let scanned = cx.background_spawn(async move {
+        let modified = requested
+            .paths()
+            .map(|path| fs::metadata(path).and_then(|m| m.modified()).ok())
+            .collect();
+        if let Some(listing) = cached
+            && listing.modified == modified
+        {
+            return (listing, true);
+        }
+        (
+            Arc::new(scan(&key, requested, modified, now + LISTING_TTL)),
+            false,
+        )
+    });
     let task = cx.spawn(async move |cx| {
-        let listing = Arc::new(scanned.await);
+        let (listing, reused) = scanned.await;
         cx.update(|cx| {
-            with_catalog(cx, |catalog| {
+            let changed = roots(cx).as_ref() != Some(&listing.roots);
+            let expired = reused && cx.background_executor().now() >= listing.expires;
+            let retry = with_catalog(cx, |catalog| {
                 catalog.scan = None;
+                if changed || expired || catalog.invalidated {
+                    return true;
+                }
                 catalog.latest = Some(listing.clone());
                 for reply in catalog.waiting.drain(..) {
                     let _ = reply.send(listing.clone());
                 }
-            })
+                false
+            });
+            if retry == Some(true) {
+                refresh(cx);
+            }
         });
     });
     with_catalog(cx, |catalog| catalog.scan = Some(task));
@@ -162,10 +220,14 @@ struct Script<'a> {
     source: Option<&'a str>,
 }
 
-fn scan(key: &RandomState, roots: Roots) -> Listing {
-    let real: Vec<PathBuf> = iter::once(&roots.built_in)
-        .chain(&roots.added)
-        .chain([&roots.packages, &roots.skua])
+fn scan(
+    key: &RandomState,
+    roots: Roots,
+    modified: Vec<Option<SystemTime>>,
+    expires: Instant,
+) -> Listing {
+    let real: Vec<PathBuf> = roots
+        .paths()
         .filter_map(|root| fs::canonicalize(root).ok())
         .collect();
     let listed: Vec<_> =
@@ -195,6 +257,8 @@ fn scan(key: &RandomState, roots: Roots) -> Listing {
     Listing {
         json: Bytes::from(json),
         roots,
+        modified,
+        expires,
         scripts: listed
             .into_iter()
             .map(|(id, identity, listed)| (id, (listed.path, identity)))
@@ -209,6 +273,107 @@ mod tests {
     use serde_json::{Value, json};
 
     use super::*;
+
+    fn setup(cx: &mut gpui::TestAppContext, name: &str) -> PathBuf {
+        let root = crate::test_support::scratch(name);
+        let scripts = root.join("scripts");
+        fs::create_dir_all(&scripts).unwrap();
+        let script = scripts.join("hunt.ts");
+        fs::write(&script, "export default function* () {}").unwrap();
+        cx.update(|cx| {
+            crate::settings::init(root.join("settings.json"), cx);
+            crate::packages::init_against(
+                String::new(),
+                root.join("packages"),
+                root.join("skua"),
+                cx,
+            );
+            crate::remote::fake(&root, &[], Some(crate::remote::Reach::Checking), None, cx);
+        });
+        scripts
+    }
+
+    fn enqueue(cx: &mut App) -> oneshot::Receiver<Arc<Listing>> {
+        let (reply, result) = oneshot::channel();
+        list(reply, cx);
+        result
+    }
+
+    fn request(cx: &mut gpui::TestAppContext) -> Arc<Listing> {
+        let mut result = cx.update(enqueue);
+        cx.run_until_parked();
+        result.try_recv().unwrap()
+    }
+
+    #[gpui::test]
+    fn consecutive_lists_reuse_the_scan_until_a_root_changes_or_the_listing_expires(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let scripts = setup(cx, "remote-catalog-cache");
+        let first = request(cx);
+        assert_eq!(first.scripts.len(), 1);
+        assert!(Arc::ptr_eq(&first, &request(cx)));
+
+        fs::write(scripts.join("daily.ts"), "export default function* () {}").unwrap();
+        fs::File::open(&scripts)
+            .unwrap()
+            .set_modified(SystemTime::UNIX_EPOCH)
+            .unwrap();
+        let added = request(cx);
+        assert_eq!(added.scripts.len(), 2);
+
+        fs::write(
+            scripts.join("hunt.ts"),
+            "export default function* () { yield; }",
+        )
+        .unwrap();
+        cx.executor().advance_clock(LISTING_TTL);
+        let edited = request(cx);
+        assert_ne!(added.json, edited.json);
+    }
+
+    #[gpui::test]
+    fn expiring_a_pending_listing_replaces_an_edited_scripts_id_for_all_waiters(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let scripts = setup(cx, "remote-catalog-edited");
+        let first = request(cx);
+        let old = first.scripts.keys().next().unwrap();
+        let mut pending = cx.update(|cx| {
+            let pending = enqueue(cx);
+            fs::write(
+                scripts.join("hunt.ts"),
+                "export default function* () { yield; }",
+            )
+            .unwrap();
+            expire(cx);
+            pending
+        });
+        let next = request(cx);
+        assert!(Arc::ptr_eq(&next, &pending.try_recv().unwrap()));
+        assert_eq!(next.scripts.len(), 1);
+        assert!(!next.scripts.contains_key(old));
+    }
+
+    #[gpui::test]
+    fn a_folder_added_during_a_cache_check_is_included_for_all_waiters(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let scripts = setup(cx, "remote-catalog-folders");
+        let added = scripts.with_file_name("added");
+        fs::create_dir_all(&added).unwrap();
+        fs::write(added.join("daily.ts"), "export default function* () {}").unwrap();
+        assert_eq!(request(cx).scripts.len(), 1);
+        let (mut before, mut after) = cx.update(|cx| {
+            let before = enqueue(cx);
+            crate::settings::add_script_folder(added, cx);
+            (before, enqueue(cx))
+        });
+        cx.run_until_parked();
+        let listing = before.try_recv().unwrap();
+        assert!(Arc::ptr_eq(&listing, &after.try_recv().unwrap()));
+        assert_eq!(listing.scripts.len(), 2);
+    }
 
     #[test]
     fn the_catalog_lists_library_scripts_under_its_roots_with_ids_bound_to_each_file() {
@@ -266,7 +431,7 @@ mod tests {
                 packages: packages.clone(),
                 skua: root.join("skua/Scripts"),
             };
-            scan(&key, roots)
+            scan(&key, roots, vec![], Instant::now())
         };
         let listed = |listing: &Listing| -> Vec<Value> {
             let body: Value = serde_json::from_slice(&listing.json).unwrap();

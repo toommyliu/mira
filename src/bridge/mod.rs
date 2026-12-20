@@ -100,6 +100,7 @@ pub(crate) struct Bridge(Rc<Shared>);
 struct Shared {
     player: RefCell<sync::Weak<Mutex<Player>>>,
     loaded: Cell<bool>,
+    identity: RefCell<Rc<packets::SessionIdentity>>,
     events: Events,
     moves: Moves,
 }
@@ -111,6 +112,7 @@ impl Bridge {
 
     pub(crate) fn detach(&self) {
         self.0.player.take();
+        self.0.identity.take().retire();
     }
 
     pub(crate) fn loaded(&self) -> bool {
@@ -230,8 +232,13 @@ impl ExternalInterfaceProvider for Bridge {
     fn call_method(&self, _context: &mut UpdateContext<'_>, name: &str, args: &[Value]) -> Value {
         match Event::parse(name, args) {
             Ok(Some(event)) => {
-                if event == Event::Loaded {
-                    self.0.loaded.set(true);
+                match &event {
+                    Event::Loaded => self.0.loaded.set(true),
+                    Event::Connection { .. } => self.0.identity.take().retire(),
+                    Event::ExtensionResponse { packet } => {
+                        packet.set_identity(self.0.identity.borrow().clone())
+                    }
+                    _ => {}
                 }
                 self.0.events.publish(&event);
             }

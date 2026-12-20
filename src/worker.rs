@@ -1,6 +1,8 @@
 use once_cell::sync::OnceCell;
 use std::{
     io, panic,
+    rc::Rc,
+    sync::Arc,
     thread::{self, JoinHandle, ThreadId},
 };
 use tokio::{
@@ -15,7 +17,7 @@ impl AppIoRuntime {
     pub(crate) fn handle(&self) -> io::Result<Handle> {
         self.start(|| {
             Builder::new_multi_thread()
-                .worker_threads(1)
+                .worker_threads(2)
                 .thread_name("mira-app-io")
                 .enable_all()
                 .build()
@@ -39,6 +41,45 @@ impl Drop for AppIoRuntime {
         if let Some(runtime) = self.0.take() {
             runtime.shutdown_background();
         }
+    }
+}
+
+pub(crate) struct LocalTasks {
+    schedule: Arc<dyn Fn(async_task::Runnable) + Send + Sync>,
+    active: Rc<()>,
+}
+
+impl LocalTasks {
+    pub(crate) fn new(schedule: impl Fn(async_task::Runnable) + Send + Sync + 'static) -> Rc<Self> {
+        Rc::new(Self {
+            schedule: Arc::new(schedule),
+            active: Rc::default(),
+        })
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        Rc::strong_count(&self.active) == 1
+    }
+
+    pub(crate) fn prepare(
+        &self,
+        future: impl Future<Output = ()> + 'static,
+    ) -> (async_task::Runnable, async_task::Task<()>) {
+        let active = self.active.clone();
+        let schedule = self.schedule.clone();
+        async_task::spawn_local(
+            async move {
+                let _active = active;
+                future.await
+            },
+            move |runnable| schedule(runnable),
+        )
+    }
+
+    pub(crate) fn spawn(&self, future: impl Future<Output = ()> + 'static) -> async_task::Task<()> {
+        let (runnable, task) = self.prepare(future);
+        runnable.schedule();
+        task
     }
 }
 

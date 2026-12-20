@@ -167,6 +167,7 @@ impl<L: Loader> LocalPlayerIdentity for LoaderIdentity<'_, L> {
                     |error| tracing::debug!(%error, "couldn't read the user id for an event"),
                 )
                 .ok()
+                .filter(|id| *id != 0)
         })
     }
 }
@@ -552,6 +553,73 @@ mod tests {
 
     fn wanted(kind: GameEventKind, packet: serde_json::Value) -> bool {
         kind.wants(&server(packet))
+    }
+
+    #[test]
+    fn packets_share_successful_identity_reads_until_connection_changes_or_detach() {
+        use ruffle_core::external::ExternalInterface;
+
+        let (player, bridge) = bridge::tests::fixture();
+        let events = bridge.subscribe(|event| matches!(event, Event::ExtensionResponse { .. }));
+        let packet = || {
+            player.lock().unwrap().mutate_with_update_context(|cx| {
+                ExternalInterface::call_method(
+                    cx,
+                    "onExtensionResponse",
+                    &[Value::List(vec!["json".into(), "ct".into(), "{}".into()])],
+                );
+            });
+            let Event::ExtensionResponse { packet } =
+                events.try_drain().unwrap().events.pop().unwrap()
+            else {
+                unreachable!()
+            };
+            packet
+        };
+        let mut names = ["", "First", "Second", "Third"].into_iter();
+        let mut ids = [None, Some(0), Some(1), Some(2), Some(3)].into_iter();
+        let loader = FakeLoader::new(move |callback, _| match callback {
+            "flash.getGameObjectS" => Ok(Value::String(format!(r#""{}""#, names.next().unwrap()))),
+            "player.getUserId" => ids
+                .next()
+                .unwrap()
+                .map(|id| Value::Number(f64::from(id)))
+                .ok_or(BridgeError::NotReady(callback)),
+            _ => unreachable!(),
+        });
+        let me = LoaderIdentity(&loader);
+        let check = |name, id, calls| {
+            let packet = packet();
+            assert_eq!(me.username(&packet), name);
+            assert_eq!(me.user_id(&packet), id);
+            assert_eq!(loader.total_calls(), calls);
+        };
+        let delayed = packet();
+        bridge
+            .call("probe.raise", vec!["OnConnectionLost".into()])
+            .unwrap();
+        assert_eq!(me.username(&delayed), None);
+        assert_eq!(me.user_id(&delayed), None);
+        assert_eq!(loader.total_calls(), 0);
+
+        let early = packet();
+        assert_eq!(me.username(&early), None);
+        assert_eq!(me.user_id(&early), None);
+        assert_eq!(loader.total_calls(), 2);
+        check(Some("First"), None, 4);
+        check(Some("First"), Some(1), 5);
+        assert_eq!(me.username(&early), Some("First"));
+        assert_eq!(me.user_id(&early), Some(1));
+        check(Some("First"), Some(1), 5);
+        bridge
+            .call("probe.raise", vec!["OnConnection".into()])
+            .unwrap();
+        check(Some("Second"), Some(2), 7);
+        let previous = packet();
+        bridge.detach();
+        assert_eq!(me.username(&previous), Some("Second"));
+        assert_eq!(me.user_id(&previous), Some(2));
+        check(Some("Third"), Some(3), 9);
     }
 
     #[test]

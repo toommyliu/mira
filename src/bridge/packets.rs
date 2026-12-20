@@ -1,4 +1,10 @@
-use std::{any::Any, cell::OnceCell, marker::PhantomData, rc::Rc, time::Duration};
+use std::{
+    any::Any,
+    cell::{Cell, OnceCell},
+    marker::PhantomData,
+    rc::Rc,
+    time::Duration,
+};
 
 use serde::{
     Deserialize, Deserializer,
@@ -88,8 +94,41 @@ struct ResponseData {
     command: Option<String>,
     text: String,
     decoded: OnceCell<Option<Rc<dyn Any>>>,
-    username: OnceCell<Option<String>>,
-    user_id: OnceCell<Option<i32>>,
+    identity: OnceCell<Rc<SessionIdentity>>,
+    username_failed: Cell<bool>,
+    user_id_failed: Cell<bool>,
+}
+
+#[derive(Debug, Default)]
+pub(super) struct SessionIdentity {
+    retired: Cell<bool>,
+    username: OnceCell<String>,
+    user_id: OnceCell<i32>,
+}
+
+impl SessionIdentity {
+    pub(super) fn retire(&self) {
+        self.retired.set(true);
+    }
+
+    fn read<'a, T>(
+        &self,
+        cached: &'a OnceCell<T>,
+        failed: &Cell<bool>,
+        read: impl FnOnce() -> Option<T>,
+    ) -> Option<&'a T> {
+        if let Some(value) = cached.get() {
+            return Some(value);
+        }
+        if self.retired.get() || failed.get() {
+            return None;
+        }
+        let Some(value) = read() else {
+            failed.set(true);
+            return None;
+        };
+        Some(cached.get_or_init(|| value))
+    }
 }
 
 impl PartialEq for Response {
@@ -107,17 +146,28 @@ impl Response {
             command,
             text,
             decoded: OnceCell::new(),
-            username: OnceCell::new(),
-            user_id: OnceCell::new(),
+            identity: OnceCell::new(),
+            username_failed: Cell::new(false),
+            user_id_failed: Cell::new(false),
         }))
     }
 
+    pub(super) fn set_identity(&self, identity: Rc<SessionIdentity>) {
+        self.0.identity.set(identity).unwrap();
+    }
+
     pub(crate) fn username(&self, read: impl FnOnce() -> Option<String>) -> Option<&str> {
-        self.0.username.get_or_init(read).as_deref()
+        let identity = self.0.identity.get_or_init(Rc::default);
+        identity
+            .read(&identity.username, &self.0.username_failed, read)
+            .map(String::as_str)
     }
 
     pub(crate) fn user_id(&self, read: impl FnOnce() -> Option<i32>) -> Option<i32> {
-        *self.0.user_id.get_or_init(read)
+        let identity = self.0.identity.get_or_init(Rc::default);
+        identity
+            .read(&identity.user_id, &self.0.user_id_failed, read)
+            .copied()
     }
 
     pub(crate) fn text(&self) -> &str {

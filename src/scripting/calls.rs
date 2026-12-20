@@ -11,7 +11,7 @@ use serde_json::json;
 
 use super::{
     army, auth, automation, bank, combat, drops, environment, events,
-    feeds::{self, Feeds, Schedule},
+    feeds::{self, Feeds},
     flash, follow, fs, house, http, inventory, items, packets, player, players, quests,
     runtime::Command,
     script, session, shops, skua, world,
@@ -25,6 +25,7 @@ use crate::{
         roster::Viewer,
     },
     ids::RunId,
+    worker::LocalTasks,
 };
 use tokio::sync::watch;
 
@@ -139,7 +140,7 @@ impl Drop for Replier {
 }
 
 pub(crate) struct Calls {
-    schedule: Schedule,
+    local: Rc<LocalTasks>,
     automation: Automation,
     runs: HashMap<RunId, RunCalls>,
 }
@@ -166,9 +167,9 @@ pub(crate) struct RunState {
 }
 
 impl Calls {
-    pub(crate) fn new(schedule: Schedule, automation: Automation) -> Self {
+    pub(crate) fn new(local: Rc<LocalTasks>, automation: Automation) -> Self {
         Self {
-            schedule,
+            local,
             automation,
             runs: HashMap::new(),
         }
@@ -186,7 +187,7 @@ impl Calls {
                     state: Rc::new(RunState {
                         run: call.run,
                         automation: self.automation.clone(),
-                        feeds: Feeds::new(self.schedule.clone()),
+                        feeds: Feeds::new(self.local.clone()),
                         army: army::Membership::default(),
                         following: follow::Following::default(),
                         files: fs::Queue::default(),
@@ -202,8 +203,7 @@ impl Calls {
                         task.detach();
                     }
                 });
-                let schedule = self.schedule.clone();
-                let (runnable, task) = async_task::spawn_local(future, move |task| schedule(task));
+                let (runnable, task) = self.local.prepare(future);
                 run.tasks.borrow_mut().insert(id, task);
                 runnable.schedule();
             }
@@ -430,7 +430,7 @@ mod tests {
     fn completed_calls_are_released_without_waiting_for_another_call() {
         let (schedule, ready) = mpsc::channel();
         let mut calls = Calls::new(
-            Arc::new(move |task| schedule.send(task).unwrap()),
+            LocalTasks::new(move |task| schedule.send(task).unwrap()),
             Automation::default(),
         );
         let mut queued = Vec::new();
@@ -457,7 +457,7 @@ mod tests {
     fn ending_a_run_cancels_only_that_runs_calls() {
         let tab = Automation::default();
         let mut calls = Calls::new(
-            Arc::new(|task| {
+            LocalTasks::new(|task| {
                 task.run();
             }),
             tab.clone(),

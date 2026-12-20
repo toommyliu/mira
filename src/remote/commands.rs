@@ -129,12 +129,16 @@ pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
         }
         Order::Run(script) | Order::Replace(script) => {
             let Some(listed) = catalog::find(script, cx) else {
+                catalog::expire(cx);
                 let _ = reply.send(Err(Refusal::Script));
                 return;
             };
             let script = script.clone();
             cx.spawn(async move |cx| {
                 let result = start(&command, &script, listed, &reply, cx).await;
+                if result == Err(Refusal::Script) {
+                    cx.update(catalog::expire);
+                }
                 let _ = reply.send(result);
             })
             .detach();

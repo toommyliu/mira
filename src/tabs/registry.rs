@@ -14,7 +14,7 @@ use crate::{
     },
     army::Armies,
     domain::roster::Roster,
-    ruffle::{extras::ExtrasStore, shared_objects::Folders},
+    ruffle::{extras::ExtrasStore, net::PlayerNetwork, shared_objects::Folders},
     settings,
     worker::AppIoRuntime,
 };
@@ -72,8 +72,7 @@ pub(crate) trait TabPlayer: ScriptHost + EventEmitter<PresenceChanged> {
 pub(crate) struct TabResources {
     pub(crate) data: PathBuf,
     pub(crate) accounts: PathBuf,
-    pub(crate) device: reqwest::header::HeaderValue,
-    pub(crate) io: Arc<AppIoRuntime>,
+    pub(crate) network: Arc<PlayerNetwork>,
     pub(crate) armies: Armies,
     pub(crate) roster: Roster,
     pub(crate) extras: Rc<ExtrasStore>,
@@ -157,8 +156,7 @@ impl TabRegistry {
             extras: Rc::new(ExtrasStore::new(settings::extras(cx))),
             data,
             accounts,
-            device,
-            io,
+            network: Arc::new(PlayerNetwork::new(io, device)),
             armies,
             roster: Roster::default(),
         };

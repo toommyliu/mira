@@ -2,8 +2,10 @@ use std::{
     cell::RefCell,
     collections::HashMap,
     rc::{Rc, Weak},
-    sync::Arc,
 };
+
+#[cfg(test)]
+use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
@@ -15,6 +17,7 @@ use super::{
 use crate::{
     bridge::{Drained, Event, Queue, UnboundedSubscription},
     domain::events::GameEventKind,
+    worker::LocalTasks,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize)]
@@ -32,8 +35,6 @@ pub(crate) enum Request {
     Next { id: FeedId },
     Close { id: FeedId },
 }
-
-pub(crate) type Schedule = Arc<dyn Fn(async_task::Runnable) + Send + Sync>;
 
 type Read = Box<dyn Fn(Event, &mut Vec<Value>)>;
 
@@ -89,25 +90,22 @@ pub(super) enum Topic {
 }
 
 pub(crate) struct Feeds {
-    schedule: Schedule,
+    local: Rc<LocalTasks>,
     open: RefCell<HashMap<FeedId, Rc<Open>>>,
     groups: RefCell<HashMap<Topic, Weak<Group>>>,
 }
 
 impl Feeds {
-    pub(crate) fn new(schedule: Schedule) -> Self {
+    pub(crate) fn new(local: Rc<LocalTasks>) -> Self {
         Self {
-            schedule,
+            local,
             open: RefCell::default(),
             groups: RefCell::default(),
         }
     }
 
     pub(super) fn spawn(&self, future: impl Future<Output = ()> + 'static) -> async_task::Task<()> {
-        let schedule = self.schedule.clone();
-        let (runnable, task) = async_task::spawn_local(future, move |runnable| schedule(runnable));
-        runnable.schedule();
-        task
+        self.local.spawn(future)
     }
 
     pub(super) fn group(&self, topic: Topic, create: impl FnOnce() -> Group) -> Rc<Group> {
@@ -159,7 +157,7 @@ pub(crate) struct Tab(Arc<std::sync::Mutex<Vec<async_task::Runnable>>>);
 impl Tab {
     pub(crate) fn feeds(&self) -> Feeds {
         let queued = Arc::downgrade(&self.0);
-        Feeds::new(Arc::new(move |runnable| {
+        Feeds::new(LocalTasks::new(move |runnable| {
             if let Some(queued) = queued.upgrade() {
                 queued.lock().unwrap().push(runnable);
             }

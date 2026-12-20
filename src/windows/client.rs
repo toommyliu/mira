@@ -3,6 +3,7 @@ use std::{
     collections::HashMap,
     path::PathBuf,
     rc::Rc,
+    sync::Arc,
     time::{Duration, Instant},
 };
 
@@ -40,7 +41,7 @@ use crate::{
     accounts::{Account, AccountId, account_settings},
     army::Armies,
     domain::roster::Roster,
-    ruffle::{extras::ExtrasStore, shared_objects},
+    ruffle::{extras::ExtrasStore, net::PlayerNetwork, shared_objects},
     settings::{self, TabFact, TabHeight, TabLine, TabRows},
     tabs::{
         jobs::Queue,
@@ -110,7 +111,7 @@ pub struct Client {
     dotnet: Option<super::dotnet::Notice>,
     data: PathBuf,
     group: WindowTabs,
-    device: reqwest::header::HeaderValue,
+    network: Arc<PlayerNetwork>,
     armies: Armies,
     roster: Roster,
     extras: Rc<ExtrasStore>,
@@ -699,7 +700,7 @@ pub(crate) fn open_initial_window(cx: &mut App) -> Task<bool> {
     let Some(resources) = TabRegistry::resources(cx) else {
         return Task::ready(false);
     };
-    let (accounts, device) = (resources.accounts.clone(), resources.device.clone());
+    let (accounts, device) = (resources.accounts.clone(), resources.network.device.clone());
     match settings::start(cx) {
         settings::Start::Client => {
             let opening = Client::open(Home::Shared, true, Attention::Front, cx);
@@ -854,11 +855,10 @@ impl Client {
         let TabResources {
             data,
             accounts,
-            device,
+            network,
             armies,
             roster,
             extras,
-            ..
         } = shared;
         let client = cx.new(|cx| {
             cx.on_release(|client: &mut Self, cx| client.shutdown(cx))
@@ -872,7 +872,7 @@ impl Client {
                 extras,
                 data,
                 group: WindowTabs::new(accounts, cx),
-                device,
+                network,
                 armies,
                 roster,
                 sessions: Vec::new(),
@@ -944,7 +944,10 @@ impl Client {
                 extras: Rc::new(ExtrasStore::new(Default::default())),
                 data: folder.to_path_buf(),
                 group: WindowTabs::new(folder.join("accounts.json"), cx),
-                device: reqwest::header::HeaderValue::from_static("test"),
+                network: Arc::new(PlayerNetwork::new(
+                    Arc::default(),
+                    reqwest::header::HeaderValue::from_static("test"),
+                )),
                 armies: Armies::new(folder.join("armies")),
                 roster: Roster::default(),
                 sessions: Vec::new(),
@@ -1083,7 +1086,7 @@ impl Client {
         let storage = TabRegistry::storage(shared_objects::seed(&self.data), character, cx);
         let view = PlayerView::new(
             storage,
-            self.device.clone(),
+            self.network.clone(),
             self.armies.clone(),
             &self.roster,
             Rc::clone(&self.extras),

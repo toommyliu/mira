@@ -6,24 +6,58 @@ use std::future::Future;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
+use once_cell::sync::OnceCell;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::Instrument as _;
 use url::Url;
 
+use crate::worker::AppIoRuntime;
 pub(crate) use aqw::{DeviceId, Server, servers};
 use aqw::{GameHost, dial, identify};
 
-pub(super) struct Timeouts {
-    pub connect: Duration,
-    pub read: Duration,
-    pub request: Duration,
+pub(crate) struct PlayerNetwork {
+    pub(crate) io: Arc<AppIoRuntime>,
+    http: OnceCell<reqwest::Client>,
+    pub(crate) device: reqwest::header::HeaderValue,
 }
 
-const TIMEOUTS: Timeouts = Timeouts {
-    connect: Duration::from_secs(30),
-    read: Duration::from_secs(60),
-    request: Duration::from_secs(300),
-};
+impl PlayerNetwork {
+    pub(crate) fn new(io: Arc<AppIoRuntime>, device: reqwest::header::HeaderValue) -> Self {
+        Self {
+            io,
+            http: OnceCell::new(),
+            device,
+        }
+    }
+
+    pub(super) fn open(&self, rt: tokio::runtime::Handle) -> Result<Net, NetError> {
+        let http = self
+            .http
+            .get_or_try_init(|| http_client(reqwest::Client::builder()))?;
+        Ok(Net {
+            rt,
+            http: http.clone(),
+            cookies: Default::default(),
+            cache: cache::Cache::shared(),
+            deadline: Duration::from_secs(300),
+            device: self.device.clone(),
+            tasks: Mutex::new(Vec::new()),
+        })
+    }
+}
+
+fn http_client(builder: reqwest::ClientBuilder) -> reqwest::Result<reqwest::Client> {
+    builder
+        .redirect(reqwest::redirect::Policy::none())
+        .cookie_store(false)
+        .no_gzip()
+        .no_brotli()
+        .no_deflate()
+        .no_zstd()
+        .connect_timeout(Duration::from_secs(30))
+        .read_timeout(Duration::from_secs(60))
+        .build()
+}
 
 pub(super) struct Net {
     rt: tokio::runtime::Handle,
@@ -104,39 +138,6 @@ pub(super) enum SocketEvent {
 }
 
 impl Net {
-    pub(super) fn new(
-        rt: tokio::runtime::Handle,
-        device: reqwest::header::HeaderValue,
-    ) -> Result<Net, NetError> {
-        Self::build(rt, TIMEOUTS, reqwest::Client::builder(), device)
-    }
-
-    fn build(
-        rt: tokio::runtime::Handle,
-        timeouts: Timeouts,
-        builder: reqwest::ClientBuilder,
-        device: reqwest::header::HeaderValue,
-    ) -> Result<Net, NetError> {
-        let http = builder
-            .redirect(reqwest::redirect::Policy::none())
-            .no_gzip()
-            .no_brotli()
-            .no_deflate()
-            .no_zstd()
-            .connect_timeout(timeouts.connect)
-            .read_timeout(timeouts.read)
-            .build()?;
-        Ok(Net {
-            rt,
-            http,
-            cookies: Default::default(),
-            cache: cache::Cache::shared(),
-            deadline: timeouts.request,
-            device,
-            tasks: Mutex::new(Vec::new()),
-        })
-    }
-
     pub(super) fn connect(
         &self,
         host: String,
@@ -207,5 +208,43 @@ impl Drop for Net {
         for task in self.tasks.get_mut().unwrap().drain(..) {
             task.abort();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn closing_one_tab_cancels_only_its_tasks_on_the_app_runtime() {
+        let network = PlayerNetwork::new(
+            Arc::default(),
+            reqwest::header::HeaderValue::from_static("test"),
+        );
+        let runtime = network.io.handle().unwrap();
+        let _timers = runtime.enter();
+        let first = network.open(runtime.clone()).unwrap();
+        let second = network.open(runtime.clone()).unwrap();
+
+        let pending = |net: &Net| {
+            let (mut tx, rx) = tokio::sync::oneshot::channel::<()>();
+            net.spawn(async move { tx.closed().await });
+            rx
+        };
+        let cancelled = pending(&first);
+        let mut running = pending(&second);
+        drop(first);
+        runtime.block_on(async {
+            assert!(
+                tokio::time::timeout(Duration::from_secs(2), cancelled)
+                    .await
+                    .unwrap()
+                    .is_err()
+            );
+            assert_eq!(
+                running.try_recv(),
+                Err(tokio::sync::oneshot::error::TryRecvError::Empty)
+            );
+        });
     }
 }
