@@ -729,6 +729,7 @@ fn room_with_a_frogzard(room: &Rc<RefCell<Room>>, events: &Rc<Events>) -> Rc<Fak
                 Flash::Bool(!room.loading && *cell == room.cell)
             }
             ("player.getAuras", _) => Flash::List(Vec::new()),
+            ("player.hasAura", _) => Flash::Bool(false),
             ("combat.hasTarget", _) => Flash::Bool(room.target.is_some()),
             ("world.getAvailableMonsterMapIds", _) => Flash::List(vec![Flash::Number(7.0)]),
             ("combat.attackMonster", _) => {

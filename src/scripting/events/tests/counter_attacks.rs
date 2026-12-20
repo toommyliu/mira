@@ -6,7 +6,7 @@ use super::*;
 use crate::automation::{anti_counter, game_settings};
 
 struct Fight {
-    events: Events,
+    events: Rc<Events>,
     tab: Tab,
     feeds: Feeds,
     attacks: CounterAttacks,
@@ -16,19 +16,19 @@ struct Fight {
 
 impl Fight {
     fn new() -> Self {
-        let events = Events::default();
+        let events = Rc::new(Events::default());
         let tab = Tab::default();
         let feeds = tab.feeds();
-        let attacks = CounterAttacks::new(events.subscribe_unbounded(counter_attack::wants));
+        let attacks = CounterAttacks::new(false, {
+            let events = events.clone();
+            move || events.subscribe_unbounded(counter_attack::wants)
+        });
         let (settings, receiver) = watch::channel(game_settings::Settings {
             anti_counter: false,
             ..Default::default()
         });
-        let task = feeds.spawn(anti_counter::run(
-            Offline::default(),
-            receiver,
-            attacks.clone(),
-        ));
+        let (task, _) = anti_counter::run(Offline::default(), receiver, attacks.clone());
+        let task = feeds.spawn(task);
         tab.turn();
         Self {
             events,
@@ -77,6 +77,12 @@ impl Fight {
         ] }));
     }
 
+    fn counter_aura(&self) {
+        self.publish(json!({ "cmd": "ct", "a": [
+            { "cmd": "aura+", "tInf": "m:2,m:3", "auras": [{ "nam": "Counter Attack", "dur": 5 }] }
+        ] }));
+    }
+
     fn disconnect(&self) {
         self.events.publish(&Event::Connection {
             status: "OnConnectionLost".into(),
@@ -93,14 +99,34 @@ fn stop() -> Value {
 }
 
 #[tokio::test(start_paused = true)]
+async fn only_active_counters_share_a_subscription() {
+    let fight = Fight::new();
+    assert_eq!(fight.events.subscribers(), 0);
+    fight.listen(1, "counterAttackStart");
+    assert_eq!(fight.events.subscribers(), 1);
+    fight.listen(2, "counterAttackStop");
+    fight.close(1).await;
+    assert_eq!(fight.events.subscribers(), 1);
+    fight
+        .settings
+        .send_modify(|settings| settings.anti_counter = true);
+    fight.tab.turn();
+    fight.close(2).await;
+    assert_eq!(fight.events.subscribers(), 1);
+    fight
+        .settings
+        .send_modify(|settings| settings.anti_counter = false);
+    fight.tab.turn();
+    assert_eq!(fight.events.subscribers(), 0);
+}
+
+#[tokio::test(start_paused = true)]
 async fn counter_attack_feeds_report_transitions_even_with_anti_counter_off() {
     let fight = Fight::new();
     fight.listen(1, "counterAttackStart");
     fight.listen(2, "counterAttackStop");
     fight.warn();
-    fight.publish(json!({ "cmd": "ct", "a": [
-        { "cmd": "aura+", "tInf": "m:2,m:3", "auras": [{ "nam": "Counter Attack", "dur": 5 }] }
-    ] }));
+    fight.counter_aura();
     fight.tab.turn();
     assert!(!fight.attacks.any());
     assert_eq!(
@@ -123,7 +149,7 @@ async fn counter_attack_feeds_report_transitions_even_with_anti_counter_off() {
     assert_eq!(next(&fight.feeds, 2).await, stopped);
     fight.close(1).await;
     fight.close(2).await;
-    assert!(!fight.attacks.tracking());
+    assert_eq!(fight.events.subscribers(), 0);
 }
 
 #[tokio::test(start_paused = true)]
@@ -170,6 +196,91 @@ async fn a_queued_disconnect_precedes_expiry_and_neither_reaches_a_late_listener
         json!({ "lagged": false, "items": [{ "lost": true }, stop()] })
     );
     assert!(futures::poll!(std::pin::pin!(next(&fight.feeds, 2))).is_pending());
+}
+
+#[tokio::test(start_paused = true)]
+async fn death_ends_a_counter_between_script_listeners() {
+    let fight = Fight::new();
+    fight.listen(1, "counterAttackStart");
+    fight.warn();
+    fight.tab.turn();
+    fight.close(1).await;
+    fight.publish(json!({ "cmd": "ct", "m": { "2": { "intState": 0 } } }));
+    fight.tab.turn();
+    assert_eq!(fight.events.subscribers(), 0);
+
+    fight.listen(2, "counterAttackStart");
+    fight.warn();
+    fight.tab.turn();
+    assert_eq!(
+        next(&fight.feeds, 2).await,
+        json!({ "lagged": false, "items": [start()] })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn warnings_queued_between_listeners_do_not_hide_the_next_start() {
+    let fight = Fight::new();
+    fight.listen(1, "counterAttackStart");
+    fight.warn();
+    fight.tab.turn();
+    fight.close(1).await;
+    fight.publish(json!({ "cmd": "ct", "m": { "2": { "intState": 0 } } }));
+    fight.warn();
+    fight.listen(2, "counterAttackStart");
+    fight.warn();
+    fight.tab.turn();
+    assert_eq!(
+        next(&fight.feeds, 2).await,
+        json!({ "lagged": false, "items": [start()] })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_longer_aura_between_listeners_extends_only_the_live_counter() {
+    let fight = Fight::new();
+    fight.listen(1, "counterAttackStart");
+    fight.warn();
+    fight.tab.turn();
+    fight.close(1).await;
+    fight.counter_aura();
+    fight.tab.turn();
+    advance(Duration::from_secs(8)).await;
+    fight.tab.turn();
+    fight.listen(2, "counterAttackStop");
+    fight
+        .settings
+        .send_modify(|settings| settings.anti_counter = true);
+    fight.tab.turn();
+    assert!(fight.attacks.countering(MonMapId(2)));
+    assert!(!fight.attacks.countering(MonMapId(3)));
+    advance(Duration::from_secs(5)).await;
+    fight.tab.turn();
+    assert_eq!(
+        next(&fight.feeds, 2).await,
+        json!({ "lagged": false, "items": [stop()] })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_queued_aura_extends_only_the_live_counter_when_a_listener_returns() {
+    let fight = Fight::new();
+    fight.listen(1, "counterAttackStart");
+    fight.warn();
+    fight.tab.turn();
+    fight.close(1).await;
+    fight.counter_aura();
+    fight.listen(2, "counterAttackStop");
+    fight.tab.turn();
+    advance(Duration::from_secs(8)).await;
+    fight.tab.turn();
+    assert!(futures::poll!(std::pin::pin!(next(&fight.feeds, 2))).is_pending());
+    fight
+        .settings
+        .send_modify(|settings| settings.anti_counter = true);
+    fight.tab.turn();
+    assert!(fight.attacks.countering(MonMapId(2)));
+    assert!(!fight.attacks.countering(MonMapId(3)));
 }
 
 #[tokio::test(start_paused = true)]
