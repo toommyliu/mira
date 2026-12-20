@@ -233,6 +233,34 @@ async fn warnings_queued_between_listeners_do_not_hide_the_next_start() {
 }
 
 #[tokio::test(start_paused = true)]
+async fn a_longer_aura_between_listeners_extends_only_the_live_counter() {
+    let fight = Fight::new();
+    fight.listen(1, "counterAttackStart");
+    fight.warn();
+    fight.tab.turn();
+    fight.close(1).await;
+    fight.publish(json!({ "cmd": "ct", "a": [
+        { "cmd": "aura+", "tInf": "m:2,m:3", "auras": [{ "nam": "Counter Attack", "dur": 5 }] }
+    ] }));
+    fight.tab.turn();
+    advance(Duration::from_secs(8)).await;
+    fight.tab.turn();
+    fight.listen(2, "counterAttackStop");
+    fight
+        .settings
+        .send_modify(|settings| settings.anti_counter = true);
+    fight.tab.turn();
+    assert!(fight.attacks.countering(MonMapId(2)));
+    assert!(!fight.attacks.countering(MonMapId(3)));
+    advance(Duration::from_secs(5)).await;
+    fight.tab.turn();
+    assert_eq!(
+        next(&fight.feeds, 2).await,
+        json!({ "lagged": false, "items": [stop()] })
+    );
+}
+
+#[tokio::test(start_paused = true)]
 async fn a_counter_survives_the_gap_between_start_and_stop_waits() {
     let fight = Fight::new();
     fight.listen(1, "counterAttackStart");
