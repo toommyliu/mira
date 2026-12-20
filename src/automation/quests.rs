@@ -86,6 +86,10 @@ impl QuestRegistryState {
             .collect()
     }
 
+    pub(super) fn accepts_drops(&self) -> bool {
+        !self.quests.is_empty() && (self.config.accept_rewards || self.config.accept_requirements)
+    }
+
     pub(super) async fn drop_names(
         &self,
         loader: &impl Loader,
@@ -95,7 +99,7 @@ impl QuestRegistryState {
             accept_requirements,
             ..
         } = self.config;
-        if self.quests.is_empty() || (!accept_rewards && !accept_requirements) {
+        if !self.accepts_drops() {
             return Ok((Vec::new(), true));
         }
         let quest_ids = self.quest_ids();

@@ -1,7 +1,10 @@
 use std::{
     cell::RefCell,
+    future::poll_fn,
+    pin::pin,
     rc::{Rc, Weak},
     sync::LazyLock,
+    task::{Poll, Waker},
     time::Duration,
 };
 
@@ -161,17 +164,22 @@ pub(crate) enum CounterAttackChange {
     Disconnected,
 }
 
-pub(crate) type Observer = dyn Fn(usize, CounterAttackChange);
+pub(crate) struct Observer {
+    _events: Rc<UnboundedSubscription>,
+    notify: Box<dyn Fn(usize, CounterAttackChange)>,
+}
 
 #[derive(Clone)]
 pub(crate) struct CounterAttacks {
-    events: Rc<UnboundedSubscription>,
     state: Rc<RefCell<CounterAttackState>>,
 }
 
 struct CounterAttackState {
     processed: usize,
-    enabled: bool,
+    subscribe: Box<dyn Fn() -> UnboundedSubscription>,
+    events: Weak<UnboundedSubscription>,
+    enabled: Option<Rc<UnboundedSubscription>>,
+    waiting: Option<Waker>,
     countering: Vec<Hold>,
     observers: Vec<Weak<Observer>>,
     skills_held_since: Option<Instant>,
@@ -186,13 +194,23 @@ struct Hold {
 #[cfg(test)]
 impl Default for CounterAttacks {
     fn default() -> Self {
-        Self::new(crate::bridge::Events::default().subscribe_unbounded(wants))
+        Self::new(true, || {
+            crate::bridge::Events::default().subscribe_unbounded(wants)
+        })
     }
 }
 
 impl CounterAttackState {
-    fn recording(&self) -> bool {
-        self.enabled || self.observers.iter().any(|entry| entry.strong_count() > 0)
+    fn subscribe(&mut self) -> Rc<UnboundedSubscription> {
+        if let Some(events) = self.events.upgrade() {
+            return events;
+        }
+        let events = Rc::new((self.subscribe)());
+        self.events = Rc::downgrade(&events);
+        if let Some(waiting) = self.waiting.take() {
+            waiting.wake();
+        }
+        events
     }
 
     fn end_where(&mut self, packet: usize, ended: impl Fn(&Hold) -> bool) {
@@ -208,17 +226,23 @@ impl CounterAttackState {
 
 fn notify(observers: &[Weak<Observer>], packet: usize, change: CounterAttackChange) {
     for observer in observers.iter().filter_map(Weak::upgrade) {
-        observer(packet, change);
+        (observer.notify)(packet, change);
     }
 }
 
 impl CounterAttacks {
-    pub(crate) fn new(events: UnboundedSubscription) -> Self {
+    pub(crate) fn new(
+        enabled: bool,
+        subscribe: impl Fn() -> UnboundedSubscription + 'static,
+    ) -> Self {
+        let events = enabled.then(|| Rc::new(subscribe()));
         Self {
-            events: Rc::new(events),
             state: Rc::new(RefCell::new(CounterAttackState {
                 processed: 0,
-                enabled: true,
+                events: events.as_ref().map(Rc::downgrade).unwrap_or_default(),
+                enabled: events,
+                subscribe: Box::new(subscribe),
+                waiting: None,
                 countering: Vec::new(),
                 observers: Vec::new(),
                 skills_held_since: None,
@@ -227,14 +251,29 @@ impl CounterAttacks {
     }
 
     pub(crate) fn next_packet(&self) -> usize {
-        self.state.borrow().processed + self.events.pending() + 1
+        let state = self.state.borrow();
+        state.processed + state.events.upgrade().map_or(0, |events| events.pending()) + 1
+    }
+
+    async fn receive(&self) -> Event {
+        poll_fn(|cx| {
+            let mut state = self.state.borrow_mut();
+            if let Some(events) = state.events.upgrade()
+                && let Poll::Ready(event) = pin!(events.next()).poll(cx)
+            {
+                return Poll::Ready(event);
+            }
+            state.waiting = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await
     }
 
     pub(crate) async fn next(&self) -> Event {
         let event = loop {
             tokio::select! {
                 biased;
-                event = self.events.next() => break event,
+                event = self.receive() => break event,
                 () = self.expire() => {}
             }
         };
@@ -254,8 +293,11 @@ impl CounterAttacks {
         &self,
         observer: impl Fn(usize, CounterAttackChange) + 'static,
     ) -> Rc<Observer> {
-        let observer: Rc<Observer> = Rc::new(observer);
         let mut state = self.state.borrow_mut();
+        let observer = Rc::new(Observer {
+            _events: state.subscribe(),
+            notify: Box::new(observer),
+        });
         state.observers.retain(|entry| entry.strong_count() > 0);
         state.observers.push(Rc::downgrade(&observer));
         observer
@@ -263,15 +305,12 @@ impl CounterAttacks {
 
     pub(crate) fn set_enabled(&self, enabled: bool) {
         let mut state = self.state.borrow_mut();
-        state.enabled = enabled;
-        if !enabled {
+        if enabled && state.enabled.is_none() {
+            state.enabled = Some(state.subscribe());
+        } else if !enabled {
+            state.enabled = None;
             state.skills_held_since = None;
         }
-    }
-
-    pub(crate) fn tracking(&self) -> bool {
-        let state = self.state.borrow();
-        !state.countering.is_empty() || state.recording()
     }
 
     async fn expire(&self) {
@@ -309,7 +348,7 @@ impl CounterAttacks {
                     .find(|hold| hold.mon_map_id == mon_map_id)
                 {
                     hold.until = hold.until.max(until).min(hold.since + LONGEST);
-                } else if state.recording() {
+                } else if state.events.strong_count() > 0 {
                     state.countering.push(Hold {
                         mon_map_id,
                         since: now,
@@ -321,7 +360,7 @@ impl CounterAttacks {
                         CounterAttackChange::Start(mon_map_id),
                     );
                 }
-                state.enabled.then_some(mon_map_id)
+                state.enabled.is_some().then_some(mon_map_id)
             }
             Signal::End { mon_map_id } => {
                 state.end_where(packet, |hold| hold.mon_map_id == mon_map_id);
@@ -350,7 +389,7 @@ impl CounterAttacks {
     fn live(&self, matches: impl Fn(&Hold) -> bool) -> bool {
         let state = self.state.borrow();
         let now = Instant::now();
-        state.enabled
+        state.enabled.is_some()
             && state
                 .countering
                 .iter()
@@ -358,20 +397,25 @@ impl CounterAttacks {
     }
 
     pub(super) fn enabled(&self) -> bool {
-        self.state.borrow().enabled
+        self.state.borrow().enabled.is_some()
     }
 
     pub(crate) fn holds_skills(&self, loader: &impl Loader) -> Result<bool, BridgeError> {
-        Ok(self.enabled() && self.held_by(&auras::player(loader)?))
+        Ok(self.enabled() && self.skill_hold(auras::has(loader, "Sun's Heat")?))
     }
 
     pub(super) fn held_by(&self, auras: &[auras::Aura]) -> bool {
         if !self.enabled() {
             return false;
         }
-        let on = auras
-            .iter()
-            .any(|aura| matches(&TRIGGERS.self_auras, aura.name()));
+        self.skill_hold(
+            auras
+                .iter()
+                .any(|aura| matches(&TRIGGERS.self_auras, aura.name())),
+        )
+    }
+
+    fn skill_hold(&self, on: bool) -> bool {
         let now = Instant::now();
         let mut state = self.state.borrow_mut();
         if !on {
@@ -608,15 +652,13 @@ mod tests {
     async fn sun_s_heat_on_you_holds_skills_while_it_is_on_for_at_most_thirty_seconds() {
         let auras = |names: &[&str]| {
             let names: Vec<String> = names.iter().map(|name| (*name).into()).collect();
-            FakeLoader::new(move |callback, _| {
-                assert_eq!(callback, "player.getAuras");
-                Ok(Value::List(
+            FakeLoader::new(move |callback, args| {
+                assert_eq!(callback, "player.hasAura");
+                assert_eq!(args, [Value::String("Sun's Heat".into())]);
+                Ok(Value::Bool(
                     names
                         .iter()
-                        .map(|name| {
-                            Value::Object([("name".to_owned(), Value::String(name.clone()))].into())
-                        })
-                        .collect(),
+                        .any(|name| name.eq_ignore_ascii_case("Sun's Heat")),
                 ))
             })
         };

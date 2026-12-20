@@ -120,15 +120,14 @@ pub(crate) fn fight_any(
     if loader.moves().moving() || !auth::in_game(loader)? {
         return Ok(());
     }
-    let player_auras = counter_attacks
-        .enabled()
+    let player_auras = (counter_attacks.enabled() && fighter.needs_player_auras())
         .then(|| auras::player(loader))
         .transpose()?;
-    if player_auras
-        .as_deref()
-        .is_some_and(|auras| counter_attacks.held_by(auras))
-        || targets_countering(loader, counter_attacks)?
-    {
+    let held = match &player_auras {
+        Some(auras) => counter_attacks.held_by(auras),
+        None => counter_attacks.holds_skills(loader)?,
+    };
+    if held || targets_countering(loader, counter_attacks)? {
         return Ok(());
     }
     let attacked = if bridge::combat::has_target(loader)? {
@@ -537,19 +536,21 @@ impl Packet for UserMessagePacket {
 }
 
 impl CtPacket {
-    pub(crate) fn deaths(&self) -> Vec<MonMapId> {
-        let mut deaths: Vec<MonMapId> = self
-            .monsters
+    fn dead_monsters(&self) -> impl Iterator<Item = MonMapId> {
+        self.monsters
             .iter()
             .filter(|(_, monster)| monster.state == Some(0.0))
             .filter_map(|(id, _)| id.parse().ok().map(MonMapId))
-            .collect();
+    }
+
+    pub(crate) fn deaths(&self) -> Vec<MonMapId> {
+        let mut deaths: Vec<_> = self.dead_monsters().collect();
         deaths.sort_unstable();
         deaths
     }
 
     fn killed(&self, id: MonMapId) -> bool {
-        self.deaths().contains(&id)
+        self.dead_monsters().any(|dead| dead == id)
     }
 }
 
@@ -1264,7 +1265,10 @@ mod tests {
                         ("auras", Value::List(auras)),
                     ])
                 }
-                "player.getAuras" => Value::List(Vec::new()),
+                "player.hasAura" => {
+                    assert_eq!(args, [Value::String("Sun's Heat".into())]);
+                    Value::Bool(fight.sun_heat)
+                }
                 "combat.getConsumableSkillItem" => fight.slotted.map_or(Value::Null, |id| {
                     row(&[("itemId", number(id)), ("ready", Value::Bool(true))])
                 }),

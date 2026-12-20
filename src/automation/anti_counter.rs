@@ -11,27 +11,40 @@ use crate::{
     },
 };
 
+pub(crate) fn before_dispatch(
+    mut settings: watch::Receiver<game_settings::Settings>,
+    attacks: CounterAttacks,
+) -> impl Fn() {
+    settings.mark_changed();
+    let settings = std::cell::RefCell::new(settings);
+    move || {
+        let mut settings = settings.borrow_mut();
+        if settings.has_changed().unwrap_or(false) {
+            attacks.set_enabled(settings.borrow_and_update().anti_counter);
+        }
+    }
+}
+
 pub(crate) async fn run(
     loader: impl Loader,
     mut settings: watch::Receiver<game_settings::Settings>,
     attacks: CounterAttacks,
 ) {
+    let mut enabled = settings.borrow_and_update().anti_counter;
+    attacks.set_enabled(enabled);
     loop {
-        let enabled = settings.borrow_and_update().anti_counter;
-        attacks.set_enabled(enabled);
         let event = tokio::select! {
             biased;
             changed = settings.changed() => {
                 if changed.is_err() {
                     return;
                 }
+                enabled = settings.borrow_and_update().anti_counter;
+                attacks.set_enabled(enabled);
                 continue;
             }
             event = attacks.next() => event,
         };
-        if !attacks.tracking() {
-            continue;
-        }
         let signals = if enabled {
             counter_attack::signals(&event, &LoaderIdentity(&loader))
         } else {
@@ -75,6 +88,7 @@ mod tests {
         events: Rc<Events>,
         attacks: CounterAttacks,
         settings: watch::Sender<game_settings::Settings>,
+        before_dispatch: Box<dyn Fn()>,
     }
 
     fn start(target: Option<f64>) -> Running {
@@ -103,8 +117,12 @@ mod tests {
             })
         }));
         let events = Rc::new(Events::default());
-        let attacks = CounterAttacks::new(events.subscribe_unbounded(counter_attack::wants));
+        let attacks = CounterAttacks::new(true, {
+            let events = events.clone();
+            move || events.subscribe_unbounded(counter_attack::wants)
+        });
         let (settings, receiver) = watch::channel(game_settings::Settings::default());
+        let before_dispatch = Box::new(before_dispatch(receiver.clone(), attacks.clone()));
         tokio::task::spawn_local(run(loader.clone(), receiver, attacks.clone()));
         Running {
             target,
@@ -112,6 +130,7 @@ mod tests {
             events,
             attacks,
             settings,
+            before_dispatch,
         }
     }
 
@@ -178,6 +197,7 @@ mod tests {
                     .send_modify(|settings| settings.anti_counter = false);
                 sleep(Duration::from_millis(10)).await;
                 assert!(!running.attacks.any());
+                assert_eq!(running.events.subscribers(), 0);
                 warn(&running.events, 2).await;
                 let fade = Event::ExtensionResponse {
                     packet: r#"{"type":"json","dataObj":{"cmd":"ct","a":[{"cmd":"aura-","tInf":"p:1","aura":{"nam":"Sun's Heat"}}]}}"#.into(),
@@ -190,6 +210,7 @@ mod tests {
                 running
                     .settings
                     .send_modify(|settings| settings.anti_counter = true);
+                (running.before_dispatch)();
                 warn(&running.events, 2).await;
                 assert_eq!(*running.target.borrow(), None);
                 assert!(running.attacks.countering(MonMapId(2)));

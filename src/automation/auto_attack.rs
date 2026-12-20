@@ -108,6 +108,14 @@ mod tests {
             Ok(match callback {
                 "player.getReadiness" => readiness(fight.in_game, fight.in_game, fight.in_game),
                 "combat.hasTarget" => Value::Bool(fight.target.is_some()),
+                "player.hasAura" => {
+                    assert_eq!(args, [Value::String("Sun's Heat".into())]);
+                    Value::Bool(
+                        fight
+                            .aura
+                            .is_some_and(|name| name.eq_ignore_ascii_case("Sun's Heat")),
+                    )
+                }
                 "player.getAuras" => value(match fight.aura {
                     Some(name) => json!([{ "name": name }]),
                     None => json!([]),
@@ -411,6 +419,30 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_generic_tick_checks_only_for_suns_heat() {
+        LocalSet::new()
+            .run_until(async {
+                let started = start(boss_fight(), on(true), ProfileLibrary::default());
+                ticks(0).await;
+                let before = started.loader.total_calls();
+                sleep(TICK).await;
+                assert_eq!(
+                    &started.loader.calls()[before..],
+                    [
+                        "player.getReadiness",
+                        "player.hasAura",
+                        "combat.hasTarget",
+                        "combat.getSnapshot",
+                        "combat.useSkill",
+                    ]
+                );
+                assert_eq!(started.loader.count("player.getAuras"), 0);
+                assert_eq!(started.fight.borrow().cast, [1, 2]);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn a_skill_hold_stops_auto_attack_before_it_targets_a_monster() {
         LocalSet::new()
             .run_until(async {
@@ -425,7 +457,7 @@ mod tests {
                 ticks(0).await;
                 assert_eq!(
                     started.loader.calls(),
-                    ["player.getReadiness", "player.getAuras"]
+                    ["player.getReadiness", "player.hasAura"]
                 );
                 started.fight.borrow_mut().aura = None;
                 sleep(TICK).await;
@@ -462,7 +494,8 @@ mod tests {
                 )])));
                 sleep(TICK).await;
                 assert_eq!(started.fight.borrow().cast, [1, 3]);
-                assert_eq!(started.loader.count("player.getAuras"), 2);
+                assert_eq!(started.loader.count("player.getAuras"), 1);
+                assert_eq!(started.loader.count("player.hasAura"), 1);
             })
             .await;
     }

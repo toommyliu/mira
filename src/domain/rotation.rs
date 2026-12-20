@@ -152,19 +152,33 @@ impl SnapshotNeeds {
     }
 }
 
+struct TriggerState {
+    includes: String,
+    skill: Skill,
+    pending: Option<Instant>,
+}
+
 pub(crate) struct Rotation {
     profile: Profile,
     needs: SnapshotNeeds,
     cursor: usize,
     paused_until: Option<Instant>,
-    pending: Vec<Option<Instant>>,
+    triggers: Vec<TriggerState>,
 }
 
 impl Rotation {
     pub(crate) fn new(profile: Profile) -> Self {
         Self {
             needs: SnapshotNeeds::for_profile(&profile),
-            pending: vec![None; profile.triggers.len()],
+            triggers: profile
+                .triggers
+                .iter()
+                .map(|trigger| TriggerState {
+                    includes: normalized(trigger.includes.as_str()),
+                    skill: trigger.skill,
+                    pending: None,
+                })
+                .collect(),
             profile,
             cursor: 0,
             paused_until: None,
@@ -181,26 +195,20 @@ impl Rotation {
 
     pub(crate) fn hear(&mut self, text: &str, now: Instant) {
         let text = normalized(text);
-        for (trigger, pending) in self.profile.triggers.iter().zip(&mut self.pending) {
-            if text.contains(&normalized(trigger.includes.as_str())) {
-                *pending = Some(now);
+        for trigger in &mut self.triggers {
+            if text.contains(&trigger.includes) {
+                trigger.pending = Some(now);
             }
         }
     }
 
     pub(crate) fn decide(&mut self, snapshot: &CombatSnapshot, now: Instant) -> Option<Cast> {
-        for (index, (trigger, pending)) in self
-            .profile
-            .triggers
-            .iter()
-            .zip(&mut self.pending)
-            .enumerate()
-        {
-            let Some(heard) = *pending else {
+        for (index, trigger) in self.triggers.iter_mut().enumerate() {
+            let Some(heard) = trigger.pending else {
                 continue;
             };
             if now.saturating_duration_since(heard) > TRIGGER_WINDOW {
-                *pending = None;
+                trigger.pending = None;
             } else if snapshot.ready(trigger.skill) {
                 return Some(Cast {
                     skill: trigger.skill,
@@ -246,7 +254,7 @@ impl Rotation {
     pub(crate) fn cast(&mut self, cast: Cast, now: Instant) {
         let pause = match cast.source {
             CastSource::Trigger(index) => {
-                self.pending[index] = None;
+                self.triggers[index].pending = None;
                 return;
             }
             CastSource::Step(Lane::Priority, index) => self.profile.priority[index].pause_after,
@@ -353,7 +361,7 @@ impl Fighter {
         {
             self.follow();
         }
-        if !self.rotation.profile.triggers.is_empty() {
+        if !self.rotation.triggers.is_empty() {
             self.messages.get_or_insert_with(|| subscribe(wants));
         }
     }
@@ -395,7 +403,9 @@ impl Fighter {
 
     pub(crate) fn pause(&mut self) {
         self.messages = None;
-        self.rotation.pending.fill(None);
+        for trigger in &mut self.rotation.triggers {
+            trigger.pending = None;
+        }
     }
 
     pub(crate) fn restart(&mut self) {
@@ -431,6 +441,10 @@ impl Fighter {
             self.cast(loader, &snapshot)?;
         }
         Ok(true)
+    }
+
+    pub(super) fn needs_player_auras(&self) -> bool {
+        self.rotation.needs.player_auras
     }
 
     pub(super) fn act(

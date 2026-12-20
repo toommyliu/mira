@@ -486,6 +486,34 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
         automation.watch_auto_zone(),
         auto_zone::random_point,
     );
+    let counter_attacks = CounterAttacks::new(automation.game_settings().anti_counter, {
+        let bridge = bridge.clone();
+        move || bridge.subscribe_unbounded(counter_attack::wants)
+    });
+    let refresh_counters =
+        anti_counter::before_dispatch(automation.watch_game_settings(), counter_attacks.clone());
+    let beeps = outputs.clone();
+    let (drops, refresh_drops) = drops::run(
+        bridge.clone(),
+        subscribe(&bridge),
+        automation.watch_drops(),
+        automation.watch_quests(),
+        move || {
+            let _ = beeps.try_send(Output::Beep);
+        },
+        {
+            let automation = automation.clone();
+            move |released: &[i32]| {
+                automation.update_drops(|state| {
+                    state.held.retain(|id| !released.contains(id));
+                });
+            }
+        },
+        {
+            let automation = automation.clone();
+            move |names: &[String]| automation.report_quest_items(names.to_vec())
+        },
+    );
     pacing.minimal = automation.minimal_rendering();
     let output = Rc::new(surface::Output::default());
     let player = PlayerBuilder::new()
@@ -497,6 +525,8 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
             before_dispatch: move || {
                 refresh_afk();
                 refresh_zones();
+                refresh_counters();
+                refresh_drops();
             },
         }))
         .with_ui(Ui::new(
@@ -523,12 +553,13 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
         logins: Rc::new(Logins::gated(&LOGIN_GATE)),
         armies,
         roster,
-        counter_attacks: CounterAttacks::new(bridge.subscribe_unbounded(counter_attack::wants)),
+        counter_attacks,
         cooldown: CombatCooldown::default(),
         profiles,
     });
     executor.spawn_local(anti_afk);
     executor.spawn_local(auto_zone);
+    executor.spawn_local(drops);
     let listeners = extras::Listeners::new(bridge.clone());
     executor.spawn_local(
         listeners
@@ -867,28 +898,6 @@ fn install_background_tasks(
         bridge.clone(),
         subscribe(bridge),
         automation.watch_quests(),
-    ));
-    let beeps = outputs.clone();
-    executor.spawn_local(drops::run(
-        bridge.clone(),
-        subscribe(bridge),
-        automation.watch_drops(),
-        automation.watch_quests(),
-        move || {
-            let _ = beeps.try_send(Output::Beep);
-        },
-        {
-            let automation = automation.clone();
-            move |released: &[i32]| {
-                automation.update_drops(|state| {
-                    state.held.retain(|id| !released.contains(id));
-                });
-            }
-        },
-        {
-            let automation = automation.clone();
-            move |names: &[String]| automation.report_quest_items(names.to_vec())
-        },
     ));
     executor.spawn_local(boosts::run(
         bridge.clone(),
