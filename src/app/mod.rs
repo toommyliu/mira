@@ -235,7 +235,7 @@ fn link_scripts(scripts: PathBuf, types: PathBuf, installed: PathBuf, cx: &mut A
 
 fn settings_changed(impact: settings::ChangeImpact, cx: &mut App) {
     windows::settings::apply_changes(impact, cx);
-    if impact.menus {
+    if impact.appearance || impact.shortcuts {
         app_menu::set_menus(cx);
     }
 }

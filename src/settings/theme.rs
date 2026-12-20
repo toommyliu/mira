@@ -18,6 +18,16 @@ pub(crate) enum Appearance {
     Dark,
 }
 
+impl Appearance {
+    pub(super) fn window_override(self) -> Option<WindowAppearance> {
+        match self {
+            Self::System => None,
+            Self::Light => Some(WindowAppearance::Light),
+            Self::Dark => Some(WindowAppearance::Dark),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Variant {
     Light,
@@ -133,11 +143,9 @@ impl Settings {
     }
 
     pub(super) fn variant(&self, window: WindowAppearance) -> Variant {
-        match self.appearance {
-            Appearance::Light => Variant::Light,
-            Appearance::Dark => Variant::Dark,
-            Appearance::System if Theme::for_window(window).dark_mode => Variant::Dark,
-            Appearance::System => Variant::Light,
+        match self.appearance.window_override().unwrap_or(window) {
+            WindowAppearance::Light | WindowAppearance::VibrantLight => Variant::Light,
+            WindowAppearance::Dark | WindowAppearance::VibrantDark => Variant::Dark,
         }
     }
 
