@@ -3,9 +3,10 @@ import * as Data from "effect/Data";
 import * as Durations from "effect/Duration";
 import * as Effect from "effect/Effect";
 
-import { call } from "./call.ts";
+import { callHttp } from "./call.ts";
 import { parseJson } from "./json.ts";
 import type { Duration } from "./mira.ts";
+import type { WireArgs } from "./wire.generated.ts";
 
 export type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
 
@@ -67,9 +68,9 @@ const timeoutMs = (timeout: Duration | undefined): number | undefined => {
   return Math.min(Math.ceil(millis), Number.MAX_SAFE_INTEGER);
 };
 
-const send = (url: string, options: Options): object => {
+const send = (url: string, options: Options): WireArgs["http"] => {
   const { method, timeout } = options;
-  const shared = { domain: "http", url, method, timeoutMs: timeoutMs(timeout) };
+  const shared = { domain: "http" as const, url, method, timeoutMs: timeoutMs(timeout) };
   if (options.json === undefined)
     return { ...shared, headers: options.headers, body: options.body };
   const typed = Object.keys(options.headers ?? {}).some(
@@ -111,7 +112,7 @@ export const request = (
         message: `couldn't send the request: ${cause instanceof Error ? cause.message : String(cause)}`,
       }),
   }).pipe(
-    Effect.flatMap((wire) => call<Reply>(wire)),
+    Effect.flatMap((wire) => callHttp<Reply>(wire)),
     Effect.flatMap((reply) => {
       if (!reply.ok) return Effect.fail(new RequestError({ ...reply, url }));
       const { ok: _, ...response } = reply;

@@ -8,7 +8,7 @@ import type * as LogLevel from "effect/LogLevel";
 import * as References from "effect/References";
 import * as Scope from "effect/Scope";
 
-import { call } from "./call.ts";
+import { callDomain } from "./call.ts";
 import { drive, type Yielded } from "./drive.ts";
 import { background, exited, exiting, failed, stopping, type ExitRequest } from "./run.ts";
 
@@ -102,7 +102,7 @@ export function start(exported: unknown, settle: Settle): () => void {
           return result;
         }
         if (!request.logout) return Effect.void;
-        const logout = call<void>({ domain: "auth", op: "logout" });
+        const logout = callDomain("auth")<void>("logout");
         return request.closeTab ? Effect.andThen(logout, Effect.sleep("1 second")) : logout;
       }),
     ),

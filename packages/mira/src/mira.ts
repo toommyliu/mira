@@ -10,23 +10,15 @@ import * as Scope from "effect/Scope";
 
 import { drive, type Yielded } from "./drive.ts";
 import { inputs } from "./inputs.ts";
+import { snapshotJsonObject } from "./json.ts";
 import { publishStatus } from "./native.ts";
 import { background, exited, exiting, failed, stopping } from "./run.ts";
-import { ask, call } from "./call.ts";
+import { ask, callDomain } from "./call.ts";
 import type { WireArgs } from "./wire.generated.ts";
 
 export type { AbortEvent, AbortListener, AbortSignal } from "./abort.ts";
 
 declare const console: { readonly warn: (message: string) => void };
-
-type DomainArgs<D extends string> = D extends keyof WireArgs
-  ? WireArgs[D]
-  : [op: string, args?: object];
-
-const callDomain =
-  <D extends string>(domain: D): (<A>(...request: DomainArgs<D>) => Effect.Effect<A>) =>
-  <A>(op: string, args?: object) =>
-    call<A>({ domain, op, ...args });
 
 const army = callDomain("army");
 const auth = callDomain("auth");
@@ -53,7 +45,8 @@ const settings = callDomain("settings");
 const feeds = callDomain("feeds");
 const session = callDomain("session");
 const follow = callDomain("follow");
-const flash: <A>(op: string, args: object) => Effect.Effect<A> = callDomain("flash");
+const flash = callDomain("flash");
+const script = callDomain("script");
 
 const millis = (duration: Duration | undefined): number | undefined =>
   duration === undefined ? undefined : Math.ceil(Durations.toMillis(duration));
@@ -1207,7 +1200,7 @@ export const Script = {
     ask<string | null>({ op: "prompt", message, title, default: initial, placeholder }),
   /** Sets the live status shown in Mira and on paired dashboards, or clears it when `null`. */
   status: (message: string | null) => Effect.sync(() => publishStatus(message)),
-  beep: (times = 1) => call<null>({ domain: "script", op: "beep", times }).pipe(Effect.asVoid),
+  beep: (times = 1) => script<null>("beep", { times }).pipe(Effect.asVoid),
   /**
    * Reads the script's validated input values. Pass the exported `inputs` object to infer their
    * types.
@@ -1520,7 +1513,7 @@ export const Packets = {
   sendToServer: (packet: `%xt%zm%${string}%`) => packets<boolean>("sendToServer", { packet }),
   /** Injects a JSON packet into the client as if it came from the server. */
   sendToClient: (data: { readonly cmd: string; readonly [key: string]: unknown }) =>
-    packets<boolean>("sendToClient", { data }),
+    packets<boolean>(() => ["sendToClient", { data: snapshotJsonObject(data) }]),
 };
 
 /** @group Events */
@@ -1605,18 +1598,24 @@ export type EventFilter<T extends EventType> = { readonly type: T } & Partial<
   Omit<EventOf<T>, "type">
 >;
 
+const wireEventFilter = ({
+  type,
+  ...fields
+}: {
+  type: EventType;
+  [key: string]: string | number | boolean | null | undefined;
+}): WireArgs["events"][1]["filter"] => {
+  const encoded = [];
+  for (const [key, value] of Object.entries(fields)) {
+    if (value !== undefined)
+      encoded.push([key, typeof value === "number" ? { number: String(value) } : value] as const);
+  }
+  return { type, fields: encoded };
+};
+
 const openEvents = <T extends EventType>(filter: EventFilter<T>) =>
   openFeed<EventOf<T>, EventOf<T>>(
-    (id) => {
-      const { type, ...fields } = filter;
-      const encoded = Object.entries(fields)
-        .filter(([, value]) => value !== undefined)
-        .map(([key, value]) => [
-          key,
-          typeof value === "number" ? { number: String(value) } : value,
-        ]);
-      return events("subscribe", { id, filter: { type, fields: encoded } });
-    },
+    (id) => events("subscribe", { id, filter: wireEventFilter(filter) }),
     (event) => event,
   );
 
