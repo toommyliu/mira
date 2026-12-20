@@ -93,16 +93,16 @@ impl Armies {
         let mut armies = self.0.armies.lock().unwrap();
         if let Some(army) = armies.get(key) {
             match army.phase() {
-                BarrierPhase::Gathering => {
+                ArmyPhase::Gathering => {
                     return Ok(Some((army.clone(), army.seat(run, username)?)));
                 }
-                BarrierPhase::Running => {
+                ArmyPhase::Running => {
                     return Err(ArmyError(format!(
                         "the {} army is already running",
                         army.0.name
                     )));
                 }
-                BarrierPhase::Over => {}
+                ArmyPhase::Over => {}
             }
         }
         let Some((name, config)) = fresh else {
@@ -122,17 +122,17 @@ struct ArmyShared {
     registry: Weak<Registry>,
     name: String,
     config: ArmyConfig,
-    state: Mutex<ArmyRoomState>,
+    state: Mutex<ArmyState>,
     changed: watch::Sender<()>,
 }
 
-enum ArmyRoomState {
+enum ArmyState {
     Forming(Vec<Option<RunId>>),
     Active(Active),
     Ended(String, Active),
 }
 
-enum BarrierPhase {
+enum ArmyPhase {
     Gathering,
     Running,
     Over,
@@ -140,7 +140,7 @@ enum BarrierPhase {
 
 #[derive(Default)]
 struct Active {
-    latest: Option<SeatingStep>,
+    latest: Option<BarrierStep>,
     previous: Option<(u64, Vec<Value>)>,
     rotations: HashMap<String, Rotation>,
     taunts: HashMap<u64, Orchestrator>,
@@ -161,16 +161,16 @@ enum ArmySeat {
     Left,
 }
 
-struct SeatingStep {
+struct BarrierStep {
     index: u64,
     label: String,
-    kind: ArrivalKind,
+    kind: BarrierKind,
     arrivals: Vec<Option<MemberArrival>>,
     complete: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ArrivalKind {
+enum BarrierKind {
     Sync,
     Gather,
     Until,
@@ -190,8 +190,8 @@ enum EndCause<'a> {
     },
     Diverged {
         player: usize,
-        expected: (ArrivalKind, &'a str),
-        got: (ArrivalKind, &'a str),
+        expected: (BarrierKind, &'a str),
+        got: (BarrierKind, &'a str),
     },
     TimedOut {
         label: &'a str,
@@ -215,12 +215,12 @@ impl Army {
             registry: Arc::downgrade(registry),
             name: name.to_owned(),
             config,
-            state: Mutex::new(ArmyRoomState::Forming(vec![None; size])),
+            state: Mutex::new(ArmyState::Forming(vec![None; size])),
             changed: watch::Sender::new(()),
         }))
     }
 
-    fn lock(&self) -> MutexGuard<'_, ArmyRoomState> {
+    fn lock(&self) -> MutexGuard<'_, ArmyState> {
         self.0.state.lock().unwrap()
     }
 
@@ -228,13 +228,11 @@ impl Army {
         self.0.changed.send_replace(());
     }
 
-    fn phase(&self) -> BarrierPhase {
+    fn phase(&self) -> ArmyPhase {
         match &*self.lock() {
-            ArmyRoomState::Forming(seats) if seats.iter().any(Option::is_some) => {
-                BarrierPhase::Gathering
-            }
-            ArmyRoomState::Active(_) => BarrierPhase::Running,
-            ArmyRoomState::Forming(_) | ArmyRoomState::Ended(..) => BarrierPhase::Over,
+            ArmyState::Forming(seats) if seats.iter().any(Option::is_some) => ArmyPhase::Gathering,
+            ArmyState::Active(_) => ArmyPhase::Running,
+            ArmyState::Forming(_) | ArmyState::Ended(..) => ArmyPhase::Over,
         }
     }
 
@@ -246,7 +244,7 @@ impl Army {
         let mut armies = registry.armies.lock().unwrap();
         if let Some(current) = armies.get(&key)
             && Arc::ptr_eq(&current.0, &self.0)
-            && matches!(current.phase(), BarrierPhase::Over)
+            && matches!(current.phase(), ArmyPhase::Over)
         {
             armies.remove(&key);
         }
@@ -261,7 +259,7 @@ impl Army {
             ))
         })?;
         let mut state = self.lock();
-        let ArmyRoomState::Forming(seats) = &mut *state else {
+        let ArmyState::Forming(seats) = &mut *state else {
             return Err(ArmyError(format!("the {name} army is already running")));
         };
         if seats[player].is_some_and(|holder| holder != run) {
@@ -272,7 +270,7 @@ impl Army {
         }
         seats[player] = Some(run);
         if seats.iter().all(Option::is_some) {
-            *state = ArmyRoomState::Active(Active::default());
+            *state = ArmyState::Active(Active::default());
             drop(state);
             self.notify();
         }
@@ -281,7 +279,7 @@ impl Army {
 
     async fn formed(&self) {
         let mut changed = self.0.changed.subscribe();
-        while matches!(*self.lock(), ArmyRoomState::Forming(_)) {
+        while matches!(*self.lock(), ArmyState::Forming(_)) {
             let _ = changed.changed().await;
         }
     }
@@ -298,37 +296,37 @@ impl Army {
 
     fn result(&self, index: u64) -> Option<Result<Vec<Value>, ArmyError>> {
         match &*self.lock() {
-            ArmyRoomState::Ended(message, settled) => Some(
+            ArmyState::Ended(message, settled) => Some(
                 settled
                     .result(index)
                     .ok_or_else(|| ArmyError(message.clone())),
             ),
-            ArmyRoomState::Active(active) => active.result(index).map(Ok),
-            ArmyRoomState::Forming(_) => None,
+            ArmyState::Active(active) => active.result(index).map(Ok),
+            ArmyState::Forming(_) => None,
         }
     }
 
     fn expire(&self, index: u64) -> Result<Vec<Value>, ArmyError> {
         let state = self.lock();
         let missing = match &*state {
-            ArmyRoomState::Ended(message, settled) => {
+            ArmyState::Ended(message, settled) => {
                 return settled
                     .result(index)
                     .ok_or_else(|| ArmyError(message.clone()));
             }
-            ArmyRoomState::Forming(_) => Vec::new(),
-            ArmyRoomState::Active(active) => {
+            ArmyState::Forming(_) => Vec::new(),
+            ArmyState::Active(active) => {
                 if let Some(values) = active.result(index) {
                     return Ok(values);
                 }
                 active
                     .latest
                     .as_ref()
-                    .map_or_else(Vec::new, SeatingStep::missing)
+                    .map_or_else(Vec::new, BarrierStep::missing)
             }
         };
         let label = match &*state {
-            ArmyRoomState::Active(Active {
+            ArmyState::Active(Active {
                 latest: Some(step), ..
             }) => step.label.clone(),
             _ => String::new(),
@@ -344,22 +342,18 @@ impl Army {
 
     fn end(&self, cause: EndCause<'_>) {
         let state = self.lock();
-        if matches!(*state, ArmyRoomState::Active(_)) {
+        if matches!(*state, ArmyState::Active(_)) {
             self.end_locked(state, cause);
         }
     }
 
-    fn end_locked(
-        &self,
-        mut state: MutexGuard<'_, ArmyRoomState>,
-        cause: EndCause<'_>,
-    ) -> ArmyError {
+    fn end_locked(&self, mut state: MutexGuard<'_, ArmyState>, cause: EndCause<'_>) -> ArmyError {
         let message = self.describe(cause);
         let settled = match &mut *state {
-            ArmyRoomState::Active(active) => std::mem::take(active),
+            ArmyState::Active(active) => std::mem::take(active),
             _ => Active::default(),
         };
-        *state = ArmyRoomState::Ended(message.clone(), settled);
+        *state = ArmyState::Ended(message.clone(), settled);
         drop(state);
         self.notify();
         self.unregister();
@@ -368,7 +362,7 @@ impl Army {
 
     fn end_with(&self, cause: EndCause<'_>) -> ArmyError {
         let state = self.lock();
-        if let ArmyRoomState::Ended(message, _) = &*state {
+        if let ArmyState::Ended(message, _) = &*state {
             return ArmyError(message.clone());
         }
         self.end_locked(state, cause)
@@ -515,8 +509,8 @@ impl Rotation {
     }
 }
 
-impl SeatingStep {
-    fn new(index: u64, label: &str, kind: ArrivalKind, size: usize) -> Self {
+impl BarrierStep {
+    fn new(index: u64, label: &str, kind: BarrierKind, size: usize) -> Self {
         Self {
             index,
             label: label.to_owned(),
@@ -553,7 +547,7 @@ impl SeatingStep {
     }
 
     fn values(&self) -> Vec<Value> {
-        if !matches!(self.kind, ArrivalKind::Gather | ArrivalKind::LoopTaunt) {
+        if !matches!(self.kind, BarrierKind::Gather | BarrierKind::LoopTaunt) {
             return Vec::new();
         }
         self.arrivals
@@ -566,13 +560,13 @@ impl SeatingStep {
     }
 }
 
-impl ArrivalKind {
+impl BarrierKind {
     fn name(self) -> &'static str {
         match self {
-            ArrivalKind::Sync => "sync",
-            ArrivalKind::Gather => "gather",
-            ArrivalKind::Until => "until",
-            ArrivalKind::LoopTaunt => "loopTaunt",
+            BarrierKind::Sync => "sync",
+            BarrierKind::Gather => "gather",
+            BarrierKind::Until => "until",
+            BarrierKind::LoopTaunt => "loopTaunt",
         }
     }
 }
@@ -595,23 +589,23 @@ impl Seating {
         self.armed = false;
         let state = self.army.lock();
         match &*state {
-            ArmyRoomState::Forming(_) => {
+            ArmyState::Forming(_) => {
                 self.leave(state);
                 Ok(None)
             }
-            ArmyRoomState::Active(_) => Ok(Some(Member {
+            ArmyState::Active(_) => Ok(Some(Member {
                 army: self.army.clone(),
                 player: self.player,
                 next: Cell::new(0),
                 label: RefCell::default(),
             })),
-            ArmyRoomState::Ended(message, _) => Err(ArmyError(message.clone())),
+            ArmyState::Ended(message, _) => Err(ArmyError(message.clone())),
         }
     }
 
-    fn leave(&self, mut state: MutexGuard<'_, ArmyRoomState>) {
+    fn leave(&self, mut state: MutexGuard<'_, ArmyState>) {
         match &mut *state {
-            ArmyRoomState::Forming(seats) => {
+            ArmyState::Forming(seats) => {
                 if seats[self.player] == Some(self.run) {
                     seats[self.player] = None;
                     if seats.iter().all(Option::is_none) {
@@ -620,7 +614,7 @@ impl Seating {
                     }
                 }
             }
-            ArmyRoomState::Active(_) => {
+            ArmyState::Active(_) => {
                 self.army.end_locked(
                     state,
                     EndCause::Left {
@@ -629,7 +623,7 @@ impl Seating {
                     },
                 );
             }
-            ArmyRoomState::Ended(..) => {}
+            ArmyState::Ended(..) => {}
         }
     }
 }
@@ -688,7 +682,7 @@ impl Member {
         label: &str,
         timeout: Option<Duration>,
     ) -> Result<(), ArmyError> {
-        let index = self.arrive(label, ArrivalKind::Sync, MemberArrival::Synced)?;
+        let index = self.arrive(label, BarrierKind::Sync, MemberArrival::Synced)?;
         self.wait(index, timeout).await.map(drop)
     }
 
@@ -698,12 +692,12 @@ impl Member {
         value: Value,
         timeout: Option<Duration>,
     ) -> Result<Vec<Value>, ArmyError> {
-        let index = self.arrive(label, ArrivalKind::Gather, MemberArrival::Gathered(value))?;
+        let index = self.arrive(label, BarrierKind::Gather, MemberArrival::Gathered(value))?;
         self.wait(index, timeout).await
     }
 
     pub(crate) fn until(&self, label: &str, done: bool) -> Result<bool, ArmyError> {
-        let index = self.arrive(label, ArrivalKind::Until, MemberArrival::Done(done))?;
+        let index = self.arrive(label, BarrierKind::Until, MemberArrival::Done(done))?;
         self.army
             .result(index)
             .transpose()
@@ -716,13 +710,13 @@ impl Member {
         };
         let mut state = self.army.lock();
         let active = match &mut *state {
-            ArmyRoomState::Active(active) => active,
-            ArmyRoomState::Ended(_, settled) if settled.result(index).is_some() => return Ok(true),
-            ArmyRoomState::Ended(message, _) => return Err(ArmyError(message.clone())),
-            ArmyRoomState::Forming(_) => return Ok(true),
+            ArmyState::Active(active) => active,
+            ArmyState::Ended(_, settled) if settled.result(index).is_some() => return Ok(true),
+            ArmyState::Ended(message, _) => return Err(ArmyError(message.clone())),
+            ArmyState::Forming(_) => return Ok(true),
         };
         let Some(step) = active.latest.as_mut().filter(|step| {
-            step.index == index && step.kind == ArrivalKind::Until && !step.complete
+            step.index == index && step.kind == BarrierKind::Until && !step.complete
         }) else {
             return Ok(true);
         };
@@ -765,9 +759,9 @@ impl Member {
         };
         let mut state = self.army.lock();
         let active = match &mut *state {
-            ArmyRoomState::Active(active) => active,
-            ArmyRoomState::Ended(message, _) => return Err(ArmyError(message.clone())),
-            ArmyRoomState::Forming(_) => {
+            ArmyState::Active(active) => active,
+            ArmyState::Ended(message, _) => return Err(ArmyError(message.clone())),
+            ArmyState::Forming(_) => {
                 unreachable!("members only exist once the army has formed")
             }
         };
@@ -811,7 +805,7 @@ impl Member {
         let entry = json!({ "plan": plan, "sighting": sighting });
         let index = self.arrive(
             "loopTaunt",
-            ArrivalKind::LoopTaunt,
+            BarrierKind::LoopTaunt,
             MemberArrival::Gathered(entry),
         )?;
         let (plans, sightings): (Vec<Value>, Vec<Value>) = self
@@ -825,11 +819,11 @@ impl Member {
         }
         let orchestrator = start(sightings)?;
         match &mut *self.army.lock() {
-            ArmyRoomState::Active(active) => {
+            ArmyState::Active(active) => {
                 active.taunts.entry(index).or_insert(orchestrator);
             }
-            ArmyRoomState::Ended(message, _) => return Err(ArmyError(message.clone())),
-            ArmyRoomState::Forming(_) => {
+            ArmyState::Ended(message, _) => return Err(ArmyError(message.clone())),
+            ArmyState::Forming(_) => {
                 unreachable!("members only exist once the army has formed")
             }
         }
@@ -878,7 +872,7 @@ impl Member {
         let left = self.with_rotation(label, |rotation, position| rotation.leave(position));
         if left.is_ok() {
             let mut state = self.army.lock();
-            if let ArmyRoomState::Active(active) = &mut *state
+            if let ArmyState::Active(active) = &mut *state
                 && active
                     .rotations
                     .get(label)
@@ -898,9 +892,9 @@ impl Member {
     ) -> Result<T, ArmyError> {
         let mut state = self.army.lock();
         let active = match &mut *state {
-            ArmyRoomState::Active(active) => active,
-            ArmyRoomState::Ended(message, _) => return Err(ArmyError(message.clone())),
-            ArmyRoomState::Forming(_) => {
+            ArmyState::Active(active) => active,
+            ArmyState::Ended(message, _) => return Err(ArmyError(message.clone())),
+            ArmyState::Forming(_) => {
                 unreachable!("members only exist once the army has formed")
             }
         };
@@ -919,16 +913,16 @@ impl Member {
     fn arrive(
         &self,
         label: &str,
-        kind: ArrivalKind,
+        kind: BarrierKind,
         arrival: MemberArrival,
     ) -> Result<u64, ArmyError> {
         let index = self.next.get();
         let size = self.army.0.config.players.len();
         let mut state = self.army.lock();
         let active = match &mut *state {
-            ArmyRoomState::Active(active) => active,
-            ArmyRoomState::Ended(message, _) => return Err(ArmyError(message.clone())),
-            ArmyRoomState::Forming(_) => {
+            ArmyState::Active(active) => active,
+            ArmyState::Ended(message, _) => return Err(ArmyError(message.clone())),
+            ArmyState::Forming(_) => {
                 unreachable!("members only exist once the army has formed")
             }
         };
@@ -940,7 +934,7 @@ impl Member {
             if let Some(done) = active.latest.take() {
                 active.previous = Some((done.index, done.values()));
             }
-            active.latest = Some(SeatingStep::new(index, label, kind, size));
+            active.latest = Some(BarrierStep::new(index, label, kind, size));
         }
         let Some(step) = active
             .latest
@@ -1036,9 +1030,9 @@ impl Taunter {
     pub(crate) fn with<T>(&self, act: impl FnOnce(&mut Orchestrator) -> T) -> Result<T, ArmyError> {
         let mut state = self.army.lock();
         let active = match &mut *state {
-            ArmyRoomState::Active(active) => active,
-            ArmyRoomState::Ended(message, _) => return Err(ArmyError(message.clone())),
-            ArmyRoomState::Forming(_) => {
+            ArmyState::Active(active) => active,
+            ArmyState::Ended(message, _) => return Err(ArmyError(message.clone())),
+            ArmyState::Forming(_) => {
                 unreachable!("members only exist once the army has formed")
             }
         };
@@ -1064,7 +1058,7 @@ impl Taunter {
 impl Drop for Taunter {
     fn drop(&mut self) {
         let mut state = self.army.lock();
-        let ArmyRoomState::Active(active) = &mut *state else {
+        let ArmyState::Active(active) = &mut *state else {
             return;
         };
         let Some(orchestrator) = active.taunts.get_mut(&self.run) else {
@@ -1219,7 +1213,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .get("duo")
-                .is_some_and(|army| matches!(army.phase(), BarrierPhase::Gathering))
+                .is_some_and(|army| matches!(army.phase(), ArmyPhase::Gathering))
         };
         while !gathering() {
             assert!(

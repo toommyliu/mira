@@ -7,7 +7,7 @@ use std::{
 use gpui::{Context, SharedString, Task};
 
 use crate::{
-    automation::packets::{Captured, MAX_BYTES, MAX_LINES, PacketInbox, PendingPacket},
+    automation::packets::{CaptureBuffer, Captured, MAX_BYTES, MAX_LINES, PacketInbox},
     bridge::packets::Sender,
 };
 
@@ -77,7 +77,7 @@ impl PacketLog {
         }
     }
 
-    fn append_pending(&mut self, pending: PendingPacket) {
+    fn append_pending(&mut self, pending: CaptureBuffer) {
         if pending.evicted > 0 {
             // The evicted packets were newer than every line already displayed.
             self.retire_displayed();

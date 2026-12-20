@@ -28,8 +28,12 @@ use crate::{
     army::Armies,
     automation::{
         anti_afk, anti_counter, auto_attack, auto_relogin, auto_zone, boosts, drops, game_settings,
-        packets as packet_capture, quests, register_items, settings::Automation, sign_in, spammer,
-        watchdog,
+        packets::{self as packet_capture, PacketOutbox},
+        quests::{self, QuestRegistryState},
+        register_items,
+        settings::Automation,
+        sign_in::{self, SignInStatus},
+        spammer, watchdog,
     },
     bridge::{self, Bridge, BridgeError, Event, Packets},
     domain::{
@@ -37,7 +41,9 @@ use crate::{
         auth::{Credentials, LOGIN_GATE, Logins},
         bank,
         counter_attack::{self, CounterAttacks},
-        grabber, packets, player,
+        grabber::{self, GrabJob},
+        packets::{self, PacketTarget},
+        player,
         profiles::ProfileLibrary,
         retreat,
         roster::Viewer,
@@ -81,7 +87,7 @@ pub(crate) enum Output {
     Loading(u8),
     Loaded,
     Location(Option<world::Arrival>),
-    SignIn(sign_in::SignInStatus),
+    SignIn(SignInStatus),
     Stage(Option<view::StageFit>),
     Beep,
     Link(url::Url),
@@ -100,7 +106,7 @@ pub(crate) enum Command {
         pad: String,
     },
     SendPacket {
-        target: packets::PacketTarget,
+        target: PacketTarget,
         packet: String,
         sent: async_channel::Sender<Result<packets::Delivery, BridgeError>>,
     },
@@ -113,10 +119,10 @@ pub(crate) enum Command {
         missed: async_channel::Sender<Result<Vec<String>, BridgeError>>,
     },
     QuestPickups {
-        after: quests::QuestRegistryState,
+        after: QuestRegistryState,
         waiting: async_channel::Sender<Result<Vec<drops::Waiting>, BridgeError>>,
     },
-    Grabber(grabber::GrabJob),
+    Grabber(GrabJob),
     Retreat(async_channel::Sender<Result<bool, BridgeError>>),
 }
 
@@ -216,7 +222,7 @@ pub(crate) struct PlayerLaunch {
     pub(crate) device: reqwest::header::HeaderValue,
     pub(crate) exited: tokio::sync::oneshot::Sender<anyhow::Result<Shutdown>>,
     pub(crate) outputs: async_channel::Sender<Output>,
-    pub(crate) captured: packet_capture::PacketOutbox,
+    pub(crate) captured: PacketOutbox,
     pub(crate) stats: tokio::sync::watch::Sender<Option<stats::Report>>,
     pub(crate) automation: Automation,
     pub(crate) extras: tokio::sync::watch::Receiver<crate::settings::Extras>,
@@ -415,7 +421,7 @@ struct PlayerLoop<'a> {
     exit: &'a PlayerExit,
     inbox: Inbox,
     outputs: async_channel::Sender<Output>,
-    captured: packet_capture::PacketOutbox,
+    captured: PacketOutbox,
     stats: tokio::sync::watch::Sender<Option<stats::Report>>,
     automation: Automation,
     extras: tokio::sync::watch::Receiver<crate::settings::Extras>,
@@ -797,7 +803,7 @@ fn install_background_tasks(
     session: &GameSession,
     automation: &Automation,
     outputs: &async_channel::Sender<Output>,
-    captured: packet_capture::PacketOutbox,
+    captured: PacketOutbox,
 ) -> (Rc<sign_in::Statuses>, Rc<game_settings::World<Bridge>>) {
     let GameSession {
         bridge,
@@ -830,7 +836,7 @@ fn install_background_tasks(
     let reported = outputs.clone();
     let online = automation.clone();
     let statuses = Rc::new(sign_in::Statuses::new(move |status| {
-        online.set_online(matches!(status, sign_in::SignInStatus::Online { .. }));
+        online.set_online(matches!(status, SignInStatus::Online { .. }));
         let _ = reported.try_send(Output::SignIn(status));
     }));
     let watched = bridge.clone();

@@ -6,8 +6,14 @@ use std::{
 use tokio::sync::watch;
 
 use super::{
-    auto_attack, auto_relogin, boosts, config::SettingsPatch, drops, game_settings, quests,
-    scripts, spammer,
+    auto_attack, auto_relogin,
+    boosts::{BoostConfig, BoostRegistryState},
+    config::SettingsPatch,
+    drops::{DropConfig, DropRegistryState},
+    game_settings,
+    quests::{QuestConfig, QuestRegistryState},
+    scripts,
+    spammer::{self, SpammerStatus},
 };
 use crate::ids::RunId;
 
@@ -15,9 +21,9 @@ use crate::ids::RunId;
 struct RunOverrides {
     run: Option<RunId>,
     game: Option<GameOverrides>,
-    quests: Option<quests::QuestRegistryState>,
-    drops: Option<drops::DropRegistryState>,
-    boosts: Option<boosts::BoostRegistryState>,
+    quests: Option<QuestRegistryState>,
+    drops: Option<DropRegistryState>,
+    boosts: Option<BoostRegistryState>,
 }
 
 #[derive(Default)]
@@ -39,13 +45,13 @@ pub(crate) struct Automation {
     stage_frame_rate: watch::Sender<Option<u32>>,
     frame_rate_requests: watch::Sender<Option<u32>>,
     presentation: watch::Sender<game_settings::Presentation>,
-    quests: watch::Sender<quests::QuestRegistryState>,
-    drops: watch::Sender<drops::DropRegistryState>,
+    quests: watch::Sender<QuestRegistryState>,
+    drops: watch::Sender<DropRegistryState>,
     quest_items: watch::Sender<Vec<String>>,
-    boosts: watch::Sender<boosts::BoostRegistryState>,
+    boosts: watch::Sender<BoostRegistryState>,
     capture: watch::Sender<bool>,
     spammer: watch::Sender<spammer::Settings>,
-    spammer_status: watch::Sender<spammer::SpammerStatus>,
+    spammer_status: watch::Sender<SpammerStatus>,
     scripts: watch::Sender<scripts::Settings>,
     script_run: watch::Sender<Option<Instant>>,
 }
@@ -212,20 +218,20 @@ impl Automation {
         modify(live, None, change, read)
     }
 
-    watch_setting!(quests: quests::QuestRegistryState => watch_quests, quests);
+    watch_setting!(quests: QuestRegistryState => watch_quests, quests);
 
     pub(crate) fn update_quests(
         &self,
-        change: impl FnOnce(&mut quests::QuestRegistryState) + Clone,
-    ) -> quests::QuestRegistryState {
+        change: impl FnOnce(&mut QuestRegistryState) + Clone,
+    ) -> QuestRegistryState {
         self.edit_registry(None, &self.quests, |s| &mut s.quests, change, Clone::clone)
     }
 
     pub(crate) fn edit_quests(
         &self,
         run: Option<RunId>,
-        change: impl FnOnce(&mut quests::QuestRegistryState) + Clone,
-    ) -> quests::QuestConfig {
+        change: impl FnOnce(&mut QuestRegistryState) + Clone,
+    ) -> QuestConfig {
         self.edit_registry(
             run,
             &self.quests,
@@ -235,20 +241,20 @@ impl Automation {
         )
     }
 
-    watch_setting!(drops: drops::DropRegistryState => watch_drops, drops);
+    watch_setting!(drops: DropRegistryState => watch_drops, drops);
 
     pub(crate) fn update_drops(
         &self,
-        change: impl FnOnce(&mut drops::DropRegistryState) + Clone,
-    ) -> drops::DropRegistryState {
+        change: impl FnOnce(&mut DropRegistryState) + Clone,
+    ) -> DropRegistryState {
         self.edit_registry(None, &self.drops, |s| &mut s.drops, change, Clone::clone)
     }
 
     pub(crate) fn edit_drops(
         &self,
         run: Option<RunId>,
-        change: impl FnOnce(&mut drops::DropRegistryState) + Clone,
-    ) -> drops::DropConfig {
+        change: impl FnOnce(&mut DropRegistryState) + Clone,
+    ) -> DropConfig {
         self.edit_registry(
             run,
             &self.drops,
@@ -264,20 +270,20 @@ impl Automation {
         publish(&self.quest_items, names);
     }
 
-    watch_setting!(boosts: boosts::BoostRegistryState => watch_boosts, boosts);
+    watch_setting!(boosts: BoostRegistryState => watch_boosts, boosts);
 
     pub(crate) fn update_boosts(
         &self,
-        change: impl FnOnce(&mut boosts::BoostRegistryState) + Clone,
-    ) -> boosts::BoostRegistryState {
+        change: impl FnOnce(&mut BoostRegistryState) + Clone,
+    ) -> BoostRegistryState {
         self.edit_registry(None, &self.boosts, |s| &mut s.boosts, change, Clone::clone)
     }
 
     pub(crate) fn edit_boosts(
         &self,
         run: Option<RunId>,
-        change: impl FnOnce(&mut boosts::BoostRegistryState) + Clone,
-    ) -> boosts::BoostConfig {
+        change: impl FnOnce(&mut BoostRegistryState) + Clone,
+    ) -> BoostConfig {
         self.edit_registry(
             run,
             &self.boosts,
@@ -320,9 +326,9 @@ impl Automation {
         update(&self.spammer, change)
     }
 
-    watch_setting!(spammer_status: spammer::SpammerStatus => watch_spammer_status, spammer_status);
+    watch_setting!(spammer_status: SpammerStatus => watch_spammer_status, spammer_status);
 
-    pub(crate) fn report_spammer(&self, status: spammer::SpammerStatus) {
+    pub(crate) fn report_spammer(&self, status: SpammerStatus) {
         publish(&self.spammer_status, status);
     }
 
@@ -337,7 +343,7 @@ impl Automation {
         };
         self.update_quests(|state| {
             state.quests = quests.quests;
-            state.config = quests::QuestConfig {
+            state.config = QuestConfig {
                 enabled: state.config.enabled,
                 ..quests.config
             };
@@ -345,7 +351,7 @@ impl Automation {
         self.update_drops(|state| {
             state.items = drops.items;
             state.sounds = drops.sounds;
-            state.config = drops::DropConfig {
+            state.config = DropConfig {
                 enabled: state.config.enabled,
                 ..drops.config
             };

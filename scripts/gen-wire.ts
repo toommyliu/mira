@@ -37,13 +37,12 @@ const newtypes = new Map<string, readonly [string, ...string[]]>([
 ]);
 
 type Casing = "lowercase" | "UPPERCASE" | "camelCase" | "kebab-case";
-const watchdogAction = "automation::watchdog::WatchdogAction";
 const enums = new Map<string, Casing>([
   ["bridge::packets::Sender", "lowercase"],
   ["scripting::http::Method", "UPPERCASE"],
   ["automation::game_settings::RenderingMode", "kebab-case"],
   ["domain::player::Boost", "camelCase"],
-  [watchdogAction, "camelCase"],
+  ["automation::watchdog::WatchdogAction", "camelCase"],
   ["domain::events::GameEventKind", "camelCase"],
   ["domain::profiles::OnCooldown", "camelCase"],
   ["domain::profiles::Who", "camelCase"],
@@ -254,10 +253,8 @@ class WireTypes {
     const rules = structs.get(path);
     let definition: string;
     if (casing) {
-      const attributes = [`rename_all="${casing}"`];
-      if (path === watchdogAction) attributes.push('expecting="enum Action"');
       const values = this.module(owner)
-        .members("enum", name, attributes)
+        .members("enum", name, [`rename_all="${casing}"`])
         .map((variant) => {
           const value = variant.replace(/^#\[default\]/, "");
           if (!/^[A-Z]\w*$/.test(value)) throw new Error(`Unsupported ${name}::${variant}`);

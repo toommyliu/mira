@@ -37,13 +37,13 @@ impl Captured {
 }
 
 #[derive(Default)]
-pub(crate) struct PendingPacket {
+pub(crate) struct CaptureBuffer {
     pub(crate) captured: VecDeque<Captured>,
     pub(crate) evicted: u64,
     bytes: usize,
 }
 
-impl PendingPacket {
+impl CaptureBuffer {
     fn push(&mut self, captured: Captured) {
         self.bytes += captured.bytes();
         self.captured.push_back(captured);
@@ -58,13 +58,13 @@ impl PendingPacket {
 }
 
 pub(crate) struct PacketOutbox {
-    pending: Arc<Mutex<PendingPacket>>,
+    pending: Arc<Mutex<CaptureBuffer>>,
     wake: async_channel::Sender<()>,
 }
 
 #[derive(Clone)]
 pub(crate) struct PacketInbox {
-    pending: Arc<Mutex<PendingPacket>>,
+    pending: Arc<Mutex<CaptureBuffer>>,
     woken: async_channel::Receiver<()>,
 }
 
@@ -93,12 +93,12 @@ impl PacketOutbox {
 }
 
 impl PacketInbox {
-    pub(crate) async fn recv(&self) -> Option<PendingPacket> {
+    pub(crate) async fn recv(&self) -> Option<CaptureBuffer> {
         self.woken.recv().await.ok()?;
         Some(self.take())
     }
 
-    pub(crate) fn take(&self) -> PendingPacket {
+    pub(crate) fn take(&self) -> CaptureBuffer {
         mem::take(&mut *self.pending.lock().unwrap())
     }
 }

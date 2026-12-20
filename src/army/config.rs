@@ -38,7 +38,6 @@ pub(crate) struct Gear {
 }
 
 #[derive(Deserialize)]
-#[serde(expecting = "struct File")]
 struct ArmyConfigFile {
     players: Option<Vec<String>>,
     room: Option<String>,

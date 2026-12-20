@@ -18,7 +18,7 @@ use crate::{
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase", expecting = "enum Action")]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum WatchdogAction {
     Restart,
     Relogin,

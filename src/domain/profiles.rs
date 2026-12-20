@@ -174,17 +174,14 @@ impl Serialize for Amount {
 impl<'de> Deserialize<'de> for Amount {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         #[derive(Deserialize)]
-        #[serde(
-            untagged,
-            expecting = "data did not match any variant of untagged enum Raw"
-        )]
-        enum RawProfile {
+        #[serde(untagged)]
+        enum Raw {
             Number(f64),
             Text(String),
         }
-        match RawProfile::deserialize(deserializer)? {
-            RawProfile::Number(number) => points(number).map_err(de::Error::custom),
-            RawProfile::Text(text) => Amount::parse(&text).map_err(de::Error::custom),
+        match Raw::deserialize(deserializer)? {
+            Raw::Number(number) => points(number).map_err(de::Error::custom),
+            Raw::Text(text) => Amount::parse(&text).map_err(de::Error::custom),
         }
     }
 }
@@ -380,8 +377,7 @@ pub(crate) struct Issue {
 }
 
 #[derive(Serialize, Deserialize)]
-#[serde(expecting = "struct File")]
-struct ProfilesFile<P> {
+struct File<P> {
     version: u32,
     profiles: BTreeMap<String, P>,
 }
@@ -410,18 +406,8 @@ pub(crate) fn check_name(
 
 impl ProfileLibrary {
     pub(crate) fn parse(bytes: &[u8]) -> Result<(Self, Vec<Issue>), String> {
-        let file: ProfilesFile<serde_json::Value> =
-            serde_json::from_slice(bytes).map_err(|error| {
-                let message = error.to_string();
-                if message.starts_with("invalid length ") {
-                    message.replace(
-                        "expected struct File",
-                        "expected struct File with 2 elements",
-                    )
-                } else {
-                    message
-                }
-            })?;
+        let file: File<serde_json::Value> =
+            serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
         if file.version != VERSION {
             return Err(format!("version {} isn't one Mira reads", file.version));
         }
@@ -443,7 +429,7 @@ impl ProfileLibrary {
     }
 
     pub(crate) fn to_json(&self) -> Vec<u8> {
-        let file = ProfilesFile {
+        let file = File {
             version: VERSION,
             profiles: self
                 .profiles
@@ -585,18 +571,6 @@ mod tests {
                 "{trigger}"
             );
         }
-    }
-
-    #[test]
-    fn malformed_profile_files_report_the_expected_shape() {
-        assert_eq!(
-            ProfileLibrary::parse(b"null").unwrap_err(),
-            "invalid type: null, expected struct File at line 1 column 4"
-        );
-        assert_eq!(
-            ProfileLibrary::parse(b"[1]").unwrap_err(),
-            "invalid length 1, expected struct File with 2 elements at line 1 column 3"
-        );
     }
 
     #[test]
