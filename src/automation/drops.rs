@@ -8,7 +8,10 @@ use tokio::sync::watch;
 
 use super::{Active, quests, unregister_items};
 use crate::{
-    bridge::{BridgeError, Event, Format, Loader, Subscription},
+    bridge::{
+        BridgeError, Event, Format, Loader, Subscription,
+        packets::{Sender, raw},
+    },
     domain::{
         self,
         drops::{self, DropItemPacket, DroppedItem, GetDropPacket},
@@ -191,9 +194,11 @@ fn quest_change(event: &Event) -> bool {
         Event::ExtensionResponse { packet } => {
             packet.matches(Format::Json, "getQuests") || packet.matches(Format::Json, "getQuests2")
         }
-        Event::SmartFoxDebug { line } => line
-            .strip_prefix("[Sending - STR]: %xt%zm%")
-            .is_some_and(|sent| sent.starts_with("getQuests%") || sent.starts_with("getQuests2%")),
+        Event::SmartFoxDebug { .. } => raw(event).is_some_and(|packet| {
+            packet.from == Sender::Client
+                && (packet.text.starts_with("%xt%zm%getQuests%")
+                    || packet.text.starts_with("%xt%zm%getQuests2%"))
+        }),
         _ => false,
     }
 }
@@ -412,7 +417,6 @@ async fn settle(
         return Ok(DropCheck::Done);
     }
     let mut result = DropCheck::Done;
-    let reloads = active(&listener.reloads);
     for item in waiting {
         if state.held.contains(&item.item_id()) {
             continue;
@@ -435,7 +439,6 @@ async fn settle(
                 let (mut changes, mut quest_changes) = (live.clone(), live_quests.clone());
                 tokio::select! {
                     biased;
-                    _ = reloads.next(Subscription::next) => return Ok(DropCheck::RefreshQuests),
                     _ = changes.changed() => return Ok(DropCheck::Done),
                     _ = quest_changes.changed() => return Ok(DropCheck::Done),
                     done = drops::accept(loader, &listener.subscribe, &query) => done?,
@@ -577,15 +580,14 @@ mod tests {
         ])
     }
 
-    fn take(list: &mut List, args: &[Value]) -> Option<Drop> {
+    fn selected(list: &List, args: &[Value]) -> Option<usize> {
         let [Value::Object(selector)] = args else {
             panic!("the drop list needs a selector: {args:?}");
         };
         let Some(Value::Number(id)) = selector.get("itemId") else {
             panic!("drops are handled by id: {selector:?}");
         };
-        let index = list.waiting.iter().position(|drop| drop.id == *id)?;
-        Some(list.waiting.remove(index))
+        list.waiting.iter().position(|drop| drop.id == *id)
     }
 
     struct Game {
@@ -630,9 +632,10 @@ mod tests {
                 "player.getReadiness" => readiness(true, true, !list.loading),
                 "drops.getItems" => Value::List(list.waiting.iter().map(row).collect()),
                 "drops.accept" if list.refuse_pickup => Value::Number(0.0),
-                "drops.accept" => match take(&mut list, args) {
-                    Some(drop) if list.delay_pickup => Value::Number(drop.id),
-                    Some(drop) => {
+                "drops.accept" => match selected(&list, args) {
+                    Some(index) if list.delay_pickup => Value::Number(list.waiting[index].id),
+                    Some(index) => {
+                        let drop = list.waiting.remove(index);
                         list.accepted.push(drop.name);
                         if let Some(name) = list.register_on_accept.take() {
                             register(&script, name);
@@ -648,8 +651,9 @@ mod tests {
                     }
                     None => Value::Number(0.0),
                 },
-                "drops.reject" => match take(&mut list, args) {
-                    Some(drop) => {
+                "drops.reject" => match selected(&list, args) {
+                    Some(index) => {
+                        let drop = list.waiting.remove(index);
                         list.rejected.push(drop.name);
                         Value::Bool(true)
                     }
@@ -839,16 +843,20 @@ mod tests {
                 settle().await;
                 assert_eq!(events.loader.count("drops.accept"), 1);
                 list.borrow_mut().reward = Some(CAPE.name);
-                list.borrow_mut().delay_pickup = false;
                 events.publish(&Event::ExtensionResponse {
                     packet: json!({ "type": "json", "dataObj": { "cmd": "getQuests2" } })
                         .to_string()
                         .into(),
                 });
+                settle().await;
+                assert_eq!(events.loader.count("drops.accept"), 1);
+                list.borrow_mut().waiting.retain(|drop| drop.id != GEM.id);
+                list.borrow_mut().delay_pickup = false;
                 events.reply(&GEM, true);
                 settle().await;
                 assert!(list.borrow().rejected.is_empty());
                 assert_eq!(list.borrow().accepted, ["Cape"]);
+                assert_eq!(events.loader.count("drops.accept"), 2);
             })
             .await;
     }
@@ -861,11 +869,14 @@ mod tests {
                 accept_rewards(&quests);
                 rules.send_modify(|state| state.config.reject_others = true);
                 settle().await;
-                for (cmd, reward) in [("getQuests", GEM), ("getQuests2", CAPE)] {
+                for (prefix, cmd, reward) in [
+                    ("[Sending - STR]", "getQuests", GEM),
+                    ("[Sending]", "getQuests2", CAPE),
+                ] {
                     list.borrow_mut().quest_loaded = false;
                     list.borrow_mut().refuse_load = true;
                     events.publish(&Event::SmartFoxDebug {
-                        line: format!("[Sending - STR]: %xt%zm%{cmd}%1%7%, (len: 25)"),
+                        line: format!("{prefix}: %xt%zm%{cmd}%1%7%, (len: 25)"),
                     });
                     list.borrow_mut().waiting.push(reward);
                     drop_item(&events, &reward);
@@ -896,7 +907,7 @@ mod tests {
                 register(&rules, "Gem");
                 settle().await;
                 assert_eq!(events.loader.count("drops.accept"), 1);
-                assert!(list.borrow().waiting.is_empty());
+                list.borrow_mut().waiting.clear();
                 register(&rules, "Cape");
                 settle().await;
                 assert_eq!(events.loader.count("drops.getItems"), 2);

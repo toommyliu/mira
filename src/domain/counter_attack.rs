@@ -347,9 +347,6 @@ impl CounterAttacks {
         let packet = state.processed;
         match signal {
             Signal::Begin { mon_map_id, lasts } => {
-                if packet < state.first_warning {
-                    return None;
-                }
                 let now = Instant::now();
                 state.end_where(packet, |hold| {
                     hold.mon_map_id == mon_map_id && hold.until <= now
@@ -361,7 +358,10 @@ impl CounterAttacks {
                     .find(|hold| hold.mon_map_id == mon_map_id)
                 {
                     hold.until = hold.until.max(until).min(hold.since + LONGEST);
-                } else if state.recording() {
+                } else {
+                    if packet < state.first_warning || !state.recording() {
+                        return None;
+                    }
                     let events = state.subscribe();
                     state.countering.push(Hold {
                         _events: events,
