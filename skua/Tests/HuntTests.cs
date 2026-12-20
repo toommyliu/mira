@@ -55,6 +55,7 @@ public class HuntTests
                 _ when (string?)call["function"] == "skua.hasItem" => (bool)call["args"]![2]! ? HasTempItem : HasItem,
                 "player.state" => "combat",
                 "skua.hasTarget:" => Targeted(),
+                "skua.wait" => true,
                 "combat.attack" => Attack(),
                 _ when key.StartsWith("skua.jumpCorrectRoom:") => Cell = (string)call["args"]![0]!,
                 _ => null,
@@ -79,8 +80,8 @@ public class HuntTests
     }
 
     [Theory]
-    [InlineData(11, 11, 7)]
-    [InlineData(7, 12, 6)]
+    [InlineData(11, 11, 6)]
+    [InlineData(7, 12, 5)]
     public void A_map_id_uses_native_hunt_and_a_species_id_chooses_its_weakest_spawn(int id, int spawn, int calls)
     {
         var room = new Room();
@@ -159,7 +160,7 @@ public class HuntTests
 
         Assert.Equal(11, (int)Assert.Single(room.Attacks)["query"]!["monMapId"]!);
         Assert.Single(room.Game.Calls, c => (string?)c["function"] == "skua.availableMonsters");
-        Assert.Equal(6, room.Game.Calls.Count);
+        Assert.Equal(5, room.Game.Calls.Count);
     }
 
     [Fact]
@@ -190,7 +191,7 @@ public class HuntTests
 
         Assert.Equal("Den", room.Cell);
         Assert.Equal(15, (int)Assert.Single(room.Attacks)["query"]!["monMapId"]!);
-        Assert.Equal(9, room.Game.Calls.Count);
+        Assert.Equal(8, room.Game.Calls.Count);
     }
 
     [Theory]
@@ -213,7 +214,7 @@ public class HuntTests
         room.Bot.Hunt.WithPriority("*", HuntPriorities.HighHP);
 
         Assert.Equal([15, 11], room.Attacks.Select(a => (int)a["query"]!["monMapId"]!));
-        Assert.Equal(7, room.Game.Calls.Count);
+        Assert.Equal(6, room.Game.Calls.Count);
     }
 
     [Fact]
@@ -486,16 +487,14 @@ public class HuntTests
     }
 
     [Fact]
-    public void The_player_attack_waits_for_target_loss_and_untargets_self_between_checks()
+    public void The_player_attack_waits_for_target_loss_in_one_call()
     {
-        var checks = 0;
-        var room = new Room { Targeted = () => ++checks == 1 };
+        var room = new Room();
         room.Bot.Kill.Player("Hero");
 
-        Assert.Equal(2, checks);
-        Assert.Equal("Hero", (string?)room.Game.Calls.First()["args"]![0]);
-        Assert.Single(room.Game.Calls, call => (string?)call["function"] == "skua.untargetSelf");
-        Assert.Equal(6, room.Game.Calls.Count);
+        Assert.Collection(room.Game.Calls,
+            attack => Assert.Equal("Hero", (string?)attack["args"]![0]),
+            wait => Assert.Equal("monsterDeath", (string?)wait["condition"]!["kind"]));
     }
 
     [Fact]
@@ -553,7 +552,7 @@ public class HuntTests
         else
             room.Bot.Hunt.WithPriority("Bat", HuntPriorities.HighHP);
 
-        Assert.Equal(9, room.Game.Calls.Count);
+        Assert.Equal(8, room.Game.Calls.Count);
         Assert.Single(room.Game.Calls, call => (string?)call["function"] == "skua.getMonsters");
         Assert.Single(room.Game.Calls, call => (string?)call["function"] == "skua.jumpCorrectRoom");
         Assert.Equal(14, (int)Assert.Single(room.Attacks)["query"]!["monMapId"]!);
@@ -573,7 +572,7 @@ public class HuntTests
 
         Assert.Single(room.Attacks);
         Assert.Equal("Den", room.Cell);
-        Assert.Equal(6, room.Game.Calls.Count);
+        Assert.Equal(5, room.Game.Calls.Count);
     }
 
     [Fact]
@@ -600,7 +599,7 @@ public class HuntTests
         room.Bot.Hunt.WithPriority(7, HuntPriorities.HighHP);
 
         Assert.Equal(expected, (int)Assert.Single(room.Attacks)["query"]!["monMapId"]!);
-        Assert.Equal(6, room.Game.Calls.Count);
+        Assert.Equal(5, room.Game.Calls.Count);
     }
 
     [Fact]
@@ -618,7 +617,7 @@ public class HuntTests
         room.Bot.Hunt.WithPriority("*", HuntPriorities.Close | HuntPriorities.HighHP);
 
         Assert.Equal(12, (int)Assert.Single(room.Attacks)["query"]!["monMapId"]!);
-        Assert.Equal(6, room.Game.Calls.Count);
+        Assert.Equal(5, room.Game.Calls.Count);
     }
 
     [Fact]

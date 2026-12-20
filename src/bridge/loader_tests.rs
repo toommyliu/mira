@@ -148,6 +148,7 @@ fn loader_callbacks() {
     });
     with_game(&root, loader, |game, _| {
         game.check_sparse_monsters();
+        game.check_skua_reads();
         game.check_sparse_drops();
         game.check_farm_goals();
     });
@@ -981,6 +982,128 @@ impl Callbacks<'_> {
             json!([{"nam":"Weak","val":4}])
         );
         assert_eq!(self.get("world.monsters"), before);
+    }
+
+    fn check_skua_reads(&self) {
+        self.set("world.monsters.0.objData.strFrame", json!("eNTER"));
+        self.set(
+            "world.monsters.1",
+            json!({"objData":{"strFrame":" Enter ","strMonName":"Bat"}}),
+        );
+        self.set(
+            "world.monsters.2",
+            json!({"objData":{"strFrame":"Enter","strMonName":"Wolf"},"dataLeaf":{"intHP":0}}),
+        );
+        let monsters = self.json_text("skua.currentMonsters", json!([]));
+        assert_eq!(monsters.as_array().unwrap().len(), 2);
+        assert_eq!(monsters[0]["strMonName"], "Rat");
+        assert_eq!(monsters[1]["intHP"], 0);
+
+        self.set(
+            "world.questTree.43",
+            json!({"QuestID":43,"status":"c","sName":"Bounty"}),
+        );
+        self.set("world.questTree.44", json!({"QuestID":44,"status":0}));
+        assert_eq!(
+            self.json_text("skua.activeQuests", json!([]))
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            self.json_text("skua.completedQuests", json!([])),
+            json!([{"QuestID":43,"status":"c","sName":"Bounty"}])
+        );
+
+        self.set("world.myAvatar.objData.iBagSlots", json!(1));
+        self.set("world.myAvatar.iBankCount", json!(3));
+        self.set("world.myAvatar.houseitems", json!([{}, {}]));
+        for (kind, free) in [
+            ("bag", -1.0),
+            ("misc", 4.0),
+            ("bank", -3.0),
+            ("house", -2.0),
+        ] {
+            assert_eq!(self.call("skua.freeSlots", json!([kind])), free);
+        }
+        self.set("world.myAvatar.objData.iHouseSlots", json!(7));
+        self.set("world.myAvatar.houseitems", Json::Null);
+        assert_eq!(self.call("skua.freeSlots", json!(["house"])), 7.0);
+        self.set(
+            "ui.mcInterface",
+            json!({"areaList":{"title":{"t1":{"text":"Map Town-2"}}}}),
+        );
+        assert_eq!(self.call("skua.mapLoaded", json!([])), true);
+        assert_eq!(self.call("skua.mapTitle", json!([])), "Map Town-2");
+        self.set("world.mapLoadInProgress", json!(true));
+        assert_eq!(self.call("skua.mapLoaded", json!([])), false);
+        assert_eq!(self.call("skua.mapTitle", json!([])), Json::Null);
+
+        assert_eq!(
+            self.json_text("skua.selfAuras", json!([])),
+            self.json_text("skua.GetPlayerAura", json!(["Hero"]))
+        );
+        assert_eq!(
+            self.call("skua.getAuraStacks", json!(["Self", "ward"])),
+            3.0
+        );
+        self.set(
+            "world.uoTree.hero.auras",
+            json!([{"nam":"A,B"},{"nam":"Gone","e":1}]),
+        );
+        assert_eq!(
+            self.call("skua.hasActiveAura", json!(["Self", ["a", "b", "Gone"]])),
+            false
+        );
+        assert_eq!(
+            self.call("skua.hasActiveAura", json!(["Self", ["other", "a,b"]])),
+            true
+        );
+        assert_eq!(
+            self.json_text("skua.targetAuras", json!([])),
+            json!([{"nam":"Weak","val":4}])
+        );
+        assert_eq!(
+            self.call("skua.hasActiveAura", json!(["Target", ["weak"]])),
+            true
+        );
+        self.set("world.myAvatar.dataLeaf.intState", json!(2));
+        assert_eq!(self.call("skua.questReady", json!([42, true])), false);
+        assert_eq!(self.call("skua.questReady", json!([43, true])), true);
+        assert_eq!(self.call("skua.questReady", json!([43, false])), false);
+        self.set("cDropsUI.itemCount", json!({"1":1}));
+        self.set("cDropsUI.invTree.0.dID", json!(1));
+        for query in [json!(1), json!("Gem"), json!("*")] {
+            assert_eq!(self.call("skua.dropReady", json!([query, true])), true);
+            assert_eq!(self.call("skua.dropReady", json!([query, false])), false);
+        }
+        assert_eq!(self.call("skua.dropReady", json!([null, false])), true);
+        assert_eq!(self.call("skua.monsterDeath", json!([])), false);
+        self.set("world.myAvatar.target.dataLeaf.intHP", json!(0));
+        assert_eq!(self.call("skua.monsterDeath", json!([])), true);
+        self.history();
+        let check_empty_target = || {
+            assert_eq!(self.call("skua.targetAuras", json!([])), "[]");
+            assert_eq!(
+                self.call("skua.hasActiveAura", json!(["Target", ["A,B", "Weak"]])),
+                false
+            );
+            assert_eq!(
+                self.call("skua.getAuraStacks", json!(["Target", "Weak"])),
+                0.0
+            );
+            assert_eq!(self.history(), json!([]));
+        };
+        check_empty_target();
+        self.set("world.myAvatar.target", Json::Null);
+        check_empty_target();
+
+        self.call("flash.callGameFunction0", json!(["startSelfAttack"]));
+        assert_eq!(self.call("skua.monsterDeath", json!([])), true);
+        assert_eq!(self.get("world.autoAttack"), false);
+        assert_eq!(self.get("world.myAvatar.target"), Json::Null);
+        self.history();
     }
 
     fn check_hasted_skill(&self) {

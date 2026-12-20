@@ -15,9 +15,11 @@ package mira.game {
 
     private static function subjectLeaf(subject:String):Object {
       if (subject == "Self") {
-        return player(Main.Game.sfc.myUserName);
+        var sfc:Object = Main.Game.sfc;
+        return sfc && sfc.myUserName ? player(sfc.myUserName) : null;
       }
-      var target:Object = Main.Game.world.myAvatar.target;
+      var world:Object = Main.Game.world;
+      var target:Object = world && world.myAvatar ? world.myAvatar.target : null;
       return target ? target.dataLeaf : null;
     }
 
@@ -36,6 +38,66 @@ package mira.game {
 
     private static function auraValue(aura:Object):* {
       return aura.val == null || isNaN(Number(aura.val)) ? 1 : aura.val;
+    }
+
+    private static function targetLeaf():Object {
+      var target:Object = Skua.currentTarget(false);
+      if (!target || !target.objData) {
+        return null;
+      }
+      var world:Object = Main.Game.world;
+      var id:Number = Number(target.objData.MonMapID);
+      return id > 0 && id == int(id) && world.monTree ? world.monTree[id] : null;
+    }
+
+    private static function auraList(leaf:Object):String {
+      return leaf ? JSON.stringify(rebuildAuraArray(leaf.auras)) : "[]";
+    }
+
+    [BridgeExport]
+    public static function selfAuras():String {
+      return auraList(subjectLeaf("Self"));
+    }
+
+    [BridgeExport]
+    public static function targetAuras():String {
+      return auraList(targetLeaf());
+    }
+
+    [BridgeExport]
+    public static function hasActiveAura(subject:String, names:Array):Boolean {
+      var leaf:Object = subject == "Self" ? subjectLeaf(subject) : targetLeaf();
+      if (!leaf || !names) {
+        return false;
+      }
+      for (var i:int = 0; i < names.length; i++) {
+        if (names[i] != null) {
+          names[i] = names[i].toLowerCase();
+        }
+      }
+      for each (var aura:Object in leaf.auras as Array) {
+        if (active(aura) && names.indexOf(aura.nam.toLowerCase()) >= 0) {
+          return true;
+        }
+      }
+      return false;
+    }
+
+    [BridgeExport]
+    public static function getAuraStacks(subject:String, auraName:String):int {
+      var leaf:Object = subjectLeaf(subject);
+      if (!leaf || !leaf.hudAuras || auraName == null) {
+        return 0;
+      }
+      var wanted:String = auraName.toLowerCase();
+      var first:Object = null;
+      for (var name:String in leaf.hudAuras) {
+        var hud:Object = leaf.hudAuras[name];
+        if (hud && name.toLowerCase() == wanted && (!first || int(hud.seq) < int(first.seq))) {
+          first = hud;
+        }
+      }
+      return first ? int(first.n) : 0;
     }
 
     [BridgeExport]
@@ -107,8 +169,7 @@ package mira.game {
 
     [BridgeExport]
     public static function GetPlayerAura(playerName:String):String {
-      var leaf:Object = player(playerName);
-      return leaf ? JSON.stringify(rebuildAuraArray(leaf.auras)) : "[]";
+      return auraList(player(playerName));
     }
 
     [BridgeExport]

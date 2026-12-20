@@ -32,6 +32,7 @@ package mira {
 			ExternalInterface.addCallback("setCellCodeUnit", function(code:int):void {
 				Game.world.monsters[0].dataLeaf.strFrame = String.fromCharCode(code);
 			});
+			ExternalInterface.addCallback("world.findMonster", World.findMonster);
 			ExternalInterface.addCallback("world.getMonsters", World.getMonsters);
 			ExternalInterface.addCallback("world.isActionAvailable", World.isActionAvailable);
 			ExternalInterface.addCallback("player.getPosition", Player.getPosition);

@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
+using Mira.Skua.Protocol;
 using Newtonsoft.Json.Linq;
 using Skua.Core.Models;
 
@@ -402,6 +403,7 @@ public class WaitTests
     [Theory]
     [InlineData("player.member", 1)]
     [InlineData("player.waitForCombatExit", 1)]
+    [InlineData("skua.wait", 1)]
     [InlineData("dropRegistry.unregister", 2)]
     [InlineData("questRegistry.unregister", 3)]
     [InlineData("combat.hunt", 2)]
@@ -429,6 +431,7 @@ public class WaitTests
         {
             "player.member" => () => _ = bot.Player.IsMember,
             "player.waitForCombatExit" => () => bot.Wait.ForCombatExit(-1),
+            "skua.wait" => () => bot.Wait.ForMonsterDeath(),
             "dropRegistry.unregister" => () => { bot.Drops.Add(1); bot.Drops.Clear(); },
             "questRegistry.unregister" => () => { bot.Quests.RegisterQuests(1); bot.Quests.UnregisterAllQuests(); },
             "combat.hunt" => () => bot.Hunt.Monster(1),
@@ -611,11 +614,9 @@ public class WaitTests
         var game = new Offline(new Dictionary<string, JsonNode?>
         {
             ["player.state"] = "idle",
-            ["quests.inProgress"] = true,
             ["flash.getGameObject:world.questTree.12"] = """{"QuestID":12}""",
             ["flash.getGameObject:world.questTree.13"] = """{"QuestID":12}""",
             ["flash.getGameObject:world.questTree"] = """{"12":{"QuestID":12}}""",
-            ["skua.hasTarget:"] = true,
             ["skua.availableMonsters:"] = """[{"MonMapID":8,"MonID":9,"strMonName":"Wisp"}]""",
             ["combat.canUseSkill"] = true,
             ["flash.getGameObject:world.myAvatar.pMC.x"] = 10,
@@ -623,8 +624,6 @@ public class WaitTests
         });
         var wait = game.Bot().Wait;
         wait.WAIT_SLEEP = 1;
-        Assert.True(wait.ForQuestAccept(12, 1));
-        Assert.False(wait.ForQuestComplete(12, 1));
         Assert.True(wait.ForQuestLoad(12, timeout: 1));
         Assert.False(wait.ForQuestLoad(13, timeout: 1));
         Assert.True(wait.ForQuestLoad(10, 12, 1));
@@ -632,39 +631,64 @@ public class WaitTests
         Assert.True(wait.ForMonsterSpawn(" wisp ", 1));
         Assert.True(wait.ForMonsterSpawn(8, 1));
         Assert.True(wait.ForMonsterSpawn(9, 1));
-        Assert.False(wait.ForMonsterDeath(2));
-        Assert.Equal(2, game.Calls.Count(call => call["function"]?.ToString() == "skua.untargetSelf"));
         Assert.True(wait.ForSkillCooldown(2, 1));
         Assert.False(wait.ForPlayerPosition(10, 21, 1));
         Assert.True(wait.ForPlayerPosition(10, 20, 1));
     }
 
     [Fact]
-    public void Drops_match_by_id_or_case_insensitive_name_and_pickup_waits_for_removal()
+    public void Packet_waits_send_one_request_with_the_original_timeout_and_condition()
     {
-        var ore = true;
-        var game = new Offline((key, request) => key switch
+        var game = new Offline((key, _) => key == "skua.wait" ? false : throw new InvalidOperationException(key));
+        var wait = game.Bot().Wait;
+        wait.WAIT_SLEEP = 103;
+        void Check(bool result, long? duration, string expected)
         {
-            "player.state" => "idle",
-            "drops.contains" when request["query"] is JsonObject query => ore && query["itemId"]!.GetValue<int>() == 8,
-            "drops.contains" when request["query"]?.ToString() is null or "ORE" or "ore" => ore,
-            _ => throw new InvalidOperationException(key),
+            Assert.False(result);
+            Assert.True(game.Calls.TryDequeue(out var call));
+            Assert.Equal(duration, call["timeoutMs"]?.GetValue<long>());
+            Assert.True(JsonNode.DeepEquals(JsonNode.Parse(expected), call["condition"]));
+            Assert.Empty(game.Calls);
+        }
+
+        Check(wait.ForMonsterDeath(), null, """{"kind":"monsterDeath"}""");
+        Check(wait.ForQuestAccept(12), 714, """{"kind":"quest","questId":12,"inProgress":true}""");
+        Check(wait.ForDrop("ORE", 1), 103, """{"kind":"drop","query":"ORE","present":true}""");
+        Check(wait.ForPickup(8, 0), null, """{"kind":"drop","query":{"itemId":8},"present":false}""");
+        wait.OverrideTimeout = true;
+        Check(wait.ForMonsterDeath(2), 40, """{"kind":"monsterDeath"}""");
+        Check(wait.ForQuestComplete(5, 1), 714, """{"kind":"quest","questId":5,"inProgress":false}""");
+        Check(wait.ForDrop(7, 1), 1030, """{"kind":"drop","query":{"itemId":7},"present":true}""");
+        Check(wait.ForPickup("*", 1), 1030, """{"kind":"drop","query":"*","present":false}""");
+        wait.WAIT_SLEEP = -100;
+        Check(wait.ForMonsterDeath(2), 0, """{"kind":"monsterDeath"}""");
+        Check(wait.ForMonsterDeath(-1), null, """{"kind":"monsterDeath"}""");
+    }
+
+    [Theory]
+    [InlineData(100)]
+    [InlineData(1)]
+    public void A_loader_reload_ends_the_wait(int sleep)
+    {
+        var game = new Offline((_, _) => throw new MiraException("The loader is not ready."));
+        var wait = game.Bot().Wait;
+        wait.WAIT_SLEEP = sleep;
+        Assert.True(wait.ForMonsterDeath(2));
+        Assert.Single(game.Calls);
+    }
+
+    [Fact]
+    public void Zero_delay_preserves_the_final_check()
+    {
+        var checks = 0;
+        var game = new Offline((_, request) =>
+        {
+            Assert.Equal(0, request["timeoutMs"]!.GetValue<long>());
+            return ++checks == 3;
         });
         var wait = game.Bot().Wait;
         wait.WAIT_SLEEP = 1;
-        Assert.True(wait.ForDrop("ORE", 1));
-        Assert.Equal(2, game.Calls.Count);
-        Assert.False(wait.ForDrop(" Ore ", 1));
-        Assert.Equal(4, game.Calls.Count);
-        Assert.True(wait.ForDrop(8, 1));
-        Assert.False(wait.ForPickup("ore", 1));
-        Assert.True(wait.ForPickup(9, 1));
-        Assert.True(wait.ForDrop("*", 1));
-        Assert.False(wait.ForDrop(" * ", 1));
-        Assert.True(wait.ForPickup(" Ore ", 1));
-        ore = false;
-        Assert.True(wait.ForPickup("*", 1));
-        Assert.True(wait.ForPickup("ORE", 1));
-        Assert.True(wait.ForPickup(8, 1));
+        Assert.True(wait.ForMonsterDeath(2));
+        Assert.Equal(3, game.Calls.Count);
     }
 }

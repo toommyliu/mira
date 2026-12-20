@@ -9,13 +9,17 @@
   "mapLoaded": { "request": { "domain": "skua", "op": "mapLoaded" }, "ok": true },
   "fullName": { "request": { "domain": "skua", "op": "mapTitle" }, "ok": "Map Town-2" },
   "isConnected": { "request": { "domain": "skua", "op": "isConnected" }, "ok": true },
+  "wait": {
+    "request": { "domain": "skua", "op": "wait", "condition": { "kind": "quest", "questId": 42, "inProgress": true }, "timeoutMs": 700 },
+    "ok": true
+  },
   "currentMonsters": {
     "request": { "domain": "skua", "op": "currentMonsters" },
-    "ok": { "cell": "Den", "monsters": "[{\"strFrame\":\"den\",\"MonMapID\":4}]" }
+    "ok": "[{\"strFrame\":\"den\",\"MonMapID\":4}]"
   },
   "self": { "request": { "domain": "skua", "op": "selfAuras" }, "ok": { "auras": "[{\"nam\":\"Haste\"}]" } },
   "target": {
     "request": { "domain": "skua", "op": "targetAuras" },
-    "ok": { "target": "{\"monmapid\":\"4\",\"MonID\":3}", "id": 4, "auras": "[{\"nam\":\"Slow\"}]" }
+    "ok": "[{\"nam\":\"Slow\"}]"
   }
 }

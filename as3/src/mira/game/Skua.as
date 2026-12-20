@@ -10,6 +10,38 @@ package mira.game {
     }
 
     [BridgeExport]
+    public static function mapLoaded():Boolean {
+      var game:Object = Main.Game;
+      return (!game.world || game.world.mapLoadInProgress !== true) && Main.isNull("mcConnDetail.stage");
+    }
+
+    [BridgeExport]
+    public static function mapTitle():String {
+      return mapLoaded() ? Main.resolvePath(Main.Game, ["ui", "mcInterface", "areaList", "title", "t1", "text"], true) as String : null;
+    }
+
+    private static function quests(completed:Boolean):String {
+      var rows:Array = [];
+      var world:Object = Main.Game.world;
+      for each (var quest:Object in world ? world.questTree : null) {
+        if (quest && (completed ? quest.status === "c" : quest.status != null)) {
+          rows.push(quest);
+        }
+      }
+      return JSON.stringify(rows);
+    }
+
+    [BridgeExport]
+    public static function activeQuests():String {
+      return quests(false);
+    }
+
+    [BridgeExport]
+    public static function completedQuests():String {
+      return quests(true);
+    }
+
+    [BridgeExport]
     public static function isKicked():String {
       var login:Object = Main.Game.mcLogin;
       return String(login != null && login.warning.visible);
@@ -168,14 +200,29 @@ package mira.game {
       return JSON.stringify(rows);
     }
 
-    private static function currentTarget():Object {
+    [BridgeExport]
+    public static function currentMonsters():String {
+      var world:Object = Main.Game.world;
+      var cell:String = (Player.getCell() || "").toLowerCase();
+      var rows:Array = [];
+      for each (var monster:Object in world ? world.monsters : null) {
+        if (hasMonsterData(monster) && monster.objData.strFrame != null && String(monster.objData.strFrame).toLowerCase() == cell) {
+          rows.push(monsterData(monster));
+        }
+      }
+      return JSON.stringify(rows);
+    }
+
+    internal static function currentTarget(cancelInvalid:Boolean = true):Object {
       var world:Object = Main.Game.world;
       if (!world || !world.myAvatar) {
         return null;
       }
       var target:Object = world.myAvatar.target;
       if (!target || (target.dataLeaf && target.dataLeaf.intHP <= 0)) {
-        world.cancelTarget();
+        if (cancelInvalid) {
+          world.cancelTarget();
+        }
         return null;
       }
       return target;
@@ -191,6 +238,41 @@ package mira.game {
     public static function hasTarget():Boolean {
       var target:Object = currentTarget();
       return target && target.dataLeaf && target.dataLeaf.intHP > 0 && target.dataLeaf.intState > 0;
+    }
+
+    private static function playing():Boolean {
+      var state:* = Player.getAvatarState();
+      return state == 1 || state == 2;
+    }
+
+    [BridgeExport]
+    public static function questReady(questId:int, inProgress:Boolean):Boolean {
+      return !playing() || Quests.isInProgress(questId) == inProgress;
+    }
+
+    [BridgeExport]
+    public static function dropReady(query:Object, present:Boolean):Boolean {
+      if (!playing()) {
+        return true;
+      }
+      if (query == null) {
+        return !present;
+      }
+      var selector:Object = query === "*" ? null : (query is String ? {name: query} : {itemId: query});
+      return DropList.contains(selector, 1) == present;
+    }
+
+    [BridgeExport]
+    public static function monsterDeath():Boolean {
+      if (!playing() || !hasTarget()) {
+        return true;
+      }
+      var me:Object = Main.Game.world.myAvatar;
+      if (me.target === me) {
+        Combat.cancelTarget();
+        return !me.target;
+      }
+      return false;
     }
 
     [BridgeExport]

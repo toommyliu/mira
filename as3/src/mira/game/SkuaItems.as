@@ -32,6 +32,19 @@ package mira.game {
     }
 
     [BridgeExport]
+    public static function freeSlots(kind:String):int {
+      switch (kind) {
+        case "bag": return Inventory.slots() - inventoryBagUsedSlots();
+        case "misc": return inventoryMiscSlots() - inventoryMiscUsedSlots();
+        case "bank": return Bank.getSlots() - Bank.getUsedSlots();
+        case "house":
+          var me:Object = Player.avatar();
+          return House.getSlots() - (me && me.houseitems ? House.getUsedSlots() : 0);
+      }
+      return 0;
+    }
+
+    [BridgeExport]
     public static function isFavoriteItem(itemID:int):String {
       return String(Main.getInstance().getGameDomain().hasDefinition("liteAssets.draw.FavStore") && Shops.favorite(itemID));
     }

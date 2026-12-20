@@ -89,7 +89,7 @@ mod tests {
         let loader = FakeLoader::new(|callback, _| match callback {
             "auth.isLoggedIn" => Ok(Value::Bool(false)),
             "world.getAreaId" => Ok(Value::Number(0.0)),
-            "world.getAreaName" | "player.getCell" => Ok(Value::Null),
+            "world.getAreaName" | "player.getCell" | "world.findMonster" => Ok(Value::Null),
             "world.getMonsters" | "world.getAvailableMonstersHere" => Ok(Value::List(vec![])),
             "player.getReadiness" => Ok(readiness(false, false, false)),
             other => panic!("{other} was called while out of game"),

@@ -257,6 +257,48 @@ public class World
     }
 
     [BridgeExport]
+    public static function findMonster(selector:Object, here:Boolean):Object
+    {
+      if (!Player.hasAvatar() || !Main.Game.world.monsters || !selector)
+      {
+        return null;
+      }
+      var world:Object = Main.Game.world;
+      var cell:String = String(world.strFrame || "").toLowerCase();
+      var name:String = getStringSelector(selector, "name");
+      var wanted:Number = getNumberSelector(selector, "monsterMapId");
+      var first:Object = null;
+      for each (var mon:Object in world.monsters)
+      {
+        if (!mon || !mon.objData || !mon.dataLeaf)
+        {
+          continue;
+        }
+        var id:Number = Number(mon.dataLeaf.MonMapID);
+        if (!(id > 0) || id != int(id) || (name == null && id != wanted))
+        {
+          continue;
+        }
+        var local:Boolean = String(mon.dataLeaf.strFrame || "").toLowerCase() == cell;
+        if (!local && (here || first))
+        {
+          continue;
+        }
+        if (name != null && name != "*" &&
+            String(mon.objData.strMonName || "").replace(/^\s+|\s+$/g, "").toLowerCase() != name)
+        {
+          continue;
+        }
+        if (local)
+        {
+          return monsterRow(mon);
+        }
+        first = mon;
+      }
+      return first ? monsterRow(first) : null;
+    }
+
+    [BridgeExport]
     public static function getMonsters(cell:String = null):Array
     {
       var game:Object = Main.Game;

@@ -158,6 +158,18 @@ package {
       world.lockdownPotsTS = new Date().time;
     }
 
+    public function startSelfAttack():void {
+      world.myAvatar.target = world.myAvatar;
+      world.autoAttack = true;
+      world.cancelTarget = function():void {
+        if (world.autoAttack) {
+          world.autoAttack = false;
+          return;
+        }
+        world.myAvatar.target = null;
+      };
+    }
+
     public function startCooldown(elapsed:int = 0):void {
       var skill:Object = world.actions.active[1];
       skill.cd = 30000;

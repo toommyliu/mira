@@ -335,9 +335,9 @@ mod tests {
                 "player.getCell" => LoaderValue::String("r1".into()),
                 "player.isAlive" => LoaderValue::Bool(true),
                 "player.getUserId" => LoaderValue::Number(1.0),
-                "world.getMonsters" => row(json!([
-                    { "monMapId": 7, "name": "Boss", "cell": "r1", "hp": 100, "state": 1 },
-                ])),
+                "world.findMonster" => row(json!({
+                    "monMapId": 7, "name": "Boss", "cell": "r1", "hp": 100, "state": 1
+                })),
                 "combat.getConsumableSkillItem" => row(json!({ "itemId": 12917, "ready": true })),
                 "combat.getSkillCooldownRemaining" => LoaderValue::Number(0.0),
                 _ => LoaderValue::Null,
@@ -400,8 +400,8 @@ mod tests {
         };
         tokio::join!(join(0, true), join(1, false));
         let [(_, _, first), (_, _, second)] = &players;
-        assert_eq!(first.total_calls(), 3);
-        assert_eq!(second.total_calls(), 3);
+        assert_eq!(first.total_calls(), 2);
+        assert_eq!(second.total_calls(), 2);
 
         let turn = |player, answered| serve(player, Request::TauntTurn { answered });
         let offer = turn(0, None).now_or_never().unwrap().unwrap();
@@ -412,8 +412,8 @@ mod tests {
         assert!(turn(1, None).now_or_never().is_none());
         assert_eq!(first.count("combat.castConsumableOnMonster"), 0);
         assert_eq!(second.count("combat.castConsumableOnMonster"), 1);
-        assert_eq!(first.total_calls(), 3 + 3);
-        assert_eq!(second.total_calls(), 3 + 3 + 3);
+        assert_eq!(first.total_calls(), 2 + 3);
+        assert_eq!(second.total_calls(), 2 + 3 + 3);
         let _ = std::fs::remove_dir_all(folder);
     }
 
