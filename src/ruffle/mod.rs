@@ -2,8 +2,9 @@ mod backends;
 pub(crate) mod context_menu;
 mod executor;
 pub(crate) mod extras;
-mod net;
+pub(crate) mod net;
 mod pacing;
+pub(crate) mod shared_objects;
 pub(crate) mod stats;
 mod surface;
 pub(crate) mod view;
@@ -210,7 +211,7 @@ impl Drop for PlayerCalls<'_> {
 
 pub(crate) struct PlayerLaunch {
     pub(crate) preferences: crate::settings::Player,
-    pub(crate) storage: crate::shared_objects::PlayerStorage,
+    pub(crate) storage: shared_objects::PlayerStorage,
     pub(crate) device: reqwest::header::HeaderValue,
     pub(crate) exited: tokio::sync::oneshot::Sender<anyhow::Result<Shutdown>>,
     pub(crate) outputs: async_channel::Sender<Output>,
@@ -228,7 +229,7 @@ pub(crate) struct Runtime {
     inbox: Inbox,
     pub(crate) exit: PlayerExit,
     running: Option<tokio::sync::watch::Sender<()>>,
-    writes: crate::shared_objects::SaveOrder,
+    writes: shared_objects::SaveOrder,
     viewport: Option<Viewport>,
 }
 

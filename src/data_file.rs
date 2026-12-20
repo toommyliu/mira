@@ -115,62 +115,6 @@ fn backup_at(path: &Path, operation: Backup, now: SystemTime) -> io::Result<Path
     }
 }
 
-#[test]
-fn recovery_moves_an_unexpected_directory_with_its_contents() {
-    let folder = crate::test_support::scratch("backup-directory");
-    let path = folder.join("script-inputs.json");
-    fs::create_dir(&path).unwrap();
-    fs::write(path.join("keep"), "original").unwrap();
-    let backup = move_aside(&path).unwrap();
-    assert!(!path.exists());
-    assert_eq!(fs::read(backup.join("keep")).unwrap(), b"original");
-    fs::remove_dir_all(folder).unwrap();
-}
-
-#[test]
-fn failed_backups_remove_only_their_reservation() {
-    let folder = crate::test_support::scratch("backup-failure");
-    let path = folder.join("missing.json");
-    let existing = folder.join("missing-0.json.bad");
-    fs::write(&existing, "previous").unwrap();
-
-    for operation in [Backup::Copy, Backup::Move] {
-        let error = backup_at(&path, operation, UNIX_EPOCH).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::NotFound);
-        assert_eq!(fs::read(&existing).unwrap(), b"previous");
-        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
-    }
-    fs::remove_dir_all(folder).unwrap();
-}
-
-#[test]
-fn same_second_backups_preserve_earlier_versions_and_dangling_links() {
-    let folder = crate::test_support::scratch("backup-versions");
-    let path = folder.join("schedules.json");
-    let link = folder.join("schedules-0.json.bad");
-    let target = folder.join("missing");
-    std::os::unix::fs::symlink(&target, &link).unwrap();
-
-    write_secret(&path, b"first").unwrap();
-    let first = backup_at(&path, Backup::Copy, UNIX_EPOCH).unwrap();
-    fs::write(&path, "second").unwrap();
-    let second = backup_at(&path, Backup::Copy, UNIX_EPOCH).unwrap();
-    assert_eq!(fs::read(&path).unwrap(), b"second");
-    fs::write(&path, "third").unwrap();
-    let third = backup_at(&path, Backup::Move, UNIX_EPOCH).unwrap();
-
-    assert!(!path.exists());
-    assert_eq!(fs::read_link(link).unwrap(), target);
-    assert!(!target.exists());
-    for backup in [&first, &second, &third] {
-        assert_eq!(fs::metadata(backup).unwrap().mode() & 0o777, 0o600);
-    }
-    assert_eq!(fs::read(first).unwrap(), b"first");
-    assert_eq!(fs::read(second).unwrap(), b"second");
-    assert_eq!(fs::read(third).unwrap(), b"third");
-    fs::remove_dir_all(folder).unwrap();
-}
-
 pub(crate) fn write_json(path: &Path, value: &impl Serialize) -> io::Result<()> {
     let mut bytes = serde_json::to_vec_pretty(value).map_err(io::Error::other)?;
     bytes.push(b'\n');
@@ -296,6 +240,62 @@ pub(crate) fn block_replacement(path: impl AsRef<Path>) -> impl Drop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_moves_an_unexpected_directory_with_its_contents() {
+        let folder = crate::test_support::scratch("backup-directory");
+        let path = folder.join("script-inputs.json");
+        fs::create_dir(&path).unwrap();
+        fs::write(path.join("keep"), "original").unwrap();
+        let backup = move_aside(&path).unwrap();
+        assert!(!path.exists());
+        assert_eq!(fs::read(backup.join("keep")).unwrap(), b"original");
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn failed_backups_remove_only_their_reservation() {
+        let folder = crate::test_support::scratch("backup-failure");
+        let path = folder.join("missing.json");
+        let existing = folder.join("missing-0.json.bad");
+        fs::write(&existing, "previous").unwrap();
+
+        for operation in [Backup::Copy, Backup::Move] {
+            let error = backup_at(&path, operation, UNIX_EPOCH).unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::NotFound);
+            assert_eq!(fs::read(&existing).unwrap(), b"previous");
+            assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        }
+        fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn same_second_backups_preserve_earlier_versions_and_dangling_links() {
+        let folder = crate::test_support::scratch("backup-versions");
+        let path = folder.join("schedules.json");
+        let link = folder.join("schedules-0.json.bad");
+        let target = folder.join("missing");
+        std::os::unix::fs::symlink(&target, &link).unwrap();
+
+        write_secret(&path, b"first").unwrap();
+        let first = backup_at(&path, Backup::Copy, UNIX_EPOCH).unwrap();
+        fs::write(&path, "second").unwrap();
+        let second = backup_at(&path, Backup::Copy, UNIX_EPOCH).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"second");
+        fs::write(&path, "third").unwrap();
+        let third = backup_at(&path, Backup::Move, UNIX_EPOCH).unwrap();
+
+        assert!(!path.exists());
+        assert_eq!(fs::read_link(link).unwrap(), target);
+        assert!(!target.exists());
+        for backup in [&first, &second, &third] {
+            assert_eq!(fs::metadata(backup).unwrap().mode() & 0o777, 0o600);
+        }
+        assert_eq!(fs::read(first).unwrap(), b"first");
+        assert_eq!(fs::read(second).unwrap(), b"second");
+        assert_eq!(fs::read(third).unwrap(), b"third");
+        fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn only_abandoned_saves_are_removed_on_startup() {

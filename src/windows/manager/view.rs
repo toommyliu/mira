@@ -37,7 +37,8 @@ use crate::{
         Account, AccountId,
         setups::{Assignment, Launch, Setup, SetupId},
     },
-    net, schedules, script_inputs,
+    ruffle::net,
+    schedules, script_inputs,
     tabs::{
         presence::{MemberStatus, Presence, status},
         script_catalog,

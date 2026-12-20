@@ -5,13 +5,12 @@ use std::{iter, path::PathBuf, sync::Arc};
 use gpui::{App, AppContext as _, Task};
 
 use crate::{
-    accounts::account_settings::AccountSettingsStore,
+    accounts::{account_settings::AccountSettingsStore, combat_profiles::CombatProfileStore},
     army::Armies,
-    combat_profiles::CombatProfileStore,
     data_file,
-    net::DeviceId,
     packages::{self, PackageManager, dotnet::DotnetProgress, github::Account},
     remote::RemoteService,
+    ruffle::net::DeviceId,
     schedules::{self, ScheduleDriver},
     script_inputs::{self, ScriptInputStore},
     scripting, settings,

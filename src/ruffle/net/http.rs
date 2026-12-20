@@ -180,7 +180,7 @@ async fn send(
     for hop in 0..=REDIRECT_LIMIT {
         http_url(&url)?;
         let mut hop_headers = headers.clone();
-        let game = crate::net::identify(&url, &mut hop_headers, device);
+        let game = identify(&url, &mut hop_headers, device);
         if !game {
             hop_headers.remove(header::COOKIE);
         } else if !hop_headers.contains_key(header::COOKIE)
@@ -366,13 +366,13 @@ mod tests {
     fn device_id_is_removed_when_a_request_leaves_game_hosts() {
         let device = HeaderValue::from_static("0123456789abcdef0123456789abcdef");
         let mut headers = HeaderMap::new();
-        assert!(crate::net::identify(
+        assert!(identify(
             &Url::parse("https://game.aq.com/").unwrap(),
             &mut headers,
             &device
         ));
         assert!(headers.contains_key("x-device-id"));
-        assert!(!crate::net::identify(
+        assert!(!identify(
             &Url::parse("https://aq.com.example.org/").unwrap(),
             &mut headers,
             &device

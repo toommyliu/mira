@@ -40,9 +40,8 @@ use crate::{
     accounts::{Account, AccountId, account_settings},
     army::Armies,
     roster::Roster,
-    ruffle::extras,
+    ruffle::{extras, shared_objects},
     settings::{self, TabFact, TabHeight, TabLine, TabRows},
-    shared_objects,
     tabs::{
         jobs::Queue,
         launches::{self, Attention},

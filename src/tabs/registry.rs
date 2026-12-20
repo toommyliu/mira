@@ -14,9 +14,8 @@ use crate::{
     },
     army::Armies,
     roster::Roster,
-    ruffle::extras,
+    ruffle::{extras, shared_objects::Folders},
     settings,
-    shared_objects::Folders,
     worker::AppIoRuntime,
 };
 use futures::FutureExt as _;

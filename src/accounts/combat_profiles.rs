@@ -3,8 +3,8 @@ use std::{fs, io, path::PathBuf, sync::Arc};
 use gpui::{App, BorrowAppContext as _, Global};
 use tokio::sync::watch;
 
+use super::account_settings;
 use crate::{
-    accounts::account_settings,
     data_file,
     domain::{
         profiles::{Issue, Library, Profile},

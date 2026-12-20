@@ -68,34 +68,39 @@ impl Worker {
     }
 }
 
-#[test]
-fn app_io_retries_after_a_failed_runtime_start() {
-    let io = AppIoRuntime::default();
-    assert!(
-        io.start(|| Err(io::Error::other("out of resources")))
-            .is_err()
-    );
-    assert!(io.start(|| panic!("couldn't spawn worker")).is_err());
-    let handle = io.handle().unwrap();
-    assert_eq!(io.handle().unwrap().id(), handle.id());
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-#[test]
-fn app_io_keeps_driving_requests_while_a_caller_is_blocked() {
-    use std::{sync::mpsc, time::Duration};
-
-    let io = AppIoRuntime::default();
-    let (send, receive) = mpsc::channel();
-    let handle = io.handle().unwrap();
-    let background = io.handle().unwrap();
-    handle.block_on(async move {
-        background.spawn(async move {
-            tokio::time::sleep(Duration::from_millis(1)).await;
-            send.send(Handle::current().id()).unwrap();
-        });
-        assert_eq!(
-            receive.recv_timeout(Duration::from_secs(2)).unwrap(),
-            Handle::current().id()
+    #[test]
+    fn app_io_retries_after_a_failed_runtime_start() {
+        let io = AppIoRuntime::default();
+        assert!(
+            io.start(|| Err(io::Error::other("out of resources")))
+                .is_err()
         );
-    });
+        assert!(io.start(|| panic!("couldn't spawn worker")).is_err());
+        let handle = io.handle().unwrap();
+        assert_eq!(io.handle().unwrap().id(), handle.id());
+    }
+
+    #[test]
+    fn app_io_keeps_driving_requests_while_a_caller_is_blocked() {
+        use std::{sync::mpsc, time::Duration};
+
+        let io = AppIoRuntime::default();
+        let (send, receive) = mpsc::channel();
+        let handle = io.handle().unwrap();
+        let background = io.handle().unwrap();
+        handle.block_on(async move {
+            background.spawn(async move {
+                tokio::time::sleep(Duration::from_millis(1)).await;
+                send.send(Handle::current().id()).unwrap();
+            });
+            assert_eq!(
+                receive.recv_timeout(Duration::from_secs(2)).unwrap(),
+                Handle::current().id()
+            );
+        });
+    }
 }

@@ -55,12 +55,12 @@ struct Held {
 const ABSENT_VERSION: u64 = 0;
 
 #[derive(Debug)]
-struct Entry {
+struct RosterEntry {
     version: u64,
     held: Option<Held>,
 }
 
-impl Entry {
+impl RosterEntry {
     fn set(&mut self, held: Option<Held>, version: u64) -> bool {
         if self.held == held {
             return false;
@@ -76,12 +76,12 @@ impl Entry {
 }
 
 #[derive(Clone, Default)]
-pub(crate) struct Roster(Arc<Shared>);
+pub(crate) struct Roster(Arc<RosterInner>);
 
 #[derive(Default)]
-struct Shared {
+struct RosterInner {
     versions: AtomicU64,
-    entries: Mutex<HashMap<String, watch::Sender<Entry>>>,
+    entries: Mutex<HashMap<String, watch::Sender<RosterEntry>>>,
 }
 
 fn key(username: &str) -> String {
@@ -102,18 +102,18 @@ impl Roster {
     }
 
     fn entry<'a>(
-        entries: &'a mut HashMap<String, watch::Sender<Entry>>,
+        entries: &'a mut HashMap<String, watch::Sender<RosterEntry>>,
         key: &str,
-    ) -> &'a watch::Sender<Entry> {
+    ) -> &'a watch::Sender<RosterEntry> {
         entries.entry(key.to_owned()).or_insert_with(|| {
-            watch::Sender::new(Entry {
+            watch::Sender::new(RosterEntry {
                 version: ABSENT_VERSION,
                 held: None,
             })
         })
     }
 
-    fn update(&self, key: &str, change: impl FnOnce(&mut Entry, u64) -> bool) {
+    fn update(&self, key: &str, change: impl FnOnce(&mut RosterEntry, u64) -> bool) {
         let mut entries = self.0.entries.lock().unwrap();
         let version = self.version();
         Self::entry(&mut entries, key).send_if_modified(|entry| change(entry, version));
@@ -121,7 +121,7 @@ impl Roster {
     }
 }
 
-fn prune(entries: &mut HashMap<String, watch::Sender<Entry>>, key: &str) {
+fn prune(entries: &mut HashMap<String, watch::Sender<RosterEntry>>, key: &str) {
     if entries
         .get(key)
         .is_some_and(|entry| entry.receiver_count() == 0 && entry.borrow().held.is_none())
@@ -192,7 +192,7 @@ pub(crate) struct Viewer {
 }
 
 impl Viewer {
-    fn listed(&self, entry: &Entry) -> Option<Listed> {
+    fn listed(&self, entry: &RosterEntry) -> Option<Listed> {
         entry.held.as_ref().map(|held| Listed {
             status: held.status.clone(),
             own: held.tab == self.tab,

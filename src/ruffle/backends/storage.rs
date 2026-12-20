@@ -5,7 +5,7 @@ use std::{
 
 use ruffle_core::backend::storage::StorageBackend;
 
-use crate::{data_file, shared_objects::SaveOrder};
+use crate::{data_file, ruffle::shared_objects::SaveOrder};
 
 pub(crate) struct Storage {
     folder: PathBuf,
@@ -80,7 +80,7 @@ mod tests {
 
     #[test]
     fn a_delayed_final_save_cannot_overwrite_a_later_close() {
-        use crate::{ruffle::Runtime, shared_objects::Folders};
+        use crate::ruffle::{Runtime, shared_objects::Folders};
 
         let folder = temporary_folder();
         let mut folders = Folders::default();

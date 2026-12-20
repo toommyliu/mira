@@ -1,8 +1,8 @@
 use super::registry::TabRegistry;
-use crate::{shared_objects::PlayerStorage, worker::Worker};
+use crate::{ruffle::shared_objects::PlayerStorage, worker::Worker};
 use futures::{
     FutureExt as _,
-    future::{Shared, join_all},
+    future::{BoxFuture, Shared, join_all},
 };
 use gpui::{App, AppContext as _, Task};
 use std::{
@@ -99,14 +99,14 @@ impl TabRegistry {
 }
 
 impl Workers {
-    fn final_saves(&self, folder: &Path) -> Vec<Shared<Task<()>>> {
+    fn final_saves(&self, folder: &Path) -> Vec<BoxFuture<'static, ()>> {
         let mut saves = Vec::new();
         for worker in self.pending.values() {
             if let Some((path, running)) = &worker.storage
                 && path == folder
                 && running.has_changed().is_err()
             {
-                saves.push(worker.joined.clone());
+                saves.push(worker.joined.clone().boxed());
             }
         }
         saves
@@ -116,7 +116,7 @@ impl Workers {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{shared_objects::seed, test_support::scratch};
+    use crate::{ruffle::shared_objects::seed, test_support::scratch};
     use std::fs;
 
     fn write(path: &Path, contents: &str) {

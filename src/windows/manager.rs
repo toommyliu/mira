@@ -29,7 +29,8 @@ use crate::{
         account_settings::{self, AccountSettingsStore},
         setups::{Assignment, Launch, Member, Setup, SetupId},
     },
-    net, schedules,
+    ruffle::net,
+    schedules,
     script_inputs::{self, Declared, Values},
     scripting::RuntimeFailure,
     tabs::{
