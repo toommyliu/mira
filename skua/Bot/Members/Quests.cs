@@ -18,8 +18,8 @@ public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) :
 
     public int RegisterCompleteInterval { get; set; } = 2000;
     public List<Quest> Tree => paths.Get<Dictionary<int, Quest>>("world.questTree", []).Values.ToList();
-    public List<Quest> Active => Tree.FindAll(quest => quest.Active);
-    public List<Quest> Completed => Tree.FindAll(quest => quest.Status == "c");
+    public List<Quest> Active => Read("activeQuests");
+    public List<Quest> Completed => Read("completedQuests");
     public Dictionary<int, QuestData> CachedDictionary { get; set; } = [];
     public List<QuestData> Cached
     {
@@ -28,6 +28,18 @@ public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) :
     }
     public IEnumerable<int> Registered => registered.Keys;
     public IReadOnlyDictionary<int, int> RegisteredRewards => registered;
+
+    private List<Quest> Read(string function)
+    {
+        try
+        {
+            return Bot.Flash.Call<List<Quest>>(function) ?? [];
+        }
+        catch
+        {
+            return [];
+        }
+    }
 
     public void LoadCachedQuests() => throw Unsupported.Member("Quests.LoadCachedQuests");
 

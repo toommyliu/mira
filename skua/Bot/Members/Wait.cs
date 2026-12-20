@@ -84,6 +84,16 @@ public sealed class Wait(Game game, MiraBot bot) : IScriptWait
     private bool WhilePlaying(Func<bool> done, int timeout, int delay = -1) =>
         ForTrue(() => !bot.Player.Playing || done(), timeout, delay);
 
+    private bool Until(object condition, int checks, int delay)
+    {
+        bool Check(long? timeoutMs) => game.Request("skua", "wait", new { condition, timeoutMs })!.GetValue<bool>();
+
+        if (delay < 0 || (delay == 0 && checks > 0))
+            return ForTrue(() => Check(0), checks, delay);
+        game.Calls.ThrowIfCancellationRequested();
+        return bot.ShouldExit || Check(checks > 0 ? (long)checks * delay : null);
+    }
+
     public bool ForCombatExit(int timeout = 10)
     {
         game.Calls.ThrowIfCancellationRequested();
@@ -140,7 +150,7 @@ public sealed class Wait(Game game, MiraBot bot) : IScriptWait
     public bool ForSkillCooldown(int index, int timeout = 50) => ForTrue(() => bot.Skills.CanUseSkill(index), timeout);
 
     public bool ForMonsterDeath(int timeout = -1) =>
-        ForTrue(() => !bot.Player.Playing || !bot.Player.HasTarget, bot.Combat.UntargetSelf, timeout, WAIT_SLEEP / 5);
+        Until(new { kind = "monsterDeath" }, timeout, WAIT_SLEEP / 5);
 
     public bool ForMonsterSpawn(string name, int timeout = 10) =>
         WhilePlaying(() => bot.Monsters.Exists(name), Limit(timeout, MonsterActionTimeout));
@@ -161,11 +171,11 @@ public sealed class Wait(Game game, MiraBot bot) : IScriptWait
         }, timeout);
     }
 
-    public bool ForQuestAccept(int id, int timeout = 14) =>
-        WhilePlaying(() => bot.Quests.IsInProgress(id), Limit(timeout, QuestActionTimeout), WAIT_SLEEP / 2);
+    public bool ForQuestAccept(int id, int timeout = 14) => Quest(id, true, timeout);
+    public bool ForQuestComplete(int id, int timeout = 10) => Quest(id, false, timeout);
 
-    public bool ForQuestComplete(int id, int timeout = 10) =>
-        WhilePlaying(() => !bot.Quests.IsInProgress(id), Limit(timeout, QuestActionTimeout), WAIT_SLEEP / 2);
+    private bool Quest(int questId, bool inProgress, int timeout) =>
+        Until(new { kind = "quest", questId, inProgress }, Limit(timeout, QuestActionTimeout), WAIT_SLEEP / 2);
 
     public bool ForItemEquip(string name, int timeout = 10) =>
         WhilePlaying(() => bot.Inventory.GetItem(name) is null or { Equipped: true }, Limit(timeout, ItemActionTimeout));
@@ -188,10 +198,13 @@ public sealed class Wait(Game game, MiraBot bot) : IScriptWait
     public bool ForHouseInventoryToBank(int id, int timeout = 14) =>
         WhilePlaying(() => !bot.House.Contains(id), Limit(timeout, ItemActionTimeout), WAIT_SLEEP);
 
-    public bool ForDrop(string name, int timeout = 10) => WhilePlaying(() => bot.Drops.Exists(name), Limit(timeout, DropActionTimeout));
-    public bool ForDrop(int id, int timeout = 10) => WhilePlaying(() => bot.Drops.Exists(id), Limit(timeout, DropActionTimeout));
-    public bool ForPickup(string name, int timeout = 10) => WhilePlaying(() => !bot.Drops.Exists(name), Limit(timeout, DropActionTimeout));
-    public bool ForPickup(int id, int timeout = 10) => WhilePlaying(() => !bot.Drops.Exists(id), Limit(timeout, DropActionTimeout));
+    public bool ForDrop(string name, int timeout = 10) => Drop(name, true, timeout);
+    public bool ForDrop(int id, int timeout = 10) => Drop(new { itemId = id }, true, timeout);
+    public bool ForPickup(string name, int timeout = 10) => Drop(name, false, timeout);
+    public bool ForPickup(int id, int timeout = 10) => Drop(new { itemId = id }, false, timeout);
+
+    private bool Drop(object? query, bool present, int timeout) =>
+        Until(new { kind = "drop", query, present }, Limit(timeout, DropActionTimeout), WAIT_SLEEP);
 
     public bool ForBankLoad(int timeout = 20) => Received(bot.EventSource.BankLoaded, timeout);
     public bool ForItemBuy(int timeout = 10) => Received(bot.EventSource.Bought, Limit(timeout, ItemActionTimeout));

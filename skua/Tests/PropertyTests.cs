@@ -45,28 +45,37 @@ public class PropertyTests
         Assert.Single(game.Calls);
     }
 
-    [Theory]
-    [InlineData("{\"MonMapID\":null}")]
-    [InlineData("{\"MonMapID\":\"bad\"}")]
-    [InlineData("{\"MonMapID\":4,\"intHP\":null}")]
-    public void Target_auras_convert_the_whole_monster_before_reading_auras(string target)
-    {
-        var game = new Offline((_, _) => new JsonObject { ["target"] = target, ["id"] = 4, ["error"] = "Offline" });
-        var bot = game.Bot();
-        Assert.Throws<InvalidCastException>(() => bot.Target.Auras);
-        Assert.Single(game.Calls);
-    }
-
     [Fact]
-    public void Target_auras_use_the_Newtonsoft_id_for_nonstandard_json()
+    public void Scalar_aura_queries_keep_each_name_intact()
     {
         var game = new Offline((key, _) => key switch
         {
-            "skua.targetAuras" => new JsonObject { ["target"] = "{'MonMapID':9}" },
-            "skua.GetMonsterAuraByID:9" => "[{\"nam\":\"Slow\"}]",
+            "skua.hasActiveAura:Target" => true,
+            "skua.hasActiveAura:Self" => false,
+            "skua.getAuraStacks:Self" => 3,
             _ => throw new InvalidOperationException(key),
         });
-        Assert.Equal("Slow", Assert.Single(game.Bot().Target.Auras).Name);
+        var bot = game.Bot();
+        Assert.True(bot.Target.HasAnyActiveAura(" A,B ", "Ward"));
+        Assert.False(bot.Self.HasActiveAura("A,B"));
+        Assert.Equal(3, bot.Self.GetAuraStacks("Ward"));
+        Assert.Collection(game.Calls,
+            call => Assert.Equal("""["Target",["A,B","Ward"]]""", call["args"]!.ToJsonString()),
+            call => Assert.Equal("""["Self",["A,B"]]""", call["args"]!.ToJsonString()),
+            call => Assert.Equal("""["Self","Ward"]""", call["args"]!.ToJsonString()));
+    }
+
+    [Fact]
+    public void Quest_lists_request_only_the_matching_rows()
+    {
+        var game = new Offline(new Dictionary<string, JsonNode?>
+        {
+            ["skua.activeQuests:"] = """[{"QuestID":4,"status":1},{"QuestID":8,"status":"c"}]""",
+            ["skua.completedQuests:"] = """[{"QuestID":8,"status":"c"}]""",
+        });
+        var quests = game.Bot().Quests;
+        Assert.Equal([4, 8], quests.Active.Select(quest => quest.ID));
+        Assert.Equal(8, Assert.Single(quests.Completed).ID);
         Assert.Equal(2, game.Calls.Count);
     }
 
@@ -93,7 +102,9 @@ public class PropertyTests
     [Fact]
     public void Aura_lookup_errors_reach_the_script_after_reading_the_subject()
     {
-        var game = new Offline((_, _) => new JsonObject { ["target"] = "{\"MonMapID\":4}", ["id"] = 4, ["error"] = "Offline" });
+        var game = new Offline((key, _) => key == "skua.selfAuras"
+            ? new JsonObject { ["error"] = "Offline" }
+            : throw new MiraException("Offline"));
         var bot = game.Bot();
         Assert.Equal("Offline", Assert.Throws<MiraException>(() => bot.Self.Auras).Message);
         Assert.Equal("Offline", Assert.Throws<MiraException>(() => bot.Target.Auras).Message);

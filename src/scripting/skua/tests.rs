@@ -593,7 +593,8 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
                 function: "skua.walkTo".into(),
                 args: vec![json!(100)],
             }
-        ),
+        )
+        .await,
         Ok(json!("{}"))
     );
     assert_eq!(
@@ -606,7 +607,8 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
                 function: "flash.getGameObject".into(),
                 args: vec![json!("world.strFrame")],
             }
-        ),
+        )
+        .await,
         Ok(json!("{}"))
     );
     for refused in ["auth.login", "skua.notAFunction", "getGameObject"] {
@@ -620,7 +622,8 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
                     function: refused.into(),
                     args: Vec::new(),
                 }
-            ),
+            )
+            .await,
             Err(OperationError::NotExposed(refused.into()))
         );
     }
@@ -634,7 +637,8 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
                 function: "world.jumpToCell".into(),
                 args: Vec::new(),
             }
-        ),
+        )
+        .await,
         Err(OperationError::NotExposed("world.jumpToCell".into()))
     );
     let mut v1 = protocol();
@@ -659,7 +663,8 @@ async fn calls_reach_only_skua_and_flash_exports_and_events_stream_raw() {
             |wants| events.subscribe_unbounded(wants),
             &feeds,
             subscribe
-        ),
+        )
+        .await,
         Ok(Json::Null)
     );
     tab.turn();
@@ -855,7 +860,7 @@ impl Fighting {
         self.room.borrow().fired
     }
 
-    fn skua(&self, (function, args): (&str, Vec<Json>)) -> CallResult {
+    async fn skua(&self, (function, args): (&str, Vec<Json>)) -> CallResult {
         let request = Request::Call {
             function: function.into(),
             args,
@@ -867,6 +872,7 @@ impl Fighting {
             &self.tab.feeds(),
             request,
         )
+        .await
     }
 
     fn game_sends(&self, packet: &str) {
@@ -899,11 +905,11 @@ async fn auto_attack_holds_its_fire_while_a_skua_move_lands() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let fighting = Fighting::start().await;
-            assert_eq!(fighting.skua(jump()), Ok(Json::Null));
+            assert_eq!(fighting.skua(jump()).await, Ok(Json::Null));
             fighting.holds_fire_until_the_cell_is_ready().await;
 
             let fighting = Fighting::start().await;
-            assert_eq!(fighting.skua(goto()), Ok(Json::Null));
+            assert_eq!(fighting.skua(goto()).await, Ok(Json::Null));
             fighting.holds_fire(Duration::from_secs(1)).await;
             fighting.game_sends("%xt%zm%moveToCell%1%Enter%Spawn%");
             fighting.holds_fire_until_the_cell_is_ready().await;
@@ -920,7 +926,7 @@ async fn a_skua_move_that_never_lands_holds_fire_only_until_its_deadline() {
         tokio::task::LocalSet::new()
             .run_until(async {
                 let fighting = Fighting::start().await;
-                assert_eq!(fighting.skua(issued), Ok(Json::Null), "{name}");
+                assert_eq!(fighting.skua(issued).await, Ok(Json::Null), "{name}");
                 fighting.holds_fire(deadline - TICK).await;
                 tokio::time::sleep(TICK).await;
                 assert!(fighting.fires_again().await, "{name}");
@@ -935,11 +941,11 @@ async fn a_skua_goto_the_game_ignores_or_refuses_holds_fire_no_longer() {
         .run_until(async {
             let fighting = Fighting::start().await;
             fighting.room.borrow_mut().ignores_goto = true;
-            assert_eq!(fighting.skua(goto()), Ok(Json::Null));
+            assert_eq!(fighting.skua(goto()).await, Ok(Json::Null));
             assert!(fighting.fires_again().await);
 
             fighting.room.borrow_mut().ignores_goto = false;
-            assert_eq!(fighting.skua(goto()), Ok(Json::Null));
+            assert_eq!(fighting.skua(goto()).await, Ok(Json::Null));
             fighting.holds_fire(Duration::from_secs(1)).await;
             fighting.events.publish(&LoaderEvent::ExtensionResponse {
                 packet: r#"{"type":"str","dataObj":["warning","-1","Ally could not be found."]}"#
@@ -959,7 +965,7 @@ async fn auto_attack_holds_its_fire_while_a_skua_map_reload_lands() {
                 "flash.callGameFunction0",
                 vec![json!("world.reloadCurrentMap")],
             );
-            assert_eq!(fighting.skua(reload), Ok(Json::Null));
+            assert_eq!(fighting.skua(reload).await, Ok(Json::Null));
             tokio::time::sleep(Duration::from_secs(1)).await;
             fighting.room.borrow_mut().reloading = false;
             fighting.game_sends("%xt%zm%moveToCell%1%Enter%Spawn%");
@@ -973,7 +979,7 @@ async fn auto_attack_pauses_again_for_a_second_move_in_the_same_cell() {
     tokio::task::LocalSet::new()
         .run_until(async {
             let fighting = Fighting::start().await;
-            assert_eq!(fighting.skua(jump()), Ok(Json::Null));
+            assert_eq!(fighting.skua(jump()).await, Ok(Json::Null));
             fighting.holds_fire_until_the_cell_is_ready().await;
 
             {

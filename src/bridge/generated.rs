@@ -177,17 +177,23 @@ pub(crate) const EXPORTS: &[&str] = &[
     "shops.loadHairShop",
     "shops.openArmorCustomizer",
     "shops.sell",
+    "skua.activeQuests",
     "skua.attackPlayer",
     "skua.availableMonsters",
     "skua.canUseSkill",
     "skua.cellPlayers",
+    "skua.completedQuests",
     "skua.currentClassCandidates",
+    "skua.currentMonsters",
     "skua.disableDeathAd",
+    "skua.dropReady",
     "skua.findAddedItem",
     "skua.findItemsById",
     "skua.findItemsByName",
+    "skua.freeSlots",
     "skua.GetAuraRuleStacks",
     "skua.GetAuraSnapshots",
+    "skua.getAuraStacks",
     "skua.GetAurasValue",
     "skua.GetMonsterAuraByID",
     "skua.GetMonsterAuraByName",
@@ -196,6 +202,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "skua.getTargetMonster",
     "skua.getUnmetPurchaseRequirements",
     "skua.globalCooldownRemaining",
+    "skua.hasActiveAura",
     "skua.HasAnyActiveAura",
     "skua.hasInventoryCategories",
     "skua.hasItem",
@@ -210,12 +217,19 @@ pub(crate) const EXPORTS: &[&str] = &[
     "skua.isLoggedIn",
     "skua.isPlayerLoaded",
     "skua.jumpCorrectRoom",
+    "skua.mapLoaded",
+    "skua.mapTitle",
+    "skua.monsterDeath",
+    "skua.questReady",
     "skua.rejectExcept",
+    "skua.selfAuras",
+    "skua.targetAuras",
     "skua.untargetSelf",
     "skua.walkTo",
     "tempInventory.getItem",
     "tempInventory.getItems",
     "tempInventory.getQuantity",
+    "world.findMonster",
     "world.getAreaId",
     "world.getAreaName",
     "world.getAvailableMonsterMapIds",
@@ -1648,6 +1662,12 @@ pub(crate) mod shops {
 pub(crate) mod skua {
     use crate::bridge::{BridgeError, Loader, Value, decode};
 
+    pub(crate) fn active_quests(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("skua.activeQuests", call_args)?;
+        Ok(decode("skua.activeQuests", reply)?)
+    }
+
     pub(crate) fn attack_player(
         loader: &impl Loader,
         name: &str,
@@ -1682,6 +1702,12 @@ pub(crate) mod skua {
         Ok(decode("skua.cellPlayers", reply)?)
     }
 
+    pub(crate) fn completed_quests(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("skua.completedQuests", call_args)?;
+        Ok(decode("skua.completedQuests", reply)?)
+    }
+
     pub(crate) fn current_class_candidates(
         loader: &impl Loader,
     ) -> Result<Option<String>, BridgeError> {
@@ -1690,10 +1716,26 @@ pub(crate) mod skua {
         Ok(decode("skua.currentClassCandidates", reply)?)
     }
 
+    pub(crate) fn current_monsters(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("skua.currentMonsters", call_args)?;
+        Ok(decode("skua.currentMonsters", reply)?)
+    }
+
     pub(crate) fn disable_death_ad(loader: &impl Loader, enable: bool) -> Result<(), BridgeError> {
         let call_args = vec![Value::Bool(enable)];
         let reply = loader.call("skua.disableDeathAd", call_args)?;
         Ok(decode("skua.disableDeathAd", reply)?)
+    }
+
+    pub(crate) fn drop_ready(
+        loader: &impl Loader,
+        query: Value,
+        present: bool,
+    ) -> Result<bool, BridgeError> {
+        let call_args = vec![query, Value::Bool(present)];
+        let reply = loader.call("skua.dropReady", call_args)?;
+        Ok(decode("skua.dropReady", reply)?)
     }
 
     pub(crate) fn find_added_item(
@@ -1731,6 +1773,12 @@ pub(crate) mod skua {
         Ok(decode("skua.findItemsByName", reply)?)
     }
 
+    pub(crate) fn free_slots(loader: &impl Loader, kind: &str) -> Result<i32, BridgeError> {
+        let call_args = vec![Value::String(kind.to_owned())];
+        let reply = loader.call("skua.freeSlots", call_args)?;
+        Ok(decode("skua.freeSlots", reply)?)
+    }
+
     pub(crate) fn get_aura_rule_stacks(
         loader: &impl Loader,
         subject: &str,
@@ -1751,6 +1799,19 @@ pub(crate) mod skua {
         let call_args = vec![Value::String(subject.to_owned())];
         let reply = loader.call("skua.GetAuraSnapshots", call_args)?;
         Ok(decode("skua.GetAuraSnapshots", reply)?)
+    }
+
+    pub(crate) fn get_aura_stacks(
+        loader: &impl Loader,
+        subject: &str,
+        aura_name: &str,
+    ) -> Result<i32, BridgeError> {
+        let call_args = vec![
+            Value::String(subject.to_owned()),
+            Value::String(aura_name.to_owned()),
+        ];
+        let reply = loader.call("skua.getAuraStacks", call_args)?;
+        Ok(decode("skua.getAuraStacks", reply)?)
     }
 
     pub(crate) fn get_auras_value(
@@ -1826,6 +1887,16 @@ pub(crate) mod skua {
         let call_args = vec![];
         let reply = loader.call("skua.globalCooldownRemaining", call_args)?;
         Ok(decode("skua.globalCooldownRemaining", reply)?)
+    }
+
+    pub(crate) fn has_active_aura(
+        loader: &impl Loader,
+        subject: &str,
+        names: Value,
+    ) -> Result<bool, BridgeError> {
+        let call_args = vec![Value::String(subject.to_owned()), names];
+        let reply = loader.call("skua.hasActiveAura", call_args)?;
+        Ok(decode("skua.hasActiveAura", reply)?)
     }
 
     pub(crate) fn has_any_active_aura(
@@ -1958,6 +2029,34 @@ pub(crate) mod skua {
         Ok(decode("skua.jumpCorrectRoom", reply)?)
     }
 
+    pub(crate) fn map_loaded(loader: &impl Loader) -> Result<bool, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("skua.mapLoaded", call_args)?;
+        Ok(decode("skua.mapLoaded", reply)?)
+    }
+
+    pub(crate) fn map_title(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("skua.mapTitle", call_args)?;
+        Ok(decode("skua.mapTitle", reply)?)
+    }
+
+    pub(crate) fn monster_death(loader: &impl Loader) -> Result<bool, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("skua.monsterDeath", call_args)?;
+        Ok(decode("skua.monsterDeath", reply)?)
+    }
+
+    pub(crate) fn quest_ready(
+        loader: &impl Loader,
+        quest_id: i32,
+        in_progress: bool,
+    ) -> Result<bool, BridgeError> {
+        let call_args = vec![Value::Number(f64::from(quest_id)), Value::Bool(in_progress)];
+        let reply = loader.call("skua.questReady", call_args)?;
+        Ok(decode("skua.questReady", reply)?)
+    }
+
     pub(crate) fn reject_except(
         loader: &impl Loader,
         whitelist: &str,
@@ -1965,6 +2064,18 @@ pub(crate) mod skua {
         let call_args = vec![Value::String(whitelist.to_owned())];
         let reply = loader.call("skua.rejectExcept", call_args)?;
         Ok(decode("skua.rejectExcept", reply)?)
+    }
+
+    pub(crate) fn self_auras(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("skua.selfAuras", call_args)?;
+        Ok(decode("skua.selfAuras", reply)?)
+    }
+
+    pub(crate) fn target_auras(loader: &impl Loader) -> Result<Option<String>, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("skua.targetAuras", call_args)?;
+        Ok(decode("skua.targetAuras", reply)?)
     }
 
     pub(crate) fn untarget_self(loader: &impl Loader) -> Result<(), BridgeError> {
@@ -2013,6 +2124,16 @@ pub(crate) mod temp_inventory {
 
 pub(crate) mod world {
     use crate::bridge::{BridgeError, Loader, Value, decode};
+
+    pub(crate) fn find_monster(
+        loader: &impl Loader,
+        selector: Value,
+        here: bool,
+    ) -> Result<Value, BridgeError> {
+        let call_args = vec![selector, Value::Bool(here)];
+        let reply = loader.call("world.findMonster", call_args)?;
+        Ok(decode("world.findMonster", reply)?)
+    }
 
     pub(crate) fn get_area_id(loader: &impl Loader) -> Result<f64, BridgeError> {
         let call_args = vec![];

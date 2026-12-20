@@ -13,21 +13,15 @@ public sealed class Monsters(Game game, IFlashUtil flash, IScriptMap map) : IScr
     {
         get
         {
-            string cell;
-            List<Monster> monsters;
             try
             {
-                var current = game.Request("skua", "currentMonsters");
-                if (current?["monsters"]?.GetValue<string>() is not { } rows)
-                    return [];
-                cell = current["cell"]?.GetValue<string>() ?? string.Empty;
-                monsters = JsonConvert.DeserializeObject<List<Monster>>(rows) ?? [];
+                var rows = game.Request("skua", "currentMonsters")?.GetValue<string>();
+                return rows is null ? [] : JsonConvert.DeserializeObject<List<Monster>>(rows) ?? [];
             }
             catch
             {
                 return [];
             }
-            return monsters.FindAll(monster => string.Equals(monster.Cell, cell, StringComparison.OrdinalIgnoreCase));
         }
     }
 

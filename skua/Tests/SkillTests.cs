@@ -8,7 +8,13 @@ namespace Mira.Skua.Tests;
 
 sealed class Fight
 {
-    public volatile bool TargetAlive = true;
+    private readonly ManualResetEventSlim dead = new();
+
+    public bool TargetAlive
+    {
+        get => !dead.IsSet;
+        set { if (value) dead.Reset(); else dead.Set(); }
+    }
 
     public int SkillListFailures;
 
@@ -22,6 +28,7 @@ sealed class Fight
         "player.state" => "idle",
         "flash.getGameObject:world.strFrame" => "\"Enter\"",
         "skua.hasTarget:" => TargetAlive,
+        "skua.wait" => dead.Wait(TimeSpan.FromSeconds(5)),
         "skua.getTargetMonster:" => TargetAlive ? Frogzard : "null",
         "flash.getGameObject:world.actions.active" when Interlocked.Decrement(ref SkillListFailures) >= 0 => throw new InvalidOperationException("Mira refused the read."),
         "flash.getGameObject:world.actions.active" => """[{"isOK":true},{"isOK":true},{"isOK":true},{"isOK":true},{"isOK":true}]""",

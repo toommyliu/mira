@@ -503,21 +503,31 @@ pub(crate) fn monster(
     loader: &impl Loader,
     query: &MonsterQuery,
 ) -> Result<Option<Monster>, BridgeError> {
-    let cell = bridge::player::get_cell(loader)?.unwrap_or_default();
-    Ok(monsters(loader, None)?
-        .into_iter()
-        .filter(|monster| query.matches(monster))
-        .min_by_key(|monster| !monster.cell.eq_ignore_ascii_case(&cell)))
+    find_monster(loader, query, false)
 }
 
 pub(crate) fn monster_here(
     loader: &impl Loader,
     query: &MonsterQuery,
 ) -> Result<Option<Monster>, BridgeError> {
-    let cell = bridge::player::get_cell(loader)?.unwrap_or_default();
-    Ok(monsters(loader, Some(&cell))?
-        .into_iter()
-        .find(|monster| query.matches(monster)))
+    find_monster(loader, query, true)
+}
+
+fn find_monster(
+    loader: &impl Loader,
+    query: &MonsterQuery,
+    here: bool,
+) -> Result<Option<Monster>, BridgeError> {
+    let selector = match query {
+        MonsterQuery::Name(name) => {
+            super::combat::selector("name", Value::String(name.trim().to_lowercase()))
+        }
+        MonsterQuery::MonMapId { mon_map_id } => mon_map_id.selector(),
+        MonsterQuery::InvalidMonMapId { .. } => return Ok(None),
+    };
+    Ok(monster_from(bridge::world::find_monster(
+        loader, selector, here,
+    )?))
 }
 
 pub(crate) fn monster_available(
@@ -964,6 +974,25 @@ mod tests {
                 }
                 "world.isCellReady" => Value::Bool(scene.loading == 0 && scene.old_cell_survives),
                 "player.getCell" => Value::String(scene.cell.into()),
+                "world.findMonster" => {
+                    let [Value::Object(selector), Value::Bool(here)] = args else {
+                        panic!("{args:?}")
+                    };
+                    LAIR.into_iter()
+                        .filter(|(id, name, cell, ..)| {
+                            (!here || *cell == scene.cell)
+                                && match selector.get("name") {
+                                    Some(Value::String(wanted)) => {
+                                        wanted == "*" || name.eq_ignore_ascii_case(wanted)
+                                    }
+                                    _ => selector.get("monsterMapId") == Some(&Value::Number(*id)),
+                                }
+                        })
+                        .min_by_key(|(_, _, cell, ..)| *cell != scene.cell)
+                        .map_or(Value::Null, |(id, name, cell, state, available)| {
+                            monster_row(id, name, cell, state, available)
+                        })
+                }
                 "world.getMonsters" => Value::List(
                     LAIR.into_iter()
                         .filter(|(_, _, cell, ..)| match args {
@@ -1147,6 +1176,7 @@ mod tests {
         assert_eq!(id(MonsterQuery::Name("Goblin".into())), None);
         let slime = MonsterQuery::Name("Slime".into());
         assert_eq!(crate::domain::taunt::sight(&loader, &slime).unwrap(), None);
+        assert_eq!(loader.calls(), ["world.findMonster"; 7]);
         let (elsewhere, _) = scene(quiet("r3"), Rc::default(), Vec::new());
         let nearest = monster(&elsewhere, &MonsterQuery::Name("*".into())).unwrap();
         assert_eq!(nearest.map(|monster| monster.mon_map_id), Some(MonMapId(3)));
@@ -1583,7 +1613,7 @@ mod tests {
         use crate::bridge::{from_json, tests::as3_fixture, to_json};
 
         let (_player, bridge) = as3_fixture("as3/tests/reads", "target/monsters.swf");
-        let world = serde_json::json!({"monsters": [
+        let world = serde_json::json!({"strFrame": "\u{fffd}", "monsters": [
             {"objData": {}, "dataLeaf": {"MonMapID": 1, "strFrame": "Éa"}},
             null, {"objData": {}}, {"dataLeaf": {"MonMapID": 2}},
             {"objData": {}, "dataLeaf": {"MonMapID": 3, "strFrame": "éA"}},
@@ -1620,5 +1650,36 @@ mod tests {
             .call("setCellCodeUnit", vec![Value::Number(f64::from(0xd800))])
             .unwrap();
         assert_eq!(matches("\u{fffd}"), [MonMapId(1)]);
+        let replaced = MonsterQuery::Name("\u{fffd}".into());
+        assert_eq!(
+            monster_here(&bridge, &replaced)
+                .unwrap()
+                .unwrap()
+                .mon_map_id,
+            MonMapId(1)
+        );
+
+        let world = json!({"strFrame": "Éa", "monsters": [
+            {"objData": {"strMonName": "Shé🐉"}, "dataLeaf": {"MonMapID": 1, "strFrame": "éA"}},
+            {"objData": {}, "dataLeaf": {"MonMapID": 1.5, "strFrame": "ÉA"}},
+            {"objData": {"strMonName": "\u{a0}SHÉ🐉\t"}, "dataLeaf": {"MonMapID": 2, "strFrame": "ÉA", "intState": 0}},
+            {"objData": {"strMonName": "Shé🐉"}, "dataLeaf": {"MonMapID": 3, "strFrame": "Éa", "intState": 1}}
+        ]});
+        bridge.call("setWorld", vec![from_json(world)]).unwrap();
+        for name in [" * ", " shé🐉 "] {
+            let query = MonsterQuery::Name(name.into());
+            let found = monster(&bridge, &query).unwrap().unwrap();
+            assert_eq!(found.mon_map_id, MonMapId(2));
+            assert_eq!(found.state, Some(State::Dead));
+            assert_eq!(monster_here(&bridge, &query).unwrap(), Some(found));
+        }
+        let away = MonsterQuery::MonMapId {
+            mon_map_id: MonMapId(1),
+        };
+        assert_eq!(monster_here(&bridge, &away).unwrap(), None);
+        assert_eq!(
+            monster(&bridge, &away).unwrap().unwrap().mon_map_id,
+            MonMapId(1)
+        );
     }
 }

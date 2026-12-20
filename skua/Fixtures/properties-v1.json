@@ -11,11 +11,11 @@
   "isConnected": { "request": { "domain": "skua", "op": "isConnected" }, "ok": true },
   "currentMonsters": {
     "request": { "domain": "skua", "op": "currentMonsters" },
-    "ok": { "cell": "Den", "monsters": "[{\"strFrame\":\"den\",\"MonMapID\":4}]" }
+    "ok": "[{\"strFrame\":\"den\",\"MonMapID\":4}]"
   },
   "self": { "request": { "domain": "skua", "op": "selfAuras" }, "ok": { "auras": "[{\"nam\":\"Haste\"}]" } },
   "target": {
     "request": { "domain": "skua", "op": "targetAuras" },
-    "ok": { "target": "{\"monmapid\":\"4\",\"MonID\":3}", "id": 4, "auras": "[{\"nam\":\"Slow\"}]" }
+    "ok": "[{\"nam\":\"Slow\"}]"
   }
 }

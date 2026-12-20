@@ -294,13 +294,16 @@ async fn serve(session: &GameSession, state: &RunState, request: ScriptRequest) 
         ScriptRequest::Http(request) => Ok(http::serve(&state.http, request).await),
         ScriptRequest::Script(request) => Ok(script::serve(request).await),
         ScriptRequest::Session(request) => Ok(session::serve(roster, request).await),
-        ScriptRequest::Skua(request) => skua::serve(
-            bridge,
-            bridge.loaded(),
-            |wants| bridge.subscribe_unbounded(wants),
-            feeds,
-            request,
-        ),
+        ScriptRequest::Skua(request) => {
+            skua::serve(
+                bridge,
+                bridge.loaded(),
+                |wants| bridge.subscribe_unbounded(wants),
+                feeds,
+                request,
+            )
+            .await
+        }
         ScriptRequest::Player(request) => {
             player::serve(
                 bridge,

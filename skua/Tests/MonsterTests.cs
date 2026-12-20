@@ -17,7 +17,10 @@ public class MonsterTests
     {
         ["flash.selectArrayObjects:world.map.currentScene.labels"] = """["Clearing","Den","Empty","DEN","Den"]""",
         ["skua.getMonsters:"] = Monsters,
-        ["skua.currentMonsters"] = new JsonObject { ["cell"] = "Den", ["monsters"] = Monsters },
+        ["skua.currentMonsters"] = """
+            [{"strMonName":" Moss Bat ","MonMapID":11,"strFrame":"den","intHP":28,"intState":1},
+             {"strMonName":"Wolf","MonMapID":12,"strFrame":"DEN","intHP":0,"intState":2}]
+            """,
         ["skua.availableMonsters:"] = """
             [{"strMonName":" Fox ","MonID":5,"MonMapID":19,"strFrame":"Den","intHP":4,"intState":1}]
             """,
@@ -99,7 +102,7 @@ public class MonsterTests
     [InlineData("invalid")]
     public void Missing_lists_skip_dependent_reads(string? reply)
     {
-        var game = new Offline((key, _) => key == "skua.currentMonsters" ? new JsonObject { ["monsters"] = reply } : reply);
+        var game = new Offline((_, _) => reply);
         var monsters = game.Bot().Monsters;
 
         Assert.Empty(monsters.CurrentMonsters);
@@ -107,16 +110,6 @@ public class MonsterTests
         Assert.Empty(monsters.GetCellMonsters());
         Assert.Equal(["currentMonsters", "skua.availableMonsters", "flash.selectArrayObjects"],
             game.Calls.Select(call => (string?)(call["function"] ?? call["op"])));
-    }
-
-    [Fact]
-    public void A_null_monster_still_fails_the_current_cell_query()
-    {
-        var game = new Offline((_, _) => new JsonObject { ["monsters"] = "[null]" });
-        var monsters = game.Bot().Monsters;
-
-        Assert.Throws<NullReferenceException>(() => monsters.CurrentMonsters);
-        Assert.Equal("currentMonsters", Assert.Single(game.Calls)["op"]?.ToString());
     }
 
     [Fact]
