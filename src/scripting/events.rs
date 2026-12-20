@@ -14,7 +14,7 @@ use crate::{
     bridge::{Event, Loader, Queue, UnboundedSubscription, packets::disconnected},
     domain::{
         State,
-        counter_attack::{Change, CounterAttacks, Observer},
+        counter_attack::{CounterAttackChange, CounterAttacks, Observer},
         events::{GameEvent, GameEventKind, LoaderIdentity, TargetType},
     },
 };
@@ -202,21 +202,23 @@ fn deliver_counter(
     listeners: &mut Vec<Listener>,
     kind: GameEventKind,
     packet: usize,
-    change: Change,
+    change: CounterAttackChange,
 ) {
     listeners.retain(|listener| listener.queue.strong_count() > 0);
     let count = listeners.partition_point(|listener| listener.first_packet <= packet);
     let listeners = &listeners[..count];
     let (event_kind, row) = match change {
-        Change::Start(mon_map_id) => (
+        CounterAttackChange::Start(mon_map_id) => (
             GameEventKind::CounterAttackStart,
             GameEvent::CounterAttackStart { mon_map_id },
         ),
-        Change::Stop(mon_map_id) => (
+        CounterAttackChange::Stop(mon_map_id) => (
             GameEventKind::CounterAttackStop,
             GameEvent::CounterAttackStop { mon_map_id },
         ),
-        Change::Disconnected => return deliver(listeners.iter(), || json!({ "lost": true })),
+        CounterAttackChange::Disconnected => {
+            return deliver(listeners.iter(), || json!({ "lost": true }));
+        }
     };
     if event_kind == kind {
         deliver_row(listeners, &row);

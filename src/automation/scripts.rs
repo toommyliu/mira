@@ -40,7 +40,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::automation::watchdog::Action;
+    use crate::automation::watchdog::WatchdogAction;
 
     #[test]
     fn settings_saved_without_watchdog_rules_load_with_both_rules_off() {
@@ -56,11 +56,11 @@ mod tests {
     fn watchdog_rules_round_trip_through_their_saved_form() {
         let settings = Settings {
             stalled: Rule {
-                action: Some(Action::Relogin),
+                action: Some(WatchdogAction::Relogin),
                 minutes: 20,
             },
             every: Rule {
-                action: Some(Action::Restart),
+                action: Some(WatchdogAction::Restart),
                 minutes: 90,
             },
             ..Settings::default()

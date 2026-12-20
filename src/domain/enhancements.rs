@@ -33,14 +33,14 @@ impl Slot {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Kind {
+pub(super) struct EnhancementKind {
     pub(super) pattern_id: i32,
     pub(super) proc_id: i32,
 }
 
-impl Kind {
+impl EnhancementKind {
     const fn pattern(pattern_id: i32) -> Self {
-        Kind {
+        EnhancementKind {
             pattern_id,
             proc_id: 0,
         }
@@ -56,14 +56,14 @@ enum Shop {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Strategy {
-    pub(super) kind: Kind,
+    pub(super) kind: EnhancementKind,
     shop: Shop,
 }
 
 impl Strategy {
     fn basic(basic: &Basic) -> Self {
         Strategy {
-            kind: Kind::pattern(basic.pattern_id),
+            kind: EnhancementKind::pattern(basic.pattern_id),
             shop: Shop::Basic {
                 low: basic.low,
                 high: basic.high,
@@ -71,7 +71,7 @@ impl Strategy {
         }
     }
 
-    fn forge(shop_id: i32, kind: Kind) -> Self {
+    fn forge(shop_id: i32, kind: EnhancementKind) -> Self {
         Strategy {
             kind,
             shop: Shop::Forge(shop_id),
@@ -355,7 +355,7 @@ fn weapon(enhancement: &str, special: Option<&str>, basic: Option<&Basic>) -> Op
     let forge = |pattern_id, proc_id| {
         Strategy::forge(
             FORGE_WEAPON_SHOP,
-            Kind {
+            EnhancementKind {
                 pattern_id,
                 proc_id,
             },
@@ -379,7 +379,7 @@ fn weapon(enhancement: &str, special: Option<&str>, basic: Option<&Basic>) -> Op
         Family::Awe => {
             let basic = basic?;
             Some(Strategy {
-                kind: Kind {
+                kind: EnhancementKind {
                     pattern_id: basic.pattern_id,
                     proc_id: special.proc_id,
                 },
@@ -404,7 +404,10 @@ fn helm(enhancement: &str, special: Option<&str>, basic: Option<&Basic>) -> Opti
                 return Some(Strategy::basic(basic));
             }
             if enhancement == "forge" {
-                return Some(Strategy::forge(FORGE_HELM_SHOP, Kind::pattern(FORGE)));
+                return Some(Strategy::forge(
+                    FORGE_HELM_SHOP,
+                    EnhancementKind::pattern(FORGE),
+                ));
             }
             HELMS.iter().find(|helm| helm.name == enhancement)
         }
@@ -415,7 +418,7 @@ fn helm(enhancement: &str, special: Option<&str>, basic: Option<&Basic>) -> Opti
     }?;
     Some(Strategy::forge(
         FORGE_HELM_SHOP,
-        Kind::pattern(helm.pattern_id),
+        EnhancementKind::pattern(helm.pattern_id),
     ))
 }
 
@@ -430,7 +433,10 @@ fn cape(enhancement: &str, special: Option<&str>, basic: Option<&Basic>) -> Opti
         Some(special) if enhancement == "forge" => cape_pattern(special)?,
         Some(_) => return None,
     };
-    Some(Strategy::forge(FORGE_CAPE_SHOP, Kind::pattern(pattern_id)))
+    Some(Strategy::forge(
+        FORGE_CAPE_SHOP,
+        EnhancementKind::pattern(pattern_id),
+    ))
 }
 
 #[cfg(test)]
@@ -455,7 +461,7 @@ mod tests {
     #[test]
     fn basic_enhancements_use_the_shop_for_the_players_level() {
         let lucky = resolve(Slot::Class, "Lucky", None).unwrap();
-        assert_eq!(lucky.kind, Kind::pattern(9));
+        assert_eq!(lucky.kind, EnhancementKind::pattern(9));
         assert_eq!(lucky.shop_id(49), 147);
         assert_eq!(lucky.shop_id(50), 763);
         assert_eq!(lucky.map(), None);

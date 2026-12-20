@@ -170,7 +170,7 @@ pub struct PlayerView {
     packets: Entity<packet_log::PacketLog>,
     settings_account: Option<AccountId>,
     extras: Rc<ExtrasStore>,
-    auto_relogin: auto_relogin::Phase,
+    auto_relogin: auto_relogin::ReloginPhase,
     login_captured: bool,
     servers: Vec<String>,
     bar: game_bar::BarState,
@@ -179,7 +179,7 @@ pub struct PlayerView {
     script_ui: script::ScriptUi,
     script_log: Entity<ScriptLog>,
     account: Option<account::Link>,
-    status: Result<Option<crate::automation::sign_in::Status>, String>,
+    status: Result<Option<crate::automation::sign_in::SignInStatus>, String>,
     seat: Seat,
     full_screen: bool,
     control_revision: u64,
@@ -357,7 +357,7 @@ impl PlayerView {
                 packets,
                 settings_account: None,
                 extras,
-                auto_relogin: auto_relogin::Phase::Off,
+                auto_relogin: auto_relogin::ReloginPhase::Off,
                 login_captured: false,
                 servers: Vec::new(),
                 bar: game_bar::BarState::new(window, cx),
@@ -628,7 +628,7 @@ impl PlayerView {
         self.status = Err(error);
         self.bar.located(None);
         self.bar.identified(None);
-        self.auto_relogin = auto_relogin::Phase::Off;
+        self.auto_relogin = auto_relogin::ReloginPhase::Off;
         self.login_captured = false;
         self.automation.set_online(false);
         self.automation.set_capture(false);
@@ -696,7 +696,7 @@ impl PlayerView {
             packets,
             settings_account: None,
             extras: Rc::new(ExtrasStore::new(Default::default())),
-            auto_relogin: auto_relogin::Phase::Off,
+            auto_relogin: auto_relogin::ReloginPhase::Off,
             login_captured: false,
             servers: Vec::new(),
             bar: game_bar::BarState::new(window, cx),

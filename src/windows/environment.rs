@@ -159,7 +159,7 @@ impl Taken {
         }
     }
 
-    fn flag(self, config: &mut quests::Config) -> &mut bool {
+    fn flag(self, config: &mut quests::QuestConfig) -> &mut bool {
         match self {
             Taken::Rewards => &mut config.accept_rewards,
             Taken::Requirements => &mut config.accept_requirements,
@@ -174,7 +174,7 @@ enum QuestChange {
 }
 
 impl QuestChange {
-    fn apply(&self, state: &mut quests::State) {
+    fn apply(&self, state: &mut quests::QuestRegistryState) {
         match self {
             QuestChange::Take(taken) => *taken.flag(&mut state.config) = true,
             QuestChange::Add(quests) => state.register(quests.iter().copied()),
@@ -1275,14 +1275,14 @@ impl Environment {
 fn unlisted_drops_policy(
     theme: &Theme,
     automation: &Automation,
-    mut config: drops::Config,
+    mut config: drops::DropConfig,
     open: bool,
     cx: &mut Context<Environment>,
 ) -> Stateful<Div> {
     type Kind = (
         &'static str,
         &'static str,
-        fn(&mut drops::Config) -> &mut bool,
+        fn(&mut drops::DropConfig) -> &mut bool,
     );
     let kinds: [Kind; 4] = [
         ("drops-ac", "Free AC", |config| &mut config.accept_ac),
@@ -1383,7 +1383,7 @@ fn pick_list(id: &'static str, rows: Div) -> Stateful<Div> {
 fn clear(automation: &Automation, list: List) {
     match list {
         List::Drops => {
-            automation.update_drops(drops::State::clear);
+            automation.update_drops(drops::DropRegistryState::clear);
         }
         List::Quests => {
             automation.update_quests(|state| state.quests.clear());
@@ -1943,9 +1943,9 @@ mod tests {
             quest_id,
             reward_item_id,
         };
-        let mut state = quests::State {
+        let mut state = quests::QuestRegistryState {
             quests: vec![quest(1, None), quest(2, None), quest(3, None)],
-            ..quests::State::default()
+            ..quests::QuestRegistryState::default()
         };
         QuestChange::Edit(3, quest(1, Some(9))).apply(&mut state);
         assert_eq!(state.quests, [quest(2, None), quest(1, Some(9))]);

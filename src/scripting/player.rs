@@ -6,7 +6,7 @@ use crate::{
     bridge::{self, BridgeError, Event, Loader, Packets, Subscription},
     domain::{
         self, auras, auth,
-        follow::{self, Here, Step},
+        follow::{self, FollowStep, Here},
         player::{Boost, FactionQuery},
         rooms::Rooms,
         roster::Viewer,
@@ -152,10 +152,10 @@ pub(super) async fn serve(
                 return Ok(json!(false));
             }
             let step = follow::step(&follow::sight(loader, roster, username)?, &here(loader)?);
-            let joining = matches!(step, Step::Join(_));
+            let joining = matches!(step, FollowStep::Join(_));
             let mut lost = follow::reach(loader, &subscribe, username, step).await?;
             if joining && lost.is_some() {
-                lost = follow::reach(loader, &subscribe, username, Step::Goto).await?;
+                lost = follow::reach(loader, &subscribe, username, FollowStep::Goto).await?;
             }
             json!(lost.is_none())
         }

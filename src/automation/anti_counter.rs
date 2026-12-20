@@ -4,7 +4,7 @@ use super::game_settings;
 use crate::{
     bridge::{self, BridgeError, Loader},
     domain::{
-        combat::{self, Target},
+        combat::{self, CombatTarget},
         counter_attack::{self, CounterAttacks},
         events::{LoaderIdentity, PlayerIdentity},
         world::MonMapId,
@@ -48,7 +48,7 @@ pub(crate) async fn run(
 }
 
 fn stop_attacking(loader: &impl Loader, mon_map_id: MonMapId) -> Result<(), BridgeError> {
-    if matches!(combat::target(loader)?, Some(Target::Monster(monster)) if monster.mon_map_id == mon_map_id)
+    if matches!(combat::target(loader)?, Some(CombatTarget::Monster(monster)) if monster.mon_map_id == mon_map_id)
     {
         bridge::combat::cancel_auto_attack(loader)?;
         bridge::combat::cancel_target(loader)?;

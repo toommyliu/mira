@@ -7,7 +7,7 @@ use tokio::{
 
 use crate::{
     bridge::Loader,
-    domain::packets::{self, Delivery, Target},
+    domain::packets::{self, Delivery, PacketTarget},
 };
 
 pub(crate) const DELAY_MS: (u64, u64) = (10, 60_000);
@@ -15,7 +15,7 @@ pub(crate) const DELAY_MS: (u64, u64) = (10, 60_000);
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct Settings {
     pub(crate) enabled: bool,
-    pub(crate) target: Target,
+    pub(crate) target: PacketTarget,
     pub(crate) packets: Vec<String>,
     pub(crate) delay: Duration,
 }
@@ -24,7 +24,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             enabled: false,
-            target: Target::Server,
+            target: PacketTarget::Server,
             packets: Vec::new(),
             delay: Duration::from_secs(1),
         }
@@ -32,7 +32,7 @@ impl Default for Settings {
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) enum Status {
+pub(crate) enum SpammerStatus {
     #[default]
     Idle,
     Sent {
@@ -46,7 +46,7 @@ pub(crate) enum Status {
 pub(crate) async fn run(
     loader: impl Loader,
     mut settings: watch::Receiver<Settings>,
-    report: impl Fn(Status),
+    report: impl Fn(SpammerStatus),
     stop: impl Fn(),
 ) {
     let mut next = 0;
@@ -56,7 +56,7 @@ pub(crate) async fn run(
         let current = settings.borrow_and_update().clone();
         if !current.enabled || current.packets.is_empty() {
             if !failed {
-                report(Status::Idle);
+                report(SpammerStatus::Idle);
             }
             next = 0;
             last = None;
@@ -73,14 +73,14 @@ pub(crate) async fn run(
             let failure = match packets::send(&loader, current.target, &current.packets[index]) {
                 Ok(Delivery::Sent) => {
                     next = index + 1;
-                    report(Status::Sent {
+                    report(SpammerStatus::Sent {
                         index,
                         count: current.packets.len(),
                     });
                     None
                 }
                 Ok(Delivery::NotInGame) => {
-                    report(Status::NotInGame);
+                    report(SpammerStatus::NotInGame);
                     None
                 }
                 Ok(Delivery::Refused(problem)) => {
@@ -91,7 +91,7 @@ pub(crate) async fn run(
             if let Some(reason) = failure {
                 tracing::warn!(%reason, "the packet spammer stopped");
                 failed = true;
-                report(Status::Failed(reason));
+                report(SpammerStatus::Failed(reason));
                 stop();
             }
             last = Some(if now - due < current.delay { due } else { now });
@@ -129,7 +129,7 @@ mod tests {
     ) -> (
         Rc<RefCell<Game>>,
         watch::Sender<Settings>,
-        Rc<RefCell<Status>>,
+        Rc<RefCell<SpammerStatus>>,
     ) {
         let started = Instant::now();
         let game = Rc::new(RefCell::new(Game {
@@ -159,7 +159,7 @@ mod tests {
             packets: packets.iter().map(|packet| (*packet).to_owned()).collect(),
             ..Settings::default()
         });
-        let status = Rc::new(RefCell::new(Status::Idle));
+        let status = Rc::new(RefCell::new(SpammerStatus::Idle));
         let reported = Rc::clone(&status);
         let stopping = settings.clone();
         tokio::task::spawn_local(run(
@@ -193,7 +193,7 @@ mod tests {
                     sent(&game),
                     [at(0, "%a%"), at(1_000, "%b%"), at(2_000, "%a%")]
                 );
-                assert_eq!(*status.borrow(), Status::Sent { index: 0, count: 2 });
+                assert_eq!(*status.borrow(), SpammerStatus::Sent { index: 0, count: 2 });
             })
             .await;
     }
@@ -225,7 +225,7 @@ mod tests {
                 sleep(Duration::from_millis(500)).await;
                 game.borrow_mut().in_game = false;
                 sleep(Duration::from_millis(1_000)).await;
-                assert_eq!(*status.borrow(), Status::NotInGame);
+                assert_eq!(*status.borrow(), SpammerStatus::NotInGame);
                 game.borrow_mut().in_game = true;
                 sleep(Duration::from_millis(1_000)).await;
                 assert_eq!(sent(&game), [at(0, "%a%"), at(2_000, "%b%")]);
@@ -243,21 +243,23 @@ mod tests {
                 assert!(!settings.borrow().enabled);
                 assert_eq!(
                     *status.borrow(),
-                    Status::Failed(BridgeError::Stopped.to_string())
+                    SpammerStatus::Failed(BridgeError::Stopped.to_string())
                 );
                 assert!(sent(&game).is_empty());
 
                 game.borrow_mut().broken = false;
                 settings.send_modify(|settings| {
                     settings.packets = vec!["%a%".into(), "hello".into()];
-                    settings.target = Target::Client;
+                    settings.target = PacketTarget::Client;
                     settings.enabled = true;
                 });
                 sleep(Duration::from_millis(1_500)).await;
                 assert!(!settings.borrow().enabled);
                 assert_eq!(
                     *status.borrow(),
-                    Status::Failed("packet 2: The client reads %xt% text, JSON or XML".into())
+                    SpammerStatus::Failed(
+                        "packet 2: The client reads %xt% text, JSON or XML".into()
+                    )
                 );
             })
             .await;

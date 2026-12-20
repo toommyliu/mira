@@ -539,7 +539,7 @@ fn setup_stop_confirmation_expires_on_a_fresh_run_even_when_the_entry_is_reused(
 
 #[gpui::test]
 fn stopping_a_setup_keeps_a_tab_login_bound_to_its_original_tab(cx: &mut gpui::TestAppContext) {
-    use crate::{automation::sign_in::Status, domain::player::Identity};
+    use crate::{automation::sign_in::SignInStatus, domain::player::Identity};
 
     overlapping_setups("tab-login", cx, |[setup, _], saved, _, cx| {
         cx.update(|_, cx| start_one(setup, saved, cx));
@@ -548,7 +548,7 @@ fn stopping_a_setup_keeps_a_tab_login_bound_to_its_original_tab(cx: &mut gpui::T
             let tab = open_main(cx);
             let game = Client::holding(&id("main"), cx).unwrap();
             crate::tabs::setup::stop_saved_setup(setup, cx);
-            tab.update(cx, |tab, cx| tab.signed_in(Status::Offline, cx));
+            tab.update(cx, |tab, cx| tab.signed_in(SignInStatus::Offline, cx));
             assert!(Client::log_in(&tab, cx));
             tab.update(cx, |tab, cx| {
                 tab.edit_queue(cx, |queue| {
@@ -568,7 +568,7 @@ fn stopping_a_setup_keeps_a_tab_login_bound_to_its_original_tab(cx: &mut gpui::T
             };
             tab.update(cx, |tab, cx| {
                 tab.signed_in(
-                    Status::Online {
+                    SignInStatus::Online {
                         server: None,
                         player,
                     },

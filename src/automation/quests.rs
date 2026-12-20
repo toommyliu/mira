@@ -11,7 +11,7 @@ use crate::{
     domain::{
         drops::GetDropPacket,
         inventory::AddItemsPacket,
-        quests::{self, Action, Completion},
+        quests::{self, Completion, QuestAction},
     },
 };
 
@@ -31,13 +31,13 @@ pub(crate) struct Registered {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Config {
+pub(crate) struct QuestConfig {
     pub(crate) enabled: bool,
     pub(crate) accept_rewards: bool,
     pub(crate) accept_requirements: bool,
 }
 
-impl Default for Config {
+impl Default for QuestConfig {
     fn default() -> Self {
         Self {
             enabled: true,
@@ -48,12 +48,12 @@ impl Default for Config {
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct State {
+pub(crate) struct QuestRegistryState {
     pub(crate) quests: Vec<Registered>,
-    pub(crate) config: Config,
+    pub(crate) config: QuestConfig,
 }
 
-impl State {
+impl QuestRegistryState {
     pub(crate) fn register(&mut self, quests: impl IntoIterator<Item = Registered>) {
         for quest in quests {
             if quest.quest_id <= 0 {
@@ -90,7 +90,7 @@ impl State {
         &self,
         loader: &impl Loader,
     ) -> Result<(Vec<String>, bool), BridgeError> {
-        let Config {
+        let QuestConfig {
             accept_rewards,
             accept_requirements,
             ..
@@ -142,7 +142,7 @@ fn gained_items(event: &Event) -> bool {
 pub(crate) async fn run(
     loader: impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
-    mut state: watch::Receiver<State>,
+    mut state: watch::Receiver<QuestRegistryState>,
 ) {
     let mut memory = Memory::default();
     loop {
@@ -176,14 +176,14 @@ pub(crate) async fn run(
 async fn settle(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
-    state: &watch::Receiver<State>,
+    state: &watch::Receiver<QuestRegistryState>,
     quest_ids: &[i32],
     memory: &mut Memory,
 ) -> Result<(), BridgeError> {
     let mut actions = quests::eligibility(loader, quest_ids)?;
     let missing: Vec<_> = actions
         .iter()
-        .filter_map(|(id, action)| matches!(action, Action::Load).then_some(*id))
+        .filter_map(|(id, action)| matches!(action, QuestAction::Load).then_some(*id))
         .collect();
     if !missing.is_empty() {
         let load = quests::load_missing(loader, &missing, true);
@@ -201,7 +201,10 @@ async fn settle(
     Ok(())
 }
 
-fn still_registered(state: &watch::Receiver<State>, quest_id: i32) -> Option<Registered> {
+fn still_registered(
+    state: &watch::Receiver<QuestRegistryState>,
+    quest_id: i32,
+) -> Option<Registered> {
     let state = state.borrow();
     if !state.config.enabled {
         return None;
@@ -216,9 +219,9 @@ fn still_registered(state: &watch::Receiver<State>, quest_id: i32) -> Option<Reg
 async fn advance(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
-    state: &watch::Receiver<State>,
+    state: &watch::Receiver<QuestRegistryState>,
     memory: &mut Memory,
-    actions: Vec<(i32, Action)>,
+    actions: Vec<(i32, QuestAction)>,
 ) -> Result<bool, BridgeError> {
     let mut acted = false;
     for (quest_id, action) in actions {
@@ -229,12 +232,12 @@ async fn advance(
             continue;
         }
         let done = match action {
-            Action::Load => continue,
-            Action::Accept => {
+            QuestAction::Load => continue,
+            QuestAction::Accept => {
                 let accept = quests::accept(loader, subscribe, quest_id, true);
                 unless_changed(state, accept).await?
             }
-            Action::Complete { needs_choice } => {
+            QuestAction::Complete { needs_choice } => {
                 if reward_item_id.is_none() && needs_choice {
                     if !memory.warned.contains(&quest_id) {
                         memory.warned.push(quest_id);
@@ -268,7 +271,7 @@ async fn advance(
 }
 
 async fn unless_changed<T>(
-    state: &watch::Receiver<State>,
+    state: &watch::Receiver<QuestRegistryState>,
     action: impl Future<Output = Result<T, BridgeError>>,
 ) -> Result<Option<T>, BridgeError> {
     let mut changes = state.clone();
@@ -319,10 +322,16 @@ mod tests {
         }
     }
 
-    fn start(log: Log) -> (Rc<RefCell<Log>>, Rc<Events>, Rc<watch::Sender<State>>) {
+    fn start(
+        log: Log,
+    ) -> (
+        Rc<RefCell<Log>>,
+        Rc<Events>,
+        Rc<watch::Sender<QuestRegistryState>>,
+    ) {
         let log = Rc::new(RefCell::new(log));
         let events = Rc::new(Events::default());
-        let (settings, receiver) = watch::channel(State::default());
+        let (settings, receiver) = watch::channel(QuestRegistryState::default());
         let settings = Rc::new(settings);
         let (state, publisher, script) = (log.clone(), events.clone(), settings.clone());
         let loader = FakeLoader::new(move |callback, args| {
@@ -407,7 +416,7 @@ mod tests {
         sleep(Duration::from_millis(50)).await;
     }
 
-    fn register(state: &watch::Sender<State>, reward_item_id: Option<i32>) {
+    fn register(state: &watch::Sender<QuestRegistryState>, reward_item_id: Option<i32>) {
         state.send_modify(|state| {
             state.register([Registered {
                 quest_id: 7,
@@ -613,7 +622,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn quests_sharing_the_last_item_can_use_the_very_next_pickup() {
         let events = Rc::new(Events::default());
-        let mut state = State::default();
+        let mut state = QuestRegistryState::default();
         let ids = [7, 8];
         state.register(ids.map(|quest_id| Registered {
             quest_id,

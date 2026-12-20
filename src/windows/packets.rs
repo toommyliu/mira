@@ -36,10 +36,10 @@ use super::{
 use crate::{
     automation::{
         settings::Automation,
-        spammer::{self, Status},
+        spammer::{self, SpammerStatus},
     },
     bridge::packets::Sender,
-    domain::packets::{self as packet, Delivery, Problem, Target},
+    domain::packets::{self as packet, Delivery, PacketProblem, PacketTarget},
     ruffle::Command,
 };
 
@@ -51,7 +51,7 @@ const DELAY_WIDTH: Pixels = px(60.0);
 const TARGET_WIDTH: Pixels = px(88.0);
 const SEARCH_WIDTH: Pixels = px(240.0);
 const SEARCH_MIN_WIDTH: Pixels = px(120.0);
-const TARGETS: [Target; 2] = [Target::Server, Target::Client];
+const TARGETS: [PacketTarget; 2] = [PacketTarget::Server, PacketTarget::Client];
 const EXAMPLE: &str = "%xt%zm%cmd%{room}%…";
 const COMMITS: &[&str] = &["Send", "Add", "Save"];
 const PLACEHOLDERS: &str = "{room}, {map} and {player} fill in when the packet is sent.";
@@ -133,11 +133,11 @@ pub(super) struct Packets {
     times: bool,
     search: Entity<Input>,
     composer: Entity<Input>,
-    target: Target,
+    target: PacketTarget,
     notice: Option<Notice>,
     sending: Option<Task<()>>,
     adding: Entity<Input>,
-    add_problem: Option<Problem>,
+    add_problem: Option<PacketProblem>,
     editing: Option<usize>,
     queued: Option<usize>,
     delay: Entity<Input>,
@@ -268,7 +268,7 @@ impl Packets {
             times: true,
             search,
             composer,
-            target: Target::Server,
+            target: PacketTarget::Server,
             notice: None,
             sending: None,
             adding,
@@ -307,7 +307,7 @@ impl Packets {
         }
     }
 
-    fn send(&mut self, target: Target, text: String, cx: &mut Context<Self>) {
+    fn send(&mut self, target: PacketTarget, text: String, cx: &mut Context<Self>) {
         let Some(view) = self.shown.as_ref().and_then(ShownTab::player) else {
             return;
         };
@@ -341,7 +341,7 @@ impl Packets {
         let text = Self::typed(&self.composer, cx);
         match packet::check(self.target, &text) {
             Ok(()) => self.send(self.target, text, cx),
-            Err(Problem::Empty) => {}
+            Err(PacketProblem::Empty) => {}
             Err(problem) => {
                 self.composer
                     .update(cx, |input, cx| input.set_invalid(true, cx));
@@ -355,7 +355,7 @@ impl Packets {
         let text = Self::typed(&self.composer, cx);
         match packet::check(self.target, &text) {
             Ok(()) => self.queue(self.target, text, cx),
-            Err(Problem::Empty) => {}
+            Err(PacketProblem::Empty) => {}
             Err(problem) => {
                 self.notice = Some(Notice::new(problem.message(), Tone::Danger));
                 cx.notify();
@@ -365,7 +365,7 @@ impl Packets {
 
     fn compose(
         &mut self,
-        target: Target,
+        target: PacketTarget,
         text: String,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -381,7 +381,7 @@ impl Packets {
         cx.notify();
     }
 
-    fn queue(&mut self, target: Target, text: String, cx: &mut Context<Self>) {
+    fn queue(&mut self, target: PacketTarget, text: String, cx: &mut Context<Self>) {
         let Some(automation) = self.automation() else {
             return;
         };
@@ -417,7 +417,7 @@ impl Packets {
         let text = Self::typed(&self.adding, cx);
         match packet::check(automation.spammer().target, &text) {
             Ok(()) => {}
-            Err(Problem::Empty) => return,
+            Err(PacketProblem::Empty) => return,
             Err(problem) => {
                 self.adding
                     .update(cx, |input, cx| input.set_invalid(true, cx));
@@ -601,8 +601,8 @@ impl Packets {
         let mut items = vec![
             MenuItem::action(
                 match target {
-                    Target::Server => "Send again",
-                    Target::Client => "Send to client",
+                    PacketTarget::Server => "Send again",
+                    PacketTarget::Client => "Send to client",
                 },
                 {
                     let this = this.clone();
@@ -1259,7 +1259,7 @@ impl Packets {
         &self,
         theme: &Theme,
         automation: &Automation,
-        queue_target: Target,
+        queue_target: PacketTarget,
         cx: &mut Context<Self>,
     ) -> Div {
         let empty = Self::typed(&self.adding, cx).is_empty();
@@ -1365,7 +1365,7 @@ fn composer(
         )
 }
 
-fn target_select(id: &'static str, target: Target) -> Select {
+fn target_select(id: &'static str, target: PacketTarget) -> Select {
     Select::new(
         id,
         "Send to",
@@ -1399,24 +1399,27 @@ fn moved_index(index: usize, from: usize, to: usize) -> usize {
     }
 }
 
-fn replay(packet: &Packet) -> (Target, String) {
+fn replay(packet: &Packet) -> (PacketTarget, String) {
     match packet.from {
-        Sender::Client => (Target::Server, packet::with_room_placeholder(&packet.text)),
-        Sender::Server => (Target::Client, packet.text.to_string()),
+        Sender::Client => (
+            PacketTarget::Server,
+            packet::with_room_placeholder(&packet.text),
+        ),
+        Sender::Server => (PacketTarget::Client, packet.text.to_string()),
     }
 }
 
-fn target_label(target: Target) -> &'static str {
+fn target_label(target: PacketTarget) -> &'static str {
     match target {
-        Target::Server => "Server",
-        Target::Client => "Client",
+        PacketTarget::Server => "Server",
+        PacketTarget::Client => "Client",
     }
 }
 
-fn target_word(target: Target) -> &'static str {
+fn target_word(target: PacketTarget) -> &'static str {
     match target {
-        Target::Server => "server",
-        Target::Client => "client",
+        PacketTarget::Server => "server",
+        PacketTarget::Client => "client",
     }
 }
 
@@ -1429,19 +1432,21 @@ fn parse_delay(text: &str) -> Option<Duration> {
 
 fn queue_status(
     settings: &spammer::Settings,
-    status: Status,
+    status: SpammerStatus,
     theme: &Theme,
 ) -> Option<(SharedString, Hsla)> {
     let (text, tone): (SharedString, Tone) = match status {
-        Status::Failed(reason) => (format!("Stopped: {reason}").into(), Tone::Danger),
+        SpammerStatus::Failed(reason) => (format!("Stopped: {reason}").into(), Tone::Danger),
         _ if !settings.enabled => return None,
-        Status::Sent { index, count } => (
+        SpammerStatus::Sent { index, count } => (
             format!("Sent {} of {count}", index + 1).into(),
             Tone::Accent,
         ),
-        Status::NotInGame => ("Not in game".into(), Tone::Warning),
-        Status::Idle if settings.packets.is_empty() => ("Nothing to send".into(), Tone::Warning),
-        Status::Idle => ("Starting".into(), Tone::Neutral),
+        SpammerStatus::NotInGame => ("Not in game".into(), Tone::Warning),
+        SpammerStatus::Idle if settings.packets.is_empty() => {
+            ("Nothing to send".into(), Tone::Warning)
+        }
+        SpammerStatus::Idle => ("Starting".into(), Tone::Neutral),
     };
     Some((text, tone_text(theme, tone)))
 }
@@ -1631,7 +1636,7 @@ mod tests {
                     .client
                     .update(cx, |client, cx| client.hold(tab.clone(), window, cx));
                 packets.show(cx);
-                packets.compose(Target::Server, "%xt%zm%a%{room}%".into(), window, cx);
+                packets.compose(PacketTarget::Server, "%xt%zm%a%{room}%".into(), window, cx);
                 packets.toggle_capture();
                 packets.toggle_queue();
             });

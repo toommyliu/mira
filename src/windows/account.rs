@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     accounts::{Account, AccountId},
-    automation::{auto_relogin::Phase, sign_in::Status},
+    automation::{auto_relogin::ReloginPhase, sign_in::SignInStatus},
     domain::{
         player::Identity,
         roster::{PlayerPlace, PlayerPresence},
@@ -110,11 +110,11 @@ impl PlayerView {
         true
     }
 
-    pub(super) fn signed_in(&mut self, status: Status, cx: &mut Context<Self>) {
+    pub(super) fn signed_in(&mut self, status: SignInStatus, cx: &mut Context<Self>) {
         if !self.ensure_player(cx) {
             return;
         }
-        if let Status::Online { player, .. } = &status {
+        if let SignInStatus::Online { player, .. } = &status {
             self.identified(Some(player.clone()), cx);
         }
         self.status = Ok(Some(status));
@@ -126,7 +126,7 @@ impl PlayerView {
         self.account.as_ref().map(Link::id)
     }
 
-    fn login_status(&self) -> Result<Option<&Status>, &str> {
+    fn login_status(&self) -> Result<Option<&SignInStatus>, &str> {
         if let Some(error) = self.session.exit.failure() {
             return Err(error);
         }
@@ -137,7 +137,7 @@ impl PlayerView {
     }
 
     pub(super) fn online(&self) -> bool {
-        matches!(self.login_status(), Ok(Some(Status::Online { .. })))
+        matches!(self.login_status(), Ok(Some(SignInStatus::Online { .. })))
     }
 
     pub(super) fn publish_status(&mut self, cx: &App) {
@@ -146,7 +146,7 @@ impl PlayerView {
         }
         let server = match self.login_status() {
             Err(_) => return self.seat.publish(None),
-            Ok(Some(Status::Online { server, .. })) => server.clone(),
+            Ok(Some(SignInStatus::Online { server, .. })) => server.clone(),
             _ => None,
         };
         let status = self.bar.identity().map(|identity| PlayerPresence {
@@ -186,7 +186,7 @@ impl PlayerView {
     pub(super) fn glance(&self, now: Instant, cx: &App) -> Glance {
         let at_login = match self.login_status() {
             Ok(None) => matches!(self.loading, Loading::Done),
-            Ok(Some(Status::Offline | Status::LoggedOut)) => true,
+            Ok(Some(SignInStatus::Offline | SignInStatus::LoggedOut)) => true,
             _ => false,
         };
         if at_login && self.account.is_none() {
@@ -223,28 +223,30 @@ impl TabPlayer for PlayerView {
                 Loading::Percent(percent) => Some(percent),
                 Loading::Started | Loading::Done => None,
             }),
-            Ok(Some(Status::LoggingIn { attempt, of })) => Login::LoggingIn {
+            Ok(Some(SignInStatus::LoggingIn { attempt, of })) => Login::LoggingIn {
                 attempt: *attempt,
                 of: *of,
             },
-            Ok(Some(Status::Retrying { attempt, of })) => Login::Retrying {
+            Ok(Some(SignInStatus::Retrying { attempt, of })) => Login::Retrying {
                 attempt: *attempt,
                 of: *of,
             },
-            Ok(Some(Status::ChooseServer)) => Login::ChooseServer,
-            Ok(Some(Status::Online { .. })) => Login::Online,
-            Ok(Some(Status::Offline | Status::LoggedOut)) if relogging(&self.auto_relogin) => {
+            Ok(Some(SignInStatus::ChooseServer)) => Login::ChooseServer,
+            Ok(Some(SignInStatus::Online { .. })) => Login::Online,
+            Ok(Some(SignInStatus::Offline | SignInStatus::LoggedOut))
+                if relogging(&self.auto_relogin) =>
+            {
                 Login::Reconnecting
             }
-            Ok(Some(Status::Offline | Status::LoggedOut)) => Login::Disconnected,
-            Ok(Some(Status::Failed(error))) => Login::Failed(error.clone().into()),
+            Ok(Some(SignInStatus::Offline | SignInStatus::LoggedOut)) => Login::Disconnected,
+            Ok(Some(SignInStatus::Failed(error))) => Login::Failed(error.clone().into()),
         };
         let online = login == Login::Online;
         let place = online.then(|| {
             let location = self.bar.location();
             Place {
                 server: match status {
-                    Ok(Some(Status::Online { server, .. })) => server.clone().map(Into::into),
+                    Ok(Some(SignInStatus::Online { server, .. })) => server.clone().map(Into::into),
                     _ => None,
                 },
                 area: location.map(|location| match location.room {
@@ -322,22 +324,22 @@ impl TabPlayer for PlayerView {
 
     fn could_not_sign_in(&mut self, error: String, cx: &mut Context<Self>) {
         if self.signed_out() {
-            self.signed_in(Status::Failed(error), cx);
+            self.signed_in(SignInStatus::Failed(error), cx);
         }
     }
 }
 
-fn signed_out(status: Option<&Status>, relogin: &Phase) -> bool {
+fn signed_out(status: Option<&SignInStatus>, relogin: &ReloginPhase) -> bool {
     matches!(
         status,
-        Some(Status::Offline | Status::LoggedOut | Status::Failed(_))
+        Some(SignInStatus::Offline | SignInStatus::LoggedOut | SignInStatus::Failed(_))
     ) && !relogging(relogin)
 }
 
-fn relogging(relogin: &Phase) -> bool {
+fn relogging(relogin: &ReloginPhase) -> bool {
     matches!(
         relogin,
-        Phase::Waiting(_) | Phase::Attempt { .. } | Phase::Backoff { .. }
+        ReloginPhase::Waiting(_) | ReloginPhase::Attempt { .. } | ReloginPhase::Backoff { .. }
     )
 }
 
@@ -370,8 +372,8 @@ mod tests {
         }
     }
 
-    fn online_as(name: &str) -> Status {
-        Status::Online {
+    fn online_as(name: &str) -> SignInStatus {
+        SignInStatus::Online {
             server: None,
             player: Identity {
                 name: name.into(),
@@ -399,7 +401,7 @@ mod tests {
                 .update_scripts(|scripts| scripts.restart_after_reconnect = true);
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Starting));
-            tab.signed_in(Status::Offline, cx);
+            tab.signed_in(SignInStatus::Offline, cx);
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Held));
             tab.signed_in(online_as("alt"), cx);
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Stopped));
@@ -417,7 +419,7 @@ mod tests {
             tab.automation
                 .update_scripts(|scripts| scripts.restart_after_reconnect = true);
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
-            tab.signed_in(Status::Offline, cx);
+            tab.signed_in(SignInStatus::Offline, cx);
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Held));
             tab.signed_in(online_as("main"), cx);
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Starting));
@@ -430,7 +432,7 @@ mod tests {
         tab.update(cx, |tab, cx| {
             tab.adopt(&account("main"), Queue::default(), cx);
             tab.signed_in(online_as("main"), cx);
-            tab.signed_in(Status::Offline, cx);
+            tab.signed_in(SignInStatus::Offline, cx);
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Queued));
             tab.signed_in(online_as("alt"), cx);
@@ -445,7 +447,7 @@ mod tests {
         let (tab, cx) = tab(cx);
         tab.update(cx, |tab, cx| {
             tab.signed_in(online_as("main"), cx);
-            tab.signed_in(Status::Offline, cx);
+            tab.signed_in(SignInStatus::Offline, cx);
             tab.edit_queue(cx, |queue| {
                 queue.add("hunt.ts".into(), Values::default());
                 queue.play();
@@ -453,7 +455,7 @@ mod tests {
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Queued));
             tab.signed_in(online_as("alt"), cx);
             assert_eq!(phase(tab, cx), None);
-            tab.signed_in(Status::Offline, cx);
+            tab.signed_in(SignInStatus::Offline, cx);
             tab.edit_queue(cx, |queue| queue.play());
             tab.signed_in(online_as("alt"), cx);
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Starting));
@@ -462,23 +464,26 @@ mod tests {
 
     #[test]
     fn launch_signs_a_logged_out_tab_back_in() {
-        let failed = Status::Failed("Wrong password".into());
-        let attempt = Phase::Attempt { attempt: 1, of: 3 };
+        let failed = SignInStatus::Failed("Wrong password".into());
+        let attempt = ReloginPhase::Attempt { attempt: 1, of: 3 };
         let now = std::time::Instant::now();
-        let waiting = Phase::Waiting(Countdown {
+        let waiting = ReloginPhase::Waiting(Countdown {
             from: now,
             until: now,
         });
-        assert!(signed_out(Some(&Status::Offline), &Phase::Off));
-        assert!(signed_out(Some(&Status::Offline), &Phase::Armed));
-        assert!(signed_out(Some(&failed), &Phase::Off));
-        assert!(!signed_out(Some(&Status::Offline), &waiting));
-        assert!(!signed_out(Some(&Status::Offline), &attempt));
-        assert!(!signed_out(Some(&online_as("main")), &Phase::Armed));
-        assert!(!signed_out(
-            Some(&Status::LoggingIn { attempt: 1, of: 3 }),
-            &Phase::Off
+        assert!(signed_out(Some(&SignInStatus::Offline), &ReloginPhase::Off));
+        assert!(signed_out(
+            Some(&SignInStatus::Offline),
+            &ReloginPhase::Armed
         ));
-        assert!(!signed_out(None, &Phase::Off));
+        assert!(signed_out(Some(&failed), &ReloginPhase::Off));
+        assert!(!signed_out(Some(&SignInStatus::Offline), &waiting));
+        assert!(!signed_out(Some(&SignInStatus::Offline), &attempt));
+        assert!(!signed_out(Some(&online_as("main")), &ReloginPhase::Armed));
+        assert!(!signed_out(
+            Some(&SignInStatus::LoggingIn { attempt: 1, of: 3 }),
+            &ReloginPhase::Off
+        ));
+        assert!(!signed_out(None, &ReloginPhase::Off));
     }
 }

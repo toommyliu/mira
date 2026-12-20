@@ -10,8 +10,11 @@ type Target = {
 type Answered = { lease: number; cast: boolean };
 type RenderingMode = "full" | "interface-only" | "minimal";
 type Rooms = { kind: "public" } | { kind: "private"; room?: number | null | undefined };
-type Action = "restart" | "relogin";
-type RulePatch = { action?: Action | null | undefined; minutes?: number | null | undefined };
+type WatchdogAction = "restart" | "relogin";
+type RulePatch = {
+  action?: WatchdogAction | null | undefined;
+  minutes?: number | null | undefined;
+};
 type Registered = { questId: number; rewardItemId?: number | null | undefined };
 type ItemQuery = string | { itemId: number };
 type FactionQuery = string | { factionId: number };

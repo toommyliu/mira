@@ -7,7 +7,7 @@ use std::{
 use gpui::{Context, SharedString, Task};
 
 use crate::{
-    automation::packets::{Captured, Inbox, MAX_BYTES, MAX_LINES, Pending},
+    automation::packets::{CaptureBuffer, Captured, MAX_BYTES, MAX_LINES, PacketInbox},
     bridge::packets::Sender,
 };
 
@@ -40,7 +40,7 @@ impl Line {
 
 #[derive(Default)]
 pub(crate) struct PacketLog {
-    capture: Option<(Inbox, Task<()>)>,
+    capture: Option<(PacketInbox, Task<()>)>,
     lines: VecDeque<Line>,
     bytes: usize,
     dropped: u64,
@@ -48,7 +48,7 @@ pub(crate) struct PacketLog {
 
 impl PacketLog {
     pub(crate) fn new(
-        inbox: Inbox,
+        inbox: PacketInbox,
         exit: crate::ruffle::PlayerExit,
         cx: &mut Context<Self>,
     ) -> Self {
@@ -77,7 +77,7 @@ impl PacketLog {
         }
     }
 
-    fn append_pending(&mut self, pending: Pending) {
+    fn append_pending(&mut self, pending: CaptureBuffer) {
         if pending.evicted > 0 {
             // The evicted packets were newer than every line already displayed.
             self.retire_displayed();

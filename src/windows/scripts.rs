@@ -53,7 +53,7 @@ use crate::{
     accounts::AccountId,
     automation::{
         scripts::Settings as ScriptOptions,
-        watchdog::{Action, Rule},
+        watchdog::{Rule, WatchdogAction},
     },
     domain::rooms::{PrivateRoom, Rooms},
     packages::{self, PackageStatus},
@@ -3580,7 +3580,11 @@ enum WatchdogRule {
 
 impl WatchdogRule {
     const ALL: [Self; 2] = [Self::Stalled, Self::Every];
-    const ACTIONS: [Option<Action>; 3] = [None, Some(Action::Restart), Some(Action::Relogin)];
+    const ACTIONS: [Option<WatchdogAction>; 3] = [
+        None,
+        Some(WatchdogAction::Restart),
+        Some(WatchdogAction::Relogin),
+    ];
 
     fn rule(self, options: &mut ScriptOptions) -> &mut Rule {
         match self {

@@ -218,7 +218,7 @@ fn id_list(quest_ids: &[i32]) -> Value {
     )
 }
 
-pub(crate) enum Action {
+pub(crate) enum QuestAction {
     Load,
     Accept,
     Complete { needs_choice: bool },
@@ -227,7 +227,7 @@ pub(crate) enum Action {
 pub(crate) fn eligibility(
     loader: &impl Loader,
     quest_ids: &[i32],
-) -> Result<Vec<(i32, Action)>, BridgeError> {
+) -> Result<Vec<(i32, QuestAction)>, BridgeError> {
     if !super::ready(loader)? {
         return Ok(Vec::new());
     }
@@ -235,9 +235,9 @@ pub(crate) fn eligibility(
     Ok(rows(actions, |value| {
         let row = row(value)?;
         let action = match row.text("action").as_str() {
-            "load" => Action::Load,
-            "accept" => Action::Accept,
-            "complete" => Action::Complete {
+            "load" => QuestAction::Load,
+            "accept" => QuestAction::Accept,
+            "complete" => QuestAction::Complete {
                 needs_choice: row.flag("needsChoice"),
             },
             _ => return None,

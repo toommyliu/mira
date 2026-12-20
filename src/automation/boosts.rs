@@ -16,20 +16,20 @@ const CHECK_EVERY: Duration = Duration::from_secs(5);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Config {
+pub(crate) struct BoostConfig {
     pub(crate) enabled: bool,
 }
 
-impl Default for Config {
+impl Default for BoostConfig {
     fn default() -> Self {
         Self { enabled: true }
     }
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
-pub(crate) struct State {
+pub(crate) struct BoostRegistryState {
     pub(crate) items: Vec<ItemQuery>,
-    pub(crate) config: Config,
+    pub(crate) config: BoostConfig,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -96,7 +96,7 @@ pub(crate) async fn take(
 pub(crate) async fn run(
     loader: impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
-    mut state: watch::Receiver<State>,
+    mut state: watch::Receiver<BoostRegistryState>,
 ) {
     let mut warned = Vec::new();
     loop {
@@ -120,7 +120,7 @@ pub(crate) async fn run(
 async fn settle(
     loader: &impl Loader,
     subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
-    state: &watch::Receiver<State>,
+    state: &watch::Receiver<BoostRegistryState>,
     items: &[ItemQuery],
     warned: &mut Vec<ItemQuery>,
 ) -> Result<(), BridgeError> {
@@ -185,7 +185,7 @@ mod tests {
         calls: usize,
     }
 
-    fn start(active: &[&str]) -> (Rc<RefCell<Avatar>>, watch::Sender<State>) {
+    fn start(active: &[&str]) -> (Rc<RefCell<Avatar>>, watch::Sender<BoostRegistryState>) {
         let avatar = Rc::new(RefCell::new(Avatar {
             active: active.iter().map(|kind| (*kind).to_owned()).collect(),
             ..Avatar::default()
@@ -253,7 +253,7 @@ mod tests {
                 other => panic!("unexpected call {other} {args:?}"),
             })
         });
-        let (settings, receiver) = watch::channel(State::default());
+        let (settings, receiver) = watch::channel(BoostRegistryState::default());
         let subscriber = events.clone();
         tokio::task::spawn_local(run(
             loader,
@@ -263,7 +263,7 @@ mod tests {
         (avatar, settings)
     }
 
-    fn register(state: &watch::Sender<State>, names: &[&str]) {
+    fn register(state: &watch::Sender<BoostRegistryState>, names: &[&str]) {
         state.send_modify(|state| {
             register_items(
                 &mut state.items,

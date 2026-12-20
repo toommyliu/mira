@@ -2,7 +2,7 @@ use super::*;
 use crate::{
     automation::{
         config::{BoostPatch, DropPatch, QuestPatch, SettingsPatch},
-        watchdog::Action,
+        watchdog::WatchdogAction,
     },
     bridge::{Event, Events, Value},
     domain::{rooms::Rooms, testing::FakeLoader},
@@ -584,7 +584,7 @@ export default function* () {
                 restart_after_reconnect: None,
                 rooms: None,
                 stalled: Some(RulePatch {
-                    action: Some(Some(Action::Relogin)),
+                    action: Some(Some(WatchdogAction::Relogin)),
                     minutes: None,
                 }),
                 every: Some(RulePatch {

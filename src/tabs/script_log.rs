@@ -9,7 +9,7 @@ use gpui::{Context, SharedString, Task};
 
 use super::jobs::RunEvent;
 use crate::{
-    automation::watchdog::{Action, Trigger},
+    automation::watchdog::{WatchdogAction, WatchdogTrigger},
     scripting::{Level, Limit, Outcome},
 };
 
@@ -226,13 +226,13 @@ impl RunEvent {
                     minutes => format!("{minutes} minutes"),
                 };
                 let why = match fired.trigger {
-                    Trigger::Stalled => format!("made no progress for {minutes}"),
-                    Trigger::Elapsed => format!("ran for {minutes}"),
+                    WatchdogTrigger::Stalled => format!("made no progress for {minutes}"),
+                    WatchdogTrigger::Elapsed => format!("ran for {minutes}"),
                 };
                 let then = match (fired.action, action) {
-                    (_, Action::Relogin) => "relogs and restarts",
-                    (Action::Restart, Action::Restart) => "restarts",
-                    (Action::Relogin, Action::Restart) => {
+                    (_, WatchdogAction::Relogin) => "relogs and restarts",
+                    (WatchdogAction::Restart, WatchdogAction::Restart) => "restarts",
+                    (WatchdogAction::Relogin, WatchdogAction::Restart) => {
                         "restarts without relogging because no login was captured"
                     }
                 };

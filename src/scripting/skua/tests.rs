@@ -787,7 +787,7 @@ struct Fighting {
     loader: Rc<FakeLoader>,
     tab: Tab,
     _settings: tokio::sync::watch::Sender<crate::automation::auto_attack::Settings>,
-    _library: tokio::sync::watch::Sender<Arc<crate::domain::profiles::Library>>,
+    _library: tokio::sync::watch::Sender<Arc<crate::domain::profiles::ProfileLibrary>>,
 }
 
 const TICK: Duration = crate::domain::combat::TICK;
@@ -810,7 +810,7 @@ impl Fighting {
     async fn start() -> Self {
         use crate::{
             automation::auto_attack,
-            domain::{counter_attack::CounterAttacks, profiles::Library},
+            domain::{counter_attack::CounterAttacks, profiles::ProfileLibrary},
         };
 
         let room = Rc::new(RefCell::new(Room {
@@ -824,7 +824,7 @@ impl Fighting {
             enabled: true,
             profile: None,
         });
-        let (_library, library) = tokio::sync::watch::channel(Arc::new(Library::default()));
+        let (_library, library) = tokio::sync::watch::channel(Arc::new(ProfileLibrary::default()));
         tokio::task::spawn_local(auto_attack::run(
             loader.clone(),
             settings,

@@ -7,14 +7,14 @@ use super::account_settings;
 use crate::{
     data_file,
     domain::{
-        profiles::{Issue, Library, Profile},
+        profiles::{Issue, Profile, ProfileLibrary},
         same_name,
     },
 };
 
 pub(crate) struct CombatProfileStore {
     path: PathBuf,
-    library: watch::Sender<Arc<Library>>,
+    library: watch::Sender<Arc<ProfileLibrary>>,
     issues: Vec<Issue>,
     moved: Vec<(String, Option<String>)>,
 }
@@ -24,15 +24,15 @@ impl Global for CombatProfileStore {}
 impl CombatProfileStore {
     pub(crate) fn open(path: PathBuf) -> Self {
         let (library, issues) = match fs::read(&path) {
-            Ok(bytes) => Library::parse(&bytes).unwrap_or_else(|problem| {
+            Ok(bytes) => ProfileLibrary::parse(&bytes).unwrap_or_else(|problem| {
                 data_file::set_aside(&path, &problem);
-                (Library::default(), Vec::new())
+                (ProfileLibrary::default(), Vec::new())
             }),
             Err(error) => {
                 if error.kind() != io::ErrorKind::NotFound {
                     data_file::set_aside(&path, &error);
                 }
-                (Library::default(), Vec::new())
+                (ProfileLibrary::default(), Vec::new())
             }
         };
         for issue in &issues {
@@ -59,7 +59,7 @@ impl CombatProfileStore {
         }
     }
 
-    fn write(&self, library: Library) -> io::Result<()> {
+    fn write(&self, library: ProfileLibrary) -> io::Result<()> {
         data_file::write(&self.path, &library.to_json())?;
         self.library.send_replace(Arc::new(library));
         Ok(())
@@ -86,11 +86,11 @@ pub(crate) fn init(path: PathBuf, cx: &mut App) {
     cx.set_global(CombatProfileStore::open(path));
 }
 
-pub(crate) fn watch(cx: &App) -> watch::Receiver<Arc<Library>> {
+pub(crate) fn watch(cx: &App) -> watch::Receiver<Arc<ProfileLibrary>> {
     cx.global::<CombatProfileStore>().library.subscribe()
 }
 
-pub(crate) fn library(cx: &App) -> Arc<Library> {
+pub(crate) fn library(cx: &App) -> Arc<ProfileLibrary> {
     cx.global::<CombatProfileStore>().library.borrow().clone()
 }
 
@@ -104,7 +104,7 @@ pub(crate) fn save(
     profile: Profile,
     cx: &mut App,
 ) -> io::Result<()> {
-    let mut library = Library::clone(&cx.global::<CombatProfileStore>().library.borrow());
+    let mut library = ProfileLibrary::clone(&cx.global::<CombatProfileStore>().library.borrow());
     library.put(previous, name.clone(), profile);
     let renamed = previous
         .filter(|previous| !same_name(previous, &name))
@@ -113,13 +113,13 @@ pub(crate) fn save(
 }
 
 pub(crate) fn delete(name: &str, cx: &mut App) -> io::Result<()> {
-    let mut library = Library::clone(&cx.global::<CombatProfileStore>().library.borrow());
+    let mut library = ProfileLibrary::clone(&cx.global::<CombatProfileStore>().library.borrow());
     library.remove(name);
     commit(library, Some((name.to_owned(), None)), cx)
 }
 
 fn commit(
-    library: Library,
+    library: ProfileLibrary,
     moved: Option<(String, Option<String>)>,
     cx: &mut App,
 ) -> io::Result<()> {
@@ -152,9 +152,9 @@ mod tests {
             let store = CombatProfileStore::open(path.clone());
             assert!(data_file::backed_up(&folder, damaged));
             if let Ok(bytes) = fs::read(&path) {
-                assert!(Library::parse(&bytes).unwrap().1.is_empty());
+                assert!(ProfileLibrary::parse(&bytes).unwrap().1.is_empty());
             }
-            let mut library = Library::clone(&store.library.borrow());
+            let mut library = ProfileLibrary::clone(&store.library.borrow());
             library.put(None, "New".into(), Profile::generic());
             store.write(library).unwrap();
             assert!(data_file::backed_up(&folder, damaged));

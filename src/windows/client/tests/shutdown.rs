@@ -232,7 +232,7 @@ fn player_failure_rejects_buffered_presence_and_stats_before_exit(cx: &mut gpui:
     let (exit, send, sample) = player_channels(&tab, cx);
     send.try_send(Output::SignIn(online_as("main"))).unwrap();
     cx.run_until_parked();
-    let crate::automation::sign_in::Status::Online { player, .. } = online_as("alt") else {
+    let crate::automation::sign_in::SignInStatus::Online { player, .. } = online_as("alt") else {
         unreachable!()
     };
     send.try_send(Output::Location(Some(Arrival {
@@ -336,13 +336,13 @@ fn closing_a_tab_cannot_cancel_a_new_run_for_the_same_account(cx: &mut gpui::Tes
 
 #[gpui::test]
 fn player_failure_during_a_paced_login_cancels_the_retry(cx: &mut gpui::TestAppContext) {
-    use crate::automation::sign_in::Status;
+    use crate::automation::sign_in::SignInStatus;
     let (client, cx, folder) = launching("player-failure-login", cx);
     let tab = opened_by_hand(&client, cx);
     let main = account("main");
     tab.update(cx, |tab, cx| {
         tab.adopt(&main, Queue::default(), cx);
-        tab.signed_in(Status::Offline, cx);
+        tab.signed_in(SignInStatus::Offline, cx);
     });
     run(&client, &main, Path::new("hunt.ts"), false, cx);
     assert!(client.read_with(cx, |client, _| client.waiting(&main.id()).is_some()));
@@ -390,7 +390,7 @@ fn player_failure_distinguishes_panics_from_shutdown(cx: &mut gpui::TestAppConte
 fn closing_a_tab_before_its_start_began_leaves_what_the_manager_showed(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::{automation::sign_in::Status, domain::player::Identity, scripting};
+    use crate::{automation::sign_in::SignInStatus, domain::player::Identity, scripting};
 
     let (client, cx) = client_window(cx);
     let folder = std::env::temp_dir().join(format!("mira-unbegun-{}", std::process::id()));
@@ -419,7 +419,7 @@ fn closing_a_tab_before_its_start_began_leaves_what_the_manager_showed(
         tab.update(cx, |tab, cx| {
             tab.adopt(&main, Queue::default(), cx);
             let server = None;
-            tab.signed_in(Status::Online { server, player }, cx);
+            tab.signed_in(SignInStatus::Online { server, player }, cx);
         });
         tab
     };
@@ -470,7 +470,7 @@ fn closing_a_tab_before_its_start_began_leaves_what_the_manager_showed(
 
 #[gpui::test]
 fn closing_a_tab_asks_first_exactly_while_a_run_is_live(cx: &mut gpui::TestAppContext) {
-    use crate::{automation::sign_in::Status, domain::player::Identity, scripting};
+    use crate::{automation::sign_in::SignInStatus, domain::player::Identity, scripting};
 
     cx.executor().allow_parking();
     let (client, cx) = client_window(cx);
@@ -503,7 +503,7 @@ fn closing_a_tab_asks_first_exactly_while_a_run_is_live(cx: &mut gpui::TestAppCo
         tab.update(cx, |tab, cx| {
             tab.adopt(&account, Queue::default(), cx);
             let server = None;
-            tab.signed_in(Status::Online { server, player }, cx);
+            tab.signed_in(SignInStatus::Online { server, player }, cx);
             tab.automation.update_scripts(|scripts| {
                 scripts.safe_start_stop = false;
                 scripts.restart_after_reconnect = true;
@@ -560,7 +560,7 @@ fn closing_a_tab_asks_first_exactly_while_a_run_is_live(cx: &mut gpui::TestAppCo
     let held = open("held", cx);
     held.update(cx, |tab, cx| tab.start_script(launch(&forever), cx));
     settle(cx, &|cx| held.read(cx).watched_run().is_some());
-    held.update(cx, |tab, cx| tab.signed_in(Status::Offline, cx));
+    held.update(cx, |tab, cx| tab.signed_in(SignInStatus::Offline, cx));
     settle(cx, &|cx| {
         let lines = held.read(cx).script_log().read(cx).page(None).lines;
         lines

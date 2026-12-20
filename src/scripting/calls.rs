@@ -21,7 +21,7 @@ use crate::{
     automation::settings::Automation,
     bridge::{Bridge, BridgeError},
     domain::{
-        CombatCooldown, auth::Logins, counter_attack::CounterAttacks, profiles::Library,
+        CombatCooldown, auth::Logins, counter_attack::CounterAttacks, profiles::ProfileLibrary,
         roster::Viewer,
     },
     ids::RunId,
@@ -226,7 +226,7 @@ pub(crate) struct GameSession {
     pub(crate) roster: Viewer,
     pub(crate) counter_attacks: CounterAttacks,
     pub(crate) cooldown: CombatCooldown,
-    pub(crate) profiles: watch::Receiver<Arc<Library>>,
+    pub(crate) profiles: watch::Receiver<Arc<ProfileLibrary>>,
 }
 
 pub(crate) async fn answer(session: Rc<GameSession>, state: Rc<RunState>, call: Call) {

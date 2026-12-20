@@ -117,7 +117,7 @@ fn area(room: Room, zone: &str, charge: Charge) -> Option<Area> {
     Some((x[0]..=x[1], y[0]..=y[1]))
 }
 
-struct Pending {
+struct PendingZone {
     room: Room,
     zone: String,
     at: Instant,
@@ -141,7 +141,7 @@ async fn follow_zones(
     zones: Active<Packets<EventPacket>>,
     pick: &impl Fn(&Area) -> (i32, i32),
 ) -> Infallible {
-    let mut pending: Option<Pending> = None;
+    let mut pending: Option<PendingZone> = None;
     loop {
         let due = pending.as_ref().map(|pending| pending.at);
         tokio::select! {
@@ -150,7 +150,7 @@ async fn follow_zones(
                 match current_room(loader) {
                     Ok(Some(room)) => {
                         tracing::debug!(?room, zone, "auto zone received an event packet");
-                        pending = Some(Pending { room, zone: zone.clone(), at: Instant::now() + room.settle() });
+                        pending = Some(PendingZone { room, zone: zone.clone(), at: Instant::now() + room.settle() });
                     }
                     Ok(None) => {}
                     Err(error) => tracing::warn!(%error, "auto zone couldn't read the map"),
@@ -175,7 +175,7 @@ fn current_room(loader: &impl Loader) -> Result<Option<Room>, BridgeError> {
 
 fn move_to_zone(
     loader: &impl Loader,
-    pending: &Pending,
+    pending: &PendingZone,
     pick: &impl Fn(&Area) -> (i32, i32),
 ) -> Result<(), BridgeError> {
     if current_room(loader)? != Some(pending.room) {

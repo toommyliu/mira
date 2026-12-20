@@ -155,21 +155,21 @@ fn cast_time(fight: &CtPacket, mon_map_id: MonMapId) -> Duration {
 }
 
 #[derive(Clone, Copy)]
-pub(crate) enum Change {
+pub(crate) enum CounterAttackChange {
     Start(MonMapId),
     Stop(MonMapId),
     Disconnected,
 }
 
-pub(crate) type Observer = dyn Fn(usize, Change);
+pub(crate) type Observer = dyn Fn(usize, CounterAttackChange);
 
 #[derive(Clone)]
 pub(crate) struct CounterAttacks {
     events: Rc<UnboundedSubscription>,
-    state: Rc<RefCell<State>>,
+    state: Rc<RefCell<CounterAttackState>>,
 }
 
-struct State {
+struct CounterAttackState {
     processed: usize,
     enabled: bool,
     countering: Vec<Hold>,
@@ -190,19 +190,23 @@ impl Default for CounterAttacks {
     }
 }
 
-impl State {
+impl CounterAttackState {
     fn recording(&self) -> bool {
         self.enabled || self.observers.iter().any(|entry| entry.strong_count() > 0)
     }
 
     fn end_where(&mut self, packet: usize, ended: impl Fn(&Hold) -> bool) {
         for hold in self.countering.extract_if(.., |hold| ended(hold)) {
-            notify(&self.observers, packet, Change::Stop(hold.mon_map_id));
+            notify(
+                &self.observers,
+                packet,
+                CounterAttackChange::Stop(hold.mon_map_id),
+            );
         }
     }
 }
 
-fn notify(observers: &[Weak<Observer>], packet: usize, change: Change) {
+fn notify(observers: &[Weak<Observer>], packet: usize, change: CounterAttackChange) {
     for observer in observers.iter().filter_map(Weak::upgrade) {
         observer(packet, change);
     }
@@ -212,7 +216,7 @@ impl CounterAttacks {
     pub(crate) fn new(events: UnboundedSubscription) -> Self {
         Self {
             events: Rc::new(events),
-            state: Rc::new(RefCell::new(State {
+            state: Rc::new(RefCell::new(CounterAttackState {
                 processed: 0,
                 enabled: true,
                 countering: Vec::new(),
@@ -237,12 +241,19 @@ impl CounterAttacks {
         let mut state = self.state.borrow_mut();
         state.processed += 1;
         if disconnected(&event) {
-            notify(&state.observers, state.processed, Change::Disconnected);
+            notify(
+                &state.observers,
+                state.processed,
+                CounterAttackChange::Disconnected,
+            );
         }
         event
     }
 
-    pub(crate) fn observe(&self, observer: impl Fn(usize, Change) + 'static) -> Rc<Observer> {
+    pub(crate) fn observe(
+        &self,
+        observer: impl Fn(usize, CounterAttackChange) + 'static,
+    ) -> Rc<Observer> {
         let observer: Rc<Observer> = Rc::new(observer);
         let mut state = self.state.borrow_mut();
         state.observers.retain(|entry| entry.strong_count() > 0);
@@ -304,7 +315,11 @@ impl CounterAttacks {
                         since: now,
                         until,
                     });
-                    notify(&state.observers, packet, Change::Start(mon_map_id));
+                    notify(
+                        &state.observers,
+                        packet,
+                        CounterAttackChange::Start(mon_map_id),
+                    );
                 }
                 state.enabled.then_some(mon_map_id)
             }

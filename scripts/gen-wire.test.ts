@@ -247,7 +247,7 @@ test("Rust visibility never becomes part of a serialized key", () => {
 });
 
 test("field types resolve in their declaring module even inside containers", async () => {
-  for (const name of ["Slot", "Action"]) {
+  for (const name of ["Slot", "WatchdogAction"]) {
     const source = `enum ${name} { Other } ${request(`Set { value: Option<Vec<${name}>> }`)}`;
     assert.throws(
       () => requestTuples(source, "Request"),
@@ -262,8 +262,8 @@ test("field types resolve in their declaring module even inside containers", asy
     /domain::other::Slot/,
   );
   await assert.rejects(
-    mutate("automation", "watchdog::{Action, Rule}", "watchdog::Rule"),
-    /Unresolved Action/,
+    mutate("automation", "watchdog::{Rule, WatchdogAction}", "watchdog::Rule"),
+    /Unresolved WatchdogAction/,
   );
   await assert.rejects(
     mutate("script", "std::num::NonZeroU32", "crate::ids::NonZeroU32"),
@@ -335,7 +335,7 @@ test("newtype and custom serde mappings reject incompatible Rust declarations", 
   for (const [module, before, after, error] of [
     ["feeds", "FeedId(pub(super) u64)", "FeedId(pub(super) String)", /FeedId/],
     ["../army/loop_taunt", "struct Lease(u64)", "struct Lease(u32)", /Lease/],
-    ["../army/mod", "use loop_taunt::{Answer", "use other::{Answer", /Lease re-export/],
+    ["../army/mod", "use loop_taunt::", "use other::", /Lease re-export/],
     ["../domain/combat", "if slot <= 5", "if slot < 5", /Skill/],
     ["../domain/combat", 'try_from = "u8"', 'try_from = "String"', /Skill/],
     ["../domain/profiles", "struct Text(String)", "struct Text(u32)", /Text/],

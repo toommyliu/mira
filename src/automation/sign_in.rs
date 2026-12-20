@@ -1,6 +1,6 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
-use super::auto_relogin::{self, Phase};
+use super::auto_relogin::{self, ReloginPhase};
 use crate::{
     bridge::{self, Event, Lagged, Loader, Subscription},
     domain::{
@@ -12,7 +12,7 @@ use crate::{
 const RETRY: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum Status {
+pub(crate) enum SignInStatus {
     LoggingIn {
         attempt: u32,
         of: u32,
@@ -32,45 +32,47 @@ pub(crate) enum Status {
 }
 
 pub(crate) struct Statuses {
-    state: RefCell<State>,
-    report: Box<dyn Fn(Status)>,
+    state: RefCell<SignInState>,
+    report: Box<dyn Fn(SignInStatus)>,
 }
 
 #[derive(Default)]
-struct State {
-    connection: Option<Status>,
-    attempt: Attempt,
-    reported: Option<Status>,
+struct SignInState {
+    connection: Option<SignInStatus>,
+    attempt: SignInAttempt,
+    reported: Option<SignInStatus>,
 }
 
 #[derive(Default)]
-enum Attempt {
+enum SignInAttempt {
     #[default]
     Idle,
-    Running(Option<Status>),
-    Joining(Option<Status>),
-    Ended(Status),
+    Running(Option<SignInStatus>),
+    Joining(Option<SignInStatus>),
+    Ended(SignInStatus),
 }
 
-impl State {
+impl SignInState {
     fn online(&self) -> bool {
-        matches!(self.connection, Some(Status::Online { .. }))
+        matches!(self.connection, Some(SignInStatus::Online { .. }))
     }
 
-    fn current(&self) -> Option<&Status> {
+    fn current(&self) -> Option<&SignInStatus> {
         if self.online() {
             return self.connection.as_ref();
         }
         match &self.attempt {
-            Attempt::Idle => self.connection.as_ref(),
-            Attempt::Running(progress) | Attempt::Joining(progress) => progress.as_ref(),
-            Attempt::Ended(outcome) => Some(outcome),
+            SignInAttempt::Idle => self.connection.as_ref(),
+            SignInAttempt::Running(progress) | SignInAttempt::Joining(progress) => {
+                progress.as_ref()
+            }
+            SignInAttempt::Ended(outcome) => Some(outcome),
         }
     }
 }
 
 impl Statuses {
-    pub(crate) fn new(report: impl Fn(Status) + 'static) -> Self {
+    pub(crate) fn new(report: impl Fn(SignInStatus) + 'static) -> Self {
         Self {
             state: RefCell::default(),
             report: Box::new(report),
@@ -79,38 +81,38 @@ impl Statuses {
 
     fn begin(&self) {
         self.update(|state| {
-            state.attempt = Attempt::Running(None);
+            state.attempt = SignInAttempt::Running(None);
             state.reported = None;
         });
     }
 
-    fn progress(&self, status: Status) {
-        self.update(|state| state.attempt = Attempt::Running(Some(status)));
+    fn progress(&self, status: SignInStatus) {
+        self.update(|state| state.attempt = SignInAttempt::Running(Some(status)));
     }
 
-    fn end(&self, outcome: Option<Status>) {
+    fn end(&self, outcome: Option<SignInStatus>) {
         self.update(|state| {
             state.attempt = match (outcome, std::mem::take(&mut state.attempt)) {
-                _ if state.online() => Attempt::Idle,
-                (Some(outcome), _) => Attempt::Ended(outcome),
-                (None, Attempt::Running(progress)) => Attempt::Joining(progress),
+                _ if state.online() => SignInAttempt::Idle,
+                (Some(outcome), _) => SignInAttempt::Ended(outcome),
+                (None, SignInAttempt::Running(progress)) => SignInAttempt::Joining(progress),
                 (None, attempt) => attempt,
             }
         });
     }
 
-    fn connection(&self, status: Status) {
+    fn connection(&self, status: SignInStatus) {
         self.update(|state| {
-            if matches!(status, Status::Online { .. })
-                || matches!(state.attempt, Attempt::Joining(_))
+            if matches!(status, SignInStatus::Online { .. })
+                || matches!(state.attempt, SignInAttempt::Joining(_))
             {
-                state.attempt = Attempt::Idle;
+                state.attempt = SignInAttempt::Idle;
             }
             state.connection = Some(status);
         });
     }
 
-    fn update(&self, change: impl FnOnce(&mut State)) {
+    fn update(&self, change: impl FnOnce(&mut SignInState)) {
         let changed = {
             let mut state = self.state.borrow_mut();
             change(&mut state);
@@ -150,20 +152,23 @@ pub(crate) fn run(
             server.as_deref(),
             &settings,
             |phase| match phase {
-                Phase::Attempt { attempt, of } => {
-                    statuses.progress(Status::LoggingIn { attempt, of })
+                ReloginPhase::Attempt { attempt, of } => {
+                    statuses.progress(SignInStatus::LoggingIn { attempt, of })
                 }
-                Phase::Backoff { attempt, of, .. } => {
-                    statuses.progress(Status::Retrying { attempt, of })
+                ReloginPhase::Backoff { attempt, of, .. } => {
+                    statuses.progress(SignInStatus::Retrying { attempt, of })
                 }
-                Phase::Off | Phase::Armed | Phase::Waiting(_) | Phase::Failed(_) => {}
+                ReloginPhase::Off
+                | ReloginPhase::Armed
+                | ReloginPhase::Waiting(_)
+                | ReloginPhase::Failed(_) => {}
             },
         )
         .await;
         statuses.end(match signed_in {
             Ok(()) if auth::in_game(&loader).unwrap_or(false) => None,
-            Ok(()) => Some(Status::ChooseServer),
-            Err(error) => Some(Status::Failed(error.to_string())),
+            Ok(()) => Some(SignInStatus::ChooseServer),
+            Err(error) => Some(SignInStatus::Failed(error.to_string())),
         });
     }
 }
@@ -191,27 +196,27 @@ pub(crate) async fn watch(
     }
 }
 
-async fn check(loader: &impl Loader, logins: &Logins) -> Status {
+async fn check(loader: &impl Loader, logins: &Logins) -> SignInStatus {
     match online(loader).await {
         Some(online) => online,
         None => offline(logins),
     }
 }
 
-fn offline(logins: &Logins) -> Status {
+fn offline(logins: &Logins) -> SignInStatus {
     if logins.take_logout() {
-        Status::LoggedOut
+        SignInStatus::LoggedOut
     } else {
-        Status::Offline
+        SignInStatus::Offline
     }
 }
 
-async fn online(loader: &impl Loader) -> Option<Status> {
+async fn online(loader: &impl Loader) -> Option<SignInStatus> {
     while bridge::auth::is_logged_in(loader).unwrap_or(false) {
         if auth::player_ready(loader).await.is_ok() {
             match player::identity(loader) {
                 Ok(Some(player)) => {
-                    return Some(Status::Online {
+                    return Some(SignInStatus::Online {
                         server: auth::current_server(loader).ok().flatten(),
                         player,
                     });
@@ -240,7 +245,7 @@ mod tests {
 
     struct Running {
         world: World,
-        reports: Rc<RefCell<Vec<Status>>>,
+        reports: Rc<RefCell<Vec<SignInStatus>>>,
         loader: Rc<FakeLoader>,
         logins: Rc<Logins>,
         statuses: Rc<Statuses>,
@@ -296,8 +301,8 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
 
-    fn online_in_twilly() -> Status {
-        Status::Online {
+    fn online_in_twilly() -> SignInStatus {
+        SignInStatus::Online {
             server: Some("Twilly".into()),
             player: Identity {
                 name: "player1".into(),
@@ -333,14 +338,14 @@ mod tests {
                 assert_eq!(
                     *running.reports.borrow(),
                     [
-                        Status::LoggingIn { attempt: 1, of: 4 },
+                        SignInStatus::LoggingIn { attempt: 1, of: 4 },
                         online_in_twilly(),
-                        Status::Offline,
+                        SignInStatus::Offline,
                         online_in_twilly(),
-                        Status::LoggedOut,
+                        SignInStatus::LoggedOut,
                         online_in_twilly(),
-                        Status::Offline,
-                        Status::LoggedOut,
+                        SignInStatus::Offline,
+                        SignInStatus::LoggedOut,
                     ]
                 );
             })
@@ -355,9 +360,9 @@ mod tests {
                 running.world.game.borrow_mut().failing_logins = 1;
                 tokio::time::sleep(Duration::from_secs(60)).await;
                 let reports = running.reports.borrow();
-                assert_eq!(reports[0], Status::LoggingIn { attempt: 1, of: 4 });
-                assert_eq!(reports[1], Status::Retrying { attempt: 1, of: 4 });
-                assert_eq!(reports[2], Status::LoggingIn { attempt: 2, of: 4 });
+                assert_eq!(reports[0], SignInStatus::LoggingIn { attempt: 1, of: 4 });
+                assert_eq!(reports[1], SignInStatus::Retrying { attempt: 1, of: 4 });
+                assert_eq!(reports[2], SignInStatus::LoggingIn { attempt: 2, of: 4 });
                 assert_eq!(reports.last(), Some(&online_in_twilly()));
             })
             .await;
@@ -371,8 +376,8 @@ mod tests {
                 running.world.game.borrow_mut().failing_logins = 1;
                 tokio::time::sleep(Duration::from_secs(60)).await;
                 let reports = running.reports.borrow();
-                assert_eq!(reports[1], Status::Retrying { attempt: 1, of: 4 });
-                assert_eq!(reports.last(), Some(&Status::ChooseServer));
+                assert_eq!(reports[1], SignInStatus::Retrying { attempt: 1, of: 4 });
+                assert_eq!(reports.last(), Some(&SignInStatus::ChooseServer));
             })
             .await;
     }
@@ -386,7 +391,10 @@ mod tests {
                 running.world.game.borrow_mut().dialog = Some("Loading".into());
                 running.world.connect();
                 tokio::time::sleep(Duration::from_secs(30)).await;
-                assert_eq!(running.reports.borrow().last(), Some(&Status::ChooseServer));
+                assert_eq!(
+                    running.reports.borrow().last(),
+                    Some(&SignInStatus::ChooseServer)
+                );
                 running.world.game.borrow_mut().dialog = None;
                 settle().await;
                 assert_eq!(running.reports.borrow().last(), Some(&online_in_twilly()));
@@ -400,7 +408,10 @@ mod tests {
             .run_until(async {
                 let running = start(None);
                 settle().await;
-                assert_eq!(running.reports.borrow().last(), Some(&Status::ChooseServer));
+                assert_eq!(
+                    running.reports.borrow().last(),
+                    Some(&SignInStatus::ChooseServer)
+                );
                 assert!(running.world.game.borrow().connects.is_empty());
                 running.world.connect();
                 settle().await;
@@ -422,7 +433,11 @@ mod tests {
                 assert!(running.world.game.borrow().logins.is_empty());
                 assert_eq!(
                     *running.reports.borrow(),
-                    [Status::Offline, online_in_twilly(), Status::Offline]
+                    [
+                        SignInStatus::Offline,
+                        online_in_twilly(),
+                        SignInStatus::Offline
+                    ]
                 );
             })
             .await;
@@ -438,7 +453,7 @@ mod tests {
                 let failed = running.reports.borrow().len();
                 assert!(matches!(
                     running.reports.borrow().last(),
-                    Some(Status::Failed(_))
+                    Some(SignInStatus::Failed(_))
                 ));
                 running.world.connect();
                 settle().await;
@@ -446,7 +461,7 @@ mod tests {
                 settle().await;
                 assert_eq!(
                     running.reports.borrow()[failed..],
-                    [online_in_twilly(), Status::Offline]
+                    [online_in_twilly(), SignInStatus::Offline]
                 );
             })
             .await;
@@ -457,17 +472,17 @@ mod tests {
         let reports = Rc::new(RefCell::new(Vec::new()));
         let seen = reports.clone();
         let statuses = Statuses::new(move |status| seen.borrow_mut().push(status));
-        statuses.connection(Status::Offline);
+        statuses.connection(SignInStatus::Offline);
         statuses.begin();
-        statuses.progress(Status::LoggingIn { attempt: 1, of: 4 });
+        statuses.progress(SignInStatus::LoggingIn { attempt: 1, of: 4 });
         statuses.end(None);
-        statuses.connection(Status::Offline);
+        statuses.connection(SignInStatus::Offline);
         assert_eq!(
             *reports.borrow(),
             [
-                Status::Offline,
-                Status::LoggingIn { attempt: 1, of: 4 },
-                Status::Offline,
+                SignInStatus::Offline,
+                SignInStatus::LoggingIn { attempt: 1, of: 4 },
+                SignInStatus::Offline,
             ]
         );
     }
@@ -543,9 +558,9 @@ mod tests {
                     *reports.borrow(),
                     [
                         online_in_twilly(),
-                        Status::Offline,
+                        SignInStatus::Offline,
                         online_in_twilly(),
-                        Status::Offline,
+                        SignInStatus::Offline,
                     ]
                 );
             })

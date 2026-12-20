@@ -9,7 +9,7 @@ use crate::bridge::{Event, Loader, Subscription};
 use crate::domain::{
     combat::{self, TICK},
     counter_attack::CounterAttacks,
-    profiles::Library,
+    profiles::ProfileLibrary,
     rotation::Fighter,
 };
 
@@ -24,7 +24,7 @@ pub(crate) async fn run(
     mut settings: watch::Receiver<Settings>,
     counter_attacks: CounterAttacks,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
-    library: watch::Receiver<Arc<Library>>,
+    library: watch::Receiver<Arc<ProfileLibrary>>,
 ) {
     let mut next = Instant::now();
     let mut paused = None;
@@ -89,7 +89,7 @@ mod tests {
         loader: Rc<FakeLoader>,
         fight: Rc<RefCell<Fight>>,
         settings: watch::Sender<Settings>,
-        library: watch::Sender<Arc<Library>>,
+        library: watch::Sender<Arc<ProfileLibrary>>,
         events: Rc<Events>,
     }
 
@@ -100,7 +100,7 @@ mod tests {
         }
     }
 
-    fn start(fight: Fight, settings: Settings, library: Library) -> Started {
+    fn start(fight: Fight, settings: Settings, library: ProfileLibrary) -> Started {
         let fight = Rc::new(RefCell::new(fight));
         let state = fight.clone();
         let loader = Rc::new(FakeLoader::new(move |callback, args| {
@@ -176,8 +176,8 @@ mod tests {
         }
     }
 
-    fn library(profiles: &[(&str, serde_json::Value)]) -> Library {
-        let mut library = Library::default();
+    fn library(profiles: &[(&str, serde_json::Value)]) -> ProfileLibrary {
+        let mut library = ProfileLibrary::default();
         for (name, profile) in profiles {
             library.put(
                 None,
@@ -203,7 +203,7 @@ mod tests {
                         ..Fight::default()
                     },
                     on(true),
-                    Library::default(),
+                    ProfileLibrary::default(),
                 );
                 ticks(5).await;
                 let fight = started.fight.borrow();
@@ -225,7 +225,7 @@ mod tests {
                         ..Fight::default()
                     },
                     on(true),
-                    Library::default(),
+                    ProfileLibrary::default(),
                 );
                 ticks(4).await;
                 assert_eq!(started.fight.borrow().cast, [1, 3, 1, 3, 1]);
@@ -245,7 +245,7 @@ mod tests {
                         ..Fight::default()
                     },
                     on(true),
-                    Library::default(),
+                    ProfileLibrary::default(),
                 );
                 ticks(3).await;
                 assert!(started.fight.borrow().targeted.is_empty());
@@ -265,7 +265,7 @@ mod tests {
                         ..Fight::default()
                     },
                     on(true),
-                    Library::default(),
+                    ProfileLibrary::default(),
                 );
                 ticks(2).await;
                 started.fight.borrow_mut().target = None;
@@ -286,7 +286,7 @@ mod tests {
                         ..Fight::default()
                     },
                     on(false),
-                    Library::default(),
+                    ProfileLibrary::default(),
                 );
                 let loading = start(
                     Fight {
@@ -294,7 +294,7 @@ mod tests {
                         ..Fight::default()
                     },
                     on(true),
-                    Library::default(),
+                    ProfileLibrary::default(),
                 );
                 let empty = start(
                     Fight {
@@ -302,7 +302,7 @@ mod tests {
                         ..Fight::default()
                     },
                     on(true),
-                    Library::default(),
+                    ProfileLibrary::default(),
                 );
                 ticks(5).await;
                 for started in [&off, &loading, &empty] {
@@ -326,7 +326,7 @@ mod tests {
                         ..Fight::default()
                     },
                     on(true),
-                    Library::default(),
+                    ProfileLibrary::default(),
                 );
                 ticks(1).await;
                 let moving = started.loader.moves().begin();
@@ -385,7 +385,7 @@ mod tests {
         }
     }
 
-    fn boss_library() -> Library {
+    fn boss_library() -> ProfileLibrary {
         library(&[(
             "Boss",
             json!({
@@ -420,7 +420,7 @@ mod tests {
                         ..boss_fight()
                     },
                     on(true),
-                    Library::default(),
+                    ProfileLibrary::default(),
                 );
                 ticks(0).await;
                 assert_eq!(
@@ -486,7 +486,7 @@ mod tests {
     async fn resuming_on_the_same_target_keeps_the_next_skill() {
         LocalSet::new()
             .run_until(async {
-                let started = start(boss_fight(), on(true), Library::default());
+                let started = start(boss_fight(), on(true), ProfileLibrary::default());
                 ticks(0).await;
                 started.settings.send_replace(on(false));
                 ticks(1).await;

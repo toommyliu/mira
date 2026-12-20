@@ -85,7 +85,7 @@ pub(crate) struct QuestPatch {
 }
 
 impl QuestPatch {
-    pub(crate) fn apply(self, config: &mut quests::Config) {
+    pub(crate) fn apply(self, config: &mut quests::QuestConfig) {
         apply(&mut config.enabled, self.enabled);
         apply(&mut config.accept_rewards, self.accept_rewards);
         apply(&mut config.accept_requirements, self.accept_requirements);
@@ -104,7 +104,7 @@ pub(crate) struct DropPatch {
 }
 
 impl DropPatch {
-    pub(crate) fn apply(self, config: &mut drops::Config) {
+    pub(crate) fn apply(self, config: &mut drops::DropConfig) {
         apply(&mut config.enabled, self.enabled);
         apply(&mut config.accept_ac, self.accept_ac);
         apply(
@@ -127,7 +127,7 @@ pub(crate) struct BoostPatch {
 }
 
 impl BoostPatch {
-    pub(crate) fn apply(self, config: &mut boosts::Config) {
+    pub(crate) fn apply(self, config: &mut boosts::BoostConfig) {
         apply(&mut config.enabled, self.enabled);
     }
 }

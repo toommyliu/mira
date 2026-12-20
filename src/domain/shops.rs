@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     arrive,
     combat::selector,
-    enhancements::{self, Kind, Slot},
+    enhancements::{self, EnhancementKind, Slot},
     inventory::{ItemCount, ItemQuery, Row, by_id, item_count, list, ready_item, reply, row},
     player,
     rooms::{self, Rooms},
@@ -56,7 +56,7 @@ pub(crate) struct ShopItem {
     pub(super) faction: Option<FactionRequirement>,
     pub(super) requirements: Vec<ItemCount>,
     #[serde(skip)]
-    enhancement: Option<(Slot, Kind)>,
+    enhancement: Option<(Slot, EnhancementKind)>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -98,7 +98,7 @@ fn item_from(value: Value) -> Option<ShopItem> {
         Slot::of(&item.text("slot")).map(|slot| {
             (
                 slot,
-                Kind {
+                EnhancementKind {
                     pattern_id: item.integer("patternId").unwrap_or(0),
                     proc_id: item.integer("procId").unwrap_or(0),
                 },
@@ -391,7 +391,7 @@ pub(crate) async fn enhance_item(
             .iter()
             .any(|id| id.as_f64() == Some(f64::from(item.item_id)))
             .then(|| {
-                Kind {
+                EnhancementKind {
                     pattern_id: packet.pattern_id.unwrap_or(0),
                     proc_id: packet.proc_id.unwrap_or(0),
                 } == strategy.kind

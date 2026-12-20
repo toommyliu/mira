@@ -42,7 +42,7 @@ const enums = new Map<string, Casing>([
   ["scripting::http::Method", "UPPERCASE"],
   ["automation::game_settings::RenderingMode", "kebab-case"],
   ["domain::player::Boost", "camelCase"],
-  ["automation::watchdog::Action", "camelCase"],
+  ["automation::watchdog::WatchdogAction", "camelCase"],
   ["domain::events::GameEventKind", "camelCase"],
   ["domain::profiles::OnCooldown", "camelCase"],
   ["domain::profiles::Who", "camelCase"],

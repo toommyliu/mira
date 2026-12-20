@@ -8,7 +8,7 @@ use super::{
     counter_attack::CounterAttacks,
     events::{GameEvent, GameEventKind, LoaderIdentity},
     inventory::{Row, row},
-    profiles::{Amount, Condition, Holder, Library, Measure, OnCooldown, Profile, Who},
+    profiles::{Amount, Condition, Holder, Measure, OnCooldown, Profile, ProfileLibrary, Who},
     world::MonMapId,
 };
 use crate::bridge::{self, BridgeError, Event, Loader, Subscription, Value};
@@ -36,7 +36,7 @@ pub(crate) struct Foe {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Snapshot {
+pub(crate) struct CombatSnapshot {
     pub(crate) me: Vitals,
     pub(crate) auras: Vec<Aura>,
     pub(crate) target: Option<Foe>,
@@ -44,7 +44,7 @@ pub(crate) struct Snapshot {
     pub(crate) skills: [Option<SkillState>; SLOTS],
 }
 
-impl Snapshot {
+impl CombatSnapshot {
     fn from_value(value: Value) -> Option<Self> {
         let mut fields = row(value)?;
         let auras = auras::from_rows(fields.0.remove("auras").unwrap_or(Value::Null));
@@ -74,7 +74,7 @@ impl Snapshot {
                 });
             }
         }
-        Some(Snapshot {
+        Some(CombatSnapshot {
             me: vitals(&fields),
             auras,
             target,
@@ -113,7 +113,7 @@ pub(crate) enum Lane {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Source {
+enum CastSource {
     Trigger(usize),
     Step(Lane, usize),
 }
@@ -121,7 +121,7 @@ enum Source {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Cast {
     pub(crate) skill: Skill,
-    source: Source,
+    source: CastSource,
 }
 
 #[derive(Default)]
@@ -188,7 +188,7 @@ impl Rotation {
         }
     }
 
-    pub(crate) fn decide(&mut self, snapshot: &Snapshot, now: Instant) -> Option<Cast> {
+    pub(crate) fn decide(&mut self, snapshot: &CombatSnapshot, now: Instant) -> Option<Cast> {
         for (index, (trigger, pending)) in self
             .profile
             .triggers
@@ -204,7 +204,7 @@ impl Rotation {
             } else if snapshot.ready(trigger.skill) {
                 return Some(Cast {
                     skill: trigger.skill,
-                    source: Source::Trigger(index),
+                    source: CastSource::Trigger(index),
                 });
             }
         }
@@ -215,7 +215,7 @@ impl Rotation {
             if snapshot.ready(priority.skill) && holds(&priority.when, snapshot) {
                 return Some(Cast {
                     skill: priority.skill,
-                    source: Source::Step(Lane::Priority, step),
+                    source: CastSource::Step(Lane::Priority, step),
                 });
             }
         }
@@ -232,7 +232,7 @@ impl Rotation {
             if state.cooldown.is_zero() {
                 return Some(Cast {
                     skill: step.skill,
-                    source: Source::Step(Lane::Rotation, index),
+                    source: CastSource::Step(Lane::Rotation, index),
                 });
             }
             if step.on_cooldown.unwrap_or(self.profile.on_cooldown) == OnCooldown::Wait {
@@ -245,12 +245,12 @@ impl Rotation {
 
     pub(crate) fn cast(&mut self, cast: Cast, now: Instant) {
         let pause = match cast.source {
-            Source::Trigger(index) => {
+            CastSource::Trigger(index) => {
                 self.pending[index] = None;
                 return;
             }
-            Source::Step(Lane::Priority, index) => self.profile.priority[index].pause_after,
-            Source::Step(Lane::Rotation, index) => {
+            CastSource::Step(Lane::Priority, index) => self.profile.priority[index].pause_after,
+            CastSource::Step(Lane::Rotation, index) => {
                 self.cursor = (index + 1) % self.profile.steps.len();
                 self.profile.steps[index].pause_after
             }
@@ -259,7 +259,7 @@ impl Rotation {
     }
 }
 
-fn holds(when: &[Condition], snapshot: &Snapshot) -> bool {
+fn holds(when: &[Condition], snapshot: &CombatSnapshot) -> bool {
     when.iter().all(|condition| match condition {
         Condition::Hp { of: Who::Me, bound } => vital(snapshot.me.hp, snapshot.me.max_hp, *bound),
         Condition::Hp {
@@ -309,7 +309,7 @@ pub(crate) fn normalized(text: &str) -> String {
 
 pub(crate) struct Fighter {
     rotation: Rotation,
-    follows: Option<(String, watch::Receiver<Arc<Library>>)>,
+    follows: Option<(String, watch::Receiver<Arc<ProfileLibrary>>)>,
     messages: Option<Subscription>,
 }
 
@@ -322,7 +322,10 @@ impl Fighter {
         }
     }
 
-    pub(crate) fn named(name: String, mut library: watch::Receiver<Arc<Library>>) -> Option<Self> {
+    pub(crate) fn named(
+        name: String,
+        mut library: watch::Receiver<Arc<ProfileLibrary>>,
+    ) -> Option<Self> {
         let profile = library.borrow_and_update().get(&name)?;
         Some(Self {
             rotation: Rotation::new(profile),
@@ -331,7 +334,10 @@ impl Fighter {
         })
     }
 
-    pub(crate) fn chosen(name: Option<&str>, library: &watch::Receiver<Arc<Library>>) -> Self {
+    pub(crate) fn chosen(
+        name: Option<&str>,
+        library: &watch::Receiver<Arc<ProfileLibrary>>,
+    ) -> Self {
         let Some(name) = name else {
             return Self::fixed(Profile::generic());
         };
@@ -419,7 +425,7 @@ impl Fighter {
         {
             return Ok(false);
         }
-        if let Some(snapshot) = Snapshot::from_value(value)
+        if let Some(snapshot) = CombatSnapshot::from_value(value)
             && !counters.held_by(&snapshot.auras)
         {
             self.cast(loader, &snapshot)?;
@@ -439,7 +445,7 @@ impl Fighter {
             Some(needs.target_auras),
             Some(needs.allies),
         )?;
-        if let Some(mut snapshot) = Snapshot::from_value(value) {
+        if let Some(mut snapshot) = CombatSnapshot::from_value(value) {
             if let Some(auras) = player_auras {
                 snapshot.auras = auras;
             }
@@ -448,7 +454,7 @@ impl Fighter {
         Ok(())
     }
 
-    fn cast(&mut self, loader: &impl Loader, snapshot: &Snapshot) -> Result<(), BridgeError> {
+    fn cast(&mut self, loader: &impl Loader, snapshot: &CombatSnapshot) -> Result<(), BridgeError> {
         let now = Instant::now();
         let Some(cast) = self.rotation.decide(snapshot, now) else {
             return Ok(());
@@ -526,14 +532,14 @@ mod tests {
     }
 
     impl Fight {
-        fn snapshot(&self) -> Snapshot {
+        fn snapshot(&self) -> CombatSnapshot {
             let mut fields = self.me.clone();
             fields["target"] = self.target.clone();
             fields["allies"] = self.allies.clone();
             fields["skills"] = (0..SLOTS)
                 .map(|slot| json!({ "cooldown": self.cooling[slot], "castable": !self.blocked.contains(&slot) }))
                 .collect();
-            Snapshot::from_value(value(fields)).unwrap()
+            CombatSnapshot::from_value(value(fields)).unwrap()
         }
     }
 
@@ -556,7 +562,7 @@ mod tests {
 
     #[test]
     fn the_snapshot_reads_vitals_target_allies_and_each_slot() {
-        let snapshot = Snapshot::from_value(value(json!({
+        let snapshot = CombatSnapshot::from_value(value(json!({
             "hp": 300, "maxHp": 1000, "mp": 20, "maxMp": 100,
             "auras": [{ "name": "Spirit Power", "value": 40, "stack": 2 }],
             "target": { "auras": [{ "name": "Burn", "stack": 3 }] },
@@ -604,7 +610,7 @@ mod tests {
                 castable: false
             })
         );
-        assert_eq!(Snapshot::from_value(Value::Null), None);
+        assert_eq!(CombatSnapshot::from_value(Value::Null), None);
     }
 
     #[test]

@@ -12,7 +12,7 @@ use crate::{
         combat::{self, Farmed, Goal, Skill, TargetSearch},
         counter_attack::CounterAttacks,
         inventory::ItemQuery,
-        profiles::{Library, Profile, ProfileChoice, ProfileError},
+        profiles::{Profile, ProfileChoice, ProfileError, ProfileLibrary},
         rotation::Fighter,
         world::MonsterQuery,
     },
@@ -78,7 +78,7 @@ pub(super) async fn serve(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     counter_attacks: &CounterAttacks,
-    profiles: &watch::Receiver<Arc<Library>>,
+    profiles: &watch::Receiver<Arc<ProfileLibrary>>,
     request: Request,
 ) -> CallResult {
     Ok(match request {
@@ -194,7 +194,7 @@ fn skill_interval(ms: Option<u64>) -> Duration {
 fn fighter(
     skills: Option<Vec<Skill>>,
     profile: Option<ProfileChoice>,
-    profiles: &watch::Receiver<Arc<Library>>,
+    profiles: &watch::Receiver<Arc<ProfileLibrary>>,
 ) -> Result<Fighter, ProfileError> {
     Ok(match (skills, profile) {
         (Some(_), Some(_)) => return Err(ProfileError::Conflict),
@@ -283,7 +283,7 @@ mod tests {
                     &loader,
                     |wants| events.subscribe(wants),
                     &CounterAttacks::default(),
-                    &watch::channel(Arc::new(Library::default())).1,
+                    &watch::channel(Arc::new(ProfileLibrary::default())).1,
                     request.clone()
                 )
                 .await,
@@ -340,7 +340,7 @@ mod tests {
                     &loader,
                     |wants| events.subscribe(wants),
                     &CounterAttacks::default(),
-                    &watch::channel(Arc::new(Library::default())).1,
+                    &watch::channel(Arc::new(ProfileLibrary::default())).1,
                     request
                 )
                 .await,
