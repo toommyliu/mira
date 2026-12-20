@@ -69,7 +69,7 @@ fn verify_collection(store: &Store, expected: &Receipt) -> Result<(), String> {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) enum Updated {
+pub(crate) enum PackageUpdated {
     Current,
     Edited(Edits),
     Replaced,
@@ -218,7 +218,7 @@ pub(super) async fn update(
     store: &Store,
     dir: &str,
     overwrite_edits: bool,
-) -> Result<Updated, String> {
+) -> Result<PackageUpdated, String> {
     if store.kind() == Kind::Skua && dir != skua::FOLDER {
         return Err("Mira can only update Skua in its Scripts folder.".into());
     }
@@ -232,7 +232,7 @@ pub(super) async fn update(
     let Some((source, head)) = latest(github, store, &receipt).await? else {
         original.check(&package).map_err(|e| e.to_string())?;
         verify_collection(store, &receipt)?;
-        return Ok(Updated::Current);
+        return Ok(PackageUpdated::Current);
     };
     let (staged, files, _) = fetch(github, store, &source, &head)
         .await
@@ -250,9 +250,9 @@ pub(super) async fn update(
     match store.replace(staged, dir, original, &receipt, &next, overwrite_edits) {
         Ok(()) => {
             verify_collection(store, &next)?;
-            Ok(Updated::Replaced)
+            Ok(PackageUpdated::Replaced)
         }
-        Err(ReplaceError::Edited(edits)) => Ok(Updated::Edited(edits)),
+        Err(ReplaceError::Edited(edits)) => Ok(PackageUpdated::Edited(edits)),
         Err(ReplaceError::Io(error)) => Err(format!("Couldn't update it: {error}.")),
     }
 }
@@ -933,7 +933,7 @@ mod tests {
         );
         assert_eq!(
             update(&github, &world.store, dir, false).await,
-            Ok(Updated::Replaced)
+            Ok(PackageUpdated::Replaced)
         );
         let installed = world.store.package(dir);
         assert_eq!(
@@ -960,7 +960,7 @@ mod tests {
         assert_eq!(check(&github, &world.store, &receipt()).await, Ok(None));
         assert_eq!(
             update(&github, &world.store, dir, false).await,
-            Ok(Updated::Current)
+            Ok(PackageUpdated::Current)
         );
 
         world.serve(
@@ -975,7 +975,8 @@ mod tests {
         assert_eq!(available.tree.as_str(), SECOND.1);
 
         fs::write(installed.join("scripts/spin.ts"), "my tweak").unwrap();
-        let Ok(Updated::Edited(edits)) = update(&github, &world.store, dir, false).await else {
+        let Ok(PackageUpdated::Edited(edits)) = update(&github, &world.store, dir, false).await
+        else {
             panic!("an edited package should ask first");
         };
         assert_eq!(
@@ -989,7 +990,7 @@ mod tests {
 
         assert_eq!(
             update(&github, &world.store, dir, true).await,
-            Ok(Updated::Replaced)
+            Ok(PackageUpdated::Replaced)
         );
         assert_eq!(
             fs::read_to_string(installed.join("scripts/spin.ts")).unwrap(),
@@ -1115,7 +1116,7 @@ mod tests {
         fs::write(installed.join("QuestData.json"), "[{\"id\":1}]").unwrap();
         assert_eq!(
             update(&github, &world.store, "Scripts", false).await,
-            Ok(Updated::Replaced)
+            Ok(PackageUpdated::Replaced)
         );
         assert_eq!(
             fs::read_to_string(installed.join("CoreBots.cs")).unwrap(),

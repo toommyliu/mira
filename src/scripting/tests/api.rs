@@ -214,7 +214,7 @@ fn in_private_room(map: &'static str, destination: &'static str) -> FakeLoader {
 #[tokio::test(start_paused = true)]
 async fn joining_a_public_room_leaves_a_private_room_on_the_same_map() {
     let events = Events::default();
-    let viewer = crate::roster::Roster::default().seat().viewer();
+    let viewer = crate::domain::roster::Roster::default().seat().viewer();
     for (settings, chosen, map, transfer) in [
         (Rooms::Public, None, "yulgar", true),
         (Rooms::default(), Some(Rooms::Public), "yulgar", true),
@@ -400,7 +400,10 @@ export default function* () {
 
 #[tokio::test]
 async fn scripts_can_list_factions_read_one_and_check_rank_requirements() {
-    use crate::{bridge::Value, domain::testing::value, roster::Roster};
+    use crate::{
+        bridge::Value,
+        domain::{roster::Roster, testing::value},
+    };
 
     let folder = Folder::new(&[(
         "main.ts",

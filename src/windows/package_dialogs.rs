@@ -17,7 +17,10 @@ use mira_ui::{
 };
 
 use super::form::note;
-use crate::packages::{self, Activity, Edits, Failure, Installed, Locator, Recommended, Updated};
+use crate::packages::{
+    self, Activity, Edits, Failure, Installed, Locator, PackageUpdated, PackagesChanged,
+    Recommended,
+};
 
 const WIDTH: f32 = 440.0;
 const LISTED_EDITS: usize = 8;
@@ -105,7 +108,7 @@ impl PackageDialogs {
                 }),
                 cx.subscribe(
                     &packages::packages(cx),
-                    |this, _, _: &packages::Changed, cx| {
+                    |this, _, _: &PackagesChanged, cx| {
                         // The initiating window refreshes when it receives the install result.
                         if this.installing.is_none() {
                             cx.emit(PackageEvent::Changed);
@@ -320,10 +323,12 @@ impl PackageDialogs {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 match result {
-                    Ok(Updated::Edited(edits)) => {
+                    Ok(PackageUpdated::Edited(edits)) => {
                         this.confirm = Some(Confirm { root, name, edits });
                     }
-                    Ok(Updated::Current | Updated::Replaced) | Err(_) => this.advance(cx),
+                    Ok(PackageUpdated::Current | PackageUpdated::Replaced) | Err(_) => {
+                        this.advance(cx)
+                    }
                 }
                 cx.notify();
             });
@@ -813,7 +818,7 @@ mod tests {
                 assert!(
                     matches!(
                         status,
-                        Some(packages::Status::Failed(message)) if message.starts_with("Couldn't find o/r")
+                        Some(packages::PackageStatus::Failed(message)) if message.starts_with("Couldn't find o/r")
                     ),
                     "{dir}: {status:?}",
                 );

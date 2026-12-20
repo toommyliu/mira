@@ -1,7 +1,7 @@
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use crate::roster::Viewer;
+use crate::domain::roster::Viewer;
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(

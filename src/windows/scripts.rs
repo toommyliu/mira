@@ -56,7 +56,7 @@ use crate::{
         watchdog::{Action, Rule},
     },
     domain::rooms::{PrivateRoom, Rooms},
-    packages::{self, Status},
+    packages::{self, PackageStatus},
     script_inputs::{Declared, Supplied, Values},
     scripting::{
         self, Launch, Limit, Outcome, SkuaDiscovery,
@@ -1260,9 +1260,9 @@ impl ScriptsWindow {
             };
             let state = match (&source.problem, status) {
                 (Some(problem), _) => Some(SourceState::Problem(problem.into())),
-                (None, Some(Status::Current)) => Some(SourceState::UpToDate),
-                (None, Some(Status::Available(_))) => Some(SourceState::UpdateAvailable),
-                (None, Some(Status::Failed(message))) => {
+                (None, Some(PackageStatus::Current)) => Some(SourceState::UpToDate),
+                (None, Some(PackageStatus::Available(_))) => Some(SourceState::UpdateAvailable),
+                (None, Some(PackageStatus::Failed(message))) => {
                     Some(SourceState::UpdateFailed(message.clone().into()))
                 }
                 (None, None) => None,
@@ -1374,7 +1374,7 @@ impl ScriptsWindow {
             .flat_map(|library| &library.sources)
             .filter_map(|source| {
                 let origin = source.kind.origin()?;
-                let Some(Status::Available(to)) = state.status(&source.root) else {
+                let Some(PackageStatus::Available(to)) = state.status(&source.root) else {
                     return None;
                 };
                 Some(Pending {

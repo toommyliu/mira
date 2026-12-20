@@ -11,7 +11,6 @@ mod domain;
 mod ids;
 mod packages;
 mod remote;
-mod roster;
 mod ruffle;
 mod schedules;
 mod script_inputs;

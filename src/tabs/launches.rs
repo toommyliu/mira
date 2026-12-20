@@ -332,7 +332,7 @@ mod tests {
 
     #[test]
     fn an_account_login_or_pending_script_can_open_another_tab() {
-        let tab = crate::roster::Roster::default().seat().tab();
+        let tab = crate::domain::roster::Roster::default().seat().tab();
         let mut launches = Launches::default();
         for name in ["main", "alt1", "alt2"] {
             launches.add(id(name), Some(Login::Tab(tab)), Attention::Front);

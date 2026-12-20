@@ -626,7 +626,7 @@ mod tests {
 
     #[gpui::test]
     async fn package_checks_follow_the_automatic_update_setting(cx: &mut gpui::TestAppContext) {
-        use crate::packages::{Locator, PackageHooks, SkuaFixture, Status};
+        use crate::packages::{Locator, PackageHooks, PackageStatus, SkuaFixture};
 
         let fixture = SkuaFixture::new();
         fixture.scripts();
@@ -646,7 +646,7 @@ mod tests {
         let status = |cx: &gpui::TestAppContext| {
             state.read_with(cx, |p, _| p.status(&installed.root).cloned())
         };
-        assert_eq!(status(cx), Some(Status::Current));
+        assert_eq!(status(cx), Some(PackageStatus::Current));
         fixture.newer_scripts();
         cx.update(|cx| crate::settings::set_check_updates(false, cx));
         let requests = fixture.requests();
@@ -656,7 +656,7 @@ mod tests {
         cx.update(|cx| crate::settings::set_check_updates(true, cx));
         cx.executor().advance_clock(EVERY);
         cx.run_until_parked();
-        assert!(matches!(status(cx), Some(Status::Available(_))));
+        assert!(matches!(status(cx), Some(PackageStatus::Available(_))));
     }
 
     #[gpui::test]
@@ -730,7 +730,7 @@ mod tests {
     async fn package_check_cadence_starts_after_preparation_finishes(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::packages::{Locator, PackageHooks, SkuaFixture, Status};
+        use crate::packages::{Locator, PackageHooks, PackageStatus, SkuaFixture};
 
         let fixture = SkuaFixture::new();
         fixture.scripts();
@@ -761,7 +761,7 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(
             state.read_with(cx, |p, _| p.status(&installed.root).cloned()),
-            Some(Status::Current)
+            Some(PackageStatus::Current)
         );
 
         fixture.newer_scripts();
@@ -771,14 +771,14 @@ mod tests {
         assert_eq!(fixture.requests(), after_first);
         assert_eq!(
             state.read_with(cx, |p, _| p.status(&installed.root).cloned()),
-            Some(Status::Current)
+            Some(PackageStatus::Current)
         );
 
         cx.executor().advance_clock(Duration::from_secs(60));
         cx.run_until_parked();
         assert!(matches!(
             state.read_with(cx, |p, _| p.status(&installed.root).cloned()),
-            Some(Status::Available(_))
+            Some(PackageStatus::Available(_))
         ));
     }
 

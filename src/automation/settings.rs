@@ -50,6 +50,20 @@ pub(crate) struct Automation {
     script_run: watch::Sender<Option<Instant>>,
 }
 
+macro_rules! watch_setting {
+    ($field:ident: $ty:ty => $watch:ident $(, $get:ident)?) => {
+        pub(crate) fn $watch(&self) -> watch::Receiver<$ty> {
+            self.$field.subscribe()
+        }
+
+        $(
+            pub(crate) fn $get(&self) -> $ty {
+                self.$field.borrow().clone()
+            }
+        )?
+    };
+}
+
 impl Automation {
     fn overrides_for(&self, run: Option<RunId>) -> MutexGuard<'_, RunOverrides> {
         let mut overrides = self.overrides.lock().unwrap();
@@ -89,13 +103,7 @@ impl Automation {
         restore(&self.boosts, overrides.boosts.take());
     }
 
-    pub(crate) fn auto_relogin(&self) -> auto_relogin::Settings {
-        self.relogin.borrow().clone()
-    }
-
-    pub(crate) fn watch_auto_relogin(&self) -> watch::Receiver<auto_relogin::Settings> {
-        self.relogin.subscribe()
-    }
+    watch_setting!(relogin: auto_relogin::Settings => watch_auto_relogin, auto_relogin);
 
     pub(crate) fn update_auto_relogin(
         &self,
@@ -107,13 +115,7 @@ impl Automation {
         })
     }
 
-    pub(crate) fn auto_attack(&self) -> auto_attack::Settings {
-        self.attack.borrow().clone()
-    }
-
-    pub(crate) fn watch_auto_attack(&self) -> watch::Receiver<auto_attack::Settings> {
-        self.attack.subscribe()
-    }
+    watch_setting!(attack: auto_attack::Settings => watch_auto_attack, auto_attack);
 
     pub(crate) fn update_auto_attack(
         &self,
@@ -122,21 +124,9 @@ impl Automation {
         update(&self.attack, change)
     }
 
-    pub(crate) fn game_settings(&self) -> game_settings::Settings {
-        self.game.borrow().clone()
-    }
-
-    pub(crate) fn watch_game_settings(&self) -> watch::Receiver<game_settings::Settings> {
-        self.game.subscribe()
-    }
-
-    pub(crate) fn watch_anti_afk(&self) -> watch::Receiver<bool> {
-        self.anti_afk.subscribe()
-    }
-
-    pub(crate) fn watch_auto_zone(&self) -> watch::Receiver<bool> {
-        self.auto_zone.subscribe()
-    }
+    watch_setting!(game: game_settings::Settings => watch_game_settings, game_settings);
+    watch_setting!(anti_afk: bool => watch_anti_afk);
+    watch_setting!(auto_zone: bool => watch_auto_zone);
 
     fn publish_game_settings(&self, next: game_settings::Settings) {
         self.game.send_if_modified(|current| {
@@ -222,13 +212,7 @@ impl Automation {
         modify(live, None, change, read)
     }
 
-    pub(crate) fn quests(&self) -> quests::State {
-        self.quests.borrow().clone()
-    }
-
-    pub(crate) fn watch_quests(&self) -> watch::Receiver<quests::State> {
-        self.quests.subscribe()
-    }
+    watch_setting!(quests: quests::State => watch_quests, quests);
 
     pub(crate) fn update_quests(
         &self,
@@ -251,13 +235,7 @@ impl Automation {
         )
     }
 
-    pub(crate) fn drops(&self) -> drops::State {
-        self.drops.borrow().clone()
-    }
-
-    pub(crate) fn watch_drops(&self) -> watch::Receiver<drops::State> {
-        self.drops.subscribe()
-    }
+    watch_setting!(drops: drops::State => watch_drops, drops);
 
     pub(crate) fn update_drops(
         &self,
@@ -280,29 +258,13 @@ impl Automation {
         )
     }
 
-    pub(crate) fn quest_items(&self) -> Vec<String> {
-        self.quest_items.borrow().clone()
-    }
-
-    pub(crate) fn watch_quest_items(&self) -> watch::Receiver<Vec<String>> {
-        self.quest_items.subscribe()
-    }
+    watch_setting!(quest_items: Vec<String> => watch_quest_items, quest_items);
 
     pub(crate) fn report_quest_items(&self, names: Vec<String>) {
-        self.quest_items.send_if_modified(|current| {
-            let changed = *current != names;
-            *current = names;
-            changed
-        });
+        publish(&self.quest_items, names);
     }
 
-    pub(crate) fn boosts(&self) -> boosts::State {
-        self.boosts.borrow().clone()
-    }
-
-    pub(crate) fn watch_boosts(&self) -> watch::Receiver<boosts::State> {
-        self.boosts.subscribe()
-    }
+    watch_setting!(boosts: boosts::State => watch_boosts, boosts);
 
     pub(crate) fn update_boosts(
         &self,
@@ -325,13 +287,7 @@ impl Automation {
         )
     }
 
-    pub(crate) fn scripts(&self) -> scripts::Settings {
-        *self.scripts.borrow()
-    }
-
-    pub(crate) fn watch_scripts(&self) -> watch::Receiver<scripts::Settings> {
-        self.scripts.subscribe()
-    }
+    watch_setting!(scripts: scripts::Settings => watch_scripts, scripts);
 
     pub(crate) fn update_scripts(
         &self,
@@ -343,38 +299,19 @@ impl Automation {
         })
     }
 
-    pub(crate) fn watch_script_run(&self) -> watch::Receiver<Option<Instant>> {
-        self.script_run.subscribe()
-    }
+    watch_setting!(script_run: Option<Instant> => watch_script_run);
 
     pub(crate) fn set_script_run(&self, started: Option<Instant>) {
-        self.script_run
-            .send_if_modified(|current| std::mem::replace(current, started) != started);
+        publish(&self.script_run, started);
     }
 
-    pub(crate) fn capturing(&self) -> bool {
-        *self.capture.borrow()
-    }
-
-    pub(crate) fn watch_capture(&self) -> watch::Receiver<bool> {
-        self.capture.subscribe()
-    }
+    watch_setting!(capture: bool => watch_capture, capturing);
 
     pub(crate) fn set_capture(&self, on: bool) {
-        self.capture.send_if_modified(|capturing| {
-            let changed = *capturing != on;
-            *capturing = on;
-            changed
-        });
+        publish(&self.capture, on);
     }
 
-    pub(crate) fn spammer(&self) -> spammer::Settings {
-        self.spammer.borrow().clone()
-    }
-
-    pub(crate) fn watch_spammer(&self) -> watch::Receiver<spammer::Settings> {
-        self.spammer.subscribe()
-    }
+    watch_setting!(spammer: spammer::Settings => watch_spammer, spammer);
 
     pub(crate) fn update_spammer(
         &self,
@@ -383,20 +320,10 @@ impl Automation {
         update(&self.spammer, change)
     }
 
-    pub(crate) fn spammer_status(&self) -> spammer::Status {
-        self.spammer_status.borrow().clone()
-    }
-
-    pub(crate) fn watch_spammer_status(&self) -> watch::Receiver<spammer::Status> {
-        self.spammer_status.subscribe()
-    }
+    watch_setting!(spammer_status: spammer::Status => watch_spammer_status, spammer_status);
 
     pub(crate) fn report_spammer(&self, status: spammer::Status) {
-        self.spammer_status.send_if_modified(|current| {
-            let changed = *current != status;
-            *current = status;
-            changed
-        });
+        publish(&self.spammer_status, status);
     }
 
     pub(crate) fn copy_environment_from(&self, source: &Automation) {
@@ -426,9 +353,7 @@ impl Automation {
         self.update_boosts(|state| state.items = boosts.items);
     }
 
-    pub(crate) fn frame_rate(&self) -> Option<u32> {
-        *self.frame_rate.borrow()
-    }
+    watch_setting!(frame_rate: Option<u32> => watch_frame_rate, frame_rate);
 
     pub(crate) fn effective_frame_rate(&self, settings: &game_settings::Settings) -> Option<u32> {
         let fps = settings.run_frame_rate.or_else(|| self.frame_rate())?;
@@ -437,13 +362,7 @@ impl Automation {
         Some(limit.map_or(fps, |limit| fps.min(limit)))
     }
 
-    pub(crate) fn watch_frame_rate(&self) -> watch::Receiver<Option<u32>> {
-        self.frame_rate.subscribe()
-    }
-
-    pub(crate) fn watch_stage_frame_rate(&self) -> watch::Receiver<Option<u32>> {
-        self.stage_frame_rate.subscribe()
-    }
+    watch_setting!(stage_frame_rate: Option<u32> => watch_stage_frame_rate);
 
     pub(crate) fn set_frame_rate(&self, fps: u32) -> Option<u32> {
         let mut overrides = self.overrides.lock().unwrap();
@@ -475,13 +394,8 @@ impl Automation {
         fps
     }
 
-    pub(crate) fn watch_frame_rate_requests(&self) -> watch::Receiver<Option<u32>> {
-        self.frame_rate_requests.subscribe()
-    }
-
-    pub(crate) fn watch_presentation(&self) -> watch::Receiver<game_settings::Presentation> {
-        self.presentation.subscribe()
-    }
+    watch_setting!(frame_rate_requests: Option<u32> => watch_frame_rate_requests);
+    watch_setting!(presentation: game_settings::Presentation => watch_presentation);
 
     pub(crate) fn online(&self) -> bool {
         self.presentation.borrow().online
@@ -501,21 +415,15 @@ impl Automation {
 
     pub(crate) fn observe_frame_rate(&self, fps: f64) {
         let fps = Some(fps.round() as u32);
-        if self
-            .stage_frame_rate
-            .send_if_modified(|current| std::mem::replace(current, fps) != fps)
-        {
-            self.frame_rate
-                .send_if_modified(|current| std::mem::replace(current, fps) != fps);
+        if publish(&self.stage_frame_rate, fps) {
+            publish(&self.frame_rate, fps);
         }
     }
 
     pub(crate) fn settle_frame_rate(&self, fps: u32) {
         let fps = Some(fps);
-        self.stage_frame_rate
-            .send_if_modified(|current| std::mem::replace(current, fps) != fps);
-        self.frame_rate
-            .send_if_modified(|current| std::mem::replace(current, fps) != fps);
+        publish(&self.stage_frame_rate, fps);
+        publish(&self.frame_rate, fps);
     }
 }
 
@@ -546,12 +454,12 @@ fn restore<T: PartialEq>(live: &watch::Sender<T>, saved: Option<T>) {
     }
 }
 
-fn publish<T: PartialEq>(live: &watch::Sender<T>, next: T) {
+fn publish<T: PartialEq>(live: &watch::Sender<T>, next: T) -> bool {
     live.send_if_modified(|current| {
         let changed = *current != next;
         *current = next;
         changed
-    });
+    })
 }
 
 fn update<T: Clone + PartialEq>(sender: &watch::Sender<T>, change: impl FnOnce(&mut T)) -> T {

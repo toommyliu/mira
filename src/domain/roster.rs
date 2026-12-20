@@ -13,14 +13,14 @@ use crate::ids::TabId;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Status {
+pub(crate) struct PlayerPresence {
     pub(crate) username: String,
-    pub(crate) place: Option<Place>,
+    pub(crate) place: Option<PlayerPlace>,
     pub(crate) script: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub(crate) struct Place {
+pub(crate) struct PlayerPlace {
     pub(crate) server: String,
     pub(crate) map: String,
     pub(crate) room: Option<u32>,
@@ -29,7 +29,7 @@ pub(crate) struct Place {
     pub(crate) pad: String,
 }
 
-impl Place {
+impl PlayerPlace {
     pub(crate) fn area(&self) -> String {
         match self.room {
             Some(room) => format!("{}-{room}", self.map),
@@ -39,9 +39,9 @@ impl Place {
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
-pub(crate) struct Listed {
+pub(crate) struct ListedPlayer {
     #[serde(flatten)]
-    pub(crate) status: Status,
+    pub(crate) status: PlayerPresence,
     #[serde(rename = "self")]
     pub(crate) own: bool,
 }
@@ -49,7 +49,7 @@ pub(crate) struct Listed {
 #[derive(Debug, Clone, PartialEq)]
 struct Held {
     tab: TabId,
-    status: Status,
+    status: PlayerPresence,
 }
 
 const ABSENT_VERSION: u64 = 0;
@@ -159,7 +159,7 @@ impl Seat {
         }
     }
 
-    pub(crate) fn publish(&mut self, status: Option<Status>) {
+    pub(crate) fn publish(&mut self, status: Option<PlayerPresence>) {
         let key = status.as_ref().map(|status| key(&status.username));
         if let Some(old) = self.key.take_if(|old| key.as_ref() != Some(old)) {
             let tab = self.tab;
@@ -192,14 +192,14 @@ pub(crate) struct Viewer {
 }
 
 impl Viewer {
-    fn listed(&self, entry: &RosterEntry) -> Option<Listed> {
-        entry.held.as_ref().map(|held| Listed {
+    fn listed(&self, entry: &RosterEntry) -> Option<ListedPlayer> {
+        entry.held.as_ref().map(|held| ListedPlayer {
             status: held.status.clone(),
             own: held.tab == self.tab,
         })
     }
 
-    pub(crate) fn all(&self) -> Vec<Listed> {
+    pub(crate) fn all(&self) -> Vec<ListedPlayer> {
         let entries = self.roster.0.entries.lock().unwrap();
         let mut held: Vec<_> = entries
             .values()
@@ -212,7 +212,7 @@ impl Viewer {
         held.into_iter().map(|(_, listed)| listed).collect()
     }
 
-    pub(crate) fn get(&self, username: &str) -> Option<Listed> {
+    pub(crate) fn get(&self, username: &str) -> Option<ListedPlayer> {
         let entries = self.roster.0.entries.lock().unwrap();
         self.listed(&entries.get(&key(username))?.borrow())
     }
@@ -228,7 +228,7 @@ impl Viewer {
         &self,
         username: &str,
         after: Option<u64>,
-    ) -> (u64, Option<Listed>) {
+    ) -> (u64, Option<ListedPlayer>) {
         let key = key(username);
         let _pruning = Pruning {
             roster: &self.roster,
@@ -259,10 +259,10 @@ mod tests {
 
     use super::*;
 
-    fn status(username: &str, cell: &str) -> Status {
-        Status {
+    fn status(username: &str, cell: &str) -> PlayerPresence {
+        PlayerPresence {
             username: username.into(),
-            place: Some(Place {
+            place: Some(PlayerPlace {
                 server: "Twilly".into(),
                 map: "battleon".into(),
                 room: Some(1234),
@@ -274,8 +274,26 @@ mod tests {
         }
     }
 
-    fn cell(listed: Option<Listed>) -> Option<String> {
+    fn cell(listed: Option<ListedPlayer>) -> Option<String> {
         Some(listed?.status.place?.cell)
+    }
+
+    #[test]
+    fn listed_players_serialize_with_the_session_fields() {
+        let mut tab = Roster::default().seat();
+        tab.publish(Some(status("Leader", "Enter")));
+        assert_eq!(
+            serde_json::to_value(tab.viewer().all()).unwrap(),
+            serde_json::json!([{
+                "username": "Leader",
+                "place": {
+                    "server": "Twilly", "map": "battleon", "room": 1234,
+                    "house": null, "cell": "Enter", "pad": "Spawn"
+                },
+                "script": null,
+                "self": true
+            }])
+        );
     }
 
     #[test]

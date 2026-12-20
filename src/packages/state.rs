@@ -12,7 +12,7 @@ use super::{
     Kind, Sha,
     bundled::{self, Recommended},
     github::{Account, GitHub, Locator},
-    service::{self, Failure, Installed, Updated},
+    service::{self, Failure, Installed, PackageUpdated},
     skua,
     store::{self, Store},
 };
@@ -21,8 +21,8 @@ use crate::worker::AppIoRuntime;
 pub(crate) const BUSY: &str = "Wait for the current package action to finish.";
 type InstallResult = Result<Installed, Failure>;
 
-pub(crate) struct Changed;
-impl gpui::EventEmitter<Changed> for Packages {}
+pub(crate) struct PackagesChanged;
+impl gpui::EventEmitter<PackagesChanged> for Packages {}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum Activity {
@@ -34,7 +34,7 @@ pub(crate) enum Activity {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) enum Status {
+pub(crate) enum PackageStatus {
     Current,
     Available(Sha),
     Failed(String),
@@ -69,7 +69,7 @@ pub(crate) struct Packages {
     token: Option<String>,
     activity: Option<Activity>,
     pub(crate) install_notice: Option<InstallResult>,
-    status: HashMap<PathBuf, Status>,
+    status: HashMap<PathBuf, PackageStatus>,
     queued_check: Option<bool>,
 }
 
@@ -200,12 +200,12 @@ impl Packages {
         self.activity.as_ref()
     }
 
-    pub(crate) fn status(&self, root: &Path) -> Option<&Status> {
+    pub(crate) fn status(&self, root: &Path) -> Option<&PackageStatus> {
         self.status.get(root)
     }
 
     #[cfg(test)]
-    pub(crate) fn mark(&mut self, root: PathBuf, status: Status) {
+    pub(crate) fn mark(&mut self, root: PathBuf, status: PackageStatus) {
         self.status.insert(root, status);
     }
 
@@ -270,7 +270,7 @@ impl Packages {
             let (installed, _) = work.await?;
             let _ = this.update(cx, |this, cx| {
                 this.status.remove(&installed.root);
-                cx.emit(Changed);
+                cx.emit(PackagesChanged);
             });
             Ok(installed)
         });
@@ -317,17 +317,17 @@ impl Packages {
                     match result {
                         Ok(Some(head)) => {
                             checked.available += 1;
-                            this.status.insert(root, Status::Available(head.commit));
+                            this.status.insert(root, PackageStatus::Available(head.commit));
                         }
                         Ok(None) => {
-                            this.status.insert(root, Status::Current);
+                            this.status.insert(root, PackageStatus::Current);
                         }
                         Err(message) if quiet => {
                             tracing::info!(root = %root.display(), error = %message, "couldn't check a package for updates");
                         }
                         Err(message) => {
                             checked.failed += 1;
-                            this.status.insert(root, Status::Failed(message));
+                            this.status.insert(root, PackageStatus::Failed(message));
                         }
                     }
                 }
@@ -357,7 +357,7 @@ impl Packages {
         root: PathBuf,
         overwrite_edits: bool,
         cx: &mut Context<Self>,
-    ) -> Task<Result<Updated, String>> {
+    ) -> Task<Result<PackageUpdated, String>> {
         let Some((store, dir)) = self.locate(&root) else {
             return Task::ready(Err(NOT_INSTALLED.into()));
         };
@@ -368,13 +368,13 @@ impl Packages {
             let result = work.await;
             let _ = this.update(cx, |this, cx| {
                 let status = match &result {
-                    Ok(Updated::Edited(_)) => return,
-                    Ok(Updated::Replaced) => {
-                        cx.emit(Changed);
-                        Status::Current
+                    Ok(PackageUpdated::Edited(_)) => return,
+                    Ok(PackageUpdated::Replaced) => {
+                        cx.emit(PackagesChanged);
+                        PackageStatus::Current
                     }
-                    Ok(Updated::Current) => Status::Current,
-                    Err(message) => Status::Failed(message.clone()),
+                    Ok(PackageUpdated::Current) => PackageStatus::Current,
+                    Err(message) => PackageStatus::Failed(message.clone()),
                 };
                 this.status.insert(root, status);
                 cx.notify();
@@ -403,7 +403,7 @@ impl Packages {
             let _ = this.update(cx, |this, cx| {
                 this.status.remove(&root);
                 (this.hooks.on_uninstalled)(&canonical, cx);
-                cx.emit(Changed);
+                cx.emit(PackagesChanged);
                 cx.notify();
             });
             Ok(())
@@ -556,7 +556,7 @@ mod tests {
         });
         cx.run_until_parked();
         state.read_with(cx, |p, _| {
-            assert_eq!(p.status(&installed.root), Some(&Status::Current))
+            assert_eq!(p.status(&installed.root), Some(&PackageStatus::Current))
         });
     }
 
@@ -680,7 +680,7 @@ mod tests {
         packages.read_with(cx, |packages, _| {
             assert_eq!(
                 packages.status(&store.package("o-r")),
-                Some(&Status::Available(Sha::parse(&newer).unwrap())),
+                Some(&PackageStatus::Available(Sha::parse(&newer).unwrap())),
                 "the check runs after the uninstall instead of being dropped"
             );
         });
@@ -711,7 +711,7 @@ mod tests {
         let (uninstall, check) = packages.update(cx, |packages, cx| {
             packages.mark(
                 installed.clone(),
-                Status::Available(Sha::parse(&"c".repeat(40)).unwrap()),
+                PackageStatus::Available(Sha::parse(&"c".repeat(40)).unwrap()),
             );
             let uninstall = packages.uninstall(installed.clone(), cx);
             assert_eq!(
@@ -791,7 +791,7 @@ mod tests {
         packages.read_with(cx, |packages, _| {
             assert_eq!(
                 packages.status(&store.package("o-r")),
-                Some(&Status::Available(Sha::parse(&newer).unwrap()))
+                Some(&PackageStatus::Available(Sha::parse(&newer).unwrap()))
             );
             assert_eq!(packages.status(&store.package("o-gone")), None);
             assert_eq!(packages.activity(), None);
@@ -810,7 +810,7 @@ mod tests {
         packages.read_with(cx, |packages, _| {
             assert_eq!(
                 packages.status(&store.package("o-gone")),
-                Some(&Status::Failed(
+                Some(&PackageStatus::Failed(
                     "Couldn't find o/gone. If it's private, add a GitHub token in Settings.".into()
                 ))
             );
@@ -827,7 +827,7 @@ mod tests {
         packages.read_with(cx, |packages, _| {
             assert_eq!(
                 packages.status(&store.package("o-r")),
-                Some(&Status::Failed(message))
+                Some(&PackageStatus::Failed(message))
             );
         });
 
@@ -846,7 +846,7 @@ mod tests {
         packages.read_with(cx, |packages, _| {
             assert_eq!(
                 packages.status(&store.package("o-r")),
-                Some(&Status::Current)
+                Some(&PackageStatus::Current)
             );
         });
         fs::remove_dir_all(root).unwrap();

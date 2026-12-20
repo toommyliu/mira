@@ -39,7 +39,7 @@ use mira_ui::{
 use crate::{
     accounts::{Account, AccountId, account_settings},
     army::Armies,
-    roster::Roster,
+    domain::roster::Roster,
     ruffle::{extras, shared_objects},
     settings::{self, TabFact, TabHeight, TabLine, TabRows},
     tabs::{
