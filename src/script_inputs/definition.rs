@@ -20,19 +20,19 @@ pub(crate) enum Supplied {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Definition(Vec<Field>);
+pub(crate) struct Definition(Vec<InputField>);
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Field {
+pub(crate) struct InputField {
     pub(crate) key: String,
     pub(crate) group: Option<String>,
     pub(crate) label: String,
     pub(crate) description: Option<String>,
-    pub(crate) kind: Kind,
+    pub(crate) kind: InputKind,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Kind {
+pub(crate) enum InputKind {
     Text {
         required: bool,
         default: String,
@@ -61,7 +61,7 @@ pub(crate) enum Kind {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum Problem {
+pub(crate) enum InputProblem {
     Missing { label: String },
     Invalid { label: String, reason: String },
 }
@@ -69,15 +69,15 @@ pub(crate) enum Problem {
 const MAX_SAFE_INTEGER: f64 = 9_007_199_254_740_991.0;
 
 impl Definition {
-    pub(crate) fn new(fields: Vec<Field>) -> Self {
+    pub(crate) fn new(fields: Vec<InputField>) -> Self {
         Self(fields)
     }
 
-    pub(crate) fn fields(&self) -> &[Field] {
+    pub(crate) fn fields(&self) -> &[InputField] {
         &self.0
     }
 
-    pub(crate) fn resolve(&self, supplied: &Values) -> Result<Values, Vec<Problem>> {
+    pub(crate) fn resolve(&self, supplied: &Values) -> Result<Values, Vec<InputProblem>> {
         let mut values = Values::new();
         let mut problems = Vec::new();
         for field in &self.0 {
@@ -96,17 +96,17 @@ impl Definition {
     }
 }
 
-impl Field {
-    fn resolve(&self, supplied: Option<&Json>) -> Result<Json, Problem> {
+impl InputField {
+    fn resolve(&self, supplied: Option<&Json>) -> Result<Json, InputProblem> {
         match supplied {
-            Some(value) => self.check(value).map_err(|reason| Problem::Invalid {
+            Some(value) => self.check(value).map_err(|reason| InputProblem::Invalid {
                 label: self.label.clone(),
                 reason: format!("{reason} (got {value})"),
             }),
             None => self
                 .initial()
                 .filter(|value| self.check(value).is_ok())
-                .ok_or_else(|| Problem::Missing {
+                .ok_or_else(|| InputProblem::Missing {
                     label: self.label.clone(),
                 }),
         }
@@ -114,25 +114,25 @@ impl Field {
 
     pub(crate) fn initial(&self) -> Option<Json> {
         match &self.kind {
-            Kind::Text { default, .. } => Some(Json::from(default.as_str())),
-            Kind::MultiText { default, .. } => Some(Json::from(default.clone())),
-            Kind::Number { default, .. } => default.map(number),
-            Kind::Boolean { default } => Some(Json::from(*default)),
-            Kind::Select { default, .. } => default.as_deref().map(Json::from),
-            Kind::MultiSelect { default, .. } => Some(Json::from(default.clone())),
+            InputKind::Text { default, .. } => Some(Json::from(default.as_str())),
+            InputKind::MultiText { default, .. } => Some(Json::from(default.clone())),
+            InputKind::Number { default, .. } => default.map(number),
+            InputKind::Boolean { default } => Some(Json::from(*default)),
+            InputKind::Select { default, .. } => default.as_deref().map(Json::from),
+            InputKind::MultiSelect { default, .. } => Some(Json::from(default.clone())),
         }
     }
 
     pub(crate) fn check(&self, value: &Json) -> Result<Json, String> {
         match &self.kind {
-            Kind::Text { required, .. } => {
+            InputKind::Text { required, .. } => {
                 let text = value.as_str().ok_or("must be text")?;
                 if *required && text.trim().is_empty() {
                     return Err("is required".into());
                 }
                 Ok(value.clone())
             }
-            Kind::MultiText { required, .. } => {
+            InputKind::MultiText { required, .. } => {
                 let entries: Vec<&str> = value
                     .as_array()
                     .and_then(|items| items.iter().map(Json::as_str).collect())
@@ -143,18 +143,18 @@ impl Field {
                 check_entries(&entries)?;
                 Ok(value.clone())
             }
-            Kind::Number {
+            InputKind::Number {
                 integer, min, max, ..
             } => {
                 let value = value.as_f64().ok_or("must be a number")?;
                 check_number(value, *integer, *min, *max)?;
                 Ok(number(value))
             }
-            Kind::Boolean { .. } => value
+            InputKind::Boolean { .. } => value
                 .is_boolean()
                 .then(|| value.clone())
                 .ok_or_else(|| "must be on or off".into()),
-            Kind::Select { options, .. } => {
+            InputKind::Select { options, .. } => {
                 let choice = value.as_str().ok_or("must be one of the options")?;
                 if options.iter().any(|option| option == choice) {
                     Ok(value.clone())
@@ -162,7 +162,7 @@ impl Field {
                     Err("isn't one of the options".into())
                 }
             }
-            Kind::MultiSelect { options, .. } => {
+            InputKind::MultiSelect { options, .. } => {
                 let chosen: Vec<&str> = value
                     .as_array()
                     .and_then(|items| items.iter().map(Json::as_str).collect())
@@ -238,19 +238,19 @@ pub(crate) fn number(value: f64) -> Json {
     }
 }
 
-pub(crate) fn describe(script: &str, problems: &[Problem]) -> String {
+pub(crate) fn describe(script: &str, problems: &[InputProblem]) -> String {
     let missing: Vec<&str> = problems
         .iter()
         .filter_map(|problem| match problem {
-            Problem::Missing { label } => Some(label.as_str()),
-            Problem::Invalid { .. } => None,
+            InputProblem::Missing { label } => Some(label.as_str()),
+            InputProblem::Invalid { .. } => None,
         })
         .collect();
     let mut invalid: Vec<String> = problems
         .iter()
         .filter_map(|problem| match problem {
-            Problem::Invalid { label, reason } => Some(format!("{label} {reason}")),
-            Problem::Missing { .. } => None,
+            InputProblem::Invalid { label, reason } => Some(format!("{label} {reason}")),
+            InputProblem::Missing { .. } => None,
         })
         .collect();
     if invalid.is_empty() {
@@ -323,7 +323,7 @@ pub(crate) fn resolve(
 }
 
 pub(crate) fn extract(display: &str, path: &Path, text: &str) -> Result<Declared, ExtractError> {
-    let located = |error: Error| {
+    let located = |error: DefinitionError| {
         let (row, column) = position(text, error.offset as usize);
         format!("{display}:{row}:{column}: {}", error.message)
     };
@@ -340,7 +340,11 @@ pub(crate) fn read_meta(path: &Path, text: &str) -> Option<Meta> {
     declared_meta(&parse(&allocator, path, text).ok()?).ok()
 }
 
-fn parse<'a>(allocator: &'a Allocator, path: &Path, text: &'a str) -> Result<Program<'a>, Error> {
+fn parse<'a>(
+    allocator: &'a Allocator,
+    path: &Path,
+    text: &'a str,
+) -> Result<Program<'a>, DefinitionError> {
     let typescript = path
         .extension()
         .and_then(|extension| extension.to_str())
@@ -361,7 +365,7 @@ fn parse<'a>(allocator: &'a Allocator, path: &Path, text: &'a str) -> Result<Pro
 fn exported<'b, 'a>(
     program: &'b Program<'a>,
     name: &str,
-) -> Result<Option<&'b Expression<'a>>, Error> {
+) -> Result<Option<&'b Expression<'a>>, DefinitionError> {
     let mut found = None;
     for statement in &program.body {
         let misdeclared = match statement {
@@ -429,7 +433,7 @@ fn exported<'b, 'a>(
     Ok(found)
 }
 
-fn declared_inputs(program: &Program) -> Result<Option<Definition>, Error> {
+fn declared_inputs(program: &Program) -> Result<Option<Definition>, DefinitionError> {
     let Some(init) = exported(program, "inputs")? else {
         return Ok(None);
     };
@@ -442,7 +446,7 @@ fn declared_inputs(program: &Program) -> Result<Option<Definition>, Error> {
     definition(object).map(|definition| (!definition.0.is_empty()).then_some(definition))
 }
 
-fn declared_meta(program: &Program) -> Result<Meta, Error> {
+fn declared_meta(program: &Program) -> Result<Meta, DefinitionError> {
     let mut meta = Meta::default();
     let Some(init) = exported(program, "meta")? else {
         return Ok(meta);
@@ -498,13 +502,13 @@ pub(crate) fn position(text: &str, offset: usize) -> (usize, usize) {
     (row, column)
 }
 
-struct Error {
+struct DefinitionError {
     offset: u32,
     message: String,
 }
 
-fn error(offset: u32, message: impl Into<String>) -> Error {
-    Error {
+fn error(offset: u32, message: impl Into<String>) -> DefinitionError {
+    DefinitionError {
         offset,
         message: message.into(),
     }
@@ -538,7 +542,7 @@ struct Property {
 fn properties<'a>(
     object: &'a ObjectExpression<'a>,
     path: &str,
-) -> Result<Vec<(String, u32, &'a Expression<'a>)>, Error> {
+) -> Result<Vec<(String, u32, &'a Expression<'a>)>, DefinitionError> {
     let mut seen: Vec<(String, u32, &Expression)> = Vec::new();
     for property in &object.properties {
         let ObjectPropertyKind::ObjectProperty(property) = property else {
@@ -578,7 +582,7 @@ fn properties<'a>(
     Ok(seen)
 }
 
-fn definition(object: &ObjectExpression) -> Result<Definition, Error> {
+fn definition(object: &ObjectExpression) -> Result<Definition, DefinitionError> {
     let entries = properties(object, "inputs")?;
     let mut fields = Vec::with_capacity(entries.len());
     for (key, offset, value) in entries {
@@ -607,13 +611,13 @@ fn definition(object: &ObjectExpression) -> Result<Definition, Error> {
                     offset,
                 })
             })
-            .collect::<Result<_, Error>>()?;
+            .collect::<Result<_, DefinitionError>>()?;
         fields.push(field(key, object.span.start, properties)?);
     }
     Ok(Definition(fields))
 }
 
-fn literal(value: &Expression, path: &str) -> Result<Literal, Error> {
+fn literal(value: &Expression, path: &str) -> Result<Literal, DefinitionError> {
     let value = value.get_inner_expression();
     let unsupported = || {
         error(
@@ -665,7 +669,11 @@ fn literal(value: &Expression, path: &str) -> Result<Literal, Error> {
     }
 }
 
-fn field(key: String, offset: u32, properties: Vec<Property>) -> Result<Field, Error> {
+fn field(
+    key: String,
+    offset: u32,
+    properties: Vec<Property>,
+) -> Result<InputField, DefinitionError> {
     let path = format!("inputs.{key}");
     let find = |name: &str| properties.iter().find(|property| property.name == name);
     let Some(kind) = find("type") else {
@@ -713,7 +721,7 @@ fn field(key: String, offset: u32, properties: Vec<Property>) -> Result<Field, E
             ),
         )
     };
-    let text = |name: &str| -> Result<Option<(&String, u32)>, Error> {
+    let text = |name: &str| -> Result<Option<(&String, u32)>, DefinitionError> {
         match find(name) {
             None => Ok(None),
             Some(Property {
@@ -724,7 +732,7 @@ fn field(key: String, offset: u32, properties: Vec<Property>) -> Result<Field, E
             Some(property) => Err(wrong(property, "text")),
         }
     };
-    let number = |name: &str| -> Result<Option<(f64, u32)>, Error> {
+    let number = |name: &str| -> Result<Option<(f64, u32)>, DefinitionError> {
         match find(name) {
             None => Ok(None),
             Some(Property {
@@ -735,7 +743,7 @@ fn field(key: String, offset: u32, properties: Vec<Property>) -> Result<Field, E
             Some(property) => Err(wrong(property, "a finite number")),
         }
     };
-    let boolean = |name: &str| -> Result<Option<bool>, Error> {
+    let boolean = |name: &str| -> Result<Option<bool>, DefinitionError> {
         match find(name) {
             None => Ok(None),
             Some(Property {
@@ -745,7 +753,7 @@ fn field(key: String, offset: u32, properties: Vec<Property>) -> Result<Field, E
             Some(property) => Err(wrong(property, "true or false")),
         }
     };
-    let texts = |name: &str| -> Result<Option<(&Vec<String>, u32)>, Error> {
+    let texts = |name: &str| -> Result<Option<(&Vec<String>, u32)>, DefinitionError> {
         match find(name) {
             None => Ok(None),
             Some(Property {
@@ -780,7 +788,7 @@ fn field(key: String, offset: u32, properties: Vec<Property>) -> Result<Field, E
                 }
                 None => Vec::new(),
             };
-            Kind::MultiText { required, default }
+            InputKind::MultiText { required, default }
         }
         "string" => {
             let required = boolean("required")?.unwrap_or(false);
@@ -794,7 +802,7 @@ fn field(key: String, offset: u32, properties: Vec<Property>) -> Result<Field, E
                     format!("{path}.default can't be empty when the input is required"),
                 ));
             }
-            Kind::Text {
+            InputKind::Text {
                 required,
                 default: default.map(|(text, _)| text.clone()).unwrap_or_default(),
             }
@@ -823,14 +831,14 @@ fn field(key: String, offset: u32, properties: Vec<Property>) -> Result<Field, E
                 check_number(default, integer, min, max)
                     .map_err(|reason| error(at, format!("{path}.default {reason}")))?;
             }
-            Kind::Number {
+            InputKind::Number {
                 integer,
                 min,
                 max,
                 default: default.map(|(default, _)| default),
             }
         }
-        "boolean" => Kind::Boolean {
+        "boolean" => InputKind::Boolean {
             default: boolean("default")?.unwrap_or(false),
         },
         _ => {
@@ -864,7 +872,7 @@ fn field(key: String, offset: u32, properties: Vec<Property>) -> Result<Field, E
                     }
                     None => Vec::new(),
                 };
-                Kind::MultiSelect { options, default }
+                InputKind::MultiSelect { options, default }
             } else {
                 let default = text("default")?;
                 if let Some((default, at)) = default
@@ -875,14 +883,14 @@ fn field(key: String, offset: u32, properties: Vec<Property>) -> Result<Field, E
                         format!("{path}.default must be one of the options, not {default:?}"),
                     ));
                 }
-                Kind::Select {
+                InputKind::Select {
                     default: default.map(|(default, _)| default.clone()),
                     options,
                 }
             }
         }
     };
-    Ok(Field {
+    Ok(InputField {
         key,
         group: None,
         label,
@@ -911,7 +919,7 @@ mod tests {
             .and_then(|declared| declared.inputs)
     }
 
-    fn fields(source: &str) -> Vec<Field> {
+    fn fields(source: &str) -> Vec<InputField> {
         read(source).unwrap().unwrap().0
     }
 
@@ -950,7 +958,7 @@ mod tests {
             } as const satisfies Inputs;
             export default function* () {}
         "#;
-        let kinds: Vec<(String, Kind)> = fields(source)
+        let kinds: Vec<(String, InputKind)> = fields(source)
             .into_iter()
             .map(|field| (field.key, field.kind))
             .collect();
@@ -960,21 +968,21 @@ mod tests {
             vec![
                 (
                     "monster".into(),
-                    Kind::Text {
+                    InputKind::Text {
                         required: true,
                         default: "Frogzard".into()
                     }
                 ),
                 (
                     "note".into(),
-                    Kind::Text {
+                    InputKind::Text {
                         required: false,
                         default: String::new()
                     }
                 ),
                 (
                     "kills".into(),
-                    Kind::Number {
+                    InputKind::Number {
                         integer: true,
                         min: Some(1.0),
                         max: Some(1000.0),
@@ -983,46 +991,46 @@ mod tests {
                 ),
                 (
                     "interval".into(),
-                    Kind::Number {
+                    InputKind::Number {
                         integer: false,
                         min: Some(-0.5),
                         max: None,
                         default: Some(0.5)
                     }
                 ),
-                ("potions".into(), Kind::Boolean { default: true }),
-                ("quiet".into(), Kind::Boolean { default: false }),
+                ("potions".into(), InputKind::Boolean { default: true }),
+                ("quiet".into(), InputKind::Boolean { default: false }),
                 (
                     "daily".into(),
-                    Kind::Select {
+                    InputKind::Select {
                         options: options(&["All", "Class"]),
                         default: Some("Class".into())
                     }
                 ),
                 (
                     "room".into(),
-                    Kind::Select {
+                    InputKind::Select {
                         options: options(&["Public", "Private"]),
                         default: None
                     }
                 ),
                 (
                     "buy".into(),
-                    Kind::MultiSelect {
+                    InputKind::MultiSelect {
                         options: options(&["A", "B", "C"]),
                         default: options(&["A", "C"])
                     }
                 ),
                 (
                     "targets".into(),
-                    Kind::MultiText {
+                    InputKind::MultiText {
                         required: false,
                         default: options(&["Frogzard", "Slime"])
                     }
                 ),
                 (
                     "maps".into(),
-                    Kind::MultiText {
+                    InputKind::MultiText {
                         required: true,
                         default: Vec::new()
                     }
@@ -1378,26 +1386,26 @@ mod tests {
                 json!({ "kills": 0, "day": "C", "buy": ["A", "A"], "targets": ["a", "a"] })
             )),
             Err(vec![
-                Problem::Invalid {
+                InputProblem::Invalid {
                     label: "Kills".into(),
                     reason: "must be at least 1 (got 0)".into()
                 },
-                Problem::Missing {
+                InputProblem::Missing {
                     label: "Rate".into()
                 },
-                Problem::Invalid {
+                InputProblem::Invalid {
                     label: "Day".into(),
                     reason: "isn't one of the options (got \"C\")".into()
                 },
-                Problem::Invalid {
+                InputProblem::Invalid {
                     label: "Buy".into(),
                     reason: "lists an option twice (got [\"A\",\"A\"])".into()
                 },
-                Problem::Invalid {
+                InputProblem::Invalid {
                     label: "Targets".into(),
                     reason: "lists \"a\" twice (got [\"a\",\"a\"])".into()
                 },
-                Problem::Missing {
+                InputProblem::Missing {
                     label: "Maps".into()
                 },
             ])

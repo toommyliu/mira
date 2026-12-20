@@ -32,7 +32,7 @@ fn stopping_a_start_that_asks_for_inputs_takes_the_question_away() {
     assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Asking)));
     assert!(tab.can_stop());
 
-    tab.send(Event::Stop);
+    tab.send(JobEvent::Stop);
 
     assert!(tab.done.contains(&Effect::Unask));
     assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Loaded)));
@@ -46,13 +46,13 @@ fn closing_the_question_leaves_the_file_loaded_and_answering_it_runs_the_script(
     let mut tab = Scene::online("main");
     tab.send(load("hunt.ts", true));
     tab.answer_check(None);
-    tab.send(Event::Unasked("hunt.ts".into()));
+    tab.send(JobEvent::Unasked("hunt.ts".into()));
     assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Loaded)));
     assert!(tab.log.is_empty());
     let ended = |effect: &Effect| matches!(effect, Effect::Ended { .. });
     assert!(!tab.done.iter().any(ended));
 
-    tab.send(Event::Start { again: false });
+    tab.send(JobEvent::Start { again: false });
     tab.answer_check(None);
     tab.run("hunt.ts");
     assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
@@ -66,7 +66,7 @@ fn an_answer_to_an_earlier_check_does_not_start_the_file_loaded_since() {
     let earlier = tab.checking();
     tab.send(load("new.ts", true));
 
-    tab.send(Event::Checked {
+    tab.send(JobEvent::Checked {
         id: earlier,
         inputs: Some(given()),
     });
@@ -84,11 +84,11 @@ fn starting_again_reruns_the_inputs_the_run_had_and_starting_reads_the_saved_one
     tab.run("hunt.ts");
     tab.end(Outcome::Completed);
 
-    tab.send(Event::Start { again: true });
+    tab.send(JobEvent::Start { again: true });
     assert_eq!(tab.launches[1], tab.launches[0]);
     tab.end(Outcome::Completed);
 
-    tab.send(Event::Start { again: false });
+    tab.send(JobEvent::Start { again: false });
     assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Starting)));
     assert_eq!(tab.runs, 2);
     tab.answer_check(Some(Supplied::StoreUnreadable));
@@ -108,7 +108,7 @@ fn a_loaded_file_replaces_the_run_once_it_ends_and_starts_only_when_asked() {
     assert_eq!(tab.shows(), Some(("new.ts", ScriptPhase::Loaded)));
     assert_eq!(tab.runs, 1);
 
-    tab.send(Event::Start { again: false });
+    tab.send(JobEvent::Start { again: false });
     tab.answer_check(Some(given()));
     assert_eq!(tab.shows(), Some(("new.ts", ScriptPhase::Running)));
 }
@@ -143,13 +143,13 @@ fn closing_a_queue_waits_for_the_run_then_for_one_retreat() {
     let start = tab.walk();
     tab.arrive();
 
-    tab.send(Event::Close);
+    tab.send(JobEvent::Close);
     assert!(tab.done.contains(&Effect::Stop));
     assert_eq!(tab.walks(), 1);
     assert!(!tab.jobs.ready_to_close(&tab.tab));
 
     tab.end(Outcome::Stopped);
-    tab.send(Event::Close);
+    tab.send(JobEvent::Close);
     tab.answer(start);
     assert_eq!(tab.runs, 1);
     assert_eq!(tab.walks(), 2);
@@ -181,7 +181,7 @@ fn stopping_during_the_retreat_before_a_run_recalls_it() {
     let walk = tab.walk();
     assert!(!tab.recalled(walk));
 
-    tab.send(Event::Stop);
+    tab.send(JobEvent::Stop);
 
     assert!(tab.recalled(walk));
     let stopped = ScriptPhase::ended(&Outcome::Stopped);
@@ -229,7 +229,7 @@ fn the_player_walks_after_a_run_when_the_next_in_the_list_fails_to_launch() {
     assert_eq!(tab.shows(), Some(("broken.ts", ScriptPhase::Stopping)));
 
     let (walk, failed) = (tab.walk(), Some("no way out".to_owned()));
-    tab.send(Event::Retreated { walk, failed });
+    tab.send(JobEvent::Retreated { walk, failed });
     let last = tab.log.last().map(String::as_str);
     assert_eq!(last, Some(r#"quick.ts RetreatFailed("no way out")"#));
     let failed = no_thread();
@@ -280,7 +280,7 @@ fn a_walk_that_fails_before_a_run_is_logged_for_that_run_and_the_run_launches() 
     tab.run("hunt.ts");
 
     let (walk, failed) = (tab.walk(), Some("no way out".to_owned()));
-    tab.send(Event::Retreated { walk, failed });
+    tab.send(JobEvent::Retreated { walk, failed });
 
     let failed = r#"hunt.ts RetreatFailed("no way out")"#;
     assert_eq!(tab.log, ["hunt.ts started", failed]);
@@ -297,7 +297,7 @@ fn a_walk_that_fails_is_logged_for_the_script_it_followed() {
     tab.send(load("farm.ts", false));
 
     let (walk, failed) = (tab.walk(), Some("no way out".to_owned()));
-    tab.send(Event::Retreated { walk, failed });
+    tab.send(JobEvent::Retreated { walk, failed });
 
     let last = tab.log.last().map(String::as_str);
     assert_eq!(last, Some(r#"hunt.ts RetreatFailed("no way out")"#));
@@ -320,12 +320,12 @@ fn a_start_that_has_not_begun_keeps_what_the_file_showed_before_it() {
     let killed = tab.jobs.status.shown.clone();
     assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::ended(&KILLED))));
 
-    tab.send(Event::Start { again: false });
+    tab.send(JobEvent::Start { again: false });
     tab.answer_check(None);
     assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Asking)));
     assert_eq!(tab.jobs.status.left, killed);
 
-    tab.send(Event::Stop);
+    tab.send(JobEvent::Stop);
     assert_eq!(tab.jobs.status.shown, killed);
     assert_eq!(tab.jobs.status.left, killed);
 
@@ -376,16 +376,16 @@ fn a_file_loaded_to_start_keeps_the_result_it_showed_if_the_start_never_begins()
     tab.send(load("hunt.ts", true));
     tab.answer_check(None);
     assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Asking)));
-    tab.send(Event::Unasked("hunt.ts".into()));
+    tab.send(JobEvent::Unasked("hunt.ts".into()));
     assert_eq!(tab.jobs.status.shown, killed);
 
     tab.send(load("hunt.ts", true));
     tab.send(load("hunt.ts", true));
-    tab.send(Event::Stop);
+    tab.send(JobEvent::Stop);
     assert_eq!(tab.jobs.status.shown, killed);
 
     tab.send(load("farm.ts", true));
-    tab.send(Event::Stop);
+    tab.send(JobEvent::Stop);
     assert_eq!(tab.shows(), Some(("farm.ts", ScriptPhase::Loaded)));
 }
 
@@ -398,7 +398,7 @@ fn a_run_replaced_by_its_own_file_keeps_how_it_ended_if_the_start_never_begins()
     tab.answer_check(None);
     assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Asking)));
 
-    tab.send(Event::Stop);
+    tab.send(JobEvent::Stop);
 
     let completed = ScriptPhase::ended(&Outcome::Completed);
     assert_eq!(tab.shows(), Some(("hunt.ts", completed)));
@@ -474,11 +474,11 @@ fn skipping_goes_on_with_the_list_and_stopping_pauses_it() {
     let mut tab = Scene::online("main");
     tab.queue(&["a.ts", "b.ts", "c.ts"]);
 
-    tab.send(Event::Skip);
+    tab.send(JobEvent::Skip);
     tab.end(Outcome::Stopped);
     assert_eq!(tab.rows(), ["a.ts ended", "b.ts running", "c.ts waiting"]);
 
-    tab.send(Event::Stop);
+    tab.send(JobEvent::Stop);
     tab.end(Outcome::Stopped);
     assert_eq!(tab.rows(), ["a.ts ended", "b.ts ended", "c.ts waiting"]);
     assert_eq!(tab.runs, 2);
@@ -618,7 +618,7 @@ fn editing_the_list_leaves_the_entry_that_runs_alone() {
     let mut tab = Scene::online("main");
     tab.queue(&["a.ts", "b.ts", "c.ts", "d.ts"]);
     tab.end(Outcome::Completed);
-    let ids: Vec<EntryId> = tab.jobs.entries().iter().map(|entry| entry.id).collect();
+    let ids: Vec<QueuedJobId> = tab.jobs.entries().iter().map(|entry| entry.id).collect();
 
     tab.edit(|queue| queue.move_entry(ids[3], ids[2]));
     tab.edit(|queue| queue.move_entry(ids[1], ids[3]));

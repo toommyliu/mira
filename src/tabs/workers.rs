@@ -24,7 +24,7 @@ impl TabRegistry {
         let joined = cx.background_spawn(worker.join()).shared();
         cx.default_global::<Self>().workers.pending.insert(
             id,
-            Pending {
+            PendingWorker {
                 joined: joined.clone(),
                 storage,
                 _keep_alive: Box::new(keep_alive),
@@ -40,7 +40,7 @@ impl TabRegistry {
     }
 }
 
-struct Pending {
+struct PendingWorker {
     joined: Shared<Task<()>>,
     storage: Option<(PathBuf, watch::Receiver<()>)>,
     _keep_alive: Box<dyn Any>,
@@ -48,7 +48,7 @@ struct Pending {
 
 #[derive(Default)]
 pub(super) struct Workers {
-    pending: HashMap<ThreadId, Pending>,
+    pending: HashMap<ThreadId, PendingWorker>,
 }
 
 impl TabRegistry {

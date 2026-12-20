@@ -15,7 +15,7 @@ use mira_ui::{
 use super::clock;
 use crate::{
     scripting::Level,
-    tabs::script_log::{Body, Entry, EntryId, ScriptLog},
+    tabs::script_log::{Body, LogEntry, LogEntryId, ScriptLog},
 };
 
 pub(super) struct LogPage {
@@ -23,7 +23,7 @@ pub(super) struct LogPage {
     log: Option<Entity<ScriptLog>>,
     state: LogState,
     shown: Rc<Shown>,
-    seen: EntryId,
+    seen: LogEntryId,
     cleared: u64,
     behind: bool,
     _log_changes: Option<Subscription>,
@@ -32,15 +32,15 @@ pub(super) struct LogPage {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Row {
-    Entry(Entry),
+    Entry(LogEntry),
     Day {
-        before: EntryId,
+        before: LogEntryId,
         at: DateTime<Local>,
     },
 }
 
 impl Row {
-    fn id(&self) -> EntryId {
+    fn id(&self) -> LogEntryId {
         match self {
             Row::Entry(entry) => entry.id,
             Row::Day { before, .. } => *before,
@@ -69,7 +69,7 @@ struct Shown {
 }
 
 impl Shown {
-    fn push(&mut self, entry: &Entry) {
+    fn push(&mut self, entry: &LogEntry) {
         if self
             .rows
             .last()
@@ -90,7 +90,7 @@ impl Shown {
         self.rows.push(row);
     }
 
-    fn drop_before(&mut self, first: EntryId) -> usize {
+    fn drop_before(&mut self, first: LogEntryId) -> usize {
         let mut dropped = self.rows.partition_point(|row| row.id() < first);
         if matches!(self.rows.get(dropped), Some(Row::Day { .. })) {
             dropped += 1;
@@ -130,7 +130,7 @@ impl LogPage {
             log: None,
             state: LogState::default(),
             shown: Rc::default(),
-            seen: EntryId::default(),
+            seen: LogEntryId::default(),
             cleared: 0,
             behind: false,
             _log_changes: None,

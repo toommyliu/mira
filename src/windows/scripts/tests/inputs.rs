@@ -331,7 +331,7 @@ fn skua_drafts_survive_matching_options_but_follow_changed_includes(cx: &mut gpu
         cx.run_until_parked();
         assert!(tree(cx).to_string().contains("Loading options"));
         let options = if changed {
-            skua_field(&include, "Items", Kind::Boolean { default: true })
+            skua_field(&include, "Items", InputKind::Boolean { default: true })
         } else {
             count_options(&include)
         };

@@ -5,18 +5,18 @@ use std::{
     time::Instant,
 };
 
-use super::queue::EntryId;
+use super::queue::QueuedJobId;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum MemberProgress {
     Opening,
-    Waiting(EntryId),
-    Held(EntryId),
-    Running(EntryId),
-    Joined(EntryId),
+    Waiting(QueuedJobId),
+    Held(QueuedJobId),
+    Running(QueuedJobId),
+    Joined(QueuedJobId),
     Failed,
     Finished(Instant),
-    Paused(EntryId),
+    Paused(QueuedJobId),
     Inactive,
 }
 
@@ -71,7 +71,7 @@ impl ProgressHandle {
         self.0.revision.get()
     }
 
-    pub(crate) fn queued(&self) -> Option<EntryId> {
+    pub(crate) fn queued(&self) -> Option<QueuedJobId> {
         match self.progress() {
             MemberProgress::Waiting(id) | MemberProgress::Paused(id) => Some(id),
             _ => None,
@@ -87,7 +87,7 @@ impl ProgressHandle {
 }
 
 impl CancelTarget {
-    pub(crate) fn cancel(&self) -> Option<EntryId> {
+    pub(crate) fn cancel(&self) -> Option<QueuedJobId> {
         let request = self.request.upgrade()?;
         if request.attempt.get() != self.attempt {
             return None;

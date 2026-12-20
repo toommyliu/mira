@@ -161,7 +161,10 @@ fn retry_preserves_an_unpublished_alias_edit_separately_from_its_target() {
         .unwrap();
         write(3);
         let blocked = data_file::block_replacement(store.folder.join(key));
-        assert!(matches!(open(&legacy).open_error(), Some(Problem::Io(_))));
+        assert!(matches!(
+            open(&legacy).open_error(),
+            Some(RecoveryProblem::Io(_))
+        ));
         drop(blocked);
         let retry = open(&legacy);
         fs::remove_file(&alias).unwrap();
@@ -415,7 +418,7 @@ fn retry_reconciles_a_reverted_edit_at_the_new_package_path() {
                 legacy_count(&legacy, &new, 7);
             }
         });
-    assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
+    assert!(matches!(failed.open_error(), Some(RecoveryProblem::Io(_))));
     let retry = open(&legacy);
     assert_eq!(retry.inputs(&new).unwrap().current["count"], 7);
     assert!(retry.conflicts.is_empty());
@@ -564,7 +567,10 @@ fn retiring_one_adopted_path_keeps_the_remaining_package_owner() {
     old.insert(&b, json!({"count":8}));
     data_file::write_json(&legacy, &old).unwrap();
     let blocked = data_file::block_replacement(adopted.folder.join(key));
-    assert!(matches!(open(&legacy).open_error(), Some(Problem::Io(_))));
+    assert!(matches!(
+        open(&legacy).open_error(),
+        Some(RecoveryProblem::Io(_))
+    ));
     drop(blocked);
     fs::rename(b.parent().unwrap(), c.parent().unwrap()).unwrap();
     old.insert(&c, json!({"count":9}));
@@ -770,7 +776,7 @@ fn package_baseline_survives_retiring_multiple_adopted_paths() {
                 legacy_count(&legacy, &c, 7);
             }
         });
-    assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
+    assert!(matches!(failed.open_error(), Some(RecoveryProblem::Io(_))));
     let retry = open(&legacy);
     assert_eq!(retry.inputs(&c).unwrap().current["count"], 7);
     assert!(retry.conflicts.is_empty());
@@ -959,7 +965,7 @@ fn a_failed_backup_leaves_the_unreadable_file_alone(cx: &mut gpui::TestAppContex
         Recovery::shown(&hunt, cx).run(&hunt, cx);
     });
     cx.run_until_parked();
-    assert!(cx.read(|cx| matches!(Recovery::shown(&hunt, cx).problem(), Problem::Io(_))));
+    assert!(cx.read(|cx| matches!(Recovery::shown(&hunt, cx).problem(), RecoveryProblem::Io(_))));
     assert_eq!(cx.read(|cx| saved(&hunt, cx)), Supplied::StoreUnreadable);
     assert_eq!(fs::read_to_string(&path).unwrap(), "[]");
 
@@ -981,7 +987,7 @@ fn retry_reads_repaired_inputs_without_resetting_other_edits(cx: &mut gpui::Test
         init(legacy.clone(), cx);
         assert_eq!(saved(&a, cx), Supplied::StoreUnreadable);
         let recovery = Recovery::shown(&a, cx);
-        assert!(matches!(recovery.problem(), Problem::Io(_)));
+        assert!(matches!(recovery.problem(), RecoveryProblem::Io(_)));
         fs::remove_dir(&file).unwrap();
         data_file::write_json(
             &file,
@@ -1014,7 +1020,7 @@ fn recovery_rechecks_a_damaged_file_and_preserves_newer_schemas(cx: &mut gpui::T
         cx.update(|cx| {
             init(legacy.clone(), cx);
             let stale = Recovery::shown(&script, cx);
-            assert!(matches!(stale.problem(), Problem::Corrupt(_)));
+            assert!(matches!(stale.problem(), RecoveryProblem::Corrupt(_)));
             data_file::write_json(&path, &replacement).unwrap();
             stale.run(&script, cx);
         });
@@ -1025,7 +1031,7 @@ fn recovery_rechecks_a_damaged_file_and_preserves_newer_schemas(cx: &mut gpui::T
             } else {
                 assert!(matches!(
                     Recovery::shown(&script, cx).problem(),
-                    Problem::Unsupported
+                    RecoveryProblem::Unsupported
                 ));
             }
         });
@@ -1128,7 +1134,7 @@ fn reload_keeps_local_inputs_on_read_errors_and_accepts_deletion(cx: &mut gpui::
     assert!(!path.exists());
     cx.update(|cx| {
         assert!(!unsaved(&script, cx));
-        assert_eq!(inputs(&script, cx), Some(&Inputs::default()));
+        assert_eq!(inputs(&script, cx), Some(&ScriptInputs::default()));
         save(&script, values(json!({"count":3})), cx);
     });
     cx.run_until_parked();
@@ -1232,7 +1238,7 @@ fn interrupted_import_retries_and_two_copies_only_publish_once() {
                 fs::set_permissions(&folder, permissions).unwrap();
             }
         });
-    assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
+    assert!(matches!(failed.open_error(), Some(RecoveryProblem::Io(_))));
     assert_eq!(failed.saved(&first), Supplied::StoreUnreadable);
     assert_eq!(events, [(0, 2), (1, 2)]);
     assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
@@ -1267,7 +1273,7 @@ fn retry_rechecks_the_legacy_schema_after_a_read_error(cx: &mut gpui::TestAppCon
     cx.update(|cx| {
         init(legacy.clone(), cx);
         let retry = Recovery::shown(&script, cx);
-        assert!(matches!(retry.problem(), Problem::Io(_)));
+        assert!(matches!(retry.problem(), RecoveryProblem::Io(_)));
         fs::remove_dir(&legacy).unwrap();
         fs::write(&legacy, r#"{"version":7,"entries":[]}"#).unwrap();
         retry.run(&script, cx);
@@ -1276,7 +1282,7 @@ fn retry_rechecks_the_legacy_schema_after_a_read_error(cx: &mut gpui::TestAppCon
     cx.read(|cx| {
         assert!(matches!(
             Recovery::shown(&script, cx).problem(),
-            Problem::Unsupported
+            RecoveryProblem::Unsupported
         ));
         assert_eq!(saved(&script, cx), Supplied::StoreUnreadable);
     });
@@ -1308,7 +1314,7 @@ fn a_legacy_edit_during_publication_is_seen_on_retry() {
             }
         },
     );
-    assert!(matches!(store.open_error(), Some(Problem::Io(_))));
+    assert!(matches!(store.open_error(), Some(RecoveryProblem::Io(_))));
     let retry = open(&legacy);
     let file = &retry.key(&script).unwrap().filename;
     assert_eq!(retry.inputs(&script).unwrap().current["count"], 3);
@@ -1336,7 +1342,7 @@ fn a_damaged_or_newer_record_cannot_replay_an_old_import() {
         let store = open(&legacy);
         assert!(matches!(
             store.open_error(),
-            Some(Problem::Record(_) | Problem::Unsupported)
+            Some(RecoveryProblem::Record(_) | RecoveryProblem::Unsupported)
         ));
         assert_eq!(store.saved(&script), Supplied::StoreUnreadable);
         assert_eq!(fs::read_to_string(&record).unwrap(), bytes);
@@ -1569,7 +1575,7 @@ fn retry_distinguishes_unpublished_fields_from_local_deletions() {
                     }
                 },
             );
-            assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
+            assert!(matches!(failed.open_error(), Some(RecoveryProblem::Io(_))));
             drop(block);
             if published {
                 data_file::write(&target, &original).unwrap();
@@ -1629,7 +1635,7 @@ fn pending_import_follows_a_package_renamed_before_retry() {
                 .unwrap();
             }
         });
-    assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
+    assert!(matches!(failed.open_error(), Some(RecoveryProblem::Io(_))));
     for _ in 0..2 {
         let retry = open(&legacy);
         assert!(retry.inputs(&script).unwrap().current.is_empty());

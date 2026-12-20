@@ -31,7 +31,7 @@ pub(crate) fn read_name(path: &Path) -> String {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(crate) struct Entry {
+pub(crate) struct CatalogEntry {
     pub(crate) path: PathBuf,
     pub(crate) name: String,
     pub(crate) description: Option<String>,
@@ -63,7 +63,7 @@ impl SourceKind {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub(crate) struct Source {
+pub(crate) struct ScriptSource {
     pub(crate) root: PathBuf,
     pub(crate) name: Arc<str>,
     pub(crate) kind: SourceKind,
@@ -71,21 +71,22 @@ pub(crate) struct Source {
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
-pub(crate) struct Library {
-    pub(crate) entries: Vec<Entry>,
-    pub(crate) sources: Vec<Source>,
+pub(crate) struct ScriptLibrary {
+    pub(crate) entries: Vec<CatalogEntry>,
+    pub(crate) sources: Vec<ScriptSource>,
     pub(crate) importable: Vec<(String, PathBuf)>,
 }
 
-impl Library {
-    fn add(&mut self, mut source: Source, scanned: io::Result<Vec<Entry>>) {
+impl ScriptLibrary {
+    fn add(&mut self, mut source: ScriptSource, scanned: io::Result<Vec<CatalogEntry>>) {
         let index = Some(self.sources.len());
         match scanned {
             Ok(entries) => {
-                self.entries.extend(entries.into_iter().map(|entry| Entry {
-                    source: index,
-                    ..entry
-                }));
+                self.entries
+                    .extend(entries.into_iter().map(|entry| CatalogEntry {
+                        source: index,
+                        ..entry
+                    }));
             }
             Err(error) => {
                 tracing::warn!(%error, path = %source.root.display(), "couldn't read a script source");
@@ -96,7 +97,7 @@ impl Library {
     }
 }
 
-pub(crate) struct Listed {
+pub(crate) struct ListedScript {
     pub(crate) path: PathBuf,
     pub(crate) name: String,
     pub(crate) folder: Option<String>,
@@ -108,11 +109,11 @@ pub(crate) fn runnable_scripts(
     added: &[PathBuf],
     packages: &Path,
     skua: &Path,
-) -> impl Iterator<Item = Listed> {
-    let Library {
+) -> impl Iterator<Item = ListedScript> {
+    let ScriptLibrary {
         entries, sources, ..
     } = scan_all(built_in, added, packages, skua);
-    entries.into_iter().map(move |entry| Listed {
+    entries.into_iter().map(move |entry| ListedScript {
         source: entry.source.map(|index| sources[index].name.clone()),
         path: entry.path,
         name: entry.name,
@@ -125,8 +126,8 @@ pub(crate) fn scan_all(
     added: &[PathBuf],
     packages: &Path,
     skua: &Path,
-) -> Library {
-    let mut library = Library::default();
+) -> ScriptLibrary {
+    let mut library = ScriptLibrary::default();
     match scan(built_in) {
         Ok(entries) => library.entries = entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
@@ -137,7 +138,7 @@ pub(crate) fn scan_all(
     for root in added {
         if let Some((source, scripts, _)) = package(root.clone()) {
             library.add(
-                Source {
+                ScriptSource {
                     kind: SourceKind::Folder,
                     ..source
                 },
@@ -145,7 +146,7 @@ pub(crate) fn scan_all(
             );
             continue;
         }
-        let source = Source {
+        let source = ScriptSource {
             root: root.clone(),
             name: file_name(root).into(),
             kind: SourceKind::Folder,
@@ -174,7 +175,7 @@ pub(crate) fn scan_all(
     library
 }
 
-fn skua_package(root: PathBuf) -> Option<(Source, io::Result<Vec<Entry>>)> {
+fn skua_package(root: PathBuf) -> Option<(ScriptSource, io::Result<Vec<CatalogEntry>>)> {
     let (receipt, problem) = match packages::Receipt::read(&root) {
         Ok(None) => return None,
         Ok(receipt) => (receipt, None),
@@ -182,7 +183,7 @@ fn skua_package(root: PathBuf) -> Option<(Source, io::Result<Vec<Entry>>)> {
     };
     let origin = receipt.as_ref().map(packages::Receipt::origin);
     let scripts = skua_entries(&root);
-    let source = Source {
+    let source = ScriptSource {
         root,
         name: packages::SKUA_NAME.into(),
         kind: SourceKind::Skua { origin },
@@ -191,12 +192,12 @@ fn skua_package(root: PathBuf) -> Option<(Source, io::Result<Vec<Entry>>)> {
     Some((source, scripts))
 }
 
-fn skua_entries(root: &Path) -> io::Result<Vec<Entry>> {
-    let mut entries: Vec<Entry> = packages::skua_listed(root)?
+fn skua_entries(root: &Path) -> io::Result<Vec<CatalogEntry>> {
+    let mut entries: Vec<CatalogEntry> = packages::skua_listed(root)?
         .into_iter()
         .filter_map(|listed| {
             let (folder, _) = listed.path.split_last()?;
-            Some(Entry {
+            Some(CatalogEntry {
                 path: root.join(listed.path.as_str()),
                 name: listed.name,
                 folder: (!folder.is_root()).then(|| folder.to_string()),
@@ -210,7 +211,7 @@ fn skua_entries(root: &Path) -> io::Result<Vec<Entry>> {
     Ok(entries)
 }
 
-fn sort_entries(entries: &mut [Entry]) {
+fn sort_entries(entries: &mut [CatalogEntry]) {
     entries.sort_by_cached_key(|entry| {
         (
             entry.folder.as_deref().unwrap_or_default().to_lowercase(),
@@ -238,13 +239,19 @@ fn read_manifest(root: &Path) -> io::Result<ManifestFile> {
     Ok(ManifestFile { bytes, parsed })
 }
 
-fn package(root: PathBuf) -> Option<(Source, io::Result<Vec<Entry>>, Option<Installed>)> {
+fn package(
+    root: PathBuf,
+) -> Option<(
+    ScriptSource,
+    io::Result<Vec<CatalogEntry>>,
+    Option<Installed>,
+)> {
     let (origin, problem) = match packages::Receipt::read(&root) {
         Ok(receipt) => (receipt.map(|receipt| receipt.origin()), None),
         Err(problem) => (None, Some(problem.into())),
     };
     let installed = origin.is_some() || problem.is_some();
-    let mut source = Source {
+    let mut source = ScriptSource {
         name: root
             .file_name()
             .map(|name| name.to_string_lossy().into_owned())
@@ -303,14 +310,14 @@ fn package(root: PathBuf) -> Option<(Source, io::Result<Vec<Entry>>, Option<Inst
     Some((source, scripts, entry))
 }
 
-fn scan(root: &Path) -> io::Result<Vec<Entry>> {
+fn scan(root: &Path) -> io::Result<Vec<CatalogEntry>> {
     let mut entries = Vec::new();
     visit(root, root, &mut entries)?;
     sort_entries(&mut entries);
     Ok(entries)
 }
 
-fn visit(root: &Path, dir: &Path, entries: &mut Vec<Entry>) -> io::Result<()> {
+fn visit(root: &Path, dir: &Path, entries: &mut Vec<CatalogEntry>) -> io::Result<()> {
     for item in fs::read_dir(dir)? {
         let item = item?;
         let name = item.file_name();
@@ -342,7 +349,7 @@ fn visit(root: &Path, dir: &Path, entries: &mut Vec<Entry>) -> io::Result<()> {
             .ok()
             .filter(|folder| !folder.as_os_str().is_empty())
             .map(|folder| folder.display().to_string());
-        entries.push(Entry {
+        entries.push(CatalogEntry {
             path,
             name: meta.name.unwrap_or_else(|| name.to_owned()),
             folder,
@@ -521,7 +528,7 @@ mod tests {
         let skua = temp.join("skua/Scripts");
         assert_eq!(
             scan_all(&built_in, &[], &packages, &skua),
-            Library::default()
+            ScriptLibrary::default()
         );
         for (file, contents) in [
             (

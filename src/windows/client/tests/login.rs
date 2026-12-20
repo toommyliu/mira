@@ -36,7 +36,7 @@ fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_ou
     cx: &mut gpui::TestAppContext,
 ) {
     use crate::tabs::setup::{MemberAction, reach_with_inputs};
-    use crate::windows::account_card::{self, Job};
+    use crate::windows::account_card::{self, CardJob};
 
     let (client, cx, folder) = launching("waiting-readers", cx);
     let (main, alt) = (account("main"), account("alt"));
@@ -52,8 +52,8 @@ fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_ou
             let presence = &states[&account.id()];
             let card = account_card::card(&main, presence, false, Instant::now());
             let line = match &card.job {
-                Job::Line(line) => line.text.to_string(),
-                Job::Loading(_) => String::new(),
+                CardJob::Line(line) => line.text.to_string(),
+                CardJob::Loading(_) => String::new(),
             };
             (
                 (card.status, card.state.to_string(), line, card.actions),

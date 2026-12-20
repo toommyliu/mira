@@ -3,7 +3,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::{Manifest, PackagePath, github::Locator, store::Store};
+use super::{Manifest, PackagePath, github::Locator, store::PackageStore};
 
 const REPOSITORY: u64 = 1_467_257_118;
 const OWNER: &str = "toommyliu";
@@ -23,7 +23,7 @@ pub(crate) fn resources() -> Option<PathBuf> {
     Some(exe.parent()?.parent()?.join("Resources"))
 }
 
-pub(crate) fn recommended(resources: &Path, store: &Store) -> Vec<Recommended> {
+pub(crate) fn recommended(resources: &Path, store: &PackageStore) -> Vec<Recommended> {
     let Ok(entries) = fs::read_dir(resources.join(FOLDER)) else {
         return Vec::new();
     };
@@ -95,8 +95,8 @@ mod tests {
         let root = scratch("bundled");
         let resources = bundle(&root);
         let (_bin, trash) = Bin::new(&root);
-        let store = Store::new(root.join("packages"), trash, Kind::Mira);
-        let names = |store: &Store| -> Vec<String> {
+        let store = PackageStore::new(root.join("packages"), trash, Kind::Mira);
+        let names = |store: &PackageStore| -> Vec<String> {
             recommended(&resources, store)
                 .into_iter()
                 .map(|package| package.name)

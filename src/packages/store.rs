@@ -284,13 +284,13 @@ impl ScriptLock {
 }
 
 #[derive(Clone)]
-pub(crate) struct Store {
+pub(crate) struct PackageStore {
     root: PathBuf,
     trash: Trash,
     kind: Kind,
 }
 
-impl Store {
+impl PackageStore {
     pub(crate) fn new(root: PathBuf, trash: Trash, kind: Kind) -> Self {
         Self { root, trash, kind }
     }
@@ -679,7 +679,7 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn stage_files(store: &Store, files: &[(&str, &str)]) -> (Staged, Files) {
+    pub(crate) fn stage_files(store: &PackageStore, files: &[(&str, &str)]) -> (Staged, Files) {
         let staged = store.stage().unwrap();
         let mut hashes = Files::new();
         for (path, text) in files {
@@ -694,7 +694,7 @@ pub(crate) mod tests {
         (staged, hashes)
     }
 
-    fn staging_is_empty(store: &Store) -> bool {
+    fn staging_is_empty(store: &PackageStore) -> bool {
         fs::read_dir(store.root().join(STAGING))
             .map(|mut items| items.next().is_none())
             .unwrap_or(true)
@@ -723,7 +723,7 @@ pub(crate) mod tests {
             assert_eq!(busy.kind(), io::ErrorKind::WouldBlock);
             Err(io::Error::other("Trash is full"))
         });
-        let store = Store::new(root.clone(), trash, Kind::Skua);
+        let store = PackageStore::new(root.clone(), trash, Kind::Skua);
         assert_eq!(
             store.uninstall("Scripts").unwrap_err().to_string(),
             "Trash is full"
@@ -731,7 +731,7 @@ pub(crate) mod tests {
         let _run = ScriptLock::home(&root).unwrap();
 
         let (_, trash) = Bin::new(&root);
-        let other = Store::new(root.clone(), trash, Kind::Mira);
+        let other = PackageStore::new(root.clone(), trash, Kind::Mira);
         fs::create_dir(root.join("other")).unwrap();
         other.uninstall("other").unwrap();
         assert!(path.is_dir());
@@ -747,7 +747,7 @@ pub(crate) mod tests {
         let packages = root.join("packages");
         fs::create_dir(root.join("library")).unwrap();
         symlink(root.join("library"), &packages).unwrap();
-        let store = Store::new(packages.clone(), trash, Kind::Mira);
+        let store = PackageStore::new(packages.clone(), trash, Kind::Mira);
         let files = [
             ("scripts/a.ts", ""),
             ("scripts/a.cs", ""),
@@ -802,7 +802,7 @@ pub(crate) mod tests {
         let root = scratch("entry-chain");
         let home = root.join("skua");
         let packages = root.join("packages");
-        let store = Store::new(packages.clone(), Bin::new(&root).1, Kind::Mira);
+        let store = PackageStore::new(packages.clone(), Bin::new(&root).1, Kind::Mira);
         let (staged, hashes) = stage_files(&store, &[("real.cs", "original")]);
         let previous = receipt(hashes);
         store.publish(staged, "target", &previous).unwrap();
@@ -867,7 +867,7 @@ pub(crate) mod tests {
             );
             Err(io::Error::other("Trash is full"))
         });
-        let store = Store::new(root.join("packages"), trash, Kind::Mira);
+        let store = PackageStore::new(root.join("packages"), trash, Kind::Mira);
         let files = run().unwrap();
         for name in ["one", "two"] {
             assert_eq!(
@@ -896,7 +896,7 @@ pub(crate) mod tests {
     fn installing_publishes_the_package_with_its_receipt_and_never_overwrites() {
         let root = scratch("store");
         let (_bin, trash) = Bin::new(&root);
-        let store = Store::new(root.join("packages"), trash, Kind::Mira);
+        let store = PackageStore::new(root.join("packages"), trash, Kind::Mira);
         let (staged, files) = stage_files(&store, &[("package.json", "{}"), ("scripts/a.ts", "a")]);
         let installed = store
             .publish(staged, "o-r", &receipt(files.clone()))
@@ -933,7 +933,7 @@ pub(crate) mod tests {
     fn edits_since_install_are_found_and_kept_in_the_trash_when_replaced() {
         let root = scratch("store");
         let (bin, trash) = Bin::new(&root);
-        let store = Store::new(root.join("packages"), trash, Kind::Mira);
+        let store = PackageStore::new(root.join("packages"), trash, Kind::Mira);
         let (staged, files) = stage_files(
             &store,
             &[
@@ -1010,7 +1010,7 @@ pub(crate) mod tests {
     fn a_previous_copy_that_couldnt_be_trashed_is_trashed_on_the_next_sweep() {
         let root = scratch("store");
         let (bin, trash) = Bin::new(&root);
-        let store = Store::new(root.join("packages"), trash, Kind::Mira);
+        let store = PackageStore::new(root.join("packages"), trash, Kind::Mira);
         store.sweep().unwrap();
         let (staged, files) = stage_files(&store, &[("scripts/a.ts", "old")]);
         let previous = receipt(files);

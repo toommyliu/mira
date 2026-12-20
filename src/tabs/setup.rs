@@ -22,7 +22,7 @@ use crate::{
         jobs::{JobRequest, ScriptStatus},
         launches::Attention,
         presence::{Home, Presence},
-        queue::EntryId,
+        queue::QueuedJobId,
         registry::TabRegistry,
         requests::{CancelTarget, JobClaim, MemberProgress, ProgressHandle},
     },
@@ -181,7 +181,7 @@ impl SavedSetup<'_> {
 pub(crate) struct SetupWindows {
     pub(crate) presences: fn(&Setup, &App) -> HashMap<AccountId, Presence>,
     pub(crate) reveal: fn(&Home, &mut App),
-    pub(crate) withdraw: fn(&AccountId, EntryId, bool, &mut App),
+    pub(crate) withdraw: fn(&AccountId, QueuedJobId, bool, &mut App),
     pub(crate) dispatch: fn(Dispatch, &mut App) -> Task<DispatchOutcome>,
 }
 
@@ -227,7 +227,7 @@ pub(crate) struct Work {
     setup: SetupId,
     fresh: bool,
     script: PathBuf,
-    current: HashMap<Assignment, Inputs>,
+    current: HashMap<Assignment, SetupInputs>,
     home: Home,
     grid: bool,
     pub(crate) runs: Vec<MemberStart>,
@@ -253,7 +253,7 @@ pub(crate) struct SetupRun {
     pub(crate) started: Instant,
     latest_opening: Weak<LaunchAttempt>,
     members: HashMap<AccountId, MemberRun>,
-    inputs: HashMap<Assignment, Inputs>,
+    inputs: HashMap<Assignment, SetupInputs>,
 }
 
 struct MemberRun {
@@ -262,12 +262,12 @@ struct MemberRun {
     values: Arc<Values>,
 }
 
-struct Inputs {
+struct SetupInputs {
     definition: Option<Rc<Definition>>,
     values: Option<Arc<Values>>,
 }
 
-impl Inputs {
+impl SetupInputs {
     fn new(inputs: &ResolvedInputs) -> Self {
         Self {
             definition: inputs.definition.clone(),
@@ -308,7 +308,7 @@ impl SetupRun {
         let values = Arc::<Values>::default();
         self.inputs.insert(
             assignment.clone(),
-            Inputs {
+            SetupInputs {
                 definition: None,
                 values: Some(values.clone()),
             },
@@ -328,7 +328,7 @@ impl SetupRun {
         member: AccountId,
         assignment: Assignment,
         values: Arc<Values>,
-    ) -> (Rc<JobClaim>, Option<EntryId>) {
+    ) -> (Rc<JobClaim>, Option<QueuedJobId>) {
         let (handle, claim) = ProgressHandle::with_preset(assignment.preset);
         let previous = self.members.insert(
             member,
@@ -347,7 +347,7 @@ impl SetupRun {
             .retain(|assignment, _| used.contains(assignment));
     }
 
-    fn queued(&self, account: &AccountId) -> Option<EntryId> {
+    fn queued(&self, account: &AccountId) -> Option<QueuedJobId> {
         self.members.get(account)?.handle.queued()
     }
 
@@ -356,13 +356,13 @@ impl SetupRun {
         account: &AccountId,
         script: &Path,
         values: &Arc<Values>,
-    ) -> Option<EntryId> {
+    ) -> Option<QueuedJobId> {
         let old = self.members.get(account)?;
         let entry = old.handle.queued()?;
         (old.assignment.script == script && &old.values == values).then_some(entry)
     }
 
-    pub(crate) fn into_queued(self) -> Vec<(AccountId, EntryId)> {
+    pub(crate) fn into_queued(self) -> Vec<(AccountId, QueuedJobId)> {
         self.members
             .into_iter()
             .filter_map(|(account, member)| Some((account, member.handle.queued()?)))
@@ -376,7 +376,7 @@ impl SetupRun {
         }
     }
 
-    fn done(&self, setup: &Setup, inputs: &HashMap<Assignment, Inputs>) -> HashSet<AccountId> {
+    fn done(&self, setup: &Setup, inputs: &HashMap<Assignment, SetupInputs>) -> HashSet<AccountId> {
         setup
             .members
             .iter()
@@ -497,7 +497,7 @@ impl SetupCoordinator {
         });
     }
 
-    fn watching<'a>(cx: &'a mut App, current: &HashMap<Assignment, Inputs>) -> &'a mut Self {
+    fn watching<'a>(cx: &'a mut App, current: &HashMap<Assignment, SetupInputs>) -> &'a mut Self {
         if cx.default_global::<Self>().inputs.is_none() {
             let watch = cx.observe_global::<script_inputs::ScriptInputStore>(|cx| {
                 let mut changed = Vec::new();
@@ -582,7 +582,11 @@ impl SetupCoordinator {
         self.started.remove(&setup)
     }
 
-    pub(crate) fn remove_member(&mut self, setup: SetupId, member: &AccountId) -> Option<EntryId> {
+    pub(crate) fn remove_member(
+        &mut self,
+        setup: SetupId,
+        member: &AccountId,
+    ) -> Option<QueuedJobId> {
         let run = self.started.get_mut(&setup)?;
         let handle = run.members.remove(member)?.handle;
         run.retain_inputs();
@@ -828,7 +832,7 @@ pub(crate) fn prepare_with_inputs(
     }
     let current = inputs
         .iter()
-        .map(|(assignment, values)| (assignment.clone(), Inputs::new(values)))
+        .map(|(assignment, values)| (assignment.clone(), SetupInputs::new(values)))
         .collect();
     let done = setup_run(setup.id(), cx)
         .map(|run| run.done(setup, &current))
@@ -1179,7 +1183,7 @@ mod tests {
         let mut coordinator = SetupCoordinator::default();
         let (run, _) = coordinator.begin(setup.id(), &assignment.script, true, Instant::now());
         let (claim, _) = run.request(id("main"), assignment.clone(), one.clone());
-        let entry = EntryId::next();
+        let entry = QueuedJobId::next();
         claim.update(MemberProgress::Waiting(entry));
 
         assert_eq!(
@@ -1197,7 +1201,7 @@ mod tests {
 
         claim.update(MemberProgress::Finished(Instant::now()));
         let done = |values: &Arc<Values>| {
-            let inputs = Inputs {
+            let inputs = SetupInputs {
                 definition: None,
                 values: Some(values.clone()),
             };
@@ -1232,7 +1236,7 @@ mod tests {
             script_inputs::Supplied,
             scripting::Launch,
             tabs::{
-                jobs::{Event, Jobs, Tab},
+                jobs::{JobEvent, Jobs, Tab},
                 presence::Summary,
             },
         };
@@ -1246,13 +1250,13 @@ mod tests {
         };
         let mut jobs = Jobs::<()>::default();
         jobs.handle(
-            Event::Run(Launch {
+            JobEvent::Run(Launch {
                 entry: script.clone(),
                 inputs: Supplied::Values(kills(5)),
             }),
             &tab,
         );
-        jobs.handle(Event::Launched(Ok(())), &tab);
+        jobs.handle(JobEvent::Launched(Ok(())), &tab);
         let presence = |login| {
             Presence::Open(Summary {
                 script: jobs.status().clone(),
@@ -1319,7 +1323,7 @@ mod tests {
             let values = Arc::new(values);
             let current = HashMap::from([(
                 assignment.clone(),
-                Inputs {
+                SetupInputs {
                     definition: Some(Rc::new(definition)),
                     values: Some(values.clone()),
                 },

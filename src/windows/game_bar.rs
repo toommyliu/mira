@@ -248,9 +248,9 @@ struct SettingInput {
 }
 
 #[derive(Clone)]
-pub(super) struct Inputs(Rc<[SettingInput; Setting::ALL.len()]>);
+pub(super) struct GameBarInputs(Rc<[SettingInput; Setting::ALL.len()]>);
 
-impl Inputs {
+impl GameBarInputs {
     fn new(cx: &mut App) -> Self {
         Self(Rc::new(Setting::ALL.map(|setting| SettingInput {
             input: setting.input(cx),
@@ -361,7 +361,7 @@ const GAMEPLAY: [Gameplay; 14] = [
 pub(crate) struct ToggleOption(pub(crate) GameOption);
 
 pub(super) struct BarState {
-    inputs: Inputs,
+    inputs: GameBarInputs,
     location: Option<Location>,
     map_revision: u64,
     identity: Option<Identity>,
@@ -371,7 +371,7 @@ pub(super) struct BarState {
 
 impl BarState {
     pub(super) fn new(window: &mut Window, cx: &mut Context<PlayerView>) -> Self {
-        let inputs = Inputs::new(cx);
+        let inputs = GameBarInputs::new(cx);
         let mut subscriptions = Vec::new();
         for setting in Setting::ALL {
             let input = inputs.get(setting);
@@ -437,14 +437,14 @@ struct Options {
     live: bool,
     name: SharedString,
     guild: SharedString,
-    inputs: Inputs,
+    inputs: GameBarInputs,
 }
 
 struct Relogin {
     automation: Automation,
     status: Option<String>,
     servers: Vec<String>,
-    inputs: Inputs,
+    inputs: GameBarInputs,
 }
 
 pub(super) fn on_actions<E: gpui::InteractiveElement>(
@@ -1284,7 +1284,7 @@ fn setting_input(
     setting: Setting,
     automation: &Automation,
     enabled: bool,
-    inputs: &Inputs,
+    inputs: &GameBarInputs,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement + use<> {
@@ -1314,7 +1314,7 @@ fn setting_field(
     setting: Setting,
     automation: &Automation,
     enabled: bool,
-    inputs: &Inputs,
+    inputs: &GameBarInputs,
     window: &mut Window,
     cx: &mut App,
 ) -> Field {
@@ -2194,7 +2194,7 @@ mod tests {
         }
     }
 
-    fn in_game_options(automation: &Automation, inputs: &Inputs) -> Options {
+    fn in_game_options(automation: &Automation, inputs: &GameBarInputs) -> Options {
         Options {
             automation: automation.clone(),
             live: true,
@@ -2204,11 +2204,11 @@ mod tests {
         }
     }
 
-    fn options_scene(automation: Automation, inputs: Inputs) -> Scene {
+    fn options_scene(automation: Automation, inputs: GameBarInputs) -> Scene {
         options_scene_with(automation, inputs, true)
     }
 
-    fn options_scene_with(automation: Automation, inputs: Inputs, live: bool) -> Scene {
+    fn options_scene_with(automation: Automation, inputs: GameBarInputs, live: bool) -> Scene {
         Scene {
             title: "Options",
             rows: false,
@@ -2278,7 +2278,7 @@ mod tests {
             mira_ui::init(cx);
             cx.set_reduce_motion(true);
         });
-        let inputs = cx.update(Inputs::new);
+        let inputs = cx.update(GameBarInputs::new);
         let (_, cx) = cx.add_window_view(|window, _| {
             window.activate_window();
             relogin_scene(false, vec!["Twilly".into()], inputs.clone())
@@ -2324,7 +2324,7 @@ mod tests {
     fn tab_skips_the_frame_rate_while_minimal_rendering_holds_it(cx: &mut gpui::TestAppContext) {
         cx.update(mira_ui::init);
         let automation = Automation::default();
-        let inputs = cx.update(Inputs::new);
+        let inputs = cx.update(GameBarInputs::new);
         let (_, cx) = cx.add_window_view(|window, _| {
             window.activate_window();
             options_scene(automation.clone(), inputs.clone())
@@ -2541,7 +2541,7 @@ mod tests {
             mira_ui::init(cx);
             cx.set_reduce_motion(true);
         });
-        let inputs = cx.update(Inputs::new);
+        let inputs = cx.update(GameBarInputs::new);
         let (_, cx) = cx.add_window_view(|window, _| {
             window.activate_window();
             relogin_scene(true, vec!["Twilly".into()], inputs.clone())
@@ -2563,7 +2563,7 @@ mod tests {
         cx.update(mira_ui::init);
         let automation = Automation::default();
         automation.update_game_settings(|settings| settings.walk_speed = 12);
-        let inputs = cx.update(Inputs::new);
+        let inputs = cx.update(GameBarInputs::new);
         let (_, cx) = cx.add_window_view(|window, _| {
             window.activate_window();
             options_scene(automation.clone(), inputs.clone())
@@ -2625,7 +2625,7 @@ mod tests {
             settings.walk_speed = 12;
             settings.rendering.set(rendering);
         });
-        options_scene_with(automation, Inputs::new(cx), live)
+        options_scene_with(automation, GameBarInputs::new(cx), live)
     }
 
     #[test]
@@ -2855,10 +2855,10 @@ mod tests {
     const ATTACK_PROFILE_Y: f32 = 84.0;
 
     fn relogin_fixture(tuned: bool, servers: Vec<String>, cx: &mut App) -> Scene {
-        relogin_scene(tuned, servers, Inputs::new(cx))
+        relogin_scene(tuned, servers, GameBarInputs::new(cx))
     }
 
-    fn relogin_scene(tuned: bool, servers: Vec<String>, inputs: Inputs) -> Scene {
+    fn relogin_scene(tuned: bool, servers: Vec<String>, inputs: GameBarInputs) -> Scene {
         let phase = if tuned {
             Phase::Armed
         } else {
@@ -2867,7 +2867,12 @@ mod tests {
         relogin_scene_in(phase, tuned, servers, inputs)
     }
 
-    fn relogin_scene_in(phase: Phase, tuned: bool, servers: Vec<String>, inputs: Inputs) -> Scene {
+    fn relogin_scene_in(
+        phase: Phase,
+        tuned: bool,
+        servers: Vec<String>,
+        inputs: GameBarInputs,
+    ) -> Scene {
         let automation = Automation::default();
         automation.update_auto_relogin(|settings| {
             settings.enabled = true;
@@ -2903,7 +2908,7 @@ mod tests {
         });
         snapshot("game-relogin-stopped", 400.0, move |cx| {
             let failed = Phase::Failed("login didn't reach server selection".into());
-            relogin_scene_in(failed, false, few(), Inputs::new(cx))
+            relogin_scene_in(failed, false, few(), GameBarInputs::new(cx))
         });
         for (name, keys) in [
             ("game-relogin-focus-server", &["down", "down"][..]),

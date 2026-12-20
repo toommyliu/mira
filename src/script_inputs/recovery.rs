@@ -1,7 +1,7 @@
 use super::*;
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum Problem {
+pub(crate) enum RecoveryProblem {
     #[error("{0}")]
     Io(#[from] io::Error),
     #[error("{1}")]
@@ -20,7 +20,7 @@ pub(crate) struct Corruption {
     adoption: Option<PathBuf>,
 }
 
-impl Problem {
+impl RecoveryProblem {
     fn adoption(&self) -> Option<&PathBuf> {
         match self {
             Self::Adoption(old, _) => Some(old),
@@ -37,18 +37,18 @@ impl Problem {
     }
 }
 
-pub(super) fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, Problem> {
+pub(super) fn decode<T: serde::de::DeserializeOwned>(bytes: &[u8]) -> Result<T, RecoveryProblem> {
     let json: serde_json::Value =
-        serde_json::from_slice(bytes).map_err(|_| Problem::corrupt(bytes))?;
+        serde_json::from_slice(bytes).map_err(|_| RecoveryProblem::corrupt(bytes))?;
     if json.get("version").is_some_and(|v| v.is_number() && v != 1) {
-        return Err(Problem::Unsupported);
+        return Err(RecoveryProblem::Unsupported);
     }
-    serde_json::from_value(json).map_err(|_| Problem::corrupt(bytes))
+    serde_json::from_value(json).map_err(|_| RecoveryProblem::corrupt(bytes))
 }
 
 pub(crate) struct Recovery {
     key: Option<Arc<Key>>,
-    problem: Arc<Problem>,
+    problem: Arc<RecoveryProblem>,
 }
 
 impl ScriptInputStore {
@@ -91,7 +91,7 @@ impl ScriptInputStore {
         }
     }
 
-    fn problem(&self, key: Option<&Key>) -> Option<&Arc<Problem>> {
+    fn problem(&self, key: Option<&Key>) -> Option<&Arc<RecoveryProblem>> {
         self.unavailable
             .as_ref()
             .or_else(|| self.damaged.get(&key?.filename))
@@ -102,14 +102,15 @@ impl Recovery {
     pub(crate) fn shown(script: &Path, cx: &App) -> Self {
         let store = cx.global::<ScriptInputStore>();
         let key = store.key(script);
-        let problem = store
-            .problem(key.as_deref())
-            .cloned()
-            .unwrap_or_else(|| Arc::new(Problem::Io(io::Error::other("Couldn't identify script"))));
+        let problem = store.problem(key.as_deref()).cloned().unwrap_or_else(|| {
+            Arc::new(RecoveryProblem::Io(io::Error::other(
+                "Couldn't identify script",
+            )))
+        });
         Self { key, problem }
     }
 
-    pub(crate) fn problem(&self) -> &Problem {
+    pub(crate) fn problem(&self) -> &RecoveryProblem {
         &self.problem
     }
 
@@ -151,7 +152,7 @@ impl Recovery {
                 .as_ref()
                 .map_or_else(|| legacy.clone(), |key| folder.join(&key.filename));
             let mut fresh = false;
-            if let Problem::Corrupt(expected) = &*problem
+            if let RecoveryProblem::Corrupt(expected) = &*problem
                 && let Some(bytes) = read_optional(&path)?
                 && <[u8; 32]>::from(Sha256::digest(&bytes)) == expected.digest
             {
@@ -177,7 +178,7 @@ impl Recovery {
             } else {
                 Reload::All(Box::new(ScriptInputStore::load(legacy, folder, |_, _| {})?))
             };
-            Ok::<_, Problem>((result, fresh))
+            Ok::<_, RecoveryProblem>((result, fresh))
         });
         let key = self.key.clone();
         let problem = self.problem.clone();
@@ -220,12 +221,12 @@ impl Recovery {
                         tracing::error!(%error, "couldn't recover saved inputs");
                         if let Some(key) = key {
                             let error = match (problem.adoption(), error) {
-                                (Some(old), Problem::Io(error)) => {
-                                    Problem::Adoption(old.clone(), error)
+                                (Some(old), RecoveryProblem::Io(error)) => {
+                                    RecoveryProblem::Adoption(old.clone(), error)
                                 }
-                                (Some(old), Problem::Corrupt(mut damage)) => {
+                                (Some(old), RecoveryProblem::Corrupt(mut damage)) => {
                                     damage.adoption = Some(old.clone());
-                                    Problem::Corrupt(damage)
+                                    RecoveryProblem::Corrupt(damage)
                                 }
                                 (_, error) => error,
                             };

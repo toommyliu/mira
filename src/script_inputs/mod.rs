@@ -3,11 +3,11 @@ mod migration;
 mod recovery;
 
 pub(crate) use definition::{
-    Declared, Definition, ExtractError, Field, Kind, Meta, Supplied, Values, check_number,
-    describe, extract, number, position, prepare, read_meta, resolve,
+    Declared, Definition, ExtractError, InputField, InputKind, Meta, Supplied, Values,
+    check_number, describe, extract, number, position, prepare, read_meta, resolve,
 };
 pub(crate) use migration::dismiss_conflict;
-pub(crate) use recovery::{Problem, Recovery, started_fresh};
+pub(crate) use recovery::{Recovery, RecoveryProblem, started_fresh};
 
 use std::{
     cell::RefCell,
@@ -59,7 +59,7 @@ impl Identity {
 
 #[derive(Default, Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Inputs {
+pub(crate) struct ScriptInputs {
     pub(crate) current: Values,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) selected_preset_id: Option<Uuid>,
@@ -83,7 +83,7 @@ fn preset_name(name: &str) -> &str {
         .map_or(name, |(end, _)| name[..end].trim_end())
 }
 
-impl Inputs {
+impl ScriptInputs {
     pub(crate) fn preset(&self, id: Uuid) -> Option<&Preset> {
         self.presets.iter().find(|preset| preset.id == id)
     }
@@ -151,15 +151,15 @@ struct File {
     version: u32,
     script: Identity,
     #[serde(flatten)]
-    inputs: Inputs,
+    inputs: ScriptInputs,
 }
 
 impl File {
-    fn read(path: &Path) -> Result<Self, Problem> {
+    fn read(path: &Path) -> Result<Self, RecoveryProblem> {
         Self::parse(path, &fs::read(path)?)
     }
 
-    fn parse(path: &Path, bytes: &[u8]) -> Result<Self, Problem> {
+    fn parse(path: &Path, bytes: &[u8]) -> Result<Self, RecoveryProblem> {
         let mut file: Self = recovery::decode(bytes)?;
         let mut ids = HashSet::new();
         if file.version != 1
@@ -170,7 +170,7 @@ impl File {
                 .iter()
                 .all(|p| ids.insert(p.id) && !p.name.trim().is_empty())
         {
-            return Err(Problem::corrupt(bytes));
+            return Err(RecoveryProblem::corrupt(bytes));
         }
         file.inputs.shorten_preset_names();
         file.inputs.selected_preset_id =
@@ -241,11 +241,11 @@ pub(crate) enum DiskChange {
     Unavailable,
 }
 
-impl From<Problem> for DiskChange {
-    fn from(error: Problem) -> Self {
+impl From<RecoveryProblem> for DiskChange {
+    fn from(error: RecoveryProblem) -> Self {
         match error {
-            Problem::Corrupt(_) => Self::Damaged,
-            Problem::Unsupported => Self::Newer,
+            RecoveryProblem::Corrupt(_) => Self::Damaged,
+            RecoveryProblem::Unsupported => Self::Newer,
             _ => Self::Unavailable,
         }
     }
@@ -259,7 +259,7 @@ enum SaveFailure {
 
 type Write = Shared<Task<Result<Arc<File>, SaveFailure>>>;
 
-fn read_saved(path: &Path) -> Result<Option<File>, Problem> {
+fn read_saved(path: &Path) -> Result<Option<File>, RecoveryProblem> {
     read_optional(path)?
         .map(|bytes| File::parse(path, &bytes))
         .transpose()
@@ -276,7 +276,7 @@ fn save_if_unchanged(
         SaveFailure::Retry(expected.clone())
     };
     let saved = read_saved(path).map_err(|error| match error {
-        Problem::Io(error) => retry(error),
+        RecoveryProblem::Io(error) => retry(error),
         other => SaveFailure::Reload(other.into()),
     })?;
     if saved.as_ref() != expected.as_deref() {
@@ -374,10 +374,10 @@ pub(crate) struct ScriptInputStore {
     packages: Packages,
     keys: RefCell<HashMap<PathBuf, Arc<Key>>>,
     files: HashMap<PathBuf, Arc<File>>,
-    damaged: HashMap<PathBuf, Arc<Problem>>,
+    damaged: HashMap<PathBuf, Arc<RecoveryProblem>>,
     conflicts: HashMap<PathBuf, PathBuf>,
     failed: HashMap<PathBuf, SaveFailure>,
-    unavailable: Option<Arc<Problem>>,
+    unavailable: Option<Arc<RecoveryProblem>>,
     retry: RetryState,
     fresh: bool,
     reset: HashSet<PathBuf>,
@@ -397,7 +397,7 @@ impl ScriptInputStore {
         progress: impl FnMut(usize, usize),
     ) -> Self {
         let result = lock(&folder)
-            .map_err(Problem::from)
+            .map_err(RecoveryProblem::from)
             .and_then(|_lock| Self::load(legacy.clone(), folder.clone(), progress));
         result.unwrap_or_else(|error| {
             tracing::error!(%error, "couldn't open script inputs");
@@ -426,7 +426,7 @@ impl ScriptInputStore {
         }
     }
 
-    pub(crate) fn open_error(&self) -> Option<&Problem> {
+    pub(crate) fn open_error(&self) -> Option<&RecoveryProblem> {
         self.unavailable.as_deref()
     }
 
@@ -434,7 +434,7 @@ impl ScriptInputStore {
         legacy: PathBuf,
         folder: PathBuf,
         progress: impl FnMut(usize, usize),
-    ) -> Result<Self, Problem> {
+    ) -> Result<Self, RecoveryProblem> {
         let mut store = Self::empty(legacy, folder);
         store.packages = Packages::read(store.folder.parent().unwrap_or(Path::new(".")));
         fs::create_dir_all(&store.folder)?;
@@ -517,7 +517,7 @@ impl ScriptInputStore {
     fn finish_adoptions(
         &mut self,
         moves: &[Adoption],
-        result: Result<migration::Adopted, Problem>,
+        result: Result<migration::Adopted, RecoveryProblem>,
     ) {
         let mut adopted = result.unwrap_or_else(|error| {
             tracing::error!(%error, "couldn't move saved package inputs");
@@ -538,7 +538,7 @@ impl ScriptInputStore {
                 {
                     self.damaged.insert(
                         item.key.clone(),
-                        Arc::new(Problem::Adoption(item.old.clone(), error)),
+                        Arc::new(RecoveryProblem::Adoption(item.old.clone(), error)),
                     );
                 }
                 continue;
@@ -585,16 +585,17 @@ impl ScriptInputStore {
         Some(key)
     }
 
-    fn inputs(&self, script: &Path) -> Option<&Inputs> {
+    fn inputs(&self, script: &Path) -> Option<&ScriptInputs> {
         let key = self.key(script)?;
         self.lookup(&key)
     }
 
-    fn lookup(&self, key: &Key) -> Option<&Inputs> {
+    fn lookup(&self, key: &Key) -> Option<&ScriptInputs> {
         if self.damaged.contains_key(&key.filename) {
             return None;
         }
-        static EMPTY: std::sync::LazyLock<Inputs> = std::sync::LazyLock::new(Inputs::default);
+        static EMPTY: std::sync::LazyLock<ScriptInputs> =
+            std::sync::LazyLock::new(ScriptInputs::default);
         Some(
             self.files
                 .get(&key.filename)
@@ -607,7 +608,7 @@ impl ScriptInputStore {
         self.key(script)
     }
 
-    fn for_launch(&self, script: &Path) -> Option<&Inputs> {
+    fn for_launch(&self, script: &Path) -> Option<&ScriptInputs> {
         self.lookup(self.refresh_key(script)?.as_ref())
     }
 
@@ -710,7 +711,7 @@ fn installed(package: &packages::Installed, root: PathBuf, cx: &mut App) -> Task
             }
         }
         let result = lock(&folder)
-            .map_err(Problem::from)
+            .map_err(RecoveryProblem::from)
             .and_then(|_lock| migration::adopt(&legacy, &folder, &moves));
         for (group, done) in moves
             .chunk_by(|left, right| left.key == right.key)
@@ -793,16 +794,16 @@ pub(crate) fn accounts_path(cx: &App) -> PathBuf {
         .with_file_name("accounts.json")
 }
 
-pub(crate) fn inputs<'a>(script: &Path, cx: &'a App) -> Option<&'a Inputs> {
+pub(crate) fn inputs<'a>(script: &Path, cx: &'a App) -> Option<&'a ScriptInputs> {
     cx.global::<ScriptInputStore>().inputs(script)
 }
 
-pub(crate) fn cached_inputs<'a>(script: &Path, cx: &'a App) -> Option<&'a Inputs> {
+pub(crate) fn cached_inputs<'a>(script: &Path, cx: &'a App) -> Option<&'a ScriptInputs> {
     let store = cx.try_global::<ScriptInputStore>()?;
     store.lookup(store.keys.borrow().get(script)?)
 }
 
-pub(crate) fn for_launch<'a>(script: &Path, cx: &'a App) -> Option<&'a Inputs> {
+pub(crate) fn for_launch<'a>(script: &Path, cx: &'a App) -> Option<&'a ScriptInputs> {
     cx.global::<ScriptInputStore>().for_launch(script)
 }
 
@@ -897,7 +898,7 @@ pub(crate) fn reload(script: &Path, cx: &mut App) {
     .detach();
 }
 
-pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut Inputs)) {
+pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut ScriptInputs)) {
     let store = cx.global::<ScriptInputStore>();
     let Some(key) = store.key(script) else { return };
     let Some(old) = store.lookup(&key) else {

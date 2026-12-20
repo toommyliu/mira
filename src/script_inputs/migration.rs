@@ -7,33 +7,33 @@ type Digest = [u8; 32];
 // Legacy clients save by absolute path. A path can outlive its script, and
 // several paths can eventually point at the same package input file.
 #[derive(Default, Serialize, Deserialize)]
-struct Source {
+struct LegacySource {
     owner: Option<Identity>,
     seen: Values,
 }
 
 #[derive(Serialize, Deserialize)]
-enum Field {
+enum LegacyField {
     Imported(serde_json::Value),
     Protected,
 }
 
-type Baseline = BTreeMap<String, Field>;
+type Baseline = BTreeMap<String, LegacyField>;
 
 #[derive(Serialize, Deserialize)]
 struct Receipt {
     version: u32,
     source: Option<Digest>,
-    paths: BTreeMap<PathBuf, Source>,
+    paths: BTreeMap<PathBuf, LegacySource>,
     // Only values confirmed at the destination can authorize a later update.
     baselines: BTreeMap<PathBuf, Baseline>,
     conflicts: BTreeMap<PathBuf, Digest>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
-    pending: BTreeMap<PathBuf, Pending>,
+    pending: BTreeMap<PathBuf, PendingMigration>,
 }
 
 #[derive(Serialize, Deserialize)]
-struct Pending {
+struct PendingMigration {
     paths: Vec<PathBuf>,
     before: Option<Revision>,
     values: Values,
@@ -60,7 +60,7 @@ impl Revision {
 }
 
 impl Receipt {
-    fn read(record: &Path) -> Result<Self, Problem> {
+    fn read(record: &Path) -> Result<Self, RecoveryProblem> {
         let Some(bytes) = read_optional(record)? else {
             return Ok(Self {
                 version: 1,
@@ -73,8 +73,8 @@ impl Receipt {
         };
         match recovery::decode::<Self>(&bytes) {
             Ok(receipt) if receipt.version == 1 => Ok(receipt),
-            Err(Problem::Unsupported) => Err(Problem::Unsupported),
-            _ => Err(Problem::Record(record.to_owned())),
+            Err(RecoveryProblem::Unsupported) => Err(RecoveryProblem::Unsupported),
+            _ => Err(RecoveryProblem::Record(record.to_owned())),
         }
     }
 
@@ -84,13 +84,13 @@ impl Receipt {
 
     // Check the original destination before adoption can change its identity.
     // A new revision with the old contents may be a deliberate local restore.
-    fn reconcile(&mut self, store: &ScriptInputStore) -> Result<(), Problem> {
+    fn reconcile(&mut self, store: &ScriptInputStore) -> Result<(), RecoveryProblem> {
         if self.pending.is_empty() {
             return Ok(());
         }
         self.refresh_owners(&store.packages)?;
         for (key, pending) in std::mem::take(&mut self.pending) {
-            let invalid = || Problem::Record(store.legacy.with_extension("migration.json"));
+            let invalid = || RecoveryProblem::Record(store.legacy.with_extension("migration.json"));
             let file = store.files.get(&key);
             let revision = file
                 .map(|_| Revision::read(&store.folder.join(&key)))
@@ -103,11 +103,11 @@ impl Receipt {
                     // A first import has no prior version to compare. Recheck
                     // equality against the latest legacy file before trusting it.
                     if pending.before.is_some() {
-                        baseline.insert(name, Field::Imported(value));
+                        baseline.insert(name, LegacyField::Imported(value));
                         continue;
                     }
                 } else if revision != pending.before || store.damaged.contains_key(&key) {
-                    baseline.insert(name.clone(), Field::Protected);
+                    baseline.insert(name.clone(), LegacyField::Protected);
                 }
                 retry.push(name);
             }
@@ -173,13 +173,13 @@ impl Receipt {
             let target = self.baselines.entry(item.key.clone()).or_default();
             for (name, field) in loose {
                 match field {
-                    Field::Imported(value)
+                    LegacyField::Imported(value)
                         if item.file.inputs.current.get(&name) == Some(&value) =>
                     {
-                        target.insert(name, Field::Imported(value));
+                        target.insert(name, LegacyField::Imported(value));
                     }
                     _ => {
-                        target.entry(name).or_insert(Field::Protected);
+                        target.entry(name).or_insert(LegacyField::Protected);
                     }
                 }
             }
@@ -206,7 +206,7 @@ pub(crate) fn dismiss_conflict(script: &Path, shown: &Path, cx: &mut App) {
             receipt.conflicts.remove(&key);
             receipt.save(&record)?;
         }
-        Ok::<_, Problem>((key, shown))
+        Ok::<_, RecoveryProblem>((key, shown))
     });
     cx.spawn(async move |cx| match job.await {
         Ok((key, shown)) => cx.update(|cx| {
@@ -305,7 +305,11 @@ pub(super) struct Adopted {
     pub(super) completed: HashMap<PathBuf, File>,
 }
 
-pub(super) fn adopt(legacy: &Path, folder: &Path, moves: &[Adoption]) -> Result<Adopted, Problem> {
+pub(super) fn adopt(
+    legacy: &Path,
+    folder: &Path,
+    moves: &[Adoption],
+) -> Result<Adopted, RecoveryProblem> {
     let mut receipt = Receipt::read(&legacy.with_extension("migration.json"))?;
     receipt.adopt(legacy, folder, moves)
 }
@@ -318,7 +322,7 @@ pub(super) fn retry_adoption(
     old: PathBuf,
     mut loose: Arc<File>,
     mut failure: Option<SaveFailure>,
-) -> Result<(Adoption, Adopted), Problem> {
+) -> Result<(Adoption, Adopted), RecoveryProblem> {
     let mut receipt = Receipt::read(&legacy.with_extension("migration.json"))?;
     // Compare with the last successful save before choosing between retrying
     // a failed write and accepting another instance's newer loose file.
@@ -352,7 +356,7 @@ impl Receipt {
         legacy: &Path,
         folder: &Path,
         moves: &[Adoption],
-    ) -> Result<Adopted, Problem> {
+    ) -> Result<Adopted, RecoveryProblem> {
         let mut adopted = Adopted::default();
         let mut targets = HashMap::new();
         let mut archive = Vec::new();
@@ -434,7 +438,7 @@ impl ScriptInputStore {
     pub(super) fn migrate(
         &mut self,
         mut progress: impl FnMut(usize, usize),
-    ) -> Result<(), Problem> {
+    ) -> Result<(), RecoveryProblem> {
         let record = self.legacy.with_extension("migration.json");
         let mut receipt = Receipt::read(&record)?;
         receipt.reconcile(self)?;
@@ -464,7 +468,7 @@ impl ScriptInputStore {
         digest: Digest,
         bytes: &[u8],
         mut progress: impl FnMut(usize, usize),
-    ) -> Result<(), Problem> {
+    ) -> Result<(), RecoveryProblem> {
         let record = self.legacy.with_extension("migration.json");
         let old: BTreeMap<PathBuf, Values> = recovery::decode(bytes)?;
         let total = old.len();
@@ -492,7 +496,7 @@ impl ScriptInputStore {
                 pending
                     .values
                     .into_iter()
-                    .map(|(k, v)| (k, Field::Imported(v))),
+                    .map(|(k, v)| (k, LegacyField::Imported(v))),
             );
             done += 1;
             progress(done, total);
@@ -516,7 +520,7 @@ impl ScriptInputStore {
         receipt: &mut Receipt,
         old: BTreeMap<PathBuf, Values>,
         digest: Digest,
-    ) -> Result<Vec<(PathBuf, File)>, Problem> {
+    ) -> Result<Vec<(PathBuf, File)>, RecoveryProblem> {
         let mut owners = receipt.refresh_owners(&self.packages)?;
         let reset = reset_keys(&self.folder)?;
         let mut updates = Vec::new();
@@ -543,7 +547,7 @@ impl ScriptInputStore {
             }
             source.owner = Some(script.clone());
             let saved = self.files.get(&key);
-            if let Some(Problem::Io(error) | Problem::Adoption(_, error)) =
+            if let Some(RecoveryProblem::Io(error) | RecoveryProblem::Adoption(_, error)) =
                 self.damaged.get(&key).map(Arc::as_ref)
             {
                 return Err(io::Error::new(error.kind(), error.to_string()).into());
@@ -556,7 +560,7 @@ impl ScriptInputStore {
                 receipt.conflicts.insert(key.clone(), digest);
                 let baseline = receipt.baselines.entry(key).or_default();
                 for name in values.keys() {
-                    baseline.insert(name.clone(), Field::Protected);
+                    baseline.insert(name.clone(), LegacyField::Protected);
                 }
                 continue;
             }
@@ -587,7 +591,7 @@ impl ScriptInputStore {
                     File {
                         version: 1,
                         script,
-                        inputs: Inputs::default(),
+                        inputs: ScriptInputs::default(),
                     },
                     None,
                 ),
@@ -595,7 +599,7 @@ impl ScriptInputStore {
             file.inputs.current.extend(values.clone());
             receipt.pending.insert(
                 key.clone(),
-                Pending {
+                PendingMigration {
                     paths: vec![path],
                     before,
                     values,
@@ -617,15 +621,17 @@ fn merge(baseline: &mut Baseline, current: Option<&Values>, values: &mut Values)
         if saved == Some(value) {
             baseline
                 .entry(name.clone())
-                .or_insert_with(|| Field::Imported(value.clone()));
+                .or_insert_with(|| LegacyField::Imported(value.clone()));
             return false;
         }
         match prior {
-            Some(Field::Imported(previous)) if previous == value => false,
-            Some(Field::Imported(previous)) if saved == Some(previous) => true,
+            Some(LegacyField::Imported(previous)) if previous == value => false,
+            Some(LegacyField::Imported(previous)) if saved == Some(previous) => true,
             None if saved.is_none() => true,
             _ => {
-                baseline.entry(name.clone()).or_insert(Field::Protected);
+                baseline
+                    .entry(name.clone())
+                    .or_insert(LegacyField::Protected);
                 conflict = true;
                 false
             }
@@ -693,11 +699,11 @@ mod tests {
             data_file::block_replacement(folder.join(&store.key(&last).unwrap().filename));
         write(2, 2);
         let conflicting = fs::read(&legacy).unwrap();
-        assert!(matches!(open().open_error(), Some(Problem::Io(_))));
+        assert!(matches!(open().open_error(), Some(RecoveryProblem::Io(_))));
         let mut local = File::read(&target).unwrap();
         assert_eq!(local.inputs.current.remove("count"), Some(json!(2)));
         data_file::write_json(&target, &local).unwrap();
-        assert!(matches!(open().open_error(), Some(Problem::Io(_))));
+        assert!(matches!(open().open_error(), Some(RecoveryProblem::Io(_))));
         drop(blocked);
         write(2, 3);
         let retry = open();
@@ -748,7 +754,7 @@ mod tests {
                     }
                 },
             );
-            assert!(matches!(failed.open_error(), Some(Problem::Io(_))));
+            assert!(matches!(failed.open_error(), Some(RecoveryProblem::Io(_))));
             drop(blocked);
 
             local.inputs.current.insert("edited".into(), json!(9));

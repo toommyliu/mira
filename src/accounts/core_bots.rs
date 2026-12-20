@@ -19,11 +19,11 @@ pub(crate) fn advanced_skills(skua_scripts: &Path) -> PathBuf {
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub(crate) struct Options {
+pub(crate) struct CoreBotOptions {
     lines: Vec<String>,
 }
 
-impl Options {
+impl CoreBotOptions {
     pub(crate) fn parse(text: &str) -> Self {
         Self {
             lines: text.lines().map(str::to_owned).collect(),
@@ -82,18 +82,18 @@ impl Options {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
+pub(crate) enum CoreBotFieldKind {
     Switch(bool),
     Number(i32),
     Text(&'static str),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) struct Field {
+pub(crate) struct CoreBotField {
     pub(crate) key: &'static str,
     pub(crate) label: &'static str,
     pub(crate) description: Option<&'static str>,
-    pub(crate) kind: Kind,
+    pub(crate) kind: CoreBotFieldKind,
 }
 
 const fn switch(
@@ -101,12 +101,12 @@ const fn switch(
     label: &'static str,
     description: Option<&'static str>,
     default: bool,
-) -> Field {
-    Field {
+) -> CoreBotField {
+    CoreBotField {
         key,
         label,
         description,
-        kind: Kind::Switch(default),
+        kind: CoreBotFieldKind::Switch(default),
     }
 }
 
@@ -115,19 +115,19 @@ const fn number(
     label: &'static str,
     description: Option<&'static str>,
     default: i32,
-) -> Field {
-    Field {
+) -> CoreBotField {
+    CoreBotField {
         key,
         label,
         description,
-        kind: Kind::Number(default),
+        kind: CoreBotFieldKind::Number(default),
     }
 }
 
 pub(crate) const PRIVATE_ROOMS: &str = "PrivateRooms";
 pub(crate) const ROOM: &str = "PrivateRoomNr";
 
-pub(crate) const GENERAL: &[Field] = &[
+pub(crate) const GENERAL: &[CoreBotField] = &[
     switch(
         PRIVATE_ROOMS,
         "Private rooms",
@@ -146,11 +146,11 @@ pub(crate) const GENERAL: &[Field] = &[
         Some("Join public rooms where the enemy is tough."),
         false,
     ),
-    Field {
+    CoreBotField {
         key: "StopLocationSelect",
         label: "Map after stopping",
         description: Some("Home or house goes to your house."),
-        kind: Kind::Text("whitemap"),
+        kind: CoreBotFieldKind::Text("whitemap"),
     },
     switch(
         "BankMiscAC",
@@ -192,7 +192,7 @@ pub(crate) const GENERAL: &[Field] = &[
     switch("DisableAutoEnhance", "Disable auto enhance", None, false),
 ];
 
-pub(crate) const TIMING: &[Field] = &[
+pub(crate) const TIMING: &[CoreBotField] = &[
     number("ActionDelayNr", "Action delay", Some("Milliseconds."), 700),
     number(
         "ExitCombatNr",
@@ -205,7 +205,7 @@ pub(crate) const TIMING: &[Field] = &[
     number("QuestMaxNr", "Loaded quests limit", None, 150),
 ];
 
-pub(crate) const BOOSTS: &[Field] = &[
+pub(crate) const BOOSTS: &[CoreBotField] = &[
     switch(
         "doGoldBoost",
         "Gold boosts",
@@ -232,7 +232,7 @@ pub(crate) const BOOSTS: &[Field] = &[
     ),
 ];
 
-pub(crate) const OTHER: &[Field] = &[
+pub(crate) const OTHER: &[CoreBotField] = &[
     switch(
         "Nation_SellMemVoucher",
         "Sell Voucher of Nulgath",
@@ -265,7 +265,7 @@ pub(crate) const OTHER: &[Field] = &[
     ),
 ];
 
-pub(crate) const SECTIONS: [(&str, &[Field]); 4] = [
+pub(crate) const SECTIONS: [(&str, &[CoreBotField]); 4] = [
     ("General", GENERAL),
     ("Timing", TIMING),
     ("Boosts", BOOSTS),
@@ -396,7 +396,7 @@ mod tests {
 
     #[test]
     fn values_read_the_way_core_bots_reads_them() {
-        let options = Options::parse(
+        let options = CoreBotOptions::parse(
             "ActionDelayNr: 900\r\nPrivateRooms: False\r\nSoloClassSelect: \r\nFarmClassSelect: fail\r\nStopLocationSelect: Home\r\n",
         );
         assert_eq!(options.get("ActionDelay"), Some("900"));
@@ -410,7 +410,7 @@ mod tests {
 
     #[test]
     fn a_change_keeps_every_other_line_where_it_was() {
-        let mut options = Options::parse(
+        let mut options = CoreBotOptions::parse(
             "HelmDodgeSelect: Old Helm\nPrivateRooms: True\nSomethingNew: 1\nSoloClassSelect: Legion Revenant\n",
         );
         options.set_switch(PRIVATE_ROOMS, false);
@@ -431,11 +431,14 @@ mod tests {
             std::env::temp_dir().join(format!("mira-core-bots-{:x}", u64::from_ne_bytes(random)));
         let path = file(&home.join("Scripts"), &AccountId::of("Hero"));
         assert_eq!(path, home.join("options").join("CBO_Storage(hero).txt"));
-        assert_eq!(Options::load(&path).unwrap(), Options::default());
-        let mut options = Options::default();
+        assert_eq!(
+            CoreBotOptions::load(&path).unwrap(),
+            CoreBotOptions::default()
+        );
+        let mut options = CoreBotOptions::default();
         options.set(&Role::Farm.class_key(), Some("ArchPaladin"));
         options.save(&path).unwrap();
-        assert_eq!(Options::load(&path).unwrap(), options);
+        assert_eq!(CoreBotOptions::load(&path).unwrap(), options);
         fs::remove_dir_all(home).unwrap();
     }
 

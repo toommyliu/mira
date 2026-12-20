@@ -944,7 +944,7 @@ struct LogEvent<'a> {
 }
 
 impl LogEvent<'_> {
-    fn of(page: &script_log::Page) -> Option<Vec<u8>> {
+    fn of(page: &script_log::ScriptLogPage) -> Option<Vec<u8>> {
         let event = LogEvent {
             reset: page.reset,
             gap: page.gap,
@@ -972,7 +972,7 @@ struct LineJson<'a> {
 }
 
 impl<'a> LineJson<'a> {
-    fn of(line: &'a script_log::Line) -> Self {
+    fn of(line: &'a script_log::ScriptLogLine) -> Self {
         Self {
             id: line.id,
             at: line.at,

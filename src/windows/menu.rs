@@ -11,7 +11,7 @@ use objc2_foundation::{NSPoint, NSRunLoop, NSString};
 
 use crate::ruffle::{
     context_menu::{ContextMenu, MenuSelection},
-    extras::{Extra, Group},
+    extras::{Extra, ExtrasGroup},
 };
 use crate::settings::Extras;
 
@@ -109,7 +109,7 @@ fn track(
         None,
         MenuSelection::Stats,
     );
-    for group in Group::ALL {
+    for group in ExtrasGroup::ALL {
         menu.addItem(&NSMenuItem::separatorItem(mtm));
         menu.addItem(&NSMenuItem::sectionHeaderWithTitle(
             &NSString::from_str(group.label()),

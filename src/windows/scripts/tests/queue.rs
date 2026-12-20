@@ -1,20 +1,19 @@
 use super::*;
-use crate::tabs::queue;
 
 #[test]
 fn queue_selection_follows_the_entry_and_moves_to_its_neighbor_on_removal() {
-    let waiting = |script: &str| queue::Entry {
+    let waiting = |script: &str| QueuedJob {
         frozen: false,
-        id: EntryId::next(),
+        id: QueuedJobId::next(),
         script: script.into(),
         values: Some(Values::new()),
-        state: queue::State::Waiting,
+        state: QueueState::Waiting,
     };
     let mut queue = ["first.ts", "picked.ts", "last.ts"].map(waiting).to_vec();
     let (picked, last) = (queue[1].id, queue[2].id);
     let mut navigation = QueueNavigation::default();
     navigation.pick(Some(1), &queue);
-    let selected = |navigation: &QueueNavigation, queue: &[queue::Entry]| {
+    let selected = |navigation: &QueueNavigation, queue: &[QueuedJob]| {
         navigation.index(queue).map(|index| queue[index].id)
     };
 
@@ -205,8 +204,8 @@ fn empty_queue_values_distinguish_skua_defaults_from_scripts_with_no_inputs(
     let shown = tree(cx).to_string();
     assert!(shown.contains("Loading options") && shown.contains("\"Defaults\""));
     for state in [
-        queue::State::Underway(ScriptPhase::Running),
-        queue::State::Ended {
+        QueueState::Underway(ScriptPhase::Running),
+        QueueState::Ended {
             outcome: Outcome::Completed,
             took: Duration::from_secs(1),
         },
@@ -230,12 +229,12 @@ fn skua_queue_history_keeps_captured_values_after_a_declaration_changes(
     let (temp, path, scripts, cx) = skua_fixture(cx, "{}");
     let (page, cx) = cx.add_window_view(|_, _| QueuePage {
         scripts: scripts.clone(),
-        entries: vec![queue::Entry {
+        entries: vec![QueuedJob {
             frozen: false,
-            id: EntryId::next(),
+            id: QueuedJobId::next(),
             script: path.clone(),
             values: Some(serde_json::from_value(serde_json::json!({"Count":7})).unwrap()),
-            state: queue::State::Waiting,
+            state: QueueState::Waiting,
         }],
         navigation: QueueNavigation::default(),
     });
@@ -256,13 +255,13 @@ fn skua_queue_history_keeps_captured_values_after_a_declaration_changes(
     scripts.update(cx, |scripts, _| {
         scripts.skua_options.insert(
             path.clone(),
-            skua_field(&path, "Items", Kind::Boolean { default: true }),
+            skua_field(&path, "Items", InputKind::Boolean { default: true }),
         );
     });
     for state in [
-        queue::State::Waiting,
-        queue::State::Underway(ScriptPhase::Running),
-        queue::State::Ended {
+        QueueState::Waiting,
+        QueueState::Underway(ScriptPhase::Running),
+        QueueState::Ended {
             outcome: Outcome::Completed,
             took: Duration::from_secs(1),
         },

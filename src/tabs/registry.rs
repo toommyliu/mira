@@ -2,7 +2,7 @@ use super::{
     jobs::{JobRequest, Queue},
     launches::{self, Attention, Launch, Launches, LoginPacer},
     presence::{Home, Presence, PresenceChanged, ScriptState, Waits},
-    queue::EntryId,
+    queue::QueuedJobId,
     script::ScriptHost,
     setup::{self, DispatchOutcome, SetupWindows},
     workers::Workers,
@@ -14,7 +14,7 @@ use crate::{
     },
     army::Armies,
     domain::roster::Roster,
-    ruffle::{extras, shared_objects::Folders},
+    ruffle::{extras::ExtrasStore, shared_objects::Folders},
     settings,
     worker::AppIoRuntime,
 };
@@ -76,7 +76,7 @@ pub(crate) struct TabResources {
     pub(crate) io: Arc<AppIoRuntime>,
     pub(crate) armies: Armies,
     pub(crate) roster: Roster,
-    pub(crate) extras: Rc<extras::Store>,
+    pub(crate) extras: Rc<ExtrasStore>,
 }
 
 pub(crate) struct WindowTabs {
@@ -154,7 +154,7 @@ impl TabRegistry {
         cx: &App,
     ) -> Self {
         let resources = TabResources {
-            extras: Rc::new(extras::Store::new(settings::extras(cx))),
+            extras: Rc::new(ExtrasStore::new(settings::extras(cx))),
             data,
             accounts,
             device,
@@ -653,7 +653,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
     fn withdraw_script(
         &mut self,
         account: &AccountId,
-        id: EntryId,
+        id: QueuedJobId,
         restarting: bool,
         cx: &mut Context<Self>,
     ) {
@@ -893,7 +893,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
             .is_ok()
     }
 
-    fn withdraw(account: &AccountId, id: EntryId, restarting: bool, cx: &mut App) {
+    fn withdraw(account: &AccountId, id: QueuedJobId, restarting: bool, cx: &mut App) {
         if let Some(game) = Self::holding(account, cx) {
             let _ = game.update(cx, |client, _, cx| {
                 client.withdraw_script(account, id, restarting, cx)

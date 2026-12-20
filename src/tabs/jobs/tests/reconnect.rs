@@ -7,7 +7,7 @@ fn a_script_held_for_its_character_is_not_started_by_a_start_request() {
     tab.lose_connection();
     tab.end(Outcome::Stopped);
 
-    tab.send(Event::Start { again: true });
+    tab.send(JobEvent::Start { again: true });
     tab.run("hunt.ts");
 
     assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Held)));
@@ -20,7 +20,7 @@ fn a_list_waiting_for_the_tab_to_come_online_can_be_stopped() {
     tab.queue(&["hunt.ts"]);
     assert!(tab.can_stop());
 
-    tab.send(Event::Stop);
+    tab.send(JobEvent::Stop);
     assert!(!tab.can_stop());
     tab.come_online("main");
 
@@ -49,7 +49,7 @@ fn stopping_a_held_script_ends_it_and_nothing_restarts() {
     tab.lose_connection();
     tab.end(Outcome::Stopped);
 
-    tab.send(Event::Stop);
+    tab.send(JobEvent::Stop);
     tab.come_online("main");
 
     assert_eq!(tab.rows(), ["hunt.ts ended", "farm.ts waiting"]);
@@ -131,7 +131,7 @@ fn a_list_played_for_one_character_does_not_start_for_another() {
 fn a_script_listed_while_signing_in_starts_for_that_account_and_no_other() {
     for (who, runs) in [("main", 1), ("alt", 0)] {
         let mut tab = Scene::offline();
-        tab.send(Event::SigningIn(AccountId::of("main")));
+        tab.send(JobEvent::SigningIn(AccountId::of("main")));
         tab.queue(&["hunt.ts"]);
         tab.come_online(who);
 
@@ -160,7 +160,7 @@ fn an_answer_to_a_retreat_from_before_a_lost_connection_does_not_launch_the_rest
 #[test]
 fn scripts_asked_for_an_account_leave_with_it_and_the_tabs_own_stay_paused() {
     let mut tab = Scene::offline();
-    tab.send(Event::SigningIn(AccountId::of("main")));
+    tab.send(JobEvent::SigningIn(AccountId::of("main")));
     tab.edit(|queue| {
         queue.add("own.ts".into(), kills(1));
     });
@@ -169,7 +169,7 @@ fn scripts_asked_for_an_account_leave_with_it_and_the_tabs_own_stay_paused() {
     carried.enqueue_request(request("farm.ts", 3, false));
     tab.edit(|queue| queue.take(carried));
 
-    tab.send(Event::Identified(AccountId::of("main")));
+    tab.send(JobEvent::Identified(AccountId::of("main")));
     assert_eq!(tab.done, []);
     assert_eq!(tab.jobs.queue.waiting.len(), 3);
 
@@ -198,7 +198,7 @@ fn scripts_asked_for_an_account_leave_with_it_and_the_tabs_own_stay_paused() {
 #[test]
 fn a_script_the_tab_already_lists_leaves_with_the_account_it_is_then_asked_for() {
     let mut tab = Scene::offline();
-    tab.send(Event::SigningIn(AccountId::of("main")));
+    tab.send(JobEvent::SigningIn(AccountId::of("main")));
     tab.edit(|queue| {
         queue.add("farm.ts".into(), kills(1));
         queue.add("hunt.ts".into(), kills(1));

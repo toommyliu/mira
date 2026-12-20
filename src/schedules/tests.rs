@@ -7,8 +7,8 @@ use objc2_foundation::{
 };
 
 use super::{
-    Days, ScheduleDriver, Store,
-    schedule::{Outcome, RunResult, Trigger},
+    Days, ScheduleDriver, ScheduleStore,
+    schedule::{RunResult, ScheduleOutcome, ScheduleTrigger},
 };
 use crate::{accounts::setups::SetupId, data_file, test_support::scratch};
 
@@ -16,8 +16,8 @@ fn id(number: u64) -> SetupId {
     SetupId::numbered(number)
 }
 
-fn open(folder: &std::path::Path) -> Store {
-    Store::open(folder.join("schedules.json"))
+fn open(folder: &std::path::Path) -> ScheduleStore {
+    ScheduleStore::open(folder.join("schedules.json"))
 }
 
 fn save_setups(folder: &std::path::Path, names: &[&str]) {
@@ -88,14 +88,14 @@ fn a_written_file_loads_and_saves_back_unchanged() {
     let mut store = open(&folder);
     assert_eq!(
         store.schedules[&id(2)].last,
-        Some(Outcome {
+        Some(ScheduleOutcome {
             at: "2026-12-09T03:00:00Z".parse().unwrap(),
             result: RunResult::Started,
         })
     );
     assert_eq!(
         store.schedules[&id(3)].trigger,
-        Trigger::Reset {
+        ScheduleTrigger::Reset {
             days: Days::of(
                 [chrono::Weekday::Sat, chrono::Weekday::Sun]
                     .into_iter()
@@ -209,7 +209,7 @@ fn a_file_with_on_switches_and_late_limits_keeps_its_daily_and_reset_schedules()
     let daily = &store.schedules[&id(1)];
     assert_eq!(
         daily.trigger,
-        Trigger::Daily {
+        ScheduleTrigger::Daily {
             at: chrono::NaiveTime::from_hms_opt(3, 0, 0).unwrap(),
             days: Days::default(),
         }
@@ -223,7 +223,7 @@ fn a_file_with_on_switches_and_late_limits_keeps_its_daily_and_reset_schedules()
     .unwrap();
     assert_eq!(
         open(&folder).schedules[&id(2)].trigger,
-        Trigger::Reset {
+        ScheduleTrigger::Reset {
             days: Days::default()
         }
     );
@@ -261,7 +261,7 @@ fn removing_the_last_schedule_retries_even_with_nothing_left_to_run(cx: &mut gpu
     cx.executor().advance_clock(Duration::from_secs(1));
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
 
-    assert!(matches!(removed, Err(super::Unsaved::Write(_))));
+    assert!(matches!(removed, Err(super::ScheduleError::Write(_))));
     assert_eq!(cx.read(|cx| super::planned(id(7), cx)), None);
     assert!(open(&folder).schedules.contains_key(&id(7)));
     cx.executor().advance_clock(Duration::from_secs(1));
@@ -286,7 +286,7 @@ fn restarting_before_a_failed_removal_is_saved_loads_the_previous_schedule(
     let removed = cx.update(|cx| super::forget(id(7), cx));
     cx.run_until_parked();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
-    assert!(matches!(removed, Err(super::Unsaved::Backup(_))));
+    assert!(matches!(removed, Err(super::ScheduleError::Backup(_))));
     assert_eq!(cx.read(|cx| super::planned(id(7), cx)), None);
 
     let path = open_scheduler(&folder, now, cx);
@@ -302,7 +302,7 @@ fn a_new_schedule_retries_at_most_a_minute_apart_and_stops_after_recovery(
 ) {
     let folder = scratch("schedules-retry");
     let path = open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
-    let trigger = Trigger::Reset {
+    let trigger = ScheduleTrigger::Reset {
         days: Days::default(),
     };
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
@@ -313,7 +313,7 @@ fn a_new_schedule_retries_at_most_a_minute_apart_and_stops_after_recovery(
     }
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
 
-    assert!(matches!(saved, Err(super::Unsaved::Write(_))));
+    assert!(matches!(saved, Err(super::ScheduleError::Write(_))));
     assert_eq!(
         cx.read(|cx| super::planned(id(7), cx)).unwrap().trigger,
         trigger
@@ -337,7 +337,7 @@ fn a_due_schedule_still_starts_when_the_file_cannot_be_saved(cx: &mut gpui::Test
     let now: DateTime<Utc> = "2026-12-10T05:03:00Z".parse().unwrap();
     cx.update(|cx| super::init(path.clone(), folder.join("accounts.json"), move || now, cx));
     cx.run_until_parked();
-    let ran = Some(Outcome {
+    let ran = Some(ScheduleOutcome {
         at: "2026-12-10T05:02:00Z".parse().unwrap(),
         result: RunResult::NoSetup,
     });
@@ -447,7 +447,7 @@ fn a_start_still_pending_when_a_later_occurrence_comes_due_leaves_the_later_resu
 
     assert_eq!(
         open(&folder).schedules[&id(7)].last,
-        Some(Outcome {
+        Some(ScheduleOutcome {
             at: "2026-12-11T05:02:00Z".parse().unwrap(),
             result: RunResult::NoSetup,
         })
@@ -512,8 +512,8 @@ fn last(path: &std::path::Path) -> serde_json::Value {
     saved(path)["last"].clone()
 }
 
-fn daily_at(local: chrono::NaiveTime) -> Trigger {
-    Trigger::Daily {
+fn daily_at(local: chrono::NaiveTime) -> ScheduleTrigger {
+    ScheduleTrigger::Daily {
         at: local,
         days: Days::default(),
     }
@@ -568,7 +568,7 @@ fn editing_a_schedule_keeps_its_last_run(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         super::save(
             id(2),
-            Trigger::Reset {
+            ScheduleTrigger::Reset {
                 days: Days::of(
                     [chrono::Weekday::Sat, chrono::Weekday::Sun]
                         .into_iter()

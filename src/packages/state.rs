@@ -14,7 +14,7 @@ use super::{
     github::{Account, GitHub, Locator},
     service::{self, Failure, Installed, PackageUpdated},
     skua,
-    store::{self, Store},
+    store::{self, PackageStore},
 };
 use crate::worker::AppIoRuntime;
 
@@ -64,8 +64,8 @@ pub(crate) struct Packages {
     hooks: PackageHooks,
     github: Account,
     resources: Option<PathBuf>,
-    mira: Store,
-    skua: Store,
+    mira: PackageStore,
+    skua: PackageStore,
     token: Option<String>,
     activity: Option<Activity>,
     pub(crate) install_notice: Option<InstallResult>,
@@ -87,8 +87,8 @@ impl PackageManager {
         cx: &mut App,
     ) -> Self {
         let trash: store::Trash = Arc::new(store::move_to_trash);
-        let mira = Store::new(root, trash.clone(), Kind::Mira);
-        let skua = Store::new(skua, trash, Kind::Skua);
+        let mira = PackageStore::new(root, trash.clone(), Kind::Mira);
+        let skua = PackageStore::new(skua, trash, Kind::Skua);
         Self(cx.new(|_| Packages::new(github, mira, skua, hooks, io)))
     }
 
@@ -106,7 +106,8 @@ pub(crate) fn prepare(cx: &mut App) -> Task<()> {
         packages.activity = Some(Activity::Preparing);
         cx.notify();
         let stores = [packages.mira.clone(), packages.skua.clone()];
-        let prepared = cx.background_spawn(async move { stores.iter().try_for_each(Store::sweep) });
+        let prepared =
+            cx.background_spawn(async move { stores.iter().try_for_each(PackageStore::sweep) });
         cx.spawn(async move |this, cx| {
             if let Err(error) = prepared.await {
                 tracing::warn!(%error, "couldn't clean up unfinished package downloads");
@@ -160,8 +161,8 @@ pub(crate) fn packages(cx: &App) -> Entity<Packages> {
 impl Packages {
     fn new(
         github: Account,
-        mira: Store,
-        skua: Store,
+        mira: PackageStore,
+        skua: PackageStore,
         hooks: PackageHooks,
         io: Arc<AppIoRuntime>,
     ) -> Self {
@@ -180,7 +181,7 @@ impl Packages {
         }
     }
 
-    fn locate(&self, root: &Path) -> Option<(Store, String)> {
+    fn locate(&self, root: &Path) -> Option<(PackageStore, String)> {
         let dir = root.file_name()?.to_str()?;
         [&self.mira, &self.skua]
             .into_iter()
@@ -509,8 +510,8 @@ mod tests {
     async fn package_actions_wait_for_startup_cleanup(cx: &mut TestAppContext) {
         let root = scratch("state");
         let (_bin, trash) = Bin::new(&root);
-        let store = Store::new(root.join("packages"), trash.clone(), Kind::Mira);
-        let skua = Store::new(root.join("skua"), trash, Kind::Skua);
+        let store = PackageStore::new(root.join("packages"), trash.clone(), Kind::Mira);
+        let skua = PackageStore::new(root.join("skua"), trash, Kind::Skua);
         let fake = Fake::start();
         let packages = cx.new(|_| {
             Packages::new(
@@ -636,8 +637,8 @@ mod tests {
     async fn a_check_asked_for_while_busy_runs_once_the_work_ends(cx: &mut TestAppContext) {
         let root = scratch("state");
         let (_bin, trash) = Bin::new(&root);
-        let store = Store::new(root.join("packages"), trash.clone(), Kind::Mira);
-        let skua = Store::new(root.join("skua"), trash, Kind::Skua);
+        let store = PackageStore::new(root.join("packages"), trash.clone(), Kind::Mira);
+        let skua = PackageStore::new(root.join("skua"), trash, Kind::Skua);
         let (staged, files) = stage_files(&store, &[("scripts/a.ts", "a")]);
         store
             .publish(staged, "o-r", &receipt(files.clone()))
@@ -693,8 +694,8 @@ mod tests {
     ) {
         let root = scratch("state");
         let (_bin, trash) = Bin::new(&root);
-        let store = Store::new(root.join("packages"), trash.clone(), Kind::Mira);
-        let skua = Store::new(root.join("skua"), trash, Kind::Skua);
+        let store = PackageStore::new(root.join("packages"), trash.clone(), Kind::Mira);
+        let skua = PackageStore::new(root.join("skua"), trash, Kind::Skua);
         let (staged, files) = stage_files(&store, &[("package.json", "{}"), ("scripts/a.ts", "a")]);
         store.publish(staged, "o-r", &receipt(files)).unwrap();
         let installed = store.package("o-r");
@@ -743,8 +744,8 @@ mod tests {
     ) {
         let root = scratch("state");
         let (_bin, trash) = Bin::new(&root);
-        let store = Store::new(root.join("packages"), trash.clone(), Kind::Mira);
-        let skua = Store::new(root.join("skua"), trash, Kind::Skua);
+        let store = PackageStore::new(root.join("packages"), trash.clone(), Kind::Mira);
+        let skua = PackageStore::new(root.join("skua"), trash, Kind::Skua);
         let (staged, files) = stage_files(&store, &[("scripts/a.ts", "a")]);
         store
             .publish(staged, "o-r", &receipt(files.clone()))

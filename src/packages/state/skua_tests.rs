@@ -36,8 +36,8 @@ impl Fixture {
         cx.new(|_| {
             Packages::new(
                 Account::against(self.api.url(), self.root.join("data/github-token")),
-                Store::new(self.root.join("packages"), trash.clone(), Kind::Mira),
-                Store::new(self.root.join("skua"), trash, Kind::Skua),
+                PackageStore::new(self.root.join("packages"), trash.clone(), Kind::Mira),
+                PackageStore::new(self.root.join("skua"), trash, Kind::Skua),
                 hooks,
                 Arc::default(),
             )
@@ -196,7 +196,7 @@ async fn an_edit_after_extraction_stays_in_the_installed_folder() {
     fixture.scripts();
     let github = GitHub::at(&fixture.api.url(), None).unwrap();
     let (bin, trash) = Bin::new(&fixture.root);
-    let store = Store::new(fixture.root.join("skua"), trash, Kind::Skua);
+    let store = PackageStore::new(fixture.root.join("skua"), trash, Kind::Skua);
     let installed = service::install(&github, &store, &skua::locator())
         .await
         .unwrap();
@@ -421,7 +421,7 @@ async fn a_redirected_store_reports_how_to_restore_the_scripts(cx: &mut TestAppC
 fn script_staging_leaves_unowned_files_and_redirected_folders_in_place() {
     let fixture = Fixture::new();
     let (bin, trash) = Bin::new(&fixture.root);
-    let store = Store::new(fixture.root.join("skua"), trash, Kind::Skua);
+    let store = PackageStore::new(fixture.root.join("skua"), trash, Kind::Skua);
     let staging = store.root().join(".staging");
     let unrelated = fixture.root.join("unrelated");
     fs::create_dir_all(store.root()).unwrap();
