@@ -700,7 +700,7 @@ pub(crate) fn open_initial_window(cx: &mut App) -> Task<bool> {
     let Some(resources) = TabRegistry::resources(cx) else {
         return Task::ready(false);
     };
-    let (accounts, device) = (resources.accounts.clone(), resources.device.clone());
+    let (accounts, device) = (resources.accounts.clone(), resources.network.device.clone());
     match settings::start(cx) {
         settings::Start::Client => {
             let opening = Client::open(Home::Shared, true, Attention::Front, cx);
@@ -859,7 +859,6 @@ impl Client {
             armies,
             roster,
             extras,
-            ..
         } = shared;
         let client = cx.new(|cx| {
             cx.on_release(|client: &mut Self, cx| client.shutdown(cx))

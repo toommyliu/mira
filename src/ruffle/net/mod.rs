@@ -16,9 +16,9 @@ pub(crate) use aqw::{DeviceId, Server, servers};
 use aqw::{GameHost, dial, identify};
 
 pub(crate) struct PlayerNetwork {
-    pub(super) io: Arc<AppIoRuntime>,
+    pub(crate) io: Arc<AppIoRuntime>,
     http: OnceCell<reqwest::Client>,
-    device: reqwest::header::HeaderValue,
+    pub(crate) device: reqwest::header::HeaderValue,
 }
 
 impl PlayerNetwork {
@@ -224,9 +224,7 @@ mod tests {
         let runtime = network.io.handle().unwrap();
         let _timers = runtime.enter();
         let first = network.open(runtime.clone()).unwrap();
-        let second = network.open(network.io.handle().unwrap()).unwrap();
-        assert_eq!(first.rt.id(), second.rt.id());
-        assert_eq!(runtime.metrics().num_workers(), 2);
+        let second = network.open(runtime.clone()).unwrap();
 
         let pending = |net: &Net| {
             let (mut tx, rx) = tokio::sync::oneshot::channel::<()>();

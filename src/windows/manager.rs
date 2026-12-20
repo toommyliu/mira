@@ -586,7 +586,7 @@ impl Manager {
         };
         self.servers.check = Check::Running;
         let device = self.device.clone();
-        let io = resources.io.clone();
+        let io = resources.network.io.clone();
         let checked =
             cx.background_spawn(async move { io.handle()?.block_on(net::servers(device)) });
         cx.spawn(async move |this, cx| {

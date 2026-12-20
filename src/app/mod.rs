@@ -198,8 +198,12 @@ impl AppServices {
         cx.on_action(|_: &windows::OpenManager, cx| {
             cx.defer(|cx| {
                 if let Some(resources) = TabRegistry::resources(cx) {
-                    windows::open_manager(resources.accounts.clone(), resources.device.clone(), cx)
-                        .detach();
+                    windows::open_manager(
+                        resources.accounts.clone(),
+                        resources.network.device.clone(),
+                        cx,
+                    )
+                    .detach();
                 }
             });
         });

@@ -1,6 +1,11 @@
-use std::{any::Any, cell::Cell, marker::PhantomData, rc::Rc, time::Duration};
+use std::{
+    any::Any,
+    cell::{Cell, OnceCell},
+    marker::PhantomData,
+    rc::Rc,
+    time::Duration,
+};
 
-use once_cell::unsync::OnceCell;
 use serde::{
     Deserialize, Deserializer,
     de::{DeserializeOwned, IgnoredAny},
@@ -96,21 +101,34 @@ struct ResponseData {
 
 #[derive(Debug, Default)]
 pub(super) struct SessionIdentity {
+    retired: Cell<bool>,
     username: OnceCell<String>,
     user_id: OnceCell<i32>,
 }
 
-fn read_identity<'a, T>(
-    cached: &'a OnceCell<T>,
-    failed: &Cell<bool>,
-    read: impl FnOnce() -> Option<T>,
-) -> Option<&'a T> {
-    if failed.get() {
-        return None;
+impl SessionIdentity {
+    pub(super) fn retire(&self) {
+        self.retired.set(true);
     }
-    cached
-        .get_or_try_init(|| read().ok_or_else(|| failed.set(true)))
-        .ok()
+
+    fn read<'a, T>(
+        &self,
+        cached: &'a OnceCell<T>,
+        failed: &Cell<bool>,
+        read: impl FnOnce() -> Option<T>,
+    ) -> Option<&'a T> {
+        if let Some(value) = cached.get() {
+            return Some(value);
+        }
+        if self.retired.get() || failed.get() {
+            return None;
+        }
+        let Some(value) = read() else {
+            failed.set(true);
+            return None;
+        };
+        Some(cached.get_or_init(|| value))
+    }
 }
 
 impl PartialEq for Response {
@@ -140,12 +158,16 @@ impl Response {
 
     pub(crate) fn username(&self, read: impl FnOnce() -> Option<String>) -> Option<&str> {
         let identity = self.0.identity.get_or_init(Rc::default);
-        read_identity(&identity.username, &self.0.username_failed, read).map(String::as_str)
+        identity
+            .read(&identity.username, &self.0.username_failed, read)
+            .map(String::as_str)
     }
 
     pub(crate) fn user_id(&self, read: impl FnOnce() -> Option<i32>) -> Option<i32> {
         let identity = self.0.identity.get_or_init(Rc::default);
-        read_identity(&identity.user_id, &self.0.user_id_failed, read).copied()
+        identity
+            .read(&identity.user_id, &self.0.user_id_failed, read)
+            .copied()
     }
 
     pub(crate) fn text(&self) -> &str {

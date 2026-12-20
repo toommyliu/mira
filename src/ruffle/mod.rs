@@ -54,7 +54,7 @@ use crate::{
 };
 use backends::{Headless, Navigator, Storage, Ui};
 use context_menu::{ContextMenu, MenuSelection, OpenMenu, PlayerInput};
-use executor::{Executor, Tasks, schedule, spawn};
+use executor::Executor;
 pub(crate) use surface::Surface;
 use view::{Effect, ViewEvent, Viewport};
 
@@ -372,7 +372,7 @@ impl Runtime {
             exit: &self.exit,
             bridge: &Bridge::default(),
             scripts: Calls::new(
-                Arc::new(|task| {
+                crate::worker::LocalTasks::new(|task| {
                     task.run();
                 }),
                 Automation::default(),
@@ -467,6 +467,7 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
     let _timers = runtime.enter();
     let net = network.open(runtime.clone())?;
     let executor = Executor::new(inbox.clone());
+    let shutdown = executor.cancel_on_drop(rx);
     let movie = SwfMovie::from_data(
         include_bytes!("../../assets/loader.swf"),
         "file:///mira/loader.swf".into(),
@@ -550,7 +551,7 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
     let mut calls = PlayerCalls {
         exit,
         bridge: &bridge,
-        scripts: Calls::new(Arc::new(schedule(&inbox)), automation.clone()),
+        scripts: Calls::new(executor.local.clone(), automation.clone()),
     };
     let mut input = PlayerInput::new(bridge.clone());
     let mut stats = stats::Collector::new(stats, preferences.performance_stats);
@@ -598,7 +599,7 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
                         automation.auto_relogin(),
                         statuses.clone(),
                     );
-                    drop(signing_in.replace(spawn(&inbox, async move {
+                    drop(signing_in.replace(executor.local.spawn(async move {
                         bridge.ready().await;
                         attempt.await
                     })));
@@ -758,7 +759,8 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
         wait = player.time_til_next_frame();
     };
     calls.finish(&result);
-    cancel_player_tasks(signing_in, &executor.tasks, rx);
+    drop(signing_in);
+    drop(shutdown);
     result
 }
 
@@ -967,18 +969,6 @@ fn install_background_tasks(
         let _ = loading_outputs.try_send(Output::Loaded);
     });
     (statuses, world)
-}
-
-fn cancel_player_tasks(
-    signing_in: Option<async_task::Task<()>>,
-    tasks: &Tasks,
-    rx: &mpsc::Receiver<Msg>,
-) {
-    drop(signing_in);
-    tasks.borrow_mut().clear();
-    // Cancellation queues a final wake. Drop local futures on the player
-    // thread without polling any other work that was already ready.
-    rx.try_iter().for_each(drop);
 }
 
 fn renderer(
@@ -1190,7 +1180,7 @@ mod tests {
         let calls = PlayerCalls {
             exit: &session.exit,
             bridge: &bridge,
-            scripts: Calls::new(Arc::new(schedule(&session.inbox)), Automation::default()),
+            scripts: Calls::new(executor.local.clone(), Automation::default()),
         };
         let start = || {
             let (send, reply) = mpsc::channel();
@@ -1206,12 +1196,12 @@ mod tests {
             reply
         };
         let healthy = start();
-        cancel_player_tasks(None, &executor.tasks, &rx);
+        executor.cancel(&rx);
         assert_eq!(healthy.try_recv().unwrap(), Ok("cleanup".into()));
 
         let interrupted = start();
         calls.finish(&Err(anyhow::anyhow!("Renderer failed")));
-        cancel_player_tasks(None, &executor.tasks, &rx);
+        executor.cancel(&rx);
         assert_eq!(interrupted.try_recv().unwrap(), Err(BridgeError::Stopped));
     }
 
@@ -1224,7 +1214,8 @@ mod tests {
         let loader = Rc::new(FakeLoader::new(|_, _| Err(BridgeError::Stopped)));
         let settings = auto_relogin::Settings::default();
         let delay = Duration::from_secs(settings.delay_seconds.into());
-        let signing_in = spawn(&session.inbox, {
+        let executor = Executor::new(session.inbox.clone());
+        let signing_in = executor.local.spawn({
             let loader = loader.clone();
             async move {
                 let _ = auto_relogin::recover(
@@ -1249,7 +1240,8 @@ mod tests {
         let wakeup = rx.try_recv().expect("the login delay elapsed");
         session.inbox.post(wakeup);
         session.exit.fail("Renderer failed");
-        cancel_player_tasks(Some(signing_in), &Tasks::default(), &rx);
+        drop(signing_in);
+        executor.cancel(&rx);
         assert_eq!(loader.total_calls(), 0);
         assert_eq!(Logins::gated(&GATE).reserve_slot(), Duration::ZERO);
     }

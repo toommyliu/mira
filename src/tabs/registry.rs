@@ -72,8 +72,6 @@ pub(crate) trait TabPlayer: ScriptHost + EventEmitter<PresenceChanged> {
 pub(crate) struct TabResources {
     pub(crate) data: PathBuf,
     pub(crate) accounts: PathBuf,
-    pub(crate) device: reqwest::header::HeaderValue,
-    pub(crate) io: Arc<AppIoRuntime>,
     pub(crate) network: Arc<PlayerNetwork>,
     pub(crate) armies: Armies,
     pub(crate) roster: Roster,
@@ -158,9 +156,7 @@ impl TabRegistry {
             extras: Rc::new(ExtrasStore::new(settings::extras(cx))),
             data,
             accounts,
-            network: Arc::new(PlayerNetwork::new(io.clone(), device.clone())),
-            device,
-            io,
+            network: Arc::new(PlayerNetwork::new(io, device)),
             armies,
             roster: Roster::default(),
         };

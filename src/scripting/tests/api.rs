@@ -837,7 +837,7 @@ fn script_edits_take_one_call_each_and_only_temporary_changes_end_with_the_run()
     ] {
         let automation = Automation::default();
         let mut calls = scripting::Calls::new(
-            Arc::new(|task| {
+            crate::worker::LocalTasks::new(|task| {
                 task.run();
             }),
             automation.clone(),
