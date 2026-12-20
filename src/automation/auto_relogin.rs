@@ -163,7 +163,7 @@ pub(crate) async fn run(
         report,
         phase: RefCell::default(),
     };
-    let mut needs_recovery = !connections.borrow().connected;
+    let mut needs_recovery = !connections.borrow().connected();
     loop {
         let current = settings.borrow_and_update().clone();
         if !current.enabled {
@@ -203,9 +203,26 @@ pub(crate) async fn run(
                 }
             }
         }
-        reporter.phase(phase);
-        let connection = *connections.borrow();
-        let watching = !needs_recovery && connection.connected;
+        let connection = *connections.borrow_and_update();
+        let watching = !needs_recovery && connection.connected();
+        let joining = !needs_recovery
+            && !connection.online()
+            && matches!(*reporter.phase.borrow(), Some(ReloginPhase::Attempt { .. }));
+        if !joining {
+            reporter.phase(phase);
+        }
+        let connection_changed = async {
+            loop {
+                connections.changed().await.ok()?;
+                let next = *connections.borrow_and_update();
+                if next.generation != connection.generation || (watching && !next.connected()) {
+                    return Some(!next.connected());
+                }
+                if joining && next.online() {
+                    reporter.phase(ReloginPhase::Armed);
+                }
+            }
+        };
         let settings_changed = async {
             if watching {
                 settings.wait_for(|next| !next.enabled).await.map(drop)
@@ -215,11 +232,9 @@ pub(crate) async fn run(
         };
         needs_recovery = tokio::select! {
             biased;
-            next = connections.wait_for(|next| {
-                next.generation != connection.generation || (watching && !next.connected)
-            }) => match next {
-                Ok(next) => !next.connected,
-                Err(_) => return,
+            next = connection_changed => match next {
+                Some(recover) => recover,
+                None => return,
             },
             changed = settings_changed => {
                 if changed.is_err() { return; }
@@ -889,7 +904,7 @@ pub(super) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn turning_it_on_while_disconnected_recovers() {
+    async fn relogin_enabled_while_offline_stays_in_progress_until_the_player_is_identified() {
         LocalSet::new()
             .run_until(async {
                 let running = start(Settings::default());
@@ -897,9 +912,40 @@ pub(super) mod tests {
                 after(1).await;
                 running.world.lose_connection();
                 after(60).await;
+                running.world.game.borrow_mut().nameless = true;
                 running.settings.send(enabled()).unwrap();
                 after(30).await;
                 assert_eq!(running.world.game.borrow().connects, ["Twilly"]);
+                assert!(matches!(
+                    last_phase(&running),
+                    Some(ReloginPhase::Attempt { .. })
+                ));
+                let reads = running.loader.count("flash.getConnMcText");
+                running.world.game.borrow_mut().nameless = false;
+                after(1).await;
+                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+                assert_eq!(running.loader.count("flash.getConnMcText"), reads);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn another_drop_before_identification_starts_a_new_recovery() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(enabled());
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().nameless = true;
+                running.world.lose_connection();
+                after(10).await;
+                assert!(running.world.game.borrow().connected);
+
+                running.world.lose_connection();
+                running.world.game.borrow_mut().nameless = false;
+                after(10).await;
+                assert_eq!(running.world.game.borrow().connects, ["Twilly", "Twilly"]);
+                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
             })
             .await;
     }

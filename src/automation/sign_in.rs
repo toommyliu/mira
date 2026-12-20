@@ -36,8 +36,26 @@ pub(crate) enum SignInStatus {
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Connection {
-    pub(super) connected: bool,
+    stage: ConnectionStage,
     pub(super) generation: u64,
+}
+
+#[derive(Clone, Copy, Default)]
+enum ConnectionStage {
+    #[default]
+    Disconnected,
+    Joining,
+    Online,
+}
+
+impl Connection {
+    pub(super) fn connected(self) -> bool {
+        !matches!(self.stage, ConnectionStage::Disconnected)
+    }
+
+    pub(super) fn online(self) -> bool {
+        matches!(self.stage, ConnectionStage::Online)
+    }
 }
 
 pub(crate) struct Statuses {
@@ -206,10 +224,12 @@ pub(crate) async fn watch(
             _ => bridge::auth::is_logged_in(&loader).unwrap_or(false),
         };
         statuses.connections.send_modify(|connection| {
-            connection.connected = connected;
-            if connected {
+            connection.stage = if connected {
                 connection.generation += 1;
-            }
+                ConnectionStage::Joining
+            } else {
+                ConnectionStage::Disconnected
+            };
         });
         if connected {
             let server = logins.connected(&loader);
@@ -232,6 +252,7 @@ pub(crate) async fn watch(
                 player = online(&loader) => {
                     if let Some(player) = player {
                         statuses.connection(SignInStatus::Online { server, player });
+                        statuses.connections.send_modify(|connection| connection.stage = ConnectionStage::Online);
                     }
                 }
             }
