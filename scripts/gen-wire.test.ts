@@ -277,6 +277,9 @@ test("field types resolve in their declaring module even inside containers", asy
 
 test("chained imports resolve through their roots in either order", () => {
   assert.throws(() => new RustModule("test", "use a::b; use b::a;"), /Cyclic import/);
+  const selfImport = new RustModule("test", "use serde_json::{self, Value};");
+  assert.equal(selfImport.resolve("Value"), "serde_json::Value");
+  assert.equal(selfImport.resolve("serde_json::Map"), "serde_json::Map");
   const alias = "use self::other as domain;";
   const slot = "use domain::enhancements::Slot;";
   for (const uses of [alias + slot, slot + alias]) {
@@ -286,6 +289,25 @@ test("chained imports resolve through their roots in either order", () => {
   const source =
     "use gear::Slot; use crate::domain::enhancements as gear;" + request("Set { slot: Slot }");
   assert.deepEqual(requestTuples(source, "Request"), ['[op: "set", args: { slot: Slot }]']);
+  assert.throws(
+    () => requestTuples(request('Send { #[serde(rename = "toJSON")] hook: String }'), "Request"),
+    /Reserved field/,
+  );
+  assert.throws(
+    () =>
+      new RustModule("test", "#[cfg(any())] impl TryFrom<u8> for Skill {}").implementation(
+        "TryFrom<u8> for Skill",
+      ),
+    /Unsupported attributes/,
+  );
+  assert.throws(
+    () =>
+      new RustModule(
+        "test",
+        "impl TryFrom<u8> for Skill {} impl TryFrom<u8> for Skill {}",
+      ).implementation("TryFrom<u8> for Skill"),
+    /Duplicate impl/,
+  );
 });
 
 test("nested Rust field changes alter the generated contract", async () => {
@@ -534,6 +556,8 @@ test("packet errors identify the invalid field and keep the script call site", a
     [Object.assign([], { toJSON: hook }), /data\.payload\.toJSON.*function/],
     [Object.create({ toJSON: hook }), /data\.payload\.toJSON.*function/],
   ];
+  const rawJson = (JSON as { rawJSON?: (text: string) => unknown }).rawJSON;
+  if (typeof rawJson === "function") cases.push([rawJson("42"), /data\.payload.*raw JSON/]);
   function createInvalidPacket(payload: unknown) {
     return Packets.sendToClient({ cmd: "test", payload });
   }

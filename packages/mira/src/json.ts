@@ -5,6 +5,8 @@ export const parseJson = (text: string): unknown =>
 
 type JsonObject = Record<string, Json>;
 
+const isRawJson = (JSON as { isRawJSON?: (value: unknown) => boolean }).isRawJSON;
+
 function invalid(path: string, reason: string): never {
   throw new TypeError(`Invalid JSON packet at ${path}: ${reason}`);
 }
@@ -27,6 +29,7 @@ export function snapshotJsonObject(input: unknown): JsonObject {
       return value;
     }
     if (typeof value !== "object") return invalid(path, typeof value);
+    if (isRawJson?.(value)) invalid(path, "raw JSON");
     const previous = seen.get(value);
     if (previous === null) return invalid(path, "cycle");
     if (previous !== undefined) return previous;

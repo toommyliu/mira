@@ -402,7 +402,8 @@ class WireTypes {
       } else if (match[4]) fields = this.change(module, match[4]);
       else return `[${op}]`;
       for (const { key } of fields) {
-        if (key === "op" || key === "domain") throw new Error(`Reserved field ${context}.${key}`);
+        if (key === "op" || key === "domain" || key === "toJSON")
+          throw new Error(`Reserved field ${context}.${key}`);
       }
       const optional = fields.every((field) => field.optional);
       return `[${op}, args${optional ? "?" : ""}: ${objectType(fields, context)}]`;

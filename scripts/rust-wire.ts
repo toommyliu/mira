@@ -127,7 +127,7 @@ export class RustModule {
       resolving.add(local);
       const [root, ...rest] = imported.split("::");
       if (!root) throw new Error(`Missing import root in ${path}`);
-      const base = roots.get(root) ?? resolveImport(root);
+      const base = roots.get(root) ?? (root === local ? root : resolveImport(root));
       const resolved = [base, ...rest].filter(Boolean).join("::");
       this.bind(local, resolved);
       resolving.delete(local);
@@ -154,14 +154,21 @@ export class RustModule {
 
   implementation(header: string): string {
     const prefix = tokens(`impl ${header} {`);
+    const matches: string[] = [];
     let depth = 0;
     for (const [i, token] of this.input.entries()) {
       if (token === "{") depth++;
       else if (token === "}") depth--;
-      else if (depth === 0 && token === "impl" && prefix.every((t, j) => this.input[i + j] === t))
-        return joinTokens(this.body(i + prefix.length - 1, "}", header));
+      else if (depth === 0 && token === "impl" && prefix.every((t, j) => this.input[i + j] === t)) {
+        const previous = Math.max(this.input.lastIndexOf(";", i), this.input.lastIndexOf("}", i));
+        const attrs = this.input.slice(previous + 1, i).join("");
+        if (attrs) throw new Error(`Unsupported attributes on impl ${header} in ${this.path}`);
+        matches.push(joinTokens(this.body(i + prefix.length - 1, "}", header)));
+      }
     }
-    throw new Error(`Missing impl ${header} in ${this.path}`);
+    if (matches.length === 0) throw new Error(`Missing impl ${header} in ${this.path}`);
+    if (matches.length > 1) throw new Error(`Duplicate impl ${header} in ${this.path}`);
+    return matches[0]!;
   }
 
   members(
