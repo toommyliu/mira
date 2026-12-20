@@ -35,7 +35,7 @@ impl Settings {
 pub(crate) struct ChangeImpact {
     pub(crate) theme: bool,
     pub(crate) font_smoothing: bool,
-    pub(crate) menus: bool,
+    pub(crate) appearance: bool,
     pub(crate) shortcuts: bool,
     pub(crate) clients: bool,
     pub(crate) settings_window: bool,
@@ -45,7 +45,7 @@ impl ChangeImpact {
     const NONE: Self = Self {
         theme: false,
         font_smoothing: false,
-        menus: false,
+        appearance: false,
         shortcuts: false,
         clients: false,
         settings_window: false,
@@ -55,7 +55,7 @@ impl ChangeImpact {
         ..Self::NONE
     };
     const APPEARANCE: Self = Self {
-        menus: true,
+        appearance: true,
         ..Self::THEME
     };
     const SMOOTHING: Self = Self {
@@ -64,7 +64,6 @@ impl ChangeImpact {
     };
     const SHORTCUTS: Self = Self {
         shortcuts: true,
-        menus: true,
         ..Self::NONE
     };
     const CLIENTS: Self = Self {
@@ -79,13 +78,16 @@ impl ChangeImpact {
     fn any(self) -> bool {
         self.theme
             || self.font_smoothing
-            || self.menus
+            || self.appearance
             || self.shortcuts
             || self.clients
             || self.settings_window
     }
 
     fn apply(self, cx: &mut App) {
+        if self.appearance {
+            cx.set_window_appearance(get(cx).appearance.window_override());
+        }
         #[cfg(not(test))]
         if self.font_smoothing {
             mira_platform::set_font_smoothing(get(cx).font_smoothing);
@@ -171,7 +173,7 @@ pub(crate) fn load(path: PathBuf, on_change: fn(ChangeImpact, &mut App), cx: &mu
     cx.set_global(PreferencesStore::open(path, on_change));
     ChangeImpact {
         font_smoothing: true,
-        ..ChangeImpact::THEME
+        ..ChangeImpact::APPEARANCE
     }
     .apply(cx);
 }
@@ -318,10 +320,10 @@ pub(crate) fn set_color(variant: Variant, token: ColorToken, color: Option<Hsla>
 
 impl Settings {
     fn reset_appearance_fields(&mut self, active: Variant) -> ChangeImpact {
-        let menus = replace(&mut self.appearance, Appearance::default());
+        let appearance = replace(&mut self.appearance, Appearance::default());
         let active_colors = replace(self.colors.of_mut(active), Default::default());
         let other_colors = replace(self.colors.of_mut(active.other()), Default::default());
-        let theme = menus
+        let theme = appearance
             | replace(&mut self.pointer_cursors, false)
             | replace(&mut self.font, None)
             | replace(&mut self.mono_font, None)
@@ -332,7 +334,7 @@ impl Settings {
         ChangeImpact {
             theme,
             font_smoothing,
-            menus,
+            appearance,
             settings_window: other_colors && !theme && !font_smoothing,
             ..ChangeImpact::NONE
         }
