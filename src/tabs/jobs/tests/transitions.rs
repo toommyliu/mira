@@ -618,7 +618,7 @@ fn editing_the_list_leaves_the_entry_that_runs_alone() {
     let mut tab = Scene::online("main");
     tab.queue(&["a.ts", "b.ts", "c.ts", "d.ts"]);
     tab.end(Outcome::Completed);
-    let ids: Vec<EntryId> = tab.jobs.entries().iter().map(|entry| entry.id).collect();
+    let ids: Vec<QueuedJobId> = tab.jobs.entries().iter().map(|entry| entry.id).collect();
 
     tab.edit(|queue| queue.move_entry(ids[3], ids[2]));
     tab.edit(|queue| queue.move_entry(ids[1], ids[3]));

@@ -82,7 +82,7 @@ impl CoreBotOptions {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum CoreBotOptionKind {
+pub(crate) enum CoreBotFieldKind {
     Switch(bool),
     Number(i32),
     Text(&'static str),
@@ -93,7 +93,7 @@ pub(crate) struct CoreBotField {
     pub(crate) key: &'static str,
     pub(crate) label: &'static str,
     pub(crate) description: Option<&'static str>,
-    pub(crate) kind: CoreBotOptionKind,
+    pub(crate) kind: CoreBotFieldKind,
 }
 
 const fn switch(
@@ -106,7 +106,7 @@ const fn switch(
         key,
         label,
         description,
-        kind: CoreBotOptionKind::Switch(default),
+        kind: CoreBotFieldKind::Switch(default),
     }
 }
 
@@ -120,7 +120,7 @@ const fn number(
         key,
         label,
         description,
-        kind: CoreBotOptionKind::Number(default),
+        kind: CoreBotFieldKind::Number(default),
     }
 }
 
@@ -150,7 +150,7 @@ pub(crate) const GENERAL: &[CoreBotField] = &[
         key: "StopLocationSelect",
         label: "Map after stopping",
         description: Some("Home or house goes to your house."),
-        kind: CoreBotOptionKind::Text("whitemap"),
+        kind: CoreBotFieldKind::Text("whitemap"),
     },
     switch(
         "BankMiscAC",

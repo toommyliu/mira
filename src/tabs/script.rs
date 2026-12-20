@@ -17,7 +17,7 @@ use crate::{
         inspector::{self, InputRead, StartBlocker, ready_to_run},
         jobs::{Effect, JobEvent, JobRequest, Jobs, Queue, RetreatId, RunEvent, ScriptStatus, Tab},
         presence::TabSummaryChanged,
-        queue::{EntryId, QueuedJob},
+        queue::{QueuedJob, QueuedJobId},
         registry::TabRegistry,
         script_catalog,
         script_log::ScriptLog,
@@ -122,7 +122,7 @@ impl Script {
         self.jobs.entries()
     }
 
-    pub(crate) fn entry_ids(&self) -> impl Iterator<Item = EntryId> {
+    pub(crate) fn entry_ids(&self) -> impl Iterator<Item = QueuedJobId> {
         self.jobs.ids()
     }
 
@@ -350,7 +350,7 @@ pub(crate) trait ScriptHost:
         self.changed(cx);
     }
 
-    fn check_start(&mut self, id: EntryId, entry: PathBuf, cx: &mut Context<Self>) {
+    fn check_start(&mut self, id: QueuedJobId, entry: PathBuf, cx: &mut Context<Self>) {
         self.read_inputs(
             entry,
             SkuaDiscovery::Explicit,
@@ -637,7 +637,7 @@ pub(crate) trait ScriptHost:
         );
     }
 
-    fn withdraw_script(&mut self, id: EntryId, cx: &mut Context<Self>) -> bool {
+    fn withdraw_script(&mut self, id: QueuedJobId, cx: &mut Context<Self>) -> bool {
         if !self.ensure_player(cx) {
             return false;
         }

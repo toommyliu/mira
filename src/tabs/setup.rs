@@ -22,7 +22,7 @@ use crate::{
         jobs::{JobRequest, ScriptStatus},
         launches::Attention,
         presence::{Home, Presence},
-        queue::EntryId,
+        queue::QueuedJobId,
         registry::TabRegistry,
         requests::{CancelTarget, JobClaim, MemberProgress, ProgressHandle},
     },
@@ -181,7 +181,7 @@ impl SavedSetup<'_> {
 pub(crate) struct SetupWindows {
     pub(crate) presences: fn(&Setup, &App) -> HashMap<AccountId, Presence>,
     pub(crate) reveal: fn(&Home, &mut App),
-    pub(crate) withdraw: fn(&AccountId, EntryId, bool, &mut App),
+    pub(crate) withdraw: fn(&AccountId, QueuedJobId, bool, &mut App),
     pub(crate) dispatch: fn(Dispatch, &mut App) -> Task<DispatchOutcome>,
 }
 
@@ -328,7 +328,7 @@ impl SetupRun {
         member: AccountId,
         assignment: Assignment,
         values: Arc<Values>,
-    ) -> (Rc<JobClaim>, Option<EntryId>) {
+    ) -> (Rc<JobClaim>, Option<QueuedJobId>) {
         let (handle, claim) = ProgressHandle::with_preset(assignment.preset);
         let previous = self.members.insert(
             member,
@@ -347,7 +347,7 @@ impl SetupRun {
             .retain(|assignment, _| used.contains(assignment));
     }
 
-    fn queued(&self, account: &AccountId) -> Option<EntryId> {
+    fn queued(&self, account: &AccountId) -> Option<QueuedJobId> {
         self.members.get(account)?.handle.queued()
     }
 
@@ -356,13 +356,13 @@ impl SetupRun {
         account: &AccountId,
         script: &Path,
         values: &Arc<Values>,
-    ) -> Option<EntryId> {
+    ) -> Option<QueuedJobId> {
         let old = self.members.get(account)?;
         let entry = old.handle.queued()?;
         (old.assignment.script == script && &old.values == values).then_some(entry)
     }
 
-    pub(crate) fn into_queued(self) -> Vec<(AccountId, EntryId)> {
+    pub(crate) fn into_queued(self) -> Vec<(AccountId, QueuedJobId)> {
         self.members
             .into_iter()
             .filter_map(|(account, member)| Some((account, member.handle.queued()?)))
@@ -582,7 +582,11 @@ impl SetupCoordinator {
         self.started.remove(&setup)
     }
 
-    pub(crate) fn remove_member(&mut self, setup: SetupId, member: &AccountId) -> Option<EntryId> {
+    pub(crate) fn remove_member(
+        &mut self,
+        setup: SetupId,
+        member: &AccountId,
+    ) -> Option<QueuedJobId> {
         let run = self.started.get_mut(&setup)?;
         let handle = run.members.remove(member)?.handle;
         run.retain_inputs();
@@ -1179,7 +1183,7 @@ mod tests {
         let mut coordinator = SetupCoordinator::default();
         let (run, _) = coordinator.begin(setup.id(), &assignment.script, true, Instant::now());
         let (claim, _) = run.request(id("main"), assignment.clone(), one.clone());
-        let entry = EntryId::next();
+        let entry = QueuedJobId::next();
         claim.update(MemberProgress::Waiting(entry));
 
         assert_eq!(

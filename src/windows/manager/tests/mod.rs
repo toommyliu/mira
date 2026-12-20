@@ -80,7 +80,7 @@ fn script(name: &str) -> PathBuf {
 fn start_run(manager: &Manager, setup: &str, at: Instant, cx: &mut gpui::App) {
     let id = manager.id_of(setup);
     let script = manager.setup_by(id).unwrap().script.clone().unwrap();
-    use crate::tabs::{queue::EntryId, requests::MemberProgress};
+    use crate::tabs::{queue::QueuedJobId, requests::MemberProgress};
     let fake = cx.global::<Fake>();
     let states: Vec<_> = manager
         .setup_by(id)
@@ -98,9 +98,9 @@ fn start_run(manager: &Manager, setup: &str, at: Instant, cx: &mut gpui::App) {
             } else {
                 let presence = fake.presences.get(&account)?;
                 if presence.running() == Some(&script) {
-                    MemberProgress::Running(EntryId::next())
+                    MemberProgress::Running(QueuedJobId::next())
                 } else if presence.queued() == Some(&script) {
-                    MemberProgress::Waiting(EntryId::next())
+                    MemberProgress::Waiting(QueuedJobId::next())
                 } else {
                     return None;
                 }

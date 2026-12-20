@@ -83,9 +83,9 @@ struct World {
     ran: Option<PathBuf>,
     unlaunched: bool,
     ending: Option<Outcome>,
-    launched: HashSet<EntryId>,
-    bound: HashMap<EntryId, AccountId>,
-    checks: Vec<EntryId>,
+    launched: HashSet<QueuedJobId>,
+    bound: HashMap<QueuedJobId, AccountId>,
+    checks: Vec<QueuedJobId>,
     retreats: Vec<RetreatId>,
     walks: Vec<Walk>,
     started: Option<PathBuf>,
@@ -93,19 +93,19 @@ struct World {
     asked: Option<PathBuf>,
     relogging: bool,
     did: u64,
-    accepted: HashSet<EntryId>,
-    began: HashSet<EntryId>,
-    ended: HashMap<EntryId, u32>,
-    removed: HashSet<EntryId>,
+    accepted: HashSet<QueuedJobId>,
+    began: HashSet<QueuedJobId>,
+    ended: HashMap<QueuedJobId, u32>,
+    removed: HashSet<QueuedJobId>,
     showed: Option<(PathBuf, Option<LastRun>)>,
     supplied: u64,
-    inputs: HashMap<EntryId, Supplied>,
+    inputs: HashMap<QueuedJobId, Supplied>,
     offered: Option<Supplied>,
     replacing: Option<(PathBuf, bool)>,
-    waiting: Vec<EntryId>,
+    waiting: Vec<QueuedJobId>,
     halted: bool,
     list_halted: Option<&'static str>,
-    asked_for: HashMap<EntryId, Option<AccountId>>,
+    asked_for: HashMap<QueuedJobId, Option<AccountId>>,
     reached: BTreeMap<&'static str, u64>,
     trail: Option<Vec<String>>,
     fault: Option<String>,
@@ -215,7 +215,7 @@ impl World {
         effects
     }
 
-    fn add(&mut self, what: &str, add: impl FnOnce(&mut Queue, Values) -> EntryId) {
+    fn add(&mut self, what: &str, add: impl FnOnce(&mut Queue, Values) -> QueuedJobId) {
         let (values, mut added) = (self.values(), None);
         let effects = self.edited(what, |queue| added = Some(add(queue, values.clone())));
         self.accepted.extend(added);
@@ -427,7 +427,7 @@ impl World {
         self.send(JobEvent::Launched(Ok(self.runs)));
     }
 
-    fn started_job(&self) -> Option<EntryId> {
+    fn started_job(&self) -> Option<QueuedJobId> {
         match &self.jobs.current {
             Some(
                 JobState::Starting { job, .. }
@@ -492,7 +492,7 @@ impl World {
         }
     }
 
-    fn listed(&self, script: &Path, values: Option<&Arc<Values>>) -> Vec<EntryId> {
+    fn listed(&self, script: &Path, values: Option<&Arc<Values>>) -> Vec<QueuedJobId> {
         let waiting = self.jobs.queue.waiting.iter();
         let listed = waiting.filter(|job| job.script == script && job.values() == values);
         listed.map(|job| job.id).collect()
@@ -572,7 +572,7 @@ impl World {
             carried.enqueue_request(self.request(replace));
         }
         let arriving = carried.waiting.clone();
-        let before: Vec<Vec<EntryId>> = arriving
+        let before: Vec<Vec<QueuedJobId>> = arriving
             .iter()
             .map(|job| self.listed(&job.script, job.values()))
             .collect();
@@ -606,7 +606,7 @@ impl World {
             } else if let Some(claimed) = before.first() {
                 self.asked_for.insert(*claimed, self.expected.clone());
             }
-            let replaced = |id: &EntryId| !after.iter().any(|listed| listed.id == *id);
+            let replaced = |id: &QueuedJobId| !after.iter().any(|listed| listed.id == *id);
             self.removed.extend(before.into_iter().filter(replaced));
         }
         self.carry_out(effects, false);
@@ -649,7 +649,7 @@ impl World {
         (self.halted, self.list_halted) = (false, None);
     }
 
-    fn answer_check(&mut self, id: EntryId) {
+    fn answer_check(&mut self, id: QueuedJobId) {
         let inputs = self
             .dice
             .chance(2, 3)
@@ -878,7 +878,7 @@ impl World {
     }
 
     fn tidy(&mut self) {
-        let waiting: Vec<EntryId> = self.jobs.queue.waiting.iter().map(|job| job.id).collect();
+        let waiting: Vec<QueuedJobId> = self.jobs.queue.waiting.iter().map(|job| job.id).collect();
         match (self.dice.roll(6), self.dice.pick(&waiting)) {
             (0, Some(id)) => {
                 self.removed.insert(id);
@@ -904,7 +904,7 @@ impl World {
         }
     }
 
-    fn unended(&self) -> Vec<EntryId> {
+    fn unended(&self) -> Vec<QueuedJobId> {
         let current = match &self.jobs.current {
             Some(JobState::Held { job, .. }) => Some(job.id),
             _ => self.started_job(),
@@ -1045,9 +1045,9 @@ impl World {
             }
         }
 
-        let waiting: Vec<EntryId> = self.jobs.queue.waiting.iter().map(|job| job.id).collect();
+        let waiting: Vec<QueuedJobId> = self.jobs.queue.waiting.iter().map(|job| job.id).collect();
         let before = std::mem::replace(&mut self.waiting, waiting);
-        let taken = |id: &EntryId| !self.waiting.contains(id) && !self.removed.contains(id);
+        let taken = |id: &QueuedJobId| !self.waiting.contains(id) && !self.removed.contains(id);
         if let Some(why) = self.list_halted
             && before.iter().any(taken)
         {

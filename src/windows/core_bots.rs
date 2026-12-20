@@ -22,9 +22,7 @@ use super::{PlayerView, form::note};
 use crate::{
     accounts::{
         AccountId,
-        core_bots::{
-            self, ClassModes, CoreBotField, CoreBotOptionKind, CoreBotOptions, Gear, Role,
-        },
+        core_bots::{self, ClassModes, CoreBotField, CoreBotFieldKind, CoreBotOptions, Gear, Role},
     },
     domain::{grabber::Job, inventory::Item},
     ruffle::Command,
@@ -105,8 +103,8 @@ impl CoreBotsPage {
         for (_, fields) in core_bots::SECTIONS {
             for field in fields {
                 let input = match field.kind {
-                    CoreBotOptionKind::Switch(_) => continue,
-                    CoreBotOptionKind::Number(default) => cx.new(|cx| {
+                    CoreBotFieldKind::Switch(_) => continue,
+                    CoreBotFieldKind::Number(default) => cx.new(|cx| {
                         Input::new(field.label, cx)
                             .placeholder(default.to_string())
                             .numeric(Numeric {
@@ -115,7 +113,7 @@ impl CoreBotsPage {
                                 step: 1,
                             })
                     }),
-                    CoreBotOptionKind::Text(default) => {
+                    CoreBotFieldKind::Text(default) => {
                         cx.new(|cx| Input::new(field.label, cx).placeholder(default))
                     }
                 };
@@ -125,7 +123,7 @@ impl CoreBotsPage {
                     move |this, input, event, window, cx| {
                         let text = input.read(cx).text().trim().to_owned();
                         let valid = match field.kind {
-                            CoreBotOptionKind::Number(_) => {
+                            CoreBotFieldKind::Number(_) => {
                                 text.is_empty() || text.parse::<i32>().is_ok()
                             }
                             _ => true,
@@ -307,7 +305,7 @@ impl CoreBotsPage {
             _ => true,
         };
         match field.kind {
-            CoreBotOptionKind::Switch(default) => {
+            CoreBotFieldKind::Switch(default) => {
                 let this = cx.weak_entity();
                 Switch::new(
                     field.key,
@@ -322,12 +320,12 @@ impl CoreBotsPage {
                 })
                 .into_any_element()
             }
-            CoreBotOptionKind::Number(_) => {
+            CoreBotFieldKind::Number(_) => {
                 let input = self.input(field);
                 input.update(cx, |input, cx| input.set_disabled(!enabled, cx));
                 div().w(NARROW).child(input).into_any_element()
             }
-            CoreBotOptionKind::Text(_) => div().w(WIDE).child(self.input(field)).into_any_element(),
+            CoreBotFieldKind::Text(_) => div().w(WIDE).child(self.input(field)).into_any_element(),
         }
     }
 

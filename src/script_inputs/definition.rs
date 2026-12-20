@@ -61,7 +61,7 @@ pub(crate) enum InputKind {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum DefinitionProblem {
+pub(crate) enum InputProblem {
     Missing { label: String },
     Invalid { label: String, reason: String },
 }
@@ -77,7 +77,7 @@ impl Definition {
         &self.0
     }
 
-    pub(crate) fn resolve(&self, supplied: &Values) -> Result<Values, Vec<DefinitionProblem>> {
+    pub(crate) fn resolve(&self, supplied: &Values) -> Result<Values, Vec<InputProblem>> {
         let mut values = Values::new();
         let mut problems = Vec::new();
         for field in &self.0 {
@@ -97,18 +97,16 @@ impl Definition {
 }
 
 impl InputField {
-    fn resolve(&self, supplied: Option<&Json>) -> Result<Json, DefinitionProblem> {
+    fn resolve(&self, supplied: Option<&Json>) -> Result<Json, InputProblem> {
         match supplied {
-            Some(value) => self
-                .check(value)
-                .map_err(|reason| DefinitionProblem::Invalid {
-                    label: self.label.clone(),
-                    reason: format!("{reason} (got {value})"),
-                }),
+            Some(value) => self.check(value).map_err(|reason| InputProblem::Invalid {
+                label: self.label.clone(),
+                reason: format!("{reason} (got {value})"),
+            }),
             None => self
                 .initial()
                 .filter(|value| self.check(value).is_ok())
-                .ok_or_else(|| DefinitionProblem::Missing {
+                .ok_or_else(|| InputProblem::Missing {
                     label: self.label.clone(),
                 }),
         }
@@ -240,19 +238,19 @@ pub(crate) fn number(value: f64) -> Json {
     }
 }
 
-pub(crate) fn describe(script: &str, problems: &[DefinitionProblem]) -> String {
+pub(crate) fn describe(script: &str, problems: &[InputProblem]) -> String {
     let missing: Vec<&str> = problems
         .iter()
         .filter_map(|problem| match problem {
-            DefinitionProblem::Missing { label } => Some(label.as_str()),
-            DefinitionProblem::Invalid { .. } => None,
+            InputProblem::Missing { label } => Some(label.as_str()),
+            InputProblem::Invalid { .. } => None,
         })
         .collect();
     let mut invalid: Vec<String> = problems
         .iter()
         .filter_map(|problem| match problem {
-            DefinitionProblem::Invalid { label, reason } => Some(format!("{label} {reason}")),
-            DefinitionProblem::Missing { .. } => None,
+            InputProblem::Invalid { label, reason } => Some(format!("{label} {reason}")),
+            InputProblem::Missing { .. } => None,
         })
         .collect();
     if invalid.is_empty() {
@@ -1388,26 +1386,26 @@ mod tests {
                 json!({ "kills": 0, "day": "C", "buy": ["A", "A"], "targets": ["a", "a"] })
             )),
             Err(vec![
-                DefinitionProblem::Invalid {
+                InputProblem::Invalid {
                     label: "Kills".into(),
                     reason: "must be at least 1 (got 0)".into()
                 },
-                DefinitionProblem::Missing {
+                InputProblem::Missing {
                     label: "Rate".into()
                 },
-                DefinitionProblem::Invalid {
+                InputProblem::Invalid {
                     label: "Day".into(),
                     reason: "isn't one of the options (got \"C\")".into()
                 },
-                DefinitionProblem::Invalid {
+                InputProblem::Invalid {
                     label: "Buy".into(),
                     reason: "lists an option twice (got [\"A\",\"A\"])".into()
                 },
-                DefinitionProblem::Invalid {
+                InputProblem::Invalid {
                     label: "Targets".into(),
                     reason: "lists \"a\" twice (got [\"a\",\"a\"])".into()
                 },
-                DefinitionProblem::Missing {
+                InputProblem::Missing {
                     label: "Maps".into()
                 },
             ])

@@ -29,6 +29,7 @@ fn readable<'de, D: Deserializer<'de>>(saved: D) -> Result<Option<ScheduleOutcom
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(
     tag = "kind",
+    expecting = "internally tagged enum Trigger",
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]

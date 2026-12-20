@@ -7,7 +7,7 @@ use std::{
 };
 
 use super::{
-    queue::{EntryId, QueueState, QueuedJob},
+    queue::{QueueState, QueuedJob, QueuedJobId},
     requests::{JobClaim, MemberProgress},
 };
 use crate::{
@@ -19,7 +19,7 @@ use crate::{
 
 #[derive(Debug, Clone, PartialEq)]
 struct Job {
-    id: EntryId,
+    id: QueuedJobId,
     script: PathBuf,
     inputs: JobInputs,
     origin: Origin,
@@ -54,7 +54,7 @@ impl From<Supplied> for JobInputs {
 impl Job {
     fn new(script: PathBuf, inputs: JobInputs) -> Self {
         Self {
-            id: EntryId::next(),
+            id: QueuedJobId::next(),
             script,
             inputs,
             origin: Origin::Tab,
@@ -191,7 +191,7 @@ impl Queue {
         self.play();
     }
 
-    pub(super) fn withdraw(&mut self, id: EntryId) -> bool {
+    pub(super) fn withdraw(&mut self, id: QueuedJobId) -> bool {
         let before = self.waiting.len();
         self.waiting
             .retain_mut(|job| job.id != id || !job.unclaimed());
@@ -224,11 +224,11 @@ impl Queue {
         }
     }
 
-    pub(crate) fn add(&mut self, script: PathBuf, values: Values) -> EntryId {
+    pub(crate) fn add(&mut self, script: PathBuf, values: Values) -> QueuedJobId {
         self.insert(self.waiting.len(), Job::added(script, Arc::new(values)))
     }
 
-    fn insert(&mut self, at: usize, job: Job) -> EntryId {
+    fn insert(&mut self, at: usize, job: Job) -> QueuedJobId {
         let id = job.id;
         job.publish(MemberProgress::Waiting(id));
         self.waiting.insert(at, job);
@@ -251,7 +251,7 @@ impl Queue {
         }
     }
 
-    pub(crate) fn set_values(&mut self, id: EntryId, values: Option<Values>) {
+    pub(crate) fn set_values(&mut self, id: QueuedJobId, values: Option<Values>) {
         if let Some(job) = self.waiting.iter_mut().find(|job| job.id == id)
             && !job.claims.iter().any(|c| c.wanted())
         {
@@ -259,7 +259,7 @@ impl Queue {
         }
     }
 
-    pub(crate) fn move_entry(&mut self, id: EntryId, to: EntryId) {
+    pub(crate) fn move_entry(&mut self, id: QueuedJobId, to: QueuedJobId) {
         let place = |id| self.waiting.iter().position(|job| job.id == id);
         if let (Some(from), Some(to)) = (place(id), place(to)) {
             let job = self.waiting.remove(from);
@@ -267,7 +267,7 @@ impl Queue {
         }
     }
 
-    pub(crate) fn remove(&mut self, id: EntryId) {
+    pub(crate) fn remove(&mut self, id: QueuedJobId) {
         self.waiting.retain(|job| job.id != id);
         self.ended.retain(|entry| entry.id != id);
     }
@@ -458,7 +458,7 @@ pub(crate) enum JobEvent<R> {
     },
     Run(Launch),
     Checked {
-        id: EntryId,
+        id: QueuedJobId,
         inputs: Option<Supplied>,
     },
     Unasked(PathBuf),
@@ -498,7 +498,7 @@ pub(crate) enum RunEvent {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Effect {
     Check {
-        id: EntryId,
+        id: QueuedJobId,
         script: PathBuf,
     },
     Unask,
@@ -510,7 +510,7 @@ pub(crate) enum Effect {
     Relog,
     Log(PathBuf, RunEvent),
     Ended {
-        id: EntryId,
+        id: QueuedJobId,
         script: PathBuf,
         outcome: Outcome,
     },
@@ -865,7 +865,7 @@ impl<R> Jobs<R> {
         effects
     }
 
-    pub(crate) fn withdraw(&mut self, id: EntryId, tab: &Tab) -> Vec<Effect> {
+    pub(crate) fn withdraw(&mut self, id: QueuedJobId, tab: &Tab) -> Vec<Effect> {
         if let Some((job, _)) = self.current.as_mut().and_then(JobState::active_job)
             && job.id == id
         {
@@ -1098,7 +1098,7 @@ impl<R> Jobs<R> {
                     job.origin = Origin::Tab;
                 }
                 let job = Job {
-                    id: EntryId::next(),
+                    id: QueuedJobId::next(),
                     ..job
                 };
                 self.start(job, who, None, tab, effects);
@@ -1196,7 +1196,7 @@ impl<R> Jobs<R> {
 
     fn checked(
         &mut self,
-        id: EntryId,
+        id: QueuedJobId,
         inputs: Option<Supplied>,
         tab: &Tab,
         effects: &mut Vec<Effect>,
@@ -1717,7 +1717,7 @@ impl<R> Jobs<R> {
         }
     }
 
-    pub(crate) fn asking(&self, id: EntryId) -> bool {
+    pub(crate) fn asking(&self, id: QueuedJobId) -> bool {
         matches!(
             &self.current,
             Some(JobState::Starting { job, step: StartStep::Asking { .. }, .. }) if job.id == id
@@ -1739,7 +1739,7 @@ impl<R> Jobs<R> {
         ended.chain(underway).chain(waiting).collect()
     }
 
-    pub(crate) fn ids(&self) -> impl Iterator<Item = EntryId> {
+    pub(crate) fn ids(&self) -> impl Iterator<Item = QueuedJobId> {
         let ended = self.queue.ended.iter().map(|entry| entry.id);
         let running = self.listed().map(|job| job.id);
         let waiting = self.queue.waiting.iter().map(|job| job.id);

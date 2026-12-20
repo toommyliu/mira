@@ -1,5 +1,5 @@
 use super::*;
-use crate::tabs::{jobs::RunEvent, queue, script_log::ScriptLog};
+use crate::tabs::{jobs::RunEvent, script_log::ScriptLog};
 
 struct SkuaInputs(Entity<ScriptsWindow>, PathBuf);
 
@@ -1193,22 +1193,22 @@ fn snapshot_queue() {
         ),
     ];
     let states = [
-        queue::QueueState::Ended {
+        QueueState::Ended {
             outcome: Outcome::Completed,
             took: Duration::from_secs(150),
         },
-        queue::QueueState::Underway(ScriptPhase::Running),
-        queue::QueueState::Waiting,
-        queue::QueueState::Waiting,
+        QueueState::Underway(ScriptPhase::Running),
+        QueueState::Waiting,
+        QueueState::Waiting,
     ];
     let mut entries = Vec::new();
     for ((file, contents), state) in scripts.into_iter().zip(states) {
         let path = temp.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, contents).unwrap();
-        entries.push(queue::QueuedJob {
+        entries.push(QueuedJob {
             frozen: false,
-            id: EntryId::next(),
+            id: QueuedJobId::next(),
             script: path,
             values: Some(Values::new()),
             state,
@@ -1277,7 +1277,7 @@ fn snapshot_queue() {
             );
         }
         if held {
-            entries[1].state = queue::QueueState::Underway(ScriptPhase::Held);
+            entries[1].state = QueueState::Underway(ScriptPhase::Held);
         }
         if name.ends_with("-defaults") {
             entries[selected].values = Some(Values::new());

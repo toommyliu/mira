@@ -7,7 +7,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use super::{jobs::Queue, queue::EntryId};
+use super::{jobs::Queue, queue::QueuedJobId};
 use crate::{accounts::AccountId, ids::TabId};
 
 const GAP: Duration = Duration::from_secs(1);
@@ -93,7 +93,12 @@ impl Launches {
         launch
     }
 
-    pub(crate) fn withdraw(&mut self, account: &AccountId, id: EntryId, needs_login: bool) -> bool {
+    pub(crate) fn withdraw(
+        &mut self,
+        account: &AccountId,
+        id: QueuedJobId,
+        needs_login: bool,
+    ) -> bool {
         let Some(launch) = self.waiting_mut(account) else {
             return false;
         };

@@ -67,7 +67,7 @@ use crate::{
         inspector::{self, InputRead},
         jobs::{Queue, ScriptPhase},
         presence::{PresenceChanged, TabSummaryChanged},
-        queue::{self, EntryId},
+        queue::{QueueState, QueuedJob, QueuedJobId},
         script::ScriptHost,
         script_catalog::{self, ScriptCatalog},
         script_log::duration,
@@ -458,7 +458,7 @@ pub(super) struct ScriptsWindow {
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum FormKey {
     Script(PathBuf),
-    Entry(EntryId),
+    Entry(QueuedJobId),
 }
 
 struct Form {
@@ -520,13 +520,13 @@ fn remember_neighbor<'a>(
 
 #[derive(Default)]
 struct QueueNavigation {
-    selected: Option<(EntryId, usize)>,
+    selected: Option<(QueuedJobId, usize)>,
     list: ScrollHandle,
     detail: ScrollHandle,
 }
 
 impl QueueNavigation {
-    fn index(&self, queue: &[queue::QueuedJob]) -> Option<usize> {
+    fn index(&self, queue: &[QueuedJob]) -> Option<usize> {
         if queue.is_empty() {
             return None;
         }
@@ -542,7 +542,7 @@ impl QueueNavigation {
         }))
     }
 
-    fn pick(&mut self, index: Option<usize>, queue: &[queue::QueuedJob]) {
+    fn pick(&mut self, index: Option<usize>, queue: &[QueuedJob]) {
         let selection = index.and_then(|index| Some((queue.get(index)?.id, index)));
         if self.selected.map(|(id, _)| id) != selection.map(|(id, _)| id) {
             self.detail = ScrollHandle::new();
@@ -550,7 +550,7 @@ impl QueueNavigation {
         self.selected = selection;
     }
 
-    fn after_removal(&mut self, previous: &[EntryId], selected: usize, queue: &[queue::QueuedJob]) {
+    fn after_removal(&mut self, previous: &[QueuedJobId], selected: usize, queue: &[QueuedJob]) {
         let index = queue
             .iter()
             .position(|entry| entry.id == previous[selected])
@@ -572,12 +572,12 @@ impl QueueNavigation {
 enum Load<'a> {
     Shown(&'a Path),
     Ahead(&'a Path),
-    Queued(&'a queue::QueuedJob),
+    Queued(&'a QueuedJob),
 }
 
 struct Inspection {
     script: PathBuf,
-    entry: Option<EntryId>,
+    entry: Option<QueuedJobId>,
     _cancel: tokio::sync::oneshot::Sender<()>,
     recheck: Rc<Cell<bool>>,
     _task: Task<()>,
@@ -1116,7 +1116,7 @@ impl ScriptsWindow {
         cx.notify();
     }
 
-    fn skua_selected(&self, queue: &[queue::QueuedJob], cx: &App) -> bool {
+    fn skua_selected(&self, queue: &[QueuedJob], cx: &App) -> bool {
         let script = match self.shown_page(cx) {
             Page::Library(_) => self.target(cx).map(|entry| entry.path),
             Page::Queue => self.shown.as_ref().and_then(|shown| {
@@ -2119,7 +2119,7 @@ impl ScriptsWindow {
         source: FormSource,
         read: InputRead,
         unread: Option<SharedString>,
-        queued: Option<&queue::QueuedJob>,
+        queued: Option<&QueuedJob>,
         cx: &mut Context<Self>,
     ) {
         if let FormKey::Script(path) = &key
@@ -2226,7 +2226,7 @@ impl ScriptsWindow {
         }
     }
 
-    fn queue(&self, cx: &App) -> Vec<queue::QueuedJob> {
+    fn queue(&self, cx: &App) -> Vec<QueuedJob> {
         self.view()
             .map_or_else(Vec::new, |view| view.read(cx).script.entries())
     }
@@ -2285,7 +2285,7 @@ impl ScriptsWindow {
         self.edit_queue(cx, Queue::play);
     }
 
-    fn use_defaults(&mut self, id: EntryId, cx: &mut Context<Self>) {
+    fn use_defaults(&mut self, id: QueuedJobId, cx: &mut Context<Self>) {
         let key = FormKey::Entry(id);
         let Some(values) = self
             .inputs_form(&key)
@@ -2543,7 +2543,7 @@ impl ScriptsWindow {
     fn queued_detail(
         &mut self,
         theme: &Theme,
-        queue: &[queue::QueuedJob],
+        queue: &[QueuedJob],
         selected: Option<usize>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -2551,7 +2551,7 @@ impl ScriptsWindow {
         let layout = theme.layout;
         let queued = queue.get(selected?)?;
         let failed = match &queued.state {
-            queue::QueueState::Ended { outcome, .. } => failure(outcome),
+            QueueState::Ended { outcome, .. } => failure(outcome),
             _ => None,
         };
         let key = FormKey::Entry(queued.id);
@@ -2654,7 +2654,7 @@ impl ScriptsWindow {
     fn queue_list(
         &self,
         theme: &Theme,
-        queue: &[queue::QueuedJob],
+        queue: &[QueuedJob],
         navigation: &QueueNavigation,
         width: Pixels,
         window: &Window,
@@ -2670,7 +2670,7 @@ impl ScriptsWindow {
                 let name = self.about(&queued.script, &key, cx).name;
                 let form = self.inputs_form(&key).map(|form| form.read(cx));
                 let meta: Option<(SharedString, Hsla)> = match &queued.state {
-                    queue::QueueState::Waiting => match form {
+                    QueueState::Waiting => match form {
                         Some(form)
                             if matches!(form.state, FormState::Broken { .. })
                                 && packages::is_skua_script(&queued.script) =>
@@ -2688,10 +2688,10 @@ impl ScriptsWindow {
                         _ => None,
                     }
                     .map(|meta| (meta, theme.muted_foreground)),
-                    queue::QueueState::Underway(_) => {
+                    QueueState::Underway(_) => {
                         progress(&queued.state).map(|progress| (progress, theme.foreground))
                     }
-                    queue::QueueState::Ended { .. } => {
+                    QueueState::Ended { .. } => {
                         progress(&queued.state).map(|progress| (progress, theme.muted_foreground))
                     }
                 };
@@ -3002,7 +3002,7 @@ impl Render for ScriptsWindow {
         let open_file = self.chosen_file(cx).is_some();
         let queue = self.queue(cx);
         let (can_skip, can_stop_queue) = self.offers(cx);
-        let queued: HashSet<EntryId> = self
+        let queued: HashSet<QueuedJobId> = self
             .client
             .read(cx)
             .views()
@@ -3060,9 +3060,9 @@ impl Render for ScriptsWindow {
         let can_run = self.can_run(cx);
         let unfinished = queue
             .iter()
-            .filter(|entry| !matches!(entry.state, queue::QueueState::Ended { .. }))
+            .filter(|entry| !matches!(entry.state, QueueState::Ended { .. }))
             .count();
-        let waiting = queue.iter().any(queue::QueuedJob::waiting);
+        let waiting = queue.iter().any(QueuedJob::waiting);
         let startable = queue.iter().filter(|entry| entry.waiting()).all(|entry| {
             self.ready(
                 &FormKey::Entry(entry.id),
@@ -3072,7 +3072,7 @@ impl Render for ScriptsWindow {
             )
         });
         let finished = queue.len() > unfinished;
-        let underway = queue.iter().any(queue::QueuedJob::underway);
+        let underway = queue.iter().any(QueuedJob::underway);
         let status = self.run_status(cx);
         let private = matches!(
             self.options(cx).map(|options| options.rooms),
@@ -3407,10 +3407,10 @@ pub(super) fn status_of(view: &PlayerView, cx: &App) -> Option<RunStatus> {
     })
 }
 
-pub(super) fn progress(state: &queue::QueueState) -> Option<SharedString> {
+pub(super) fn progress(state: &QueueState) -> Option<SharedString> {
     match state {
-        queue::QueueState::Waiting => None,
-        queue::QueueState::Underway(phase) => match phase {
+        QueueState::Waiting => None,
+        QueueState::Underway(phase) => match phase {
             ScriptPhase::Starting | ScriptPhase::Running => Some("Running".into()),
             ScriptPhase::Asking | ScriptPhase::NeedsInput => Some("Needs input".into()),
             ScriptPhase::Stopping => Some("Stopping".into()),
@@ -3423,7 +3423,7 @@ pub(super) fn progress(state: &queue::QueueState) -> Option<SharedString> {
             | ScriptPhase::Failed(_)
             | ScriptPhase::Killed(_) => None,
         },
-        queue::QueueState::Ended { outcome, took } => {
+        QueueState::Ended { outcome, took } => {
             Some(format!("{} · {}", ended(outcome), duration(*took)).into())
         }
     }

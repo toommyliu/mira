@@ -57,7 +57,7 @@ enum Request {
     Read {
         tab: u64,
         after: Option<script_log::Cursor>,
-        reply: oneshot::Sender<Option<script_log::LogPage>>,
+        reply: oneshot::Sender<Option<script_log::ScriptLogPage>>,
     },
     Command {
         command: commands::Command,

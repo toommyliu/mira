@@ -141,7 +141,7 @@ fn snapshot_window_with(
 
 struct QueuePage {
     scripts: Entity<ScriptsWindow>,
-    entries: Vec<crate::tabs::queue::QueuedJob>,
+    entries: Vec<QueuedJob>,
     navigation: QueueNavigation,
 }
 

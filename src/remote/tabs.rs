@@ -473,7 +473,7 @@ mod tests {
         tabs::{
             jobs::ScriptStatus,
             presence::{Character, Place, ScriptState},
-            queue::EntryId,
+            queue::QueuedJobId,
             requests::MemberProgress,
         },
     };
@@ -754,9 +754,9 @@ mod tests {
         let farm = begin(
             &saved[0],
             &[
-                MemberProgress::Running(EntryId::next()),
-                MemberProgress::Waiting(EntryId::next()),
-                MemberProgress::Held(EntryId::next()),
+                MemberProgress::Running(QueuedJobId::next()),
+                MemberProgress::Waiting(QueuedJobId::next()),
+                MemberProgress::Held(QueuedJobId::next()),
                 MemberProgress::Finished(clock.instant),
             ],
         );

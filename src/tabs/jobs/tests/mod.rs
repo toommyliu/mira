@@ -137,7 +137,7 @@ impl Scene {
         self.send(JobEvent::Watchdog { fired, action });
     }
 
-    fn checking(&self) -> EntryId {
+    fn checking(&self) -> QueuedJobId {
         let check = self.done.iter().rev().find_map(|effect| match effect {
             Effect::Check { id, .. } => Some(*id),
             _ => None,

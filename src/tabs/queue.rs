@@ -8,9 +8,9 @@ use super::jobs::ScriptPhase;
 use crate::{script_inputs::Values, scripting::Outcome};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct EntryId(u64);
+pub(crate) struct QueuedJobId(u64);
 
-impl EntryId {
+impl QueuedJobId {
     pub(crate) fn next() -> Self {
         static IDS: AtomicU64 = AtomicU64::new(0);
         Self(IDS.fetch_add(1, Ordering::Relaxed))
@@ -19,7 +19,7 @@ impl EntryId {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct QueuedJob {
-    pub(crate) id: EntryId,
+    pub(crate) id: QueuedJobId,
     pub(crate) script: PathBuf,
     pub(crate) values: Option<Values>,
     pub(crate) state: QueueState,
