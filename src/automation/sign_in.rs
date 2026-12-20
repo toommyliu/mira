@@ -34,9 +34,15 @@ pub(crate) enum SignInStatus {
     Failed(String),
 }
 
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Connection {
+    pub(super) connected: bool,
+    pub(super) generation: u64,
+}
+
 pub(crate) struct Statuses {
     state: RefCell<SignInState>,
-    connected: watch::Sender<bool>,
+    connections: watch::Sender<Connection>,
     report: Box<dyn Fn(SignInStatus)>,
 }
 
@@ -79,13 +85,13 @@ impl Statuses {
     pub(crate) fn new(report: impl Fn(SignInStatus) + 'static) -> Self {
         Self {
             state: RefCell::default(),
-            connected: watch::Sender::default(),
+            connections: watch::Sender::default(),
             report: Box::new(report),
         }
     }
 
-    pub(crate) fn watch_connection(&self) -> watch::Receiver<bool> {
-        self.connected.subscribe()
+    pub(crate) fn watch_connection(&self) -> watch::Receiver<Connection> {
+        self.connections.subscribe()
     }
 
     fn begin(&self) {
@@ -199,7 +205,12 @@ pub(crate) async fn watch(
             Some(Ok(Event::Connection { status })) => status == "OnConnection",
             _ => bridge::auth::is_logged_in(&loader).unwrap_or(false),
         };
-        statuses.connected.send_replace(connected);
+        statuses.connections.send_modify(|connection| {
+            connection.connected = connected;
+            if connected {
+                connection.generation += 1;
+            }
+        });
         if connected {
             let server = logins.connected(&loader);
             if logins.last().is_some() {

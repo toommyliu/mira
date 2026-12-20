@@ -1,4 +1,5 @@
 package mira.module {
+  import flash.events.Event;
   import mira.Main;
 
   public class CustomName extends FrameEffect {
@@ -7,6 +8,7 @@ package mira.module {
     private var customName:String;
     private var portraitName:String;
     private var customGuild:String;
+    private var renderPending:Boolean;
 
     public function setName(name:String):void {
       customName = name;
@@ -46,24 +48,41 @@ package mira.module {
       if (active != enabled) {
         enabled = active;
       } else if (running) {
-        onFrame(Main.Game);
+        apply(Main.Game);
       }
     }
 
     override protected function onToggle(game:*):void {
       if (running) {
-        game.sfc.addEventListener("onExtensionResponse", onPacket, false, -1);
-        onFrame(game);
+        game.stage.addEventListener(Event.RENDER, onRender);
+        game.sfc.addEventListener("onExtensionResponse", requestRender);
+        apply(game);
+        requestRender();
       } else {
-        game.sfc.removeEventListener("onExtensionResponse", onPacket);
+        game.stage.removeEventListener(Event.RENDER, onRender);
+        game.sfc.removeEventListener("onExtensionResponse", requestRender);
+        renderPending = false;
       }
     }
 
-    private function onPacket(event:*):void {
-      onFrame(Main.Game);
+    override protected function onFrame(game:*):void {
+      requestRender();
     }
 
-    override protected function onFrame(game:*):void {
+    // Ruffle completes loaders after frame scripts and broadcasts RENDER only on an invalidated stage.
+    private function requestRender(event:Event = null):void {
+      if (!renderPending) {
+        renderPending = true;
+        Main.Game.stage.invalidate();
+      }
+    }
+
+    private function onRender(event:Event):void {
+      renderPending = false;
+      apply(Main.Game);
+    }
+
+    private function apply(game:*):void {
       var avatar:* = shownAvatar(game);
       if (avatar == null) {
         return;

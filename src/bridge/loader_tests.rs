@@ -1301,7 +1301,6 @@ impl Callbacks<'_> {
             assert_eq!(self.get(&format!("{field}.text")), text);
             assert_eq!(self.get(&format!("{field}.writes")), 1);
         }
-        advance(1);
         self.set("world.myAvatar.pMC.pname.ti.text", json!("Original"));
         self.set("ui.mcPortrait.strName.text", json!("ORIGINAL"));
         for _ in 0..2 {
@@ -1313,17 +1312,33 @@ impl Callbacks<'_> {
             assert_eq!(self.get("ui.mcPortrait.strName.writes"), 3);
             assert_eq!(self.get("world.myAvatar.pMC.pname.tg.writes"), 1);
         }
+        advance(1);
+        self.set("ui.mcPortrait.strName.text", json!("ORIGINAL"));
+        player.lock().unwrap().render();
+        assert_eq!(self.get("ui.mcPortrait.strName.text"), "HERO");
+        assert_eq!(self.get("ui.mcPortrait.strName.writes"), 5);
+        assert_eq!(self.get("world.myAvatar.pMC.pname.ti.writes"), 3);
         self.call("extras.setBankSearchEnabled", json!([true]));
         self.call("settings.setOtherPlayersVisible", json!([false]));
         self.call("settings.setAdsVisible", json!([false]));
         self.call("settings.setPresenting", json!([false]));
         self.set("world.myAvatar.pMC.pname.ti.text", json!("Original"));
+        self.set("ui.mcPortrait.strName.text", json!("ORIGINAL"));
         self.set("world.avatars.4.pMC.mcChar", json!({"visible":true}));
         self.set("mcGameMenu", json!({"mcImages":{"visible":true}}));
         self.call("flash.callGameFunction0", json!(["combatPacket"]));
         let reads = self.get("bankReads").as_u64().unwrap();
         assert!(reads > 0);
         advance(10);
+        player
+            .lock()
+            .unwrap()
+            .mutate_with_update_context(|context| {
+                assert!(!context.stage.invalidated());
+                context.stage.set_invalidated(true);
+            });
+        player.lock().unwrap().render();
+        assert_eq!(self.get("ui.mcPortrait.strName.text"), "ORIGINAL");
         assert_eq!(self.get("bankReads"), reads);
         assert_eq!(self.get("world.myAvatar.pMC.pname.ti.text"), "Original");
         assert_eq!(self.get("world.avatars.4.pMC.mcChar.visible"), true);

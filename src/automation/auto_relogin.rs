@@ -6,6 +6,7 @@ use tokio::{
     time::{Instant, sleep},
 };
 
+use super::sign_in::Connection;
 use crate::bridge::{self, BridgeError, Loader};
 use crate::domain::auth::{
     self, ConnectError, Credentials, LoginError, LoginOutcome, Logins, Refusal,
@@ -153,7 +154,7 @@ impl<F: Fn(Report)> Reporter<F> {
 pub(crate) async fn run(
     loader: impl Loader,
     logins: Rc<Logins>,
-    mut connections: watch::Receiver<bool>,
+    mut connections: watch::Receiver<Connection>,
     mut mounted: watch::Receiver<bool>,
     mut settings: watch::Receiver<Settings>,
     report: impl Fn(Report),
@@ -162,7 +163,7 @@ pub(crate) async fn run(
         report,
         phase: RefCell::default(),
     };
-    let mut needs_recovery = !*connections.borrow_and_update();
+    let mut needs_recovery = !connections.borrow().connected;
     loop {
         let current = settings.borrow_and_update().clone();
         if !current.enabled {
@@ -170,7 +171,6 @@ pub(crate) async fn run(
             if settings.wait_for(|s| s.enabled).await.is_err() {
                 return;
             }
-            connections.mark_unchanged();
             needs_recovery = !bridge::auth::is_logged_in(&loader).unwrap_or(false);
             continue;
         }
@@ -188,7 +188,6 @@ pub(crate) async fn run(
             );
             tokio::select! {
                 result = attempt => {
-                    connections.mark_unchanged();
                     match result {
                         Ok(()) => needs_recovery = false,
                         Err(error) => {
@@ -205,17 +204,17 @@ pub(crate) async fn run(
             }
         }
         reporter.phase(phase);
-        let watching = !needs_recovery && *connections.borrow();
+        let connection = *connections.borrow();
+        let watching = !needs_recovery && connection.connected;
         needs_recovery = tokio::select! {
             biased;
-            next = async {
-                connections.changed().await?;
-                connections.wait_for(|connected| *connected || !needs_recovery).await
-            } => match next {
-                Ok(connected) => !*connected,
+            next = connections.wait_for(|next| {
+                next.generation != connection.generation || (watching && !next.connected)
+            }) => match next {
+                Ok(next) => !next.connected,
                 Err(_) => return,
             },
-            changed = settings.changed() => {
+            changed = settings.wait_for(|next| !next.enabled || (!watching && *next != current)) => {
                 if changed.is_err() { return; }
                 !watching
             }
@@ -755,6 +754,36 @@ pub(super) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_brief_reconnection_rearms_recovery_after_exhaustion() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 0,
+                    retries: 0,
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().failing_logins = 1;
+                running.world.lose_connection();
+                after(30).await;
+                assert!(matches!(
+                    last_phase(&running),
+                    Some(ReloginPhase::Failed(_))
+                ));
+
+                running.world.connect();
+                running.world.lose_connection();
+                after(30).await;
+                let game = running.world.game.borrow();
+                assert_eq!(game.connects, ["Twilly"]);
+                assert!(game.connected);
+                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn changing_settings_during_login_after_a_silent_disconnect_resumes_recovery() {
         LocalSet::new()
             .run_until(async {
@@ -798,6 +827,9 @@ pub(super) mod tests {
                 running.world.connect();
                 after(1).await;
                 let initial = running.loader.count("flash.getConnMcText");
+                running
+                    .settings
+                    .send_modify(|settings| settings.retries += 1);
                 after(10).await;
                 assert_eq!(running.loader.count("flash.getConnMcText") - initial, 0);
                 assert_eq!(initial, 1);
@@ -1071,8 +1103,12 @@ pub(super) mod tests {
                 after(1).await;
                 running.world.show_dialog(Some("Loading Map..."));
                 after(20).await;
+                running
+                    .settings
+                    .send_modify(|settings| settings.retries += 1);
+                after(9).await;
                 assert!(running.world.game.borrow().logins.is_empty());
-                after(40).await;
+                after(2).await;
                 let game = running.world.game.borrow();
                 assert!(game.logouts >= 1);
                 assert_eq!(game.logins.len(), 1);
