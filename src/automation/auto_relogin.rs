@@ -206,6 +206,13 @@ pub(crate) async fn run(
         reporter.phase(phase);
         let connection = *connections.borrow();
         let watching = !needs_recovery && connection.connected;
+        let settings_changed = async {
+            if watching {
+                settings.wait_for(|next| !next.enabled).await.map(drop)
+            } else {
+                settings.changed().await
+            }
+        };
         needs_recovery = tokio::select! {
             biased;
             next = connections.wait_for(|next| {
@@ -214,7 +221,7 @@ pub(crate) async fn run(
                 Ok(next) => !next.connected,
                 Err(_) => return,
             },
-            changed = settings.wait_for(|next| !next.enabled || (!watching && *next != current)) => {
+            changed = settings_changed => {
                 if changed.is_err() { return; }
                 !watching
             }
@@ -753,29 +760,54 @@ pub(super) mod tests {
             .await;
     }
 
+    async fn exhausted_relogin() -> Running {
+        let running = start(Settings {
+            delay_seconds: 0,
+            retries: 0,
+            ..enabled()
+        });
+        running.world.connect();
+        after(1).await;
+        running.world.game.borrow_mut().failing_logins = 1;
+        running.world.lose_connection();
+        after(30).await;
+        assert!(matches!(
+            last_phase(&running),
+            Some(ReloginPhase::Failed(_))
+        ));
+        running
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_brief_reconnection_rearms_recovery_after_exhaustion() {
         LocalSet::new()
             .run_until(async {
-                let running = start(Settings {
-                    delay_seconds: 0,
-                    retries: 0,
-                    ..enabled()
-                });
-                running.world.connect();
-                after(1).await;
-                running.world.game.borrow_mut().failing_logins = 1;
-                running.world.lose_connection();
-                after(30).await;
-                assert!(matches!(
-                    last_phase(&running),
-                    Some(ReloginPhase::Failed(_))
-                ));
-
+                let running = exhausted_relogin().await;
                 running.world.connect();
                 running.world.lose_connection();
                 after(30).await;
                 let game = running.world.game.borrow();
+                assert_eq!(game.connects, ["Twilly"]);
+                assert!(game.connected);
+                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_quick_toggle_rearms_recovery_after_exhaustion() {
+        LocalSet::new()
+            .run_until(async {
+                let running = exhausted_relogin().await;
+                running
+                    .settings
+                    .send_modify(|settings| settings.enabled = false);
+                running
+                    .settings
+                    .send_modify(|settings| settings.enabled = true);
+                after(30).await;
+                let game = running.world.game.borrow();
+                assert_eq!(game.logins.len(), 2);
                 assert_eq!(game.connects, ["Twilly"]);
                 assert!(game.connected);
                 assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
