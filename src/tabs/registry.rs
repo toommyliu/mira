@@ -13,7 +13,7 @@ use crate::{
         setups::{Setup, SetupId},
     },
     army::Armies,
-    roster::Roster,
+    domain::roster::Roster,
     ruffle::{extras, shared_objects::Folders},
     settings,
     worker::AppIoRuntime,

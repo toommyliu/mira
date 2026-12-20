@@ -21,19 +21,19 @@ use crate::packages::dotnet::{self, RuntimeState};
 const CHECK_DELAY: Duration = Duration::from_millis(150);
 const FAILED: &str = "Couldn’t set up .NET for C# scripts";
 
-struct Runtime(Entity<Setup>);
+struct DotnetSetupGlobal(Entity<Setup>);
 
-impl Global for Runtime {}
+impl Global for DotnetSetupGlobal {}
 
 pub(super) fn init(cx: &mut App) {
     if let Some(progress) = dotnet::progress() {
         let setup = cx.new(|cx| Setup::watch(progress, cx));
-        cx.set_global(Runtime(setup));
+        cx.set_global(DotnetSetupGlobal(setup));
     }
 }
 
 #[derive(PartialEq)]
-enum Status {
+enum DotnetStatus {
     Hidden,
     Working(&'static str, Option<SharedString>),
     Failed {
@@ -42,7 +42,7 @@ enum Status {
     },
 }
 
-impl From<RuntimeState> for Status {
+impl From<RuntimeState> for DotnetStatus {
     fn from(state: RuntimeState) -> Self {
         match state {
             RuntimeState::Idle | RuntimeState::Ready => Self::Hidden,
@@ -67,23 +67,23 @@ impl From<RuntimeState> for Status {
 }
 
 pub(super) struct Setup {
-    status: Status,
+    status: DotnetStatus,
     retry_until: Option<Instant>,
     _watch: Task<()>,
 }
 
 impl Setup {
     pub(super) fn current(cx: &App) -> Option<Entity<Self>> {
-        Some(cx.try_global::<Runtime>()?.0.clone())
+        Some(cx.try_global::<DotnetSetupGlobal>()?.0.clone())
     }
 
     fn watch(mut progress: watch::Receiver<RuntimeState>, cx: &mut Context<Self>) -> Self {
         let initial = progress.borrow_and_update().clone();
         let status = if initial == RuntimeState::Checking {
             progress.mark_changed();
-            Status::Hidden
+            DotnetStatus::Hidden
         } else {
-            Status::from(initial)
+            DotnetStatus::from(initial)
         };
         let task = cx.spawn(async move |this, cx| {
             while progress.changed().await.is_ok() {
@@ -103,9 +103,9 @@ impl Setup {
                     cx.background_executor().timer(delay).await;
                     state = progress.borrow_and_update().clone();
                 }
-                let status = Status::from(state);
+                let status = DotnetStatus::from(state);
                 let _ = this.update(cx, |setup, cx| {
-                    if setup.status != status || matches!(status, Status::Failed { .. }) {
+                    if setup.status != status || matches!(status, DotnetStatus::Failed { .. }) {
                         setup.status = status;
                         cx.notify();
                     }
@@ -120,14 +120,14 @@ impl Setup {
     }
 
     pub(super) fn failed(&self) -> bool {
-        matches!(self.status, Status::Failed { .. })
+        matches!(self.status, DotnetStatus::Failed { .. })
     }
 
     fn retry(&mut self, cx: &mut Context<Self>) {
-        if !matches!(self.status, Status::Failed { .. }) {
+        if !matches!(self.status, DotnetStatus::Failed { .. }) {
             return;
         }
-        self.status = Status::from(RuntimeState::Checking);
+        self.status = DotnetStatus::from(RuntimeState::Checking);
         self.retry_until = Some(cx.background_executor().now() + CHECK_DELAY);
         cx.notify();
         cx.background_spawn(async {
@@ -138,15 +138,15 @@ impl Setup {
 
     fn toast(setup: &Entity<Self>, cx: &App) -> Option<Toast> {
         match &setup.read(cx).status {
-            Status::Hidden => None,
-            Status::Working(label, amount) => {
+            DotnetStatus::Hidden => None,
+            DotnetStatus::Working(label, amount) => {
                 let toast = Toast::new(*label).loading();
                 Some(match amount {
                     Some(amount) => toast.body(amount.clone()),
                     None => toast,
                 })
             }
-            Status::Failed { reason, dismissed } => {
+            DotnetStatus::Failed { reason, dismissed } => {
                 if dismissed.get() {
                     return None;
                 }
@@ -169,8 +169,8 @@ impl Render for Setup {
         let theme = cx.theme();
         let row = div().flex_none().px(theme.space(3.0)).pt(theme.space(2.0));
         match &self.status {
-            Status::Hidden => div(),
-            Status::Failed { reason, .. } => row.child(
+            DotnetStatus::Hidden => div(),
+            DotnetStatus::Failed { reason, .. } => row.child(
                 Alert::new("runtime-failed", Tone::Danger, FAILED)
                     .body(reason.clone())
                     .action(
@@ -180,7 +180,7 @@ impl Render for Setup {
                             .on_click(cx.listener(|this, _, _, cx| this.retry(cx))),
                     ),
             ),
-            Status::Working(label, amount) => row.child(
+            DotnetStatus::Working(label, amount) => row.child(
                 h_flex()
                     .id("runtime-progress")
                     .role(Role::Status)
@@ -288,7 +288,7 @@ impl Notice {
 pub(super) fn test_runtime(initial: RuntimeState, cx: &mut App) -> watch::Sender<RuntimeState> {
     let (progress, receiver) = watch::channel(initial);
     let setup = cx.new(|cx| Setup::watch(receiver, cx));
-    cx.set_global(Runtime(setup));
+    cx.set_global(DotnetSetupGlobal(setup));
     progress
 }
 

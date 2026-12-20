@@ -2978,9 +2978,10 @@ mod tests {
     async fn a_follow_move_ends_a_running_kill_and_the_next_kill_fights_where_it_led() {
         use tokio::sync::watch;
 
-        use crate::{
-            domain::{auth::Logins, follow::Follow},
-            roster::{Place, Roster, Status},
+        use crate::domain::{
+            auth::Logins,
+            follow::Follow,
+            roster::{PlayerPlace, PlayerPresence, Roster},
         };
 
         let (loader, fight, events) = fighting(Fight {
@@ -2992,9 +2993,9 @@ mod tests {
         });
         let roster = Roster::default();
         let mut seat = roster.seat();
-        seat.publish(Some(Status {
+        seat.publish(Some(PlayerPresence {
             username: "Follower".into(),
-            place: Some(Place {
+            place: Some(PlayerPlace {
                 server: "Twilly".into(),
                 map: "battleon".into(),
                 room: Some(1),

@@ -9,9 +9,9 @@ use crate::{
         follow::{self, Here, Step},
         player::{Boost, FactionQuery},
         rooms::Rooms,
+        roster::Viewer,
         world,
     },
-    roster::Viewer,
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -223,8 +223,10 @@ mod tests {
 
     use super::*;
     use crate::bridge::{Events, Value};
-    use crate::domain::testing::{FakeLoader, readiness};
-    use crate::roster::{Place, Roster};
+    use crate::domain::{
+        roster::{PlayerPlace, PlayerPresence, Roster},
+        testing::{FakeLoader, readiness},
+    };
 
     async fn ask(loader: &FakeLoader, request: Request) -> CallResult {
         let events = Events::default();
@@ -420,9 +422,9 @@ mod tests {
         let roster = Roster::default();
         let mut leader = roster.seat();
         let mut follower = roster.seat();
-        let at = |username: &str, server: &str| crate::roster::Status {
+        let at = |username: &str, server: &str| PlayerPresence {
             username: username.into(),
-            place: Some(Place {
+            place: Some(PlayerPlace {
                 server: server.into(),
                 map: "battleon".into(),
                 room: Some(1234),
@@ -510,8 +512,8 @@ mod tests {
         assert_eq!(asked.elapsed(), Duration::ZERO);
         let (went, ()) = tokio::join!(go_to("leader"), async {
             tokio::time::sleep(Duration::from_secs(1)).await;
-            leader.publish(Some(crate::roster::Status {
-                place: Some(Place {
+            leader.publish(Some(PlayerPresence {
+                place: Some(PlayerPlace {
                     cell: "r3".into(),
                     ..at("Leader", "Twilly").place.unwrap()
                 }),
@@ -524,17 +526,17 @@ mod tests {
         assert_eq!(jumps.borrow().last(), Some(&Value::String("r3".into())));
 
         for place in [
-            Place {
+            PlayerPlace {
                 map: "house".into(),
                 house: None,
                 ..at("Leader", "Twilly").place.unwrap()
             },
-            Place {
+            PlayerPlace {
                 room: None,
                 ..at("Leader", "Twilly").place.unwrap()
             },
         ] {
-            leader.publish(Some(crate::roster::Status {
+            leader.publish(Some(PlayerPresence {
                 place: Some(place),
                 ..at("Leader", "Twilly")
             }));

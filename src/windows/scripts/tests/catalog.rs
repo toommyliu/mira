@@ -147,11 +147,11 @@ fn a_collapsed_source_header_keeps_its_whole_focus_ring() {
         crate::packages::packages(cx).update(cx, |packages, _| {
             packages.mark(
                 temp.join("packages/toommyliu-mira-dailies"),
-                Status::Available(
+                PackageStatus::Available(
                     crate::packages::Sha::parse(&("9a8b7c6".to_owned() + &"0".repeat(33))).unwrap(),
                 ),
             );
-            packages.mark(temp.join("packages/farming"), Status::Current);
+            packages.mark(temp.join("packages/farming"), PackageStatus::Current);
         });
         crate::script_inputs::init(temp.join("inputs.json"), cx);
         crate::windows::shortcuts::apply(cx);
@@ -186,7 +186,7 @@ fn a_collapsed_source_header_keeps_its_whole_focus_ring() {
         Box::new(move |cx, window| {
             cx.update(|cx| {
                 crate::packages::packages(cx).update(cx, |packages, _| {
-                    packages.mark(dailies.clone(), Status::Current)
+                    packages.mark(dailies.clone(), PackageStatus::Current)
                 })
             });
             pick(cx, window);
@@ -326,7 +326,7 @@ fn a_collapsed_source_header_keeps_its_whole_focus_ring() {
                     cx.update(|cx| {
                         let commit = packages::Sha::parse(&"c".repeat(40)).unwrap();
                         packages::packages(cx).update(cx, |p, _| {
-                            p.mark(skua.clone(), Status::Available(commit));
+                            p.mark(skua.clone(), PackageStatus::Available(commit));
                         });
                     });
                     pick(cx, window);

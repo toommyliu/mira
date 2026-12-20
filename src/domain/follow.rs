@@ -12,12 +12,10 @@ use super::{
     player::{self, Arrival, Refusal},
     players,
     rooms::Rooms,
+    roster::{PlayerPlace, Viewer},
     world,
 };
-use crate::{
-    bridge::{self, BridgeError, Event, Lagged, Loader, Subscription},
-    roster::{Place, Viewer},
-};
+use crate::bridge::{self, BridgeError, Event, Lagged, Loader, Subscription};
 
 const FIRST_RETRY: Duration = Duration::from_secs(1);
 const LAST_RETRY: Duration = Duration::from_secs(30);
@@ -29,7 +27,7 @@ const WATCHED: [GameEventKind; 3] = [
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum Sighting {
-    Tab(Place),
+    Tab(PlayerPlace),
     Room { cell: String, pad: String },
     Unseen,
 }
@@ -46,7 +44,7 @@ pub(crate) struct Here {
 pub(crate) enum Step {
     Stay,
     Jump { cell: String, pad: String },
-    Join(Place),
+    Join(PlayerPlace),
     Switch { server: String },
     Goto,
 }
@@ -84,7 +82,7 @@ pub(crate) fn sight(
     })
 }
 
-fn tab(roster: &Viewer, username: &str) -> Option<Place> {
+fn tab(roster: &Viewer, username: &str) -> Option<PlayerPlace> {
     roster
         .get(username)
         .filter(|listed| !listed.own)
@@ -436,8 +434,10 @@ pub(crate) mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value},
-        domain::testing::{FakeLoader, readiness},
-        roster::{Roster, Seat, Status},
+        domain::{
+            roster::{PlayerPresence, Roster, Seat},
+            testing::{FakeLoader, readiness},
+        },
     };
 
     #[derive(Debug, Clone, Copy, PartialEq)]
@@ -462,8 +462,8 @@ pub(crate) mod tests {
             (self.server, self.map, self.room) == (other.server, other.map, other.room)
         }
 
-        fn place(&self) -> Place {
-            Place {
+        fn place(&self) -> PlayerPlace {
+            PlayerPlace {
                 server: self.server.into(),
                 map: self.map.into(),
                 room: Some(self.room),
@@ -532,8 +532,8 @@ pub(crate) mod tests {
         packet(json!({ "type": "str", "dataObj": ["warning", "-1", message] }))
     }
 
-    fn own_status(world: &World) -> Status {
-        Status {
+    fn own_status(world: &World) -> PlayerPresence {
+        PlayerPresence {
             username: "Follower".into(),
             place: world.online.then(|| world.me.place()),
             script: None,
@@ -784,8 +784,8 @@ pub(crate) mod tests {
             *self.tab.borrow_mut() = Some(seat);
         }
 
-        fn leader_status(&self) -> Status {
-            Status {
+        fn leader_status(&self) -> PlayerPresence {
+            PlayerPresence {
                 username: "Leader".into(),
                 place: Some(self.world.borrow().leader.place()),
                 script: None,
@@ -855,8 +855,8 @@ pub(crate) mod tests {
         sleep(Duration::from_millis(500)).await;
     }
 
-    fn place(server: &str, map: &str, room: Option<u32>, cell: &str) -> Place {
-        Place {
+    fn place(server: &str, map: &str, room: Option<u32>, cell: &str) -> PlayerPlace {
+        PlayerPlace {
             server: server.into(),
             map: map.into(),
             room,
@@ -954,8 +954,8 @@ pub(crate) mod tests {
                         server: "Yorumi",
                         ..at("house", 9, "Enter")
                     };
-                    seat.as_mut().unwrap().publish(Some(Status {
-                        place: Some(Place {
+                    seat.as_mut().unwrap().publish(Some(PlayerPresence {
+                        place: Some(PlayerPlace {
                             house: Some("Leader".into()),
                             ..scene.world.borrow().leader.place()
                         }),
@@ -1666,7 +1666,7 @@ pub(crate) mod tests {
             pad: "Left".into(),
         };
         let tab = |server, map, room, cell| Sighting::Tab(place(server, map, room, cell));
-        let house = Place {
+        let house = PlayerPlace {
             house: Some("Leader".into()),
             ..place("Twilly", "house", Some(77), "Basement")
         };
@@ -1694,7 +1694,7 @@ pub(crate) mod tests {
                 },
             ),
             (
-                Sighting::Tab(Place {
+                Sighting::Tab(PlayerPlace {
                     server: "Yorumi".into(),
                     ..house.clone()
                 }),

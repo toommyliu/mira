@@ -10,8 +10,8 @@ use crate::{
     domain::{
         auth::{self, Logins},
         follow::Follow,
+        roster::Viewer,
     },
-    roster::Viewer,
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -101,8 +101,10 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value as Flash},
-        domain::testing::{FakeLoader, readiness},
-        roster::{Place, Roster, Status},
+        domain::{
+            roster::{PlayerPlace, PlayerPresence, Roster},
+            testing::{FakeLoader, readiness},
+        },
     };
 
     fn quoted(text: &str) -> Flash {
@@ -162,9 +164,9 @@ mod tests {
                 let events = Rc::new(Events::default());
                 let roster = Roster::default();
                 let mut seat = roster.seat();
-                seat.publish(Some(Status {
+                seat.publish(Some(PlayerPresence {
                     username: "Follower".into(),
-                    place: Some(Place {
+                    place: Some(PlayerPlace {
                         server: "Twilly".into(),
                         map: "battleon".into(),
                         room: Some(1),

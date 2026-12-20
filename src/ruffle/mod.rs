@@ -39,10 +39,11 @@ use crate::{
         counter_attack::{self, CounterAttacks},
         grabber, packets, player,
         profiles::Library,
-        retreat, server_clock,
+        retreat,
+        roster::Viewer,
+        server_clock,
         world::{self, Location},
     },
-    roster::Viewer,
     scripting::{self, Calls, GameSession, ToPlayer},
 };
 use backends::{Headless, Navigator, Storage, Ui};

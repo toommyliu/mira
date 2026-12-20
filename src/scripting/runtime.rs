@@ -219,6 +219,12 @@ enum Phase {
 
 type Settled = Rc<RefCell<Option<Outcome>>>;
 
+struct PreparedScript {
+    modules: Modules,
+    entry: String,
+    inputs: String,
+}
+
 fn execute(
     launch: &Launch,
     packages: &Path,
@@ -246,7 +252,7 @@ fn execute(
     if clock.stop_requested() {
         return Outcome::Stopped;
     }
-    let values = match prepared {
+    let inputs = match prepared {
         Ok(values) => serde_json::Value::Object(values).to_string(),
         Err(message) => return failed(message),
     };
@@ -263,23 +269,28 @@ fn execute(
     let Ok(context) = Context::full(&runtime) else {
         return failed("couldn't start the script runtime".into());
     };
-    run(
-        &context, &modules, &entry, &values, limits, clock, commands, log, channels,
-    )
+    let script = PreparedScript {
+        modules,
+        entry,
+        inputs,
+    };
+    run(&context, &script, limits, clock, commands, log, channels)
 }
 
-#[allow(clippy::too_many_arguments)]
 fn run(
     context: &Context,
-    modules: &Modules,
-    entry: &str,
-    inputs: &str,
+    script: &PreparedScript,
     limits: Limits,
     clock: &Arc<Clock>,
     commands: &mpsc::Receiver<Command>,
     log: Log,
     channels: RunChannels,
 ) -> Outcome {
+    let PreparedScript {
+        modules,
+        entry,
+        inputs,
+    } = script;
     let settled: Settled = Rc::default();
     let started = Instant::now();
     let log = Rc::new(log);

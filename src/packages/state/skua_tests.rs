@@ -218,7 +218,7 @@ async fn an_edit_after_extraction_stays_in_the_installed_folder() {
     })
     .await
     .unwrap();
-    let Updated::Edited(edits) = outcome else {
+    let PackageUpdated::Edited(edits) = outcome else {
         panic!("expected an edit confirmation")
     };
     assert_eq!(edits.changed[0].as_str(), "Example.cs");
@@ -261,7 +261,7 @@ async fn damaged_scripts_do_not_count_as_current(cx: &mut TestAppContext) {
         1
     );
     packages.read_with(cx, |p, _| {
-        assert!(matches!(p.status(&root), Some(Status::Failed(_))))
+        assert!(matches!(p.status(&root), Some(PackageStatus::Failed(_))))
     });
     fs::remove_file(root.join("CoreBots.cs")).unwrap();
     fixture.newer_scripts();
@@ -274,13 +274,16 @@ async fn damaged_scripts_do_not_count_as_current(cx: &mut TestAppContext) {
         1
     );
     packages.read_with(cx, |p, _| {
-        assert!(matches!(p.status(&root), Some(Status::Available(_))))
+        assert!(matches!(p.status(&root), Some(PackageStatus::Available(_))))
     });
     let update = |overwrite, cx: &mut TestAppContext| {
         packages.update(cx, |p, cx| p.update(root.clone(), overwrite, cx))
     };
-    assert!(matches!(update(false, cx).await, Ok(Updated::Edited(_))));
-    assert_eq!(update(true, cx).await, Ok(Updated::Replaced));
+    assert!(matches!(
+        update(false, cx).await,
+        Ok(PackageUpdated::Edited(_))
+    ));
+    assert_eq!(update(true, cx).await, Ok(PackageUpdated::Replaced));
     assert_eq!(
         fs::read(root.join("Example.cs")).unwrap(),
         b"class Example {}"
@@ -309,7 +312,7 @@ async fn a_new_collection_does_not_inherit_the_previous_folders_status(cx: &mut 
         Err(Failure::AlreadyInstalled(root.clone()))
     );
     packages.read_with(cx, |p, _| {
-        assert!(matches!(p.status(&root), Some(Status::Available(_))))
+        assert!(matches!(p.status(&root), Some(PackageStatus::Available(_))))
     });
 }
 
@@ -397,7 +400,7 @@ async fn a_redirected_store_reports_how_to_restore_the_scripts(cx: &mut TestAppC
         assert!(message.contains("symbolic link") && message.contains(store.to_str().unwrap()));
     }
     packages.read_with(cx, |p, _| {
-        assert!(matches!(p.status(&root), Some(Status::Failed(_))))
+        assert!(matches!(p.status(&root), Some(PackageStatus::Failed(_))))
     });
     let checked = packages
         .update(cx, |p, cx| p.check(false, cx))
@@ -466,7 +469,7 @@ async fn unreadable_tracked_files_require_confirmation_and_are_kept_in_trash(
     let update = |overwrite, cx: &mut TestAppContext| {
         packages.update(cx, |p, cx| p.update(root.clone(), overwrite, cx))
     };
-    let Updated::Edited(edits) = update(false, cx).await.unwrap() else {
+    let PackageUpdated::Edited(edits) = update(false, cx).await.unwrap() else {
         panic!("expected an edit confirmation");
     };
     assert_eq!(edits.changed[0].as_str(), "CoreBots.cs");
@@ -476,7 +479,7 @@ async fn unreadable_tracked_files_require_confirmation_and_are_kept_in_trash(
         fs::metadata(&helper).unwrap().permissions().mode() & 0o777,
         0
     );
-    assert_eq!(update(true, cx).await, Ok(Updated::Replaced));
+    assert_eq!(update(true, cx).await, Ok(PackageUpdated::Replaced));
     assert_eq!(fs::read(helper).unwrap(), b"class CoreBots {}");
     let saved = fixture.trashed("CoreBots.cs");
     fs::set_permissions(&saved, fs::Permissions::from_mode(0o600)).unwrap();
@@ -509,18 +512,18 @@ async fn unreadable_script_folders_are_preserved_until_replacement_is_confirmed(
         };
         let result = update(false, cx).await;
         let restore = |dir| fs::set_permissions(dir, fs::Permissions::from_mode(0o700)).unwrap();
-        if !matches!(result, Ok(Updated::Edited(_))) {
+        if !matches!(result, Ok(PackageUpdated::Edited(_))) {
             restore(folder.clone());
             restore(root.join("Personal"));
         }
-        let Updated::Edited(edits) = result.unwrap() else {
+        let PackageUpdated::Edited(edits) = result.unwrap() else {
             panic!("expected an edit confirmation");
         };
         assert_eq!(edits.changed[0].as_str(), "Army/Example.cs");
         assert_eq!(edits.added[0].as_str(), "Personal");
         assert!(edits.removed.is_empty());
         assert!(Bin::new(&fixture.root).0.contents().is_empty());
-        assert_eq!(update(true, cx).await, Ok(Updated::Replaced));
+        assert_eq!(update(true, cx).await, Ok(PackageUpdated::Replaced));
         assert_eq!(
             fs::read(folder.join("Example.cs")).unwrap(),
             b"class ArmyExample {}"
@@ -561,14 +564,14 @@ async fn skua_updates_and_removal_wait_for_the_last_run(cx: &mut TestAppContext)
     };
     let remove =
         |cx: &mut TestAppContext| packages.update(cx, |p, cx| p.uninstall(root.clone(), cx));
-    assert_eq!(update(false, cx).await, Ok(Updated::Current));
+    assert_eq!(update(false, cx).await, Ok(PackageUpdated::Current));
 
     fixture.newer_scripts();
     let before = fs::read(root.join(RECEIPT)).unwrap();
     let busy = update(false, cx).await.unwrap_err();
     assert!(busy.contains("Stop"), "{busy}");
     packages.read_with(cx, |p, _| {
-        assert_eq!(p.status(&root), Some(&Status::Failed(busy)));
+        assert_eq!(p.status(&root), Some(&PackageStatus::Failed(busy)));
     });
     drop(first);
     let helper = root.join("CoreBots.cs");
@@ -580,8 +583,11 @@ async fn skua_updates_and_removal_wait_for_the_last_run(cx: &mut TestAppContext)
     assert!(Bin::new(&fixture.root).0.contents().is_empty());
 
     drop(last);
-    assert!(matches!(update(false, cx).await, Ok(Updated::Edited(_))));
-    assert_eq!(update(true, cx).await, Ok(Updated::Replaced));
+    assert!(matches!(
+        update(false, cx).await,
+        Ok(PackageUpdated::Edited(_))
+    ));
+    assert_eq!(update(true, cx).await, Ok(PackageUpdated::Replaced));
     assert_eq!(
         fs::read(fixture.trashed("CoreBots.cs")).unwrap(),
         b"my edits"

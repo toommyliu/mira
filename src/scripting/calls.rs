@@ -20,9 +20,11 @@ use crate::{
     army::Armies,
     automation::settings::Automation,
     bridge::{Bridge, BridgeError},
-    domain::{CombatCooldown, auth::Logins, counter_attack::CounterAttacks, profiles::Library},
+    domain::{
+        CombatCooldown, auth::Logins, counter_attack::CounterAttacks, profiles::Library,
+        roster::Viewer,
+    },
     ids::RunId,
-    roster::Viewer,
 };
 use tokio::sync::watch;
 

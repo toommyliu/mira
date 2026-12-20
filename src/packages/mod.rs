@@ -18,12 +18,14 @@ use serde::{Deserialize, Serialize};
 pub(crate) use bundled::{Recommended, resources};
 pub(crate) use github::Locator;
 pub(crate) use manifest::{Manifest, ManifestError};
-pub(crate) use service::{Failure, Installed, Updated};
+pub(crate) use service::{Failure, Installed, PackageUpdated};
 pub(crate) use skua::{
     DESCRIPTION as SKUA_DESCRIPTION, FOLDER as SKUA_FOLDER, NAME as SKUA_NAME, is as is_skua,
     listed as skua_listed,
 };
-pub(crate) use state::{Activity, BUSY, Changed, PackageHooks, PackageManager, Status, packages};
+pub(crate) use state::{
+    Activity, BUSY, PackageHooks, PackageManager, PackageStatus, PackagesChanged, packages,
+};
 #[cfg(test)]
 pub(crate) use state::{init, init_against, prepare, skua_tests::Fixture as SkuaFixture};
 pub(crate) use store::{Edits, Receipt, SkuaScripts};

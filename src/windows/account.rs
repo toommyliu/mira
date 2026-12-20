@@ -9,8 +9,10 @@ use super::{
 use crate::{
     accounts::{Account, AccountId},
     automation::{auto_relogin::Phase, sign_in::Status},
-    domain::player::Identity,
-    roster,
+    domain::{
+        player::Identity,
+        roster::{PlayerPlace, PlayerPresence},
+    },
     tabs::{
         jobs::{Queue, ScriptSummary},
         presence::{
@@ -147,11 +149,11 @@ impl PlayerView {
             Ok(Some(Status::Online { server, .. })) => server.clone(),
             _ => None,
         };
-        let status = self.bar.identity().map(|identity| roster::Status {
+        let status = self.bar.identity().map(|identity| PlayerPresence {
             username: identity.name.clone(),
             place: server
                 .zip(self.bar.location())
-                .map(|(server, location)| roster::Place {
+                .map(|(server, location)| PlayerPlace {
                     server,
                     map: location.map.clone(),
                     room: location.room,
