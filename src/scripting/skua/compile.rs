@@ -25,7 +25,7 @@ use tokio::{
 
 use super::{REPAIR, Runner};
 use crate::packages::{SKUA_FOLDER, SkuaScripts};
-use crate::script_inputs::{Definition, Field, Kind};
+use crate::script_inputs::{Definition, InputField, InputKind};
 
 const TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_PIPE_BYTES: u64 = 8 << 20;
@@ -641,18 +641,18 @@ fn parse(stdout: &str) -> Result<Compiled, String> {
     })
 }
 
-fn field(raw: RawField) -> Result<Field, String> {
-    let number = |integer| Kind::Number {
+fn field(raw: RawField) -> Result<InputField, String> {
+    let number = |integer| InputKind::Number {
         integer,
         min: None,
         max: None,
         default: Some(raw.default.as_f64().unwrap_or_default()),
     };
     let kind = match raw.kind {
-        RawKind::Boolean => Kind::Boolean {
+        RawKind::Boolean => InputKind::Boolean {
             default: raw.default.as_bool().unwrap_or_default(),
         },
-        RawKind::Text => Kind::Text {
+        RawKind::Text => InputKind::Text {
             required: false,
             default: raw.default.as_str().unwrap_or_default().to_owned(),
         },
@@ -661,7 +661,7 @@ fn field(raw: RawField) -> Result<Field, String> {
         RawKind::Select if raw.options.is_empty() => {
             return Err(format!("The Skua option {} has no choices.", raw.label));
         }
-        RawKind::Select => Kind::Select {
+        RawKind::Select => InputKind::Select {
             default: raw
                 .default
                 .as_str()
@@ -671,7 +671,7 @@ fn field(raw: RawField) -> Result<Field, String> {
             options: raw.options,
         },
     };
-    Ok(Field {
+    Ok(InputField {
         key: raw.key,
         group: raw.group,
         label: raw.label,
@@ -875,23 +875,23 @@ mod tests {
         assert_eq!(compiled.core, Some(PathBuf::from("/c/core.dll")));
         assert_eq!(compiled.class, "FreeDailyBoost");
         let fields = compiled.definition.fields();
-        let kinds: Vec<(&str, Option<&str>, &Kind)> = fields
+        let kinds: Vec<(&str, Option<&str>, &InputKind)> = fields
             .iter()
             .map(|field| (field.key.as_str(), field.group.as_deref(), &field.kind))
             .collect();
         assert_eq!(
             kinds,
             [
-                ("Collect", None, &Kind::Boolean { default: true }),
+                ("Collect", None, &InputKind::Boolean { default: true }),
                 (
                     "Select:Sword",
                     Some("Select"),
-                    &Kind::Boolean { default: false }
+                    &InputKind::Boolean { default: false }
                 ),
                 (
                     "Name",
                     None,
-                    &Kind::Text {
+                    &InputKind::Text {
                         required: false,
                         default: String::new()
                     }
@@ -899,7 +899,7 @@ mod tests {
                 (
                     "Count",
                     None,
-                    &Kind::Number {
+                    &InputKind::Number {
                         integer: true,
                         min: None,
                         max: None,
@@ -909,7 +909,7 @@ mod tests {
                 (
                     "Mode",
                     None,
-                    &Kind::Select {
+                    &InputKind::Select {
                         options: vec!["Solo Mode".into(), "Farm Mode".into()],
                         default: Some("Solo Mode".into())
                     }

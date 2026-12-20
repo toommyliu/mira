@@ -22,7 +22,9 @@ use super::{PlayerView, form::note};
 use crate::{
     accounts::{
         AccountId,
-        core_bots::{self, ClassModes, Field, Gear, Kind, Options, Role},
+        core_bots::{
+            self, ClassModes, CoreBotField, CoreBotOptionKind, CoreBotOptions, Gear, Role,
+        },
     },
     domain::{grabber::Job, inventory::Item},
     ruffle::Command,
@@ -86,11 +88,11 @@ enum Reading {
 pub(super) struct CoreBotsPage {
     skua: PathBuf,
     account: Option<AccountId>,
-    options: Options,
+    options: CoreBotOptions,
     problem: Option<SharedString>,
     wardrobe: Reading,
     modes: Option<ClassModes>,
-    inputs: Vec<(&'static Field, Entity<Input>)>,
+    inputs: Vec<(&'static CoreBotField, Entity<Input>)>,
     scroll: ScrollHandle,
     _reading_modes: Option<Task<()>>,
     _subscriptions: Vec<Subscription>,
@@ -103,8 +105,8 @@ impl CoreBotsPage {
         for (_, fields) in core_bots::SECTIONS {
             for field in fields {
                 let input = match field.kind {
-                    Kind::Switch(_) => continue,
-                    Kind::Number(default) => cx.new(|cx| {
+                    CoreBotOptionKind::Switch(_) => continue,
+                    CoreBotOptionKind::Number(default) => cx.new(|cx| {
                         Input::new(field.label, cx)
                             .placeholder(default.to_string())
                             .numeric(Numeric {
@@ -113,7 +115,7 @@ impl CoreBotsPage {
                                 step: 1,
                             })
                     }),
-                    Kind::Text(default) => {
+                    CoreBotOptionKind::Text(default) => {
                         cx.new(|cx| Input::new(field.label, cx).placeholder(default))
                     }
                 };
@@ -123,7 +125,9 @@ impl CoreBotsPage {
                     move |this, input, event, window, cx| {
                         let text = input.read(cx).text().trim().to_owned();
                         let valid = match field.kind {
-                            Kind::Number(_) => text.is_empty() || text.parse::<i32>().is_ok(),
+                            CoreBotOptionKind::Number(_) => {
+                                text.is_empty() || text.parse::<i32>().is_ok()
+                            }
                             _ => true,
                         };
                         let saved = this.options.get(field.key).unwrap_or_default().trim();
@@ -145,7 +149,7 @@ impl CoreBotsPage {
         Self {
             skua,
             account: None,
-            options: Options::default(),
+            options: CoreBotOptions::default(),
             problem: None,
             wardrobe: Reading::Done(None),
             modes: None,
@@ -200,20 +204,20 @@ impl CoreBotsPage {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         let loaded = match self.path() {
-            Some(path) => Options::load(&path).map_err(|error| {
+            Some(path) => CoreBotOptions::load(&path).map_err(|error| {
                 SharedString::from(format!("Couldn't read {}: {error}", path.display()))
             }),
-            None => Ok(Options::default()),
+            None => Ok(CoreBotOptions::default()),
         };
         let (options, problem) = match loaded {
             Ok(options) => (options, None),
-            Err(problem) => (Options::default(), Some(problem)),
+            Err(problem) => (CoreBotOptions::default(), Some(problem)),
         };
         self.problem = problem;
         self.show_options(options, cx);
     }
 
-    fn show_options(&mut self, options: Options, cx: &mut Context<Self>) {
+    fn show_options(&mut self, options: CoreBotOptions, cx: &mut Context<Self>) {
         self.options = options;
         for (field, input) in &self.inputs {
             let text = self.options.get(field.key).unwrap_or_default().to_owned();
@@ -235,7 +239,7 @@ impl CoreBotsPage {
         cx: &mut Context<Self>,
     ) {
         self.account = Some(AccountId::of(account));
-        self.show_options(Options::parse(options), cx);
+        self.show_options(CoreBotOptions::parse(options), cx);
         self.wardrobe = Reading::Done(wardrobe);
         self.modes = Some(modes);
         self._reading_modes = None;
@@ -260,11 +264,11 @@ impl CoreBotsPage {
         };
     }
 
-    fn edit(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Options)) {
+    fn edit(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut CoreBotOptions)) {
         let Some(path) = self.path() else {
             return;
         };
-        let mut options = match Options::load(&path) {
+        let mut options = match CoreBotOptions::load(&path) {
             Ok(options) => options,
             Err(error) => {
                 self.problem = Some(format!("Couldn't read {}: {error}", path.display()).into());
@@ -297,13 +301,13 @@ impl CoreBotsPage {
         }
     }
 
-    fn field(&self, field: &'static Field, cx: &mut Context<Self>) -> AnyElement {
+    fn field(&self, field: &'static CoreBotField, cx: &mut Context<Self>) -> AnyElement {
         let enabled = match field.key {
             core_bots::ROOM => self.options.switch(core_bots::PRIVATE_ROOMS, true),
             _ => true,
         };
         match field.kind {
-            Kind::Switch(default) => {
+            CoreBotOptionKind::Switch(default) => {
                 let this = cx.weak_entity();
                 Switch::new(
                     field.key,
@@ -318,16 +322,16 @@ impl CoreBotsPage {
                 })
                 .into_any_element()
             }
-            Kind::Number(_) => {
+            CoreBotOptionKind::Number(_) => {
                 let input = self.input(field);
                 input.update(cx, |input, cx| input.set_disabled(!enabled, cx));
                 div().w(NARROW).child(input).into_any_element()
             }
-            Kind::Text(_) => div().w(WIDE).child(self.input(field)).into_any_element(),
+            CoreBotOptionKind::Text(_) => div().w(WIDE).child(self.input(field)).into_any_element(),
         }
     }
 
-    fn input(&self, field: &'static Field) -> Entity<Input> {
+    fn input(&self, field: &'static CoreBotField) -> Entity<Input> {
         self.inputs
             .iter()
             .find(|(shown, _)| shown.key == field.key)
@@ -471,7 +475,7 @@ impl CoreBotsPage {
     fn section(
         &self,
         title: &'static str,
-        fields: &'static [Field],
+        fields: &'static [CoreBotField],
         cx: &mut Context<Self>,
     ) -> Group {
         fields

@@ -3,7 +3,7 @@ use serde_json::Value as Json;
 
 use crate::{
     domain::rooms::Rooms,
-    script_inputs::{Definition, Field, Kind, Values, check_number, number},
+    script_inputs::{Definition, InputField, InputKind, Values, check_number, number},
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -47,29 +47,29 @@ pub(super) fn drafts(definition: &Definition, saved: &Values) -> Vec<FieldDraft>
         .collect()
 }
 
-pub(super) fn starting(field: &Field) -> Draft {
+pub(super) fn starting(field: &InputField) -> Draft {
     match field.initial() {
         Some(value) => draft_of(field, &value),
         None => match &field.kind {
-            Kind::Select { .. } => Draft::Choice(None),
+            InputKind::Select { .. } => Draft::Choice(None),
             _ => Draft::Text(SharedString::default()),
         },
     }
 }
 
-fn draft_of(field: &Field, value: &Json) -> Draft {
+fn draft_of(field: &InputField, value: &Json) -> Draft {
     match (&field.kind, value) {
-        (Kind::Boolean { .. }, Json::Bool(on)) => Draft::Toggle(*on),
-        (Kind::Select { options, .. }, Json::String(choice)) => {
+        (InputKind::Boolean { .. }, Json::Bool(on)) => Draft::Toggle(*on),
+        (InputKind::Select { options, .. }, Json::String(choice)) => {
             Draft::Choice(options.iter().position(|option| option == choice))
         }
-        (Kind::MultiSelect { options, .. }, Json::Array(chosen)) => Draft::Choices(
+        (InputKind::MultiSelect { options, .. }, Json::Array(chosen)) => Draft::Choices(
             options
                 .iter()
                 .map(|option| chosen.iter().any(|item| item.as_str() == Some(option)))
                 .collect(),
         ),
-        (Kind::MultiText { .. }, Json::Array(entries)) => Draft::Entries {
+        (InputKind::MultiText { .. }, Json::Array(entries)) => Draft::Entries {
             entries: entries
                 .iter()
                 .filter_map(Json::as_str)
@@ -88,9 +88,9 @@ fn draft_of(field: &Field, value: &Json) -> Draft {
     }
 }
 
-pub(super) fn value(field: &Field, draft: &Draft) -> Result<Json, SharedString> {
+pub(super) fn value(field: &InputField, draft: &Draft) -> Result<Json, SharedString> {
     match (&field.kind, draft) {
-        (Kind::Text { required, .. }, Draft::Text(text)) => {
+        (InputKind::Text { required, .. }, Draft::Text(text)) => {
             if *required && text.trim().is_empty() {
                 Err("Required".into())
             } else {
@@ -98,7 +98,7 @@ pub(super) fn value(field: &Field, draft: &Draft) -> Result<Json, SharedString> 
             }
         }
         (
-            Kind::Number {
+            InputKind::Number {
                 integer, min, max, ..
             },
             Draft::Text(text),
@@ -113,7 +113,7 @@ pub(super) fn value(field: &Field, draft: &Draft) -> Result<Json, SharedString> 
                 .map_err(|reason| SharedString::from(super::capitalized(&reason)))?;
             Ok(number(parsed))
         }
-        (Kind::MultiText { required, .. }, Draft::Entries { entries, typing }) => {
+        (InputKind::MultiText { required, .. }, Draft::Entries { entries, typing }) => {
             let entries = with_entries(entries.clone(), entries.len(), typing);
             if *required && entries.is_empty() {
                 Err("Required".into())
@@ -123,12 +123,12 @@ pub(super) fn value(field: &Field, draft: &Draft) -> Result<Json, SharedString> 
                 ))
             }
         }
-        (Kind::Boolean { .. }, Draft::Toggle(on)) => Ok(Json::from(*on)),
-        (Kind::Select { options, .. }, Draft::Choice(choice)) => choice
+        (InputKind::Boolean { .. }, Draft::Toggle(on)) => Ok(Json::from(*on)),
+        (InputKind::Select { options, .. }, Draft::Choice(choice)) => choice
             .and_then(|index| options.get(index))
             .map(|option| Json::from(option.as_str()))
             .ok_or_else(|| "Choose one".into()),
-        (Kind::MultiSelect { options, .. }, Draft::Choices(chosen)) => Ok(Json::from(
+        (InputKind::MultiSelect { options, .. }, Draft::Choices(chosen)) => Ok(Json::from(
             options
                 .iter()
                 .zip(chosen)
@@ -140,7 +140,7 @@ pub(super) fn value(field: &Field, draft: &Draft) -> Result<Json, SharedString> 
     }
 }
 
-pub(super) fn error(field: &Field, draft: &FieldDraft) -> Option<SharedString> {
+pub(super) fn error(field: &InputField, draft: &FieldDraft) -> Option<SharedString> {
     draft
         .stale
         .clone()
@@ -186,13 +186,13 @@ fn parse_number(text: &str) -> Option<f64> {
     text.parse().ok().filter(|value: &f64| value.is_finite())
 }
 
-pub(super) fn shown(field: Option<&Field>, value: &Json) -> SharedString {
+pub(super) fn shown(field: Option<&InputField>, value: &Json) -> SharedString {
     match value {
         Json::Bool(true) => "On".into(),
         Json::Bool(false) => "Off".into(),
         Json::String(text)
             if text.is_empty()
-                && field.is_none_or(|field| matches!(field.kind, Kind::Text { .. })) =>
+                && field.is_none_or(|field| matches!(field.kind, InputKind::Text { .. })) =>
         {
             "Empty".into()
         }

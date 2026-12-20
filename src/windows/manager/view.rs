@@ -45,7 +45,7 @@ use crate::{
         setup::{Conflicts, SetupCoordinator, StartMode, setup_done, stoppable, work_of},
     },
     windows::{
-        account_card::{About, Action, Card, Job, Line, Mood, ago, card},
+        account_card::{About, Card, CardAction, CardJob, CardLine, Mood, ago, card},
         client::{CloseSession, bar_title, drag_area, window_bar},
         clock::Hours,
         scripts::{fit_path_to, home_relative},
@@ -1568,7 +1568,7 @@ impl Manager {
         });
         let pinned = fix.then(|| actions.next()).flatten();
         let quick: Vec<Button> = actions.collect();
-        let text = |line: &Line| {
+        let text = |line: &CardLine| {
             div()
                 .min_w_0()
                 .truncate()
@@ -1585,7 +1585,7 @@ impl Manager {
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
-        let shown = |id: &'static str, line: &Line| {
+        let shown = |id: &'static str, line: &CardLine| {
             let id = SharedString::from(format!("{id}-{}", account.username));
             h_flex()
                 .gap(layout.space(2.0))
@@ -1619,7 +1619,7 @@ impl Manager {
                 .children(line.time.clone().map(aside))
         };
         let job = match &card.job {
-            Job::Loading(Some(percent)) => h_flex()
+            CardJob::Loading(Some(percent)) => h_flex()
                 .gap(layout.space(2.0))
                 .child(
                     div().flex_1().child(
@@ -1632,8 +1632,8 @@ impl Manager {
                     ),
                 )
                 .child(aside(format!("{percent}%").into())),
-            Job::Loading(None) => h_flex().child(aside("Loading".into())),
-            Job::Line(line) => shown("card-line", line),
+            CardJob::Loading(None) => h_flex().child(aside("Loading".into())),
+            CardJob::Line(line) => shown("card-line", line),
         };
         let status = div()
             .flex_none()
@@ -1649,7 +1649,7 @@ impl Manager {
             .child(card.status.label());
         let line = typography.secondary_line + px(2.0);
         let blank =
-            matches!(&card.job, Job::Line(line) if line.text.is_empty() && line.time.is_none());
+            matches!(&card.job, CardJob::Line(line) if line.text.is_empty() && line.time.is_none());
         let fact = |glyph: Icon, label: &'static str, body: Div| {
             h_flex()
                 .min_w_0()
@@ -1778,13 +1778,13 @@ impl Manager {
         .into_any_element()
     }
 
-    fn perform(&mut self, action: Action, target: &Account, cx: &mut Context<Self>) {
+    fn perform(&mut self, action: CardAction, target: &Account, cx: &mut Context<Self>) {
         match action {
-            Action::EditLogin => self.edit(Some(target), cx),
-            Action::Restart => self.restart(target, cx),
-            Action::LogIn | Action::Launch => self.launch(vec![target.clone()], cx),
-            Action::Show => self.show_account(target.clone(), cx),
-            Action::Stop => self.stop(vec![target.clone()], cx),
+            CardAction::EditLogin => self.edit(Some(target), cx),
+            CardAction::Restart => self.restart(target, cx),
+            CardAction::LogIn | CardAction::Launch => self.launch(vec![target.clone()], cx),
+            CardAction::Show => self.show_account(target.clone(), cx),
+            CardAction::Stop => self.stop(vec![target.clone()], cx),
         }
     }
 
@@ -2743,7 +2743,9 @@ impl Render for Manager {
             .child(title_bar)
             .children(schedules::paused_by(cx).map(|problem| {
                 let recovery = match problem {
-                    script_inputs::Problem::Unsupported => "Update Mira to read saved inputs.",
+                    script_inputs::RecoveryProblem::Unsupported => {
+                        "Update Mira to read saved inputs."
+                    }
                     _ => "Open View → Client, then View → Scripts to recover saved inputs.",
                 };
                 let message = format!("{recovery} {}", schedules::RECOVERY_WARNING);

@@ -227,7 +227,7 @@ pub(crate) struct Work {
     setup: SetupId,
     fresh: bool,
     script: PathBuf,
-    current: HashMap<Assignment, Inputs>,
+    current: HashMap<Assignment, SetupInputs>,
     home: Home,
     grid: bool,
     pub(crate) runs: Vec<MemberStart>,
@@ -253,7 +253,7 @@ pub(crate) struct SetupRun {
     pub(crate) started: Instant,
     latest_opening: Weak<LaunchAttempt>,
     members: HashMap<AccountId, MemberRun>,
-    inputs: HashMap<Assignment, Inputs>,
+    inputs: HashMap<Assignment, SetupInputs>,
 }
 
 struct MemberRun {
@@ -262,12 +262,12 @@ struct MemberRun {
     values: Arc<Values>,
 }
 
-struct Inputs {
+struct SetupInputs {
     definition: Option<Rc<Definition>>,
     values: Option<Arc<Values>>,
 }
 
-impl Inputs {
+impl SetupInputs {
     fn new(inputs: &ResolvedInputs) -> Self {
         Self {
             definition: inputs.definition.clone(),
@@ -308,7 +308,7 @@ impl SetupRun {
         let values = Arc::<Values>::default();
         self.inputs.insert(
             assignment.clone(),
-            Inputs {
+            SetupInputs {
                 definition: None,
                 values: Some(values.clone()),
             },
@@ -376,7 +376,7 @@ impl SetupRun {
         }
     }
 
-    fn done(&self, setup: &Setup, inputs: &HashMap<Assignment, Inputs>) -> HashSet<AccountId> {
+    fn done(&self, setup: &Setup, inputs: &HashMap<Assignment, SetupInputs>) -> HashSet<AccountId> {
         setup
             .members
             .iter()
@@ -497,7 +497,7 @@ impl SetupCoordinator {
         });
     }
 
-    fn watching<'a>(cx: &'a mut App, current: &HashMap<Assignment, Inputs>) -> &'a mut Self {
+    fn watching<'a>(cx: &'a mut App, current: &HashMap<Assignment, SetupInputs>) -> &'a mut Self {
         if cx.default_global::<Self>().inputs.is_none() {
             let watch = cx.observe_global::<script_inputs::ScriptInputStore>(|cx| {
                 let mut changed = Vec::new();
@@ -828,7 +828,7 @@ pub(crate) fn prepare_with_inputs(
     }
     let current = inputs
         .iter()
-        .map(|(assignment, values)| (assignment.clone(), Inputs::new(values)))
+        .map(|(assignment, values)| (assignment.clone(), SetupInputs::new(values)))
         .collect();
     let done = setup_run(setup.id(), cx)
         .map(|run| run.done(setup, &current))
@@ -1197,7 +1197,7 @@ mod tests {
 
         claim.update(MemberProgress::Finished(Instant::now()));
         let done = |values: &Arc<Values>| {
-            let inputs = Inputs {
+            let inputs = SetupInputs {
                 definition: None,
                 values: Some(values.clone()),
             };
@@ -1232,7 +1232,7 @@ mod tests {
             script_inputs::Supplied,
             scripting::Launch,
             tabs::{
-                jobs::{Event, Jobs, Tab},
+                jobs::{JobEvent, Jobs, Tab},
                 presence::Summary,
             },
         };
@@ -1246,13 +1246,13 @@ mod tests {
         };
         let mut jobs = Jobs::<()>::default();
         jobs.handle(
-            Event::Run(Launch {
+            JobEvent::Run(Launch {
                 entry: script.clone(),
                 inputs: Supplied::Values(kills(5)),
             }),
             &tab,
         );
-        jobs.handle(Event::Launched(Ok(())), &tab);
+        jobs.handle(JobEvent::Launched(Ok(())), &tab);
         let presence = |login| {
             Presence::Open(Summary {
                 script: jobs.status().clone(),
@@ -1319,7 +1319,7 @@ mod tests {
             let values = Arc::new(values);
             let current = HashMap::from([(
                 assignment.clone(),
-                Inputs {
+                SetupInputs {
                     definition: Some(Rc::new(definition)),
                     values: Some(values.clone()),
                 },

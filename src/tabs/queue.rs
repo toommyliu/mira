@@ -18,27 +18,27 @@ impl EntryId {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Entry {
+pub(crate) struct QueuedJob {
     pub(crate) id: EntryId,
     pub(crate) script: PathBuf,
     pub(crate) values: Option<Values>,
-    pub(crate) state: State,
+    pub(crate) state: QueueState,
     pub(crate) frozen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) enum State {
+pub(crate) enum QueueState {
     Waiting,
     Underway(ScriptPhase),
     Ended { outcome: Outcome, took: Duration },
 }
 
-impl Entry {
+impl QueuedJob {
     pub(crate) fn waiting(&self) -> bool {
-        matches!(self.state, State::Waiting)
+        matches!(self.state, QueueState::Waiting)
     }
 
     pub(crate) fn underway(&self) -> bool {
-        matches!(self.state, State::Underway(_))
+        matches!(self.state, QueueState::Underway(_))
     }
 }

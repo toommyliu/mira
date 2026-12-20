@@ -7,7 +7,7 @@ use std::{
 };
 
 use super::{
-    queue::{Entry, EntryId, State},
+    queue::{EntryId, QueueState, QueuedJob},
     requests::{JobClaim, MemberProgress},
 };
 use crate::{
@@ -21,7 +21,7 @@ use crate::{
 struct Job {
     id: EntryId,
     script: PathBuf,
-    inputs: Inputs,
+    inputs: JobInputs,
     origin: Origin,
     claims: Vec<Rc<JobClaim>>,
     ahead: bool,
@@ -35,14 +35,14 @@ enum Origin {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-enum Inputs {
+enum JobInputs {
     Listed(Option<Arc<Values>>),
     Saved,
     Given(Arc<Values>),
     StoreUnreadable,
 }
 
-impl From<Supplied> for Inputs {
+impl From<Supplied> for JobInputs {
     fn from(inputs: Supplied) -> Self {
         match inputs {
             Supplied::Values(values) => Self::Given(Arc::new(values)),
@@ -52,7 +52,7 @@ impl From<Supplied> for Inputs {
 }
 
 impl Job {
-    fn new(script: PathBuf, inputs: Inputs) -> Self {
+    fn new(script: PathBuf, inputs: JobInputs) -> Self {
         Self {
             id: EntryId::next(),
             script,
@@ -64,7 +64,7 @@ impl Job {
     }
 
     fn added(script: PathBuf, values: Arc<Values>) -> Self {
-        Self::new(script, Inputs::Listed(Some(values)))
+        Self::new(script, JobInputs::Listed(Some(values)))
     }
 
     fn publish(&self, progress: MemberProgress) {
@@ -82,7 +82,7 @@ impl Job {
 
     fn values(&self) -> Option<&Arc<Values>> {
         match &self.inputs {
-            Inputs::Listed(Some(values)) | Inputs::Given(values) => Some(values),
+            JobInputs::Listed(Some(values)) | JobInputs::Given(values) => Some(values),
             _ => None,
         }
     }
@@ -110,24 +110,24 @@ impl Job {
     }
 
     fn listed(&self) -> bool {
-        matches!(self.inputs, Inputs::Listed(_))
+        matches!(self.inputs, JobInputs::Listed(_))
     }
 
     fn supplied(&self) -> Option<Supplied> {
         match &self.inputs {
-            Inputs::StoreUnreadable => Some(Supplied::StoreUnreadable),
+            JobInputs::StoreUnreadable => Some(Supplied::StoreUnreadable),
             _ => self
                 .values()
                 .map(|values| Supplied::Values((**values).clone())),
         }
     }
 
-    fn row(&self, state: State) -> Entry {
+    fn row(&self, state: QueueState) -> QueuedJob {
         let values = match &self.inputs {
-            Inputs::Listed(values) => values.as_deref().cloned(),
+            JobInputs::Listed(values) => values.as_deref().cloned(),
             _ => None,
         };
-        Entry {
+        QueuedJob {
             id: self.id,
             frozen: self.claims.iter().any(|c| c.wanted()),
             script: self.script.clone(),
@@ -163,7 +163,7 @@ impl From<JobRequest> for Job {
 
 #[derive(Debug, Clone, Default, PartialEq)]
 pub(crate) struct Queue {
-    ended: Vec<Entry>,
+    ended: Vec<QueuedJob>,
     waiting: Vec<Job>,
     playing: bool,
 }
@@ -255,7 +255,7 @@ impl Queue {
         if let Some(job) = self.waiting.iter_mut().find(|job| job.id == id)
             && !job.claims.iter().any(|c| c.wanted())
         {
-            job.inputs = Inputs::Listed(values.map(Arc::new));
+            job.inputs = JobInputs::Listed(values.map(Arc::new));
         }
     }
 
@@ -283,7 +283,7 @@ impl Queue {
 
     fn finish(&mut self, job: &Job, outcome: &Outcome, took: Duration) {
         if job.listed() {
-            self.ended.push(job.row(State::Ended {
+            self.ended.push(job.row(QueueState::Ended {
                 outcome: outcome.clone(),
                 took,
             }));
@@ -296,7 +296,7 @@ impl Queue {
                 self.playing = false;
                 None
             }
-            Some(job) if job.inputs == Inputs::Listed(None) => None,
+            Some(job) if job.inputs == JobInputs::Listed(None) => None,
             Some(_) => Some(self.waiting.remove(0)),
         }
     }
@@ -448,7 +448,7 @@ enum ResumeCondition {
 }
 
 #[derive(Debug)]
-pub(crate) enum Event<R> {
+pub(crate) enum JobEvent<R> {
     Load {
         script: PathBuf,
         start: bool,
@@ -719,50 +719,50 @@ impl<R> Jobs<R> {
         self.closing && (!tab.online || (self.run().is_none() && self.leaving.is_none()))
     }
 
-    pub(crate) fn handle(&mut self, event: Event<R>, tab: &Tab) -> Vec<Effect> {
-        if self.closing && !matches!(event, Event::RunEnded(_) | Event::Retreated { .. }) {
+    pub(crate) fn handle(&mut self, event: JobEvent<R>, tab: &Tab) -> Vec<Effect> {
+        if self.closing && !matches!(event, JobEvent::RunEnded(_) | JobEvent::Retreated { .. }) {
             return Vec::new();
         }
         if let Some(JobState::Disabled { stopping, .. }) = &mut self.current {
-            if matches!(event, Event::RunEnded(_)) {
+            if matches!(event, JobEvent::RunEnded(_)) {
                 *stopping = None;
             }
             return Vec::new();
         }
-        let close = matches!(event, Event::Close);
-        let named = matches!(event, Event::Identified(_)).then_some(self.queue.playing);
+        let close = matches!(event, JobEvent::Close);
+        let named = matches!(event, JobEvent::Identified(_)).then_some(self.queue.playing);
         let mut walking = self.retreat();
         let mut effects = Vec::new();
         let (mut ended, mut unwalked) = (None, None);
         let mut named_a_run = false;
         match event {
-            Event::Load { script, start } => self.load(script, start, tab, &mut effects),
-            Event::Start { again } => self.start_loaded(again, tab, &mut effects),
-            Event::Run(launch) => self.run_with(launch, tab, &mut effects),
-            Event::Checked { id, inputs } => self.checked(id, inputs, tab, &mut effects),
-            Event::Unasked(script) => self.unasked(&script),
-            Event::Retreated { walk, failed } => {
+            JobEvent::Load { script, start } => self.load(script, start, tab, &mut effects),
+            JobEvent::Start { again } => self.start_loaded(again, tab, &mut effects),
+            JobEvent::Run(launch) => self.run_with(launch, tab, &mut effects),
+            JobEvent::Checked { id, inputs } => self.checked(id, inputs, tab, &mut effects),
+            JobEvent::Unasked(script) => self.unasked(&script),
+            JobEvent::Retreated { walk, failed } => {
                 if self.retreated(walk, failed, &mut effects) {
                     walking = None;
                 }
             }
-            Event::Launched(run) => unwalked = self.launched(run, tab, &mut effects),
-            Event::RunEnded(outcome) => ended = self.run_ended(outcome, tab, &mut effects),
-            Event::Stop | Event::Close => {
+            JobEvent::Launched(run) => unwalked = self.launched(run, tab, &mut effects),
+            JobEvent::RunEnded(outcome) => ended = self.run_ended(outcome, tab, &mut effects),
+            JobEvent::Stop | JobEvent::Close => {
                 self.closing = close;
                 self.queue.pause();
                 self.stop(StopReason::User, tab, &mut effects);
             }
-            Event::Skip => self.stop(StopReason::Skipped, tab, &mut effects),
-            Event::Watchdog { fired, action } => self.watchdog(fired, action, tab, &mut effects),
-            Event::SigningIn(account) => {
+            JobEvent::Skip => self.stop(StopReason::Skipped, tab, &mut effects),
+            JobEvent::Watchdog { fired, action } => self.watchdog(fired, action, tab, &mut effects),
+            JobEvent::SigningIn(account) => {
                 self.change_hands(&account, &mut effects);
             }
-            Event::Identified(character) => {
+            JobEvent::Identified(character) => {
                 named_a_run = self.identified(character, tab, &mut effects);
             }
-            Event::Offline { lost } => self.offline(lost, tab, &mut effects),
-            Event::Online => {}
+            JobEvent::Offline { lost } => self.offline(lost, tab, &mut effects),
+            JobEvent::Online => {}
         }
         self.advance(ended.as_ref(), tab, &mut effects);
         let script = ended.or(unwalked);
@@ -860,7 +860,7 @@ impl<R> Jobs<R> {
         let skips = job.ahead && !self.status.can_run;
         let mut effects = self.edit(|queue| queue.enqueue(job), tab);
         if skips {
-            effects.extend(self.handle(Event::Skip, tab));
+            effects.extend(self.handle(JobEvent::Skip, tab));
         }
         effects
     }
@@ -873,9 +873,9 @@ impl<R> Jobs<R> {
                 return Vec::new();
             }
             let stop = if self.queue.waiting.is_empty() {
-                Event::Stop
+                JobEvent::Stop
             } else {
-                Event::Skip
+                JobEvent::Skip
             };
             return self.handle(stop, tab);
         }
@@ -1091,8 +1091,8 @@ impl<R> Jobs<R> {
         let who = self.online_as(tab);
         match self.current.take() {
             Some(JobState::Ended(Ending { mut job, .. })) if again => {
-                if let Inputs::Listed(values) = &job.inputs {
-                    job.inputs = values.clone().map_or(Inputs::Saved, Inputs::Given);
+                if let JobInputs::Listed(values) = &job.inputs {
+                    job.inputs = values.clone().map_or(JobInputs::Saved, JobInputs::Given);
                 }
                 if job.unclaimed() {
                     job.origin = Origin::Tab;
@@ -1104,11 +1104,11 @@ impl<R> Jobs<R> {
                 self.start(job, who, None, tab, effects);
             }
             Some(JobState::Ended(ending)) => {
-                let job = Job::new(ending.job.script.clone(), Inputs::Saved);
+                let job = Job::new(ending.job.script.clone(), JobInputs::Saved);
                 self.check(job, who, Some(ending), tab, effects);
             }
             Some(JobState::Loaded { script }) => {
-                let job = Job::new(script, Inputs::Saved);
+                let job = Job::new(script, JobInputs::Saved);
                 self.check(job, who, None, tab, effects);
             }
             current => self.current = current,
@@ -1724,14 +1724,18 @@ impl<R> Jobs<R> {
         )
     }
 
-    pub(crate) fn entries(&self) -> Vec<Entry> {
+    pub(crate) fn entries(&self) -> Vec<QueuedJob> {
         let ended = self.queue.ended.iter().cloned();
         let shown = self.status.shown.as_ref();
         let underway = self
             .listed()
             .zip(shown)
-            .map(|(job, shown)| job.row(State::Underway(shown.phase.clone())));
-        let waiting = self.queue.waiting.iter().map(|job| job.row(State::Waiting));
+            .map(|(job, shown)| job.row(QueueState::Underway(shown.phase.clone())));
+        let waiting = self
+            .queue
+            .waiting
+            .iter()
+            .map(|job| job.row(QueueState::Waiting));
         ended.chain(underway).chain(waiting).collect()
     }
 

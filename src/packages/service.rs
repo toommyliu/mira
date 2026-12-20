@@ -9,7 +9,7 @@ use super::{
     archive::{self, Limits},
     github::{Auth, GitHub, GitHubError, Head, Locator},
     skua,
-    store::{Directory, Edits, Receipt, ReplaceError, Staged, Store, StoreError},
+    store::{Directory, Edits, PackageStore, Receipt, ReplaceError, Staged, StoreError},
 };
 
 pub(crate) const LIMITS: Limits = Limits {
@@ -53,7 +53,7 @@ pub(crate) struct Installed {
     pub(crate) path: PackagePath,
 }
 
-fn verify_collection(store: &Store, expected: &Receipt) -> Result<(), String> {
+fn verify_collection(store: &PackageStore, expected: &Receipt) -> Result<(), String> {
     if store.kind() != Kind::Skua {
         return Ok(());
     }
@@ -77,7 +77,7 @@ pub(crate) enum PackageUpdated {
 
 pub(crate) async fn install(
     github: &GitHub,
-    store: &Store,
+    store: &PackageStore,
     locator: &Locator,
 ) -> Result<Installed, Failure> {
     if store.kind() == Kind::Skua
@@ -170,7 +170,7 @@ pub(crate) async fn install(
 
 pub(crate) async fn check(
     github: &GitHub,
-    store: &Store,
+    store: &PackageStore,
     receipt: &Receipt,
 ) -> Result<Option<Head>, String> {
     let head = latest(github, store, receipt).await?.map(|(_, head)| head);
@@ -182,7 +182,7 @@ pub(crate) async fn check(
 
 async fn latest(
     github: &GitHub,
-    store: &Store,
+    store: &PackageStore,
     receipt: &Receipt,
 ) -> Result<Option<(Source, Head)>, String> {
     let repository = github
@@ -215,7 +215,7 @@ async fn latest(
 
 pub(super) async fn update(
     github: &GitHub,
-    store: &Store,
+    store: &PackageStore,
     dir: &str,
     overwrite_edits: bool,
 ) -> Result<PackageUpdated, String> {
@@ -327,7 +327,7 @@ async fn locate(github: &GitHub, mut source: Source) -> Result<(Source, Head), S
 
 async fn fetch(
     github: &GitHub,
-    store: &Store,
+    store: &PackageStore,
     source: &Source,
     head: &Head,
 ) -> Result<(Staged, archive::Files, String), Failure> {
@@ -523,7 +523,7 @@ mod tests {
         root: PathBuf,
         fake: Fake,
         bin: Bin,
-        store: Store,
+        store: PackageStore,
     }
 
     impl World {
@@ -534,7 +534,7 @@ mod tests {
         fn of(kind: Kind) -> Self {
             let root = scratch("service");
             let (bin, trash) = Bin::new(&root);
-            let store = Store::new(root.join("packages"), trash, kind);
+            let store = PackageStore::new(root.join("packages"), trash, kind);
             let fake = Fake::start();
             let repository =
                 r#"{"id":42,"name":"r","owner":{"login":"o"},"default_branch":"main"}"#;

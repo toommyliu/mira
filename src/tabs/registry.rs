@@ -76,7 +76,7 @@ pub(crate) struct TabResources {
     pub(crate) io: Arc<AppIoRuntime>,
     pub(crate) armies: Armies,
     pub(crate) roster: Roster,
-    pub(crate) extras: Rc<extras::Store>,
+    pub(crate) extras: Rc<extras::ExtrasStore>,
 }
 
 pub(crate) struct WindowTabs {
@@ -154,7 +154,7 @@ impl TabRegistry {
         cx: &App,
     ) -> Self {
         let resources = TabResources {
-            extras: Rc::new(extras::Store::new(settings::extras(cx))),
+            extras: Rc::new(extras::ExtrasStore::new(settings::extras(cx))),
             data,
             accounts,
             device,

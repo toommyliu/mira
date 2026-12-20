@@ -732,8 +732,8 @@ fn schedules_file(dir: &std::path::Path) -> Option<String> {
     std::fs::read_to_string(dir.join("schedules.json")).ok()
 }
 
-fn every_reset() -> crate::schedules::Trigger {
-    crate::schedules::Trigger::Reset {
+fn every_reset() -> crate::schedules::ScheduleTrigger {
+    crate::schedules::ScheduleTrigger::Reset {
         days: crate::schedules::Days::default(),
     }
 }
@@ -822,7 +822,7 @@ fn the_reset_choice_names_the_next_run_on_the_chosen_days(cx: &mut gpui::TestApp
     let (manager, cx, dir) = open_manager("schedule-next-reset", None, cx);
     let daily = manager.update(cx, |manager, cx| {
         let daily = manager.id_of("Daily");
-        let saturday = crate::schedules::Trigger::Reset {
+        let saturday = crate::schedules::ScheduleTrigger::Reset {
             days: crate::schedules::Days::of([chrono::Weekday::Sat].into_iter().collect()).unwrap(),
         };
         crate::schedules::save(daily, saturday, cx).unwrap();
@@ -1039,7 +1039,7 @@ fn a_scheduled_time_reads_in_the_hour_cycle_the_mac_uses(cx: &mut gpui::TestAppC
     let daily = manager.update(cx, |manager, cx| {
         let daily = manager.id_of("Daily");
         let at = chrono::NaiveTime::from_hms_opt(18, 30, 0).unwrap();
-        let trigger = crate::schedules::Trigger::Daily {
+        let trigger = crate::schedules::ScheduleTrigger::Daily {
             at,
             days: crate::schedules::Days::default(),
         };
@@ -1282,7 +1282,7 @@ fn saving_refuses_a_start_another_setup_with_a_shared_account_makes_at_the_same_
         "schedule-clash",
         "Warlord farm",
         |manager, _, cx| {
-            let mondays = crate::schedules::Trigger::Reset {
+            let mondays = crate::schedules::ScheduleTrigger::Reset {
                 days: crate::schedules::Days::of([chrono::Weekday::Mon].into_iter().collect())
                     .unwrap(),
             };
@@ -1462,7 +1462,7 @@ fn manager_warns_until_an_edited_schedule_is_saved(app: &mut gpui::TestAppContex
     let planned = cx.read(|cx| crate::schedules::planned(daily, cx)).unwrap();
     assert!(matches!(
         planned.trigger,
-        crate::schedules::Trigger::Daily { .. }
+        crate::schedules::ScheduleTrigger::Daily { .. }
     ));
 
     cx.update(|window, _| window.remove_window());
@@ -1579,7 +1579,7 @@ fn a_scheduled_run_updates_the_setup_card_and_glyph_on_its_own(cx: &mut gpui::Te
         let farm = manager.id_of("Warlord farm");
         crate::schedules::save(
             farm,
-            crate::schedules::Trigger::Daily {
+            crate::schedules::ScheduleTrigger::Daily {
                 at: daily,
                 days: crate::schedules::Days::default(),
             },

@@ -4,7 +4,7 @@ use gpui::{App, AppContext as _, AsyncApp, Entity, Global, Task};
 
 use super::{Choice, Counts, State, close, open};
 use crate::{
-    script_inputs::{Problem, ScriptInputStore},
+    script_inputs::{RecoveryProblem, ScriptInputStore},
     windows,
 };
 
@@ -130,15 +130,17 @@ impl Step {
     }
 }
 
-fn problem_state(problem: &Problem) -> State {
+fn problem_state(problem: &RecoveryProblem) -> State {
     let title = match problem {
-        Problem::Corrupt(_) => "Damaged saved script inputs",
-        Problem::Unsupported => "Newer script input format",
-        Problem::Record(_) => "Damaged migration record",
-        Problem::Io(_) | Problem::Adoption(_, _) => "Saved script inputs unavailable",
+        RecoveryProblem::Corrupt(_) => "Damaged saved script inputs",
+        RecoveryProblem::Unsupported => "Newer script input format",
+        RecoveryProblem::Record(_) => "Damaged migration record",
+        RecoveryProblem::Io(_) | RecoveryProblem::Adoption(_, _) => {
+            "Saved script inputs unavailable"
+        }
     };
     let message = match problem {
-        Problem::Unsupported => "Schedules are paused until Mira is updated.",
+        RecoveryProblem::Unsupported => "Schedules are paused until Mira is updated.",
         _ => "Schedules are paused until saved inputs load.",
     };
     State::Failed {
@@ -400,7 +402,7 @@ mod tests {
             let record = PathBuf::from(
                 "/Users/long-account-name/Library/Application Support/Mira/script-inputs.migration.json",
             );
-            let state = cx.new(|_| problem_state(&Problem::Record(record)));
+            let state = cx.new(|_| problem_state(&RecoveryProblem::Record(record)));
             cx.new(|cx| MigrationWindow::new(state, cx))
         });
     }

@@ -22,7 +22,7 @@ const FRAME: Duration = Duration::from_millis(16);
 pub(crate) struct EntryId(u64);
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Entry {
+pub(crate) struct LogEntry {
     pub(crate) id: EntryId,
     pub(crate) at: DateTime<Local>,
     pub(crate) level: Level,
@@ -43,7 +43,7 @@ pub(crate) enum Body {
     },
 }
 
-impl Entry {
+impl LogEntry {
     pub(crate) fn matches(&self, query: &str) -> bool {
         if query.is_empty() {
             return true;
@@ -72,7 +72,7 @@ impl Entry {
         }
     }
 
-    fn repeats(&mut self, other: &Entry) -> bool {
+    fn repeats(&mut self, other: &LogEntry) -> bool {
         match (&mut self.body, &other.body) {
             (
                 Body::Output { text, repeats },
@@ -105,17 +105,17 @@ pub(crate) struct Cursor {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct Page {
+pub(crate) struct LogPage {
     pub(crate) reset: Option<u64>,
     pub(crate) gap: bool,
-    pub(crate) repeat: Option<Line>,
-    pub(crate) lines: Vec<Line>,
+    pub(crate) repeat: Option<LogLine>,
+    pub(crate) lines: Vec<LogLine>,
     pub(crate) more: bool,
     pub(crate) cursor: Cursor,
 }
 
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct Line {
+pub(crate) struct LogLine {
     pub(crate) id: u64,
     pub(crate) at: i64,
     pub(crate) level: Level,
@@ -125,8 +125,8 @@ pub(crate) struct Line {
     pub(crate) repeats: u32,
 }
 
-impl Line {
-    fn of(entry: &Entry) -> Self {
+impl LogLine {
+    fn of(entry: &LogEntry) -> Self {
         let (text, detail, run) = match &entry.body {
             Body::Output { text, .. } => (text.clone(), None, false),
             Body::Run {
@@ -148,7 +148,7 @@ impl Line {
     }
 }
 
-fn repeats(entry: &Entry) -> u32 {
+fn repeats(entry: &LogEntry) -> u32 {
     match entry.body {
         Body::Output { repeats, .. } => repeats,
         Body::Run { .. } => 1,
@@ -162,7 +162,7 @@ struct Budget {
 }
 
 impl Budget {
-    fn fits(&mut self, entry: &Entry) -> bool {
+    fn fits(&mut self, entry: &LogEntry) -> bool {
         if self.entries == PAGE_ENTRIES
             || self.entries > 0 && self.bytes + entry.bytes() > PAGE_BYTES
         {
@@ -253,13 +253,13 @@ pub(crate) fn duration(took: Duration) -> String {
 
 #[derive(Default)]
 struct Entries {
-    items: VecDeque<Entry>,
+    items: VecDeque<LogEntry>,
     bytes: usize,
     next: u64,
 }
 
 impl Entries {
-    fn push(&mut self, mut entry: Entry) {
+    fn push(&mut self, mut entry: LogEntry) {
         if let Some(last) = self.items.back_mut()
             && last.repeats(&entry)
         {
@@ -282,17 +282,17 @@ impl Entries {
     }
 }
 
-struct Inbox {
+struct LogInbox {
     pending: Mutex<Entries>,
     wake: async_channel::Sender<()>,
 }
 
 #[derive(Clone)]
-pub(crate) struct Sink(Arc<Inbox>);
+pub(crate) struct Sink(Arc<LogInbox>);
 
 impl Sink {
     pub(crate) fn push(&self, level: Level, text: &str) {
-        let entry = Entry {
+        let entry = LogEntry {
             id: EntryId(0),
             at: Local::now(),
             level,
@@ -320,7 +320,7 @@ fn clip(text: &str) -> String {
 pub(crate) struct ScriptLog {
     entries: Entries,
     cleared: u64,
-    inbox: Arc<Inbox>,
+    inbox: Arc<LogInbox>,
     _drain: Task<()>,
 }
 
@@ -338,7 +338,7 @@ impl ScriptLog {
         Self {
             entries: Entries::default(),
             cleared: 0,
-            inbox: Arc::new(Inbox {
+            inbox: Arc::new(LogInbox {
                 pending: Mutex::new(Entries::default()),
                 wake,
             }),
@@ -350,11 +350,11 @@ impl ScriptLog {
         Sink(self.inbox.clone())
     }
 
-    pub(crate) fn entries(&self) -> &VecDeque<Entry> {
+    pub(crate) fn entries(&self) -> &VecDeque<LogEntry> {
         &self.entries.items
     }
 
-    pub(crate) fn get(&self, id: EntryId) -> Option<&Entry> {
+    pub(crate) fn get(&self, id: EntryId) -> Option<&LogEntry> {
         let first = self.entries.items.front()?.id.0;
         let index = usize::try_from(id.0.checked_sub(first)?).ok()?;
         self.entries.items.get(index)
@@ -371,7 +371,7 @@ impl ScriptLog {
     pub(crate) fn run(&mut self, script: SharedString, event: RunEvent, cx: &mut Context<Self>) {
         self.take(cx);
         let (level, says, detail) = event.describe();
-        self.entries.push(Entry {
+        self.entries.push(LogEntry {
             id: EntryId(0),
             at: Local::now(),
             level,
@@ -394,7 +394,7 @@ impl ScriptLog {
         cx: &mut Context<Self>,
     ) {
         self.take(cx);
-        self.entries.push(Entry {
+        self.entries.push(LogEntry {
             id: EntryId(0),
             at,
             level,
@@ -406,10 +406,10 @@ impl ScriptLog {
         cx.notify();
     }
 
-    pub(crate) fn page(&self, after: Option<Cursor>) -> Page {
+    pub(crate) fn page(&self, after: Option<Cursor>) -> LogPage {
         let items = &self.entries.items;
         let first = items.front().map_or(self.entries.next, |entry| entry.id.0);
-        let mut page = Page {
+        let mut page = LogPage {
             reset: None,
             gap: false,
             repeat: None,
@@ -428,7 +428,7 @@ impl ScriptLog {
                 if let Some(entry) = last.and_then(|id| self.get(id))
                     && repeats(entry) != cursor.repeats
                 {
-                    page.repeat = Some(Line::of(entry));
+                    page.repeat = Some(LogLine::of(entry));
                     page.cursor.repeats = repeats(entry);
                 }
                 page.gap = cursor.next < first;
@@ -448,7 +448,7 @@ impl ScriptLog {
                 page.more = true;
                 break;
             }
-            page.lines.push(Line::of(entry));
+            page.lines.push(LogLine::of(entry));
             page.cursor.next = entry.id.0 + 1;
             page.cursor.repeats = repeats(entry);
         }
@@ -505,7 +505,7 @@ mod tests {
         let record = |log: &Entity<ScriptLog>, text: String, cx: &mut TestAppContext| {
             log.update(cx, |log, cx| log.record(at, Level::Info, &text, cx));
         };
-        let texts = |page: &Page| -> Vec<String> {
+        let texts = |page: &LogPage| -> Vec<String> {
             page.lines
                 .iter()
                 .map(|line| line.text.to_string())
@@ -660,7 +660,7 @@ mod tests {
         }
         settle(cx);
         log.read_with(cx, |log, _| {
-            let bytes: usize = log.entries().iter().map(Entry::bytes).sum();
+            let bytes: usize = log.entries().iter().map(LogEntry::bytes).sum();
             assert!(bytes <= MAX_BYTES, "kept {bytes} bytes");
             assert!(
                 log.entries()

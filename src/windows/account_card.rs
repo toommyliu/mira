@@ -23,7 +23,7 @@ pub(super) enum Mood {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Action {
+pub(super) enum CardAction {
     EditLogin,
     Restart,
     LogIn,
@@ -32,21 +32,21 @@ pub(super) enum Action {
     Launch,
 }
 
-impl Action {
+impl CardAction {
     pub(super) fn label(self) -> &'static str {
         match self {
-            Action::EditLogin => "Edit login",
-            Action::Restart => "Restart",
-            Action::LogIn => "Log in",
-            Action::Show => "Show",
-            Action::Stop => "Stop",
-            Action::Launch => "Launch",
+            CardAction::EditLogin => "Edit login",
+            CardAction::Restart => "Restart",
+            CardAction::LogIn => "Log in",
+            CardAction::Show => "Show",
+            CardAction::Stop => "Stop",
+            CardAction::Launch => "Launch",
         }
     }
 }
 
 #[derive(Clone, Debug)]
-pub(super) struct Line {
+pub(super) struct CardLine {
     pub(super) text: SharedString,
     pub(super) mood: Mood,
     pub(super) path: Option<SharedString>,
@@ -56,7 +56,7 @@ pub(super) struct Line {
     about: About,
 }
 
-impl Line {
+impl CardLine {
     fn new(text: impl Into<SharedString>, mood: Mood) -> Self {
         Self {
             text: text.into(),
@@ -93,20 +93,20 @@ impl Line {
 }
 
 #[derive(Clone, Debug)]
-pub(super) enum Job {
+pub(super) enum CardJob {
     Loading(Option<u8>),
-    Line(Line),
+    Line(CardLine),
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct Card {
     pub(super) status: MemberStatus,
     pub(super) state: SharedString,
-    pub(super) job: Job,
-    pub(super) held: Option<Line>,
-    pub(super) place: Line,
+    pub(super) job: CardJob,
+    pub(super) held: Option<CardLine>,
+    pub(super) place: CardLine,
     pub(super) who: Option<SharedString>,
-    pub(super) actions: Vec<Action>,
+    pub(super) actions: Vec<CardAction>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -118,8 +118,8 @@ pub(super) enum About {
 impl Card {
     pub(super) fn about(&self) -> About {
         match &self.job {
-            Job::Line(line) => line.about,
-            Job::Loading(_) => About::Login,
+            CardJob::Line(line) => line.about,
+            CardJob::Loading(_) => About::Login,
         }
     }
 
@@ -129,8 +129,8 @@ impl Card {
             return true;
         }
         let job = match &self.job {
-            Job::Line(line) => line.text.as_ref(),
-            Job::Loading(_) => "",
+            CardJob::Line(line) => line.text.as_ref(),
+            CardJob::Loading(_) => "",
         };
         let held = self.held.as_ref().map(|line| line.text.as_ref());
         [
@@ -150,8 +150,8 @@ impl Card {
 
 pub(super) fn card(account: &Account, presence: &Presence, done: bool, now: Instant) -> Card {
     let status = status(presence, done);
-    let saved = Line::new(account.server.clone().unwrap_or_default(), Mood::Quiet);
-    let closed = |state: &str, job: Job, action: Option<Action>| Card {
+    let saved = CardLine::new(account.server.clone().unwrap_or_default(), Mood::Quiet);
+    let closed = |state: &str, job: CardJob, action: Option<CardAction>| Card {
         status,
         state: state.to_owned().into(),
         job,
@@ -164,31 +164,35 @@ pub(super) fn card(account: &Account, presence: &Presence, done: bool, now: Inst
         Presence::Open(summary) => open(summary, status, saved, now),
         Presence::Waiting(waits) => closed(
             "Queued",
-            Job::Line(match waits.queued() {
-                Some((name, entry)) => Line::new(name.clone(), Mood::Quiet).path(entry),
-                None => Line::new("", Mood::Quiet),
+            CardJob::Line(match waits.queued() {
+                Some((name, entry)) => CardLine::new(name.clone(), Mood::Quiet).path(entry),
+                None => CardLine::new("", Mood::Quiet),
             }),
             None,
         ),
         Presence::Unopened(error) => closed(
             "Couldn't open",
-            Job::Line(Line::error(error.clone(), "Couldn't open", error.clone())),
+            CardJob::Line(CardLine::error(
+                error.clone(),
+                "Couldn't open",
+                error.clone(),
+            )),
             None,
         ),
         Presence::Closed(last) => closed(
             "Not open",
             last.as_ref().map_or_else(
-                || Job::Line(Line::new("", Mood::Quiet)),
-                |last| Job::Line(ended(&last.name, &last.shown, now)),
+                || CardJob::Line(CardLine::new("", Mood::Quiet)),
+                |last| CardJob::Line(ended(&last.name, &last.shown, now)),
             ),
-            Some(Action::Launch),
+            Some(CardAction::Launch),
         ),
     }
 }
 
-fn open(summary: &Summary, status: MemberStatus, saved: Line, now: Instant) -> Card {
+fn open(summary: &Summary, status: MemberStatus, saved: CardLine, now: Instant) -> Card {
     let place = match &summary.place {
-        Some(place) => Line::new(
+        Some(place) => CardLine::new(
             [&place.server, &place.area]
                 .into_iter()
                 .flatten()
@@ -222,38 +226,38 @@ fn open(summary: &Summary, status: MemberStatus, saved: Line, now: Instant) -> C
     }
 }
 
-fn held(summary: &Summary) -> Option<Line> {
+fn held(summary: &Summary) -> Option<CardLine> {
     let script = summary.script.shown.as_ref()?;
     let waits = summary.login != Login::Online && script.phase == ScriptPhase::Held;
     let name = summary.name.as_ref().filter(|_| waits)?;
     Some(waiting_to_restart(name, script))
 }
 
-fn waiting_to_restart(name: &SharedString, script: &ScriptSummary) -> Line {
-    Line::new(format!("Waiting to restart {name}"), Mood::Quiet).path(&script.entry)
+fn waiting_to_restart(name: &SharedString, script: &ScriptSummary) -> CardLine {
+    CardLine::new(format!("Waiting to restart {name}"), Mood::Quiet).path(&script.entry)
 }
 
-fn actions(summary: &Summary, names_held: bool) -> Vec<Action> {
+fn actions(summary: &Summary, names_held: bool) -> Vec<CardAction> {
     let script = &summary.script;
-    let stop = script.can_stop.then_some(Action::Stop);
-    let signed_out = |login: Option<Action>| {
+    let stop = script.can_stop.then_some(CardAction::Stop);
+    let signed_out = |login: Option<CardAction>| {
         let stop = stop.filter(|_| names_held);
         login.into_iter().chain(stop).collect()
     };
     match &summary.login {
         Login::Online => {
-            let show = script.asks.then_some(Action::Show);
-            let restart = script.can_retry.then_some(Action::Restart);
-            let actions: Vec<Action> = show.into_iter().chain(stop).chain(restart).collect();
+            let show = script.asks.then_some(CardAction::Show);
+            let restart = script.can_retry.then_some(CardAction::Restart);
+            let actions: Vec<CardAction> = show.into_iter().chain(stop).chain(restart).collect();
             if actions.is_empty() && script.can_run {
-                vec![Action::Show]
+                vec![CardAction::Show]
             } else {
                 actions
             }
         }
-        Login::ChooseServer => signed_out(Some(Action::Show)),
-        Login::Disconnected => signed_out(Some(Action::LogIn)),
-        Login::Failed(_) => signed_out(Some(Action::EditLogin)),
+        Login::ChooseServer => signed_out(Some(CardAction::Show)),
+        Login::Disconnected => signed_out(Some(CardAction::LogIn)),
+        Login::Failed(_) => signed_out(Some(CardAction::EditLogin)),
         Login::Loading(_)
         | Login::LoggingIn { .. }
         | Login::Retrying { .. }
@@ -262,15 +266,15 @@ fn actions(summary: &Summary, names_held: bool) -> Vec<Action> {
     }
 }
 
-fn job(summary: &Summary, now: Instant) -> (String, Job) {
-    let line = |text: String, mood| Job::Line(Line::new(text, mood));
+fn job(summary: &Summary, now: Instant) -> (String, CardJob) {
+    let line = |text: String, mood| CardJob::Line(CardLine::new(text, mood));
     match &summary.login {
         Login::Loading(percent) => (
             percent.map_or_else(
                 || "Loading".to_owned(),
                 |percent| format!("Loading {percent}%"),
             ),
-            Job::Loading(*percent),
+            CardJob::Loading(*percent),
         ),
         Login::LoggingIn { attempt: 1, .. } => {
             ("Logging in".into(), line("Logging in".into(), Mood::Quiet))
@@ -300,7 +304,7 @@ fn job(summary: &Summary, now: Instant) -> (String, Job) {
         ),
         Login::Failed(error) => (
             "Login failed".into(),
-            Job::Line(Line::error(
+            CardJob::Line(CardLine::error(
                 capitalized(error),
                 "Login failed",
                 capitalized(error),
@@ -308,7 +312,7 @@ fn job(summary: &Summary, now: Instant) -> (String, Job) {
         ),
         Login::Broken(error) => (
             "Couldn't start".into(),
-            Job::Line(Line::error(
+            CardJob::Line(CardLine::error(
                 capitalized(error),
                 "Couldn't start",
                 capitalized(error),
@@ -316,14 +320,15 @@ fn job(summary: &Summary, now: Instant) -> (String, Job) {
         ),
         Login::Online => match summary.script.shown.as_ref().zip(summary.name.as_ref()) {
             Some((script, name)) => {
-                let text =
-                    |text: String, mood| Job::Line(Line::new(text, mood).path(&script.entry));
+                let text = |text: String, mood| {
+                    CardJob::Line(CardLine::new(text, mood).path(&script.entry))
+                };
                 match &script.phase {
                     ScriptPhase::Starting | ScriptPhase::Running => (
                         "Running".into(),
-                        Job::Line(Line {
+                        CardJob::Line(CardLine {
                             activity: summary.activity.clone(),
-                            ..Line::new(name.clone(), Mood::Plain)
+                            ..CardLine::new(name.clone(), Mood::Plain)
                                 .path(&script.entry)
                                 .time(script.since.map(|since| span(now - since)))
                         }),
@@ -340,8 +345,8 @@ fn job(summary: &Summary, now: Instant) -> (String, Job) {
                         let message = script.phase.failure().unwrap_or_default();
                         (
                             "Script failed".into(),
-                            Job::Line(
-                                Line::error(
+                            CardJob::Line(
+                                CardLine::error(
                                     capitalized(message),
                                     format!("{name} failed"),
                                     capitalized(message),
@@ -353,28 +358,28 @@ fn job(summary: &Summary, now: Instant) -> (String, Job) {
                     ScriptPhase::Queued => ("Queued".into(), text(name.to_string(), Mood::Quiet)),
                     ScriptPhase::Held => (
                         "Waiting to restart".into(),
-                        Job::Line(waiting_to_restart(name, script)),
+                        CardJob::Line(waiting_to_restart(name, script)),
                     ),
                     ScriptPhase::Loaded => ("Online".into(), text(name.to_string(), Mood::Quiet)),
                     ScriptPhase::Finished | ScriptPhase::Exited | ScriptPhase::Stopped => {
-                        ("Online".into(), Job::Line(ended(name, script, now)))
+                        ("Online".into(), CardJob::Line(ended(name, script, now)))
                     }
                 }
             }
             None => (
                 "Online".into(),
-                Job::Line(Line {
+                CardJob::Line(CardLine {
                     about: About::Script,
-                    ..Line::new("No script", Mood::Quiet)
+                    ..CardLine::new("No script", Mood::Quiet)
                 }),
             ),
         },
     }
 }
 
-fn ended(name: &SharedString, script: &ScriptSummary, now: Instant) -> Line {
+fn ended(name: &SharedString, script: &ScriptSummary, now: Instant) -> CardLine {
     if let Some(message) = script.phase.failure() {
-        return Line::error(
+        return CardLine::error(
             format!("{name} failed: {message}"),
             format!("{name} failed"),
             capitalized(message),
@@ -389,7 +394,7 @@ fn ended(name: &SharedString, script: &ScriptSummary, now: Instant) -> Line {
         Some(since) => format!("{text} {}", ago(now - since)),
         None => text,
     };
-    Line::new(text, Mood::Quiet).path(&script.entry)
+    CardLine::new(text, Mood::Quiet).path(&script.entry)
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -452,8 +457,8 @@ pub(super) fn glance(summary: &Summary, now: Instant) -> Glance {
         .and_then(|place| place.server.clone());
     let (state, job) = job(summary, now);
     let line = match job {
-        Job::Line(line) => Some(line),
-        Job::Loading(_) => None,
+        CardJob::Line(line) => Some(line),
+        CardJob::Loading(_) => None,
     };
     let held = held(summary);
     let state = match phase {
@@ -485,7 +490,7 @@ pub(super) fn glance(summary: &Summary, now: Instant) -> Glance {
             | ScriptPhase::Stopping => None,
         }
     });
-    let explains = |line: &Line| {
+    let explains = |line: &CardLine| {
         line.detail.is_none()
             && !line.text.is_empty()
             && (line.about == About::Login || line.mood == Mood::Warning)
@@ -583,11 +588,11 @@ pub(super) mod tests {
                 });
                 let card = card(&account, &Presence::Open(summary), false, now);
                 let allowed = [
-                    asks.then_some(Action::Show),
-                    can_stop.then_some(Action::Stop),
-                    can_retry.then_some(Action::Restart),
+                    asks.then_some(CardAction::Show),
+                    can_stop.then_some(CardAction::Stop),
+                    can_retry.then_some(CardAction::Restart),
                 ];
-                let allowed: Vec<Action> = allowed.into_iter().flatten().collect();
+                let allowed: Vec<CardAction> = allowed.into_iter().flatten().collect();
                 assert_eq!(card.actions, allowed, "{phase:?}");
             }
         }
@@ -626,9 +631,9 @@ pub(super) mod tests {
                 ScriptPhase::Finished | ScriptPhase::Exited | ScriptPhase::Stopped
             );
             let actions = card(&account, &online("/s/daily.ts", phase.clone()), false, now).actions;
-            assert_eq!(actions.contains(&Action::Restart), failed, "{phase:?}");
+            assert_eq!(actions.contains(&CardAction::Restart), failed, "{phase:?}");
             if ended {
-                assert_eq!(actions, [Action::Show], "{phase:?}");
+                assert_eq!(actions, [CardAction::Show], "{phase:?}");
             }
         }
     }
@@ -647,26 +652,26 @@ pub(super) mod tests {
             let presence = Presence::Open(Summary::test(login, script));
             card(&account, &presence, false, now).actions
         };
-        assert_eq!(actions(Login::Online, None), [Action::Show]);
+        assert_eq!(actions(Login::Online, None), [CardAction::Show]);
         assert_eq!(
             actions(Login::Online, Some(ScriptPhase::Loaded)),
-            [Action::Show]
+            [CardAction::Show]
         );
         assert_eq!(actions(Login::Online, Some(ScriptPhase::Stopping)), []);
         assert_eq!(actions(Login::Reconnecting, None), []);
         assert_eq!(
             actions(Login::Reconnecting, Some(ScriptPhase::Held)),
-            [Action::Stop]
+            [CardAction::Stop]
         );
         assert_eq!(
             actions(Login::Disconnected, Some(ScriptPhase::Held)),
-            [Action::LogIn, Action::Stop]
+            [CardAction::LogIn, CardAction::Stop]
         );
         assert_eq!(
             actions(Login::Failed("x".into()), Some(ScriptPhase::Finished)),
-            [Action::EditLogin]
+            [CardAction::EditLogin]
         );
-        assert_eq!(actions(Login::ChooseServer, None), [Action::Show]);
+        assert_eq!(actions(Login::ChooseServer, None), [CardAction::Show]);
     }
 
     #[test]
@@ -683,9 +688,9 @@ pub(super) mod tests {
             (Login::LoggingIn { attempt: 2, of: 3 }, None),
             (Login::Retrying { attempt: 2, of: 3 }, None),
             (Login::Reconnecting, None),
-            (Login::ChooseServer, Some(Action::Show)),
-            (Login::Disconnected, Some(Action::LogIn)),
-            (Login::Failed("x".into()), Some(Action::EditLogin)),
+            (Login::ChooseServer, Some(CardAction::Show)),
+            (Login::Disconnected, Some(CardAction::LogIn)),
+            (Login::Failed("x".into()), Some(CardAction::EditLogin)),
             (Login::Broken("x".into()), None),
         ];
         for (login, action) in logins {
@@ -703,8 +708,8 @@ pub(super) mod tests {
                     let card = card(&account, &Presence::Open(summary), false, now);
                     let named = card.held.is_some();
                     assert_eq!(named, phase == ScriptPhase::Held, "{login:?} {phase:?}");
-                    let stop = (named && can_stop).then_some(Action::Stop);
-                    let offered: Vec<Action> = action.into_iter().chain(stop).collect();
+                    let stop = (named && can_stop).then_some(CardAction::Stop);
+                    let offered: Vec<CardAction> = action.into_iter().chain(stop).collect();
                     assert_eq!(card.actions, offered, "{login:?} {phase:?} {flags}");
                 }
             }
@@ -793,11 +798,11 @@ pub(super) mod tests {
             Some(now - Duration::from_secs(20 * 60)),
         )));
         let job = |presence: &Presence| match card(&account, presence, false, now).job {
-            Job::Line(line) => (
+            CardJob::Line(line) => (
                 line.text.to_string(),
                 line.time.map(|time| time.to_string()),
             ),
-            Job::Loading(_) => (String::new(), None),
+            CardJob::Loading(_) => (String::new(), None),
         };
         assert_eq!(job(&ended).0, "daily.ts finished 20m ago");
         let queued = Presence::Waiting(Waits::ToOpen(Some(queued("/s/daily.ts"))));
@@ -819,7 +824,7 @@ pub(super) mod tests {
             "/s/daily.ts",
             ScriptPhase::Failed("couldn't join house-12345678, the room is full".into()),
         );
-        let Job::Line(line) = card(&account, &failed, false, now).job else {
+        let CardJob::Line(line) = card(&account, &failed, false, now).job else {
             panic!("a failed script names its error");
         };
         assert_eq!(line.text, "Couldn't join house-12345678, the room is full");
@@ -872,7 +877,7 @@ pub(super) mod tests {
         assert!(online.held.is_none(), "an online card says it once");
         let signed_out = Presence::Open(held(Login::Disconnected));
         let actions = card(&account, &signed_out, false, now).actions;
-        assert_eq!(actions, [Action::LogIn, Action::Stop]);
+        assert_eq!(actions, [CardAction::LogIn, CardAction::Stop]);
         let away = glance(&held(Login::Disconnected), now);
         assert_eq!(away.status, MemberStatus::NeedsYou);
         assert_eq!(

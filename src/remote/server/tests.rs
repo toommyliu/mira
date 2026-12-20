@@ -896,11 +896,11 @@ fn a_device_revoked_while_a_log_page_is_read_never_receives_it() {
         }
         Request::Read { reply, .. } => {
             revoke_everyone(devices);
-            let _ = reply.send(Some(script_log::Page {
+            let _ = reply.send(Some(script_log::LogPage {
                 reset: Some(0),
                 gap: false,
                 repeat: None,
-                lines: vec![script_log::Line {
+                lines: vec![script_log::LogLine {
                     id: 1,
                     at: 0,
                     level: Level::Info,

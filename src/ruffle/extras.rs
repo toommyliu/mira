@@ -18,18 +18,18 @@ pub(crate) enum Extra {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum Group {
+pub(crate) enum ExtrasGroup {
     Interface,
     Combat,
 }
 
-impl Group {
-    pub(crate) const ALL: [Group; 2] = [Group::Interface, Group::Combat];
+impl ExtrasGroup {
+    pub(crate) const ALL: [ExtrasGroup; 2] = [ExtrasGroup::Interface, ExtrasGroup::Combat];
 
     pub(crate) fn label(self) -> &'static str {
         match self {
-            Group::Interface => "Interface",
-            Group::Combat => "Combat",
+            ExtrasGroup::Interface => "Interface",
+            ExtrasGroup::Combat => "Combat",
         }
     }
 }
@@ -58,14 +58,14 @@ impl Extra {
         }
     }
 
-    pub(crate) fn group(self) -> Group {
+    pub(crate) fn group(self) -> ExtrasGroup {
         match self {
             Extra::CopyMenus
             | Extra::ChatRecall
             | Extra::BankSearch
             | Extra::Percentages
-            | Extra::HideMusicButton => Group::Interface,
-            Extra::DamageText | Extra::AuraText | Extra::Timers => Group::Combat,
+            | Extra::HideMusicButton => ExtrasGroup::Interface,
+            Extra::DamageText | Extra::AuraText | Extra::Timers => ExtrasGroup::Combat,
         }
     }
 
@@ -136,11 +136,11 @@ impl Extras {
     }
 }
 
-pub(crate) struct Store {
+pub(crate) struct ExtrasStore {
     extras: watch::Sender<Extras>,
 }
 
-impl Store {
+impl ExtrasStore {
     pub(crate) fn new(extras: Extras) -> Self {
         Self {
             extras: watch::Sender::new(extras),
@@ -268,7 +268,7 @@ mod tests {
 
     #[test]
     fn extras_start_off_and_a_toggle_reaches_every_watcher() {
-        let store = Store::new(Extras::default());
+        let store = ExtrasStore::new(Extras::default());
         let mut running = store.watch();
         for extra in Extra::ALL {
             assert!(!store.get().enabled(extra));
@@ -301,7 +301,7 @@ mod tests {
                     }
                 });
                 let events = Events::default();
-                let store = Store::new(Extras::default());
+                let store = ExtrasStore::new(Extras::default());
                 let listeners = Listeners::new(loader);
                 listeners.set_visible(true);
                 tokio::task::spawn_local(listeners.run(events.subscribe(wants), store.watch()));
@@ -365,7 +365,7 @@ mod tests {
                 Ok(Value::Undefined)
             }
         }));
-        let store = Store::new(Extras {
+        let store = ExtrasStore::new(Extras {
             chat_recall: true,
             bank_search: true,
             damage_text: true,
@@ -430,7 +430,7 @@ mod tests {
     #[tokio::test]
     async fn reloading_while_hidden_reapplies_only_nonvisual_choices_until_reveal() {
         let events = Events::default();
-        let store = Store::new(Extras {
+        let store = ExtrasStore::new(Extras {
             bank_search: true,
             percentages: true,
             ..Extras::default()
@@ -464,7 +464,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_hide_forces_a_full_sync_on_reveal() {
         let events = Events::default();
-        let store = Store::new(Extras {
+        let store = ExtrasStore::new(Extras {
             damage_text: true,
             timers: true,
             ..Extras::default()
@@ -496,7 +496,7 @@ mod tests {
         LocalSet::new()
             .run_until(async {
                 let events = Events::default();
-                let store = Store::new(Extras::default());
+                let store = ExtrasStore::new(Extras::default());
                 let loader = Rc::new(FakeLoader::new(|callback, args| {
                     if callback == "extras.setChatRecallEnabled" && args == [Value::Bool(true)] {
                         return Err(BridgeError::NotReady(callback));

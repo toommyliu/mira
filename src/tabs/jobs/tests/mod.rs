@@ -24,8 +24,8 @@ fn launch(script: &str) -> Launch {
     }
 }
 
-fn load(script: &str, start: bool) -> Event<u32> {
-    Event::Load {
+fn load(script: &str, start: bool) -> JobEvent<u32> {
+    JobEvent::Load {
         script: script.into(),
         start,
     }
@@ -54,7 +54,7 @@ impl Scene {
         scene
     }
 
-    fn send(&mut self, event: Event<u32>) {
+    fn send(&mut self, event: JobEvent<u32>) {
         self.tab.now += Duration::from_secs(1);
         let effects = self.jobs.handle(event, &self.tab);
         self.carry_out(effects);
@@ -69,12 +69,12 @@ impl Scene {
         for effect in effects {
             match effect {
                 Effect::Launch(launch) if self.unlaunchable.contains(&launch.entry) => {
-                    self.send(Event::Launched(Err("no thread".into())));
+                    self.send(JobEvent::Launched(Err("no thread".into())));
                 }
                 Effect::Launch(launch) => {
                     self.launches.push(launch);
                     self.runs += 1;
-                    self.send(Event::Launched(Ok(self.runs)));
+                    self.send(JobEvent::Launched(Ok(self.runs)));
                 }
                 Effect::Log(script, logged) => {
                     let what = match logged {
@@ -94,23 +94,23 @@ impl Scene {
     }
 
     fn come_online(&mut self, who: &str) {
-        self.send(Event::Identified(AccountId::of(who)));
+        self.send(JobEvent::Identified(AccountId::of(who)));
         self.tab.online = true;
-        self.send(Event::Online);
+        self.send(JobEvent::Online);
     }
 
     fn go_offline(&mut self) {
         self.tab.online = false;
-        self.send(Event::Offline { lost: false });
+        self.send(JobEvent::Offline { lost: false });
     }
 
     fn lose_connection(&mut self) {
         self.tab.online = false;
-        self.send(Event::Offline { lost: true });
+        self.send(JobEvent::Offline { lost: true });
     }
 
     fn run(&mut self, script: &str) {
-        self.send(Event::Run(launch(script)));
+        self.send(JobEvent::Run(launch(script)));
     }
 
     fn queue(&mut self, scripts: &[&str]) {
@@ -123,7 +123,7 @@ impl Scene {
     }
 
     fn end(&mut self, outcome: Outcome) {
-        self.send(Event::RunEnded(outcome));
+        self.send(JobEvent::RunEnded(outcome));
     }
 
     fn watchdog(&mut self, action: Action) {
@@ -134,7 +134,7 @@ impl Scene {
             action,
             minutes: 15,
         };
-        self.send(Event::Watchdog { fired, action });
+        self.send(JobEvent::Watchdog { fired, action });
     }
 
     fn checking(&self) -> EntryId {
@@ -147,7 +147,7 @@ impl Scene {
 
     fn answer_check(&mut self, inputs: Option<Supplied>) {
         let id = self.checking();
-        self.send(Event::Checked { id, inputs });
+        self.send(JobEvent::Checked { id, inputs });
     }
 
     fn walk(&self) -> RetreatId {
@@ -168,7 +168,7 @@ impl Scene {
     }
 
     fn answer(&mut self, walk: RetreatId) {
-        self.send(Event::Retreated { walk, failed: None });
+        self.send(JobEvent::Retreated { walk, failed: None });
     }
 
     fn arrive(&mut self) {
@@ -185,12 +185,12 @@ impl Scene {
     }
 
     fn rows(&self) -> Vec<String> {
-        let row = |entry: Entry| {
+        let row = |entry: QueuedJob| {
             let state = match entry.state {
-                State::Waiting => "waiting",
-                State::Underway(ScriptPhase::Held) => "held",
-                State::Underway(_) => "running",
-                State::Ended { .. } => "ended",
+                QueueState::Waiting => "waiting",
+                QueueState::Underway(ScriptPhase::Held) => "held",
+                QueueState::Underway(_) => "running",
+                QueueState::Ended { .. } => "ended",
             };
             format!("{} {state}", entry.script.display())
         };
@@ -219,7 +219,7 @@ fn request(script: &str, count: u32, replace: bool) -> JobRequest {
 
 fn waiting(queue: &Queue) -> Vec<(&str, Option<Values>)> {
     let listed = |job: &Job| match &job.inputs {
-        Inputs::Listed(values) => values.as_deref().cloned(),
+        JobInputs::Listed(values) => values.as_deref().cloned(),
         _ => None,
     };
     queue

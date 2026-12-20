@@ -26,7 +26,7 @@ use super::{
     script_form::{Draft, FieldDraft, drafts, error, starting, values, with_entries},
 };
 use crate::{
-    script_inputs::{self, Declared, Definition, Kind, Meta, Values},
+    script_inputs::{self, Declared, Definition, InputKind, Meta, Values},
     tabs::inspector::{InputError, InputRead},
 };
 
@@ -179,7 +179,9 @@ impl InputsForm {
                     .map(|field| {
                         matches!(
                             field.kind,
-                            Kind::Boolean { .. } | Kind::Select { .. } | Kind::MultiSelect { .. }
+                            InputKind::Boolean { .. }
+                                | InputKind::Select { .. }
+                                | InputKind::MultiSelect { .. }
                         )
                         .then(|| cx.focus_handle())
                     })
@@ -617,14 +619,14 @@ pub(super) fn global_alert(cx: &App) -> Option<Alert> {
 
 pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert {
     let recovery = script_inputs::Recovery::shown(shown, cx);
-    use script_inputs::Problem;
+    use script_inputs::RecoveryProblem;
     use std::io::ErrorKind;
     let (title, mut message, button) = match recovery.problem() {
-        Problem::Unsupported => {
+        RecoveryProblem::Unsupported => {
             return Alert::new("inputs-unreadable", Tone::Warning, "Newer input format")
                 .body("Update Mira to read these inputs.");
         }
-        Problem::Io(error) | Problem::Adoption(_, error) => (
+        RecoveryProblem::Io(error) | RecoveryProblem::Adoption(_, error) => (
             "Inputs unavailable",
             match error.kind() {
                 ErrorKind::PermissionDenied => "Allow access to your Mira folder.".into(),
@@ -636,7 +638,7 @@ pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert 
             },
             Button::new("inputs-retry", "Retry"),
         ),
-        Problem::Record(path) => (
+        RecoveryProblem::Record(path) => (
             "Damaged migration record",
             format!(
                 "Restore {} from backup.",
@@ -644,7 +646,7 @@ pub(super) fn unreadable_alert(entry: PathBuf, shown: &Path, cx: &App) -> Alert 
             ),
             Button::new("inputs-retry", "Retry"),
         ),
-        Problem::Corrupt(_) => (
+        RecoveryProblem::Corrupt(_) => (
             "Damaged inputs",
             "Back up and reset.".into(),
             Button::new("inputs-start-fresh", "Start fresh"),
@@ -816,14 +818,14 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
                     _ => None,
                 };
                 let control = match (&field.kind, &draft.draft, &texts[index]) {
-                    (Kind::Boolean { .. }, Draft::Toggle(on), _) => {
+                    (InputKind::Boolean { .. }, Draft::Toggle(on), _) => {
                         Switch::new(("input", index), label.clone(), *on)
                             .trailing()
                             .when_some(picks[index].clone(), Switch::focus)
                             .on_toggle(move |on, _, cx| set(Draft::Toggle(on), cx))
                             .into_any_element()
                     }
-                    (Kind::Select { options, .. }, Draft::Choice(chosen), _) => Select::new(
+                    (InputKind::Select { options, .. }, Draft::Choice(chosen), _) => Select::new(
                         ("input", index),
                         label.clone(),
                         options.iter().cloned().map(SharedString::from),
@@ -835,7 +837,7 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
                     .invalid(error(field, draft).is_some())
                     .on_select(move |chosen, _, cx| set(Draft::Choice(Some(chosen)), cx))
                     .into_any_element(),
-                    (Kind::MultiSelect { options, .. }, Draft::Choices(chosen), _) => {
+                    (InputKind::MultiSelect { options, .. }, Draft::Choices(chosen), _) => {
                         let set = Rc::new(set);
                         v_flex()
                             .gap(layout.space(1.0))
@@ -865,7 +867,7 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
                             .into_any_element()
                     }
                     (kind, _, Some(input)) => div()
-                        .when(matches!(kind, Kind::Number { .. }), |slot| {
+                        .when(matches!(kind, InputKind::Number { .. }), |slot| {
                             slot.flex_none().w(px(80.0))
                         })
                         .child(input.clone())
@@ -873,8 +875,8 @@ pub(super) fn elements(form: &Entity<InputsForm>, theme: &Theme, cx: &App) -> Ve
                     _ => div().into_any_element(),
                 };
                 let control = match field.kind {
-                    Kind::Boolean { .. } => control,
-                    Kind::Number { .. } => h_flex()
+                    InputKind::Boolean { .. } => control,
+                    InputKind::Number { .. } => h_flex()
                         .justify_between()
                         .gap(layout.space(2.0))
                         .child(div().min_w_0().font_weight(FontWeight::MEDIUM).child(label))

@@ -113,7 +113,7 @@ pub struct Client {
     device: reqwest::header::HeaderValue,
     armies: Armies,
     roster: Roster,
-    extras: Rc<extras::Store>,
+    extras: Rc<extras::ExtrasStore>,
     sessions: Vec<GameTab<PlayerView>>,
     last_closed: Option<AccountId>,
     active: usize,
@@ -941,7 +941,7 @@ impl Client {
                 .detach();
             Client {
                 dotnet: None,
-                extras: Rc::new(extras::Store::new(Default::default())),
+                extras: Rc::new(extras::ExtrasStore::new(Default::default())),
                 data: folder.to_path_buf(),
                 group: WindowTabs::new(folder.join("accounts.json"), cx),
                 device: reqwest::header::HeaderValue::from_static("test"),

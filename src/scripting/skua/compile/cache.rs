@@ -239,7 +239,7 @@ impl Request {
 
 #[test]
 fn protocol_v1_compiler_output_resolves_the_start_options() {
-    use crate::script_inputs::{Kind, Values};
+    use crate::script_inputs::{InputKind, Values};
     use serde_json::json;
     let v1 = crate::scripting::skua::tests::protocol();
     let compiled = parse(&v1["compiled"].to_string()).unwrap();
@@ -262,10 +262,13 @@ fn protocol_v1_compiler_output_resolves_the_start_options() {
     let fields = inputs.fields();
     assert_eq!(fields[0].label, "Visits");
     assert_eq!(fields[0].description.as_deref(), Some("Number of visits"));
-    assert!(matches!(fields[0].kind, Kind::Number { integer: true, .. }));
+    assert!(matches!(
+        fields[0].kind,
+        InputKind::Number { integer: true, .. }
+    ));
     assert!(matches!(
         fields[3].kind,
-        Kind::Number { integer: false, .. }
+        InputKind::Number { integer: false, .. }
     ));
     assert_eq!(fields[4].group.as_deref(), Some("Return Trip"));
     assert_eq!(

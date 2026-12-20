@@ -13,7 +13,7 @@ fn search_and_the_chosen_source_narrow_the_list() {
             Arc::default(),
         )
     };
-    let source = |name: &str| Source {
+    let source = |name: &str| ScriptSource {
         root: PathBuf::from(name),
         name: name.to_owned().into(),
         kind: SourceKind::Folder,

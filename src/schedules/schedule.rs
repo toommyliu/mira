@@ -12,18 +12,18 @@ use crate::accounts::setups::SetupId;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct Schedule {
-    pub(super) trigger: Trigger,
+    pub(super) trigger: ScheduleTrigger,
     pub(super) through: DateTime<Utc>,
     #[serde(
         default,
         deserialize_with = "readable",
         skip_serializing_if = "Option::is_none"
     )]
-    pub(super) last: Option<Outcome>,
+    pub(super) last: Option<ScheduleOutcome>,
 }
 
-fn readable<'de, D: Deserializer<'de>>(saved: D) -> Result<Option<Outcome>, D::Error> {
-    Ok(Outcome::deserialize(serde_json::Value::deserialize(saved)?).ok())
+fn readable<'de, D: Deserializer<'de>>(saved: D) -> Result<Option<ScheduleOutcome>, D::Error> {
+    Ok(ScheduleOutcome::deserialize(serde_json::Value::deserialize(saved)?).ok())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -32,7 +32,7 @@ fn readable<'de, D: Deserializer<'de>>(saved: D) -> Result<Option<Outcome>, D::E
     rename_all = "camelCase",
     rename_all_fields = "camelCase"
 )]
-pub(crate) enum Trigger {
+pub(crate) enum ScheduleTrigger {
     Daily {
         at: NaiveTime,
         days: Days,
@@ -86,7 +86,7 @@ impl From<Days> for Vec<Weekday> {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub(crate) struct Outcome {
+pub(crate) struct ScheduleOutcome {
     pub(crate) at: DateTime<Utc>,
     pub(crate) result: RunResult,
 }
@@ -105,14 +105,14 @@ pub(crate) enum RunResult {
     Unavailable,
 }
 
-impl Trigger {
+impl ScheduleTrigger {
     fn on(self, day: NaiveDate, local: &impl TimeZone) -> Option<DateTime<Utc>> {
         match self {
-            Trigger::Daily { at, days } if days.0.contains(day.weekday()) => {
+            ScheduleTrigger::Daily { at, days } if days.0.contains(day.weekday()) => {
                 instant(local, day.and_time(at))
             }
-            Trigger::Daily { .. } => None,
-            Trigger::Reset { days } => {
+            ScheduleTrigger::Daily { .. } => None,
+            ScheduleTrigger::Reset { days } => {
                 let midnight = instant(&New_York, day.and_time(NaiveTime::MIN))?;
                 let at = midnight.checked_add_signed(RESET_MARGIN)?;
                 days.0
@@ -159,13 +159,13 @@ fn instant(zone: &impl TimeZone, wall: NaiveDateTime) -> Option<DateTime<Utc>> {
 }
 
 pub(super) fn first_shared(
-    one: Trigger,
-    other: Trigger,
+    one: ScheduleTrigger,
+    other: ScheduleTrigger,
     from: DateTime<Utc>,
     within: TimeDelta,
     local: &impl TimeZone,
 ) -> Option<DateTime<Utc>> {
-    let runs = |trigger: Trigger| {
+    let runs = |trigger: ScheduleTrigger| {
         iter::successors(trigger.after(from, local), move |at| {
             trigger.after(*at, local)
         })
@@ -182,7 +182,7 @@ pub(super) struct Due {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Step {
+pub(super) struct ScheduleStep {
     pub(super) due: Vec<Due>,
     pub(super) changed: bool,
     pub(super) wake: Option<DateTime<Utc>>,
@@ -192,8 +192,8 @@ pub(super) fn step(
     schedules: &mut BTreeMap<SetupId, Schedule>,
     now: DateTime<Utc>,
     local: &impl TimeZone,
-) -> Step {
-    let mut step = Step {
+) -> ScheduleStep {
+    let mut step = ScheduleStep {
         due: Vec::new(),
         changed: false,
         wake: None,
@@ -249,7 +249,7 @@ mod tests {
             .to_string()
     }
 
-    fn upcoming(trigger: Trigger, local: &Tz, from: &str, count: usize) -> Vec<String> {
+    fn upcoming(trigger: ScheduleTrigger, local: &Tz, from: &str, count: usize) -> Vec<String> {
         iter::successors(trigger.after(at(local, from), local), |previous| {
             trigger.after(*previous, local)
         })
@@ -258,14 +258,14 @@ mod tests {
         .collect()
     }
 
-    fn daily_at(time: &str, on: &[Weekday]) -> Trigger {
-        Trigger::Daily {
+    fn daily_at(time: &str, on: &[Weekday]) -> ScheduleTrigger {
+        ScheduleTrigger::Daily {
             at: NaiveTime::parse_from_str(time, "%H:%M").unwrap(),
             days: days(on),
         }
     }
 
-    fn schedule(trigger: Trigger, through: DateTime<Utc>) -> Schedule {
+    fn schedule(trigger: ScheduleTrigger, through: DateTime<Utc>) -> Schedule {
         Schedule {
             trigger,
             through,
@@ -275,7 +275,7 @@ mod tests {
 
     const DAILY: SetupId = SetupId::numbered(1);
 
-    fn fired(step: &Step) -> Vec<(SetupId, DateTime<Utc>)> {
+    fn fired(step: &ScheduleStep) -> Vec<(SetupId, DateTime<Utc>)> {
         step.due.iter().map(|due| (due.setup, due.at)).collect()
     }
 
@@ -309,7 +309,7 @@ mod tests {
 
     #[test]
     fn the_reset_runs_two_minutes_after_new_york_midnight_whatever_the_viewers_zone_does() {
-        let trigger = Trigger::Reset {
+        let trigger = ScheduleTrigger::Reset {
             days: Days::default(),
         };
         assert_eq!(
@@ -336,7 +336,7 @@ mod tests {
 
     #[test]
     fn a_reset_day_is_the_weekday_on_the_macs_clock_when_the_run_starts() {
-        let thursday = Trigger::Reset { days: days(&[Thu]) };
+        let thursday = ScheduleTrigger::Reset { days: days(&[Thu]) };
         let runs = iter::successors(
             thursday.after(at(&Los_Angeles, "2026-12-07 12:00"), &Los_Angeles),
             |previous| thursday.after(*previous, &Los_Angeles),
@@ -356,7 +356,7 @@ mod tests {
 
     #[test]
     fn a_missed_sunday_reset_catches_up_once_across_the_fall_time_change() {
-        let trigger = Trigger::Reset { days: days(&[Sun]) };
+        let trigger = ScheduleTrigger::Reset { days: days(&[Sun]) };
         let mut schedules =
             BTreeMap::from([(DAILY, schedule(trigger, at(&Bogota, "2026-10-20 12:00")))]);
         let now = at(&Bogota, "2026-11-04 12:00");
@@ -374,7 +374,7 @@ mod tests {
 
     #[test]
     fn sunday_resets_keep_waking_when_new_york_skips_a_local_sunday() {
-        let trigger = Trigger::Reset { days: days(&[Sun]) };
+        let trigger = ScheduleTrigger::Reset { days: days(&[Sun]) };
         let mut schedules =
             BTreeMap::from([(DAILY, schedule(trigger, at(&Bogota, "2026-10-20 12:00")))]);
         let first = at(&Bogota, "2026-10-25 23:02");
@@ -389,7 +389,7 @@ mod tests {
 
     #[test]
     fn both_new_york_resets_on_the_same_local_sunday_count() {
-        let trigger = Trigger::Reset { days: days(&[Sun]) };
+        let trigger = ScheduleTrigger::Reset { days: days(&[Sun]) };
         assert_eq!(
             upcoming(trigger, &Bogota, "2026-03-07 12:00", 3),
             [
@@ -404,7 +404,7 @@ mod tests {
     fn occurrence_search_stops_at_the_limits_of_utc() {
         let first = DateTime::<Utc>::MIN_UTC;
         let last = DateTime::<Utc>::MAX_UTC;
-        let reset = Trigger::Reset {
+        let reset = ScheduleTrigger::Reset {
             days: Days::default(),
         };
         assert_eq!(reset.latest(first, &Bogota), None);
@@ -429,19 +429,20 @@ mod tests {
 
     #[test]
     fn a_schedule_needs_a_day_and_a_reset_without_days_runs_every_day() {
-        let parsed =
-            serde_json::from_str::<Trigger>(r#"{"kind":"daily","at":"03:00:00","days":[]}"#);
+        let parsed = serde_json::from_str::<ScheduleTrigger>(
+            r#"{"kind":"daily","at":"03:00:00","days":[]}"#,
+        );
         assert!(parsed.is_err());
-        let parsed = serde_json::from_str::<Trigger>(r#"{"kind":"reset","days":[]}"#);
+        let parsed = serde_json::from_str::<ScheduleTrigger>(r#"{"kind":"reset","days":[]}"#);
         assert!(parsed.is_err());
-        let parsed = serde_json::from_str::<Trigger>(
+        let parsed = serde_json::from_str::<ScheduleTrigger>(
             r#"{"kind":"daily","at":"03:00:00","days":["Mon","Fri"]}"#,
         );
         assert_eq!(parsed.unwrap(), daily_at("03:00", &[Mon, Fri]));
-        let parsed = serde_json::from_str::<Trigger>(r#"{"kind":"reset"}"#);
+        let parsed = serde_json::from_str::<ScheduleTrigger>(r#"{"kind":"reset"}"#);
         assert_eq!(
             parsed.unwrap(),
-            Trigger::Reset {
+            ScheduleTrigger::Reset {
                 days: days(&[Mon, Tue, Wed, Thu, Fri, Sat, Sun])
             }
         );

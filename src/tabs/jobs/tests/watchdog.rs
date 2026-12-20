@@ -25,7 +25,7 @@ fn a_run_the_watchdog_is_stopping_can_still_be_stopped_for_good() {
     tab.watchdog(Action::Restart);
     assert!(tab.can_stop());
 
-    tab.send(Event::Stop);
+    tab.send(JobEvent::Stop);
     assert!(!tab.can_stop());
     tab.end(Outcome::Stopped);
 
@@ -46,7 +46,7 @@ fn a_watchdog_fire_for_an_earlier_run_is_ignored() {
         action: Action::Restart,
         minutes: 15,
     };
-    tab.send(Event::Watchdog {
+    tab.send(JobEvent::Watchdog {
         fired,
         action: Action::Restart,
     });
@@ -68,7 +68,7 @@ fn a_watchdog_fire_without_a_live_run_is_ignored() {
 
     let mut stopping = Scene::online("main");
     stopping.run("hunt.ts");
-    stopping.send(Event::Stop);
+    stopping.send(JobEvent::Stop);
     stopping.watchdog(Action::Restart);
     stopping.end(Outcome::Stopped);
     assert_eq!(
@@ -124,7 +124,7 @@ fn naming_the_character_of_a_run_the_watchdog_is_restarting_publishes_that_it_st
     tab.watchdog(Action::Restart);
     assert!(!tab.jobs.status.keeps);
 
-    tab.send(Event::Identified(AccountId::of("main")));
+    tab.send(JobEvent::Identified(AccountId::of("main")));
 
     assert!(tab.jobs.status.keeps);
     assert_eq!(*tab.jobs.status, tab.jobs.fresh());
@@ -140,7 +140,7 @@ fn a_watchdog_relog_starts_the_script_again_only_after_the_tab_dropped_and_retur
     tab.end(Outcome::Stopped);
     assert!(tab.done.contains(&Effect::Relog));
 
-    tab.send(Event::Online);
+    tab.send(JobEvent::Online);
     assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Held)));
     assert_eq!(tab.runs, 1);
 

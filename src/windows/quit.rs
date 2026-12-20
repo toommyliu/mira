@@ -42,10 +42,10 @@ impl Global for QuitController {}
 struct Hint {
     hold: bool,
     at: Duration,
-    phase: Phase,
+    phase: QuitPhase,
 }
 
-enum Phase {
+enum QuitPhase {
     Held,
     Reading { _dismiss: Task<()> },
     Leaving(Instant),
@@ -65,12 +65,12 @@ impl Hint {
             cx.background_executor().timer(HINT_LINGER).await;
             let _ = this.update(cx, |hint, cx| {
                 if let Some(hint) = hint {
-                    hint.phase = Phase::Leaving(Instant::now());
+                    hint.phase = QuitPhase::Leaving(Instant::now());
                     cx.notify();
                 }
             });
         });
-        self.phase = Phase::Reading { _dismiss: dismiss };
+        self.phase = QuitPhase::Reading { _dismiss: dismiss };
     }
 }
 
@@ -87,14 +87,14 @@ impl RenderOnce for Overlay {
                         *hint = Some(Hint {
                             hold,
                             at,
-                            phase: Phase::Held,
+                            phase: QuitPhase::Held,
                         });
                         cx.notify();
                     }
                     QuitController::Released { at } => {
                         if let Some(hint) = hint
                             .as_mut()
-                            .filter(|hint| hint.at == at && matches!(hint.phase, Phase::Held))
+                            .filter(|hint| hint.at == at && matches!(hint.phase, QuitPhase::Held))
                         {
                             hint.release(cx);
                             cx.notify();
@@ -116,8 +116,8 @@ impl RenderOnce for Overlay {
             return div().absolute().into_any_element();
         };
         let opacity = match hint.phase {
-            Phase::Held | Phase::Reading { .. } => Some(1.0),
-            Phase::Leaving(since) => motion::leaving(since, window, cx),
+            QuitPhase::Held | QuitPhase::Reading { .. } => Some(1.0),
+            QuitPhase::Leaving(since) => motion::leaving(since, window, cx),
         };
         match opacity {
             Some(opacity) => shortcut_hint(hint.label(), opacity, window, cx).into_any_element(),
@@ -140,7 +140,7 @@ struct Confirmation {
 }
 
 #[derive(Debug, PartialEq, Eq)]
-enum Response {
+enum QuitResponse {
     Quit,
     Hint { hold: bool },
     Wait,
@@ -149,8 +149,8 @@ enum Response {
 impl Confirmation {
     fn respond(&self, mode: QuitShortcut, event: Option<&NSEvent>, cx: &mut App) {
         match self.response(mode, event) {
-            Response::Quit => cx.quit(),
-            Response::Hint { hold } => {
+            QuitResponse::Quit => cx.quit(),
+            QuitResponse::Hint { hold } => {
                 if let (Some(window), Some(press)) = (cx.active_window(), self.first.get()) {
                     cx.set_global(QuitController::Pressed {
                         window: window.window_id(),
@@ -159,13 +159,13 @@ impl Confirmation {
                     });
                 }
             }
-            Response::Wait => {}
+            QuitResponse::Wait => {}
         }
     }
 
-    fn response(&self, mode: QuitShortcut, event: Option<&NSEvent>) -> Response {
+    fn response(&self, mode: QuitShortcut, event: Option<&NSEvent>) -> QuitResponse {
         let Some(key) = shortcut_event(event) else {
-            return Response::Quit;
+            return QuitResponse::Quit;
         };
         let key_code = key.keyCode();
         let at = Duration::from_secs_f64(key.timestamp());
@@ -178,24 +178,26 @@ impl Confirmation {
             .filter(|press| !repeat || press.held)
             .and_then(|press| at.checked_sub(press.at));
         let response = match (mode, repeat) {
-            (QuitShortcut::Direct, _) => Response::Quit,
+            (QuitShortcut::Direct, _) => QuitResponse::Quit,
             (QuitShortcut::Hold, true) if elapsed.is_some_and(|elapsed| elapsed >= HOLD) => {
-                Response::Quit
+                QuitResponse::Quit
             }
-            (_, true) => Response::Wait,
-            (_, false) if elapsed.is_some_and(|elapsed| elapsed <= DOUBLE_PRESS) => Response::Quit,
-            (QuitShortcut::Hold, false) => Response::Hint { hold: true },
-            (QuitShortcut::DoublePress, false) => Response::Hint { hold: false },
+            (_, true) => QuitResponse::Wait,
+            (_, false) if elapsed.is_some_and(|elapsed| elapsed <= DOUBLE_PRESS) => {
+                QuitResponse::Quit
+            }
+            (QuitShortcut::Hold, false) => QuitResponse::Hint { hold: true },
+            (QuitShortcut::DoublePress, false) => QuitResponse::Hint { hold: false },
         };
         match response {
-            Response::Quit => self.first.set(None),
-            Response::Hint { .. } => self.first.set(Some(Press {
+            QuitResponse::Quit => self.first.set(None),
+            QuitResponse::Hint { .. } => self.first.set(Some(Press {
                 mode,
                 at,
                 key_code,
                 held: true,
             })),
-            Response::Wait => {}
+            QuitResponse::Wait => {}
         }
         response
     }
@@ -413,12 +415,15 @@ pub(crate) mod tests {
             QuitShortcut::DoublePress,
         ] {
             let confirmation = Confirmation::default();
-            assert_eq!(confirmation.response(mode, Some(&click)), Response::Quit);
+            assert_eq!(
+                confirmation.response(mode, Some(&click)),
+                QuitResponse::Quit
+            );
             assert_eq!(
                 confirmation.response(mode, Some(&return_key)),
-                Response::Quit
+                QuitResponse::Quit
             );
-            assert_eq!(confirmation.response(mode, None), Response::Quit);
+            assert_eq!(confirmation.response(mode, None), QuitResponse::Quit);
         }
     }
 
@@ -427,22 +432,22 @@ pub(crate) mod tests {
         let confirmation = Confirmation::default();
         let press =
             |ms, repeat| confirmation.response(QuitShortcut::Hold, Some(&cmd_q(ms, repeat)));
-        let hint = Response::Hint { hold: true };
-        assert_eq!(press(0, true), Response::Wait);
+        let hint = QuitResponse::Hint { hold: true };
+        assert_eq!(press(0, true), QuitResponse::Wait);
         assert_eq!(press(100, false), hint);
-        assert_eq!(press(200, true), Response::Wait);
-        assert_eq!(press(1299, true), Response::Wait);
-        assert_eq!(press(1300, true), Response::Quit);
+        assert_eq!(press(200, true), QuitResponse::Wait);
+        assert_eq!(press(1299, true), QuitResponse::Wait);
+        assert_eq!(press(1300, true), QuitResponse::Quit);
         assert_eq!(press(1500, false), hint);
         assert_eq!(press(3000, false), hint);
-        assert_eq!(press(3300, true), Response::Wait);
+        assert_eq!(press(3300, true), QuitResponse::Wait);
         confirmation.observe(&key(
             NSEventType::KeyUp,
             NSEventModifierFlags::Command,
             3350,
             false,
         ));
-        assert_eq!(press(4200, true), Response::Wait);
+        assert_eq!(press(4200, true), QuitResponse::Wait);
         assert_eq!(press(5000, false), hint);
         confirmation.observe(&key(
             NSEventType::FlagsChanged,
@@ -450,7 +455,7 @@ pub(crate) mod tests {
             5100,
             false,
         ));
-        assert_eq!(press(6200, true), Response::Wait);
+        assert_eq!(press(6200, true), QuitResponse::Wait);
     }
 
     #[test]
@@ -461,24 +466,27 @@ pub(crate) mod tests {
         ] {
             let confirmation = Confirmation::default();
             let press = |ms, repeat| confirmation.response(mode, Some(&cmd_q(ms, repeat)));
-            assert_eq!(press(0, false), Response::Hint { hold });
-            assert_eq!(press(400, true), Response::Wait);
-            assert_eq!(press(501, false), Response::Hint { hold });
+            assert_eq!(press(0, false), QuitResponse::Hint { hold });
+            assert_eq!(press(400, true), QuitResponse::Wait);
+            assert_eq!(press(501, false), QuitResponse::Hint { hold });
             confirmation.observe(&key(
                 NSEventType::KeyUp,
                 NSEventModifierFlags::Command,
                 550,
                 false,
             ));
-            assert_eq!(press(1001, false), Response::Quit);
+            assert_eq!(press(1001, false), QuitResponse::Quit);
         }
         let confirmation = Confirmation::default();
         let press = |mode, ms, repeat| confirmation.response(mode, Some(&cmd_q(ms, repeat)));
         assert!(matches!(
             press(QuitShortcut::DoublePress, 0, false),
-            Response::Hint { .. }
+            QuitResponse::Hint { .. }
         ));
-        assert_eq!(press(QuitShortcut::DoublePress, 1200, true), Response::Wait);
-        assert_eq!(press(QuitShortcut::Direct, 2000, false), Response::Quit);
+        assert_eq!(
+            press(QuitShortcut::DoublePress, 1200, true),
+            QuitResponse::Wait
+        );
+        assert_eq!(press(QuitShortcut::Direct, 2000, false), QuitResponse::Quit);
     }
 }

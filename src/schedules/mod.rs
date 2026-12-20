@@ -19,7 +19,7 @@ use objc2_foundation::{
 };
 use serde::{Deserialize, Serialize};
 
-pub(crate) use self::schedule::{Days, Outcome, RunResult, Trigger};
+pub(crate) use self::schedule::{Days, RunResult, ScheduleOutcome, ScheduleTrigger};
 use self::schedule::{Due, Schedule};
 use crate::{
     accounts::{Accounts, setups::SetupId},
@@ -32,14 +32,14 @@ use crate::{
     },
 };
 
-struct Store {
+struct ScheduleStore {
     path: PathBuf,
     schedules: BTreeMap<SetupId, Schedule>,
     left_out: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
-pub(crate) enum Unsaved {
+pub(crate) enum ScheduleError {
     #[error("couldn't save the setups' ids: {0}")]
     Ids(String),
     #[error("Couldn't back up unreadable schedules: {0}")]
@@ -58,7 +58,7 @@ struct File<'a> {
     setups: &'a BTreeMap<SetupId, Schedule>,
 }
 
-impl Store {
+impl ScheduleStore {
     fn open(path: PathBuf) -> Self {
         let mut store = Self {
             path,
@@ -88,9 +88,9 @@ impl Store {
         store
     }
 
-    fn save(&mut self) -> Result<(), Unsaved> {
+    fn save(&mut self) -> Result<(), ScheduleError> {
         if self.left_out {
-            let backup = data_file::copy_aside(&self.path).map_err(Unsaved::Backup)?;
+            let backup = data_file::copy_aside(&self.path).map_err(ScheduleError::Backup)?;
             tracing::warn!(backup = %backup.display(), "kept a copy of the schedules that couldn't be read");
             self.left_out = false;
         }
@@ -126,7 +126,7 @@ struct Retry {
 }
 
 pub(crate) struct ScheduleDriver {
-    store: Store,
+    store: ScheduleStore,
     accounts: PathBuf,
     now: Box<dyn Fn() -> DateTime<Utc>>,
     wake: async_channel::Sender<()>,
@@ -143,7 +143,7 @@ pub(crate) fn unsaved(cx: &App) -> Option<SharedString> {
         .map(|retry| retry.warning.clone())
 }
 
-fn persist(cx: &mut App) -> Result<(), Unsaved> {
+fn persist(cx: &mut App) -> Result<(), ScheduleError> {
     let scheduler = cx.global_mut::<ScheduleDriver>();
     let Err(error) = scheduler.store.save() else {
         scheduler.retry = None;
@@ -180,7 +180,7 @@ impl ScheduleDriver {
     ) -> Self {
         let (wake, woken) = async_channel::bounded(1);
         Self {
-            store: Store::open(path),
+            store: ScheduleStore::open(path),
             accounts,
             now: Box::new(now),
             wake,
@@ -274,14 +274,14 @@ pub(crate) enum NextRun {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Planned {
-    pub(crate) trigger: Trigger,
-    pub(crate) last: Option<Outcome>,
+    pub(crate) trigger: ScheduleTrigger,
+    pub(crate) last: Option<ScheduleOutcome>,
     pub(crate) next: Option<NextRun>,
 }
 
 pub(crate) const RECOVERY_WARNING: &str = "Overdue runs may immediately replace active work.";
 
-pub(crate) fn paused_by(cx: &App) -> Option<&script_inputs::Problem> {
+pub(crate) fn paused_by(cx: &App) -> Option<&script_inputs::RecoveryProblem> {
     let problem = cx
         .try_global::<script_inputs::ScriptInputStore>()?
         .open_error()?;
@@ -314,22 +314,26 @@ pub(crate) fn planned(setup: SetupId, cx: &App) -> Option<Planned> {
     })
 }
 
-pub(crate) fn next(trigger: Trigger, cx: &App) -> Option<DateTime<Utc>> {
+pub(crate) fn next(trigger: ScheduleTrigger, cx: &App) -> Option<DateTime<Utc>> {
     after(trigger, now(cx))
 }
 
-fn after(trigger: Trigger, from: DateTime<Utc>) -> Option<DateTime<Utc>> {
+fn after(trigger: ScheduleTrigger, from: DateTime<Utc>) -> Option<DateTime<Utc>> {
     match system_zone() {
         Some(zone) => trigger.after(from, &zone),
         None => trigger.after(from, &Local),
     }
 }
 
-pub(crate) fn save(setup: SetupId, trigger: Trigger, cx: &mut App) -> Result<(), Unsaved> {
+pub(crate) fn save(
+    setup: SetupId,
+    trigger: ScheduleTrigger,
+    cx: &mut App,
+) -> Result<(), ScheduleError> {
     let scheduler = cx.global_mut::<ScheduleDriver>();
     Accounts::open(scheduler.accounts.clone())
         .and_then(|mut accounts| accounts.save_setup_ids().map_err(|error| error.to_string()))
-        .map_err(Unsaved::Ids)?;
+        .map_err(ScheduleError::Ids)?;
     let through = (scheduler.now)();
     let last = scheduler
         .store
@@ -348,7 +352,7 @@ pub(crate) fn save(setup: SetupId, trigger: Trigger, cx: &mut App) -> Result<(),
     persist(cx)
 }
 
-pub(crate) fn sharing_a_start(setup: SetupId, trigger: Trigger, cx: &App) -> Vec<SetupId> {
+pub(crate) fn sharing_a_start(setup: SetupId, trigger: ScheduleTrigger, cx: &App) -> Vec<SetupId> {
     let scheduler = cx.global::<ScheduleDriver>();
     let now = (scheduler.now)();
     let zone = system_zone();
@@ -380,7 +384,7 @@ pub(crate) fn local(at: DateTime<Utc>) -> NaiveDateTime {
     }
 }
 
-pub(crate) fn forget(setup: SetupId, cx: &mut App) -> Result<(), Unsaved> {
+pub(crate) fn forget(setup: SetupId, cx: &mut App) -> Result<(), ScheduleError> {
     let scheduler = cx.global_mut::<ScheduleDriver>();
     if scheduler.store.schedules.remove(&setup).is_none() {
         return Ok(());
@@ -426,7 +430,7 @@ fn fire(due: Due, accounts: PathBuf, cx: &mut App) {
             if store.awaits(&due)
                 && let Some(schedule) = store.schedules.get_mut(&due.setup)
             {
-                schedule.last = Some(Outcome { at: due.at, result });
+                schedule.last = Some(ScheduleOutcome { at: due.at, result });
                 let _ = persist(cx);
             }
         });

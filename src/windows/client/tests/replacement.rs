@@ -60,14 +60,14 @@ fn shown_by(
     account: &Account,
     cx: &mut gpui::VisualTestContext,
 ) -> [Option<String>; 3] {
-    use crate::windows::account_card::{self, Job};
+    use crate::windows::account_card::{self, CardJob};
 
     client.read_with(cx, |client, cx| {
         let id = account.id();
         let states = Client::presences_across(&[client], [id.clone()], cx);
         let card = match account_card::card(account, &states[&id], false, Instant::now()).job {
-            Job::Line(line) => Some(line.text.to_string()),
-            Job::Loading(_) => None,
+            CardJob::Line(line) => Some(line.text.to_string()),
+            CardJob::Loading(_) => None,
         };
         let tab = client.session_of(&id, cx);
         let tab = tab.map(|tab| client.sessions[tab].view.read(cx));

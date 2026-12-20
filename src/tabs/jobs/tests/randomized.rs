@@ -173,18 +173,18 @@ impl World {
         self.expected.as_ref().filter(|_| self.tab.online)
     }
 
-    fn end_with(&mut self, outcome: Outcome, event: Event<u32>) {
+    fn end_with(&mut self, outcome: Outcome, event: JobEvent<u32>) {
         self.ending = Some(outcome);
         self.send(event);
         self.ending = None;
     }
 
-    fn send(&mut self, event: Event<u32>) {
+    fn send(&mut self, event: JobEvent<u32>) {
         let who = format!("{:?}", self.who());
         if let Some(trail) = &mut self.trail {
             trail.push(format!("{event:?} as {who}"));
         }
-        let ran = matches!(event, Event::RunEnded(_)) && self.ran.is_some();
+        let ran = matches!(event, JobEvent::RunEnded(_)) && self.ran.is_some();
         let effects = self.jobs.handle(event, &self.tab);
         self.published();
         self.carry_out(effects, ran);
@@ -419,12 +419,12 @@ impl World {
         if self.dice.chance(if self.ran.is_some() { 4 } else { 1 }, 12) {
             self.unlaunched = true;
             let (message, stack) = ("no thread".to_owned(), None);
-            let failed = Event::Launched(Err(message.clone()));
+            let failed = JobEvent::Launched(Err(message.clone()));
             return self.end_with(Outcome::Failed { message, stack }, failed);
         }
         self.runs += 1;
         self.live.push(script);
-        self.send(Event::Launched(Ok(self.runs)));
+        self.send(JobEvent::Launched(Ok(self.runs)));
     }
 
     fn started_job(&self) -> Option<EntryId> {
@@ -444,7 +444,7 @@ impl World {
         }
     }
 
-    fn go(&mut self, started: bool, event: Event<u32>) {
+    fn go(&mut self, started: bool, event: JobEvent<u32>) {
         if started {
             self.halted = false;
         }
@@ -469,7 +469,7 @@ impl World {
             self.list_halted = Some("another character was identified");
         }
         self.know(&character);
-        self.send(Event::Identified(character));
+        self.send(JobEvent::Identified(character));
     }
 
     fn come_online(&mut self) {
@@ -479,14 +479,14 @@ impl World {
         };
         self.identify(character);
         self.tab.online = true;
-        self.send(Event::Online);
+        self.send(JobEvent::Online);
     }
 
     fn sign_in(&mut self) {
         let account = self.dice.character();
         self.tab.online = false;
         self.own(account.clone());
-        self.send(Event::SigningIn(account));
+        self.send(JobEvent::SigningIn(account));
         if self.dice.chance(1, 2) {
             self.take();
         }
@@ -642,7 +642,7 @@ impl World {
         let was = std::mem::take(&mut self.tab.online);
         let lost = self.dice.chance(if was { 2 } else { 1 }, 3);
         self.relogging = false;
-        self.send(Event::Offline { lost });
+        self.send(JobEvent::Offline { lost });
     }
 
     fn played(&mut self) {
@@ -655,7 +655,7 @@ impl World {
             .chance(2, 3)
             .then(|| Supplied::Values(self.values()));
         self.offered = inputs.clone();
-        self.send(Event::Checked { id, inputs });
+        self.send(JobEvent::Checked { id, inputs });
         if self.jobs.asking(id) {
             self.asked = self.jobs.script().cloned();
         }
@@ -663,7 +663,7 @@ impl World {
 
     fn arrive(&mut self, walk: RetreatId) {
         let failed = self.dice.chance(1, 6).then(|| "blocked".to_owned());
-        let arrived = Event::Retreated {
+        let arrived = JobEvent::Retreated {
             walk,
             failed: failed.clone(),
         };
@@ -714,7 +714,7 @@ impl World {
                 let start = self.dice.chance(1, 2);
                 self.halted = !start;
                 let script = self.dice.script();
-                let load = Event::Load {
+                let load = JobEvent::Load {
                     script: script.clone(),
                     start,
                 };
@@ -730,7 +730,7 @@ impl World {
                 if again && let Some((_, Some(last))) = &self.showed {
                     self.offered = last.inputs.clone();
                 }
-                self.go(!self.jobs.busy(), Event::Start { again });
+                self.go(!self.jobs.busy(), JobEvent::Start { again });
             }
             4..=5 => {
                 let launch = Launch {
@@ -739,7 +739,7 @@ impl World {
                 };
                 self.asked.take_if(|asked| *asked == launch.entry);
                 self.offered = Some(launch.inputs.clone());
-                self.go(!self.jobs.busy(), Event::Run(launch));
+                self.go(!self.jobs.busy(), JobEvent::Run(launch));
             }
             6..=9 => {
                 if let Some(id) = self.dice.recent(&self.checks) {
@@ -752,7 +752,7 @@ impl World {
                     .filter(|_| self.dice.chance(1, 2))
                     .unwrap_or_else(|| self.dice.script());
                 self.asked.take_if(|asked| *asked == script);
-                self.send(Event::Unasked(script));
+                self.send(JobEvent::Unasked(script));
             }
             11..=14 => {
                 if let Some(walk) = self.dice.recent(&self.retreats) {
@@ -762,9 +762,9 @@ impl World {
             15..=19 => self.end_run(),
             20..=21 => {
                 self.halted = true;
-                self.send(Event::Stop);
+                self.send(JobEvent::Stop);
             }
-            22 => self.send(Event::Skip),
+            22 => self.send(JobEvent::Skip),
             23..=25 => {
                 let run = match &self.jobs.current {
                     Some(JobState::Running { since, .. }) if self.dice.chance(3, 4) => *since,
@@ -781,7 +781,7 @@ impl World {
                     action,
                     minutes: 15,
                 };
-                self.send(Event::Watchdog { fired, action });
+                self.send(JobEvent::Watchdog { fired, action });
             }
             26 => {
                 let character = self.dice.character();
@@ -835,7 +835,7 @@ impl World {
             self.replacing = Some((by.clone(), *start));
         }
         self.ran = (!left).then_some(script);
-        self.end_with(outcome.clone(), Event::RunEnded(outcome.clone()));
+        self.end_with(outcome.clone(), JobEvent::RunEnded(outcome.clone()));
         let rests = self.jobs.status.can_run && self.tab.safe && self.tab.online;
         let walks = self.walks.iter().any(|walk| walk.follows_a_run);
         let expected = rests && !left;
@@ -1027,7 +1027,10 @@ impl World {
                 safe: false,
                 ..self.tab
             };
-            let effects = self.jobs.clone().handle(Event::Start { again: true }, &tab);
+            let effects = self
+                .jobs
+                .clone()
+                .handle(JobEvent::Start { again: true }, &tab);
             let reruns = effects.iter().find_map(|effect| match effect {
                 Effect::Launch(launch) => Some(&launch.inputs),
                 _ => None,
@@ -1054,7 +1057,7 @@ impl World {
         let queued = matches!(&status.shown, Some(shown) if shown.phase == ScriptPhase::Queued);
         let (can_stop, next) = (status.can_stop, queued);
         let mut stopped = self.jobs.clone();
-        let effects = stopped.handle(Event::Stop, &self.tab);
+        let effects = stopped.handle(JobEvent::Stop, &self.tab);
         let waits = |jobs: &Jobs<u32>| jobs.queue.playing && !jobs.queue.waiting.is_empty();
         let changes = !effects.is_empty()
             || stopped.current != self.jobs.current
@@ -1081,7 +1084,7 @@ impl World {
             inputs: Supplied::Values(Values::new()),
         };
         let mut run = self.jobs.clone();
-        run.handle(Event::Run(other), &self.tab);
+        run.handle(JobEvent::Run(other), &self.tab);
         let starts = matches!(
             &run.current,
             Some(JobState::Starting { job, .. }) if job.script == Path::new("other.ts")
@@ -1095,7 +1098,7 @@ impl World {
         let mut replaced = self.jobs.clone();
         replaced.handle(load("other.ts", true), &self.tab);
         if replaced.run().is_some() {
-            replaced.handle(Event::RunEnded(Outcome::Stopped), &self.tab);
+            replaced.handle(JobEvent::RunEnded(Outcome::Stopped), &self.tab);
         }
         let replaces = matches!(
             &replaced.current,
@@ -1110,7 +1113,7 @@ impl World {
         }
         let mut settled = self.jobs.clone();
         if matches!(settled.current, Some(JobState::Stopping { .. })) {
-            settled.handle(Event::RunEnded(Outcome::Stopped), &self.tab);
+            settled.handle(JobEvent::RunEnded(Outcome::Stopped), &self.tab);
         }
         let busy_with = |jobs: &Jobs<u32>| {
             let job = jobs.current.as_ref().and_then(JobState::job);
@@ -1125,7 +1128,7 @@ impl World {
             ));
         }
         let mut again = self.jobs.clone();
-        again.handle(Event::Start { again: true }, &self.tab);
+        again.handle(JobEvent::Start { again: true }, &self.tab);
         let restarts = again.current != self.jobs.current
             && matches!(
                 (&again.current, &status.shown),

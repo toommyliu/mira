@@ -13,7 +13,7 @@ use crate::{
     scripting::{Launch, Outcome, ToDialogs},
     tabs::{
         inspector,
-        jobs::{Event, ScriptPhase, Tab},
+        jobs::{JobEvent, ScriptPhase, Tab},
         script::{Finished, Purpose, Script, ScriptHost},
         script_log::ScriptLog,
     },
@@ -24,10 +24,10 @@ impl EventEmitter<Finished> for PlayerView {}
 #[derive(Default)]
 pub(super) struct ScriptUi {
     dialogs: Option<Dialogs>,
-    inputs: Option<Inputs>,
+    inputs: Option<ScriptRunInputs>,
 }
 
-struct Inputs {
+struct ScriptRunInputs {
     view: Entity<InputsDialog>,
     _events: Subscription,
 }
@@ -175,12 +175,12 @@ impl ScriptHost for PlayerView {
                 }
                 InputsEvent::Start(_) => {}
                 InputsEvent::Closed => {
-                    this.script_event(Event::Unasked(entry), cx);
+                    this.script_event(JobEvent::Unasked(entry), cx);
                     this.changed(cx);
                 }
             }
         });
-        self.script_ui.inputs = Some(Inputs {
+        self.script_ui.inputs = Some(ScriptRunInputs {
             view,
             _events: events,
         });
@@ -223,8 +223,8 @@ impl PlayerView {
 
     pub(super) fn connection_changed(&mut self, cx: &mut Context<Self>) {
         let event = match &self.status {
-            Ok(Some(Status::Online { .. })) => Event::Online,
-            status => Event::Offline {
+            Ok(Some(Status::Online { .. })) => JobEvent::Online,
+            status => JobEvent::Offline {
                 lost: matches!(status, Ok(Some(Status::Offline)))
                     && self.automation.scripts().restart_after_reconnect
                     && self.linked_account().is_some(),
@@ -263,7 +263,7 @@ mod tests {
             jobs::{JobRequest, Queue, ScriptStatus},
             launches::Attention,
             presence::{Home, Presence},
-            queue::{self, Entry},
+            queue::{self, QueuedJob},
             registry::{TabPlayer, TabRegistry, TabWindow},
             script::UNLAUNCHABLE,
             setup::{Conflicts, StartMode, setup_done},
@@ -700,7 +700,7 @@ export default function* () { yield* Player.getMap(); }"#,
             assert_eq!(rows[0].values, Some(kills(7)));
             assert!(matches!(
                 rows[0].state,
-                queue::State::Ended {
+                queue::QueueState::Ended {
                     outcome: Outcome::Stopped,
                     ..
                 }
@@ -1394,7 +1394,7 @@ export default function* () {
 
     struct Readers {
         sidebar: String,
-        card: (String, String, Vec<account_card::Action>),
+        card: (String, String, Vec<account_card::CardAction>),
         held: Option<String>,
         header: Option<(String, Option<String>)>,
         bar: String,
@@ -1408,13 +1408,13 @@ export default function* () {
         let presence = Presence::Open(tab.summary(cx));
         let card = account_card::card(&account("main"), &presence, false, now);
         let line = match &card.job {
-            account_card::Job::Line(line) => line.text.to_string(),
-            account_card::Job::Loading(_) => String::new(),
+            account_card::CardJob::Line(line) => line.text.to_string(),
+            account_card::CardJob::Loading(_) => String::new(),
         };
         let header = scripts::status_of(tab, cx)
             .map(|status| (status.text.to_string(), status.stop.map(String::from)));
         let listed = tab.seat.viewer().get("main");
-        let row = |entry: &Entry| scripts::progress(&entry.state).map(String::from);
+        let row = |entry: &QueuedJob| scripts::progress(&entry.state).map(String::from);
         Readers {
             sidebar: tab.glance(now, cx).sentence().to_string(),
             card: (card.state.to_string(), line, card.actions),
@@ -1459,7 +1459,7 @@ export default function* () {
             assert_eq!(readers.sidebar, "Queued · kills.ts");
             assert_eq!(readers.card.0, "Queued");
             assert_eq!(readers.card.1, "kills.ts");
-            assert_eq!(readers.card.2, [account_card::Action::Stop]);
+            assert_eq!(readers.card.2, [account_card::CardAction::Stop]);
             assert_eq!(
                 readers.header,
                 Some(("Queued kills.ts".into(), Some("kills.ts".into())))
@@ -1546,7 +1546,7 @@ export default function* () {
                         let held = readers.held.is_some();
                         assert_eq!(held, !online && phase == ScriptPhase::Held, "{phase:?}");
                         let shows = online || held;
-                        let card = readers.card.2.contains(&account_card::Action::Stop);
+                        let card = readers.card.2.contains(&account_card::CardAction::Stop);
                         assert_eq!(card, can_stop && shows, "the card, {phase:?} {online}");
                         let bar = readers.bar.starts_with("Stop ");
                         assert_eq!(bar, can_stop, "the game bar, {phase:?}");
@@ -2773,7 +2773,7 @@ export default function* () {
             });
             let queued = readers(tab, cx).card;
             assert_eq!(queued.0, "Queued");
-            assert_eq!(queued.2, [account_card::Action::Stop]);
+            assert_eq!(queued.2, [account_card::CardAction::Stop]);
             assert_eq!(stoppable(tab, cx), Some(kills));
             tab.stop_script(cx);
             assert_eq!(shown(tab, cx), None);
@@ -2784,7 +2784,7 @@ export default function* () {
             tab.watchdog_fired(fired(tab, Action::Restart), cx);
             let restarting = readers(tab, cx).card;
             assert_eq!(restarting.0, "Stopping");
-            assert_eq!(restarting.2, [account_card::Action::Stop]);
+            assert_eq!(restarting.2, [account_card::CardAction::Stop]);
             assert_eq!(stoppable(tab, cx), Some("hunt.ts".into()));
             tab.stop_script(cx);
             assert_eq!(readers(tab, cx).card.2, []);
@@ -2831,7 +2831,12 @@ export default function* () {
                 let running = Some(("forever.ts".into(), ScriptPhase::Running));
                 assert_eq!(shown(tab, cx), running);
                 assert_eq!(tab.script.status().waiting, 0, "a second copy waits");
-                let rows: Vec<bool> = tab.script.entries().iter().map(Entry::underway).collect();
+                let rows: Vec<bool> = tab
+                    .script
+                    .entries()
+                    .iter()
+                    .map(QueuedJob::underway)
+                    .collect();
                 assert_eq!(rows, [false, true], "the stopped run, then the new one");
             });
             end_runs(&tab, cx);
@@ -2879,7 +2884,7 @@ export default function* () {
             let lines = logged(tab, cx);
             lines.iter().filter(|line| line.starts_with(event)).count()
         };
-        let show = [account_card::Action::Show];
+        let show = [account_card::CardAction::Show];
         tab.update(cx, |tab, cx| {
             tab.load_script(quick.clone(), false, cx);
             assert_eq!(readers(tab, cx).card.2, show);
@@ -2904,7 +2909,7 @@ export default function* () {
         });
         settle(&tab, cx, |tab, cx| logged(tab, cx, "broken.ts failed") == 1);
         tab.update(cx, |tab, cx| {
-            let restart = [account_card::Action::Restart];
+            let restart = [account_card::CardAction::Restart];
             assert_eq!(readers(tab, cx).card.2, restart, "a failed script");
             tab.retry_script(cx);
         });
@@ -2917,7 +2922,7 @@ export default function* () {
             });
             let queued = readers(tab, cx).card;
             assert_eq!(queued.1, "kills.ts");
-            assert_eq!(queued.2, [account_card::Action::Stop]);
+            assert_eq!(queued.2, [account_card::CardAction::Stop]);
             tab.retry_script(cx);
             assert_eq!(logged(tab, cx, "broken.ts started"), 2, "it ran again");
         });
@@ -2966,7 +2971,7 @@ export default function* () {
             assert!(!walk.is_closed(), "the player has arrived");
             assert_eq!(readers.sidebar, "Stopping · forever.ts");
             assert_eq!(readers.card.0, "Stopping");
-            assert_eq!(readers.card.2, [account_card::Action::Show]);
+            assert_eq!(readers.card.2, [account_card::CardAction::Show]);
             assert_eq!(readers.header, Some(("Stopping forever.ts".into(), None)));
             assert_eq!(readers.dashboard["script"]["phase"], "stopping");
             let can_run = tab.script.status().can_run;
@@ -3028,7 +3033,10 @@ export default function* () {
             );
             assert_eq!(
                 readers.card.2,
-                [account_card::Action::LogIn, account_card::Action::Stop]
+                [
+                    account_card::CardAction::LogIn,
+                    account_card::CardAction::Stop
+                ]
             );
             assert_eq!(readers.queue, [Some("Waiting to restart".to_owned())]);
             assert_eq!(
@@ -3082,7 +3090,7 @@ export default function* () {
                 (
                     "Online".into(),
                     "quick.ts".into(),
-                    vec![account_card::Action::Show]
+                    vec![account_card::CardAction::Show]
                 )
             );
             assert_eq!(readers.bar, "Start quick.ts");

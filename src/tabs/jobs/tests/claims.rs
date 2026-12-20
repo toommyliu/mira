@@ -66,7 +66,7 @@ fn setup_job_joining_an_unnamed_manual_run_only_finishes_for_the_right_account()
     for who in ["main", "alt"] {
         let (handle, claim) = ProgressHandle::new();
         let mut tab = Scene::offline();
-        tab.send(Event::SigningIn(AccountId::of("main")));
+        tab.send(JobEvent::SigningIn(AccountId::of("main")));
         tab.run("hunt.ts");
         let request = JobRequest {
             claim: Some(claim),
@@ -98,12 +98,12 @@ fn setup_job_adopted_over_another_characters_held_run_stays_queued() {
         claim: Some(claim),
         ..request("hunt.ts", 1, false)
     });
-    tab.send(Event::Identified(AccountId::of("main")));
-    tab.send(Event::SigningIn(AccountId::of("main")));
+    tab.send(JobEvent::Identified(AccountId::of("main")));
+    tab.send(JobEvent::SigningIn(AccountId::of("main")));
     let effects = tab.jobs.take(pending, &tab.tab);
     tab.carry_out(effects);
     tab.tab.online = true;
-    tab.send(Event::Online);
+    tab.send(JobEvent::Online);
     assert_eq!(tab.rows(), ["hunt.ts waiting"]);
     assert!(matches!(handle.progress(), MemberProgress::Paused(_)));
 
@@ -116,14 +116,14 @@ fn setup_job_adopted_over_another_characters_held_run_stays_queued() {
 fn setup_job_returned_from_a_paused_tab_can_be_stopped_in_a_playing_queue() {
     let (handle, claim) = ProgressHandle::new();
     let mut tab = Scene::offline();
-    tab.send(Event::SigningIn(AccountId::of("main")));
+    tab.send(JobEvent::SigningIn(AccountId::of("main")));
     tab.edit(|queue| {
         queue.enqueue_request(JobRequest {
             claim: Some(claim),
             ..request("hunt.ts", 1, false)
         })
     });
-    tab.send(Event::Stop);
+    tab.send(JobEvent::Stop);
     tab.come_online("alt");
     let Some(Effect::Return {
         pending_jobs: returned,
@@ -143,7 +143,7 @@ fn setup_job_returned_from_a_paused_tab_can_be_stopped_in_a_playing_queue() {
 fn setup_job_returning_a_replacement_joins_the_new_tabs_matching_run() {
     let (handle, claim) = ProgressHandle::new();
     let mut first = Scene::offline();
-    first.send(Event::SigningIn(AccountId::of("main")));
+    first.send(JobEvent::SigningIn(AccountId::of("main")));
     first.edit(|queue| {
         queue.enqueue_request(JobRequest {
             claim: Some(claim),
@@ -180,13 +180,13 @@ fn setup_job_restoring_a_failure_after_switching_accounts_drops_its_claims() {
             })
         });
         tab.end(Outcome::Killed(Limit::Turn));
-        tab.send(Event::Start { again: false });
+        tab.send(JobEvent::Start { again: false });
         if asking {
             tab.answer_check(None);
         }
         tab.come_online("alt");
         assert!(tab.jobs.status.can_retry);
-        tab.send(Event::Start { again: true });
+        tab.send(JobEvent::Start { again: true });
         tab.end(Outcome::Completed);
         assert_eq!(handle.progress(), MemberProgress::Inactive);
     }
@@ -206,7 +206,7 @@ fn setup_job_retry_expires_old_confirmations_and_stays_with_its_account() {
         let stale = handle.target();
         tab.end(Outcome::Killed(Limit::Turn));
         tab.come_online(who);
-        tab.send(Event::Start { again: true });
+        tab.send(JobEvent::Start { again: true });
         assert_eq!(stale.cancel(), None);
         assert_eq!(tab.runs, 2);
         if who == "main" {

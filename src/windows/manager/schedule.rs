@@ -12,7 +12,7 @@ use mira_ui::{
 use super::{Manager, Topic, input};
 use crate::{
     accounts::setups::{Setup, SetupId},
-    schedules::{self, Days, NextRun, Planned, RunResult, Trigger},
+    schedules::{self, Days, NextRun, Planned, RunResult, ScheduleTrigger},
     tabs::{
         inspector,
         setup::{Check, Definitions, Unstarted},
@@ -73,11 +73,11 @@ pub(super) struct ScheduleForm {
 }
 
 impl ScheduleForm {
-    fn trigger(&self, cx: &App) -> Result<Trigger, (Part, &'static str)> {
+    fn trigger(&self, cx: &App) -> Result<ScheduleTrigger, (Part, &'static str)> {
         let days = Days::of(self.days).ok_or((Part::Days, DAYS))?;
         Ok(match self.kind {
-            Kind::Reset => Trigger::Reset { days },
-            Kind::Time => Trigger::Daily {
+            Kind::Reset => ScheduleTrigger::Reset { days },
+            Kind::Time => ScheduleTrigger::Daily {
                 at: parse_time(self.time.read(cx).text()).ok_or((Part::Time, TIME))?,
                 days,
             },
@@ -93,7 +93,7 @@ impl ScheduleForm {
         {
             return Some("Schedules paused until saved inputs are available.".into());
         }
-        let next = schedules::next(Trigger::Reset { days }, cx)?;
+        let next = schedules::next(ScheduleTrigger::Reset { days }, cx)?;
         Some(format!(
             "Next run {}",
             when(next, schedules::now(cx), hours)
@@ -149,10 +149,10 @@ fn when(at: DateTime<Utc>, now: DateTime<Utc>, hours: Hours) -> String {
     format!("{day} at {}", hours.time(local.time()))
 }
 
-fn summary(trigger: Trigger, hours: Hours) -> String {
+fn summary(trigger: ScheduleTrigger, hours: Hours) -> String {
     let (days, when) = match trigger {
-        Trigger::Daily { at, days } => (days, format!("at {}", hours.time(at))),
-        Trigger::Reset { days } => (days, "at daily reset".to_owned()),
+        ScheduleTrigger::Daily { at, days } => (days, format!("at {}", hours.time(at))),
+        ScheduleTrigger::Reset { days } => (days, "at daily reset".to_owned()),
     };
     let days = days.set();
     let days = if days == WeekdaySet::ALL {
@@ -216,8 +216,8 @@ impl Manager {
         let (kind, days, time) = match schedules::planned(setup, cx).map(|planned| planned.trigger)
         {
             None => (Kind::Reset, WeekdaySet::ALL, String::new()),
-            Some(Trigger::Reset { days }) => (Kind::Reset, days.set(), String::new()),
-            Some(Trigger::Daily { at, days }) => (Kind::Time, days.set(), hours.time(at)),
+            Some(ScheduleTrigger::Reset { days }) => (Kind::Reset, days.set(), String::new()),
+            Some(ScheduleTrigger::Daily { at, days }) => (Kind::Time, days.set(), hours.time(at)),
         };
         let example = hours.time(NaiveTime::from_hms_opt(18, 30, 0).unwrap_or_default());
         let time = input(time, |cx| Input::new("Time", cx).placeholder(example), cx);
@@ -327,7 +327,12 @@ impl Manager {
         }
     }
 
-    fn sharing_a_start(&self, setup: &Setup, trigger: Trigger, cx: &App) -> Option<SharedString> {
+    fn sharing_a_start(
+        &self,
+        setup: &Setup,
+        trigger: ScheduleTrigger,
+        cx: &App,
+    ) -> Option<SharedString> {
         let accounts = self.account_list();
         schedules::sharing_a_start(setup.id(), trigger, cx)
             .into_iter()
@@ -360,7 +365,7 @@ impl Manager {
         }
     }
 
-    fn store_schedule(&mut self, trigger: Trigger, cx: &mut Context<Self>) {
+    fn store_schedule(&mut self, trigger: ScheduleTrigger, cx: &mut Context<Self>) {
         let Some(setup) = self.schedule.as_ref().map(|form| form.setup) else {
             return;
         };
@@ -381,9 +386,9 @@ impl Manager {
         self.report_schedule_change(schedules::forget(setup, cx));
     }
 
-    pub(super) fn report_schedule_change(&mut self, result: Result<(), schedules::Unsaved>) {
+    pub(super) fn report_schedule_change(&mut self, result: Result<(), schedules::ScheduleError>) {
         match result {
-            Err(error @ schedules::Unsaved::Ids(_)) => {
+            Err(error @ schedules::ScheduleError::Ids(_)) => {
                 self.warn(Topic::Edits, format!("couldn't save the schedule: {error}"))
             }
             _ => self.settle(Topic::Edits),

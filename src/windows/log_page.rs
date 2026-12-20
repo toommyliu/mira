@@ -15,7 +15,7 @@ use mira_ui::{
 use super::clock;
 use crate::{
     scripting::Level,
-    tabs::script_log::{Body, Entry, EntryId, ScriptLog},
+    tabs::script_log::{Body, EntryId, LogEntry, ScriptLog},
 };
 
 pub(super) struct LogPage {
@@ -32,7 +32,7 @@ pub(super) struct LogPage {
 
 #[derive(Clone, Debug, PartialEq)]
 enum Row {
-    Entry(Entry),
+    Entry(LogEntry),
     Day {
         before: EntryId,
         at: DateTime<Local>,
@@ -69,7 +69,7 @@ struct Shown {
 }
 
 impl Shown {
-    fn push(&mut self, entry: &Entry) {
+    fn push(&mut self, entry: &LogEntry) {
         if self
             .rows
             .last()

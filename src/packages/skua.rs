@@ -3,7 +3,7 @@ use std::{fs, io, path::Path};
 use super::{
     PackagePath, RECEIPT, Recommended,
     github::Locator,
-    store::{Receipt, Store},
+    store::{PackageStore, Receipt},
 };
 
 pub(crate) const FOLDER: &str = "Scripts";
@@ -79,7 +79,7 @@ pub(super) fn repository(owner: &str, repo: &str) -> bool {
     owner.eq_ignore_ascii_case(OWNER) && repo.eq_ignore_ascii_case(REPO)
 }
 
-pub(super) fn receipt(store: &Store) -> Result<Option<Receipt>, String> {
+pub(super) fn receipt(store: &PackageStore) -> Result<Option<Receipt>, String> {
     let root = store.package(FOLDER);
     let invalid = || {
         format!(

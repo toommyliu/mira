@@ -15,9 +15,9 @@ use crate::{
     scripting::{Launch, Level, Limits, Outcome, Run, ScriptExecution, SkuaDiscovery, ToDialogs},
     tabs::{
         inspector::{self, InputRead, StartBlocker, ready_to_run},
-        jobs::{Effect, Event, JobRequest, Jobs, Queue, RetreatId, RunEvent, ScriptStatus, Tab},
+        jobs::{Effect, JobEvent, JobRequest, Jobs, Queue, RetreatId, RunEvent, ScriptStatus, Tab},
         presence::TabSummaryChanged,
-        queue::{Entry, EntryId},
+        queue::{EntryId, QueuedJob},
         registry::TabRegistry,
         script_catalog,
         script_log::ScriptLog,
@@ -118,7 +118,7 @@ impl Script {
         self.jobs.script()
     }
 
-    pub(crate) fn entries(&self) -> Vec<Entry> {
+    pub(crate) fn entries(&self) -> Vec<QueuedJob> {
         self.jobs.entries()
     }
 
@@ -222,14 +222,14 @@ pub(crate) trait ScriptHost:
             let _ = this.update(cx, |_, cx| cx.emit(TabRequest::Close));
         }));
         self.script_mut().forget_reads();
-        let effects = self.script_mut().jobs.handle(Event::Close, &tab);
+        let effects = self.script_mut().jobs.handle(JobEvent::Close, &tab);
         self.carry_out(effects, cx);
         self.changed(cx);
         true
     }
 
-    fn script_event(&mut self, event: Event<Run>, cx: &mut Context<Self>) {
-        if !self.ensure_player(cx) && !matches!(event, Event::RunEnded(_)) {
+    fn script_event(&mut self, event: JobEvent<Run>, cx: &mut Context<Self>) {
+        if !self.ensure_player(cx) && !matches!(event, JobEvent::RunEnded(_)) {
             return;
         }
         let tab = self.tab();
@@ -255,7 +255,7 @@ pub(crate) trait ScriptHost:
                         return;
                     }
                     let run = self.launch(launch, cx);
-                    let launched = Event::Launched(run);
+                    let launched = JobEvent::Launched(run);
                     let tab = self.tab();
                     effects.extend(self.script_mut().jobs.handle(launched, &tab));
                 }
@@ -307,7 +307,7 @@ pub(crate) trait ScriptHost:
             self.script_mut().forget_reads();
             self.script_mut().declares = None;
         }
-        let load = Event::Load {
+        let load = JobEvent::Load {
             script: entry.clone(),
             start,
         };
@@ -333,7 +333,7 @@ pub(crate) trait ScriptHost:
     }
 
     fn request_start(&mut self, cx: &mut Context<Self>) {
-        self.script_event(Event::Start { again: false }, cx);
+        self.script_event(JobEvent::Start { again: false }, cx);
         self.changed(cx);
     }
 
@@ -341,12 +341,12 @@ pub(crate) trait ScriptHost:
         if !self.script().status().can_retry {
             return;
         }
-        self.script_event(Event::Start { again: true }, cx);
+        self.script_event(JobEvent::Start { again: true }, cx);
         self.changed(cx);
     }
 
     fn start_script(&mut self, launch: Launch, cx: &mut Context<Self>) {
-        self.script_event(Event::Run(launch), cx);
+        self.script_event(JobEvent::Run(launch), cx);
         self.changed(cx);
     }
 
@@ -362,7 +362,7 @@ pub(crate) trait ScriptHost:
                     Err(StartBlocker::Inputs) => None,
                     Err(StartBlocker::Broken | StartBlocker::DotnetUnavailable) => Some(saved),
                 };
-                this.script_event(Event::Checked { id, inputs }, cx);
+                this.script_event(JobEvent::Checked { id, inputs }, cx);
                 if this.script().jobs.asking(id) {
                     this.ask_inputs(entry, read, Purpose::Start, cx);
                 }
@@ -453,7 +453,7 @@ pub(crate) trait ScriptHost:
                 }
             };
             let _ = this.update(cx, |this, cx| {
-                this.script_event(Event::Retreated { walk, failed }, cx);
+                this.script_event(JobEvent::Retreated { walk, failed }, cx);
                 this.changed(cx);
             });
         });
@@ -604,7 +604,7 @@ pub(crate) trait ScriptHost:
             return;
         }
         self.end_dialogs(cx);
-        self.script_event(Event::RunEnded(outcome), cx);
+        self.script_event(JobEvent::RunEnded(outcome), cx);
         self.changed(cx);
     }
 
@@ -663,7 +663,7 @@ pub(crate) trait ScriptHost:
         let mut effects = self
             .script_mut()
             .jobs
-            .handle(Event::SigningIn(account), &tab);
+            .handle(JobEvent::SigningIn(account), &tab);
         if pending_jobs.next().is_some() {
             effects.extend(self.script_mut().jobs.take(pending_jobs, &tab));
         }
@@ -677,12 +677,12 @@ pub(crate) trait ScriptHost:
 
     fn halt_script(&mut self, cx: &mut Context<Self>) {
         self.script_mut().forget_reads();
-        self.script_event(Event::Stop, cx);
+        self.script_event(JobEvent::Stop, cx);
         self.changed(cx);
     }
 
     fn skip_script(&mut self, cx: &mut Context<Self>) {
-        self.script_event(Event::Skip, cx);
+        self.script_event(JobEvent::Skip, cx);
         self.changed(cx);
     }
 
@@ -694,13 +694,13 @@ pub(crate) trait ScriptHost:
             Action::Relogin if !self.login_captured() => Action::Restart,
             action => action,
         };
-        self.script_event(Event::Watchdog { fired, action }, cx);
+        self.script_event(JobEvent::Watchdog { fired, action }, cx);
         self.changed(cx);
     }
 
     fn bind_script(&mut self, player: &str, cx: &mut Context<Self>) {
         let published = self.script().status().clone();
-        let identified = Event::Identified(AccountId::of(player));
+        let identified = JobEvent::Identified(AccountId::of(player));
         let tab = self.tab();
         let effects = self.script_mut().jobs.handle(identified, &tab);
         if effects.is_empty() && Arc::ptr_eq(&published, self.script().status()) {
@@ -843,7 +843,7 @@ mod tests {
             online: false,
             safe: false,
         };
-        let load = |script: &str| Event::Load {
+        let load = |script: &str| JobEvent::Load {
             script: script.into(),
             start: false,
         };

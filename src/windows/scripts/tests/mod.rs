@@ -7,7 +7,7 @@ mod snapshots;
 
 use super::*;
 use crate::{
-    script_inputs::{self, Definition, Kind},
+    script_inputs::{self, Definition, InputKind},
     windows::script_form::Draft,
 };
 
@@ -141,7 +141,7 @@ fn snapshot_window_with(
 
 struct QueuePage {
     scripts: Entity<ScriptsWindow>,
-    entries: Vec<crate::tabs::queue::Entry>,
+    entries: Vec<crate::tabs::queue::QueuedJob>,
     navigation: QueueNavigation,
 }
 
@@ -184,9 +184,9 @@ impl Render for QueuePage {
     }
 }
 
-fn skua_field(path: &Path, name: &str, kind: Kind) -> Arc<SkuaOptions> {
+fn skua_field(path: &Path, name: &str, kind: InputKind) -> Arc<SkuaOptions> {
     let described =
-        scripting::SkuaDescribed::Inputs(Some(Definition::new(vec![script_inputs::Field {
+        scripting::SkuaDescribed::Inputs(Some(Definition::new(vec![script_inputs::InputField {
             key: name.into(),
             group: None,
             label: name.into(),
@@ -213,7 +213,7 @@ fn count_options(path: &Path) -> Arc<SkuaOptions> {
     skua_field(
         path,
         "Count",
-        Kind::Number {
+        InputKind::Number {
             integer: true,
             min: None,
             max: None,

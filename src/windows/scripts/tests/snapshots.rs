@@ -30,19 +30,20 @@ fn snapshot_skua_inputs() {
     getrandom::getrandom(&mut random).unwrap();
     let temp =
         std::env::temp_dir().join(format!("mira-skua-inputs-{:x}", u64::from_ne_bytes(random)));
-    let field = |key: &str, group: Option<&str>, label: &str, kind: Kind| script_inputs::Field {
-        key: key.into(),
-        group: group.map(Into::into),
-        label: label.into(),
-        description: None,
-        kind,
-    };
+    let field =
+        |key: &str, group: Option<&str>, label: &str, kind: InputKind| script_inputs::InputField {
+            key: key.into(),
+            group: group.map(Into::into),
+            label: label.into(),
+            description: None,
+            kind,
+        };
     let definition = Definition::new(vec![
         field(
             "BoostReward",
             None,
             "Choose Your Daily Boost Reward",
-            Kind::Select {
+            InputKind::Select {
                 options: vec!["LowestQuantOwned".into(), "EXP".into(), "Gold".into()],
                 default: Some("LowestQuantOwned".into()),
             },
@@ -51,7 +52,7 @@ fn snapshot_skua_inputs() {
             "Generic:mode",
             Some("Generic"),
             "Mode",
-            Kind::Select {
+            InputKind::Select {
                 options: vec!["Farm".into(), "Buy".into()],
                 default: Some("Farm".into()),
             },
@@ -60,13 +61,13 @@ fn snapshot_skua_inputs() {
             "Select:Sword",
             Some("Select"),
             "Abyssal Sword",
-            Kind::Boolean { default: true },
+            InputKind::Boolean { default: true },
         ),
         field(
             "Select:Helm",
             Some("Select"),
             "Abyssal Helm",
-            Kind::Boolean { default: false },
+            InputKind::Boolean { default: false },
         ),
     ]);
     let size = gpui::size(px(372.0), px(360.0));
@@ -1192,20 +1193,20 @@ fn snapshot_queue() {
         ),
     ];
     let states = [
-        queue::State::Ended {
+        queue::QueueState::Ended {
             outcome: Outcome::Completed,
             took: Duration::from_secs(150),
         },
-        queue::State::Underway(ScriptPhase::Running),
-        queue::State::Waiting,
-        queue::State::Waiting,
+        queue::QueueState::Underway(ScriptPhase::Running),
+        queue::QueueState::Waiting,
+        queue::QueueState::Waiting,
     ];
     let mut entries = Vec::new();
     for ((file, contents), state) in scripts.into_iter().zip(states) {
         let path = temp.join(file);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, contents).unwrap();
-        entries.push(queue::Entry {
+        entries.push(queue::QueuedJob {
             frozen: false,
             id: EntryId::next(),
             script: path,
@@ -1276,7 +1277,7 @@ fn snapshot_queue() {
             );
         }
         if held {
-            entries[1].state = queue::State::Underway(ScriptPhase::Held);
+            entries[1].state = queue::QueueState::Underway(ScriptPhase::Held);
         }
         if name.ends_with("-defaults") {
             entries[selected].values = Some(Values::new());
@@ -1310,7 +1311,7 @@ fn snapshot_queue() {
                         let script = &entries[selected].script;
                         scripts.skua_options.insert(
                             script.clone(),
-                            skua_field(script, "Items", Kind::Boolean { default: true }),
+                            skua_field(script, "Items", InputKind::Boolean { default: true }),
                         );
                     }
                 });
