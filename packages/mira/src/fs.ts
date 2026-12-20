@@ -9,9 +9,10 @@
 import * as Data from "effect/Data";
 import * as Effect from "effect/Effect";
 
-import { call } from "./call.ts";
+import { callDomain } from "./call.ts";
 import { parseJson } from "./json.ts";
 import type { ParseError } from "./schema.ts";
+import type { WireArgs } from "./wire.generated.ts";
 
 export type Entry = {
   readonly name: string;
@@ -48,16 +49,24 @@ type Reply<A> =
   | { readonly ok: true; readonly value: A }
   | { readonly ok: false; readonly reason: FileError["reason"]; readonly message: string };
 
-const run = <A>(op: string, path: string | undefined, rest?: object): Effect.Effect<A, FileError> =>
-  call<Reply<A>>({ domain: "fs", op, path, ...rest }).pipe(
+const fs = callDomain("fs");
+
+const run = <A>(...request: WireArgs["fs"]): Effect.Effect<A, FileError> => {
+  const path = request[1]?.path ?? "";
+  return fs<Reply<A>>(...request).pipe(
     Effect.flatMap((reply) =>
       reply.ok
         ? Effect.succeed(reply.value)
         : Effect.fail(
-            new FileError({ reason: reply.reason, path: path ?? "", message: reply.message }),
+            new FileError({
+              reason: reply.reason,
+              path,
+              message: reply.message,
+            }),
           ),
     ),
   );
+};
 
 const found = <A>(value: A | null): A | undefined => value ?? undefined;
 
@@ -66,7 +75,7 @@ const found = <A>(value: A | null): A | undefined => value ?? undefined;
  * @returns The file contents, or `undefined` if it doesn't exist.
  */
 export const read = (path: string): Effect.Effect<string | undefined, FileError> =>
-  run<string | null>("read", path).pipe(Effect.map(found));
+  run<string | null>("read", { path }).pipe(Effect.map(found));
 
 /**
  * Reads and parses a JSON file, validating against `schema` when provided.
@@ -123,7 +132,7 @@ export function readJson(
 
 /** Writes UTF-8 text atomically. */
 export const write = (path: string, text: string): Effect.Effect<void, FileError> =>
-  run<null>("write", path, { text }).pipe(Effect.asVoid);
+  run<null>("write", { path, text }).pipe(Effect.asVoid);
 
 export const writeJson = (path: string, value: unknown): Effect.Effect<void, FileError> =>
   Effect.try({
@@ -143,18 +152,18 @@ export const writeJson = (path: string, value: unknown): Effect.Effect<void, Fil
 
 /** Appends UTF-8 text to a file, which may grow past the 8 MiB limit on {@link read}. */
 export const append = (path: string, text: string): Effect.Effect<void, FileError> =>
-  run<null>("append", path, { text }).pipe(Effect.asVoid);
+  run<null>("append", { path, text }).pipe(Effect.asVoid);
 
 /** Lists entries in a folder (up to 1,000 entries). */
 export const list = (path?: string): Effect.Effect<readonly Entry[], FileError> =>
-  run<readonly Entry[]>("list", path);
+  run<readonly Entry[]>("list", { path });
 
 export const stat = (path: string): Effect.Effect<Entry | undefined, FileError> =>
-  run<Entry | null>("stat", path).pipe(Effect.map(found));
+  run<Entry | null>("stat", { path }).pipe(Effect.map(found));
 
 export const exists = (path: string): Effect.Effect<boolean, FileError> =>
   stat(path).pipe(Effect.map((entry) => entry !== undefined));
 
 /** Removes a file or an empty folder. */
 export const remove = (path: string): Effect.Effect<void, FileError> =>
-  run<null>("remove", path).pipe(Effect.asVoid);
+  run<null>("remove", { path }).pipe(Effect.asVoid);

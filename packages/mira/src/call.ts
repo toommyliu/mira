@@ -1,6 +1,7 @@
 import * as Effect from "effect/Effect";
 
 import { send, type Channel } from "./native.ts";
+import type { WireArgs } from "./wire.generated.ts";
 
 const failure = (message: string, stack: string | undefined): Error =>
   Object.assign(new Error(message), { stack });
@@ -26,6 +27,15 @@ const over =
     });
   };
 
-export const call = over("call");
+const call = over("call");
+
+export const callDomain =
+  <D extends Exclude<keyof WireArgs, "http">>(
+    domain: D,
+  ): (<A>(...request: WireArgs[D]) => Effect.Effect<A>) =>
+  <A>(op: WireArgs[D][0], args?: WireArgs[D][1]) =>
+    call<A>({ domain, op, ...args });
+
+export const callHttp: <A>(request: WireArgs["http"]) => Effect.Effect<A> = call;
 
 export const ask = over("ask");
