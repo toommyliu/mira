@@ -29,6 +29,7 @@ public class PropertyTests
         Check("mapLoaded", true, bot => bot.Map.Loaded);
         Check("fullName", "Town-2", bot => bot.Map.FullName);
         Check("isConnected", true, bot => bot.Servers.IsConnected);
+        Check("wait", true, bot => bot.Wait.ForQuestAccept(42));
         Check("currentMonsters", 4, bot => Assert.Single(bot.Monsters.CurrentMonsters).MapID);
         Check("self", "Haste", bot => Assert.Single(bot.Self.Auras).Name);
         Check("target", "Slow", bot => Assert.Single(bot.Target.Auras).Name);
@@ -65,6 +66,16 @@ public class PropertyTests
             call => Assert.Equal("""["Self","Ward"]""", call["args"]!.ToJsonString()));
     }
 
+    [Theory]
+    [InlineData("3.0", 3)]
+    [InlineData("0.0", 0)]
+    public void Aura_stacks_accept_flash_numbers(string raw, int expected)
+    {
+        var game = new Offline((_, _) => JsonNode.Parse(raw));
+        Assert.Equal(expected, game.Bot().Self.GetAuraStacks("Ward"));
+        Assert.Single(game.Calls);
+    }
+
     [Fact]
     public void Quest_lists_request_only_the_matching_rows()
     {
@@ -80,12 +91,15 @@ public class PropertyTests
     }
 
     [Theory]
-    [InlineData("cancel")]
-    [InlineData("stop")]
-    [InlineData("lateReply")]
-    public void Stopping_a_pending_self_aura_read_returns_an_empty_list(string response)
+    [InlineData("cancel", false)]
+    [InlineData("stop", false)]
+    [InlineData("lateReply", false)]
+    [InlineData("cancel", true)]
+    [InlineData("stop", true)]
+    [InlineData("lateReply", true)]
+    public void Stopping_a_pending_self_aura_read_returns_no_auras(string response, bool scalar)
     {
-        var game = new Offline((_, _) => new JsonObject { ["auras"] = """[{"nam":"Haste"}]""" });
+        var game = new Offline((_, _) => scalar ? true : new JsonObject { ["auras"] = """[{"nam":"Haste"}]""" });
         var bot = game.Bot();
         game.BeforeReply = (_, cancel) =>
         {
@@ -95,7 +109,10 @@ public class PropertyTests
             if (response == "cancel")
                 cancel.ThrowIfCancellationRequested();
         };
-        Assert.Empty(bot.Self.Auras);
+        if (scalar)
+            Assert.False(bot.Self.HasActiveAura("Haste"));
+        else
+            Assert.Empty(bot.Self.Auras);
         Assert.Single(game.Calls);
     }
 
@@ -149,6 +166,8 @@ public class PropertyTests
         Assert.Empty(bot.Monsters.CurrentMonsters);
         Assert.Empty(bot.Self.Auras);
         Assert.ThrowsAny<OperationCanceledException>(() => bot.Target.Auras);
+        Assert.False(bot.Self.HasActiveAura("Haste"));
+        Assert.ThrowsAny<OperationCanceledException>(() => bot.Target.HasActiveAura("Haste"));
         Assert.Empty(game.Calls);
     }
 

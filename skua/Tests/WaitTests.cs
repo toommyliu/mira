@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.Text.Json.Nodes;
+using Mira.Skua.Protocol;
 using Newtonsoft.Json.Linq;
 using Skua.Core.Models;
 
@@ -659,6 +660,21 @@ public class WaitTests
         Check(wait.ForQuestComplete(5, 1), 714, """{"kind":"quest","questId":5,"inProgress":false}""");
         Check(wait.ForDrop(7, 1), 1030, """{"kind":"drop","query":{"itemId":7},"present":true}""");
         Check(wait.ForPickup("*", 1), 1030, """{"kind":"drop","query":"*","present":false}""");
+        wait.WAIT_SLEEP = -100;
+        Check(wait.ForMonsterDeath(2), 0, """{"kind":"monsterDeath"}""");
+        Check(wait.ForMonsterDeath(-1), null, """{"kind":"monsterDeath"}""");
+    }
+
+    [Theory]
+    [InlineData(100)]
+    [InlineData(1)]
+    public void A_loader_reload_ends_the_wait(int sleep)
+    {
+        var game = new Offline((_, _) => throw new MiraException("The loader is not ready."));
+        var wait = game.Bot().Wait;
+        wait.WAIT_SLEEP = sleep;
+        Assert.True(wait.ForMonsterDeath(2));
+        Assert.Single(game.Calls);
     }
 
     [Fact]

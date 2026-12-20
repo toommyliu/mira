@@ -5,11 +5,16 @@ async fn property_replies_match_the_skua_v1_requests() {
     let fixtures: Map<String, Json> =
         serde_json::from_str(include_str!("../../../../skua/Fixtures/properties-v1.json")).unwrap();
     let feeds = Tab::default().feeds();
+    let events = Events::default();
     for (name, fixture) in fixtures {
         let misc_free = if name == "miscOverfull" { -2.0 } else { 4.0 };
         let loader = FakeLoader::new(move |callback, args| {
             let arg = args.first();
             Ok(match callback {
+                "skua.questReady" => {
+                    assert_eq!(args, [Flash::Number(42.0), Flash::Bool(true)]);
+                    Flash::Bool(true)
+                }
                 "skua.freeSlots" => match arg {
                     Some(Flash::String(kind)) => Flash::Number(match kind.as_str() {
                         "bag" => -2.0,
@@ -37,7 +42,17 @@ async fn property_replies_match_the_skua_v1_requests() {
         let calls::ScriptRequest::Skua(request) = asked(fixture["request"].clone()).unwrap() else {
             panic!("expected a Skua request for {name}");
         };
-        let reply = serve(&loader, false, |_| unreachable!(), &feeds, request).await;
+        if let Request::Wait { timeout_ms, .. } = &request {
+            assert_eq!(*timeout_ms, Some(700));
+        }
+        let reply = serve(
+            &loader,
+            false,
+            |wants| events.subscribe_unbounded(wants),
+            &feeds,
+            request,
+        )
+        .await;
         assert_eq!(reply.unwrap(), fixture["ok"], "{name}");
         assert_eq!(loader.total_calls(), 1, "{name}");
     }

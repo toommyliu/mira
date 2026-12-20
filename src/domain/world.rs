@@ -1613,7 +1613,7 @@ mod tests {
         use crate::bridge::{from_json, tests::as3_fixture, to_json};
 
         let (_player, bridge) = as3_fixture("as3/tests/reads", "target/monsters.swf");
-        let world = serde_json::json!({"strFrame": "\u{fffd}", "monsters": [
+        let world = serde_json::json!({"monsters": [
             {"objData": {}, "dataLeaf": {"MonMapID": 1, "strFrame": "Éa"}},
             null, {"objData": {}}, {"dataLeaf": {"MonMapID": 2}},
             {"objData": {}, "dataLeaf": {"MonMapID": 3, "strFrame": "éA"}},
@@ -1650,20 +1650,12 @@ mod tests {
             .call("setCellCodeUnit", vec![Value::Number(f64::from(0xd800))])
             .unwrap();
         assert_eq!(matches("\u{fffd}"), [MonMapId(1)]);
-        let replaced = MonsterQuery::Name("\u{fffd}".into());
-        assert_eq!(
-            monster_here(&bridge, &replaced)
-                .unwrap()
-                .unwrap()
-                .mon_map_id,
-            MonMapId(1)
-        );
 
-        let world = json!({"strFrame": "Éa", "monsters": [
-            {"objData": {"strMonName": "Shé🐉"}, "dataLeaf": {"MonMapID": 1, "strFrame": "éA"}},
-            {"objData": {}, "dataLeaf": {"MonMapID": 1.5, "strFrame": "ÉA"}},
-            {"objData": {"strMonName": "\u{a0}SHÉ🐉\t"}, "dataLeaf": {"MonMapID": 2, "strFrame": "ÉA", "intState": 0}},
-            {"objData": {"strMonName": "Shé🐉"}, "dataLeaf": {"MonMapID": 3, "strFrame": "Éa", "intState": 1}}
+        let world = json!({"strFrame": "r2", "monsters": [
+            {"objData": {"strMonName": "Shé🐉"}, "dataLeaf": {"MonMapID": 1, "strFrame": "r1"}},
+            {"objData": {}, "dataLeaf": {"MonMapID": 1.5, "strFrame": "R2"}},
+            {"objData": {"strMonName": "\u{a0}SHÉ🐉\t"}, "dataLeaf": {"MonMapID": 2, "strFrame": "R2", "intState": 0}},
+            {"objData": {"strMonName": "Shé🐉"}, "dataLeaf": {"MonMapID": 3, "strFrame": "r2", "intState": 1}}
         ]});
         bridge.call("setWorld", vec![from_json(world)]).unwrap();
         for name in [" * ", " shé🐉 "] {

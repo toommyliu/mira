@@ -42,7 +42,7 @@ package mira.game {
 
     private static function targetLeaf():Object {
       var target:Object = Skua.currentTarget();
-      if (!target || !target.objData || (target.dataLeaf && target.dataLeaf.intState == 0)) {
+      if (!target || !target.objData) {
         return null;
       }
       var world:Object = Main.Game.world;

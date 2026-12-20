@@ -6,8 +6,6 @@ import flash.display.DisplayObject;
 [BridgeNamespace("world")]
 public class World
   {
-    private static const SPACE:String = "[\\x09-\\x0d\\x20\\u0085\\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000]";
-    private static const monsterPadding:RegExp = new RegExp("^" + SPACE + "+|" + SPACE + "+$", "g");
     private static var padNames:RegExp = /^(Spawn|Center|Left|Right|Up|Down|Top|Bottom)$/i;
 
     private static function getStringSelector(selector:Object, key:String):String
@@ -258,38 +256,6 @@ public class World
       };
     }
 
-    // Ruffle replaces unpaired UTF-16 surrogates when strings cross the bridge.
-    private static function bridgeText(text:String):String
-    {
-      for (var i:int = 0; i < text.length; ++i)
-      {
-        var code:int = text.charCodeAt(i);
-        if (code >= 0xD800 && code <= 0xDFFF)
-        {
-          var next:int = text.charCodeAt(i + 1);
-          if (code <= 0xDBFF && next >= 0xDC00 && next <= 0xDFFF)
-          {
-            ++i;
-          }
-          else
-          {
-            text = text.slice(0, i) + "\uFFFD" + text.slice(i + 1);
-          }
-        }
-      }
-      return text;
-    }
-
-    private static function cellKey(cell:String):String
-    {
-      if (!/[^\x00-\x7f]/.test(cell))
-      {
-        return cell.toLowerCase();
-      }
-      return bridgeText(cell).replace(/[A-Z]/g,
-        function(letter:String, ...rest):String { return letter.toLowerCase(); });
-    }
-
     [BridgeExport]
     public static function findMonster(selector:Object, here:Boolean):Object
     {
@@ -298,7 +264,7 @@ public class World
         return null;
       }
       var world:Object = Main.Game.world;
-      var cell:String = cellKey(world.strFrame || "");
+      var cell:String = String(world.strFrame || "").toLowerCase();
       var name:String = getStringSelector(selector, "name");
       var wanted:Number = getNumberSelector(selector, "monsterMapId");
       var first:Object = null;
@@ -313,22 +279,15 @@ public class World
         {
           continue;
         }
-        var local:Boolean = cellKey(mon.dataLeaf.strFrame || "") == cell;
+        var local:Boolean = String(mon.dataLeaf.strFrame || "").toLowerCase() == cell;
         if (!local && (here || first))
         {
           continue;
         }
-        if (name != null && name != "*")
+        if (name != null && name != "*" &&
+            String(mon.objData.strMonName || "").replace(/^\s+|\s+$/g, "").toLowerCase() != name)
         {
-          var actual:String = String(mon.objData.strMonName || "");
-          if (name.indexOf("\uFFFD") >= 0)
-          {
-            actual = bridgeText(actual);
-          }
-          if (actual.replace(monsterPadding, "").toLowerCase() != name)
-          {
-            continue;
-          }
+          continue;
         }
         if (local)
         {

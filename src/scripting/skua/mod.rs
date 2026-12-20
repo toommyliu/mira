@@ -251,7 +251,6 @@ pub(super) async fn serve(
             };
             let coordinate = |index| match point.get(index)? {
                 Value::Number(number) if number.is_finite() => Some(number.to_string()),
-                Value::String(text) => Some(text.clone()),
                 _ => None,
             };
             Ok(json!({"x": coordinate(0), "y": coordinate(1)}))

@@ -17,14 +17,14 @@ public class SubjectAuras(IFlashUtil flash, string subject, Func<string?> read)
     public AuraSnapshot? GetAuraSnapshot(string auraName) =>
         Snapshots.FirstOrDefault(aura => aura.Name.Equals(auraName, StringComparison.OrdinalIgnoreCase));
 
-    public int GetAuraStacks(string auraName) => flash.Call<int>("getAuraStacks", subject, auraName);
+    public int GetAuraStacks(string auraName) => (int)flash.Call<double>("getAuraStacks", subject, auraName);
 
     public float GetAuraRuleStacks(string auraName) =>
         float.TryParse(flash.Call("GetAuraRuleStacks", subject, auraName), NumberStyles.Float, CultureInfo.InvariantCulture, out var stacks) ? stacks : 0;
 
     public Aura? GetAura(string auraName) => Auras.FirstOrDefault(aura => aura.Name.Equals(auraName, StringComparison.OrdinalIgnoreCase));
 
-    public bool HasActiveAura(string auraName) => flash.Call<bool>("hasActiveAura", subject, new[] { auraName });
+    public virtual bool HasActiveAura(string auraName) => flash.Call<bool>("hasActiveAura", subject, new[] { auraName });
 
     public float GetAuraValue(string auraName) => flash.Call<float>("GetAurasValue", subject, auraName);
 
@@ -55,6 +55,18 @@ public sealed class SelfAuras(IFlashUtil flash, Game game)
         if (game.Calls.IsCancellationRequested)
             return null;
         return response?["error"] is { } error ? throw new MiraException(error.GetValue<string>()) : Json.Text(response?["auras"]);
+    }
+
+    public override bool HasActiveAura(string auraName)
+    {
+        try
+        {
+            return base.HasActiveAura(auraName) && !game.Calls.IsCancellationRequested;
+        }
+        catch (Exception error) when (game.Calls.IsCancellationRequested && error is OperationCanceledException or MiraException)
+        {
+            return false;
+        }
     }
 
     public string GetPlayerAura(string playerName) => Flash.Call("GetPlayerAura", playerName) ?? "[]";

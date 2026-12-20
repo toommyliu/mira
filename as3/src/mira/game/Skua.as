@@ -267,7 +267,7 @@ package mira.game {
       }
       var me:Object = Main.Game.world.myAvatar;
       if (me.target === me) {
-        untargetSelf();
+        Combat.cancelTarget();
         return !me.target;
       }
       return false;

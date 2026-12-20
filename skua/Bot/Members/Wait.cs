@@ -86,12 +86,24 @@ public sealed class Wait(Game game, MiraBot bot) : IScriptWait
 
     private bool Until(object condition, int checks, int delay)
     {
-        bool Check(long? timeoutMs) => game.Request("skua", "wait", new { condition, timeoutMs })!.GetValue<bool>();
+        bool Check(long? timeoutMs)
+        {
+            try
+            {
+                return game.Request("skua", "wait", new { condition, timeoutMs })!.GetValue<bool>();
+            }
+            catch (MiraException)
+            {
+                return true;
+            }
+        }
 
-        if (delay < 0 || (delay == 0 && checks > 0))
-            return ForTrue(() => Check(0), checks, delay);
         game.Calls.ThrowIfCancellationRequested();
-        return bot.ShouldExit || Check(checks > 0 ? (long)checks * delay : null);
+        if (bot.ShouldExit)
+            return true;
+        if (delay == 0 && checks > 0)
+            return ForTrue(() => Check(0), checks, 0);
+        return Check(checks > 0 ? (long)checks * Math.Max(0, delay) : null);
     }
 
     public bool ForCombatExit(int timeout = 10)

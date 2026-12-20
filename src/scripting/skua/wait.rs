@@ -1,5 +1,6 @@
-use std::time::Duration;
+use std::{sync::LazyLock, time::Duration};
 
+use regex::Regex;
 use serde::Deserialize;
 use tokio::time::{Instant, timeout_at};
 
@@ -8,13 +9,9 @@ use crate::{
         self, BridgeError, Event, Loader, UnboundedSubscription, Value, packets::disconnected,
     },
     domain::{
-        State,
-        combat::CtPacket,
         drops::{DropItemPacket, GetDropPacket},
-        events::{GameEventKind, LoaderIdentity, own_state},
         inventory::ItemQuery,
         quests::{AcceptQuestPacket, CompleteQuestPacket},
-        world::{MonsterStateLine, MonsterStatePacket},
     },
 };
 
@@ -37,12 +34,22 @@ pub(crate) enum Condition {
     },
 }
 
+fn target_changed(packet: &bridge::Response) -> bool {
+    match packet.command() {
+        Some("mtls" | "exitArea" | "cb") => true,
+        Some("ct" | "uotls") => {
+            static TARGET_LOSS: LazyLock<Regex> =
+                LazyLock::new(|| Regex::new(r#"int(?:HP|State)"?\s*:\s*"?0|strFrame"#).unwrap());
+            TARGET_LOSS.is_match(packet.text())
+        }
+        _ => false,
+    }
+}
+
 impl Condition {
     pub(super) fn filter(&self) -> Box<dyn Fn(&Event) -> bool> {
         let change: fn(&bridge::Response) -> bool = match self {
-            Self::MonsterDeath => {
-                |packet| packet.is::<MonsterStatePacket>() || packet.is::<MonsterStateLine>()
-            }
+            Self::MonsterDeath => target_changed,
             Self::Quest { .. } => {
                 |packet| packet.is::<AcceptQuestPacket>() || packet.is::<CompleteQuestPacket>()
             }
@@ -51,7 +58,7 @@ impl Condition {
             }
         };
         Box::new(move |event| {
-            GameEventKind::PlayerState.wants(event)
+            disconnected(event)
                 || matches!(event, Event::ExtensionResponse { packet } if change(packet))
         })
     }
@@ -91,18 +98,10 @@ impl Condition {
             // Local target changes, quest abandonment and drop rejection can happen without a packet.
             let fallback = now + Duration::from_secs(1);
             let wake = deadline.map_or(fallback, |end| end.min(fallback));
-            while let Ok(batch) = timeout_at(wake, events.drain()).await {
-                if batch.iter().any(disconnected) {
-                    return Ok(true);
-                }
-                if batch.iter().any(|event| {
-                    !GameEventKind::PlayerState.wants(event)
-                        || own_state(event, &LoaderIdentity(loader)) == Some(State::Dead)
-                        || matches!((self, event), (Self::MonsterDeath, Event::ExtensionResponse { packet })
-                            if packet.read::<CtPacket>().is_some_and(|fight| !fight.deaths().is_empty()))
-                }) {
-                    break;
-                }
+            if let Ok(batch) = timeout_at(wake, events.drain()).await
+                && batch.iter().any(disconnected)
+            {
+                return Ok(true);
             }
         }
         Ok(true)
@@ -118,8 +117,9 @@ mod tests {
     use crate::{bridge::Events, domain::testing::FakeLoader};
 
     fn packet(body: serde_json::Value) -> Event {
+        let format = if body.is_array() { "str" } else { "json" };
         Event::ExtensionResponse {
-            packet: json!({"type":"json","dataObj":body}).to_string().into(),
+            packet: json!({"type":format,"dataObj":body}).to_string().into(),
         }
     }
 
@@ -168,7 +168,9 @@ mod tests {
             pin!(wait);
             let short = Duration::from_millis(50);
             assert!(timeout(short, &mut wait).await.is_err());
-            events.publish(&packet(json!({"cmd":"ct","m":{"9":{"intState":2}}})));
+            events.publish(&packet(
+                json!({"cmd":"ct","m":{"9":{"intState":2,"intHP":50}}}),
+            ));
             assert!(timeout(short, &mut wait).await.is_err());
             assert_eq!(loader.total_calls(), 1);
             for _ in 0..4 {
@@ -179,6 +181,66 @@ mod tests {
             events.publish(&packet(change));
             assert_eq!(timeout(short, wait).await.unwrap(), Ok(true));
             assert_eq!(loader.total_calls(), 3);
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn target_loss_wakes_the_wait_before_the_fallback() {
+        for body in [
+            json!({"cmd":"ct","p":{"Hero":{"intState":0}}}),
+            json!({"cmd":"ct","p":{"Rival":{"intState":"0"}}}),
+            json!({"cmd":"ct","m":{"9":{"intState":2,"intHP":0}}}),
+            json!({"cmd":"cb","p":{"Rival":{"intHP":0}}}),
+            json!({"cmd":"uotls","unm":"Rival","o":{"intState":0}}),
+            json!({"cmd":"uotls","unm":"Rival","o":{"strFrame":"r2"}}),
+            json!(["uotls", "-1", "Rival", "intState:0"]),
+            json!(["uotls", "-1", "Rival", "strFrame:r2,strPad:Left"]),
+            json!(["exitArea", "-1", "4", "Rival"]),
+            json!({"cmd":"mtls","id":9,"o":{"intHP":0}}),
+            json!(["mtls", "-1", "9", "intHP:0"]),
+        ] {
+            let mut checked = false;
+            let loader = FakeLoader::new(move |name, _| {
+                assert_eq!(name, "skua.monsterDeath");
+                Ok(Value::Bool(std::mem::replace(&mut checked, true)))
+            });
+            let events = Events::default();
+            let condition = Condition::MonsterDeath;
+            let wait = condition.wait(
+                &loader,
+                events.subscribe_unbounded(condition.filter()),
+                None,
+            );
+            pin!(wait);
+            let short = Duration::from_millis(50);
+            assert!(timeout(short, &mut wait).await.is_err());
+            events.publish(&packet(body.clone()));
+            assert!(matches!(timeout(short, wait).await, Ok(Ok(true))), "{body}");
+            assert_eq!(loader.total_calls(), 2, "{body}");
+        }
+    }
+
+    #[test]
+    fn quest_and_drop_waits_skip_room_combat_updates() {
+        let events = Events::default();
+        for condition in [
+            Condition::Quest {
+                quest_id: 42,
+                in_progress: true,
+            },
+            Condition::Drop {
+                query: Some(ItemQuery::Name("*".into())),
+                present: true,
+            },
+        ] {
+            let subscription = events.subscribe_unbounded(condition.filter());
+            events.publish(&packet(
+                json!({"cmd":"ct","p":{"Rival":{"intState":2,"intHP":50}}}),
+            ));
+            events.publish(&packet(
+                json!({"cmd":"uotls","unm":"Rival","o":{"intState":1}}),
+            ));
+            assert_eq!(subscription.pending(), 0);
         }
     }
 

@@ -1027,6 +1027,9 @@ impl Callbacks<'_> {
         ] {
             assert_eq!(self.call("skua.freeSlots", json!([kind])), free);
         }
+        self.set("world.myAvatar.objData.iHouseSlots", json!(7));
+        self.set("world.myAvatar.houseitems", Json::Null);
+        assert_eq!(self.call("skua.freeSlots", json!(["house"])), 7.0);
         self.set(
             "ui.mcInterface",
             json!({"areaList":{"title":{"t1":{"text":"Map Town-2"}}}}),
@@ -1082,6 +1085,11 @@ impl Callbacks<'_> {
         assert_eq!(self.call("skua.targetAuras", json!([])), "[]");
         self.set("world.myAvatar.target", Json::Null);
         assert_eq!(self.call("skua.targetAuras", json!([])), "[]");
+
+        self.call("flash.callGameFunction0", json!(["startSelfAttack"]));
+        assert_eq!(self.call("skua.monsterDeath", json!([])), true);
+        assert_eq!(self.get("world.autoAttack"), false);
+        assert_eq!(self.get("world.myAvatar.target"), Json::Null);
         self.history();
     }
 

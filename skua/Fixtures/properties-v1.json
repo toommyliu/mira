@@ -9,6 +9,10 @@
   "mapLoaded": { "request": { "domain": "skua", "op": "mapLoaded" }, "ok": true },
   "fullName": { "request": { "domain": "skua", "op": "mapTitle" }, "ok": "Map Town-2" },
   "isConnected": { "request": { "domain": "skua", "op": "isConnected" }, "ok": true },
+  "wait": {
+    "request": { "domain": "skua", "op": "wait", "condition": { "kind": "quest", "questId": 42, "inProgress": true }, "timeoutMs": 700 },
+    "ok": true
+  },
   "currentMonsters": {
     "request": { "domain": "skua", "op": "currentMonsters" },
     "ok": "[{\"strFrame\":\"den\",\"MonMapID\":4}]"
