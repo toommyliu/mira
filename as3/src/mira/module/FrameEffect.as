@@ -4,6 +4,7 @@ package mira.module {
 
   public class FrameEffect {
     private var active:Boolean;
+    private var visible:Boolean = true;
 
     public function get enabled():Boolean {
       return active;
@@ -14,7 +15,25 @@ package mira.module {
         return;
       }
       active = value;
+      sync();
+    }
+
+    public function set presenting(value:Boolean):void {
+      if (value == visible) {
+        return;
+      }
+      visible = value;
       if (active) {
+        sync();
+      }
+    }
+
+    protected function get running():Boolean {
+      return active && visible;
+    }
+
+    private function sync():void {
+      if (running) {
         Main.getInstance().getStage().addEventListener(Event.ENTER_FRAME, update);
       } else {
         Main.getInstance().getStage().removeEventListener(Event.ENTER_FRAME, update);

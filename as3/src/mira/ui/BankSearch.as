@@ -45,25 +45,55 @@ package mira.ui {
     private static var layout:Object;
     private static var sfc:Object;
     private static var stale:Boolean;
+    private static var presenting:Boolean = true;
+
+    public static function setPresenting(visible:Boolean):void {
+      if (presenting == visible) {
+        return;
+      }
+      presenting = visible;
+      if (frameClass != null) {
+        sync();
+      }
+    }
 
     public static function setEnabled(enabled:Boolean):void {
       var main:Main = Main.getInstance();
       if (!enabled) {
-        main.getStage().removeEventListener(Event.ENTER_FRAME, onFrame);
-        follow(null);
-        restore();
+        if (frameClass != null) {
+          pause();
+          restore();
+          frameClass = null;
+        }
         return;
       }
 
       var domain:ApplicationDomain = main.getGameDomain();
       frameClass = domain.hasDefinition(FRAME) ? domain.getDefinition(FRAME) : null;
       if (frameClass == null || !frameClass.hasOwnProperty("active")) {
+        frameClass = null;
         main.emitDebug("Bank search is off because this client's bank has no " + FRAME + ".active.");
         return;
       }
 
       favorites = domain.hasDefinition(FAVORITES) ? domain.getDefinition(FAVORITES) : null;
-      main.getStage().addEventListener(Event.ENTER_FRAME, onFrame);
+      sync();
+    }
+
+    private static function sync():void {
+      if (presenting) {
+        Main.getInstance().getStage().addEventListener(Event.ENTER_FRAME, onFrame);
+        onFrame(null);
+      } else {
+        pause();
+      }
+    }
+
+    private static function pause():void {
+      Main.getInstance().getStage().removeEventListener(Event.ENTER_FRAME, onFrame);
+      if (shown != null) {
+        follow(null);
+      }
     }
 
     private static function onFrame(event:Event):void {

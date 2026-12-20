@@ -813,6 +813,9 @@ fn install_background_tasks(
         ..
     } = session;
     let phases = outputs.clone();
+    let report = move |phase| {
+        let _ = phases.try_send(Output::AutoRelogin(phase));
+    };
     executor.spawn_local(
         cooldown
             .clone()
@@ -823,27 +826,27 @@ fn install_background_tasks(
         automation.watch_game_settings(),
         counter_attacks.clone(),
     ));
-    executor.spawn_local(auto_relogin::run(
-        bridge.clone(),
-        logins.clone(),
-        bridge.subscribe(auto_relogin::wants),
-        automation.watch_auto_relogin(),
-        move |phase| {
-            let _ = phases.try_send(Output::AutoRelogin(phase));
-        },
-    ));
     let reported = outputs.clone();
     let online = automation.clone();
     let statuses = Rc::new(sign_in::Statuses::new(move |status| {
         online.set_online(matches!(status, SignInStatus::Online { .. }));
         let _ = reported.try_send(Output::SignIn(status));
     }));
+    executor.spawn_local(auto_relogin::run(
+        bridge.clone(),
+        logins.clone(),
+        statuses.watch_connection(),
+        bridge.watch_connection_dialog(),
+        automation.watch_auto_relogin(),
+        report.clone(),
+    ));
     let watched = bridge.clone();
     let watch = sign_in::watch(
         bridge.clone(),
         logins.clone(),
-        bridge.subscribe(auto_relogin::wants),
+        bridge.subscribe(sign_in::wants),
         statuses.clone(),
+        report,
     );
     executor.spawn_local(async move {
         watched.ready().await;

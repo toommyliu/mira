@@ -2,7 +2,7 @@ use std::{cell::Cell, rc::Rc};
 
 use tokio::sync::watch;
 
-use crate::bridge::{BridgeError, Event, Loader, Subscription, extras};
+use crate::bridge::{BridgeError, Event, Loader, Subscription, extras, settings};
 use crate::settings::Extras;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -46,7 +46,7 @@ impl Extra {
         Extra::Timers,
     ];
 
-    fn runs_while_hidden(self) -> bool {
+    fn keeps_state_while_hidden(self) -> bool {
         match self {
             Self::ChatRecall | Self::BankSearch => true,
             Self::CopyMenus
@@ -174,10 +174,13 @@ struct Active {
 
 impl Active {
     fn enabled(self, extra: Extra) -> bool {
-        self.settings.enabled(extra) && (self.visible || extra.runs_while_hidden())
+        self.settings.enabled(extra) && (self.visible || extra.keeps_state_while_hidden())
     }
 
     fn apply(self, loader: &impl Loader, previous: Option<Self>) -> Result<(), BridgeError> {
+        if previous.is_none_or(|old| old.visible != self.visible) {
+            settings::set_presenting(loader, self.visible)?;
+        }
         for extra in Extra::ALL {
             let enabled = self.enabled(extra);
             if previous.is_some_and(|old| old.enabled(extra) == enabled) {
@@ -317,6 +320,7 @@ mod tests {
                 assert_eq!(
                     applied.borrow_mut().drain(..).collect::<Vec<_>>(),
                     [
+                        ("settings.setPresenting", true),
                         ("extras.setCopyMenusEnabled", false),
                         ("extras.setChatRecallEnabled", true),
                         ("extras.setBankSearchEnabled", false),
@@ -338,6 +342,7 @@ mod tests {
                 assert_eq!(
                     *applied.borrow(),
                     [
+                        ("settings.setPresenting", true),
                         ("extras.setCopyMenusEnabled", true),
                         ("extras.setChatRecallEnabled", true),
                         ("extras.setBankSearchEnabled", false),
@@ -380,7 +385,8 @@ mod tests {
         );
         events.publish(&Event::Loaded);
         assert!(futures::poll!(&mut task).is_pending());
-        assert_eq!(calls.borrow().len(), Extra::ALL.len());
+        assert_eq!(calls.borrow().len(), Extra::ALL.len() + 1);
+        assert_eq!(calls.borrow()[0], ("settings.setPresenting", false));
         assert_eq!(
             calls
                 .borrow_mut()
@@ -398,6 +404,7 @@ mod tests {
         assert_eq!(
             *calls.borrow(),
             [
+                ("settings.setPresenting", true),
                 ("extras.setDamageTextEnabled", true),
                 ("extras.setTimersEnabled", true)
             ]
@@ -407,6 +414,7 @@ mod tests {
         assert_eq!(
             *calls.borrow(),
             [
+                ("settings.setPresenting", false),
                 ("extras.setDamageTextEnabled", false),
                 ("extras.setTimersEnabled", false)
             ]
@@ -421,6 +429,7 @@ mod tests {
         assert_eq!(
             *calls.borrow(),
             [
+                ("settings.setPresenting", true),
                 ("extras.setAuraTextEnabled", true),
                 ("extras.setTimersEnabled", true)
             ]
@@ -454,11 +463,14 @@ mod tests {
         for load in 1..=2 {
             events.publish(&Event::Loaded);
             assert!(futures::poll!(&mut task).is_pending());
-            assert_eq!(loader.total_calls(), load * Extra::ALL.len());
+            assert_eq!(loader.total_calls(), load * (Extra::ALL.len() + 1));
             assert_eq!(enabled.take(), ["extras.setBankSearchEnabled"]);
         }
         listeners.set_visible(true);
-        assert_eq!(enabled.take(), ["extras.setPercentagesEnabled"]);
+        assert_eq!(
+            enabled.take(),
+            ["settings.setPresenting", "extras.setPercentagesEnabled"]
+        );
     }
 
     #[tokio::test]
@@ -485,10 +497,11 @@ mod tests {
         events.publish(&Event::Loaded);
         assert!(futures::poll!(&mut task).is_pending());
         listeners.set_visible(false);
-        assert_eq!(loader.total_calls(), Extra::ALL.len() + 2);
+        let full_sync = Extra::ALL.len() + 1;
+        assert_eq!(loader.total_calls(), full_sync + 3);
         listeners.set_visible(true);
         let calls = loader.calls();
-        assert_eq!(&calls[Extra::ALL.len() + 2..], &calls[..Extra::ALL.len()]);
+        assert_eq!(&calls[full_sync + 3..], &calls[..full_sync]);
     }
 
     #[tokio::test]
@@ -508,17 +521,17 @@ mod tests {
                 tokio::task::spawn_local(listeners.run(events.subscribe(wants), store.watch()));
                 events.publish(&Event::Loaded);
                 yield_now().await;
-                assert_eq!(loader.total_calls(), 8);
+                assert_eq!(loader.total_calls(), 9);
 
                 store.toggle(Extra::CopyMenus);
                 store.toggle(Extra::ChatRecall);
                 yield_now().await;
-                assert_eq!(loader.total_calls(), 10);
+                assert_eq!(loader.total_calls(), 11);
 
                 store.toggle(Extra::CopyMenus);
                 store.toggle(Extra::ChatRecall);
                 yield_now().await;
-                assert_eq!(loader.total_calls(), 18);
+                assert_eq!(loader.total_calls(), 20);
                 assert_eq!(loader.count("extras.setCopyMenusEnabled"), 3);
             })
             .await;

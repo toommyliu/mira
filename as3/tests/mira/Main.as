@@ -42,6 +42,9 @@ package mira {
 			ExternalInterface.addCallback("effects", function():Array {
 				return [body.currentLabel, monster.fx.numChildren > 0, avatar.pMC.fx.numChildren > 0];
 			});
+			ExternalInterface.addCallback("present", function(visible:Boolean):void {
+				limiter.presenting = visible;
+			});
 			ExternalInterface.addCallback("resume", function():void {
 				limiter.enabled = false;
 			});

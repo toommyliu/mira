@@ -1,5 +1,8 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
+use futures::FutureExt;
+use tokio::sync::watch;
+
 use super::auto_relogin::{self, ReloginPhase};
 use crate::{
     bridge::{self, Event, Lagged, Loader, Subscription},
@@ -33,6 +36,7 @@ pub(crate) enum SignInStatus {
 
 pub(crate) struct Statuses {
     state: RefCell<SignInState>,
+    connected: watch::Sender<bool>,
     report: Box<dyn Fn(SignInStatus)>,
 }
 
@@ -75,8 +79,13 @@ impl Statuses {
     pub(crate) fn new(report: impl Fn(SignInStatus) + 'static) -> Self {
         Self {
             state: RefCell::default(),
+            connected: watch::Sender::default(),
             report: Box::new(report),
         }
+    }
+
+    pub(crate) fn watch_connection(&self) -> watch::Receiver<bool> {
+        self.connected.subscribe()
     }
 
     fn begin(&self) {
@@ -173,33 +182,53 @@ pub(crate) fn run(
     }
 }
 
+pub(crate) fn wants(event: &Event) -> bool {
+    matches!(event, Event::Connection { status } if matches!(status.as_str(), "OnConnection" | "OnConnectionLost"))
+}
+
 pub(crate) async fn watch(
     loader: impl Loader,
     logins: Rc<Logins>,
     connections: Subscription,
     statuses: Rc<Statuses>,
+    report: impl Fn(auto_relogin::Report),
 ) {
-    statuses.connection(check(&loader, &logins).await);
+    let mut event = connections.next().now_or_never();
     loop {
-        match connections.next().await {
-            Ok(Event::Connection { status }) if status == "OnConnection" => {
-                if let Some(online) = online(&loader).await {
-                    statuses.connection(online);
+        let connected = match event {
+            Some(Ok(Event::Connection { status })) => status == "OnConnection",
+            Some(Err(Lagged)) | None => bridge::auth::is_logged_in(&loader).unwrap_or(false),
+            Some(Ok(_)) => unreachable!(),
+        };
+        statuses.connected.send_replace(connected);
+        if connected {
+            let server = logins.connected(&loader);
+            if logins.last().is_some() {
+                report(auto_relogin::Report::LoginCaptured);
+            }
+            if let Ok(servers) = auth::servers(&loader)
+                && !servers.is_empty()
+            {
+                report(auto_relogin::Report::Servers(
+                    servers.into_iter().map(|server| server.name).collect(),
+                ));
+            }
+            tokio::select! {
+                biased;
+                next = connections.next() => {
+                    event = Some(next);
+                    continue;
+                }
+                player = online(&loader) => {
+                    if let Some(player) = player {
+                        statuses.connection(SignInStatus::Online { server, player });
+                    }
                 }
             }
-            Ok(Event::Connection { status }) if status == "OnConnectionLost" => {
-                statuses.connection(offline(&logins))
-            }
-            Ok(_) => {}
-            Err(Lagged) => statuses.connection(check(&loader, &logins).await),
+        } else {
+            statuses.connection(offline(&logins));
         }
-    }
-}
-
-async fn check(loader: &impl Loader, logins: &Logins) -> SignInStatus {
-    match online(loader).await {
-        Some(online) => online,
-        None => offline(logins),
+        event = Some(connections.next().await);
     }
 }
 
@@ -211,16 +240,11 @@ fn offline(logins: &Logins) -> SignInStatus {
     }
 }
 
-async fn online(loader: &impl Loader) -> Option<SignInStatus> {
+async fn online(loader: &impl Loader) -> Option<Identity> {
     while bridge::auth::is_logged_in(loader).unwrap_or(false) {
         if auth::player_ready(loader).await.is_ok() {
             match player::identity(loader) {
-                Ok(Some(player)) => {
-                    return Some(SignInStatus::Online {
-                        server: auth::current_server(loader).ok().flatten(),
-                        player,
-                    });
-                }
+                Ok(Some(player)) => return Some(player),
                 Ok(None) => {}
                 Err(error) => tracing::debug!(%error, "couldn't read the player's name"),
             }
@@ -285,8 +309,9 @@ mod tests {
         tokio::task::spawn_local(watch(
             loader.clone(),
             logins.clone(),
-            world.events.subscribe(auto_relogin::wants),
+            world.events.subscribe(wants),
             statuses.clone(),
+            |_| {},
         ));
         Running {
             world,
@@ -530,8 +555,9 @@ mod tests {
                 tokio::task::spawn_local(watch(
                     loader.clone(),
                     logins.clone(),
-                    world.events.subscribe(auto_relogin::wants),
+                    world.events.subscribe(wants),
                     statuses,
+                    |_| {},
                 ));
                 settle().await;
                 logins.connected(&*loader);

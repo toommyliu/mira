@@ -160,6 +160,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "settings.setFrameRate",
     "settings.setInfiniteRange",
     "settings.setOtherPlayersVisible",
+    "settings.setPresenting",
     "settings.setSkipCutscenes",
     "settings.setStageFrameRate",
     "settings.setWalkSpeed",
@@ -1525,6 +1526,12 @@ pub(crate) mod settings {
         let call_args = vec![Value::Bool(visible)];
         let reply = loader.call("settings.setOtherPlayersVisible", call_args)?;
         Ok(decode("settings.setOtherPlayersVisible", reply)?)
+    }
+
+    pub(crate) fn set_presenting(loader: &impl Loader, visible: bool) -> Result<(), BridgeError> {
+        let call_args = vec![Value::Bool(visible)];
+        let reply = loader.call("settings.setPresenting", call_args)?;
+        Ok(decode("settings.setPresenting", reply)?)
     }
 
     pub(crate) fn set_skip_cutscenes(

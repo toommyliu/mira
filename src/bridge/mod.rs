@@ -101,6 +101,7 @@ struct Shared {
     player: RefCell<sync::Weak<Mutex<Player>>>,
     loaded: Cell<bool>,
     identity: RefCell<Rc<packets::SessionIdentity>>,
+    dialog: tokio::sync::watch::Sender<bool>,
     events: Events,
     moves: Moves,
 }
@@ -117,6 +118,10 @@ impl Bridge {
 
     pub(crate) fn loaded(&self) -> bool {
         self.0.loaded.get()
+    }
+
+    pub(crate) fn watch_connection_dialog(&self) -> tokio::sync::watch::Receiver<bool> {
+        self.0.dialog.subscribe()
     }
 
     pub(crate) async fn ready(&self) {
@@ -230,6 +235,10 @@ impl Loader for Bridge {
 
 impl ExternalInterfaceProvider for Bridge {
     fn call_method(&self, _context: &mut UpdateContext<'_>, name: &str, args: &[Value]) -> Value {
+        if let ("onConnectionDialog", [Value::Bool(mounted)]) = (name, args) {
+            self.0.dialog.send_replace(*mounted);
+            return Value::Undefined;
+        }
         match Event::parse(name, args) {
             Ok(Some(event)) => {
                 match &event {
@@ -751,6 +760,14 @@ pub(crate) mod tests {
         player.lock().unwrap().run_frame();
         assert_eq!(attack("ct"), serde_json::json!(["Idle", false, false]));
         assert_eq!(attack("cb"), serde_json::json!(["Idle", false, false]));
+        bridge.call("present", vec![Value::Bool(false)]).unwrap();
+        assert_eq!(attack("ct"), serde_json::json!(["Attack", true, true]));
+        bridge.call("present", vec![Value::Bool(true)]).unwrap();
+        assert_eq!(
+            to_json(bridge.call("effects", vec![]).unwrap()),
+            serde_json::json!(["Idle", false, false])
+        );
+        assert_eq!(attack("ct"), serde_json::json!(["Idle", false, false]));
         bridge.call("resume", vec![]).unwrap();
         assert_eq!(attack("ct"), serde_json::json!(["Attack", true, true]));
     }

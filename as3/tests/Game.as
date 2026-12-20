@@ -21,6 +21,7 @@ package {
     public var sfc:* = new MovieClip();
     public var world:Object;
     public var mcLogin:Object;
+    public var mcConnDetail:MovieClip;
     public var mcGameMenu:Object;
     public var litePreference:Object = {data: {}};
     public var ui:Object = {visible: true, dropStack: new MovieClip()};
@@ -33,6 +34,8 @@ package {
 
     public function Game() {
       addEventListener(Event.ADDED_TO_STAGE, function(event:Event):void {
+        mcConnDetail = new MovieClip();
+        mcConnDetail.txtDetail = {text: "Loading"};
         versionAtAttach = params.vars ? params.vars.sVersion : null;
       });
       sfc.record = record("packet");
@@ -127,6 +130,22 @@ package {
       for (var i:int = 0; i < 6; i++) {
         world.actions.active.push({index: i, isOK: true, mp: 2, cd: 100, ts: 0, tgt: "h", ref: "a" + i, range: 15});
       }
+    }
+
+    public function showDialog(shown:Boolean):void {
+      if (shown) addChild(mcConnDetail);
+      else removeChild(mcConnDetail);
+    }
+
+    public function get bankReads():int {
+      return LPFFrameBankAQ.reads;
+    }
+
+    public function setupNames():void {
+      world.myAvatar.pMC.pname = {ti: new NameField(), tg: new NameField()};
+      ui.mcPortrait = {strName: new NameField()};
+      ui.mcPortraitTarget = {strName: new NameField()};
+      world.myAvatar.target = world.myAvatar;
     }
 
     public var hudReads:int = 0;
@@ -243,5 +262,15 @@ package {
       world.visible = true;
       ui.visible = true;
     }
+  }
+}
+
+class NameField {
+  public var writes:int = 0;
+  private var value:String = "";
+  public function get text():String { return value; }
+  public function set text(name:String):void {
+    writes++;
+    value = name;
   }
 }

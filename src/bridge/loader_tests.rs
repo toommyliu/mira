@@ -159,6 +159,18 @@ fn loader_callbacks() {
         game.check_frame_effects(advance);
     });
     with_game(&root, loader, |game, advance| {
+        game.check_visuals(advance);
+        let mounted = game.0.watch_connection_dialog();
+        for shown in [true, false, true, false] {
+            game.call("flash.callGameFunction", json!(["showDialog", shown]));
+            assert_eq!(*mounted.borrow(), shown);
+            assert_eq!(
+                game.call("flash.getConnMcText", json!([])),
+                if shown { "Loading" } else { "null" }
+            );
+        }
+    });
+    with_game(&root, loader, |game, advance| {
         game.check_cutscenes(advance);
     });
     with_game(&root, loader, |game, _| {
@@ -1224,6 +1236,58 @@ impl Callbacks<'_> {
         assert!((29_000.0..=30_000.0).contains(&ms), "{ms}");
     }
 
+    fn check_visuals(&self, advance: &mut dyn FnMut(u32)) {
+        self.call("flash.callGameFunction0", json!(["setupNames"]));
+        self.call("settings.setCustomName", json!(["Hero"]));
+        self.call("settings.setCustomGuild", json!(["Test"]));
+        let Bridge(shared) = self.0;
+        let player = shared.player.borrow().upgrade().unwrap();
+        for _ in 0..10 {
+            advance(1);
+            player.lock().unwrap().render();
+        }
+        for (field, text) in [
+            ("world.myAvatar.pMC.pname.ti", "Hero"),
+            ("world.myAvatar.pMC.pname.tg", "< Test >"),
+            ("ui.mcPortrait.strName", "HERO"),
+            ("ui.mcPortraitTarget.strName", "HERO"),
+        ] {
+            assert_eq!(self.get(&format!("{field}.text")), text);
+            assert_eq!(self.get(&format!("{field}.writes")), 1);
+        }
+        self.call("extras.setBankSearchEnabled", json!([true]));
+        self.call("settings.setOtherPlayersVisible", json!([false]));
+        self.call("settings.setAdsVisible", json!([false]));
+        self.call("settings.setPresenting", json!([false]));
+        self.set("world.myAvatar.pMC.pname.ti.text", json!("Original"));
+        self.set("world.avatars.4.pMC.mcChar", json!({"visible":true}));
+        self.set("mcGameMenu", json!({"mcImages":{"visible":true}}));
+        let reads = self.get("bankReads").as_u64().unwrap();
+        assert!(reads > 0);
+        advance(10);
+        assert_eq!(self.get("bankReads"), reads);
+        assert_eq!(self.get("world.myAvatar.pMC.pname.ti.text"), "Original");
+        assert_eq!(self.get("world.avatars.4.pMC.mcChar.visible"), true);
+        assert_eq!(self.get("mcGameMenu.mcImages.visible"), true);
+        assert_eq!(
+            self.json_text(
+                "flash.callGameFunction",
+                json!(["stage.hasEventListener", "enterFrame"])
+            ),
+            false
+        );
+
+        self.call("settings.setPresenting", json!([true]));
+        assert_eq!(self.get("bankReads"), reads + 1);
+        assert_eq!(self.get("world.myAvatar.pMC.pname.ti.text"), "Hero");
+        assert_eq!(self.get("world.avatars.4.pMC.mcChar.visible"), false);
+        assert_eq!(self.get("mcGameMenu.mcImages.visible"), false);
+        self.set("mcGameMenu.mcImages.visible", json!(true));
+        self.call("settings.setPresenting", json!([false]));
+        self.call("settings.setPresenting", json!([true]));
+        assert_eq!(self.get("mcGameMenu.mcImages.visible"), true);
+    }
+
     fn check_frame_effects(&self, advance: &mut dyn FnMut(u32)) {
         self.set("mcGameMenu", json!({"mcImages":{"visible":true}}));
         for _ in 0..2 {
@@ -1244,6 +1308,7 @@ impl Callbacks<'_> {
             self.call(players, json!([enabled]));
             advance(2);
         }
+        self.call("settings.setPresenting", json!([false]));
         self.set(
             "world",
             json!({
@@ -1254,6 +1319,8 @@ impl Callbacks<'_> {
         advance(2);
         assert_eq!(self.get("world.arrSolid"), json!([]));
         assert_eq!(self.get("world.arrSolidR"), json!([]));
+        assert_eq!(self.get("world.avatars.0.pMC.mcChar.visible"), true);
+        self.call("settings.setPresenting", json!([true]));
         assert_eq!(self.get("world.avatars.0.pMC.mcChar.visible"), false);
         self.call(collisions, json!([true]));
         self.call(players, json!([true]));
