@@ -31,6 +31,12 @@ export type SpreadKeys = [
   Check<Extra<Sdk.Step, Profile["steps"][number]>>,
   Check<Extra<Sdk.QuestLoadOptions, Args<"quests", QuestLoad>>>,
   Check<Extra<Sdk.CompleteOptions, Args<"quests", "complete">>>,
+  Check<
+    Extra<
+      Exclude<Sdk.QuestRegistration, number>,
+      Args<"questRegistry", "register">["quests"][number]
+    >
+  >,
   Check<Extra<Sdk.QuestConfig, Args<"questRegistry", "configure">>>,
   Check<Extra<Sdk.DropConfig, Args<"dropRegistry", "configure">>>,
   Check<Extra<Sdk.BoostConfig, Args<"boostRegistry", "configure">>>,
@@ -44,6 +50,7 @@ export type SpreadKeys = [
 
 type Difference<A, B> = Exclude<A, B> | Exclude<B, A>;
 export type Queries = [
+  Check<Difference<Sdk.Skill, Args<"combat", "useSkill">["skill"]>>,
   Check<Difference<Sdk.ItemQuery, Args<"inventory", "item">["query"]>>,
   Check<Difference<Sdk.InventoryPool, NonNullable<Args<"inventory", "usedSlots">["pool"]>>>,
   Check<

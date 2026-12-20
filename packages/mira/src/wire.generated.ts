@@ -1,4 +1,4 @@
-import type { Amount, Bound, Json, Skill } from "./mira.ts";
+import type { Amount, Bound, Json } from "./mira.ts";
 
 type MonsterQuery = string | { monMapId: number };
 type Target = {
@@ -16,6 +16,7 @@ type Registered = { questId: number; rewardItemId?: number | null | undefined };
 type ItemQuery = string | { itemId: number };
 type FactionQuery = string | { factionId: number };
 type Boost = "gold" | "xp" | "rep" | "classPoints";
+type Skill = 0 | 1 | 2 | 3 | 4 | 5;
 type OnCooldown = "skip" | "wait";
 type Trigger = { includes: string; skill: Skill };
 type Who = "me" | "anyAlly";

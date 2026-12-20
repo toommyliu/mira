@@ -8,11 +8,12 @@ const failure = (message: string, stack: string | undefined): Error =>
 
 const over =
   (channel: Channel) =>
-  <A>(request: object): Effect.Effect<A> => {
+  <A>(request: object | (() => object)): Effect.Effect<A> => {
     const { stack } = new Error();
     return Effect.callback<A>((resume) => {
       try {
-        const cancel = send(channel, request, (settled) => {
+        const payload = typeof request === "function" ? request() : request;
+        const cancel = send(channel, payload, (settled) => {
           resume(
             "ok" in settled
               ? Effect.succeed(settled.ok as A)
@@ -29,12 +30,24 @@ const over =
 
 const call = over("call");
 
+const envelope = (domain: string, op: string, args?: object) => ({
+  ...args,
+  domain,
+  op,
+  toJSON: undefined,
+});
+
 export const callDomain =
   <D extends Exclude<keyof WireArgs, "http">>(
     domain: D,
-  ): (<A>(...request: WireArgs[D]) => Effect.Effect<A>) =>
-  <A>(op: WireArgs[D][0], args?: WireArgs[D][1]) =>
-    call<A>({ ...args, domain, op });
+  ): (<A>(...request: WireArgs[D] | [prepare: () => WireArgs[D]]) => Effect.Effect<A>) =>
+  <A>(op: WireArgs[D][0] | (() => WireArgs[D]), args?: WireArgs[D][1]) => {
+    if (typeof op !== "function") return call<A>(envelope(domain, op, args));
+    return call<A>(() => {
+      const [operation, fields] = op();
+      return envelope(domain, operation, fields);
+    });
+  };
 
 export const callHttp: <A>(request: WireArgs["http"]) => Effect.Effect<A> = call;
 

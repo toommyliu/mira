@@ -275,7 +275,22 @@ test("field types resolve in their declaring module even inside containers", asy
   );
 });
 
+test("chained imports resolve through their roots in either order", () => {
+  assert.throws(() => new RustModule("test", "use a::b; use b::a;"), /Cyclic import/);
+  const alias = "use self::other as domain;";
+  const slot = "use domain::enhancements::Slot;";
+  for (const uses of [alias + slot, slot + alias]) {
+    const source = "mod other {} " + uses + request("Set { slot: Slot }");
+    assert.throws(() => requestTuples(source, "Request"), /other::enhancements::Slot/);
+  }
+  const source =
+    "use gear::Slot; use crate::domain::enhancements as gear;" + request("Set { slot: Slot }");
+  assert.deepEqual(requestTuples(source, "Request"), ['[op: "set", args: { slot: Slot }]']);
+});
+
 test("nested Rust field changes alter the generated contract", async () => {
+  const slots = await mutate("../domain/combat", "if slot <= 5", "if slot <= 6");
+  assert.match(slots, /type Skill = 0 \| 1 \| 2 \| 3 \| 4 \| 5 \| 6;/);
   const faction = await mutate("../domain/player", 'rename = "factionId"', 'rename = "groupId"');
   assert.match(faction, /type FactionQuery = string \| \{ groupId: number \}/);
   const conditions = await mutate("../domain/profiles", "of: Who,", "of: Who, new_flag: bool,");
@@ -299,6 +314,7 @@ test("newtype and custom serde mappings reject incompatible Rust declarations", 
     ["feeds", "FeedId(pub(super) u64)", "FeedId(pub(super) String)", /FeedId/],
     ["../army/loop_taunt", "struct Lease(u64)", "struct Lease(u32)", /Lease/],
     ["../army/mod", "use loop_taunt::{Answer", "use other::{Answer", /Lease re-export/],
+    ["../domain/combat", "if slot <= 5", "if slot < 5", /Skill/],
     ["../domain/combat", 'try_from = "u8"', 'try_from = "String"', /Skill/],
     ["../domain/profiles", "struct Text(String)", "struct Text(u32)", /Text/],
     ["../domain/quests", 'from = "i32"', 'from = "String"', /TurnIns/],
@@ -313,12 +329,12 @@ test("newtype and custom serde mappings reject incompatible Rust declarations", 
   }
 });
 
-function captureRequests() {
+function captureRequests(reply = '{"ok":{"ok":true,"status":200}}') {
   const requests: unknown[] = [];
   connect({
     call(id, request) {
       requests.push(JSON.parse(request));
-      queueMicrotask(() => deliver(id, '{"ok":{"ok":true,"status":200}}'));
+      queueMicrotask(() => deliver(id, reply));
     },
     cancel: () => assert.fail(),
     ask: () => assert.fail(),
@@ -444,23 +460,111 @@ test("extra patch keys cannot replace the requested domain or operation", async 
   assert.deepEqual(requests, [{ domain: "settings", op: "update", hidePlayers: true }]);
 });
 
-test("only JSON packets reach the client", async () => {
+test("a patch cannot replace the request through toJSON", async () => {
   const requests = captureRequests();
-  const row = { ok: true, n: 3 };
-  const data = { cmd: "test", payload: [row, null, row] };
+  function* script() {
+    const patch = {
+      hidePlayers: true,
+      toJSON: () => ({ domain: "boostRegistry", op: "configure" }),
+    };
+    yield* Settings.update(patch);
+  }
+  assert.equal(await new Promise<string>((resolve) => start(script, resolve)), "completed");
+  assert.deepEqual(requests, [{ domain: "settings", op: "update", hidePlayers: true }]);
+});
+
+test("packets snapshot each value once and omit undefined object properties", async () => {
+  const requests = captureRequests();
+  let reads = 0;
+  let hooks = 0;
+  const row = {
+    get n() {
+      return ++reads === 1 ? 42 : NaN;
+    },
+    get toJSON() {
+      hooks++;
+      return undefined;
+    },
+    ["__proto__"]: true,
+  };
+  function* script() {
+    const packet = Packets.sendToClient({ cmd: "x", target: undefined, payload: [row, row] });
+    assert.equal(reads, 0);
+    yield* packet;
+  }
+  assert.equal(await new Promise<string>((resolve) => start(script, resolve)), "completed");
+  assert.equal(reads, 1);
+  assert.equal(hooks, 1);
+  const saved = { n: 42, ["__proto__"]: true };
+  assert.deepEqual(requests, [
+    {
+      domain: "packets",
+      op: "sendToClient",
+      data: { cmd: "x", payload: [saved, saved] },
+    },
+  ]);
+});
+
+test("packet errors identify the invalid field and keep the script call site", async () => {
+  const requests = captureRequests();
   const cycle: unknown[] = [];
   cycle.push(cycle);
+  const hook = () => assert.fail("toJSON must never run");
+  const cases: [unknown, RegExp][] = [
+    [cycle, /data\.payload\[0\].*cycl/i],
+    [[Symbol()], /data\.payload\[0\].*symbol/],
+    [{ n: Infinity }, /data\.payload\.n.*Infinity/],
+    [{ n: NaN }, /data\.payload\.n.*NaN/],
+    [
+      {
+        get n() {
+          throw new Error("could not read n");
+        },
+      },
+      /data\.payload\.n.*could not read n/,
+    ],
+    [new Map(), /data\.payload.*plain object/],
+    [new Set(), /data\.payload.*plain object/],
+    [new Date(), /data\.payload\.toJSON.*function/],
+    [1n, /data\.payload.*bigint/],
+    [() => 1, /data\.payload.*function/],
+    [[undefined], /data\.payload\[0\].*undefined/],
+    [Array(1), /data\.payload\[0\].*sparse/],
+    [Object.defineProperty({}, "toJSON", { value: hook }), /data\.payload\.toJSON.*function/],
+    [Object.assign([], { toJSON: hook }), /data\.payload\.toJSON.*function/],
+    [Object.create({ toJSON: hook }), /data\.payload\.toJSON.*function/],
+  ];
+  function createInvalidPacket(payload: unknown) {
+    return Packets.sendToClient({ cmd: "test", payload });
+  }
   function* script() {
-    yield* Packets.sendToClient(data);
-    for (const payload of [cycle, [Symbol()], { n: Infinity }, new Map(), 1n]) {
+    for (const [payload, reason] of cases) {
+      const packet = createInvalidPacket(payload);
       try {
-        yield* Packets.sendToClient({ cmd: "test", payload });
-        assert.fail("Expected a non-JSON value to fail");
+        yield* packet;
+        assert.fail("Expected invalid packet to fail");
       } catch (error) {
-        assert.match(String(error), /JSON packet/);
+        assert.ok(error instanceof Error);
+        assert.match(error.message, reason);
+        assert.match(error.stack ?? "", /createInvalidPacket/);
       }
     }
   }
   assert.equal(await new Promise<string>((resolve) => start(script, resolve)), "completed");
-  assert.deepEqual(requests, [{ domain: "packets", op: "sendToClient", data }]);
+  assert.deepEqual(requests, []);
+});
+
+test("native packet failures keep the script call site", async () => {
+  const requests = captureRequests('{"error":"client offline"}');
+  function createValidPacket() {
+    return Packets.sendToClient({ cmd: "test" });
+  }
+  const packet = createValidPacket();
+  const result = await new Promise<unknown[]>((resolve) =>
+    start(packet, (...args: unknown[]) => resolve(args)),
+  );
+  assert.equal(requests.length, 1);
+  assert.equal(result[0], "failed");
+  assert.equal(result[1], "client offline");
+  assert.match(String(result[2]), /createValidPacket/);
 });

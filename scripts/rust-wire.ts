@@ -106,17 +106,35 @@ export class RustModule {
         this.declarations.set(name, i);
       }
     }
+    const pending = new Map<string, string>();
     for (const tree of uses) {
       imports(tree, "", (local, imported) => {
-        const [root, ...rest] = imported.split("::");
-        const parent = path.split("::").slice(0, -1);
-        if (root === "crate") this.bind(local, rest.join("::"));
-        else if (root === "super") this.bind(local, [...parent, ...rest].join("::"));
-        else if (root === "self") this.bind(local, [path, ...rest].join("::"));
-        else if (root && this.declarations.has(root)) this.bind(local, path + "::" + imported);
-        else this.bind(local, imported);
+        if (pending.has(local)) throw new Error(`Ambiguous ${local} in ${path}`);
+        pending.set(local, imported);
       });
     }
+
+    const roots = new Map([
+      ["crate", ""],
+      ["super", path.split("::").slice(0, -1).join("::")],
+      ["self", path],
+    ]);
+    const resolving = new Set<string>();
+    const resolveImport = (local: string): string => {
+      const imported = pending.get(local);
+      if (!imported) return this.bindings.get(local) ?? local;
+      if (resolving.has(local)) throw new Error(`Cyclic import ${local} in ${path}`);
+      resolving.add(local);
+      const [root, ...rest] = imported.split("::");
+      if (!root) throw new Error(`Missing import root in ${path}`);
+      const base = roots.get(root) ?? resolveImport(root);
+      const resolved = [base, ...rest].filter(Boolean).join("::");
+      this.bind(local, resolved);
+      resolving.delete(local);
+      pending.delete(local);
+      return resolved;
+    };
+    for (const local of pending.keys()) resolveImport(local);
   }
 
   private bind(name: string, path: string) {
@@ -132,6 +150,18 @@ export class RustModule {
     if (builtin.test(type) || /^(?:std|serde_json)::/.test(type)) return type;
     if (type.startsWith("crate::")) return type.slice(7);
     throw new Error(`Unresolved ${type} in ${context}`);
+  }
+
+  implementation(header: string): string {
+    const prefix = tokens(`impl ${header} {`);
+    let depth = 0;
+    for (const [i, token] of this.input.entries()) {
+      if (token === "{") depth++;
+      else if (token === "}") depth--;
+      else if (depth === 0 && token === "impl" && prefix.every((t, j) => this.input[i + j] === t))
+        return joinTokens(this.body(i + prefix.length - 1, "}", header));
+    }
+    throw new Error(`Missing impl ${header} in ${this.path}`);
   }
 
   members(
@@ -176,16 +206,19 @@ export class RustModule {
     ) {
       throw new Error(`Unsupported ${kind} or serde declaration for ${context}: ${header}`);
     }
+    const body = this.body(open, right, context);
+    return split(
+      argument ? body.map((token) => (token === generic ? argument : token)) : body,
+      context,
+    );
+  }
+
+  private body(open: number, right: string, context: string) {
+    const input = this.input;
     let depth = 1;
     for (let i = open + 1; i < input.length; i++) {
-      if (input[i] === left) depth++;
-      if (input[i] === right && --depth === 0) {
-        const body = input.slice(open + 1, i);
-        return split(
-          argument ? body.map((token) => (token === generic ? argument : token)) : body,
-          context,
-        );
-      }
+      if (input[i] === input[open]) depth++;
+      if (input[i] === right && --depth === 0) return input.slice(open + 1, i);
     }
     throw new Error(`Unterminated ${context}`);
   }

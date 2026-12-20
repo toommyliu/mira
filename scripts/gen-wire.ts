@@ -52,7 +52,7 @@ const enums = new Map<string, Casing>([
   ["domain::enhancements::Slot", "lowercase"],
 ]);
 
-function rename(value: string, casing: Casing) {
+function rename(value: string, casing: string | undefined) {
   switch (casing) {
     case "UPPERCASE":
       return value.toUpperCase();
@@ -62,6 +62,8 @@ function rename(value: string, casing: Casing) {
       return camelCase(value);
     case "kebab-case":
       return value.replace(/(?!^)[A-Z]/g, "-$&").toLowerCase();
+    default:
+      throw new Error(`Unsupported rename_all rule for ${value}: ${casing}`);
   }
 }
 
@@ -219,7 +221,16 @@ class WireTypes {
       )
         throw new Error(`Unsupported ${path} newtype: ${members.join(", ")}`);
       if (path === "domain::combat::Skill") {
-        this.imports.add("Skill");
+        const conversion = module.implementation("TryFrom<u8> for Skill");
+        const maximum = conversion.match(
+          /^type Error=String;fn try_from\((\w+):u8\)->Result<Self,Self::Error>\{if \1<=(\d+)\{Ok\(Skill\(\1\)\)\}else\{Err\(format!\(".*"\)\)\}\}$/,
+        )?.[2];
+        if (!maximum || Number(maximum) > 255)
+          throw new Error(`Unsupported Skill conversion: ${conversion}`);
+        this.definitions.set(
+          path,
+          Array.from({ length: Number(maximum) + 1 }, (_, i) => i).join(" | "),
+        );
         return "Skill";
       }
       return this.resolve(module, inner, context);
@@ -260,7 +271,7 @@ class WireTypes {
     } else {
       switch (path) {
         case "scripting::loop_taunt::Trigger":
-          return this.union(this.module(owner), name, ['tag="type"', ...structRules], "type");
+          return this.union(this.module(owner), name, ['tag="type"', ...structRules]);
         case "scripting::events::Field":
         case "domain::inventory::ItemQuery":
         case "domain::player::FactionQuery":
@@ -274,20 +285,17 @@ class WireTypes {
           ]);
           break;
         case "domain::rooms::Rooms":
-          definition = this.union(
-            this.module(owner),
-            name,
-            ['tag="kind"', 'rename_all="kebab-case"'],
-            "kind",
-          );
+          definition = this.union(this.module(owner), name, [
+            'tag="kind"',
+            'rename_all="kebab-case"',
+          ]);
           break;
         case "domain::profiles::Condition":
-          definition = this.union(
-            this.module(owner),
-            name,
-            ['tag="type"', 'rename_all="camelCase"', 'rename_all_fields="camelCase"'],
-            "type",
-          );
+          definition = this.union(this.module(owner), name, [
+            'tag="type"',
+            'rename_all="camelCase"',
+            'rename_all_fields="camelCase"',
+          ]);
           break;
         default:
           throw new Error(`Unsupported type ${path} in ${context}`);
@@ -297,7 +305,11 @@ class WireTypes {
     return name;
   }
 
-  union(module: RustModule, name: string, rules: string[], tag?: "type" | "kind"): string {
+  union(module: RustModule, name: string, rules: string[]): string {
+    const tag = rules.find((rule) => rule.startsWith("tag="))?.match(/^tag="(\w+)"$/)?.[1];
+    const casing = rules
+      .find((rule) => rule.startsWith("rename_all="))
+      ?.match(/^rename_all="(.+)"$/)?.[1];
     const values = module.members("enum", name, rules).map((variant) => {
       if (!tag && variant === "Null") return "null";
       const scalar = variant.match(/^[A-Z]\w*\((\w+)\)$/)?.[1];
@@ -323,7 +335,7 @@ class WireTypes {
       if (tag)
         output.unshift({
           key: tag,
-          type: JSON.stringify(rename(parts[1], tag === "kind" ? "kebab-case" : "camelCase")),
+          type: JSON.stringify(rename(parts[1], casing)),
           optional: false,
         });
       return objectType(output, name) + bound;
@@ -430,9 +442,13 @@ export async function generateWire(read = rust): Promise<string> {
   const header = types.imports.size
     ? `import type { ${[...types.imports].sort().join(", ")} } from "./mira.ts";`
     : "";
-  const definitions = [...types.definitions].map(
-    ([path, type]) => `type ${path.slice(path.lastIndexOf("::") + 2)} = ${type};`,
-  );
+  const names = new Set([...types.imports, "WireArgs"]);
+  const definitions = [...types.definitions].map(([path, type]) => {
+    const name = path.slice(path.lastIndexOf("::") + 2);
+    if (names.has(name)) throw new Error(`Duplicate wire type ${name} from ${path}`);
+    names.add(name);
+    return `type ${name} = ${type};`;
+  });
   const source = `${header}
 
 ${definitions.join("\n")}
