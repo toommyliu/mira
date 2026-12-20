@@ -1,6 +1,7 @@
 use gpui::Size;
 
 use super::*;
+use crate::ruffle::net::Server;
 
 fn waiting(name: &str) -> ScriptState {
     ScriptState::test(script(name).to_str().unwrap(), ScriptPhase::Queued, None)
@@ -400,9 +401,9 @@ fn snapshot_every_confirmation() {
         |manager, _, cx| {
             let alt2 = accounts(manager, &["alt2"]).remove(0);
             manager.servers.list = vec![
-                crate::net::Server::sample("Twilly", 846, 1000, 59),
-                crate::net::Server::sample("Twig", 451, 1000, 57),
-                crate::net::Server::sample("Swordhaven (EU)", 172, 1000, 161),
+                Server::sample("Twilly", 846, 1000, 59),
+                Server::sample("Twig", 451, 1000, 57),
+                Server::sample("Swordhaven (EU)", 172, 1000, 161),
             ];
             manager.servers.check = super::Check::Done(Instant::now());
             manager.edit(Some(&alt2), cx)
@@ -416,24 +417,24 @@ fn snapshot_every_confirmation() {
         click_at(500.0, 373.0),
         |manager, _, cx| {
             let alt2 = accounts(manager, &["alt2"]).remove(0);
-            let mut members = crate::net::Server::sample("Sir Ver", 1000, 1000, 240);
+            let mut members = Server::sample("Sir Ver", 1000, 1000, 240);
             members.members = true;
-            let mut offline = crate::net::Server::sample("Galanoth", 0, 1000, 0);
+            let mut offline = Server::sample("Galanoth", 0, 1000, 0);
             offline.online = false;
             offline.ping = None;
             manager.servers.list = vec![
-                crate::net::Server::sample("Twilly", 846, 1000, 59),
-                crate::net::Server::sample("Twig", 451, 1000, 57),
-                crate::net::Server::sample("Swordhaven (EU)", 172, 1000, 161),
+                Server::sample("Twilly", 846, 1000, 59),
+                Server::sample("Twig", 451, 1000, 57),
+                Server::sample("Swordhaven (EU)", 172, 1000, 161),
                 members,
                 offline,
-                crate::net::Server::sample("Artix", 990, 1000, 61),
-                crate::net::Server::sample("Alteon", 8, 1000, 63),
-                crate::net::Server::sample("Espada", 54, 1000, 60),
-                crate::net::Server::sample("Gravelyn", 120, 1000, 64),
-                crate::net::Server::sample("Safiria", 77, 1000, 58),
-                crate::net::Server::sample("Sepulchure", 301, 1000, 62),
-                crate::net::Server::sample("Yorumi", 412, 1000, 1204),
+                Server::sample("Artix", 990, 1000, 61),
+                Server::sample("Alteon", 8, 1000, 63),
+                Server::sample("Espada", 54, 1000, 60),
+                Server::sample("Gravelyn", 120, 1000, 64),
+                Server::sample("Safiria", 77, 1000, 58),
+                Server::sample("Sepulchure", 301, 1000, 62),
+                Server::sample("Yorumi", 412, 1000, 1204),
             ];
             manager.servers.check = super::Check::Done(Instant::now());
             manager.edit(Some(&alt2), cx)

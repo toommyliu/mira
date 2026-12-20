@@ -25,13 +25,13 @@ use mira_ui::{
 
 use super::{OpenTool, PlayerView, Tool, shortcuts};
 use crate::{
+    accounts::combat_profiles,
     automation::{
         auto_attack,
         auto_relogin::{self, Countdown, Phase},
         game_settings::{FrameRate, RenderingMode, Settings as GameSettings},
         settings::Automation,
     },
-    combat_profiles,
     domain::{
         player::Identity,
         profiles, same_name,

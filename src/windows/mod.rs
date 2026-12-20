@@ -52,16 +52,17 @@ use crate::{
     accounts::{
         AccountId,
         account_settings::{self, GameOptions},
+        combat_profiles::{self, CombatProfileStore},
     },
     automation::{
         auto_attack, auto_relogin, game_settings, scripts::Settings as ScriptOptions,
         settings::Automation,
     },
-    combat_profiles::CombatProfileStore,
     ruffle::{
         Msg, Output, PlayerLaunch, Runtime, Surface,
         context_menu::MenuSelection,
         extras,
+        shared_objects::PlayerStorage,
         view::{Edit, StageFit, ViewEvent, Viewport},
     },
     tabs::{
@@ -188,7 +189,7 @@ pub struct PlayerView {
 
 impl PlayerView {
     pub fn new(
-        storage: crate::shared_objects::PlayerStorage,
+        storage: PlayerStorage,
         device: reqwest::header::HeaderValue,
         armies: crate::army::Armies,
         roster: &crate::roster::Roster,
@@ -218,7 +219,7 @@ impl PlayerView {
             stats: stats_tx,
             automation: Automation::clone(&automation),
             extras: extras.watch(),
-            profiles: crate::combat_profiles::watch(cx),
+            profiles: combat_profiles::watch(cx),
             armies,
             roster: seat.viewer(),
             span: span.clone(),

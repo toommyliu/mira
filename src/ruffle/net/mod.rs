@@ -1,3 +1,4 @@
+mod aqw;
 mod cache;
 mod http;
 
@@ -9,7 +10,9 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tracing::Instrument as _;
 use url::Url;
 
-use crate::net::GameHost;
+pub(crate) use aqw::{DeviceId, GameHost, Server, dial, identify, servers};
+
+pub(crate) const USER_AGENT: &str = "Ruffle/0.7.1 (https://ruffle.rs)";
 
 pub(crate) struct Timeouts {
     pub connect: Duration,
@@ -149,7 +152,7 @@ impl Net {
             return;
         };
         self.spawn(async move {
-            let connecting = async { crate::net::dial(&host, port).await };
+            let connecting = dial(&host, port);
             let stream = match tokio::time::timeout(timeout, connecting).await {
                 Ok(Ok(stream)) => stream,
                 Ok(Err(error)) => {

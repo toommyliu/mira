@@ -286,7 +286,7 @@ fn saving_the_account_form_clears_an_earlier_save_error(cx: &mut gpui::TestAppCo
 async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_removed(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::{shared_objects, worker::Worker};
+    use crate::{ruffle::shared_objects, worker::Worker};
     use std::{fs, sync::mpsc};
 
     cx.executor().allow_parking();

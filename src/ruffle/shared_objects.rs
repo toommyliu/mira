@@ -8,8 +8,7 @@ use std::{
     },
 };
 
-use futures::future::{Shared, join_all};
-use gpui::Task;
+use futures::future::{BoxFuture, join_all};
 use tokio::sync::watch;
 
 const FOLDER: &str = "shared-objects";
@@ -90,14 +89,14 @@ impl SaveOrder {
 pub(crate) struct PlayerStorage {
     pub(crate) writes: SaveOrder,
     pub(crate) folder: PathBuf,
-    saves: Vec<Shared<Task<()>>>,
+    saves: Vec<BoxFuture<'static, ()>>,
     seed: Option<Seed>,
 }
 
 struct Seed {
     source: PathBuf,
     character: PathBuf,
-    saves: Vec<Shared<Task<()>>>,
+    saves: Vec<BoxFuture<'static, ()>>,
 }
 
 impl Folders {
@@ -105,7 +104,7 @@ impl Folders {
         &mut self,
         source: PathBuf,
         character: Option<PathBuf>,
-        final_saves: impl Fn(&Path) -> Vec<Shared<Task<()>>>,
+        final_saves: impl Fn(&Path) -> Vec<BoxFuture<'static, ()>>,
     ) -> PlayerStorage {
         let folder = character.as_deref().map_or_else(|| source.clone(), seed);
         PlayerStorage {

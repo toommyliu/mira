@@ -1,4 +1,5 @@
 pub(crate) mod account_settings;
+pub(crate) mod combat_profiles;
 pub(crate) mod core_bots;
 pub(crate) mod setups;
 

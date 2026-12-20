@@ -8,7 +8,8 @@ use tokio::{
 };
 use url::{Host, Url};
 
-pub(crate) const USER_AGENT: &str = "Ruffle/0.7.1 (https://ruffle.rs)";
+use super::USER_AGENT;
+
 const SERVERS: &str = "https://game.aq.com/game/api/data/servers";
 
 #[derive(Clone, Debug, PartialEq, Eq)]
