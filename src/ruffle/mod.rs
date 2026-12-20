@@ -490,8 +490,11 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
         let bridge = bridge.clone();
         move || bridge.subscribe_unbounded(counter_attack::wants)
     });
-    let refresh_counters =
-        anti_counter::before_dispatch(automation.watch_game_settings(), counter_attacks.clone());
+    let (anti_counter, refresh_counters) = anti_counter::run(
+        bridge.clone(),
+        automation.watch_game_settings(),
+        counter_attacks.clone(),
+    );
     let beeps = outputs.clone();
     let (drops, refresh_drops) = drops::run(
         bridge.clone(),
@@ -559,6 +562,7 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
     });
     executor.spawn_local(anti_afk);
     executor.spawn_local(auto_zone);
+    executor.spawn_local(anti_counter);
     executor.spawn_local(drops);
     let listeners = extras::Listeners::new(bridge.clone());
     executor.spawn_local(
@@ -852,11 +856,6 @@ fn install_background_tasks(
             .clone()
             .track(bridge.clone(), bridge.subscribe(CombatCooldown::wants)),
     );
-    executor.spawn_local(anti_counter::run(
-        bridge.clone(),
-        automation.watch_game_settings(),
-        counter_attacks.clone(),
-    ));
     let reported = outputs.clone();
     let online = automation.clone();
     let statuses = Rc::new(sign_in::Statuses::new(move |status| {

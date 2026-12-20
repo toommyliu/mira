@@ -87,6 +87,7 @@ mod tests {
 
     struct Started {
         loader: Rc<FakeLoader>,
+        counters: CounterAttacks,
         fight: Rc<RefCell<Fight>>,
         settings: watch::Sender<Settings>,
         library: watch::Sender<Arc<ProfileLibrary>>,
@@ -165,10 +166,11 @@ mod tests {
         let (settings, receiver) = watch::channel(settings);
         let (library, profiles) = watch::channel(Arc::new(library));
         let events = Rc::new(Events::default());
+        let counters = CounterAttacks::default();
         tokio::task::spawn_local(run(
             loader.clone(),
             receiver,
-            CounterAttacks::default(),
+            counters.clone(),
             {
                 let events = events.clone();
                 move |wants| events.subscribe(wants)
@@ -177,6 +179,7 @@ mod tests {
         ));
         Started {
             loader,
+            counters,
             fight,
             settings,
             library,
@@ -436,6 +439,23 @@ mod tests {
                         "combat.useSkill",
                     ]
                 );
+                assert_eq!(started.loader.count("player.getAuras"), 0);
+                assert_eq!(started.fight.borrow().cast, [1, 2]);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_generic_tick_skips_auras_with_anti_counter_off() {
+        LocalSet::new()
+            .run_until(async {
+                let started = start(boss_fight(), on(true), ProfileLibrary::default());
+                started.counters.set_enabled(false);
+                ticks(0).await;
+                let before = started.loader.total_calls();
+                sleep(TICK).await;
+                assert_eq!(started.loader.total_calls() - before, 4);
+                assert_eq!(started.loader.count("player.hasAura"), 0);
                 assert_eq!(started.loader.count("player.getAuras"), 0);
                 assert_eq!(started.fight.borrow().cast, [1, 2]);
             })

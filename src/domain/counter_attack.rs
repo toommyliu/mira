@@ -21,11 +21,11 @@ use crate::bridge::{BridgeError, Event, Loader, UnboundedSubscription, packets::
 
 const GRACE: Duration = Duration::from_secs(7);
 const LONGEST: Duration = Duration::from_secs(30);
+const SUNS_HEAT: &str = "Sun's Heat";
 
 struct Triggers {
     warnings: Vec<Regex>,
     monster_auras: Vec<Regex>,
-    self_auras: Vec<Regex>,
 }
 
 static TRIGGERS: LazyLock<Triggers> = LazyLock::new(|| {
@@ -38,7 +38,6 @@ static TRIGGERS: LazyLock<Triggers> = LazyLock::new(|| {
     Triggers {
         warnings: patterns(&[r"prepares\s+a\s+counter\s+attack"]),
         monster_auras: patterns(&[r"\bcounter\b.*\battack\b"]),
-        self_auras: patterns(&[r"^\s*sun's\s+heat\s*$"]),
     }
 });
 
@@ -119,7 +118,7 @@ pub(crate) fn signals(event: &Event, me: &impl LocalPlayerIdentity) -> Vec<Signa
                 });
             }
             TargetType::Player
-                if matches(&TRIGGERS.self_auras, &aura.name) && me.user_id(packet) == Some(id) =>
+                if aura.name.eq_ignore_ascii_case(SUNS_HEAT) && me.user_id(packet) == Some(id) =>
             {
                 signals.push(Signal::SelfAuraFaded);
             }
@@ -176,6 +175,7 @@ pub(crate) struct CounterAttacks {
 
 struct CounterAttackState {
     processed: usize,
+    first_warning: usize,
     subscribe: Box<dyn Fn() -> UnboundedSubscription>,
     events: Weak<UnboundedSubscription>,
     enabled: Option<Rc<UnboundedSubscription>>,
@@ -186,6 +186,7 @@ struct CounterAttackState {
 }
 
 struct Hold {
+    _events: Rc<UnboundedSubscription>,
     mon_map_id: MonMapId,
     since: Instant,
     until: Instant,
@@ -201,10 +202,18 @@ impl Default for CounterAttacks {
 }
 
 impl CounterAttackState {
+    fn recording(&self) -> bool {
+        self.enabled.is_some() || self.observers.iter().any(|entry| entry.strong_count() > 0)
+    }
+
     fn subscribe(&mut self) -> Rc<UnboundedSubscription> {
         if let Some(events) = self.events.upgrade() {
+            if !self.recording() {
+                self.first_warning = self.processed + events.pending() + 1;
+            }
             return events;
         }
+        self.first_warning = 0;
         let events = Rc::new((self.subscribe)());
         self.events = Rc::downgrade(&events);
         if let Some(waiting) = self.waiting.take() {
@@ -239,6 +248,7 @@ impl CounterAttacks {
         Self {
             state: Rc::new(RefCell::new(CounterAttackState {
                 processed: 0,
+                first_warning: 0,
                 events: events.as_ref().map(Rc::downgrade).unwrap_or_default(),
                 enabled: events,
                 subscribe: Box::new(subscribe),
@@ -337,6 +347,9 @@ impl CounterAttacks {
         let packet = state.processed;
         match signal {
             Signal::Begin { mon_map_id, lasts } => {
+                if packet < state.first_warning || !state.recording() {
+                    return None;
+                }
                 let now = Instant::now();
                 state.end_where(packet, |hold| {
                     hold.mon_map_id == mon_map_id && hold.until <= now
@@ -348,8 +361,10 @@ impl CounterAttacks {
                     .find(|hold| hold.mon_map_id == mon_map_id)
                 {
                     hold.until = hold.until.max(until).min(hold.since + LONGEST);
-                } else if state.events.strong_count() > 0 {
+                } else {
+                    let events = state.subscribe();
                     state.countering.push(Hold {
+                        _events: events,
                         mon_map_id,
                         since: now,
                         until,
@@ -401,18 +416,14 @@ impl CounterAttacks {
     }
 
     pub(crate) fn holds_skills(&self, loader: &impl Loader) -> Result<bool, BridgeError> {
-        Ok(self.enabled() && self.skill_hold(auras::has(loader, "Sun's Heat")?))
+        Ok(self.enabled() && self.skill_hold(auras::has(loader, SUNS_HEAT)?))
     }
 
     pub(super) fn held_by(&self, auras: &[auras::Aura]) -> bool {
         if !self.enabled() {
             return false;
         }
-        self.skill_hold(
-            auras
-                .iter()
-                .any(|aura| matches(&TRIGGERS.self_auras, aura.name())),
-        )
+        self.skill_hold(auras.iter().any(|aura| aura.is_named(SUNS_HEAT)))
     }
 
     fn skill_hold(&self, on: bool) -> bool {

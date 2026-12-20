@@ -27,11 +27,8 @@ impl Fight {
             anti_counter: false,
             ..Default::default()
         });
-        let task = feeds.spawn(anti_counter::run(
-            Offline::default(),
-            receiver,
-            attacks.clone(),
-        ));
+        let (task, _) = anti_counter::run(Offline::default(), receiver, attacks.clone());
+        let task = feeds.spawn(task);
         tab.turn();
         Self {
             events,
@@ -195,6 +192,44 @@ async fn a_queued_disconnect_precedes_expiry_and_neither_reaches_a_late_listener
         json!({ "lagged": false, "items": [{ "lost": true }, stop()] })
     );
     assert!(futures::poll!(std::pin::pin!(next(&fight.feeds, 2))).is_pending());
+}
+
+#[tokio::test(start_paused = true)]
+async fn death_ends_a_counter_between_script_listeners() {
+    let fight = Fight::new();
+    fight.listen(1, "counterAttackStart");
+    fight.warn();
+    fight.tab.turn();
+    fight.close(1).await;
+    fight.publish(json!({ "cmd": "ct", "m": { "2": { "intState": 0 } } }));
+    fight.tab.turn();
+    assert_eq!(fight.events.subscribers(), 0);
+
+    fight.listen(2, "counterAttackStart");
+    fight.warn();
+    fight.tab.turn();
+    assert_eq!(
+        next(&fight.feeds, 2).await,
+        json!({ "lagged": false, "items": [start()] })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn warnings_queued_between_listeners_do_not_hide_the_next_start() {
+    let fight = Fight::new();
+    fight.listen(1, "counterAttackStart");
+    fight.warn();
+    fight.tab.turn();
+    fight.close(1).await;
+    fight.publish(json!({ "cmd": "ct", "m": { "2": { "intState": 0 } } }));
+    fight.warn();
+    fight.listen(2, "counterAttackStart");
+    fight.warn();
+    fight.tab.turn();
+    assert_eq!(
+        next(&fight.feeds, 2).await,
+        json!({ "lagged": false, "items": [start()] })
+    );
 }
 
 #[tokio::test(start_paused = true)]

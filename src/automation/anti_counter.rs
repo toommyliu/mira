@@ -11,21 +11,25 @@ use crate::{
     },
 };
 
-pub(crate) fn before_dispatch(
-    mut settings: watch::Receiver<game_settings::Settings>,
+pub(crate) fn run(
+    loader: impl Loader,
+    settings: watch::Receiver<game_settings::Settings>,
     attacks: CounterAttacks,
-) -> impl Fn() {
-    settings.mark_changed();
-    let settings = std::cell::RefCell::new(settings);
-    move || {
-        let mut settings = settings.borrow_mut();
+) -> (impl Future<Output = ()>, impl Fn()) {
+    let mut applied = settings.clone();
+    applied.mark_changed();
+    let applied = std::cell::RefCell::new(applied);
+    let task = listen(loader, settings, attacks.clone());
+    let before_dispatch = move || {
+        let mut settings = applied.borrow_mut();
         if settings.has_changed().unwrap_or(false) {
             attacks.set_enabled(settings.borrow_and_update().anti_counter);
         }
-    }
+    };
+    (task, before_dispatch)
 }
 
-pub(crate) async fn run(
+async fn listen(
     loader: impl Loader,
     mut settings: watch::Receiver<game_settings::Settings>,
     attacks: CounterAttacks,
@@ -122,15 +126,15 @@ mod tests {
             move || events.subscribe_unbounded(counter_attack::wants)
         });
         let (settings, receiver) = watch::channel(game_settings::Settings::default());
-        let before_dispatch = Box::new(before_dispatch(receiver.clone(), attacks.clone()));
-        tokio::task::spawn_local(run(loader.clone(), receiver, attacks.clone()));
+        let (task, before_dispatch) = run(loader.clone(), receiver, attacks.clone());
+        tokio::task::spawn_local(task);
         Running {
             target,
             loader,
             events,
             attacks,
             settings,
-            before_dispatch,
+            before_dispatch: Box::new(before_dispatch),
         }
     }
 
@@ -187,6 +191,34 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn reconnecting_while_disabled_clears_the_previous_hold() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(None);
+                warn(&running.events, 2).await;
+                assert!(running.attacks.countering(MonMapId(2)));
+                running
+                    .settings
+                    .send_modify(|settings| settings.anti_counter = false);
+                (running.before_dispatch)();
+                publish(
+                    &running.events,
+                    Event::Connection {
+                        status: "OnConnection".into(),
+                    },
+                )
+                .await;
+                assert_eq!(running.events.subscribers(), 0);
+                running
+                    .settings
+                    .send_modify(|settings| settings.anti_counter = true);
+                (running.before_dispatch)();
+                assert!(!running.attacks.countering(MonMapId(2)));
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn turning_it_off_stops_intervention_and_ignores_new_warnings() {
         LocalSet::new()
             .run_until(async {
@@ -197,7 +229,7 @@ mod tests {
                     .send_modify(|settings| settings.anti_counter = false);
                 sleep(Duration::from_millis(10)).await;
                 assert!(!running.attacks.any());
-                assert_eq!(running.events.subscribers(), 0);
+                assert_eq!(running.events.subscribers(), 1);
                 warn(&running.events, 2).await;
                 let fade = Event::ExtensionResponse {
                     packet: r#"{"type":"json","dataObj":{"cmd":"ct","a":[{"cmd":"aura-","tInf":"p:1","aura":{"nam":"Sun's Heat"}}]}}"#.into(),

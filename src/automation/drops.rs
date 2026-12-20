@@ -1,11 +1,14 @@
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use serde::Serialize;
 use tokio::sync::watch;
 
 use super::{Active, quests, unregister_items};
 use crate::{
-    bridge::{BridgeError, Event, Loader, Packets, Subscription},
+    bridge::{BridgeError, Event, Format, Loader, Packets, Subscription},
     domain::{
         self,
         drops::{self, DropItemPacket, DroppedItem},
@@ -152,19 +155,21 @@ impl QuestDrops {
     }
 }
 
-struct Listener<F> {
+struct DropSubscription<F> {
     subscribe: F,
     state: RefCell<watch::Receiver<DropRegistryState>>,
     quests: RefCell<watch::Receiver<quests::QuestRegistryState>>,
     events: RefCell<Option<Rc<Subscription>>>,
+    reloads: RefCell<Option<Rc<Subscription>>>,
+    invalidated: Cell<bool>,
 }
 
-impl<F: Fn(fn(&Event) -> bool) -> Subscription> Listener<F> {
-    fn active(&self) -> Active<Subscription> {
-        let events = self.events.borrow();
-        Active(events.as_ref().map(Rc::downgrade).unwrap_or_default())
-    }
+fn active(events: &RefCell<Option<Rc<Subscription>>>) -> Active<Subscription> {
+    let events = events.borrow();
+    Active(events.as_ref().map(Rc::downgrade).unwrap_or_default())
+}
 
+impl<F: Fn(fn(&Event) -> bool) -> Subscription> DropSubscription<F> {
     fn refresh(&self) {
         let mut state = self.state.borrow_mut();
         let mut quests = self.quests.borrow_mut();
@@ -181,8 +186,22 @@ impl<F: Fn(fn(&Event) -> bool) -> Subscription> Listener<F> {
                         || Packets::<DropItemPacket>::wants(event)
                 }))
             });
+        } else if events.take().is_some() {
+            self.invalidated.set(true);
+        }
+        let mut reloads = self.reloads.borrow_mut();
+        if events.is_some() && quests.accepts_drops() {
+            reloads.get_or_insert_with(|| {
+                Rc::new((self.subscribe)(|event| {
+                    let Event::ExtensionResponse { packet } = event else {
+                        return false;
+                    };
+                    packet.matches(Format::Json, "getQuests")
+                        || packet.matches(Format::Json, "getQuests2")
+                }))
+            });
         } else {
-            *events = None;
+            *reloads = None;
         }
     }
 }
@@ -196,11 +215,13 @@ pub(crate) fn run(
     release: impl Fn(&[i32]),
     report: impl Fn(&[String]),
 ) -> (impl Future<Output = ()>, impl Fn()) {
-    let listener = Rc::new(Listener {
+    let listener = Rc::new(DropSubscription {
         subscribe,
         state: RefCell::new(state.clone()),
         quests: RefCell::new(quest_state.clone()),
         events: RefCell::default(),
+        reloads: RefCell::default(),
+        invalidated: Cell::new(false),
     });
     listener.state.borrow_mut().mark_changed();
     let pending = Rc::downgrade(&listener);
@@ -217,12 +238,12 @@ pub(crate) fn run(
                 cache.loaded = false;
             }
             listener.refresh();
-            if listener.events.borrow().is_none() {
+            if listener.invalidated.replace(false) {
                 cache.loaded = false;
             }
-            if let Err(error) = settle(
+            let retry = match settle(
                 &loader,
-                &listener.subscribe,
+                &listener,
                 &state,
                 &quest_state,
                 &release,
@@ -231,12 +252,21 @@ pub(crate) fn run(
             )
             .await
             {
-                tracing::debug!(%error, "drop rules skipped a check");
-            }
-            let events = listener.active();
+                Ok(retry) => retry,
+                Err(error) => {
+                    tracing::debug!(%error, "drop rules skipped a check");
+                    true
+                }
+            };
+            let events = active(&listener.events);
+            let reloads = active(&listener.reloads);
             loop {
                 let event = tokio::select! {
                     biased;
+                    _ = reloads.next(Subscription::next) => {
+                        cache.loaded = false;
+                        break;
+                    }
                     changed = state.changed() => {
                         if changed.is_err() { return; }
                         break;
@@ -274,7 +304,7 @@ pub(crate) fn run(
                         .copied()
                         .filter(|id| packet.items.iter().any(|item| item.item_id == Some(*id)))
                         .collect();
-                    (rings, again, state.needs_check(&packet, &cache))
+                    (rings, again, retry || state.needs_check(&packet, &cache))
                 };
                 if rings {
                     ring();
@@ -293,13 +323,13 @@ pub(crate) fn run(
 
 async fn settle(
     loader: &impl Loader,
-    subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
+    listener: &DropSubscription<impl Fn(fn(&Event) -> bool) -> Subscription>,
     live: &watch::Receiver<DropRegistryState>,
     live_quests: &watch::Receiver<quests::QuestRegistryState>,
     release: &impl Fn(&[i32]),
     report: &impl Fn(&[String]),
     cache: &mut QuestDrops,
-) -> Result<(), BridgeError> {
+) -> Result<bool, BridgeError> {
     let state = live.borrow().clone();
     let config = state.config;
     let active = {
@@ -309,14 +339,20 @@ async fn settle(
         }
         state.applies_rules(&quests)
     };
-    if !active || !domain::has_avatar(loader)? {
-        return Ok(());
+    if !active {
+        return Ok(false);
+    }
+    if !domain::has_avatar(loader)? {
+        return Ok(true);
     }
     if !cache.loaded {
         let quests = live_quests.borrow().clone();
         let (names, loaded) = quests.drop_names(loader).await?;
         if live_quests.has_changed().unwrap_or(true) {
-            return Ok(());
+            return Ok(false);
+        }
+        if let Some(reloads) = listener.reloads.borrow().as_ref() {
+            reloads.clear();
         }
         cache.show(distinct(names), loaded, report);
     }
@@ -329,8 +365,9 @@ async fn settle(
         .collect();
     if !gone.is_empty() {
         release(&gone);
-        return Ok(());
+        return Ok(false);
     }
+    let mut retry = false;
     for item in waiting {
         if state.held.contains(&item.item_id()) {
             continue;
@@ -345,7 +382,7 @@ async fn settle(
             continue;
         };
         if live.has_changed().unwrap_or(true) || live_quests.has_changed().unwrap_or(true) {
-            return Ok(());
+            return Ok(false);
         }
         let query = item.query();
         let done = match action {
@@ -353,18 +390,19 @@ async fn settle(
                 let (mut changes, mut quest_changes) = (live.clone(), live_quests.clone());
                 tokio::select! {
                     biased;
-                    _ = changes.changed() => return Ok(()),
-                    _ = quest_changes.changed() => return Ok(()),
-                    done = drops::accept(loader, subscribe, &query) => done?,
+                    _ = changes.changed() => return Ok(false),
+                    _ = quest_changes.changed() => return Ok(false),
+                    done = drops::accept(loader, &listener.subscribe, &query) => done?,
                 }
             }
             DropAction::Reject => drops::reject(loader, &query)?,
         };
         if !done {
+            retry = true;
             tracing::debug!(?query, "drop rules couldn't handle a drop");
         }
     }
-    Ok(())
+    Ok(retry)
 }
 
 fn distinct(names: Vec<String>) -> Vec<String> {
@@ -422,6 +460,7 @@ mod tests {
         domain::testing::{FakeLoader, readiness},
     };
 
+    #[derive(Clone, Copy)]
     struct Drop {
         id: f64,
         name: &'static str,
@@ -458,6 +497,8 @@ mod tests {
     struct List {
         quest_loaded: bool,
         refuse_load: bool,
+        reward: Option<&'static str>,
+        refuse_pickup: bool,
         register_on_accept: Option<&'static str>,
         rings: u32,
         loading: bool,
@@ -528,6 +569,7 @@ mod tests {
                 "player.hasAvatar" => Value::Bool(true),
                 "player.getReadiness" => readiness(true, true, !list.loading),
                 "drops.getItems" => Value::List(list.waiting.iter().map(row).collect()),
+                "drops.accept" if list.refuse_pickup => Value::Number(0.0),
                 "drops.accept" => match take(&mut list, args) {
                     Some(drop) => {
                         list.accepted.push(drop.name);
@@ -554,7 +596,9 @@ mod tests {
                 },
                 "quests.getPresence" => Value::List(vec![Value::Bool(list.quest_loaded)]),
                 "quests.getDropNames" if list.quest_loaded && args[1] == Value::Bool(true) => {
-                    Value::List(vec![Value::String(PRIZE.name.into())])
+                    Value::List(vec![Value::String(
+                        list.reward.unwrap_or(PRIZE.name).into(),
+                    )])
                 }
                 "quests.getDropNames" => Value::List(Vec::new()),
                 "quests.load" if list.refuse_load => Value::String("refused".into()),
@@ -636,19 +680,94 @@ mod tests {
             .await;
     }
 
+    fn accept_rewards(quests: &watch::Sender<quests::QuestRegistryState>) {
+        quests.send_modify(|state| {
+            state.register([Registered {
+                quest_id: 7,
+                reward_item_id: None,
+            }]);
+            state.config.accept_rewards = true;
+        });
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn quest_reloads_update_rewards_without_registry_edits() {
+        LocalSet::new()
+            .run_until(async {
+                let (list, events, _rules, quests) = start(vec![]);
+                accept_rewards(&quests);
+                settle().await;
+                assert_eq!(list.borrow().quest_items, ["Prize"]);
+                for (cmd, reward) in [("getQuests", GEM), ("getQuests2", CAPE)] {
+                    list.borrow_mut().reward = Some(reward.name);
+                    events.publish(&Event::ExtensionResponse {
+                        packet: json!({ "type": "json", "dataObj": { "cmd": cmd } })
+                            .to_string()
+                            .into(),
+                    });
+                    settle().await;
+                    assert_eq!(list.borrow().quest_items, [reward.name]);
+                    list.borrow_mut().waiting.push(reward);
+                    drop_item(&events, &reward);
+                    settle().await;
+                }
+                assert_eq!(list.borrow().accepted, ["Gem", "Cape"]);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn reconnecting_between_polls_invalidates_paused_quest_rewards() {
+        LocalSet::new()
+            .run_until(async {
+                let (list, events, rules, quests) = start(vec![]);
+                accept_rewards(&quests);
+                settle().await;
+                assert_eq!(list.borrow().quest_items, ["Prize"]);
+                rules.send_modify(|state| state.config.enabled = false);
+                events.publish(&Event::Connection {
+                    status: "OnConnection".into(),
+                });
+                assert_eq!(events.source.subscribers(), 0);
+                list.borrow_mut().reward = Some(GEM.name);
+                rules.send_modify(|state| state.config.enabled = true);
+                list.borrow_mut().waiting.push(GEM);
+                drop_item(&events, &GEM);
+                settle().await;
+                assert_eq!(list.borrow().quest_items, ["Gem"]);
+                assert_eq!(list.borrow().accepted, ["Gem"]);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unrelated_drop_retries_a_failed_pickup_until_it_succeeds() {
+        LocalSet::new()
+            .run_until(async {
+                let (list, events, rules, _quests) = start(vec![GEM]);
+                list.borrow_mut().refuse_pickup = true;
+                register(&rules, "Gem");
+                settle().await;
+                assert_eq!(events.loader.count("drops.accept"), 1);
+                list.borrow_mut().refuse_pickup = false;
+                drop_item(&events, &CAPE);
+                settle().await;
+                assert_eq!(list.borrow().accepted, ["Gem"]);
+                let before = events.loader.total_calls();
+                drop_item(&events, &ARMOR);
+                settle().await;
+                assert_eq!(events.loader.total_calls(), before);
+            })
+            .await;
+    }
+
     #[tokio::test(start_paused = true)]
     async fn loaded_rewards_are_reused_and_unrelated_drops_skip_the_waiting_list() {
         LocalSet::new()
             .run_until(async {
                 let (list, events, _rules, quests) = start(vec![]);
                 list.borrow_mut().quest_loaded = true;
-                quests.send_modify(|state| {
-                    state.register([Registered {
-                        quest_id: 7,
-                        reward_item_id: None,
-                    }]);
-                    state.config.accept_rewards = true;
-                });
+                accept_rewards(&quests);
                 settle().await;
                 for _ in 0..2 {
                     list.borrow_mut().waiting.push(PRIZE);
@@ -673,13 +792,7 @@ mod tests {
         LocalSet::new()
             .run_until(async {
                 let (list, events, _rules, quests) = start(vec![]);
-                quests.send_modify(|state| {
-                    state.register([Registered {
-                        quest_id: 7,
-                        reward_item_id: None,
-                    }]);
-                    state.config.accept_rewards = true;
-                });
+                accept_rewards(&quests);
                 settle().await;
                 assert_eq!(list.borrow().quest_items, ["Prize"]);
                 events.publish(&Event::Connection {
@@ -934,13 +1047,7 @@ mod tests {
         LocalSet::new()
             .run_until(async {
                 let (list, events, rules, quests) = start(Vec::new());
-                quests.send_modify(|state| {
-                    state.register([Registered {
-                        quest_id: 7,
-                        reward_item_id: None,
-                    }]);
-                    state.config.accept_rewards = true;
-                });
+                accept_rewards(&quests);
                 rules.send_modify(|state| state.set_sound(&ItemQuery::Name("prize".into()), true));
                 settle().await;
                 assert_eq!(list.borrow().quest_items, ["Prize"]);
