@@ -31,7 +31,11 @@ import { cleanValues, firstInvalid, initialValues } from "./values.ts";
 export type RunRequest = { kind: "scope"; scope: Scope } | { kind: "member"; key: MemberKey };
 
 type SourcePick = { kind: "all" } | { kind: "source"; id: number | null };
-type InputsPick = { kind: "current" } | { kind: "preset"; id: string } | { kind: "custom" };
+type InputsPick =
+  | { kind: "current" }
+  | { kind: "preset"; id: string }
+  | { kind: "custom" }
+  | { kind: "missing" };
 
 const idle = (member: Member) => can(member.row, "run") && member.row.login === "online";
 const online = (member: Member) => member.row.login === "online";
@@ -109,7 +113,18 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     if (current === null) return;
     const currentChosen = chosen();
     if (currentChosen !== null) {
-      if (!current.entries.some((each) => each.id === currentChosen)) setChosen(null);
+      const matched = current.entries.find((each) => each.id === currentChosen);
+      if (matched === undefined) {
+        setChosen(null);
+      } else {
+        const currentPick = pick();
+        if (
+          currentPick.kind === "preset" &&
+          !matched.presets.some((each) => each.id === currentPick.id)
+        ) {
+          setPick({ kind: "missing" });
+        }
+      }
       return;
     }
     if (autoPicked) return;
@@ -150,13 +165,23 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
           ? null
           : { kind: "overrides", values: cleanValues(loaded.fields, values()) };
       }
+      case "missing":
+        return null;
     }
   };
 
   const reason = () => {
-    if (entry() === null) return "Choose a script";
+    const current = entry();
+    if (current === null) return "Choose a script";
     if (targets().length === 0) return "Choose at least one account";
-    if (pick().kind === "custom") {
+    const currentPick = pick();
+    if (
+      currentPick.kind === "missing" ||
+      (currentPick.kind === "preset" && !current.presets.some((each) => each.id === currentPick.id))
+    ) {
+      return "Choose inputs";
+    }
+    if (currentPick.kind === "custom") {
       const loaded = fields();
       if (loaded === null) return "Loading inputs";
       return firstInvalid(loaded.fields, values());
@@ -370,6 +395,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
                       })()}
                       onChange={(event) => {
                         const raw = event.currentTarget.value;
+                        if (raw === "missing") return;
                         setPick(
                           raw === "custom"
                             ? { kind: "custom" }
@@ -379,6 +405,11 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
                         );
                       }}
                     >
+                      <Show when={pick().kind === "missing"}>
+                        <option value="missing" disabled hidden>
+                          Choose inputs…
+                        </option>
+                      </Show>
                       <option value="current">Saved inputs</option>
                       <For each={current().presets}>
                         {(preset) => <option value={`preset:${preset.id}`}>{preset.name}</option>}
