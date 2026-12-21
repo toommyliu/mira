@@ -1841,15 +1841,68 @@ pub(super) mod tests {
                 running.world.game.borrow_mut().redirect = Some("Yorumi".into());
                 running.world.lose_connection();
                 after(2).await;
-                running
-                    .settings
-                    .send_modify(|settings| settings.retries += 1);
+                running.settings.send_modify(|settings| {
+                    settings.delay_seconds = 30;
+                });
+                after(1).await;
+                running.settings.send_modify(|settings| {
+                    settings.retries += 1;
+                });
                 running.world.game.borrow_mut().loading = false;
-                after(2).await;
+                after(1).await;
+                assert!(!running.world.game.borrow().connected);
+                assert_eq!(running.logins.last().unwrap().server, "Twilly");
+                after(31).await;
                 assert_eq!(running.logins.last().unwrap().server, "Twilly");
                 assert!(matches!(
                     running.statuses.borrow().last(),
                     Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Twilly"
+                ));
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn refused_script_connect_superseding_redirected_reconnect_does_not_adopt_wrong_server() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 0,
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().loading = true;
+                running.world.game.borrow_mut().redirect = Some("Yorumi".into());
+                running.world.lose_connection();
+                after(2).await;
+                running
+                    .world
+                    .game
+                    .borrow_mut()
+                    .refusals
+                    .insert("Artix".into(), vec![("full", "Full")]);
+                let reply = running
+                    .logins
+                    .script(|reply| auth::ScriptRequest::Connect {
+                        server: "Artix".into(),
+                        reply,
+                    })
+                    .await;
+                assert!(matches!(
+                    reply,
+                    Some(Err(ConnectError::Refused {
+                        refusal: Refusal::Full,
+                        ..
+                    }))
+                ));
+                running.world.game.borrow_mut().loading = false;
+                after(2).await;
+                assert!(!running.world.game.borrow().connected);
+                assert_eq!(running.logins.last().unwrap().server, "Twilly");
+                assert!(!matches!(
+                    running.statuses.borrow().last(),
+                    Some(sign_in::SignInStatus::Online { .. })
                 ));
             })
             .await;

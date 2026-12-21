@@ -341,34 +341,24 @@ impl ScriptRequest {
     }
 
     pub(crate) async fn run(self, loader: &impl Loader, logins: &Logins) -> ScriptOutcome {
-        async fn respond<T>(
-            mut reply: oneshot::Sender<T>,
-            work: impl Future<Output = T>,
-        ) -> Option<T> {
+        async fn respond<T>(mut reply: oneshot::Sender<T>, work: impl Future<Output = T>) {
             tokio::select! {
                 biased;
-                _ = reply.closed() => None,
-                result = work => {
-                    let _ = reply.send(result);
-                    None
-                }
+                _ = reply.closed() => {}
+                result = work => { let _ = reply.send(result); }
             }
         }
         let selected = Cell::new(false);
         let mut logged_out = false;
         match self {
-            Self::Login(reply) => {
-                respond(reply, logins.restore(loader)).await;
-            }
-            Self::Logout(mut reply) => {
-                tokio::select! {
-                    biased;
-                    _ = reply.closed() => {}
-                    result = async { logins.log_out_now(loader) } => {
-                        logged_out = result.is_ok();
-                        let _ = reply.send(result);
-                    }
-                }
+            Self::Login(reply) => respond(reply, logins.restore(loader)).await,
+            Self::Logout(reply) => {
+                respond(reply, async {
+                    let result = logins.log_out_now(loader);
+                    logged_out = result.is_ok();
+                    result
+                })
+                .await;
             }
             Self::Connect { server, reply } => {
                 respond(reply, connect_tracked(loader, &server, Some(&selected))).await;

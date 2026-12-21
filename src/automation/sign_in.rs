@@ -204,6 +204,13 @@ impl ConnectionController {
                                         continue;
                                     }
                                     if let Some(next) = self.requested(&loader, request) {
+                                        if attempting.get() {
+                                            self.drop_rejected_redirect(
+                                                &loader,
+                                                &link,
+                                                desired_server.as_deref(),
+                                            );
+                                        }
                                         action = next;
                                         continue 'outer;
                                     }
@@ -412,6 +419,20 @@ impl ConnectionController {
         }
     }
 
+    fn drop_rejected_redirect(&self, loader: &impl Loader, link: &Link, target: Option<&str>) {
+        if matches!(link, Link::Down)
+            && target.is_some()
+            && bridge::auth::is_logged_in(loader).unwrap_or(false)
+            && !auth::matches_server(
+                target,
+                auth::current_server(loader).ok().flatten().as_deref(),
+            )
+            && let Err(error) = bridge::auth::logout(loader)
+        {
+            tracing::warn!(%error, "couldn't log out of a redirected server");
+        }
+    }
+
     fn reconfigure(
         &self,
         loader: &impl Loader,
@@ -431,6 +452,9 @@ impl ConnectionController {
                 auth::current_server(loader).ok().flatten().as_deref(),
             );
         if enabled && (!connected || mismatched) {
+            if mismatched && active_target.is_some() {
+                self.drop_rejected_redirect(loader, link, expected);
+            }
             self.reconnect()
         } else {
             if connected && matches!(link, Link::Down) {
