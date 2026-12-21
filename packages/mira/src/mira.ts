@@ -1,7 +1,6 @@
 /** @module mira */
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
-import * as Durations from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
@@ -9,6 +8,7 @@ import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 
 import { drive, type Yielded } from "./drive.ts";
+import { millis } from "./duration.ts";
 import { inputs } from "./inputs.ts";
 import { snapshotJsonObject } from "./json.ts";
 import { publishStatus } from "./native.ts";
@@ -48,9 +48,6 @@ const follow = callDomain("follow");
 const flash = callDomain("flash");
 const script = callDomain("script");
 
-const millis = (duration: Duration | undefined): number | undefined =>
-  duration === undefined ? undefined : Math.ceil(Durations.toMillis(duration));
-
 const wireItemQuery = (query: ItemQuery) =>
   typeof query === "string" ? query : { itemId: query.itemId };
 
@@ -86,7 +83,7 @@ const wireCondition = (condition: Condition) => {
 const wirePriorityStep = ({ skill, when, pauseAfter }: PriorityStep) => ({
   skill,
   when: when?.map(wireCondition),
-  pauseAfter: millis(pauseAfter),
+  pauseAfter: millis("pauseAfter", pauseAfter),
 });
 
 const wireProfile = (profile: Profile) => ({
@@ -98,7 +95,7 @@ const wireProfile = (profile: Profile) => ({
 
 const wireKillOptions = ({ skills, skillInterval, targetPriority, profile }: KillOptions) => ({
   skills,
-  skillIntervalMs: millis(skillInterval),
+  skillIntervalMs: millis("skillInterval", skillInterval),
   targetPriority: targetPriority?.map(wireMonsterQuery),
   profile: typeof profile === "object" ? wireProfile(profile) : profile,
 });
@@ -529,7 +526,10 @@ export const Combat = {
    * @returns `false` if interrupted or no matching monster exists in the cell.
    */
   kill: (query: MonsterQuery, options: KillOptions = {}) =>
-    combat<boolean>("kill", { query: wireMonsterQuery(query), ...wireKillOptions(options) }),
+    combat<boolean>(() => [
+      "kill",
+      { query: wireMonsterQuery(query), ...wireKillOptions(options) },
+    ]),
   /**
    * Moves to a matching monster on this map without attacking, waiting if all matches are dead.
    * @returns The matching monster, or `null` if none exists or can't be reached.
@@ -564,14 +564,17 @@ export const Combat = {
     const { query, quantity = 1 } = itemAmount(item);
     const { stayInCell, preferMostMatches } = options;
     return Effect.map(
-      combat<"held" | "gone" | "noRoom" | "capped" | "interrupted">("farm", {
-        monster: wireMonsterQuery(monster),
-        item: query,
-        quantity,
-        stayInCell,
-        preferMostMatches,
-        ...wireKillOptions(options),
-      }),
+      combat<"held" | "gone" | "noRoom" | "capped" | "interrupted">(() => [
+        "farm",
+        {
+          monster: wireMonsterQuery(monster),
+          item: query,
+          quantity,
+          stayInCell,
+          preferMostMatches,
+          ...wireKillOptions(options),
+        },
+      ]),
       (outcome) => {
         if (outcome === "gone") {
           const prey = typeof monster === "string" ? monster : `Monster #${monster.monMapId}`;
@@ -1321,7 +1324,12 @@ export const Script = {
     ask<string | null>({ op: "prompt", message, title, default: initial, placeholder }),
   /** Sets the live status shown in Mira and on paired dashboards, or clears it when `null`. */
   status: (message: string | null) => Effect.sync(() => publishStatus(message)),
-  beep: (times = 1) => script<null>("beep", { times }).pipe(Effect.asVoid),
+  beep: (times = 1) =>
+    script<null>(() => {
+      if (!Number.isSafeInteger(times) || times < 1)
+        throw new RangeError("Script.beep() expects a positive safe integer");
+      return ["beep", { times: Math.min(times, 16) }];
+    }).pipe(Effect.asVoid),
   /**
    * Reads the script's validated input values. Pass the exported `inputs` object to infer their
    * types.
@@ -2089,6 +2097,9 @@ type Gear = { readonly [Field in (typeof GEAR)[number] | "scroll"]: string | nul
 
 let joined: ArmyInfo | undefined;
 
+const armyTimeoutMs = (timeout: Duration | undefined) =>
+  timeout === Infinity ? undefined : millis("timeout", timeout);
+
 function start(name: string): Effect.Effect<ArmyInfo>;
 function start(
   name: string,
@@ -2098,7 +2109,7 @@ function start(
   name: string,
   { timeout }: { readonly timeout?: Duration } = {},
 ): Effect.Effect<ArmyInfo | null> {
-  return army<ArmyInfo | null>("start", { name, timeoutMs: millis(timeout) }).pipe(
+  return army<ArmyInfo | null>(() => ["start", { name, timeoutMs: armyTimeoutMs(timeout) }]).pipe(
     Effect.map((info) => {
       if (info !== null) joined = info;
       return info;
@@ -2107,14 +2118,14 @@ function start(
 }
 
 const sync = (label: string, { timeout }: ArmyStepOptions = {}): Effect.Effect<void> =>
-  Effect.asVoid(army<null>("sync", { label, timeoutMs: millis(timeout) }));
+  Effect.asVoid(army<null>(() => ["sync", { label, timeoutMs: armyTimeoutMs(timeout) }]));
 
 const gather = <A extends Json>(
   label: string,
   value: A,
   { timeout }: ArmyStepOptions = {},
 ): Effect.Effect<readonly A[]> =>
-  army<readonly A[]>("gather", { label, value, timeoutMs: millis(timeout) });
+  army<readonly A[]>(() => ["gather", { label, value, timeoutMs: armyTimeoutMs(timeout) }]);
 
 const until = <RunScope extends Scope.Scope = never>(
   label: string,
@@ -2122,6 +2133,7 @@ const until = <RunScope extends Scope.Scope = never>(
   { interval = "500 millis", timeout }: ArmyUntilOptions = {},
 ): Effect.Effect<void, never, RunScope> =>
   Effect.gen(function* () {
+    const timeoutMs = armyTimeoutMs(timeout);
     let last = yield* perform(done);
     if (yield* army<boolean>("until", { label, done: last })) return;
     const round = Effect.gen(function* () {
@@ -2131,10 +2143,7 @@ const until = <RunScope extends Scope.Scope = never>(
       last = now;
       yield* army<boolean>("report", { done: now });
     });
-    yield* Effect.raceFirst(
-      army<null>("settle", { timeoutMs: millis(timeout) }),
-      Effect.forever(round),
-    );
+    yield* Effect.raceFirst(army<null>("settle", { timeoutMs }), Effect.forever(round));
   });
 
 const joinMap = (map: string, options: ArmyMapOptions = {}): Effect.Effect<boolean> =>
@@ -2170,6 +2179,7 @@ const drink = (pot: string): Effect.Effect<boolean> =>
 
 const equipSet = (name: string, { timeout }: ArmyStepOptions = {}): Effect.Effect<boolean> =>
   Effect.gen(function* () {
+    const timeoutMs = armyTimeoutMs(timeout);
     const gear = yield* army<Gear>("gear", { name });
     let equipped = true;
     for (const field of GEAR) {
@@ -2178,7 +2188,12 @@ const equipSet = (name: string, { timeout }: ArmyStepOptions = {}): Effect.Effec
     }
     for (const pot of gear.pots ?? []) equipped = (yield* drink(pot)) && equipped;
     if (gear.scroll !== null) equipped = (yield* Inventory.equip(gear.scroll)) && equipped;
-    return (yield* gather(`equipSet ${name}`, equipped, { timeout })).every(Boolean);
+    const results = yield* army<readonly boolean[]>("gather", {
+      label: `equipSet ${name}`,
+      value: equipped,
+      timeoutMs,
+    });
+    return results.every(Boolean);
   });
 
 const requireBackground = Effect.suspend(() =>
@@ -2278,7 +2293,7 @@ const loopTaunt = <RunScope extends Scope.Scope = never>(
           skips: skipWhen !== undefined,
         })),
       ),
-      timeoutMs: millis(timeout),
+      timeoutMs: armyTimeoutMs(timeout),
     });
     const taunting = Effect.gen(function* () {
       let answered: { readonly lease: number; readonly cast: boolean } | null = null;

@@ -1,9 +1,9 @@
 /** @module mira/http */
 import * as Data from "effect/Data";
-import * as Durations from "effect/Duration";
 import * as Effect from "effect/Effect";
 
 import { callHttp } from "./call.ts";
+import { millis } from "./duration.ts";
 import { parseJson } from "./json.ts";
 import type { Duration } from "./mira.ts";
 import type { WireArgs } from "./wire.generated.ts";
@@ -61,16 +61,10 @@ type Reply =
       readonly message: string;
     };
 
-const timeoutMs = (timeout: Duration | undefined): number | undefined => {
-  if (timeout === undefined) return undefined;
-  const millis = Durations.toMillis(timeout);
-  if (millis < 0) throw new Error("the timeout is negative");
-  return Math.min(Math.ceil(millis), Number.MAX_SAFE_INTEGER);
-};
-
 const send = (url: string, options: Options): WireArgs["http"] => {
   const { method, timeout } = options;
-  const shared = { domain: "http" as const, url, method, timeoutMs: timeoutMs(timeout) };
+  const timeoutMs = timeout === Infinity ? Number.MAX_SAFE_INTEGER : millis("timeout", timeout);
+  const shared = { domain: "http" as const, url, method, timeoutMs };
   if (options.json === undefined)
     return { ...shared, headers: options.headers, body: options.body };
   const typed = Object.keys(options.headers ?? {}).some(

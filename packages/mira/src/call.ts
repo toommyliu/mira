@@ -3,8 +3,11 @@ import * as Effect from "effect/Effect";
 import { send, type Channel } from "./native.ts";
 import type { WireArgs } from "./wire.generated.ts";
 
-const failure = (message: string, stack: string | undefined): Error =>
-  Object.assign(new Error(message), { stack });
+const failure = (cause: unknown, stack: string | undefined): Error => {
+  const message = cause instanceof Error ? cause.message : String(cause);
+  const error = cause instanceof RangeError ? new RangeError(message) : new Error(message);
+  return Object.assign(error, { stack });
+};
 
 const over =
   (channel: Channel) =>
@@ -22,7 +25,7 @@ const over =
         });
         return Effect.sync(cancel);
       } catch (error) {
-        resume(Effect.die(failure(error instanceof Error ? error.message : String(error), stack)));
+        resume(Effect.die(failure(error, stack)));
         return;
       }
     });

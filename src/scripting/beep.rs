@@ -23,6 +23,7 @@ const WEB_AUDIO_DEFAULT_LOWPASS_Q_DB: f64 = 1.0;
 const ECHO_FEEDBACK: f64 = 0.22;
 const ECHO_WET: f64 = 0.16;
 const MAX_CHIMES: usize = 16;
+const MAX_REPETITIONS: u32 = 16;
 const IDLE_CHECK: Duration = Duration::from_millis(250);
 
 struct Note {
@@ -159,10 +160,11 @@ struct Chime {
 
 impl Chime {
     fn new(times: NonZeroU32, rate: u32, done: oneshot::Sender<()>) -> Self {
+        let times = times.get().min(MAX_REPETITIONS);
         let rate = f64::from(rate);
-        let last = f64::from(times.get() - 1) * REPEAT_INTERVAL;
+        let last = f64::from(times - 1) * REPEAT_INTERVAL;
         Self {
-            times: times.get(),
+            times,
             rate,
             frame: 0,
             notes_end: ((last + notes_length()) * rate).ceil() as u64,
@@ -365,6 +367,17 @@ mod tests {
         let echo = loudest(&samples, 0.56 + notes_length() + 0.05, 1.0);
         assert!(echo > 0.0 && echo < note / 2.0, "echo {echo} note {note}");
         assert!(samples.iter().all(|sample| sample.abs() <= 1.0));
+    }
+
+    #[test]
+    fn one_request_plays_at_most_sixteen_repetitions() {
+        let (samples, _) = render(17);
+        let last = 15.0 * REPEAT_INTERVAL;
+        assert_eq!(
+            samples.len(),
+            ((last + RING) * f64::from(RATE)).ceil() as usize
+        );
+        assert!(loudest(&samples, last, last + 0.01) >= loudest(&samples, 0.0, 0.01) * 0.9);
     }
 
     #[test]

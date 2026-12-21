@@ -31,6 +31,8 @@ use crate::{
     },
 };
 
+const MAX_SAFE_INTEGER: u64 = 9_007_199_254_740_991;
+
 #[test]
 fn invalid_wait_callbacks_throw_a_catchable_type_error() {
     let finished = run(&[(
@@ -789,7 +791,7 @@ export default function* () {
   }
   const cyclic: { self?: unknown } = {};
   cyclic.self = cyclic;
-  for (const options of [{ json: 1n }, { json: cyclic }, { timeout: -1 }]) {
+  for (const options of [{ json: 1n }, { json: cyclic }, { timeout: NaN }]) {
     try {
       yield* Http.request("https://example.com/invalid", options);
     } catch (error) {
@@ -1121,14 +1123,25 @@ export default function* () {{
 }
 
 #[test]
-fn a_beep_reaches_the_player_with_how_many_times_to_chime() {
+fn beep_checks_the_count_when_yielded_and_caps_repetitions() {
     let folder = Folder::new(&[(
         "main.ts",
         r#"import { Script } from "mira";
 
 export default function* () {
+  for (const times of [0, -1, 1.5, NaN, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+    const beep = Script.beep(times);
+    try {
+      yield* beep;
+      throw new Error(`accepted ${times} beeps`);
+    } catch (error) {
+      if (!(error instanceof RangeError) || !error.message.includes("beep")) throw error;
+    }
+  }
   yield* Script.beep();
   yield* Script.beep(3);
+  yield* Script.beep(16);
+  yield* Script.beep(1_000_000);
 }
 "#,
     )]);
@@ -1151,7 +1164,7 @@ export default function* () {
         .collect();
     assert_eq!(
         requests,
-        [1, 3].map(|times| Request::Script(SC::Beep {
+        [1, 3, 16, 16].map(|times| Request::Script(SC::Beep {
             times: times.try_into().unwrap()
         }))
     );
@@ -1457,6 +1470,57 @@ export default function* () {
 }
 
 #[test]
+fn invalid_durations_throw_range_errors_when_yielded_before_any_player_call() {
+    let folder = Folder::new(&[(
+        "main.js",
+        r#"import { Army, Combat, Player } from "mira";
+
+export default function* () {
+  function* reject(field, action) {
+    try {
+      yield* action;
+      throw new Error(`accepted invalid ${field}`);
+    } catch (error) {
+      if (!(error instanceof RangeError) || !error.message.includes(field)) throw error;
+    }
+  }
+  for (const skillInterval of [
+    -100, -0.5, NaN, -Infinity, Infinity, "-1 second", "-0.0000001 millis",
+    ".5 seconds", "1e3 millis", "+5 seconds", "500ms", "Infinity", "9".repeat(308) + " weeks",
+    [0, -1_000_000_000], Symbol(),
+  ]) {
+    yield* reject("skillInterval", Combat.kill("*", { skillInterval }));
+  }
+  yield* reject("skillInterval", Combat.farm("*", "Gem", { skillInterval: NaN }));
+  const step = { skill: 1, pauseAfter: Infinity };
+  yield* reject("pauseAfter", Combat.kill("*", { profile: { onCooldown: "wait", steps: [step] } }));
+  yield* reject("pauseAfter", Combat.farm("*", "Gem", {
+    profile: { onCooldown: "wait", priority: [step], steps: [] },
+  }));
+  const options = { timeout: -1 };
+  yield* reject("timeout", Army.start("ultras", options));
+  yield* reject("timeout", Army.sync("ready", options));
+  yield* reject("timeout", Army.gather("count", 1, options));
+  yield* reject("timeout", Army.joinMap("bossmap", options));
+  yield* reject("timeout", Army.until("ready", { done: Player.isReady, work: Player.rest }, options));
+  yield* reject("timeout", Army.equipSet("boss", options));
+  yield* reject("timeout", Army.loopTaunt([], options));
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let finished = start(
+        &folder,
+        "main.js",
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(null)))),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(player.seen(), [Seen::Ended]);
+}
+
+#[test]
 fn combat_player_and_aura_requests_reach_the_player_typed() {
     use crate::domain::{
         inventory::ItemQuery,
@@ -1484,11 +1548,12 @@ export default function* () {
   yield* Combat.kill("Boss", { skillInterval: "1.5 seconds" });
   yield* Combat.kill("Boss", { profile: "Boss healer" });
   yield* Combat.kill("Boss", {
+    skillInterval: 1e20,
     profile: {
       onCooldown: "wait",
       triggers: [{ includes: "prepares", skill: 3 }],
       priority: [{ skill: 2, pauseAfter: "0.5 seconds" }],
-      steps: [{ skill: 1, when: [{ type: "hp", of: "anyAlly", atMost: "60%" }] }, { skill: 4 }],
+      steps: [{ skill: 1, when: [{ type: "hp", of: "anyAlly", atMost: "60%" }] }, { skill: 4, pauseAfter: 1e20 }],
     },
   });
   yield* Combat.hunt("Frogzard");
@@ -1577,7 +1642,7 @@ export default function* () {
         C::Kill {
             query: MonsterQuery::Name("Boss".into()),
             skills: None,
-            skill_interval_ms: None,
+            skill_interval_ms: Some(MAX_SAFE_INTEGER),
             target_priority: None,
             profile: Some(ProfileChoice::Inline(
                 serde_json::from_value(serde_json::json!({
@@ -1586,7 +1651,7 @@ export default function* () {
                     "priority": [{ "skill": 2, "pauseAfter": 500 }],
                     "steps": [
                         { "skill": 1, "when": [{ "type": "hp", "of": "anyAlly", "atMost": "60%" }] },
-                        { "skill": 4 }
+                        { "skill": 4, "pauseAfter": MAX_SAFE_INTEGER }
                     ]
                 }))
                 .unwrap(),
@@ -1679,23 +1744,8 @@ fn invalid_ids_and_counts_never_reach_the_player() {
             "faction-id.ts",
             "import { Player } from \"mira\";\nexport default function* () { yield* Player.factions.get({ factionId: 3.5 }); }\n",
         ),
-        (
-            "beep.ts",
-            "import { Script } from \"mira\";\nexport default function* () { yield* Script.beep(1.5); }\n",
-        ),
-        (
-            "silent.ts",
-            "import { Script } from \"mira\";\nexport default function* () { yield* Script.beep(0); }\n",
-        ),
     ]);
-    for entry in [
-        "count.ts",
-        "id.ts",
-        "faction.ts",
-        "faction-id.ts",
-        "beep.ts",
-        "silent.ts",
-    ] {
+    for entry in ["count.ts", "id.ts", "faction.ts", "faction-id.ts"] {
         let player = FakePlayer::default();
         let finished = start(
             &folder,
@@ -2310,7 +2360,8 @@ fn army_requests_reach_the_player_typed() {
 export default function* () {
   const army = yield* Army.start("ultras", { timeout: "2 seconds" });
   console.log(`${army?.number} of ${army?.size} in ${army?.room}`);
-  yield* Army.sync("ready");
+  yield* Army.sync("ready", { timeout: Infinity });
+  yield* Army.sync("later", { timeout: 1e20 });
   console.log(JSON.stringify(yield* Army.gather("count", { kills: 2 }, { timeout: "1.5 millis" })));
 }
 "#,
@@ -2342,6 +2393,10 @@ export default function* () {
             AY::Sync {
                 label: "ready".into(),
                 timeout_ms: None
+            },
+            AY::Sync {
+                label: "later".into(),
+                timeout_ms: Some(MAX_SAFE_INTEGER)
             },
             AY::Gather {
                 label: "count".into(),
