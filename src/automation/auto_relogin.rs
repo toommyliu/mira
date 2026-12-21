@@ -2046,4 +2046,36 @@ pub(super) mod tests {
             })
             .await;
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn disconnected_loading_script_connect_does_not_block_later_manual_login() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings::default());
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().loading = true;
+                let logins = running.logins.clone();
+                let switching = tokio::task::spawn_local(async move {
+                    let (_stop, stopped) = watch::channel(false);
+                    logins.switch("Yorumi", &stopped).await
+                });
+                after(2).await;
+                running.world.lose_connection();
+                running.world.game.borrow_mut().loading = false;
+                assert_eq!(
+                    switching.await.unwrap(),
+                    Err(auth::SwitchError::Connect(ConnectError::PlayerUnready))
+                );
+                running.world.game.borrow_mut().server = Some("Twilly".into());
+                running.world.connect();
+                after(1).await;
+                assert!(running.world.game.borrow().connected);
+                assert!(matches!(
+                    running.statuses.borrow().last(),
+                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Twilly"
+                ));
+            })
+            .await;
+    }
 }

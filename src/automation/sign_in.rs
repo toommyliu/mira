@@ -13,7 +13,7 @@ use super::auto_relogin::{self, ReloginPhase, Report};
 use crate::{
     bridge::{self, Event, Loader, Subscription},
     domain::{
-        auth::{self, LoginOutcome, Logins, Request},
+        auth::{self, ConnectProgress, LoginOutcome, Logins, Request},
         player::{self, Identity},
     },
 };
@@ -190,7 +190,7 @@ impl ConnectionController {
                         self.idle(current.enabled);
                     }
                     let desired_server = attempt.desired_server().map(str::to_owned);
-                    let attempting = Cell::new(false);
+                    let progress = Cell::new(ConnectProgress::Idle);
                     let mut lost = false;
                     let result = {
                         let work = self.attempt(
@@ -198,7 +198,7 @@ impl ConnectionController {
                             attempt,
                             desired_server.as_deref(),
                             &current,
-                            &attempting,
+                            &progress,
                         );
                         tokio::pin!(work);
                         loop {
@@ -213,7 +213,7 @@ impl ConnectionController {
                                         request,
                                         Request::Script(auth::ScriptRequest::Logout(_))
                                     );
-                                    if attempting.get() && desired_server.is_some() {
+                                    if progress.get().active() && desired_server.is_some() {
                                         self.drain_connections(
                                             &loader,
                                             &mut link,
@@ -221,14 +221,19 @@ impl ConnectionController {
                                             &mut lost,
                                             desired_server.as_deref(),
                                             !signing_in,
+                                            &progress,
                                         );
                                     }
                                     if let Some(next) = self.requested(&loader, request) {
-                                        if attempting.get() && desired_server.is_some() && !is_script_logout {
+                                        if progress.get().active()
+                                            && desired_server.is_some()
+                                            && !is_script_logout
+                                        {
                                             aborted_target = self.cleanup_aborted_target(
                                                 &loader,
                                                 &link,
                                                 desired_server.clone(),
+                                                progress.get().pending(),
                                             );
                                         }
                                         if automatic && is_script {
@@ -243,7 +248,7 @@ impl ConnectionController {
                                         return;
                                     }
                                     dialog = None;
-                                    if attempting.get() && desired_server.is_some() {
+                                    if progress.get().active() && desired_server.is_some() {
                                         self.drain_connections(
                                             &loader,
                                             &mut link,
@@ -251,23 +256,35 @@ impl ConnectionController {
                                             &mut lost,
                                             desired_server.as_deref(),
                                             true,
+                                            &progress,
                                         );
                                     }
-                                    let active_target =
-                                        attempting.get().then_some(desired_server.as_deref()).flatten();
+                                    let active_target = progress
+                                        .get()
+                                        .active()
+                                        .then_some(desired_server.as_deref())
+                                        .flatten();
                                     action = self.reconfigure(
                                         &loader,
                                         &mut link,
                                         active_target,
+                                        progress.get().pending(),
                                         &mut aborted_target,
                                     );
                                     continue 'outer;
                                 }
                                 event = self.connections.next() => {
-                                    if attempting.get() {
+                                    if matches!(
+                                        &event,
+                                        Ok(Event::Connection { status }) if status == "OnConnection"
+                                    ) && progress.get().pending()
+                                    {
+                                        progress.set(ConnectProgress::Landed);
+                                    }
+                                    if progress.get().active() {
                                         aborted_target = None;
                                     }
-                                    let waiting_reconnect = automatic && !attempting.get();
+                                    let waiting_reconnect = automatic && !progress.get().active();
                                     if waiting_reconnect
                                         && matches!(
                                             &event,
@@ -314,6 +331,7 @@ impl ConnectionController {
                         &mut lost,
                         desired_server.as_deref(),
                         !signing_in,
+                        &progress,
                     );
                     if !automatic {
                         current.enabled = settings.borrow_and_update().enabled;
@@ -323,11 +341,12 @@ impl ConnectionController {
                         Err(error) => {
                             link = Link::Down;
                             dialog = None;
-                            if attempting.get() {
+                            if progress.get().active() {
                                 aborted_target = self.cleanup_aborted_target(
                                     &loader,
                                     &link,
                                     desired_server.clone(),
+                                    progress.get().pending(),
                                 );
                             }
                             if automatic {
@@ -370,7 +389,7 @@ impl ConnectionController {
                                 if bridge::auth::is_logged_in(&loader).unwrap_or(false) {
                                     if !self.reject_aborted_connection(&loader, &mut aborted_target)
                                     {
-                                        if attempting.get()
+                                        if progress.get().active()
                                             && !auth::matches_server(
                                                 desired_server.as_deref(),
                                                 auth::current_server(&loader)
@@ -389,17 +408,17 @@ impl ConnectionController {
                                         } else {
                                             self.connection(&loader, &mut link, None, None, true);
                                         }
-                                        if attempting.get() {
+                                        if progress.get().active() {
                                             aborted_target = None;
                                         }
                                     }
-                                } else if attempting.get()
+                                } else if progress.get().pending()
                                     && !outcome.logged_out
                                     && desired_server.is_some()
                                 {
                                     aborted_target = desired_server.clone();
                                 }
-                            } else if attempting.get() {
+                            } else if progress.get().active() {
                                 aborted_target = None;
                             }
                             let should_reconnect = (lost || resume_reconnect)
@@ -455,6 +474,7 @@ impl ConnectionController {
                                         &loader,
                                         &mut link,
                                         None,
+                                        false,
                                         &mut aborted_target,
                                     );
                                     continue 'outer;
@@ -509,6 +529,7 @@ impl ConnectionController {
         }
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn drain_connections(
         &self,
         loader: &impl Loader,
@@ -517,8 +538,16 @@ impl ConnectionController {
         lost: &mut bool,
         desired_server: Option<&str>,
         report_loss: bool,
+        progress: &Cell<ConnectProgress>,
     ) {
         while let Some(event) = self.connections.next().now_or_never() {
+            if matches!(
+                &event,
+                Ok(Event::Connection { status }) if status == "OnConnection"
+            ) && progress.get().pending()
+            {
+                progress.set(ConnectProgress::Landed);
+            }
             *lost |= self.connection(loader, link, Some(event), desired_server, report_loss);
             if matches!(link, Link::Down) {
                 *dialog = None;
@@ -535,6 +564,7 @@ impl ConnectionController {
         loader: &impl Loader,
         link: &Link,
         target: Option<String>,
+        pending: bool,
     ) -> Option<String> {
         let target = target?;
         if !matches!(link, Link::Down) {
@@ -552,7 +582,7 @@ impl ConnectionController {
             }
             return None;
         }
-        Some(target)
+        pending.then_some(target)
     }
 
     fn reject_aborted_connection(
@@ -583,6 +613,7 @@ impl ConnectionController {
         loader: &impl Loader,
         link: &mut Link,
         active_target: Option<&str>,
+        pending: bool,
         aborted_target: &mut Option<String>,
     ) -> Action {
         let settings = self.settings.borrow();
@@ -590,8 +621,12 @@ impl ConnectionController {
         let pinned = settings.server.clone();
         drop(settings);
         if active_target.is_some() {
-            *aborted_target =
-                self.cleanup_aborted_target(loader, link, active_target.map(str::to_owned));
+            *aborted_target = self.cleanup_aborted_target(
+                loader,
+                link,
+                active_target.map(str::to_owned),
+                pending,
+            );
         }
         let connected = bridge::auth::is_logged_in(loader).unwrap_or(false);
         let expected = if enabled {
@@ -622,7 +657,7 @@ impl ConnectionController {
         attempt: Attempt,
         desired_server: Option<&str>,
         settings: &auto_relogin::Settings,
-        attempting: &Cell<bool>,
+        progress: &Cell<ConnectProgress>,
     ) -> Result<AttemptOutcome, auto_relogin::AttemptError> {
         let automatic = matches!(attempt, Attempt::Reconnect(_));
         let credentials = match attempt {
@@ -630,7 +665,7 @@ impl ConnectionController {
             | Attempt::Reconnect(auth::LastLogin { credentials, .. }) => credentials,
             Attempt::Script(request) => {
                 return Ok(AttemptOutcome::Script(
-                    request.run(loader, &self.logins, attempting).await,
+                    request.run(loader, &self.logins, progress).await,
                 ));
             }
         };
@@ -640,10 +675,14 @@ impl ConnectionController {
             &credentials,
             desired_server,
             settings,
-            |progress| {
-                attempting.set(matches!(progress, ReloginPhase::Attempt { .. }));
-                match progress {
-                    progress if automatic => self.phase(progress),
+            |phase| {
+                progress.set(if matches!(phase, ReloginPhase::Attempt { .. }) {
+                    ConnectProgress::Selected
+                } else {
+                    ConnectProgress::Idle
+                });
+                match phase {
+                    phase if automatic => self.phase(phase),
                     ReloginPhase::Attempt { attempt, of } => {
                         (self.status)(SignInStatus::LoggingIn { attempt, of })
                     }

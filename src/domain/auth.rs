@@ -222,6 +222,24 @@ pub(crate) fn matches_server(desired: Option<&str>, actual: Option<&str>) -> boo
     desired.is_none_or(|server| actual.is_some_and(|here| here.eq_ignore_ascii_case(server.trim())))
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ConnectProgress {
+    #[default]
+    Idle,
+    Selected,
+    Landed,
+}
+
+impl ConnectProgress {
+    pub(crate) fn active(self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+
+    pub(crate) fn pending(self) -> bool {
+        matches!(self, Self::Selected)
+    }
+}
+
 pub(crate) async fn connect(loader: &impl Loader, server: &str) -> Result<(), ConnectError> {
     connect_tracked(loader, server, None).await
 }
@@ -229,27 +247,27 @@ pub(crate) async fn connect(loader: &impl Loader, server: &str) -> Result<(), Co
 async fn connect_tracked(
     loader: &impl Loader,
     server: &str,
-    selected: Option<&Cell<bool>>,
+    progress: Option<&Cell<ConnectProgress>>,
 ) -> Result<(), ConnectError> {
     let deadline = Instant::now() + SELECTION_RETRY;
     loop {
         match Selection::parse(bridge::auth::connect_to(loader, server.trim())?) {
             Selection::Selected => {
-                if let Some(selected) = selected {
-                    selected.set(true);
+                if let Some(progress) = progress {
+                    progress.set(ConnectProgress::Selected);
                 }
                 break;
             }
             Selection::NotReady if Instant::now() < deadline => sleep(POLL).await,
             Selection::NotReady => {
-                if let Some(selected) = selected {
-                    selected.set(false);
+                if let Some(progress) = progress {
+                    progress.set(ConnectProgress::Idle);
                 }
                 return Err(ConnectError::SelectionNotReady);
             }
             Selection::Refused(refusal, message) => {
-                if let Some(selected) = selected {
-                    selected.set(false);
+                if let Some(progress) = progress {
+                    progress.set(ConnectProgress::Idle);
                 }
                 return Err(ConnectError::Refused { refusal, message });
             }
@@ -258,13 +276,13 @@ async fn connect_tracked(
     player_ready(loader).await?;
     if !matches_server(Some(server), current_server(loader)?.as_deref()) {
         bridge::auth::logout(loader)?;
-        if let Some(selected) = selected {
-            selected.set(false);
+        if let Some(progress) = progress {
+            progress.set(ConnectProgress::Idle);
         }
         return Err(ConnectError::WrongServer);
     }
-    if let Some(selected) = selected {
-        selected.set(false);
+    if let Some(progress) = progress {
+        progress.set(ConnectProgress::Idle);
     }
     Ok(())
 }
@@ -357,7 +375,7 @@ impl ScriptRequest {
         self,
         loader: &impl Loader,
         logins: &Logins,
-        selected: &Cell<bool>,
+        progress: &Cell<ConnectProgress>,
     ) -> ScriptOutcome {
         async fn respond<T>(mut reply: oneshot::Sender<T>, work: impl Future<Output = T>) {
             tokio::select! {
@@ -378,7 +396,7 @@ impl ScriptRequest {
                 .await;
             }
             Self::Connect { server, reply } => {
-                respond(reply, connect_tracked(loader, &server, Some(selected))).await;
+                respond(reply, connect_tracked(loader, &server, Some(progress))).await;
             }
             Self::SwitchServer {
                 server,
@@ -387,7 +405,7 @@ impl ScriptRequest {
             } => {
                 respond(
                     reply,
-                    logins.switch_server(loader, &server, &mut stop, selected),
+                    logins.switch_server(loader, &server, &mut stop, progress),
                 )
                 .await;
             }
@@ -443,10 +461,10 @@ impl Logins {
         tokio::select! {
             result = task => result,
             () = async {
-                let selected = Cell::new(false);
+                let progress = Cell::new(ConnectProgress::Idle);
                 while let Request::Script(request) = self.next().await {
-                    selected.set(false);
-                    request.run(loader, self, &selected).await;
+                    progress.set(ConnectProgress::Idle);
+                    request.run(loader, self, &progress).await;
                 }
             } => unreachable!(),
         }
@@ -542,7 +560,7 @@ impl Logins {
         loader: &impl Loader,
         server: &str,
         stop: &mut watch::Receiver<bool>,
-        selected: &Cell<bool>,
+        progress: &Cell<ConnectProgress>,
     ) -> Result<bool, SwitchError> {
         if *stop.borrow() {
             return Ok(false);
@@ -561,26 +579,26 @@ impl Logins {
             if connected {
                 self.log_out_now(loader)?;
             }
-            selected.set(true);
+            progress.set(ConnectProgress::Selected);
             let logged_in = match login(loader, &last.credentials).await {
                 Ok(outcome) => outcome,
                 Err(error) => {
-                    selected.set(false);
+                    progress.set(ConnectProgress::Idle);
                     return Err(error.into());
                 }
             };
             if logged_in == LoginOutcome::InGame {
                 if matches_server(Some(server), current_server(loader)?.as_deref()) {
-                    selected.set(false);
+                    progress.set(ConnectProgress::Idle);
                     return Ok(true);
                 }
                 self.log_out_now(loader)?;
-                selected.set(false);
+                progress.set(ConnectProgress::Idle);
                 return Err(ConnectError::WrongServer.into());
             }
-            selected.set(false);
+            progress.set(ConnectProgress::Idle);
         }
-        connect_tracked(loader, server, Some(selected)).await?;
+        connect_tracked(loader, server, Some(progress)).await?;
         Ok(true)
     }
 }
