@@ -1,0 +1,105 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import * as Schema from "effect/Schema";
+
+import { TabId, decodeLog } from "../src/api.ts";
+import { KEEP_LINES, type Log, applyLog, createLogScroll, emptyLog } from "../src/log.ts";
+
+const tab = Schema.decodeSync(TabId);
+
+function event(value: unknown) {
+  const decoded = decodeLog(JSON.stringify(value));
+  if (decoded._tag === "Failure") throw new Error(String(decoded.cause));
+  return decoded.value;
+}
+
+const line = (id: number, text: string, extra: Record<string, unknown> = {}) => ({
+  id,
+  at: 1_000 * id,
+  level: "info",
+  text,
+  ...extra,
+});
+
+const texts = (log: Log) =>
+  log.items.map((item) =>
+    item.kind === "line"
+      ? `${item.line.text}${item.line.repeats === undefined ? "" : ` x${item.line.repeats}`}`
+      : "gap",
+  );
+
+const apply = (log: Log, ...events: unknown[]) =>
+  events.reduce<Log>((current, next) => applyLog(current, event(next)), log);
+
+test("merges lifecycle lines and output into one chronological log", () => {
+  const log = apply(
+    emptyLog(tab(1)),
+    { tabId: 1, reset: 0, lines: [line(1, "Started Hunt", { run: true }), line(2, "Killing")] },
+    { tabId: 1, lines: [line(3, "Finished Hunt", { run: true })] },
+  );
+  assert.deepEqual(texts(log), ["Started Hunt", "Killing", "Finished Hunt"]);
+});
+
+test("a reset replaces the backlog, even at zero", () => {
+  const log = apply(
+    emptyLog(tab(1)),
+    { tabId: 1, lines: [line(1, "old")] },
+    { tabId: 1, reset: 0, lines: [line(9, "fresh")] },
+  );
+  assert.deepEqual(texts(log), ["fresh"]);
+});
+
+test("a repeat updates its line in place", () => {
+  const log = apply(
+    emptyLog(tab(1)),
+    { tabId: 1, lines: [line(1, "Waiting"), line(2, "Kill")] },
+    { tabId: 1, repeat: line(1, "Waiting", { repeats: 3 }) },
+  );
+  assert.deepEqual(texts(log), ["Waiting x3", "Kill"]);
+});
+
+test("a gap marks evicted lines once between pages", () => {
+  const log = apply(
+    emptyLog(tab(1)),
+    { tabId: 1, lines: [line(1, "a")] },
+    { tabId: 1, gap: true, lines: [line(5, "e")] },
+  );
+  assert.deepEqual(texts(log), ["a", "gap", "e"]);
+  assert.deepEqual(texts(apply(emptyLog(tab(1)), { tabId: 1, gap: true, lines: [line(5, "e")] })), [
+    "e",
+  ]);
+});
+
+test("ignores pages for other tabs and marks the tab closed", () => {
+  const log = apply(
+    emptyLog(tab(1)),
+    { tabId: 2, lines: [line(1, "elsewhere")] },
+    { tabId: 1, lines: [line(1, "here")] },
+    { tabId: 1, closed: true },
+  );
+  assert.deepEqual(texts(log), ["here"]);
+  assert.equal(log.closed, true);
+});
+
+test("keeps the newest lines", () => {
+  const lines = Array.from({ length: KEEP_LINES + 20 }, (_, id) => line(id, `line ${id}`));
+  const log = apply(emptyLog(tab(1)), { tabId: 1, lines });
+  assert.equal(log.items.length, KEEP_LINES);
+  assert.deepEqual(texts(log).at(0), "line 20");
+});
+
+test("follows new output until the reader scrolls up, and again on another tab", () => {
+  const scroll = createLogScroll();
+  const view = { scrollHeight: 1_000, scrollTop: 600, clientHeight: 400 };
+  scroll.follow(tab(1), view);
+  assert.equal(view.scrollTop, 1_000);
+
+  view.scrollTop = 200;
+  scroll.onScroll(tab(1), view);
+  view.scrollHeight = 1_200;
+  scroll.follow(tab(1), view);
+  assert.equal(view.scrollTop, 200);
+
+  scroll.follow(tab(2), view);
+  assert.equal(view.scrollTop, 1_200);
+});

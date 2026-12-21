@@ -1,103 +1,214 @@
-import * as Data from "effect/Data";
-import * as Effect from "effect/Effect";
-import * as Schedule from "effect/Schedule";
+import {
+  API,
+  decodeFleet,
+  decodeHello,
+  decodeLog,
+  post,
+  type Fleet,
+  type LogEvent,
+  type StreamId,
+  type TabId,
+  type Token,
+} from "./api.ts";
 
-import { decodeLog, decodeSnapshot, type LogEvent, type Snapshot } from "./api.ts";
+export const PAUSE_AFTER_MS = 10_000;
+export const SILENCE_MS = 45_000;
+const RETRY_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const;
 
-const SILENCE_MS = 45_000;
-
-export class Unauthorized extends Data.TaggedError("Unauthorized") {}
-export class Outdated extends Data.TaggedError("Outdated") {}
-class Lost extends Data.TaggedError("Lost")<{ readonly reason: string }> {}
+export type Link =
+  | { kind: "connecting" }
+  | { kind: "live"; streamId: StreamId }
+  | { kind: "retrying" }
+  | { kind: "paused" }
+  | { kind: "outdated" }
+  | { kind: "signedOut" };
 
 export interface Listener {
-  readonly snapshot: (snapshot: Snapshot) => void;
+  readonly link: (link: Link) => void;
+  readonly fleet: (fleet: Fleet) => void;
   readonly log: (event: LogEvent) => void;
-  readonly lost: () => void;
 }
 
-function dispatch(frame: string, listener: Listener): void {
-  let event = "message";
-  let data = "";
-  for (const line of frame.split("\n")) {
-    if (line.startsWith("event: ")) event = line.slice("event: ".length);
-    else if (line.startsWith("data: ")) data += line.slice("data: ".length);
-  }
-  if (event === "tabs") {
-    const snapshot = decodeSnapshot(data);
-    if (snapshot._tag === "Failure") throw new Outdated();
-    listener.snapshot(snapshot.value);
-  } else if (event === "log") {
-    const log = decodeLog(data);
-    if (log._tag === "Failure") throw new Outdated();
-    listener.log(log.value);
-  }
+export interface Page {
+  readonly hidden: () => boolean;
+  readonly onChange: (listener: () => void) => () => void;
 }
 
-async function within<T>(read: Promise<T>, onSilence: () => void): Promise<T> {
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const silence = new Promise<never>((_, reject) => {
-    timer = setTimeout(() => {
-      onSilence();
-      reject(new Lost({ reason: "silent" }));
-    }, SILENCE_MS);
-  });
-  try {
-    return await Promise.race([read, silence]);
-  } finally {
-    clearTimeout(timer);
-  }
+export interface Stream {
+  readonly follow: (tab: TabId | null) => void;
+  readonly close: () => void;
 }
 
-async function read(
-  token: string,
-  tab: string | null,
-  listener: Listener,
-  signal: AbortSignal,
-): Promise<never> {
-  const url = tab === null ? "/api/v1/events" : `/api/v1/events?log=${encodeURIComponent(tab)}`;
-  const response = await fetch(url, {
-    headers: { Authorization: `Bearer ${token}` },
-    cache: "no-store",
-    signal,
-  });
-  if (response.status === 401) throw new Unauthorized();
-  if (!response.ok || response.body === null) {
-    throw new Lost({ reason: `status ${response.status}` });
+type End = "lost" | "signedOut" | "outdated";
+type Timer = ReturnType<typeof setTimeout>;
+
+export function openStream(options: { token: Token; page: Page; listener: Listener }): Stream {
+  const { token, page, listener } = options;
+  let link: Link = { kind: "connecting" };
+  let attempt: AbortController | null = null;
+  let failures = 0;
+  let retry: Timer | undefined;
+  let pause: Timer | undefined;
+  let wanted: TabId | null = null;
+  let following: { streamId: StreamId; tab: TabId | null } | null = null;
+  let syncing = false;
+  let closed = false;
+
+  const set = (next: Link) => {
+    link = next;
+    listener.link(next);
+  };
+  const settled = () => closed || link.kind === "outdated" || link.kind === "signedOut";
+  const liveStream = (): StreamId | null => (link.kind === "live" ? link.streamId : null);
+
+  function stop(next: Link | null) {
+    const current = attempt;
+    attempt = null;
+    current?.abort();
+    clearTimeout(retry);
+    retry = undefined;
+    following = null;
+    if (next !== null && !settled()) set(next);
   }
-  const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
-  let buffer = "";
-  for (;;) {
-    const chunk = await within(reader.read(), () => void reader.cancel());
-    if (chunk.done) throw new Lost({ reason: "closed" });
-    buffer += chunk.value;
-    for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
-      dispatch(buffer.slice(0, end), listener);
-      buffer = buffer.slice(end + 2);
+
+  function connect() {
+    clearTimeout(retry);
+    retry = undefined;
+    if (settled() || attempt !== null) return;
+    const controller = new AbortController();
+    attempt = controller;
+    if (link.kind !== "retrying") set({ kind: "connecting" });
+    void read(controller).then((end) => {
+      if (attempt !== controller) return;
+      attempt = null;
+      controller.abort();
+      following = null;
+      if (end === "signedOut" || end === "outdated") return set({ kind: end });
+      if (page.hidden()) return set({ kind: "paused" });
+      set({ kind: "retrying" });
+      const wait = RETRY_MS[Math.min(failures, RETRY_MS.length - 1)];
+      failures += 1;
+      retry = setTimeout(connect, wait);
+    });
+  }
+
+  async function read(controller: AbortController): Promise<End> {
+    let watchdog: Timer | undefined;
+    const quiet = () => {
+      clearTimeout(watchdog);
+      watchdog = setTimeout(() => controller.abort(), SILENCE_MS);
+    };
+    quiet();
+    try {
+      const response = await fetch("/api/v1/events", {
+        headers: { Authorization: `Bearer ${token}` },
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (response.status === 401) return "signedOut";
+      if (!response.ok || response.body === null) return "lost";
+      const reader = response.body.pipeThrough(new TextDecoderStream()).getReader();
+      let buffer = "";
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) return "lost";
+        quiet();
+        buffer += chunk.value;
+        for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
+          const frame = buffer.slice(0, end);
+          buffer = buffer.slice(end + 2);
+          const outcome = dispatch(frame);
+          if (outcome !== null) return outcome;
+        }
+      }
+    } catch {
+      return "lost";
+    } finally {
+      clearTimeout(watchdog);
     }
   }
-}
 
-const backoff = Schedule.min([Schedule.exponential("1 second"), Schedule.spaced("15 seconds")]);
+  function dispatch(frame: string): End | null {
+    let event = "message";
+    let data = "";
+    for (const line of frame.split("\n")) {
+      if (line.startsWith("event: ")) event = line.slice("event: ".length);
+      else if (line.startsWith("data: ")) data += line.slice("data: ".length);
+    }
+    switch (event) {
+      case "hello": {
+        const hello = decodeHello(data);
+        if (hello._tag === "Failure" || hello.value.api !== API) return "outdated";
+        failures = 0;
+        following = { streamId: hello.value.streamId, tab: null };
+        set({ kind: "live", streamId: hello.value.streamId });
+        void sync();
+        return null;
+      }
+      case "fleet": {
+        const fleet = decodeFleet(data);
+        if (fleet._tag === "Failure") return "outdated";
+        listener.fleet(fleet.value);
+        return null;
+      }
+      case "log": {
+        const log = decodeLog(data);
+        if (log._tag === "Failure") return "outdated";
+        if (log.value.tabId === wanted) listener.log(log.value);
+        return null;
+      }
+      default:
+        return null;
+    }
+  }
 
-export function follow(
-  token: string,
-  tab: string | null,
-  listener: Listener,
-): Effect.Effect<never, Unauthorized | Outdated> {
-  return Effect.tryPromise({
-    try: (signal) => read(token, tab, listener, signal),
-    catch: (error) =>
-      error instanceof Unauthorized || error instanceof Outdated || error instanceof Lost
-        ? error
-        : new Lost({ reason: String(error) }),
-  }).pipe(
-    Effect.tapError((error) =>
-      Effect.sync(() => {
-        if (error._tag === "Lost") listener.lost();
-      }),
-    ),
-    Effect.retry({ schedule: backoff, while: (error) => error._tag === "Lost" }),
-    Effect.catchTag("Lost", () => Effect.never),
-  );
+  async function sync() {
+    if (syncing) return;
+    syncing = true;
+    try {
+      for (;;) {
+        const streamId = liveStream();
+        const tab = wanted;
+        if (streamId === null || following?.streamId !== streamId || following.tab === tab) return;
+        const sent = await post(token, "/api/v1/events/follow", { streamId, tabId: tab });
+        if (sent.kind === "signedOut") return stop({ kind: "signedOut" });
+        if (sent.kind !== "ok") return;
+        if (following?.streamId === streamId) following = { streamId, tab };
+      }
+    } finally {
+      syncing = false;
+    }
+  }
+
+  const visibility = () => {
+    if (page.hidden()) {
+      if (pause === undefined && !settled()) {
+        pause = setTimeout(() => {
+          pause = undefined;
+          stop({ kind: "paused" });
+        }, PAUSE_AFTER_MS);
+      }
+      return;
+    }
+    clearTimeout(pause);
+    pause = undefined;
+    if (link.kind === "paused" || link.kind === "retrying") connect();
+  };
+  const unwatch = page.onChange(visibility);
+
+  connect();
+  visibility();
+
+  return {
+    follow(tab) {
+      wanted = tab;
+      void sync();
+    },
+    close() {
+      stop(null);
+      closed = true;
+      clearTimeout(pause);
+      unwatch();
+    },
+  };
 }

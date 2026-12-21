@@ -1,0 +1,218 @@
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, mock, test } from "node:test";
+import * as Schema from "effect/Schema";
+
+import { TabId } from "../src/api.ts";
+import { type Link, PAUSE_AFTER_MS, type Page, openStream } from "../src/stream.ts";
+import { token } from "./fixtures.ts";
+
+const tab = Schema.decodeSync(TabId);
+const encoder = new TextEncoder();
+
+type Connection = {
+  send: (event: string, data: unknown) => Promise<void>;
+  end: () => Promise<void>;
+  aborted: () => boolean;
+};
+
+function fakeServer() {
+  const connections: Connection[] = [];
+  const follows: unknown[] = [];
+  let status = 200;
+  const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
+    const url = String(input);
+    if (url === "/api/v1/events/follow") {
+      follows.push(JSON.parse(String(init?.body)));
+      return new Response(null, { status: 204 });
+    }
+    if (status !== 200) return new Response(null, { status });
+    const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+    const writer = writable.getWriter();
+    let aborted = false;
+    init?.signal?.addEventListener("abort", () => {
+      aborted = true;
+      void writer.abort(new DOMException("Aborted", "AbortError")).catch(() => undefined);
+    });
+    connections.push({
+      send: (event, data) =>
+        writer.write(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)),
+      end: () => writer.close(),
+      aborted: () => aborted,
+    });
+    return new Response(readable, { status: 200 });
+  };
+  return {
+    fetch,
+    connections,
+    follows,
+    refuse: (code: number) => {
+      status = code;
+    },
+  };
+}
+
+function fakePage(hidden = false) {
+  let state = hidden;
+  const listeners = new Set<() => void>();
+  const page: Page = {
+    hidden: () => state,
+    onChange: (listener) => {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+  };
+  return {
+    page,
+    set(next: boolean) {
+      state = next;
+      for (const listener of listeners) listener();
+    },
+  };
+}
+
+const settle = async () => {
+  for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
+};
+
+const hello = (streamId: string, api = 4) => ({ api, instance: "instance", streamId });
+
+let server = fakeServer();
+const realFetch = globalThis.fetch;
+
+beforeEach(() => {
+  server = fakeServer();
+  globalThis.fetch = server.fetch;
+  mock.timers.enable({ apis: ["setTimeout"] });
+});
+
+afterEach(() => {
+  globalThis.fetch = realFetch;
+  mock.timers.reset();
+});
+
+function open(page: Page) {
+  const links: Link["kind"][] = [];
+  const logs: number[] = [];
+  const stream = openStream({
+    token,
+    page,
+    listener: {
+      link: (link) => links.push(link.kind),
+      fleet: () => undefined,
+      log: (event) => logs.push(event.tabId),
+    },
+  });
+  return { stream, links, logs };
+}
+
+test("follows the chosen tab on the open stream and again after each reconnect", async () => {
+  const { stream, links } = open(fakePage().page);
+  stream.follow(tab(3));
+  await settle();
+  assert.deepEqual(server.follows, []);
+
+  await server.connections[0]?.send("hello", hello("first"));
+  await settle();
+  assert.deepEqual(server.follows, [{ streamId: "first", tabId: 3 }]);
+
+  stream.follow(null);
+  await settle();
+  stream.follow(tab(5));
+  await settle();
+  assert.deepEqual(server.follows.slice(1), [
+    { streamId: "first", tabId: null },
+    { streamId: "first", tabId: 5 },
+  ]);
+  assert.equal(server.connections.length, 1);
+
+  await server.connections[0]?.end();
+  await settle();
+  assert.equal(links.at(-1), "retrying");
+  mock.timers.tick(1_000);
+  await settle();
+  assert.equal(server.connections.length, 2);
+
+  await server.connections[1]?.send("hello", hello("second"));
+  await settle();
+  assert.deepEqual(server.follows.at(-1), { streamId: "second", tabId: 5 });
+  assert.deepEqual(links, ["connecting", "live", "retrying", "live"]);
+  stream.close();
+});
+
+test("delivers log pages only for the followed tab", async () => {
+  const { stream, logs } = open(fakePage().page);
+  stream.follow(tab(3));
+  await server.connections[0]?.send("hello", hello("first"));
+  await server.connections[0]?.send("log", { tabId: 4, lines: [] });
+  await server.connections[0]?.send("log", { tabId: 3, lines: [] });
+  await settle();
+  assert.deepEqual(logs, [3]);
+  stream.close();
+});
+
+test("lets go of the stream 10 s after the page hides and reconnects once it shows", async () => {
+  const visibility = fakePage();
+  const { stream, links } = open(visibility.page);
+  await server.connections[0]?.send("hello", hello("first"));
+  await settle();
+
+  visibility.set(true);
+  mock.timers.tick(PAUSE_AFTER_MS - 1);
+  await settle();
+  assert.equal(server.connections[0]?.aborted(), false);
+  assert.equal(links.at(-1), "live");
+
+  mock.timers.tick(1);
+  await settle();
+  assert.equal(server.connections[0]?.aborted(), true);
+  assert.equal(links.at(-1), "paused");
+  mock.timers.tick(60_000);
+  await settle();
+  assert.equal(server.connections.length, 1);
+
+  visibility.set(false);
+  await settle();
+  assert.equal(server.connections.length, 2);
+  assert.equal(links.at(-1), "connecting");
+  stream.close();
+});
+
+test("keeps the stream when the page shows again within 10 s", async () => {
+  const visibility = fakePage();
+  const { stream, links } = open(visibility.page);
+  await server.connections[0]?.send("hello", hello("first"));
+  await settle();
+
+  visibility.set(true);
+  mock.timers.tick(PAUSE_AFTER_MS - 1);
+  visibility.set(false);
+  mock.timers.tick(PAUSE_AFTER_MS);
+  await settle();
+  assert.equal(server.connections.length, 1);
+  assert.equal(server.connections[0]?.aborted(), false);
+  assert.deepEqual(links, ["connecting", "live"]);
+  stream.close();
+});
+
+test("stops for good when Mira speaks a newer API", async () => {
+  const { stream, links } = open(fakePage().page);
+  await server.connections[0]?.send("hello", hello("first", 5));
+  await settle();
+  mock.timers.tick(60_000);
+  await settle();
+  assert.equal(links.at(-1), "outdated");
+  assert.equal(server.connections.length, 1);
+  stream.close();
+});
+
+test("stops for good when the device is signed out", async () => {
+  server.refuse(401);
+  const { stream, links } = open(fakePage().page);
+  await settle();
+  mock.timers.tick(60_000);
+  await settle();
+  assert.deepEqual(links, ["connecting", "signedOut"]);
+  stream.close();
+});

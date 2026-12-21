@@ -2,6 +2,7 @@ packages/web/build.ts
 packages/web/index.html
 packages/web/src
 packages/web/package.json
+packages/web/public
 packages/web/tsconfig.json
 packages/web/vite.config.ts
 packages/docs/src/styles/theme.css
