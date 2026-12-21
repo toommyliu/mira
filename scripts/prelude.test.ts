@@ -12,7 +12,7 @@ test("abort listeners registered with null options run on abort", (t) => {
   assert.equal(listener.mock.callCount(), 1);
 });
 
-function installTimers(t: TestContext, now: () => number) {
+function installPrelude(t: TestContext, now: () => number = () => 0) {
   const globals = {
     AbortController,
     AbortSignal,
@@ -40,9 +40,53 @@ function installTimers(t: TestContext, now: () => number) {
   });
 }
 
+test("UTF-8 round-trips ASCII, BMP and astral characters", (t) => {
+  installPrelude(t);
+  const text = "Aé水😀\u{10ffff}";
+  const bytes = new TextEncoder().encode(text);
+  assert.equal(new TextDecoder().decode(bytes), text);
+});
+
+test("TextEncoder replaces lone high and low surrogates", (t) => {
+  installPrelude(t);
+  assert.deepEqual(
+    new TextEncoder().encode("\ud800A\udfff"),
+    Uint8Array.of(0xef, 0xbf, 0xbd, 0x41, 0xef, 0xbf, 0xbd),
+  );
+});
+
+test("TextDecoder rejects invalid leads, overlong encodings, surrogates and out-of-range code points", (t) => {
+  installPrelude(t);
+  const decoder = new TextDecoder();
+  assert.equal(decoder.decode(Uint8Array.of(0x80, 0xbf)), "\ufffd\ufffd");
+  for (const bytes of [
+    [0xc0, 0x80],
+    [0xe0, 0x9f, 0xbf],
+    [0xf0, 0x8f, 0xbf, 0xbf],
+    [0xed, 0xa0, 0x80],
+    [0xed, 0xbf, 0xbf],
+    [0xf4, 0x90, 0x80, 0x80],
+    [0xf5, 0x80, 0x80, 0x80],
+    [0xff],
+  ]) {
+    assert.equal(decoder.decode(new Uint8Array(bytes)), "\ufffd".repeat(bytes.length));
+  }
+});
+
+test("TextDecoder replaces each incomplete sequence once and preserves the next character", (t) => {
+  installPrelude(t);
+  const decoder = new TextDecoder();
+  for (const prefix of [[0xc2], [0xe2, 0x82], [0xf0, 0x9f, 0x98]]) {
+    assert.equal(decoder.decode(Uint8Array.of(...prefix)), "\ufffd");
+    assert.equal(decoder.decode(Uint8Array.of(...prefix, 0x41)), "\ufffdA");
+    assert.equal(decoder.decode(Uint8Array.of(...prefix, 0xc3, 0xa9)), "\ufffdé");
+  }
+  assert.equal(decoder.decode(Uint8Array.of(0x41, 0xe2, 0x82, 0xac).subarray(1, 3)), "\ufffd");
+});
+
 test("elapsed timers run by deadline, keeping registration order for ties", (t) => {
   let now = 0;
-  const { runTimers, nextTimer } = installTimers(t, () => now);
+  const { runTimers, nextTimer } = installPrelude(t, () => now);
   const fired: string[] = [];
   setTimeout(() => fired.push("late"), 20);
   assert.equal(nextTimer(), 20);
@@ -67,7 +111,7 @@ test("elapsed timers run by deadline, keeping registration order for ties", (t) 
 test("idle ticks skip the clock when empty and respect the next live deadline", (t) => {
   let reads = 0;
   let now = 0;
-  const { runTimers, nextTimer } = installTimers(t, () => {
+  const { runTimers, nextTimer } = installPrelude(t, () => {
     reads++;
     return now;
   });

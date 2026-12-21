@@ -27,7 +27,7 @@ const describe = (value: unknown): string => {
 
 const encodeUtf8 = (text: string): Uint8Array => {
   const bytes: number[] = [];
-  for (const character of text) {
+  for (const character of text.toWellFormed()) {
     const code = character.codePointAt(0) ?? 0;
     if (code < 0x80) bytes.push(code);
     else if (code < 0x800) bytes.push(0xc0 | (code >> 6), 0x80 | (code & 63));
@@ -47,12 +47,33 @@ const encodeUtf8 = (text: string): Uint8Array => {
 const decodeUtf8 = (bytes: Uint8Array): string => {
   let text = "";
   let index = 0;
-  const next = () => (bytes[index++] ?? 0) & 63;
   while (index < bytes.length) {
-    let code = bytes[index++] ?? 0;
-    if (code >= 0xf0) code = ((code & 7) << 18) | (next() << 12) | (next() << 6) | next();
-    else if (code >= 0xe0) code = ((code & 15) << 12) | (next() << 6) | next();
-    else if (code >= 0xc0) code = ((code & 31) << 6) | next();
+    const lead = bytes[index++] ?? 0;
+    if (lead < 0x80) {
+      text += String.fromCharCode(lead);
+      continue;
+    }
+    if (lead < 0xc2 || lead > 0xf4) {
+      text += "\ufffd";
+      continue;
+    }
+
+    let remaining = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
+    let code = lead & (0x3f >> remaining);
+    let lower = lead === 0xe0 ? 0xa0 : lead === 0xf0 ? 0x90 : 0x80;
+    let upper = lead === 0xed ? 0x9f : lead === 0xf4 ? 0x8f : 0xbf;
+    while (remaining > 0) {
+      const byte = bytes[index];
+      if (byte === undefined || byte < lower || byte > upper) {
+        code = 0xfffd;
+        break;
+      }
+      code = (code << 6) | (byte & 0x3f);
+      index++;
+      remaining--;
+      lower = 0x80;
+      upper = 0xbf;
+    }
     text += String.fromCodePoint(code);
   }
   return text;
