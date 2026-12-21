@@ -30,13 +30,12 @@ pub(super) async fn serve(
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     request: Request,
 ) -> CallResult {
-    let wanted = |quantity: Option<i32>| quantity.unwrap_or(1).max(1);
     Ok(match request {
         Request::Contains { query, quantity } => {
-            json!(items::contains(loader, &query, wanted(quantity)).await?)
+            json!(items::contains(loader, &query, quantity.unwrap_or(1)).await?)
         }
         Request::Ensure { query, quantity } => {
-            json!(items::ensure(loader, subscribe, &query, wanted(quantity)).await?)
+            json!(items::ensure(loader, subscribe, &query, quantity.unwrap_or(1)).await?)
         }
     })
 }

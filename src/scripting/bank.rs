@@ -60,11 +60,15 @@ pub(super) async fn serve(
                     .map_or(0, |item| item.quantity)
             )
         }
-        Request::Contains { query, quantity } => json!(
-            bank::item(loader, &query)
-                .await?
-                .is_some_and(|item| item.quantity >= quantity.unwrap_or(1).max(1))
-        ),
+        Request::Contains { query, quantity } => {
+            let wanted = quantity.unwrap_or(1);
+            json!(
+                wanted <= 0
+                    || bank::item(loader, &query)
+                        .await?
+                        .is_some_and(|item| item.quantity >= wanted)
+            )
+        }
         Request::Open => json!(bank::open(loader).await?),
         Request::Deposit { query } => json!(bank::deposit(loader, subscribe, &query).await?),
         Request::Withdraw { query } => json!(bank::withdraw(loader, subscribe, &query).await?),

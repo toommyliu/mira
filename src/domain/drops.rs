@@ -24,10 +24,13 @@ pub(crate) fn contains(
     query: Option<&ItemQuery>,
     quantity: i32,
 ) -> Result<bool, BridgeError> {
+    if quantity <= 0 {
+        return Ok(true);
+    }
     bridge::drops::contains(
         loader,
         query.map_or(bridge::Value::Null, ItemQuery::selector),
-        quantity.max(1),
+        quantity,
     )
 }
 
