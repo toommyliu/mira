@@ -8,7 +8,7 @@ use std::{
 };
 
 use futures::{FutureExt as _, future::Shared};
-use gpui::{App, AsyncApp, BorrowAppContext as _, Global, SharedString, Subscription, Task};
+use gpui::{App, BorrowAppContext as _, Global, Subscription, Task};
 
 use crate::{
     accounts::{
@@ -156,28 +156,6 @@ impl Definitions {
     }
 }
 
-#[derive(Clone, Copy)]
-pub(crate) enum SavedSetup<'a> {
-    Id(SetupId),
-    Displayed { id: SetupId, name: &'a str },
-}
-
-impl SavedSetup<'_> {
-    pub(crate) fn resolve(self, cx: &App) -> Result<Option<&Setup>, &SharedString> {
-        let library = AccountsStore::read(cx);
-        if let Some(error) = library.open_error() {
-            return Err(error);
-        }
-        Ok(match self {
-            SavedSetup::Id(id) => library.setup(id),
-            SavedSetup::Displayed { id, name } => library
-                .saved_setups()
-                .iter()
-                .find(|setup| setup.id() == id && setup.name == name),
-        })
-    }
-}
-
 pub(crate) struct SetupWindows {
     pub(crate) reveal: fn(&Home, &mut App),
     pub(crate) withdraw: fn(&AccountId, QueuedJobId, bool, &mut App),
@@ -191,14 +169,6 @@ pub(crate) struct Dispatch {
     pub(crate) attention: Attention,
     pub(crate) targets: Vec<Account>,
     pub(crate) requests: HashMap<AccountId, JobRequest>,
-}
-
-pub(crate) struct SetupLaunchRequest<'a> {
-    pub(crate) setup: SavedSetup<'a>,
-    pub(crate) start: StartMode,
-    pub(crate) conflicts: Conflicts,
-    pub(crate) attention: Attention,
-    pub(crate) script: Option<PathBuf>,
 }
 
 pub(crate) type ReplacedJobs = HashMap<AccountId, Arc<ScriptStatus>>;
@@ -620,25 +590,6 @@ impl SetupCoordinator {
     }
 }
 
-pub(crate) fn stop_saved_setup(setup: &Setup, cx: &mut App) {
-    if let Some(run) = setup_run(setup.id(), cx) {
-        stop_requests(setup.id(), run.targets(run.work(setup).all()), cx);
-    }
-}
-
-pub(crate) fn stop_requests(
-    setup: SetupId,
-    requests: Vec<(AccountId, CancelTarget)>,
-    cx: &mut App,
-) {
-    for (account, request) in requests {
-        if let Some(id) = request.cancel() {
-            (TabRegistry::setup_windows(cx).withdraw)(&account, id, false, cx);
-        }
-    }
-    cx.global_mut::<SetupCoordinator>().cancel_if_stopped(setup);
-}
-
 pub(crate) fn setup_started(setup: SetupId, cx: &App) -> Option<Instant> {
     cx.try_global::<SetupCoordinator>()?.started(setup)
 }
@@ -686,7 +637,12 @@ pub(crate) fn setup_done(setup: &Setup, cx: &App) -> HashSet<AccountId> {
 }
 
 impl PendingLaunch {
-    fn join(self, attention: Attention, windows: &SetupWindows, cx: &mut App) -> DispatchFuture {
+    pub(crate) fn join(
+        self,
+        attention: Attention,
+        windows: &SetupWindows,
+        cx: &mut App,
+    ) -> DispatchFuture {
         let Self { home, reached, .. } = self;
         if attention == Attention::Background {
             return reached;
@@ -711,95 +667,6 @@ impl PendingLaunch {
                         assignment == &member.assignment && values == &member.values
                     })
             })
-    }
-}
-
-enum LaunchStep {
-    Saving,
-    Read(PathBuf),
-    Started(DispatchFuture),
-}
-
-pub(crate) async fn start_as_saved(
-    request: SetupLaunchRequest<'_>,
-    wanted: impl Fn(&App) -> bool,
-    cx: &mut AsyncApp,
-) -> Result<DispatchFuture, Unstarted> {
-    let SetupLaunchRequest {
-        setup,
-        start,
-        conflicts,
-        attention,
-        script: mut chosen,
-    } = request;
-    let mut definitions = Definitions::default();
-    let (SavedSetup::Id(id) | SavedSetup::Displayed { id, .. }) = setup;
-    let mut opening = cx.update(|cx| join_saved_setup(id, cx));
-    let mut committed_chosen = false;
-    loop {
-        let _ = AccountsStore::sync(cx).await;
-        let step = cx.update(|cx| {
-            if !committed_chosen && !wanted(cx) {
-                return Err(Unstarted::Withdrawn);
-            }
-            let setup = setup
-                .resolve(cx)
-                .map_err(|error| {
-                    tracing::error!(%error, "couldn't read the saved setups");
-                    Unstarted::Unreadable
-                })?
-                .ok_or(Unstarted::Gone)?;
-            opening = join_saved_setup(setup.id(), cx).or(opening.take());
-            let mut edited;
-            let setup = if let Some(script) = &chosen {
-                edited = setup.clone();
-                edited.set_script(Some(script.clone()));
-                &edited
-            } else {
-                setup
-            };
-            setup.script.as_ref().ok_or(Unstarted::NoScript)?;
-            if let Some(script) = definitions.next(setup) {
-                return Ok(LaunchStep::Read(script));
-            }
-            let inputs = definitions.resolve(setup, Check::Start, cx)?;
-            let presences = TabRegistry::presences(setup.members.iter().map(|m| m.id()), cx);
-            let work = prepare_with_inputs(setup, start, &conflicts, inputs, &presences, cx)?;
-            if let Some(script) = &chosen {
-                AccountsStore::edit_setup(
-                    setup.id(),
-                    |setup| setup.set_script(Some(script.clone())),
-                    cx,
-                )
-                .map_err(Unstarted::SaveScript)?;
-                chosen = None;
-                return Ok(LaunchStep::Saving);
-            }
-            if let Some(opening) = opening.take().filter(|opening| opening.matches(&work, cx)) {
-                return Ok(LaunchStep::Started(opening.join(
-                    attention,
-                    TabRegistry::setup_windows(cx),
-                    cx,
-                )));
-            }
-            Ok(LaunchStep::Started(begin_saved_setup(work, attention, cx)))
-        })?;
-        match step {
-            LaunchStep::Saving => {
-                AccountsStore::flush(cx)
-                    .await
-                    .map_err(Unstarted::SaveScript)?;
-                committed_chosen = true;
-                continue;
-            }
-            LaunchStep::Read(script) => {
-                let inputs = cx
-                    .update(|cx| inspector::read_for_start(script.clone(), cx))
-                    .await;
-                definitions.insert(script, inputs);
-            }
-            LaunchStep::Started(reached) => return Ok(reached),
-        }
     }
 }
 
@@ -1123,44 +990,6 @@ mod tests {
 
     fn id(username: &str) -> AccountId {
         AccountId::of(username)
-    }
-
-    #[gpui::test]
-    async fn a_launch_rereads_only_changed_accounts(cx: &mut gpui::TestAppContext) {
-        use crate::accounts::READS;
-        use std::fs;
-
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("accounts.json");
-        fs::write(
-            &path,
-            r#"{"accounts":[],"setups":[{"id":1,"name":"Daily","members":[]}]}"#,
-        )
-        .unwrap();
-        cx.update(|cx| AccountsStore::open(path.clone()).install(cx));
-        let start = async || {
-            let request = SetupLaunchRequest {
-                setup: SavedSetup::Id(SetupId::numbered(1)),
-                start: StartMode::Fresh,
-                conflicts: Conflicts::Ask,
-                attention: Attention::Background,
-                script: None,
-            };
-            start_as_saved(request, |_| true, &mut cx.to_async()).await
-        };
-        let before = READS.get();
-        assert!(matches!(start().await, Err(Unstarted::NoScript)));
-        assert_eq!(READS.get(), before);
-
-        fs::write(&path, r#"{"accounts":[],"setups":[]}"#).unwrap();
-        assert!(matches!(start().await, Err(Unstarted::Gone)));
-        fs::remove_file(&path).unwrap();
-        std::os::unix::fs::symlink(&path, &path).unwrap();
-        assert!(matches!(start().await, Err(Unstarted::Unreadable)));
-        fs::remove_file(&path).unwrap();
-        assert!(matches!(start().await, Err(Unstarted::Gone)));
-        fs::write(&path, "{").unwrap();
-        assert!(matches!(start().await, Err(Unstarted::Unreadable)));
     }
 
     fn setup(members: &[&str]) -> Setup {

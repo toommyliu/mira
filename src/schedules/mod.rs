@@ -13,17 +13,11 @@ use objc2_foundation::{
 };
 use serde::{Deserialize, Serialize};
 
-pub(crate) use self::schedule::{Days, RunResult, ScheduleOutcome, ScheduleTrigger};
-use self::schedule::{Due, Schedule};
+use self::schedule::Schedule;
+pub(crate) use self::schedule::{Days, Due, RunResult, ScheduleOutcome, ScheduleTrigger};
 use crate::{
     accounts::{AccountsStore, setups::SetupId},
     data_file, script_inputs,
-    tabs::{
-        launches::Attention,
-        setup::{
-            self, Conflicts, DispatchOutcome, SavedSetup, SetupLaunchRequest, StartMode, Unstarted,
-        },
-    },
 };
 
 struct ScheduleStore {
@@ -129,6 +123,12 @@ pub(crate) struct ScheduleDriver {
 
 impl Global for ScheduleDriver {}
 
+impl Due {
+    pub(crate) fn wanted(&self, cx: &App) -> bool {
+        cx.global::<ScheduleDriver>().store.awaits(self)
+    }
+}
+
 pub(crate) fn unsaved(cx: &App) -> Option<SharedString> {
     cx.global::<ScheduleDriver>()
         .retry
@@ -177,7 +177,11 @@ impl ScheduleDriver {
         }
     }
 
-    pub(crate) fn start(self, cx: &mut App) {
+    pub(crate) fn start(
+        self,
+        launch: impl AsyncFn(&Due, &mut AsyncApp) -> Option<RunResult> + Copy + 'static,
+        cx: &mut App,
+    ) {
         let woken = self.woken.clone();
         cx.set_global(self);
         cx.spawn(async move |cx| {
@@ -199,7 +203,7 @@ impl ScheduleDriver {
                 }
             }
             loop {
-                let wait = cx.update(evaluate);
+                let wait = cx.update(|cx| evaluate(launch, cx));
                 let timer = async {
                     match wait {
                         Some(wait) => cx.background_executor().timer(wait).await,
@@ -218,11 +222,6 @@ impl ScheduleDriver {
         })
         .detach();
     }
-}
-
-#[cfg(test)]
-pub(crate) fn init(path: PathBuf, now: impl Fn() -> DateTime<Utc> + 'static, cx: &mut App) {
-    ScheduleDriver::open(path, now).start(cx);
 }
 
 pub(crate) fn wake_on_system_changes(cx: &App) {
@@ -379,7 +378,10 @@ pub(crate) fn forget(setup: SetupId, cx: &mut App) -> Result<(), ScheduleError> 
 // GPUI's macOS timer casts the wait to i64 nanoseconds, so one over about 292 years fires at once.
 const LONGEST_WAIT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
-fn evaluate(cx: &mut App) -> Option<Duration> {
+fn evaluate(
+    launch: impl AsyncFn(&Due, &mut AsyncApp) -> Option<RunResult> + Copy + 'static,
+    cx: &mut App,
+) -> Option<Duration> {
     let scheduler = cx.global_mut::<ScheduleDriver>();
     let now = (scheduler.now)();
     let schedules = &mut scheduler.store.schedules;
@@ -392,7 +394,21 @@ fn evaluate(cx: &mut App) -> Option<Duration> {
         let _ = persist(cx);
     }
     for due in step.due {
-        fire(due, cx);
+        cx.spawn(async move |cx| {
+            let Some(result) = launch(&due, cx).await else {
+                return;
+            };
+            cx.update(|cx| {
+                let store = &mut cx.global_mut::<ScheduleDriver>().store;
+                if store.awaits(&due)
+                    && let Some(schedule) = store.schedules.get_mut(&due.setup)
+                {
+                    schedule.last = Some(ScheduleOutcome { at: due.at, result });
+                    let _ = persist(cx);
+                }
+            });
+        })
+        .detach();
     }
     step.wake
         .map(|at| (at - now).to_std().unwrap_or_default().min(LONGEST_WAIT))
@@ -400,57 +416,6 @@ fn evaluate(cx: &mut App) -> Option<Duration> {
 
 fn system_zone() -> Option<Tz> {
     NSTimeZone::systemTimeZone().name().to_string().parse().ok()
-}
-
-fn fire(due: Due, cx: &mut App) {
-    cx.spawn(async move |cx| {
-        let Some(result) = start(&due, cx).await else {
-            return;
-        };
-        cx.update(|cx| {
-            let store = &mut cx.global_mut::<ScheduleDriver>().store;
-            if store.awaits(&due)
-                && let Some(schedule) = store.schedules.get_mut(&due.setup)
-            {
-                schedule.last = Some(ScheduleOutcome { at: due.at, result });
-                let _ = persist(cx);
-            }
-        });
-    })
-    .detach();
-}
-
-async fn start(due: &Due, cx: &mut AsyncApp) -> Option<RunResult> {
-    let started = setup::start_as_saved(
-        SetupLaunchRequest {
-            setup: SavedSetup::Id(due.setup),
-            start: StartMode::Fresh,
-            conflicts: Conflicts::Replace,
-            attention: Attention::Background,
-            script: None,
-        },
-        |cx| cx.global::<ScheduleDriver>().store.awaits(due),
-        cx,
-    )
-    .await;
-    Some(match started {
-        Ok(dispatch) => match dispatch.await {
-            DispatchOutcome::Reached => RunResult::Started,
-            DispatchOutcome::Unreached => RunResult::Unavailable,
-        },
-        Err(Unstarted::Withdrawn) => return None,
-        Err(Unstarted::Unreadable | Unstarted::SaveScript(_)) => RunResult::AccountsUnreadable,
-        Err(Unstarted::Gone) => RunResult::NoSetup,
-        Err(Unstarted::NoScript) => RunResult::NoScript,
-        Err(Unstarted::PlayersFailed) => RunResult::Unavailable,
-        Err(Unstarted::DotnetUnavailable(_)) => RunResult::DotnetUnavailable,
-        Err(Unstarted::ScriptBroken(_)) => RunResult::ScriptBroken,
-        Err(Unstarted::NeedsInputs(_)) => RunResult::NeedsInputs,
-        Err(Unstarted::InputsUnreadable(_)) => RunResult::InputsUnreadable,
-        Err(Unstarted::Conflicts(_)) => {
-            unreachable!("a start that replaces conflicts never refuses over them")
-        }
-    })
 }
 
 #[cfg(test)]

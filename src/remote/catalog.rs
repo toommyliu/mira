@@ -3,8 +3,7 @@ use std::{
     fs,
     hash::{BuildHasher as _, RandomState},
     iter,
-    os::unix::fs::MetadataExt as _,
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
     time::{Duration, Instant, SystemTime},
 };
@@ -15,29 +14,12 @@ use serde::Serialize;
 use tokio::sync::oneshot;
 
 use super::RemoteService;
-use crate::scripting::catalog::runnable_scripts;
+use crate::{
+    fleet::commands::{ScriptIdentity, script_identity},
+    scripting::catalog::runnable_scripts,
+};
 
 const LISTING_TTL: Duration = Duration::from_secs(1);
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(super) struct Identity {
-    device: u64,
-    inode: u64,
-    size: u64,
-    modified: Option<SystemTime>,
-}
-
-pub(super) fn identity(path: &Path) -> Option<Identity> {
-    let metadata = fs::symlink_metadata(path)
-        .ok()
-        .filter(fs::Metadata::is_file)?;
-    Some(Identity {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-        size: metadata.len(),
-        modified: metadata.modified().ok(),
-    })
-}
 
 #[derive(Clone, Default, PartialEq)]
 struct Roots {
@@ -71,7 +53,7 @@ pub(super) struct Listing {
     roots: Roots,
     modified: Vec<Option<SystemTime>>,
     expires: Instant,
-    scripts: HashMap<String, (PathBuf, Identity)>,
+    scripts: HashMap<String, (PathBuf, ScriptIdentity)>,
 }
 
 #[cfg(test)]
@@ -88,7 +70,7 @@ impl Listing {
 }
 
 #[cfg(test)]
-pub(super) fn list_only(script: &Path, cx: &mut App) -> String {
+pub(super) fn list_only(script: &std::path::Path, cx: &mut App) -> String {
     let id = script.display().to_string();
     let listing = Listing {
         json: Bytes::new(),
@@ -99,7 +81,7 @@ pub(super) fn list_only(script: &Path, cx: &mut App) -> String {
             id.clone(),
             (
                 script.to_owned(),
-                identity(script).expect("the script exists"),
+                script_identity(script).expect("the script exists"),
             ),
         )]),
     };
@@ -193,7 +175,7 @@ fn refresh(cx: &mut App) {
     with_catalog(cx, |catalog| catalog.scan = Some(task));
 }
 
-pub(super) fn find(id: &str, cx: &mut App) -> Option<(PathBuf, Identity)> {
+pub(super) fn find(id: &str, cx: &mut App) -> Option<(PathBuf, ScriptIdentity)> {
     let current = roots(cx)?;
     with_catalog(cx, |catalog| {
         let latest = catalog
@@ -237,7 +219,7 @@ fn scan(
                     .is_ok_and(|path| real.iter().any(|root| path.starts_with(root)))
             })
             .filter_map(|listed| {
-                let identity = identity(&listed.path)?;
+                let identity = script_identity(&listed.path)?;
                 let id = format!("{:016x}", key.hash_one((&listed.path, identity)));
                 Some((id, identity, listed))
             })

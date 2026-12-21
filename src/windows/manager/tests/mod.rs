@@ -300,7 +300,8 @@ fn init_schedules(
     now: impl Fn() -> chrono::DateTime<chrono::Utc> + 'static,
     cx: &mut gpui::App,
 ) {
-    crate::schedules::init(dir.join("schedules.json"), now, cx);
+    crate::schedules::ScheduleDriver::open(dir.join("schedules.json"), now)
+        .start(crate::fleet::commands::start_scheduled, cx);
 }
 
 fn fixed_now() -> chrono::DateTime<chrono::Utc> {
@@ -631,11 +632,7 @@ fn open_with_schedules(
         );
         let executor = cx.background_executor().clone();
         let since = executor.now();
-        crate::schedules::init(
-            schedules.clone(),
-            move || opened + (executor.now() - since),
-            cx,
-        );
+        init_schedules(&dir, move || opened + (executor.now() - since), cx);
     });
     let farm = Accounts::open(path)
         .unwrap()

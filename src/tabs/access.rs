@@ -20,6 +20,7 @@ use crate::{
 type PresenceSource = Box<dyn Fn(&mut HashMap<AccountId, Presence>, &App)>;
 
 pub(super) struct TabAccess {
+    stop_accounts: fn(&[AccountId], &mut App),
     pub(super) setup: &'static SetupWindows,
     pub(super) count: fn(&App) -> usize,
     presences: PresenceSource,
@@ -32,6 +33,7 @@ impl TabAccess {
     pub(super) fn new<W: TabWindow>() -> Self {
         Self {
             setup: &W::SETUP_WINDOWS,
+            stop_accounts: W::stop_accounts,
             count: |cx| {
                 W::live(cx)
                     .map(|game| game.client.read(cx).sessions().len())
@@ -44,6 +46,12 @@ impl TabAccess {
             find: TabHandle::find::<W>,
             observe: TabObserver::new::<W>,
         }
+    }
+}
+
+pub(crate) fn stop_accounts(accounts: &[AccountId], cx: &mut App) {
+    if let Some(access) = TabRegistry::access(cx) {
+        (access.stop_accounts)(accounts, cx);
     }
 }
 
@@ -292,5 +300,41 @@ impl TabObserver {
             );
         }
         state.tabs.sort_by(|a, b| a.setup.cmp(&b.setup));
+    }
+}
+
+#[cfg(test)]
+impl TabRegistry {
+    pub(crate) fn bind_commands(
+        setup: &'static SetupWindows,
+        find: fn(u64, &App) -> Option<TabHandle>,
+        stop_accounts: fn(&[AccountId], &mut App),
+        cx: &mut App,
+    ) {
+        cx.default_global::<Self>().access = Some(TabAccess {
+            setup,
+            find,
+            stop_accounts,
+            count: |_| 0,
+            presences: Box::new(|_, _| {}),
+            collect: |_, _, _| unreachable!(),
+            observe: |_, _| unreachable!(),
+        });
+    }
+}
+
+#[cfg(test)]
+impl TabHandle {
+    pub(crate) fn test(
+        controls: TabControls,
+        log: Entity<ScriptLog>,
+        dispatch: impl FnOnce(TabCommand, &mut App) -> bool + 'static,
+    ) -> Self {
+        Self {
+            controls,
+            log,
+            exit: PlayerExit::default(),
+            dispatch: Box::new(dispatch),
+        }
     }
 }

@@ -396,15 +396,15 @@ fn setup_stop_keeps_the_other_setups_launch_on_the_same_account(cx: &mut gpui::T
             start_one(first, cx);
             start_one(second, cx);
             assert_eq!(work(cx), ((0, 1), (0, 1)));
-            crate::tabs::setup::stop_saved_setup(second, cx);
+            crate::fleet::commands::stop_setup(second, cx);
             assert_eq!(work(cx), ((0, 1), (0, 0)));
             assert!(Client::holding(&id("main"), cx).is_some());
-            crate::tabs::setup::stop_saved_setup(first, cx);
+            crate::fleet::commands::stop_setup(first, cx);
             assert!(Client::holding(&id("main"), cx).is_none());
 
             start_one(first, cx);
             start_one(second, cx);
-            crate::tabs::setup::stop_saved_setup(first, cx);
+            crate::fleet::commands::stop_setup(first, cx);
             assert_eq!(work(cx), ((0, 0), (0, 1)));
         });
         cx.run_until_parked();
@@ -413,7 +413,7 @@ fn setup_stop_keeps_the_other_setups_launch_on_the_same_account(cx: &mut gpui::T
             let entries = tab.read(cx).script.entries();
             assert_eq!(entries.len(), 1);
             assert_eq!(Some(&entries[0].script), second.script.as_ref());
-            crate::tabs::setup::stop_saved_setup(second, cx);
+            crate::fleet::commands::stop_setup(second, cx);
             assert!(tab.read(cx).script.entries().is_empty());
         });
     });
@@ -510,7 +510,7 @@ fn stopping_a_setup_keeps_a_tab_login_bound_to_its_original_tab(cx: &mut gpui::T
         let game = cx.update(|_, cx| {
             let tab = open_main(cx);
             let game = Client::holding(&id("main"), cx).unwrap();
-            crate::tabs::setup::stop_saved_setup(setup, cx);
+            crate::fleet::commands::stop_setup(setup, cx);
             tab.update(cx, |tab, cx| tab.signed_in(SignInStatus::Offline, cx));
             assert!(Client::log_in(&tab, cx));
             tab.update(cx, |tab, cx| {
@@ -520,7 +520,7 @@ fn stopping_a_setup_keeps_a_tab_login_bound_to_its_original_tab(cx: &mut gpui::T
             });
             start_one(setup, cx);
             assert_eq!(super::setup_at_work(setup, cx), (0, 1));
-            crate::tabs::setup::stop_saved_setup(setup, cx);
+            crate::fleet::commands::stop_setup(setup, cx);
             assert!(game.read(cx).unwrap().waiting(&id("main")).is_some());
 
             let player = Identity {
@@ -570,11 +570,11 @@ fn setup_stop_releases_only_its_share_of_a_script_and_preserves_an_explicit_logi
                     })
                     .unwrap();
                 }
-                crate::tabs::setup::stop_saved_setup(first, cx);
+                crate::fleet::commands::stop_setup(first, cx);
                 assert_eq!(super::setup_at_work(first, cx), (0, 0));
                 assert_eq!(super::setup_at_work(&second, cx), (0, 1));
                 assert_eq!(Client::holding(&main, cx), Some(game));
-                crate::tabs::setup::stop_saved_setup(&second, cx);
+                crate::fleet::commands::stop_setup(&second, cx);
                 assert_eq!(Client::holding(&main, cx).is_some(), login);
             }
         });
@@ -612,7 +612,7 @@ fn setup_job_removing_a_member_releases_only_its_share_of_the_launch(
                     assert_eq!(Client::holding(&main, cx).is_some(), shared);
                     if shared {
                         assert_eq!(super::setup_at_work(&second, cx), (0, 1));
-                        crate::tabs::setup::stop_saved_setup(&second, cx);
+                        crate::fleet::commands::stop_setup(&second, cx);
                         assert!(Client::holding(&main, cx).is_none());
                     }
                     manager.update(cx, |manager, cx| {
@@ -669,7 +669,7 @@ fn setup_job_only_leaves_the_queue_once_its_removal_is_saved(cx: &mut gpui::Test
                 assert!(crate::schedules::planned(first.id(), cx).is_none());
                 assert!(AccountsStore::read(cx).setup(first.id()).is_none());
                 assert_eq!(super::setup_at_work(second, cx), (0, 1));
-                crate::tabs::setup::stop_saved_setup(second, cx);
+                crate::fleet::commands::stop_setup(second, cx);
                 assert!(Client::holding(&main, cx).is_none());
             });
         },

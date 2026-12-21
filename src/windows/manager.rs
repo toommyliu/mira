@@ -1,6 +1,9 @@
 mod schedule;
 mod view;
 
+#[cfg(test)]
+use crate::tabs::setup;
+
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
@@ -28,7 +31,10 @@ use crate::{
         account_settings::AccountSettingsStore,
         setups::{Assignment, Launch, Member, Setup, SetupId},
     },
-    fleet::view::{FleetView, FleetViewLease},
+    fleet::{
+        commands::{self, SavedSetup, SetupLaunchRequest},
+        view::{FleetView, FleetViewLease},
+    },
     ruffle::net,
     schedules,
     script_inputs::{self, Declared, Values},
@@ -42,9 +48,9 @@ use crate::{
         requests::CancelTarget,
         script_catalog::{self, ScriptCatalog},
         setup::{
-            self, ConflictingJobs, Conflicts, DispatchOutcome, MemberAction, ReplacedJobs,
-            SavedSetup, SetupCoordinator, SetupLaunchRequest, StartMode, StoppableMembers,
-            Unstarted, confirmed_all, reach_with_inputs, setup_run, stoppable, work_of,
+            ConflictingJobs, Conflicts, DispatchOutcome, MemberAction, ReplacedJobs,
+            SetupCoordinator, StartMode, StoppableMembers, Unstarted, confirmed_all,
+            reach_with_inputs, setup_run, stoppable, work_of,
         },
     },
 };
@@ -888,8 +894,8 @@ impl Manager {
 
     fn stop_now(&mut self, targets: Stop, cx: &mut Context<Self>) {
         match targets {
-            Stop::Accounts(accounts) => Client::stop_accounts(&accounts, cx),
-            Stop::Setup(setup, requests) => setup::stop_requests(setup, requests, cx),
+            Stop::Accounts(accounts) => commands::stop_accounts(&accounts, cx),
+            Stop::Setup(setup, requests) => commands::stop_setup_requests(setup, requests, cx),
         }
         self.settle(Topic::Actions);
         cx.notify();
@@ -1228,7 +1234,7 @@ impl Manager {
             };
             let has_chosen = with.is_some();
             let manager = this.clone();
-            let started = setup::start_as_saved(
+            let started = commands::start_setup(
                 request,
                 move |_| !has_chosen || manager.upgrade().is_some(),
                 cx,
@@ -1735,21 +1741,15 @@ impl Manager {
     }
 
     fn delete_setup(&mut self, id: SetupId, window: &mut Window, cx: &mut Context<Self>) {
-        match AccountsStore::remove_setup(id, cx) {
+        let manager = cx.weak_entity();
+        let saved = move |schedule, cx: &mut App| {
+            let _ = manager.update(cx, |manager, cx| {
+                manager.report_schedule_change(schedule);
+                cx.notify();
+            });
+        };
+        match commands::delete_setup(id, saved, cx) {
             Ok(()) => {
-                let manager = cx.weak_entity();
-                AccountsStore::after_save(cx, move |cx| {
-                    if let Some(run) = cx.global_mut::<SetupCoordinator>().forget(id) {
-                        for (account, entry) in run.into_queued() {
-                            Client::withdraw(&account, entry, false, cx);
-                        }
-                    }
-                    let schedule = schedules::forget(id, cx);
-                    let _ = manager.update(cx, |manager, cx| {
-                        manager.report_schedule_change(schedule);
-                        cx.notify();
-                    });
-                });
                 if self
                     .editing
                     .as_ref()

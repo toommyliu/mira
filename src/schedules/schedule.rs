@@ -177,8 +177,8 @@ pub(super) fn first_shared(
 }
 
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Due {
-    pub(super) setup: SetupId,
+pub(crate) struct Due {
+    pub(crate) setup: SetupId,
     pub(super) at: DateTime<Utc>,
 }
 

@@ -177,7 +177,8 @@ impl AppServices {
         let types = data.join("types");
         let prepared = self.packages.start(cx);
         link_scripts(scripts.clone(), types.clone(), files.join("packages"), cx);
-        self.schedules.start(cx);
+        self.schedules
+            .start(crate::fleet::commands::start_scheduled, cx);
         schedules::wake_on_system_changes(cx);
         self.remote.start(cx);
         self.updates.start(prepared, cx);
