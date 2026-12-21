@@ -286,6 +286,7 @@ pub(super) mod tests {
         pub(crate) nameless: bool,
         missing_login: bool,
         loading: bool,
+        deferred_connect: bool,
         drop_on_ready: bool,
         failing_connects: u32,
         redirect: Option<String>,
@@ -388,6 +389,10 @@ pub(super) mod tests {
                             return Ok(object(&[("status", "selected")]));
                         }
                         game.server = game.redirect.take().or_else(|| Some(server.clone()));
+                        if game.deferred_connect {
+                            game.deferred_connect = false;
+                            return Ok(object(&[("status", "selected")]));
+                        }
                         game.connected = true;
                         drop(game);
                         publish.publish(&connection("OnConnection"));
@@ -1898,11 +1903,120 @@ pub(super) mod tests {
                 ));
                 running.world.game.borrow_mut().loading = false;
                 after(2).await;
+                assert_eq!(running.logins.last().unwrap().server, "Twilly");
+                assert!(matches!(
+                    running.statuses.borrow().last(),
+                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Twilly"
+                ));
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn deferred_redirect_landing_after_reconfigure_is_rejected() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 0,
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().deferred_connect = true;
+                running.world.game.borrow_mut().redirect = Some("Yorumi".into());
+                running.world.lose_connection();
+                after(1).await;
+                running.settings.send_modify(|settings| {
+                    settings.delay_seconds = 30;
+                });
+                after(1).await;
+                running.world.connect();
+                after(1).await;
                 assert!(!running.world.game.borrow().connected);
                 assert_eq!(running.logins.last().unwrap().server, "Twilly");
-                assert!(!matches!(
+                after(31).await;
+                assert!(matches!(
                     running.statuses.borrow().last(),
-                    Some(sign_in::SignInStatus::Online { .. })
+                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Twilly"
+                ));
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disabling_relogin_during_redirected_reconnect_does_not_adopt_wrong_server() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 0,
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().loading = true;
+                running.world.game.borrow_mut().redirect = Some("Yorumi".into());
+                running.world.lose_connection();
+                after(2).await;
+                running.settings.send(Settings::default()).unwrap();
+                running.world.game.borrow_mut().loading = false;
+                after(2).await;
+                assert!(!running.world.game.borrow().connected);
+                assert_eq!(running.logins.last().unwrap().server, "Twilly");
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn script_logout_superseding_redirected_reconnect_reports_logged_out() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 0,
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().loading = true;
+                running.world.game.borrow_mut().redirect = Some("Yorumi".into());
+                running.world.lose_connection();
+                after(2).await;
+                let reply = running.logins.script(auth::ScriptRequest::Logout).await;
+                assert_eq!(reply, Some(Ok(())));
+                after(2).await;
+                assert!(!running.world.game.borrow().connected);
+                assert_eq!(
+                    running.statuses.borrow().last(),
+                    Some(&sign_in::SignInStatus::LoggedOut)
+                );
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn queued_redirect_and_script_login_in_same_turn_does_not_adopt_wrong_server() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 0,
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().deferred_connect = true;
+                running.world.game.borrow_mut().redirect = Some("Yorumi".into());
+                running.world.lose_connection();
+                after(1).await;
+                running.world.connect();
+                let (reply, result) = tokio::sync::oneshot::channel();
+                running
+                    .logins
+                    .request(auth::Request::Script(auth::ScriptRequest::Login(reply)));
+                let _ = result.await;
+                after(2).await;
+                assert_eq!(running.logins.last().unwrap().server, "Twilly");
+                assert!(matches!(
+                    running.statuses.borrow().last(),
+                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Twilly"
                 ));
             })
             .await;

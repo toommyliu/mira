@@ -328,7 +328,6 @@ pub(crate) enum ScriptRequest {
 }
 
 pub(crate) struct ScriptOutcome {
-    pub(crate) selected_server: bool,
     pub(crate) logged_out: bool,
 }
 
@@ -340,7 +339,12 @@ impl ScriptRequest {
         }
     }
 
-    pub(crate) async fn run(self, loader: &impl Loader, logins: &Logins) -> ScriptOutcome {
+    pub(crate) async fn run(
+        self,
+        loader: &impl Loader,
+        logins: &Logins,
+        selected: &Cell<bool>,
+    ) -> ScriptOutcome {
         async fn respond<T>(mut reply: oneshot::Sender<T>, work: impl Future<Output = T>) {
             tokio::select! {
                 biased;
@@ -348,7 +352,6 @@ impl ScriptRequest {
                 result = work => { let _ = reply.send(result); }
             }
         }
-        let selected = Cell::new(false);
         let mut logged_out = false;
         match self {
             Self::Login(reply) => respond(reply, logins.restore(loader)).await,
@@ -361,7 +364,7 @@ impl ScriptRequest {
                 .await;
             }
             Self::Connect { server, reply } => {
-                respond(reply, connect_tracked(loader, &server, Some(&selected))).await;
+                respond(reply, connect_tracked(loader, &server, Some(selected))).await;
             }
             Self::SwitchServer {
                 server,
@@ -370,15 +373,12 @@ impl ScriptRequest {
             } => {
                 respond(
                     reply,
-                    logins.switch_server(loader, &server, &mut stop, &selected),
+                    logins.switch_server(loader, &server, &mut stop, selected),
                 )
                 .await;
             }
         }
-        ScriptOutcome {
-            selected_server: selected.get(),
-            logged_out,
-        }
+        ScriptOutcome { logged_out }
     }
 }
 
@@ -429,8 +429,10 @@ impl Logins {
         tokio::select! {
             result = task => result,
             () = async {
+                let selected = Cell::new(false);
                 while let Request::Script(request) = self.next().await {
-                    request.run(loader, self).await;
+                    selected.set(false);
+                    request.run(loader, self, &selected).await;
                 }
             } => unreachable!(),
         }
