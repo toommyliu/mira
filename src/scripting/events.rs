@@ -16,6 +16,7 @@ use crate::{
         State,
         counter_attack::{CounterAttackChange, CounterAttacks, Observer},
         events::{GameEvent, GameEventKind, LoaderIdentity, TargetType},
+        same_name,
     },
 };
 
@@ -60,6 +61,7 @@ impl Field {
         use GameEvent::*;
 
         let text = |s: &str| matches!(self, Self::Text(wanted) if wanted == s);
+        let identifier = |s: &str| matches!(self, Self::Text(wanted) if same_name(wanted, s));
         let flag = |b: bool| matches!(self, Self::Flag(wanted) if *wanted == b);
         let number = |n: f64| matches!(self, Self::Number { number } if *number == n);
         let null = matches!(self, Self::Null);
@@ -71,7 +73,7 @@ impl Field {
                 | PlayerJoined { username, .. }
                 | PlayerLeft { username, .. }
                 | PlayerState { username, .. },
-            ) => text(username),
+            ) => identifier(username),
             (
                 "self",
                 Afk { is_self, .. }
@@ -89,9 +91,9 @@ impl Field {
             }),
             ("afk", Afk { afk, .. }) => flag(*afk),
             ("zone", Zone { zone }) => text(zone),
-            ("map", MapJoined { map }) => text(map),
-            ("cell", CellChanged { cell, .. }) => text(cell),
-            ("pad", CellChanged { pad, .. }) => text(pad),
+            ("map", MapJoined { map }) => identifier(map),
+            ("cell", CellChanged { cell, .. }) => identifier(cell),
+            ("pad", CellChanged { pad, .. }) => identifier(pad),
             (
                 "name",
                 ItemDrop { name, .. }
@@ -99,7 +101,7 @@ impl Field {
                 | QuestCompleted { name, .. }
                 | AuraAdded { name, .. }
                 | AuraRemoved { name, .. },
-            ) => text(name),
+            ) => identifier(name),
             ("itemId", ItemDrop { item_id, .. } | ItemAdded { item_id, .. }) => {
                 number((*item_id).into())
             }
@@ -431,11 +433,28 @@ mod tests {
             if key == "type" {
                 continue;
             }
+            if let Some(text) = value.as_str() {
+                let identifier =
+                    matches!(key.as_str(), "username" | "name" | "map" | "cell" | "pad");
+                for variant in [
+                    text.to_lowercase(),
+                    text.to_uppercase(),
+                    format!(" {text} "),
+                ] {
+                    let expected = identifier || variant == text;
+                    let field = Field::Text(variant);
+                    assert_eq!(
+                        field.matches(key, row),
+                        expected,
+                        "{kind:?}.{key} {field:?} against {value}"
+                    );
+                }
+            }
             for candidate in [
                 value.clone(),
                 Value::Null,
                 json!(-1),
-                json!("other"),
+                json!("Elan"),
                 json!(true),
                 json!(false),
             ] {
@@ -483,7 +502,7 @@ mod tests {
                 },
                 GameEventKind::ItemDrop => ItemDrop {
                     item_id: 70,
-                    name: "Gem".into(),
+                    name: "Zhenzhu Shé".into(),
                     quantity: 3,
                 },
                 GameEventKind::Afk => Afk {
@@ -525,7 +544,7 @@ mod tests {
                     mon_map_id: MonMapId(2),
                 },
                 GameEventKind::AuraAdded => AuraAdded {
-                    name: "Focus".into(),
+                    name: "Élan".into(),
                     target_type: TargetType::Monster,
                     target_id: 4,
                     is_self: false,
