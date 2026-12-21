@@ -18,12 +18,14 @@ type Connection = {
 function fakeServer() {
   const connections: Connection[] = [];
   const follows: unknown[] = [];
+  const followSignals: (AbortSignal | null | undefined)[] = [];
   let status = 200;
   let answer = (): Promise<Response> => Promise.resolve(new Response(null, { status: 204 }));
   const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = String(input);
     if (url === "/api/v1/events/follow") {
       follows.push(JSON.parse(String(init?.body)));
+      followSignals.push(init?.signal);
       return answer();
     }
     if (status !== 200) return new Response(null, { status });
@@ -46,6 +48,7 @@ function fakeServer() {
     fetch,
     connections,
     follows,
+    followSignals,
     refuse: (code: number) => {
       status = code;
     },
@@ -185,11 +188,15 @@ test("a late answer for a replaced stream does not hold up following on the new 
   server.answerFollows(() => Promise.resolve(new Response(null, { status: 204 })));
   await server.connections[1]?.send("hello", hello("second"));
   await settle();
-  assert.deepEqual(server.follows, [{ streamId: "first", tabId: 3 }]);
+  assert.deepEqual(server.follows, [
+    { streamId: "first", tabId: 3 },
+    { streamId: "second", tabId: 3 },
+  ]);
+  assert.equal(server.followSignals[0]?.aborted, true);
 
   answerLate(new Response(null, { status: 404 }));
   await settle();
-  assert.deepEqual(server.follows.at(-1), { streamId: "second", tabId: 3 });
+  assert.equal(server.follows.length, 2);
   assert.equal(server.connections[1]?.aborted(), false);
   assert.deepEqual(links, ["connecting", "live", "retrying", "live"]);
   stream.close();
@@ -213,6 +220,26 @@ test("tries a follow again after Mira is briefly busy", async () => {
   mock.timers.tick(60_000);
   await settle();
   assert.deepEqual(server.follows.slice(2), [{ streamId: "first", tabId: 5 }]);
+  stream.close();
+});
+
+test("follows a tab again after an answer was lost while switching away from it", async () => {
+  const { stream } = open(fakePage().page);
+  await server.connections[0]?.send("hello", hello("first"));
+  await settle();
+  stream.follow(tab(3));
+  await settle();
+  server.answerFollows(() => Promise.resolve(new Response(null, { status: 503 })));
+  stream.follow(tab(5));
+  await settle();
+  server.answerFollows(() => Promise.resolve(new Response(null, { status: 204 })));
+  stream.follow(tab(3));
+  await settle();
+  assert.deepEqual(server.follows, [
+    { streamId: "first", tabId: 3 },
+    { streamId: "first", tabId: 5 },
+    { streamId: "first", tabId: 3 },
+  ]);
   stream.close();
 });
 

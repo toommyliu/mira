@@ -6,7 +6,7 @@ import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 
 import type { Day, Fleet, Instance, Setup, SetupId, Status } from "./api.ts";
 import { QuickFix } from "./blocker.tsx";
-import type { Captured, Order, StartMode } from "./commands.ts";
+import type { Order, StartMode } from "./commands.ts";
 import {
   DAYS,
   type Tone,
@@ -33,7 +33,17 @@ import {
 } from "./fleet.ts";
 import { hashOf } from "./route.ts";
 import type { RunRequest } from "./run.tsx";
-import { Act, Confirm, Icon, StatusWord, Toned, actAll, problem, useRemote } from "./ui.tsx";
+import {
+  Act,
+  Confirm,
+  type Confirmation,
+  ConfirmOrders,
+  Icon,
+  StatusWord,
+  Toned,
+  problem,
+  useRemote,
+} from "./ui.tsx";
 
 const BUCKETS: readonly { statuses: readonly Status[]; tone: Tone; text: (n: number) => string }[] =
   [
@@ -208,9 +218,7 @@ function FleetActions(props: {
   onNewSetup: () => void;
 }) {
   const remote = useRemote();
-  const [stopping, setStopping] = createSignal<
-    (Captured & { readonly names: readonly string[] }) | null
-  >(null);
+  const [stopping, setStopping] = createSignal<Confirmation | null>(null);
   const closed = () => props.list.filter((member) => can(member.row, "launch"));
   const running = () => props.list.filter((member) => can(member.row, "stop"));
   const launch = () =>
@@ -220,13 +228,15 @@ function FleetActions(props: {
   const confirmStop = () => {
     const fleet = remote.fleet();
     const targets = ordersFor(running(), fleet, "stop");
+    const one = targets.length === 1;
     setStopping({
       instance: fleet.instance,
       orders: targets.map(({ order }) => order),
-      names: targets.map(({ name }) => name),
+      title: `Stop ${count(targets.length, "script", "scripts")}?`,
+      body: `${names(targets.map(({ name }) => name))} ${one ? "stays" : "stay"} logged in.`,
+      confirm: one ? "Stop script" : "Stop scripts",
     });
   };
-  const one = () => stopping()?.names.length === 1;
   return (
     <div class="actions">
       <Act variant="ghost" class="new-setup" offline onPress={props.onNewSetup}>
@@ -242,19 +252,7 @@ function FleetActions(props: {
       <Act variant="primary" onPress={props.onRun}>
         Run…
       </Act>
-      <Confirm
-        open={stopping() !== null}
-        onOpenChange={(open) => {
-          if (!open) setStopping(null);
-        }}
-        title={`Stop ${count(stopping()?.names.length ?? 0, "script", "scripts")}?`}
-        body={`${names(stopping()?.names ?? [])} ${one() ? "stays" : "stay"} logged in.`}
-        confirm={one() ? "Stop script" : "Stop scripts"}
-        onConfirm={async () => {
-          const captured = stopping();
-          if (captured !== null) await actAll(remote, captured);
-        }}
-      />
+      <ConfirmOrders confirmation={stopping()} onClose={() => setStopping(null)} />
     </div>
   );
 }
@@ -274,7 +272,7 @@ type StartOrder = Extract<Order, { type: "start_setup" }>;
 
 function SetupActions(props: { setup: Setup; onEdit: () => void }) {
   const remote = useRemote();
-  const [stopping, setStopping] = createSignal<Captured | null>(null);
+  const [stopping, setStopping] = createSignal<Confirmation | null>(null);
   const [conflict, setConflict] = createSignal<{
     names: readonly string[];
     order: StartOrder;
@@ -293,9 +291,10 @@ function SetupActions(props: { setup: Setup; onEdit: () => void }) {
       mode,
     };
     const sent = await remote.send(order, instance);
-    if (!shown || props.setup.id !== order.setupId) return;
     if (sent.kind === "refused" && sent.names.length > 0) {
-      setConflict({ names: sent.names, order, instance });
+      if (shown && props.setup.id === order.setupId) {
+        setConflict({ names: sent.names, order, instance });
+      }
       return;
     }
     remote.report(sent);
@@ -312,6 +311,9 @@ function SetupActions(props: { setup: Setup; onEdit: () => void }) {
     setStopping({
       instance: remote.fleet().instance,
       orders: [{ type: "stop_setup", setupId: id, name, revision }],
+      title: `Stop ${name}?`,
+      body: "Running and queued scripts for this setup stop. The accounts stay logged in.",
+      confirm: "Stop setup",
     });
   };
   const label = () => startLabel(props.setup);
@@ -339,19 +341,7 @@ function SetupActions(props: { setup: Setup; onEdit: () => void }) {
       >
         {label()?.text ?? "Start"}
       </Act>
-      <Confirm
-        open={stopping() !== null}
-        onOpenChange={(open) => {
-          if (!open) setStopping(null);
-        }}
-        title={`Stop ${props.setup.name}?`}
-        body="Running and queued scripts for this setup stop. The accounts stay logged in."
-        confirm="Stop setup"
-        onConfirm={async () => {
-          const captured = stopping();
-          if (captured !== null) await actAll(remote, captured);
-        }}
-      />
+      <ConfirmOrders confirmation={stopping()} onClose={() => setStopping(null)} />
       <Confirm
         open={conflict() !== null}
         onOpenChange={(open) => {

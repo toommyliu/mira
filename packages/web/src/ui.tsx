@@ -126,8 +126,11 @@ export interface Remote {
 export const RemoteContext = createContext<Remote>();
 export const useRemote = () => useContext(RemoteContext);
 
-export const actAll = (remote: Remote, captured: Captured) =>
-  Promise.all(captured.orders.map((order) => remote.act(order, captured.instance)));
+export type Confirmation = Captured & {
+  readonly title: string;
+  readonly body: string | null;
+  readonly confirm: string;
+};
 
 export const flag = (on: boolean) => (on ? "true" : "false");
 
@@ -159,7 +162,7 @@ export function Act(props: {
             onClick={(event: MouseEvent) => {
               const dismiss: unknown = trigger.onClick;
               if (typeof dismiss === "function") dismiss(event);
-              if (reason() === null) void props.onPress();
+              return reason() === null ? props.onPress() : undefined;
             }}
           />
         )}
@@ -228,6 +231,26 @@ export function Confirm(props: {
         </div>
       </AlertDialogContent>
     </AlertDialog>
+  );
+}
+
+export function ConfirmOrders(props: { confirmation: Confirmation | null; onClose: () => void }) {
+  const remote = useRemote();
+  return (
+    <Confirm
+      open={props.confirmation !== null}
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+      title={props.confirmation?.title ?? ""}
+      body={props.confirmation?.body ?? null}
+      confirm={props.confirmation?.confirm ?? ""}
+      onConfirm={async () => {
+        const current = props.confirmation;
+        if (current === null) return;
+        await Promise.all(current.orders.map((order) => remote.act(order, current.instance)));
+      }}
+    />
   );
 }
 

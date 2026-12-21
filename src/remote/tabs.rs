@@ -83,12 +83,10 @@ pub(super) fn handle(request: Request, cx: &mut App) {
             })
             .is_some()
             {
-                if cx.has_global::<ScriptCatalog>()
+                let scan = (cx.has_global::<ScriptCatalog>()
                     && cx.has_global::<crate::packages::PackageManager>()
-                    && cx.has_global::<crate::settings::PreferencesStore>()
-                {
-                    drop(ScriptCatalog::ensure_fresh(cx));
-                }
+                    && cx.has_global::<crate::settings::PreferencesStore>())
+                .then(|| ScriptCatalog::ensure_fresh(cx));
                 cx.spawn(async move |cx| {
                     let _ = AccountsStore::sync(cx).await;
                     if !cx.update(|cx| AccountsStore::read(cx).setup_ids_saved()) {
@@ -96,6 +94,10 @@ pub(super) fn handle(request: Request, cx: &mut App) {
                     }
                     cx.update(flush);
                     let _ = reply.send(());
+                    if let Some(scan) = scan {
+                        scan.await;
+                        cx.update(|cx| mark(FLUSH, cx));
+                    }
                 })
                 .detach();
             }
@@ -740,7 +742,9 @@ mod tests {
     }
 
     #[gpui::test]
-    fn script_ids_reach_viewers_once_the_library_scan_finishes(cx: &mut gpui::TestAppContext) {
+    fn a_viewer_hears_back_before_a_rescan_and_gets_script_ids_after_it(
+        cx: &mut gpui::TestAppContext,
+    ) {
         let folder = crate::test_support::scratch("remote-attach-scan");
         let scripts = folder.join("scripts");
         std::fs::create_dir_all(&scripts).unwrap();
@@ -764,15 +768,34 @@ mod tests {
                 folder.join("skua"),
                 cx,
             );
-            crate::remote::watch(&folder, cx);
+            super::super::fake(&folder, &[], Some(super::super::Reach::Checking), None, cx);
+            drop(ScriptCatalog::ensure_fresh(cx));
         });
         cx.run_until_parked();
+        cx.update(|cx| ScriptCatalog::invalidate(cx));
+
+        let (reply, mut replied) = oneshot::channel();
+        cx.update(|cx| handle(Request::Attach(reply), cx));
+        let mut ticks = 0;
+        while replied.try_recv().is_err() {
+            ticks += 1;
+            assert!(
+                ticks < 1_000 && cx.executor().tick(),
+                "the viewer never heard back"
+            );
+            cx.update(|cx| ScriptCatalog::invalidate(cx));
+        }
+        let script = |cx: &mut gpui::TestAppContext| {
+            cx.read(crate::remote::published)["setups"][0]["script"]["scriptId"].clone()
+        };
+        assert_eq!(script(cx), Value::Null);
+
+        cx.run_until_parked();
         cx.executor().advance_clock(FLUSH);
-        let snapshot = cx.read(crate::remote::published);
-        let id = snapshot["setups"][0]["script"]["scriptId"]
-            .as_str()
-            .unwrap();
-        let known = cx.read(|cx| ScriptCatalog::resolve_id(id, cx).map(|(path, _)| path));
+        cx.run_until_parked();
+        let id = script(cx);
+        let known =
+            cx.read(|cx| ScriptCatalog::resolve_id(id.as_str().unwrap(), cx).map(|(path, _)| path));
         assert_eq!(known, Some(hunt));
         std::fs::remove_dir_all(folder).unwrap();
     }

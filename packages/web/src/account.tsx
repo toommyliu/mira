@@ -3,7 +3,6 @@ import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from "@ui-sdk/soli
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 
 import type { LogLine, QueuedJob } from "./api.ts";
-import type { Captured } from "./commands.ts";
 import { BlockerCard, REPAIR_LABEL, ServerPicker } from "./blocker.tsx";
 import { character, clock, count, place, scriptTime } from "./facts.ts";
 import {
@@ -20,7 +19,15 @@ import {
 } from "./fleet.ts";
 import { type Log, type LogItem, createLogScroll } from "./log.ts";
 import type { RunRequest } from "./run.tsx";
-import { Act, Confirm, Icon, StatusWord, Toned, actAll, useRemote } from "./ui.tsx";
+import {
+  Act,
+  type Confirmation,
+  ConfirmOrders,
+  Icon,
+  StatusWord,
+  Toned,
+  useRemote,
+} from "./ui.tsx";
 
 export function AccountView(props: {
   memberKey: MemberKey;
@@ -94,11 +101,9 @@ function Header(props: { member: Member }) {
   );
 }
 
-type Confirming = { kind: "stop" | "close"; captured: Captured } | null;
-
 function Actions(props: { member: Member; onRun: () => void }) {
   const remote = useRemote();
-  const [confirming, setConfirming] = createSignal<Confirming>(null);
+  const [confirming, setConfirming] = createSignal<Confirmation | null>(null);
   const [picking, setPicking] = createSignal(false);
   const row = () => props.member.row;
   const fix = createMemo(() => fixOf(row()));
@@ -116,15 +121,24 @@ function Actions(props: { member: Member; onRun: () => void }) {
   const confirm = (kind: "stop" | "close") => {
     const fleet = remote.fleet();
     const order = simpleOrder(props.member, fleet, kind);
-    if (order !== null)
-      setConfirming({ kind, captured: { instance: fleet.instance, orders: [order] } });
-  };
-  const confirmed = async () => {
-    const current = confirming();
-    if (current !== null) await actAll(remote, current.captured);
-  };
-  const dismiss = (open: boolean) => {
-    if (!open) setConfirming(null);
+    if (order === null) return;
+    const { name } = props.member;
+    const script = row().script;
+    setConfirming({
+      instance: fleet.instance,
+      orders: [order],
+      ...(kind === "stop"
+        ? {
+            title: `Stop ${script?.name ?? "the script"}?`,
+            body: `${name} stays logged in.`,
+            confirm: "Stop script",
+          }
+        : {
+            title: `Close ${name}?`,
+            body: script === null ? "The game closes." : "The game closes and its script stops.",
+            confirm: "Close tab",
+          }),
+    });
   };
   return (
     <div class="actions account-actions">
@@ -161,22 +175,7 @@ function Actions(props: { member: Member; onRun: () => void }) {
           Close
         </Act>
       </Show>
-      <Confirm
-        open={confirming()?.kind === "stop"}
-        onOpenChange={dismiss}
-        title={`Stop ${row().script?.name ?? "the script"}?`}
-        body={`${props.member.name} stays logged in.`}
-        confirm="Stop script"
-        onConfirm={confirmed}
-      />
-      <Confirm
-        open={confirming()?.kind === "close"}
-        onOpenChange={dismiss}
-        title={`Close ${props.member.name}?`}
-        body={row().script === null ? "The game closes." : "The game closes and its script stops."}
-        confirm="Close tab"
-        onConfirm={confirmed}
-      />
+      <ConfirmOrders confirmation={confirming()} onClose={() => setConfirming(null)} />
       <Dialog open={picking()} onOpenChange={setPicking} presentation="auto">
         <DialogBackdrop class="backdrop" />
         <DialogContent class="dialog narrow">
@@ -194,10 +193,7 @@ function Actions(props: { member: Member; onRun: () => void }) {
 
 function Queue(props: { member: Member }) {
   const remote = useRemote();
-  const [confirming, setConfirming] = createSignal<{
-    kind: "skip" | "clear";
-    captured: Captured;
-  } | null>(null);
+  const [confirming, setConfirming] = createSignal<Confirmation | null>(null);
   const row = () => props.member.row;
   const waiting = () => row().queue.waiting;
   const tab = () => tabTarget(row());
@@ -205,21 +201,32 @@ function Queue(props: { member: Member }) {
     const target = tab();
     return target === null ? undefined : remote.act({ type, ...target });
   };
-  const confirm = (kind: "skip" | "clear") => {
+  const confirmSkip = () => {
     const target = tab();
     if (target === null) return;
-    const type = kind === "skip" ? "skip_current" : "clear_queue";
+    const name = row().script?.name ?? null;
+    const next = waiting()[0]?.name ?? "the next script";
+    const stops = name ?? "The current script";
     setConfirming({
-      kind,
-      captured: { instance: remote.fleet().instance, orders: [{ type, ...target }] },
+      instance: remote.fleet().instance,
+      orders: [{ type: "skip_current", ...target }],
+      title: `Skip ${name ?? "the current script"}?`,
+      body: row().queue.paused
+        ? `${stops} stops. The queue stays paused.`
+        : `${stops} stops and ${next} starts.`,
+      confirm: "Skip script",
     });
   };
-  const confirmed = async () => {
-    const current = confirming();
-    if (current !== null) await actAll(remote, current.captured);
-  };
-  const dismiss = (open: boolean) => {
-    if (!open) setConfirming(null);
+  const confirmClear = () => {
+    const target = tab();
+    if (target === null) return;
+    setConfirming({
+      instance: remote.fleet().instance,
+      orders: [{ type: "clear_queue", ...target }],
+      title: "Clear the queue?",
+      body: `${count(waiting().length, "script leaves", "scripts leave")} the queue.`,
+      confirm: "Clear queue",
+    });
   };
   const move = (job: QueuedJob, by: -1 | 1) => {
     const target = tab();
@@ -229,7 +236,6 @@ function Queue(props: { member: Member }) {
       ? undefined
       : remote.act({ type: "move_queued", jobId: job.id, toIndex: to.index, ...target });
   };
-  const current = () => row().script?.name ?? "The current script";
   const remove = (job: QueuedJob) => {
     const target = tab();
     return target === null
@@ -261,13 +267,13 @@ function Queue(props: { member: Member }) {
               variant="ghost"
               class="icon"
               label="Stop the current script and start the next"
-              onPress={() => confirm("skip")}
+              onPress={confirmSkip}
             >
               <Icon name="skip" />
             </Act>
           </Show>
           <Show when={can(row(), "clear_queue")}>
-            <Act variant="ghost" onPress={() => confirm("clear")}>
+            <Act variant="ghost" onPress={confirmClear}>
               Clear
             </Act>
           </Show>
@@ -328,26 +334,7 @@ function Queue(props: { member: Member }) {
             )}
           </For>
         </ol>
-        <Confirm
-          open={confirming()?.kind === "clear"}
-          onOpenChange={dismiss}
-          title="Clear the queue?"
-          body={`${count(waiting().length, "script leaves", "scripts leave")} the queue.`}
-          confirm="Clear queue"
-          onConfirm={confirmed}
-        />
-        <Confirm
-          open={confirming()?.kind === "skip"}
-          onOpenChange={dismiss}
-          title={`Skip ${row().script?.name ?? "the current script"}?`}
-          body={
-            row().queue.paused
-              ? `${current()} stops. The queue stays paused.`
-              : `${current()} stops and ${waiting()[0]?.name ?? "the next script"} starts.`
-          }
-          confirm="Skip script"
-          onConfirm={confirmed}
-        />
+        <ConfirmOrders confirmation={confirming()} onClose={() => setConfirming(null)} />
       </section>
     </Show>
   );

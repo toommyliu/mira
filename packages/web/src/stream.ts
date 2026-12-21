@@ -57,8 +57,8 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
   let refollows = 0;
   let pause: Timer | undefined;
   let wanted: TabId | null = null;
-  let following: { streamId: StreamId; tab: TabId | null } | null = null;
-  let syncing = false;
+  let followed: TabId | null | undefined;
+  let syncing: StreamId | null = null;
   let closed = false;
 
   const set = (next: Link) => {
@@ -76,7 +76,6 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
     retry = undefined;
     clearTimeout(refollow);
     refollow = undefined;
-    following = null;
     if (next !== null && !settled()) set(next);
   }
 
@@ -91,7 +90,6 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
       if (attempt !== controller) return;
       attempt = null;
       controller.abort();
-      following = null;
       if (end === "signedOut" || end === "outdated") return set({ kind: end });
       if (page.hidden()) return set({ kind: "paused" });
       set({ kind: "retrying" });
@@ -150,7 +148,7 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
         if (hello._tag === "Failure" || hello.value.api !== API) return "outdated";
         failures = 0;
         refollows = 0;
-        following = { streamId: hello.value.streamId, tab: null };
+        followed = null;
         set({ kind: "live", streamId: hello.value.streamId });
         void sync();
         return null;
@@ -173,29 +171,25 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
   }
 
   async function sync() {
-    if (syncing) return;
-    syncing = true;
+    const streamId = liveStream();
+    if (streamId === null || syncing === streamId) return;
+    syncing = streamId;
+    const signal = attempt?.signal;
     try {
       for (;;) {
-        const streamId = liveStream();
         const tab = wanted;
-        if (
-          settled() ||
-          streamId === null ||
-          following?.streamId !== streamId ||
-          following.tab === tab
-        )
-          return;
-        const sent = await post(token, "/api/v1/events/follow", { streamId, tabId: tab });
-        if (settled() || liveStream() !== streamId) continue;
+        if (settled() || liveStream() !== streamId || followed === tab) return;
+        const sent = await post(token, "/api/v1/events/follow", { streamId, tabId: tab }, signal);
+        if (settled() || liveStream() !== streamId) return;
         if (sent.kind === "signedOut") return stop({ kind: "signedOut" });
         if (sent.kind === "ok") {
           refollows = 0;
-          following = { streamId, tab };
+          followed = tab;
         } else if (sent.kind === "refused" && sent.status === 404) {
           return attempt?.abort();
         } else {
           if (transient(sent)) {
+            followed = undefined;
             clearTimeout(refollow);
             refollow = setTimeout(
               () => void sync(),
@@ -207,7 +201,7 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
         }
       }
     } finally {
-      syncing = false;
+      if (syncing === streamId) syncing = null;
     }
   }
 

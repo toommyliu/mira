@@ -7,98 +7,24 @@ import {
   DialogContent,
   DialogTitle,
 } from "@ui-sdk/solid/dialog";
-import { For, Show, createMemo, createSignal, untrack } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
 
-import {
-  type AccountId,
-  type Assignment,
-  type Entry,
-  type Fleet,
-  type PresetId,
-  type ScriptId,
-  type SetupId,
-  library,
-} from "./api.ts";
-import type { SetupDraft } from "./commands.ts";
+import { type AccountId, type Entry, type ScriptId, type SetupId, library } from "./api.ts";
 import { setupOf } from "./fleet.ts";
 import { folders } from "./library.ts";
+import {
+  type Draft,
+  type Pick,
+  type Row,
+  draftOf,
+  hasMissing,
+  hydrated,
+  moved,
+  reasonOf,
+  toggled,
+  wire,
+} from "./setup-draft.ts";
 import { Act, Icon, LoadProblem, createLoad, problem, useRemote } from "./ui.tsx";
-
-type Pick =
-  | { kind: "none" }
-  | { kind: "script"; scriptId: ScriptId; presetId: PresetId | null; name: string }
-  | { kind: "missing"; name: string };
-
-type Row = { accountId: AccountId; name: string; on: boolean; script: Pick };
-
-type Draft = {
-  name: string;
-  script: Pick;
-  rows: readonly Row[];
-  launch: { grid: boolean; newWindow: boolean };
-};
-
-function pickOf(assignment: Assignment | null): Pick {
-  if (assignment === null) return { kind: "none" };
-  return assignment.scriptId === null
-    ? { kind: "missing", name: assignment.name }
-    : {
-        kind: "script",
-        scriptId: assignment.scriptId,
-        presetId: assignment.presetId,
-        name: assignment.name,
-      };
-}
-
-function draftOf(fleet: Fleet, id: SetupId | null): Draft {
-  const setup = id === null ? null : setupOf(fleet, id);
-  const named = new Map(fleet.accounts.map((account) => [account.id, account.name]));
-  const included = (setup?.members ?? []).flatMap((member) => {
-    const name = named.get(member.accountId);
-    return name === undefined
-      ? []
-      : [{ accountId: member.accountId, name, on: true, script: pickOf(member.assignment) }];
-  });
-  const rest = fleet.accounts
-    .filter((account) => !included.some((row) => row.accountId === account.id))
-    .map((account) => ({
-      accountId: account.id,
-      name: account.name,
-      on: false,
-      script: pickOf(null),
-    }));
-  return {
-    name: setup?.name ?? "",
-    script: pickOf(setup?.script ?? null),
-    rows: [...included, ...rest],
-    launch: setup?.launch ?? { grid: false, newWindow: false },
-  };
-}
-
-function reasonOf(draft: Draft): string | null {
-  if (draft.name.trim() === "") return "Name the setup";
-  const on = draft.rows.filter((row) => row.on);
-  if (on.length === 0) return "Add at least one account";
-  if (draft.script.kind === "missing") return "Choose a default script";
-  const missing = on.find((row) => row.script.kind === "missing");
-  return missing === undefined ? null : `Choose a script for ${missing.name}`;
-}
-
-function assignment(pick: Pick): SetupDraft["members"][number]["assignment"] {
-  return pick.kind === "script" ? { scriptId: pick.scriptId, presetId: pick.presetId } : null;
-}
-
-function wire(draft: Draft): SetupDraft {
-  return {
-    name: draft.name.trim(),
-    scriptId: draft.script.kind === "script" ? draft.script.scriptId : null,
-    presetId: draft.script.kind === "script" ? draft.script.presetId : null,
-    members: draft.rows
-      .filter((row) => row.on)
-      .map((row) => ({ accountId: row.accountId, assignment: assignment(row.script) })),
-    launch: draft.launch,
-  };
-}
 
 const presetOf = (pick: Pick) => (pick.kind === "script" ? pick.presetId : null);
 
@@ -129,6 +55,18 @@ export function SetupDialog(props: {
     };
   });
   const [draft, setDraft] = createSignal<Draft>(opened.draft);
+  createEffect(remote.fleet, (fleet) => {
+    const id = props.id;
+    if (
+      id === null ||
+      fleet.instance !== opened.instance ||
+      fleet.accountsRevision !== opened.accountsRevision ||
+      !hasMissing(untrack(draft))
+    )
+      return;
+    const fresh = draftOf(fleet, id);
+    setDraft((current) => hydrated(current, fresh));
+  });
   const [error, setError] = createSignal<string | null>(null);
   const [deleting, setDeleting] = createSignal(false);
   const existing = createMemo(() => (props.id === null ? null : setupOf(remote.fleet(), props.id)));
@@ -154,28 +92,9 @@ export function SetupDialog(props: {
       rows: current.rows.map((row) => (row.accountId === accountId ? change(row) : row)),
     }));
   const toggle = (accountId: AccountId, on: boolean) =>
-    update((current) => {
-      const row = current.rows.find((each) => each.accountId === accountId);
-      if (row === undefined || row.on === on) return current;
-      const others = current.rows.filter((each) => each.accountId !== accountId);
-      const split = others.filter((each) => each.on).length;
-      return {
-        ...current,
-        rows: [...others.slice(0, split), { ...row, on }, ...others.slice(split)],
-      };
-    });
+    update((current) => toggled(current, accountId, on));
   const move = (accountId: AccountId, by: -1 | 1) =>
-    update((current) => {
-      const rows = [...current.rows];
-      const at = rows.findIndex((row) => row.accountId === accountId);
-      const to = at + by;
-      const here = rows[at];
-      const there = rows[to];
-      if (here === undefined || there === undefined || !there.on) return current;
-      rows[at] = there;
-      rows[to] = here;
-      return { ...current, rows };
-    });
+    update((current) => moved(current, accountId, by));
 
   const save = async () => {
     const { accountsRevision, instance } = opened;

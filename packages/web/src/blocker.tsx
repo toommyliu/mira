@@ -1,4 +1,13 @@
-import { For, Match, Show, Switch, createEffect, createMemo, createSignal } from "solid-js";
+import {
+  For,
+  Match,
+  Show,
+  Switch,
+  createEffect,
+  createMemo,
+  createSignal,
+  onCleanup,
+} from "solid-js";
 
 import {
   type DialogId,
@@ -357,6 +366,7 @@ function MissingInputs(props: { member: Member; scriptId: ScriptId }) {
 
 const SERVER_POLL_MS = 1_500;
 const SERVER_POLLS = 8;
+const SERVER_RECHECK_MS = 5_000;
 
 export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
   const remote = useRemote();
@@ -378,11 +388,25 @@ export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
     const state = load.state();
     return state?.kind === "ok" ? state.value : null;
   };
-  const checking = () => list()?.status === "running" && polls() < SERVER_POLLS;
-  const stalled = () => list()?.status === "running" && polls() >= SERVER_POLLS;
+  const [rechecking, setRechecking] = createSignal(false);
+  let recheck: ReturnType<typeof setTimeout> | undefined;
+  onCleanup(() => clearTimeout(recheck));
+  const checking = () => rechecking() || (list()?.status === "running" && polls() < SERVER_POLLS);
+  const stalled = () => !rechecking() && list()?.status === "running" && polls() >= SERVER_POLLS;
+  const failed = () => !rechecking() && list()?.status === "failed";
   const checkAgain = () => {
+    const current = list();
+    const wait =
+      current === null || current.ready || current.ageMs === null
+        ? 0
+        : Math.max(0, SERVER_RECHECK_MS - current.ageMs);
     setPolls(0);
-    load.retry();
+    setRechecking(true);
+    clearTimeout(recheck);
+    recheck = setTimeout(() => {
+      setRechecking(false);
+      load.retry();
+    }, wait);
   };
   const choose = async (server: string) => {
     const tab = tabTarget(props.member.row);
@@ -404,7 +428,7 @@ export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
                 Checking servers…
               </p>
             </Show>
-            <Show when={current().status === "failed" || stalled()}>
+            <Show when={failed() || stalled()}>
               <div class="blocker-actions">
                 <p class="note" data-tone={stalled() ? undefined : "danger"}>
                   {stalled()

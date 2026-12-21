@@ -525,11 +525,17 @@ export type Posted =
   | { kind: "signedOut" }
   | { kind: "unreachable" };
 
-export async function post(token: Token, path: string, body: unknown): Promise<Posted> {
+export async function post(
+  token: Token,
+  path: string,
+  body: unknown,
+  signal?: AbortSignal,
+): Promise<Posted> {
   const response = await fetch(path, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
     body: JSON.stringify(body),
+    signal: signal ?? null,
   }).catch(() => null);
   if (response === null) return { kind: "unreachable" };
   if (response.status === 401) return { kind: "signedOut" };
