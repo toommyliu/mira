@@ -258,7 +258,13 @@ async fn connect_tracked(
     player_ready(loader).await?;
     if !matches_server(Some(server), current_server(loader)?.as_deref()) {
         bridge::auth::logout(loader)?;
+        if let Some(selected) = selected {
+            selected.set(false);
+        }
         return Err(ConnectError::WrongServer);
+    }
+    if let Some(selected) = selected {
+        selected.set(false);
     }
     Ok(())
 }
@@ -556,13 +562,23 @@ impl Logins {
                 self.log_out_now(loader)?;
             }
             selected.set(true);
-            if login(loader, &last.credentials).await? == LoginOutcome::InGame {
+            let logged_in = match login(loader, &last.credentials).await {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    selected.set(false);
+                    return Err(error.into());
+                }
+            };
+            if logged_in == LoginOutcome::InGame {
                 if matches_server(Some(server), current_server(loader)?.as_deref()) {
+                    selected.set(false);
                     return Ok(true);
                 }
                 self.log_out_now(loader)?;
+                selected.set(false);
                 return Err(ConnectError::WrongServer.into());
             }
+            selected.set(false);
         }
         connect_tracked(loader, server, Some(selected)).await?;
         Ok(true)
