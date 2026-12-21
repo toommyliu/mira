@@ -24,6 +24,8 @@ sealed class Fight
 
     public JsonNode? Answer(string key, JsonObject request) => key switch
     {
+        "skua.skillTurn:false" => Turn(ready: TargetAlive),
+        "skua.skillTurn:true" => Turn(),
         "skua.isPlayerLoaded:" => true,
         "player.state" => "idle",
         "flash.getGameObject:world.strFrame" => "\"Enter\"",
@@ -41,6 +43,9 @@ sealed class Fight
         "combat.useSkill" => Use(Skill(request)),
         _ => null,
     };
+
+    public static JsonNode Turn(bool ready = true, int cooldown = 0, int rank = 1) =>
+        new JsonObject { ["alive"] = true, ["ready"] = ready, ["cooldown"] = (double)cooldown, ["rank"] = (double)rank };
 
     public ConcurrentQueue<int> Attacks { get; } = new();
 
@@ -111,8 +116,8 @@ public class SkillTests
     }
 
     [Theory]
-    [InlineData(false, 10)]
-    [InlineData(true, 12)]
+    [InlineData(false, 5)]
+    [InlineData(true, 7)]
     public void A_turn_only_checks_the_steps_it_needs(bool skipFirst, int requests)
     {
         var fight = new Fight();

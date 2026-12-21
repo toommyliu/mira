@@ -248,6 +248,7 @@ package mira.generated
       external.externalize("skua.questReady", Skua.questReady);
       external.externalize("skua.rejectExcept", Skua.rejectExcept);
       external.externalize("skua.selfAuras", SkuaAuras.selfAuras);
+      external.externalize("skua.skillTurn", Skua.skillTurn);
       external.externalize("skua.targetAuras", SkuaAuras.targetAuras);
       external.externalize("skua.untargetSelf", Skua.untargetSelf);
       external.externalize("skua.walkTo", Skua.walkTo);

@@ -224,6 +224,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "skua.questReady",
     "skua.rejectExcept",
     "skua.selfAuras",
+    "skua.skillTurn",
     "skua.targetAuras",
     "skua.untargetSelf",
     "skua.walkTo",
@@ -2081,6 +2082,15 @@ pub(crate) mod skua {
         let call_args = vec![];
         let reply = loader.call("skua.selfAuras", call_args)?;
         Ok(decode("skua.selfAuras", reply)?)
+    }
+
+    pub(crate) fn skill_turn(
+        loader: &impl Loader,
+        ignore_target: bool,
+    ) -> Result<Value, BridgeError> {
+        let call_args = vec![Value::Bool(ignore_target)];
+        let reply = loader.call("skua.skillTurn", call_args)?;
+        Ok(decode("skua.skillTurn", reply)?)
     }
 
     pub(crate) fn target_auras(loader: &impl Loader) -> Result<Option<String>, BridgeError> {

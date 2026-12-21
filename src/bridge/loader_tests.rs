@@ -1084,6 +1084,13 @@ impl Callbacks<'_> {
             true
         );
         self.set("world.myAvatar.dataLeaf.intState", json!(2));
+        assert_eq!(self.call("skua.skillTurn", json!([false]))["ready"], false);
+        self.set("world.mapLoadInProgress", json!(false));
+        self.set("world.myAvatar.objData.iRank", json!(4));
+        assert_eq!(
+            self.call("skua.skillTurn", json!([false])),
+            json!({"alive":true, "ready":true, "cooldown":0.0, "rank":4.0})
+        );
         assert_eq!(self.call("skua.questReady", json!([42, true])), false);
         assert_eq!(self.call("skua.questReady", json!([43, true])), true);
         assert_eq!(self.call("skua.questReady", json!([43, false])), false);
@@ -1112,6 +1119,13 @@ impl Callbacks<'_> {
         };
         check_empty_target();
         self.set("world.myAvatar.target", Json::Null);
+        assert_eq!(self.call("skua.skillTurn", json!([true]))["ready"], true);
+        self.set("world.myAvatar.dataLeaf.intState", json!(0));
+        assert_eq!(
+            self.call("skua.skillTurn", json!([true])),
+            json!({"alive":false, "ready":false})
+        );
+        self.set("world.myAvatar.dataLeaf.intState", json!(2));
         check_empty_target();
 
         self.call("flash.callGameFunction0", json!(["startSelfAttack"]));

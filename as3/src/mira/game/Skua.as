@@ -287,6 +287,21 @@ package mira.game {
     }
 
     [BridgeExport]
+    public static function skillTurn(ignoreTarget:Boolean):Object {
+      var alive:Boolean = playing();
+      if (!alive || (!ignoreTarget && !hasTarget()) || !isPlayerLoaded()) {
+        return {alive: alive, ready: false};
+      }
+      var world:Object = Main.Game.world;
+      var data:Object = world.myAvatar.objData;
+      return {
+        alive: true, ready: true,
+        cooldown: int(Combat.globalCooldown(world, new Date().time)),
+        rank: data ? int(data.iRank) : 0
+      };
+    }
+
+    [BridgeExport]
     public static function canUseSkill(index:int, ignoreTarget:Boolean = false):String {
       return String(Combat.skillReady(index, ignoreTarget));
     }
