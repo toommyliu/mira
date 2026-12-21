@@ -120,6 +120,8 @@ pub(crate) enum Report {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AttemptError {
+    #[error("The game connected to a different server.")]
+    WrongServer,
     #[error(transparent)]
     Login(#[from] LoginError),
     #[error(transparent)]
@@ -132,7 +134,7 @@ impl AttemptError {
     fn retryable(&self) -> bool {
         match self {
             Self::Connect(error) => error.retryable(),
-            Self::Login(_) | Self::Call(_) => true,
+            Self::WrongServer | Self::Login(_) | Self::Call(_) => true,
         }
     }
 }
@@ -182,7 +184,7 @@ pub(crate) async fn run(
                 &loader,
                 &logins,
                 &last.credentials,
-                Some(server),
+                Target::Reconnect(server),
                 &current,
                 |phase| reporter.phase(phase),
             );
@@ -283,14 +285,35 @@ async fn wait_for_stuck_dialog(
     }
 }
 
+#[derive(Clone, Copy)]
+pub(crate) enum Target<'a> {
+    SignIn(Option<&'a str>),
+    Reconnect(&'a str),
+}
+
+impl Target<'_> {
+    fn reached(self, loader: &impl Loader) -> Result<bool, BridgeError> {
+        match self {
+            Self::SignIn(Some(server)) => Ok(auth::current_server(loader)?
+                .is_some_and(|here| here.eq_ignore_ascii_case(server.trim()))),
+            Self::SignIn(None) | Self::Reconnect(_) => Ok(true),
+        }
+    }
+}
+
 pub(crate) async fn recover(
     loader: &impl Loader,
     logins: &Logins,
     credentials: &Credentials,
-    server: Option<&str>,
+    target: Target<'_>,
     settings: &Settings,
     phase: impl Fn(ReloginPhase),
 ) -> Result<(), AttemptError> {
+    // A server change owns the login turn through logout and every retry delay.
+    let exclusive = match target {
+        Target::SignIn(Some(_)) => Some(logins.turn().await),
+        _ => None,
+    };
     let of = settings.retries + 1;
     let cap = Duration::from_secs(settings.backoff_cap_seconds.into());
     let mut backoff = Duration::from_secs(settings.backoff_seconds.into()).min(cap);
@@ -314,9 +337,20 @@ pub(crate) async fn recover(
             sleep(queued).await;
         }
         phase(ReloginPhase::Attempt { attempt, of });
-        let turn = logins.turn().await;
-        let result = attempt_once(loader, credentials, server).await;
-        drop(turn);
+        let result = if exclusive.is_some() {
+            attempt_once(loader, credentials, target).await
+        } else {
+            let _turn = logins.turn().await;
+            // A server switch can finish and disconnect again during the delay.
+            if matches!(target, Target::Reconnect(_))
+                && let Some(last) = logins.last()
+            {
+                let server = settings.server.as_deref().unwrap_or(&last.server);
+                attempt_once(loader, &last.credentials, Target::Reconnect(server)).await
+            } else {
+                attempt_once(loader, credentials, target).await
+            }
+        };
         match result {
             Ok(()) => return Ok(()),
             Err(error) if error.retryable() && attempt < of => {
@@ -333,9 +367,9 @@ pub(crate) async fn recover(
 async fn attempt_once(
     loader: &impl Loader,
     credentials: &Credentials,
-    server: Option<&str>,
+    target: Target<'_>,
 ) -> Result<(), AttemptError> {
-    if auth::in_game(loader)? {
+    if auth::in_game(loader)? && target.reached(loader)? {
         return Ok(());
     }
     if bridge::auth::is_logged_in(loader)? || auth::connection_dialog(loader)?.is_some() {
@@ -344,13 +378,19 @@ async fn attempt_once(
     if !auth::server_selection_shown(loader)?
         && auth::login(loader, credentials).await? == LoginOutcome::InGame
     {
-        return Ok(());
+        return if target.reached(loader)? {
+            Ok(())
+        } else {
+            Err(AttemptError::WrongServer)
+        };
     }
-    let Some(server) = server else {
-        return Ok(());
+    let server = match target {
+        Target::SignIn(Some(server)) | Target::Reconnect(server) => server,
+        Target::SignIn(None) => return Ok(()),
     };
     match auth::connect(loader, server).await {
-        Ok(()) => Ok(()),
+        Ok(()) if target.reached(loader)? => Ok(()),
+        Ok(()) => Err(AttemptError::WrongServer),
         Err(
             error @ (ConnectError::Refused {
                 refusal: Refusal::Full | Refusal::Offline,
@@ -379,6 +419,7 @@ pub(super) mod tests {
     #[derive(Default)]
     pub(crate) struct Game {
         pub(crate) connected: bool,
+        server: Option<String>,
         pub(crate) listed: bool,
         pub(crate) dialog: Option<String>,
         pub(crate) failing_logins: u32,
@@ -439,9 +480,9 @@ pub(super) mod tests {
                     "flash.getGameObjectS" if args == [text("loginInfo.strPassword")] => {
                         text(r#""hunter2""#)
                     }
-                    "flash.getGameObject" if args == [text("objServerInfo.sName")] => {
-                        text(r#""Twilly""#)
-                    }
+                    "flash.getGameObject" if args == [text("objServerInfo.sName")] => text(
+                        &serde_json::to_string(game.server.as_deref().unwrap_or("Twilly")).unwrap(),
+                    ),
                     "player.getData" if game.nameless => Value::Null,
                     "player.getData" => object(&[("strUsername", "player1")]),
                     "auth.login" => {
@@ -477,6 +518,7 @@ pub(super) mod tests {
                             publish.publish(&connection("OnConnectionFailed"));
                             return Ok(object(&[("status", "selected")]));
                         }
+                        game.server = Some(server.clone());
                         game.connected = true;
                         drop(game);
                         publish.publish(&connection("OnConnection"));
@@ -546,6 +588,7 @@ pub(super) mod tests {
         world: World,
         loader: Rc<FakeLoader>,
         logins: Rc<Logins>,
+        statuses: Rc<sign_in::Statuses>,
         settings: watch::Sender<Settings>,
         reports: Rc<RefCell<Vec<Report>>>,
     }
@@ -582,6 +625,7 @@ pub(super) mod tests {
             world,
             loader,
             logins,
+            statuses,
             settings: sender,
             reports,
         }
@@ -623,6 +667,84 @@ pub(super) mod tests {
                 Report::Phase(phase) => Some(phase.clone()),
                 Report::Servers(_) | Report::LoginCaptured => None,
             })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn fleet_server_switch_owns_the_login_through_backoff_then_rearms_on_the_new_server() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 0,
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running
+                    .world
+                    .game
+                    .borrow_mut()
+                    .refusals
+                    .insert("Yorumi".into(), vec![("full", "Full")]);
+                sign_in::run(
+                    running.loader.clone(),
+                    running.logins.clone(),
+                    running.logins.last().unwrap().credentials,
+                    Some("Yorumi".into()),
+                    enabled(),
+                    running.statuses.clone(),
+                )
+                .await;
+                after(1).await;
+                assert_eq!(running.world.game.borrow().connects, ["Yorumi", "Yorumi"]);
+                assert_eq!(running.logins.last().unwrap().server, "Yorumi");
+                running.world.lose_connection();
+                after(1).await;
+                assert_eq!(
+                    running.world.game.borrow().connects,
+                    ["Yorumi", "Yorumi", "Yorumi"]
+                );
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_second_drop_during_recovery_uses_the_new_login_unless_a_server_is_pinned() {
+        LocalSet::new()
+            .run_until(async {
+                for preference in [None, Some("Twilly")] {
+                    let running = start(Settings {
+                        delay_seconds: 10,
+                        server: preference.map(str::to_owned),
+                        ..enabled()
+                    });
+                    running.world.connect();
+                    after(1).await;
+                    running.world.lose_connection();
+                    after(1).await;
+                    assert!(matches!(
+                        last_phase(&running),
+                        Some(ReloginPhase::Waiting(_))
+                    ));
+                    sign_in::run(
+                        running.loader.clone(),
+                        running.logins.clone(),
+                        running.logins.last().unwrap().credentials,
+                        Some("Yorumi".into()),
+                        enabled(),
+                        running.statuses.clone(),
+                    )
+                    .await;
+                    after(1).await;
+                    assert_eq!(running.logins.last().unwrap().server, "Yorumi");
+                    running.world.lose_connection();
+                    after(10).await;
+                    assert_eq!(
+                        running.world.game.borrow().connects,
+                        ["Yorumi", preference.unwrap_or("Yorumi")]
+                    );
+                }
+            })
+            .await;
     }
 
     #[tokio::test(start_paused = true)]

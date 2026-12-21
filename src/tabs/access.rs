@@ -1,8 +1,9 @@
-use std::{collections::HashMap, path::PathBuf};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use gpui::{App, Entity, EntityId, SharedString, Subscription};
 
 use super::{
+    dialogs::{ActiveDialog, DialogQueueChanged},
     inspector::{self, InputRead},
     presence::{Presence, PresenceChanged, Summary, TabSummaryChanged},
     registry::{TabPlayer, TabRegistry, TabWindow, TabsChanged},
@@ -126,6 +127,7 @@ pub(crate) struct TabState {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct TabSummary {
+    pub(crate) active_dialog: Option<Arc<ActiveDialog>>,
     pub(crate) id: TabId,
     pub(crate) setup: Option<SharedString>,
     pub(crate) title: SharedString,
@@ -136,6 +138,7 @@ pub(crate) struct TabSummary {
 impl TabSummary {
     pub(crate) fn read(tab: &impl TabPlayer, setup: Option<SharedString>, cx: &App) -> Self {
         Self {
+            active_dialog: tab.dialog_queue().read(cx).active(),
             id: tab.tab_id(),
             setup,
             title: tab.title(),
@@ -224,7 +227,7 @@ impl TabHandle {
 pub(crate) struct TabObserver {
     mark: fn(&mut App),
     clients: HashMap<EntityId, [Subscription; 2]>,
-    views: HashMap<EntityId, [Subscription; 2]>,
+    views: HashMap<EntityId, [Subscription; 3]>,
     _new_clients: Subscription,
 }
 
@@ -293,6 +296,10 @@ impl TabObserver {
                 id,
                 views.remove(&id).unwrap_or_else(|| {
                     [
+                        cx.subscribe(
+                            &view.read(cx).dialog_queue().clone(),
+                            move |_, _: &DialogQueueChanged, cx| mark(cx),
+                        ),
                         cx.subscribe(&view, move |_, _: &TabSummaryChanged, cx| mark(cx)),
                         cx.subscribe(&view, move |_, _: &PresenceChanged, cx| mark(cx)),
                     ]

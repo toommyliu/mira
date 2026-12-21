@@ -12,6 +12,7 @@ use crate::{
     script_inputs::{self, Supplied},
     scripting::{Launch, Outcome, ToDialogs},
     tabs::{
+        dialogs::{DialogQueue, DialogQueueChanged},
         inspector,
         jobs::{JobEvent, ScriptPhase, Tab},
         script::{Finished, Purpose, Script, ScriptHost},
@@ -23,7 +24,7 @@ impl EventEmitter<Finished> for PlayerView {}
 
 #[derive(Default)]
 pub(super) struct ScriptUi {
-    dialogs: Option<Dialogs>,
+    dialogs: Option<OpenScriptDialogs>,
     inputs: Option<OpenInputsDialog>,
 }
 
@@ -32,7 +33,7 @@ struct OpenInputsDialog {
     _events: Subscription,
 }
 
-struct Dialogs {
+struct OpenScriptDialogs {
     view: Entity<ScriptDialogs>,
     _changes: Subscription,
 }
@@ -110,20 +111,23 @@ impl ScriptHost for PlayerView {
         }
     }
 
+    fn dialog_queue(&self) -> &Entity<DialogQueue> {
+        &self.dialog_queue
+    }
+
     fn start_dialogs(
         &mut self,
         entry: PathBuf,
         messages: async_channel::Receiver<ToDialogs>,
         cx: &mut Context<Self>,
     ) {
-        self.script_dialogs(cx)
+        self.script_dialogs(cx);
+        self.dialog_queue
             .update(cx, |dialogs, cx| dialogs.start(entry, messages, cx));
     }
 
     fn end_dialogs(&mut self, cx: &mut App) {
-        if let Some(dialogs) = &self.script_ui.dialogs {
-            dialogs.view.update(cx, |dialogs, cx| dialogs.end(cx));
-        }
+        self.dialog_queue.update(cx, |queue, cx| queue.end(cx));
     }
 
     fn watched_run(&self) -> Option<std::time::Instant> {
@@ -194,31 +198,32 @@ impl PlayerView {
             if let Some(inputs) = self.script_ui.inputs.take() {
                 inputs.view.update(cx, |view, cx| view.close(cx));
             }
-            if let Some(dialogs) = self.script_ui.dialogs.take() {
-                dialogs.view.update(cx, |view, cx| view.end(cx));
-            }
+            self.script_ui.dialogs = None;
+            self.dialog_queue.update(cx, |queue, cx| queue.end(cx));
         })
     }
 
-    fn script_dialogs(&mut self, cx: &mut Context<Self>) -> Entity<ScriptDialogs> {
-        if let Some(dialogs) = &self.script_ui.dialogs {
-            return dialogs.view.clone();
+    fn script_dialogs(&mut self, cx: &mut Context<Self>) {
+        if self.script_ui.dialogs.is_some() {
+            return;
         }
         let this = cx.weak_entity();
         let stop = move |cx: &mut App| {
             let _ = this.update(cx, |this, cx| this.stop_script(cx));
         };
-        let view = cx.new(|cx| ScriptDialogs::new(stop, cx));
-        let changes = cx.observe(&view, |this, view, cx| {
-            if this.script.jobs.ask(view.read(cx).waiting()) {
-                this.changed(cx);
-            }
-        });
-        self.script_ui.dialogs = Some(Dialogs {
-            view: view.clone(),
+        let view = cx.new(|cx| ScriptDialogs::new(self.dialog_queue.clone(), stop, cx));
+        let changes = cx.subscribe(
+            &self.dialog_queue,
+            |this, view, _: &DialogQueueChanged, cx| {
+                if this.script.jobs.ask(view.read(cx).waiting()) {
+                    this.changed(cx);
+                }
+            },
+        );
+        self.script_ui.dialogs = Some(OpenScriptDialogs {
+            view,
             _changes: changes,
         });
-        view
     }
 
     pub(super) fn connection_changed(&mut self, cx: &mut Context<Self>) {
@@ -1612,6 +1617,53 @@ export default function* () {
             });
         });
         tab
+    }
+
+    #[gpui::test]
+    async fn fleet_dialogs_update_without_waiting_for_a_tab_status_change(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            fleet::view::FleetView,
+            scripting::{Dialog, DialogRequest},
+            tabs::dialogs::DialogReply,
+        };
+        let (game, folder) = live_client(cx).await;
+        let tab = held_tab(game, "main", online_as("main"), cx);
+        let view = cx.update(FleetView::lease);
+        let (send, messages) = async_channel::unbounded();
+        let queue = tab.update(cx, |tab, cx| {
+            tab.start_dialogs(folder.join("daily.ts"), messages, cx);
+            tab.dialog_queue().clone()
+        });
+        for id in 1..=2 {
+            let (dialog, _) = Dialog::test(
+                id,
+                DialogRequest::Alert {
+                    message: id.to_string(),
+                    title: None,
+                },
+            );
+            send.try_send(ToDialogs::Open(dialog)).unwrap();
+        }
+        cx.run_until_parked();
+        let read = |cx: &gpui::TestAppContext| {
+            view.read_with(cx, |view, _| view.snapshot().tabs[0].clone())
+        };
+        let first = read(cx);
+        let id = first.active_dialog.unwrap().reply_id;
+        queue.update(cx, |queue, cx| {
+            assert!(queue.reply(id, DialogReply::Accept { text: None }, cx));
+        });
+        let second = read(cx);
+        assert_eq!(second.controls.revision, first.controls.revision);
+        let next = second.active_dialog.unwrap().reply_id;
+        assert_ne!(next, id);
+        queue.update(cx, |queue, cx| {
+            assert!(queue.reply(next, DialogReply::Accept { text: None }, cx));
+        });
+        assert!(read(cx).active_dialog.is_none());
+        std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]

@@ -9,14 +9,13 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
-    time::{Duration, Instant},
+    time::Instant,
 };
 
 use gpui::{
     App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, KeyBinding, KeyDownEvent,
     ScrollHandle, SharedString, Subscription, Task, Window, WindowHandle, actions, px, size,
 };
-use reqwest::header::HeaderValue;
 
 use self::{schedule::ScheduleForm, view::Filter};
 use super::{
@@ -33,9 +32,9 @@ use crate::{
     },
     fleet::{
         commands::{self, SavedSetup, SetupLaunchRequest},
+        servers::{ServerCheckStatus, ServerDirectory},
         view::{FleetView, FleetViewLease},
     },
-    ruffle::net,
     schedules,
     script_inputs::{self, Declared, Values},
     scripting::RuntimeFailure,
@@ -72,8 +71,6 @@ type PickServer = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
 const CONTEXT: &str = "Manager";
 const MAX_FIELD: usize = 64;
 const RECENT_LIMIT: usize = 8;
-const SERVERS_FRESH_FOR: Duration = Duration::from_secs(60);
-const SERVERS_RECHECK_AFTER: Duration = Duration::from_secs(5);
 const UNAVAILABLE: &str = "Couldn't open the game window.";
 const INPUTS_UNREADABLE: &str =
     "Saved script inputs couldn't be read. Open Scripts to recover them, then start again.";
@@ -95,7 +92,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     ]);
 }
 
-pub(crate) fn open(device: HeaderValue, cx: &mut App) -> Task<Option<WindowHandle<Manager>>> {
+pub(crate) fn open(cx: &mut App) -> Task<Option<WindowHandle<Manager>>> {
     drop(ScriptCatalog::ensure_fresh(cx));
     single_window::open(
         Spec {
@@ -109,7 +106,7 @@ pub(crate) fn open(device: HeaderValue, cx: &mut App) -> Task<Option<WindowHandl
         move |window, cx| {
             crate::settings::follow_system(window);
             cx.new(|cx| {
-                let mut manager = Manager::new(device, cx);
+                let mut manager = Manager::new(cx);
                 manager.dotnet =
                     super::dotnet::Notice::watch(window, cx, |manager| &mut manager.dotnet);
                 cx.observe_window_activation(window, |_, window, cx| {
@@ -122,7 +119,7 @@ pub(crate) fn open(device: HeaderValue, cx: &mut App) -> Task<Option<WindowHandl
                     }
                 })
                 .detach();
-                manager.check_servers(cx);
+                ServerDirectory::refresh(cx);
                 manager
             })
         },
@@ -138,8 +135,6 @@ enum View {
 
 pub(crate) struct Manager {
     dotnet: Option<super::dotnet::Notice>,
-    device: HeaderValue,
-    servers: Servers,
     view: View,
     filter: Option<Filter>,
     editing: Option<Editing>,
@@ -157,7 +152,7 @@ pub(crate) struct Manager {
     focus: FocusHandle,
     clock: Option<Task<()>>,
     fleet: FleetViewLease,
-    _subscriptions: [Subscription; 2],
+    _subscriptions: [Subscription; 3],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -171,44 +166,14 @@ struct Notice {
     text: SharedString,
 }
 
-struct Servers {
-    list: Vec<net::Server>,
-    check: Check,
-}
-
-enum Check {
-    Idle,
-    Running,
-    Done(Instant),
-    Failed(Instant),
-}
-
-impl Servers {
-    fn stale(&self) -> bool {
-        match self.check {
-            Check::Idle | Check::Failed(_) => true,
-            Check::Running => false,
-            Check::Done(at) => at.elapsed() >= SERVERS_FRESH_FOR,
-        }
-    }
-
-    fn ready(&self) -> bool {
-        match self.check {
-            Check::Idle => true,
-            Check::Running => false,
-            Check::Done(at) | Check::Failed(at) => at.elapsed() >= SERVERS_RECHECK_AFTER,
-        }
-    }
-
-    fn note(&self) -> SharedString {
-        match self.check {
-            Check::Idle | Check::Running => "Checking servers…".into(),
-            Check::Done(at) => match at.elapsed().as_secs() / 60 {
-                0 => "Checked just now".into(),
-                minutes => format!("Checked {minutes} min ago").into(),
-            },
-            Check::Failed(_) => "Couldn't check servers".into(),
-        }
+fn server_note(status: ServerCheckStatus) -> SharedString {
+    match status {
+        ServerCheckStatus::Idle | ServerCheckStatus::Running => "Checking servers…".into(),
+        ServerCheckStatus::Done(at) => match at.elapsed().as_secs() / 60 {
+            0 => "Checked just now".into(),
+            minutes => format!("Checked {minutes} min ago").into(),
+        },
+        ServerCheckStatus::Failed(_) => "Couldn't check servers".into(),
     }
 }
 
@@ -438,7 +403,7 @@ fn plural(count: usize, word: &str) -> String {
 }
 
 impl Manager {
-    fn new(device: HeaderValue, cx: &mut Context<Self>) -> Self {
+    fn new(cx: &mut Context<Self>) -> Self {
         cx.observe_global::<AccountsStore>(|this, cx| {
             if let Some(error) = AccountsStore::read(cx).save_error() {
                 this.warn(Topic::Edits, error);
@@ -474,6 +439,7 @@ impl Manager {
                 .small()
         });
         let subscriptions = [
+            cx.observe_global::<ServerDirectory>(|_, cx| cx.notify()),
             cx.observe(&fleet, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Changed) {
@@ -484,11 +450,6 @@ impl Manager {
         ];
         Self {
             dotnet: None,
-            device,
-            servers: Servers {
-                list: Vec::new(),
-                check: Check::Idle,
-            },
             view: View::All,
             filter: None,
             editing: None,
@@ -513,45 +474,9 @@ impl Manager {
         }
     }
 
-    fn check_servers(&mut self, cx: &mut Context<Self>) {
-        if !self.servers.ready() {
-            return;
-        }
-        let Some(resources) = TabRegistry::resources(cx) else {
-            return;
-        };
-        self.servers.check = Check::Running;
-        let device = self.device.clone();
-        let io = resources.network.io.clone();
-        let checked =
-            cx.background_spawn(async move { io.handle()?.block_on(net::servers(device)) });
-        cx.spawn(async move |this, cx| {
-            let checked = checked.await;
-            let updated = this.update(cx, |this, cx| {
-                match checked {
-                    Ok(list) => {
-                        this.servers.list = list;
-                        this.servers.check = Check::Done(Instant::now());
-                    }
-                    Err(error) => {
-                        tracing::warn!(error = format!("{error:#}"), "couldn't check the servers");
-                        this.servers.check = Check::Failed(Instant::now());
-                    }
-                }
-                cx.notify();
-            });
-            if updated.is_ok() {
-                cx.background_executor().timer(SERVERS_RECHECK_AFTER).await;
-                let _ = this.update(cx, |_, cx| cx.notify());
-            }
-        })
-        .detach();
-        cx.notify();
-    }
-
     fn check_stale_servers(&mut self, cx: &mut Context<Self>) {
-        if self.servers.stale() {
-            self.check_servers(cx);
+        if ServerDirectory::status(cx).stale() {
+            ServerDirectory::refresh(cx);
         }
     }
 

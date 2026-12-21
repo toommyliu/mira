@@ -1,9 +1,11 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+
 use serde::Deserialize;
 use serde_json::Value as Json;
 
 use super::calls::{CallId, Replier};
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(
     tag = "op",
     rename_all = "camelCase",
@@ -39,15 +41,26 @@ pub(crate) enum ToDialogs {
     Close(CallId),
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Deserialize, serde::Serialize)]
+pub(crate) struct DialogId(pub(crate) u64);
+
 pub(crate) struct Dialog {
     pub(crate) id: CallId,
+    pub(crate) reply_id: DialogId,
     pub(crate) request: Request,
     reply: Replier,
 }
 
 impl Dialog {
     pub(super) fn new(id: CallId, request: Request, reply: Replier) -> Self {
-        Self { id, request, reply }
+        // Script call IDs can repeat when the next run starts in the same tab.
+        static REPLIES: AtomicU64 = AtomicU64::new(1);
+        Self {
+            id,
+            reply_id: DialogId(REPLIES.fetch_add(1, Ordering::Relaxed)),
+            request,
+            reply,
+        }
     }
 
     pub(crate) fn accept(self, entered: &str) {

@@ -102,7 +102,7 @@ impl ChangeImpact {
     }
 }
 
-struct PreferencesStore {
+pub(crate) struct PreferencesStore {
     path: PathBuf,
     settings: Settings,
     pending: bool,

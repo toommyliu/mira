@@ -182,7 +182,7 @@ pub(crate) fn run(
             &loader,
             &logins,
             &credentials,
-            server.as_deref(),
+            auto_relogin::Target::SignIn(server.as_deref()),
             &settings,
             |phase| match phase {
                 ReloginPhase::Attempt { attempt, of } => {
@@ -357,9 +357,9 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
 
-    fn online_in_twilly() -> SignInStatus {
+    fn online_on(server: &str) -> SignInStatus {
         SignInStatus::Online {
-            server: Some("Twilly".into()),
+            server: Some(server.into()),
             player: Identity {
                 name: "player1".into(),
                 guild: None,
@@ -395,11 +395,11 @@ mod tests {
                     *running.reports.borrow(),
                     [
                         SignInStatus::LoggingIn { attempt: 1, of: 4 },
-                        online_in_twilly(),
+                        online_on("Twilly"),
                         SignInStatus::Offline,
-                        online_in_twilly(),
+                        online_on("Twilly"),
                         SignInStatus::LoggedOut,
-                        online_in_twilly(),
+                        online_on("Twilly"),
                         SignInStatus::Offline,
                         SignInStatus::LoggedOut,
                     ]
@@ -419,7 +419,7 @@ mod tests {
                 assert_eq!(reports[0], SignInStatus::LoggingIn { attempt: 1, of: 4 });
                 assert_eq!(reports[1], SignInStatus::Retrying { attempt: 1, of: 4 });
                 assert_eq!(reports[2], SignInStatus::LoggingIn { attempt: 2, of: 4 });
-                assert_eq!(reports.last(), Some(&online_in_twilly()));
+                assert_eq!(reports.last(), Some(&online_on("Twilly")));
             })
             .await;
     }
@@ -453,7 +453,7 @@ mod tests {
                 );
                 running.world.game.borrow_mut().dialog = None;
                 settle().await;
-                assert_eq!(running.reports.borrow().last(), Some(&online_in_twilly()));
+                assert_eq!(running.reports.borrow().last(), Some(&online_on("Twilly")));
             })
             .await;
     }
@@ -471,7 +471,7 @@ mod tests {
                 assert!(running.world.game.borrow().connects.is_empty());
                 running.world.connect();
                 settle().await;
-                assert_eq!(running.reports.borrow().last(), Some(&online_in_twilly()));
+                assert_eq!(running.reports.borrow().last(), Some(&online_on("Twilly")));
             })
             .await;
     }
@@ -491,7 +491,7 @@ mod tests {
                     *running.reports.borrow(),
                     [
                         SignInStatus::Offline,
-                        online_in_twilly(),
+                        online_on("Twilly"),
                         SignInStatus::Offline
                     ]
                 );
@@ -517,7 +517,7 @@ mod tests {
                 settle().await;
                 assert_eq!(
                     running.reports.borrow()[failed..],
-                    [online_in_twilly(), SignInStatus::Offline]
+                    [online_on("Twilly"), SignInStatus::Offline]
                 );
             })
             .await;
@@ -568,7 +568,7 @@ mod tests {
                 settle().await;
                 running.world.game.borrow_mut().dialog = None;
                 settle().await;
-                assert_eq!(*running.reports.borrow(), [online_in_twilly()]);
+                assert_eq!(*running.reports.borrow(), [online_on("Twilly")]);
             })
             .await;
     }
@@ -583,7 +583,7 @@ mod tests {
                 assert!(running.reports.borrow().is_empty());
                 running.world.game.borrow_mut().nameless = false;
                 settle().await;
-                assert_eq!(*running.reports.borrow(), [online_in_twilly()]);
+                assert_eq!(*running.reports.borrow(), [online_on("Twilly")]);
             })
             .await;
     }
@@ -631,9 +631,9 @@ mod tests {
                 assert_eq!(
                     *reports.borrow(),
                     [
-                        online_in_twilly(),
+                        online_on("Twilly"),
                         SignInStatus::Offline,
-                        online_in_twilly(),
+                        online_on("Yorumi"),
                         SignInStatus::Offline,
                     ]
                 );

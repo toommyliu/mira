@@ -16,8 +16,8 @@ use gpui::{AppContext as _, Context, Focusable as _, Window, px, size};
 use reqwest::header::HeaderValue;
 
 use super::{
-    Ask, Check, INPUTS_UNREADABLE, Manager, SCRIPT_BROKEN, ScheduleForm, Stop, Topic, UNAVAILABLE,
-    View, games, prepare_saved_setup,
+    Ask, INPUTS_UNREADABLE, Manager, SCRIPT_BROKEN, ScheduleForm, Stop, Topic, UNAVAILABLE, View,
+    games, prepare_saved_setup,
     schedule::{self, Kind},
     setup_at_work, start_saved_setup,
 };
@@ -414,7 +414,7 @@ fn open_manager<'a>(
     });
     cx.run_until_parked();
     let (manager, cx) = cx.add_window_view(|_, cx| {
-        let mut manager = Manager::new(HeaderValue::from_static("test"), cx);
+        let mut manager = Manager::new(cx);
         manager.view = view.map_or(View::All, |name| View::Setup(id_of(name, cx)));
         manager
     });

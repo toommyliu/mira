@@ -51,6 +51,7 @@ pub(crate) struct AccountsStore {
     path: PathBuf,
     accounts: Result<Arc<Accounts>, Unloaded>,
     revision: Option<Revision>,
+    generation: u64,
     pending: VecDeque<Pending>,
     save_error: Option<SharedString>,
 }
@@ -65,6 +66,7 @@ impl AccountsStore {
         Self {
             accounts: Self::load(&path, &revision),
             path,
+            generation: 0,
             revision: revision.ok().flatten(),
             pending: VecDeque::new(),
             save_error: None,
@@ -95,7 +97,14 @@ impl AccountsStore {
         .detach();
     }
 
-    fn publish(self, cx: &mut App) {
+    pub(crate) fn generation(&self) -> u64 {
+        self.generation
+    }
+
+    fn publish(mut self, cx: &mut App) {
+        if let Some(previous) = cx.try_global::<Self>() {
+            self.generation = previous.generation + 1;
+        }
         cx.set_global(self);
         if let Err(error) = Self::queue_setup_ids(cx) {
             tracing::warn!(%error, "couldn't save the setups' ids yet");
@@ -215,6 +224,7 @@ impl AccountsStore {
             .shared();
         let store = cx.global_mut::<Self>();
         store.save_error = None;
+        store.generation += 1;
         store.accounts = Ok(accounts);
         store.pending.push_back(Pending {
             before,
@@ -263,6 +273,7 @@ impl AccountsStore {
                     }
                 }
                 Err(error) => {
+                    store.generation += 1;
                     store.accounts = Ok(pending.before);
                     let message: SharedString =
                         format!("couldn't save the {}: {error}", pending.subject).into();
@@ -279,6 +290,7 @@ impl AccountsStore {
                     if matches!(*error, WriteError::ChangedOutside) {
                         let store = cx.global_mut::<Self>();
                         let refreshed = Self::open(store.path.clone());
+                        store.generation += 1;
                         store.accounts = refreshed.accounts;
                         store.revision = refreshed.revision;
                     }
@@ -327,6 +339,7 @@ impl AccountsStore {
                     Self {
                         path,
                         accounts,
+                        generation: 0,
                         revision: disk,
                         pending: VecDeque::new(),
                         save_error: None,
