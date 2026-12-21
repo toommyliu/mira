@@ -739,7 +739,13 @@ impl Manager {
                 },
                 cx,
             );
-            let member = matches!(picking.slot, Slot::Member(_));
+            let clear = match picking.slot {
+                Slot::Member(_) => Some(("setup-use-default", "Use default script")),
+                Slot::Default if form.script.is_some() => {
+                    Some(("setup-clear-default", "No default script"))
+                }
+                Slot::Default => None,
+            };
             return Dialog::new("setup-form", form.open, "Choose a script")
                 .width(WIDTH)
                 .body(div().h(height).child(picker))
@@ -753,14 +759,12 @@ impl Manager {
                                     this.browse_setup_script(window, cx)
                                 })),
                         )
-                        .when(member, |row| {
-                            row.child(
-                                Button::new("setup-use-default", "Use default script")
-                                    .variant(Variant::Ghost)
-                                    .on_click(cx.listener(|this, _, window, cx| {
-                                        this.pick_setup_script(None, window, cx)
-                                    })),
-                            )
+                        .when_some(clear, |row, (id, label)| {
+                            row.child(Button::new(id, label).variant(Variant::Ghost).on_click(
+                                cx.listener(|this, _, window, cx| {
+                                    this.pick_setup_script(None, window, cx)
+                                }),
+                            ))
                         }),
                 )
                 .action(Button::new("setup-pick-back", "Back").on_click(cx.listener(

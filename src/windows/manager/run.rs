@@ -64,7 +64,6 @@ pub(super) enum Inputs {
         presets: Vec<PresetSummary>,
         preset: Option<Uuid>,
         form: Option<Entity<InputsForm>>,
-        initial: Option<Values>,
         _edits: Option<Subscription>,
     },
     Broken(SharedString),
@@ -197,7 +196,6 @@ impl Manager {
                             let file = inputs_form::ScriptFile::new(&script, None);
                             cx.new(|cx| InputsForm::queued(Some(file), &current, read, None, cx))
                         });
-                        let initial = form.as_ref().and_then(|form| form.read(cx).edited());
                         let edits = form
                             .as_ref()
                             .map(|form| cx.observe(form, |_, _, cx| cx.notify()));
@@ -205,7 +203,6 @@ impl Manager {
                             presets,
                             preset: None,
                             form,
-                            initial,
                             _edits: edits,
                         }
                     }
@@ -213,7 +210,6 @@ impl Manager {
                         presets,
                         preset: None,
                         form: None,
-                        initial: None,
                         _edits: None,
                     },
                     ScriptInputsSnapshot::Broken(message) => Inputs::Broken(message.into()),
@@ -286,17 +282,8 @@ impl Manager {
                 preset: Some(id), ..
             } => Chosen::Preset(*id),
             Inputs::Ready {
-                form: Some(form),
-                initial,
-                ..
-            } => {
-                let values = form.read(cx).edited()?;
-                if initial.as_ref() == Some(&values) {
-                    Chosen::Saved
-                } else {
-                    Chosen::Overrides(values)
-                }
-            }
+                form: Some(form), ..
+            } => Chosen::Overrides(form.read(cx).edited()?),
             Inputs::Ready { form: None, .. } => Chosen::Saved,
             Inputs::Unchosen | Inputs::Reading { .. } | Inputs::Broken(_) | Inputs::Unreadable => {
                 return None;

@@ -926,3 +926,55 @@ fn answered_inputs_are_sent_once_and_can_be_sent_again_after_a_refusal(
     assert_eq!(run(cx), 1);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn run_and_queue_use_the_displayed_inputs_when_saved_values_change(cx: &mut gpui::TestAppContext) {
+    use crate::tabs::access::TabCommand;
+    let (manager, cx, dir) = open_manager("displayed-inputs", None, cx);
+    let script = dir.join("needs.ts");
+    std::fs::write(&script, NEEDS_KILLS).unwrap();
+    cx.update(|_, cx| {
+        ScriptCatalog::supply(Vec::new(), Vec::new(), cx);
+        crate::script_inputs::save(&script, kills(5), cx);
+        fake_tab("main", 1, cx);
+    });
+    manager.update(cx, |manager, cx| {
+        manager.open_run(vec![id("main")], cx);
+        manager.pick_run_script(script.clone(), false, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| crate::script_inputs::save(&script, kills(99), cx));
+
+    manager.update(cx, |manager, cx| manager.submit_run(Submit::Run, cx));
+    cx.run_until_parked();
+    manager.update(cx, |manager, _| {
+        let Ask::Run { values, .. } = &manager.confirm.as_ref().unwrap().ask else {
+            panic!("replacing main's script should ask first");
+        };
+        assert_eq!(values.as_ref(), &kills(5));
+        manager.confirm = None;
+    });
+
+    cx.update(|_, cx| crate::script_inputs::save(&script, kills(5), cx));
+    manager.update(cx, |manager, cx| {
+        manager.open_run(vec![id("main")], cx);
+        manager.pick_run_script(script.clone(), false, cx);
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| crate::script_inputs::save(&script, kills(99), cx));
+
+    manager.update(cx, |manager, cx| manager.submit_run(Submit::Queue, cx));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let enqueued = cx
+            .global::<FakeTab>()
+            .commands
+            .iter()
+            .find_map(|command| match command {
+                TabCommand::Enqueue(_, values) => Some(values),
+                _ => None,
+            });
+        assert_eq!(enqueued, Some(&kills(5)));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}

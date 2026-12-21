@@ -699,3 +699,41 @@ fn the_keyboard_stays_in_the_setup_dialog_after_the_picker_and_after_a_reload(
     assert!(tab_then_escape_closes(cx));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn the_default_script_picker_can_clear_the_default_script_and_preset(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("clear-default-script", None, cx);
+    cx.simulate_resize(size(px(900.0), px(800.0)));
+    let farm = cx.read(|cx| id_of("Warlord farm", cx));
+    let warlord = dir.join("warlord.ts");
+    let preset = cx.update(|_, cx| {
+        supply_library(&dir, None, cx);
+        crate::script_inputs::edit(&warlord, cx, |inputs| inputs.create("Fast", kills(5)));
+        let id = crate::script_inputs::inputs(&warlord, cx)
+            .unwrap()
+            .selected_preset_id
+            .unwrap();
+        AccountsStore::edit_setup(farm, |setup| setup.preset = Some(id), cx).unwrap();
+        id
+    });
+    cx.read(|cx| {
+        let setup = AccountsStore::read(cx).setup(farm).unwrap();
+        assert_eq!(setup.script.as_deref(), Some(warlord.as_path()));
+        assert_eq!(setup.preset, Some(preset));
+    });
+
+    manager.update(cx, |manager, cx| manager.edit_setup(farm, cx));
+    cx.run_until_parked();
+    press_button("setup-script", cx);
+    press_button("setup-clear-default", cx);
+    manager.update(cx, |manager, cx| manager.save_setup_form(cx));
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let setup = AccountsStore::read(cx).setup(farm).unwrap();
+        assert_eq!(setup.script, None);
+        assert_eq!(setup.preset, None);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
