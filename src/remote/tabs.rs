@@ -75,17 +75,15 @@ pub(super) fn handle(request: Request, cx: &mut App) {
             })
             .is_some()
             {
-                if AccountsStore::read(cx).setup_ids_saved() {
-                    flush(cx);
-                    let _ = reply.send(());
-                } else {
-                    cx.spawn(async move |cx| {
+                cx.spawn(async move |cx| {
+                    let _ = AccountsStore::sync(cx).await;
+                    if !cx.update(|cx| AccountsStore::read(cx).setup_ids_saved()) {
                         let _ = AccountsStore::ensure_setup_ids(cx).await;
-                        cx.update(flush);
-                        let _ = reply.send(());
-                    })
-                    .detach();
-                }
+                    }
+                    cx.update(flush);
+                    let _ = reply.send(());
+                })
+                .detach();
             }
         }
         Request::Detach => {
@@ -447,6 +445,9 @@ mod tests {
         cx: &mut gpui::TestAppContext,
     ) {
         let folder = crate::test_support::scratch("remote-first-snapshot");
+        cx.update(|cx| {
+            super::super::fake(&folder, &[], Some(super::super::Reach::Checking), None, cx)
+        });
         std::fs::write(
             folder.join("accounts.json"),
             serde_json::to_vec(&json!({
@@ -456,9 +457,6 @@ mod tests {
             .unwrap(),
         )
         .unwrap();
-        cx.update(|cx| {
-            super::super::fake(&folder, &[], Some(super::super::Reach::Checking), None, cx)
-        });
         let (reply, mut replied) = oneshot::channel();
         let mut heard = |cx: &mut gpui::TestAppContext| {
             replied.try_recv().ok()?;

@@ -733,10 +733,11 @@ pub(crate) async fn start_as_saved(
         script: mut chosen,
     } = request;
     let mut definitions = Definitions::default();
-    let mut opening = None;
+    let (SavedSetup::Id(id) | SavedSetup::Displayed { id, .. }) = setup;
+    let mut opening = cx.update(|cx| join_saved_setup(id, cx));
     let mut committed_chosen = false;
     loop {
-        let _ = AccountsStore::flush(cx).await;
+        let _ = AccountsStore::sync(cx).await;
         let step = cx.update(|cx| {
             if !committed_chosen && !wanted(cx) {
                 return Err(Unstarted::Withdrawn);
@@ -1122,6 +1123,44 @@ mod tests {
 
     fn id(username: &str) -> AccountId {
         AccountId::of(username)
+    }
+
+    #[gpui::test]
+    async fn a_launch_rereads_only_changed_accounts(cx: &mut gpui::TestAppContext) {
+        use crate::accounts::READS;
+        use std::fs;
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("accounts.json");
+        fs::write(
+            &path,
+            r#"{"accounts":[],"setups":[{"id":1,"name":"Daily","members":[]}]}"#,
+        )
+        .unwrap();
+        cx.update(|cx| AccountsStore::open(path.clone()).install(cx));
+        let start = async || {
+            let request = SetupLaunchRequest {
+                setup: SavedSetup::Id(SetupId::numbered(1)),
+                start: StartMode::Fresh,
+                conflicts: Conflicts::Ask,
+                attention: Attention::Background,
+                script: None,
+            };
+            start_as_saved(request, |_| true, &mut cx.to_async()).await
+        };
+        let before = READS.get();
+        assert!(matches!(start().await, Err(Unstarted::NoScript)));
+        assert_eq!(READS.get(), before);
+
+        fs::write(&path, r#"{"accounts":[],"setups":[]}"#).unwrap();
+        assert!(matches!(start().await, Err(Unstarted::Gone)));
+        fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&path, &path).unwrap();
+        assert!(matches!(start().await, Err(Unstarted::Unreadable)));
+        fs::remove_file(&path).unwrap();
+        assert!(matches!(start().await, Err(Unstarted::Gone)));
+        fs::write(&path, "{").unwrap();
+        assert!(matches!(start().await, Err(Unstarted::Unreadable)));
     }
 
     fn setup(members: &[&str]) -> Setup {

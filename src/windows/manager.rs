@@ -108,6 +108,10 @@ pub(crate) fn open(device: HeaderValue, cx: &mut App) -> Task<Option<WindowHandl
                 cx.observe_window_activation(window, |_, window, cx| {
                     if window.is_window_active() {
                         SetupCoordinator::refresh_finished(cx);
+                        cx.spawn(async |_, cx| {
+                            let _ = AccountsStore::sync(cx).await;
+                        })
+                        .detach();
                     }
                 })
                 .detach();

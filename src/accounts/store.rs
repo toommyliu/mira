@@ -62,19 +62,25 @@ impl Global for AccountsStore {}
 impl AccountsStore {
     pub(crate) fn open(path: PathBuf) -> Self {
         let revision = Revision::of(&path);
-        let accounts = revision
-            .as_ref()
-            .map_err(|error| format!("couldn't read {}: {error}", path.display()))
-            .and_then(|_| Accounts::open(path.clone()))
-            .map(Arc::new)
-            .map_err(|error| Unloaded(error.into()));
         Self {
+            accounts: Self::load(&path, &revision),
             path,
-            accounts,
             revision: revision.ok().flatten(),
             pending: VecDeque::new(),
             save_error: None,
         }
+    }
+
+    fn load(
+        path: &Path,
+        revision: &io::Result<Option<Revision>>,
+    ) -> Result<Arc<Accounts>, Unloaded> {
+        revision
+            .as_ref()
+            .map_err(|error| format!("couldn't read {}: {error}", path.display()))
+            .and_then(|_| Accounts::open(path.to_owned()))
+            .map(Arc::new)
+            .map_err(|error| Unloaded(error.into()))
     }
 
     pub(crate) fn install(self, cx: &mut App) {
@@ -295,44 +301,42 @@ impl AccountsStore {
 
     pub(crate) async fn sync(cx: &mut AsyncApp) -> io::Result<()> {
         loop {
-            Self::flush(cx).await?;
-            let (path, revision) = cx.update(|cx| {
+            let saved = Self::flush(cx).await;
+            let (path, revision, known) = cx.update(|cx| {
                 let store = Self::read(cx);
-                (store.path.clone(), store.revision)
+                let known = store.revision.is_some() || store.accounts.is_ok();
+                (store.path.clone(), store.revision, known)
             });
             let changed = cx
                 .background_executor()
                 .spawn(async move {
-                    let disk = Revision::of(&path)?;
-                    if disk == revision {
-                        return Ok(None);
+                    let disk = Revision::of(&path);
+                    if known && matches!(disk, Ok(current) if current == revision) {
+                        return None;
                     }
-                    let accounts = Accounts::open(path.clone())
-                        .map(Arc::new)
-                        .map_err(SharedString::from);
-                    Ok::<_, io::Error>(Some((path, accounts, disk)))
+                    let accounts = Self::load(&path, &disk);
+                    Some((path, accounts, disk.ok().flatten()))
                 })
-                .await?;
-            let Some((path, accounts, disk)) = changed else {
-                return Ok(());
-            };
+                .await;
             let applied = cx.update(|cx| {
                 let store = Self::read(cx);
                 if !store.pending.is_empty() || store.revision != revision {
                     return false;
                 }
-                Self {
-                    path,
-                    accounts: accounts.map_err(Unloaded),
-                    revision: disk,
-                    pending: VecDeque::new(),
-                    save_error: None,
+                if let Some((path, accounts, disk)) = changed {
+                    Self {
+                        path,
+                        accounts,
+                        revision: disk,
+                        pending: VecDeque::new(),
+                        save_error: None,
+                    }
+                    .publish(cx);
                 }
-                .publish(cx);
                 true
             });
             if applied {
-                return Ok(());
+                return saved;
             }
         }
     }
