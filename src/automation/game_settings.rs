@@ -290,9 +290,9 @@ pub(crate) async fn run(
         if let Some(fps) = stage.settled() {
             settle(fps);
         }
-        let ticking = stage.pending().is_some()
-            || desired.needs_tick(&applied, display.online)
+        let refresh_game = desired.needs_tick(&applied, display.online)
             || (display.online && world.mode.get().is_none());
+        let ticking = refresh_game || stage.pending().is_some();
         next_tick = ticking.then(|| next_tick.unwrap_or_else(|| Instant::now() + TICK));
         tokio::select! {
             changed = settings.changed() => {
@@ -323,7 +323,9 @@ pub(crate) async fn run(
             }
             () = sleep_until(next_tick.unwrap_or_else(Instant::now)), if ticking => {
                 next_tick = None;
-                step(&world, &desired, &mut applied, true);
+                if refresh_game {
+                    step(&world, &desired, &mut applied, true);
+                }
             }
         }
     }
@@ -612,6 +614,10 @@ pub(crate) mod tests {
                 applied.set(None);
                 log.borrow_mut().push((callback, args.to_vec()));
             }
+            assert_ne!(
+                callback, "settings.refresh",
+                "frame rate retries have no game settings to refresh"
+            );
             Ok(Value::Bool(true))
         }));
         let automation = Automation::default();

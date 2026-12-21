@@ -33,20 +33,34 @@ package mira.game {
       if (!Auth.isLoggedIn() || !World.isLoaded()) {
         return;
       }
-      if (infiniteRange) {
-        setInfiniteRange(true);
+      // An unavailable action must not prevent the other settings from refreshing.
+      var failure:Error;
+      try {
+        if (infiniteRange) {
+          setInfiniteRange(true);
+        }
+      } catch (rangeError:Error) {
+        failure = rangeError;
       }
-      if (walkSpeed > 0) {
-        setWalkSpeed(walkSpeed);
+      try {
+        if (walkSpeed > 0) {
+          setWalkSpeed(walkSpeed);
+        }
+      } catch (speedError:Error) {
+        failure = speedError;
       }
       try {
         if (provoke) {
           provokeCell();
         }
-      } finally {
-        if (magnet) {
-          enemyMagnet();
-        }
+      } catch (provokeError:Error) {
+        failure = provokeError;
+      }
+      if (magnet) {
+        enemyMagnet();
+      }
+      if (failure) {
+        throw failure;
       }
     }
 
