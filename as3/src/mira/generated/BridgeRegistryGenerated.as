@@ -105,6 +105,7 @@ package mira.generated
       external.externalize("inventory.getQuantity", Inventory.getQuantity);
       external.externalize("inventory.getSlots", Inventory.slots);
       external.externalize("inventory.getUsedSlots", Inventory.usedSlots);
+      external.externalize("inventory.hasItem", Inventory.hasItem);
       external.externalize("inventory.isEquipped", Inventory.isEquipped);
       external.externalize("inventory.unequip", Inventory.unequip);
       external.externalize("inventory.use", Inventory.useItem);
@@ -114,6 +115,7 @@ package mira.generated
       external.externalize("outfits.equip", Outfits.equip);
       external.externalize("outfits.get", Outfits.get);
       external.externalize("outfits.getAll", Outfits.getAll);
+      external.externalize("outfits.isEquipped", Outfits.isEquipped);
       external.externalize("outfits.wear", Outfits.wear);
       external.externalize("player.getAcs", Player.getAcs);
       external.externalize("player.getAura", Auras.getAura);

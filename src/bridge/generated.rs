@@ -81,6 +81,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "inventory.getQuantity",
     "inventory.getSlots",
     "inventory.getUsedSlots",
+    "inventory.hasItem",
     "inventory.isEquipped",
     "inventory.unequip",
     "inventory.use",
@@ -90,6 +91,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "outfits.equip",
     "outfits.get",
     "outfits.getAll",
+    "outfits.isEquipped",
     "outfits.wear",
     "player.getAcs",
     "player.getAura",
@@ -938,6 +940,12 @@ pub(crate) mod inventory {
         Ok(decode("inventory.getUsedSlots", reply)?)
     }
 
+    pub(crate) fn has_item(loader: &impl Loader, selector: Value) -> Result<bool, BridgeError> {
+        let call_args = vec![selector];
+        let reply = loader.call("inventory.hasItem", call_args)?;
+        Ok(decode("inventory.hasItem", reply)?)
+    }
+
     pub(crate) fn is_equipped(loader: &impl Loader, selector: Value) -> Result<bool, BridgeError> {
         let call_args = vec![selector];
         let reply = loader.call("inventory.isEquipped", call_args)?;
@@ -1005,6 +1013,12 @@ pub(crate) mod outfits {
         let call_args = vec![];
         let reply = loader.call("outfits.getAll", call_args)?;
         Ok(decode("outfits.getAll", reply)?)
+    }
+
+    pub(crate) fn is_equipped(loader: &impl Loader, item_ids: Value) -> Result<bool, BridgeError> {
+        let call_args = vec![item_ids];
+        let reply = loader.call("outfits.isEquipped", call_args)?;
+        Ok(decode("outfits.isEquipped", reply)?)
     }
 
     pub(crate) fn wear(
