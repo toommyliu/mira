@@ -417,7 +417,6 @@ pub(crate) async fn run_script(
         };
         let wanted = match (account, mode) {
             (None, _) => None,
-            (Some(_), RunMode::Enqueue) if view.is_some() => None,
             (Some(id), RunMode::Enqueue) => Some(PendingRuns::edit(cx).append(id)),
             (Some(id), _) => Some(PendingRuns::edit(cx).start(id)),
         };
