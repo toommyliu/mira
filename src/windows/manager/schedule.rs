@@ -223,6 +223,7 @@ pub(super) fn next_run(planned: &Planned, now: DateTime<Utc>, hours: Hours) -> O
 
 impl Manager {
     pub(super) fn edit_schedule(&mut self, setup: SetupId, cx: &mut Context<Self>) {
+        self.releases.remove(&Closing::Schedule);
         let hours = Hours::of_this_mac();
         let (kind, days, time) = match schedules::planned(setup, cx).map(|planned| planned.trigger)
         {

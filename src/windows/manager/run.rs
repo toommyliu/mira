@@ -1,4 +1,4 @@
-use std::{path::PathBuf, time::Duration};
+use std::{collections::HashMap, path::PathBuf, time::Duration};
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -120,6 +120,7 @@ fn queue_failures(script: &str, failed: Vec<(String, TabRefusal)>) -> String {
 
 impl Manager {
     pub(super) fn open_run(&mut self, targets: Vec<AccountId>, cx: &mut Context<Self>) {
+        self.releases.remove(&Closing::Run);
         let script = self.recent_scripts(cx).into_iter().next();
         let mut accounts: Vec<AccountId> =
             self.scope_accounts(cx).iter().map(Account::id).collect();
@@ -346,7 +347,9 @@ impl Manager {
         self.close_run(cx);
         let ids = targets.iter().map(Account::id).collect();
         match (submit, inputs) {
-            (Submit::Run, Chosen::Saved) => self.run(targets, script, cx),
+            (Submit::Run, Chosen::Saved) => {
+                self.run_checked(ids, script, RunInputs::Current, HashMap::new(), cx)
+            }
             (Submit::Run, Chosen::Preset(id)) => {
                 if script_inputs::for_launch(&script, cx)
                     .and_then(|inputs| inputs.preset(id))
@@ -354,10 +357,11 @@ impl Manager {
                 {
                     return self.refuse(PRESET_GONE, cx);
                 }
-                self.run_checked(ids, script, RunInputs::Preset(id), cx)
+                self.run_checked(ids, script, RunInputs::Preset(id), HashMap::new(), cx)
             }
             (Submit::Run, Chosen::Overrides(values)) => {
-                self.run_checked(ids, script, RunInputs::Overrides(values), cx)
+                let inputs = RunInputs::Overrides(values);
+                self.run_checked(ids, script, inputs, HashMap::new(), cx)
             }
             (Submit::Queue, inputs) => self.enqueue(targets, script, inputs, cx),
         }

@@ -40,6 +40,7 @@ pub(super) struct TabAccess {
     collect: fn(&mut TabObserver, &mut TabState, &mut App),
     find: fn(u64, &App) -> Option<TabHandle>,
     account_tab: fn(&AccountId, &App) -> Option<u64>,
+    waiting_request: fn(&AccountId, &App) -> Option<QueuedJobId>,
     observe: ObserveTabs,
 }
 
@@ -65,6 +66,12 @@ impl TabAccess {
                     let client = game.client.read(cx);
                     let tab = &client.sessions()[client.session_of(id, cx)?];
                     Some(tab.view.read(cx).tab_id().number())
+                })
+            },
+            waiting_request: |id, cx| {
+                W::live(cx).find_map(|game| {
+                    let launches = &game.client.read(cx).group().launches;
+                    launches.queue.latest_request(id)
                 })
             },
             observe: TabObserver::new::<W>,
@@ -213,6 +220,10 @@ impl TabRegistry {
 
     pub(crate) fn find(number: u64, cx: &App) -> Option<TabHandle> {
         (Self::access(cx)?.find)(number, cx)
+    }
+
+    pub(crate) fn waiting_request(account: &AccountId, cx: &App) -> Option<QueuedJobId> {
+        (Self::access(cx)?.waiting_request)(account, cx)
     }
 
     #[cfg(test)]
@@ -376,6 +387,7 @@ type Dispatch = Box<dyn FnOnce(TabCommand, &mut App) -> bool>;
 
 pub(crate) struct TabHandle {
     pub(crate) controls: TabControls,
+    pub(crate) latest_request: Option<QueuedJobId>,
     pub(crate) account: Option<AccountId>,
     pub(crate) log: Entity<ScriptLog>,
     exit: PlayerExit,
@@ -399,6 +411,7 @@ impl TabHandle {
         }
         Some(Self {
             controls: TabControls::read(tab),
+            latest_request: tab.script().jobs.latest_request(),
             account: tab.account_id(),
             log: tab.script_log().clone(),
             exit: tab.runtime().exit.clone(),
@@ -677,6 +690,7 @@ impl TabRegistry {
             rename_setup: |_, _, _| {},
             find,
             account_tab: |_, _| None,
+            waiting_request: |_, _| None,
             stop_accounts,
             count: |_| 0,
             presences: Box::new(|_, _| {}),
@@ -695,6 +709,7 @@ impl TabHandle {
     ) -> Self {
         Self {
             controls,
+            latest_request: None,
             account: None,
             log,
             exit: PlayerExit::default(),

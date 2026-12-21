@@ -56,6 +56,81 @@ fn a_manual_run_checks_live_work_after_reading_and_again_at_confirmation(
 }
 
 #[gpui::test]
+fn a_run_with_saved_values_checks_the_script_on_disk_before_and_after_asking(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::{refusal, run::Submit};
+    use crate::fleet::commands::TabRefusal;
+    const NEEDS_ROUNDS_TOO: &str = r#"export const inputs = {
+    kills: { type: "number", label: "Kills" },
+    rounds: { type: "number", label: "Rounds" },
+};
+export default function* () {}"#;
+    let (manager, cx, dir) = open_manager("run-saved-on-disk", None, cx);
+    init_client(&dir, cx);
+    let hunt = dir.join("hunt.ts");
+    let write = |text: &str| std::fs::write(&hunt, text).unwrap();
+    write(NEEDS_KILLS);
+    cx.update(|_, cx| {
+        cx.default_global::<TabRegistry>().detached = true;
+        account_settings::init(dir.join("characters"), cx);
+        supply_library(&dir, None, cx);
+        crate::script_inputs::save(&hunt, kills(5), cx);
+        let running = ended("daily.ts", ScriptPhase::Running, Instant::now());
+        set_presence(
+            id("main"),
+            online("main", "battleon", "Enter", Some(running)),
+            cx,
+        );
+    });
+    let asking = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        manager.read_with(cx, |manager, cx| {
+            assert!(Client::clients(cx).is_empty());
+            manager.confirm.as_ref().is_some_and(|confirm| confirm.open)
+        })
+    };
+    let submit = |edit: &str, cx: &mut gpui::VisualTestContext| {
+        manager.update(cx, |manager, cx| {
+            manager.settle(Topic::Actions);
+            manager.open_run(vec![id("main")], cx);
+            manager.pick_run_script(hunt.clone(), false, cx);
+        });
+        cx.run_until_parked();
+        write(edit);
+        manager.update(cx, |manager, cx| manager.submit_run(Submit::Run, cx));
+        asking(cx)
+    };
+    let confirm = |cx: &mut gpui::VisualTestContext| {
+        manager.update(cx, |manager, cx| manager.confirm(true, cx));
+    };
+    for (edit, refused) in [
+        (BROKEN, TabRefusal::Broken),
+        (NEEDS_ROUNDS_TOO, TabRefusal::Inputs),
+    ] {
+        write(NEEDS_KILLS);
+        assert!(!submit(edit, cx));
+        assert_eq!(notice(&manager, cx).as_deref(), Some(refusal(&refused)));
+
+        write(NEEDS_KILLS);
+        assert!(submit(NEEDS_KILLS, cx));
+        assert_eq!(notice(&manager, cx), None);
+        write(edit);
+        confirm(cx);
+        assert!(!asking(cx));
+        assert_eq!(notice(&manager, cx).as_deref(), Some(refusal(&refused)));
+    }
+
+    write(NEEDS_KILLS);
+    assert!(submit(NEEDS_KILLS, cx));
+    confirm(cx);
+    cx.run_until_parked();
+    let [client] = cx.update(|_, cx| Client::clients(cx)).try_into().unwrap();
+    assert_eq!(listed_in(&client, cx), [(hunt, Some(kills(5)))]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn a_manual_run_matches_effective_inputs_and_asks_before_replacing_different_values(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -675,4 +750,57 @@ fn setup_job_only_leaves_the_queue_once_its_removal_is_saved(cx: &mut gpui::Test
             });
         },
     );
+}
+
+#[gpui::test]
+fn a_confirmed_stop_leaves_a_launch_that_a_setup_started_again(cx: &mut gpui::TestAppContext) {
+    overlapping_setups(
+        "stop-started-again",
+        cx,
+        |[first, second], _, manager, cx| {
+            for again in [first, second] {
+                cx.update(|_, cx| {
+                    let stop = |cx: &mut gpui::App| {
+                        manager.update(cx, |manager, cx| {
+                            manager.stop(accounts(cx, &["main"]), cx);
+                            assert!(manager.confirm.as_ref().is_some_and(|confirm| confirm.open));
+                        });
+                    };
+                    let confirm = |cx: &mut gpui::App| {
+                        manager.update(cx, |manager, cx| manager.confirm(true, cx));
+                        Client::holding(&id("main"), cx).is_some()
+                    };
+                    start_one(first, cx);
+                    stop(cx);
+                    start_one(again, cx);
+                    assert!(confirm(cx));
+                    assert_eq!(super::setup_at_work(again, cx), (0, 1));
+
+                    stop(cx);
+                    assert!(!confirm(cx));
+                    assert_eq!(super::setup_at_work(again, cx), (0, 0));
+                });
+            }
+        },
+    );
+}
+
+#[gpui::test]
+fn a_confirmed_stop_follows_a_launch_into_a_tab_that_is_still_loading(
+    cx: &mut gpui::TestAppContext,
+) {
+    overlapping_setups("stop-loading", cx, |[first, _], _, manager, cx| {
+        cx.update(|_, cx| {
+            start_one(first, cx);
+            manager.update(cx, |manager, cx| manager.stop(accounts(cx, &["main"]), cx));
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let tab = open_main(cx);
+            assert_eq!(super::setup_at_work(first, cx), (0, 1));
+            tab.update(cx, |tab, cx| tab.changed(cx));
+            manager.update(cx, |manager, cx| manager.confirm(true, cx));
+            assert_eq!(super::setup_at_work(first, cx), (0, 0));
+        });
+    });
 }

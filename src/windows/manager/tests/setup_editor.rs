@@ -565,3 +565,137 @@ fn deleting_keeps_a_setup_that_changed_after_the_question(cx: &mut gpui::TestApp
     assert!(!delete_after(daily, cx));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn deleting_a_setup_that_is_already_gone_says_so_unless_its_editor_does(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::setup_form::Conflict;
+    let (manager, cx, dir) = open_manager("delete-gone", None, cx);
+    let (farm, daily) = cx.read(|cx| (id_of("Warlord farm", cx), id_of("Daily", cx)));
+    let confirm_once_gone = |setup: SetupId, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| AccountsStore::remove_setup(setup, cx).unwrap());
+        cx.run_until_parked();
+        let removed = cx.read(|cx| AccountsStore::read(cx).generation());
+        manager.update(cx, |manager, cx| manager.confirm(true, cx));
+        cx.run_until_parked();
+        assert_eq!(cx.read(|cx| AccountsStore::read(cx).generation()), removed);
+        notice(&manager, cx)
+    };
+    manager.update(cx, |manager, cx| manager.ask_delete(farm, cx));
+    assert_eq!(
+        confirm_once_gone(farm, cx).as_deref(),
+        Some(super::super::SETUP_GONE)
+    );
+
+    manager.update(cx, |manager, cx| {
+        manager.settle(Topic::Edits);
+        manager.edit_setup(daily, cx);
+        manager.ask_delete_editing(cx);
+    });
+    assert_eq!(confirm_once_gone(daily, cx), None);
+    manager.update(cx, |manager, cx| {
+        let form = manager.setup_form.as_ref().unwrap();
+        assert!(form.open);
+        assert_eq!(form.conflict(cx), Some(Conflict::Deleted));
+        manager.ask_delete_editing(cx);
+        assert!(!manager.confirm.as_ref().is_some_and(|confirm| confirm.open));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_editor_asks_to_delete_only_while_it_is_open_and_not_saving(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("delete-while-saving", None, cx);
+    manager.update(cx, |manager, cx| {
+        let farm = id_of("Warlord farm", cx);
+        manager.edit_setup(farm, cx);
+        manager.save_setup_form(cx);
+        manager.ask_delete_editing(cx);
+        assert!(manager.confirm.is_none());
+
+        manager.edit_setup(farm, cx);
+        manager.close_setup_form(cx);
+        manager.ask_delete_editing(cx);
+        assert!(manager.confirm.is_none());
+
+        manager.edit_setup(farm, cx);
+        manager.ask_delete_editing(cx);
+        assert!(manager.confirm.is_some());
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn an_accounts_file_mira_cannot_read_does_not_mark_the_setup_as_deleted(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("conflict-unreadable", None, cx);
+    manager.update(cx, |manager, cx| {
+        manager.edit_setup(id_of("Warlord farm", cx), cx);
+        std::fs::write(dir.join("accounts.json"), "{ not json").unwrap();
+        AccountsStore::reload(cx);
+        assert!(AccountsStore::read(cx).open_error().is_some());
+        let form = manager.setup_form.as_ref().unwrap();
+        assert_eq!(form.conflict(cx), None);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_keyboard_stays_in_the_setup_dialog_after_the_picker_and_after_a_reload(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("setup-dialog-focus", None, cx);
+    cx.simulate_resize(size(px(900.0), px(800.0)));
+    let farm = cx.read(|cx| id_of("Warlord farm", cx));
+    let open = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            supply_library(&dir, None, cx);
+            manager.update(cx, |manager, cx| manager.edit_setup(farm, cx));
+        });
+        cx.run_until_parked();
+    };
+    let form = |cx: &mut gpui::VisualTestContext| {
+        manager.read_with(cx, |manager, _| {
+            let form = manager.setup_form.as_ref().unwrap();
+            (form.open, form.picking.is_some())
+        })
+    };
+    let tab_then_escape_closes = |cx: &mut gpui::VisualTestContext| {
+        assert_eq!(form(cx), (true, false));
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        !manager.read_with(cx, |manager, _| {
+            manager.setup_form.as_ref().is_some_and(|form| form.open)
+        })
+    };
+
+    for button in ["setup-script", "member-script-main"] {
+        for leave in ["escape", "enter"] {
+            open(cx);
+            press_button(button, cx);
+            assert_eq!(form(cx), (true, true));
+            if leave == "enter" {
+                cx.simulate_keystrokes("down");
+            }
+            cx.simulate_keystrokes(leave);
+            cx.run_until_parked();
+            assert!(tab_then_escape_closes(cx), "{leave} from {button}");
+        }
+    }
+
+    open(cx);
+    cx.update(|_, cx| {
+        AccountsStore::edit_setup(farm, |setup| setup.launch.grid = !setup.launch.grid, cx).unwrap()
+    });
+    press_button("setup-reload", cx);
+    cx.update(|window, cx| {
+        let name = manager.read(cx).setup_form.as_ref().unwrap().name.clone();
+        assert!(gpui::Focusable::focus_handle(&name, cx).is_focused(window));
+    });
+    assert!(tab_then_escape_closes(cx));
+    std::fs::remove_dir_all(dir).unwrap();
+}

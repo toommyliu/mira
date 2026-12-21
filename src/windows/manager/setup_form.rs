@@ -46,9 +46,10 @@ pub(super) struct SetupForm {
     pub(super) launch: Launch,
     pub(super) picking: Option<Picking>,
     pub(super) cursor: Option<AccountId>,
+    pub(super) script_focus: FocusHandle,
     pub(super) members_focus: FocusHandle,
     pub(super) error: Option<SharedString>,
-    saving: bool,
+    pub(super) saving: bool,
     _name: Subscription,
 }
 
@@ -62,8 +63,9 @@ impl SetupForm {
             .original
             .as_ref()
             .filter(|_| self.open && !self.saving)?;
-        match AccountsStore::read(cx).setup(original.id()) {
-            None => Some(Conflict::Deleted),
+        let library = AccountsStore::read(cx);
+        match library.setup(original.id()) {
+            None => library.open_error().is_none().then_some(Conflict::Deleted),
             Some(live) => (live != original).then_some(Conflict::Changed),
         }
     }
@@ -78,7 +80,6 @@ pub(super) enum Conflict {
 pub(super) struct Picking {
     slot: Slot,
     picker: Picker,
-    restore: Option<FocusHandle>,
 }
 
 #[derive(Clone)]
@@ -149,6 +150,7 @@ impl Manager {
                 }
             }
         });
+        self.releases.remove(&Closing::Setup);
         self.setup_form = Some(SetupForm {
             open: true,
             original,
@@ -160,6 +162,7 @@ impl Manager {
             launch,
             picking: None,
             cursor: None,
+            script_focus: cx.focus_handle(),
             members_focus: cx.focus_handle(),
             error: None,
             saving: false,
@@ -221,6 +224,16 @@ impl Manager {
             },
             cx,
         );
+    }
+
+    fn reload_setup_form(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.setup_form.as_ref().and_then(SetupForm::setup) else {
+            return;
+        };
+        self.edit_setup(id, cx);
+        if let Some(form) = &self.setup_form {
+            window.focus(&form.name.focus_handle(cx), cx);
+        }
     }
 
     pub(super) fn add_to_setup(&mut self, id: SetupId, cx: &mut Context<Self>) {
@@ -294,24 +307,22 @@ impl Manager {
                 .find(|member| member.account == *id)
                 .and_then(|member| member.script.clone()),
         };
-        let restore = window.focused(cx);
         let picker = Picker::new(current, cx);
         window.focus(&picker.query.focus_handle(cx), cx);
-        form.picking = Some(Picking {
-            slot,
-            picker,
-            restore,
-        });
+        form.picking = Some(Picking { slot, picker });
         cx.notify();
     }
 
     fn stop_picking(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Slot> {
-        let picking = self.setup_form.as_mut()?.picking.take()?;
-        if let Some(restore) = &picking.restore {
-            window.focus(restore, cx);
-        }
+        let form = self.setup_form.as_mut()?;
+        let slot = form.picking.take()?.slot;
+        let origin = match slot {
+            Slot::Default => &form.script_focus,
+            Slot::Member(_) => &form.members_focus,
+        };
+        window.focus(origin, cx);
         cx.notify();
-        Some(picking.slot)
+        Some(slot)
     }
 
     pub(super) fn pick_setup_script(
@@ -788,13 +799,15 @@ impl Manager {
                     })),
             )
         });
-        let script = self.script_button(
-            "setup-script".into(),
-            form.script.as_ref(),
-            "Choose a script",
-            Slot::Default,
-            cx,
-        );
+        let script = self
+            .script_button(
+                "setup-script".into(),
+                form.script.as_ref(),
+                "Choose a script",
+                Slot::Default,
+                cx,
+            )
+            .focus(form.script_focus.clone());
         let script_path = form.script.as_ref().map(|script| {
             picker::about(script, cx)
                 .and_then(|entry| entry.description)
@@ -827,11 +840,9 @@ impl Manager {
             .action(
                 Button::new("setup-reload", "Reload setup")
                     .size(Size::Small)
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(id) = this.setup_form.as_ref().and_then(SetupForm::setup) {
-                            this.edit_setup(id, cx);
-                        }
-                    })),
+                    .on_click(
+                        cx.listener(|this, _, window, cx| this.reload_setup_form(window, cx)),
+                    ),
             ),
             Conflict::Deleted => Alert::new(
                 "setup-conflict",
@@ -902,7 +913,7 @@ impl Manager {
                 dialog.footer_start_slot(
                     Button::new("setup-delete", "Delete setup…")
                         .variant(Variant::Ghost)
-                        .disabled(conflict.is_some())
+                        .disabled(conflict.is_some() || form.saving)
                         .on_click(cx.listener(|this, _, _, cx| this.ask_delete_editing(cx))),
                 )
             })

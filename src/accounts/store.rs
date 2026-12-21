@@ -399,6 +399,27 @@ impl AccountsStore {
     }
 
     #[cfg(test)]
+    pub(crate) fn delay_next_write(wait: std::time::Duration, cx: &mut App) {
+        let store = Self::read(cx);
+        let before = store.accounts.as_ref().ok().unwrap().clone();
+        let revision = store.revision;
+        let timer = cx.background_executor().timer(wait);
+        let write = cx
+            .background_spawn(async move {
+                timer.await;
+                Ok(revision)
+            })
+            .shared();
+        cx.global_mut::<Self>().pending.push_back(Pending {
+            before,
+            write,
+            on_save: Vec::new(),
+            on_failure: None,
+            subject: "accounts",
+        });
+    }
+
+    #[cfg(test)]
     pub(crate) fn create_setup(
         script: Option<PathBuf>,
         members: Vec<super::setups::Member>,

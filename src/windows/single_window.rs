@@ -88,10 +88,7 @@ pub(crate) fn open<V: 'static + Render>(
                 if window.focused(cx).is_none() {
                     window.focus(&root, cx);
                 }
-                view.update(cx, |_, cx| {
-                    cx.on_focus_lost(window, move |_, window, cx| window.focus(&root, cx))
-                        .detach();
-                });
+                view.update(cx, |_, cx| refocus_when_lost(root, window, cx));
                 view
             });
             let opening = cx
@@ -115,6 +112,15 @@ pub(crate) fn open<V: 'static + Render>(
         }
     };
     cx.spawn(async move |_| opening.await)
+}
+
+pub(super) fn refocus_when_lost<V: 'static>(
+    root: FocusHandle,
+    window: &mut Window,
+    cx: &mut Context<V>,
+) {
+    cx.on_focus_lost(window, move |_, window, cx| window.focus(&root, cx))
+        .detach();
 }
 
 #[cfg(test)]

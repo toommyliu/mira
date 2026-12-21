@@ -20,6 +20,7 @@ use crate::{
 #[derive(Debug, Clone, PartialEq)]
 struct Job {
     id: QueuedJobId,
+    latest: QueuedJobId,
     script: PathBuf,
     inputs: JobInputs,
     origin: Origin,
@@ -53,8 +54,10 @@ impl From<Supplied> for JobInputs {
 
 impl Job {
     fn new(script: PathBuf, inputs: JobInputs) -> Self {
+        let id = QueuedJobId::next();
         Self {
-            id: QueuedJobId::next(),
+            id,
+            latest: id,
             script,
             inputs,
             origin: Origin::Tab,
@@ -94,6 +97,7 @@ impl Job {
         if self.origin == Origin::Setup || other.origin == Origin::Account {
             self.origin = other.origin;
         }
+        self.latest = self.latest.max(other.latest);
         self.claims.retain(|claim| claim.wanted());
         self.claims.append(&mut other.claims);
         self.publish(MemberProgress::Waiting(self.id));
@@ -179,6 +183,10 @@ impl Queue {
 
     pub(crate) fn next(&self) -> Option<&Path> {
         self.waiting.first().map(|job| job.script.as_path())
+    }
+
+    pub(super) fn latest_request(&self) -> Option<QueuedJobId> {
+        self.waiting.iter().map(|job| job.latest).max()
     }
 
     pub(crate) fn enqueue_request(&mut self, request: JobRequest) {
@@ -1153,8 +1161,10 @@ impl<R> Jobs<R> {
                 if job.unclaimed() {
                     job.origin = Origin::Tab;
                 }
+                let id = QueuedJobId::next();
                 let job = Job {
-                    id: QueuedJobId::next(),
+                    id,
+                    latest: id,
                     ..job
                 };
                 self.start(job, who, None, tab, effects);
@@ -1745,6 +1755,14 @@ impl<R> Jobs<R> {
                     | JobState::Held { .. }
             )
         )
+    }
+
+    pub(super) fn latest_request(&self) -> Option<QueuedJobId> {
+        match self.current.as_ref().filter(|_| self.busy()) {
+            Some(current) => current.job().map(|job| job.latest),
+            None if self.queue.playing => self.queue.waiting.first().map(|job| job.latest),
+            None => None,
+        }
     }
 
     pub(crate) fn run(&self) -> Option<&R> {

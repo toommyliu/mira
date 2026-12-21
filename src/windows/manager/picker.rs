@@ -255,7 +255,7 @@ fn list(
         }
         let group = groups.last_mut().expect("a group was just pushed");
         group.rows.push(Row {
-            key: format!("{id}-{}-{}", group.label, entry.path.display()).into(),
+            key: format!("{id}-library-{}-{}", group.label, entry.path.display()).into(),
             path: entry.path.clone(),
             name: entry.name.clone(),
             about: entry.description.clone(),

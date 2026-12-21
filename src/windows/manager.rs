@@ -48,7 +48,7 @@ use crate::{
         view::{FleetSnapshot, FleetView, FleetViewLease},
     },
     schedules,
-    script_inputs::{self, Declared, Values},
+    script_inputs::{self, Values},
     scripting::RuntimeFailure,
     tabs::{
         access::{PendingRun, PendingRuns, TabSummary},
@@ -56,6 +56,7 @@ use crate::{
         jobs::JobRequest,
         launches::Attention,
         presence::{Home, Presence},
+        queue::QueuedJobId,
         registry::{TabRegistry, TabWindow as _},
         requests::CancelTarget,
         script_catalog::{self, ScriptCatalog},
@@ -183,7 +184,7 @@ pub(crate) struct Manager {
     answer: Option<Answer>,
     prompt_armed: bool,
     fix: Option<InputsFix>,
-    queue_cursor: Option<crate::tabs::queue::QueuedJobId>,
+    queue_cursor: Option<QueuedJobId>,
     queue_focus: FocusHandle,
     overview_focus: FocusHandle,
     cursor: Option<AccountId>,
@@ -286,34 +287,34 @@ enum Stop {
 #[derive(Clone, PartialEq, Debug)]
 struct Held {
     account: AccountId,
-    tab: Option<(u64, u64)>,
-    script: Option<PathBuf>,
+    work: HeldWork,
     pending: Option<PendingRun>,
 }
 
+#[derive(Clone, PartialEq, Debug)]
+enum HeldWork {
+    Request(QueuedJobId),
+    Idle { tab: Option<u64> },
+}
+
 impl Held {
-    fn of(account: AccountId, presences: &HashMap<AccountId, Presence>, cx: &App) -> Self {
-        let script = presences
-            .get(&account)
-            .and_then(|presence| presence.running().or_else(|| presence.queued()))
-            .map(Path::to_path_buf);
-        let tab = TabRegistry::account_tab(&account, cx).and_then(|number| {
-            let revision = TabRegistry::find(number, cx)?.controls.revision;
-            Some((number, revision))
-        });
+    fn of(account: AccountId, cx: &App) -> Self {
+        let tab = TabRegistry::account_tab(&account, cx);
+        let request = match tab {
+            Some(tab) => TabRegistry::find(tab, cx).and_then(|tab| tab.latest_request),
+            None => TabRegistry::waiting_request(&account, cx),
+        };
         Self {
-            tab,
-            script,
+            work: request.map_or(HeldWork::Idle { tab }, HeldWork::Request),
             pending: PendingRuns::current(&account, cx),
             account,
         }
     }
 
     fn unchanged(held: Vec<Held>, cx: &App) -> (Vec<AccountId>, Vec<AccountId>) {
-        let presences = TabRegistry::presences(held.iter().map(|held| held.account.clone()), cx);
         let (same, changed): (Vec<Held>, Vec<Held>) = held
             .into_iter()
-            .partition(|held| Held::of(held.account.clone(), &presences, cx) == *held);
+            .partition(|held| Held::of(held.account.clone(), cx) == *held);
         let ids = |held: Vec<Held>| held.into_iter().map(|held| held.account).collect();
         (ids(same), ids(changed))
     }
@@ -828,54 +829,28 @@ impl Manager {
         crate::settings::show_recent_script(script, cx);
     }
 
-    fn run(&mut self, targets: Vec<Account>, script: PathBuf, cx: &mut Context<Self>) {
-        let targets: Vec<_> = targets.iter().map(Account::id).collect();
-        let Ok(saved) = script_inputs::values(&script, cx) else {
-            let pending = PendingRuns::edit(cx);
-            for id in &targets {
-                pending.cancel(id);
-            }
-            return self.run_now(targets, script, None, HashMap::new(), cx);
-        };
-        let pending = PendingRuns::edit(cx);
-        let checks: Vec<_> = targets
-            .into_iter()
-            .map(|id| (pending.start(&id), id))
-            .collect();
-        let read = inspector::read_for_start(script.clone(), cx);
-        cx.spawn(async move |this, cx| {
-            let read = read.await;
-            let _ = this.update(cx, |this, cx| {
-                let targets: Vec<_> = checks
-                    .into_iter()
-                    .filter_map(|(check, id)| check.wanted().then_some(id))
-                    .collect();
-                if targets.is_empty() {
-                    return;
-                }
-                let values = match read {
-                    Err(InputError::DotnetUnavailable(error)) => {
-                        return this.runtime_failed(error, cx);
-                    }
-                    Ok(Declared {
-                        inputs: Ok(Some(definition)),
-                        ..
-                    }) => definition.resolve(&saved).unwrap_or(saved),
-                    _ => saved,
-                };
-                this.run_now(targets, script, Some(Arc::new(values)), HashMap::new(), cx);
-            });
-        })
-        .detach();
-    }
-
     fn run_checked(
         &mut self,
         targets: Vec<AccountId>,
         script: PathBuf,
         inputs: RunInputs,
+        confirmed: ReplacedJobs,
         cx: &mut Context<Self>,
     ) {
+        let current = matches!(inputs, RunInputs::Current);
+        let inputs = match inputs {
+            RunInputs::Current => match script_inputs::values(&script, cx) {
+                Ok(saved) => RunInputs::Captured(saved),
+                Err(_) => {
+                    let pending = PendingRuns::edit(cx);
+                    for id in &targets {
+                        pending.cancel(id);
+                    }
+                    return self.run_now(targets, script, Err(INPUTS_UNREADABLE), confirmed, cx);
+                }
+            },
+            inputs => inputs,
+        };
         let pending = PendingRuns::edit(cx);
         let checks: Vec<_> = targets
             .into_iter()
@@ -898,12 +873,12 @@ impl Manager {
                     }
                     read => inputs.values(script.clone(), &read, cx),
                 };
-                match checked {
-                    Ok(values) => {
-                        this.run_now(targets, script, Some(Arc::new(values)), HashMap::new(), cx)
-                    }
-                    Err(refused) => this.refuse(refusal(&refused), cx),
-                }
+                let values = match checked {
+                    Ok(values) => Ok(Arc::new(values)),
+                    Err(refused) if current => Err(refusal(&refused)),
+                    Err(refused) => return this.refuse(refusal(&refused), cx),
+                };
+                this.run_now(targets, script, values, confirmed, cx);
             });
         })
         .detach();
@@ -913,7 +888,7 @@ impl Manager {
         &mut self,
         targets: Vec<AccountId>,
         script: PathBuf,
-        values: Option<Arc<Values>>,
+        values: Result<Arc<Values>, &'static str>,
         confirmed: ReplacedJobs,
         cx: &mut Context<Self>,
     ) {
@@ -928,7 +903,7 @@ impl Manager {
             if presence.broken() {
                 continue;
             }
-            match reach_with_inputs(presence, &script, values.as_deref()) {
+            match reach_with_inputs(presence, &script, values.as_deref().ok()) {
                 MemberAction::Start => runs.push(account),
                 MemberAction::Replace(kept, job) => {
                     let running = script_catalog::name(kept, cx);
@@ -945,12 +920,15 @@ impl Manager {
                 MemberAction::Leave => {}
             }
         }
-        if runs.is_empty() {
-            self.remember(&script, cx);
-            return self.launch(logins, cx);
-        }
-        let Some(values) = values else {
-            return self.refuse(INPUTS_UNREADABLE, cx);
+        let values = match values {
+            Ok(values) if !runs.is_empty() => values,
+            Err(reason) if !runs.is_empty() || logins.is_empty() => {
+                return self.refuse(reason, cx);
+            }
+            _ => {
+                self.remember(&script, cx);
+                return self.launch(logins, cx);
+            }
         };
         if !confirmed_all(&confirmed, &replacing) {
             let targets = runs.iter().chain(&logins).map(Account::id).collect();
@@ -1087,12 +1065,7 @@ impl Manager {
                 };
                 Stop::Setup(setup.id(), run.targets(targets))
             }
-            None => Stop::Accounts(
-                targets
-                    .into_iter()
-                    .map(|id| Held::of(id, presences, cx))
-                    .collect(),
-            ),
+            None => Stop::Accounts(targets.into_iter().map(|id| Held::of(id, cx)).collect()),
         };
         self.ask(
             Ask::Stop {
@@ -1152,7 +1125,7 @@ impl Manager {
         } else {
             let held = targets
                 .iter()
-                .map(|account| Held::of(account.id(), &presences, cx))
+                .map(|account| Held::of(account.id(), cx))
                 .collect();
             self.ask(
                 Ask::Close {
@@ -1269,6 +1242,7 @@ impl Manager {
     }
 
     fn ask(&mut self, ask: Ask, cx: &mut Context<Self>) {
+        self.releases.remove(&Closing::Confirm);
         self.confirm = Some(Confirming { open: true, ask });
         cx.notify();
     }
@@ -1315,7 +1289,10 @@ impl Manager {
                 values,
                 replacing,
                 ..
-            } => self.run_now(targets, script, Some(values), replacing, cx),
+            } => {
+                let inputs = RunInputs::Captured(Arc::unwrap_or_clone(values));
+                self.run_checked(targets, script, inputs, replacing, cx)
+            }
             Ask::Stop { targets, .. } => self.stop_now(targets, cx),
             Ask::Close { targets, held, .. } => {
                 let (same, changed) = Held::unchanged(held, cx);
@@ -1453,6 +1430,7 @@ impl Manager {
     }
 
     fn edit(&mut self, account: Option<&Account>, cx: &mut Context<Self>) {
+        self.releases.remove(&Closing::Form);
         let draft = account.map(Draft::of).unwrap_or_default();
         let placeholder = draft.username.trim().to_owned();
         let name = input(
@@ -1593,6 +1571,13 @@ impl Manager {
         cx.notify();
     }
 
+    fn ask_remove_editing(&mut self, account: Account, cx: &mut Context<Self>) {
+        if self.form.as_ref().is_some_and(|form| form.open) {
+            self.close_form(cx);
+            self.ask(Ask::Remove { account }, cx);
+        }
+    }
+
     fn remove(&mut self, id: &AccountId, cx: &mut Context<Self>) {
         self.settle(Topic::Actions);
         if let Some(blocked) = busy(id, "removing it", cx) {
@@ -1681,6 +1666,9 @@ impl Manager {
 
     fn ask_delete_editing(&mut self, cx: &mut Context<Self>) {
         if let Some(form) = &self.setup_form
+            && form.open
+            && !form.saving
+            && form.conflict(cx).is_none()
             && let Some(original) = form.original.clone()
         {
             let revision = form.revision;
@@ -1690,7 +1678,17 @@ impl Manager {
 
     fn delete_setup(&mut self, original: Setup, revision: u64, cx: &mut Context<Self>) {
         let id = original.id();
+        let editing = self
+            .setup_form
+            .as_ref()
+            .is_some_and(|form| form.open && form.setup() == Some(id));
         let library = AccountsStore::read(cx);
+        if library.open_error().is_none() && library.setup(id).is_none() {
+            if !editing {
+                self.warn(Topic::Edits, SETUP_GONE);
+            }
+            return cx.notify();
+        }
         let revision = if library.setup(id) == Some(&original) {
             library.generation()
         } else {
@@ -1703,10 +1701,6 @@ impl Manager {
                 cx.notify();
             });
         };
-        let editing = self
-            .setup_form
-            .as_ref()
-            .is_some_and(|form| form.open && form.setup() == Some(id));
         match commands::delete_setup(id, Some(revision), saved, cx) {
             Ok(()) => {
                 if editing {

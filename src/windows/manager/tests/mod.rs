@@ -27,10 +27,12 @@ use crate::{
         setups::{Assignment, Setup, SetupId},
     },
     data_file::block_replacement,
+    fleet::commands::RunInputs,
     tabs::{
         jobs::ScriptPhase,
         launches::Attention,
         presence::{Character, Home, Login, Place, Presence, ScriptState, Summary, Waits},
+        queue::QueuedJobId,
         registry::{TabRegistry, TabWindow},
         script::ScriptHost,
         setup::{
@@ -38,7 +40,7 @@ use crate::{
             setup_done, setup_started,
         },
     },
-    windows::{Client, client},
+    windows::{Client, client, single_window::refocus_when_lost},
 };
 
 const ROSTER: [(&str, &str, u32, &str); 10] = [
@@ -112,7 +114,7 @@ fn start_run(
         .script
         .clone()
         .unwrap();
-    use crate::tabs::{queue::QueuedJobId, requests::MemberProgress};
+    use crate::tabs::requests::MemberProgress;
     let presences = TabRegistry::presences(
         AccountsStore::read(cx).accounts().iter().map(Account::id),
         cx,
@@ -318,6 +320,11 @@ fn id_of(name: &str, cx: &gpui::App) -> SetupId {
 }
 
 impl Manager {
+    fn run(&mut self, targets: Vec<Account>, script: PathBuf, cx: &mut Context<Self>) {
+        let ids = targets.iter().map(Account::id).collect();
+        self.run_checked(ids, script, RunInputs::Current, HashMap::new(), cx);
+    }
+
     fn edit_and_save(
         &mut self,
         id: SetupId,
@@ -347,6 +354,33 @@ impl Manager {
             manager.include_member(account.id(), on, cx)
         });
     }
+}
+
+fn supply_library(dir: &std::path::Path, source: Option<&str>, cx: &mut gpui::App) {
+    use crate::{
+        scripting::catalog::{CatalogEntry, ScriptSource, SourceKind},
+        tabs::script_catalog::ScriptCatalog,
+    };
+    let entries = [
+        ("daily.ts", "Daily"),
+        ("hunt.ts", "Hunt"),
+        ("warlord.ts", "Warlord"),
+    ]
+    .map(|(file, name)| CatalogEntry {
+        path: dir.join(file),
+        name: name.to_owned(),
+        description: None,
+        tags: Vec::new(),
+        folder: None,
+        source: source.map(|_| 0),
+    });
+    let sources = source.map(|name| ScriptSource {
+        root: dir.to_path_buf(),
+        name: name.into(),
+        kind: SourceKind::Folder,
+        problem: None,
+    });
+    ScriptCatalog::supply(sources.into_iter().collect(), entries.into(), cx);
 }
 
 fn write_scripts(dir: &std::path::Path) {
@@ -438,8 +472,9 @@ fn open_manager<'a>(
         );
     });
     cx.run_until_parked();
-    let (manager, cx) = cx.add_window_view(|_, cx| {
+    let (manager, cx) = cx.add_window_view(|window, cx| {
         let mut manager = Manager::new(cx);
+        refocus_when_lost(manager.focus.clone(), window, cx);
         manager.page =
             Page::Overview(view.map_or(Scope::All, |name| Scope::Setup(id_of(name, cx))));
         manager
@@ -529,10 +564,34 @@ fn accessibility_tree(cx: &mut gpui::VisualTestContext) -> serde_json::Value {
     .unwrap()
 }
 
+fn press_button(button: &str, cx: &mut gpui::VisualTestContext) {
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    for _ in 0..100 {
+        let tree = accessibility_tree(cx);
+        let focused = tree["gpui_focus"].as_str().unwrap_or_default();
+        if tree["nodes"][focused]["element_id"]
+            .as_str()
+            .is_some_and(|id| id.contains(button))
+        {
+            cx.simulate_keystrokes("space");
+            cx.simulate_event(gpui::KeyUpEvent {
+                keystroke: gpui::Keystroke::parse("space").unwrap(),
+            });
+            cx.run_until_parked();
+            return;
+        }
+        cx.simulate_keystrokes("tab");
+        cx.run_until_parked();
+    }
+    panic!("Tab never reaches {button}");
+}
+
 struct FakeTab {
     account: AccountId,
     number: u64,
     revision: u64,
+    job: Option<QueuedJobId>,
     log: gpui::Entity<crate::tabs::script_log::ScriptLog>,
     commands: Vec<crate::tabs::access::TabCommand>,
 }
@@ -546,6 +605,7 @@ fn fake_tab(username: &str, number: u64, cx: &mut gpui::App) {
         account: id(username),
         number,
         revision: 0,
+        job: Some(QueuedJobId::next()),
         log,
         commands: Vec::new(),
     });
@@ -565,10 +625,12 @@ fn fake_tab(username: &str, number: u64, cx: &mut gpui::App) {
                 stop: true,
                 login: true,
             };
-            Some(TabHandle::test(controls, tab.log.clone(), |command, cx| {
+            let mut handle = TabHandle::test(controls, tab.log.clone(), |command, cx| {
                 cx.global_mut::<FakeTab>().commands.push(command);
                 true
-            }))
+            });
+            handle.latest_request = tab.job;
+            Some(handle)
         },
         cx,
     );

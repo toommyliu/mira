@@ -148,6 +148,14 @@ impl Launches {
             .collect()
     }
 
+    pub(super) fn latest_request(&self, account: &AccountId) -> Option<QueuedJobId> {
+        self.waiting
+            .iter()
+            .find(|launch| &launch.account == account)?
+            .pending_jobs
+            .latest_request()
+    }
+
     pub(crate) fn position(&self, account: &AccountId) -> Option<(usize, usize)> {
         let index = self
             .waiting

@@ -81,6 +81,24 @@ fn running_a_script_logs_in_a_signed_out_tab_that_waits_to_restart_it(
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[gpui::test]
+fn logging_in_a_held_tab_does_not_need_its_script_to_load(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("run-held-broken", None, cx);
+    init_client(&dir, cx);
+    let hunt = dir.join("hunt.ts");
+    std::fs::write(&hunt, BROKEN).unwrap();
+    manager.update(cx, |manager, cx| {
+        let held = ScriptState::test(hunt.to_str().unwrap(), ScriptPhase::Held, None);
+        let dropped = Presence::Open(Summary::test(Login::Disconnected, Some(held)));
+        set_presence(id("main"), dropped, cx);
+        manager.run(accounts(cx, &["main"]), hunt, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(notice(&manager, cx), None);
+    assert_eq!(cx.update(|_, cx| Client::clients(cx).len()), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn a_run_and_a_setup_start_keep_the_inputs_saved_when_they_were_asked_for() {
     for start_setup in [false, true] {

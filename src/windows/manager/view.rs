@@ -802,7 +802,6 @@ impl Manager {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let typography = theme.typography;
-        let counts = Counts::of(shown.iter().map(|shown| shown.status));
         let title_row = |title: SharedString, said: String| {
             v_flex()
                 .flex_1()
@@ -890,6 +889,7 @@ impl Manager {
                 )
                 .into_any_element();
         };
+        let counts = Counts::of(shown.iter().map(|shown| shown.status));
         let setup = &view.setup;
         let total = view.members.len();
         let complete = total > 0 && view.done.len() == total;
@@ -1715,13 +1715,7 @@ impl Manager {
                     .disabled(busy.is_some())
                     .when_some(busy, |button, busy| button.tooltip(busy))
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.close_form(cx);
-                        this.ask(
-                            Ask::Remove {
-                                account: account.clone(),
-                            },
-                            cx,
-                        )
+                        this.ask_remove_editing(account.clone(), cx)
                     })),
             )
         })

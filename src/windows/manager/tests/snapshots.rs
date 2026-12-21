@@ -555,7 +555,7 @@ fn snapshot_every_confirmation() {
             manager.run_now(
                 targets.iter().map(Account::id).collect(),
                 script("hunt.ts"),
-                Some(Default::default()),
+                Ok(Default::default()),
                 HashMap::new(),
                 cx,
             )

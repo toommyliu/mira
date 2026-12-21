@@ -294,7 +294,7 @@ impl Manager {
         self.reply(tab, dialog, reply, by, cx)
     }
 
-    fn submit_fix(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn submit_fix(&mut self, cx: &mut Context<Self>) {
         let Some(fix) = self.fix.as_mut().filter(|fix| !fix.submitting) else {
             return;
         };
@@ -319,7 +319,9 @@ impl Manager {
                     .fix
                     .as_mut()
                     .filter(|fix| fix.is(&account, tab, revision, &script));
-                if let Some(fix) = fix {
+                if done.is_err()
+                    && let Some(fix) = fix
+                {
                     fix.submitting = false;
                     if done == Err(TabRefusal::Stale)
                         && let Some(view) = TabRegistry::find(tab, cx)

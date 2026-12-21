@@ -7,7 +7,9 @@ use std::{
 use super::jobs::ScriptPhase;
 use crate::{script_inputs::Values, scripting::Outcome};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, serde::Deserialize, serde::Serialize)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, serde::Deserialize, serde::Serialize,
+)]
 pub(crate) struct QueuedJobId(u64);
 
 impl QueuedJobId {

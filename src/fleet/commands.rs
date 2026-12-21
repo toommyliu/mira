@@ -234,6 +234,7 @@ async fn save_setup(
 
 pub(crate) enum RunInputs {
     Current,
+    Captured(Values),
     Preset(Uuid),
     Overrides(Values),
 }
@@ -247,6 +248,7 @@ impl RunInputs {
     ) -> Result<Launch, TabRefusal> {
         let inputs = match self {
             Self::Current => ready_to_run(read, &script_inputs::saved(&entry, cx))?,
+            Self::Captured(values) => ready_to_run(read, &Supplied::Values(values))?,
             Self::Preset(id) => {
                 let definition = inspector::input_definition(read)?.ok_or(TabRefusal::Inputs)?;
                 let preset = script_inputs::for_launch(&entry, cx)
