@@ -2459,6 +2459,52 @@ export default function* () {
 }
 
 #[test]
+fn army_join_map_uses_the_base_map_for_travel_and_coordination() {
+    use scripting::army::Request as AY;
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Army } from "mira";
+
+export default function* () {
+  yield* Army.start("ultras");
+  for (const map of ["  battleon ", "battleon-1", " battleon -old-room ", "  ", "-1"]) {
+    console.log(yield* Army.joinMap(map));
+  }
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| {
+            Some(Ok(match request {
+                Request::Army(AY::Start { .. }) => army_info(),
+                Request::Army(AY::Sync { .. }) => json!(null),
+                Request::Player(P::JoinMap { map, .. }) if map == "battleon-4321" => json!(true),
+                Request::World(W::RoomNumber) => json!(4321),
+                Request::Army(AY::Gather { value, .. }) => json!([value, value]),
+                other => panic!("unexpected {other:?}"),
+            }))
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["true", "true", "true", "false", "false"]);
+    let labels: Vec<_> = army_requests(player.seen())
+        .into_iter()
+        .filter_map(|request| match request {
+            AY::Sync { label, .. } | AY::Gather { label, .. } => Some(label),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        labels,
+        [["joinMap battleon"; 6].as_slice(), &["joinMap"; 4]].concat()
+    );
+}
+
+#[test]
 fn equip_set_puts_on_the_gear_in_order_and_drinks_the_pots() {
     use crate::domain::inventory::ItemQuery;
     use scripting::army::Request as AY;
