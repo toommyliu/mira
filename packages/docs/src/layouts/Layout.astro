@@ -3,11 +3,12 @@ import "../styles/theme.css";
 import "../styles/global.css";
 
 import { ClientRouter } from "astro:transitions";
-import { Check, ChevronDown, ChevronUp, Menu, Monitor, Moon, Search, Sun } from "lucide-static";
+import { Check, ChevronDown, ChevronUp, Menu, Search } from "lucide-static";
 
 import icon from "../../../../assets/icon.png";
 import ContentsList from "../components/ContentsList.astro";
 import Nav from "../components/Nav.astro";
+import ThemeMenu from "../components/ThemeMenu.astro";
 import favicon from "../favicon.svg";
 import logo from "../favicon.svg?raw";
 import { area, home, navigation } from "../nav.ts";
@@ -162,33 +163,7 @@ const contents = headings.filter((heading) => heading.depth === 2 || heading.dep
             ></path>
           </svg>
         </a>
-        <button
-          class="icon-button theme-button"
-          type="button"
-          popovertarget="theme-menu"
-          aria-haspopup="menu"
-          aria-label="Theme"
-          data-theme-trigger
-        >
-          <span class="theme-system"><Fragment set:html={Monitor} /></span>
-          <span class="theme-light"><Fragment set:html={Sun} /></span>
-          <span class="theme-dark"><Fragment set:html={Moon} /></span>
-        </button>
-        <div id="theme-menu" class="menu" popover role="menu" aria-label="Theme">
-          {
-            [
-              { mode: "system", label: "System", icon: Monitor },
-              { mode: "light", label: "Light", icon: Sun },
-              { mode: "dark", label: "Dark", icon: Moon },
-            ].map((choice) => (
-              <button type="button" role="menuitemradio" aria-checked="false" data-theme-choice={choice.mode}>
-                <Fragment set:html={choice.icon} />
-                <span>{choice.label}</span>
-                <span class="menu-check"><Fragment set:html={Check} /></span>
-              </button>
-            ))
-          }
-        </div>
+        <ThemeMenu />
       </div>
     </header>
     <div class={currentArea === null ? "frame bare" : "frame"} tabindex="-1">
