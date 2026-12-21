@@ -69,6 +69,8 @@ export type Order =
 
 export type Sent = Posted | { kind: "offline"; reason: string };
 
+export type Captured = { readonly instance: Instance; readonly orders: readonly Order[] };
+
 export function blocked(link: Link): string | null {
   switch (link.kind) {
     case "live":

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { tabRow } from "../src/facts.ts";
+import { sidebarDisplay, tabRow } from "../src/facts.ts";
 import { account, fleet, only } from "./fixtures.ts";
 
 const START = 1_000_000;
@@ -56,13 +56,32 @@ test("puts the last configured fact of a line at the end", () => {
 test("fit drops a line with nothing to show and same keeps it blank", () => {
   const rows = [
     ["script", "second"],
-    ["activity", "third"],
+    ["queue", "third"],
   ];
   assert.deepEqual(project(rows, "fit").lines, [{ start: ["Hunt"], end: null }]);
   assert.deepEqual(project(rows, "same").lines, [
     { start: ["Hunt"], end: null },
     { start: [], end: null },
   ]);
+});
+
+test("same height drops the activity line until an open account has activity", () => {
+  const rows = [
+    ["script", "second"],
+    ["activity", "third"],
+  ];
+  const lines = (tabHeight: "fit" | "same", activity: string | null) => {
+    const script = { id: "hunt", name: "Hunt", phase: "running", activity, since: START };
+    const current = fleet({
+      display: { tabRows: rows, tabHeight },
+      accounts: [account("ana", { script })],
+    });
+    const row = only(current.accounts);
+    return tabRow(sidebarDisplay(current.display, [row]), row, NOW).lines.length;
+  };
+  assert.equal(lines("same", null), 1);
+  assert.equal(lines("same", "Killing"), 2);
+  assert.equal(lines("fit", "Killing"), 2);
 });
 
 test("hides the script and its time until the account is online", () => {

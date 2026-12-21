@@ -19,8 +19,15 @@ import {
   useContext,
 } from "solid-js";
 
-import { type Fetched, type Fleet, type Row, type Token, UNREACHABLE } from "./api.ts";
-import type { Order, Sent } from "./commands.ts";
+import {
+  type Fetched,
+  type Fleet,
+  type Instance,
+  type Row,
+  type Token,
+  UNREACHABLE,
+} from "./api.ts";
+import type { Captured, Order, Sent } from "./commands.ts";
 import { type Tone, statusTone } from "./facts.ts";
 import type { Member } from "./fleet.ts";
 import type { View } from "./route.ts";
@@ -37,7 +44,6 @@ const PATHS = {
   check: ["M20 6 9 17l-5-5"],
   loader: ["M21 12a9 9 0 1 1-6.219-8.56"],
   back: ["m15 18-6-6 6-6"],
-  next: ["m9 18 6-6-6-6"],
   up: ["m18 15-6-6-6 6"],
   down: ["m6 9 6 6 6-6"],
   close: ["M18 6 6 18", "m6 6 12 12"],
@@ -64,10 +70,6 @@ const PATHS = {
   ],
   skip: ["M5 4v16l10-8z", "M19 5v14"],
   trash: ["M3 6h18", "M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6", "M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"],
-  edit: [
-    "M21.174 6.812a1 1 0 0 0-3.986-3.987L3.842 16.174a2 2 0 0 0-.5.83l-1.321 4.352a.5.5 0 0 0 .623.622l4.353-1.32a2 2 0 0 0 .83-.497z",
-    "m15 5 4 4",
-  ],
 } as const;
 
 export type IconName = keyof typeof PATHS;
@@ -114,8 +116,8 @@ export interface Remote {
   readonly members: Accessor<readonly Member[]>;
   readonly now: Accessor<number>;
   readonly blocked: Accessor<string | null>;
-  readonly send: (order: Order) => Promise<Sent>;
-  readonly act: (order: Order) => Promise<Sent>;
+  readonly send: (order: Order, instance?: Instance) => Promise<Sent>;
+  readonly act: (order: Order, instance?: Instance) => Promise<Sent>;
   readonly report: (sent: Sent) => void;
   readonly go: (view: View) => void;
   readonly signOut: () => void;
@@ -123,6 +125,9 @@ export interface Remote {
 
 export const RemoteContext = createContext<Remote>();
 export const useRemote = () => useContext(RemoteContext);
+
+export const actAll = (remote: Remote, captured: Captured) =>
+  Promise.all(captured.orders.map((order) => remote.act(order, captured.instance)));
 
 export const flag = (on: boolean) => (on ? "true" : "false");
 
@@ -151,7 +156,11 @@ export function Act(props: {
             aria-label={props.label}
             disabled={reason() !== null}
             focusableWhenDisabled
-            onClick={() => (reason() === null ? props.onPress() : undefined)}
+            onClick={(event: MouseEvent) => {
+              const dismiss: unknown = trigger.onClick;
+              if (typeof dismiss === "function") dismiss(event);
+              if (reason() === null) void props.onPress();
+            }}
           />
         )}
       >

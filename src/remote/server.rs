@@ -569,14 +569,17 @@ struct Following {
     tab: u64,
     tick: watch::Receiver<()>,
     after: Option<script_log::Cursor>,
+    pending: bool,
     _unfollow: Unfollow,
 }
 
-struct Unfollow(async_channel::Sender<Request>, u64);
+struct Unfollow(Option<async_channel::Sender<Request>>, u64);
 
 impl Drop for Unfollow {
     fn drop(&mut self) {
-        let _ = self.0.try_send(Request::Unfollow { tab: self.1 });
+        if let Some(requests) = &self.0 {
+            let _ = requests.try_send(Request::Unfollow { tab: self.1 });
+        }
     }
 }
 
@@ -615,16 +618,21 @@ async fn attach(state: &State) -> Option<Attached> {
 }
 
 async fn follow(state: &State, tab: u64) -> Option<Following> {
-    let (tick, unfollow) = subscribe(
+    let (tick, mut unfollow) = subscribe(
         state,
         |reply| Request::Follow { tab, reply },
-        || Unfollow(state.shared.requests.clone(), tab),
+        || Unfollow(Some(state.shared.requests.clone()), tab),
     )
     .await?;
+    let Some(tick) = tick else {
+        unfollow.0 = None;
+        return None;
+    };
     Some(Following {
         tab,
-        tick: tick?,
+        tick,
         after: None,
+        pending: true,
         _unfollow: unfollow,
     })
 }
@@ -736,7 +744,6 @@ async fn feed(
     writer.event("fleet", &first).await?;
     let mut keepalive = time::interval_at(Instant::now() + KEEPALIVE, KEEPALIVE);
     let mut following: Option<Following> = None;
-    let mut pending = false;
     loop {
         tokio::select! {
             biased;
@@ -748,7 +755,6 @@ async fn feed(
                     following = follow(state, tab).await;
                     if following.is_none() {writer.closed(tab).await?;}
                 }
-                pending = following.is_some();
             }
             changed = snapshots.changed() => {
                 changed.ok()?;
@@ -756,16 +762,22 @@ async fn feed(
                 writer.event("fleet", &json).await?;
             }
             _ = keepalive.tick() => writer.comment().await?,
-            page = async {
-                let follow = following.as_mut()?;
-                if !pending { follow.tick.changed().await.ok()?; pending = true; }
-                ask(state, |reply| Request::Read {tab:follow.tab, after:follow.after, reply}).await.flatten()
-            }, if following.is_some() => {
+            ticked = async { following.as_mut()?.tick.changed().await.ok() }, if following.as_ref().is_some_and(|follow| !follow.pending) => {
+                if ticked.is_none() {
+                    if let Some(follow) = following.take() {writer.closed(follow.tab).await?;}
+                } else if let Some(follow) = following.as_mut() {
+                    follow.pending = true;
+                }
+            }
+            () = std::future::ready(()), if following.as_ref().is_some_and(|follow| follow.pending) => {
+                let Some(follow) = following.as_mut() else {continue};
+                let (tab, after) = (follow.tab, follow.after);
+                let page = ask(state, |reply| Request::Read { tab, after, reply }).await.flatten();
                 if target.has_changed().ok()? {continue;}
-                let follow = following.as_mut()?;
+                let Some(follow) = following.as_mut() else {continue};
                 if let Some(page) = page {
                     follow.after = Some(page.cursor);
-                    pending = page.more;
+                    follow.pending = page.more;
                     if let Some(event) = LogEvent::of(follow.tab, &page) {
                         writer.event("log", &event).await?;
                     }

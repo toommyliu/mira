@@ -464,7 +464,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
               </For>
             </ul>
           </Show>
-          <Show when={allBusy() && canQueue()}>
+          <Show when={(allBusy() || stuck().length > 0) && canQueue()}>
             <Act onPress={enqueue} reason={reason()}>
               Add to queue
             </Act>

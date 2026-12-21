@@ -120,7 +120,15 @@ export function SetupDialog(props: {
     const state = load.state();
     return state?.kind === "ok" ? state.value.entries : [];
   };
-  const [draft, setDraft] = createSignal<Draft>(untrack(() => draftOf(remote.fleet(), props.id)));
+  const opened = untrack(() => {
+    const fleet = remote.fleet();
+    return {
+      draft: draftOf(fleet, props.id),
+      accountsRevision: fleet.accountsRevision,
+      instance: fleet.instance,
+    };
+  });
+  const [draft, setDraft] = createSignal<Draft>(opened.draft);
   const [error, setError] = createSignal<string | null>(null);
   const [deleting, setDeleting] = createSignal(false);
   const existing = createMemo(() => (props.id === null ? null : setupOf(remote.fleet(), props.id)));
@@ -145,6 +153,17 @@ export function SetupDialog(props: {
       ...current,
       rows: current.rows.map((row) => (row.accountId === accountId ? change(row) : row)),
     }));
+  const toggle = (accountId: AccountId, on: boolean) =>
+    update((current) => {
+      const row = current.rows.find((each) => each.accountId === accountId);
+      if (row === undefined || row.on === on) return current;
+      const others = current.rows.filter((each) => each.accountId !== accountId);
+      const split = others.filter((each) => each.on).length;
+      return {
+        ...current,
+        rows: [...others.slice(0, split), { ...row, on }, ...others.slice(split)],
+      };
+    });
   const move = (accountId: AccountId, by: -1 | 1) =>
     update((current) => {
       const rows = [...current.rows];
@@ -159,23 +178,23 @@ export function SetupDialog(props: {
     });
 
   const save = async () => {
-    const accountsRevision = remote.fleet().accountsRevision;
+    const { accountsRevision, instance } = opened;
     const setup = wire(draft());
     const sent = await remote.send(
       props.id === null
         ? { type: "create_setup", accountsRevision, setup }
         : { type: "update_setup", setupId: props.id, accountsRevision, setup },
+      instance,
     );
     setError(problem(sent));
     if (sent.kind === "ok") props.onSaved(props.id ?? sent.setupId);
   };
   const remove = async () => {
     if (props.id === null) return;
-    const sent = await remote.send({
-      type: "delete_setup",
-      setupId: props.id,
-      accountsRevision: remote.fleet().accountsRevision,
-    });
+    const sent = await remote.send(
+      { type: "delete_setup", setupId: props.id, accountsRevision: opened.accountsRevision },
+      opened.instance,
+    );
     setError(problem(sent));
     if (sent.kind === "ok") props.onDeleted();
   };
@@ -336,12 +355,7 @@ export function SetupDialog(props: {
                       <Checkbox
                         class="checkbox"
                         checked={row().on}
-                        onCheckedChange={(checked) =>
-                          setRow(row().accountId, (current) => ({
-                            ...current,
-                            on: checked === true,
-                          }))
-                        }
+                        onCheckedChange={(checked) => toggle(row().accountId, checked === true)}
                       >
                         <CheckboxIndicator class="checkbox-mark">
                           <Icon name="check" />

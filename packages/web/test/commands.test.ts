@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
 import { afterEach, test } from "node:test";
 
-import { type Order, blocked, send } from "../src/commands.ts";
+import { type Order, send } from "../src/commands.ts";
 import { tabTarget } from "../src/fleet.ts";
+import type { Link } from "../src/stream.ts";
 import { account, fleet, live, only, token } from "./fixtures.ts";
 
 const realFetch = globalThis.fetch;
@@ -24,26 +25,19 @@ const target = tabTarget(only(current.accounts));
 if (target === null) throw new Error("fixture has a tab");
 const stop: Order = { type: "stop", target };
 
-test("names why commands are unavailable for every link that isn't live", () => {
-  assert.equal(blocked(live), null);
-  assert.equal(blocked({ kind: "paused" }), "Available once Mira reconnects");
-  assert.equal(blocked({ kind: "signedOut" }), "Pair this browser again");
-});
-
-test("refuses commands without a request while Mira is unreachable", async () => {
+test("refuses commands without a request until Mira is live", async () => {
   const bodies = recordFetch(() => new Response("{}"));
-  for (const kind of ["connecting", "retrying", "paused"] as const) {
-    const sent = await send({ token, link: { kind }, instance: current.instance }, stop);
-    assert.deepEqual(sent, { kind: "offline", reason: "Available once Mira reconnects" });
+  const cases: readonly (readonly [Link, string])[] = [
+    [{ kind: "connecting" }, "Available once Mira reconnects"],
+    [{ kind: "retrying" }, "Available once Mira reconnects"],
+    [{ kind: "paused" }, "Available once Mira reconnects"],
+    [{ kind: "outdated" }, "Reload the page to use the updated Mira"],
+    [{ kind: "signedOut" }, "Pair this browser again"],
+  ];
+  for (const [link, reason] of cases) {
+    const sent = await send({ token, link, instance: current.instance }, stop);
+    assert.deepEqual(sent, { kind: "offline", reason });
   }
-  const outdated = await send(
-    { token, link: { kind: "outdated" }, instance: current.instance },
-    stop,
-  );
-  assert.deepEqual(outdated, {
-    kind: "offline",
-    reason: "Reload the page to use the updated Mira",
-  });
   assert.deepEqual(bodies, []);
 });
 

@@ -504,8 +504,8 @@ textarea.input {
   align-items: center;
   gap: var(--space-8);
   height: var(--layout-chrome);
-  padding: 0 var(--space-12) 0 var(--space-16);
   flex: none;
+  padding-inline: var(--space-16) var(--space-12);
   padding-top: env(safe-area-inset-top);
   box-sizing: content-box;
 }
@@ -561,6 +561,7 @@ textarea.input {
 
 .nav {
   display: flex;
+  flex-shrink: 0;
   align-items: center;
   gap: var(--space-8);
   width: 100%;
@@ -581,14 +582,6 @@ textarea.input {
 
 .nav[aria-current="page"] {
   background: var(--sidebar-accent);
-}
-
-.nav.add {
-  color: var(--muted-foreground);
-}
-
-.nav.add:hover {
-  color: var(--foreground);
 }
 
 .nav-text {
@@ -1667,7 +1660,8 @@ span.log-text[data-tone] {
 @media (max-width: 600px) {
   .brand-web,
   .sidebar,
-  .desktop-back {
+  .desktop-back,
+  .new-setup {
     display: none;
   }
 
@@ -1677,7 +1671,6 @@ span.log-text[data-tone] {
 
   .topbar {
     height: 50px;
-    padding: 0 var(--space-12) 0 var(--space-16);
   }
 
   .brand {

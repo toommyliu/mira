@@ -21,7 +21,7 @@ import {
 } from "./fleet.ts";
 import { InputFields } from "./inputs.tsx";
 import { Act, Icon, LoadProblem, Toned, createLoad, useRemote } from "./ui.tsx";
-import { cleanValues, firstInvalid, initialValues, invalid } from "./values.ts";
+import { cleanValues, firstInvalid, missingForm } from "./values.ts";
 
 export const REPAIR_LABEL: Record<Repair, string> = {
   launch: "Launch",
@@ -313,10 +313,7 @@ function MissingInputs(props: { member: Member; scriptId: ScriptId }) {
   const form = createMemo(() => {
     const state = load.state();
     if (state?.kind !== "ok" || state.value.kind !== "typescript") return null;
-    const { fields, current, defaults } = state.value;
-    const start = initialValues(fields, current, defaults);
-    const missing = fields.filter((field) => invalid(field, start[field.key]) !== null);
-    return { fields: missing.length > 0 ? missing : fields, start };
+    return missingForm(state.value.fields, state.value.current, state.value.defaults);
   });
   createEffect(form, (current) => {
     if (current !== null) setValues(current.start);
@@ -341,7 +338,7 @@ function MissingInputs(props: { member: Member; scriptId: ScriptId }) {
         {(current) => (
           <>
             <InputFields
-              fields={current().fields}
+              fields={current().shown}
               values={values()}
               onChange={(key, value) => setValues((all) => ({ ...all, [key]: value }))}
             />
@@ -367,11 +364,11 @@ export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
     () => true,
     () => servers(remote.token),
   );
-  let polls = 0;
+  const [polls, setPolls] = createSignal(0);
   createEffect(load.state, (state) => {
-    if (state?.kind !== "ok" || state.value.status !== "running" || polls >= SERVER_POLLS) return;
+    if (state?.kind !== "ok" || state.value.status !== "running" || polls() >= SERVER_POLLS) return;
     const timer = setTimeout(() => {
-      polls += 1;
+      setPolls((count) => count + 1);
       load.retry();
     }, SERVER_POLL_MS);
     return () => clearTimeout(timer);
@@ -380,6 +377,12 @@ export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
   const list = () => {
     const state = load.state();
     return state?.kind === "ok" ? state.value : null;
+  };
+  const checking = () => list()?.status === "running" && polls() < SERVER_POLLS;
+  const stalled = () => list()?.status === "running" && polls() >= SERVER_POLLS;
+  const checkAgain = () => {
+    setPolls(0);
+    load.retry();
   };
   const choose = async (server: string) => {
     const tab = tabTarget(props.member.row);
@@ -395,16 +398,23 @@ export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
       <Show when={list()}>
         {(current) => (
           <>
-            <Show when={current().status === "running"}>
+            <Show when={checking()}>
               <p class="muted note">
                 <Icon name="loader" class="spin" />
                 Checking servers…
               </p>
             </Show>
-            <Show when={current().status === "failed"}>
-              <p class="note" data-tone="danger">
-                Couldn't check servers. These counts may be old.
-              </p>
+            <Show when={current().status === "failed" || stalled()}>
+              <div class="blocker-actions">
+                <p class="note" data-tone={stalled() ? undefined : "danger"}>
+                  {stalled()
+                    ? "Servers are slow to answer. These counts may be old."
+                    : "Couldn't check servers. These counts may be old."}
+                </p>
+                <Act variant="ghost" onPress={checkAgain}>
+                  Check again
+                </Act>
+              </div>
             </Show>
             <Show
               when={current().servers.length > 0}

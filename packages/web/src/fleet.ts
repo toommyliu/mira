@@ -71,12 +71,16 @@ export function inScope(all: readonly Member[], fleet: Fleet, scope: Scope): rea
   if (scope.kind === "all") return all;
   const setup = setupOf(fleet, scope.id);
   if (setup === null) return [];
-  return setup.members.flatMap(
-    (member) =>
-      all.find(
-        (candidate) => candidate.key.kind === "account" && candidate.key.id === member.accountId,
-      ) ?? [],
-  );
+  return setup.members.flatMap(({ accountId, done }) => {
+    const member = all.find(
+      (candidate) => candidate.key.kind === "account" && candidate.key.id === accountId,
+    );
+    if (member === undefined) return [];
+    const { status } = member.row;
+    return done && (status === "idle" || status === "notOpen")
+      ? [{ ...member, row: { ...member.row, status: "done", statusLabel: "Done" } }]
+      : [member];
+  });
 }
 
 export const blocked = (row: Row) => row.status === "needsYou" || row.blocker !== null;
@@ -110,12 +114,15 @@ export type Fix =
   | { kind: "none" };
 
 const REPAIRS: Readonly<
-  Record<"loginFailed" | "disconnected" | "gameFailed" | "openFailed", readonly Repair[]>
+  Record<
+    "loginFailed" | "disconnected" | "gameFailed" | "openFailed",
+    readonly Exclude<Repair, "restart">[]
+  >
 > = {
-  loginFailed: ["login", "restart"],
-  disconnected: ["login", "restart"],
-  gameFailed: ["restart", "launch", "login"],
-  openFailed: ["restart", "launch", "login"],
+  loginFailed: ["login"],
+  disconnected: ["login"],
+  gameFailed: ["launch", "login"],
+  openFailed: ["launch", "login"],
 };
 
 export function fixOf(row: Row): Fix {
@@ -135,6 +142,7 @@ export function fixOf(row: Row): Fix {
     case "chooseServer":
       return can(row, "select_server") ? { kind: "server" } : none;
     case "scriptError":
+      if (can(row, "restart")) return { kind: "repair", action: "restart" };
       return scriptId !== null && (can(row, "run") || can(row, "replace"))
         ? { kind: "retry", scriptId }
         : none;

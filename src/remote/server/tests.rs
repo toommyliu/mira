@@ -748,6 +748,104 @@ fn one_stream_switches_logs_only_for_its_owner_and_releases_its_viewer() {
     assert_eq!(follow(&owner, json!(7)), 404);
 }
 
+fn page(text: &str) -> script_log::ScriptLogPage {
+    script_log::ScriptLogPage {
+        reset: Some(0),
+        gap: false,
+        repeat: None,
+        lines: vec![script_log::ScriptLogLine {
+            id: 1,
+            at: 0,
+            level: Level::Info,
+            text: text.into(),
+            detail: None,
+            run: false,
+            repeats: 1,
+        }],
+        more: false,
+        cursor: script_log::Cursor::default(),
+    }
+}
+
+#[test]
+fn a_fleet_update_during_a_log_read_does_not_read_the_page_again() {
+    let (reads, held) = std::sync::mpsc::channel();
+    let mut ticks = Vec::new();
+    let mut first = true;
+    let harness = harness_with(move |request, _| match request {
+        Request::Follow { reply, .. } => {
+            let tick = watch::Sender::new(());
+            let _ = reply.send(Some(tick.subscribe()));
+            ticks.push(tick);
+        }
+        Request::Read { reply, .. } if mem::take(&mut first) => reads.send(reply).unwrap(),
+        Request::Read { reply, .. } => {
+            let _ = reply.send(Some(page("read again")));
+        }
+        request => answer(request),
+    });
+    let bearer = pair(&harness);
+    let (_, mut stream) = Stream::open(harness.port, &bearer);
+    let id = stream.hello();
+    let followed = post(
+        harness.port,
+        "/api/v1/events/follow",
+        &bearer,
+        json!({"streamId":id,"tabId":1}),
+    );
+    assert_eq!(followed.status, 204);
+    let reply = held.recv_timeout(Duration::from_secs(2)).unwrap();
+    let update = SNAPSHOT.replace(r#""revision":1"#, r#""revision":2"#);
+    harness
+        .snapshots
+        .send_replace(Bytes::from(update.clone().into_bytes()));
+    thread::sleep(Duration::from_millis(100));
+    reply.send(Some(page("first read"))).unwrap();
+    stream.until("event: log");
+    stream.until(&update);
+    assert!(stream.text().contains("first read"));
+    assert!(!stream.text().contains("read again"));
+}
+
+#[test]
+fn a_follow_the_app_refuses_releases_no_other_follower() {
+    let (unfollowed, received) = std::sync::mpsc::channel();
+    let mut ticks = Vec::new();
+    let harness = harness_with(move |request, _| match request {
+        Request::Follow { tab: 3, reply } => {
+            let _ = reply.send(None);
+        }
+        Request::Follow { reply, .. } => {
+            let tick = watch::Sender::new(());
+            let _ = reply.send(Some(tick.subscribe()));
+            ticks.push(tick);
+        }
+        Request::Read { reply, .. } => {
+            let _ = reply.send(Some(page("following")));
+        }
+        Request::Unfollow { tab } => unfollowed.send(tab).unwrap(),
+        request => answer(request),
+    });
+    let bearer = pair(&harness);
+    let (_, mut stream) = Stream::open(harness.port, &bearer);
+    let id = stream.hello();
+    let follow = |tab: Value| {
+        post(
+            harness.port,
+            "/api/v1/events/follow",
+            &bearer,
+            json!({"streamId":id,"tabId":tab}),
+        )
+        .status
+    };
+    assert_eq!(follow(json!(3)), 204);
+    stream.until(r#"{"tabId":3,"closed":true}"#);
+    assert_eq!(follow(json!(5)), 204);
+    stream.until("following");
+    assert_eq!(follow(Value::Null), 204);
+    assert_eq!(received.recv_timeout(Duration::from_secs(2)), Ok(5));
+}
+
 #[test]
 fn operational_routes_require_a_device_and_edits_require_its_origin() {
     let harness = harness_with(|request, _| match request {

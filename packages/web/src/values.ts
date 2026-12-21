@@ -44,20 +44,27 @@ export function invalid(field: InputField, value: InputValue | undefined): strin
       return field.required && (typeof value !== "string" || value.trim() === "")
         ? `Enter ${field.label}`
         : null;
-    case "multiText":
-      return field.required && lines(value).length === 0 ? `Enter ${field.label}` : null;
+    case "multiText": {
+      const entries = lines(value);
+      if (field.required && entries.length === 0) return `Enter ${field.label}`;
+      const repeated = entries.find((line, index) => entries.indexOf(line) !== index);
+      return repeated === undefined ? null : `Remove the extra “${repeated}” from ${field.label}`;
+    }
     case "number":
-      if (value === null || value === undefined) return null;
-      if (typeof value !== "number" || Number.isNaN(value))
+      if (typeof value !== "number" || !Number.isFinite(value))
         return `Enter a number for ${field.label}`;
-      if (field.integer && !Number.isInteger(value)) return `${field.label} needs a whole number`;
+      if (field.integer && !Number.isSafeInteger(value))
+        return `${field.label} needs a whole number`;
       if (field.min !== null && value < field.min)
         return `${field.label} needs ${field.min} or more`;
       if (field.max !== null && value > field.max)
         return `${field.label} needs ${field.max} or less`;
       return null;
-    case "boolean":
     case "select":
+      return typeof value === "string" && field.options.includes(value)
+        ? null
+        : `Choose ${field.label}`;
+    case "boolean":
     case "multiSelect":
       return null;
   }
@@ -77,6 +84,22 @@ export function cleanValues(fields: readonly InputField[], values: Values): Valu
       return [[field.key, field.kind === "multiText" ? lines(value) : value]];
     }),
   );
+}
+
+export type Form = {
+  readonly fields: readonly InputField[];
+  readonly shown: readonly InputField[];
+  readonly start: Values;
+};
+
+export function missingForm(
+  fields: readonly InputField[],
+  current: Readonly<Record<string, unknown>>,
+  defaults: Readonly<Record<string, unknown>>,
+): Form {
+  const start = initialValues(fields, current, defaults);
+  const missing = fields.filter((field) => invalid(field, start[field.key]) !== null);
+  return { fields, shown: missing.length > 0 ? missing : fields, start };
 }
 
 export function firstInvalid(fields: readonly InputField[], values: Values): string | null {

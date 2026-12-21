@@ -134,17 +134,19 @@ function Field(props: {
             <select
               id={id()}
               class="input"
-              value={text()}
-              onChange={(event) => {
-                const raw = event.currentTarget.value;
-                props.onChange(raw === "" ? null : raw);
-              }}
+              aria-invalid={flag(error() !== null)}
+              onChange={(event) => props.onChange(event.currentTarget.value)}
+              onBlur={() => setTouched(true)}
             >
-              <Show when={field().default === null}>
-                <option value="">None</option>
+              <Show when={!field().options.includes(text())}>
+                <option value="" disabled hidden selected />
               </Show>
               <For each={field().options}>
-                {(option) => <option value={option}>{option}</option>}
+                {(option) => (
+                  <option value={option} selected={option === text()}>
+                    {option}
+                  </option>
+                )}
               </For>
             </select>
           )}

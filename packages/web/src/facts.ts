@@ -73,6 +73,14 @@ export function fact(row: Row, which: TabFact, now: number): Shown | null {
   }
 }
 
+export function sidebarDisplay(display: Display, open: readonly Row[]): Display {
+  if (display.tabHeight !== "same" || open.some((row) => row.script?.activity)) return display;
+  return {
+    ...display,
+    tabRows: display.tabRows.map(([which, at]) => [which, which === "activity" ? "hidden" : at]),
+  };
+}
+
 export function tabRow(display: Display, row: Row, now: number): TabRow {
   const on = (line: "name" | "second" | "third") =>
     display.tabRows.filter(([, at]) => at === line).map(([which]) => which);

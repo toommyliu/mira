@@ -83,17 +83,16 @@ pub(super) fn handle(request: Request, cx: &mut App) {
             })
             .is_some()
             {
-                let scan = (cx.has_global::<ScriptCatalog>()
+                if cx.has_global::<ScriptCatalog>()
                     && cx.has_global::<crate::packages::PackageManager>()
-                    && cx.has_global::<crate::settings::PreferencesStore>())
-                .then(|| ScriptCatalog::ensure_fresh(cx));
+                    && cx.has_global::<crate::settings::PreferencesStore>()
+                {
+                    drop(ScriptCatalog::ensure_fresh(cx));
+                }
                 cx.spawn(async move |cx| {
                     let _ = AccountsStore::sync(cx).await;
                     if !cx.update(|cx| AccountsStore::read(cx).setup_ids_saved()) {
                         let _ = AccountsStore::ensure_setup_ids(cx).await;
-                    }
-                    if let Some(scan) = scan {
-                        scan.await;
                     }
                     cx.update(flush);
                     let _ = reply.send(());
@@ -610,12 +609,12 @@ fn blocker(presence: &Presence, tab: Option<&TabSummary>) -> Value {
         });
     }
     let (kind, label) = match presence {
-        Presence::Unopened(_) => ("openFailed", "Couldn't open the game"),
+        Presence::Unopened(_) => ("openFailed", "Couldn't open"),
         _ => match presence.live().map(|s| &s.login) {
             Some(Login::ChooseServer) => ("chooseServer", "Choose server"),
             Some(Login::Failed(_)) => ("loginFailed", "Login failed"),
             Some(Login::Disconnected) => ("disconnected", "Disconnected"),
-            Some(Login::Broken(_)) => ("gameFailed", "Game stopped"),
+            Some(Login::Broken(_)) => ("gameFailed", "Couldn't start"),
             Some(Login::Online) => match presence
                 .live()
                 .and_then(|s| s.script.shown.as_ref())
@@ -737,6 +736,44 @@ mod tests {
         let snapshot = cx.read(crate::remote::published);
         assert_eq!(snapshot["setups"][0]["name"], "Farm");
         assert!(!snapshot.to_string().contains("saved"));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn script_ids_reach_viewers_once_the_library_scan_finishes(cx: &mut gpui::TestAppContext) {
+        let folder = crate::test_support::scratch("remote-attach-scan");
+        let scripts = folder.join("scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        let hunt = scripts.join("hunt.ts");
+        std::fs::write(&hunt, "export default function* () {}").unwrap();
+        std::fs::write(
+            folder.join("accounts.json"),
+            serde_json::to_vec(&json!({
+                "accounts": [],
+                "setups": [{ "id": 1, "name": "Daily", "script": hunt, "members": [] }],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        cx.update(|cx| {
+            cx.set_global(ScriptCatalog::new(scripts.clone()));
+            crate::settings::init(folder.join("settings.json"), cx);
+            crate::packages::init_against(
+                String::new(),
+                folder.join("packages"),
+                folder.join("skua"),
+                cx,
+            );
+            crate::remote::watch(&folder, cx);
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(FLUSH);
+        let snapshot = cx.read(crate::remote::published);
+        let id = snapshot["setups"][0]["script"]["scriptId"]
+            .as_str()
+            .unwrap();
+        let known = cx.read(|cx| ScriptCatalog::resolve_id(id, cx).map(|(path, _)| path));
+        assert_eq!(known, Some(hunt));
         std::fs::remove_dir_all(folder).unwrap();
     }
 

@@ -11,9 +11,9 @@ import {
   onCleanup,
 } from "solid-js";
 
-import { type Fleet, type Session, type SetupId, type Token } from "./api.ts";
+import { type Display, type Fleet, type Session, type SetupId, type Token } from "./api.ts";
 import { type Order, type Sent, blocked, send } from "./commands.ts";
-import { type Tone, clock, nextRun, statusTone, tabRow } from "./facts.ts";
+import { type Tone, clock, nextRun, sidebarDisplay, statusTone, tabRow } from "./facts.ts";
 import {
   type Member,
   type Scope,
@@ -148,8 +148,8 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     }
   };
 
-  const sendOrder = async (order: Order) => {
-    const sent = await send({ token, link: link(), instance: fleet()?.instance ?? null }, order);
+  const sendOrder = async (order: Order, instance = fleet()?.instance ?? null) => {
+    const sent = await send({ token, link: link(), instance }, order);
     if (sent.kind === "signedOut") props.onSignedOut(token);
     return sent;
   };
@@ -176,8 +176,8 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
           now,
           blocked: () => blocked(link()),
           send: sendOrder,
-          act: async (order) => {
-            const sent = await sendOrder(order);
+          act: async (order, instance) => {
+            const sent = await sendOrder(order, instance);
             report(sent);
             return sent;
           },
@@ -210,7 +210,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                 </div>
               </Show>
               <div class="body">
-                <Sidebar view={shown()} onNewSetup={() => setDialog({ kind: "setup", id: null })} />
+                <Sidebar view={shown()} />
                 <main class="pane">
                   <Show when={scope()}>
                     {(scope) => (
@@ -306,7 +306,7 @@ function Connection(props: { link: Link; updated: number | null }) {
   );
 }
 
-function Sidebar(props: { view: View; onNewSetup: () => void }) {
+function Sidebar(props: { view: View }) {
   const remote = useRemote();
   const current = (view: View) => {
     const shown = props.view;
@@ -321,8 +321,14 @@ function Sidebar(props: { view: View; onNewSetup: () => void }) {
       ? "page"
       : undefined;
   };
-  const open = () => remote.members().filter((member) => isOpen(member.row));
+  const open = createMemo(() => remote.members().filter((member) => isOpen(member.row)));
   const closed = () => remote.members().filter((member) => !isOpen(member.row));
+  const display = createMemo(() =>
+    sidebarDisplay(
+      remote.fleet().display,
+      open().map((member) => member.row),
+    ),
+  );
   return (
     <nav class="sidebar" aria-label="Mira Web">
       <a
@@ -365,14 +371,14 @@ function Sidebar(props: { view: View; onNewSetup: () => void }) {
           );
         }}
       </For>
-      <button type="button" class="nav add" onClick={() => props.onNewSetup()}>
-        <Icon name="plus" />
-        <span class="nav-name">New setup</span>
-      </button>
       <h2 class="section">Accounts</h2>
       <For each={open()} keyed={(member: Member) => keyText(member.key)}>
         {(member) => (
-          <TabRowLink member={member()} current={current({ kind: "member", key: member().key })} />
+          <TabRowLink
+            member={member()}
+            display={display()}
+            current={current({ kind: "member", key: member().key })}
+          />
         )}
       </For>
       <Show when={closed().length > 0}>
@@ -398,13 +404,12 @@ function Sidebar(props: { view: View; onNewSetup: () => void }) {
   );
 }
 
-function TabRowLink(props: { member: Member; current: "page" | undefined }) {
+function TabRowLink(props: { member: Member; display: Display; current: "page" | undefined }) {
   const remote = useRemote();
-  const layout = () => tabRow(remote.fleet().display, props.member.row, remote.now());
+  const layout = () => tabRow(props.display, props.member.row, remote.now());
   return (
     <a
       class="nav tab-row"
-      data-height={remote.fleet().display.tabHeight}
       href={hashOf({ kind: "member", key: props.member.key })}
       aria-current={props.current}
     >
@@ -429,7 +434,7 @@ function TabRowLink(props: { member: Member; current: "page" | undefined }) {
                       ·
                     </span>
                   </Show>
-                  <Toned tone={shown.tone} class={`nav-fact fact-${shown.fact}`}>
+                  <Toned tone={shown.tone} class="nav-fact">
                     {shown.text}
                   </Toned>
                 </>
@@ -437,7 +442,7 @@ function TabRowLink(props: { member: Member; current: "page" | undefined }) {
             </For>
             <Show when={line.end}>
               {(end) => (
-                <Toned tone={end().tone} class={`nav-fact fact-end fact-${end().fact}`}>
+                <Toned tone={end().tone} class="nav-fact fact-end">
                   {end().text}
                 </Toned>
               )}
