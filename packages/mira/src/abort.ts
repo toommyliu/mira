@@ -32,11 +32,11 @@ export class AbortSignal {
 
   addEventListener(
     type: string,
-    listener: AbortListener | null,
-    options?: boolean | { readonly once?: boolean },
+    listener: AbortListener | null | undefined,
+    options?: boolean | { readonly once?: boolean } | null,
   ): void {
-    if (type !== "abort" || listener === null || this.#listeners.has(listener)) return;
-    this.#listeners.set(listener, typeof options === "object" && options.once === true);
+    if (type !== "abort" || listener == null || this.#listeners.has(listener)) return;
+    this.#listeners.set(listener, typeof options === "object" && options?.once === true);
   }
 
   removeEventListener(type: string, listener: AbortListener | null): void {
