@@ -1,7 +1,16 @@
 import assert from "node:assert/strict";
 import { test, type TestContext } from "node:test";
 
+import { AbortController as MiraAbortController } from "../packages/mira/src/abort.ts";
 import { install } from "../packages/mira/src/prelude.ts";
+
+test("abort listeners registered with null options run on abort", (t) => {
+  const controller = new MiraAbortController();
+  const listener = t.mock.fn();
+  controller.signal.addEventListener("abort", listener, null);
+  controller.abort();
+  assert.equal(listener.mock.callCount(), 1);
+});
 
 function installTimers(t: TestContext, now: () => number) {
   const globals = {
