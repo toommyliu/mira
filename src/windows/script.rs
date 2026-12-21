@@ -2146,7 +2146,7 @@ export default function* () {
                 );
             });
             assert_eq!(manager::setup_at_work(&setup, cx), (1, 0));
-            crate::tabs::setup::stop_saved_setup(&setup, cx);
+            crate::fleet::commands::stop_setup(&setup, cx);
             assert_eq!(manager::setup_at_work(&setup, cx), (0, 0));
         });
         until(cx, |cx| {
@@ -2265,7 +2265,7 @@ export default function* () {
             assert_eq!(entries[0].values, Some(kills(5)));
             let main = AccountId::of("main");
             assert!(game.read(cx).unwrap().waiting(&main).is_some());
-            crate::tabs::setup::stop_saved_setup(&setup, cx);
+            crate::fleet::commands::stop_setup(&setup, cx);
             assert!(tab.read(cx).script.entries().is_empty());
             assert!(game.read(cx).unwrap().waiting(&main).is_none());
         });
@@ -2273,7 +2273,10 @@ export default function* () {
     }
 
     async fn continue_saved_setup(id: SetupId, cx: &mut gpui::TestAppContext) {
-        use crate::tabs::setup::{DispatchOutcome, SavedSetup, SetupLaunchRequest, start_as_saved};
+        use crate::{
+            fleet::commands::{SavedSetup, SetupLaunchRequest, start_setup},
+            tabs::setup::DispatchOutcome,
+        };
         let request = SetupLaunchRequest {
             setup: SavedSetup::Id(id),
             start: StartMode::Continue,
@@ -2281,7 +2284,7 @@ export default function* () {
             attention: Attention::Background,
             script: None,
         };
-        let reached = start_as_saved(request, |_| true, &mut cx.to_async()).await;
+        let reached = start_setup(request, |_| true, &mut cx.to_async()).await;
         assert_eq!(reached.ok().unwrap().await, DispatchOutcome::Reached);
     }
 
@@ -2483,7 +2486,7 @@ export default function* () {
                 let manual = tab.read(cx).script.entries()[0].id;
                 assert_ne!(manual, original);
                 start_setup(&setup, restart, cx);
-                crate::tabs::setup::stop_saved_setup(&setup, cx);
+                crate::fleet::commands::stop_setup(&setup, cx);
                 let entries = tab.read(cx).script.entries();
                 assert_eq!(entries.len(), 1);
                 assert_eq!(entries[0].id, manual);
@@ -2526,7 +2529,7 @@ export default function* () {
                 assert_eq!(manager::setup_at_work(&running, cx), (1, 0));
                 assert_eq!(tab.read(cx).script.entries().len(), left);
             }
-            crate::tabs::setup::stop_saved_setup(&running, cx);
+            crate::fleet::commands::stop_setup(&running, cx);
         });
         until(cx, |cx| {
             tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
@@ -2555,7 +2558,7 @@ export default function* () {
                 .unwrap()
             };
             assert!(waiting(cx));
-            crate::tabs::setup::stop_saved_setup(&setup, cx);
+            crate::fleet::commands::stop_setup(&setup, cx);
             assert!(!waiting(cx));
         });
         until(cx, |cx| {
@@ -2579,7 +2582,7 @@ export default function* () {
             start_setup(&second, StartMode::Fresh, cx);
             assert_eq!(manager::setup_at_work(&first, cx), (1, 0));
             assert_eq!(manager::setup_at_work(&second, cx), (1, 0));
-            crate::tabs::setup::stop_saved_setup(&first, cx);
+            crate::fleet::commands::stop_setup(&first, cx);
             assert_eq!(manager::setup_at_work(&first, cx), (0, 0));
             assert_eq!(manager::setup_at_work(&second, cx), (1, 0));
         });

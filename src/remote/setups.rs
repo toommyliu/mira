@@ -8,14 +8,11 @@ use tokio::sync::oneshot;
 use super::{RemoteService, devices::DeviceId, now};
 use crate::{
     accounts::setups::SetupId,
-    fleet::view::{SetupScript, SetupView},
-    tabs::{
-        launches::Attention,
-        setup::{
-            self, DispatchOutcome, SavedSetup, SetupCoordinator, SetupLaunchRequest, StartMode,
-            Unstarted,
-        },
+    fleet::{
+        commands::{self, Attention, SavedSetup, SetupLaunchRequest, StartMode, Unstarted},
+        view::{SetupScript, SetupView},
     },
+    tabs::setup::{DispatchOutcome, SetupCoordinator},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
@@ -65,6 +62,23 @@ pub(super) enum Refusal {
     Unreadable,
 }
 
+impl From<Unstarted> for Refusal {
+    fn from(unstarted: Unstarted) -> Self {
+        match unstarted {
+            Unstarted::Withdrawn => Refusal::Revoked,
+            Unstarted::Unreadable | Unstarted::SaveScript(_) => Refusal::Unreadable,
+            Unstarted::Gone => Refusal::Gone,
+            Unstarted::NoScript => Refusal::NoScript,
+            Unstarted::PlayersFailed => Refusal::PlayersFailed,
+            Unstarted::DotnetUnavailable(_) => Refusal::DotnetUnavailable,
+            Unstarted::ScriptBroken(_) => Refusal::Broken,
+            Unstarted::Conflicts(conflicts) => Refusal::Conflicts(conflicts.names),
+            Unstarted::NeedsInputs(_) => Refusal::Inputs,
+            Unstarted::InputsUnreadable(_) => Refusal::InputsUnreadable,
+        }
+    }
+}
+
 pub(super) type Reply = oneshot::Sender<Result<(), Refusal>>;
 
 pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
@@ -93,14 +107,14 @@ async fn commit(command: Command, cx: &mut AsyncApp) -> Result<(), Refusal> {
         Mode::Continue => StartMode::Continue,
         Mode::Fresh => StartMode::Fresh,
     };
-    let reached = setup::start_as_saved(
+    let reached = commands::start_setup(
         SetupLaunchRequest {
             setup,
             start,
             conflicts: match conflicts {
-                None => setup::Conflicts::Ask,
-                Some(Conflicts::Replace) => setup::Conflicts::Replace,
-                Some(Conflicts::Skip) => setup::Conflicts::Leave,
+                None => commands::Conflicts::Ask,
+                Some(Conflicts::Replace) => commands::Conflicts::Replace,
+                Some(Conflicts::Skip) => commands::Conflicts::Leave,
             },
             attention: Attention::Front,
             script: None,
@@ -108,19 +122,7 @@ async fn commit(command: Command, cx: &mut AsyncApp) -> Result<(), Refusal> {
         |cx| holds(&command.device, cx),
         cx,
     )
-    .await
-    .map_err(|unstarted| match unstarted {
-        Unstarted::Withdrawn => Refusal::Revoked,
-        Unstarted::Unreadable | Unstarted::SaveScript(_) => Refusal::Unreadable,
-        Unstarted::Gone => Refusal::Gone,
-        Unstarted::NoScript => Refusal::NoScript,
-        Unstarted::PlayersFailed => Refusal::PlayersFailed,
-        Unstarted::DotnetUnavailable(_) => Refusal::DotnetUnavailable,
-        Unstarted::ScriptBroken(_) => Refusal::Broken,
-        Unstarted::Conflicts(conflicts) => Refusal::Conflicts(conflicts.names),
-        Unstarted::NeedsInputs(_) => Refusal::Inputs,
-        Unstarted::InputsUnreadable(_) => Refusal::InputsUnreadable,
-    })?;
+    .await?;
     match reached.await {
         DispatchOutcome::Reached => Ok(()),
         DispatchOutcome::Unreached => Err(Refusal::Window),
@@ -139,17 +141,11 @@ fn stop(device: &DeviceId, setup: SavedSetup<'_>, seen: &str, cx: &mut App) -> R
     if !holds(device, cx) {
         return Err(Refusal::Revoked);
     }
-    let setup = setup
-        .resolve(cx)
-        .map_err(|error| {
-            tracing::error!(%error, "couldn't read the saved setups");
-            Refusal::Unreadable
-        })?
-        .ok_or(Refusal::Gone)?;
+    let setup = setup.resolve(cx)?;
     if revision(setup.id(), cx).as_deref() != Some(seen) {
         return Err(Refusal::Stale);
     }
-    setup::stop_saved_setup(&setup.clone(), cx);
+    commands::stop_setup(&setup.clone(), cx);
     Ok(())
 }
 

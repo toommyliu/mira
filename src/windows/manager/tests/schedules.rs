@@ -167,7 +167,7 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
     scheduled.save_setups(&[(farm, "Warlord farm", &scheduled.warlord, &["main", "alt2"])]);
     cx.update(AccountsStore::reload);
     cx.update(|cx| {
-        crate::schedules::init(scheduled.schedules.clone(), fixed_now, cx);
+        init_schedules(&scheduled.dir, fixed_now, cx);
     });
     assert_warlord_farm_never_starts(&scheduled, &mut cx);
     let last = cx.read(|cx| crate::schedules::planned(farm, cx).unwrap().last.unwrap());
@@ -1374,7 +1374,7 @@ fn accounts_whose_setup_ids_cannot_be_saved_still_load_and_start_but_take_no_sch
         mira_ui::init(cx);
         crate::settings::init(dir.join("settings.json"), cx);
         crate::script_inputs::init(dir.join("script-inputs.json"), cx);
-        crate::schedules::init(dir.join("schedules.json"), fixed_now, cx);
+        init_schedules(&dir, fixed_now, cx);
         client::init(
             dir.clone(),
             path.clone(),

@@ -383,7 +383,7 @@ fn a_setup_set_to_open_in_a_new_window_launches_there_and_leaves_open_accounts_w
     };
     let saved = Accounts::open(dir.join("accounts.json")).unwrap();
     let farm = saved.setup_named("Warlord farm").unwrap();
-    app.update(|cx| crate::tabs::setup::stop_saved_setup(farm, cx));
+    app.update(|cx| crate::fleet::commands::stop_setup(farm, cx));
     assert_eq!(held("alt2", app), None, "stopping drops the queued launch");
     let Ok(started) = app.update(|cx| {
         super::start_saved_setup(
@@ -902,7 +902,7 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
     assert_eq!(restarted["waiting"], 2);
     assert!(restarted["revision"].is_string());
     assert_ne!(first["revision"], restarted["revision"]);
-    app.update(|cx| crate::tabs::setup::stop_saved_setup(farm, cx));
+    app.update(|cx| crate::fleet::commands::stop_setup(farm, cx));
     let stopped = waiting(app);
     assert!(stopped.get("waiting").is_none());
     assert!(stopped.get("revision").is_none());
@@ -915,7 +915,7 @@ fn join_start(
     first: DispatchFuture,
     cx: &mut gpui::VisualTestContext,
 ) -> Result<DispatchFuture, Unstarted> {
-    use crate::tabs::setup::{SavedSetup, SetupLaunchRequest, start_as_saved};
+    use crate::fleet::commands::{SavedSetup, SetupLaunchRequest, start_setup};
 
     let request = SetupLaunchRequest {
         setup: SavedSetup::Id(id),
@@ -925,7 +925,7 @@ fn join_start(
         script: None,
     };
     let mut app = cx.to_async();
-    let mut joining = std::pin::pin!(start_as_saved(request, |_| true, &mut app));
+    let mut joining = std::pin::pin!(start_setup(request, |_| true, &mut app));
     let early = joining.as_mut().now_or_never();
     assert_eq!(
         cx.foreground_executor().block_test(first),
@@ -1178,7 +1178,7 @@ fn setup_stop_before_a_second_start_does_not_cancel_the_new_run(cx: &mut gpui::T
         account_settings::init(dir.join("characters"), cx);
         start_one(farm, cx);
         let first = join_saved_setup(farm.id(), cx).unwrap().reached;
-        crate::tabs::setup::stop_saved_setup(farm, cx);
+        crate::fleet::commands::stop_setup(farm, cx);
         first
     });
     let Ok(restarted) = join_start(farm.id(), Attention::Background, first.clone(), cx) else {
@@ -1192,7 +1192,7 @@ fn setup_stop_before_a_second_start_does_not_cancel_the_new_run(cx: &mut gpui::T
     cx.run_until_parked();
     cx.update(|_, cx| {
         assert_eq!(super::setup_at_work(farm, cx), (0, 2));
-        crate::tabs::setup::stop_saved_setup(farm, cx);
+        crate::fleet::commands::stop_setup(farm, cx);
         assert_eq!(super::setup_at_work(farm, cx), (0, 0));
     });
     std::fs::remove_dir_all(dir).unwrap();
@@ -1207,7 +1207,7 @@ fn setup_stop_while_the_window_opens_withdraws_the_launch(cx: &mut gpui::TestApp
     cx.update(|_, cx| {
         start_one(setup, cx);
         assert_eq!(super::setup_at_work(setup, cx), (0, 2));
-        crate::tabs::setup::stop_saved_setup(setup, cx);
+        crate::fleet::commands::stop_setup(setup, cx);
         assert!(join_saved_setup(setup.id(), cx).is_none());
     });
     cx.run_until_parked();

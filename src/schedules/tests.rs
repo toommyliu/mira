@@ -16,6 +16,17 @@ use crate::{
     test_support::scratch,
 };
 
+async fn missing(due: &super::Due, cx: &mut gpui::AsyncApp) -> Option<RunResult> {
+    cx.update(|cx| {
+        assert!(AccountsStore::read(cx).setup(due.setup).is_none());
+        Some(RunResult::NoSetup)
+    })
+}
+
+fn init(path: std::path::PathBuf, now: impl Fn() -> DateTime<Utc> + 'static, cx: &mut gpui::App) {
+    ScheduleDriver::open(path, now).start(missing, cx);
+}
+
 fn id(number: u64) -> SetupId {
     SetupId::numbered(number)
 }
@@ -341,7 +352,7 @@ fn a_due_schedule_still_starts_when_the_file_cannot_be_saved(cx: &mut gpui::Test
     let now: DateTime<Utc> = "2026-12-10T05:03:00Z".parse().unwrap();
     cx.update(|cx| {
         cx.set_global(AccountsStore::open(folder.join("accounts.json")));
-        super::init(path.clone(), move || now, cx)
+        init(path.clone(), move || now, cx)
     });
     cx.run_until_parked();
     let ran = Some(ScheduleOutcome {
@@ -371,9 +382,9 @@ fn a_schedule_taken_through_centuries_ahead_asks_for_a_wait_the_system_timer_can
     let now: DateTime<Utc> = "2026-12-10T05:31:00Z".parse().unwrap();
     cx.update(|cx| {
         cx.set_global(AccountsStore::open(folder.join("accounts.json")));
-        super::init(path, move || now, cx)
+        init(path, move || now, cx)
     });
-    let wait = cx.update(super::evaluate).unwrap();
+    let wait = cx.update(|cx| super::evaluate(missing, cx)).unwrap();
     assert!(wait.as_nanos() <= i64::MAX as u128, "{wait:?}");
     fs::remove_dir_all(folder).unwrap();
 }
@@ -392,7 +403,7 @@ fn waking_or_a_clock_change_fires_what_came_due_while_the_timer_was_stopped(
         let since = executor.now();
         let asleep = asleep.clone();
         cx.set_global(AccountsStore::open(folder.join("accounts.json")));
-        super::init(
+        init(
             path.clone(),
             move || opened + (executor.now() - since) + asleep.get(),
             cx,
@@ -443,12 +454,12 @@ fn a_start_still_pending_when_a_later_occurrence_comes_due_leaves_the_later_resu
     cx.update(|cx| {
         let now = now.clone();
         cx.set_global(AccountsStore::open(folder.join("accounts.json")));
-        super::init(path.clone(), move || now.get(), cx);
-        super::evaluate(cx);
+        init(path.clone(), move || now.get(), cx);
+        super::evaluate(missing, cx);
     });
 
     now.set("2026-12-11T06:00:00Z".parse().unwrap());
-    cx.update(super::evaluate);
+    cx.update(|cx| super::evaluate(missing, cx));
     cx.run_until_parked();
 
     assert_eq!(
@@ -499,7 +510,7 @@ fn open_scheduler(
         let executor = cx.background_executor().clone();
         let since = executor.now();
         AccountsStore::open(folder.join("accounts.json")).install(cx);
-        super::init(saved, move || opened + (executor.now() - since), cx);
+        init(saved, move || opened + (executor.now() - since), cx);
     });
     cx.run_until_parked();
     path
