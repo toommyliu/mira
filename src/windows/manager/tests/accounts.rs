@@ -12,13 +12,15 @@ fn stopping_a_script_names_it_by_its_meta(cx: &mut gpui::TestAppContext) {
     cx.update(|_, cx| {
         let mut running = ScriptState::queued(&hunt, cx);
         running.shown.phase = ScriptPhase::Running;
-        cx.global_mut::<Fake>()
-            .presences
-            .insert(id("main"), online("main", "yulgar", "Enter", Some(running)));
+        set_presence(
+            id("main"),
+            online("main", "yulgar", "Enter", Some(running)),
+            cx,
+        );
     });
     cx.run_until_parked();
     let title = manager.update(cx, |manager, cx| {
-        let targets = accounts(manager, &["main"]);
+        let targets = accounts(cx, &["main"]);
         manager.stop(targets, cx);
         match &manager.confirm.as_ref().unwrap().ask {
             Ask::Stop { title, .. } => title.clone(),
@@ -35,7 +37,7 @@ fn closing_a_running_account_asks_only_while_the_setting_is_on(cx: &mut gpui::Te
     let asks = |cx: &mut gpui::VisualTestContext| {
         manager.update(cx, |manager, cx| {
             manager.confirm = None;
-            let targets = accounts(manager, &["alt2"]);
+            let targets = accounts(cx, &["alt2"]);
             manager.close(targets, cx);
             manager
                 .confirm
@@ -111,22 +113,23 @@ fn trying_again_loads_accounts_once_the_file_is_fixed(cx: &mut gpui::TestAppCont
     cx.update(|cx| {
         mira_ui::init(cx);
         crate::settings::init(dir.join("settings.json"), cx);
+        cx.set_global(AccountsStore::open(path));
         init_schedules(&dir, fixed_now, cx);
     });
     let (manager, cx) = cx.add_window_view(|window, cx| {
-        let manager = Manager::new(path, HeaderValue::from_static("test"), cx);
+        let manager = Manager::new(HeaderValue::from_static("test"), cx);
         window.focus(&manager.focus, cx);
         manager
     });
-    manager.update(cx, |manager, cx| manager.reload_accounts(cx));
-    assert!(manager.read_with(cx, |manager, _| manager.accounts.is_err()));
+    cx.update(|_, cx| AccountsStore::reload(cx));
+    assert!(cx.read(|cx| AccountsStore::read(cx).open_error().is_some()));
     cx.run_until_parked();
     assert!(!cx.update(|window, cx| window.is_action_available(&Find, cx)));
 
     write_accounts(&dir, &dir);
-    manager.update(cx, |manager, cx| manager.reload_accounts(cx));
+    cx.update(|_, cx| AccountsStore::reload(cx));
     assert_eq!(
-        manager.read_with(cx, |manager, _| manager.account_list().len()),
+        cx.read(|cx| AccountsStore::read(cx).accounts().len()),
         ROSTER.len()
     );
     cx.run_until_parked();
@@ -145,12 +148,12 @@ fn player_failure_disables_run_unless_a_healthy_account_is_selected(cx: &mut gpu
     cx.simulate_resize(size(px(1100.0), px(600.0)));
     cx.simulate_accessibility_activation();
     manager.update(cx, |manager, cx| {
-        let (mut fake, _) = fake(Scene::MidRun, Instant::now(), &dir);
-        fake.presences.insert(
+        let (mut state, _) = scene_state(Scene::MidRun, Instant::now(), &dir);
+        state.presences.insert(
             id("main"),
             signing_in(Login::Broken("Player stopped".into())),
         );
-        cx.set_global(fake);
+        supply(state.presences, cx);
         manager.checked.insert(id("main"));
         cx.notify();
     });
@@ -174,7 +177,7 @@ fn player_failure_disables_run_unless_a_healthy_account_is_selected(cx: &mut gpu
     });
     assert!(run_focusable(cx));
     manager.update(cx, |manager, cx| {
-        manager.run(manager.checked_accounts(), dir.join("hunt.ts"), cx);
+        manager.run(manager.checked_accounts(cx), dir.join("hunt.ts"), cx);
     });
     cx.run_until_parked();
     manager.read_with(cx, |manager, _| {
@@ -210,7 +213,7 @@ fn a_screen_reader_hears_only_the_tab_strip_that_holds_focus(cx: &mut gpui::Test
     cx.simulate_mouse_move(daily, None, gpui::Modifiers::none());
     cx.simulate_click(daily, gpui::Modifiers::none());
     cx.run_until_parked();
-    assert!(manager.read_with(cx, |m, _| m.view == View::Setup(m.id_of("Daily"))));
+    assert!(manager.read_with(cx, |m, cx| m.view == View::Setup(id_of("Daily", cx))));
     assert_eq!(announced(cx).as_deref(), Some("Daily"));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -222,7 +225,7 @@ fn an_action_that_finishes_fine_keeps_an_error_shown_while_it_ran(cx: &mut gpui:
     cx.update(|_, cx| crate::script_inputs::init(dir.join("broken-inputs.json"), cx));
     manager.update(cx, |manager, cx| {
         manager.launch(Vec::new(), cx);
-        let alt8 = accounts(manager, &["alt8"]);
+        let alt8 = accounts(cx, &["alt8"]);
         manager.run(alt8, script("hunt.ts"), cx);
     });
     cx.run_until_parked();
@@ -269,16 +272,52 @@ fn saving_the_account_form_clears_an_earlier_save_error(cx: &mut gpui::TestAppCo
     let (manager, cx, dir) = open_manager("notice-form-save", None, cx);
     let blocked = block_replacement(dir.join("accounts.json"));
     manager.update(cx, |manager, cx| {
-        manager.move_member(manager.id_of("Daily"), 0, 1, cx)
+        manager.move_member(id_of("Daily", cx), 0, 1, cx)
     });
+    cx.run_until_parked();
     assert!(notice(&manager, cx).is_some());
     drop(blocked);
     manager.update(cx, |manager, cx| {
-        let alt8 = accounts(manager, &["alt8"]).remove(0);
+        let alt8 = accounts(cx, &["alt8"]).remove(0);
         manager.edit(Some(&alt8), cx);
         manager.save(cx);
     });
+    cx.run_until_parked();
     assert_eq!(notice(&manager, cx), None);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_failed_account_rename_keeps_the_draft_and_settings_for_retry(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("retry-rename", None, cx);
+    let root = dir.join("characters");
+    std::fs::create_dir_all(root.join("alt8")).unwrap();
+    let blocked = block_replacement(dir.join("accounts.json"));
+    manager.update(cx, |manager, cx| {
+        manager.checked.insert(id("alt8"));
+        manager.edit(Some(&accounts(cx, &["alt8"])[0]), cx);
+        set_text(&manager.form.as_ref().unwrap().username, "renamed", cx);
+        manager.save(cx);
+    });
+    cx.run_until_parked();
+    drop(blocked);
+    manager.update(cx, |manager, cx| {
+        let form = manager.form.as_ref().unwrap();
+        assert!(form.open && form.error.is_some());
+        assert_eq!(form.draft(cx).username, "renamed");
+        assert!(manager.checked.contains(&id("alt8")));
+        assert!(root.join("alt8").exists());
+        assert!(AccountsStore::read(cx).account(&id("renamed")).is_none());
+        manager.save(cx);
+    });
+    cx.run_until_parked();
+    assert!(root.join("renamed").exists());
+    assert!(
+        Accounts::open(dir.join("accounts.json"))
+            .unwrap()
+            .get(&id("renamed"))
+            .is_some()
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -311,21 +350,23 @@ async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_remo
         );
     });
     manager.update(cx, |manager, cx| {
-        let account = accounts(manager, &["alt8"]).remove(0);
+        let account = accounts(cx, &["alt8"]).remove(0);
         manager.remove(&account.id(), cx);
-        assert_eq!(accounts(manager, &["alt8"]), [account.clone()]);
+        assert_eq!(accounts(cx, &["alt8"]), [account.clone()]);
         manager.edit(Some(&account), cx);
         set_text(&manager.form.as_ref().unwrap().username, "renamed", cx);
         manager.save(cx);
-        assert_eq!(accounts(manager, &["alt8"]), [account]);
+        assert_eq!(accounts(cx, &["alt8"]), [account]);
     });
     finish.send(()).unwrap();
     let _ = joined.await;
     manager.update(cx, |manager, cx| manager.save(cx));
+    cx.run_until_parked();
     let saved = shared_objects::seed(&root.join("renamed")).join("options.sol");
     assert_eq!(fs::read_to_string(saved).unwrap(), "saved");
     assert!(!root.join("alt8").exists());
     manager.update(cx, |manager, cx| manager.remove(&id("renamed"), cx));
+    cx.run_until_parked();
     assert!(!root.join("renamed").exists());
     fs::remove_dir_all(dir).unwrap();
 }

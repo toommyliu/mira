@@ -788,12 +788,6 @@ pub(crate) fn init(path: PathBuf, cx: &mut App) {
     cx.set_global(ScriptInputStore::open(path, folder));
 }
 
-pub(crate) fn accounts_path(cx: &App) -> PathBuf {
-    cx.global::<ScriptInputStore>()
-        .legacy
-        .with_file_name("accounts.json")
-}
-
 pub(crate) fn inputs<'a>(script: &Path, cx: &'a App) -> Option<&'a ScriptInputs> {
     cx.global::<ScriptInputStore>().inputs(script)
 }

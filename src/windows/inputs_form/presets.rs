@@ -1,6 +1,5 @@
 use super::*;
-use crate::{accounts::Accounts, script_inputs::MAX_PRESET_NAME, windows::script_form::shown};
-use gpui::Task;
+use crate::{accounts::AccountsStore, script_inputs::MAX_PRESET_NAME, windows::script_form::shown};
 use mira_ui::{
     ActiveTheme as _,
     primitives::{Dialog, DropdownMenu, MenuItem, icon, small_icon},
@@ -19,7 +18,7 @@ struct Prompt {
     action: PresetAction,
     name: Option<Entity<Input>>,
     _watch: Option<Subscription>,
-    check: Option<Task<()>>,
+    deletion: Option<gpui::Task<()>>,
     message: Option<String>,
     blocked: bool,
 }
@@ -112,7 +111,7 @@ impl InputsForm {
             action,
             name: None,
             _watch: None,
-            check: None,
+            deletion: None,
             message: None,
             blocked: false,
         };
@@ -168,59 +167,62 @@ impl InputsForm {
         };
         let name = preset.name.clone();
         let deleting = matches!(prompt.action, PresetAction::Delete(_));
-        prompt.blocked = true;
-        prompt.message = Some("Checking saved setups…".into());
-        let path = script_inputs::accounts_path(cx);
-        prompt.check = Some(cx.spawn(async move |this, cx| {
-            let saved = Accounts::for_launch(&path, cx).await;
-            let _ = this.update(cx, |this, cx| {
-                let Some(prompt) = this.presets.prompt.as_mut() else {
-                    return;
-                };
-                let Ok(saved) = saved else {
-                    prompt.message =
-                        Some("Mira couldn’t check which setups use this preset.".into());
-                    cx.notify();
-                    return;
-                };
-                let names = saved
-                    .iter()
-                    .flat_map(|accounts| accounts.setups())
-                    .filter(|s| s.uses(id))
-                    .map(|s| s.name.as_str())
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                if confirm_delete && names.is_empty() {
-                    this.apply(cx);
-                    return;
-                }
-                prompt.blocked = deleting && !names.is_empty();
-                prompt.message = Some(match (deleting, names.is_empty()) {
-                    (true, true) => {
-                        format!("Delete “{name}”? Your current inputs will stay as they are.")
-                    }
-                    (true, false) => {
-                        format!("Choose another preset in {names} before deleting “{name}”.")
-                    }
-                    (false, true) => format!("Replace “{name}” with the current inputs?"),
-                    (false, false) => format!("Updating “{name}” changes future runs of {names}."),
-                });
-                cx.notify();
-            });
-        }));
+        let library = AccountsStore::read(cx);
+        if library.open_error().is_some() {
+            prompt.blocked = true;
+            prompt.message = Some("Mira couldn’t check which setups use this preset.".into());
+            cx.notify();
+            return;
+        }
+        let mut seen = std::collections::HashSet::new();
+        let names = library
+            .setups()
+            .iter()
+            .chain(library.saved_setups())
+            .filter(|s| s.uses(id) && seen.insert(s.id()))
+            .map(|s| s.name.as_str())
+            .collect::<Vec<_>>()
+            .join(", ");
+        if confirm_delete && names.is_empty() {
+            self.apply(cx);
+            return;
+        }
+        prompt.blocked = deleting && !names.is_empty();
+        prompt.message = Some(match (deleting, names.is_empty()) {
+            (true, true) => {
+                format!("Delete “{name}”? Your current inputs will stay as they are.")
+            }
+            (true, false) => {
+                format!("Choose another preset in {names} before deleting “{name}”.")
+            }
+            (false, true) => format!("Replace “{name}” with the current inputs?"),
+            (false, false) => format!("Updating “{name}” changes future runs of {names}."),
+        });
         cx.notify();
     }
 
     fn confirm(&mut self, cx: &mut Context<Self>) {
-        let Some(prompt) = &self.presets.prompt else {
-            return;
-        };
-        if prompt.blocked || !self.valid_name(cx) {
+        if !self.valid_name(cx) {
             return;
         }
-        // Manager can save a new reference and close while this dialog is open.
+        let Some(prompt) = self.presets.prompt.as_mut().filter(|p| !p.blocked) else {
+            return;
+        };
         if let PresetAction::Delete(id) = prompt.action {
-            self.check_setups(id, true, cx);
+            prompt.blocked = true;
+            prompt.deletion = Some(cx.spawn(async move |this, cx| {
+                let saved = AccountsStore::sync(cx).await;
+                let _ = this.update(cx, |form, cx| {
+                    if saved.is_ok() {
+                        form.check_setups(id, true, cx);
+                    } else if let Some(prompt) = &mut form.presets.prompt {
+                        prompt.message =
+                            Some("Mira couldn’t check which setups use this preset.".into());
+                        cx.notify();
+                    }
+                });
+            }));
+            cx.notify();
         } else {
             self.apply(cx);
         }
@@ -518,6 +520,7 @@ mod tests {
         let path = folder.join("farm.ts");
         let (form, daily, stack) = cx.update(|cx| {
             mira_ui::init(cx);
+            cx.set_global(AccountsStore::open(folder.join("accounts.json")));
             script_inputs::init(folder.join("script-inputs.json"), cx);
             let read = Ok(script_inputs::extract(
                 "farm.ts",
@@ -608,6 +611,25 @@ mod tests {
                     .is_some()
             );
         });
+        let blocked = crate::data_file::block_replacement(folder.join("accounts.json"));
+        form.update(cx, |form, cx| {
+            let setup = AccountsStore::read(cx).setups()[0].id();
+            AccountsStore::edit_setup(setup, |setup| setup.preset = None, cx).unwrap();
+            form.prompt(PresetAction::Delete(daily), cx);
+            assert!(form.presets.prompt.as_ref().unwrap().blocked);
+            form.confirm(cx);
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(AccountsStore::read(cx).setups()[0].uses(daily));
+            assert!(
+                script_inputs::inputs(&path, cx)
+                    .unwrap()
+                    .preset(daily)
+                    .is_some()
+            );
+        });
+        drop(blocked);
         form.update(cx, |form, cx| form.prompt(PresetAction::Delete(stack), cx));
         cx.run_until_parked();
         form.update(cx, |form, cx| form.confirm(cx));

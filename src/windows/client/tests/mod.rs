@@ -73,11 +73,13 @@ fn launching<'a>(
     std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
     cx.update(|_, cx| {
         cx.default_global::<TabRegistry>().detached = true;
+        cx.set_global(crate::accounts::AccountsStore::open(
+            folder.join("accounts.json"),
+        ));
         account_settings::init(folder.join("characters"), cx);
         script_inputs::init(folder.join("inputs.json"), cx);
     });
     client.update(cx, |client, _| {
-        client.group.accounts = folder.join("accounts.json");
         client.data = folder.clone();
         client.group.launches.pacing = Some(Task::ready(()));
     });

@@ -8,10 +8,7 @@ use super::{
     workers::Workers,
 };
 use crate::{
-    accounts::{
-        Account, AccountId, Accounts,
-        setups::{Setup, SetupId},
-    },
+    accounts::{Account, AccountId, AccountsStore, setups::SetupId},
     army::Armies,
     domain::roster::Roster,
     ruffle::{extras::ExtrasStore, net::PlayerNetwork, shared_objects::Folders},
@@ -31,7 +28,7 @@ pub(crate) struct GameTab<V: 'static> {
     pub(crate) number: usize,
     pub(crate) view: Entity<V>,
     pub(crate) unseen: bool,
-    pub(crate) _subscriptions: [Subscription; 5],
+    pub(crate) _subscriptions: [Subscription; 4],
 }
 
 impl<V: TabPlayer> GameTab<V> {
@@ -71,7 +68,6 @@ pub(crate) trait TabPlayer: ScriptHost + EventEmitter<PresenceChanged> {
 #[derive(Clone)]
 pub(crate) struct TabResources {
     pub(crate) data: PathBuf,
-    pub(crate) accounts: PathBuf,
     pub(crate) network: Arc<PlayerNetwork>,
     pub(crate) armies: Armies,
     pub(crate) roster: Roster,
@@ -79,7 +75,6 @@ pub(crate) struct TabResources {
 }
 
 pub(crate) struct WindowTabs {
-    pub(crate) accounts: PathBuf,
     pub(crate) launches: WindowLaunches,
     pub(crate) ended: HashMap<AccountId, ScriptState>,
     pub(crate) closing: bool,
@@ -92,9 +87,8 @@ pub(crate) struct WindowLaunches {
 }
 
 impl WindowTabs {
-    pub(crate) fn new(accounts: PathBuf, cx: &mut App) -> Self {
+    pub(crate) fn new(cx: &mut App) -> Self {
         Self {
-            accounts,
             launches: WindowLaunches {
                 queue: Launches::paced(cx.default_global::<TabRegistry>().pace.clone()),
                 pacing: None,
@@ -146,7 +140,6 @@ impl Global for TabRegistry {}
 impl TabRegistry {
     pub(crate) fn new(
         data: PathBuf,
-        accounts: PathBuf,
         device: reqwest::header::HeaderValue,
         armies: Armies,
         io: Arc<AppIoRuntime>,
@@ -155,7 +148,6 @@ impl TabRegistry {
         let resources = TabResources {
             extras: Rc::new(ExtrasStore::new(settings::extras(cx))),
             data,
-            accounts,
             network: Arc::new(PlayerNetwork::new(io, device)),
             armies,
             roster: Roster::default(),
@@ -172,6 +164,20 @@ impl TabRegistry {
 
     pub(crate) fn unopened(account: &AccountId, cx: &App) -> Option<SharedString> {
         cx.try_global::<Self>()?.unopened.get(account).cloned()
+    }
+
+    pub(super) fn initial(
+        accounts: impl IntoIterator<Item = AccountId>,
+        cx: &App,
+    ) -> HashMap<AccountId, Presence> {
+        accounts
+            .into_iter()
+            .map(|id| {
+                let presence =
+                    Self::unopened(&id, cx).map_or(Presence::Closed(None), Presence::Unopened);
+                (id, presence)
+            })
+            .collect()
     }
 
     pub(crate) fn failed(account: AccountId, error: SharedString, cx: &mut App) {
@@ -200,13 +206,6 @@ impl TabRegistry {
 
     pub(crate) fn setup_windows(cx: &App) -> &'static SetupWindows {
         static UNAVAILABLE: SetupWindows = SetupWindows {
-            presences: |setup, _| {
-                setup
-                    .members
-                    .iter()
-                    .map(|member| (member.id(), Presence::Closed(None)))
-                    .collect()
-            },
             reveal: |_, _| {},
             withdraw: |_, _, _, _| {},
             dispatch: |_, _| Task::ready(DispatchOutcome::Unreached),
@@ -231,10 +230,8 @@ pub(crate) enum WindowEffect {
 
 pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
     type Player: TabPlayer;
-    type Manager: 'static;
 
     const SETUP_WINDOWS: SetupWindows = SetupWindows {
-        presences: Self::setup_presences,
         reveal: |home, cx| {
             if let Some(game) = Self::home_window(home, cx) {
                 Self::reveal(game, cx);
@@ -244,9 +241,6 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         dispatch: Self::dispatch_setup,
     };
 
-    fn saved_setups(cx: &App) -> Option<&[Setup]>;
-    fn open_manager(cx: &mut App) -> Option<Entity<Self::Manager>>;
-    fn setup_presences(setup: &Setup, cx: &App) -> HashMap<AccountId, Presence>;
     fn show_grid(&mut self, window: &mut Window, cx: &mut Context<Self>);
 
     fn sessions(&self) -> &[GameTab<Self::Player>];
@@ -465,52 +459,72 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         .shared()
     }
 
+    #[cfg(test)]
     fn presences_across(
         clients: &[&Self],
         accounts: impl IntoIterator<Item = AccountId>,
         cx: &App,
     ) -> HashMap<AccountId, Presence> {
-        let mut presences: HashMap<_, _> = accounts
-            .into_iter()
-            .map(|id| {
-                let presence = TabRegistry::unopened(&id, cx)
-                    .map_or(Presence::Closed(None), Presence::Unopened);
-                (id, presence)
-            })
-            .collect();
-        if presences.is_empty() {
-            return presences;
-        }
-        for client in clients {
-            let mut waiting = client.group().launches.queue.waiting_scripts();
-            for session in client.sessions() {
-                if let Some(id) = session.account(cx)
-                    && let Some(presence) = presences.get_mut(&id)
-                    && !presence.opened()
-                {
-                    let summary = session.view.read(cx).summary(cx);
-                    *presence = if waiting.remove(&id).is_some() {
-                        Presence::Waiting(Waits::ToLogIn(summary))
-                    } else {
-                        Presence::Open(summary)
-                    };
-                }
-            }
-            for (id, script) in waiting {
-                if let Some(presence) = presences.get_mut(id)
-                    && !presence.opened()
-                {
-                    let queued = script.map(|entry| ScriptState::queued(entry, cx));
-                    *presence = Presence::Waiting(Waits::ToOpen(queued));
-                }
-            }
-            for (id, script) in &client.group().ended {
-                if let Some(Presence::Closed(last @ None)) = presences.get_mut(id) {
-                    *last = Some(script.clone());
-                }
-            }
-        }
+        let mut presences = TabRegistry::initial(accounts, cx);
+        Self::read_presences(clients.iter().copied(), &mut presences, cx);
         presences
+    }
+
+    fn read_presences<'a>(
+        clients: impl Iterator<Item = &'a Self>,
+        presences: &mut HashMap<AccountId, Presence>,
+        cx: &App,
+    ) {
+        if !presences.is_empty() {
+            for client in clients {
+                client.collect_presences(
+                    presences,
+                    |session, linked| linked.then(|| session.view.read(cx).summary(cx)),
+                    cx,
+                );
+            }
+        }
+    }
+
+    fn collect_presences(
+        &self,
+        presences: &mut HashMap<AccountId, Presence>,
+        mut read: impl FnMut(&GameTab<Self::Player>, bool) -> Option<super::presence::Summary>,
+        cx: &App,
+    ) {
+        let mut waiting = self.group().launches.queue.waiting_scripts();
+        for session in self.sessions() {
+            let account = session.account(cx);
+            let target = account
+                .as_ref()
+                .and_then(|id| presences.get_mut(id))
+                .filter(|p| !p.opened());
+            let queued = account
+                .as_ref()
+                .is_some_and(|id| waiting.remove(id).is_some());
+            if let Some(summary) = read(session, target.is_some())
+                && let Some(presence) = target
+            {
+                *presence = if queued {
+                    Presence::Waiting(Waits::ToLogIn(summary))
+                } else {
+                    Presence::Open(summary)
+                };
+            }
+        }
+        for (id, script) in waiting {
+            if let Some(presence) = presences.get_mut(id)
+                && !presence.opened()
+            {
+                let queued = script.map(|entry| ScriptState::queued(entry, cx));
+                *presence = Presence::Waiting(Waits::ToOpen(queued));
+            }
+        }
+        for (id, script) in &self.group().ended {
+            if let Some(Presence::Closed(last @ None)) = presences.get_mut(id) {
+                *last = Some(script.clone());
+            }
+        }
     }
 
     fn log_in(view: &Entity<Self::Player>, cx: &mut App) -> bool {
@@ -560,18 +574,16 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         {
             return;
         }
-        let accounts = match Accounts::open(self.group().accounts.clone()) {
-            Ok(accounts) => accounts,
-            Err(error) => {
-                tracing::warn!(%error, "couldn't match the player to an account");
-                return;
-            }
-        };
-        let Some(account) = accounts.get(&id) else {
+        let library = AccountsStore::read(cx);
+        if let Some(error) = library.open_error() {
+            tracing::warn!(%error, "couldn't match the player to an account");
+            return;
+        }
+        let Some(account) = library.account(&id).cloned() else {
             return;
         };
         let pending_jobs = self.group_mut().launches.queue.unload(&id);
-        view.update(cx, |view, cx| view.adopt(account, pending_jobs, cx));
+        view.update(cx, |view, cx| view.adopt(&account, pending_jobs, cx));
         if !self.needs_login(&id, cx) {
             self.cancel_launch(&id, cx);
         }
@@ -690,7 +702,6 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
     }
 
     fn pace_launches(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let path = self.group().accounts.clone();
         let pacing = cx.spawn_in(window, async move |this, cx| {
             while let Ok(Some(wait)) = this.update(cx, |client, _| {
                 client.group().launches.queue.wait(Instant::now())
@@ -699,9 +710,9 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
                     cx.background_executor().timer(wait).await;
                     continue;
                 }
-                let accounts = Accounts::for_launch(&path, cx).await;
+                let _ = AccountsStore::flush(cx).await;
                 let Ok(Ok(())) = cx.update(|window, cx| {
-                    this.update(cx, |client, cx| client.launch_due(accounts, window, cx))
+                    this.update(cx, |client, cx| client.launch_due(window, cx))
                 }) else {
                     break;
                 };
@@ -717,12 +728,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         self.pace_launches(window, cx);
     }
 
-    fn launch_due(
-        &mut self,
-        accounts: Result<Option<Rc<Accounts>>, String>,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn launch_due(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(launch) = self
             .group_mut()
             .launches
@@ -751,20 +757,19 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         if !kept {
             return;
         }
-        let accounts = match accounts {
-            Ok(Some(accounts)) => accounts,
-            Ok(None) => return,
-            Err(error) => return self.could_not_launch(id, error, cx),
-        };
-        let Some(account) = accounts.get(&id) else {
+        let library = AccountsStore::read(cx);
+        if let Some(error) = library.open_error() {
+            return self.could_not_launch(id, error.to_string(), cx);
+        }
+        let Some(account) = library.account(&id).cloned() else {
             return;
         };
         match session {
             Some(index) => self.sessions()[index]
                 .view
-                .update(cx, |view, cx| view.sign_in_again(account, cx)),
+                .update(cx, |view, cx| view.sign_in_again(&account, cx)),
             None => {
-                if let Err(error) = self.open_account(account, pending_jobs, attention, window, cx)
+                if let Err(error) = self.open_account(&account, pending_jobs, attention, window, cx)
                 {
                     self.could_not_launch(id, format!("{error:#}"), cx);
                 }
@@ -858,6 +863,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
             let Some(opened) = opening.await else {
                 return DispatchOutcome::Unreached;
             };
+            let _ = AccountsStore::flush(cx).await;
             cx.update(|cx| {
                 if !wanted(cx) {
                     if own {

@@ -81,18 +81,19 @@ fn shoot_with(
         |window, cx| {
             crate::settings::init(dir.join("settings.json"), cx);
             crate::script_inputs::init(dir.join("script-inputs.json"), cx);
+            cx.set_global(AccountsStore::open(path.clone()));
             init_schedules(&dir, fixed_now, cx);
             let now = Instant::now();
-            let (fake, started) = fake(scene, now, &shown_scripts());
+            let (state, started) = scene_state(scene, now, &shown_scripts());
             cx.new(|cx| {
-                let mut manager = Manager::new(path.clone(), HeaderValue::from_static("test"), cx);
-                cx.set_global(fake);
+                supply(state.presences, cx);
+                let mut manager = Manager::new(HeaderValue::from_static("test"), cx);
                 manager.recent = vec![script("daily.ts"), script("warlord.ts"), script("hunt.ts")];
                 if let Some(started) = started {
-                    start_run(&manager, "Daily", started, cx);
+                    start_run("Daily", started, &state.finished, cx);
                 }
                 if let Some(view) = &view {
-                    manager.view = View::Setup(manager.id_of(view));
+                    manager.view = View::Setup(id_of(view, cx));
                 }
                 act(&mut manager, window, cx);
                 manager
@@ -153,9 +154,7 @@ fn snapshot_a_setup_before_during_and_after_a_run() {
         Scene::MidRun,
         Some("Daily"),
         click_at(975.0, 62.0),
-        |manager, _, cx| {
-            manager.set_launch(manager.id_of("Daily"), |launch| launch.grid = true, cx)
-        },
+        |manager, _, cx| manager.set_launch(id_of("Daily", cx), |launch| launch.grid = true, cx),
     );
     shoot(
         "manager-done",
@@ -224,8 +223,8 @@ fn snapshot_manager_hover_states() {
         hover_at(175.0, 136.0),
         |manager, _, cx| {
             let path = PathBuf::from("/Volumes/Shared/Scripts/farming/daily.ts");
-            manager.set_setup_script(manager.id_of("Daily"), Some(path), cx);
-            manager.set_setup_script(manager.id_of("Warlord farm"), None, cx);
+            manager.set_setup_script(id_of("Daily", cx), Some(path), cx);
+            manager.set_setup_script(id_of("Warlord farm", cx), None, cx);
         },
     );
     shoot_with(
@@ -276,7 +275,7 @@ fn snapshot_editing_a_setup() {
         Scene::NotStarted,
         Some("Daily"),
         |manager, window, cx| {
-            let daily = manager.id_of("Daily");
+            let daily = id_of("Daily", cx);
             manager.set_setup_script(daily, None, cx);
             manager.edit_setup(daily, window, cx);
         },
@@ -287,10 +286,10 @@ fn snapshot_editing_a_setup() {
         Scene::MidRun,
         None,
         |manager, window, cx| {
-            manager.view = View::Setup(manager.id_of("Daily"));
+            manager.view = View::Setup(id_of("Daily", cx));
             manager.cursor = Some(id("main"));
             manager.checked.insert(id("main"));
-            manager.edit_setup(manager.id_of("Daily"), window, cx)
+            manager.edit_setup(id_of("Daily", cx), window, cx)
         },
     );
 }
@@ -325,7 +324,7 @@ fn snapshot_every_confirmation() {
         Scene::MidRun,
         Some("Daily"),
         |manager, _, cx| {
-            let targets = accounts(manager, &["alt2", "main"]);
+            let targets = accounts(cx, &["alt2", "main"]);
             manager.run_now(
                 targets.iter().map(Account::id).collect(),
                 script("hunt.ts"),
@@ -341,7 +340,7 @@ fn snapshot_every_confirmation() {
         Scene::MidRun,
         Some("Daily"),
         |manager, _, cx| {
-            cx.global_mut::<Fake>().presences.insert(
+            set_presence(
                 id("main"),
                 online(
                     "main",
@@ -349,12 +348,12 @@ fn snapshot_every_confirmation() {
                     "Enter",
                     Some(ended("hunt.ts", ScriptPhase::Running, Instant::now())),
                 ),
+                cx,
             );
-            let daily = manager.setup().unwrap();
-            let accounts = manager.accounts.as_ref().ok().unwrap();
+            let daily = manager.setup(cx).unwrap();
             let start = StartMode::Continue;
             let Err(Unstarted::Conflicts(conflicts)) =
-                super::prepare_saved_setup(daily, accounts, start, Conflicts::Ask, cx)
+                super::prepare_saved_setup(daily, start, Conflicts::Ask, cx)
             else {
                 panic!("an account keeps another script");
             };
@@ -374,7 +373,7 @@ fn snapshot_every_confirmation() {
         Scene::MidRun,
         None,
         |manager, _, cx| {
-            let targets = accounts(manager, &["alt2", "alt1", "alt8"]);
+            let targets = accounts(cx, &["alt2", "alt1", "alt8"]);
             manager.close(targets, cx)
         },
     );
@@ -386,7 +385,7 @@ fn snapshot_every_confirmation() {
         |manager, _, cx| {
             manager.ask(
                 super::Ask::Delete {
-                    setup: manager.id_of("Daily"),
+                    setup: id_of("Daily", cx),
                     name: "Daily".into(),
                 },
                 cx,
@@ -399,7 +398,7 @@ fn snapshot_every_confirmation() {
         Scene::MidRun,
         None,
         |manager, _, cx| {
-            let alt2 = accounts(manager, &["alt2"]).remove(0);
+            let alt2 = accounts(cx, &["alt2"]).remove(0);
             manager.servers.list = vec![
                 Server::sample("Twilly", 846, 1000, 59),
                 Server::sample("Twig", 451, 1000, 57),
@@ -416,7 +415,7 @@ fn snapshot_every_confirmation() {
         None,
         click_at(500.0, 373.0),
         |manager, _, cx| {
-            let alt2 = accounts(manager, &["alt2"]).remove(0);
+            let alt2 = accounts(cx, &["alt2"]).remove(0);
             let mut members = Server::sample("Sir Ver", 1000, 1000, 240);
             members.members = true;
             let mut offline = Server::sample("Galanoth", 0, 1000, 0);
@@ -578,22 +577,21 @@ fn snapshot_every_card_state() {
     .unwrap();
     for written in mira_ui::snapshot("manager-states", size(px(1000.0), px(1160.0)), |_, cx| {
         crate::settings::init(dir.join("settings.json"), cx);
+        cx.set_global(AccountsStore::open(path.clone()));
         init_schedules(&dir, fixed_now, cx);
         let presences = states
             .iter()
             .map(|(name, presence)| (id(name), presence.clone()))
             .collect();
         cx.new(|cx| {
-            let mut manager = Manager::new(path.clone(), HeaderValue::from_static("test"), cx);
-            cx.set_global(Fake {
-                presences,
-                finished: HashMap::from([
-                    ((id("done"), script("daily.ts")), minutes(5)),
-                    ((id("finished-before-run"), script("daily.ts")), minutes(90)),
-                ]),
-            });
-            start_run(&manager, "Every state", minutes(30), cx);
-            manager.view = View::Setup(manager.id_of("Every state"));
+            supply(presences, cx);
+            let mut manager = Manager::new(HeaderValue::from_static("test"), cx);
+            let finished = HashMap::from([
+                ((id("done"), script("daily.ts")), minutes(5)),
+                ((id("finished-before-run"), script("daily.ts")), minutes(90)),
+            ]);
+            start_run("Every state", minutes(30), &finished, cx);
+            manager.view = View::Setup(id_of("Every state", cx));
             manager
         })
     }) {
@@ -629,8 +627,9 @@ fn snapshot_accounts_that_fail_to_load() {
         |_, cx| {
             crate::settings::init(dir.join("settings.json"), cx);
             crate::script_inputs::init(dir.join("script-inputs.json"), cx);
+            cx.set_global(AccountsStore::open(path.clone()));
             init_schedules(&dir, fixed_now, cx);
-            cx.new(|cx| Manager::new(path.clone(), HeaderValue::from_static("test"), cx))
+            cx.new(|cx| Manager::new(HeaderValue::from_static("test"), cx))
         },
     ) {
         assert!(written.exists());
@@ -784,7 +783,10 @@ fn snapshot_stress() {
             Some(long_setup),
             |manager, window, cx| {
                 manager.edit_setup(
-                    manager.id_of("Daily quests, weekly bosses and the seasonal event farm"),
+                    id_of(
+                        "Daily quests, weekly bosses and the seasonal event farm",
+                        cx,
+                    ),
                     window,
                     cx,
                 )
@@ -812,20 +814,18 @@ fn snapshot_stress() {
         for written in mira_ui::snapshot(name, size(px(w), px(h)), |window, cx| {
             crate::settings::init(dir.join("settings.json"), cx);
             crate::script_inputs::init(dir.join("script-inputs.json"), cx);
+            cx.set_global(AccountsStore::open(path.clone()));
             init_schedules(&dir, fixed_now, cx);
             let presences = states
                 .iter()
                 .map(|(_, username, presence)| (id(username), presence.clone()))
                 .collect();
             cx.new(|cx| {
-                let mut manager = Manager::new(path.clone(), HeaderValue::from_static("test"), cx);
-                cx.set_global(Fake {
-                    presences,
-                    finished: HashMap::new(),
-                });
-                start_run(&manager, long_setup, minutes(60 * 30), cx);
+                supply(presences, cx);
+                let mut manager = Manager::new(HeaderValue::from_static("test"), cx);
+                start_run(long_setup, minutes(60 * 30), &HashMap::new(), cx);
                 if let Some(view) = &view {
-                    manager.view = View::Setup(manager.id_of(view));
+                    manager.view = View::Setup(id_of(view, cx));
                 }
                 act(&mut manager, window, cx);
                 manager
@@ -869,14 +869,15 @@ fn shoot_scheduled(
         None,
         interact,
         move |manager, window, cx| {
-            let Ok(accounts) = &mut manager.accounts else {
-                panic!("the accounts didn't load");
-            };
-            let farm = match accounts.setup_named(LONG_SETUP) {
+            let farm = match AccountsStore::read(cx)
+                .setups()
+                .iter()
+                .find(|setup| setup.name == LONG_SETUP)
+            {
                 Some(renamed) => renamed.id(),
                 None => {
-                    let farm = accounts.setup_named("Warlord farm").unwrap().id();
-                    accounts.rename_setup(farm, LONG_SETUP).unwrap();
+                    let farm = id_of("Warlord farm", cx);
+                    AccountsStore::rename_setup(farm, LONG_SETUP, cx).unwrap();
                     farm
                 }
             };
@@ -890,7 +891,7 @@ fn edit_long_schedule(
     edit: impl Fn(&mut super::ScheduleForm, &mut gpui::App) + 'static,
 ) -> impl Fn(&mut Manager, &mut Window, &mut Context<Manager>) + 'static {
     move |manager, _, cx| {
-        manager.edit_schedule(manager.id_of(LONG_SETUP), cx);
+        manager.edit_schedule(id_of(LONG_SETUP, cx), cx);
         edit(manager.schedule.as_mut().unwrap(), cx);
     }
 }
@@ -921,7 +922,7 @@ fn snapshot_scheduling_a_setup() {
         "manager-schedule-error",
         |_, _| {},
         |manager, _, cx| {
-            manager.edit_schedule(manager.id_of(LONG_SETUP), cx);
+            manager.edit_schedule(id_of(LONG_SETUP, cx), cx);
             let form = manager.schedule.as_mut().unwrap();
             form.kind = Kind::Time;
             let time = form.time.clone();
@@ -937,7 +938,7 @@ fn snapshot_scheduling_a_setup() {
         "manager-schedule-no-script",
         |_, _| {},
         |manager, _, cx| {
-            let farm = manager.id_of(LONG_SETUP);
+            let farm = id_of(LONG_SETUP, cx);
             manager.set_setup_script(farm, None, cx);
             manager.edit_schedule(farm, cx);
             let this = cx.weak_entity();
@@ -951,7 +952,7 @@ fn snapshot_scheduling_a_setup() {
         "manager-schedule-clash",
         |_, _| {},
         |manager, _, cx| {
-            manager.edit_schedule(manager.id_of(LONG_SETUP), cx);
+            manager.edit_schedule(id_of(LONG_SETUP, cx), cx);
             let form = manager.schedule.as_mut().unwrap();
             form.kind = Kind::Reset;
             form.days = [chrono::Weekday::Sat].into_iter().collect();
@@ -971,14 +972,14 @@ fn snapshot_scheduling_a_setup() {
         "manager-schedule-hover-card",
         hover_at(100.0, 165.0),
         |manager, _, cx| {
-            manager.set_setup_script(manager.id_of(LONG_SETUP), Some(script("Warlord.cs")), cx)
+            manager.set_setup_script(id_of(LONG_SETUP, cx), Some(script("Warlord.cs")), cx)
         },
     );
     shoot_scheduled(
         "manager-schedule-dotnet",
         |_, _| {},
         |manager, _, cx| {
-            manager.set_setup_script(manager.id_of(LONG_SETUP), Some(script("Warlord.cs")), cx);
+            manager.set_setup_script(id_of(LONG_SETUP, cx), Some(script("Warlord.cs")), cx);
             manager.refuse("Mira couldn’t load .NET. Quit Mira, move ~/Library/Application Support/Mira/dotnet/10.0.16 to the Trash, then retry while online to download a fresh copy.", cx);
         },
     );
@@ -1009,7 +1010,7 @@ fn snapshot_paused_schedules() {
 #[test]
 fn snapshot_setup_assignments_min() {
     fn edit_assignments(manager: &mut Manager, window: &mut Window, cx: &mut Context<Manager>) {
-        let id = manager.id_of("Daily");
+        let id = id_of("Daily", cx);
         crate::script_inputs::edit(&script("daily.ts"), cx, |inputs| {
             if inputs.presets.is_empty() {
                 inputs.create("Weekly restock for daily quests", kills(500));
@@ -1052,7 +1053,7 @@ fn snapshot_setup_assignments_min() {
         |manager, window, cx| {
             edit_assignments(manager, window, cx);
             manager.change_script(
-                manager.id_of("Daily"),
+                id_of("Daily", cx),
                 Some(id("main")),
                 Some(script("hunt.ts")),
                 cx,

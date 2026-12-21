@@ -134,7 +134,7 @@ impl Summary {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Presence {
     Open(Summary),
     Waiting(Waits),
@@ -142,7 +142,7 @@ pub(crate) enum Presence {
     Closed(Option<ScriptState>),
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Waits {
     ToOpen(Option<ScriptState>),
     ToLogIn(Summary),

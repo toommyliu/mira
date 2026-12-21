@@ -12,7 +12,7 @@ use gpui::{App, AsyncApp, BorrowAppContext as _, Global, SharedString, Subscript
 
 use crate::{
     accounts::{
-        Account, AccountId, Accounts,
+        Account, AccountId, AccountsStore,
         setups::{Assignment, Setup, SetupId},
     },
     script_inputs::{self, Definition, Values},
@@ -38,6 +38,7 @@ pub(crate) type DispatchFuture = Shared<Task<DispatchOutcome>>;
 
 pub(crate) enum Unstarted {
     Withdrawn,
+    SaveScript(std::io::Error),
     Unreadable,
     Gone,
     NoScript,
@@ -162,24 +163,22 @@ pub(crate) enum SavedSetup<'a> {
 }
 
 impl SavedSetup<'_> {
-    fn id(self) -> SetupId {
-        match self {
-            Self::Id(id) | Self::Displayed { id, .. } => id,
+    pub(crate) fn resolve(self, cx: &App) -> Result<Option<&Setup>, &SharedString> {
+        let library = AccountsStore::read(cx);
+        if let Some(error) = library.open_error() {
+            return Err(error);
         }
-    }
-
-    pub(crate) fn of(self, accounts: &Accounts) -> Option<&Setup> {
-        match self {
-            SavedSetup::Id(id) => accounts.setup(id),
-            SavedSetup::Displayed { id, name } => accounts
-                .setup(id)
-                .filter(|setup| accounts.setup_ids_saved() && setup.name == name),
-        }
+        Ok(match self {
+            SavedSetup::Id(id) => library.setup(id),
+            SavedSetup::Displayed { id, name } => library
+                .saved_setups()
+                .iter()
+                .find(|setup| setup.id() == id && setup.name == name),
+        })
     }
 }
 
 pub(crate) struct SetupWindows {
-    pub(crate) presences: fn(&Setup, &App) -> HashMap<AccountId, Presence>,
     pub(crate) reveal: fn(&Home, &mut App),
     pub(crate) withdraw: fn(&AccountId, QueuedJobId, bool, &mut App),
     pub(crate) dispatch: fn(Dispatch, &mut App) -> Task<DispatchOutcome>,
@@ -199,14 +198,7 @@ pub(crate) struct SetupLaunchRequest<'a> {
     pub(crate) start: StartMode,
     pub(crate) conflicts: Conflicts,
     pub(crate) attention: Attention,
-    pub(crate) script: Option<Chosen>,
-}
-
-type KeepScript = Box<dyn FnOnce(&Accounts, &mut App) -> bool>;
-
-pub(crate) struct Chosen {
-    pub(crate) script: PathBuf,
-    pub(crate) keep: KeepScript,
+    pub(crate) script: Option<PathBuf>,
 }
 
 pub(crate) type ReplacedJobs = HashMap<AccountId, Arc<ScriptStatus>>;
@@ -628,25 +620,6 @@ impl SetupCoordinator {
     }
 }
 
-pub(crate) fn script_label(
-    setup: &Setup,
-    label: impl FnOnce(&Path) -> SharedString,
-) -> Option<SharedString> {
-    let default = setup.script.as_deref()?;
-    let mut scripts = setup.members.iter().map(|member| {
-        member
-            .assignment
-            .as_ref()
-            .map_or(default, |a| a.script.as_path())
-    });
-    let first = scripts.next().unwrap_or(default);
-    Some(if scripts.all(|script| script == first) {
-        label(first)
-    } else {
-        "Multiple scripts".into()
-    })
-}
-
 pub(crate) fn stop_saved_setup(setup: &Setup, cx: &mut App) {
     if let Some(run) = setup_run(setup.id(), cx) {
         stop_requests(setup.id(), run.targets(run.work(setup).all()), cx);
@@ -689,6 +662,7 @@ pub(crate) fn home_of(setup: &Setup) -> Home {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn setup_activity<'a>(
     setups: &'a [Setup],
     cx: &App,
@@ -741,12 +715,12 @@ impl PendingLaunch {
 }
 
 enum LaunchStep {
+    Saving,
     Read(PathBuf),
     Started(DispatchFuture),
 }
 
 pub(crate) async fn start_as_saved(
-    accounts: &Path,
     request: SetupLaunchRequest<'_>,
     wanted: impl Fn(&App) -> bool,
     cx: &mut AsyncApp,
@@ -756,49 +730,67 @@ pub(crate) async fn start_as_saved(
         start,
         conflicts,
         attention,
-        script: chosen,
+        script: mut chosen,
     } = request;
-    if !cx.update(|cx| wanted(cx)) {
-        return Err(Unstarted::Withdrawn);
-    }
-    let (chosen, mut keep) = chosen.map(|chosen| (chosen.script, chosen.keep)).unzip();
     let mut definitions = Definitions::default();
-    let mut opening = cx.update(|cx| join_saved_setup(setup.id(), cx));
+    let mut opening = None;
+    let mut committed_chosen = false;
     loop {
-        let saved = Accounts::for_launch(accounts, cx).await;
+        let _ = AccountsStore::flush(cx).await;
         let step = cx.update(|cx| {
-            if !wanted(cx) {
+            if !committed_chosen && !wanted(cx) {
                 return Err(Unstarted::Withdrawn);
             }
-            let accounts = saved
+            let setup = setup
+                .resolve(cx)
                 .map_err(|error| {
                     tracing::error!(%error, "couldn't read the saved setups");
                     Unstarted::Unreadable
                 })?
                 .ok_or(Unstarted::Gone)?;
-            let mut setup = setup.of(&accounts).ok_or(Unstarted::Gone)?.clone();
             opening = join_saved_setup(setup.id(), cx).or(opening.take());
-            if let Some(chosen) = &chosen {
-                setup.set_script(Some(chosen.clone()));
-            }
+            let mut edited;
+            let setup = if let Some(script) = &chosen {
+                edited = setup.clone();
+                edited.set_script(Some(script.clone()));
+                &edited
+            } else {
+                setup
+            };
             setup.script.as_ref().ok_or(Unstarted::NoScript)?;
-            if let Some(script) = definitions.next(&setup) {
+            if let Some(script) = definitions.next(setup) {
                 return Ok(LaunchStep::Read(script));
             }
-            let inputs = definitions.resolve(&setup, Check::Start, cx)?;
-            let windows = TabRegistry::setup_windows(cx);
-            let presences = (windows.presences)(&setup, cx);
-            let work =
-                prepare_with_inputs(&setup, &accounts, start, &conflicts, inputs, &presences, cx)?;
-            if keep.take().is_some_and(|keep| !keep(&accounts, cx)) {
-                return Err(Unstarted::Withdrawn);
+            let inputs = definitions.resolve(setup, Check::Start, cx)?;
+            let presences = TabRegistry::presences(setup.members.iter().map(|m| m.id()), cx);
+            let work = prepare_with_inputs(setup, start, &conflicts, inputs, &presences, cx)?;
+            if let Some(script) = &chosen {
+                AccountsStore::edit_setup(
+                    setup.id(),
+                    |setup| setup.set_script(Some(script.clone())),
+                    cx,
+                )
+                .map_err(Unstarted::SaveScript)?;
+                chosen = None;
+                return Ok(LaunchStep::Saving);
             }
             if let Some(opening) = opening.take().filter(|opening| opening.matches(&work, cx)) {
-                return Ok(LaunchStep::Started(opening.join(attention, windows, cx)));
+                return Ok(LaunchStep::Started(opening.join(
+                    attention,
+                    TabRegistry::setup_windows(cx),
+                    cx,
+                )));
             }
             Ok(LaunchStep::Started(begin_saved_setup(work, attention, cx)))
         })?;
         match step {
+            LaunchStep::Saving => {
+                AccountsStore::flush(cx)
+                    .await
+                    .map_err(Unstarted::SaveScript)?;
+                committed_chosen = true;
+                continue;
+            }
             LaunchStep::Read(script) => {
                 let inputs = cx
                     .update(|cx| inspector::read_for_start(script.clone(), cx))
@@ -812,7 +804,6 @@ pub(crate) async fn start_as_saved(
 
 pub(crate) fn prepare_with_inputs(
     setup: &Setup,
-    accounts: &Accounts,
     start: StartMode,
     conflicts: &Conflicts,
     inputs: Resolved,
@@ -840,6 +831,7 @@ pub(crate) fn prepare_with_inputs(
     let plan = plan(setup, presences, &done, start, |id| {
         Some(&inputs[&targets[id]].values)
     });
+    let accounts = AccountsStore::read(cx);
     let replaced = match conflicts {
         Conflicts::Leave => Vec::new(),
         Conflicts::Replace => accounts.named(&plan.conflicts),

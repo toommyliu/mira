@@ -10,9 +10,8 @@ use std::{
 };
 
 use gpui::{
-    App, AppContext as _, Context, Entity, EntityId, FocusHandle, Focusable as _, KeyBinding,
-    KeyDownEvent, ScrollHandle, SharedString, Subscription, Task, Window, WindowHandle, actions,
-    px, size,
+    App, AppContext as _, Context, Entity, FocusHandle, Focusable as _, KeyBinding, KeyDownEvent,
+    ScrollHandle, SharedString, Subscription, Task, Window, WindowHandle, actions, px, size,
 };
 use reqwest::header::HeaderValue;
 
@@ -25,10 +24,11 @@ use mira_ui::primitives::{Input, InputEvent, text_field};
 
 use crate::{
     accounts::{
-        Account, AccountId, Accounts, Change, Draft, Invalid, SaveError, SetupError,
-        account_settings::{self, AccountSettingsStore},
+        Account, AccountId, AccountsStore, Change, Draft, Invalid, SaveError, SetupError,
+        account_settings::AccountSettingsStore,
         setups::{Assignment, Launch, Member, Setup, SetupId},
     },
+    fleet::view::{FleetView, FleetViewLease},
     ruffle::net,
     schedules,
     script_inputs::{self, Declared, Values},
@@ -37,14 +37,14 @@ use crate::{
         inspector::{self, InputError},
         jobs::JobRequest,
         launches::Attention,
-        presence::{Home, Presence, PresenceChanged},
+        presence::{Home, Presence},
         registry::{TabRegistry, TabWindow},
         requests::CancelTarget,
         script_catalog::{self, ScriptCatalog},
         setup::{
-            self, Chosen, ConflictingJobs, Conflicts, DispatchOutcome, MemberAction, ReplacedJobs,
+            self, ConflictingJobs, Conflicts, DispatchOutcome, MemberAction, ReplacedJobs,
             SavedSetup, SetupCoordinator, SetupLaunchRequest, StartMode, StoppableMembers,
-            Unstarted, confirmed_all, reach_with_inputs, setup_done, setup_run, stoppable, work_of,
+            Unstarted, confirmed_all, reach_with_inputs, setup_run, stoppable, work_of,
         },
     },
 };
@@ -89,11 +89,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
     ]);
 }
 
-pub(crate) fn open(
-    path: PathBuf,
-    device: HeaderValue,
-    cx: &mut App,
-) -> Task<Option<WindowHandle<Manager>>> {
+pub(crate) fn open(device: HeaderValue, cx: &mut App) -> Task<Option<WindowHandle<Manager>>> {
     single_window::open(
         Spec {
             name: "the manager",
@@ -106,10 +102,9 @@ pub(crate) fn open(
         move |window, cx| {
             crate::settings::follow_system(window);
             cx.new(|cx| {
-                let mut manager = Manager::new(path, device, cx);
+                let mut manager = Manager::new(device, cx);
                 manager.dotnet =
                     super::dotnet::Notice::watch(window, cx, |manager| &mut manager.dotnet);
-                SetupCoordinator::refresh_finished(cx);
                 cx.observe_window_activation(window, |_, window, cx| {
                     if window.is_window_active() {
                         SetupCoordinator::refresh_finished(cx);
@@ -132,7 +127,6 @@ enum View {
 
 pub(crate) struct Manager {
     dotnet: Option<super::dotnet::Notice>,
-    accounts: Result<Accounts, Unloaded>,
     device: HeaderValue,
     servers: Servers,
     view: View,
@@ -151,8 +145,8 @@ pub(crate) struct Manager {
     grid_scroll: ScrollHandle,
     focus: FocusHandle,
     clock: Option<Task<()>>,
-    watching: HashMap<EntityId, [Subscription; 2]>,
-    _subscriptions: [Subscription; 3],
+    fleet: FleetViewLease,
+    _subscriptions: [Subscription; 2],
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -165,31 +159,6 @@ struct Notice {
     topic: Topic,
     text: SharedString,
 }
-
-struct Unloaded {
-    path: PathBuf,
-    error: SharedString,
-}
-
-fn load(path: PathBuf) -> Result<Accounts, Unloaded> {
-    let mut accounts = Accounts::open(path.clone()).map_err(|error| Unloaded {
-        path,
-        error: error.into(),
-    })?;
-    if let Err(error) = accounts.save_setup_ids() {
-        tracing::warn!(%error, "couldn't save the setups' ids yet");
-    }
-    Ok(accounts)
-}
-
-#[cfg(test)]
-struct Fake {
-    presences: HashMap<AccountId, Presence>,
-    finished: HashMap<(AccountId, PathBuf), Instant>,
-}
-
-#[cfg(test)]
-impl gpui::Global for Fake {}
 
 struct Servers {
     list: Vec<net::Server>,
@@ -351,23 +320,15 @@ fn games(cx: &App) -> Vec<&Client> {
         .collect()
 }
 
-fn watch(client: &Entity<Client>, cx: &mut Context<Manager>) -> [Subscription; 2] {
-    [
-        cx.observe(client, |_, _, cx| cx.notify()),
-        cx.subscribe(client, |_, _, _: &PresenceChanged, cx| cx.notify()),
-    ]
-}
-
 #[cfg(test)]
 pub(super) fn start_saved_setup(
     setup: &Setup,
-    accounts: &Accounts,
     start: StartMode,
     conflicts: Conflicts,
     attention: Attention,
     cx: &mut App,
 ) -> Result<setup::DispatchFuture, Unstarted> {
-    let work = prepare_saved_setup(setup, accounts, start, conflicts, cx)?;
+    let work = prepare_saved_setup(setup, start, conflicts, cx)?;
     Ok(setup::begin_saved_setup(work, attention, cx))
 }
 
@@ -379,21 +340,9 @@ pub(super) fn setup_at_work(setup: &Setup, cx: &App) -> (usize, usize) {
     (running, waiting)
 }
 
-pub(super) fn saved_setups(cx: &App) -> Option<&[Setup]> {
-    let manager = single_window::shown::<Manager>(cx)?.read(cx).ok()?;
-    let accounts = manager.accounts.as_ref().ok()?;
-    accounts.setup_ids_saved().then(|| accounts.setups())
-}
-
-pub(super) fn open_manager_entity(cx: &mut App) -> Option<Entity<Manager>> {
-    let handle = single_window::shown::<Manager>(cx)?;
-    handle.update(cx, |_, _, cx| cx.entity()).ok()
-}
-
 #[cfg(test)]
 fn prepare_saved_setup(
     setup: &Setup,
-    accounts: &Accounts,
     start: StartMode,
     conflicts: Conflicts,
     cx: &App,
@@ -410,29 +359,8 @@ fn prepare_saved_setup(
             },
         );
     }
-    let presences = presences_of(setup.members.iter().map(Member::id), cx);
-    setup::prepare_with_inputs(setup, accounts, start, &conflicts, inputs, &presences, cx)
-}
-
-pub(super) fn presences_of(
-    accounts: impl IntoIterator<Item = AccountId>,
-    cx: &App,
-) -> HashMap<AccountId, Presence> {
-    #[cfg(test)]
-    if let Some(fake) = cx.try_global::<Fake>() {
-        return accounts
-            .into_iter()
-            .map(|account| {
-                let presence = fake
-                    .presences
-                    .get(&account)
-                    .cloned()
-                    .unwrap_or(Presence::Closed(None));
-                (account, presence)
-            })
-            .collect();
-    }
-    Client::presences_across(&games(cx), accounts, cx)
+    let presences = TabRegistry::presences(setup.members.iter().map(Member::id), cx);
+    setup::prepare_with_inputs(setup, start, &conflicts, inputs, &presences, cx)
 }
 
 fn last_entry(presence: &Presence) -> Option<&Path> {
@@ -499,17 +427,34 @@ fn plural(count: usize, word: &str) -> String {
 }
 
 impl Manager {
-    fn new(path: PathBuf, device: HeaderValue, cx: &mut Context<Self>) -> Self {
+    fn new(device: HeaderValue, cx: &mut Context<Self>) -> Self {
+        cx.observe_global::<AccountsStore>(|this, cx| {
+            if let Some(error) = AccountsStore::read(cx).save_error() {
+                this.warn(Topic::Edits, error);
+                if let View::Setup(id) = this.view
+                    && AccountsStore::read(cx).setup(id).is_none()
+                {
+                    this.view = View::All;
+                    this.editing = None;
+                    this.checked.clear();
+                    this.cursor = None;
+                }
+            }
+            cx.notify();
+        })
+        .detach();
         cx.observe_global::<crate::updates::UpdateController>(|_, cx| cx.notify())
+            .detach();
+        cx.observe_global::<schedules::ScheduleDriver>(|_, cx| cx.notify())
             .detach();
         cx.observe_global::<ScriptCatalog>(|_, cx| cx.notify())
             .detach();
         cx.observe_global::<script_inputs::ScriptInputStore>(|_, cx| cx.notify())
             .detach();
-        cx.observe_global::<SetupCoordinator>(|_, cx| cx.notify())
-            .detach();
-        cx.observe_global::<schedules::ScheduleDriver>(|_, cx| cx.notify())
-            .detach();
+        if !cx.has_global::<SetupCoordinator>() {
+            cx.set_global(SetupCoordinator::default());
+        }
+        let fleet = FleetView::lease(cx);
         let focus = cx.focus_handle();
         let search = cx.new(|cx| {
             Input::new("Filter accounts", cx)
@@ -517,18 +462,8 @@ impl Manager {
                 .search()
                 .small()
         });
-        let manager = cx.weak_entity();
-        let closed = manager.clone();
         let subscriptions = [
-            cx.on_window_closed(move |cx, _| {
-                closed.update(cx, |_, cx| cx.notify()).ok();
-            }),
-            cx.observe_new(move |_: &mut Client, _, cx| {
-                let client = cx.entity();
-                manager
-                    .update(cx, |manager, cx| manager.watch(&client, cx))
-                    .ok();
-            }),
+            cx.observe(&fleet, |_, _, cx| cx.notify()),
             cx.subscribe(&search, |this, _, event: &InputEvent, cx| {
                 if matches!(event, InputEvent::Changed) {
                     this.checked.clear();
@@ -536,14 +471,8 @@ impl Manager {
                 }
             }),
         ];
-        cx.default_global::<SetupCoordinator>();
-        let watching = Client::clients(cx)
-            .iter()
-            .map(|client| (client.entity_id(), watch(client, cx)))
-            .collect();
         Self {
             dotnet: None,
-            accounts: load(path),
             device,
             servers: Servers {
                 list: Vec::new(),
@@ -560,21 +489,17 @@ impl Manager {
             form: None,
             schedule: None,
             confirm: None,
-            notice: None,
+            notice: AccountsStore::read(cx).save_error().map(|text| Notice {
+                topic: Topic::Edits,
+                text,
+            }),
             search,
             grid_scroll: ScrollHandle::new(),
             focus,
             clock: None,
-            watching,
+            fleet,
             _subscriptions: subscriptions,
         }
-    }
-
-    fn watch(&mut self, client: &Entity<Client>, cx: &mut Context<Self>) {
-        let live: HashSet<EntityId> = Client::clients(cx).iter().map(Entity::entity_id).collect();
-        self.watching.retain(|id, _| live.contains(id));
-        self.watching.insert(client.entity_id(), watch(client, cx));
-        cx.notify();
     }
 
     fn check_servers(&mut self, cx: &mut Context<Self>) {
@@ -619,73 +544,43 @@ impl Manager {
         }
     }
 
-    fn reload_accounts(&mut self, cx: &mut Context<Self>) {
-        if let Err(unloaded) = &self.accounts {
-            self.accounts = load(unloaded.path.clone());
-            cx.notify();
-        }
-    }
-
-    fn account_list(&self) -> &[Account] {
-        self.accounts
-            .as_ref()
-            .map(Accounts::list)
-            .unwrap_or_default()
-    }
-
-    fn setups(&self) -> Vec<Setup> {
-        self.accounts
-            .as_ref()
-            .map(|accounts| accounts.setups().to_vec())
-            .unwrap_or_default()
-    }
-
-    fn setup_by(&self, id: SetupId) -> Option<&Setup> {
-        self.accounts.as_ref().ok()?.setup(id)
-    }
-
-    fn setup(&self) -> Option<&Setup> {
+    fn setup<'a>(&self, cx: &'a App) -> Option<&'a Setup> {
         let View::Setup(id) = self.view else {
             return None;
         };
-        self.setup_by(id)
+        AccountsStore::read(cx).setup(id)
     }
 
-    fn members(&self, setup: &Setup) -> Vec<Account> {
-        let Ok(accounts) = &self.accounts else {
-            return Vec::new();
-        };
+    fn members(&self, setup: &Setup, cx: &App) -> Vec<Account> {
+        let library = AccountsStore::read(cx);
         setup
             .members
             .iter()
-            .filter_map(|member| accounts.get(&member.id()).cloned())
+            .filter_map(|member| library.account(&member.id()).cloned())
             .collect()
     }
 
-    fn view_accounts(&self) -> Vec<Account> {
-        match self.setup() {
-            Some(setup) => self.members(setup),
-            None => self.account_list().to_vec(),
+    fn view_accounts(&self, cx: &App) -> Vec<Account> {
+        match self.setup(cx) {
+            Some(setup) => self.members(setup, cx),
+            None => AccountsStore::read(cx).accounts().to_vec(),
         }
     }
 
     fn presences(&self, cx: &App) -> HashMap<AccountId, Presence> {
-        presences_of(self.account_list().iter().map(Account::id), cx)
+        TabRegistry::presences(
+            AccountsStore::read(cx).accounts().iter().map(Account::id),
+            cx,
+        )
     }
 
-    fn checked_accounts(&self) -> Vec<Account> {
-        self.account_list()
+    fn checked_accounts(&self, cx: &App) -> Vec<Account> {
+        AccountsStore::read(cx)
+            .accounts()
             .iter()
             .filter(|account| self.checked.contains(&account.id()))
             .cloned()
             .collect()
-    }
-
-    fn named(&self, ids: &[AccountId]) -> Vec<Account> {
-        self.accounts
-            .as_ref()
-            .map(|accounts| accounts.named(ids))
-            .unwrap_or_default()
     }
 
     fn act(
@@ -803,12 +698,12 @@ impl Manager {
         confirmed: ReplacedJobs,
         cx: &mut Context<Self>,
     ) {
-        let presences = presences_of(targets.iter().cloned(), cx);
+        let presences = TabRegistry::presences(targets.iter().cloned(), cx);
         let mut runs = Vec::new();
         let mut logins = Vec::new();
         let mut replacing = HashMap::new();
         let mut conflicts = Vec::new();
-        for account in self.named(&targets) {
+        for account in AccountsStore::read(cx).named(&targets) {
             let id = account.id();
             let presence = &presences[&id];
             if presence.broken() {
@@ -899,7 +794,7 @@ impl Manager {
     }
 
     fn stop_setup(&mut self, cx: &mut Context<Self>) {
-        let Some(setup) = self.setup().cloned() else {
+        let Some(setup) = self.setup(cx).cloned() else {
             return;
         };
         let presences = self.presences(cx);
@@ -918,7 +813,7 @@ impl Manager {
             return;
         }
         let targets = found.all();
-        let names: Vec<String> = self
+        let names: Vec<String> = AccountsStore::read(cx)
             .named(&targets)
             .into_iter()
             .map(|account| account.name)
@@ -1053,12 +948,12 @@ impl Manager {
     }
 
     fn recent_scripts(&self, cx: &App) -> Vec<PathBuf> {
-        let from_setups = self.setups().into_iter().flat_map(|setup| {
-            setup.script.into_iter().chain(
+        let from_setups = AccountsStore::read(cx).setups().iter().flat_map(|setup| {
+            setup.script.iter().cloned().chain(
                 setup
                     .members
-                    .into_iter()
-                    .filter_map(|m| Some(m.assignment?.script)),
+                    .iter()
+                    .filter_map(|m| Some(m.assignment.as_ref()?.script.clone())),
             )
         });
         let hidden = crate::settings::hidden_recent_scripts(cx);
@@ -1067,11 +962,7 @@ impl Manager {
             .recent
             .iter()
             .cloned()
-            .chain(
-                games(cx)
-                    .iter()
-                    .flat_map(|client| client.loaded_scripts(cx)),
-            )
+            .chain(self.fleet.read(cx).snapshot().loaded.iter().cloned())
             .chain(from_setups)
         {
             if !scripts.contains(&script) && !hidden.contains(&script) {
@@ -1112,23 +1003,13 @@ impl Manager {
     }
 
     fn shown(&self, cx: &App) -> Vec<Account> {
-        let accounts = self.view_accounts();
-        let presences = self.presences(cx);
-        let done = self
-            .setup()
-            .map(|setup| setup_done(setup, cx))
-            .unwrap_or_default();
         let query = self.search.read(cx).text().to_owned();
-        let now = Instant::now();
-        accounts
-            .into_iter()
-            .filter(|account| {
-                let id = account.id();
-                let card =
-                    super::account_card::card(account, &presences[&id], done.contains(&id), now);
+        self.cards(self.fleet.read(cx).snapshot(), Instant::now(), cx)
+            .filter(|(account, card)| {
                 self.filter.is_none_or(|filter| filter.admits(card.status))
                     && card.matches(account, &query)
             })
+            .map(|(account, _)| account)
             .collect()
     }
 
@@ -1205,10 +1086,10 @@ impl Manager {
         alt: bool,
         cx: &mut Context<Self>,
     ) {
-        let Some(setup) = self.setup_by(id) else {
+        let Some(setup) = AccountsStore::read(cx).setup(id) else {
             return;
         };
-        let ids: Vec<AccountId> = self.members(setup).iter().map(Account::id).collect();
+        let ids: Vec<AccountId> = self.members(setup, cx).iter().map(Account::id).collect();
         if ids.is_empty() {
             return;
         }
@@ -1303,25 +1184,21 @@ impl Manager {
         cx.notify();
     }
 
-    fn primary_start(setup: &Setup, done: usize) -> Option<StartMode> {
-        setup.script.as_ref()?;
-        let complete = done > 0 && done == setup.members.len();
-        Some(if complete {
-            StartMode::Fresh
-        } else {
-            StartMode::Continue
-        })
-    }
-
     fn start_current(&mut self, cx: &mut Context<Self>) {
-        let Some(setup) = self.setup().cloned() else {
+        let View::Setup(id) = self.view else {
             return;
         };
         if self.editing.is_some() {
             return;
         }
-        if let Some(start) = Self::primary_start(&setup, setup_done(&setup, cx).len()) {
-            self.start_setup(setup.id(), start, Conflicts::Ask, None, cx);
+        if let Some(start) = self
+            .fleet
+            .read(cx)
+            .snapshot()
+            .setup(id)
+            .and_then(|view| view.primary)
+        {
+            self.start_setup(id, start, Conflicts::Ask, None, cx);
         }
     }
 
@@ -1337,39 +1214,38 @@ impl Manager {
         with: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        let Ok(accounts) = &self.accounts else {
-            return;
-        };
-        let accounts = accounts.path().to_path_buf();
-        let manager = cx.weak_entity();
-        let script = with.clone().map(|script| Chosen {
-            script: script.clone(),
-            keep: Box::new(move |saved, cx| {
-                manager
-                    .update(cx, |manager, cx| {
-                        manager.remember(&script, cx);
-                        let Ok(accounts) = &mut manager.accounts else {
-                            return false;
-                        };
-                        let result = accounts.save_chosen_script(saved, id, script);
-                        manager.report_setup_edit(result, cx)
-                    })
-                    .unwrap_or(false)
-            }),
-        });
         cx.spawn(async move |this, cx| {
             let request = SetupLaunchRequest {
                 setup: SavedSetup::Id(id),
                 start,
                 conflicts,
                 attention: Attention::Front,
-                script,
+                script: with.clone(),
             };
-            let started = setup::start_as_saved(&accounts, request, |_| true, cx).await;
+            let has_chosen = with.is_some();
+            let manager = this.clone();
+            let started = setup::start_as_saved(
+                request,
+                move |_| !has_chosen || manager.upgrade().is_some(),
+                cx,
+            )
+            .await;
             this.update(cx, |this, cx| match started {
-                Ok(acted) => this.report(acted, cx),
+                Ok(acted) => {
+                    if let Some(script) = with {
+                        this.remember(&script, cx);
+                        this.settle(Topic::Edits);
+                    }
+                    this.report(acted, cx)
+                }
+                Err(Unstarted::SaveScript(error)) => {
+                    this.report_setup_edit(Err(error), cx);
+                }
                 Err(Unstarted::Conflicts(conflicts)) => {
-                    let Some(name) = this.setup_by(id).map(|setup| setup.name.clone()) else {
+                    let Some(name) = AccountsStore::read(cx)
+                        .setup(id)
+                        .map(|setup| setup.name.clone())
+                    else {
                         return;
                     };
                     this.ask(
@@ -1484,7 +1360,7 @@ impl Manager {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        let (Some(form), Ok(accounts)) = (&mut self.form, &mut self.accounts) else {
+        let Some(form) = &mut self.form else {
             return;
         };
         let draft = form.draft(cx);
@@ -1497,16 +1373,31 @@ impl Manager {
             cx.notify();
             return;
         }
-        match accounts.save(form.editing.as_ref(), draft) {
+        match AccountsStore::save_account(form.editing.as_ref(), draft, cx) {
             Ok(id) => {
-                if let Some(old) = renamed {
-                    account_settings::rename(old, &id, cx);
-                }
                 if let Some(old) = &form.editing
                     && self.checked.remove(old)
                 {
-                    self.checked.insert(id);
+                    self.checked.insert(id.clone());
                 }
+                let username = form.username.entity_id();
+                let manager = cx.weak_entity();
+                AccountsStore::on_failure(cx, move |error, cx| {
+                    let _ = manager.update(cx, |manager, cx| {
+                        if let Some(form) = &mut manager.form
+                            && form.username.entity_id() == username
+                        {
+                            if manager.checked.remove(&id)
+                                && let Some(old) = &form.editing
+                            {
+                                manager.checked.insert(old.clone());
+                            }
+                            form.open = true;
+                            form.error = Some(Problem::Other(error));
+                            cx.notify();
+                        }
+                    });
+                });
                 form.open = false;
                 self.settle(Topic::Edits);
             }
@@ -1526,18 +1417,14 @@ impl Manager {
 
     fn remove(&mut self, id: &AccountId, cx: &mut Context<Self>) {
         self.settle(Topic::Actions);
-        let Ok(accounts) = &mut self.accounts else {
-            return;
-        };
         if let Some(blocked) = busy(id, "removing it", cx) {
             self.warn(Topic::Actions, blocked);
             cx.notify();
             return;
         }
-        match accounts.remove(id) {
+        match AccountsStore::remove_account(id, cx) {
             Ok(()) => {
                 self.settle(Topic::Edits);
-                account_settings::forget(id, cx);
                 self.checked.remove(id);
                 if let Some(form) = &mut self.form
                     && form.editing.as_ref() == Some(id)
@@ -1556,14 +1443,12 @@ impl Manager {
         server: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        let Ok(accounts) = &mut self.accounts else {
-            return;
-        };
-        match accounts.change(
+        match AccountsStore::change_accounts(
             &ids,
             Change {
                 server: Some(server),
             },
+            cx,
         ) {
             Ok(()) => self.settle(Topic::Edits),
             Err(error) => self.warn(Topic::Edits, format!("couldn't save the accounts: {error}")),
@@ -1604,10 +1489,7 @@ impl Manager {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Ok(accounts) = &mut self.accounts else {
-            return;
-        };
-        match accounts.create_setup(script, members) {
+        match AccountsStore::create_setup(script, members, cx) {
             Ok(id) => {
                 self.settle(Topic::Edits);
                 self.edit_setup(id, window, cx);
@@ -1618,7 +1500,10 @@ impl Manager {
     }
 
     fn edit_setup(&mut self, id: SetupId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(name) = self.setup_by(id).map(|setup| setup.name.clone()) else {
+        let Some(name) = AccountsStore::read(cx)
+            .setup(id)
+            .map(|setup| setup.name.clone())
+        else {
             return;
         };
         self.set_view(View::Setup(id), window, cx);
@@ -1651,17 +1536,18 @@ impl Manager {
     }
 
     fn finish_edit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (Some(editing), Ok(accounts)) = (&mut self.editing, &mut self.accounts) else {
+        let Some(editing) = &mut self.editing else {
             return;
         };
         let name = editing.name.read(cx).text().trim().to_owned();
-        let renamed = accounts
+        let renamed = AccountsStore::read(cx)
             .setup(editing.setup)
             .is_some_and(|setup| setup.name != name);
         if renamed {
-            match accounts.rename_setup(editing.setup, &name) {
+            match AccountsStore::rename_setup(editing.setup, &name, cx) {
                 Ok(()) => {
-                    Client::rename_setup(editing.setup, &name, cx);
+                    let id = editing.setup;
+                    AccountsStore::after_save(cx, move |cx| Client::rename_setup(id, &name, cx));
                     self.settle(Topic::Edits);
                 }
                 Err(SetupError::Invalid(invalid)) => {
@@ -1685,10 +1571,7 @@ impl Manager {
         cx: &mut Context<Self>,
         edit: impl FnOnce(&mut Setup),
     ) -> bool {
-        let Ok(accounts) = &mut self.accounts else {
-            return false;
-        };
-        let saved = accounts.edit_setup(id, edit);
+        let saved = AccountsStore::edit_setup(id, edit, cx);
         self.report_setup_edit(saved, cx)
     }
 
@@ -1712,7 +1595,7 @@ impl Manager {
         script: Option<PathBuf>,
         cx: &mut Context<Self>,
     ) {
-        let Some(setup) = self.setup_by(id) else {
+        let Some(setup) = AccountsStore::read(cx).setup(id) else {
             return;
         };
         let (previous, preset) = match member.as_ref() {
@@ -1798,19 +1681,21 @@ impl Manager {
 
     fn toggle_member(&mut self, setup: SetupId, account: &Account, cx: &mut Context<Self>) {
         let id = account.id();
-        let member = self
-            .setup_by(setup)
+        let member = AccountsStore::read(cx)
+            .setup(setup)
             .is_some_and(|setup| setup.member(&id).is_some());
         if !member {
             self.add_to_setup(setup, vec![account.clone()], cx);
         } else if self.change_setup(setup, cx, |setup| setup.remove(std::slice::from_ref(&id))) {
             self.checked.remove(&id);
-            if let Some(entry) = cx
-                .global_mut::<SetupCoordinator>()
-                .remove_member(setup, &id)
-            {
-                Client::withdraw(&id, entry, false, cx);
-            }
+            AccountsStore::after_save(cx, move |cx| {
+                if let Some(entry) = cx
+                    .global_mut::<SetupCoordinator>()
+                    .remove_member(setup, &id)
+                {
+                    Client::withdraw(&id, entry, false, cx);
+                }
+            });
         }
     }
 
@@ -1825,10 +1710,7 @@ impl Manager {
     }
 
     fn duplicate_setup(&mut self, id: SetupId, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(accounts) = &mut self.accounts else {
-            return;
-        };
-        match accounts.duplicate_setup(id) {
+        match AccountsStore::duplicate_setup(id, cx) {
             Ok(Some(copy)) => {
                 self.settle(Topic::Edits);
                 self.set_view(View::Setup(copy), window, cx);
@@ -1840,23 +1722,30 @@ impl Manager {
     }
 
     fn ask_delete(&mut self, id: SetupId, cx: &mut Context<Self>) {
-        if let Some(name) = self.setup_by(id).map(|setup| setup.name.clone()) {
+        if let Some(name) = AccountsStore::read(cx)
+            .setup(id)
+            .map(|setup| setup.name.clone())
+        {
             self.ask(Ask::Delete { setup: id, name }, cx);
         }
     }
 
     fn delete_setup(&mut self, id: SetupId, window: &mut Window, cx: &mut Context<Self>) {
-        let Ok(accounts) = &mut self.accounts else {
-            return;
-        };
-        match accounts.remove_setup(id) {
+        match AccountsStore::remove_setup(id, cx) {
             Ok(()) => {
-                if let Some(run) = cx.global_mut::<SetupCoordinator>().forget(id) {
-                    for (account, entry) in run.into_queued() {
-                        Client::withdraw(&account, entry, false, cx);
+                let manager = cx.weak_entity();
+                AccountsStore::after_save(cx, move |cx| {
+                    if let Some(run) = cx.global_mut::<SetupCoordinator>().forget(id) {
+                        for (account, entry) in run.into_queued() {
+                            Client::withdraw(&account, entry, false, cx);
+                        }
                     }
-                }
-                self.report_schedule_change(schedules::forget(id, cx));
+                    let schedule = schedules::forget(id, cx);
+                    let _ = manager.update(cx, |manager, cx| {
+                        manager.report_schedule_change(schedule);
+                        cx.notify();
+                    });
+                });
                 if self
                     .editing
                     .as_ref()

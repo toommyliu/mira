@@ -8,6 +8,7 @@ mod automation;
 mod bridge;
 mod data_file;
 mod domain;
+mod fleet;
 mod ids;
 mod packages;
 mod remote;

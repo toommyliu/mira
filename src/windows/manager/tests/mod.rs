@@ -16,14 +16,14 @@ use gpui::{AppContext as _, Context, Focusable as _, Window, px, size};
 use reqwest::header::HeaderValue;
 
 use super::{
-    Ask, Check, Fake, INPUTS_UNREADABLE, Manager, SCRIPT_BROKEN, ScheduleForm, Stop, Topic,
-    UNAVAILABLE, View, games, prepare_saved_setup,
+    Ask, Check, INPUTS_UNREADABLE, Manager, SCRIPT_BROKEN, ScheduleForm, Stop, Topic, UNAVAILABLE,
+    View, games, prepare_saved_setup,
     schedule::{self, Kind},
     setup_at_work, start_saved_setup,
 };
 use crate::{
     accounts::{
-        Account, AccountId, Accounts, account_settings,
+        Account, AccountId, Accounts, AccountsStore, account_settings,
         setups::{Assignment, Setup, SetupId},
     },
     data_file::block_replacement,
@@ -77,26 +77,60 @@ fn script(name: &str) -> PathBuf {
     shown_scripts().join(name)
 }
 
-fn start_run(manager: &Manager, setup: &str, at: Instant, cx: &mut gpui::App) {
-    let id = manager.id_of(setup);
-    let script = manager.setup_by(id).unwrap().script.clone().unwrap();
+struct SceneState {
+    presences: HashMap<AccountId, Presence>,
+    finished: HashMap<(AccountId, PathBuf), Instant>,
+}
+
+fn supply(presences: HashMap<AccountId, Presence>, cx: &mut gpui::App) {
+    Client::bind(cx);
+    TabRegistry::supply_presences(
+        move |id| presences.get(id).cloned().unwrap_or(Presence::Closed(None)),
+        cx,
+    );
+}
+
+fn set_presence(id: AccountId, presence: Presence, cx: &mut gpui::App) {
+    let mut presences = TabRegistry::presences(
+        AccountsStore::read(cx).accounts().iter().map(Account::id),
+        cx,
+    );
+    presences.insert(id, presence);
+    supply(presences, cx);
+}
+
+fn start_run(
+    setup: &str,
+    at: Instant,
+    finished: &HashMap<(AccountId, PathBuf), Instant>,
+    cx: &mut gpui::App,
+) {
+    let id = id_of(setup, cx);
+    let script = AccountsStore::read(cx)
+        .setup(id)
+        .unwrap()
+        .script
+        .clone()
+        .unwrap();
     use crate::tabs::{queue::QueuedJobId, requests::MemberProgress};
-    let fake = cx.global::<Fake>();
-    let states: Vec<_> = manager
-        .setup_by(id)
+    let presences = TabRegistry::presences(
+        AccountsStore::read(cx).accounts().iter().map(Account::id),
+        cx,
+    );
+    let states: Vec<_> = AccountsStore::read(cx)
+        .setup(id)
         .unwrap()
         .members
         .iter()
         .filter_map(|member| {
             let account = member.id();
-            let progress = if let Some(time) = fake
-                .finished
+            let progress = if let Some(time) = finished
                 .get(&(account.clone(), script.clone()))
                 .filter(|time| **time >= at)
             {
                 MemberProgress::Finished(*time)
             } else {
-                let presence = fake.presences.get(&account)?;
+                let presence = presences.get(&account)?;
                 if presence.running() == Some(&script) {
                     MemberProgress::Running(QueuedJobId::next())
                 } else if presence.queued() == Some(&script) {
@@ -155,7 +189,11 @@ enum Scene {
     Done,
 }
 
-fn fake(scene: Scene, now: Instant, scripts: &std::path::Path) -> (Fake, Option<Instant>) {
+fn scene_state(
+    scene: Scene,
+    now: Instant,
+    scripts: &std::path::Path,
+) -> (SceneState, Option<Instant>) {
     let minutes = |count: u64| now - Duration::from_secs(count * 60);
     let state =
         |name: &str, phase, at| ScriptState::test(scripts.join(name).to_str().unwrap(), phase, at);
@@ -247,7 +285,7 @@ fn fake(scene: Scene, now: Instant, scripts: &std::path::Path) -> (Fake, Option<
         }
     };
     (
-        Fake {
+        SceneState {
             presences,
             finished,
         },
@@ -262,28 +300,23 @@ fn init_schedules(
     now: impl Fn() -> chrono::DateTime<chrono::Utc> + 'static,
     cx: &mut gpui::App,
 ) {
-    crate::schedules::init(
-        dir.join("schedules.json"),
-        dir.join("scheduled-accounts.json"),
-        now,
-        cx,
-    );
+    crate::schedules::init(dir.join("schedules.json"), now, cx);
 }
 
 fn fixed_now() -> chrono::DateTime<chrono::Utc> {
     NOW.parse().unwrap()
 }
 
-impl Manager {
-    fn id_of(&self, name: &str) -> SetupId {
-        self.accounts
-            .as_ref()
-            .ok()
-            .and_then(|accounts| accounts.setup_named(name))
-            .unwrap_or_else(|| panic!("no setup is called {name}"))
-            .id()
-    }
+fn id_of(name: &str, cx: &gpui::App) -> SetupId {
+    AccountsStore::read(cx)
+        .setups()
+        .iter()
+        .find(|setup| setup.name == name)
+        .unwrap_or_else(|| panic!("no setup is called {name}"))
+        .id()
+}
 
+impl Manager {
     fn rename(&mut self, id: SetupId, name: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.edit_setup(id, window, cx);
         let input = self.editing.as_ref().unwrap().name.clone();
@@ -342,8 +375,8 @@ const BROKEN: &str = "Army.\nexport default function* () {}";
 const NEEDS_KILLS: &str = r#"export const inputs = { kills: { type: "number", label: "Kills" } };
 export default function* () {}"#;
 
-fn accounts(manager: &Manager, usernames: &[&str]) -> Vec<Account> {
-    manager.named(
+fn accounts(cx: &gpui::App, usernames: &[&str]) -> Vec<Account> {
+    AccountsStore::read(cx).named(
         &usernames
             .iter()
             .map(|username| id(username))
@@ -370,22 +403,21 @@ fn open_manager<'a>(
         crate::script_inputs::init(dir.join("script-inputs.json"), cx);
         let executor = cx.background_executor().clone();
         let since = executor.now();
+        AccountsStore::open(path).install(cx);
+        account_settings::init(dir.join("characters"), cx);
         init_schedules(&dir, move || fixed_now() + (executor.now() - since), cx);
-        Client::bind(cx);
+        supply(
+            scene_state(Scene::MidRun, Instant::now(), &dir).0.presences,
+            cx,
+        );
     });
+    cx.run_until_parked();
     let (manager, cx) = cx.add_window_view(|_, cx| {
-        let mut manager = Manager::new(path, HeaderValue::from_static("test"), cx);
-        cx.set_global(fake(Scene::MidRun, Instant::now(), &dir).0);
-        manager.view = view.map_or(View::All, |name| View::Setup(manager.id_of(name)));
+        let mut manager = Manager::new(HeaderValue::from_static("test"), cx);
+        manager.view = view.map_or(View::All, |name| View::Setup(id_of(name, cx)));
         manager
     });
     (manager, cx, dir)
-}
-
-fn unfake(cx: &mut gpui::App) {
-    if cx.has_global::<Fake>() {
-        cx.remove_global::<Fake>();
-    }
 }
 
 fn init_client(dir: &std::path::Path, cx: &mut gpui::VisualTestContext) {
@@ -428,10 +460,9 @@ fn farm_home(dir: &std::path::Path) -> Home {
     }
 }
 
-fn start_one(setup: &Setup, saved: &Accounts, cx: &mut gpui::App) {
+fn start_one(setup: &Setup, cx: &mut gpui::App) {
     let started = super::start_saved_setup(
         setup,
-        saved,
         StartMode::Fresh,
         Conflicts::Ask,
         Attention::Background,
@@ -594,18 +625,14 @@ fn open_with_schedules(
             cx,
         );
         let hunting = ended("hunt.ts", ScriptPhase::Running, Instant::now());
-        cx.set_global(Fake {
-            presences: HashMap::from([(
-                id("main"),
-                online("main", "yulgar", "Enter", Some(hunting)),
-            )]),
-            finished: HashMap::new(),
-        });
+        supply(
+            HashMap::from([(id("main"), online("main", "yulgar", "Enter", Some(hunting)))]),
+            cx,
+        );
         let executor = cx.background_executor().clone();
         let since = executor.now();
         crate::schedules::init(
             schedules.clone(),
-            path.clone(),
             move || opened + (executor.now() - since),
             cx,
         );

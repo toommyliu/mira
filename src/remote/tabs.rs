@@ -1,14 +1,14 @@
 #[cfg(test)]
-use crate::tabs::registry::TabPlayer;
+use crate::tabs::{registry::TabPlayer, setup::SetupCoordinator};
 use std::{
     collections::HashMap,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use gpui::{App, AppContext as _, Entity, SharedString, Subscription, Task, WeakEntity};
+use gpui::{App, Entity, SharedString, Subscription, Task, WeakEntity};
 use hyper::body::Bytes;
 use serde::Serialize;
-use tokio::sync::{oneshot, watch};
+use tokio::sync::watch;
 
 use super::{
     API, RemoteService, Request,
@@ -16,15 +16,14 @@ use super::{
     setups,
 };
 use crate::{
-    accounts::{Accounts, setups::Setup},
+    accounts::AccountsStore,
+    fleet::view::{FleetView, FleetViewLease},
     tabs::{
-        access::{TabObserver, TabSummary},
+        access::TabSummary,
         jobs::ScriptPhase,
         presence::{Login, Summary},
         registry::TabRegistry,
-        script_catalog::ScriptCatalog,
         script_log::ScriptLog,
-        setup::SetupCoordinator,
     },
 };
 
@@ -53,13 +52,9 @@ impl Watching {
 struct Projector {
     last: Option<(Vec<Row>, Vec<setups::Row>)>,
     clock: Clock,
-    setups: Vec<Setup>,
-    loading: Option<Vec<oneshot::Sender<()>>>,
-    tabs: Option<TabObserver>,
+    fleet: FleetViewLease,
     flush: Option<Task<()>>,
-    _saved: Task<()>,
-    _runs: Subscription,
-    _script_catalog: Subscription,
+    _changes: Subscription,
 }
 
 struct Feed {
@@ -74,20 +69,23 @@ pub(super) fn handle(request: Request, cx: &mut App) {
     match request {
         Request::Paired => super::changed(cx),
         Request::Attach(reply) => {
-            let ready = with_watching(cx, |watching, cx| {
+            if with_watching(cx, |watching, cx| {
                 watching.viewers += 1;
-                let projector = watching.projector.get_or_insert_with(|| Projector::new(cx));
-                match &mut projector.loading {
-                    Some(waiting) => {
-                        waiting.push(reply);
-                        None
-                    }
-                    None => Some(reply),
+                watching.projector.get_or_insert_with(|| Projector::new(cx));
+            })
+            .is_some()
+            {
+                if AccountsStore::read(cx).setup_ids_saved() {
+                    flush(cx);
+                    let _ = reply.send(());
+                } else {
+                    cx.spawn(async move |cx| {
+                        let _ = AccountsStore::ensure_setup_ids(cx).await;
+                        cx.update(flush);
+                        let _ = reply.send(());
+                    })
+                    .detach();
                 }
-            });
-            if let Some(Some(reply)) = ready {
-                flush(cx);
-                let _ = reply.send(());
             }
         }
         Request::Detach => {
@@ -176,20 +174,13 @@ fn flush(cx: &mut App) {
             return;
         };
         projector.flush = None;
-        let tabs = projector
+        let snapshot = projector.fleet.read(cx).snapshot();
+        let rows = snapshot
             .tabs
-            .as_mut()
-            .map_or_else(Vec::new, |observer| observer.summaries(cx));
-        let rows = tabs
-            .into_iter()
+            .iter()
             .map(|tab| tab_row(&instance, tab, &projector.clock))
             .collect();
-        if let Some(saved) = TabRegistry::saved_setups(cx)
-            && projector.setups != saved
-        {
-            projector.setups = saved.to_vec();
-        }
-        let setups = setups::rows(&projector.setups, cx);
+        let setups = setups::rows(&snapshot.saved, &instance);
         let last = (rows, setups);
         if projector.last.as_ref() == Some(&last) {
             return;
@@ -207,11 +198,11 @@ fn flush(cx: &mut App) {
     });
 }
 
-fn tab_row(instance: &str, tab: TabSummary, clock: &Clock) -> Row {
+fn tab_row(instance: &str, tab: &TabSummary, clock: &Clock) -> Row {
     row(
         format!("{instance}-{}", tab.id.number()),
-        (tab.setup, tab.title),
-        tab.status,
+        (tab.setup.clone(), tab.title.clone()),
+        tab.status.clone(),
         (tab.controls.revision, commands::actions(&tab.controls)),
         clock,
     )
@@ -221,46 +212,18 @@ fn tab_row(instance: &str, tab: TabSummary, clock: &Clock) -> Row {
 pub(crate) fn sent(view: &impl TabPlayer, cx: &App) -> serde_json::Value {
     let mut tab = TabSummary::read(view, None, cx);
     tab.title = "".into();
-    serde_json::to_value(tab_row("test", tab, &Clock::now())).expect("rows serialize")
+    serde_json::to_value(tab_row("test", &tab, &Clock::now())).expect("rows serialize")
 }
 
 impl Projector {
     fn new(cx: &mut App) -> Self {
-        SetupCoordinator::refresh_finished(cx);
-        let path = cx
-            .try_global::<RemoteService>()
-            .map(|remote| remote.accounts.clone());
-        let read = cx.background_spawn(async move { Accounts::open(path?).ok() });
+        let fleet = FleetView::lease(cx);
         Self {
             last: None,
             clock: Clock::now(),
-            setups: Vec::new(),
-            loading: Some(Vec::new()),
-            tabs: TabRegistry::observe(mark, cx),
+            _changes: cx.observe(&fleet, |_, cx| mark(cx)),
+            fleet,
             flush: None,
-            _saved: cx.spawn(async move |cx| {
-                let accounts = read.await;
-                cx.update(|cx| {
-                    let waiting = with_watching(cx, |watching, _| {
-                        let projector = watching.projector.as_mut()?;
-                        if let Some(mut accounts) = accounts {
-                            match accounts.save_setup_ids() {
-                                Ok(()) => projector.setups = accounts.setups().to_vec(),
-                                Err(error) => {
-                                    tracing::warn!(%error, "couldn't save the setups' ids")
-                                }
-                            }
-                        }
-                        projector.loading.take()
-                    });
-                    flush(cx);
-                    for reply in waiting.flatten().into_iter().flatten() {
-                        let _ = reply.send(());
-                    }
-                });
-            }),
-            _runs: cx.observe_global::<SetupCoordinator>(mark),
-            _script_catalog: cx.observe_global::<ScriptCatalog>(mark),
         }
     }
 }
@@ -464,12 +427,13 @@ pub(super) use exhaustive_cases;
 #[cfg(test)]
 mod tests {
     use std::{collections::HashSet, sync::Arc};
+    use tokio::sync::oneshot;
 
     use serde_json::{Value, json};
 
     use super::*;
     use crate::{
-        accounts::setups::{Member, SetupId},
+        accounts::setups::{Member, Setup, SetupId},
         tabs::{
             jobs::ScriptStatus,
             presence::{Character, Place, ScriptState},
@@ -515,6 +479,14 @@ mod tests {
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(folder.join("accounts.json")).unwrap()).unwrap();
         assert_eq!(saved["setups"][0]["id"], 1);
+
+        cx.update(|cx| AccountsStore::rename_setup(SetupId::numbered(1), "Farm", cx))
+            .unwrap();
+        cx.run_until_parked();
+        cx.executor().advance_clock(FLUSH);
+        let snapshot = cx.read(crate::remote::published);
+        assert_eq!(snapshot["setups"][0]["name"], "Farm");
+        assert!(!snapshot.to_string().contains("saved"));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -767,7 +739,13 @@ mod tests {
             crate::remote::fake(&folder, &[], None, None, cx);
             cx.global_mut::<RemoteService>().instance = "abc".into();
             cx.set_global(runs);
-            setups::rows(&saved, cx)
+            setups::rows(
+                &saved
+                    .iter()
+                    .map(|setup| crate::fleet::view::SetupView::read(setup, &HashMap::new(), cx))
+                    .collect::<Vec<_>>(),
+                "abc",
+            )
         });
         std::fs::remove_dir_all(folder).unwrap();
         let mut snapshot = serde_json::to_value(Body {

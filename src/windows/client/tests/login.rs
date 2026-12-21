@@ -138,20 +138,8 @@ fn break_accounts(folder: &Path) {
     std::fs::write(folder.join("accounts.json"), "{").unwrap();
 }
 
-fn read_for_turn(client: &Entity<Client>, cx: &mut gpui::VisualTestContext) {
-    use crate::accounts::READS;
-
-    let before = READS.get();
-    cx.update(|window, cx| client.update(cx, |client, cx| client.take_turn(window, cx)));
-    while READS.get() == before {
-        assert!(cx.executor().tick());
-    }
-}
-
 #[gpui::test]
-fn a_paced_login_uses_the_latest_edit_even_when_the_file_changes_during_the_read(
-    cx: &mut gpui::TestAppContext,
-) {
+fn a_paced_login_uses_the_latest_edit_without_rereading_accounts(cx: &mut gpui::TestAppContext) {
     let (client, cx, folder) = launching("login-edited", cx);
     let alt = account("alt");
     let tab = signed_out_tab(&client, &alt, cx);
@@ -162,19 +150,14 @@ fn a_paced_login_uses_the_latest_edit_even_when_the_file_changes_during_the_read
     run(&client, &alt, &script, false, cx);
     take_turn(&client, cx);
 
-    let path = folder.join("accounts.json");
-    let mut saved = Accounts::open(path.clone()).unwrap();
     let mut draft = crate::accounts::Draft::of(&alt);
     draft.password = "updated".into();
     draft.server = Some("Twig".into());
-    saved.save(Some(&alt.id()), draft).unwrap();
-    let updated = std::fs::read(&path).unwrap();
-    break_accounts(&folder);
+    cx.update(|_, cx| crate::accounts::AccountsStore::save_account(Some(&alt.id()), draft, cx))
+        .unwrap();
     let before = crate::accounts::READS.get();
-    read_for_turn(&client, cx);
-    std::fs::write(&path, updated).unwrap();
-    cx.run_until_parked();
-    assert_eq!(crate::accounts::READS.get() - before, 2);
+    take_turn(&client, cx);
+    assert_eq!(crate::accounts::READS.get(), before);
 
     let (credentials, server) = received
         .try_iter()
@@ -198,41 +181,53 @@ fn a_paced_login_skips_removed_accounts_and_recovers_after_a_bad_file(
 ) {
     let (client, cx, folder) = launching("login-removed", cx);
     let path = folder.join("accounts.json");
-    let mut saved = Accounts::open(path.clone()).unwrap();
-    let removed = saved
-        .save(None, crate::accounts::Draft::of(&account("removed")))
-        .unwrap();
-    let last = account("last");
-    saved.save(None, crate::accounts::Draft::of(&last)).unwrap();
+    let removed = cx.update(|_, cx| {
+        let save = |name, cx: &mut gpui::App| {
+            crate::accounts::AccountsStore::save_account(
+                None,
+                crate::accounts::Draft::of(&account(name)),
+                cx,
+            )
+            .unwrap()
+        };
+        let removed = save("removed", cx);
+        save("last", cx);
+        removed
+    });
     let script = folder.join("hunt.ts");
     for name in ["main", "removed", "alt", "last"] {
         run(&client, &account(name), &script, false, cx);
     }
     take_turn(&client, cx);
 
-    saved.remove(&removed).unwrap();
+    cx.update(|_, cx| crate::accounts::AccountsStore::remove_account(&removed, cx))
+        .unwrap();
     take_turn(&client, cx);
     assert!(!client.read_with(cx, |client, cx| client.holds(&removed, cx)));
 
     let valid = std::fs::read(&path).unwrap();
     break_accounts(&folder);
+    cx.update(|_, cx| crate::accounts::AccountsStore::reload(cx));
     take_turn(&client, cx);
     let alt = AccountId::of("alt");
     assert!(!client.read_with(cx, |client, cx| client.holds(&alt, cx)));
     assert!(cx.update(|_, cx| TabRegistry::unopened(&alt, cx)).is_some());
 
     std::fs::write(&path, valid).unwrap();
+    cx.update(|_, cx| crate::accounts::AccountsStore::reload(cx));
     take_turn(&client, cx);
-    assert_eq!(listed(&client, &last, cx), [(script, Some(Values::new()))]);
+    assert_eq!(
+        listed(&client, &account("last"), cx),
+        [(script, Some(Values::new()))]
+    );
     std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[gpui::test]
-fn a_paced_login_can_be_stopped_while_the_accounts_load(cx: &mut gpui::TestAppContext) {
+fn a_paced_login_can_be_stopped_before_its_turn(cx: &mut gpui::TestAppContext) {
     let (client, cx, folder) = launching("login-cancelled", cx);
     let main = account("main");
     run(&client, &main, &folder.join("hunt.ts"), false, cx);
-    read_for_turn(&client, cx);
     client.update(cx, |client, cx| {
         assert!(client.waiting(&main.id()).is_some());
         client.stop_script(&main.id(), cx);
@@ -259,6 +254,7 @@ fn a_tab_that_cannot_be_logged_in_says_why_and_leaves_no_error_behind(
     let main = account("main");
     let tab = signed_out_tab(&client, &main, cx);
     break_accounts(&folder);
+    cx.update(|_, cx| crate::accounts::AccountsStore::reload(cx));
 
     cx.update(|window, cx| {
         client.update(cx, |client, cx| {
@@ -287,6 +283,7 @@ fn an_error_opening_an_account_lasts_until_it_is_asked_for_again_or_a_tab_holds_
     let valid = std::fs::read(folder.join("accounts.json")).unwrap();
     let fail_to_open = |cx: &mut gpui::VisualTestContext| {
         break_accounts(&folder);
+        cx.update(|_, cx| crate::accounts::AccountsStore::reload(cx));
         cx.update(|window, cx| {
             client.update(cx, |client, cx| {
                 client.launch(&main, Attention::Background, window, cx);
@@ -294,6 +291,7 @@ fn an_error_opening_an_account_lasts_until_it_is_asked_for_again_or_a_tab_holds_
         });
         take_turn(&client, cx);
         std::fs::write(folder.join("accounts.json"), &valid).unwrap();
+        cx.update(|_, cx| crate::accounts::AccountsStore::reload(cx));
         let error = cx.update(|_, cx| TabRegistry::unopened(&main.id(), cx));
         assert!(error.is_some_and(|error| error.contains("accounts.json isn't valid")));
     };

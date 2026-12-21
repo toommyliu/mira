@@ -584,7 +584,6 @@ async fn a_background_start_leaves_the_layout_of_a_window_the_user_has_seen(
         let started = cx.update(|cx| {
             crate::windows::manager::start_saved_setup(
                 setup,
-                &saved,
                 StartMode::Fresh,
                 Conflicts::Ask,
                 attention,

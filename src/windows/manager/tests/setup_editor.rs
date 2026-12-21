@@ -23,13 +23,13 @@ fn setup_rows_switch_on_click_and_script_lines_preview_their_paths(cx: &mut gpui
     cx.simulate_mouse_move(daily_path, None, mods);
     cx.simulate_click(daily_path, mods);
     cx.run_until_parked();
-    assert!(manager.read_with(cx, |m, _| m.view == View::Setup(m.id_of("Daily"))));
+    assert!(manager.read_with(cx, |m, cx| m.view == View::Setup(id_of("Daily", cx))));
 
     let warlord_padding = gpui::point(px(175.0), px(180.0));
     cx.simulate_mouse_move(warlord_padding, None, mods);
     cx.simulate_click(warlord_padding, mods);
     cx.run_until_parked();
-    assert!(manager.read_with(cx, |m, _| m.view == View::Setup(m.id_of("Warlord farm"))));
+    assert!(manager.read_with(cx, |m, cx| m.view == View::Setup(id_of("Warlord farm", cx))));
 
     let daily_actions = gpui::point(px(184.0), px(115.0));
     cx.simulate_mouse_move(daily_actions, None, mods);
@@ -39,10 +39,10 @@ fn setup_rows_switch_on_click_and_script_lines_preview_their_paths(cx: &mut gpui
     cx.simulate_mouse_move(edit, None, mods);
     cx.simulate_click(edit, mods);
     cx.run_until_parked();
-    assert!(manager.read_with(cx, |m, _| {
+    assert!(manager.read_with(cx, |m, cx| {
         m.editing
             .as_ref()
-            .is_some_and(|editing| editing.setup == m.id_of("Daily"))
+            .is_some_and(|editing| editing.setup == id_of("Daily", cx))
     }));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -51,23 +51,21 @@ fn setup_rows_switch_on_click_and_script_lines_preview_their_paths(cx: &mut gpui
 fn start_with_remembers_the_script_only_once_the_start_goes_ahead(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("start-with", None, cx);
     let remembered = |cx: &mut gpui::VisualTestContext| {
-        manager.read_with(cx, |manager, _| {
-            manager
-                .setup_by(manager.id_of("Daily"))
+        cx.read(|cx| {
+            AccountsStore::read(cx)
+                .setup(id_of("Daily", cx))
                 .and_then(|setup| setup.script.clone())
         })
     };
     let start_with_hunt = |cx: &mut gpui::VisualTestContext| {
         manager.update(cx, |manager, cx| {
-            manager.start_with(manager.id_of("Daily"), dir.join("hunt.ts"), cx);
+            manager.start_with(id_of("Daily", cx), dir.join("hunt.ts"), cx);
         });
         cx.run_until_parked();
     };
     let path = dir.join("accounts.json");
-    let mut saved = Accounts::open(path.clone()).unwrap();
-    let farm = saved.setup_named("Warlord farm").unwrap().id();
-    saved
-        .edit_setup(farm, |setup| setup.launch.grid = false)
+    let farm = cx.read(|cx| id_of("Warlord farm", cx));
+    cx.update(|_, cx| AccountsStore::edit_setup(farm, |setup| setup.launch.grid = false, cx))
         .unwrap();
     let before = crate::accounts::READS.get();
     start_with_hunt(cx);
@@ -77,7 +75,7 @@ fn start_with_remembers_the_script_only_once_the_start_goes_ahead(cx: &mut gpui:
     cx.update(|window, cx| manager.update(cx, |manager, cx| manager.confirm(false, window, cx)));
     cx.run_until_parked();
     assert_eq!(remembered(cx), Some(dir.join("hunt.ts")));
-    assert_eq!(crate::accounts::READS.get() - before, 1);
+    assert_eq!(crate::accounts::READS.get() - before, 0);
     let reopened = Accounts::open(path).unwrap();
     assert!(!reopened.setup(farm).unwrap().launch.grid);
     assert_eq!(
@@ -93,7 +91,7 @@ fn arrow_keys_in_a_setup_being_edited_scroll_the_cursor_into_view(cx: &mut gpui:
     cx.simulate_resize(size(px(720.0), px(420.0)));
     cx.update(|window, cx| {
         manager.update(cx, |manager, cx| {
-            manager.edit_setup(manager.id_of("Daily"), window, cx);
+            manager.edit_setup(id_of("Daily", cx), window, cx);
             window.focus(&manager.focus, cx);
         })
     });
@@ -101,10 +99,10 @@ fn arrow_keys_in_a_setup_being_edited_scroll_the_cursor_into_view(cx: &mut gpui:
     cx.simulate_keystrokes("down down down down");
     cx.run_until_parked();
     let cursor_in_view = |cx: &mut gpui::VisualTestContext| {
-        manager.read_with(cx, |manager, _| {
-            let setup = manager.setup_by(manager.id_of("Daily")).unwrap();
+        manager.read_with(cx, |manager, cx| {
+            let setup = AccountsStore::read(cx).setup(id_of("Daily", cx)).unwrap();
             let index = manager
-                .members(setup)
+                .members(setup, cx)
                 .iter()
                 .position(|account| manager.cursor.as_ref() == Some(&account.id()))
                 .unwrap();
@@ -129,13 +127,13 @@ fn arrow_keys_in_a_setup_being_edited_scroll_the_cursor_into_view(cx: &mut gpui:
 fn a_finished_setup_with_a_long_script_name_still_says_again(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("start-again", Some("Daily"), cx);
     manager.update(cx, |manager, cx| {
-        let (mut fake, started) = fake(Scene::Done, Instant::now(), &dir);
+        let (mut state, started) = scene_state(Scene::Done, Instant::now(), &dir);
         let long = script("daily-quests-weekly-bosses-and-the-seasonal-event-farm.ts");
         let with_long = |((account, _), at)| ((account, long.clone()), at);
-        fake.finished = fake.finished.into_iter().map(with_long).collect();
-        cx.set_global(fake);
-        manager.set_setup_script(manager.id_of("Daily"), Some(long), cx);
-        start_run(manager, "Daily", started.unwrap(), cx);
+        state.finished = state.finished.into_iter().map(with_long).collect();
+        supply(state.presences, cx);
+        manager.set_setup_script(id_of("Daily", cx), Some(long), cx);
+        start_run("Daily", started.unwrap(), &state.finished, cx);
         cx.notify();
     });
     cx.simulate_resize(size(px(720.0), px(420.0)));
@@ -155,30 +153,31 @@ fn changing_the_script_preserves_stop_but_requires_new_completions(cx: &mut gpui
     let began = Instant::now() - Duration::from_secs(32 * 60);
     let read = |cx: &mut gpui::VisualTestContext| {
         manager.read_with(cx, |manager, cx| {
-            let setup = manager.setup().unwrap();
-            let work = super::prepare_saved_setup(
-                setup,
-                manager.accounts.as_ref().ok().unwrap(),
-                StartMode::Continue,
-                Conflicts::Leave,
-                cx,
-            );
+            let setup = manager.setup(cx).unwrap();
+            let work = super::prepare_saved_setup(setup, StartMode::Continue, Conflicts::Leave, cx);
             let starts = work.ok().unwrap().runs;
             let starts_alt4 = starts.iter().any(|run| run.account.id() == id("alt4"));
-            let at_work = setup_activity(&manager.setups(), cx)
+            let at_work = setup_activity(AccountsStore::read(cx).setups(), cx)
                 .map(|(_, running, waiting)| (running, waiting))
                 .collect::<Vec<_>>();
             (at_work, setup_done(setup, cx), starts_alt4)
         })
     };
-    manager.update(cx, |manager, cx| start_run(manager, "Daily", began, cx));
+    cx.update(|_, cx| {
+        start_run(
+            "Daily",
+            began,
+            &HashMap::from([((id("alt4"), dir.join("daily.ts")), Instant::now())]),
+            cx,
+        )
+    });
     let (at_work, done, starts_alt4) = read(cx);
     assert_eq!(at_work, [(3, 1), (0, 0)]);
     assert_eq!(done, std::collections::HashSet::from([id("alt4")]));
     assert!(!starts_alt4);
 
     manager.update(cx, |manager, cx| {
-        manager.set_setup_script(manager.id_of("Daily"), Some(dir.join("hunt.ts")), cx);
+        manager.set_setup_script(id_of("Daily", cx), Some(dir.join("hunt.ts")), cx);
     });
 
     assert_eq!(read(cx), (at_work, Default::default(), true));
@@ -191,8 +190,7 @@ fn a_chosen_script_that_cannot_be_saved_starts_nothing_and_the_manager_says_why(
 ) {
     let (manager, cx, dir) = open_manager("unkept", None, cx);
     init_client(&dir, cx);
-    cx.update(|_, cx| unfake(cx));
-    let farm = manager.read_with(cx, |manager, _| manager.id_of("Warlord farm"));
+    let farm = cx.read(|cx| id_of("Warlord farm", cx));
     let chosen = dir.join("chosen.ts");
     std::fs::write(&chosen, "export default function* () {}").unwrap();
     let blocked = block_replacement(dir.join("accounts.json"));
@@ -212,8 +210,9 @@ fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui
     let (manager, cx, dir) = open_manager("notice-save", None, cx);
     let blocked = block_replacement(dir.join("accounts.json"));
     manager.update(cx, |manager, cx| {
-        manager.move_member(manager.id_of("Daily"), 0, 1, cx)
+        manager.move_member(id_of("Daily", cx), 0, 1, cx)
     });
+    cx.run_until_parked();
     let failed = notice(&manager, cx).expect("the locked accounts file cannot be replaced");
     assert!(failed.starts_with("couldn't save the setups"), "{failed}");
     manager.update(cx, |manager, cx| {
@@ -224,8 +223,9 @@ fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui
     assert_eq!(notice(&manager, cx), Some(failed));
     drop(blocked);
     manager.update(cx, |manager, cx| {
-        manager.move_member(manager.id_of("Daily"), 0, 1, cx)
+        manager.move_member(id_of("Daily", cx), 0, 1, cx)
     });
+    cx.run_until_parked();
     assert_eq!(notice(&manager, cx), None);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -249,9 +249,8 @@ fn per_member_presets_are_validated_together_and_frozen_before_opening_tabs(
         )
         .unwrap();
     }
-    let id = manager.read_with(cx, |m, _| m.id_of("Warlord farm"));
+    let id = cx.read(|cx| id_of("Warlord farm", cx));
     let alt = manager.update(cx, |m, cx| {
-        unfake(cx);
         cx.default_global::<TabRegistry>().detached = true;
         account_settings::init(dir.join("characters"), cx);
         for (script, count) in [(&farm, 500), (&hunt, 300)] {
