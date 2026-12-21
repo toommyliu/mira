@@ -1,4 +1,5 @@
 pub(crate) mod access;
+pub(crate) mod dialogs;
 pub(crate) mod inspector;
 pub(crate) mod jobs;
 pub(crate) mod launches;

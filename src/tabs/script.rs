@@ -195,6 +195,7 @@ pub(crate) trait ScriptHost:
         cx: &mut Context<Self>,
     );
     fn close_inputs(&mut self, cx: &mut App);
+    fn dialog_queue(&self) -> &Entity<super::dialogs::DialogQueue>;
     fn start_dialogs(
         &mut self,
         entry: PathBuf,

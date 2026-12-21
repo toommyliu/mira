@@ -1,10 +1,10 @@
-use std::{collections::VecDeque, path::PathBuf, rc::Rc};
+use std::{rc::Rc, sync::Arc};
 
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, NoAction, ParentElement as _,
-    Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Task,
-    Window, div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
+    Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     ActiveTheme as _, StyledExt as _,
@@ -13,8 +13,11 @@ use mira_ui::{
 };
 
 use crate::{
-    scripting::{CallId, Dialog as Asked, DialogRequest, ToDialogs},
-    tabs::script_catalog,
+    scripting::{DialogId, DialogRequest},
+    tabs::{
+        dialogs::{ActiveDialog, DialogQueue, DialogQueueChanged, DialogReply},
+        script_catalog,
+    },
 };
 
 const CONTEXT: &str = "ScriptDialog";
@@ -28,16 +31,15 @@ pub(crate) fn bind_keys(cx: &mut App) {
 }
 
 pub(super) struct ScriptDialogs {
-    script: PathBuf,
-    queue: VecDeque<Asked>,
-    last: Option<DialogRequest>,
+    queue: Entity<DialogQueue>,
+    last: Option<Arc<ActiveDialog>>,
     prompt: Option<Prompt>,
     focus: FocusHandle,
-    focused: Option<CallId>,
+    focused: Option<DialogId>,
     scroll: ScrollHandle,
     armed: bool,
     stop: Rc<dyn Fn(&mut App)>,
-    listening: Option<Task<()>>,
+    _changes: Subscription,
 }
 
 const MAX_LABEL: usize = 24;
@@ -137,15 +139,29 @@ enum Response {
 }
 
 struct Prompt {
-    id: CallId,
+    id: DialogId,
     input: Entity<Input>,
 }
 
 impl ScriptDialogs {
-    pub(super) fn new(stop: impl Fn(&mut App) + 'static, cx: &mut Context<Self>) -> Self {
+    pub(super) fn new(
+        queue: Entity<DialogQueue>,
+        stop: impl Fn(&mut App) + 'static,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let changes = cx.subscribe(&queue, |this, queue, _: &DialogQueueChanged, cx| {
+            if let Some(active) = queue.read(cx).active() {
+                this.last = Some(active);
+                this.prepare(cx);
+            } else {
+                this.armed = true;
+                this.focused = None;
+                this.prompt = None;
+            }
+            cx.notify();
+        });
         Self {
-            script: PathBuf::new(),
-            queue: VecDeque::new(),
+            queue,
             last: None,
             prompt: None,
             focus: cx.focus_handle().tab_stop(true),
@@ -153,92 +169,36 @@ impl ScriptDialogs {
             scroll: ScrollHandle::new(),
             armed: true,
             stop: Rc::new(stop),
-            listening: None,
+            _changes: changes,
         }
     }
 
-    pub(super) fn start(
-        &mut self,
-        script: PathBuf,
-        messages: async_channel::Receiver<ToDialogs>,
-        cx: &mut Context<Self>,
-    ) {
-        self.script = script;
-        self.queue.clear();
-        self.prompt = None;
-        self.focused = None;
-        self.listening = Some(cx.spawn(async move |this, cx| {
-            while let Ok(message) = messages.recv().await {
-                if this
-                    .update(cx, |this, cx| this.handle(message, cx))
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        }));
-        cx.notify();
-    }
-
-    pub(super) fn waiting(&self) -> bool {
-        !self.queue.is_empty()
-    }
-
-    pub(super) fn end(&mut self, cx: &mut Context<Self>) {
-        self.listening = None;
-        self.queue.clear();
-        cx.notify();
-    }
-
-    fn handle(&mut self, message: ToDialogs, cx: &mut Context<Self>) {
-        match message {
-            ToDialogs::Open(dialog) => {
-                if self.queue.is_empty() {
-                    self.armed = true;
-                }
-                self.queue.push_back(dialog);
-            }
-            ToDialogs::Close(id) => self.queue.retain(|dialog| dialog.id != id),
-        }
-        self.prepare(cx);
-        cx.notify();
-    }
-
-    fn answer(&mut self, response: Response, by: By, cx: &mut Context<Self>) {
+    fn answer(&mut self, id: DialogId, response: Response, by: By, cx: &mut Context<Self>) {
         if by == By::Key && !self.armed {
             return;
         }
-        let Some(front) = self.queue.front() else {
-            return;
-        };
-        if response == Response::Accept && matches!(front.request, DialogRequest::Choose { .. }) {
-            return;
-        }
-        let Some(dialog) = self.queue.pop_front() else {
-            return;
-        };
-        if by == By::Key {
-            self.armed = false;
-        }
-        match response {
-            Response::Accept => {
-                let entered = self
+        let reply = match response {
+            Response::Accept => DialogReply::Accept {
+                text: self
                     .prompt
                     .as_ref()
-                    .filter(|prompt| prompt.id == dialog.id)
-                    .map(|prompt| prompt.input.read(cx).text().to_owned())
-                    .unwrap_or_default();
-                dialog.accept(&entered);
-            }
-            Response::Cancel => dialog.cancel(),
-            Response::Pick(choice) => dialog.pick(choice),
+                    .filter(|prompt| prompt.id == id)
+                    .map(|prompt| prompt.input.read(cx).text().to_owned()),
+            },
+            Response::Cancel => DialogReply::Cancel,
+            Response::Pick(index) => DialogReply::Pick(index),
+        };
+        if self
+            .queue
+            .update(cx, |queue, cx| queue.reply(id, reply, cx))
+            && by == By::Key
+        {
+            self.armed = false;
         }
-        self.prepare(cx);
-        cx.notify();
     }
 
     fn prepare(&mut self, cx: &mut Context<Self>) {
-        let Some(front) = self.queue.front() else {
+        let Some(front) = self.last.as_ref() else {
             return;
         };
         let DialogRequest::Prompt {
@@ -254,7 +214,7 @@ impl ScriptDialogs {
         if self
             .prompt
             .as_ref()
-            .is_some_and(|prompt| prompt.id == front.id)
+            .is_some_and(|prompt| prompt.id == front.reply_id)
         {
             return;
         }
@@ -267,7 +227,7 @@ impl ScriptDialogs {
             input
         });
         self.prompt = Some(Prompt {
-            id: front.id,
+            id: front.reply_id,
             input,
         });
     }
@@ -277,30 +237,30 @@ impl Render for ScriptDialogs {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let layout = cx.theme().layout;
         let typography = cx.theme().typography;
-        if let Some(front) = self.queue.front() {
-            self.last = Some(front.request.clone());
-            if self.focused != Some(front.id) {
-                self.focused = Some(front.id);
-                self.scroll = ScrollHandle::new();
-                window.defer(cx, |window, _| window.refresh());
-                let target = match &self.prompt {
-                    Some(prompt) if prompt.id == front.id => prompt.input.focus_handle(cx),
-                    _ => self.focus.clone(),
-                };
-                // The nested defer runs after the Dialog's own initial focus, which would pick the Stop button.
-                window.defer(cx, move |window, cx| {
-                    window.defer(cx, move |window, cx| window.focus(&target, cx));
-                });
-            }
-        }
-        let Some(request) = &self.last else {
+        let Some(front) = &self.last else {
             return div().into_any_element();
         };
+        let id = front.reply_id;
+        let waiting = self.queue.read(cx).waiting();
+        if waiting && self.focused != Some(id) {
+            self.focused = Some(id);
+            self.scroll = ScrollHandle::new();
+            window.defer(cx, |window, _| window.refresh());
+            let target = match &self.prompt {
+                Some(prompt) if prompt.id == front.reply_id => prompt.input.focus_handle(cx),
+                _ => self.focus.clone(),
+            };
+            // The nested defer runs after the Dialog's own initial focus, which would pick the Stop button.
+            window.defer(cx, move |window, cx| {
+                window.defer(cx, move |window, cx| window.focus(&target, cx));
+            });
+        }
+        let request = &front.request;
         let Content {
             title,
             message,
             responses,
-        } = Content::of(request, &script_catalog::name(&self.script, cx));
+        } = Content::of(request, &script_catalog::name(&front.script, cx));
         let theme = cx.theme();
         let overflowing = self.scroll.max_offset().y > px(0.0);
         let scroller = div()
@@ -320,13 +280,13 @@ impl Render for ScriptDialogs {
             _ => None,
         };
         let enter = || {
-            cx.listener(|this, event: &KeyDownEvent, _, cx| {
+            cx.listener(move |this, event: &KeyDownEvent, _, cx| {
                 if event.keystroke.key != "enter" {
                     return;
                 }
                 cx.stop_propagation();
                 if !event.is_held && !event.keystroke.modifiers.modified() {
-                    this.answer(Response::Accept, By::Key, cx);
+                    this.answer(id, Response::Accept, By::Key, cx);
                 }
             })
         };
@@ -388,14 +348,14 @@ impl Render for ScriptDialogs {
         let answer = |response: Response| {
             cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if event.click_count() == 1 {
-                    this.answer(response, By::Pointer, cx);
+                    this.answer(id, response, By::Pointer, cx);
                 }
             })
         };
         let actions: Vec<_> = match responses {
             Responses::Answer { cancel, accept } => cancel
                 .map(|cancel| {
-                    Button::new("script-dialog-cancel", cancel)
+                    Button::new(("script-dialog-cancel", id.0), cancel)
                         .on_click(answer(Response::Cancel))
                         .into_any_element()
                 })
@@ -404,7 +364,7 @@ impl Render for ScriptDialogs {
                     .flex_none()
                     .debug_selector(|| "script-dialog-accept".into())
                     .child(
-                        Button::new("script-dialog-accept", accept)
+                        Button::new(("script-dialog-accept", id.0), accept)
                             .variant(Variant::Primary)
                             .on_click(answer(Response::Accept)),
                     )
@@ -415,10 +375,11 @@ impl Render for ScriptDialogs {
                 .enumerate()
                 .map(|(index, choice)| {
                     div()
+                        .id(("script-dialog-choice", index))
                         .flex_none()
                         .debug_selector(move || format!("script-dialog-choice-{index}"))
                         .child(
-                            Button::new(("script-dialog-choice", index), choice)
+                            Button::new(("script-dialog-choice", id.0), choice)
                                 .on_click(answer(Response::Pick(index))),
                         )
                         .into_any_element()
@@ -427,15 +388,20 @@ impl Render for ScriptDialogs {
         };
         let this = cx.weak_entity();
         let dialog = actions.into_iter().fold(
-            Dialog::new("script-dialog", self.waiting(), title)
+            Dialog::new("script-dialog", waiting, title)
                 .alert()
                 .width(WIDTH)
                 .body(body)
                 .footer_start_slot(stop),
             Dialog::action,
         );
+        let dismiss = if matches!(request, DialogRequest::Alert { .. }) {
+            Response::Accept
+        } else {
+            Response::Cancel
+        };
         let dialog = dialog.on_close(move |_, cx| {
-            let _ = this.update(cx, |this, cx| this.answer(Response::Cancel, By::Key, cx));
+            let _ = this.update(cx, |this, cx| this.answer(id, dismiss, By::Key, cx));
         });
         div()
             .key_context(CONTEXT)
@@ -465,6 +431,17 @@ mod tests {
     use serde_json::{Value as Json, json};
 
     use super::*;
+    use crate::scripting::{CallId, Dialog as Asked, ToDialogs};
+
+    fn listening(
+        asked: async_channel::Receiver<ToDialogs>,
+        stop: impl Fn(&mut App) + 'static,
+        cx: &mut App,
+    ) -> Entity<ScriptDialogs> {
+        let queue = cx.new(|_| DialogQueue::default());
+        queue.update(cx, |queue, cx| queue.start("hunt.ts".into(), asked, cx));
+        cx.new(|cx| ScriptDialogs::new(queue, stop, cx))
+    }
 
     struct Host {
         focus: FocusHandle,
@@ -520,11 +497,7 @@ mod tests {
             let focus = cx.focus_handle();
             window.activate_window();
             window.focus(&focus, cx);
-            let dialogs = cx.new(|cx| {
-                let mut dialogs = ScriptDialogs::new(move |_| stop.set(true), cx);
-                dialogs.start("hunt.ts".into(), asked, cx);
-                dialogs
-            });
+            let dialogs = listening(asked, move |_| stop.set(true), cx);
             Host { focus, dialogs }
         });
         (cx, Asks { sender, next: 0 }, host, stopped)
@@ -587,6 +560,44 @@ mod tests {
             title: None,
             choices: choices.iter().map(|&choice| choice.into()).collect(),
         }
+    }
+
+    #[gpui::test]
+    fn dialogs_release_after_a_remote_reply_does_not_confirm_the_next_question(
+        cx: &mut TestAppContext,
+    ) {
+        let (cx, mut asks, host, _) = host(cx);
+        let (_, first) = asks.open(confirm("Deposit?"));
+        let (_, next) = asks.open(confirm("Sell?"));
+        settle(cx);
+        let button = cx.debug_bounds("script-dialog-accept").unwrap().center();
+        cx.simulate_mouse_down(button, gpui::MouseButton::Left, Modifiers::none());
+        let queue = host.read_with(cx, |host, cx| host.dialogs.read(cx).queue.clone());
+        queue.update(cx, |queue, cx| {
+            let id = queue.active().unwrap().reply_id;
+            assert!(queue.reply(id, DialogReply::Cancel, cx));
+        });
+        settle(cx);
+        cx.simulate_mouse_up(button, gpui::MouseButton::Left, Modifiers::none());
+        settle(cx);
+        assert_eq!(first(), Some(json!(false)));
+        assert_eq!(next(), None);
+        cx.simulate_click(button, Modifiers::none());
+        settle(cx);
+        assert_eq!(next(), Some(json!(true)));
+    }
+
+    #[gpui::test]
+    fn dialogs_escape_acknowledges_an_alert(cx: &mut TestAppContext) {
+        let (cx, mut asks, _, stopped) = host(cx);
+        let (_, answer) = asks.open(DialogRequest::Alert {
+            message: "Done".into(),
+            title: None,
+        });
+        settle(cx);
+        press(cx, "escape");
+        assert_eq!(answer(), Some(Json::Null));
+        assert!(!stopped.get());
     }
 
     #[gpui::test]
@@ -668,7 +679,7 @@ mod tests {
         let (_, kills) = asks.open(prompt("Kills?", None));
         settle(cx);
         assert!(!host_focused(cx, &host));
-        let dialogs = host.read_with(cx, |host, _| host.dialogs.clone());
+        let dialogs = host.read_with(cx, |host, cx| host.dialogs.read(cx).queue.clone());
         dialogs.update(cx, |dialogs, cx| dialogs.end(cx));
         settle(cx);
         assert!(host_focused(cx, &host));
@@ -817,7 +828,7 @@ mod tests {
         let _ = asks.open(confirm("Deposit?"));
         settle(cx);
         assert!(!host_focused(cx, &host));
-        let dialogs = host.read_with(cx, |host, _| host.dialogs.clone());
+        let dialogs = host.read_with(cx, |host, cx| host.dialogs.read(cx).queue.clone());
         let (sender, asked) = async_channel::unbounded();
         dialogs.update(cx, |dialogs, cx| {
             dialogs.end(cx);
@@ -1002,11 +1013,7 @@ mod tests {
                     }
                     let focus = cx.focus_handle();
                     window.focus(&focus, cx);
-                    let dialogs = cx.new(|cx| {
-                        let mut dialogs = ScriptDialogs::new(|_| {}, cx);
-                        dialogs.start("hunt.ts".into(), asked, cx);
-                        dialogs
-                    });
+                    let dialogs = listening(asked, |_| {}, cx);
                     Host { focus, dialogs }
                 })
             },
