@@ -280,6 +280,12 @@ fn the_shell_loads_without_a_token_and_the_api_does_not() {
             .unwrap()
             .contains("frame-ancestors 'none'")
     );
+    assert!(
+        shell
+            .header("content-security-policy")
+            .unwrap()
+            .contains("manifest-src 'self'")
+    );
     let etag = shell.header("etag").unwrap().to_owned();
     assert_eq!(
         get(harness.port, "/", &[("If-None-Match", &etag)]).status,
