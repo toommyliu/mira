@@ -1987,12 +1987,15 @@ const until = <RunScope extends Scope.Scope = never>(
 
 const joinMap = (map: string, { timeout, ...cell }: ArmyMapOptions = {}): Effect.Effect<boolean> =>
   Effect.gen(function* () {
-    const label = `joinMap ${map}`;
+    const [base = ""] = map.split("-", 1);
+    const name = base.trim();
+    const label = name ? `joinMap ${name}` : "joinMap";
     yield* sync(label, { timeout });
     const room = joined?.room;
     const arrived =
+      name !== "" &&
       room !== undefined &&
-      (yield* Player.joinMap(`${map}-${room}`, cell)) &&
+      (yield* Player.joinMap(`${name}-${room}`, cell)) &&
       (yield* World.getRoomNumber()) === room;
     return (yield* gather(label, arrived, { timeout })).every(Boolean);
   });
