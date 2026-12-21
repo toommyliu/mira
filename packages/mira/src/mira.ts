@@ -1388,23 +1388,26 @@ const failingTheScript = <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effec
   );
 
 const listen = <A>(
-  take: Effect.Effect<A>,
+  subscribe: Effect.Effect<Subscription<A>, never, Scope.Scope>,
   handler: Handler<A>,
-  close: Effect.Effect<void> = Effect.void,
-): Effect.Effect<Listener, never, Scope.Scope> =>
+): Effect.Effect<Listener> =>
   Effect.gen(function* () {
+    yield* requireBackground;
+    const { take, close } = yield* subscribe;
     const listener: Listener = {
       stop: () =>
         Effect.withFiber((current) =>
-          Effect.ensuring(current === fiber ? Effect.interrupt : Fiber.interrupt(fiber), close),
+          Effect.ensuring(current === fiber ? Effect.interrupt : Fiber.interrupt(fiber), close()),
         ),
     };
     const loop = Effect.forever(
-      Effect.flatMap(take, (value) => Effect.suspend(() => run(handler(value, listener)))),
+      Effect.flatMap(take(), (value) =>
+        Effect.scoped(Effect.suspend(() => run(handler(value, listener)))),
+      ),
     );
     const fiber = yield* Effect.forkScoped(failingTheScript(loop));
     return listener;
-  });
+  }).pipe(Scope.provide(background));
 
 export type ForOptions = {
   /** Maximum wait time after `trigger` finishes; waits indefinitely when omitted. */
@@ -1503,10 +1506,7 @@ export const Packets = {
   on: <const F extends PacketFilter>(
     filter: F,
     handler: Handler<PacketFor<F>>,
-  ): Effect.Effect<Listener, never, Scope.Scope> =>
-    Effect.flatMap(Packets.subscribe(filter), ({ take, close }) =>
-      listen(take(), handler, close()),
-    ),
+  ): Effect.Effect<Listener> => listen(Packets.subscribe(filter), handler),
   /** Sends a raw `%xt%zm%cmd%room%...%` packet to the server. */
   sendToServer: (packet: `%xt%zm%${string}%`) => packets<boolean>("sendToServer", { packet }),
   /** Injects a JSON packet into the client as if it came from the server. */
@@ -1656,8 +1656,7 @@ export const Events = {
   on: <const T extends EventType>(
     filter: EventFilter<T>,
     handler: Handler<EventOf<T>>,
-  ): Effect.Effect<Listener, never, Scope.Scope> =>
-    Effect.flatMap(Events.subscribe(filter), ({ take, close }) => listen(take(), handler, close())),
+  ): Effect.Effect<Listener> => listen(Events.subscribe(filter), handler),
 };
 
 export type UntilOptions = {
@@ -1818,11 +1817,14 @@ export const Session = {
   subscribe: (username: string): Effect.Effect<Subscription<SessionStatus | null>> =>
     Effect.sync(() => subscribeSession(username)),
   /** Calls `handler` with the character's current status and again whenever it changes. */
-  on: (
-    username: string,
-    handler: Handler<SessionStatus | null>,
-  ): Effect.Effect<Listener, never, Scope.Scope> =>
-    Effect.suspend(() => listen(watchSession(username), handler)),
+  on: (username: string, handler: Handler<SessionStatus | null>): Effect.Effect<Listener> =>
+    listen(
+      Effect.sync(() => {
+        const take = watchSession(username);
+        return { take: () => take, close: () => Effect.void };
+      }),
+      handler,
+    ),
 };
 
 /**

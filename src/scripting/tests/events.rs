@@ -524,6 +524,171 @@ export default function* () {
 }
 
 #[test]
+fn exiting_stops_listeners_and_closes_their_feeds_before_script_cleanup() {
+    use scripting::session::Request as SE;
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Deferred, Effect } from "effect";
+import { Events, Packets, Script, Session } from "mira";
+
+export default function* () {
+  const ready = yield* Deferred.make();
+  let active = 0;
+  function* handle() {
+    try {
+      if (++active === 3) yield* Deferred.succeed(ready, undefined);
+      yield* Effect.never;
+    } finally {
+      active--;
+    }
+  }
+  try {
+    yield* Events.on({ type: "logout" }, handle);
+    yield* Packets.on({}, handle);
+    yield* Session.on("Leader", handle);
+    yield* Deferred.await(ready);
+    yield* Script.exit();
+  } finally {
+    console.log(active);
+    yield* Session.getAll();
+  }
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| match request {
+            Request::Feeds(F::Next { id: FeedId(1) }) => batch(json!([{ "type": "logout" }])),
+            Request::Feeds(F::Next { id: FeedId(2) }) => batch(json!([server(
+                json!({ "type": "json", "dataObj": { "cmd": "ct" } })
+            )])),
+            Request::Session(SE::Watch { .. }) => Some(Ok(json!({ "version": 1, "status": null }))),
+            _ => Some(Ok(json!(null))),
+        }),
+    )
+    .finish();
+    assert!(matches!(finished.outcome, Outcome::Exited { .. }));
+    assert_eq!(finished.logs, ["0"]);
+    assert_feeds_closed_before_cleanup(&player);
+}
+
+#[test]
+fn exiting_interrupts_a_handler_waiting_on_its_own_subscription() {
+    use scripting::session::Request as SE;
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Events, Packets, Script, Session } from "mira";
+
+export default function* () {
+  try {
+    yield* Events.on({ type: "logout" }, function* () {
+      const packets = yield* Packets.subscribe();
+      yield* packets.take();
+    });
+    yield* Session.get("Leader");
+    yield* Script.exit({ closeTab: true });
+  } finally {
+    yield* Session.getAll();
+  }
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, held| match request {
+            Request::Feeds(F::Next { id: FeedId(1) }) => batch(json!([{ "type": "logout" }])),
+            Request::Session(SE::Get { .. }) if held.is_empty() => None,
+            Request::Feeds(F::Next { id: FeedId(2) }) => {
+                if let Some(get) = held.pop() {
+                    get.reply.send(Ok(json!(null)));
+                }
+                None
+            }
+            _ => Some(Ok(json!(null))),
+        }),
+    )
+    .finish();
+    assert_eq!(
+        finished.outcome,
+        Outcome::Exited {
+            logout: false,
+            close_tab: true
+        }
+    );
+    assert_eq!(player.held.lock().unwrap().len(), 1);
+    assert_feeds_closed_before_cleanup(&player);
+}
+
+fn assert_feeds_closed_before_cleanup(player: &FakePlayer) {
+    use scripting::session::Request as SE;
+    use std::collections::HashSet;
+    let seen = player.seen();
+    let cleanup = seen
+        .iter()
+        .position(|seen| matches!(seen, Seen::Call(_, Request::Session(SE::All))))
+        .expect("the generator ran its cleanup");
+    let closed: HashSet<_> = seen[..cleanup]
+        .iter()
+        .filter_map(|seen| match seen {
+            Seen::Call(_, Request::Feeds(F::Close { id })) => Some(*id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(closed, HashSet::from([FeedId(1), FeedId(2)]), "{seen:?}");
+}
+
+#[test]
+fn a_listener_started_in_a_wait_trigger_receives_events_after_the_wait_returns() {
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Deferred, Effect } from "effect";
+import { Events, Packets, Wait } from "mira";
+
+export default function* () {
+  const received = yield* Deferred.make();
+  yield* Wait.forEvent({ type: "mapJoined" }, {
+    trigger: function* () {
+      yield* Events.on({ type: "message" }, ({ text }) => Deferred.succeed(received, text));
+      return true;
+    },
+  });
+  yield* Packets.sendToServer("%xt%zm%test%1%");
+  console.log(yield* Effect.timeout(Deferred.await(received), "2 seconds"));
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(|request, held| match request {
+            Request::Feeds(F::Next { id: FeedId(1) }) => {
+                batch(json!([{ "type": "mapJoined", "map": "battleon" }]))
+            }
+            Request::Feeds(F::Next { .. }) => None,
+            Request::Packets(PK::SendToServer { .. }) => {
+                for call in held.drain(..) {
+                    call.reply.send(
+                        batch(json!([
+                            { "type": "message", "text": "after", "monMapId": null }
+                        ]))
+                        .unwrap(),
+                    );
+                }
+                Some(Ok(json!(true)))
+            }
+            _ => Some(Ok(json!(null))),
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["after"]);
+}
+
+#[test]
 fn stopping_immediately_after_on_closes_feeds_before_the_first_read() {
     let player = FakePlayer::default();
     let finished = start(

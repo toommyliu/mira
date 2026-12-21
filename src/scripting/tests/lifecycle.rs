@@ -566,14 +566,19 @@ export default function* () {
 
 #[test]
 fn a_run_refusing_game_calls_stops_without_its_cleanup_reaching_the_game() {
+    use crate::scripting::feeds::Request as F;
     let folder = Folder::new(&[(
         "main.ts",
         r#"import { Effect } from "effect";
-import { Auth } from "mira";
+import { Auth, Events } from "mira";
 
 export default function* () {
-  console.log("running");
-  yield* Effect.never.pipe(Effect.ensuring(Effect.ignore(Auth.logout())));
+  yield* Events.on({ type: "logout" }, function* () {});
+  try {
+    yield* Effect.never.pipe(Effect.ensuring(Effect.ignoreCause(Auth.logout())));
+  } finally {
+    console.log("cleanup");
+  }
 }
 "#,
     )]);
@@ -582,16 +587,28 @@ export default function* () {
         &folder,
         "main.ts",
         Limits::default(),
-        player.answering(|_, _| Some(Ok(json!(null)))),
+        player.answering(|request, _| match request {
+            Request::Feeds(F::Next { .. }) => None,
+            _ => Some(Ok(json!(null))),
+        }),
     );
     let deadline = Instant::now() + Duration::from_secs(5);
-    while started.logs.lock().unwrap().is_empty() {
-        assert!(Instant::now() < deadline, "the script started");
+    while player.held.lock().unwrap().is_empty() {
+        assert!(Instant::now() < deadline, "the listener started");
         std::thread::sleep(Duration::from_millis(5));
     }
     started.run.refuse_game_calls();
     started.run.stop();
-    assert_eq!(started.finish().outcome, Outcome::Stopped);
+    let finished = started.finish();
+    assert_eq!(finished.outcome, Outcome::Stopped);
+    let [cleanup, error] = finished.logs.as_slice() else {
+        panic!("logs were {:?}", finished.logs);
+    };
+    assert_eq!(cleanup, "cleanup");
+    assert!(
+        error.starts_with("error: the player has stopped"),
+        "{error}"
+    );
     assert!(
         !player
             .seen()
@@ -1032,7 +1049,7 @@ fn cleanup_refuses_background_work_before_registering_with_the_player() {
     let finished = start(
         &Folder::new(&[(
             "main.ts",
-            r#"import { Army, Player, Script } from "mira";
+            r#"import { Army, Events, Packets, Player, Script, Session } from "mira";
 
 export default function* () {
   try {
@@ -1042,6 +1059,9 @@ export default function* () {
       () => Player.follow("Leader"),
       () => Army.takeTurns("turns", { players: [1], turn: function* () {} }),
       () => Army.loopTaunt([[{ target: "Boss", players: [1], on: "focus" }]]),
+      () => Events.on({ type: "message" }, function* () {}),
+      () => Packets.on({}, function* () {}),
+      () => Session.on("Leader", function* () {}),
     ]) {
       try {
         yield* start();
@@ -1060,7 +1080,7 @@ export default function* () {
     .finish();
     assert!(matches!(finished.outcome, Outcome::Exited { .. }));
     assert_eq!(player.seen(), [Seen::Ended]);
-    assert_eq!(finished.logs, ["true"; 3]);
+    assert_eq!(finished.logs, ["true"; 6]);
 }
 
 #[test]
