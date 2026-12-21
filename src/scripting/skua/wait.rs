@@ -1,6 +1,5 @@
-use std::{sync::LazyLock, time::Duration};
+use std::time::Duration;
 
-use regex::Regex;
 use serde::Deserialize;
 use tokio::time::{Instant, timeout_at};
 
@@ -40,12 +39,22 @@ fn target_changed(packet: &bridge::Response) -> bool {
             "mtls" | "exitArea" | "cb" | "spcs" | "moveToArea" | "gtc" | "mtcid" | "dungeonMTC",
         ) => true,
         Some("ct" | "uotls") => {
-            static TARGET_LOSS: LazyLock<Regex> =
-                LazyLock::new(|| Regex::new(r#"int(?:HP|State)"?\s*:\s*"?0|strFrame"#).unwrap());
-            TARGET_LOSS.is_match(packet.text())
+            let text = packet.text();
+            text.contains("strFrame") || text.match_indices('0').any(|(i, _)| zero_stat(&text[..i]))
         }
         _ => false,
     }
+}
+
+// Both JSON and string updates can quote the zero. Check only fields preceding a zero.
+fn zero_stat(before_zero: &str) -> bool {
+    let value = before_zero.strip_suffix('"').unwrap_or(before_zero);
+    let Some(key) = value.trim_end().strip_suffix(':') else {
+        return false;
+    };
+    let key = key.trim_end();
+    let key = key.strip_suffix('"').unwrap_or(key);
+    key.ends_with("intHP") || key.ends_with("intState")
 }
 
 impl Condition {
@@ -224,6 +233,25 @@ mod tests {
             events.publish(&packet(body.clone()));
             assert!(matches!(timeout(short, wait).await, Ok(Ok(true))), "{body}");
             assert_eq!(loader.total_calls(), 2, "{body}");
+        }
+    }
+
+    #[test]
+    fn target_loss_accepts_spaced_updates_and_ignores_other_zeros() {
+        let wants = Condition::MonsterDeath.filter();
+        for (body, expected) in [
+            (r#"{"intMP":0,"intHP":100,"intState":2}"#, false),
+            (r#"{"intHP" : "0"}"#, true),
+            (r#"{"intState" : 0}"#, true),
+        ] {
+            let packet =
+                format!(r#"{{"type":"json","dataObj":{{"cmd":"ct","p":{{"Hero":{body}}}}}}}"#);
+            assert_eq!(
+                wants(&Event::ExtensionResponse {
+                    packet: packet.into()
+                }),
+                expected
+            );
         }
     }
 
