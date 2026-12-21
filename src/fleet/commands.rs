@@ -574,6 +574,31 @@ pub(crate) fn reply_dialog(
     dispatch(tab, TabCommand::ReplyDialog { reply_id, reply }, cx)
 }
 
+pub(crate) async fn answer_inputs(
+    tab: u64,
+    revision: u64,
+    script: PathBuf,
+    values: Values,
+    cx: &mut AsyncApp,
+) -> Result<(), TabRefusal> {
+    let current = |cx: &App| {
+        let view = TabRegistry::find(tab, cx).ok_or(TabRefusal::Gone)?;
+        if view.controls.revision != revision {
+            return Err(TabRefusal::Stale);
+        }
+        Ok(view)
+    };
+    let read = cx
+        .update(|cx| Ok::<_, TabRefusal>(current(cx)?.check_inputs(script.clone(), cx)))?
+        .await
+        .ok_or(TabRefusal::NotNow)?;
+    cx.update(|cx| {
+        let view = current(cx)?;
+        let launch = RunInputs::Overrides(values).resolve(script, &read, cx)?;
+        Ok(view.dispatch(TabCommand::Answer(launch), cx)?)
+    })
+}
+
 pub(crate) fn pause_queue(tab: u64, cx: &mut App) -> Result<(), TabRefusal> {
     dispatch(tab, TabCommand::PauseQueue, cx)
 }
@@ -604,13 +629,6 @@ pub(crate) fn clear_queue(tab: u64, cx: &mut App) -> Result<(), TabRefusal> {
 }
 
 pub(crate) enum ServerSelection {
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "only desktop account editors can change the preferred server"
-        )
-    )]
     Preference {
         account: AccountId,
         server: Option<String>,

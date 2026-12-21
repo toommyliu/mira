@@ -2,8 +2,8 @@ use std::{cell::LazyCell, rc::Rc, sync::Arc, time::Instant};
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Toggled, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    KeyDownEvent, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Toggled, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     ActiveTheme as _, FOCUS_SCOPE, PointerCursor as _, StyledExt as _, Theme, Tone,
@@ -235,6 +235,11 @@ struct Shown {
     blocker: Option<Blocker>,
 }
 
+pub(super) struct Grid {
+    pub(super) order: Rc<[AccountId]>,
+    pub(super) cursor: Option<AccountId>,
+}
+
 const TITLE_MIN: gpui::Pixels = px(144.0);
 
 struct SetupRow {
@@ -279,9 +284,8 @@ impl Manager {
                 let status = presence.map_or(MemberStatus::NotOpen, |presence| {
                     crate::tabs::presence::status(presence, done)
                 });
-                let blocker = presence
-                    .filter(|_| status.needs_you())
-                    .and_then(|presence| Blocker::of(presence, tab_of(fleet, &id)));
+                let blocker =
+                    presence.and_then(|presence| Blocker::of(presence, tab_of(fleet, &id)));
                 Shown {
                     account,
                     status,
@@ -464,7 +468,6 @@ impl Manager {
                 )
             },
         )
-        .vertical()
         .page_sidebar()
         .selected(live_selected.unwrap_or(usize::MAX))
         .on_select({
@@ -647,6 +650,7 @@ impl Manager {
         theme: &Theme,
         view: &SetupView,
         when: Option<String>,
+        offline: Vec<Account>,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let this = cx.weak_entity();
@@ -679,6 +683,21 @@ impl Manager {
                             .ok();
                     },
                 ));
+            }
+            if !offline.is_empty() {
+                let this = this.clone();
+                let offline = offline.clone();
+                let said = format!(
+                    "Launches {} without starting",
+                    plural(offline.len(), "account")
+                );
+                items.push(
+                    MenuItem::action("Launch offline", move |_, cx| {
+                        this.update(cx, |manager, cx| manager.launch(offline.clone(), cx))
+                            .ok();
+                    })
+                    .description(said),
+                );
             }
             if !items.is_empty() {
                 items.push(MenuItem::separator());
@@ -790,6 +809,15 @@ impl Manager {
             Scope::Setup(id) => fleet.setup(id),
             Scope::All => None,
         };
+        let offline: Vec<Account> = shown
+            .iter()
+            .filter(|shown| {
+                fleet
+                    .presence(&shown.account.id())
+                    .is_none_or(|presence| matches!(presence, Presence::Closed(_)))
+            })
+            .map(|shown| shown.account.clone())
+            .collect();
         let actions = || {
             h_flex()
                 .flex_none()
@@ -798,6 +826,12 @@ impl Manager {
                 .debug_selector(|| "overview-actions".into())
         };
         let Some(view) = setup else {
+            let launch_offline = (!offline.is_empty()).then(|| {
+                Button::new("launch-offline", "Launch offline")
+                    .variant(Variant::Ghost)
+                    .tooltip(format!("Launches {}", plural(offline.len(), "account")))
+                    .on_click(cx.listener(move |this, _, _, cx| this.launch(offline.clone(), cx)))
+            });
             let running: Vec<Account> = shown
                 .iter()
                 .filter(|shown| {
@@ -816,6 +850,7 @@ impl Manager {
                 .child(title_row("All accounts".into(), counts.said()))
                 .child(
                     actions()
+                        .children(launch_offline)
                         .when(!running.is_empty(), |row| {
                             row.child(
                                 Button::new("stop-running", "Stop all")
@@ -920,7 +955,7 @@ impl Manager {
                                         ),
                                 )
                             })
-                            .child(self.start_controls(theme, view, when, cx)),
+                            .child(self.start_controls(theme, view, when, offline, cx)),
                     ),
             )
             .children(progress)
@@ -947,11 +982,87 @@ impl Manager {
             .collect()
     }
 
+    fn overview_order(&self, cx: &App) -> (Vec<AccountId>, usize) {
+        let fleet = self.fleet.read(cx).snapshot().clone();
+        let (blocked, others): (Vec<Shown>, Vec<Shown>) = self
+            .shown(&fleet, cx)
+            .into_iter()
+            .partition(|shown| shown.blocker.is_some());
+        let needs = blocked.len();
+        let order = blocked
+            .iter()
+            .chain(&others)
+            .map(|shown| shown.account.id())
+            .collect();
+        (order, needs)
+    }
+
+    pub(super) fn overview_key(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let modifiers = event.keystroke.modifiers;
+        if !matches!(self.page, Page::Overview(_))
+            || !self.focus.is_focused(window)
+            || modifiers.platform
+            || modifiers.control
+            || modifiers.alt
+        {
+            return false;
+        }
+        let (order, needs) = self.overview_order(cx);
+        let Some(last) = order.len().checked_sub(1) else {
+            return false;
+        };
+        let at = self
+            .cursor
+            .as_ref()
+            .and_then(|cursor| order.iter().position(|id| id == cursor));
+        let columns = self.columns.max(1);
+        let key = event.keystroke.key.as_str();
+        let to = match (key, at) {
+            ("space", Some(at)) => {
+                let id = order[at].clone();
+                if !self.marked.ids.remove(&id) {
+                    self.marked.ids.insert(id.clone());
+                    self.check_stale_servers(cx);
+                }
+                self.marked.anchor = Some(id);
+                cx.notify();
+                return true;
+            }
+            ("enter", Some(at)) => {
+                self.open_page(order[at].clone(), cx);
+                return true;
+            }
+            ("left" | "right" | "up" | "down", None) => 0,
+            ("left", Some(at)) => at.saturating_sub(1),
+            ("right", Some(at)) => (at + 1).min(last),
+            ("up", Some(at)) if at < needs => at.saturating_sub(1),
+            ("up", Some(at)) if at - needs < columns => needs.checked_sub(1).unwrap_or(at),
+            ("up", Some(at)) => at - columns,
+            ("down", Some(at)) if at < needs => (at + 1).min(last),
+            ("down", Some(at)) => (at + columns).min(last),
+            _ => return false,
+        };
+        if modifiers.shift {
+            self.marked.ids.extend(at.map(|at| order[at].clone()));
+            self.marked.ids.insert(order[to].clone());
+            self.check_stale_servers(cx);
+        }
+        self.cursor = Some(order[to].clone());
+        mira_ui::nav::request_reveal(cx);
+        cx.notify();
+        true
+    }
+
     fn card(
         &self,
         theme: &Theme,
         shown: &Shown,
-        order: Rc<[AccountId]>,
+        grid: &Grid,
         fleet: &FleetSnapshot,
         now: Instant,
         cx: &mut Context<Self>,
@@ -967,6 +1078,8 @@ impl Manager {
         let done = shown.status == MemberStatus::Done;
         let face = card(account, &presence, done, now);
         let marked = self.marked.ids.contains(&id);
+        let focused = grid.cursor.as_ref() == Some(&id);
+        let order = grid.order.clone();
         let open = presence.opened();
         let line = typography.secondary_line + px(2.0);
         let text = |line: &CardLine| {
@@ -1095,6 +1208,9 @@ impl Manager {
                     this.open_page(clicked.clone(), cx);
                 }
             }))
+            .when(focused, |card| {
+                card.child(theme.focus_ring(theme.radius.control))
+            })
             .child(
                 h_flex()
                     .min_w_0()
@@ -1113,6 +1229,7 @@ impl Manager {
                         div()
                             .flex_none()
                             .text_caption(typography)
+                            .font_features(tabular())
                             .text_color(status_color(theme, shown.status))
                             .child(face.state.clone()),
                     ),
@@ -1142,6 +1259,7 @@ impl Manager {
         theme: &Theme,
         fleet: &FleetSnapshot,
         now: Instant,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let layout = theme.layout;
@@ -1150,13 +1268,22 @@ impl Manager {
         let header = self.overview_header(theme, fleet, &shown, now, cx);
         let (blocked, others): (Vec<&Shown>, Vec<&Shown>) =
             shown.iter().partition(|shown| shown.blocker.is_some());
-        let order: Rc<[AccountId]> = others.iter().map(|shown| shown.account.id()).collect();
+        let grid = Grid {
+            order: blocked
+                .iter()
+                .chain(&others)
+                .map(|shown| shown.account.id())
+                .collect(),
+            cursor: self.cursor.clone().filter(|_| {
+                self.focus.is_focused(window) && mira_ui::nav::keyboard_input(window, cx)
+            }),
+        };
         let needs: Vec<AnyElement> = blocked
             .iter()
             .filter_map(|shown| {
                 let blocker = shown.blocker.as_ref()?;
                 let tab = tab_of(fleet, &shown.account.id());
-                Some(self.needs_row(&shown.account, blocker, tab, theme, cx))
+                Some(self.needs_row(&shown.account, blocker, tab, &grid, theme, cx))
             })
             .enumerate()
             .map(|(index, row)| {
@@ -1168,9 +1295,10 @@ impl Manager {
             .collect();
         let cards: Vec<AnyElement> = others
             .iter()
-            .map(|shown| self.card(theme, shown, order.clone(), fleet, now, cx))
+            .map(|shown| self.card(theme, shown, &grid, fleet, now, cx))
             .collect();
-        let bar = !self.marked.ids.is_empty();
+        let marked = self.marked_accounts(cx);
+        let bar = !marked.is_empty();
         let heading = |label: &'static str, count: usize| {
             h_flex()
                 .flex_none()
@@ -1265,7 +1393,9 @@ impl Manager {
                     "overview-scrollbar",
                     self.grid_scroll.clone(),
                 ))
-                .when(bar, |body| body.child(self.bulk_bar(theme, cx)))
+                .when(bar, |body| {
+                    body.child(self.bulk_bar(theme, fleet, marked, cx))
+                })
         });
         v_flex()
             .relative()
@@ -1278,22 +1408,31 @@ impl Manager {
             .into_any_element()
     }
 
-    fn bulk_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let marked = self.marked_accounts(cx);
+    fn bulk_bar(
+        &self,
+        theme: &Theme,
+        fleet: &FleetSnapshot,
+        marked: Vec<Account>,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement + use<> {
         let count = marked.len();
-        let presences = self.presences(cx);
-        let closed: Vec<Account> = marked
+        let presence = |account: &Account| fleet.presence(&account.id());
+        let launchable: Vec<Account> = marked
             .iter()
             .filter(|account| {
-                presences
-                    .get(&account.id())
-                    .is_none_or(|presence| matches!(presence, Presence::Closed(_)))
+                presence(account).is_none_or(|presence| {
+                    matches!(presence, Presence::Closed(_) | Presence::Unopened(_))
+                })
             })
             .cloned()
             .collect();
+        let open: Vec<Account> = marked
+            .iter()
+            .filter(|account| presence(account).is_some_and(Presence::opened))
+            .cloned()
+            .collect();
         let busy = marked.iter().any(|account| {
-            presences
-                .get(&account.id())
+            presence(account)
                 .is_some_and(|presence| presence.running().is_some() || presence.queued().is_some())
         });
         let button = |id: &'static str, label: &'static str| {
@@ -1322,6 +1461,50 @@ impl Manager {
             Variant::Ghost,
             cx,
         );
+        let shown_setup = match self.page.scope() {
+            Scope::Setup(id) => Some(id),
+            Scope::All => None,
+        };
+        let setups: Vec<(SetupId, SharedString)> = fleet
+            .setups
+            .iter()
+            .filter(|view| Some(view.setup.id()) != shown_setup)
+            .map(|view| (view.setup.id(), view.setup.name.clone().into()))
+            .collect();
+        let this = cx.weak_entity();
+        let add = DropdownMenu::new("bulk-add-to-setup")
+            .max_height(px(320.0))
+            .align(Align::Center)
+            .trigger(
+                button("bulk-add-to-setup-trigger", "Add to setup")
+                    .end_slot(small_icon(Icon::ChevronDown, theme.muted_foreground)),
+            )
+            .items(move |_, _| {
+                let item = |label: SharedString, run: MenuRun| {
+                    let this = this.clone();
+                    MenuItem::action(label, move |_, cx| {
+                        this.update(cx, |manager, cx| run(manager, cx)).ok();
+                    })
+                };
+                let mut items: Vec<MenuItem> = setups
+                    .iter()
+                    .map(|(id, name)| {
+                        let id = *id;
+                        item(
+                            format!("{name}…").into(),
+                            Rc::new(move |manager, cx| manager.add_to_setup(id, cx)),
+                        )
+                    })
+                    .collect();
+                if !items.is_empty() {
+                    items.push(MenuItem::separator());
+                }
+                items.push(item(
+                    "New setup…".into(),
+                    Rc::new(|manager, cx| manager.new_setup(cx)),
+                ));
+                items
+            });
         h_flex()
             .absolute()
             .bottom(theme.space(3.0))
@@ -1348,9 +1531,9 @@ impl Manager {
                             this.open_run(targets, cx)
                         })),
                     )
-                    .when(!closed.is_empty(), |bar| {
-                        bar.child(button("bulk-log-in", "Log in").on_click(
-                            cx.listener(move |this, _, _, cx| this.launch(closed.clone(), cx)),
+                    .when(!launchable.is_empty(), |bar| {
+                        bar.child(button("bulk-launch", "Launch").on_click(
+                            cx.listener(move |this, _, _, cx| this.launch(launchable.clone(), cx)),
                         ))
                     })
                     .when(busy, |bar| {
@@ -1358,11 +1541,13 @@ impl Manager {
                             cx.listener(move |this, _, _, cx| this.stop(stopped.clone(), cx)),
                         ))
                     })
+                    .when(!open.is_empty(), |bar| {
+                        bar.child(button("bulk-close", "Close").on_click(
+                            cx.listener(move |this, _, _, cx| this.close(open.clone(), cx)),
+                        ))
+                    })
                     .child(server)
-                    .child(
-                        button("bulk-setup", "New setup")
-                            .on_click(cx.listener(|this, _, _, cx| this.new_setup(cx))),
-                    )
+                    .child(add)
                     .child(
                         Button::icon("bulk-clear", Icon::X, "Clear selection")
                             .variant(Variant::Ghost)
@@ -1648,7 +1833,17 @@ impl Manager {
                     ),
                 ],
             ),
-            Ask::Close { targets, running } => (
+            Ask::Skip { name, script, .. } => (
+                format!("Skip {script}?"),
+                format!("This stops {script} on {name}. The queue moves on to the next script."),
+                vec![
+                    cancel(),
+                    choose("confirm-skip", "Skip script".into(), Variant::Danger, true),
+                ],
+            ),
+            Ask::Close {
+                targets, running, ..
+            } => (
                 match targets.as_slice() {
                     [one] => format!("Close {}?", one.name),
                     many => format!("Close {} accounts?", many.len()),
@@ -1822,17 +2017,6 @@ impl Render for Manager {
         let layout = theme.layout;
         let hours: LazyCell<Hours> = LazyCell::new(Hours::of_this_mac);
         let now = Instant::now();
-        if let Scope::Setup(id) = self.page.scope()
-            && self.setup(cx).is_none()
-        {
-            tracing::debug!(setup = ?id, "the shown setup is gone");
-            self.page = Page::Overview(Scope::All);
-        }
-        if let Some(id) = self.page.account()
-            && AccountsStore::read(cx).account(id).is_none()
-        {
-            self.page = Page::Overview(self.page.scope());
-        }
         let fleet: Arc<FleetSnapshot> = self.fleet.read(cx).snapshot().clone();
         let started = match self.page.scope() {
             Scope::Setup(id) => fleet.setup(id).is_some_and(|view| view.started.is_some()),
@@ -1872,10 +2056,10 @@ impl Render for Manager {
                         let account = AccountsStore::read(cx).account(&id).cloned();
                         match account {
                             Some(account) => self.account_page(&theme, &fleet, &account, now, cx),
-                            None => self.overview(&theme, &fleet, now, cx),
+                            None => self.overview(&theme, &fleet, now, window, cx),
                         }
                     }
-                    None => self.overview(&theme, &fleet, now, cx),
+                    None => self.overview(&theme, &fleet, now, window, cx),
                 };
                 v_flex()
                     .relative()

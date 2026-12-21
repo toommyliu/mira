@@ -154,9 +154,12 @@ fn an_edit_changes_the_setup_only_once_it_is_saved(cx: &mut gpui::TestAppContext
         manager.edit_setup(id_of("Warlord farm", cx), cx);
         manager.include_member(id("main"), false, cx);
         manager.include_member(id("alt8"), true, cx);
-        manager.dismiss(cx);
+        manager.close_setup_form(cx);
     });
     cx.run_until_parked();
+    manager.read_with(cx, |manager, _| {
+        assert!(manager.setup_form.as_ref().is_none_or(|form| !form.open));
+    });
     assert_eq!(members(cx), [id("main"), id("alt2")]);
     manager.update(cx, |manager, cx| {
         let farm = id_of("Warlord farm", cx);

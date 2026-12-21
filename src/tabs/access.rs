@@ -10,7 +10,7 @@ use gpui::{App, Entity, EntityId, SharedString, Subscription, Task};
 use super::{
     dialogs::{ActiveDialog, DialogQueueChanged, DialogReply},
     inspector::{self, InputRead},
-    jobs::{JobEvent, JobRequest, Queue},
+    jobs::{JobEvent, JobRequest, Queue, ScriptPhase},
     launches::Attention,
     presence::{Home, Login, Presence, PresenceChanged, Summary, TabSummaryChanged},
     queue::QueuedJobId,
@@ -331,6 +331,7 @@ pub(crate) enum TabCommand {
     ClearQueue,
     RestartScript,
     Run(Launch),
+    Answer(Launch),
     ReplaceWith(Launch),
     Close,
     SelectServer(String),
@@ -471,6 +472,22 @@ impl TabHandle {
                         view.changed(cx);
                     }),
                     TabCommand::Run(launch) => {
+                        view.update(cx, |view, cx| view.start_script(launch, cx))
+                    }
+                    TabCommand::Answer(launch) => {
+                        let asking =
+                            view.read(cx)
+                                .script()
+                                .status()
+                                .shown
+                                .as_ref()
+                                .is_some_and(|shown| {
+                                    shown.phase == ScriptPhase::Asking
+                                        && shown.entry == launch.entry
+                                });
+                        if !asking {
+                            return false;
+                        }
                         view.update(cx, |view, cx| view.start_script(launch, cx))
                     }
                 }

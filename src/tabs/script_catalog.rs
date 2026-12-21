@@ -375,6 +375,12 @@ impl ScriptCatalog {
 
     #[cfg(test)]
     pub(crate) fn supply(sources: Vec<ScriptSource>, entries: Vec<CatalogEntry>, cx: &mut App) {
+        let entries: Vec<LibraryEntry> = entries.into_iter().map(LibraryEntry::from).collect();
+        let by_path = entries
+            .iter()
+            .enumerate()
+            .map(|(index, entry)| (entry.path.clone(), index))
+            .collect();
         let snapshot = Arc::new(LibrarySnapshot {
             roots: Roots {
                 built_in: PathBuf::new(),
@@ -386,9 +392,10 @@ impl ScriptCatalog {
             modified: vec![],
             expires: cx.background_executor().now(),
             sources,
-            entries: entries.into_iter().map(LibraryEntry::from).collect(),
+            entries,
             importable: vec![],
             by_id: HashMap::new(),
+            by_path,
         });
         let catalog = cx.global::<Self>();
         catalog.latest.replace(Some(snapshot.clone()));

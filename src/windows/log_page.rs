@@ -379,8 +379,8 @@ impl Render for LogPage {
             );
         let empty = match &self.log {
             None if self.embedded => Some(Empty::new(
-                "Not logged in",
-                "Log in to see what this account's scripts print.",
+                "Not open",
+                "Launch this account to see what its scripts print.",
             )),
             None => Some(Empty::new(
                 "No tabs open",

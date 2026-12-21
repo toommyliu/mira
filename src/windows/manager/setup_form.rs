@@ -6,10 +6,12 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
-    StyledExt as _, Theme, h_flex,
+    ActiveTheme as _, StyledExt as _, Theme, h_flex,
     primitives::{
-        Button, Checkbox, CheckedState, Dialog, Field, Icon, Input, InputEvent, Select,
+        Align, Button, Checkbox, CheckedState, Dialog, DropdownMenu, Field, Icon, Input,
+        InputEvent, MenuItem, Select,
         button::{Size, Variant},
+        small_icon,
     },
     v_flex,
 };
@@ -25,17 +27,20 @@ use crate::{
         AccountId, AccountsStore,
         setups::{Launch, SetupId},
     },
-    fleet::commands::{self, ScriptRef, SetupDraft, SetupMemberDraft},
+    fleet::commands::{self, ScriptRef, SetupDraft, SetupMemberDraft, SetupUpdateError},
     script_inputs,
     tabs::script_catalog,
     windows::file_panel,
 };
 
 const WIDTH: gpui::Pixels = px(560.0);
+pub(super) const SETUPS_CHANGED: &str =
+    "The saved setups changed while you were editing. Check this setup, then try again.";
 
 pub(super) struct SetupForm {
     pub(super) open: bool,
     pub(super) setup: Option<SetupId>,
+    pub(super) revision: u64,
     pub(super) name: Entity<Input>,
     pub(super) script: Option<PathBuf>,
     pub(super) preset: Option<Uuid>,
@@ -67,6 +72,29 @@ pub(super) enum Slot {
 }
 
 const MEMBER: &str = "setup-member";
+const MISSING_PRESET: &str = "Missing preset";
+
+fn presets_of(script: &Path, cx: &gpui::App) -> Vec<(Uuid, SharedString)> {
+    script_inputs::inputs(script, cx)
+        .map(|inputs| {
+            inputs
+                .presets
+                .iter()
+                .map(|preset| (preset.id, preset.name.clone().into()))
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+fn preset_name(presets: &[(Uuid, SharedString)], chosen: Option<Uuid>) -> SharedString {
+    match chosen {
+        None => "Saved values".into(),
+        Some(id) => presets
+            .iter()
+            .find(|(preset, _)| *preset == id)
+            .map_or_else(|| MISSING_PRESET.into(), |(_, name)| name.clone()),
+    }
+}
 
 struct Draft {
     setup: Option<SetupId>,
@@ -101,6 +129,7 @@ impl Manager {
         self.setup_form = Some(SetupForm {
             open: true,
             setup,
+            revision: AccountsStore::read(cx).generation(),
             name,
             script,
             preset,
@@ -170,11 +199,53 @@ impl Manager {
         );
     }
 
-    fn close_setup_form(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn add_to_setup(&mut self, id: SetupId, cx: &mut Context<Self>) {
+        let marked = self.marked_accounts(cx);
+        self.edit_setup(id, cx);
+        let Some(form) = self
+            .setup_form
+            .as_mut()
+            .filter(|form| form.setup == Some(id))
+        else {
+            return;
+        };
+        for account in marked {
+            let id = account.id();
+            if !form.members.iter().any(|member| member.account == id) {
+                form.members.push(MemberDraft {
+                    account: id,
+                    script: None,
+                    preset: None,
+                });
+            }
+        }
+    }
+
+    pub(super) fn close_setup_form(&mut self, cx: &mut Context<Self>) {
         if let Some(form) = &mut self.setup_form {
             form.open = false;
             cx.notify();
+            self.release_closed(cx, |this| {
+                this.setup_form.take_if(|form| !form.open);
+            });
         }
+    }
+
+    fn set_member_preset(&mut self, id: &AccountId, preset: Option<Uuid>, cx: &mut Context<Self>) {
+        let Some(form) = &mut self.setup_form else {
+            return;
+        };
+        let default = form.script.clone();
+        if let Some(member) = form.members.iter_mut().find(|member| member.account == *id) {
+            if member.script.is_none() {
+                if preset.is_none() {
+                    return;
+                }
+                member.script = default;
+            }
+            member.preset = preset;
+        }
+        cx.notify();
     }
 
     pub(super) fn start_picking(&mut self, slot: Slot, cx: &mut Context<Self>) {
@@ -295,6 +366,9 @@ impl Manager {
         else {
             return;
         };
+        let library = AccountsStore::read(cx);
+        form.members
+            .retain(|member| library.account(&member.account).is_some());
         let draft = SetupDraft {
             name: form.name.read(cx).text().to_owned(),
             script: form.script.clone().map(ScriptRef::Path),
@@ -320,25 +394,35 @@ impl Manager {
         };
         form.saving = true;
         let editing = form.setup;
+        let revision = form.revision;
+        let shown = form.name.entity_id();
         cx.spawn(async move |this, cx| {
             let saved = match editing {
-                Some(id) => commands::update_setup(id, draft, None, cx)
+                Some(id) => commands::update_setup(id, draft, Some(revision), cx)
                     .await
                     .map(|()| id),
                 None => commands::create_setup(draft, None, cx).await,
             };
             this.update(cx, |this, cx| {
-                let Some(form) = &mut this.setup_form else {
+                let Some(form) = this
+                    .setup_form
+                    .as_mut()
+                    .filter(|form| form.name.entity_id() == shown)
+                else {
                     return;
                 };
                 form.saving = false;
                 match saved {
                     Ok(id) => {
-                        form.open = false;
+                        this.close_setup_form(cx);
                         this.settle(Topic::Edits);
                         if editing.is_none() {
                             this.set_page(Page::Overview(Scope::Setup(id)), cx);
                         }
+                    }
+                    Err(SetupUpdateError::Stale) => {
+                        form.revision = AccountsStore::read(cx).generation();
+                        form.error = Some(SETUPS_CHANGED.into());
                     }
                     Err(error) => form.error = Some(error.to_string().into()),
                 }
@@ -361,6 +445,70 @@ impl Manager {
         Button::new(id, label)
             .variant(Variant::Outline)
             .on_click(cx.listener(move |this, _, _, cx| this.start_picking(slot.clone(), cx)))
+    }
+
+    fn member_preset(
+        &self,
+        form: &SetupForm,
+        member: &MemberDraft,
+        username: &str,
+        focused: bool,
+        cx: &mut Context<Self>,
+    ) -> Option<DropdownMenu> {
+        let inherited = member.script.is_none();
+        let script = member.script.as_ref().or(form.script.as_ref())?;
+        let chosen = if inherited {
+            form.preset
+        } else {
+            member.preset
+        };
+        let presets = presets_of(script, cx);
+        if presets.is_empty() && chosen.is_none() {
+            return None;
+        }
+        let name = preset_name(&presets, chosen);
+        let label = if inherited {
+            SharedString::from(format!("Default · {name}"))
+        } else {
+            name
+        };
+        let theme = cx.theme();
+        let missing = chosen.is_some_and(|id| !presets.iter().any(|(preset, _)| *preset == id));
+        let trigger = Button::new(
+            SharedString::from(format!("member-preset-{username}-trigger")),
+            label,
+        )
+        .variant(Variant::Ghost)
+        .size(Size::XSmall)
+        .end_slot(small_icon(Icon::ChevronDown, theme.muted_foreground))
+        .when(missing, |button| button.text_color(theme.warning))
+        .when(inherited && !focused, |button| button.revealed_by(MEMBER));
+        let this = cx.weak_entity();
+        let account = member.account.clone();
+        Some(
+            DropdownMenu::new(SharedString::from(format!("member-preset-{username}")))
+                .align(Align::End)
+                .trigger(trigger)
+                .items(move |_, _| {
+                    let item = |label: SharedString, preset: Option<Uuid>| {
+                        let (this, account) = (this.clone(), account.clone());
+                        MenuItem::action(label, move |_, cx| {
+                            this.update(cx, |manager, cx| {
+                                manager.set_member_preset(&account, preset, cx)
+                            })
+                            .ok();
+                        })
+                        .checked(chosen == preset)
+                    };
+                    std::iter::once(item("Saved values".into(), None))
+                        .chain(
+                            presets
+                                .iter()
+                                .map(|(id, name)| item(name.clone(), Some(*id))),
+                        )
+                        .collect()
+                }),
+        )
     }
 
     fn members_list(&self, form: &SetupForm, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -391,6 +539,7 @@ impl Manager {
                 .when(member.script.is_none() && !focused, |button| {
                     button.revealed_by(MEMBER)
                 });
+            let preset = self.member_preset(form, member, account.username.as_str(), focused, cx);
             let mover = |glyph: Icon, label: &'static str, by: isize, disabled: bool| {
                 Button::icon(
                     SharedString::from(format!("member-{label}-{}", account.username)),
@@ -435,6 +584,7 @@ impl Manager {
                         ),
                     )
                     .child(override_button)
+                    .children(preset)
                     .child(mover(Icon::ChevronUp, "Move up", -1, at == 0))
                     .child(mover(Icon::ChevronDown, "Move down", 1, at + 1 == count))
                     .into_any_element(),
@@ -517,7 +667,11 @@ impl Manager {
                     let picking = this.setup_form.as_mut()?.picking.as_mut()?;
                     Some(&mut picking.picker)
                 },
-                |this, path, _, cx| this.pick_setup_script(Some(path), cx),
+                |this, path, via, _, cx| {
+                    if via != picker::Via::Arrow {
+                        this.pick_setup_script(Some(path), cx)
+                    }
+                },
                 cx,
             );
             let member = matches!(picking.slot, Slot::Member(_));
@@ -554,25 +708,22 @@ impl Manager {
                 )))
                 .on_close(move |window, cx| close(&(), window, cx));
         }
-        let presets: Vec<(Uuid, SharedString)> = form
+        let presets = form
             .script
             .as_deref()
-            .and_then(|script| script_inputs::inputs(script, cx))
-            .map(|inputs| {
-                inputs
-                    .presets
-                    .iter()
-                    .map(|preset| (preset.id, preset.name.clone().into()))
-                    .collect()
-            })
+            .map(|script| presets_of(script, cx))
             .unwrap_or_default();
-        let preset = (!presets.is_empty()).then(|| {
-            let ids: Vec<Option<Uuid>> = std::iter::once(None)
+        let preset = (!presets.is_empty() || form.preset.is_some()).then(|| {
+            let mut ids: Vec<Option<Uuid>> = std::iter::once(None)
                 .chain(presets.iter().map(|(id, _)| Some(*id)))
                 .collect();
-            let options: Vec<SharedString> = std::iter::once("Saved values".into())
+            let mut options: Vec<SharedString> = std::iter::once("Saved values".into())
                 .chain(presets.iter().map(|(_, name)| name.clone()))
                 .collect();
+            if !ids.contains(&form.preset) {
+                ids.push(form.preset);
+                options.push(MISSING_PRESET.into());
+            }
             let selected = ids.iter().position(|id| *id == form.preset);
             Field::new(
                 "Preset",
@@ -676,7 +827,10 @@ impl Manager {
                 dialog.footer_start_slot(
                     Button::new("setup-delete", "Delete setup…")
                         .variant(Variant::Ghost)
-                        .on_click(cx.listener(move |this, _, _, cx| this.ask_delete(id, cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            let revision = this.setup_form.as_ref().map(|form| form.revision);
+                            this.ask_delete_at(id, revision, cx)
+                        })),
                 )
             })
             .action(

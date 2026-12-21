@@ -1,4 +1,8 @@
-use std::path::PathBuf;
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
@@ -16,7 +20,7 @@ use mira_ui::{
 use uuid::Uuid;
 
 use super::{
-    Manager, Topic,
+    Manager, Topic, join_names,
     picker::{self, Picker},
     refusal, with,
 };
@@ -24,10 +28,13 @@ use crate::{
     accounts::{Account, AccountId, AccountsStore},
     fleet::commands::{
         self, Attention, PresetSummary, RunInputs, RunMode, ScriptInputsSnapshot, ScriptRef,
-        ScriptTarget,
+        ScriptTarget, TabRefusal,
     },
-    script_inputs::{Declared, Meta},
-    tabs::{presence::Presence, script_catalog},
+    script_inputs::{self, Declared, Definition, Meta, Values},
+    tabs::{
+        presence::{Login, MemberStatus, Presence},
+        script_catalog,
+    },
     windows::{
         file_panel,
         inputs_form::{self, InputsForm},
@@ -38,9 +45,12 @@ use crate::{
 const WIDTH: gpui::Pixels = px(720.0);
 const PICKER_WIDTH: gpui::Pixels = px(260.0);
 
+const PRESET_GONE: &str = "That preset is no longer saved. Choose another one, then run again.";
+
 pub(super) struct RunDialog {
     pub(super) open: bool,
     pub(super) picker: Picker,
+    pub(super) accounts: Vec<AccountId>,
     pub(super) targets: Vec<AccountId>,
     pub(super) inputs: Inputs,
     scroll: ScrollHandle,
@@ -52,7 +62,9 @@ pub(super) enum Inputs {
     Ready {
         presets: Vec<PresetSummary>,
         preset: Option<Uuid>,
+        definition: Option<Definition>,
         form: Option<Entity<InputsForm>>,
+        initial: Option<Values>,
         _edits: Option<Subscription>,
     },
     Broken(SharedString),
@@ -75,15 +87,70 @@ enum Pick {
 enum Chosen {
     Saved,
     Preset(Uuid),
-    Overrides(crate::script_inputs::Values),
+    Overrides(Values),
+}
+
+fn preset_values(
+    script: &Path,
+    id: Uuid,
+    definition: Option<&Definition>,
+    cx: &gpui::App,
+) -> Result<Values, &'static str> {
+    let preset = script_inputs::for_launch(script, cx)
+        .and_then(|inputs| inputs.preset(id))
+        .ok_or(PRESET_GONE)?;
+    match definition {
+        Some(definition) => definition
+            .resolve(&preset.values)
+            .map_err(|_| refusal(&TabRefusal::Inputs)),
+        None => Ok(preset.values.clone()),
+    }
+}
+
+fn queue_failures(script: &str, failed: Vec<(String, TabRefusal)>) -> String {
+    let mut reasons: Vec<(&'static str, Vec<String>)> = Vec::new();
+    for (name, refused) in failed {
+        let reason = refusal(&refused);
+        match reasons.iter_mut().find(|(said, _)| *said == reason) {
+            Some((_, names)) => names.push(name),
+            None => reasons.push((reason, vec![name])),
+        }
+    }
+    let names: Vec<String> = reasons
+        .iter()
+        .flat_map(|(_, names)| names.iter().cloned())
+        .collect();
+    let mut text = format!(
+        "Couldn't add {script} to the queue on {}.",
+        join_names(&names)
+    );
+    match reasons.as_slice() {
+        [(reason, _)] => text.push_str(&format!(" {reason}")),
+        many => {
+            for (reason, names) in many {
+                text.push_str(&format!(" {}: {reason}", join_names(names)));
+            }
+        }
+    }
+    text
 }
 
 impl Manager {
     pub(super) fn open_run(&mut self, targets: Vec<AccountId>, cx: &mut Context<Self>) {
         let script = self.recent_scripts(cx).into_iter().next();
+        let mut accounts: Vec<AccountId> =
+            self.scope_accounts(cx).iter().map(Account::id).collect();
+        if targets.iter().any(|target| !accounts.contains(target)) {
+            accounts = AccountsStore::read(cx)
+                .accounts()
+                .iter()
+                .map(Account::id)
+                .collect();
+        }
         self.run = Some(RunDialog {
             open: true,
             picker: Picker::new(None, cx),
+            accounts,
             targets,
             inputs: Inputs::Unchosen,
             scroll: ScrollHandle::new(),
@@ -98,6 +165,9 @@ impl Manager {
         if let Some(run) = &mut self.run {
             run.open = false;
             cx.notify();
+            self.release_closed(cx, |this| {
+                this.run.take_if(|run| !run.open);
+            });
         }
     }
 
@@ -124,7 +194,7 @@ impl Manager {
                         mut current,
                         defaults,
                     } => {
-                        let form = definition.map(|definition| {
+                        let form = definition.clone().map(|definition| {
                             for (key, value) in defaults {
                                 current.entry(key).or_insert(value);
                             }
@@ -132,22 +202,28 @@ impl Manager {
                                 meta: Meta::default(),
                                 inputs: Ok(Some(definition)),
                             });
-                            cx.new(|cx| InputsForm::queued(None, &current, read, None, cx))
+                            let file = inputs_form::ScriptFile::new(&script, None);
+                            cx.new(|cx| InputsForm::queued(Some(file), &current, read, None, cx))
                         });
+                        let initial = form.as_ref().and_then(|form| form.read(cx).edited());
                         let edits = form
                             .as_ref()
                             .map(|form| cx.observe(form, |_, _, cx| cx.notify()));
                         Inputs::Ready {
                             presets,
                             preset: None,
+                            definition,
                             form,
+                            initial,
                             _edits: edits,
                         }
                     }
                     ScriptInputsSnapshot::Skua { presets } => Inputs::Ready {
                         presets,
                         preset: None,
+                        definition: None,
                         form: None,
+                        initial: None,
                         _edits: None,
                     },
                     ScriptInputsSnapshot::Broken(message) => Inputs::Broken(message.into()),
@@ -182,21 +258,29 @@ impl Manager {
         cx.notify();
     }
 
+    fn run_accounts(&self, run: &RunDialog, cx: &gpui::App) -> Vec<Account> {
+        AccountsStore::read(cx).named(&run.accounts)
+    }
+
     fn pick_targets(&mut self, pick: Pick, cx: &mut Context<Self>) {
+        let Some(run) = &self.run else {
+            return;
+        };
         let fleet = self.fleet.read(cx).snapshot().clone();
         let targets = self
-            .scope_accounts(cx)
+            .run_accounts(run, cx)
             .iter()
             .map(Account::id)
-            .filter(|id| {
-                let presence = fleet.presence(id);
-                match pick {
-                    Pick::All => true,
-                    Pick::Online => presence.is_some_and(Presence::opened),
-                    Pick::Idle => presence.is_some_and(|presence| {
-                        presence.opened() && !presence.mid_run() && presence.queued().is_none()
-                    }),
-                }
+            .filter(|id| match pick {
+                Pick::All => true,
+                Pick::Online => fleet
+                    .presence(id)
+                    .and_then(Presence::live)
+                    .is_some_and(|summary| summary.login == Login::Online),
+                Pick::Idle => fleet
+                    .accounts
+                    .get(id)
+                    .is_some_and(|member| member.status == MemberStatus::Idle),
             })
             .collect();
         if let Some(run) = &mut self.run {
@@ -212,11 +296,28 @@ impl Manager {
                 preset: Some(id), ..
             } => Chosen::Preset(*id),
             Inputs::Ready {
-                form: Some(form), ..
-            } if form.read(cx).holds_edits() => Chosen::Overrides(form.read(cx).edited()?),
-            Inputs::Ready { .. } | Inputs::Unreadable => Chosen::Saved,
+                form: Some(form),
+                initial,
+                ..
+            } => {
+                let values = form.read(cx).edited()?;
+                if initial.as_ref() == Some(&values) {
+                    Chosen::Saved
+                } else {
+                    Chosen::Overrides(values)
+                }
+            }
+            Inputs::Ready { form: None, .. } | Inputs::Unreadable => Chosen::Saved,
             Inputs::Unchosen | Inputs::Reading | Inputs::Broken(_) => return None,
         })
+    }
+
+    fn chosen_targets(&self, run: &RunDialog) -> Vec<AccountId> {
+        run.targets
+            .iter()
+            .filter(|target| run.accounts.contains(target))
+            .cloned()
+            .collect()
     }
 
     fn blocked_run(&self, cx: &gpui::App) -> Option<&'static str> {
@@ -232,7 +333,8 @@ impl Manager {
         if self.chosen_inputs(cx).is_none() {
             return Some("Fix the inputs marked in red.");
         }
-        run.targets
+        AccountsStore::read(cx)
+            .named(&self.chosen_targets(run))
             .is_empty()
             .then_some("Choose at least one account.")
     }
@@ -244,44 +346,76 @@ impl Manager {
         let Some(inputs) = self.chosen_inputs(cx) else {
             return;
         };
-        let Some(run) = &mut self.run else {
+        let Some(run) = &self.run else {
             return;
         };
         let Some(script) = run.picker.selected.clone() else {
             return;
         };
-        run.open = false;
-        let targets = AccountsStore::read(cx).named(&run.targets);
-        if let (Submit::Run, Chosen::Saved) = (submit, &inputs) {
-            self.run(targets, script, cx);
-            cx.notify();
-            return;
-        }
-        self.remember(&script, cx);
-        self.settle(Topic::Actions);
-        let (mode, attention) = match submit {
-            Submit::Run => (RunMode::Run, Attention::Front),
-            Submit::Queue => (RunMode::Enqueue, Attention::Background),
+        let targets = AccountsStore::read(cx).named(&self.chosen_targets(run));
+        let definition = match &run.inputs {
+            Inputs::Ready { definition, .. } => definition.clone(),
+            _ => None,
         };
-        for account in targets {
-            let inputs = match &inputs {
-                Chosen::Saved => RunInputs::Current,
-                Chosen::Preset(id) => RunInputs::Preset(*id),
-                Chosen::Overrides(values) => RunInputs::Overrides(values.clone()),
-            };
-            let script = script.clone();
-            cx.spawn(async move |this, cx| {
-                let target = ScriptTarget::Account(account.id(), attention);
-                let done =
-                    commands::run_script(target, mode, ScriptRef::Path(script), inputs, cx).await;
-                if let Err(refused) = done {
-                    let text = format!("Couldn't run on {}. {}", account.name, refusal(&refused));
-                    let _ = this.update(cx, |this, cx| this.refuse(text, cx));
+        self.close_run(cx);
+        let ids = || targets.iter().map(Account::id).collect::<Vec<_>>();
+        match (submit, inputs) {
+            (Submit::Run, Chosen::Saved) => self.run(targets, script, cx),
+            (Submit::Run, Chosen::Preset(id)) => {
+                match preset_values(&script, id, definition.as_ref(), cx) {
+                    Ok(values) => {
+                        self.run_now(ids(), script, Some(Arc::new(values)), HashMap::new(), cx)
+                    }
+                    Err(text) => self.refuse(text, cx),
                 }
-            })
-            .detach();
+            }
+            (Submit::Run, Chosen::Overrides(values)) => {
+                self.run_now(ids(), script, Some(Arc::new(values)), HashMap::new(), cx)
+            }
+            (Submit::Queue, inputs) => self.enqueue(targets, script, inputs, cx),
         }
         cx.notify();
+    }
+
+    fn enqueue(
+        &mut self,
+        targets: Vec<Account>,
+        script: PathBuf,
+        inputs: Chosen,
+        cx: &mut Context<Self>,
+    ) {
+        self.remember(&script, cx);
+        self.settle(Topic::Actions);
+        let name = script_catalog::name(&script, cx);
+        let queued: Vec<_> = targets
+            .into_iter()
+            .map(|account| {
+                let inputs = match &inputs {
+                    Chosen::Saved => RunInputs::Current,
+                    Chosen::Preset(id) => RunInputs::Preset(*id),
+                    Chosen::Overrides(values) => RunInputs::Overrides(values.clone()),
+                };
+                let script = ScriptRef::Path(script.clone());
+                let target = ScriptTarget::Account(account.id(), Attention::Background);
+                cx.spawn(async move |_, cx| {
+                    let done = commands::run_script(target, RunMode::Enqueue, script, inputs, cx);
+                    (account.name, done.await)
+                })
+            })
+            .collect();
+        cx.spawn(async move |this, cx| {
+            let failed: Vec<(String, TabRefusal)> = futures::future::join_all(queued)
+                .await
+                .into_iter()
+                .filter_map(|(name, done)| Some((name, done.err()?)))
+                .collect();
+            if failed.is_empty() {
+                return;
+            }
+            let text = queue_failures(&name, failed);
+            this.update(cx, |this, cx| this.refuse(text, cx)).ok();
+        })
+        .detach();
     }
 
     fn set_preset(&mut self, preset: Option<Uuid>, cx: &mut Context<Self>) {
@@ -437,7 +571,7 @@ impl Manager {
                 .child(text)
         };
         let fleet = self.fleet.read(cx).snapshot().clone();
-        let accounts = self.scope_accounts(cx);
+        let accounts = self.run_accounts(run, cx);
         let quick = |id: &'static str, text: &'static str, pick: Pick| {
             Button::new(id, text)
                 .variant(Variant::Ghost)
@@ -505,12 +639,24 @@ impl Manager {
             "run-scripts",
             theme,
             |this| this.run.as_mut().map(|run| &mut run.picker),
-            |this, path, _, cx| this.pick_run_script(path, cx),
+            |this, path, via, _, cx| {
+                if via == picker::Via::Enter
+                    && this.run.as_ref().is_some_and(|run| {
+                        run.picker.selected.as_ref() == Some(&path)
+                            && !matches!(run.inputs, Inputs::Reading)
+                    })
+                {
+                    return this.submit_run(Submit::Run, cx);
+                }
+                this.pick_run_script(path, cx)
+            },
             cx,
         );
         let detail = self.run_detail(run, theme, cx);
         let blocked = self.blocked_run(cx);
-        let count = run.targets.len();
+        let count = AccountsStore::read(cx)
+            .named(&self.chosen_targets(run))
+            .len();
         let body = h_flex()
             .h(height)
             .items_start()
@@ -535,6 +681,7 @@ impl Manager {
             );
         let reason = blocked.map(|reason| {
             div()
+                .debug_selector(|| "run-blocked".into())
                 .min_w_0()
                 .truncate()
                 .text_caption(theme.typography)

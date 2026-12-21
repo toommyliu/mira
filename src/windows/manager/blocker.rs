@@ -44,7 +44,7 @@ impl Fix {
             Fix::SetInputs => "Set inputs",
             Fix::Connect => "Connect",
             Fix::LogIn => "Log in",
-            Fix::EditLogin => "Edit login",
+            Fix::EditLogin => "Edit login…",
             Fix::CloseTab => "Close tab",
             Fix::Restart => "Restart",
             Fix::TryAgain => "Try again",
@@ -144,7 +144,7 @@ impl Blocker {
             Blocker::LoginFailed(error)
             | Blocker::PlayerStopped(error)
             | Blocker::ScriptFailed(error)
-            | Blocker::Unopened(error) => capitalized(error),
+            | Blocker::Unopened(error) => crate::windows::capitalized(error).into(),
         }
     }
 }
@@ -156,14 +156,6 @@ fn first_line(text: &str) -> SharedString {
         .unwrap_or_default()
         .to_owned()
         .into()
-}
-
-fn capitalized(text: &str) -> SharedString {
-    let mut chars = text.chars();
-    match chars.next() {
-        Some(first) => format!("{}{}", first.to_uppercase(), chars.as_str()).into(),
-        None => SharedString::default(),
-    }
 }
 
 #[cfg(test)]

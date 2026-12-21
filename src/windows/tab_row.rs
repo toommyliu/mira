@@ -254,6 +254,7 @@ pub(super) fn tab_state(theme: &Theme, glance: &Glance, unseen: bool) -> gpui::D
         .gap(theme.space(1.0))
         .text_caption(theme.typography)
         .font_weight(gpui::FontWeight::NORMAL)
+        .font_features(tabular())
         .text_color(voice.state)
         .children(
             voice

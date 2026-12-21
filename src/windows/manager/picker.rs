@@ -1,9 +1,15 @@
-use std::path::{Path, PathBuf};
+use std::{
+    cell::RefCell,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    ParentElement as _, Role, ScrollHandle, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, KeyBinding, KeyDownEvent, NoAction, ParentElement as _, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     PointerCursor as _, StyledExt as _, Theme, h_flex,
@@ -16,19 +22,75 @@ use mira_ui::{
 
 use super::{Manager, with};
 use crate::{
-    tabs::script_catalog::{self, LibraryEntry, ScriptCatalog},
+    tabs::script_catalog::{self, LibraryEntry, LibrarySnapshot, ScriptCatalog},
     windows::scripts::home_relative,
 };
 
+const PICKER: &str = "ManagerPicker";
+
+pub(super) fn bind_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("enter", NoAction, Some(&format!("{PICKER} > Input"))),
+        KeyBinding::new("up", NoAction, Some(&format!("{PICKER} > Input"))),
+        KeyBinding::new("down", NoAction, Some(&format!("{PICKER} > Input"))),
+    ]);
+}
+
 pub(super) type Find = fn(&mut Manager) -> Option<&mut Picker>;
-pub(super) type Choose = fn(&mut Manager, PathBuf, &mut Window, &mut Context<Manager>);
+pub(super) type Choose = fn(&mut Manager, PathBuf, Via, &mut Window, &mut Context<Manager>);
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Via {
+    Pointer,
+    Arrow,
+    Enter,
+}
 
 pub(super) struct Picker {
     pub(super) query: Entity<Input>,
     pub(super) source: Option<usize>,
     pub(super) selected: Option<PathBuf>,
     scroll: ScrollHandle,
+    listing: RefCell<Option<Listing>>,
     _query: Subscription,
+}
+
+struct Listing {
+    library: Option<Arc<LibrarySnapshot>>,
+    query: String,
+    source: Option<usize>,
+    recent: Vec<PathBuf>,
+    groups: Rc<[Group]>,
+}
+
+impl Listing {
+    fn holds(
+        &self,
+        library: &Option<Arc<LibrarySnapshot>>,
+        query: &str,
+        source: Option<usize>,
+        recent: &[PathBuf],
+    ) -> bool {
+        let same_library = match (&self.library, library) {
+            (Some(held), Some(latest)) => Arc::ptr_eq(held, latest),
+            (None, None) => true,
+            _ => false,
+        };
+        same_library && self.query == query && self.source == source && self.recent == recent
+    }
+}
+
+struct Group {
+    label: SharedString,
+    rows: Vec<Row>,
+}
+
+struct Row {
+    key: SharedString,
+    path: PathBuf,
+    name: SharedString,
+    about: Option<SharedString>,
+    recent: bool,
 }
 
 impl Picker {
@@ -50,9 +112,146 @@ impl Picker {
             source: None,
             selected,
             scroll: ScrollHandle::new(),
+            listing: RefCell::new(None),
             _query: changes,
         }
     }
+
+    fn groups(&self, id: &'static str, recent: Vec<PathBuf>, cx: &App) -> Rc<[Group]> {
+        let query = self.query.read(cx).text().trim();
+        let library = ScriptCatalog::latest(cx);
+        if let Some(listing) = self.listing.borrow().as_ref()
+            && listing.holds(&library, query, self.source, &recent)
+        {
+            return listing.groups.clone();
+        }
+        let groups = list(id, &library, query, self.source, &recent, cx);
+        *self.listing.borrow_mut() = Some(Listing {
+            library,
+            query: query.to_owned(),
+            source: self.source,
+            recent,
+            groups: groups.clone(),
+        });
+        groups
+    }
+
+    fn step(&mut self, by: isize) -> Option<PathBuf> {
+        let listing = self.listing.borrow();
+        let groups = &listing.as_ref()?.groups;
+        let mut paths = Vec::new();
+        let mut children = Vec::new();
+        let mut child = 0;
+        for group in groups.iter() {
+            child += 1;
+            for row in &group.rows {
+                paths.push(&row.path);
+                children.push(child);
+                child += 1;
+            }
+        }
+        let at = self
+            .selected
+            .as_ref()
+            .and_then(|selected| paths.iter().position(|path| *path == selected));
+        let to = match at {
+            Some(at) => at
+                .saturating_add_signed(by)
+                .min(paths.len().checked_sub(1)?),
+            None if by < 0 => paths.len().checked_sub(1)?,
+            None => 0,
+        };
+        let path = paths.get(to)?.to_path_buf();
+        self.scroll.scroll_to_item(children[to]);
+        drop(listing);
+        self.selected = Some(path.clone());
+        Some(path)
+    }
+}
+
+fn list(
+    id: &'static str,
+    library: &Option<Arc<LibrarySnapshot>>,
+    query: &str,
+    source: Option<usize>,
+    recent: &[PathBuf],
+    cx: &App,
+) -> Rc<[Group]> {
+    let query = query.to_lowercase();
+    let mut groups: Vec<Group> = Vec::new();
+    if query.is_empty() && source.is_none() {
+        let rows: Vec<Row> = recent
+            .iter()
+            .enumerate()
+            .map(|(at, path)| {
+                let (name, about) = match about(path, cx) {
+                    Some(entry) => (entry.name, entry.description),
+                    None => (
+                        script_catalog::name(path, cx),
+                        path.parent().map(home_relative),
+                    ),
+                };
+                Row {
+                    key: format!("{id}-recent-{at}").into(),
+                    path: path.clone(),
+                    name,
+                    about,
+                    recent: true,
+                }
+            })
+            .collect();
+        if !rows.is_empty() {
+            groups.push(Group {
+                label: "Recent".into(),
+                rows,
+            });
+        }
+    }
+    let Some(library) = library else {
+        return groups.into();
+    };
+    let names: Vec<SharedString> = library
+        .sources
+        .iter()
+        .map(|source| SharedString::from(source.name.to_string()))
+        .collect();
+    let folder = |entry: &LibraryEntry| -> SharedString {
+        let source = entry
+            .source
+            .and_then(|source| names.get(source).cloned())
+            .unwrap_or_else(|| "Other".into());
+        match &entry.folder {
+            Some(folder) => format!("{source} / {folder}").into(),
+            None => source,
+        }
+    };
+    let mut entries: Vec<(SharedString, String, &LibraryEntry)> = library
+        .entries
+        .iter()
+        .filter(|entry| source.is_none_or(|source| entry.source == Some(source)))
+        .filter(|entry| query.is_empty() || entry.matches(&query))
+        .map(|entry| (folder(entry), entry.name.to_lowercase(), entry))
+        .collect();
+    entries.sort_by(|a, b| (&a.0, &a.1).cmp(&(&b.0, &b.1)));
+    let first = groups.len();
+    for (label, _, entry) in entries {
+        if groups.last().is_none_or(|group| group.label != label) || groups.len() == first {
+            groups.push(Group {
+                label,
+                rows: Vec::new(),
+            });
+        }
+        let index = groups.len() - 1;
+        let group = &mut groups[index];
+        group.rows.push(Row {
+            key: format!("{id}-{index}-{}", group.rows.len()).into(),
+            path: entry.path.clone(),
+            name: entry.name.clone(),
+            about: entry.description.clone(),
+            recent: false,
+        });
+    }
+    groups.into()
 }
 
 pub(super) struct About {
@@ -69,13 +268,6 @@ pub(super) fn about(path: &Path, cx: &gpui::App) -> Option<About> {
         description: entry.description.clone(),
         tags: entry.tags.clone(),
     })
-}
-
-struct Row {
-    path: PathBuf,
-    name: SharedString,
-    about: Option<SharedString>,
-    recent: bool,
 }
 
 fn group(theme: &Theme, label: SharedString) -> AnyElement {
@@ -102,112 +294,37 @@ impl Manager {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let typography = theme.typography;
-        let query = picker.query.read(cx).text().trim().to_lowercase();
+        let searching = !picker.query.read(cx).text().trim().is_empty();
+        let groups = picker.groups(id, self.recent_scripts(cx), cx);
         let library = ScriptCatalog::latest(cx);
         let sources: Vec<SharedString> = library
             .iter()
             .flat_map(|library| &library.sources)
             .map(|source| SharedString::from(source.name.to_string()))
             .collect();
-        let mut groups: Vec<(SharedString, Vec<Row>)> = Vec::new();
-        if query.is_empty() && picker.source.is_none() {
-            let recent: Vec<Row> = self
-                .recent_scripts(cx)
-                .into_iter()
-                .map(|path| {
-                    let (name, about) = match about(&path, cx) {
-                        Some(entry) => (entry.name, entry.description),
-                        None => (
-                            script_catalog::name(&path, cx),
-                            path.parent().map(home_relative),
-                        ),
-                    };
-                    Row {
-                        name,
-                        about,
-                        path,
-                        recent: true,
-                    }
-                })
-                .collect();
-            if !recent.is_empty() {
-                groups.push(("Recent".into(), recent));
-            }
-        }
-        if let Some(library) = &library {
-            let mut entries: Vec<&LibraryEntry> = library
-                .entries
-                .iter()
-                .filter(|entry| {
-                    picker
-                        .source
-                        .is_none_or(|source| entry.source == Some(source))
-                })
-                .filter(|entry| query.is_empty() || entry.matches(&query))
-                .collect();
-            let folder = |entry: &LibraryEntry| -> SharedString {
-                let source = entry
-                    .source
-                    .and_then(|source| sources.get(source).cloned())
-                    .unwrap_or_else(|| "Other".into());
-                match &entry.folder {
-                    Some(folder) => format!("{source} / {folder}").into(),
-                    None => source,
-                }
-            };
-            entries.sort_by(|a, b| {
-                (folder(a), a.name.to_lowercase()).cmp(&(folder(b), b.name.to_lowercase()))
-            });
-            for entry in entries {
-                let label = folder(entry);
-                let row = Row {
-                    path: entry.path.clone(),
-                    name: entry.name.clone(),
-                    about: entry.description.clone(),
-                    recent: false,
-                };
-                match groups.last_mut() {
-                    Some((last, rows)) if *last == label => rows.push(row),
-                    _ => groups.push((label, vec![row])),
-                }
-            }
-        }
         let selected = picker.selected.clone();
         let mut rows: Vec<AnyElement> = Vec::new();
-        for (label, entries) in groups {
-            rows.push(group(theme, label));
-            for (at, row) in entries.into_iter().enumerate() {
+        for entries in groups.iter() {
+            rows.push(group(theme, entries.label.clone()));
+            for row in &entries.rows {
                 let chosen = selected.as_ref() == Some(&row.path);
                 let path = row.path.clone();
-                let key = format!("{id}-{}-{at}", row.path.display());
+                let key = row.key.clone();
                 let forget = row.recent.then(|| {
                     let hidden = row.path.clone();
-                    div()
-                        .flex_none()
-                        .when(!chosen, |slot| {
-                            slot.invisible()
-                                .group_hover(key.clone(), |slot| slot.visible())
-                        })
-                        .child(
-                            Button::icon(
-                                SharedString::from(format!("{key}-forget")),
-                                Icon::X,
-                                "Remove from recent",
-                            )
-                            .variant(Variant::Ghost)
-                            .size(Size::XSmall)
-                            .tooltip("Remove from recent")
-                            .on_click(cx.listener(
-                                move |_, _, _, cx| {
-                                    crate::settings::hide_recent_script(hidden.clone(), cx);
-                                    cx.notify();
-                                },
-                            )),
-                        )
+                    Button::icon((key.clone(), 0usize), Icon::X, "Remove from recent")
+                        .variant(Variant::Ghost)
+                        .size(Size::XSmall)
+                        .tooltip("Remove from recent")
+                        .when(!chosen, |button| button.revealed_by(key.clone()))
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            crate::settings::hide_recent_script(hidden.clone(), cx);
+                            cx.notify();
+                        }))
                 });
                 rows.push(
                     h_flex()
-                        .id(SharedString::from(key.clone()))
+                        .id(key.clone())
                         .group(key.clone())
                         .gap(theme.space(1.0))
                         .role(Role::ListBoxOption)
@@ -230,7 +347,7 @@ impl Manager {
                             if let Some(picker) = find(this) {
                                 picker.selected = Some(path.clone());
                             }
-                            choose(this, path.clone(), window, cx);
+                            choose(this, path.clone(), Via::Pointer, window, cx);
                             cx.notify();
                         }))
                         .child(
@@ -241,9 +358,9 @@ impl Manager {
                                     div()
                                         .truncate()
                                         .font_weight(FontWeight::MEDIUM)
-                                        .child(row.name),
+                                        .child(row.name.clone()),
                                 )
-                                .children(row.about.map(|about| {
+                                .children(row.about.clone().map(|about| {
                                     div()
                                         .truncate()
                                         .text_caption(typography)
@@ -261,10 +378,10 @@ impl Manager {
                 .p(theme.space(3.0))
                 .text_caption(typography)
                 .text_color(theme.muted_foreground)
-                .child(match (&library, query.is_empty()) {
+                .child(match (&library, searching) {
                     (None, _) => "Loading your scripts…",
-                    (Some(_), true) => "No scripts in this source.",
-                    (Some(_), false) => "No scripts match the search.",
+                    (Some(_), false) => "No scripts in this source.",
+                    (Some(_), true) => "No scripts match the search.",
                 })
         });
         let source_picker = (sources.len() > 1).then(|| {
@@ -285,11 +402,44 @@ impl Manager {
                 cx.notify();
             }))
         });
+        let keys = cx.listener(move |this, event: &KeyDownEvent, window, cx| {
+            let modifiers = event.keystroke.modifiers;
+            if modifiers.modified() {
+                return;
+            }
+            let via = match event.keystroke.key.as_str() {
+                "up" | "down" => Via::Arrow,
+                "enter" => Via::Enter,
+                _ => return,
+            };
+            cx.stop_propagation();
+            if event.is_held && via == Via::Enter {
+                return;
+            }
+            let Some(picker) = find(this) else {
+                return;
+            };
+            let path = match event.keystroke.key.as_str() {
+                "up" => picker.step(-1),
+                "down" => picker.step(1),
+                _ => picker.selected.clone(),
+            };
+            if let Some(path) = path {
+                choose(this, path, via, window, cx);
+            }
+            cx.notify();
+        });
         v_flex()
             .size_full()
             .min_h(px(120.0))
             .gap(theme.space(1.5))
-            .child(div().flex_none().child(picker.query.clone()))
+            .child(
+                div()
+                    .flex_none()
+                    .key_context(PICKER)
+                    .on_key_down(keys)
+                    .child(picker.query.clone()),
+            )
             .children(source_picker.map(|group| div().flex_none().child(group)))
             .child(
                 div()

@@ -1,14 +1,15 @@
-use std::{path::PathBuf, rc::Rc, sync::Arc};
+use std::{path::PathBuf, rc::Rc};
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Subscription, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FontWeight,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent, NoAction,
+    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, div, prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     ActiveTheme as _, PointerCursor as _, StyledExt as _, Theme, h_flex,
     primitives::{
-        Align, Button, DropdownMenu, Icon, Input, InputEvent, MenuItem,
+        Align, Button, DropdownMenu, Icon, Input, MenuItem,
         button::{Size, Variant},
         small_icon,
     },
@@ -17,18 +18,15 @@ use mira_ui::{
 };
 
 use super::{
-    Manager, PickServer, Topic,
+    Ask, Manager, PickServer, Topic,
     blocker::{Blocker, Fix},
     tab_of,
-    view::server_items,
+    view::{Grid, server_items},
 };
 use crate::{
     accounts::{Account, AccountId},
     fleet::{
-        commands::{
-            self, RunInputs, RunMode, ScriptInputsSnapshot, ScriptRef, ScriptTarget,
-            ServerSelection,
-        },
+        commands::{self, ScriptInputsSnapshot, ServerSelection, TabRefusal},
         servers::ServerDirectory,
         view::FleetSnapshot,
     },
@@ -38,8 +36,10 @@ use crate::{
         access::TabSummary,
         dialogs::{ActiveDialog, DialogReply},
         jobs::ScriptPhase,
-        presence::{Login, Presence},
+        presence::{Login, MemberStatus, Presence},
         queue::QueuedJobId,
+        registry::TabRegistry,
+        script::QueuedJobSummary,
         script_catalog,
     },
     windows::{
@@ -50,15 +50,36 @@ use crate::{
 };
 
 pub(super) struct Answer {
+    tab: u64,
     dialog: DialogId,
-    pub(super) text: Entity<Input>,
-    _submit: Subscription,
+    pub(super) text: Option<Entity<Input>>,
+    replied: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum By {
+    Key,
+    Pointer,
 }
 
 pub(super) struct InputsFix {
     account: AccountId,
+    tab: u64,
+    revision: u64,
     script: PathBuf,
     state: FixState,
+}
+
+const PROMPT: &str = "ManagerPrompt";
+const ANSWER_STALE: &str =
+    "That tab changed while you were filling in the inputs. Check them, then run again.";
+
+pub(super) fn bind_keys(cx: &mut App) {
+    cx.bind_keys([KeyBinding::new(
+        "enter",
+        NoAction,
+        Some(&format!("{PROMPT} > Input")),
+    )]);
 }
 
 enum FixState {
@@ -79,68 +100,78 @@ impl Manager {
             self.fix = None;
             return;
         };
+        let tab = tab_of(fleet, &id);
         let blocker = fleet
             .presence(&id)
-            .and_then(|presence| Blocker::of(presence, tab_of(fleet, &id)));
-        match &blocker {
-            Some(Blocker::Prompt(Some(dialog))) => self.ask_for(dialog, cx),
-            _ => self.answer = None,
+            .and_then(|presence| Blocker::of(presence, tab));
+        match (&blocker, tab) {
+            (Some(Blocker::Prompt(Some(dialog))), Some(tab)) => {
+                self.ask_for(tab.id.number(), dialog, cx);
+            }
+            _ => {
+                self.answer = None;
+                self.prompt_armed = true;
+            }
         }
-        match blocker {
-            Some(Blocker::MissingInput(script)) => {
-                if self
-                    .fix
-                    .as_ref()
-                    .is_none_or(|fix| fix.account != id || fix.script != script)
-                {
-                    self.load_fix(id, script, cx);
+        match (blocker, tab) {
+            (Some(Blocker::MissingInput(script)), Some(tab)) => {
+                let number = tab.id.number();
+                if self.fix.as_ref().is_none_or(|fix| {
+                    fix.account != id || fix.tab != number || fix.script != script
+                }) {
+                    self.load_fix(id, number, tab.controls.revision, script, cx);
                 }
             }
             _ => self.fix = None,
         }
     }
 
-    fn ask_for(&mut self, dialog: &ActiveDialog, cx: &mut Context<Self>) {
-        let DialogRequest::Prompt {
-            default,
-            placeholder,
-            ..
-        } = &dialog.request
-        else {
-            self.answer = None;
-            return;
-        };
+    fn ask_for(&mut self, tab: u64, dialog: &ActiveDialog, cx: &mut Context<Self>) {
         if self
             .answer
             .as_ref()
-            .is_some_and(|answer| answer.dialog == dialog.reply_id)
+            .is_some_and(|answer| answer.tab == tab && answer.dialog == dialog.reply_id)
         {
             return;
         }
-        let (default, placeholder) = (default.clone(), placeholder.clone());
-        let text = cx.new(|cx| {
-            let mut input = Input::new("Answer", cx);
-            if let Some(placeholder) = placeholder {
-                input = input.placeholder(placeholder);
+        let text = match &dialog.request {
+            DialogRequest::Prompt {
+                default,
+                placeholder,
+                ..
+            } => {
+                let (default, placeholder) = (default.clone(), placeholder.clone());
+                Some(cx.new(|cx| {
+                    let mut input = Input::new("Answer", cx);
+                    if let Some(placeholder) = placeholder {
+                        input = input.placeholder(placeholder);
+                    }
+                    input.set_text(default.unwrap_or_default(), cx);
+                    input
+                }))
             }
-            input.set_text(default.unwrap_or_default(), cx);
-            input
-        });
-        let submit = cx.subscribe(&text, |this, _, event: &InputEvent, cx| {
-            if matches!(event, InputEvent::Submitted) {
-                this.answer_prompt(true, cx);
-            }
-        });
+            _ => None,
+        };
         self.answer = Some(Answer {
+            tab,
             dialog: dialog.reply_id,
             text,
-            _submit: submit,
+            replied: false,
         });
     }
 
-    fn load_fix(&mut self, account: AccountId, script: PathBuf, cx: &mut Context<Self>) {
+    fn load_fix(
+        &mut self,
+        account: AccountId,
+        tab: u64,
+        revision: u64,
+        script: PathBuf,
+        cx: &mut Context<Self>,
+    ) {
         self.fix = Some(InputsFix {
             account,
+            tab,
+            revision,
             script: script.clone(),
             state: FixState::Reading,
         });
@@ -164,7 +195,9 @@ impl Manager {
                             meta: Meta::default(),
                             inputs: Ok(Some(definition)),
                         });
-                        let form = cx.new(|cx| InputsForm::queued(None, &current, read, None, cx));
+                        let file = inputs_form::ScriptFile::new(&script, None);
+                        let form =
+                            cx.new(|cx| InputsForm::queued(Some(file), &current, read, None, cx));
                         let edits = cx.observe(&form, |_, _, cx| cx.notify());
                         FixState::Ready {
                             form,
@@ -183,37 +216,66 @@ impl Manager {
         .detach();
     }
 
-    fn shown_tab(&self, cx: &App) -> Option<(u64, Option<Arc<ActiveDialog>>)> {
+    fn shown_tab(&self, cx: &App) -> Option<u64> {
         let id = self.page.account()?;
         let fleet = self.fleet.read(cx).snapshot();
-        let tab = tab_of(fleet, id)?;
-        Some((tab.id.number(), tab.active_dialog.clone()))
+        Some(tab_of(fleet, id)?.id.number())
     }
 
-    fn reply(&mut self, reply: DialogReply, cx: &mut Context<Self>) {
-        let Some((tab, Some(dialog))) = self.shown_tab(cx) else {
+    fn reply(
+        &mut self,
+        tab: u64,
+        dialog: DialogId,
+        reply: DialogReply,
+        by: By,
+        cx: &mut Context<Self>,
+    ) {
+        if by == By::Key && !self.prompt_armed {
+            return;
+        }
+        let Some(answer) = self
+            .answer
+            .as_mut()
+            .filter(|answer| answer.tab == tab && answer.dialog == dialog && !answer.replied)
+        else {
             return;
         };
-        let done = commands::reply_dialog(tab, dialog.reply_id, reply, cx);
+        let done = commands::reply_dialog(tab, dialog, reply, cx);
+        if done.is_ok() {
+            answer.replied = true;
+            if by == By::Key {
+                self.prompt_armed = false;
+            }
+        }
         self.command(done, cx);
     }
 
-    fn answer_prompt(&mut self, accept: bool, cx: &mut Context<Self>) {
-        let reply = match (accept, &self.answer) {
-            (false, _) => DialogReply::Cancel,
-            (true, Some(answer)) => DialogReply::Accept {
-                text: Some(answer.text.read(cx).text().to_owned()),
-            },
-            (true, None) => DialogReply::Accept { text: None },
+    fn answer_prompt(
+        &mut self,
+        tab: u64,
+        dialog: DialogId,
+        accept: bool,
+        by: By,
+        cx: &mut Context<Self>,
+    ) {
+        let reply = if accept {
+            DialogReply::Accept {
+                text: self
+                    .answer
+                    .as_ref()
+                    .and_then(|answer| answer.text.as_ref())
+                    .map(|text| text.read(cx).text().to_owned()),
+            }
+        } else {
+            DialogReply::Cancel
         };
-        self.reply(reply, cx);
+        self.reply(tab, dialog, reply, by, cx);
     }
 
     fn submit_fix(&mut self, cx: &mut Context<Self>) {
-        let Some((tab, _)) = self.shown_tab(cx) else {
-            return;
-        };
         let Some(InputsFix {
+            tab,
+            revision,
             script,
             state: FixState::Ready { form, .. },
             ..
@@ -224,17 +286,20 @@ impl Manager {
         let Some(values) = form.read(cx).edited() else {
             return;
         };
-        let script = script.clone();
+        let (tab, revision, script) = (*tab, *revision, script.clone());
         cx.spawn(async move |this, cx| {
-            let done = commands::run_script(
-                ScriptTarget::Tab(tab),
-                RunMode::Replace,
-                ScriptRef::Path(script),
-                RunInputs::Overrides(values),
-                cx,
-            )
-            .await;
-            this.update(cx, |this, cx| this.command(done, cx))
+            let done = commands::answer_inputs(tab, revision, script, values, cx).await;
+            this.update(cx, |this, cx| {
+                if done == Err(TabRefusal::Stale)
+                    && let Some(fix) = this.fix.as_mut().filter(|fix| fix.tab == tab)
+                    && let Some(view) = TabRegistry::find(tab, cx)
+                {
+                    fix.revision = view.controls.revision;
+                    this.warn(Topic::Actions, ANSWER_STALE);
+                    return cx.notify();
+                }
+                this.command(done, cx);
+            })
         })
         .detach();
     }
@@ -265,7 +330,7 @@ impl Manager {
         command: impl FnOnce(u64, &mut App) -> Result<(), commands::TabRefusal>,
         cx: &mut Context<Self>,
     ) {
-        let Some((tab, _)) = self.shown_tab(cx) else {
+        let Some(tab) = self.shown_tab(cx) else {
             return;
         };
         let done = command(tab, cx);
@@ -277,7 +342,102 @@ impl Manager {
         self.queue_command(|tab, cx| commands::move_queued(tab, id, to, cx), cx);
     }
 
-    pub(super) fn step_queued(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
+    fn ask_skip(&mut self, account: &Account, cx: &mut Context<Self>) {
+        let Some(tab) = TabRegistry::account_tab(&account.id(), cx) else {
+            return;
+        };
+        let Some(revision) = TabRegistry::find(tab, cx).map(|view| view.controls.revision) else {
+            return;
+        };
+        let fleet = self.fleet.read(cx).snapshot();
+        let script = tab_of(fleet, &account.id())
+            .and_then(|tab| tab.status.script.shown.as_ref())
+            .map(|shown| script_catalog::name(&shown.entry, cx));
+        self.ask(
+            Ask::Skip {
+                name: account.name.clone(),
+                script: script.map_or_else(|| "the current script".into(), String::from),
+                tab,
+                revision,
+            },
+            cx,
+        );
+    }
+
+    pub(super) fn skip_now(&mut self, tab: u64, revision: u64, cx: &mut Context<Self>) {
+        let done = match TabRegistry::find(tab, cx) {
+            None => Err(TabRefusal::Gone),
+            Some(view) if view.controls.revision != revision => Err(TabRefusal::Stale),
+            Some(_) => commands::skip_current(tab, cx),
+        };
+        self.command(done, cx);
+    }
+
+    fn clear_waiting(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.page.account() else {
+            return;
+        };
+        let fleet = self.fleet.read(cx).snapshot().clone();
+        let Some(tab) = tab_of(&fleet, id) else {
+            return;
+        };
+        let number = tab.id.number();
+        let mut done = Ok(());
+        for job in &tab.queue[waiting_range(&tab.queue)] {
+            if let Err(refused) = commands::remove_queued(number, job.id, cx) {
+                done = Err(refused);
+            }
+        }
+        self.command(done, cx);
+    }
+
+    fn step_queue_cursor(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
+        let Some(id) = self.page.account() else {
+            return false;
+        };
+        let fleet = self.fleet.read(cx).snapshot().clone();
+        let Some(tab) = tab_of(&fleet, id) else {
+            return false;
+        };
+        let waiting = &tab.queue[waiting_range(&tab.queue)];
+        let at = self
+            .queue_cursor
+            .and_then(|cursor| waiting.iter().position(|job| job.id == cursor));
+        let to = match at {
+            Some(at) => at
+                .saturating_add_signed(by)
+                .min(waiting.len().saturating_sub(1)),
+            None => 0,
+        };
+        let Some(job) = waiting.get(to) else {
+            return false;
+        };
+        self.queue_cursor = Some(job.id);
+        cx.notify();
+        true
+    }
+
+    fn queue_key(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.platform || modifiers.control || modifiers.shift {
+            return;
+        }
+        let by = match event.keystroke.key.as_str() {
+            "up" => -1,
+            "down" => 1,
+            _ => return,
+        };
+        let handled = if modifiers.alt {
+            self.step_queued(by, cx)
+        } else {
+            self.step_queue_cursor(by, cx)
+        };
+        if handled {
+            cx.stop_propagation();
+        }
+    }
+
+    fn step_queued(&mut self, by: isize, cx: &mut Context<Self>) -> bool {
         let Some(cursor) = self.queue_cursor else {
             return false;
         };
@@ -334,13 +494,11 @@ impl Manager {
         tab: Option<&TabSummary>,
         variant: Variant,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
+    ) -> Option<AnyElement> {
         let fix = blocker.fix();
         let id = SharedString::from(format!("fix-{}", account.username));
         if fix == Fix::Connect {
-            let Some(tab) = tab.map(|tab| tab.id.number()) else {
-                return div().into_any_element();
-            };
+            let tab = tab?.id.number();
             let this = cx.weak_entity();
             let pick: PickServer = Rc::new(move |server, _, cx| {
                 if let Some(server) = server {
@@ -348,23 +506,26 @@ impl Manager {
                         .ok();
                 }
             });
-            return self
-                .server_menu(id, fix.label(), None, pick, variant, cx)
-                .into_any_element();
+            return Some(
+                self.server_menu(id, fix.label(), None, pick, variant, cx)
+                    .into_any_element(),
+            );
         }
         let target = account.clone();
-        Button::new(id, fix.label())
-            .variant(variant)
-            .size(Size::Small)
-            .on_click(cx.listener(move |this, _, _, cx| match fix {
-                Fix::Answer | Fix::SetInputs => this.open_page(target.id(), cx),
-                Fix::LogIn | Fix::TryAgain => this.launch(vec![target.clone()], cx),
-                Fix::EditLogin => this.edit(Some(&target), cx),
-                Fix::CloseTab => this.close(vec![target.clone()], cx),
-                Fix::Restart => this.restart(&target, cx),
-                Fix::Connect => {}
-            }))
-            .into_any_element()
+        Some(
+            Button::new(id, fix.label())
+                .variant(variant)
+                .size(Size::Small)
+                .on_click(cx.listener(move |this, _, _, cx| match fix {
+                    Fix::Answer | Fix::SetInputs => this.open_page(target.id(), cx),
+                    Fix::LogIn | Fix::TryAgain => this.launch(vec![target.clone()], cx),
+                    Fix::EditLogin => this.edit(Some(&target), cx),
+                    Fix::CloseTab => this.close(vec![target.clone()], cx),
+                    Fix::Restart => this.restart(&target, cx),
+                    Fix::Connect => {}
+                }))
+                .into_any_element(),
+        )
     }
 
     pub(super) fn needs_row(
@@ -372,6 +533,7 @@ impl Manager {
         account: &Account,
         blocker: &Blocker,
         tab: Option<&TabSummary>,
+        grid: &Grid,
         theme: &Theme,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -379,19 +541,43 @@ impl Manager {
         let (ink, ..) = theme.tone(blocker.tone());
         let detail = blocker.detail(|path| script_catalog::name(path, cx));
         let id = account.id();
+        let marked = self.marked.ids.contains(&id);
+        let focused = grid.cursor.as_ref() == Some(&id);
+        let order = grid.order.clone();
         let selector = format!("needs-{}", account.username);
         h_flex()
             .id(SharedString::from(selector.clone()))
             .debug_selector(move || selector)
+            .relative()
             .role(Role::Row)
             .aria_label(format!("{}, {}", account.name, blocker.label()))
+            .aria_selected(marked)
             .min_w_0()
             .h(px(40.0))
             .gap(theme.space(3.0))
             .px(theme.space(3.0))
             .pointer_cursor(theme)
-            .hover(|row| row.bg(theme.secondary.opacity(0.5)))
-            .on_click(cx.listener(move |this, _, _, cx| this.open_page(id.clone(), cx)))
+            .map(|row| {
+                if marked {
+                    row.bg(theme
+                        .primary
+                        .opacity(if theme.dark_mode { 0.1 } else { 0.05 }))
+                } else {
+                    row.hover(|row| row.bg(theme.secondary.opacity(0.5)))
+                }
+            })
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                window.focus(&this.focus, cx);
+                let modifiers = event.modifiers();
+                if modifiers.platform || modifiers.shift {
+                    this.mark(id.clone(), modifiers, &order, cx);
+                } else {
+                    this.open_page(id.clone(), cx);
+                }
+            }))
+            .when(focused, |row| {
+                row.child(theme.halo(theme.ring.opacity(0.5), px(0.0), px(-2.0), px(2.0)))
+            })
             .child(
                 div()
                     .w(px(128.0))
@@ -421,9 +607,120 @@ impl Manager {
                 div()
                     .flex_none()
                     .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(self.fix_button(account, blocker, tab, Variant::Outline, cx)),
+                    .children(self.fix_button(account, blocker, tab, Variant::Outline, cx)),
             )
             .into_any_element()
+    }
+
+    fn show_button(&self, account: &Account, cx: &mut Context<Self>) -> AnyElement {
+        let target = account.clone();
+        Button::new("fix-show", "Show in Client")
+            .variant(Variant::Primary)
+            .size(Size::Small)
+            .on_click(cx.listener(move |this, _, _, cx| this.show_account(target.clone(), cx)))
+            .into_any_element()
+    }
+
+    fn prompt(
+        &self,
+        tab: u64,
+        dialog: &ActiveDialog,
+        theme: &Theme,
+        cx: &mut Context<Self>,
+    ) -> (Vec<AnyElement>, Vec<AnyElement>) {
+        let reply_id = dialog.reply_id;
+        let script = script_catalog::name(&dialog.script, cx);
+        let content = Content::of(&dialog.request, &script);
+        let mut body = vec![
+            div()
+                .text_color(theme.foreground)
+                .child(content.message.clone())
+                .into_any_element(),
+        ];
+        let Some(answer) = self
+            .answer
+            .as_ref()
+            .filter(|answer| answer.tab == tab && answer.dialog == reply_id)
+        else {
+            return (body, Vec::new());
+        };
+        if let Some(text) = &answer.text {
+            body.push(
+                div()
+                    .key_context(PROMPT)
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                        if event.keystroke.key != "enter" {
+                            return;
+                        }
+                        cx.stop_propagation();
+                        if !event.is_held && !event.keystroke.modifiers.modified() {
+                            this.answer_prompt(tab, reply_id, true, By::Key, cx);
+                        }
+                    }))
+                    .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
+                        if event.keystroke.key == "enter" {
+                            this.prompt_armed = true;
+                        }
+                    }))
+                    .child(text.clone())
+                    .into_any_element(),
+            );
+        }
+        let click = |accept: bool| {
+            cx.listener(move |this, event: &ClickEvent, _, cx| {
+                if event.click_count() == 1 {
+                    this.answer_prompt(tab, reply_id, accept, By::Pointer, cx);
+                }
+            })
+        };
+        let controls = match content.responses {
+            Responses::Answer { cancel, accept } => {
+                let accept = match dialog.request {
+                    DialogRequest::Alert { .. } => "Continue".into(),
+                    DialogRequest::Prompt { .. } => "Submit".into(),
+                    _ => accept,
+                };
+                cancel
+                    .map(|cancel| {
+                        Button::new(("prompt-cancel", reply_id.0), cancel)
+                            .size(Size::Small)
+                            .on_click(click(false))
+                            .into_any_element()
+                    })
+                    .into_iter()
+                    .chain([Button::new(("prompt-accept", reply_id.0), accept)
+                        .variant(Variant::Primary)
+                        .size(Size::Small)
+                        .on_click(click(true))
+                        .into_any_element()])
+                    .collect()
+            }
+            Responses::Choose(choices) => choices
+                .into_iter()
+                .enumerate()
+                .map(|(at, choice)| {
+                    div()
+                        .id(("prompt-pick", at))
+                        .child(
+                            Button::new(("prompt-pick", reply_id.0), choice)
+                                .size(Size::Small)
+                                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                    if event.click_count() == 1 {
+                                        this.reply(
+                                            tab,
+                                            reply_id,
+                                            DialogReply::Pick(at),
+                                            By::Pointer,
+                                            cx,
+                                        );
+                                    }
+                                })),
+                        )
+                        .into_any_element()
+                })
+                .collect(),
+        };
+        (body, controls)
     }
 
     fn blocker_card(
@@ -437,62 +734,27 @@ impl Manager {
         let typography = theme.typography;
         let (ink, _, _) = theme.tone(blocker.tone());
         let detail = blocker.detail(|path| script_catalog::name(path, cx));
-        let mut controls: Vec<AnyElement> = Vec::new();
-        let mut body: Vec<AnyElement> = Vec::new();
-        match blocker {
-            Blocker::Prompt(Some(dialog)) => {
-                let script = script_catalog::name(&dialog.script, cx);
-                let content = Content::of(&dialog.request, &script);
-                body.push(
+        let (body, controls): (Vec<AnyElement>, Vec<AnyElement>) = match (blocker, tab) {
+            (Blocker::Prompt(Some(dialog)), Some(tab)) => {
+                self.prompt(tab.id.number(), dialog, theme, cx)
+            }
+            (Blocker::Prompt(_), _) => (
+                vec![
                     div()
                         .text_color(theme.foreground)
-                        .child(content.message.clone())
+                        .child(detail.clone())
                         .into_any_element(),
-                );
-                if let Some(answer) = &self.answer {
-                    body.push(answer.text.clone().into_any_element());
-                }
-                match content.responses {
-                    Responses::Answer { cancel, accept } => {
-                        if let Some(cancel) = cancel {
-                            controls.push(
-                                Button::new("prompt-cancel", cancel)
-                                    .size(Size::Small)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.answer_prompt(false, cx)),
-                                    )
-                                    .into_any_element(),
-                            );
-                        }
-                        controls.push(
-                            Button::new("prompt-accept", accept)
-                                .variant(Variant::Primary)
-                                .size(Size::Small)
-                                .on_click(
-                                    cx.listener(|this, _, _, cx| this.answer_prompt(true, cx)),
-                                )
-                                .into_any_element(),
-                        );
-                    }
-                    Responses::Choose(choices) => {
-                        controls.extend(choices.into_iter().enumerate().map(|(at, choice)| {
-                            Button::new(SharedString::from(format!("prompt-pick-{at}")), choice)
-                                .size(Size::Small)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.reply(DialogReply::Pick(at), cx)
-                                }))
-                                .into_any_element()
-                        }));
-                    }
-                }
-            }
-            Blocker::MissingInput(_) => {
-                body.push(
+                ],
+                vec![self.show_button(account, cx)],
+            ),
+            (Blocker::MissingInput(_), _) => {
+                let mut body = vec![
                     div()
                         .text_color(theme.muted_foreground)
                         .child(detail.clone())
                         .into_any_element(),
-                );
+                ];
+                let mut controls = Vec::new();
                 match self.fix.as_ref().map(|fix| &fix.state) {
                     Some(FixState::Ready { form, .. }) => {
                         body.extend(inputs_form::elements(form, theme, cx));
@@ -526,29 +788,23 @@ impl Manager {
                             .into_any_element(),
                     ),
                     Some(FixState::Plain | FixState::Unreadable) => {
-                        let target = account.clone();
-                        controls.push(
-                            Button::new("fix-show", "Show in Client")
-                                .variant(Variant::Primary)
-                                .size(Size::Small)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.show_account(target.clone(), cx)
-                                }))
-                                .into_any_element(),
-                        );
+                        controls.push(self.show_button(account, cx));
                     }
                 }
+                (body, controls)
             }
-            _ => {
-                body.push(
+            _ => (
+                vec![
                     div()
                         .text_color(theme.foreground)
                         .child(detail.clone())
                         .into_any_element(),
-                );
-                controls.push(self.fix_button(account, blocker, tab, Variant::Primary, cx));
-            }
-        }
+                ],
+                self.fix_button(account, blocker, tab, Variant::Primary, cx)
+                    .into_iter()
+                    .collect(),
+            ),
+        };
         v_flex()
             .id("blocker")
             .role(Role::Alert)
@@ -580,6 +836,7 @@ impl Manager {
 
     fn queue_strip(
         &self,
+        account: &Account,
         tab: &TabSummary,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -624,16 +881,20 @@ impl Manager {
                 )
             })
             .when(can_skip, |row| {
-                row.child(control("queue-skip", "Skip current").on_click(
-                    cx.listener(|this, _, _, cx| this.queue_command(commands::skip_current, cx)),
-                ))
+                let account = account.clone();
+                row.child(
+                    control("queue-skip", "Skip current…")
+                        .on_click(cx.listener(move |this, _, _, cx| this.ask_skip(&account, cx))),
+                )
             })
             .when(!waiting.is_empty(), |row| {
-                row.child(control("queue-clear", "Clear").on_click(
-                    cx.listener(|this, _, _, cx| this.queue_command(commands::clear_queue, cx)),
-                ))
+                row.child(
+                    control("queue-clear", "Clear")
+                        .tooltip("Remove every script waiting in Up next")
+                        .on_click(cx.listener(|this, _, _, cx| this.clear_waiting(cx))),
+                )
             });
-        let row = |job: &crate::tabs::script::QueuedJobSummary, state: SharedString| {
+        let row = |job: &QueuedJobSummary, state: SharedString| {
             h_flex()
                 .min_w_0()
                 .h(px(28.0))
@@ -676,8 +937,9 @@ impl Manager {
                     .id(SharedString::from(format!("queued-{at}")))
                     .rounded(theme.radius.control)
                     .when(selected, |row| row.bg(theme.secondary))
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.queue_cursor = Some(id);
+                        window.focus(&this.queue_focus, cx);
                         cx.notify();
                     }))
                     .child(
@@ -712,6 +974,8 @@ impl Manager {
                 .id("up-next")
                 .role(Role::List)
                 .aria_label("Up next")
+                .track_focus(&self.queue_focus)
+                .on_key_down(cx.listener(Self::queue_key))
                 .flex_none()
                 .gap(theme.space(0.5))
                 .child(header)
@@ -737,17 +1001,15 @@ impl Manager {
         let status = fleet
             .accounts
             .get(&id)
-            .map_or(crate::tabs::presence::MemberStatus::NotOpen, |member| {
-                member.status
-            });
+            .map_or(MemberStatus::NotOpen, |member| member.status);
         let tab = tab_of(fleet, &id);
         let blocker = Blocker::of(&presence, tab);
         let shown = card(account, &presence, false, now);
         let open = presence.opened();
         let summary = presence.live();
         let state_ink = match status {
-            crate::tabs::presence::MemberStatus::Failed => theme.destructive,
-            crate::tabs::presence::MemberStatus::NeedsYou => theme.warning,
+            MemberStatus::Failed => theme.destructive,
+            MemberStatus::NeedsYou => theme.warning,
             _ => theme.muted_foreground,
         };
         let back = match self.page.scope() {
@@ -763,14 +1025,15 @@ impl Manager {
             .tooltip("Back (Esc)")
             .on_click(cx.listener(|this, _, _, cx| this.back(cx)));
         let shown_target = account.clone();
+        let showable = tab.is_some() && summary.is_some();
         let header_end = h_flex()
             .gap(theme.space(1.0))
             .child(
                 Button::new("show-in-client", "Show in Client")
                     .variant(Variant::Ghost)
                     .size(Size::Small)
-                    .disabled(!open)
-                    .tooltip(if open {
+                    .disabled(!showable)
+                    .tooltip(if showable {
                         "Bring this account's tab forward"
                     } else {
                         "Log in to show this account in Client"
@@ -828,6 +1091,7 @@ impl Manager {
                         row.child(
                             div()
                                 .flex_none()
+                                .font_features(tabular())
                                 .text_color(state_ink)
                                 .child(shown.state.clone()),
                         )
@@ -863,17 +1127,26 @@ impl Manager {
                 .size(Size::Small)
         };
         let this = cx.weak_entity();
-        let preference = account.server.clone();
+        let live = tab.filter(|_| {
+            summary
+                .is_some_and(|summary| matches!(summary.login, Login::Online | Login::ChooseServer))
+        });
+        let current_server = match live {
+            Some(_) => summary
+                .and_then(|summary| summary.place.as_ref())
+                .and_then(|place| place.server.as_ref())
+                .map(ToString::to_string),
+            None => account.server.clone(),
+        };
         let server_pick: PickServer = {
             let account = id.clone();
-            let tab = tab
-                .filter(|_| summary.is_some_and(|summary| summary.login == Login::ChooseServer))
-                .map(|tab| tab.id.number());
+            let tab = live.map(|tab| tab.id.number());
             Rc::new(move |server, _, cx| {
                 let account = account.clone();
                 this.update(cx, |manager, cx| match (tab, server) {
                     (Some(tab), Some(server)) => manager.connect(tab, server, cx),
-                    (_, server) => manager.prefer_server(account, server, cx),
+                    (Some(_), None) => {}
+                    (None, server) => manager.prefer_server(account, server, cx),
                 })
                 .ok();
             })
@@ -892,7 +1165,7 @@ impl Manager {
                     .variant(Variant::Ghost)
                     .size(Size::Small),
                 )
-                .items(move |_, _| {
+                .items(move |_, cx| {
                     let edit = {
                         let (this, target) = (this.clone(), target.clone());
                         MenuItem::action("Edit account…", move |_, cx| {
@@ -900,12 +1173,13 @@ impl Manager {
                                 .ok();
                         })
                     };
-                    let remove = {
+                    let blocked = super::busy(&target.id(), "removing it", cx);
+                    let mut remove = {
                         let (this, target) = (this.clone(), target.clone());
                         MenuItem::action("Remove account…", move |_, cx| {
                             this.update(cx, |manager, cx| {
                                 manager.ask(
-                                    super::Ask::Remove {
+                                    Ask::Remove {
                                         account: target.clone(),
                                     },
                                     cx,
@@ -913,7 +1187,11 @@ impl Manager {
                             })
                             .ok();
                         })
+                        .danger()
                     };
+                    if let Some(blocked) = blocked {
+                        remove = remove.disabled(true).description(blocked);
+                    }
                     vec![edit, MenuItem::separator(), remove]
                 })
         };
@@ -929,7 +1207,7 @@ impl Manager {
                 .gap(theme.space(1.0))
                 .when(!open && fix_in_bar != Some(Fix::TryAgain), |bar| {
                     bar.child(
-                        action("account-launch", "Log in")
+                        action("account-launch", "Launch")
                             .variant(Variant::Outline)
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 this.launch(vec![launch_target.clone()], cx)
@@ -953,15 +1231,17 @@ impl Manager {
                         cx.listener(move |this, _, _, cx| this.restart(&restart_target, cx)),
                     ))
                 })
-                .child(self.server_menu(
-                    "account-server",
-                    "Server",
-                    preference.as_deref(),
-                    server_pick,
-                    Variant::Ghost,
-                    cx,
-                ))
-                .when(open, |bar| {
+                .when(fix_in_bar != Some(Fix::Connect), |bar| {
+                    bar.child(self.server_menu(
+                        "account-server",
+                        "Server",
+                        current_server.as_deref(),
+                        server_pick,
+                        Variant::Ghost,
+                        cx,
+                    ))
+                })
+                .when(open && fix_in_bar != Some(Fix::CloseTab), |bar| {
                     bar.child(action("account-close", "Close").on_click(cx.listener(
                         move |this, _, _, cx| this.close(vec![close_target.clone()], cx),
                     )))
@@ -971,7 +1251,7 @@ impl Manager {
         let card = blocker
             .as_ref()
             .map(|blocker| self.blocker_card(account, blocker, tab, theme, cx));
-        let queue = tab.and_then(|tab| self.queue_strip(tab, theme, cx));
+        let queue = tab.and_then(|tab| self.queue_strip(account, tab, theme, cx));
         div()
             .id("account-page")
             .flex_1()
@@ -1008,7 +1288,7 @@ impl Manager {
     }
 }
 
-fn waiting_range(queue: &[crate::tabs::script::QueuedJobSummary]) -> std::ops::Range<usize> {
+fn waiting_range(queue: &[QueuedJobSummary]) -> std::ops::Range<usize> {
     let start = queue
         .iter()
         .rposition(|job| job.phase != ScriptPhase::Queued)
@@ -1020,8 +1300,8 @@ fn waiting_range(queue: &[crate::tabs::script::QueuedJobSummary]) -> std::ops::R
 mod tests {
     use super::*;
 
-    fn job(phase: ScriptPhase) -> crate::tabs::script::QueuedJobSummary {
-        crate::tabs::script::QueuedJobSummary {
+    fn job(phase: ScriptPhase) -> QueuedJobSummary {
+        QueuedJobSummary {
             id: QueuedJobId::next(),
             script: "daily.ts".into(),
             script_name: "Daily".into(),

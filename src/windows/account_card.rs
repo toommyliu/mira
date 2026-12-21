@@ -37,7 +37,8 @@ impl CardAction {
         match self {
             CardAction::EditLogin => "Edit login…",
             CardAction::Restart => "Restart",
-            CardAction::LogIn | CardAction::Launch => "Log in",
+            CardAction::LogIn => "Log in",
+            CardAction::Launch => "Launch",
             CardAction::Show => "Show in Client",
             CardAction::Stop => "Stop",
         }
@@ -108,7 +109,7 @@ pub(super) struct Card {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum About {
+enum About {
     Script,
     Login,
 }
@@ -243,18 +244,15 @@ fn job(summary: &Summary, now: Instant) -> (String, CardJob) {
             CardJob::Loading(*percent),
         ),
         Login::LoggingIn { attempt: 1, .. } => {
-            ("Logging in".into(), line("Logging in".into(), Mood::Quiet))
+            ("Logging in".into(), line(String::new(), Mood::Quiet))
         }
         Login::LoggingIn { attempt, of } => (
             format!("Logging in {attempt}/{of}"),
-            line(
-                format!("Logging in, attempt {attempt} of {of}"),
-                Mood::Quiet,
-            ),
+            line(String::new(), Mood::Quiet),
         ),
         Login::Retrying { attempt, of } => (
             format!("Retrying {attempt}/{of}"),
-            line(format!("Retrying, attempt {attempt} of {of}"), Mood::Quiet),
+            line(String::new(), Mood::Quiet),
         ),
         Login::Reconnecting => (
             "Reconnecting".into(),

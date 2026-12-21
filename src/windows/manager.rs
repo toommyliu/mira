@@ -95,6 +95,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
         KeyBinding::new("cmd-a", text_field::SelectAll, Some(CONTEXT)),
         KeyBinding::new("escape", Dismiss, Some(CONTEXT)),
     ]);
+    account::bind_keys(cx);
+    picker::bind_keys(cx);
 }
 
 pub(crate) fn open(cx: &mut App) -> Task<Option<WindowHandle<Manager>>> {
@@ -114,8 +116,9 @@ pub(crate) fn open(cx: &mut App) -> Task<Option<WindowHandle<Manager>>> {
                 let mut manager = Manager::new(cx);
                 manager.dotnet =
                     super::dotnet::Notice::watch(window, cx, |manager| &mut manager.dotnet);
-                cx.observe_window_activation(window, |_, window, cx| {
+                cx.observe_window_activation(window, |manager, window, cx| {
                     if window.is_window_active() {
+                        manager.check_stale_servers(cx);
                         SetupCoordinator::refresh_finished(cx);
                         cx.spawn(async |_, cx| {
                             let _ = AccountsStore::sync(cx).await;
@@ -176,8 +179,11 @@ pub(crate) struct Manager {
     run: Option<RunDialog>,
     setup_form: Option<SetupForm>,
     answer: Option<Answer>,
+    prompt_armed: bool,
     fix: Option<InputsFix>,
     queue_cursor: Option<crate::tabs::queue::QueuedJobId>,
+    queue_focus: FocusHandle,
+    cursor: Option<AccountId>,
     log: Entity<LogPage>,
     log_tab: Option<u64>,
     notice: Option<Notice>,
@@ -213,9 +219,8 @@ fn server_note(status: ServerCheckStatus) -> SharedString {
 
 fn refusal(refused: &TabRefusal) -> &'static str {
     match refused {
-        TabRefusal::Revoked => "That change isn't allowed right now.",
         TabRefusal::Gone => "That tab closed. Open the account again, then retry.",
-        TabRefusal::NotNow => "That tab is busy. Stop its script or add this one to the queue.",
+        TabRefusal::NotNow => "That tab can't do that right now. Try again in a moment.",
         TabRefusal::Stale => "That tab changed while Mira was checking. Try again.",
         TabRefusal::Script => "That script is no longer in your library.",
         TabRefusal::Broken => "That script has an error. Open it in Scripts to see it.",
@@ -261,8 +266,38 @@ struct Confirming {
 
 #[derive(Clone)]
 enum Stop {
-    Accounts(Vec<AccountId>),
+    Accounts(Vec<Held>),
     Setup(SetupId, Vec<(AccountId, CancelTarget)>),
+}
+
+#[derive(Clone, PartialEq, Debug)]
+struct Held {
+    account: AccountId,
+    tab: Option<u64>,
+    script: Option<PathBuf>,
+}
+
+impl Held {
+    fn of(account: AccountId, presences: &HashMap<AccountId, Presence>, cx: &App) -> Self {
+        let script = presences
+            .get(&account)
+            .and_then(|presence| presence.running().or_else(|| presence.queued()))
+            .map(Path::to_path_buf);
+        Self {
+            tab: TabRegistry::account_tab(&account, cx),
+            script,
+            account,
+        }
+    }
+
+    fn unchanged(held: Vec<Held>, cx: &App) -> (Vec<AccountId>, Vec<AccountId>) {
+        let presences = TabRegistry::presences(held.iter().map(|held| held.account.clone()), cx);
+        let (same, changed): (Vec<Held>, Vec<Held>) = held
+            .into_iter()
+            .partition(|held| Held::of(held.account.clone(), &presences, cx) == *held);
+        let ids = |held: Vec<Held>| held.into_iter().map(|held| held.account).collect();
+        (ids(same), ids(changed))
+    }
 }
 
 #[derive(Clone)]
@@ -289,7 +324,14 @@ enum Ask {
     },
     Close {
         targets: Vec<Account>,
+        held: Vec<Held>,
         running: usize,
+    },
+    Skip {
+        name: String,
+        script: String,
+        tab: u64,
+        revision: u64,
     },
     Remove {
         account: Account,
@@ -455,6 +497,11 @@ impl Manager {
             {
                 this.set_page(Page::Overview(Scope::All), cx);
             }
+            if let Some(id) = this.page.account()
+                && AccountsStore::read(cx).account(id).is_none()
+            {
+                this.set_page(Page::Overview(this.page.scope()), cx);
+            }
             cx.notify();
         })
         .detach();
@@ -488,8 +535,11 @@ impl Manager {
             run: None,
             setup_form: None,
             answer: None,
+            prompt_armed: true,
             fix: None,
             queue_cursor: None,
+            queue_focus: cx.focus_handle().tab_stop(true),
+            cursor: None,
             log: cx.new(|cx| LogPage::new(cx).embedded()),
             log_tab: None,
             notice: AccountsStore::read(cx).save_error().map(|text| Notice {
@@ -542,11 +592,9 @@ impl Manager {
     }
 
     fn marked_accounts(&self, cx: &App) -> Vec<Account> {
-        AccountsStore::read(cx)
-            .accounts()
-            .iter()
+        self.scope_accounts(cx)
+            .into_iter()
             .filter(|account| self.marked.ids.contains(&account.id()))
-            .cloned()
             .collect()
     }
 
@@ -568,9 +616,15 @@ impl Manager {
     }
 
     fn open_page(&mut self, id: AccountId, cx: &mut Context<Self>) {
-        let back = self.page.scope();
+        let back = match self.setup(cx) {
+            Some(setup) if setup.members.iter().any(|member| member.id() == id) => {
+                Scope::Setup(setup.id())
+            }
+            _ => Scope::All,
+        };
         self.marked = Marked::default();
         self.set_page(Page::Account { id, back }, cx);
+        self.check_stale_servers(cx);
     }
 
     fn back(&mut self, cx: &mut Context<Self>) {
@@ -962,7 +1016,15 @@ impl Manager {
                 };
                 Stop::Setup(setup.id(), run.targets(targets))
             }
-            None => Stop::Accounts(targets),
+            None => {
+                let presences = self.presences(cx);
+                Stop::Accounts(
+                    targets
+                        .into_iter()
+                        .map(|id| Held::of(id, &presences, cx))
+                        .collect(),
+                )
+            }
         };
         self.ask(
             Ask::Stop {
@@ -976,12 +1038,39 @@ impl Manager {
     }
 
     fn stop_now(&mut self, targets: Stop, cx: &mut Context<Self>) {
+        self.settle(Topic::Actions);
         match targets {
-            Stop::Accounts(accounts) => commands::stop_accounts(&accounts, cx),
+            Stop::Accounts(held) => {
+                let (same, changed) = Held::unchanged(held, cx);
+                commands::stop_accounts(&same, cx);
+                self.left_alone(&changed, cx);
+            }
             Stop::Setup(setup, requests) => commands::stop_setup_requests(setup, requests, cx),
         }
-        self.settle(Topic::Actions);
         cx.notify();
+    }
+
+    fn left_alone(&mut self, changed: &[AccountId], cx: &App) {
+        let names: Vec<String> = AccountsStore::read(cx)
+            .named(changed)
+            .into_iter()
+            .map(|account| account.name)
+            .collect();
+        let (pronoun, scripts) = if names.len() == 1 {
+            ("it", "its tab or script")
+        } else {
+            ("them", "their tabs or scripts")
+        };
+        if !names.is_empty() {
+            self.warn(
+                Topic::Actions,
+                format!(
+                    "Left {} alone because {scripts} changed after you asked. Check {pronoun}, \
+                     then try again.",
+                    join_names(&names)
+                ),
+            );
+        }
     }
 
     fn close(&mut self, targets: Vec<Account>, cx: &mut Context<Self>) {
@@ -993,7 +1082,18 @@ impl Manager {
         if running == 0 || !crate::settings::confirm_close(cx) {
             self.close_now(targets, cx);
         } else {
-            self.ask(Ask::Close { targets, running }, cx);
+            let held = targets
+                .iter()
+                .map(|account| Held::of(account.id(), &presences, cx))
+                .collect();
+            self.ask(
+                Ask::Close {
+                    targets,
+                    held,
+                    running,
+                },
+                cx,
+            );
         }
     }
 
@@ -1062,26 +1162,29 @@ impl Manager {
         scripts
     }
 
-    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if self.dialog_open() {
+            if self.setup_key(event, cx) {
+                cx.stop_propagation();
+            }
+            return;
+        }
+        if self.overview_key(event, window, cx) {
+            cx.stop_propagation();
+        }
+    }
+
+    fn setup_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
         let modifiers = event.keystroke.modifiers;
         if !modifiers.alt || modifiers.platform || modifiers.control || modifiers.shift {
-            return;
+            return false;
         }
         let by = match event.keystroke.key.as_str() {
             "up" => -1,
             "down" => 1,
-            _ => return,
+            _ => return false,
         };
-        let moved = if self.setup_form.as_ref().is_some_and(|form| form.open) {
-            self.step_member(by, cx)
-        } else if !self.dialog_open() {
-            self.step_queued(by, cx)
-        } else {
-            false
-        };
-        if moved {
-            cx.stop_propagation();
-        }
+        self.setup_form.as_ref().is_some_and(|form| form.open) && self.step_member(by, cx)
     }
 
     fn dialog_open(&self) -> bool {
@@ -1132,7 +1235,16 @@ impl Manager {
                 ..
             } => self.run_now(targets, script, Some(values), replacing, cx),
             Ask::Stop { targets, .. } => self.stop_now(targets, cx),
-            Ask::Close { targets, .. } => self.close_now(targets, cx),
+            Ask::Close { targets, held, .. } => {
+                let (same, changed) = Held::unchanged(held, cx);
+                let targets = targets
+                    .into_iter()
+                    .filter(|account| same.contains(&account.id()))
+                    .collect();
+                self.close_now(targets, cx);
+                self.left_alone(&changed, cx);
+            }
+            Ask::Skip { tab, revision, .. } => self.skip_now(tab, revision, cx),
             Ask::Delete {
                 setup, revision, ..
             } => self.delete_setup(setup, revision, cx),
@@ -1150,6 +1262,7 @@ impl Manager {
             .read(cx)
             .snapshot()
             .setup(id)
+            .filter(|view| !view.members.is_empty())
             .and_then(|view| view.primary)
         {
             self.start_setup(id, start, Conflicts::Ask, None, cx);
@@ -1456,15 +1569,18 @@ impl Manager {
     }
 
     fn ask_delete(&mut self, id: SetupId, cx: &mut Context<Self>) {
-        if let Some(name) = AccountsStore::read(cx)
-            .setup(id)
-            .map(|setup| setup.name.clone())
-        {
+        self.ask_delete_at(id, None, cx);
+    }
+
+    fn ask_delete_at(&mut self, id: SetupId, revision: Option<u64>, cx: &mut Context<Self>) {
+        let library = AccountsStore::read(cx);
+        if let Some(name) = library.setup(id).map(|setup| setup.name.clone()) {
+            let revision = revision.unwrap_or_else(|| library.generation());
             self.ask(
                 Ask::Delete {
                     setup: id,
                     name,
-                    revision: AccountsStore::read(cx).generation(),
+                    revision,
                 },
                 cx,
             );
@@ -1479,20 +1595,38 @@ impl Manager {
                 cx.notify();
             });
         };
+        let editing = self
+            .setup_form
+            .as_mut()
+            .filter(|form| form.open && form.setup == Some(id));
         match commands::delete_setup(id, Some(revision), saved, cx) {
             Ok(()) => {
-                if let Some(form) = &mut self.setup_form
-                    && form.setup == Some(id)
-                {
-                    form.open = false;
+                if editing.is_some() {
+                    self.close_setup_form(cx);
                 }
                 if self.page.scope() == Scope::Setup(id) {
                     self.set_page(Page::Overview(Scope::All), cx);
                 }
             }
+            Err(commands::SetupUpdateError::Stale) if let Some(form) = editing => {
+                form.revision = AccountsStore::read(cx).generation();
+                form.error = Some(setup_form::SETUPS_CHANGED.into());
+            }
             Err(error) => self.warn(Topic::Edits, format!("couldn't save the setups: {error}")),
         }
         cx.notify();
+    }
+
+    fn release_closed(&mut self, cx: &mut Context<Self>, release: fn(&mut Manager)) {
+        cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(mira_ui::motion::LEAVE).await;
+            this.update(cx, |this, cx| {
+                release(this);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn keep_clock(&mut self, ticking: bool, cx: &mut Context<Self>) {

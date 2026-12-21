@@ -1,3 +1,4 @@
+use super::super::run::{Inputs, Submit};
 use super::*;
 use crate::tabs::script_catalog::ScriptCatalog;
 
@@ -428,4 +429,121 @@ async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_remo
     cx.run_until_parked();
     assert!(!root.join("renamed").exists());
     fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_run_dialog_runs_only_once_every_required_input_is_valid(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("run-inputs", None, cx);
+    let needs = dir.join("needs.ts");
+    std::fs::write(&needs, NEEDS_KILLS).unwrap();
+    cx.update(|_, cx| ScriptCatalog::supply(Vec::new(), Vec::new(), cx));
+    manager.update(cx, |manager, cx| {
+        manager.open_run(vec![id("main")], cx);
+        manager.pick_run_script(needs.clone(), cx);
+    });
+    cx.run_until_parked();
+    let field = manager.read_with(cx, |manager, cx| {
+        let Some(Inputs::Ready {
+            form: Some(form), ..
+        }) = manager.run.as_ref().map(|run| &run.inputs)
+        else {
+            panic!("the dialog should show the script's inputs");
+        };
+        form.read(cx).text(0).unwrap()
+    });
+    let blocked = |cx: &mut gpui::VisualTestContext| bounds("run-blocked".into(), cx).is_some();
+    let submit = |cx: &mut gpui::VisualTestContext| {
+        manager.update(cx, |manager, cx| manager.submit_run(Submit::Run, cx));
+        cx.run_until_parked();
+        manager.read_with(cx, |manager, _| {
+            manager.run.as_ref().is_none_or(|run| !run.open)
+        })
+    };
+    assert!(blocked(cx));
+    assert!(!submit(cx));
+    cx.update(|_, cx| set_text(&field, "lots", cx));
+    cx.run_until_parked();
+    assert!(blocked(cx));
+    assert!(!submit(cx));
+    assert!(manager.read_with(cx, |manager, _| manager.confirm.is_none()));
+    cx.update(|_, cx| set_text(&field, "5", cx));
+    cx.run_until_parked();
+    assert!(!blocked(cx));
+    assert!(submit(cx));
+    manager.read_with(cx, |manager, _| {
+        let Ask::Run {
+            targets,
+            script,
+            values,
+            ..
+        } = &manager.confirm.as_ref().unwrap().ask
+        else {
+            panic!("replacing main's script should ask first");
+        };
+        assert_eq!(targets, &[id("main")]);
+        assert_eq!(script, &needs);
+        assert_eq!(**values, kills(5));
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn an_account_outside_the_shown_setup_runs_and_opens_against_every_account(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("outside-setup", Some("Warlord farm"), cx);
+    cx.update(|_, cx| ScriptCatalog::supply(Vec::new(), Vec::new(), cx));
+    manager.update(cx, |manager, cx| {
+        manager.open_run(vec![id("alt8"), id("main")], cx);
+        manager.pick_run_script(dir.join("hunt.ts"), cx);
+    });
+    cx.run_until_parked();
+    manager.update(cx, |manager, cx| manager.submit_run(Submit::Run, cx));
+    cx.run_until_parked();
+    manager.update(cx, |manager, cx| {
+        let Ask::Run { targets, .. } = &manager.confirm.as_ref().unwrap().ask else {
+            panic!("replacing main's script should ask first");
+        };
+        assert_eq!(targets, &[id("alt8"), id("main")]);
+        manager.open_page(id("alt8"), cx);
+        assert_eq!(
+            manager.page,
+            Page::Account {
+                id: id("alt8"),
+                back: Scope::All
+            }
+        );
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_confirmed_stop_leaves_an_account_whose_script_changed_after_asking(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("stop-changed", None, cx);
+    manager.update(cx, |manager, cx| {
+        let targets = accounts(cx, &["main"]);
+        manager.stop(targets, cx);
+    });
+    cx.update(|_, cx| {
+        let mut running = ScriptState::queued(&dir.join("hunt.ts"), cx);
+        running.shown.phase = ScriptPhase::Running;
+        set_presence(
+            id("main"),
+            online("main", "yulgar", "Enter", Some(running)),
+            cx,
+        );
+    });
+    cx.run_until_parked();
+    manager.update(cx, |manager, cx| manager.confirm(true, cx));
+    cx.run_until_parked();
+    assert_eq!(
+        notice(&manager, cx).as_deref(),
+        Some(
+            "Left main alone because its tab or script changed after you asked. Check it, then \
+             try again."
+        )
+    );
+    std::fs::remove_dir_all(dir).unwrap();
 }
