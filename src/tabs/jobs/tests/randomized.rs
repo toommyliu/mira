@@ -832,7 +832,7 @@ impl World {
             self.list_halted = Some("a script logged out or closed its tab");
         }
         if let Some(StopReason::Replaced { by, start }) = &why {
-            self.replacing = Some((by.clone(), *start));
+            self.replacing = Some((by.clone(), *start != OnLoad::Idle));
         }
         self.ran = (!left).then_some(script);
         self.end_with(outcome.clone(), JobEvent::RunEnded(outcome.clone()));
@@ -850,12 +850,18 @@ impl World {
         }
         let after = &self.jobs.current;
         let fault = match &why {
-            Some(StopReason::Replaced { by, start: true }) => !matches!(
+            Some(StopReason::Replaced {
+                by,
+                start: OnLoad::Check,
+            }) => !matches!(
                 after,
                 Some(JobState::Starting { job, step: StartStep::Checking { .. }, .. })
                     if job.script == *by && !job.listed()
             ),
-            Some(StopReason::Replaced { by, start: false }) => match after {
+            Some(StopReason::Replaced {
+                by,
+                start: OnLoad::Idle,
+            }) => match after {
                 Some(JobState::Loaded { script }) => script != by,
                 Some(current) => !current
                     .job()

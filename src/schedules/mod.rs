@@ -28,6 +28,8 @@ struct ScheduleStore {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ScheduleError {
+    #[error("Save the setup before scheduling it.")]
+    Unsaved,
     #[error("couldn't save the setups' ids: {0}")]
     Ids(String),
     #[error("Couldn't back up unreadable schedules: {0}")]

@@ -137,6 +137,10 @@ impl Launches {
         self.waiting.len() != before
     }
 
+    pub(crate) fn accounts(&self) -> impl Iterator<Item = &AccountId> {
+        self.waiting.iter().map(|launch| &launch.account)
+    }
+
     pub(crate) fn waiting_scripts(&self) -> HashMap<&AccountId, Option<&Path>> {
         self.waiting
             .iter()

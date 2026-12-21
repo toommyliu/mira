@@ -646,3 +646,17 @@ fn a_script_run_by_hand_is_not_a_row_in_the_list() {
     assert!(tab.rows().is_empty());
     assert!(tab.jobs.status.can_run);
 }
+
+#[test]
+fn replacement_keeps_its_inputs_while_the_previous_run_stops() {
+    let mut tab = Scene::online("main");
+    tab.run("first.ts");
+    tab.send(JobEvent::Replace(Launch {
+        entry: "next.ts".into(),
+        inputs: Supplied::Values(kills(17)),
+    }));
+    assert_eq!(tab.launches.len(), 1);
+    tab.end(Outcome::Stopped);
+    assert_eq!(tab.launches[1].entry, Path::new("next.ts"));
+    assert_eq!(tab.launches[1].inputs, Supplied::Values(kills(17)));
+}

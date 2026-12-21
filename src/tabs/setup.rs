@@ -31,6 +31,7 @@ use crate::{
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum DispatchOutcome {
     Reached,
+    Withdrawn,
     Unreached,
 }
 

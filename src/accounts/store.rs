@@ -39,6 +39,16 @@ type Write = Shared<Task<Result<Option<Revision>, Arc<WriteError>>>>;
 type OnSave = Box<dyn FnOnce(&mut App)>;
 type OnFailure = Box<dyn FnOnce(SharedString, &mut App)>;
 
+pub(crate) struct AccountWrite(Write);
+
+impl AccountWrite {
+    pub(crate) async fn wait(self, cx: &mut AsyncApp) -> io::Result<()> {
+        let result = self.0.await;
+        cx.update(AccountsStore::finish);
+        result.map(|_| ()).map_err(io::Error::other)
+    }
+}
+
 struct Pending {
     before: Arc<Accounts>,
     write: Write,
@@ -184,9 +194,7 @@ impl AccountsStore {
 
     pub(crate) async fn flush(cx: &mut AsyncApp) -> io::Result<()> {
         while let Some(write) = cx.update(|cx| Self::read(cx).last_write()) {
-            let result = write.await;
-            cx.update(Self::finish);
-            result.map_err(io::Error::other)?;
+            AccountWrite(write).wait(cx).await?;
         }
         Ok(())
     }
@@ -401,6 +409,25 @@ impl AccountsStore {
                 .create(script, members)
                 .map_err(io::Error::other)
         })
+    }
+
+    pub(crate) fn save_setup(
+        id: Option<SetupId>,
+        name: &str,
+        edit: impl FnOnce(&mut Setup),
+        cx: &mut App,
+    ) -> Result<(SetupId, AccountWrite), SetupError> {
+        let id = Self::edit("setups", cx, |accounts| -> Result<_, SetupError> {
+            let setups = &mut accounts.setups;
+            let id = match id {
+                Some(id) => id,
+                None => setups.create(None, Vec::new()).map_err(io::Error::other)?,
+            };
+            setups.rename(id, name)?;
+            setups.edit(id, edit);
+            Ok(id)
+        })?;
+        Ok((id, AccountWrite(Self::latest(cx).write.clone())))
     }
 
     pub(crate) fn rename_setup(id: SetupId, name: &str, cx: &mut App) -> Result<(), SetupError> {
