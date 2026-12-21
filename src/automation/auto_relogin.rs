@@ -1780,4 +1780,78 @@ pub(super) mod tests {
             })
             .await;
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn queued_disconnect_and_script_logout_does_not_restart_relogin() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 0,
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running.world.lose_connection();
+                let (reply, result) = tokio::sync::oneshot::channel();
+                running
+                    .logins
+                    .request(auth::Request::Script(auth::ScriptRequest::Logout(reply)));
+                assert_eq!(result.await.unwrap(), Ok(()));
+                after(5).await;
+                assert!(running.world.game.borrow().logins.is_empty());
+                assert!(!running.world.game.borrow().connected);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn unstarted_script_switch_preserves_queued_manual_connection() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings::default());
+                running.world.game.borrow_mut().server = Some("Twilly".into());
+                running.world.connect();
+                let (_stop, stopped) = watch::channel(false);
+                assert_eq!(
+                    running.logins.switch("Yorumi", &stopped).await,
+                    Err(auth::SwitchError::NoLogin)
+                );
+                after(1).await;
+                assert!(running.world.game.borrow().connected);
+                assert_eq!(running.world.game.borrow().logouts, 0);
+                assert!(matches!(
+                    running.statuses.borrow().last(),
+                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Twilly"
+                ));
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn editing_settings_during_redirected_unpinned_reconnect_does_not_adopt_wrong_server() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 0,
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().loading = true;
+                running.world.game.borrow_mut().redirect = Some("Yorumi".into());
+                running.world.lose_connection();
+                after(2).await;
+                running
+                    .settings
+                    .send_modify(|settings| settings.retries += 1);
+                running.world.game.borrow_mut().loading = false;
+                after(2).await;
+                assert_eq!(running.logins.last().unwrap().server, "Twilly");
+                assert!(matches!(
+                    running.statuses.borrow().last(),
+                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Twilly"
+                ));
+            })
+            .await;
+    }
 }

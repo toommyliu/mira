@@ -223,10 +223,23 @@ pub(crate) fn matches_server(desired: Option<&str>, actual: Option<&str>) -> boo
 }
 
 pub(crate) async fn connect(loader: &impl Loader, server: &str) -> Result<(), ConnectError> {
+    connect_tracked(loader, server, None).await
+}
+
+async fn connect_tracked(
+    loader: &impl Loader,
+    server: &str,
+    selected: Option<&Cell<bool>>,
+) -> Result<(), ConnectError> {
     let deadline = Instant::now() + SELECTION_RETRY;
     loop {
         match Selection::parse(bridge::auth::connect_to(loader, server.trim())?) {
-            Selection::Selected => break,
+            Selection::Selected => {
+                if let Some(selected) = selected {
+                    selected.set(true);
+                }
+                break;
+            }
             Selection::NotReady if Instant::now() < deadline => sleep(POLL).await,
             Selection::NotReady => return Err(ConnectError::SelectionNotReady),
             Selection::Refused(refusal, message) => {
@@ -314,6 +327,11 @@ pub(crate) enum ScriptRequest {
     },
 }
 
+pub(crate) struct ScriptOutcome {
+    pub(crate) selected_server: bool,
+    pub(crate) logged_out: bool,
+}
+
 impl ScriptRequest {
     pub(crate) fn server(&self) -> Option<&str> {
         match self {
@@ -322,25 +340,54 @@ impl ScriptRequest {
         }
     }
 
-    pub(crate) async fn run(self, loader: &impl Loader, logins: &Logins) {
-        async fn respond<T>(mut reply: oneshot::Sender<T>, work: impl Future<Output = T>) {
+    pub(crate) async fn run(self, loader: &impl Loader, logins: &Logins) -> ScriptOutcome {
+        async fn respond<T>(
+            mut reply: oneshot::Sender<T>,
+            work: impl Future<Output = T>,
+        ) -> Option<T> {
             tokio::select! {
                 biased;
-                _ = reply.closed() => {}
-                result = work => { let _ = reply.send(result); }
+                _ = reply.closed() => None,
+                result = work => {
+                    let _ = reply.send(result);
+                    None
+                }
             }
         }
+        let selected = Cell::new(false);
+        let mut logged_out = false;
         match self {
-            Self::Login(reply) => respond(reply, logins.restore(loader)).await,
-            Self::Logout(reply) => respond(reply, async { logins.log_out_now(loader) }).await,
-            Self::Connect { server, reply } => respond(reply, connect(loader, &server)).await,
+            Self::Login(reply) => {
+                respond(reply, logins.restore(loader)).await;
+            }
+            Self::Logout(mut reply) => {
+                tokio::select! {
+                    biased;
+                    _ = reply.closed() => {}
+                    result = async { logins.log_out_now(loader) } => {
+                        logged_out = result.is_ok();
+                        let _ = reply.send(result);
+                    }
+                }
+            }
+            Self::Connect { server, reply } => {
+                respond(reply, connect_tracked(loader, &server, Some(&selected))).await;
+            }
             Self::SwitchServer {
                 server,
                 mut stop,
                 reply,
             } => {
-                respond(reply, logins.switch_server(loader, &server, &mut stop)).await;
+                respond(
+                    reply,
+                    logins.switch_server(loader, &server, &mut stop, &selected),
+                )
+                .await;
             }
+        }
+        ScriptOutcome {
+            selected_server: selected.get(),
+            logged_out,
         }
     }
 }
@@ -489,6 +536,7 @@ impl Logins {
         loader: &impl Loader,
         server: &str,
         stop: &mut watch::Receiver<bool>,
+        selected: &Cell<bool>,
     ) -> Result<bool, SwitchError> {
         if *stop.borrow() {
             return Ok(false);
@@ -507,6 +555,7 @@ impl Logins {
             if connected {
                 self.log_out_now(loader)?;
             }
+            selected.set(true);
             if login(loader, &last.credentials).await? == LoginOutcome::InGame {
                 if matches_server(Some(server), current_server(loader)?.as_deref()) {
                     return Ok(true);
@@ -515,7 +564,7 @@ impl Logins {
                 return Err(ConnectError::WrongServer.into());
             }
         }
-        connect(loader, server).await?;
+        connect_tracked(loader, server, Some(selected)).await?;
         Ok(true)
     }
 }

@@ -65,7 +65,7 @@ enum Attempt {
 
 enum AttemptOutcome {
     Login(LoginOutcome),
-    Script,
+    Script(auth::ScriptOutcome),
 }
 
 enum Link {
@@ -213,7 +213,9 @@ impl ConnectionController {
                                         return;
                                     }
                                     dialog = None;
-                                    action = self.reconfigure(&loader, &mut link);
+                                    let active_target =
+                                        attempting.get().then_some(desired_server.as_deref()).flatten();
+                                    action = self.reconfigure(&loader, &mut link, active_target);
                                     continue 'outer;
                                 }
                                 event = self.connections.next() => {
@@ -299,30 +301,28 @@ impl ConnectionController {
                                 action = Action::Observe;
                             }
                         }
-                        Ok(AttemptOutcome::Script) => {
+                        Ok(AttemptOutcome::Script(outcome)) => {
                             if matches!(link, Link::Down) {
                                 dialog = None;
                                 if bridge::auth::is_logged_in(&loader).unwrap_or(false) {
-                                    if auth::matches_server(
-                                        desired_server.as_deref(),
-                                        auth::current_server(&loader).ok().flatten().as_deref(),
-                                    ) {
-                                        self.connection(
-                                            &loader,
-                                            &mut link,
-                                            None,
+                                    if outcome.selected_server
+                                        && !auth::matches_server(
                                             desired_server.as_deref(),
-                                            true,
-                                        );
-                                    } else if let Err(error) = bridge::auth::logout(&loader) {
-                                        tracing::warn!(
-                                            %error,
-                                            "couldn't log out of a redirected server"
-                                        );
+                                            auth::current_server(&loader).ok().flatten().as_deref(),
+                                        )
+                                    {
+                                        if let Err(error) = self.logins.log_out_now(&loader) {
+                                            tracing::warn!(
+                                                %error,
+                                                "couldn't log out of a redirected server"
+                                            );
+                                        }
+                                    } else {
+                                        self.connection(&loader, &mut link, None, None, true);
                                     }
                                 }
                             }
-                            action = if lost && matches!(link, Link::Down) {
+                            action = if lost && !outcome.logged_out && matches!(link, Link::Down) {
                                 self.reconnect()
                             } else {
                                 Action::Observe
@@ -359,8 +359,11 @@ impl ConnectionController {
                                 let next = settings.borrow_and_update().clone();
                                 if !watching || !next.enabled {
                                     dialog = None;
-                                    action = self.reconfigure(&loader, &mut link);
+                                    action = self.reconfigure(&loader, &mut link, None);
                                     continue 'outer;
+                                }
+                                if matches!(link, Link::Online) {
+                                    self.idle(true);
                                 }
                                 current = next;
                             }
@@ -409,16 +412,22 @@ impl ConnectionController {
         }
     }
 
-    fn reconfigure(&self, loader: &impl Loader, link: &mut Link) -> Action {
+    fn reconfigure(
+        &self,
+        loader: &impl Loader,
+        link: &mut Link,
+        active_target: Option<&str>,
+    ) -> Action {
         let settings = self.settings.borrow();
         let enabled = settings.enabled;
         let pinned = settings.server.clone();
         drop(settings);
         let connected = bridge::auth::is_logged_in(loader).unwrap_or(false);
+        let expected = pinned.as_deref().or(active_target);
         let mismatched = connected
             && matches!(link, Link::Down)
             && !auth::matches_server(
-                pinned.as_deref(),
+                expected,
                 auth::current_server(loader).ok().flatten().as_deref(),
             );
         if enabled && (!connected || mismatched) {
@@ -445,8 +454,9 @@ impl ConnectionController {
             Attempt::SignIn(credentials, _)
             | Attempt::Reconnect(auth::LastLogin { credentials, .. }) => credentials,
             Attempt::Script(request) => {
-                request.run(loader, &self.logins).await;
-                return Ok(AttemptOutcome::Script);
+                return Ok(AttemptOutcome::Script(
+                    request.run(loader, &self.logins).await,
+                ));
             }
         };
         auto_relogin::recover(
