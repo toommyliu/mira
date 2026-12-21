@@ -20,6 +20,10 @@ declare function setInterval<Args extends unknown[]>(
 ): number;
 declare function clearTimeout(id: number | undefined): void;
 declare function clearInterval(id: number | undefined): void;
+declare function queueMicrotask(callback: () => void): void;
+
+declare function atob(data: string): string;
+declare function btoa(data: string): string;
 
 interface Performance {
   now(): number;

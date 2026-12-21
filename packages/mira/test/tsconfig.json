@@ -1,4 +1,9 @@
 {
   "extends": "../tsconfig.json",
-  "include": ["*.ts"]
+  "compilerOptions": {
+    "paths": {
+      "mira": ["../src/mira.ts"]
+    }
+  },
+  "include": ["*.ts", "../globals.d.ts"]
 }
