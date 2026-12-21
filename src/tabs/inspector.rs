@@ -8,7 +8,7 @@ use gpui::{App, AppContext as _, SharedString, Task};
 
 use super::registry::TabRegistry;
 use crate::{
-    script_inputs::{self, Declared, ExtractError, Meta, Supplied},
+    script_inputs::{self, Declared, Definition, ExtractError, Meta, Supplied},
     scripting::{self, catalog::file_name},
 };
 
@@ -161,17 +161,20 @@ pub(crate) enum StartBlocker {
     Inputs,
 }
 
-pub(crate) fn ready_to_run(read: &InputRead, saved: &Supplied) -> Result<Supplied, StartBlocker> {
-    let definition = read
-        .as_ref()
+pub(crate) fn input_definition(read: &InputRead) -> Result<Option<&Definition>, StartBlocker> {
+    read.as_ref()
         .map_err(|error| match error {
             InputError::DotnetUnavailable(_) => StartBlocker::DotnetUnavailable,
             InputError::Script(..) => StartBlocker::Broken,
         })?
         .inputs
         .as_ref()
-        .map_err(|_| StartBlocker::Broken)?;
-    let Some(definition) = definition else {
+        .map(Option::as_ref)
+        .map_err(|_| StartBlocker::Broken)
+}
+
+pub(crate) fn ready_to_run(read: &InputRead, saved: &Supplied) -> Result<Supplied, StartBlocker> {
+    let Some(definition) = input_definition(read)? else {
         return Ok(saved.clone());
     };
     let Supplied::Values(values) = saved else {

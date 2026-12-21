@@ -1570,9 +1570,7 @@ export default function* () {
         }
     }
 
-    async fn live_client(
-        cx: &mut gpui::TestAppContext,
-    ) -> (gpui::WindowHandle<client::Client>, PathBuf) {
+    fn init_client(cx: &mut gpui::TestAppContext) -> PathBuf {
         cx.executor().allow_parking();
         let folder = scratch("live-client");
         cx.update(|cx| {
@@ -1592,6 +1590,13 @@ export default function* () {
             let reach = Some(crate::remote::Reach::Checking);
             crate::remote::fake(&folder, &paired, reach, None, cx);
         });
+        folder
+    }
+
+    async fn live_client(
+        cx: &mut gpui::TestAppContext,
+    ) -> (gpui::WindowHandle<client::Client>, PathBuf) {
+        let folder = init_client(cx);
         let opening = cx.update(|cx| Client::open(Home::Shared, false, Attention::Front, cx));
         (opening.await.unwrap(), folder)
     }
@@ -1620,11 +1625,231 @@ export default function* () {
     }
 
     #[gpui::test]
+    async fn fleet_server_selection_distinguishes_preference_sign_in_and_switching(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::fleet::commands::{self, ServerSelection, ServerSelectionError};
+        let (game, folder) = live_client(cx).await;
+        let tab = held_tab(game, "main", SignInStatus::ChooseServer, cx);
+        let player = observe_retreats(&tab, cx);
+        let number = tab.read_with(cx, |tab, _| tab.tab_id().number());
+        let connect = || ServerSelection::Connect {
+            tab: number,
+            server: "Twig".into(),
+        };
+        cx.update(|cx| {
+            assert!(matches!(
+                commands::select_server(connect(), cx),
+                Err(ServerSelectionError::NoAccount)
+            ));
+            let id =
+                AccountsStore::save_account(None, crate::accounts::Draft::of(&account("main")), cx)
+                    .unwrap();
+            commands::select_server(
+                ServerSelection::Preference {
+                    account: id.clone(),
+                    server: Some("Artix".into()),
+                },
+                cx,
+            )
+            .unwrap();
+            commands::select_server(connect(), cx).unwrap();
+            assert_eq!(
+                AccountsStore::read(cx)
+                    .account(&id)
+                    .unwrap()
+                    .server
+                    .as_deref(),
+                Some("Artix")
+            );
+        });
+        assert!(player.try_iter().any(
+            |message| matches!(message, Msg::SignIn {server: Some(name), ..} if name == "Twig")
+        ));
+        tab.update(cx, |tab, cx| tab.signed_in(online_as("main"), cx));
+        cx.update(|cx| {
+            cx.set_global(crate::fleet::servers::ServerDirectory::sample(vec![
+                crate::ruffle::net::Server::sample("Twig", 42, 100, 20),
+            ]));
+            assert!(matches!(
+                commands::select_server(
+                    ServerSelection::Connect {
+                        tab: number,
+                        server: "Unknown".into()
+                    },
+                    cx
+                ),
+                Err(ServerSelectionError::UnknownServer)
+            ));
+            commands::select_server(connect(), cx).unwrap();
+        });
+        assert!(player.try_iter().any(|message| matches!(message, Msg::SignIn { credentials, server: Some(name) } if credentials.username == "main" && name == "Twig")));
+        AccountsStore::flush(&mut cx.to_async()).await.unwrap();
+        tab.update(cx, |tab, _| {
+            tab.automation
+                .update_scripts(|scripts| scripts.safe_start_stop = false)
+        });
+        cx.update(|cx| commands::close_tab(number, cx)).unwrap();
+        assert!(cx.read(|cx| TabRegistry::find(number, cx).is_none()));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn fleet_close_cancels_a_launch_waiting_for_its_window(cx: &mut gpui::TestAppContext) {
+        use crate::{fleet::commands, tabs::setup::DispatchOutcome};
+        let folder = init_client(cx);
+        save_accounts(&["main"], cx);
+        let id = AccountId::of("main");
+        let opening = cx.update(|cx| {
+            cx.global_mut::<TabRegistry>().detached = true;
+            let opening = commands::launch_account(&id, Attention::Background, cx).unwrap();
+            commands::close_account(&id, cx).unwrap().detach();
+            opening
+        });
+        assert_eq!(opening.await, DispatchOutcome::Withdrawn);
+        cx.run_until_parked();
+        assert!(cx.read(|cx| Client::holding(&id, cx).is_none()));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn fleet_stop_and_window_shutdown_cancel_only_their_accounts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{fleet::commands, tabs::access::PendingRuns};
+        let (game, folder) = live_client(cx).await;
+        held_tab(game, "main", online_as("main"), cx);
+        let ids = ["main", "alt", "other"].map(AccountId::of);
+        let [main, alt, other] = cx.update(|cx| {
+            let runs = ids.each_ref().map(|id| PendingRuns::edit(cx).start(id));
+            commands::stop_accounts(&ids[1..], cx);
+            runs
+        });
+        assert!(main.wanted());
+        assert!(!alt.wanted() && !other.wanted());
+        game.update(cx, |_, window, _| window.remove_window())
+            .unwrap();
+        cx.run_until_parked();
+        assert!(!main.wanted());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn fleet_close_while_opening_a_window_withdraws_the_account_run(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::fleet::commands::{self, RunInputs, RunMode, ScriptRef, ScriptTarget};
+        let folder = init_client(cx);
+        save_accounts(&["main"], cx);
+        let id = AccountId::of("main");
+        let path = folder.join("daily.ts");
+        std::fs::write(&path, QUICK).unwrap();
+        let _close = cx.update(|cx| {
+            cx.global_mut::<TabRegistry>().detached = true;
+            cx.observe_new::<Client>(|_, _, cx| {
+                commands::close_account(&AccountId::of("main"), cx)
+                    .unwrap()
+                    .detach();
+            })
+        });
+        let result = commands::run_script(
+            ScriptTarget::Account(id.clone(), Attention::Background),
+            RunMode::Run,
+            ScriptRef::Path(path),
+            RunInputs::Current,
+            &mut cx.to_async(),
+        )
+        .await;
+        assert_eq!(result, Err(commands::TabRefusal::Gone));
+        cx.run_until_parked();
+        assert!(cx.read(|cx| Client::holding(&id, cx).is_none()));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn fleet_commands_launch_and_close_a_saved_account_and_keep_one_off_inputs(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::fleet::commands::{self, RunInputs, RunMode, ScriptTarget};
+        let (game, folder) = live_client(cx).await;
+        let id = cx.update(|cx| {
+            cx.global_mut::<TabRegistry>().detached = true;
+            AccountsStore::save_account(None, crate::accounts::Draft::of(&account("main")), cx)
+                .unwrap()
+        });
+        AccountsStore::flush(&mut cx.to_async()).await.unwrap();
+        let entry = folder.join("hunt.ts");
+        std::fs::write(
+            &entry,
+            r#"export const inputs = {kills: {type:"number", label:"Kills"}};
+            export default function* () {}"#,
+        )
+        .unwrap();
+        use futures::FutureExt as _;
+        let target = || ScriptTarget::Account(id.clone(), Attention::Background);
+        assert!(matches!(
+            cx.update(|cx| commands::restart_script(target(), cx)),
+            Err(commands::TabRefusal::NotNow)
+        ));
+        let pending = || {
+            let mut app = cx.to_async();
+            let script = commands::ScriptRef::Path(entry.clone());
+            let target = target();
+            async move {
+                commands::run_script(
+                    target,
+                    RunMode::Run,
+                    script,
+                    RunInputs::Overrides(kills(1)),
+                    &mut app,
+                )
+                .await
+            }
+        };
+        let mut cancelled = std::pin::pin!(pending());
+        assert!(cancelled.as_mut().now_or_never().is_none());
+        cx.update(|cx| commands::close_account(&id, cx))
+            .unwrap()
+            .await;
+        assert_eq!(cancelled.await, Err(commands::TabRefusal::Stale));
+        let mut older = std::pin::pin!(pending());
+        assert!(older.as_mut().now_or_never().is_none());
+        commands::run_script(
+            ScriptTarget::Account(id.clone(), Attention::Background),
+            RunMode::Run,
+            commands::ScriptRef::Path(entry.clone()),
+            RunInputs::Overrides(kills(7)),
+            &mut cx.to_async(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(older.await, Err(commands::TabRefusal::Stale));
+        cx.run_until_parked();
+        game.read_with(cx, |client, cx| {
+            let tab = &client.sessions()[client.session_of(&id, cx).unwrap()].view;
+            let entries = tab.read(cx).script.entries();
+            assert_eq!(entries[0].script, entry);
+            assert_eq!(entries[0].values, Some(kills(7)));
+        })
+        .unwrap();
+        cx.update(|cx| commands::close_account(&id, cx))
+            .unwrap()
+            .await;
+        assert!(cx.read(|cx| Client::holding(&id, cx).is_none()));
+        cx.update(|cx| commands::launch_account(&id, Attention::Background, cx))
+            .unwrap()
+            .await;
+        cx.run_until_parked();
+        assert!(cx.read(|cx| Client::holding(&id, cx).is_some()));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
     async fn fleet_dialogs_update_without_waiting_for_a_tab_status_change(
         cx: &mut gpui::TestAppContext,
     ) {
         use crate::{
-            fleet::view::FleetView,
+            fleet::{commands, view::FleetView},
             scripting::{Dialog, DialogRequest},
             tabs::dialogs::DialogReply,
         };
@@ -1632,37 +1857,179 @@ export default function* () {
         let tab = held_tab(game, "main", online_as("main"), cx);
         let view = cx.update(FleetView::lease);
         let (send, messages) = async_channel::unbounded();
-        let queue = tab.update(cx, |tab, cx| {
-            tab.start_dialogs(folder.join("daily.ts"), messages, cx);
-            tab.dialog_queue().clone()
+        tab.update(cx, |tab, cx| {
+            tab.start_dialogs(folder.join("daily.ts"), messages, cx)
         });
+        let mut answers = vec![];
         for id in 1..=2 {
-            let (dialog, _) = Dialog::test(
+            let (dialog, answer) = Dialog::test(
                 id,
-                DialogRequest::Alert {
+                DialogRequest::Prompt {
                     message: id.to_string(),
                     title: None,
+                    default: None,
+                    placeholder: None,
                 },
             );
             send.try_send(ToDialogs::Open(dialog)).unwrap();
+            answers.push(answer);
         }
         cx.run_until_parked();
         let read = |cx: &gpui::TestAppContext| {
             view.read_with(cx, |view, _| view.snapshot().tabs[0].clone())
         };
         let first = read(cx);
+        let number = first.id.number();
+        tab.update(cx, |tab, cx| tab.changed(cx));
+        let refreshed = read(cx);
+        assert_ne!(refreshed.controls.revision, first.controls.revision);
+        assert!(std::sync::Arc::ptr_eq(
+            first.active_dialog.as_ref().unwrap(),
+            refreshed.active_dialog.as_ref().unwrap()
+        ));
         let id = first.active_dialog.unwrap().reply_id;
-        queue.update(cx, |queue, cx| {
-            assert!(queue.reply(id, DialogReply::Accept { text: None }, cx));
-        });
-        let second = read(cx);
-        assert_eq!(second.controls.revision, first.controls.revision);
-        let next = second.active_dialog.unwrap().reply_id;
+        cx.update(|cx| {
+            assert!(
+                commands::reply_dialog(number, id, DialogReply::Accept { text: None }, cx).is_err()
+            );
+            commands::reply_dialog(
+                number,
+                id,
+                DialogReply::Accept {
+                    text: Some("first".into()),
+                },
+                cx,
+            )
+        })
+        .unwrap();
+        assert_eq!(answers[0](), Some(json!("first")));
+        let next = read(cx).active_dialog.unwrap().reply_id;
         assert_ne!(next, id);
-        queue.update(cx, |queue, cx| {
-            assert!(queue.reply(next, DialogReply::Accept { text: None }, cx));
+        cx.update(|cx| {
+            assert!(commands::reply_dialog(number, id, DialogReply::Cancel, cx).is_err());
+            commands::reply_dialog(number, next, DialogReply::Cancel, cx).unwrap();
         });
+        assert_eq!(answers[1](), Some(json!(null)));
         assert!(read(cx).active_dialog.is_none());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn fleet_queue_reflects_claims_joining_and_leaving_a_running_job(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::tabs::{access::TabSummary, requests::ProgressHandle};
+        let (game, folder) = live_client(cx).await;
+        let tab = held_tab(game, "main", online_as("main"), cx);
+        let script = folder.join("daily.ts");
+        std::fs::write(&script, FOREVER).unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.queue_script(script.clone(), Values::new(), false, cx);
+            let frozen =
+                |tab: &PlayerView, cx: &App| TabSummary::read(tab, None, cx).queue[0].frozen;
+            assert!(!frozen(tab, cx));
+            for withdraw in [true, false] {
+                let (handle, claim) = ProgressHandle::with_preset(None);
+                tab.enqueue_script(
+                    JobRequest {
+                        script: script.clone(),
+                        values: Default::default(),
+                        claim: Some(claim),
+                        replace: false,
+                    },
+                    cx,
+                );
+                assert!(frozen(tab, cx));
+                if withdraw {
+                    tab.withdraw_script(handle.target().cancel().unwrap(), cx);
+                } else {
+                    drop(handle);
+                }
+                assert!(!frozen(tab, cx));
+            }
+            tab.stop_script(cx);
+        });
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn fleet_queue_commands_follow_visible_indices_and_preserve_the_current_job(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::fleet::{commands, view::FleetView};
+        let (game, folder) = live_client(cx).await;
+        let tab = held_tab(game, "main", online_as("main"), cx);
+        let _player = observe_retreats(&tab, cx);
+        let view = cx.update(FleetView::lease);
+        let read = |cx: &gpui::TestAppContext| {
+            view.read_with(cx, |view, _| view.snapshot().tabs[0].clone())
+        };
+        let number = read(cx).id.number();
+        assert!(!read(cx).queue_paused);
+        use commands::{RunInputs, RunMode, ScriptRef, ScriptTarget};
+        let id = cx.update(|cx| {
+            AccountsStore::save_account(None, crate::accounts::Draft::of(&account("main")), cx)
+                .unwrap()
+        });
+        let add = async |name: &str, target, cx: &mut gpui::TestAppContext| {
+            let path = folder.join(name);
+            std::fs::write(&path, "export default function* () {}").unwrap();
+            commands::run_script(
+                target,
+                RunMode::Enqueue,
+                ScriptRef::Path(path),
+                RunInputs::Current,
+                &mut cx.to_async(),
+            )
+            .await
+            .unwrap();
+        };
+        let account = || ScriptTarget::Account(id.clone(), Attention::Background);
+        assert!(matches!(
+            cx.update(|cx| commands::restart_script(account(), cx)),
+            Err(commands::TabRefusal::NotNow)
+        ));
+        add("a.ts", ScriptTarget::Tab(number), cx).await;
+        add("b.ts", account(), cx).await;
+        add("c.ts", ScriptTarget::Tab(number), cx).await;
+        let paused = read(cx);
+        tab.update(cx, |tab, cx| tab.changed(cx));
+        let refreshed = read(cx);
+        assert_ne!(paused.controls.revision, refreshed.controls.revision);
+        assert!(std::sync::Arc::ptr_eq(&paused.queue, &refreshed.queue));
+        assert!(read(cx).queue_paused);
+        cx.update(|cx| commands::resume_queue(number, cx).unwrap());
+        let running = read(cx);
+        assert!(!running.queue_paused);
+        let [a, b, c] = &*running.queue else { panic!() };
+        cx.update(|cx| commands::pause_queue(number, cx).unwrap());
+        add("d.ts", account(), cx).await;
+        cx.update(|cx| {
+            assert!(commands::move_queued(number, b.id, 0, cx).is_err());
+            commands::move_queued(number, b.id, 2, cx).unwrap();
+        });
+        assert_eq!(read(cx).queue[1].id, c.id);
+        cx.update(|cx| {
+            commands::remove_queued(number, c.id, cx).unwrap();
+        });
+        let paused = read(cx);
+        assert!(paused.queue_paused);
+        assert_eq!(paused.queue[0].id, a.id);
+        assert_eq!(paused.queue[1].id, b.id);
+        assert_eq!(paused.queue[2].script, folder.join("d.ts"));
+        cx.update(|cx| {
+            commands::resume_queue(number, cx).unwrap();
+            commands::skip_current(number, cx).unwrap();
+            commands::clear_queue(number, cx).unwrap();
+        });
+        let after = read(cx);
+        assert_eq!(after.queue.len(), 1);
+        assert_eq!(after.queue[0].id, b.id);
+        cx.update(|cx| commands::pause_queue(number, cx).unwrap());
+        assert!(read(cx).queue_paused);
+        cx.update(|cx| commands::resume_queue(number, cx).unwrap());
+        assert!(!read(cx).queue_paused);
+        cx.update(|cx| commands::skip_current(number, cx).unwrap());
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -2235,11 +2602,15 @@ export default function* () {
         });
         cx.read(|cx| assert_eq!(manager::setup_at_work(&setup, cx), (0, 0)));
         std::fs::write(&script, QUICK).unwrap();
-        game.update(cx, |client, _, cx| {
-            client.retry_script(&AccountId::of("main"), cx);
+        cx.update(|cx| {
+            use crate::fleet::commands::{ScriptTarget, restart_script};
+            restart_script(
+                ScriptTarget::Account(AccountId::of("main"), Attention::Background),
+                cx,
+            )
+            .unwrap();
             assert_eq!(manager::setup_at_work(&setup, cx), (1, 0));
-        })
-        .unwrap();
+        });
         until(cx, |cx| {
             tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
         });

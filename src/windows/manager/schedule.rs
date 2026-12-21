@@ -9,7 +9,7 @@ use mira_ui::{
     v_flex,
 };
 
-use super::{Manager, Topic, input};
+use super::{Manager, Topic, commands, input};
 use crate::{
     accounts::{
         AccountsStore,
@@ -379,7 +379,7 @@ impl Manager {
             return;
         };
         self.close_schedule(cx);
-        self.report_schedule_change(schedules::save(setup, trigger, cx));
+        self.report_schedule_change(commands::set_schedule(setup, trigger, cx));
     }
 
     pub(super) fn remove_schedule(&mut self, cx: &mut Context<Self>) {
@@ -392,12 +392,12 @@ impl Manager {
             return;
         };
         self.close_schedule(cx);
-        self.report_schedule_change(schedules::forget(setup, cx));
+        self.report_schedule_change(commands::clear_schedule(setup, cx));
     }
 
     pub(super) fn report_schedule_change(&mut self, result: Result<(), schedules::ScheduleError>) {
         match result {
-            Err(error @ schedules::ScheduleError::Ids(_)) => {
+            Err(error @ (schedules::ScheduleError::Ids(_) | schedules::ScheduleError::Unsaved)) => {
                 self.warn(Topic::Edits, format!("couldn't save the schedule: {error}"))
             }
             _ => self.settle(Topic::Edits),

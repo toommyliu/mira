@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::VecDeque,
     path::{Path, PathBuf},
     sync::Arc,
@@ -15,7 +16,10 @@ use crate::{
     scripting::{Launch, Level, Limits, Outcome, Run, ScriptExecution, SkuaDiscovery, ToDialogs},
     tabs::{
         inspector::{self, InputRead, StartBlocker, ready_to_run},
-        jobs::{Effect, JobEvent, JobRequest, Jobs, Queue, RetreatId, RunEvent, ScriptStatus, Tab},
+        jobs::{
+            Effect, JobEvent, JobRequest, Jobs, Queue, RetreatId, RunEvent, ScriptPhase,
+            ScriptStatus, Tab,
+        },
         presence::TabSummaryChanged,
         queue::{QueuedJob, QueuedJobId},
         registry::TabRegistry,
@@ -73,12 +77,29 @@ fn preflight(read: &InputRead, saved: &Supplied) -> Preflight {
 #[derive(Default)]
 pub(crate) struct Script {
     pub(crate) jobs: Jobs<Run>,
+    queue_summary: RefCell<Option<QueueSummary>>,
     activity: Option<SharedString>,
     declares: Option<(PathBuf, bool)>,
     pub(crate) loading_options: Option<Task<()>>,
     reads: u64,
     retreat: Option<PendingRetreat>,
     close_timeout: Option<Task<()>>,
+}
+
+#[derive(PartialEq, Eq)]
+pub(crate) struct QueuedJobSummary {
+    pub(crate) id: QueuedJobId,
+    pub(crate) script: PathBuf,
+    pub(crate) script_name: SharedString,
+    pub(crate) phase: ScriptPhase,
+    pub(crate) took: Option<Duration>,
+    pub(crate) frozen: bool,
+}
+
+struct QueueSummary {
+    status: std::sync::Weak<ScriptStatus>,
+    names: u64,
+    rows: Arc<[QueuedJobSummary]>,
 }
 
 struct PendingRetreat {
@@ -116,6 +137,37 @@ impl Script {
 
     pub(crate) fn entry(&self) -> Option<&PathBuf> {
         self.jobs.script()
+    }
+
+    pub(super) fn queue_summary(&self, cx: &App) -> Arc<[QueuedJobSummary]> {
+        let mut cache = self.queue_summary.borrow_mut();
+        let names = script_catalog::ScriptCatalog::names_generation(cx);
+        if let Some(summary) = cache.as_ref()
+            && summary.status.as_ptr() == Arc::as_ptr(self.status())
+            && summary.names == names
+            // Setup claims can expire without a change to the job status.
+            && self.jobs.frozen_matches(summary.rows.iter().map(|row| row.frozen))
+        {
+            return summary.rows.clone();
+        }
+        let rows: Arc<[_]> = self
+            .jobs
+            .summaries()
+            .map(|(id, script, phase, took, frozen)| QueuedJobSummary {
+                id,
+                script_name: script_catalog::name(&script, cx),
+                script,
+                phase,
+                took,
+                frozen,
+            })
+            .collect();
+        *cache = Some(QueueSummary {
+            status: Arc::downgrade(self.status()),
+            names,
+            rows: rows.clone(),
+        });
+        rows
     }
 
     pub(crate) fn entries(&self) -> Vec<QueuedJob> {

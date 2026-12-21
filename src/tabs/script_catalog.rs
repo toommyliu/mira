@@ -209,6 +209,7 @@ pub(crate) struct ScriptCatalog {
     invalidation: Cell<u64>,
     revision: Cell<u64>,
     names: RefCell<HashMap<PathBuf, CachedName>>,
+    names_generation: Cell<u64>,
 }
 
 impl Global for ScriptCatalog {}
@@ -219,6 +220,11 @@ impl ScriptCatalog {
             built_in,
             ..Self::default()
         }
+    }
+
+    pub(super) fn names_generation(cx: &App) -> u64 {
+        cx.try_global::<Self>()
+            .map_or(0, |catalog| catalog.names_generation.get())
     }
 
     pub(crate) fn latest(cx: &App) -> Option<Arc<LibrarySnapshot>> {
@@ -236,7 +242,7 @@ impl ScriptCatalog {
             && snapshot.roots == Roots::current(cx)
     }
 
-    pub(crate) fn resolve_id(id: &str, cx: &mut App) -> Option<(PathBuf, ScriptIdentity)> {
+    pub(crate) fn resolve_id(id: &str, cx: &App) -> Option<(PathBuf, ScriptIdentity)> {
         let snapshot = Self::latest(cx)?;
         if snapshot.roots != Roots::current(cx) {
             return None;
@@ -408,6 +414,11 @@ fn learn_at(
             cached.name = Some(name);
             changed = true;
         }
+    }
+    if changed {
+        catalog
+            .names_generation
+            .set(catalog.names_generation.get() + 1);
     }
     changed
 }

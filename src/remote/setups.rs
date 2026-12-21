@@ -124,7 +124,7 @@ async fn commit(command: Command, cx: &mut AsyncApp) -> Result<(), Refusal> {
     )
     .await?;
     match reached.await {
-        DispatchOutcome::Reached => Ok(()),
+        DispatchOutcome::Reached | DispatchOutcome::Withdrawn => Ok(()),
         DispatchOutcome::Unreached => Err(Refusal::Window),
     }
 }

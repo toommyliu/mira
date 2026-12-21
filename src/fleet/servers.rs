@@ -41,6 +41,7 @@ type ServerFetch = Box<dyn Fn(&App) -> Task<anyhow::Result<Vec<net::Server>>>>;
 
 pub(crate) struct ServerDirectory {
     list: Vec<net::Server>,
+    fetched_at: Option<Instant>,
     status: ServerCheckStatus,
     fetch: ServerFetch,
 }
@@ -59,6 +60,7 @@ impl ServerDirectory {
     fn with_fetch(fetch: ServerFetch) -> Self {
         Self {
             list: vec![],
+            fetched_at: None,
             status: ServerCheckStatus::Idle,
             fetch,
         }
@@ -66,15 +68,27 @@ impl ServerDirectory {
 
     #[cfg(test)]
     pub(crate) fn sample(list: Vec<net::Server>) -> Self {
+        let now = Instant::now();
         Self {
             list,
-            status: ServerCheckStatus::Done(Instant::now()),
+            fetched_at: Some(now),
+            status: ServerCheckStatus::Done(now),
             fetch: Box::new(|_| Task::ready(Ok(vec![]))),
         }
     }
 
     pub(crate) fn servers(cx: &App) -> &[net::Server] {
         cx.try_global::<Self>()
+            .map_or(&[], |directory| &directory.list)
+    }
+
+    pub(crate) fn fresh_servers(cx: &App) -> &[net::Server] {
+        cx.try_global::<Self>()
+            .filter(|directory| {
+                directory
+                    .fetched_at
+                    .is_some_and(|at| at.elapsed() < SERVERS_FRESH_FOR)
+            })
             .map_or(&[], |directory| &directory.list)
     }
 
@@ -98,8 +112,10 @@ impl ServerDirectory {
                 let directory = cx.global_mut::<Self>();
                 directory.status = match checked {
                     Ok(list) => {
+                        let now = Instant::now();
                         directory.list = list;
-                        ServerCheckStatus::Done(Instant::now())
+                        directory.fetched_at = Some(now);
+                        ServerCheckStatus::Done(now)
                     }
                     Err(error) => {
                         tracing::warn!(error = format!("{error:#}"), "couldn't check the servers");
@@ -120,6 +136,29 @@ impl ServerDirectory {
 mod tests {
     use super::*;
     use std::{cell::Cell, rc::Rc};
+
+    #[gpui::test]
+    fn refreshing_keeps_the_last_list_for_validation_until_it_expires(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let mut directory =
+                ServerDirectory::sample(vec![net::Server::sample("Twig", 42, 100, 20)]);
+            let checked = Instant::now() - SERVERS_RECHECK_AFTER;
+            directory.status = ServerCheckStatus::Done(checked);
+            directory.fetched_at = Some(checked);
+            cx.set_global(directory);
+            ServerDirectory::refresh(cx);
+            assert!(matches!(
+                ServerDirectory::status(cx),
+                ServerCheckStatus::Running
+            ));
+            assert_eq!(ServerDirectory::fresh_servers(cx)[0].name, "Twig");
+            cx.global_mut::<ServerDirectory>().fetched_at =
+                Some(Instant::now() - SERVERS_FRESH_FOR);
+            assert!(ServerDirectory::fresh_servers(cx).is_empty());
+        });
+    }
 
     #[gpui::test]
     fn simultaneous_refreshes_share_one_check(cx: &mut gpui::TestAppContext) {

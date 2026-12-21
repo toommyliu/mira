@@ -241,6 +241,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         dispatch: Self::dispatch_setup,
     };
 
+    fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>);
     fn show_grid(&mut self, window: &mut Window, cx: &mut Context<Self>);
 
     fn sessions(&self) -> &[GameTab<Self::Player>];
@@ -590,6 +591,14 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         cx.default_global::<TabRegistry>().unopened.remove(&id);
     }
 
+    fn close_account(&mut self, account: &AccountId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.session_of(account, cx) {
+            self.close_tab(index, window, cx);
+        } else {
+            self.cancel_launch(account, cx);
+        }
+    }
+
     fn session_of(&self, account: &AccountId, cx: &App) -> Option<usize> {
         self.sessions()
             .iter()
@@ -788,14 +797,6 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         }
     }
 
-    fn retry_script(&mut self, account: &AccountId, cx: &mut Context<Self>) {
-        if let Some(index) = self.session_of(account, cx) {
-            self.sessions()[index]
-                .view
-                .update(cx, |view, cx| view.retry_script(cx));
-        }
-    }
-
     fn stop_script(&mut self, account: &AccountId, cx: &mut Context<Self>) {
         self.cancel_launch(account, cx);
         if let Some(index) = self.session_of(account, cx) {
@@ -869,7 +870,10 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
                     if own {
                         Self::apply(opened, WindowEffect::Close, cx);
                     }
-                    return outcome;
+                    return match outcome {
+                        DispatchOutcome::Reached => DispatchOutcome::Withdrawn,
+                        _ => outcome,
+                    };
                 }
                 for account in waiting {
                     let game = Self::holding(&account.id(), cx).unwrap_or(opened);

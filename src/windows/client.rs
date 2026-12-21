@@ -7,12 +7,12 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AppContext as _, Bounds, Context, Entity, EntityId, FocusHandle, Focusable,
-    InteractiveElement as _, IntoElement, Modifiers, ModifiersChangedEvent, MouseButton,
-    MouseDownEvent, ParentElement as _, Pixels, Render, Role, ScrollHandle, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, TitlebarOptions, WeakEntity,
-    Window, WindowBounds, WindowHandle, WindowOptions, actions, div, point,
-    prelude::FluentBuilder as _, px, size,
+    AnyElement, App, AppContext as _, BorrowAppContext as _, Bounds, Context, Entity, EntityId,
+    FocusHandle, Focusable, InteractiveElement as _, IntoElement, Modifiers, ModifiersChangedEvent,
+    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, Role, ScrollHandle,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    TitlebarOptions, WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, actions, div,
+    point, prelude::FluentBuilder as _, px, size,
 };
 
 use super::{
@@ -43,6 +43,7 @@ use crate::{
     ruffle::{extras::ExtrasStore, net::PlayerNetwork, shared_objects},
     settings::{self, TabFact, TabHeight, TabLine, TabRows},
     tabs::{
+        access::PendingRuns,
         jobs::Queue,
         launches::{self, Attention},
         presence::{Home, MemberStatus, PlayerIdentified, TabSummaryChanged},
@@ -749,6 +750,18 @@ fn window_options(home: &Home, attention: Attention, cx: &App) -> WindowOptions 
 impl TabWindow for Client {
     type Player = PlayerView;
 
+    fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let view = &self.sessions[index].view;
+        if view.read(cx).closing() {
+            return;
+        }
+        if view.update(cx, PlayerView::defer_close) {
+            self.release_account(index, cx);
+        } else {
+            self.close_session(index, window, cx);
+        }
+    }
+
     fn show_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_layout(Layout::Grid, window, cx);
     }
@@ -815,6 +828,10 @@ impl TabWindow for Client {
     }
 
     fn shutdown(&mut self, cx: &mut App) {
+        if !self.group.closing {
+            self.cancel_pending_runs(cx);
+            self.group.close();
+        }
         self.dotnet = None;
         for session in &self.sessions {
             session.view.update(cx, |tab, _| tab.shutdown());
@@ -1127,19 +1144,6 @@ impl Client {
         }
     }
 
-    pub(crate) fn close_account(
-        &mut self,
-        account: &AccountId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(index) = self.session_of(account, cx) {
-            self.close_tab(index, window, cx);
-        } else {
-            self.cancel_launch(account, cx);
-        }
-    }
-
     fn asking(&self, cx: &App) -> bool {
         self.group.closing
             || self.closing.as_ref().is_some_and(|closing| closing.open)
@@ -1285,7 +1289,23 @@ impl Client {
         !self.defer_window_close(window, cx)
     }
 
+    fn cancel_pending_runs(&self, cx: &mut App) {
+        if cx.has_global::<PendingRuns>() {
+            cx.update_global::<PendingRuns, _>(|pending, cx| {
+                for session in &self.sessions {
+                    if let Some(account) = session.account(cx) {
+                        pending.cancel(&account);
+                    }
+                }
+                for account in self.group.launches.queue.accounts() {
+                    pending.cancel(account);
+                }
+            });
+        }
+    }
+
     fn defer_window_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        self.cancel_pending_runs(cx);
         let mut waiting = 0;
         for session in &self.sessions {
             if session.view.update(cx, PlayerView::defer_close) {
@@ -1311,24 +1331,13 @@ impl Client {
         true
     }
 
-    fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let view = &self.sessions[index].view;
-        if view.read(cx).closing() {
-            return;
-        }
-        if view.update(cx, PlayerView::defer_close) {
-            self.release_account(index, cx);
-        } else {
-            self.close_session(index, window, cx);
-        }
-    }
-
     fn release_account(&mut self, index: usize, cx: &mut Context<Self>) {
         let view = self.sessions[index].view.read(cx);
         let Some(account) = view.account_id() else {
             return;
         };
         let last = view.closed(cx);
+        PendingRuns::edit(cx).cancel(&account);
         self.cancel_launch(&account, cx);
         if let Some(last) = last {
             self.group.ended.insert(account.clone(), last);
