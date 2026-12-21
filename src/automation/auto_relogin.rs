@@ -286,6 +286,7 @@ pub(super) mod tests {
         pub(crate) nameless: bool,
         missing_login: bool,
         loading: bool,
+        drop_on_ready: bool,
         failing_connects: u32,
         redirect: Option<String>,
         refusals: HashMap<String, Vec<(&'static str, &'static str)>>,
@@ -325,7 +326,14 @@ pub(super) mod tests {
                     "auth.isLoggedIn" => Value::Bool(game.connected),
                     "player.getReadiness" => {
                         let in_world = !game.loading && game.dialog.is_none();
-                        readiness(game.connected, in_world, in_world)
+                        let reply = readiness(game.connected, in_world, in_world);
+                        if game.connected && in_world && game.drop_on_ready {
+                            game.drop_on_ready = false;
+                            game.connected = false;
+                            drop(game);
+                            publish.publish(&connection("OnConnectionLost"));
+                        }
+                        reply
                     }
                     "auth.isTemporarilyKicked" => Value::Bool(false),
                     "flash.isNull" => Value::Bool(!game.listed),
@@ -1616,18 +1624,159 @@ pub(super) mod tests {
                 });
                 running.world.connect();
                 after(1).await;
-                running.world.lose_connection();
-                after(1).await;
-                assert_eq!(running.world.game.borrow().connects, ["Twilly"]);
-                running.world.game.borrow_mut().loading = true;
+                running.world.game.borrow_mut().drop_on_ready = true;
                 running.world.lose_connection();
                 after(2).await;
-                running.world.game.borrow_mut().loading = false;
-                after(1).await;
-                running.world.lose_connection();
-                after(2).await;
+                assert_eq!(running.world.game.borrow().connects, ["Twilly", "Twilly"]);
                 assert!(running.world.game.borrow().connected);
                 assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn queued_disconnect_and_manual_login_adopts_new_server_without_logging_out() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 30,
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running.world.lose_connection();
+                running.world.game.borrow_mut().server = Some("Yorumi".into());
+                running.world.connect();
+                after(1).await;
+                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+                assert!(matches!(
+                    running.statuses.borrow().last(),
+                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Yorumi"
+                ));
+                after(35).await;
+                assert!(running.world.game.borrow().logins.is_empty());
+                assert_eq!(running.world.game.borrow().logouts, 0);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn redirected_script_connect_that_times_out_loading_never_goes_online_on_wrong_server() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings::default());
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().loading = true;
+                running.world.game.borrow_mut().redirect = Some("Twilly".into());
+                let (_stop, stopped) = watch::channel(false);
+                assert_eq!(
+                    running.logins.switch("Yorumi", &stopped).await,
+                    Err(auth::SwitchError::Connect(ConnectError::PlayerUnready))
+                );
+                running.world.game.borrow_mut().loading = false;
+                after(2).await;
+                assert!(!running.world.game.borrow().connected);
+                assert!(!matches!(
+                    running.statuses.borrow().last(),
+                    Some(sign_in::SignInStatus::Online { .. })
+                ));
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disconnect_during_script_switch_restarts_auto_relogin() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 0,
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().loading = true;
+                let logins = running.logins.clone();
+                let switching = tokio::task::spawn_local(async move {
+                    let (_stop, stopped) = watch::channel(false);
+                    logins.switch("Yorumi", &stopped).await
+                });
+                after(2).await;
+                running.world.lose_connection();
+                running.world.game.borrow_mut().loading = false;
+                assert_eq!(
+                    switching.await.unwrap(),
+                    Err(auth::SwitchError::Connect(ConnectError::PlayerUnready))
+                );
+                after(2).await;
+                assert!(running.world.game.borrow().connected);
+                assert_eq!(running.world.game.borrow().connects, ["Yorumi", "Yorumi"]);
+                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn script_request_cannot_overwrite_pending_explicit_sign_in() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 0,
+                    backoff_seconds: 10,
+                    retries: 2,
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running
+                    .world
+                    .game
+                    .borrow_mut()
+                    .refusals
+                    .insert("Yorumi".into(), vec![("full", "Full")]);
+                running.switch("Yorumi");
+                after(1).await;
+                running.switch("Twilly");
+                let (reply, result) = tokio::sync::oneshot::channel();
+                running
+                    .logins
+                    .request(auth::Request::Script(auth::ScriptRequest::Logout(reply)));
+                after(2).await;
+                assert!(result.await.is_err());
+                assert!(matches!(
+                    running.statuses.borrow().last(),
+                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Twilly"
+                ));
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disabling_relogin_after_rejected_pinned_connection_adopts_live_server() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 30,
+                    server: Some("Yorumi".into()),
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running.world.lose_connection();
+                after(1).await;
+                running.world.game.borrow_mut().server = Some("Twilly".into());
+                running.world.connect();
+                after(1).await;
+                assert_eq!(
+                    running.statuses.borrow().last(),
+                    Some(&sign_in::SignInStatus::Offline)
+                );
+                running.settings.send(Settings::default()).unwrap();
+                after(1).await;
+                assert!(matches!(
+                    running.statuses.borrow().last(),
+                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Twilly"
+                ));
             })
             .await;
     }

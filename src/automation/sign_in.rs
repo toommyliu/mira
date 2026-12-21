@@ -1,4 +1,10 @@
-use std::{cell::RefCell, future::Future, pin::Pin, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    future::Future,
+    pin::Pin,
+    rc::Rc,
+    time::Duration,
+};
 
 use futures::FutureExt;
 use tokio::sync::watch;
@@ -179,9 +185,16 @@ impl ConnectionController {
                         self.idle(current.enabled);
                     }
                     let desired_server = attempt.desired_server().map(str::to_owned);
+                    let attempting = Cell::new(false);
+                    let mut lost = false;
                     let result = {
-                        let work =
-                            self.attempt(&loader, attempt, desired_server.as_deref(), &current);
+                        let work = self.attempt(
+                            &loader,
+                            attempt,
+                            desired_server.as_deref(),
+                            &current,
+                            &attempting,
+                        );
                         tokio::pin!(work);
                         loop {
                             tokio::select! {
@@ -200,18 +213,11 @@ impl ConnectionController {
                                         return;
                                     }
                                     dialog = None;
-                                    action = self.reconfigure(&loader);
+                                    action = self.reconfigure(&loader, &mut link);
                                     continue 'outer;
                                 }
                                 event = self.connections.next() => {
-                                    let waiting_reconnect = automatic
-                                        && matches!(
-                                            *self.phase.borrow(),
-                                            Some(
-                                                ReloginPhase::Waiting(_)
-                                                    | ReloginPhase::Backoff { .. }
-                                            )
-                                        );
+                                    let waiting_reconnect = automatic && !attempting.get();
                                     if waiting_reconnect
                                         && matches!(
                                             &event,
@@ -229,7 +235,7 @@ impl ConnectionController {
                                         action = Action::Observe;
                                         continue 'outer;
                                     }
-                                    self.connection(
+                                    lost |= self.connection(
                                         &loader,
                                         &mut link,
                                         Some(event),
@@ -245,7 +251,7 @@ impl ConnectionController {
                         }
                     };
                     while let Some(event) = self.connections.next().now_or_never() {
-                        self.connection(
+                        lost |= self.connection(
                             &loader,
                             &mut link,
                             Some(event),
@@ -297,15 +303,35 @@ impl ConnectionController {
                             if matches!(link, Link::Down) {
                                 dialog = None;
                                 if bridge::auth::is_logged_in(&loader).unwrap_or(false) {
-                                    self.connection(&loader, &mut link, None, None, true);
+                                    if auth::matches_server(
+                                        desired_server.as_deref(),
+                                        auth::current_server(&loader).ok().flatten().as_deref(),
+                                    ) {
+                                        self.connection(
+                                            &loader,
+                                            &mut link,
+                                            None,
+                                            desired_server.as_deref(),
+                                            true,
+                                        );
+                                    } else if let Err(error) = bridge::auth::logout(&loader) {
+                                        tracing::warn!(
+                                            %error,
+                                            "couldn't log out of a redirected server"
+                                        );
+                                    }
                                 }
                             }
-                            action = Action::Observe;
+                            action = if lost && matches!(link, Link::Down) {
+                                self.reconnect()
+                            } else {
+                                Action::Observe
+                            };
                         }
                     }
                 }
                 Action::Observe => {
-                    let mut current = settings.borrow_and_update().clone();
+                    let mut current = settings.borrow().clone();
                     loop {
                         let watching = current.enabled && !matches!(link, Link::Down);
                         if !watching {
@@ -333,7 +359,7 @@ impl ConnectionController {
                                 let next = settings.borrow_and_update().clone();
                                 if !watching || !next.enabled {
                                     dialog = None;
-                                    action = self.reconfigure(&loader);
+                                    action = self.reconfigure(&loader, &mut link);
                                     continue 'outer;
                                 }
                                 current = next;
@@ -383,11 +409,24 @@ impl ConnectionController {
         }
     }
 
-    fn reconfigure(&self, loader: &impl Loader) -> Action {
-        let enabled = self.settings.borrow().enabled;
-        if enabled && !bridge::auth::is_logged_in(loader).unwrap_or(false) {
+    fn reconfigure(&self, loader: &impl Loader, link: &mut Link) -> Action {
+        let settings = self.settings.borrow();
+        let enabled = settings.enabled;
+        let pinned = settings.server.clone();
+        drop(settings);
+        let connected = bridge::auth::is_logged_in(loader).unwrap_or(false);
+        let mismatched = connected
+            && matches!(link, Link::Down)
+            && !auth::matches_server(
+                pinned.as_deref(),
+                auth::current_server(loader).ok().flatten().as_deref(),
+            );
+        if enabled && (!connected || mismatched) {
             self.reconnect()
         } else {
+            if connected && matches!(link, Link::Down) {
+                self.connection(loader, link, None, None, true);
+            }
             self.idle(enabled);
             Action::Observe
         }
@@ -399,6 +438,7 @@ impl ConnectionController {
         attempt: Attempt,
         desired_server: Option<&str>,
         settings: &auto_relogin::Settings,
+        attempting: &Cell<bool>,
     ) -> Result<AttemptOutcome, auto_relogin::AttemptError> {
         let automatic = matches!(attempt, Attempt::Reconnect(_));
         let credentials = match attempt {
@@ -415,15 +455,18 @@ impl ConnectionController {
             &credentials,
             desired_server,
             settings,
-            |progress| match progress {
-                progress if automatic => self.phase(progress),
-                ReloginPhase::Attempt { attempt, of } => {
-                    (self.status)(SignInStatus::LoggingIn { attempt, of })
+            |progress| {
+                attempting.set(matches!(progress, ReloginPhase::Attempt { .. }));
+                match progress {
+                    progress if automatic => self.phase(progress),
+                    ReloginPhase::Attempt { attempt, of } => {
+                        (self.status)(SignInStatus::LoggingIn { attempt, of })
+                    }
+                    ReloginPhase::Backoff { attempt, of, .. } => {
+                        (self.status)(SignInStatus::Retrying { attempt, of })
+                    }
+                    _ => {}
                 }
-                ReloginPhase::Backoff { attempt, of, .. } => {
-                    (self.status)(SignInStatus::Retrying { attempt, of })
-                }
-                _ => {}
             },
         )
         .await

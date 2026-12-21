@@ -347,7 +347,8 @@ impl ScriptRequest {
 
 #[derive(Default)]
 pub(crate) struct Logins {
-    pending: Cell<Option<Request>>,
+    explicit: Cell<Option<Request>>,
+    script: Cell<Option<ScriptRequest>>,
     requested: Notify,
     last: RefCell<Option<LastLogin>>,
     gate: Option<&'static LoginGate>,
@@ -363,13 +364,23 @@ impl Logins {
     }
 
     pub(crate) fn request(&self, request: Request) {
-        self.pending.set(Some(request));
+        match request {
+            Request::Script(script) => self.script.set(Some(script)),
+            explicit => {
+                self.script.set(None);
+                self.explicit.set(Some(explicit));
+            }
+        }
         self.requested.notify_one();
     }
 
     pub(crate) async fn next(&self) -> Request {
         loop {
-            if let Some(request) = self.pending.take() {
+            if let Some(request) = self
+                .explicit
+                .take()
+                .or_else(|| self.script.take().map(Request::Script))
+            {
                 return request;
             }
             self.requested.notified().await;
@@ -483,9 +494,7 @@ impl Logins {
             return Ok(false);
         }
         let connected = bridge::auth::is_logged_in(loader)?;
-        if connected
-            && current_server(loader)?.is_some_and(|here| here.eq_ignore_ascii_case(server.trim()))
-        {
+        if connected && matches_server(Some(server), current_server(loader)?.as_deref()) {
             return Ok(false);
         }
         if connected || !server_selection_shown(loader)? {
