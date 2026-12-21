@@ -104,14 +104,22 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     }));
   });
 
+  let autoPicked = false;
   createEffect(lib, (current) => {
-    if (current === null || chosen() !== null) return;
+    if (current === null) return;
+    const currentChosen = chosen();
+    if (currentChosen !== null) {
+      if (!current.entries.some((each) => each.id === currentChosen)) setChosen(null);
+      return;
+    }
+    if (autoPicked) return;
+    autoPicked = true;
     setChosen(current.recents[0] ?? current.entries[0]?.id ?? null);
   });
   const entry = createMemo(() => entries().find((each) => each.id === chosen()) ?? null);
-  createEffect(chosen, () => {
+  createEffect(chosen, (id) => {
     setPick({ kind: "current" });
-    setFailures([]);
+    if (id !== null) setFailures([]);
   });
 
   const custom = createLoad(
@@ -185,14 +193,19 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     const results = await Promise.all(
       targets().map(async (member) => {
         const order = build(member, current.id, chosenInputs);
-        if (order === null) return { member, error: "This account can't run scripts right now" };
+        if (order === null)
+          return { member, error: "This account can't run scripts right now", reload: false };
         const sent = await remote.send(order);
-        if (sent.kind === "signedOut") return { member, error: null };
-        return { member, error: problem(sent) };
+        if (sent.kind === "signedOut") return { member, error: null, reload: false };
+        return {
+          member,
+          error: problem(sent),
+          reload: sent.kind === "refused" && sent.status === 422,
+        };
       }),
     );
-    const failed = results.flatMap(({ member, error }) =>
-      error === null ? [] : [{ member, error }],
+    const failed = results.flatMap(({ member, error, reload }) =>
+      error === null ? [] : [{ member, error, reload }],
     );
     if (failed.length === 0) {
       props.onClose();
@@ -200,6 +213,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     }
     setPicked(new Set(failed.map(({ member }) => keyText(member.key))));
     setFailures(failed.map(({ member, error }) => ({ name: member.name, error })));
+    if (failed.some(({ reload }) => reload)) load.retry();
   };
   const run = () =>
     dispatch((member, scriptId, chosenInputs) =>

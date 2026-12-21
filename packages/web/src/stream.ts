@@ -14,6 +14,7 @@ import {
 
 export const PAUSE_AFTER_MS = 10_000;
 export const SILENCE_MS = 45_000;
+export const FOLLOW_TIMEOUT_MS = 10_000;
 const RETRY_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const;
 
 export type Link =
@@ -174,12 +175,23 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
     const streamId = liveStream();
     if (streamId === null || syncing === streamId) return;
     syncing = streamId;
-    const signal = attempt?.signal;
+    const streamSignal = attempt?.signal;
     try {
       for (;;) {
         const tab = wanted;
         if (settled() || liveStream() !== streamId || followed === tab) return;
-        const sent = await post(token, "/api/v1/events/follow", { streamId, tabId: tab }, signal);
+        const req = new AbortController();
+        const abortReq = () => req.abort();
+        if (streamSignal?.aborted) req.abort();
+        else streamSignal?.addEventListener("abort", abortReq, { once: true });
+        const deadline = setTimeout(abortReq, FOLLOW_TIMEOUT_MS);
+        let sent: Posted;
+        try {
+          sent = await post(token, "/api/v1/events/follow", { streamId, tabId: tab }, req.signal);
+        } finally {
+          clearTimeout(deadline);
+          streamSignal?.removeEventListener("abort", abortReq);
+        }
         if (settled() || liveStream() !== streamId) return;
         if (sent.kind === "signedOut") return stop({ kind: "signedOut" });
         if (sent.kind === "ok") {

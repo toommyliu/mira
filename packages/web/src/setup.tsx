@@ -106,6 +106,7 @@ export function SetupDialog(props: {
       instance,
     );
     setError(problem(sent));
+    if (sent.kind === "refused" && sent.status === 422) load.retry();
     if (sent.kind === "ok") props.onSaved(props.id ?? sent.setupId);
   };
   const remove = async () => {

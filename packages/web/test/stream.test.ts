@@ -3,7 +3,13 @@ import { afterEach, beforeEach, mock, test } from "node:test";
 import * as Schema from "effect/Schema";
 
 import { TabId } from "../src/api.ts";
-import { type Link, PAUSE_AFTER_MS, type Page, openStream } from "../src/stream.ts";
+import {
+  FOLLOW_TIMEOUT_MS,
+  type Link,
+  PAUSE_AFTER_MS,
+  type Page,
+  openStream,
+} from "../src/stream.ts";
 import { token } from "./fixtures.ts";
 
 const tab = Schema.decodeSync(TabId);
@@ -20,13 +26,14 @@ function fakeServer() {
   const follows: unknown[] = [];
   const followSignals: (AbortSignal | null | undefined)[] = [];
   let status = 200;
-  let answer = (): Promise<Response> => Promise.resolve(new Response(null, { status: 204 }));
+  let answer = (_signal?: AbortSignal | null): Promise<Response> =>
+    Promise.resolve(new Response(null, { status: 204 }));
   const fetch = async (input: string | URL | Request, init?: RequestInit): Promise<Response> => {
     const url = String(input);
     if (url === "/api/v1/events/follow") {
       follows.push(JSON.parse(String(init?.body)));
       followSignals.push(init?.signal);
-      return answer();
+      return answer(init?.signal);
     }
     if (status !== 200) return new Response(null, { status });
     const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
@@ -52,7 +59,7 @@ function fakeServer() {
     refuse: (code: number) => {
       status = code;
     },
-    answerFollows: (next: () => Promise<Response>) => {
+    answerFollows: (next: (signal?: AbortSignal | null) => Promise<Response>) => {
       answer = next;
     },
   };
@@ -240,6 +247,38 @@ test("follows a tab again after an answer was lost while switching away from it"
     { streamId: "first", tabId: 5 },
     { streamId: "first", tabId: 3 },
   ]);
+  stream.close();
+});
+
+test("cuts off a stalled follow request and retries with the latest tab", async () => {
+  const { stream } = open(fakePage().page);
+  await server.connections[0]?.send("hello", hello("first"));
+  await settle();
+  server.answerFollows(
+    (signal) =>
+      new Promise((_resolve, reject) => {
+        signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")));
+      }),
+  );
+  stream.follow(tab(3));
+  await settle();
+  stream.follow(tab(5));
+  await settle();
+  assert.equal(server.follows.length, 1);
+  assert.equal(server.followSignals[0]?.aborted, false);
+
+  server.answerFollows(() => Promise.resolve(new Response(null, { status: 204 })));
+  mock.timers.tick(FOLLOW_TIMEOUT_MS);
+  await settle();
+  assert.equal(server.followSignals[0]?.aborted, true);
+
+  mock.timers.tick(1_000);
+  await settle();
+  assert.deepEqual(server.follows, [
+    { streamId: "first", tabId: 3 },
+    { streamId: "first", tabId: 5 },
+  ]);
+  assert.equal(server.connections[0]?.aborted(), false);
   stream.close();
 });
 
