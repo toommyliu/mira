@@ -1236,7 +1236,7 @@ mod tests {
                         username: "player".into(),
                         password: String::new(),
                     },
-                    None,
+                    auto_relogin::Target::SignIn(None),
                     &settings,
                     |_| {},
                 )
