@@ -130,9 +130,14 @@ impl AppServices {
             runtime
         });
         let catalog = ScriptCatalog::new(files.join("scripts"));
+        let device = device.into_header();
+        cx.set_global(crate::fleet::servers::ServerDirectory::new(
+            io.clone(),
+            device.clone(),
+        ));
         let tabs = TabRegistry::new(
             data.clone(),
-            device.into_header(),
+            device,
             Armies::new(files.join("armies")),
             io.clone(),
             cx,
@@ -206,9 +211,7 @@ impl AppServices {
         });
         cx.on_action(|_: &windows::OpenManager, cx| {
             cx.defer(|cx| {
-                if let Some(resources) = TabRegistry::resources(cx) {
-                    windows::open_manager(resources.network.device.clone(), cx).detach();
-                }
+                windows::open_manager(cx).detach();
             });
         });
         cx.activate(true);

@@ -87,7 +87,7 @@ fn shoot_with(
             let (state, started) = scene_state(scene, now, &shown_scripts());
             cx.new(|cx| {
                 supply(state.presences, cx);
-                let mut manager = Manager::new(HeaderValue::from_static("test"), cx);
+                let mut manager = Manager::new(cx);
                 manager.recent = vec![script("daily.ts"), script("warlord.ts"), script("hunt.ts")];
                 if let Some(started) = started {
                     start_run("Daily", started, &state.finished, cx);
@@ -399,12 +399,11 @@ fn snapshot_every_confirmation() {
         None,
         |manager, _, cx| {
             let alt2 = accounts(cx, &["alt2"]).remove(0);
-            manager.servers.list = vec![
+            cx.set_global(crate::fleet::servers::ServerDirectory::sample(vec![
                 Server::sample("Twilly", 846, 1000, 59),
                 Server::sample("Twig", 451, 1000, 57),
                 Server::sample("Swordhaven (EU)", 172, 1000, 161),
-            ];
-            manager.servers.check = super::Check::Done(Instant::now());
+            ]));
             manager.edit(Some(&alt2), cx)
         },
     );
@@ -421,7 +420,7 @@ fn snapshot_every_confirmation() {
             let mut offline = Server::sample("Galanoth", 0, 1000, 0);
             offline.online = false;
             offline.ping = None;
-            manager.servers.list = vec![
+            cx.set_global(crate::fleet::servers::ServerDirectory::sample(vec![
                 Server::sample("Twilly", 846, 1000, 59),
                 Server::sample("Twig", 451, 1000, 57),
                 Server::sample("Swordhaven (EU)", 172, 1000, 161),
@@ -434,8 +433,7 @@ fn snapshot_every_confirmation() {
                 Server::sample("Safiria", 77, 1000, 58),
                 Server::sample("Sepulchure", 301, 1000, 62),
                 Server::sample("Yorumi", 412, 1000, 1204),
-            ];
-            manager.servers.check = super::Check::Done(Instant::now());
+            ]));
             manager.edit(Some(&alt2), cx)
         },
     );
@@ -585,7 +583,7 @@ fn snapshot_every_card_state() {
             .collect();
         cx.new(|cx| {
             supply(presences, cx);
-            let mut manager = Manager::new(HeaderValue::from_static("test"), cx);
+            let mut manager = Manager::new(cx);
             let finished = HashMap::from([
                 ((id("done"), script("daily.ts")), minutes(5)),
                 ((id("finished-before-run"), script("daily.ts")), minutes(90)),
@@ -629,7 +627,7 @@ fn snapshot_accounts_that_fail_to_load() {
             crate::script_inputs::init(dir.join("script-inputs.json"), cx);
             cx.set_global(AccountsStore::open(path.clone()));
             init_schedules(&dir, fixed_now, cx);
-            cx.new(|cx| Manager::new(HeaderValue::from_static("test"), cx))
+            cx.new(Manager::new)
         },
     ) {
         assert!(written.exists());
@@ -822,7 +820,7 @@ fn snapshot_stress() {
                 .collect();
             cx.new(|cx| {
                 supply(presences, cx);
-                let mut manager = Manager::new(HeaderValue::from_static("test"), cx);
+                let mut manager = Manager::new(cx);
                 start_run(long_setup, minutes(60 * 30), &HashMap::new(), cx);
                 if let Some(view) = &view {
                     manager.view = View::Setup(id_of(view, cx));

@@ -117,7 +117,7 @@ fn trying_again_loads_accounts_once_the_file_is_fixed(cx: &mut gpui::TestAppCont
         init_schedules(&dir, fixed_now, cx);
     });
     let (manager, cx) = cx.add_window_view(|window, cx| {
-        let manager = Manager::new(HeaderValue::from_static("test"), cx);
+        let manager = Manager::new(cx);
         window.focus(&manager.focus, cx);
         manager
     });

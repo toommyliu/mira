@@ -73,7 +73,7 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
 
     let handle = cx.add_window(|window, cx| {
         window.activate_window();
-        let mut manager = Manager::new(HeaderValue::from_static("test"), cx);
+        let mut manager = Manager::new(cx);
         manager.dotnet =
             crate::windows::dotnet::Notice::watch(window, cx, |manager| &mut manager.dotnet);
         manager
@@ -262,8 +262,7 @@ fn due_schedules_wait_for_input_recovery_then_catch_up(cx: &mut gpui::TestAppCon
     assert!(alert.contains("Start fresh"));
     assert!(alert.contains("replace active work"));
 
-    let (_manager, cx) =
-        cx.add_window_view(|_, cx| Manager::new(HeaderValue::from_static("test"), cx));
+    let (_manager, cx) = cx.add_window_view(|_, cx| Manager::new(cx));
     cx.simulate_accessibility_activation();
     cx.run_until_parked();
     let card = |cx: &mut gpui::VisualTestContext| {
@@ -442,7 +441,7 @@ fn started_once_by_two_sources(
 fn a_schedule_coming_due_as_the_manager_starts_the_same_setup_starts_it_once() {
     started_once_by_two_sources("manager-and-schedule", |scheduled, cx| {
         let farm = scheduled.farm;
-        let manager = cx.new(|cx| Manager::new(HeaderValue::from_static("test"), cx));
+        let manager = cx.new(Manager::new);
         manager.update(cx, |manager, cx| {
             manager.start_setup(farm, StartMode::Fresh, Conflicts::Ask, None, cx);
         });
@@ -532,7 +531,7 @@ fn shown_by_a_front_start_at_each_moment_of_a_scheduled_one(
 fn a_manager_start_shows_the_window_a_scheduled_start_of_the_same_setup_is_opening() {
     shown_by_a_front_start_at_each_moment_of_a_scheduled_one("manager-reveals", |scheduled, cx| {
         let farm = scheduled.farm;
-        let manager = cx.new(|cx| Manager::new(HeaderValue::from_static("test"), cx));
+        let manager = cx.new(Manager::new);
         manager.update(cx, |manager, cx| {
             manager.start_setup(farm, StartMode::Fresh, Conflicts::Ask, None, cx);
         });
@@ -1383,8 +1382,7 @@ fn accounts_whose_setup_ids_cannot_be_saved_still_load_and_start_but_take_no_sch
             cx,
         );
     });
-    let (manager, cx) =
-        cx.add_window_view(|_, cx| Manager::new(HeaderValue::from_static("test"), cx));
+    let (manager, cx) = cx.add_window_view(|_, cx| Manager::new(cx));
     let farm = manager.update(cx, |manager, cx| {
         let farm = id_of("Warlord farm", cx);
         manager.start_setup(farm, StartMode::Fresh, Conflicts::Ask, None, cx);
@@ -1452,7 +1450,7 @@ fn manager_warns_until_an_edited_schedule_is_saved(app: &mut gpui::TestAppContex
 
     cx.update(|window, _| window.remove_window());
     drop(manager);
-    let (_, cx) = app.add_window_view(|_, cx| Manager::new(HeaderValue::from_static("test"), cx));
+    let (_, cx) = app.add_window_view(|_, cx| Manager::new(cx));
     cx.simulate_accessibility_activation();
     cx.run_until_parked();
     assert!(schedule_warning(cx));

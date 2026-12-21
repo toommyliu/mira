@@ -28,10 +28,10 @@ use mira_ui::{
 };
 
 use super::{
-    AddAccount, Ask, Check, ClearSelection, Confirming, Form, Manager, NewSetup, Pick, PickServer,
-    Problem, StartSetup, View, join_names, plural,
+    AddAccount, Ask, ClearSelection, Confirming, Form, Manager, NewSetup, Pick, PickServer,
+    Problem, ServerCheckStatus, ServerDirectory, StartSetup, View, join_names, plural,
     schedule::{CardRow, card_rows},
-    shared,
+    server_note, shared,
 };
 use crate::{
     accounts::{
@@ -2038,7 +2038,7 @@ impl Manager {
             .any(|account| presence(account).is_some_and(Presence::opened));
         let ids: HashSet<AccountId> = selected.iter().map(Account::id).collect();
         let current = shared(&selected, |account| &account.server);
-        let servers = self.servers.list.clone();
+        let servers = ServerDirectory::servers(cx).to_vec();
         let this = cx.weak_entity();
         let server_items: Items = Rc::new(move |_, cx| {
             let this = this.clone();
@@ -2206,7 +2206,7 @@ impl Manager {
             })
             .ok();
         });
-        let servers = self.servers.list.clone();
+        let servers = ServerDirectory::servers(cx).to_vec();
         let current = form.server.clone();
         let stats = current.as_deref().and_then(|name| {
             servers
@@ -2247,14 +2247,17 @@ impl Manager {
             .items(move |_, cx| {
                 server_items(&servers, Some(current.as_deref()), cx.theme(), &pick)
             });
-        let checking = matches!(self.servers.check, Check::Idle | Check::Running);
+        let checking = matches!(
+            ServerDirectory::status(cx),
+            ServerCheckStatus::Idle | ServerCheckStatus::Running
+        );
         let refresh = Button::icon("refresh-servers", Icon::RefreshCw, "Refresh servers")
             .variant(Variant::Ghost)
             .size(Size::XSmall)
             .icon_size(px(14.0))
             .busy(checking)
-            .disabled(!checking && !self.servers.ready())
-            .on_click(cx.listener(|this, _, _, cx| this.check_servers(cx)));
+            .disabled(!checking && !ServerDirectory::status(cx).ready())
+            .on_click(cx.listener(|_, _, _, cx| ServerDirectory::refresh(cx)));
         let body =
             v_flex()
                 .gap(layout.space(4.0))
@@ -2290,7 +2293,7 @@ impl Manager {
                                 div()
                                     .font_weight(FontWeight::NORMAL)
                                     .text_color(theme.muted_foreground)
-                                    .child(self.servers.note()),
+                                    .child(server_note(ServerDirectory::status(cx))),
                             )
                             .child(refresh),
                     ),

@@ -13,6 +13,7 @@ use crate::{
         setups::{Member, Setup, SetupId},
     },
     schedules::{self, Planned, ScheduleDriver},
+    settings::{self, PreferencesStore, TabHeight, TabRows},
     tabs::{
         access::{TabObserver, TabState, TabSummary},
         presence::{self, MemberStatus, Presence},
@@ -120,8 +121,16 @@ impl SetupView {
     }
 }
 
+#[derive(Default, PartialEq)]
+pub(crate) struct TabDisplaySettings {
+    pub(crate) tab_rows: TabRows,
+    pub(crate) tab_height: TabHeight,
+}
+
 #[derive(PartialEq)]
 pub(crate) struct FleetSnapshot {
+    pub(crate) display: TabDisplaySettings,
+    pub(crate) accounts_revision: u64,
     pub(crate) accounts: HashMap<AccountId, MemberView>,
     pub(crate) tabs: Vec<TabSummary>,
     pub(crate) loaded: Vec<PathBuf>,
@@ -163,6 +172,15 @@ impl FleetSnapshot {
             read(store.saved_setups())
         };
         Self {
+            display: if cx.has_global::<PreferencesStore>() {
+                TabDisplaySettings {
+                    tab_rows: settings::tab_rows(cx),
+                    tab_height: settings::tab_height(cx),
+                }
+            } else {
+                TabDisplaySettings::default()
+            },
+            accounts_revision: store.generation(),
             accounts,
             tabs: state.tabs,
             loaded: state.loaded,
@@ -192,7 +210,7 @@ pub(crate) struct FleetView {
     snapshot: Arc<FleetSnapshot>,
     pending: bool,
     scan: Box<dyn FnMut(&mut App) -> TabState>,
-    _subscriptions: [Subscription; 5],
+    _subscriptions: [Subscription; 6],
 }
 
 pub(crate) type FleetViewLease = Entity<FleetView>;
@@ -221,6 +239,7 @@ impl FleetView {
         let mut scan = source(cx);
         let snapshot = Arc::new(FleetSnapshot::build(scan(cx), cx));
         let subscriptions = [
+            cx.observe_global::<PreferencesStore>(Self::mark),
             cx.observe_global::<AccountsStore>(Self::mark),
             cx.observe_global::<SetupCoordinator>(Self::mark),
             cx.observe_global::<ScheduleDriver>(Self::mark),
@@ -273,6 +292,30 @@ mod tests {
     use std::{cell::Cell, rc::Rc};
 
     #[gpui::test]
+    fn leased_view_tracks_settings_and_reloads(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let view = cx.update(|cx| {
+            settings::init(dir.path().join("settings.json"), cx);
+            cx.set_global(AccountsStore::open(dir.path().join("accounts.json")));
+            FleetView::lease(cx)
+        });
+        let before = view.read_with(cx, |view, _| view.snapshot().clone());
+        let rows = before.display.tab_rows.without_activity();
+        cx.update(|cx| {
+            settings::set_tab_rows(rows, cx);
+            settings::set_tab_height(TabHeight::Same, cx);
+        });
+        view.read_with(cx, |view, _| {
+            assert_eq!(view.snapshot().display.tab_rows, rows);
+            assert_eq!(view.snapshot().display.tab_height, TabHeight::Same);
+        });
+        cx.update(AccountsStore::reload);
+        view.read_with(cx, |view, _| {
+            assert!(view.snapshot().accounts_revision > before.accounts_revision)
+        });
+    }
+
+    #[gpui::test]
     fn viewers_share_one_scan_per_burst_and_release_the_source_when_idle(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -286,6 +329,7 @@ mod tests {
         };
         cx.update(|cx| {
             cx.set_global(AccountsStore::open(dir.path().join("accounts.json")));
+            settings::init(dir.path().join("settings.json"), cx);
             cx.set_global(SetupCoordinator::default());
             cx.set_global(ScriptCatalog::default());
         });
@@ -357,6 +401,7 @@ mod tests {
         }).to_string()).unwrap();
         cx.update(|cx| {
             cx.set_global(AccountsStore::open(path));
+            settings::init(dir.path().join("settings.json"), cx);
             cx.set_global(SetupCoordinator::default());
             cx.set_global(ScheduleDriver::open(
                 dir.path().join("schedules.json"),

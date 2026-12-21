@@ -697,17 +697,16 @@ pub(crate) fn open_launch_window(cx: &mut App) -> Task<bool> {
 }
 
 pub(crate) fn open_initial_window(cx: &mut App) -> Task<bool> {
-    let Some(resources) = TabRegistry::resources(cx) else {
+    if TabRegistry::resources(cx).is_none() {
         return Task::ready(false);
-    };
-    let device = resources.network.device.clone();
+    }
     match settings::start(cx) {
         settings::Start::Client => {
             let opening = Client::open(Home::Shared, true, Attention::Front, cx);
             cx.spawn(async move |_| opening.await.is_some())
         }
         settings::Start::Manager => {
-            let opening = super::open_manager(device, cx);
+            let opening = super::open_manager(cx);
             cx.spawn(async move |_| opening.await.is_some())
         }
     }
