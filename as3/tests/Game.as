@@ -119,6 +119,7 @@ package {
         },
         getAvatarByUserName: function(name:String):Object { return name.toLowerCase() == "guest" ? guest : null; },
         moveRequest: function(move:Object):void { history.push(["move", move.tx, move.ty, move.sp]); },
+        aggroAllMon: record("provoke"),
         cancelTarget: record("cancel"),
         setTarget: function(target:Object):void { history.push(target.objData.MonMapID || target.npcType); },
         approachTarget: record("approach"),

@@ -173,6 +173,7 @@ package mira.generated
       external.externalize("quests.load", Quests.load);
       external.externalize("settings.enemyMagnet", Settings.enemyMagnet);
       external.externalize("settings.provokeCell", Settings.provokeCell);
+      external.externalize("settings.refresh", Settings.refresh);
       external.externalize("settings.resetCustomGuild", Settings.resetCustomGuild);
       external.externalize("settings.resetCustomName", Settings.resetCustomName);
       external.externalize("settings.setAdsVisible", Settings.setAdsVisible);

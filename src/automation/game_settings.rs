@@ -389,6 +389,25 @@ impl Stage {
 
 fn step(world: &World<impl Loader>, desired: &Settings, applied: &mut Settings, tick: bool) {
     let loader = &world.loader;
+    applied.provoke_cell = desired.provoke_cell;
+    applied.enemy_magnet = desired.enemy_magnet;
+    if tick && desired == applied && world.mode.get().is_some() {
+        let speed = if desired.walk_speed == Settings::default().walk_speed {
+            0
+        } else {
+            whole(desired.walk_speed)
+        };
+        if let Err(error) = settings::refresh(
+            loader,
+            desired.infinite_range,
+            speed,
+            desired.provoke_cell,
+            desired.enemy_magnet,
+        ) {
+            tracing::debug!(%error, "couldn't refresh game settings");
+        }
+        return;
+    }
     applied.anti_counter = desired.anti_counter;
     applied.anti_afk = desired.anti_afk;
     applied.auto_zone = desired.auto_zone;
@@ -626,6 +645,44 @@ pub(crate) mod tests {
         sent.borrow_mut().drain(..).collect()
     }
 
+    fn refresh(range: bool, speed: i32, provoke: bool, magnet: bool) -> (&'static str, Vec<Value>) {
+        (
+            "settings.refresh",
+            vec![
+                Value::Bool(range),
+                Value::Number(f64::from(speed)),
+                Value::Bool(provoke),
+                Value::Bool(magnet),
+            ],
+        )
+    }
+
+    #[test]
+    fn repeated_settings_take_one_game_call_per_tick() {
+        let loader = FakeLoader::new(|name, args| {
+            if name == "settings.refresh" {
+                assert_eq!(args, refresh(true, 20, true, true).1);
+            }
+            Ok(match name {
+                "player.getReadiness" => readiness(true, true, true),
+                _ => Value::Null,
+            })
+        });
+        let world = World::new(loader);
+        let settings = Settings {
+            infinite_range: true,
+            provoke_cell: true,
+            enemy_magnet: true,
+            walk_speed: 20,
+            ..Settings::default()
+        };
+        let mut applied = Settings::default();
+        step(&world, &settings, &mut applied, false);
+        let before = world.loader.total_calls();
+        step(&world, &settings, &mut applied, true);
+        assert_eq!(world.loader.total_calls() - before, 1);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn the_defaults_leave_the_game_alone() {
         LocalSet::new()
@@ -651,14 +708,15 @@ pub(crate) mod tests {
                 tokio::task::yield_now().await;
                 assert_eq!(drain(&sent), [range(true)]);
                 ticks(2).await;
-                assert_eq!(drain(&sent), [range(true), range(true)]);
-                assert_eq!(loader.count("player.getReadiness"), 3);
+                let tick = refresh(true, 0, false, false);
+                assert_eq!(drain(&sent), [tick.clone(), tick]);
+                assert_eq!(loader.count("player.getReadiness"), 1);
 
                 *in_game.borrow_mut() = false;
                 settings.send_modify(|game| game.infinite_range = false);
                 ticks(3).await;
                 assert_eq!(drain(&sent), [range(false)]);
-                assert_eq!(loader.count("player.getReadiness"), 4);
+                assert_eq!(loader.count("player.getReadiness"), 2);
             })
             .await;
     }
@@ -726,10 +784,8 @@ pub(crate) mod tests {
                 settings.send_modify(|settings| settings.walk_speed = 20);
                 ticks(3).await;
                 let walk = ("settings.setWalkSpeed", vec![Value::Number(20.0)]);
-                assert_eq!(
-                    drain(&sent),
-                    [walk.clone(), walk.clone(), walk.clone(), walk]
-                );
+                let tick = refresh(false, 20, false, false);
+                assert_eq!(drain(&sent), [walk, tick.clone(), tick.clone(), tick]);
                 settings.send_modify(|settings| settings.walk_speed = 8);
                 ticks(3).await;
                 assert_eq!(
@@ -764,13 +820,13 @@ pub(crate) mod tests {
                 );
                 *in_game.borrow_mut() = true;
                 ticks(2).await;
-                let provoke = ("settings.provokeCell", vec![]);
+
                 assert_eq!(
                     drain(&sent),
                     [
                         ("settings.setCollisionsEnabled", vec![Value::Bool(false)]),
-                        provoke.clone(),
-                        provoke,
+                        ("settings.provokeCell", vec![]),
+                        refresh(false, 0, true, false),
                     ]
                 );
             })
@@ -1329,7 +1385,10 @@ pub(crate) mod tests {
                 }
                 let provoked = drain(&sent)
                     .into_iter()
-                    .filter(|(callback, _)| *callback == "settings.provokeCell")
+                    .filter(|(callback, args)| {
+                        *callback == "settings.provokeCell"
+                            || (*callback == "settings.refresh" && args[2] == Value::Bool(true))
+                    })
                     .count();
                 assert!(provoked >= 7, "provoked {provoked} times in 8 ticks");
             })

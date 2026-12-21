@@ -149,6 +149,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "quests.load",
     "settings.enemyMagnet",
     "settings.provokeCell",
+    "settings.refresh",
     "settings.resetCustomGuild",
     "settings.resetCustomName",
     "settings.setAdsVisible",
@@ -1450,6 +1451,23 @@ pub(crate) mod settings {
         let call_args = vec![];
         let reply = loader.call("settings.provokeCell", call_args)?;
         Ok(decode("settings.provokeCell", reply)?)
+    }
+
+    pub(crate) fn refresh(
+        loader: &impl Loader,
+        infinite_range: bool,
+        walk_speed: i32,
+        provoke: bool,
+        magnet: bool,
+    ) -> Result<(), BridgeError> {
+        let call_args = vec![
+            Value::Bool(infinite_range),
+            Value::Number(f64::from(walk_speed)),
+            Value::Bool(provoke),
+            Value::Bool(magnet),
+        ];
+        let reply = loader.call("settings.refresh", call_args)?;
+        Ok(decode("settings.refresh", reply)?)
     }
 
     pub(crate) fn reset_custom_guild(loader: &impl Loader) -> Result<(), BridgeError> {

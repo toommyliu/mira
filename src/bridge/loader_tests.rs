@@ -137,6 +137,7 @@ fn loader_callbacks() {
         assert_eq!(game.call("skua.canUseSkill", json!([2, true])), "false");
     });
     with_game(&root, loader, |game, _| {
+        game.check_settings_refresh();
         game.check_avatar_reads();
         game.check_aura_lookups();
         game.check_offline_reads();
@@ -903,6 +904,24 @@ impl Callbacks<'_> {
             self.call("quests.getAccepted", json!([]))[0]["status"],
             "inProgress"
         );
+    }
+
+    fn check_settings_refresh(&self) {
+        self.set("world.map", json!({"currentScene":{"labels":[]}}));
+        self.call("flash.callGameFunction0", json!(["startForegroundLoad"]));
+        let refresh = || self.call("settings.refresh", json!([true, 20, true, true]));
+        self.set("world.mapLoadInProgress", json!(true));
+        refresh();
+        assert_eq!(self.get("world.WALKSPEED"), 13);
+        assert_eq!(self.get("world.actions.active.1.range"), 15);
+        assert_eq!(self.get("world.myAvatar.target.pMC.x"), 45);
+        assert_eq!(self.history(), json!([]));
+        self.set("world.mapLoadInProgress", json!(false));
+        refresh();
+        assert_eq!(self.get("world.WALKSPEED"), 20);
+        assert_eq!(self.get("world.actions.active.1.range"), 20000);
+        assert_eq!(self.get("world.myAvatar.target.pMC.x"), 12);
+        assert_eq!(self.history(), json!([["provoke"]]));
     }
 
     fn check_settings_restore(&self) {
