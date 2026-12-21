@@ -381,7 +381,11 @@ impl TabHandle {
                                     .place
                                     .and_then(|place| place.server)
                                     .is_some_and(|here| here.eq_ignore_ascii_case(&server)) => {}
-                            Login::ChooseServer | Login::Online => player
+                            Login::ChooseServer
+                            | Login::Online
+                            | Login::LoggingIn { .. }
+                            | Login::Retrying { .. }
+                            | Login::Reconnecting => player
                                 .runtime()
                                 .sign_in(account.credentials(), Some(server)),
                             _ => return false,

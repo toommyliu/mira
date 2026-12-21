@@ -5,7 +5,7 @@ use std::{
 
 use serde::Serialize;
 use tokio::{
-    sync::{Mutex, MutexGuard, watch},
+    sync::{Notify, oneshot, watch},
     time::{Instant, sleep},
 };
 
@@ -278,9 +278,64 @@ impl LoginGate {
     }
 }
 
+pub(crate) enum Request {
+    SignIn {
+        credentials: Credentials,
+        server: Option<String>,
+    },
+    Relog,
+    Script(ScriptRequest),
+}
+
+pub(crate) enum ScriptRequest {
+    Login(oneshot::Sender<Result<bool, BridgeError>>),
+    Logout(oneshot::Sender<Result<(), BridgeError>>),
+    Connect {
+        server: String,
+        reply: oneshot::Sender<Result<(), ConnectError>>,
+    },
+    SwitchServer {
+        server: String,
+        stop: watch::Receiver<bool>,
+        reply: oneshot::Sender<Result<bool, SwitchError>>,
+    },
+}
+
+impl ScriptRequest {
+    pub(crate) fn server(&self) -> Option<&str> {
+        match self {
+            Self::Connect { server, .. } | Self::SwitchServer { server, .. } => Some(server),
+            Self::Login(_) | Self::Logout(_) => None,
+        }
+    }
+
+    pub(crate) async fn run(self, loader: &impl Loader, logins: &Logins) {
+        async fn respond<T>(mut reply: oneshot::Sender<T>, work: impl Future<Output = T>) {
+            tokio::select! {
+                biased;
+                _ = reply.closed() => {}
+                result = work => { let _ = reply.send(result); }
+            }
+        }
+        match self {
+            Self::Login(reply) => respond(reply, logins.restore(loader)).await,
+            Self::Logout(reply) => respond(reply, async { logins.log_out_now(loader) }).await,
+            Self::Connect { server, reply } => respond(reply, connect(loader, &server)).await,
+            Self::SwitchServer {
+                server,
+                mut stop,
+                reply,
+            } => {
+                respond(reply, logins.switch_server(loader, &server, &mut stop)).await;
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Logins {
-    turn: Mutex<()>,
+    pending: Cell<Option<Request>>,
+    requested: Notify,
     last: RefCell<Option<LastLogin>>,
     gate: Option<&'static LoginGate>,
     logouts: Cell<u32>,
@@ -294,8 +349,30 @@ impl Logins {
         }
     }
 
-    pub(crate) async fn turn(&self) -> MutexGuard<'_, ()> {
-        self.turn.lock().await
+    pub(crate) fn request(&self, request: Request) {
+        self.pending.set(Some(request));
+        self.requested.notify_one();
+    }
+
+    pub(crate) async fn next(&self) -> Request {
+        loop {
+            if let Some(request) = self.pending.take() {
+                return request;
+            }
+            self.requested.notified().await;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn drive<T>(&self, loader: &impl Loader, task: impl Future<Output = T>) -> T {
+        tokio::select! {
+            result = task => result,
+            () = async {
+                while let Request::Script(request) = self.next().await {
+                    request.run(loader, self).await;
+                }
+            } => unreachable!(),
+        }
     }
 
     pub(crate) fn reserve_slot(&self) -> Duration {
@@ -304,35 +381,56 @@ impl Logins {
         })
     }
 
-    pub(crate) async fn space_out(&self) {
+    async fn space_out(&self) {
         let wait = self.reserve_slot();
         if !wait.is_zero() {
             sleep(wait).await;
         }
     }
 
-    pub(crate) fn connected(&self, loader: &impl Loader) -> Option<String> {
-        let credentials = credentials(loader).ok().flatten();
-        let server = current_server(loader).ok().flatten();
-        if let Some((credentials, server)) = credentials.zip(server.clone()) {
+    #[cfg(test)]
+    pub(crate) fn connected(&self, loader: &impl Loader) {
+        self.capture(loader, current_server(loader).ok().flatten().as_deref());
+    }
+
+    pub(crate) fn capture(&self, loader: &impl Loader, server: Option<&str>) -> bool {
+        if let Some((credentials, server)) = credentials(loader).ok().flatten().zip(server) {
             self.last.replace(Some(LastLogin {
                 credentials,
-                server,
+                server: server.to_owned(),
             }));
         }
-        server
+        self.last.borrow().is_some()
     }
 
     pub(crate) fn last(&self) -> Option<LastLogin> {
         self.last.borrow().clone()
     }
 
-    pub(crate) async fn log_out(&self, loader: &impl Loader) -> Result<(), BridgeError> {
-        let _turn = self.turn().await;
-        self.log_out_now(loader)
+    pub(crate) async fn script<T>(
+        &self,
+        build: impl FnOnce(oneshot::Sender<T>) -> ScriptRequest,
+    ) -> Option<T> {
+        let (reply, result) = oneshot::channel();
+        self.request(Request::Script(build(reply)));
+        result.await.ok()
     }
 
-    fn log_out_now(&self, loader: &impl Loader) -> Result<(), BridgeError> {
+    pub(crate) async fn switch(
+        &self,
+        server: &str,
+        stop: &watch::Receiver<bool>,
+    ) -> Result<bool, SwitchError> {
+        self.script(|reply| ScriptRequest::SwitchServer {
+            server: server.to_owned(),
+            stop: stop.clone(),
+            reply,
+        })
+        .await
+        .unwrap_or(Ok(false))
+    }
+
+    pub(crate) fn log_out_now(&self, loader: &impl Loader) -> Result<(), BridgeError> {
         let connected = bridge::auth::is_logged_in(loader).unwrap_or(false);
         bridge::auth::logout(loader)?;
         if connected {
@@ -347,9 +445,8 @@ impl Logins {
         pending > 0
     }
 
-    pub(crate) async fn log_in(&self, loader: &impl Loader) -> Result<bool, BridgeError> {
+    async fn restore(&self, loader: &impl Loader) -> Result<bool, BridgeError> {
         self.space_out().await;
-        let _turn = self.turn().await;
         if bridge::auth::is_logged_in(loader)? || server_selection_shown(loader)? {
             return Ok(true);
         }
@@ -363,26 +460,15 @@ impl Logins {
         }
     }
 
-    pub(crate) async fn connect(
-        &self,
-        loader: &impl Loader,
-        server: &str,
-    ) -> Result<(), ConnectError> {
-        let _turn = self.turn().await;
-        connect(loader, server).await
-    }
-
-    pub(crate) async fn switch(
+    async fn switch_server(
         &self,
         loader: &impl Loader,
         server: &str,
         stop: &mut watch::Receiver<bool>,
     ) -> Result<bool, SwitchError> {
-        let _turn = tokio::select! {
-            biased;
-            _ = stop.changed() => return Ok(false),
-            turn = self.turn() => turn,
-        };
+        if *stop.borrow() {
+            return Ok(false);
+        }
         let connected = bridge::auth::is_logged_in(loader)?;
         if connected
             && current_server(loader)?.is_some_and(|here| here.eq_ignore_ascii_case(server.trim()))
@@ -402,7 +488,6 @@ impl Logins {
             login(loader, &last.credentials).await?;
         }
         connect(loader, server).await?;
-        self.connected(loader);
         Ok(true)
     }
 }

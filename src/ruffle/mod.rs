@@ -38,7 +38,7 @@ use crate::{
     bridge::{self, Bridge, BridgeError, Event, Packets},
     domain::{
         CombatCooldown,
-        auth::{Credentials, LOGIN_GATE, Logins},
+        auth::{Credentials, LOGIN_GATE, Logins, Request as AuthRequest},
         bank,
         counter_attack::{self, CounterAttacks},
         grabber::{self, GrabJob},
@@ -570,7 +570,7 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
             .clone()
             .run(bridge.subscribe(extras::wants), extras),
     );
-    let (statuses, world) = install_background_tasks(
+    let world = install_background_tasks(
         &executor,
         &player,
         &session,
@@ -601,7 +601,6 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
     for message in early {
         inbox.post(message);
     }
-    let mut signing_in = None;
     let result = 'running: loop {
         let mut frame_shown_at = None;
         let mut resize = None;
@@ -624,33 +623,11 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
                 Some(Msg::SignIn {
                     credentials,
                     server,
-                }) => {
-                    let bridge = bridge.clone();
-                    let attempt = sign_in::run(
-                        bridge.clone(),
-                        session.logins.clone(),
-                        credentials,
-                        server,
-                        automation.auto_relogin(),
-                        statuses.clone(),
-                    );
-                    drop(signing_in.replace(executor.local.spawn(async move {
-                        bridge.ready().await;
-                        attempt.await
-                    })));
-                }
-                Some(Msg::Relog) => match session.logins.last() {
-                    Some(last) => {
-                        if let Err(error) = bridge::auth::logout(&bridge) {
-                            tracing::warn!(%error, "couldn't log out to relog");
-                        }
-                        inbox.post(Msg::SignIn {
-                            credentials: last.credentials,
-                            server: Some(last.server),
-                        });
-                    }
-                    None => tracing::warn!("couldn't relog without a captured login"),
-                },
+                }) => session.logins.request(AuthRequest::SignIn {
+                    credentials,
+                    server,
+                }),
+                Some(Msg::Relog) => session.logins.request(AuthRequest::Relog),
                 Some(Msg::Command(command)) => executor.spawn_local(run_command(
                     bridge.clone(),
                     automation.clone(),
@@ -794,7 +771,6 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
         wait = player.time_til_next_frame();
     };
     calls.finish(&result);
-    drop(signing_in);
     drop(shutdown);
     result
 }
@@ -838,7 +814,7 @@ fn install_background_tasks(
     automation: &Automation,
     outputs: &async_channel::Sender<Output>,
     captured: PacketOutbox,
-) -> (Rc<sign_in::Statuses>, Rc<game_settings::World<Bridge>>) {
+) -> Rc<game_settings::World<Bridge>> {
     let GameSession {
         bridge,
         logins,
@@ -858,29 +834,21 @@ fn install_background_tasks(
     );
     let reported = outputs.clone();
     let online = automation.clone();
-    let statuses = Rc::new(sign_in::Statuses::new(move |status| {
-        online.set_online(matches!(status, SignInStatus::Online { .. }));
-        let _ = reported.try_send(Output::SignIn(status));
-    }));
-    executor.spawn_local(auto_relogin::run(
-        bridge.clone(),
-        logins.clone(),
-        statuses.watch_connection(),
-        bridge.watch_connection_dialog(),
-        automation.watch_auto_relogin(),
-        report.clone(),
-    ));
-    let watched = bridge.clone();
-    let watch = sign_in::watch(
-        bridge.clone(),
+    let controller = sign_in::ConnectionController::new(
         logins.clone(),
         bridge.subscribe(sign_in::wants),
-        statuses.clone(),
+        bridge.watch_connection_dialog(),
+        automation.watch_auto_relogin(),
+        move |status| {
+            online.set_online(matches!(status, SignInStatus::Online { .. }));
+            let _ = reported.try_send(Output::SignIn(status));
+        },
         report,
     );
+    let watched = bridge.clone();
     executor.spawn_local(async move {
         watched.ready().await;
-        watch.await
+        controller.run(watched).await
     });
     executor.spawn_local(server_clock::watch(
         Packets::subscribe(|wants| bridge.subscribe(wants)),
@@ -979,7 +947,7 @@ fn install_background_tasks(
         }
         let _ = loading_outputs.try_send(Output::Loaded);
     });
-    (statuses, world)
+    world
 }
 
 fn renderer(
@@ -1236,7 +1204,7 @@ mod tests {
                         username: "player".into(),
                         password: String::new(),
                     },
-                    auto_relogin::Target::SignIn(None),
+                    None,
                     &settings,
                     |_| {},
                 )

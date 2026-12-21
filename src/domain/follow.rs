@@ -336,7 +336,7 @@ impl Follow {
         }
         let _moving = loader.moves().begin();
         self.switching = Some(server.to_owned());
-        match logins.switch(loader, server, stop).await {
+        match logins.switch(server, stop).await {
             Ok(switched) => {
                 self.switching = None;
                 Ok(if switched {
@@ -827,7 +827,14 @@ pub(crate) mod tests {
                 .publish(Some(own_status(&self.world.borrow())));
         }
 
-        pub(crate) fn follow(&self) -> Following {
+        fn follow(&self) -> Following {
+            let logins = self.logins.clone();
+            let loader = self.loader.clone();
+            spawn_local(async move { logins.drive(&loader, std::future::pending::<()>()).await });
+            self.follow_with_controller()
+        }
+
+        pub(crate) fn follow_with_controller(&self) -> Following {
             let lost = Rc::new(RefCell::new(Vec::new()));
             let (stop, mut stopped) = watch::channel(false);
             let (loader, events, logins) = (
@@ -1360,12 +1367,15 @@ pub(crate) mod tests {
         let roster = scene.mine.borrow().viewer();
         let ended = timeout(
             Duration::from_secs(60),
-            follow.next(
-                &*scene.loader,
-                &subscribe,
-                &roster,
-                &scene.logins,
-                &mut stopped,
+            scene.logins.drive(
+                &scene.loader,
+                follow.next(
+                    &*scene.loader,
+                    &subscribe,
+                    &roster,
+                    &scene.logins,
+                    &mut stopped,
+                ),
             ),
         )
         .await;

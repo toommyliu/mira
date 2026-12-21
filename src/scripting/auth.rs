@@ -1,10 +1,10 @@
 use serde::Deserialize;
 use serde_json::json;
 
-use super::calls::CallResult;
+use super::calls::{CallResult, OperationError};
 use crate::{
     bridge::{self, Loader},
-    domain::auth::{self, ConnectError, Logins},
+    domain::auth::{self, ConnectError, Logins, ScriptRequest},
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -25,15 +25,34 @@ pub(crate) enum Request {
 }
 
 pub(super) async fn serve(loader: &impl Loader, logins: &Logins, request: Request) -> CallResult {
+    const SUPERSEDED: OperationError =
+        OperationError::Refused("another connection request took precedence");
     Ok(match request {
         Request::LoggedIn => json!(bridge::auth::is_logged_in(loader)?),
         Request::Username => json!(auth::username(loader)?),
         Request::Server if !bridge::auth::is_logged_in(loader)? => serde_json::Value::Null,
         Request::Server => json!(auth::current_server(loader)?),
         Request::Servers => json!(auth::servers(loader)?),
-        Request::Login => json!(logins.log_in(loader).await?),
-        Request::Connect { server } => return connected(logins.connect(loader, &server).await),
-        Request::Logout => json!(logins.log_out(loader).await?),
+        Request::Login => json!(
+            logins
+                .script(ScriptRequest::Login)
+                .await
+                .ok_or(SUPERSEDED)??
+        ),
+        Request::Connect { server } => {
+            return connected(
+                logins
+                    .script(|reply| ScriptRequest::Connect { server, reply })
+                    .await
+                    .ok_or(SUPERSEDED)?,
+            );
+        }
+        Request::Logout => json!(
+            logins
+                .script(ScriptRequest::Logout)
+                .await
+                .ok_or(SUPERSEDED)??
+        ),
     })
 }
 
@@ -77,17 +96,22 @@ mod tests {
         let connect = Request::Connect {
             server: "Twilly".into(),
         };
-        let logins = Logins::default();
+        async fn ask(loader: FakeLoader, request: Request) -> CallResult {
+            let logins = Logins::default();
+            logins
+                .drive(&loader, serve(&loader, &logins, request))
+                .await
+        }
         assert_eq!(
-            serve(&refusing(Some("full"), "blocked"), &logins, connect.clone()).await,
+            ask(refusing(Some("full"), "blocked"), connect.clone()).await,
             Ok(json!({ "ok": false, "reason": "full", "message": "server is full" }))
         );
         assert_eq!(
-            serve(&refusing(None, "not-found"), &logins, connect.clone()).await,
+            ask(refusing(None, "not-found"), connect.clone()).await,
             Ok(json!({ "ok": false, "reason": "notFound", "message": "server is full" }))
         );
         assert_eq!(
-            serve(&refusing(None, "not-ready"), &logins, connect).await,
+            ask(refusing(None, "not-ready"), connect).await,
             Ok(json!({
                 "ok": false,
                 "reason": "notReady",
