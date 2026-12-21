@@ -681,7 +681,7 @@ fn actions(presence: &Presence, tab: Option<&TabSummary>) -> Vec<&'static str> {
 
 #[cfg(test)]
 pub(crate) fn sent(view: &impl crate::tabs::registry::TabPlayer, cx: &App) -> Value {
-    let tab = TabSummary::read(view, None, cx);
+    let tab = TabSummary::read(view, None, None, cx);
     Projection {
         clock: &Clock::now(),
         library: None,

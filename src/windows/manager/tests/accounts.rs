@@ -439,7 +439,7 @@ fn the_run_dialog_runs_only_once_every_required_input_is_valid(cx: &mut gpui::Te
     cx.update(|_, cx| ScriptCatalog::supply(Vec::new(), Vec::new(), cx));
     manager.update(cx, |manager, cx| {
         manager.open_run(vec![id("main")], cx);
-        manager.pick_run_script(needs.clone(), cx);
+        manager.pick_run_script(needs.clone(), false, cx);
     });
     cx.run_until_parked();
     let field = manager.read_with(cx, |manager, cx| {
@@ -488,6 +488,46 @@ fn the_run_dialog_runs_only_once_every_required_input_is_valid(cx: &mut gpui::Te
 }
 
 #[gpui::test]
+fn run_values_are_checked_against_the_script_as_it_is_on_disk(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("run-inputs-on-disk", None, cx);
+    let needs = dir.join("needs.ts");
+    std::fs::write(&needs, NEEDS_KILLS).unwrap();
+    cx.update(|_, cx| ScriptCatalog::supply(Vec::new(), Vec::new(), cx));
+    manager.update(cx, |manager, cx| {
+        manager.open_run(vec![id("main")], cx);
+        manager.pick_run_script(needs.clone(), false, cx);
+    });
+    cx.run_until_parked();
+    let field = manager.read_with(cx, |manager, cx| {
+        let Some(Inputs::Ready {
+            form: Some(form), ..
+        }) = manager.run.as_ref().map(|run| &run.inputs)
+        else {
+            panic!("the dialog should show the script's inputs");
+        };
+        form.read(cx).text(0).unwrap()
+    });
+    cx.update(|_, cx| set_text(&field, "5", cx));
+    cx.run_until_parked();
+    std::fs::write(
+        &needs,
+        r#"export const inputs = { rounds: { type: "number", label: "Rounds" } };
+export default function* () {}"#,
+    )
+    .unwrap();
+    manager.update(cx, |manager, cx| manager.submit_run(Submit::Run, cx));
+    cx.run_until_parked();
+    assert!(manager.read_with(cx, |manager, _| manager.confirm.is_none()));
+    assert_eq!(
+        notice(&manager, cx).as_deref(),
+        Some(super::super::refusal(
+            &crate::fleet::commands::TabRefusal::Inputs
+        ))
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn an_account_outside_the_shown_setup_runs_and_opens_against_every_account(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -495,7 +535,7 @@ fn an_account_outside_the_shown_setup_runs_and_opens_against_every_account(
     cx.update(|_, cx| ScriptCatalog::supply(Vec::new(), Vec::new(), cx));
     manager.update(cx, |manager, cx| {
         manager.open_run(vec![id("alt8"), id("main")], cx);
-        manager.pick_run_script(dir.join("hunt.ts"), cx);
+        manager.pick_run_script(dir.join("hunt.ts"), false, cx);
     });
     cx.run_until_parked();
     manager.update(cx, |manager, cx| manager.submit_run(Submit::Run, cx));
@@ -545,5 +585,309 @@ fn a_confirmed_stop_leaves_an_account_whose_script_changed_after_asking(
              try again."
         )
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_confirmed_stop_or_close_leaves_a_tab_that_restarted_the_same_script(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::tabs::access::TabCommand;
+    const LEFT: &str = "Left alt2 alone because its tab or script changed after you asked. Check \
+                        it, then try again.";
+    let (manager, cx, dir) = open_manager("same-script-again", None, cx);
+    cx.update(|_, cx| fake_tab("alt2", 7, cx));
+    let closed = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|cx| {
+            cx.global::<FakeTab>()
+                .commands
+                .iter()
+                .filter(|command| matches!(command, TabCommand::Close))
+                .count()
+        })
+    };
+    let confirm = |restart: bool, cx: &mut gpui::VisualTestContext| {
+        if restart {
+            cx.update(|_, cx| cx.global_mut::<FakeTab>().revision += 1);
+        }
+        manager.update(cx, |manager, cx| manager.confirm(true, cx));
+        cx.run_until_parked();
+    };
+
+    manager.update(cx, |manager, cx| {
+        let targets = accounts(cx, &["alt2"]);
+        manager.stop(targets, cx);
+    });
+    confirm(true, cx);
+    assert_eq!(notice(&manager, cx).as_deref(), Some(LEFT));
+
+    let close = |cx: &mut gpui::VisualTestContext| {
+        manager.update(cx, |manager, cx| {
+            manager.settle(Topic::Actions);
+            let targets = accounts(cx, &["alt2"]);
+            manager.close(targets, cx);
+            assert!(matches!(
+                manager.confirm.as_ref().map(|confirm| &confirm.ask),
+                Some(Ask::Close { .. })
+            ));
+        });
+    };
+    close(cx);
+    confirm(true, cx);
+    assert_eq!(notice(&manager, cx).as_deref(), Some(LEFT));
+    assert_eq!(closed(cx), 0);
+
+    close(cx);
+    confirm(false, cx);
+    assert_eq!(notice(&manager, cx), None);
+    assert_eq!(closed(cx), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn clearing_a_queue_sends_one_edit_and_refuses_once_the_tab_changed(cx: &mut gpui::TestAppContext) {
+    use crate::tabs::access::TabCommand;
+    let (manager, cx, dir) = open_manager("clear-queue", None, cx);
+    cx.update(|_, cx| fake_tab("alt2", 7, cx));
+    let clear = |cx: &mut gpui::VisualTestContext| {
+        manager.update(cx, |manager, cx| {
+            let ask = Ask::Clear {
+                name: "alt2".into(),
+                tab: 7,
+                revision: 0,
+                waiting: 2,
+            };
+            manager.ask(ask, cx);
+            manager.confirm(true, cx);
+        });
+        cx.run_until_parked();
+    };
+    let sent = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|cx| {
+            cx.global::<FakeTab>()
+                .commands
+                .iter()
+                .map(|command| matches!(command, TabCommand::ClearWaiting))
+                .collect::<Vec<_>>()
+        })
+    };
+
+    clear(cx);
+    assert_eq!(sent(cx), [true]);
+    assert_eq!(notice(&manager, cx), None);
+
+    cx.update(|_, cx| cx.global_mut::<FakeTab>().revision += 1);
+    clear(cx);
+    assert_eq!(sent(cx), [true]);
+    assert_eq!(
+        notice(&manager, cx).as_deref(),
+        Some(super::super::refusal(
+            &crate::fleet::commands::TabRefusal::Stale
+        ))
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn enter_answers_a_prompt_that_replaced_one_answered_with_enter(cx: &mut gpui::TestAppContext) {
+    use gpui::Focusable as _;
+
+    use crate::{
+        scripting::{DialogId, DialogRequest},
+        tabs::{access::TabCommand, dialogs::ActiveDialog},
+    };
+    let (manager, cx, dir) = open_manager("prompt-after-prompt", None, cx);
+    let tab = cx.update(|_, cx| {
+        let presence = TabRegistry::presences([id("alt1")], cx)
+            .remove(&id("alt1"))
+            .unwrap();
+        let tab = super::snapshots::tab_for("alt1", &presence);
+        fake_tab("alt1", tab.id.number(), cx);
+        tab
+    });
+    let ask = |reply: u64, cx: &mut gpui::VisualTestContext| {
+        let mut tab = tab.clone();
+        tab.active_dialog = Some(std::sync::Arc::new(ActiveDialog {
+            reply_id: DialogId(reply),
+            script: script("daily.ts"),
+            request: DialogRequest::Prompt {
+                message: format!("Question {reply}"),
+                title: None,
+                default: None,
+                placeholder: None,
+            },
+        }));
+        cx.update(|_, cx| TabRegistry::supply_tabs(vec![tab], cx));
+        cx.run_until_parked();
+    };
+    let focus_answer = |cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            let answer = manager.read(cx).answer.as_ref().unwrap();
+            let input = answer.text.clone().unwrap();
+            window.focus(&input.focus_handle(cx), cx);
+        });
+        cx.run_until_parked();
+    };
+    let replied = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|cx| {
+            cx.global::<FakeTab>()
+                .commands
+                .iter()
+                .filter_map(|command| match command {
+                    TabCommand::ReplyDialog { reply_id, .. } => Some(reply_id.0),
+                    _ => None,
+                })
+                .collect::<Vec<_>>()
+        })
+    };
+    manager.update(cx, |manager, cx| manager.open_page(id("alt1"), cx));
+    ask(1, cx);
+    focus_answer(cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(replied(cx), [1]);
+
+    ask(2, cx);
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("enter").unwrap(),
+    });
+    focus_answer(cx);
+    cx.simulate_keystrokes("enter");
+    assert_eq!(replied(cx), [1, 2]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn supply_library(dir: &std::path::Path, cx: &mut gpui::App) {
+    let entries = [
+        ("daily.ts", "Daily"),
+        ("hunt.ts", "Hunt"),
+        ("warlord.ts", "Warlord"),
+    ]
+    .map(|(file, name)| crate::scripting::catalog::CatalogEntry {
+        path: dir.join(file),
+        name: name.to_owned(),
+        description: None,
+        tags: Vec::new(),
+        folder: None,
+        source: None,
+    });
+    ScriptCatalog::supply(Vec::new(), entries.into(), cx);
+}
+
+fn open_run_picker(manager: &gpui::Entity<Manager>, cx: &mut gpui::VisualTestContext) {
+    use gpui::Focusable as _;
+    manager.update(cx, |manager, cx| manager.open_run(vec![id("main")], cx));
+    cx.run_until_parked();
+    cx.update(|window, cx| {
+        let query = manager.read(cx).run.as_ref().unwrap().picker.query.clone();
+        window.focus(&query.focus_handle(cx), cx);
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn down_walks_past_a_recent_script_that_is_also_in_the_library(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("picker-duplicates", None, cx);
+    cx.update(|_, cx| supply_library(&dir, cx));
+    open_run_picker(&manager, cx);
+    let recent = manager.read_with(cx, |manager, cx| manager.recent_scripts(cx));
+    assert!(recent.contains(&dir.join("daily.ts")));
+    let rows: Vec<PathBuf> = recent
+        .iter()
+        .cloned()
+        .chain(["daily.ts", "hunt.ts", "warlord.ts"].map(|file| dir.join(file)))
+        .collect();
+    let selected = |cx: &mut gpui::VisualTestContext| {
+        manager.read_with(cx, |manager, _| {
+            manager
+                .run
+                .as_ref()
+                .unwrap()
+                .picker
+                .selected
+                .clone()
+                .unwrap()
+        })
+    };
+    assert_eq!(selected(cx), rows[0]);
+    let mut walked = vec![selected(cx)];
+    for _ in 0..rows.len() {
+        cx.simulate_keystrokes("down");
+        walked.push(selected(cx));
+    }
+    assert_eq!(walked[..rows.len()], rows[..]);
+    assert_eq!(walked.last(), rows.last());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn enter_runs_only_a_script_the_search_still_shows(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("picker-hidden-enter", None, cx);
+    cx.update(|_, cx| supply_library(&dir, cx));
+    open_run_picker(&manager, cx);
+    let state = |cx: &mut gpui::VisualTestContext| {
+        manager.read_with(cx, |manager, _| {
+            let run = manager.run.as_ref().unwrap();
+            (
+                run.open,
+                run.script.clone(),
+                run.picker.selected.clone(),
+                manager.confirm.is_some(),
+            )
+        })
+    };
+    let daily = Some(dir.join("daily.ts"));
+    assert_eq!(state(cx), (true, daily.clone(), daily.clone(), false));
+    let search = |text: &str, cx: &mut gpui::VisualTestContext| {
+        let query = manager.read_with(cx, |manager, _| {
+            manager.run.as_ref().unwrap().picker.query.clone()
+        });
+        cx.update(|_, cx| set_text(&query, text, cx));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("enter");
+    };
+
+    search("zzz", cx);
+    assert_eq!(state(cx), (true, daily.clone(), daily, false));
+
+    search("hun", cx);
+    let hunt = Some(dir.join("hunt.ts"));
+    assert_eq!(state(cx), (true, hunt.clone(), hunt, false));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_cancelled_form_saves_nothing_and_lets_go_of_the_password_once_it_fades(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("form-release", None, cx);
+    cx.update(|_, cx| ScriptCatalog::supply(Vec::new(), Vec::new(), cx));
+    manager.update(cx, |manager, cx| {
+        manager.edit(None, cx);
+        let form = manager.form.as_ref().unwrap();
+        let (username, password) = (form.username.clone(), form.password.clone());
+        set_text(&username, "fresh", cx);
+        set_text(&password, "secret", cx);
+        manager.close_form(cx);
+        manager.save(cx);
+        manager.open_run(vec![id("main")], cx);
+        manager.pick_run_script(dir.join("hunt.ts"), false, cx);
+    });
+    cx.run_until_parked();
+    manager.update(cx, |manager, cx| {
+        manager.close_run(cx);
+        manager.submit_run(Submit::Run, cx);
+    });
+    cx.run_until_parked();
+    manager.read_with(cx, |manager, cx| {
+        assert!(AccountsStore::read(cx).account(&id("fresh")).is_none());
+        assert!(manager.confirm.is_none());
+        assert!(manager.form.is_some() && manager.run.is_some());
+    });
+    cx.executor()
+        .advance_clock(mira_ui::motion::LEAVE + super::super::RELEASE_AFTER);
+    cx.run_until_parked();
+    manager.read_with(cx, |manager, _| {
+        assert!(manager.form.is_none() && manager.run.is_none());
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }

@@ -2,8 +2,9 @@ use std::{cell::LazyCell, rc::Rc, sync::Arc, time::Instant};
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Toggled, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    KeyDownEvent, KeyUpEvent, ParentElement as _, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Toggled, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     ActiveTheme as _, FOCUS_SCOPE, PointerCursor as _, StyledExt as _, Theme, Tone,
@@ -214,19 +215,32 @@ impl Counts {
         counts
     }
 
-    fn said(&self) -> String {
-        [
-            (self.running, "running"),
-            (self.done, "done"),
-            (self.idle, "idle"),
-            (self.closed, "not open"),
-        ]
-        .into_iter()
-        .filter(|(count, _)| *count > 0)
-        .map(|(count, word)| format!("{count} {word}"))
-        .collect::<Vec<_>>()
-        .join(" · ")
+    fn said(&self, needs: usize) -> String {
+        let needs = match needs {
+            0 => None,
+            1 => Some("1 needs you".to_owned()),
+            many => Some(format!("{many} need you")),
+        };
+        needs
+            .into_iter()
+            .chain(
+                [
+                    (self.running, "running"),
+                    (self.done, "done"),
+                    (self.idle, "idle"),
+                    (self.closed, "not open"),
+                ]
+                .into_iter()
+                .filter(|(count, _)| *count > 0)
+                .map(|(count, word)| format!("{count} {word}")),
+            )
+            .collect::<Vec<_>>()
+            .join(" · ")
     }
+}
+
+fn launchable(presence: Option<&Presence>) -> bool {
+    presence.is_none_or(|presence| matches!(presence, Presence::Closed(_) | Presence::Unopened(_)))
 }
 
 struct Shown {
@@ -811,11 +825,7 @@ impl Manager {
         };
         let offline: Vec<Account> = shown
             .iter()
-            .filter(|shown| {
-                fleet
-                    .presence(&shown.account.id())
-                    .is_none_or(|presence| matches!(presence, Presence::Closed(_)))
-            })
+            .filter(|shown| launchable(fleet.presence(&shown.account.id())))
             .map(|shown| shown.account.clone())
             .collect();
         let actions = || {
@@ -847,7 +857,11 @@ impl Manager {
                 .px(theme.space(4.0))
                 .pt(theme.space(3.0))
                 .pb(theme.space(2.0))
-                .child(title_row("All accounts".into(), counts.said()))
+                .child(title_row("All accounts".into(), {
+                    let (blocked, clear): (Vec<&Shown>, Vec<&Shown>) =
+                        shown.iter().partition(|shown| shown.blocker.is_some());
+                    Counts::of(clear.iter().map(|shown| shown.status)).said(blocked.len())
+                }))
                 .child(
                     actions()
                         .children(launch_offline)
@@ -963,8 +977,9 @@ impl Manager {
     }
 
     fn default_targets(&self, cx: &App) -> Vec<AccountId> {
-        if !self.marked.ids.is_empty() {
-            return self.marked_accounts(cx).iter().map(Account::id).collect();
+        let marked = self.marked_accounts(cx);
+        if !marked.is_empty() {
+            return marked.iter().map(Account::id).collect();
         }
         if let Some(id) = self.page.account() {
             return vec![id.clone()];
@@ -997,6 +1012,10 @@ impl Manager {
         (order, needs)
     }
 
+    fn overview_focused(&self, window: &Window) -> bool {
+        self.overview_focus.is_focused(window) || self.focus.is_focused(window)
+    }
+
     pub(super) fn overview_key(
         &mut self,
         event: &KeyDownEvent,
@@ -1005,7 +1024,7 @@ impl Manager {
     ) -> bool {
         let modifiers = event.keystroke.modifiers;
         if !matches!(self.page, Page::Overview(_))
-            || !self.focus.is_focused(window)
+            || !self.overview_focused(window)
             || modifiers.platform
             || modifiers.control
             || modifiers.alt
@@ -1200,7 +1219,7 @@ impl Manager {
                 Toggled::False
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                window.focus(&this.focus, cx);
+                window.focus(&this.overview_focus, cx);
                 let modifiers = event.modifiers();
                 if modifiers.platform || modifiers.shift {
                     this.mark(clicked.clone(), modifiers, &order, cx);
@@ -1275,7 +1294,7 @@ impl Manager {
                 .map(|shown| shown.account.id())
                 .collect(),
             cursor: self.cursor.clone().filter(|_| {
-                self.focus.is_focused(window) && mira_ui::nav::keyboard_input(window, cx)
+                self.overview_focused(window) && mira_ui::nav::keyboard_input(window, cx)
             }),
         };
         let needs: Vec<AnyElement> = blocked
@@ -1349,6 +1368,7 @@ impl Manager {
                 .child(
                     v_flex()
                         .id("overview")
+                        .track_focus(&self.overview_focus)
                         .flex_1()
                         .min_h_0()
                         .overflow_y_scroll()
@@ -1419,11 +1439,7 @@ impl Manager {
         let presence = |account: &Account| fleet.presence(&account.id());
         let launchable: Vec<Account> = marked
             .iter()
-            .filter(|account| {
-                presence(account).is_none_or(|presence| {
-                    matches!(presence, Presence::Closed(_) | Presence::Unopened(_))
-                })
-            })
+            .filter(|account| launchable(presence(account)))
             .cloned()
             .collect();
         let open: Vec<Account> = marked
@@ -1833,6 +1849,17 @@ impl Manager {
                     ),
                 ],
             ),
+            Ask::Clear { name, waiting, .. } => (
+                format!("Clear {name}'s queue?"),
+                format!(
+                    "This removes {} waiting in Up next. A running script keeps running.",
+                    plural(*waiting, "script")
+                ),
+                vec![
+                    cancel(),
+                    choose("confirm-clear", "Clear queue".into(), Variant::Danger, true),
+                ],
+            ),
             Ask::Skip { name, script, .. } => (
                 format!("Skip {script}?"),
                 format!("This stops {script} on {name}. The queue moves on to the next script."),
@@ -1887,9 +1914,12 @@ impl Manager {
                     ),
                 ],
             ),
-            Ask::Delete { name, .. } => (
-                format!("Delete {name}?"),
-                format!("The accounts in {name} stay in Mira. Only the setup is deleted."),
+            Ask::Delete { original, .. } => (
+                format!("Delete {}?", original.name),
+                format!(
+                    "The accounts in {} stay in Mira. Only the setup is deleted.",
+                    original.name
+                ),
                 vec![
                     cancel(),
                     choose(
@@ -2115,6 +2145,11 @@ impl Render for Manager {
                     .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss_key(cx)))
             })
             .on_key_down(cx.listener(Self::key_down))
+            .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
+                if event.keystroke.key == "enter" {
+                    this.prompt_armed = true;
+                }
+            }))
             .child(mira_ui::nav::pointer_probe())
             .child(crate::windows::quit::Overlay)
             .child(title_bar)
@@ -2178,7 +2213,12 @@ mod tests {
             MemberStatus::NotOpen,
             MemberStatus::NotOpen,
         ]);
-        assert_eq!(counts.said(), "2 running · 1 idle · 2 not open");
-        assert_eq!(Counts::of([]).said(), "");
+        assert_eq!(counts.said(0), "2 running · 1 idle · 2 not open");
+        assert_eq!(Counts::of([]).said(0), "");
+        assert_eq!(
+            Counts::of([MemberStatus::Idle]).said(2),
+            "2 need you · 1 idle"
+        );
+        assert_eq!(Counts::of([]).said(1), "1 needs you");
     }
 }

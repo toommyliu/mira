@@ -52,7 +52,7 @@ impl AccountWrite {
 struct Pending {
     before: Arc<Accounts>,
     write: Write,
-    on_save: Option<OnSave>,
+    on_save: Vec<OnSave>,
     on_failure: Option<OnFailure>,
     subject: &'static str,
 }
@@ -237,7 +237,7 @@ impl AccountsStore {
         store.pending.push_back(Pending {
             before,
             write: write.clone(),
-            on_save: None,
+            on_save: Vec::new(),
             on_failure: None,
             subject,
         });
@@ -257,7 +257,7 @@ impl AccountsStore {
     }
 
     pub(crate) fn after_save(cx: &mut App, action: impl FnOnce(&mut App) + 'static) {
-        Self::latest(cx).on_save = Some(Box::new(action));
+        Self::latest(cx).on_save.push(Box::new(action));
     }
 
     pub(crate) fn on_failure(cx: &mut App, action: impl FnOnce(SharedString, &mut App) + 'static) {
@@ -276,7 +276,7 @@ impl AccountsStore {
                 Ok(revision) => {
                     store.revision = revision;
                     store.save_error = None;
-                    if let Some(action) = pending.on_save {
+                    for action in pending.on_save {
                         action(cx);
                     }
                 }

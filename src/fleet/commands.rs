@@ -41,13 +41,6 @@ pub(crate) use crate::tabs::{
 
 pub(crate) enum ScriptRef {
     CatalogId(String),
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "desktop file pickers can run scripts outside the library"
-        )
-    )]
     Path(PathBuf),
 }
 
@@ -277,6 +270,18 @@ impl RunInputs {
             }
         };
         Ok(Launch { entry, inputs })
+    }
+
+    pub(crate) fn values(
+        self,
+        script: PathBuf,
+        read: &inspector::InputRead,
+        cx: &App,
+    ) -> Result<Values, TabRefusal> {
+        match self.resolve(script, read, cx)?.inputs {
+            Supplied::Values(values) => Ok(values),
+            Supplied::StoreUnreadable => Err(TabRefusal::Inputs),
+        }
     }
 }
 
@@ -626,6 +631,10 @@ pub(crate) fn remove_queued(tab: u64, id: QueuedJobId, cx: &mut App) -> Result<(
 
 pub(crate) fn clear_queue(tab: u64, cx: &mut App) -> Result<(), TabRefusal> {
     dispatch(tab, TabCommand::ClearQueue, cx)
+}
+
+pub(crate) fn clear_waiting(tab: u64, cx: &mut App) -> Result<(), TabRefusal> {
+    dispatch(tab, TabCommand::ClearWaiting, cx)
 }
 
 pub(crate) enum ServerSelection {
@@ -1463,7 +1472,7 @@ mod tests {
             assert!(cx.global::<Client>().withdrawn.is_empty());
             assert_eq!(
                 work_of(AccountsStore::read(cx).setup(id).unwrap(), cx).waiting,
-                [account.clone()]
+                std::slice::from_ref(&account)
             );
         });
         update_setup(id, draft(), None, &mut app).await.unwrap();
@@ -1506,7 +1515,7 @@ mod tests {
             assert_eq!(store.save_error(), Some(message));
             assert_eq!(
                 work_of(store.setup(id).unwrap(), cx).waiting,
-                [account.clone()]
+                std::slice::from_ref(&account)
             );
             assert!(schedules::planned(id, cx).is_some());
             assert!(cx.global::<Client>().withdrawn.is_empty());

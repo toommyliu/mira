@@ -50,6 +50,7 @@ pub(super) struct Picker {
     pub(super) query: Entity<Input>,
     pub(super) source: Option<usize>,
     pub(super) selected: Option<PathBuf>,
+    cursor: Option<SharedString>,
     scroll: ScrollHandle,
     listing: RefCell<Option<Listing>>,
     _query: Subscription,
@@ -111,6 +112,7 @@ impl Picker {
             query,
             source: None,
             selected,
+            cursor: None,
             scroll: ScrollHandle::new(),
             listing: RefCell::new(None),
             _query: changes,
@@ -136,36 +138,47 @@ impl Picker {
         groups
     }
 
-    fn step(&mut self, by: isize) -> Option<PathBuf> {
-        let listing = self.listing.borrow();
-        let groups = &listing.as_ref()?.groups;
-        let mut paths = Vec::new();
-        let mut children = Vec::new();
+    fn highlighted<'a>(&self, groups: &'a [Group]) -> Option<&'a Row> {
+        let selected = self.selected.as_ref()?;
+        let mut rows = groups
+            .iter()
+            .flat_map(|group| &group.rows)
+            .filter(|row| row.path == *selected);
+        let first = rows.clone().next();
+        self.cursor
+            .as_ref()
+            .and_then(|cursor| rows.find(|row| row.key == *cursor))
+            .or(first)
+    }
+
+    fn pick(&mut self, row: &Row) -> PathBuf {
+        self.cursor = Some(row.key.clone());
+        self.selected = Some(row.path.clone());
+        row.path.clone()
+    }
+
+    fn step(&mut self, groups: &[Group], by: isize) -> Option<PathBuf> {
+        let mut rows = Vec::new();
         let mut child = 0;
-        for group in groups.iter() {
+        for group in groups {
             child += 1;
             for row in &group.rows {
-                paths.push(&row.path);
-                children.push(child);
+                rows.push((child, row));
                 child += 1;
             }
         }
         let at = self
-            .selected
-            .as_ref()
-            .and_then(|selected| paths.iter().position(|path| *path == selected));
+            .highlighted(groups)
+            .and_then(|shown| rows.iter().position(|(_, row)| row.key == shown.key));
+        let last = rows.len().checked_sub(1)?;
         let to = match at {
-            Some(at) => at
-                .saturating_add_signed(by)
-                .min(paths.len().checked_sub(1)?),
-            None if by < 0 => paths.len().checked_sub(1)?,
+            Some(at) => at.saturating_add_signed(by).min(last),
+            None if by < 0 => last,
             None => 0,
         };
-        let path = paths.get(to)?.to_path_buf();
-        self.scroll.scroll_to_item(children[to]);
-        drop(listing);
-        self.selected = Some(path.clone());
-        Some(path)
+        let (child, row) = rows[to];
+        self.scroll.scroll_to_item(child);
+        Some(self.pick(row))
     }
 }
 
@@ -182,8 +195,7 @@ fn list(
     if query.is_empty() && source.is_none() {
         let rows: Vec<Row> = recent
             .iter()
-            .enumerate()
-            .map(|(at, path)| {
+            .map(|path| {
                 let (name, about) = match about(path, cx) {
                     Some(entry) => (entry.name, entry.description),
                     None => (
@@ -192,7 +204,7 @@ fn list(
                     ),
                 };
                 Row {
-                    key: format!("{id}-recent-{at}").into(),
+                    key: format!("{id}-recent-{}", path.display()).into(),
                     path: path.clone(),
                     name,
                     about,
@@ -241,10 +253,9 @@ fn list(
                 rows: Vec::new(),
             });
         }
-        let index = groups.len() - 1;
-        let group = &mut groups[index];
+        let group = groups.last_mut().expect("a group was just pushed");
         group.rows.push(Row {
-            key: format!("{id}-{index}-{}", group.rows.len()).into(),
+            key: format!("{id}-{}-{}", group.label, entry.path.display()).into(),
             path: entry.path.clone(),
             name: entry.name.clone(),
             about: entry.description.clone(),
@@ -302,12 +313,12 @@ impl Manager {
             .flat_map(|library| &library.sources)
             .map(|source| SharedString::from(source.name.to_string()))
             .collect();
-        let selected = picker.selected.clone();
+        let shown = picker.highlighted(&groups).map(|row| row.key.clone());
         let mut rows: Vec<AnyElement> = Vec::new();
         for entries in groups.iter() {
             rows.push(group(theme, entries.label.clone()));
             for row in &entries.rows {
-                let chosen = selected.as_ref() == Some(&row.path);
+                let chosen = shown.as_ref() == Some(&row.key);
                 let path = row.path.clone();
                 let key = row.key.clone();
                 let forget = row.recent.then(|| {
@@ -345,6 +356,7 @@ impl Manager {
                         })
                         .on_click(cx.listener(move |this, _, window, cx| {
                             if let Some(picker) = find(this) {
+                                picker.cursor = Some(key.clone());
                                 picker.selected = Some(path.clone());
                             }
                             choose(this, path.clone(), Via::Pointer, window, cx);
@@ -416,15 +428,24 @@ impl Manager {
             if event.is_held && via == Via::Enter {
                 return;
             }
+            let recent = this.recent_scripts(cx);
             let Some(picker) = find(this) else {
                 return;
             };
-            let path = match event.keystroke.key.as_str() {
-                "up" => picker.step(-1),
-                "down" => picker.step(1),
-                _ => picker.selected.clone(),
+            let groups = picker.groups(id, recent, cx);
+            let chosen = match event.keystroke.key.as_str() {
+                "up" => picker.step(&groups, -1).map(|path| (path, via)),
+                "down" => picker.step(&groups, 1).map(|path| (path, via)),
+                _ => match picker.highlighted(&groups) {
+                    Some(row) => Some((row.path.clone(), Via::Enter)),
+                    None => groups
+                        .iter()
+                        .flat_map(|group| group.rows.first())
+                        .next()
+                        .map(|row| (picker.pick(row), Via::Pointer)),
+                },
             };
-            if let Some(path) = path {
+            if let Some((path, via)) = chosen {
                 choose(this, path, via, window, cx);
             }
             cx.notify();

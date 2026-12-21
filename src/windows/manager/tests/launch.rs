@@ -474,7 +474,8 @@ fn a_setup_deleted_while_a_window_opens_for_it_never_starts(cx: &mut gpui::TestA
         let setup = cx.read(|cx| id_of(name, cx));
         start_until_its_window_opens(&manager, setup, cx);
         manager.update(cx, |manager, cx| {
-            manager.delete_setup(setup, AccountsStore::read(cx).generation(), cx)
+            manager.ask_delete(setup, cx);
+            manager.confirm(true, cx);
         });
         cx.run_until_parked();
         assert_ne!(notice(&manager, cx).as_deref(), Some(super::UNAVAILABLE));
@@ -509,7 +510,8 @@ fn a_new_setup_never_starts_in_the_window_of_a_deleted_one_with_its_name(
     let deleted = cx.read(|cx| id_of("Warlord farm", cx));
     let old = start(deleted, cx);
     manager.update(cx, |manager, cx| {
-        manager.delete_setup(deleted, AccountsStore::read(cx).generation(), cx);
+        manager.ask_delete(deleted, cx);
+        manager.confirm(true, cx);
         manager.marked.ids = [id("main"), id("alt2")].into();
         manager.new_setup(cx);
         let form = manager.setup_form.as_mut().unwrap();

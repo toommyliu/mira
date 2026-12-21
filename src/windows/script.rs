@@ -1969,7 +1969,7 @@ export default function* () {
         tab.update(cx, |tab, cx| {
             tab.queue_script(script.clone(), Values::new(), false, cx);
             let frozen =
-                |tab: &PlayerView, cx: &App| TabSummary::read(tab, None, cx).queue[0].frozen;
+                |tab: &PlayerView, cx: &App| TabSummary::read(tab, None, None, cx).queue[0].frozen;
             assert!(!frozen(tab, cx));
             for withdraw in [true, false] {
                 let (handle, claim) = ProgressHandle::with_preset(None);
@@ -2080,6 +2080,64 @@ export default function* () {
         cx.update(|cx| commands::resume_queue(number, cx).unwrap());
         assert!(!read(cx).queue_paused);
         cx.update(|cx| commands::skip_current(number, cx).unwrap());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn answering_missing_inputs_starts_only_the_job_that_asked_and_closes_its_question(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{fleet::commands, tabs::access::PendingRuns};
+        let (game, folder) = live_client(cx).await;
+        let tab = held_tab(game, "main", online_as("main"), cx);
+        let hunt = folder.join("hunt.ts");
+        let farm = folder.join("farm.ts");
+        std::fs::write(&hunt, format!("{FOREVER}\n{KILLS}")).unwrap();
+        std::fs::write(&farm, FOREVER).unwrap();
+        let number = tab.read_with(cx, |tab, _| tab.tab_id().number());
+        let revision = |cx: &gpui::TestAppContext| {
+            cx.read(|cx| TabRegistry::find(number, cx).unwrap().controls.revision)
+        };
+        let answer = async |script: &PathBuf, values: Values, cx: &mut gpui::TestAppContext| {
+            let revision = revision(cx);
+            commands::answer_inputs(number, revision, script.clone(), values, &mut cx.to_async())
+                .await
+        };
+        tab.update(cx, |tab, cx| tab.load_script(hunt.clone(), true, cx));
+        until(cx, |cx| tab.read_with(cx, |tab, cx| tab.asking_inputs(cx)));
+        assert_eq!(
+            commands::answer_inputs(
+                number,
+                revision(cx) + 1,
+                hunt.clone(),
+                kills(3),
+                &mut cx.to_async()
+            )
+            .await,
+            Err(commands::TabRefusal::Stale)
+        );
+        assert_eq!(
+            answer(&farm, Values::new(), cx).await,
+            Err(commands::TabRefusal::NotNow)
+        );
+        assert!(tab.read_with(cx, |tab, cx| tab.asking_inputs(cx)));
+        let pending = cx.update(|cx| PendingRuns::edit(cx).start(&AccountId::of("main")));
+        answer(&hunt, kills(3), cx).await.unwrap();
+        cx.run_until_parked();
+        assert!(!pending.wanted());
+        tab.read_with(cx, |tab, cx| {
+            assert!(!tab.asking_inputs(cx));
+            let (_, phase) = shown(tab, cx).unwrap();
+            assert!(
+                matches!(phase, ScriptPhase::Starting | ScriptPhase::Running),
+                "{phase:?}"
+            );
+        });
+        assert_eq!(
+            answer(&hunt, kills(4), cx).await,
+            Err(commands::TabRefusal::NotNow)
+        );
+        tab.update(cx, |tab, cx| tab.stop_script(cx));
         std::fs::remove_dir_all(folder).unwrap();
     }
 

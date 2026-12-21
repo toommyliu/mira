@@ -1,14 +1,14 @@
 use std::path::{Path, PathBuf};
 
 use gpui::{
-    AnyElement, Context, Entity, InteractiveElement as _, IntoElement, ParentElement as _,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
-    prelude::FluentBuilder as _, px,
+    AnyElement, Context, Entity, FocusHandle, Focusable as _, InteractiveElement as _, IntoElement,
+    ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, div, prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
-    ActiveTheme as _, StyledExt as _, Theme, h_flex,
+    ActiveTheme as _, StyledExt as _, Theme, Tone, h_flex,
     primitives::{
-        Align, Button, Checkbox, CheckedState, Dialog, DropdownMenu, Field, Icon, Input,
+        Alert, Align, Button, Checkbox, CheckedState, Dialog, DropdownMenu, Field, Icon, Input,
         InputEvent, MenuItem, Select,
         button::{Size, Variant},
         small_icon,
@@ -18,14 +18,14 @@ use mira_ui::{
 use uuid::Uuid;
 
 use super::{
-    Manager, Page, Scope, Topic, common_script, input, last_entry,
+    Closing, Manager, Page, Scope, Topic, common_script, input, last_entry,
     picker::{self, Picker},
     with,
 };
 use crate::{
     accounts::{
         AccountId, AccountsStore,
-        setups::{Launch, SetupId},
+        setups::{Launch, Setup, SetupId},
     },
     fleet::commands::{self, ScriptRef, SetupDraft, SetupMemberDraft, SetupUpdateError},
     script_inputs,
@@ -34,12 +34,10 @@ use crate::{
 };
 
 const WIDTH: gpui::Pixels = px(560.0);
-pub(super) const SETUPS_CHANGED: &str =
-    "The saved setups changed while you were editing. Check this setup, then try again.";
 
 pub(super) struct SetupForm {
     pub(super) open: bool,
-    pub(super) setup: Option<SetupId>,
+    pub(super) original: Option<Setup>,
     pub(super) revision: u64,
     pub(super) name: Entity<Input>,
     pub(super) script: Option<PathBuf>,
@@ -48,14 +46,39 @@ pub(super) struct SetupForm {
     pub(super) launch: Launch,
     pub(super) picking: Option<Picking>,
     pub(super) cursor: Option<AccountId>,
+    pub(super) members_focus: FocusHandle,
     pub(super) error: Option<SharedString>,
     saving: bool,
     _name: Subscription,
 }
 
+impl SetupForm {
+    pub(super) fn setup(&self) -> Option<SetupId> {
+        self.original.as_ref().map(Setup::id)
+    }
+
+    pub(super) fn conflict(&self, cx: &gpui::App) -> Option<Conflict> {
+        let original = self
+            .original
+            .as_ref()
+            .filter(|_| self.open && !self.saving)?;
+        match AccountsStore::read(cx).setup(original.id()) {
+            None => Some(Conflict::Deleted),
+            Some(live) => (live != original).then_some(Conflict::Changed),
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Conflict {
+    Changed,
+    Deleted,
+}
+
 pub(super) struct Picking {
     slot: Slot,
     picker: Picker,
+    restore: Option<FocusHandle>,
 }
 
 #[derive(Clone)]
@@ -97,7 +120,7 @@ fn preset_name(presets: &[(Uuid, SharedString)], chosen: Option<Uuid>) -> Shared
 }
 
 struct Draft {
-    setup: Option<SetupId>,
+    original: Option<Setup>,
     name: String,
     script: Option<PathBuf>,
     preset: Option<Uuid>,
@@ -108,7 +131,7 @@ struct Draft {
 impl Manager {
     fn setup_form_with(&mut self, draft: Draft, cx: &mut Context<Self>) {
         let Draft {
-            setup,
+            original,
             name,
             script,
             preset,
@@ -128,7 +151,7 @@ impl Manager {
         });
         self.setup_form = Some(SetupForm {
             open: true,
-            setup,
+            original,
             revision: AccountsStore::read(cx).generation(),
             name,
             script,
@@ -137,6 +160,7 @@ impl Manager {
             launch,
             picking: None,
             cursor: None,
+            members_focus: cx.focus_handle(),
             error: None,
             saving: false,
             _name: submit,
@@ -162,7 +186,7 @@ impl Manager {
             .collect();
         self.setup_form_with(
             Draft {
-                setup: None,
+                original: None,
                 name: String::new(),
                 script: common_script(&scripts),
                 preset: None,
@@ -188,12 +212,12 @@ impl Manager {
             .collect();
         self.setup_form_with(
             Draft {
-                setup: Some(id),
-                name: setup.name,
-                script: setup.script,
+                name: setup.name.clone(),
+                script: setup.script.clone(),
                 preset: setup.preset,
                 members,
                 launch: setup.launch,
+                original: Some(setup),
             },
             cx,
         );
@@ -205,7 +229,7 @@ impl Manager {
         let Some(form) = self
             .setup_form
             .as_mut()
-            .filter(|form| form.setup == Some(id))
+            .filter(|form| form.setup() == Some(id))
         else {
             return;
         };
@@ -225,30 +249,40 @@ impl Manager {
         if let Some(form) = &mut self.setup_form {
             form.open = false;
             cx.notify();
-            self.release_closed(cx, |this| {
+            self.release_closed(Closing::Setup, cx, |this| {
                 this.setup_form.take_if(|form| !form.open);
             });
         }
     }
 
-    fn set_member_preset(&mut self, id: &AccountId, preset: Option<Uuid>, cx: &mut Context<Self>) {
+    pub(super) fn set_member_preset(
+        &mut self,
+        id: &AccountId,
+        preset: Option<Uuid>,
+        cx: &mut Context<Self>,
+    ) {
         let Some(form) = &mut self.setup_form else {
             return;
         };
-        let default = form.script.clone();
+        let (script, inherited) = (form.script.clone(), form.preset);
         if let Some(member) = form.members.iter_mut().find(|member| member.account == *id) {
             if member.script.is_none() {
-                if preset.is_none() {
+                if preset == inherited {
                     return;
                 }
-                member.script = default;
+                member.script = script;
             }
             member.preset = preset;
         }
         cx.notify();
     }
 
-    pub(super) fn start_picking(&mut self, slot: Slot, cx: &mut Context<Self>) {
+    pub(super) fn start_picking(
+        &mut self,
+        slot: Slot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let Some(form) = &mut self.setup_form else {
             return;
         };
@@ -260,18 +294,37 @@ impl Manager {
                 .find(|member| member.account == *id)
                 .and_then(|member| member.script.clone()),
         };
+        let restore = window.focused(cx);
+        let picker = Picker::new(current, cx);
+        window.focus(&picker.query.focus_handle(cx), cx);
         form.picking = Some(Picking {
             slot,
-            picker: Picker::new(current, cx),
+            picker,
+            restore,
         });
         cx.notify();
     }
 
-    pub(super) fn pick_setup_script(&mut self, script: Option<PathBuf>, cx: &mut Context<Self>) {
+    fn stop_picking(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Slot> {
+        let picking = self.setup_form.as_mut()?.picking.take()?;
+        if let Some(restore) = &picking.restore {
+            window.focus(restore, cx);
+        }
+        cx.notify();
+        Some(picking.slot)
+    }
+
+    pub(super) fn pick_setup_script(
+        &mut self,
+        script: Option<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let slot = self.stop_picking(window, cx);
         let Some(form) = &mut self.setup_form else {
             return;
         };
-        match form.picking.take().map(|picking| picking.slot) {
+        match slot {
             Some(Slot::Default) => {
                 if form.script != script {
                     form.preset = None;
@@ -292,13 +345,17 @@ impl Manager {
         cx.notify();
     }
 
-    fn browse_setup_script(&mut self, window: &Window, cx: &mut Context<Self>) {
+    fn browse_setup_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = file_panel::open(file_panel::Pick::File, "Choose", window, cx);
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Some(script) = chosen.await else {
                 return;
             };
-            let _ = this.update(cx, |this, cx| this.pick_setup_script(Some(script), cx));
+            let _ = cx.update(|window, cx| {
+                this.update(cx, |this, cx| {
+                    this.pick_setup_script(Some(script), window, cx)
+                })
+            });
         })
         .detach();
     }
@@ -362,7 +419,7 @@ impl Manager {
         let Some(form) = self
             .setup_form
             .as_mut()
-            .filter(|form| form.open && !form.saving)
+            .filter(|form| form.open && !form.saving && form.conflict(cx).is_none())
         else {
             return;
         };
@@ -393,7 +450,7 @@ impl Manager {
             return;
         };
         form.saving = true;
-        let editing = form.setup;
+        let editing = form.setup();
         let revision = form.revision;
         let shown = form.name.entity_id();
         cx.spawn(async move |this, cx| {
@@ -421,8 +478,10 @@ impl Manager {
                         }
                     }
                     Err(SetupUpdateError::Stale) => {
-                        form.revision = AccountsStore::read(cx).generation();
-                        form.error = Some(SETUPS_CHANGED.into());
+                        if form.conflict(cx).is_none() {
+                            form.revision = AccountsStore::read(cx).generation();
+                            this.save_setup_form(cx);
+                        }
                     }
                     Err(error) => form.error = Some(error.to_string().into()),
                 }
@@ -442,9 +501,9 @@ impl Manager {
         cx: &mut Context<Self>,
     ) -> Button {
         let label = script.map_or_else(|| empty.into(), |script| script_catalog::name(script, cx));
-        Button::new(id, label)
-            .variant(Variant::Outline)
-            .on_click(cx.listener(move |this, _, _, cx| this.start_picking(slot.clone(), cx)))
+        Button::new(id, label).variant(Variant::Outline).on_click(
+            cx.listener(move |this, _, window, cx| this.start_picking(slot.clone(), window, cx)),
+        )
     }
 
     fn member_preset(
@@ -561,9 +620,10 @@ impl Manager {
                     .when(focused, |row| row.bg(theme.secondary))
                     .on_click(cx.listener({
                         let id = id.clone();
-                        move |this, _, _, cx| {
+                        move |this, _, window, cx| {
                             if let Some(form) = &mut this.setup_form {
                                 form.cursor = Some(id.clone());
+                                window.focus(&form.members_focus, cx);
                             }
                             cx.notify();
                         }
@@ -616,6 +676,8 @@ impl Manager {
             })
             .collect();
         v_flex()
+            .id("setup-members")
+            .track_focus(&form.members_focus)
             .gap(theme.space(0.5))
             .child(
                 div()
@@ -643,17 +705,9 @@ impl Manager {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let typography = theme.typography;
-        let close = cx.listener(|this, _: &(), _, cx| {
-            let picking = this
-                .setup_form
-                .as_ref()
-                .is_some_and(|form| form.picking.is_some());
-            if picking {
-                if let Some(form) = &mut this.setup_form {
-                    form.picking = None;
-                }
-                cx.notify();
-            } else {
+        let conflict = form.conflict(cx);
+        let close = cx.listener(|this, _: &(), window, cx| {
+            if this.stop_picking(window, cx).is_none() {
                 this.close_setup_form(cx);
             }
         });
@@ -667,9 +721,9 @@ impl Manager {
                     let picking = this.setup_form.as_mut()?.picking.as_mut()?;
                     Some(&mut picking.picker)
                 },
-                |this, path, via, _, cx| {
+                |this, path, via, window, cx| {
                     if via != picker::Via::Arrow {
-                        this.pick_setup_script(Some(path), cx)
+                        this.pick_setup_script(Some(path), window, cx)
                     }
                 },
                 cx,
@@ -692,18 +746,15 @@ impl Manager {
                             row.child(
                                 Button::new("setup-use-default", "Use default script")
                                     .variant(Variant::Ghost)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        this.pick_setup_script(None, cx)
+                                    .on_click(cx.listener(|this, _, window, cx| {
+                                        this.pick_setup_script(None, window, cx)
                                     })),
                             )
                         }),
                 )
                 .action(Button::new("setup-pick-back", "Back").on_click(cx.listener(
-                    |this, _, _, cx| {
-                        if let Some(form) = &mut this.setup_form {
-                            form.picking = None;
-                        }
-                        cx.notify();
+                    |this, _, window, cx| {
+                        this.stop_picking(window, cx);
                     },
                 )))
                 .on_close(move |window, cx| close(&(), window, cx));
@@ -766,8 +817,32 @@ impl Manager {
                 cx.notify();
             }))
         };
+        let conflict_alert = conflict.map(|conflict| match conflict {
+            Conflict::Changed => Alert::new(
+                "setup-conflict",
+                Tone::Warning,
+                "This setup changed somewhere else",
+            )
+            .body("Reload it to see the changes. Saving stays off until you do.")
+            .action(
+                Button::new("setup-reload", "Reload setup")
+                    .size(Size::Small)
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        if let Some(id) = this.setup_form.as_ref().and_then(SetupForm::setup) {
+                            this.edit_setup(id, cx);
+                        }
+                    })),
+            ),
+            Conflict::Deleted => Alert::new(
+                "setup-conflict",
+                Tone::Warning,
+                "This setup was deleted somewhere else",
+            )
+            .body("There is nothing left to save. Close this editor."),
+        });
         let body = v_flex()
             .gap(theme.space(4.0))
+            .children(conflict_alert)
             .child(Field::new("Name", form.name.clone()))
             .child(Field::new(
                 "Default script",
@@ -809,28 +884,26 @@ impl Manager {
                     .text_color(theme.destructive)
                     .child(error)
             }));
-        let title = if form.setup.is_some() {
+        let title = if form.setup().is_some() {
             "Edit setup"
         } else {
             "New setup"
         };
-        let save = if form.setup.is_some() {
+        let save = if form.setup().is_some() {
             "Save"
         } else {
             "Create setup"
         };
-        let editing = form.setup;
+        let editing = form.setup();
         Dialog::new("setup-form", form.open, title)
             .width(WIDTH)
             .body(body)
-            .when_some(editing, |dialog, id| {
+            .when_some(editing, |dialog, _| {
                 dialog.footer_start_slot(
                     Button::new("setup-delete", "Delete setup…")
                         .variant(Variant::Ghost)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            let revision = this.setup_form.as_ref().map(|form| form.revision);
-                            this.ask_delete_at(id, revision, cx)
-                        })),
+                        .disabled(conflict.is_some())
+                        .on_click(cx.listener(|this, _, _, cx| this.ask_delete_editing(cx))),
                 )
             })
             .action(
@@ -841,6 +914,7 @@ impl Manager {
                 Button::new("setup-save", save)
                     .variant(Variant::Primary)
                     .busy(form.saving)
+                    .disabled(conflict.is_some())
                     .on_click(cx.listener(|this, _, _, cx| this.save_setup_form(cx))),
             )
             .on_close(move |window, cx| close(&(), window, cx))

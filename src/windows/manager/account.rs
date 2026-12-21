@@ -1,10 +1,13 @@
-use std::{path::PathBuf, rc::Rc};
+use std::{
+    path::{Path, PathBuf},
+    rc::Rc,
+};
 
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, KeyUpEvent, NoAction,
-    ParentElement as _, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, NoAction, ParentElement as _,
+    Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    div, prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     ActiveTheme as _, PointerCursor as _, StyledExt as _, Theme, h_flex,
@@ -68,6 +71,16 @@ pub(super) struct InputsFix {
     revision: u64,
     script: PathBuf,
     state: FixState,
+    submitting: bool,
+}
+
+impl InputsFix {
+    fn is(&self, account: &AccountId, tab: u64, revision: u64, script: &Path) -> bool {
+        self.account == *account
+            && self.tab == tab
+            && self.revision == revision
+            && self.script == script
+    }
 }
 
 const PROMPT: &str = "ManagerPrompt";
@@ -83,7 +96,9 @@ pub(super) fn bind_keys(cx: &mut App) {
 }
 
 enum FixState {
-    Reading,
+    Reading {
+        _inspect: Task<()>,
+    },
     Ready {
         form: Entity<InputsForm>,
         _edits: Subscription,
@@ -168,52 +183,57 @@ impl Manager {
         script: PathBuf,
         cx: &mut Context<Self>,
     ) {
+        let inspect = cx.spawn({
+            let (account, script) = (account.clone(), script.clone());
+            async move |this, cx| {
+                let snapshot = commands::inspect_script_inputs(script.clone(), cx).await;
+                let _ = this.update(cx, |this, cx| {
+                    let Some(fix) = this.fix.as_mut().filter(|fix| {
+                        fix.is(&account, tab, revision, &script)
+                            && matches!(fix.state, FixState::Reading { .. })
+                    }) else {
+                        return;
+                    };
+                    fix.state = match snapshot {
+                        ScriptInputsSnapshot::TypeScript {
+                            definition: Some(definition),
+                            mut current,
+                            defaults,
+                            ..
+                        } => {
+                            for (key, value) in defaults {
+                                current.entry(key).or_insert(value);
+                            }
+                            let read = Ok(Declared {
+                                meta: Meta::default(),
+                                inputs: Ok(Some(definition)),
+                            });
+                            let file = inputs_form::ScriptFile::new(&script, None);
+                            let form = cx
+                                .new(|cx| InputsForm::queued(Some(file), &current, read, None, cx));
+                            let edits = cx.observe(&form, |_, _, cx| cx.notify());
+                            FixState::Ready {
+                                form,
+                                _edits: edits,
+                            }
+                        }
+                        ScriptInputsSnapshot::TypeScript { .. }
+                        | ScriptInputsSnapshot::Skua { .. } => FixState::Plain,
+                        ScriptInputsSnapshot::Broken(message) => FixState::Broken(message.into()),
+                        ScriptInputsSnapshot::Unreadable => FixState::Unreadable,
+                    };
+                    cx.notify();
+                });
+            }
+        });
         self.fix = Some(InputsFix {
             account,
             tab,
             revision,
-            script: script.clone(),
-            state: FixState::Reading,
+            script,
+            state: FixState::Reading { _inspect: inspect },
+            submitting: false,
         });
-        cx.spawn(async move |this, cx| {
-            let snapshot = commands::inspect_script_inputs(script.clone(), cx).await;
-            this.update(cx, |this, cx| {
-                let Some(fix) = this.fix.as_mut().filter(|fix| fix.script == script) else {
-                    return;
-                };
-                fix.state = match snapshot {
-                    ScriptInputsSnapshot::TypeScript {
-                        definition: Some(definition),
-                        mut current,
-                        defaults,
-                        ..
-                    } => {
-                        for (key, value) in defaults {
-                            current.entry(key).or_insert(value);
-                        }
-                        let read = Ok(Declared {
-                            meta: Meta::default(),
-                            inputs: Ok(Some(definition)),
-                        });
-                        let file = inputs_form::ScriptFile::new(&script, None);
-                        let form =
-                            cx.new(|cx| InputsForm::queued(Some(file), &current, read, None, cx));
-                        let edits = cx.observe(&form, |_, _, cx| cx.notify());
-                        FixState::Ready {
-                            form,
-                            _edits: edits,
-                        }
-                    }
-                    ScriptInputsSnapshot::TypeScript { .. } | ScriptInputsSnapshot::Skua { .. } => {
-                        FixState::Plain
-                    }
-                    ScriptInputsSnapshot::Broken(message) => FixState::Broken(message.into()),
-                    ScriptInputsSnapshot::Unreadable => FixState::Unreadable,
-                };
-                cx.notify();
-            })
-        })
-        .detach();
     }
 
     fn shown_tab(&self, cx: &App) -> Option<u64> {
@@ -229,25 +249,27 @@ impl Manager {
         reply: DialogReply,
         by: By,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         if by == By::Key && !self.prompt_armed {
-            return;
+            return false;
         }
         let Some(answer) = self
             .answer
             .as_mut()
             .filter(|answer| answer.tab == tab && answer.dialog == dialog && !answer.replied)
         else {
-            return;
+            return false;
         };
         let done = commands::reply_dialog(tab, dialog, reply, cx);
-        if done.is_ok() {
+        let replied = done.is_ok();
+        if replied {
             answer.replied = true;
             if by == By::Key {
                 self.prompt_armed = false;
             }
         }
         self.command(done, cx);
+        replied
     }
 
     fn answer_prompt(
@@ -257,7 +279,7 @@ impl Manager {
         accept: bool,
         by: By,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let reply = if accept {
             DialogReply::Accept {
                 text: self
@@ -269,34 +291,43 @@ impl Manager {
         } else {
             DialogReply::Cancel
         };
-        self.reply(tab, dialog, reply, by, cx);
+        self.reply(tab, dialog, reply, by, cx)
     }
 
     fn submit_fix(&mut self, cx: &mut Context<Self>) {
-        let Some(InputsFix {
-            tab,
-            revision,
-            script,
-            state: FixState::Ready { form, .. },
-            ..
-        }) = &self.fix
-        else {
+        let Some(fix) = self.fix.as_mut().filter(|fix| !fix.submitting) else {
+            return;
+        };
+        let FixState::Ready { form, .. } = &fix.state else {
             return;
         };
         let Some(values) = form.read(cx).edited() else {
             return;
         };
-        let (tab, revision, script) = (*tab, *revision, script.clone());
+        fix.submitting = true;
+        cx.notify();
+        let (account, tab, revision, script) = (
+            fix.account.clone(),
+            fix.tab,
+            fix.revision,
+            fix.script.clone(),
+        );
         cx.spawn(async move |this, cx| {
-            let done = commands::answer_inputs(tab, revision, script, values, cx).await;
+            let done = commands::answer_inputs(tab, revision, script.clone(), values, cx).await;
             this.update(cx, |this, cx| {
-                if done == Err(TabRefusal::Stale)
-                    && let Some(fix) = this.fix.as_mut().filter(|fix| fix.tab == tab)
-                    && let Some(view) = TabRegistry::find(tab, cx)
-                {
-                    fix.revision = view.controls.revision;
-                    this.warn(Topic::Actions, ANSWER_STALE);
-                    return cx.notify();
+                let fix = this
+                    .fix
+                    .as_mut()
+                    .filter(|fix| fix.is(&account, tab, revision, &script));
+                if let Some(fix) = fix {
+                    fix.submitting = false;
+                    if done == Err(TabRefusal::Stale)
+                        && let Some(view) = TabRegistry::find(tab, cx)
+                    {
+                        fix.revision = view.controls.revision;
+                        this.warn(Topic::Actions, ANSWER_STALE);
+                        return cx.notify();
+                    }
                 }
                 this.command(done, cx);
             })
@@ -365,29 +396,14 @@ impl Manager {
     }
 
     pub(super) fn skip_now(&mut self, tab: u64, revision: u64, cx: &mut Context<Self>) {
-        let done = match TabRegistry::find(tab, cx) {
-            None => Err(TabRefusal::Gone),
-            Some(view) if view.controls.revision != revision => Err(TabRefusal::Stale),
-            Some(_) => commands::skip_current(tab, cx),
-        };
+        let done =
+            commands::check_tab(tab, revision, cx).and_then(|_| commands::skip_current(tab, cx));
         self.command(done, cx);
     }
 
-    fn clear_waiting(&mut self, cx: &mut Context<Self>) {
-        let Some(id) = self.page.account() else {
-            return;
-        };
-        let fleet = self.fleet.read(cx).snapshot().clone();
-        let Some(tab) = tab_of(&fleet, id) else {
-            return;
-        };
-        let number = tab.id.number();
-        let mut done = Ok(());
-        for job in &tab.queue[waiting_range(&tab.queue)] {
-            if let Err(refused) = commands::remove_queued(number, job.id, cx) {
-                done = Err(refused);
-            }
-        }
+    pub(super) fn clear_now(&mut self, tab: u64, revision: u64, cx: &mut Context<Self>) {
+        let done =
+            commands::check_tab(tab, revision, cx).and_then(|_| commands::clear_waiting(tab, cx));
         self.command(done, cx);
     }
 
@@ -567,7 +583,7 @@ impl Manager {
                 }
             })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
-                window.focus(&this.focus, cx);
+                window.focus(&this.overview_focus, cx);
                 let modifiers = event.modifiers();
                 if modifiers.platform || modifiers.shift {
                     this.mark(id.clone(), modifiers, &order, cx);
@@ -648,18 +664,16 @@ impl Manager {
             body.push(
                 div()
                     .key_context(PROMPT)
-                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, window, cx| {
                         if event.keystroke.key != "enter" {
                             return;
                         }
                         cx.stop_propagation();
-                        if !event.is_held && !event.keystroke.modifiers.modified() {
-                            this.answer_prompt(tab, reply_id, true, By::Key, cx);
-                        }
-                    }))
-                    .on_key_up(cx.listener(|this, event: &KeyUpEvent, _, _| {
-                        if event.keystroke.key == "enter" {
-                            this.prompt_armed = true;
+                        if !event.is_held
+                            && !event.keystroke.modifiers.modified()
+                            && this.answer_prompt(tab, reply_id, true, By::Key, cx)
+                        {
+                            window.focus(&this.focus, cx);
                         }
                     }))
                     .child(text.clone())
@@ -755,6 +769,7 @@ impl Manager {
                         .into_any_element(),
                 ];
                 let mut controls = Vec::new();
+                let submitting = self.fix.as_ref().is_some_and(|fix| fix.submitting);
                 match self.fix.as_ref().map(|fix| &fix.state) {
                     Some(FixState::Ready { form, .. }) => {
                         body.extend(inputs_form::elements(form, theme, cx));
@@ -769,12 +784,13 @@ impl Manager {
                             Button::new("fix-run", "Run with these values")
                                 .variant(Variant::Primary)
                                 .size(Size::Small)
+                                .busy(submitting)
                                 .disabled(form.read(cx).edited().is_none())
                                 .on_click(cx.listener(|this, _, _, cx| this.submit_fix(cx)))
                                 .into_any_element(),
                         );
                     }
-                    Some(FixState::Reading) | None => body.push(
+                    Some(FixState::Reading { .. }) | None => body.push(
                         div()
                             .text_caption(typography)
                             .text_color(theme.muted_foreground)
@@ -888,10 +904,16 @@ impl Manager {
                 )
             })
             .when(!waiting.is_empty(), |row| {
+                let ask = Ask::Clear {
+                    name: account.name.clone(),
+                    tab: tab.id.number(),
+                    revision: tab.controls.revision,
+                    waiting: waiting.len(),
+                };
                 row.child(
-                    control("queue-clear", "Clear")
+                    control("queue-clear", "Clear…")
                         .tooltip("Remove every script waiting in Up next")
-                        .on_click(cx.listener(|this, _, _, cx| this.clear_waiting(cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| this.ask(ask.clone(), cx))),
                 )
             });
         let row = |job: &QueuedJobSummary, state: SharedString| {
@@ -1117,8 +1139,7 @@ impl Manager {
                     .font_features(tabular())
                     .child(job)
             }));
-        let can_stop = summary.is_some_and(|summary| summary.script.can_stop)
-            || matches!(presence, Presence::Waiting(_));
+        let can_stop = presence.running().is_some() || presence.queued().is_some();
         let can_restart = summary.is_some_and(|summary| summary.script.can_retry);
         let fix_in_bar = blocker.as_ref().map(Blocker::fix);
         let action = |id: &'static str, text: &'static str| {

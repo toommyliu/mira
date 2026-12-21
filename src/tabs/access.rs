@@ -77,12 +77,18 @@ pub(crate) struct PendingRuns(HashMap<AccountId, Rc<()>>);
 
 impl gpui::Global for PendingRuns {}
 
-#[derive(Clone)]
+#[derive(Clone, Debug)]
 pub(crate) struct PendingRun(Weak<()>);
 
 impl PendingRun {
     pub(crate) fn wanted(&self) -> bool {
         self.0.strong_count() > 0
+    }
+}
+
+impl PartialEq for PendingRun {
+    fn eq(&self, other: &Self) -> bool {
+        Weak::ptr_eq(&self.0, &other.0)
     }
 }
 
@@ -104,6 +110,11 @@ impl PendingRuns {
 
     pub(crate) fn cancel(&mut self, account: &AccountId) {
         self.0.remove(account);
+    }
+
+    pub(crate) fn current(account: &AccountId, cx: &App) -> Option<PendingRun> {
+        let run = cx.try_global::<Self>()?.0.get(account)?;
+        Some(PendingRun(Rc::downgrade(run)))
     }
 }
 
@@ -224,6 +235,17 @@ impl TabRegistry {
     }
 
     #[cfg(test)]
+    pub(crate) fn supply_handles(
+        account_tab: fn(&AccountId, &App) -> Option<u64>,
+        find: fn(u64, &App) -> Option<TabHandle>,
+        cx: &mut App,
+    ) {
+        let access = cx.global_mut::<Self>().access.as_mut().unwrap();
+        access.account_tab = account_tab;
+        access.find = find;
+    }
+
+    #[cfg(test)]
     pub(crate) fn supply_tabs(tabs: Vec<TabSummary>, cx: &mut App) {
         use gpui::BorrowAppContext as _;
         cx.set_global(SuppliedTabs(tabs));
@@ -298,10 +320,15 @@ pub(crate) struct TabSummary {
 }
 
 impl TabSummary {
-    pub(crate) fn read(tab: &impl TabPlayer, setup: Option<SharedString>, cx: &App) -> Self {
+    pub(crate) fn read(
+        tab: &impl TabPlayer,
+        account: Option<AccountId>,
+        setup: Option<SharedString>,
+        cx: &App,
+    ) -> Self {
         let status = tab.script().status();
         Self {
-            account: tab.account_id(),
+            account,
             active_dialog: tab.dialog_queue().read(cx).active(),
             queue: tab.script().queue_summary(cx),
             queue_paused: !status.playing && (status.waiting > 0 || status.can_stop_queue),
@@ -329,6 +356,7 @@ pub(crate) enum TabCommand {
     },
     RemoveQueued(QueuedJobId),
     ClearQueue,
+    ClearWaiting,
     RestartScript,
     Run(Launch),
     Answer(Launch),
@@ -456,6 +484,9 @@ impl TabHandle {
                     TabCommand::ClearQueue => {
                         view.update(cx, |view, cx| view.edit_queue(cx, Queue::clear))
                     }
+                    TabCommand::ClearWaiting => {
+                        view.update(cx, |view, cx| view.edit_queue(cx, Queue::clear_waiting))
+                    }
                     TabCommand::RestartScript => {
                         if !view.read(cx).script().status().can_retry {
                             return false;
@@ -517,6 +548,7 @@ impl TabHandle {
                 | TabCommand::RestartScript
                 | TabCommand::Stop
                 | TabCommand::Run(_)
+                | TabCommand::Answer(_)
                 | TabCommand::ReplaceWith(_)
         );
         if !(self.dispatch)(command, cx) {
@@ -583,8 +615,7 @@ impl TabObserver {
                     let view = &session.view;
                     let player = view.read(cx);
                     state.loaded.extend(player.script().entry().cloned());
-                    let mut tab = TabSummary::read(player, setup.clone(), cx);
-                    tab.account = linked;
+                    let tab = TabSummary::read(player, linked, setup.clone(), cx);
                     let summary = tab.account.as_ref().map(|_| tab.status.clone());
                     state.tabs.push(tab);
                     subscriptions.push(view.clone());

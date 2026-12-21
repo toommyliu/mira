@@ -660,7 +660,8 @@ fn setup_job_only_leaves_the_queue_once_its_removal_is_saved(cx: &mut gpui::Test
                 assert_eq!(super::setup_at_work(first, cx), (0, 1));
                 assert!(crate::schedules::planned(first.id(), cx).is_some());
                 manager.update(cx, |manager, cx| {
-                    manager.delete_setup(first.id(), AccountsStore::read(cx).generation(), cx)
+                    manager.ask_delete(first.id(), cx);
+                    manager.confirm(true, cx);
                 });
             });
             cx.run_until_parked();

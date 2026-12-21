@@ -529,6 +529,51 @@ fn accessibility_tree(cx: &mut gpui::VisualTestContext) -> serde_json::Value {
     .unwrap()
 }
 
+struct FakeTab {
+    account: AccountId,
+    number: u64,
+    revision: u64,
+    log: gpui::Entity<crate::tabs::script_log::ScriptLog>,
+    commands: Vec<crate::tabs::access::TabCommand>,
+}
+
+impl gpui::Global for FakeTab {}
+
+fn fake_tab(username: &str, number: u64, cx: &mut gpui::App) {
+    use crate::tabs::access::{TabControls, TabHandle};
+    let log = cx.new(crate::tabs::script_log::ScriptLog::new);
+    cx.set_global(FakeTab {
+        account: id(username),
+        number,
+        revision: 0,
+        log,
+        commands: Vec::new(),
+    });
+    TabRegistry::supply_handles(
+        |account, cx| {
+            let tab = cx.try_global::<FakeTab>()?;
+            (tab.account == *account).then_some(tab.number)
+        },
+        |number, cx| {
+            let tab = cx
+                .try_global::<FakeTab>()
+                .filter(|tab| tab.number == number)?;
+            let controls = TabControls {
+                revision: tab.revision,
+                run: true,
+                replace: true,
+                stop: true,
+                login: true,
+            };
+            Some(TabHandle::test(controls, tab.log.clone(), |command, cx| {
+                cx.global_mut::<FakeTab>().commands.push(command);
+                true
+            }))
+        },
+        cx,
+    );
+}
+
 fn notice(manager: &gpui::Entity<Manager>, cx: &mut gpui::VisualTestContext) -> Option<String> {
     manager.read_with(cx, |manager, _| {
         manager

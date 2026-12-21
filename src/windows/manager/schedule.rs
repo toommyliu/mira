@@ -9,7 +9,7 @@ use mira_ui::{
     v_flex,
 };
 
-use super::{Manager, Topic, commands, input};
+use super::{Closing, Manager, Topic, commands, input};
 use crate::{
     accounts::{
         AccountsStore,
@@ -279,6 +279,9 @@ impl Manager {
             form.open = false;
             form.checking = None;
             cx.notify();
+            self.release_closed(Closing::Schedule, cx, |this| {
+                this.schedule.take_if(|form| !form.open);
+            });
         }
     }
 

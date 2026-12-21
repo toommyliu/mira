@@ -737,7 +737,6 @@ impl World {
                     entry: self.dice.script(),
                     inputs: Supplied::Values(self.values()),
                 };
-                self.asked.take_if(|asked| *asked == launch.entry);
                 self.offered = Some(launch.inputs.clone());
                 self.go(!self.jobs.busy(), JobEvent::Run(launch));
             }

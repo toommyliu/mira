@@ -85,15 +85,38 @@ fn option_arrows_reorder_the_members_being_edited_and_saving_keeps_the_order(
                 .collect::<Vec<_>>()
         })
     };
-    cx.update(|window, cx| {
-        manager.update(cx, |manager, cx| {
-            manager.edit_setup(id_of("Daily", cx), cx);
-            manager.setup_form.as_mut().unwrap().cursor = Some(id("main"));
-            window.focus(&manager.focus, cx);
+    let focus = |members: bool, cx: &mut gpui::VisualTestContext| {
+        cx.update(|window, cx| {
+            let form = manager.read(cx).setup_form.as_ref().unwrap();
+            let handle = if members {
+                form.members_focus.clone()
+            } else {
+                gpui::Focusable::focus_handle(form.name.read(cx), cx)
+            };
+            window.focus(&handle, cx);
+        });
+        cx.run_until_parked();
+    };
+    let drafted = |cx: &mut gpui::VisualTestContext| {
+        manager.read_with(cx, |manager, _| {
+            let form = manager.setup_form.as_ref().unwrap();
+            form.members[..3]
+                .iter()
+                .map(|member| member.account.clone())
+                .collect::<Vec<_>>()
         })
+    };
+    manager.update(cx, |manager, cx| {
+        manager.edit_setup(id_of("Daily", cx), cx);
+        manager.setup_form.as_mut().unwrap().cursor = Some(id("main"));
     });
     cx.run_until_parked();
+    focus(false, cx);
+    cx.simulate_keystrokes("alt-down");
+    assert_eq!(drafted(cx), [id("main"), id("alt2"), id("alt5")]);
+    focus(true, cx);
     cx.simulate_keystrokes("alt-down alt-down");
+    assert_eq!(drafted(cx), [id("alt2"), id("alt5"), id("main")]);
     assert_eq!(order(cx), ["main", "alt2", "alt5"]);
     manager.update(cx, |manager, cx| manager.save_setup_form(cx));
     cx.run_until_parked();
@@ -378,5 +401,167 @@ fn per_member_presets_are_validated_together_and_frozen_before_opening_tabs(
         cx.update(|_, cx| script_inputs::values(&farm, cx).unwrap()),
         kills(750)
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_member_on_the_default_preset_can_switch_to_saved_values_and_back(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::setup_form::Slot;
+    let (manager, cx, dir) = open_manager("member-saved-values", None, cx);
+    let script = dir.join("daily.ts");
+    std::fs::write(&script, NEEDS_KILLS).unwrap();
+    let daily = cx.update(|_, cx| {
+        crate::tabs::script_catalog::ScriptCatalog::supply(Vec::new(), Vec::new(), cx);
+        crate::script_inputs::edit(&script, cx, |inputs| inputs.create("Fast", kills(5)));
+        let preset = crate::script_inputs::inputs(&script, cx)
+            .unwrap()
+            .selected_preset_id;
+        assert!(preset.is_some());
+        let daily = id_of("Daily", cx);
+        AccountsStore::edit_setup(daily, |setup| setup.preset = preset, cx).unwrap();
+        daily
+    });
+    let assignment = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|cx| {
+            let setup = AccountsStore::read(cx).setup(daily).unwrap();
+            let member = setup.members.iter().find(|m| m.id() == id("alt2"));
+            member.unwrap().assignment.clone()
+        })
+    };
+    assert_eq!(assignment(cx), None);
+
+    manager.update(cx, |manager, cx| {
+        manager.edit_setup(daily, cx);
+        manager.set_member_preset(&id("alt2"), None, cx);
+        manager.save_setup_form(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        assignment(cx),
+        Some(Assignment {
+            script: script.clone(),
+            preset: None
+        })
+    );
+
+    cx.update(|window, cx| {
+        manager.update(cx, |manager, cx| {
+            manager.edit_setup(daily, cx);
+            manager.start_picking(Slot::Member(id("alt2")), window, cx);
+            manager.pick_setup_script(None, window, cx);
+            manager.save_setup_form(cx);
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(assignment(cx), None);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn saving_keeps_a_member_added_elsewhere_until_the_setup_is_reloaded(
+    cx: &mut gpui::TestAppContext,
+) {
+    use super::super::setup_form::Conflict;
+    use crate::accounts::setups::Member;
+    let (manager, cx, dir) = open_manager("setup-conflict", None, cx);
+    let farm = cx.read(|cx| id_of("Warlord farm", cx));
+    let members = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|cx| {
+            let setup = AccountsStore::read(cx).setup(farm).unwrap();
+            setup.members.iter().map(|m| m.id()).collect::<Vec<_>>()
+        })
+    };
+    let conflict = |cx: &mut gpui::VisualTestContext| {
+        manager.read_with(cx, |manager, cx| {
+            manager
+                .setup_form
+                .as_ref()
+                .and_then(|form| form.conflict(cx))
+        })
+    };
+    let save = |cx: &mut gpui::VisualTestContext| {
+        manager.update(cx, |manager, cx| manager.save_setup_form(cx));
+        cx.run_until_parked();
+    };
+    assert_eq!(members(cx), [id("main"), id("alt2")]);
+
+    manager.update(cx, |manager, cx| {
+        manager.edit_setup(farm, cx);
+        manager.include_member(id("alt8"), true, cx);
+    });
+    cx.update(|_, cx| {
+        let daily = id_of("Daily", cx);
+        AccountsStore::edit_setup(daily, |setup| setup.launch.grid = !setup.launch.grid, cx)
+            .unwrap();
+    });
+    save(cx);
+    assert_eq!(members(cx), [id("main"), id("alt2"), id("alt8")]);
+
+    manager.update(cx, |manager, cx| {
+        manager.edit_setup(farm, cx);
+        manager.include_member(id("alt3"), true, cx);
+    });
+    cx.update(|_, cx| {
+        AccountsStore::edit_setup(
+            farm,
+            |setup| {
+                setup.members.push(Member {
+                    username: "alt5".into(),
+                    assignment: None,
+                })
+            },
+            cx,
+        )
+        .unwrap();
+    });
+    cx.run_until_parked();
+    assert_eq!(conflict(cx), Some(Conflict::Changed));
+    save(cx);
+    save(cx);
+    assert_eq!(
+        members(cx),
+        [id("main"), id("alt2"), id("alt8"), id("alt5")]
+    );
+    assert!(manager.read_with(cx, |manager, _| manager.setup_form.as_ref().unwrap().open));
+
+    manager.update(cx, |manager, cx| {
+        manager.edit_setup(farm, cx);
+        manager.include_member(id("alt3"), true, cx);
+    });
+    assert_eq!(conflict(cx), None);
+    save(cx);
+    assert_eq!(
+        members(cx),
+        [id("main"), id("alt2"), id("alt8"), id("alt5"), id("alt3")]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn deleting_keeps_a_setup_that_changed_after_the_question(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("delete-changed", None, cx);
+    let (farm, daily) = cx.read(|cx| (id_of("Warlord farm", cx), id_of("Daily", cx)));
+    let flip_grid = |setup: SetupId, cx: &mut gpui::VisualTestContext| {
+        cx.update(|_, cx| {
+            AccountsStore::edit_setup(setup, |setup| setup.launch.grid = !setup.launch.grid, cx)
+                .unwrap()
+        });
+    };
+    let delete_after = |changed: SetupId, cx: &mut gpui::VisualTestContext| {
+        manager.update(cx, |manager, cx| manager.ask_delete(farm, cx));
+        flip_grid(changed, cx);
+        manager.update(cx, |manager, cx| manager.confirm(true, cx));
+        cx.run_until_parked();
+        cx.read(|cx| AccountsStore::read(cx).setup(farm).is_some())
+    };
+
+    assert!(delete_after(farm, cx));
+    assert_eq!(
+        notice(&manager, cx).as_deref(),
+        Some("Warlord farm changed while you were deciding. Check it, then delete it again.")
+    );
+    assert!(!delete_after(daily, cx));
     std::fs::remove_dir_all(dir).unwrap();
 }

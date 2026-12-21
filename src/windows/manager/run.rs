@@ -1,13 +1,9 @@
-use std::{
-    collections::HashMap,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+use std::{path::PathBuf, time::Duration};
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, div, px,
+    Subscription, Task, Window, div, px,
 };
 use mira_ui::{
     StyledExt as _, Theme, h_flex,
@@ -20,7 +16,7 @@ use mira_ui::{
 use uuid::Uuid;
 
 use super::{
-    Manager, Topic, join_names,
+    Closing, Manager, Topic, join_names,
     picker::{self, Picker},
     refusal, with,
 };
@@ -30,7 +26,7 @@ use crate::{
         self, Attention, PresetSummary, RunInputs, RunMode, ScriptInputsSnapshot, ScriptRef,
         ScriptTarget, TabRefusal,
     },
-    script_inputs::{self, Declared, Definition, Meta, Values},
+    script_inputs::{self, Declared, Meta, Values},
     tabs::{
         presence::{Login, MemberStatus, Presence},
         script_catalog,
@@ -46,10 +42,13 @@ const WIDTH: gpui::Pixels = px(720.0);
 const PICKER_WIDTH: gpui::Pixels = px(260.0);
 
 const PRESET_GONE: &str = "That preset is no longer saved. Choose another one, then run again.";
+const SAVED_INPUTS_UNREADABLE: &str = "Saved inputs couldn't be read. Recover them in Scripts.";
+const INSPECT_AFTER: Duration = Duration::from_millis(120);
 
 pub(super) struct RunDialog {
     pub(super) open: bool,
     pub(super) picker: Picker,
+    pub(super) script: Option<PathBuf>,
     pub(super) accounts: Vec<AccountId>,
     pub(super) targets: Vec<AccountId>,
     pub(super) inputs: Inputs,
@@ -58,11 +57,12 @@ pub(super) struct RunDialog {
 
 pub(super) enum Inputs {
     Unchosen,
-    Reading,
+    Reading {
+        _inspect: Task<()>,
+    },
     Ready {
         presets: Vec<PresetSummary>,
         preset: Option<Uuid>,
-        definition: Option<Definition>,
         form: Option<Entity<InputsForm>>,
         initial: Option<Values>,
         _edits: Option<Subscription>,
@@ -88,23 +88,6 @@ enum Chosen {
     Saved,
     Preset(Uuid),
     Overrides(Values),
-}
-
-fn preset_values(
-    script: &Path,
-    id: Uuid,
-    definition: Option<&Definition>,
-    cx: &gpui::App,
-) -> Result<Values, &'static str> {
-    let preset = script_inputs::for_launch(script, cx)
-        .and_then(|inputs| inputs.preset(id))
-        .ok_or(PRESET_GONE)?;
-    match definition {
-        Some(definition) => definition
-            .resolve(&preset.values)
-            .map_err(|_| refusal(&TabRefusal::Inputs)),
-        None => Ok(preset.values.clone()),
-    }
 }
 
 fn queue_failures(script: &str, failed: Vec<(String, TabRefusal)>) -> String {
@@ -150,13 +133,14 @@ impl Manager {
         self.run = Some(RunDialog {
             open: true,
             picker: Picker::new(None, cx),
+            script: None,
             accounts,
             targets,
             inputs: Inputs::Unchosen,
             scroll: ScrollHandle::new(),
         });
         if let Some(script) = script.filter(|script| script.exists()) {
-            self.pick_run_script(script, cx);
+            self.pick_run_script(script, false, cx);
         }
         cx.notify();
     }
@@ -165,26 +149,33 @@ impl Manager {
         if let Some(run) = &mut self.run {
             run.open = false;
             cx.notify();
-            self.release_closed(cx, |this| {
+            self.release_closed(Closing::Run, cx, |this| {
                 this.run.take_if(|run| !run.open);
             });
         }
     }
 
-    pub(super) fn pick_run_script(&mut self, script: PathBuf, cx: &mut Context<Self>) {
+    pub(super) fn pick_run_script(&mut self, script: PathBuf, later: bool, cx: &mut Context<Self>) {
         let Some(run) = &mut self.run else {
             return;
         };
         run.picker.selected = Some(script.clone());
-        run.inputs = Inputs::Reading;
-        cx.spawn(async move |this, cx| {
+        if run.script.as_ref() == Some(&script)
+            && matches!(run.inputs, Inputs::Reading { .. } | Inputs::Ready { .. })
+        {
+            return cx.notify();
+        }
+        run.script = Some(script.clone());
+        let reading = cx.spawn(async move |this, cx| {
+            if later {
+                cx.background_executor().timer(INSPECT_AFTER).await;
+            }
             let snapshot = commands::inspect_script_inputs(script.clone(), cx).await;
-            this.update(cx, |this, cx| {
-                let Some(run) = this
-                    .run
-                    .as_mut()
-                    .filter(|run| run.picker.selected.as_ref() == Some(&script))
-                else {
+            let _ = this.update(cx, |this, cx| {
+                let Some(run) = this.run.as_mut().filter(|run| {
+                    run.script.as_ref() == Some(&script)
+                        && matches!(run.inputs, Inputs::Reading { .. })
+                }) else {
                     return;
                 };
                 run.inputs = match snapshot {
@@ -212,7 +203,6 @@ impl Manager {
                         Inputs::Ready {
                             presets,
                             preset: None,
-                            definition,
                             form,
                             initial,
                             _edits: edits,
@@ -221,7 +211,6 @@ impl Manager {
                     ScriptInputsSnapshot::Skua { presets } => Inputs::Ready {
                         presets,
                         preset: None,
-                        definition: None,
                         form: None,
                         initial: None,
                         _edits: None,
@@ -230,9 +219,9 @@ impl Manager {
                     ScriptInputsSnapshot::Unreadable => Inputs::Unreadable,
                 };
                 cx.notify();
-            })
-        })
-        .detach();
+            });
+        });
+        run.inputs = Inputs::Reading { _inspect: reading };
         cx.notify();
     }
 
@@ -242,7 +231,7 @@ impl Manager {
             let Some(script) = chosen.await else {
                 return;
             };
-            let _ = this.update(cx, |this, cx| this.pick_run_script(script, cx));
+            let _ = this.update(cx, |this, cx| this.pick_run_script(script, false, cx));
         })
         .detach();
     }
@@ -307,8 +296,10 @@ impl Manager {
                     Chosen::Overrides(values)
                 }
             }
-            Inputs::Ready { form: None, .. } | Inputs::Unreadable => Chosen::Saved,
-            Inputs::Unchosen | Inputs::Reading | Inputs::Broken(_) => return None,
+            Inputs::Ready { form: None, .. } => Chosen::Saved,
+            Inputs::Unchosen | Inputs::Reading { .. } | Inputs::Broken(_) | Inputs::Unreadable => {
+                return None;
+            }
         })
     }
 
@@ -322,13 +313,12 @@ impl Manager {
 
     fn blocked_run(&self, cx: &gpui::App) -> Option<&'static str> {
         let run = self.run.as_ref()?;
-        if run.picker.selected.is_none() {
-            return Some("Choose a script to run.");
-        }
         match &run.inputs {
-            Inputs::Reading => return Some("Reading the script's inputs…"),
+            Inputs::Unchosen => return Some("Choose a script to run."),
+            Inputs::Reading { .. } => return Some("Reading the script's inputs…"),
             Inputs::Broken(_) => return Some("This script has an error. Open it in Scripts."),
-            _ => {}
+            Inputs::Unreadable => return Some(SAVED_INPUTS_UNREADABLE),
+            Inputs::Ready { .. } => {}
         }
         if self.chosen_inputs(cx).is_none() {
             return Some("Fix the inputs marked in red.");
@@ -346,31 +336,28 @@ impl Manager {
         let Some(inputs) = self.chosen_inputs(cx) else {
             return;
         };
-        let Some(run) = &self.run else {
+        let Some(run) = self.run.as_ref().filter(|run| run.open) else {
             return;
         };
-        let Some(script) = run.picker.selected.clone() else {
+        let Some(script) = run.script.clone() else {
             return;
         };
         let targets = AccountsStore::read(cx).named(&self.chosen_targets(run));
-        let definition = match &run.inputs {
-            Inputs::Ready { definition, .. } => definition.clone(),
-            _ => None,
-        };
         self.close_run(cx);
-        let ids = || targets.iter().map(Account::id).collect::<Vec<_>>();
+        let ids = targets.iter().map(Account::id).collect();
         match (submit, inputs) {
             (Submit::Run, Chosen::Saved) => self.run(targets, script, cx),
             (Submit::Run, Chosen::Preset(id)) => {
-                match preset_values(&script, id, definition.as_ref(), cx) {
-                    Ok(values) => {
-                        self.run_now(ids(), script, Some(Arc::new(values)), HashMap::new(), cx)
-                    }
-                    Err(text) => self.refuse(text, cx),
+                if script_inputs::for_launch(&script, cx)
+                    .and_then(|inputs| inputs.preset(id))
+                    .is_none()
+                {
+                    return self.refuse(PRESET_GONE, cx);
                 }
+                self.run_checked(ids, script, RunInputs::Preset(id), cx)
             }
             (Submit::Run, Chosen::Overrides(values)) => {
-                self.run_now(ids(), script, Some(Arc::new(values)), HashMap::new(), cx)
+                self.run_checked(ids, script, RunInputs::Overrides(values), cx)
             }
             (Submit::Queue, inputs) => self.enqueue(targets, script, inputs, cx),
         }
@@ -431,8 +418,7 @@ impl Manager {
 
     fn run_detail(&self, run: &RunDialog, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let script = run
-            .picker
-            .selected
+            .script
             .as_ref()
             .map(|script| self.script_detail(script, run, theme, cx))
             .unwrap_or_default();
@@ -488,7 +474,7 @@ impl Manager {
             }));
         let inputs: Vec<AnyElement> = match &run.inputs {
             Inputs::Unchosen => Vec::new(),
-            Inputs::Reading => vec![
+            Inputs::Reading { .. } => vec![
                 div()
                     .text_caption(typography)
                     .text_color(theme.muted_foreground)
@@ -509,7 +495,8 @@ impl Manager {
                     .text_caption(typography)
                     .text_color(theme.muted_foreground)
                     .child(
-                        "Mira couldn't read this script's inputs. It runs with its saved values.",
+                        "Mira couldn't read the saved inputs for this script. Open Scripts to \
+                         recover them, then run it.",
                     )
                     .into_any_element(),
             ],
@@ -642,13 +629,13 @@ impl Manager {
             |this, path, via, _, cx| {
                 if via == picker::Via::Enter
                     && this.run.as_ref().is_some_and(|run| {
-                        run.picker.selected.as_ref() == Some(&path)
-                            && !matches!(run.inputs, Inputs::Reading)
+                        run.script.as_ref() == Some(&path)
+                            && !matches!(run.inputs, Inputs::Reading { .. })
                     })
                 {
                     return this.submit_run(Submit::Run, cx);
                 }
-                this.pick_run_script(path, cx)
+                this.pick_run_script(path, via == picker::Via::Arrow, cx)
             },
             cx,
         );

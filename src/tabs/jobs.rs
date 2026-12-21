@@ -285,6 +285,10 @@ impl Queue {
         self.ended.clear();
     }
 
+    pub(crate) fn clear_waiting(&mut self) {
+        self.waiting.clear();
+    }
+
     pub(crate) fn clear_finished(&mut self) {
         self.ended.clear();
     }
@@ -1195,6 +1199,7 @@ impl<R> Jobs<R> {
                 step: StartStep::Asking { .. },
                 ..
             }) if job.script == launch.entry => {
+                effects.push(Effect::Unask);
                 self.start_checked(job, character, launch.inputs, tab, effects);
             }
             None | Some(JobState::Loaded { .. } | JobState::Ended(_)) => {

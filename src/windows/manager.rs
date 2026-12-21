@@ -14,6 +14,7 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::Arc,
+    time::Duration,
 };
 
 use gpui::{
@@ -42,7 +43,7 @@ use crate::{
         setups::{Setup, SetupId},
     },
     fleet::{
-        commands::{self, SavedSetup, SetupLaunchRequest, TabRefusal},
+        commands::{self, RunInputs, SavedSetup, SetupLaunchRequest, TabRefusal},
         servers::{ServerCheckStatus, ServerDirectory},
         view::{FleetSnapshot, FleetView, FleetViewLease},
     },
@@ -50,7 +51,7 @@ use crate::{
     script_inputs::{self, Declared, Values},
     scripting::RuntimeFailure,
     tabs::{
-        access::{PendingRuns, TabSummary},
+        access::{PendingRun, PendingRuns, TabSummary},
         inspector::{self, InputError},
         jobs::JobRequest,
         launches::Attention,
@@ -74,6 +75,7 @@ actions!(
 type PickServer = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
 
 const CONTEXT: &str = "Manager";
+const RELEASE_AFTER: Duration = Duration::from_millis(50);
 const MAX_FIELD: usize = 64;
 const RECENT_LIMIT: usize = 8;
 const UNAVAILABLE: &str = "Couldn't open the game window.";
@@ -183,7 +185,9 @@ pub(crate) struct Manager {
     fix: Option<InputsFix>,
     queue_cursor: Option<crate::tabs::queue::QueuedJobId>,
     queue_focus: FocusHandle,
+    overview_focus: FocusHandle,
     cursor: Option<AccountId>,
+    releases: HashMap<Closing, Task<()>>,
     log: Entity<LogPage>,
     log_tab: Option<u64>,
     notice: Option<Notice>,
@@ -193,6 +197,15 @@ pub(crate) struct Manager {
     clock: Option<Task<()>>,
     fleet: FleetViewLease,
     _subscriptions: [Subscription; 2],
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Closing {
+    Form,
+    Schedule,
+    Confirm,
+    Run,
+    Setup,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -273,8 +286,9 @@ enum Stop {
 #[derive(Clone, PartialEq, Debug)]
 struct Held {
     account: AccountId,
-    tab: Option<u64>,
+    tab: Option<(u64, u64)>,
     script: Option<PathBuf>,
+    pending: Option<PendingRun>,
 }
 
 impl Held {
@@ -283,9 +297,14 @@ impl Held {
             .get(&account)
             .and_then(|presence| presence.running().or_else(|| presence.queued()))
             .map(Path::to_path_buf);
+        let tab = TabRegistry::account_tab(&account, cx).and_then(|number| {
+            let revision = TabRegistry::find(number, cx)?.controls.revision;
+            Some((number, revision))
+        });
         Self {
-            tab: TabRegistry::account_tab(&account, cx),
+            tab,
             script,
+            pending: PendingRuns::current(&account, cx),
             account,
         }
     }
@@ -337,9 +356,14 @@ enum Ask {
         account: Account,
     },
     Delete {
-        setup: SetupId,
+        original: Setup,
         revision: u64,
+    },
+    Clear {
         name: String,
+        tab: u64,
+        revision: u64,
+        waiting: usize,
     },
 }
 
@@ -539,7 +563,9 @@ impl Manager {
             fix: None,
             queue_cursor: None,
             queue_focus: cx.focus_handle().tab_stop(true),
+            overview_focus: cx.focus_handle().tab_stop(true),
             cursor: None,
+            releases: HashMap::new(),
             log: cx.new(|cx| LogPage::new(cx).embedded()),
             log_tab: None,
             notice: AccountsStore::read(cx).save_error().map(|text| Notice {
@@ -592,6 +618,9 @@ impl Manager {
     }
 
     fn marked_accounts(&self, cx: &App) -> Vec<Account> {
+        if self.marked.ids.is_empty() {
+            return Vec::new();
+        }
         self.scope_accounts(cx)
             .into_iter()
             .filter(|account| self.marked.ids.contains(&account.id()))
@@ -768,7 +797,7 @@ impl Manager {
         &mut self,
         dispatched: Vec<Result<Task<DispatchOutcome>, TabRefusal>>,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let mut refused = None;
         let tasks: Vec<_> = dispatched
             .into_iter()
@@ -786,9 +815,11 @@ impl Manager {
             },
             cx,
         );
-        if let Some(refused) = refused {
-            self.warn(Topic::Actions, refusal(&refused));
-        }
+        let Some(refused) = refused else {
+            return false;
+        };
+        self.warn(Topic::Actions, refusal(&refused));
+        true
     }
 
     fn remember(&mut self, script: &Path, cx: &mut Context<Self>) {
@@ -833,6 +864,46 @@ impl Manager {
                     _ => saved,
                 };
                 this.run_now(targets, script, Some(Arc::new(values)), HashMap::new(), cx);
+            });
+        })
+        .detach();
+    }
+
+    fn run_checked(
+        &mut self,
+        targets: Vec<AccountId>,
+        script: PathBuf,
+        inputs: RunInputs,
+        cx: &mut Context<Self>,
+    ) {
+        let pending = PendingRuns::edit(cx);
+        let checks: Vec<_> = targets
+            .into_iter()
+            .map(|id| (pending.start(&id), id))
+            .collect();
+        let read = inspector::read_for_start(script.clone(), cx);
+        cx.spawn(async move |this, cx| {
+            let read = read.await;
+            let _ = this.update(cx, |this, cx| {
+                let targets: Vec<_> = checks
+                    .into_iter()
+                    .filter_map(|(check, id)| check.wanted().then_some(id))
+                    .collect();
+                if targets.is_empty() {
+                    return;
+                }
+                let checked = match read {
+                    Err(InputError::DotnetUnavailable(error)) => {
+                        return this.runtime_failed(error, cx);
+                    }
+                    read => inputs.values(script.clone(), &read, cx),
+                };
+                match checked {
+                    Ok(values) => {
+                        this.run_now(targets, script, Some(Arc::new(values)), HashMap::new(), cx)
+                    }
+                    Err(refused) => this.refuse(refusal(&refused), cx),
+                }
             });
         })
         .detach();
@@ -1016,15 +1087,12 @@ impl Manager {
                 };
                 Stop::Setup(setup.id(), run.targets(targets))
             }
-            None => {
-                let presences = self.presences(cx);
-                Stop::Accounts(
-                    targets
-                        .into_iter()
-                        .map(|id| Held::of(id, &presences, cx))
-                        .collect(),
-                )
-            }
+            None => Stop::Accounts(
+                targets
+                    .into_iter()
+                    .map(|id| Held::of(id, presences, cx))
+                    .collect(),
+            ),
         };
         self.ask(
             Ask::Stop {
@@ -1097,12 +1165,12 @@ impl Manager {
         }
     }
 
-    fn close_now(&mut self, targets: Vec<Account>, cx: &mut Context<Self>) {
+    fn close_now(&mut self, targets: Vec<Account>, cx: &mut Context<Self>) -> bool {
         let closed = targets
             .iter()
             .map(|account| commands::close_account(&account.id(), cx))
             .collect();
-        self.report_each(closed, cx);
+        self.report_each(closed, cx)
     }
 
     fn show_account(&mut self, account: Account, cx: &mut Context<Self>) {
@@ -1164,7 +1232,7 @@ impl Manager {
 
     fn key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         if self.dialog_open() {
-            if self.setup_key(event, cx) {
+            if self.setup_key(event, window, cx) {
                 cx.stop_propagation();
             }
             return;
@@ -1174,7 +1242,7 @@ impl Manager {
         }
     }
 
-    fn setup_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) -> bool {
+    fn setup_key(&mut self, event: &KeyDownEvent, window: &Window, cx: &mut Context<Self>) -> bool {
         let modifiers = event.keystroke.modifiers;
         if !modifiers.alt || modifiers.platform || modifiers.control || modifiers.shift {
             return false;
@@ -1184,7 +1252,12 @@ impl Manager {
             "down" => 1,
             _ => return false,
         };
-        self.setup_form.as_ref().is_some_and(|form| form.open) && self.step_member(by, cx)
+        let editing = self
+            .setup_form
+            .as_ref()
+            .is_some_and(|form| form.open && form.members_focus.contains_focused(window, cx));
+        let confirming = self.confirm.as_ref().is_some_and(|confirm| confirm.open);
+        editing && !confirming && self.step_member(by, cx)
     }
 
     fn dialog_open(&self) -> bool {
@@ -1204,7 +1277,14 @@ impl Manager {
         if let Some(confirm) = &mut self.confirm {
             confirm.open = false;
             cx.notify();
+            self.release_confirm(cx);
         }
+    }
+
+    fn release_confirm(&mut self, cx: &mut Context<Self>) {
+        self.release_closed(Closing::Confirm, cx, |this| {
+            this.confirm.take_if(|confirm| !confirm.open);
+        });
     }
 
     fn confirm(&mut self, choice: bool, cx: &mut Context<Self>) {
@@ -1212,7 +1292,9 @@ impl Manager {
             return;
         };
         confirm.open = false;
-        match confirm.ask.clone() {
+        let ask = confirm.ask.clone();
+        self.release_confirm(cx);
+        match ask {
             Ask::Start {
                 setup,
                 start,
@@ -1241,13 +1323,13 @@ impl Manager {
                     .into_iter()
                     .filter(|account| same.contains(&account.id()))
                     .collect();
-                self.close_now(targets, cx);
-                self.left_alone(&changed, cx);
+                if !self.close_now(targets, cx) {
+                    self.left_alone(&changed, cx);
+                }
             }
             Ask::Skip { tab, revision, .. } => self.skip_now(tab, revision, cx),
-            Ask::Delete {
-                setup, revision, ..
-            } => self.delete_setup(setup, revision, cx),
+            Ask::Delete { original, revision } => self.delete_setup(original, revision, cx),
+            Ask::Clear { tab, revision, .. } => self.clear_now(tab, revision, cx),
             Ask::Remove { account } => self.remove(&account.id(), cx),
         }
         cx.notify();
@@ -1423,7 +1505,14 @@ impl Manager {
         if let Some(form) = &mut self.form {
             form.open = false;
             cx.notify();
+            self.release_form(cx);
         }
+    }
+
+    fn release_form(&mut self, cx: &mut Context<Self>) {
+        self.release_closed(Closing::Form, cx, |this| {
+            this.form.take_if(|form| !form.open);
+        });
     }
 
     fn follow_rename(&mut self, from: &AccountId, to: &AccountId) {
@@ -1438,7 +1527,7 @@ impl Manager {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        let Some(form) = &mut self.form else {
+        let Some(form) = self.form.as_mut().filter(|form| form.open) else {
             return;
         };
         let draft = form.draft(cx);
@@ -1476,6 +1565,18 @@ impl Manager {
                         cx.notify();
                     });
                 });
+                let manager = cx.weak_entity();
+                AccountsStore::after_save(cx, move |cx| {
+                    let _ = manager.update(cx, |manager, cx| {
+                        if manager
+                            .form
+                            .as_ref()
+                            .is_some_and(|form| form.username.entity_id() == username)
+                        {
+                            manager.release_form(cx);
+                        }
+                    });
+                });
                 self.settle(Topic::Edits);
             }
             Err(error) => {
@@ -1503,10 +1604,12 @@ impl Manager {
             Ok(()) => {
                 self.settle(Topic::Edits);
                 self.marked.ids.remove(id);
-                if let Some(form) = &mut self.form
-                    && form.editing.as_ref() == Some(id)
+                if self
+                    .form
+                    .as_ref()
+                    .is_some_and(|form| form.editing.as_ref() == Some(id))
                 {
-                    form.open = false;
+                    self.close_form(cx);
                 }
                 if self.page.account() == Some(id) {
                     self.back(cx);
@@ -1569,25 +1672,30 @@ impl Manager {
     }
 
     fn ask_delete(&mut self, id: SetupId, cx: &mut Context<Self>) {
-        self.ask_delete_at(id, None, cx);
-    }
-
-    fn ask_delete_at(&mut self, id: SetupId, revision: Option<u64>, cx: &mut Context<Self>) {
         let library = AccountsStore::read(cx);
-        if let Some(name) = library.setup(id).map(|setup| setup.name.clone()) {
-            let revision = revision.unwrap_or_else(|| library.generation());
-            self.ask(
-                Ask::Delete {
-                    setup: id,
-                    name,
-                    revision,
-                },
-                cx,
-            );
+        if let Some(original) = library.setup(id).cloned() {
+            let revision = library.generation();
+            self.ask(Ask::Delete { original, revision }, cx);
         }
     }
 
-    fn delete_setup(&mut self, id: SetupId, revision: u64, cx: &mut Context<Self>) {
+    fn ask_delete_editing(&mut self, cx: &mut Context<Self>) {
+        if let Some(form) = &self.setup_form
+            && let Some(original) = form.original.clone()
+        {
+            let revision = form.revision;
+            self.ask(Ask::Delete { original, revision }, cx);
+        }
+    }
+
+    fn delete_setup(&mut self, original: Setup, revision: u64, cx: &mut Context<Self>) {
+        let id = original.id();
+        let library = AccountsStore::read(cx);
+        let revision = if library.setup(id) == Some(&original) {
+            library.generation()
+        } else {
+            revision
+        };
         let manager = cx.weak_entity();
         let saved = move |schedule, cx: &mut App| {
             let _ = manager.update(cx, |manager, cx| {
@@ -1597,36 +1705,47 @@ impl Manager {
         };
         let editing = self
             .setup_form
-            .as_mut()
-            .filter(|form| form.open && form.setup == Some(id));
+            .as_ref()
+            .is_some_and(|form| form.open && form.setup() == Some(id));
         match commands::delete_setup(id, Some(revision), saved, cx) {
             Ok(()) => {
-                if editing.is_some() {
+                if editing {
                     self.close_setup_form(cx);
                 }
                 if self.page.scope() == Scope::Setup(id) {
                     self.set_page(Page::Overview(Scope::All), cx);
                 }
             }
-            Err(commands::SetupUpdateError::Stale) if let Some(form) = editing => {
-                form.revision = AccountsStore::read(cx).generation();
-                form.error = Some(setup_form::SETUPS_CHANGED.into());
-            }
+            Err(commands::SetupUpdateError::Stale) if editing => {}
+            Err(commands::SetupUpdateError::Stale) => self.warn(
+                Topic::Edits,
+                format!(
+                    "{} changed while you were deciding. Check it, then delete it again.",
+                    original.name
+                ),
+            ),
             Err(error) => self.warn(Topic::Edits, format!("couldn't save the setups: {error}")),
         }
         cx.notify();
     }
 
-    fn release_closed(&mut self, cx: &mut Context<Self>, release: fn(&mut Manager)) {
-        cx.spawn(async move |this, cx| {
-            cx.background_executor().timer(mira_ui::motion::LEAVE).await;
+    fn release_closed(
+        &mut self,
+        dialog: Closing,
+        cx: &mut Context<Self>,
+        release: fn(&mut Manager),
+    ) {
+        let released = cx.spawn(async move |this, cx| {
+            cx.background_executor()
+                .timer(mira_ui::motion::LEAVE + RELEASE_AFTER)
+                .await;
             this.update(cx, |this, cx| {
                 release(this);
                 cx.notify();
             })
             .ok();
-        })
-        .detach();
+        });
+        self.releases.insert(dialog, released);
     }
 
     fn keep_clock(&mut self, ticking: bool, cx: &mut Context<Self>) {

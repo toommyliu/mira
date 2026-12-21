@@ -181,7 +181,7 @@ fn supply_open(presences: HashMap<AccountId, Presence>, cx: &mut gpui::App) {
     TabRegistry::supply_tabs(tabs, cx);
 }
 
-fn tab_for(username: &str, presence: &Presence) -> crate::tabs::access::TabSummary {
+pub(super) fn tab_for(username: &str, presence: &Presence) -> crate::tabs::access::TabSummary {
     let Presence::Open(status) = presence else {
         panic!("{username} has no tab");
     };
@@ -492,6 +492,18 @@ fn snapshot_editing_a_setup() {
         },
     );
     shoot(
+        "manager-setup-conflict",
+        opening(),
+        Scene::NotStarted,
+        Some("Daily"),
+        |manager, _, cx| {
+            let daily = id_of("Daily", cx);
+            manager.edit_setup(daily, cx);
+            AccountsStore::edit_setup(daily, |setup| setup.launch.grid = !setup.launch.grid, cx)
+                .unwrap();
+        },
+    );
+    shoot(
         "manager-setup-edit-min",
         smallest(),
         Scene::NotStarted,
@@ -513,9 +525,13 @@ fn snapshot_editing_a_setup() {
         opening(),
         Scene::NotStarted,
         Some("Daily"),
-        |manager, _, cx| {
+        |manager, window, cx| {
             manager.edit_setup(id_of("Daily", cx), cx);
-            manager.start_picking(super::super::setup_form::Slot::Member(id("alt2")), cx);
+            manager.start_picking(
+                super::super::setup_form::Slot::Member(id("alt2")),
+                window,
+                cx,
+            );
         },
     );
 }
@@ -597,8 +613,27 @@ fn snapshot_every_confirmation() {
             manager.ask(
                 super::Ask::Delete {
                     revision: AccountsStore::read(cx).generation(),
-                    setup: id_of("Daily", cx),
-                    name: "Daily".into(),
+                    original: AccountsStore::read(cx)
+                        .setup(id_of("Daily", cx))
+                        .unwrap()
+                        .clone(),
+                },
+                cx,
+            )
+        },
+    );
+    shoot(
+        "manager-dialog-clear",
+        opening(),
+        Scene::MidRun,
+        None,
+        |manager, _, cx| {
+            manager.ask(
+                super::Ask::Clear {
+                    name: "alt1".into(),
+                    tab: 1,
+                    revision: 0,
+                    waiting: 2,
                 },
                 cx,
             )

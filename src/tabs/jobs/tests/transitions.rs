@@ -470,6 +470,31 @@ fn an_entry_without_inputs_holds_the_list_until_it_gets_them() {
 }
 
 #[test]
+fn clearing_what_waits_behind_a_held_entry_starts_none_of_it() {
+    let mut tab = Scene::online("main");
+    tab.queue(&["a.ts", "b.ts"]);
+    tab.end(Outcome::Completed);
+    let mut held = None;
+    tab.edit(|queue| {
+        held = Some(queue.add("c.ts".into(), Values::new()));
+        queue.add("d.ts".into(), Values::new());
+    });
+    tab.edit(|queue| queue.set_values(held.unwrap(), None));
+    tab.end(Outcome::Completed);
+    assert_eq!(
+        tab.rows(),
+        ["a.ts ended", "b.ts ended", "c.ts waiting", "d.ts waiting"]
+    );
+    assert_eq!(tab.runs, 2);
+
+    tab.edit(Queue::clear_waiting);
+
+    assert_eq!(tab.rows(), ["a.ts ended", "b.ts ended"]);
+    assert_eq!(tab.runs, 2);
+    assert!(tab.jobs.status.can_run);
+}
+
+#[test]
 fn skipping_goes_on_with_the_list_and_stopping_pauses_it() {
     let mut tab = Scene::online("main");
     tab.queue(&["a.ts", "b.ts", "c.ts"]);
