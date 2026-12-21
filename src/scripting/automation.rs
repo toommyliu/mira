@@ -290,6 +290,22 @@ mod tests {
     }
 
     #[test]
+    fn restoring_settings_saved_before_load_keeps_the_current_frame_rate() {
+        let tab = Automation::default();
+        let settings =
+            |value| serve_settings(&tab, RunId(1), serde_json::from_value(value).unwrap()).unwrap();
+        let mut saved = settings(json!({ "op": "get" }));
+        assert_eq!(saved.get("frameRate"), Some(&json!(null)));
+
+        settings(json!({ "op": "update", "frameRate": 30, "hidePlayers": true }));
+        saved["op"] = json!("update");
+        settings(saved);
+        let restored = settings(json!({ "op": "get" }));
+        assert_eq!(restored["frameRate"], 30);
+        assert_eq!(restored["hidePlayers"], false);
+    }
+
+    #[test]
     fn temporary_minimal_rendering_immediately_limits_the_observed_frame_rate() {
         let tab = Automation::default();
         tab.set_online(true);

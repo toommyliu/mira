@@ -837,7 +837,7 @@ export type QuestLoadOptions = {
 export type CompleteOptions = { readonly turnIns?: number; readonly rewardItemId?: number };
 export type QuestRegistration =
   | number
-  | { readonly questId: number; readonly rewardItemId?: number };
+  | { readonly questId: number; readonly rewardItemId?: number | null };
 export type RegisteredQuest = { readonly questId: number; readonly rewardItemId: number | null };
 export type QuestConfig = {
   /** Turning this off keeps existing registrations. */
@@ -1063,9 +1063,7 @@ export type GameSettings = {
   readonly autoZone: boolean;
 };
 
-export type SettingsPatch = Partial<Omit<GameSettings, "frameRate">> & {
-  readonly frameRate?: number;
-};
+export type SettingsPatch = Partial<GameSettings>;
 
 export const Settings = {
   get: () => settings<GameSettings>("get"),

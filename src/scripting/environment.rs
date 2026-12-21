@@ -160,8 +160,15 @@ mod tests {
         let automation = Automation::default();
         let serve = |value| serve_quests(&automation, RunId(1), request(value)).unwrap();
         for quests in [
-            json!([{ "questId": 7 }, { "questId": 8, "rewardItemId": 50 }, { "questId": 0 }]),
-            json!([{ "questId": 8, "rewardItemId": 51 }, { "questId": 7 }]),
+            json!([
+                { "questId": 7, "rewardItemId": 50 },
+                { "questId": 8, "rewardItemId": 50 },
+                { "questId": 0 },
+            ]),
+            json!([
+                { "questId": 8, "rewardItemId": 51 },
+                { "questId": 7, "rewardItemId": null },
+            ]),
         ] {
             serve(json!({ "op": "register", "quests": quests }));
         }
