@@ -54,6 +54,8 @@ pub(crate) enum ConnectError {
     SelectionNotReady,
     #[error("the player didn't become ready")]
     PlayerUnready,
+    #[error("the game connected to a different server")]
+    WrongServer,
     #[error(transparent)]
     Call(#[from] BridgeError),
 }
@@ -120,7 +122,9 @@ impl ConnectError {
     pub(crate) fn retryable(&self) -> bool {
         match self {
             Self::Refused { refusal, .. } => matches!(refusal, Refusal::Full | Refusal::Offline),
-            Self::SelectionNotReady | Self::PlayerUnready | Self::Call(_) => true,
+            Self::SelectionNotReady | Self::PlayerUnready | Self::WrongServer | Self::Call(_) => {
+                true
+            }
         }
     }
 }
@@ -214,6 +218,10 @@ pub(crate) async fn login(
     .ok_or(LoginError::NoServerSelection)
 }
 
+pub(crate) fn matches_server(desired: Option<&str>, actual: Option<&str>) -> bool {
+    desired.is_none_or(|server| actual.is_some_and(|here| here.eq_ignore_ascii_case(server.trim())))
+}
+
 pub(crate) async fn connect(loader: &impl Loader, server: &str) -> Result<(), ConnectError> {
     let deadline = Instant::now() + SELECTION_RETRY;
     loop {
@@ -226,7 +234,12 @@ pub(crate) async fn connect(loader: &impl Loader, server: &str) -> Result<(), Co
             }
         }
     }
-    player_ready(loader).await
+    player_ready(loader).await?;
+    if !matches_server(Some(server), current_server(loader)?.as_deref()) {
+        bridge::auth::logout(loader)?;
+        return Err(ConnectError::WrongServer);
+    }
+    Ok(())
 }
 
 pub(crate) async fn player_ready(loader: &impl Loader) -> Result<(), ConnectError> {
@@ -485,7 +498,13 @@ impl Logins {
             if connected {
                 self.log_out_now(loader)?;
             }
-            login(loader, &last.credentials).await?;
+            if login(loader, &last.credentials).await? == LoginOutcome::InGame {
+                if matches_server(Some(server), current_server(loader)?.as_deref()) {
+                    return Ok(true);
+                }
+                self.log_out_now(loader)?;
+                return Err(ConnectError::WrongServer.into());
+            }
         }
         connect(loader, server).await?;
         Ok(true)
@@ -722,6 +741,7 @@ mod tests {
                     let ready = ready_after.is_some_and(|after| start.elapsed() >= after);
                     readiness(ready, ready, ready)
                 }
+                "flash.getGameObject" => Value::from(r#""Twilly""#.to_owned()),
                 other => panic!("unexpected call {other}"),
             })
         });

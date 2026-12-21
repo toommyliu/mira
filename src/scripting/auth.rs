@@ -63,6 +63,7 @@ fn connected(result: Result<(), ConnectError>) -> CallResult {
         Err(ConnectError::Refused { refusal, message }) => (json!(refusal), message),
         Err(error @ ConnectError::SelectionNotReady) => (json!("notReady"), error.to_string()),
         Err(error @ ConnectError::PlayerUnready) => (json!("timedOut"), error.to_string()),
+        Err(error @ ConnectError::WrongServer) => (json!("other"), error.to_string()),
     };
     Ok(json!({ "ok": false, "reason": reason, "message": message }))
 }
