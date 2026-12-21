@@ -51,19 +51,62 @@ const script = callDomain("script");
 const millis = (duration: Duration | undefined): number | undefined =>
   duration === undefined ? undefined : Math.ceil(Durations.toMillis(duration));
 
-const wireStep = <S extends PriorityStep>(step: S) => ({
-  ...step,
-  pauseAfter: millis(step.pauseAfter),
+const wireItemQuery = (query: ItemQuery) =>
+  typeof query === "string" ? query : { itemId: query.itemId };
+
+const wireMonsterQuery = (query: MonsterQuery) =>
+  typeof query === "string" ? query : { monMapId: query.monMapId };
+
+const wireFactionQuery = (query: FactionQuery) =>
+  typeof query === "string" ? query : { factionId: query.factionId };
+
+function wireBound<T extends Amount>(bound: Bound<T>): Bound<T>;
+function wireBound({ atMost, atLeast }: Bound<Amount>): Bound<Amount> {
+  return atMost !== undefined ? { atMost } : { atLeast };
+}
+
+const wireCondition = (condition: Condition) => {
+  const { type } = condition;
+  switch (type) {
+    case "hp":
+      return { type, of: condition.of, ...wireBound(condition) };
+    case "mp":
+      return { type, ...wireBound(condition) };
+    case "aura":
+      return {
+        type,
+        on: condition.on,
+        name: condition.name,
+        measure: condition.measure,
+        ...wireBound(condition),
+      };
+  }
+};
+
+const wirePriorityStep = ({ skill, when, pauseAfter }: PriorityStep) => ({
+  skill,
+  when: when?.map(wireCondition),
+  pauseAfter: millis(pauseAfter),
 });
 
 const wireProfile = (profile: Profile) => ({
-  ...profile,
-  priority: profile.priority?.map(wireStep),
-  steps: profile.steps.map(wireStep),
+  onCooldown: profile.onCooldown,
+  triggers: profile.triggers?.map(({ includes, skill }) => ({ includes, skill })),
+  priority: profile.priority?.map(wirePriorityStep),
+  steps: profile.steps.map((step) => ({ ...wirePriorityStep(step), onCooldown: step.onCooldown })),
+});
+
+const wireKillOptions = ({ skills, skillInterval, targetPriority, profile }: KillOptions) => ({
+  skills,
+  skillIntervalMs: millis(skillInterval),
+  targetPriority: targetPriority?.map(wireMonsterQuery),
+  profile: typeof profile === "object" ? wireProfile(profile) : profile,
 });
 
 const wireQuestRegistration = (quest: QuestRegistration) =>
-  typeof quest === "number" ? { questId: quest } : quest;
+  typeof quest === "number"
+    ? { questId: quest }
+    : { questId: quest.questId, rewardItemId: quest.rewardItemId };
 
 export type Server = {
   readonly name: string;
@@ -121,7 +164,14 @@ export const AutoRelogin = {
   get: () => autoRelogin<AutoReloginSettings>("get"),
   /** Updates this tab's auto-relogin settings, persisting after the script ends. */
   update: (patch: Partial<AutoReloginSettings>) =>
-    autoRelogin<AutoReloginSettings>("update", patch),
+    autoRelogin<AutoReloginSettings>("update", {
+      enabled: patch.enabled,
+      server: patch.server,
+      delaySeconds: patch.delaySeconds,
+      retries: patch.retries,
+      backoffSeconds: patch.backoffSeconds,
+      backoffCapSeconds: patch.backoffCapSeconds,
+    } satisfies Record<keyof AutoReloginSettings, unknown>),
 };
 
 export type State = "dead" | "idle" | "combat";
@@ -168,7 +218,8 @@ export type Aura = {
   readonly expiresAt: number | null;
 };
 
-const getFactionRank = (query: FactionQuery) => player<number>("factionRank", { query });
+const getFactionRank = (query: FactionQuery) =>
+  player<number>("factionRank", { query: wireFactionQuery(query) });
 
 export const Player = {
   /** @returns `true` once the world, character, and inventory are loaded. */
@@ -194,13 +245,13 @@ export const Player = {
   getAuras: () => player<readonly Aura[]>("auras"),
   getAura: (name: string) => player<Aura | null>("aura", { name }),
   hasAura: (name: string) => player<boolean>("hasAura", { name }),
-  joinMap: (map: string, options: CellOptions = {}) =>
-    player<boolean>("joinMap", { map, ...options }),
-  jumpToCell: (cell: string, options: PadOptions = {}) =>
-    player<boolean>("jumpToCell", { cell, ...options }),
-  walkTo: (x: number, y: number, options: WalkOptions = {}) =>
-    player<boolean>("walkTo", { x, y, ...options }),
-  rest: (options: RestOptions = {}) => player<boolean>("rest", options),
+  joinMap: (map: string, { cell, pad }: CellOptions = {}) =>
+    player<boolean>("joinMap", { map, cell, pad }),
+  jumpToCell: (cell: string, { pad }: PadOptions = {}) =>
+    player<boolean>("jumpToCell", { cell, pad }),
+  walkTo: (x: number, y: number, { speed }: WalkOptions = {}) =>
+    player<boolean>("walkTo", { x, y, speed }),
+  rest: ({ untilFull }: RestOptions = {}) => player<boolean>("rest", { untilFull }),
   /** Travels to a player on your server, including private rooms held by another Mira tab. */
   goToPlayer: (username: string) => player<boolean>("goToPlayer", { username }),
   /**
@@ -229,22 +280,31 @@ export const Player = {
      * type is inactive.
      */
     register: (items: readonly ItemQuery[], options?: TemporaryOptions) =>
-      boostRegistry<null>("register", { items, temporary: options?.temporary }).pipe(Effect.asVoid),
-    unregister: (items: readonly ItemQuery[]) => boostRegistry<void>("unregister", { items }),
+      boostRegistry<null>("register", {
+        items: items.map(wireItemQuery),
+        temporary: options?.temporary,
+      }).pipe(Effect.asVoid),
+    unregister: (items: readonly ItemQuery[]) =>
+      boostRegistry<void>("unregister", { items: items.map(wireItemQuery) }),
     unregisterAll: () => boostRegistry<void>("unregisterAll"),
     getRegistered: () => boostRegistry<readonly ItemQuery[]>("registered"),
     getConfig: () => boostRegistry<BoostConfig>("config"),
     /** Updates boost settings for the session, or for this run with `{ temporary: true }`. */
-    configure: (changes: Partial<BoostConfig>, options?: TemporaryOptions) =>
-      boostRegistry<BoostConfig>("configure", { ...changes, temporary: options?.temporary }),
+    configure: ({ enabled }: Partial<BoostConfig>, options?: TemporaryOptions) =>
+      boostRegistry<BoostConfig>("configure", {
+        enabled,
+        temporary: options?.temporary,
+      } satisfies Record<keyof BoostConfig | "temporary", unknown>),
   },
   factions: {
     getAll: () => player<readonly Faction[]>("factions"),
-    get: (query: FactionQuery) => player<Faction | null>("faction", { query }),
+    get: (query: FactionQuery) =>
+      player<Faction | null>("faction", { query: wireFactionQuery(query) }),
     /** @returns The faction rank, or `0` if unlisted. */
     getRank: getFactionRank,
     /** @returns Total reputation across ranks, or `0` if unlisted. */
-    getRep: (query: FactionQuery) => player<number>("factionRep", { query }),
+    getRep: (query: FactionQuery) =>
+      player<number>("factionRep", { query: wireFactionQuery(query) }),
     /** Checks whether your rank in the faction is at least `rank` (defaults to `1`). */
     hasRank: (query: FactionQuery, rank = 1) =>
       Effect.map(getFactionRank(query), (current) => current > 0 && current >= rank),
@@ -252,11 +312,11 @@ export const Player = {
   outfits: {
     getNames: () => player<readonly string[]>("outfits"),
     /** Equips an outfit, withdrawing banked pieces first and aborting if any withdrawal fails. */
-    equip: (name: string, options: OutfitOptions = {}) =>
-      player<boolean>("equipOutfit", { name, ...options }),
+    equip: (name: string, { keepColors }: OutfitOptions = {}) =>
+      player<boolean>("equipOutfit", { name, keepColors }),
     /** Applies an outfit's appearance without changing equipped stats. */
-    wear: (name: string, options: OutfitOptions = {}) =>
-      player<boolean>("wearOutfit", { name, ...options }),
+    wear: (name: string, { keepColors }: OutfitOptions = {}) =>
+      player<boolean>("wearOutfit", { name, keepColors }),
   },
 };
 
@@ -292,14 +352,17 @@ export const World = {
   getRoomNumber: () => world<number | null>("roomNumber"),
   getCells: () => world<readonly string[]>("cells"),
   getCellPads: () => world<readonly string[]>("cellPads"),
-  getMonsters: (options: MonsterOptions = {}) => world<readonly Monster[]>("monsters", options),
+  getMonsters: ({ cell }: MonsterOptions = {}) => world<readonly Monster[]>("monsters", { cell }),
   /** Finds a monster by query, preferring one in your current cell. */
-  getMonster: (query: MonsterQuery) => world<Monster | null>("monster", { query }),
-  isMonsterAvailable: (query: MonsterQuery) => world<boolean>("monsterAvailable", { query }),
+  getMonster: (query: MonsterQuery) =>
+    world<Monster | null>("monster", { query: wireMonsterQuery(query) }),
+  isMonsterAvailable: (query: MonsterQuery) =>
+    world<boolean>("monsterAvailable", { query: wireMonsterQuery(query) }),
   /** Lists drop data for a monster in your current cell. */
   getMonsterDrops: (query: MonsterQuery) =>
-    world<readonly Drop[] | null>("monsterDrops", { query }),
-  setSpawnPoint: (options: CellOptions = {}) => world<boolean>("setSpawnPoint", options),
+    world<readonly Drop[] | null>("monsterDrops", { query: wireMonsterQuery(query) }),
+  setSpawnPoint: ({ cell, pad }: CellOptions = {}) =>
+    world<boolean>("setSpawnPoint", { cell, pad }),
   getMapItem: (itemId: number) => world<boolean>("mapItem", { itemId }),
   loadSwf: (swf: string) => world<boolean>("loadSwf", { swf }),
   reload: () => world<boolean>("reload"),
@@ -443,9 +506,14 @@ export const Combat = {
   getTarget: () => combat<Target | null>("target"),
   /** @returns `true` if a living enemy (including a hostile PvP player) is targeted. */
   hasTarget: () => combat<boolean>("hasTarget"),
-  attack: (query: MonsterQuery) => combat<boolean>("attack", { query }),
-  useSkill: (skill: Skill, options: SkillOptions = {}) =>
-    combat<boolean>("useSkill", { skill, ...options }),
+  attack: (query: MonsterQuery) => combat<boolean>("attack", { query: wireMonsterQuery(query) }),
+  useSkill: (skill: Skill, { target, force, waitUntilReady }: SkillOptions = {}) =>
+    combat<boolean>("useSkill", {
+      skill,
+      target: target === undefined ? undefined : wireMonsterQuery(target),
+      force,
+      waitUntilReady,
+    }),
   canUseSkill: (skill: Skill) => combat<boolean>("canUseSkill", { skill }),
   /** @returns Remaining cooldown in milliseconds, including the global cooldown. */
   getSkillCooldown: (skill: Skill) => combat<number>("skillCooldown", { skill }),
@@ -460,13 +528,8 @@ export const Combat = {
    * Fights a matching monster in your current cell, waiting for respawns if needed.
    * @returns `false` if interrupted or no matching monster exists in the cell.
    */
-  kill: (query: MonsterQuery, { skillInterval, profile, ...options }: KillOptions = {}) =>
-    combat<boolean>("kill", {
-      query,
-      ...options,
-      skillIntervalMs: millis(skillInterval),
-      profile: typeof profile === "object" ? wireProfile(profile) : profile,
-    }),
+  kill: (query: MonsterQuery, options: KillOptions = {}) =>
+    combat<boolean>("kill", { query: wireMonsterQuery(query), ...wireKillOptions(options) }),
   /**
    * Moves to a matching monster on this map without attacking, waiting if all matches are dead.
    * @returns The matching monster, or `null` if none exists or can't be reached.
@@ -481,8 +544,8 @@ export const Combat = {
    * }
    * ```
    */
-  hunt: (query: MonsterQuery, options: HuntOptions = {}) =>
-    combat<Monster | null>("hunt", { query, ...options }),
+  hunt: (query: MonsterQuery, { preferMostMatches }: HuntOptions = {}) =>
+    combat<Monster | null>("hunt", { query: wireMonsterQuery(query), preferMostMatches }),
   /**
    * Withdraws banked copies of `item` and farms the remaining quantity across the map.
    * @returns `true` once you hold the requested quantity.
@@ -497,25 +560,22 @@ export const Combat = {
    * }
    * ```
    */
-  farm: (
-    monster: MonsterQuery,
-    item: ItemAmount,
-    { skillInterval, profile, ...options }: FarmOptions = {},
-  ) => {
+  farm: (monster: MonsterQuery, item: ItemAmount, options: FarmOptions = {}) => {
     const { query, quantity = 1 } = itemAmount(item);
+    const { stayInCell, preferMostMatches } = options;
     return Effect.map(
       combat<"held" | "gone" | "noRoom" | "capped" | "interrupted">("farm", {
-        monster,
+        monster: wireMonsterQuery(monster),
         item: query,
         quantity,
-        ...options,
-        skillIntervalMs: millis(skillInterval),
-        profile: typeof profile === "object" ? wireProfile(profile) : profile,
+        stayInCell,
+        preferMostMatches,
+        ...wireKillOptions(options),
       }),
       (outcome) => {
         if (outcome === "gone") {
           const prey = typeof monster === "string" ? monster : `Monster #${monster.monMapId}`;
-          console.warn(`No ${prey} left ${options.stayInCell ? "in this cell" : "on this map"}.`);
+          console.warn(`No ${prey} left ${stayInCell ? "in this cell" : "on this map"}.`);
         } else if (outcome === "noRoom") {
           console.warn(`${itemName(query)} couldn't be picked up. Check that there's room for it.`);
         } else if (outcome === "capped") {
@@ -529,10 +589,13 @@ export const Combat = {
 
 type ContainsArgs = Extract<WireArgs["inventory"], ["contains", object]>[1];
 
+const hasItemId = (item: Exclude<ItemAmount, string>): item is Exclude<ItemQuery, string> =>
+  "itemId" in item && typeof item.itemId === "number";
+
 const itemAmount = (item: ItemAmount, quantity?: number): ContainsArgs => {
   if (typeof item === "string") return { query: item, quantity };
   return {
-    query: "itemId" in item ? { itemId: item.itemId } : item.name,
+    query: hasItemId(item) ? wireItemQuery(item) : item.name,
     quantity: quantity ?? item.quantity,
   };
 };
@@ -697,17 +760,17 @@ export type EquipEnhancementSelector =
 
 export const Inventory = {
   getItems: () => inventory<readonly Item[]>("items"),
-  getItem: (query: ItemQuery) => inventory<Item | null>("item", { query }),
-  getQuantity: (query: ItemQuery) => inventory<number>("quantity", { query }),
+  getItem: (query: ItemQuery) => inventory<Item | null>("item", { query: wireItemQuery(query) }),
+  getQuantity: (query: ItemQuery) => inventory<number>("quantity", { query: wireItemQuery(query) }),
   contains: (item: ItemAmount, quantity?: number) =>
     inventory<boolean>("contains", itemAmount(item, quantity)),
-  isEquipped: (query: ItemQuery) => inventory<boolean>("equipped", { query }),
+  isEquipped: (query: ItemQuery) => inventory<boolean>("equipped", { query: wireItemQuery(query) }),
   /** Capacity of each inventory pool. */
   getSlots: () => inventory<number>("slots"),
   getUsedSlots: (pool: InventoryPool = "bag") => inventory<number>("usedSlots", { pool }),
   getAvailableSlots: (pool: InventoryPool = "bag") => inventory<number>("availableSlots", { pool }),
   equip: (query: ItemQuery, options: EquipOptions = {}) =>
-    inventory<boolean>("equip", { query, wear: options.wear }),
+    inventory<boolean>("equip", { query: wireItemQuery(query), wear: options.wear }),
   /**
    * Equips the highest-level matching item in your inventory.
    *
@@ -728,22 +791,24 @@ export const Inventory = {
       slot: selector.slot,
       wear: options.wear,
     }),
-  unequip: (query: ItemQuery) => inventory<boolean>("unequip", { query }),
-  wear: (query: ItemQuery) => inventory<boolean>("wear", { query }),
-  use: (query: ItemQuery) => inventory<boolean>("use", { query }),
+  unequip: (query: ItemQuery) => inventory<boolean>("unequip", { query: wireItemQuery(query) }),
+  wear: (query: ItemQuery) => inventory<boolean>("wear", { query: wireItemQuery(query) }),
+  use: (query: ItemQuery) => inventory<boolean>("use", { query: wireItemQuery(query) }),
 };
 
 export const TempInventory = {
   getItems: () => tempInventory<readonly TempItem[]>("items"),
-  getItem: (query: ItemQuery) => tempInventory<TempItem | null>("item", { query }),
-  getQuantity: (query: ItemQuery) => tempInventory<number>("quantity", { query }),
+  getItem: (query: ItemQuery) =>
+    tempInventory<TempItem | null>("item", { query: wireItemQuery(query) }),
+  getQuantity: (query: ItemQuery) =>
+    tempInventory<number>("quantity", { query: wireItemQuery(query) }),
   contains: (item: ItemAmount, quantity?: number) =>
     tempInventory<boolean>("contains", itemAmount(item, quantity)),
 };
 
 const moveEach = (op: "deposit" | "withdraw", queries: readonly ItemQuery[]) =>
   Effect.forEach(queries, (query, index) => {
-    const moved = bank<boolean>(op, { query });
+    const moved = bank<boolean>(op, { query: wireItemQuery(query) });
     return index === 0 ? moved : Effect.andThen(Effect.sleep("150 millis"), moved);
   });
 
@@ -751,8 +816,8 @@ export const Bank = {
   /** @deprecated Since 0.6.0. Use {@link Bank.open} before removal in 0.7.0. */
   load: () => bank<boolean>("load"),
   getItems: () => bank<readonly Item[]>("items"),
-  getItem: (query: ItemQuery) => bank<Item | null>("item", { query }),
-  getQuantity: (query: ItemQuery) => bank<number>("quantity", { query }),
+  getItem: (query: ItemQuery) => bank<Item | null>("item", { query: wireItemQuery(query) }),
+  getQuantity: (query: ItemQuery) => bank<number>("quantity", { query: wireItemQuery(query) }),
   contains: (item: ItemAmount, quantity?: number) =>
     bank<boolean>("contains", itemAmount(item, quantity)),
   /** Bank slot capacity (AC items don't count toward it). */
@@ -761,20 +826,23 @@ export const Bank = {
   getAvailableSlots: () => bank<number>("availableSlots"),
   isOpen: () => bank<boolean>("isOpen"),
   open: () => bank<boolean>("open"),
-  deposit: (query: ItemQuery) => bank<boolean>("deposit", { query }),
-  withdraw: (query: ItemQuery) => bank<boolean>("withdraw", { query }),
+  deposit: (query: ItemQuery) => bank<boolean>("deposit", { query: wireItemQuery(query) }),
+  withdraw: (query: ItemQuery) => bank<boolean>("withdraw", { query: wireItemQuery(query) }),
   /** @returns One boolean per query in order, continuing past individual failures. */
   depositBatch: (queries: readonly ItemQuery[]) => moveEach("deposit", queries),
   /** @returns One boolean per query in order, continuing past individual failures. */
   withdrawBatch: (queries: readonly ItemQuery[]) => moveEach("withdraw", queries),
   swap: (inventoryQuery: ItemQuery, bankQuery: ItemQuery) =>
-    bank<boolean>("swap", { inventoryQuery, bankQuery }),
+    bank<boolean>("swap", {
+      inventoryQuery: wireItemQuery(inventoryQuery),
+      bankQuery: wireItemQuery(bankQuery),
+    }),
 };
 
 export const House = {
   getItems: () => house<readonly Item[]>("items"),
-  getItem: (query: ItemQuery) => house<Item | null>("item", { query }),
-  getQuantity: (query: ItemQuery) => house<number>("quantity", { query }),
+  getItem: (query: ItemQuery) => house<Item | null>("item", { query: wireItemQuery(query) }),
+  getQuantity: (query: ItemQuery) => house<number>("quantity", { query: wireItemQuery(query) }),
   contains: (item: ItemAmount, quantity?: number) =>
     house<boolean>("contains", itemAmount(item, quantity)),
   getSlots: () => house<number>("slots"),
@@ -851,14 +919,14 @@ export type QuestConfig = {
 type QuestHistory = { readonly completed: boolean; readonly onCooldown: boolean };
 
 const questHistory = (questId: number, options: QuestLoadOptions) =>
-  quests<QuestHistory | null>("history", { questId, ...options });
+  quests<QuestHistory | null>("history", { questId, silent: options.silent });
 
 export const Quests = {
   get: (questId: number, options: QuestLoadOptions = {}) =>
-    quests<Quest | null>("get", { questId, ...options }),
+    quests<Quest | null>("get", { questId, silent: options.silent }),
   /** @returns One boolean per quest ID, in order. */
   loadBatch: (questIds: readonly number[], options: QuestLoadOptions = {}) =>
-    quests<readonly boolean[]>("loadBatch", { questIds, ...options }),
+    quests<readonly boolean[]>("loadBatch", { questIds, silent: options.silent }),
   getAccepted: () => quests<readonly Quest[]>("accepted"),
   isInProgress: (questId: number) => quests<boolean>("inProgress", { questId }),
   /** @returns `false` if the quest isn't available or hasn't been loaded with {@link Quests.get}. */
@@ -868,10 +936,10 @@ export const Quests = {
   getMaxTurnIns: (questId: number) => quests<number>("maxTurnIns", { questId }),
   /** @returns `true` if accepted or already in progress. */
   accept: (questId: number, options: QuestLoadOptions = {}) =>
-    quests<boolean>("accept", { questId, ...options }),
+    quests<boolean>("accept", { questId, silent: options.silent }),
   /** @returns One boolean per quest ID, in order. */
   acceptBatch: (questIds: readonly number[], options: QuestLoadOptions = {}) =>
-    quests<readonly boolean[]>("acceptBatch", { questIds, ...options }),
+    quests<readonly boolean[]>("acceptBatch", { questIds, silent: options.silent }),
   /**
    * Turns in the quest as many times as your items allow, or `options.turnIns` times when set.
    * Dropped item rewards may still need {@link Drops.accept}.
@@ -888,7 +956,11 @@ export const Quests = {
    * ```
    */
   complete: (questId: number, options: CompleteOptions = {}) =>
-    quests<boolean>("complete", { questId, ...options }),
+    quests<boolean>("complete", {
+      questId,
+      turnIns: options.turnIns,
+      rewardItemId: options.rewardItemId,
+    }),
   abandon: (questId: number) => quests<boolean>("abandon", { questId }),
   /** @returns `true` if the quest is marked complete, or `false` for quests without a `slot`. */
   hasCompleted: (questId: number, options: QuestLoadOptions = {}) =>
@@ -898,7 +970,7 @@ export const Quests = {
     Effect.map(questHistory(questId, options), (history) => history?.onCooldown ?? false),
   /** Marks a slotted quest complete locally without contacting the server. */
   fakeComplete: (questId: number, options: QuestLoadOptions = {}) =>
-    quests<boolean>("fakeComplete", { questId, ...options }),
+    quests<boolean>("fakeComplete", { questId, silent: options.silent }),
   /**
    * Automatically accepts registered quests when available and turns them in when ready.
    * Quests with `choice` rewards need a `rewardItemId`; re-registering a quest updates or clears
@@ -915,7 +987,12 @@ export const Quests = {
   getConfig: () => questRegistry<QuestConfig>("config"),
   /** Updates quest automation settings for the session, or for this run with `{ temporary: true }`. */
   configure: (changes: Partial<QuestConfig>, options?: TemporaryOptions) =>
-    questRegistry<QuestConfig>("configure", { ...changes, temporary: options?.temporary }),
+    questRegistry<QuestConfig>("configure", {
+      enabled: changes.enabled,
+      acceptRewards: changes.acceptRewards,
+      acceptRequirements: changes.acceptRequirements,
+      temporary: options?.temporary,
+    } satisfies Record<keyof QuestConfig | "temporary", unknown>),
 };
 
 // Dailies installed with Mira 0.4.0 still call Quests.load after an app update.
@@ -938,22 +1015,34 @@ export type DropConfig = {
 
 export const Drops = {
   getItems: () => drops<readonly Item[]>("items"),
-  getItem: (query: ItemQuery) => drops<Item | null>("item", { query }),
+  getItem: (query: ItemQuery) => drops<Item | null>("item", { query: wireItemQuery(query) }),
   contains: (item: ItemAmount, quantity?: number) =>
     drops<boolean>("contains", itemAmount(item, quantity)),
   /** Picks up a drop, including hidden drops the client has already seen. */
-  accept: (query: ItemQuery) => drops<boolean>("accept", { query }),
-  reject: (query: ItemQuery) => drops<boolean>("reject", { query }),
+  accept: (query: ItemQuery) => drops<boolean>("accept", { query: wireItemQuery(query) }),
+  reject: (query: ItemQuery) => drops<boolean>("reject", { query: wireItemQuery(query) }),
   /** Automatically picks up the given items whenever they drop. */
   register: (items: readonly ItemQuery[], options?: TemporaryOptions) =>
-    dropRegistry<null>("register", { items, temporary: options?.temporary }).pipe(Effect.asVoid),
-  unregister: (items: readonly ItemQuery[]) => dropRegistry<void>("unregister", { items }),
+    dropRegistry<null>("register", {
+      items: items.map(wireItemQuery),
+      temporary: options?.temporary,
+    }).pipe(Effect.asVoid),
+  unregister: (items: readonly ItemQuery[]) =>
+    dropRegistry<void>("unregister", { items: items.map(wireItemQuery) }),
   unregisterAll: () => dropRegistry<void>("unregisterAll"),
   getRegistered: () => dropRegistry<readonly ItemQuery[]>("registered"),
   getConfig: () => dropRegistry<DropConfig>("config"),
   /** Updates drop settings for the session, or for this run with `{ temporary: true }`. */
   configure: (changes: Partial<DropConfig>, options?: TemporaryOptions) =>
-    dropRegistry<DropConfig>("configure", { ...changes, temporary: options?.temporary }),
+    dropRegistry<DropConfig>("configure", {
+      enabled: changes.enabled,
+      acceptAc: changes.acceptAc,
+      acceptAcMemberOnly: changes.acceptAcMemberOnly,
+      acceptNonAc: changes.acceptNonAc,
+      acceptNonAcMemberOnly: changes.acceptNonAcMemberOnly,
+      rejectOthers: changes.rejectOthers,
+      temporary: options?.temporary,
+    } satisfies Record<keyof DropConfig | "temporary", unknown>),
 };
 
 /** Item query or `{ shopItemId }` to distinguish listings that share an `itemId`. */
@@ -987,13 +1076,11 @@ export type Shop = {
 };
 export type QuantityOptions = { readonly quantity?: number };
 
-const wireItemQuery = (query: ItemQuery) =>
-  typeof query === "string" ? query : { itemId: query.itemId };
+const hasShopItemId = (query: ShopItemQuery): query is Exclude<ShopItemQuery, ItemQuery> =>
+  typeof query !== "string" && "shopItemId" in query && typeof query.shopItemId === "number";
 
 const wireShopItemQuery = (query: ShopItemQuery) =>
-  typeof query !== "string" && "shopItemId" in query
-    ? { shopItemId: query.shopItemId }
-    : wireItemQuery(query);
+  hasShopItemId(query) ? { shopItemId: query.shopItemId } : wireItemQuery(query);
 
 export const Shops = {
   load: (shopId: number) => shops<boolean>("load", { shopId }),
@@ -1004,15 +1091,15 @@ export const Shops = {
   isOpen: (shopId?: number) => shops<boolean>("isOpen", { shopId }),
   close: (shopId?: number) => shops<boolean>("close", { shopId }),
   canBuy: (query: ShopItemQuery, options: QuantityOptions = {}) =>
-    shops<boolean>("canBuy", { query: wireShopItemQuery(query), ...options }),
+    shops<boolean>("canBuy", { query: wireShopItemQuery(query), quantity: options.quantity }),
   getMaxBuyQuantity: (query: ShopItemQuery) =>
     shops<number>("maxBuyQuantity", { query: wireShopItemQuery(query) }),
   /** Buys one item by default, or `options.quantity` items when set. */
   buy: (query: ShopItemQuery, options: QuantityOptions = {}) =>
-    shops<boolean>("buy", { query: wireShopItemQuery(query), ...options }),
+    shops<boolean>("buy", { query: wireShopItemQuery(query), quantity: options.quantity }),
   /** Sells the entire stack unless `options.quantity` is set. */
   sell: (query: ItemQuery, options: QuantityOptions = {}) =>
-    shops<boolean>("sell", { query: wireItemQuery(query), ...options }),
+    shops<boolean>("sell", { query: wireItemQuery(query), quantity: options.quantity }),
   /**
    * Applies the highest enhancement level you can buy, traveling to `/forge` or `/museum` if needed.
    * @returns `true` if enhanced or already at the highest available level.
@@ -1027,7 +1114,11 @@ export const Shops = {
    * ```
    */
   enhanceItem: (query: ItemQuery, selector: EnhancementSelector) =>
-    shops<boolean>("enhanceItem", { query: wireItemQuery(query), ...selector }),
+    shops<boolean>("enhanceItem", {
+      query: wireItemQuery(query),
+      enhancement: selector.enhancement,
+      special: selector.special,
+    }),
 };
 
 /** `"interface-only"` hides the world; `"minimal"` hides the whole game, caps it at 2 FPS, and skips cutscenes. */
@@ -1069,7 +1160,25 @@ export const Settings = {
   get: () => settings<GameSettings>("get"),
   /** Updates game settings, persisting after the script ends unless `{ temporary: true }` is passed. */
   update: (patch: SettingsPatch, options?: TemporaryOptions) =>
-    settings<GameSettings>("update", { ...patch, temporary: options?.temporary }),
+    settings<GameSettings>("update", {
+      infiniteRange: patch.infiniteRange,
+      provokeCell: patch.provokeCell,
+      enemyMagnet: patch.enemyMagnet,
+      skipCutscenes: patch.skipCutscenes,
+      hidePlayers: patch.hidePlayers,
+      rendering: patch.rendering,
+      animations: patch.animations,
+      collisions: patch.collisions,
+      ads: patch.ads,
+      walkSpeed: patch.walkSpeed,
+      frameRate: patch.frameRate,
+      customName: patch.customName,
+      customGuild: patch.customGuild,
+      antiCounter: patch.antiCounter,
+      antiAfk: patch.antiAfk,
+      autoZone: patch.autoZone,
+      temporary: options?.temporary,
+    } satisfies Record<keyof SettingsPatch | "temporary", unknown>),
 };
 
 export type ExitOptions = { readonly logout?: boolean; readonly closeTab?: boolean };
@@ -1183,11 +1292,25 @@ export type ScriptOptionsPatch = {
     : ScriptOptions[K];
 };
 
+const wireRooms = (rooms: Rooms) =>
+  rooms.kind === "private" ? { kind: rooms.kind, room: rooms.room } : { kind: rooms.kind };
+
+const wireWatchdogRule = (rule: Partial<WatchdogRule> | undefined) =>
+  rule &&
+  ({ action: rule.action, minutes: rule.minutes } satisfies Record<keyof WatchdogRule, unknown>);
+
 export const Script = {
   options: {
     get: () => scriptOptions<ScriptOptions>("get"),
     /** Saves script options for the logged-in character. */
-    update: (patch: ScriptOptionsPatch) => scriptOptions<ScriptOptions>("update", patch),
+    update: ({ safeStartStop, restartAfterReconnect, rooms, stalled, every }: ScriptOptionsPatch) =>
+      scriptOptions<ScriptOptions>("update", {
+        safeStartStop,
+        restartAfterReconnect,
+        rooms: rooms && wireRooms(rooms),
+        stalled: wireWatchdogRule(stalled),
+        every: wireWatchdogRule(every),
+      } satisfies Record<keyof ScriptOptionsPatch, unknown>),
   },
   alert: (message: string, { title }: DialogOptions = {}) =>
     ask<null>({ op: "alert", message, title }).pipe(Effect.asVoid),
@@ -1596,15 +1719,44 @@ export type EventFilter<T extends EventType> = { readonly type: T } & Partial<
   Omit<EventOf<T>, "type">
 >;
 
-const wireEventFilter = ({
-  type,
-  ...fields
-}: {
+const eventFields: {
+  readonly [T in EventType]: Readonly<Record<keyof Omit<EventOf<T>, "type">, true>>;
+} = {
+  monsterDeath: { monMapId: true },
+  itemDrop: { itemId: true, name: true, quantity: true },
+  afk: { username: true, self: true, afk: true },
+  zone: { zone: true },
+  mapJoined: { map: true },
+  cellChanged: { username: true, self: true, cell: true, pad: true },
+  playerJoined: { username: true, self: true },
+  playerLeft: { username: true, self: true },
+  logout: {},
+  playerState: { username: true, self: true, state: true },
+  monsterRespawn: { monMapId: true },
+  counterAttackStart: { monMapId: true },
+  counterAttackStop: { monMapId: true },
+  auraAdded: {
+    name: true,
+    targetType: true,
+    targetId: true,
+    self: true,
+    duration: true,
+    icon: true,
+  },
+  auraRemoved: { name: true, targetType: true, targetId: true, self: true },
+  message: { text: true, monMapId: true },
+  itemAdded: { itemId: true, name: true, quantity: true, temp: true },
+  questCompleted: { questId: true, name: true },
+};
+
+const wireEventFilter = (filter: {
   type: EventType;
   [key: string]: string | number | boolean | null | undefined;
 }): WireArgs["events"][1]["filter"] => {
+  const { type } = filter;
   const encoded = [];
-  for (const [key, value] of Object.entries(fields)) {
+  for (const key of Object.keys(eventFields[type] ?? {})) {
+    const value = filter[key];
     if (value !== undefined)
       encoded.push([key, typeof value === "number" ? { number: String(value) } : value] as const);
   }
@@ -1985,8 +2137,9 @@ const until = <RunScope extends Scope.Scope = never>(
     );
   });
 
-const joinMap = (map: string, { timeout, ...cell }: ArmyMapOptions = {}): Effect.Effect<boolean> =>
+const joinMap = (map: string, options: ArmyMapOptions = {}): Effect.Effect<boolean> =>
   Effect.gen(function* () {
+    const { timeout } = options;
     const [base = ""] = map.split("-", 1);
     const name = base.trim();
     const label = name ? `joinMap ${name}` : "joinMap";
@@ -1995,7 +2148,7 @@ const joinMap = (map: string, { timeout, ...cell }: ArmyMapOptions = {}): Effect
     const arrived =
       name !== "" &&
       room !== undefined &&
-      (yield* Player.joinMap(`${name}-${room}`, cell)) &&
+      (yield* Player.joinMap(`${name}-${room}`, options)) &&
       (yield* World.getRoomNumber()) === room;
     return (yield* gather(label, arrived, { timeout })).every(Boolean);
   });
@@ -2119,7 +2272,7 @@ const loopTaunt = <RunScope extends Scope.Scope = never>(
     yield* army<null>("loopTaunt", {
       plan: plan.map((group) =>
         group.map(({ target, players, on, skipWhen }) => ({
-          target,
+          target: wireMonsterQuery(target),
           players,
           on: on === "focus" ? { type: "focus" } : { type: "message", includes: on.includes },
           skips: skipWhen !== undefined,
