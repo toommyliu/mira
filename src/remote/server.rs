@@ -449,7 +449,7 @@ struct Expected {
 
 async fn scripts(state: &State, accepted: Accepted) -> Response<Body> {
     match ask(state, Request::Scripts).await {
-        Some(listing) => json_bytes(StatusCode::OK, listing.json.clone(), accepted),
+        Some(json) => json_bytes(StatusCode::OK, json, accepted),
         None => status(StatusCode::SERVICE_UNAVAILABLE),
     }
 }

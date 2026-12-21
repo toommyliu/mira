@@ -129,7 +129,7 @@ impl AppServices {
             );
             runtime
         });
-        let catalog = ScriptCatalog::default();
+        let catalog = ScriptCatalog::new(files.join("scripts"));
         let tabs = TabRegistry::new(
             data.clone(),
             device.into_header(),
@@ -139,7 +139,7 @@ impl AppServices {
         );
         let setups = SetupCoordinator::default();
         let schedules = ScheduleDriver::open(data.join("schedules.json"), chrono::Utc::now);
-        let remote = RemoteService::new(data.clone(), files.join("scripts"), io.clone());
+        let remote = RemoteService::new(data.clone(), io.clone());
         let updates = UpdateController::new(io);
         Self {
             paths,
@@ -176,6 +176,14 @@ impl AppServices {
         let scripts = files.join("scripts");
         let types = data.join("types");
         let prepared = self.packages.start(cx);
+        cx.subscribe(
+            &packages::packages(cx),
+            |_, _: &packages::PackagesChanged, cx| {
+                ScriptCatalog::invalidate(cx);
+                drop(ScriptCatalog::ensure_fresh(cx));
+            },
+        )
+        .detach();
         link_scripts(scripts.clone(), types.clone(), files.join("packages"), cx);
         self.schedules
             .start(crate::fleet::commands::start_scheduled, cx);

@@ -479,7 +479,7 @@ pub(crate) trait ScriptHost:
             return Err("couldn't spawn the script thread".into());
         }
         let entry = launch.entry.clone();
-        script_catalog::refresh(&entry, cx);
+        script_catalog::refresh_name(&entry, cx);
         let inbox = self.runtime().inbox();
         let path = entry.clone();
         let (finished, outcome) = async_channel::bounded(1);

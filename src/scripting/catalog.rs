@@ -24,9 +24,6 @@ fn metadata(path: &Path) -> Meta {
 }
 
 pub(crate) fn read_name(path: &Path) -> String {
-    if packages::is_skua_script(path) {
-        return file_name(path);
-    }
     metadata(path).name.unwrap_or_else(|| file_name(path))
 }
 
@@ -95,30 +92,6 @@ impl ScriptLibrary {
         }
         self.sources.push(source);
     }
-}
-
-pub(crate) struct ListedScript {
-    pub(crate) path: PathBuf,
-    pub(crate) name: String,
-    pub(crate) folder: Option<String>,
-    pub(crate) source: Option<Arc<str>>,
-}
-
-pub(crate) fn runnable_scripts(
-    built_in: &Path,
-    added: &[PathBuf],
-    packages: &Path,
-    skua: &Path,
-) -> impl Iterator<Item = ListedScript> {
-    let ScriptLibrary {
-        entries, sources, ..
-    } = scan_all(built_in, added, packages, skua);
-    entries.into_iter().map(move |entry| ListedScript {
-        source: entry.source.map(|index| sources[index].name.clone()),
-        path: entry.path,
-        name: entry.name,
-        folder: entry.folder,
-    })
 }
 
 pub(crate) fn scan_all(
@@ -455,20 +428,23 @@ mod tests {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, text).unwrap();
         }
-        let listed: Vec<_> = runnable_scripts(
+        let ScriptLibrary {
+            entries: listed,
+            sources,
+            ..
+        } = scan_all(
             &root.join("scripts"),
             &[root.join("z"), root.join("a")],
             &root.join("packages"),
             &root.join("skua"),
-        )
-        .collect();
+        );
         let rows: Vec<_> = listed
             .iter()
             .map(|entry| {
                 (
                     entry.name.as_str(),
                     entry.folder.as_deref(),
-                    entry.source.as_deref(),
+                    entry.source.map(|i| sources[i].name.as_ref()),
                 )
             })
             .collect();

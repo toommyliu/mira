@@ -96,6 +96,7 @@ pub(crate) fn bind_keys(cx: &mut App) {
 }
 
 pub(crate) fn open(device: HeaderValue, cx: &mut App) -> Task<Option<WindowHandle<Manager>>> {
+    drop(ScriptCatalog::ensure_fresh(cx));
     single_window::open(
         Spec {
             name: "the manager",

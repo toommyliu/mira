@@ -20,6 +20,11 @@ const RECEIPT: &str = r#"{"repository":1,"owner":"o","repo":"r","path":"","branc
 
 const SKUA_RECEIPT: &str = r#"{"repository":42,"owner":"auqw","repo":"Scripts","path":"","branch":"Skua","commit":"1111111111111111111111111111111111111111","tree":"2222222222222222222222222222222222222222","files":{"CoreBots.cs":"a","scripts.json":"b","Dailies/FreeDailyBoost.cs":"c","s39.cs":"d","s38.cs":"e"}}"#;
 
+fn scripts_client(folder: &Path, cx: &mut App) -> Entity<Client> {
+    cx.set_global(ScriptCatalog::new(folder.join("scripts")));
+    Client::empty_for_tests(folder, cx)
+}
+
 fn form_of(
     scripts: &Entity<ScriptsWindow>,
     script: &Path,
@@ -117,7 +122,7 @@ fn snapshot_window_with(
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
         cx.new(|cx| {
-            let client = Client::empty_for_tests(&temp, cx);
+            let client = scripts_client(&temp, cx);
             let mut scripts = ScriptsWindow::new(
                 client,
                 temp.join("scripts"),
@@ -246,7 +251,7 @@ fn open_skua<'a>(
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
-        let client = Client::empty_for_tests(temp, cx);
+        let client = scripts_client(temp, cx);
         let tab = cx.new(|cx| PlayerView::detached(window, cx));
         client.update(cx, |client, cx| client.hold(tab, window, cx));
         window.activate_window();

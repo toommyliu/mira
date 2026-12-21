@@ -101,7 +101,7 @@ fn snapshot_skua_inputs() {
             );
             let script = temp.join("skua/Scripts/Dailies/FreeDailyBoost.cs");
             let scripts = cx.new(|cx| {
-                let client = Client::empty_for_tests(&temp, cx);
+                let client = scripts_client(&temp, cx);
                 ScriptsWindow::new(
                     client,
                     temp.join("scripts"),
@@ -203,7 +203,7 @@ fn snapshot_options() {
             cx,
         );
         let scripts = cx.new(|cx| {
-            let client = Client::empty_for_tests(&temp, cx);
+            let client = scripts_client(&temp, cx);
             ScriptsWindow::new(
                 client,
                 temp.join("scripts"),
@@ -398,7 +398,11 @@ fn snapshot_library() {
         (MIN_WIDTH, MIN_HEIGHT),
         "Alt 1",
         NESTED,
-        |scripts| scripts.page = Page::Library(Some(scripts.packages.join("community"))),
+        |scripts| {
+            scripts.page = Page::Library(Some(
+                scripts.folder.with_file_name("packages").join("community"),
+            ))
+        },
     );
 }
 
@@ -1120,7 +1124,7 @@ fn snapshot_headers(
     let build = |_: &mut Window, cx: &mut App| {
         crate::settings::init(temp.join("settings.json"), cx);
         cx.new(|cx| Headers {
-            client: Client::empty_for_tests(&temp, cx),
+            client: scripts_client(&temp, cx),
             shown: ShownTab::fake("Alt 1", crate::automation::settings::Automation::default()),
             statuses: statuses.clone(),
         })
@@ -1294,7 +1298,7 @@ fn snapshot_queue() {
             );
             crate::script_inputs::init(temp.join("inputs.json"), cx);
             let scripts = cx.new(|cx| {
-                let client = Client::empty_for_tests(&temp, cx);
+                let client = scripts_client(&temp, cx);
                 ScriptsWindow::new(
                     client,
                     temp.join("scripts"),

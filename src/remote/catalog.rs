@@ -1,190 +1,52 @@
-use std::{
-    collections::HashMap,
-    fs,
-    hash::{BuildHasher as _, RandomState},
-    iter,
-    path::PathBuf,
-    sync::Arc,
-    time::{Duration, Instant, SystemTime},
-};
+use std::sync::{Arc, Weak};
 
-use gpui::{App, AppContext as _, Task};
+use futures::{FutureExt as _, future::Shared};
+use gpui::{App, Task};
 use hyper::body::Bytes;
 use serde::Serialize;
 use tokio::sync::oneshot;
 
 use super::RemoteService;
-use crate::{
-    fleet::commands::{ScriptIdentity, script_identity},
-    scripting::catalog::runnable_scripts,
-};
+use crate::tabs::script_catalog::{LibrarySnapshot, ScriptCatalog};
 
-const LISTING_TTL: Duration = Duration::from_secs(1);
-
-#[derive(Clone, Default, PartialEq)]
-struct Roots {
-    built_in: PathBuf,
-    added: Vec<PathBuf>,
-    packages: PathBuf,
-    skua: PathBuf,
+pub(super) struct ScriptListingCache {
+    snapshot: Weak<LibrarySnapshot>,
+    json: Shared<Task<Bytes>>,
 }
 
-impl Roots {
-    fn paths(&self) -> impl Iterator<Item = &PathBuf> {
-        iter::once(&self.built_in)
-            .chain(&self.added)
-            .chain([&self.packages, &self.skua])
-    }
-}
-
-fn roots(cx: &App) -> Option<Roots> {
-    let remote = cx.try_global::<RemoteService>()?;
-    let packages = crate::packages::packages(cx).read(cx);
-    Some(Roots {
-        built_in: remote.scripts.clone(),
-        added: crate::settings::script_folders(cx).to_vec(),
-        packages: packages.root().to_owned(),
-        skua: packages.skua_scripts(),
-    })
-}
-
-pub(super) struct Listing {
-    pub(super) json: Bytes,
-    roots: Roots,
-    modified: Vec<Option<SystemTime>>,
-    expires: Instant,
-    scripts: HashMap<String, (PathBuf, ScriptIdentity)>,
-}
-
-#[cfg(test)]
-impl Listing {
-    pub(super) fn fake(json: &'static str) -> Self {
-        Self {
-            json: Bytes::from_static(json.as_bytes()),
-            roots: Roots::default(),
-            modified: vec![],
-            expires: Instant::now(),
-            scripts: HashMap::new(),
-        }
-    }
-}
-
-#[cfg(test)]
-pub(super) fn list_only(script: &std::path::Path, cx: &mut App) -> String {
-    let id = script.display().to_string();
-    let listing = Listing {
-        json: Bytes::new(),
-        roots: roots(cx).expect("the remote is set up"),
-        modified: vec![],
-        expires: cx.background_executor().now(),
-        scripts: HashMap::from([(
-            id.clone(),
-            (
-                script.to_owned(),
-                script_identity(script).expect("the script exists"),
-            ),
-        )]),
-    };
-    with_catalog(cx, |catalog| catalog.latest = Some(Arc::new(listing)))
-        .expect("the remote is serving");
-    id
-}
-
-#[derive(Default)]
-pub(super) struct Catalog {
-    key: RandomState,
-    latest: Option<Arc<Listing>>,
-    invalidated: bool,
-    waiting: Vec<oneshot::Sender<Arc<Listing>>>,
-    scan: Option<Task<()>>,
-}
-
-fn with_catalog<R>(cx: &mut App, f: impl FnOnce(&mut Catalog) -> R) -> Option<R> {
-    if !cx.has_global::<RemoteService>() {
-        return None;
-    }
-    let running = cx.global_mut::<RemoteService>().running.as_mut()?;
-    Some(f(&mut running.catalog))
-}
-
-pub(super) fn expire(cx: &mut App) {
-    with_catalog(cx, |catalog| catalog.invalidated = true);
-}
-
-pub(super) fn list(reply: oneshot::Sender<Arc<Listing>>, cx: &mut App) {
-    let start = with_catalog(cx, |catalog| {
-        catalog.waiting.push(reply);
-        catalog.scan.is_none()
-    });
-    if start == Some(true) {
-        refresh(cx);
-    }
-}
-
-fn refresh(cx: &mut App) {
-    let Some(requested) = roots(cx) else {
-        return;
-    };
-    let now = cx.background_executor().now();
-    let Some((key, cached)) = with_catalog(cx, |catalog| {
-        let invalidated = std::mem::take(&mut catalog.invalidated);
-        let cached = catalog
-            .latest
-            .as_ref()
-            .filter(|listing| !invalidated && listing.roots == requested && now < listing.expires);
-        (catalog.key.clone(), cached.cloned())
-    }) else {
-        return;
-    };
-    let scanned = cx.background_spawn(async move {
-        let modified = requested
-            .paths()
-            .map(|path| fs::metadata(path).and_then(|m| m.modified()).ok())
-            .collect();
-        if let Some(listing) = cached
-            && listing.modified == modified
-        {
-            return (listing, true);
-        }
-        (
-            Arc::new(scan(&key, requested, modified, now + LISTING_TTL)),
-            false,
-        )
-    });
-    let task = cx.spawn(async move |cx| {
-        let (listing, reused) = scanned.await;
-        cx.update(|cx| {
-            let changed = roots(cx).as_ref() != Some(&listing.roots);
-            let expired = reused && cx.background_executor().now() >= listing.expires;
-            let retry = with_catalog(cx, |catalog| {
-                catalog.scan = None;
-                if changed || expired || catalog.invalidated {
-                    return true;
-                }
-                catalog.latest = Some(listing.clone());
-                for reply in catalog.waiting.drain(..) {
-                    let _ = reply.send(listing.clone());
-                }
-                false
-            });
-            if retry == Some(true) {
-                refresh(cx);
+pub(super) fn list(reply: oneshot::Sender<Bytes>, cx: &mut App) {
+    let scan = ScriptCatalog::ensure_fresh(cx);
+    cx.spawn(async move |cx| {
+        let snapshot = scan.await;
+        let json = cx.update(|cx| {
+            let executor = cx.background_executor().clone();
+            let running = cx.global_mut::<RemoteService>().running.as_mut()?;
+            let key = Arc::downgrade(&snapshot);
+            if let Some(listing) = &running.catalog
+                && listing.snapshot.ptr_eq(&key)
+            {
+                return Some(listing.json.clone());
             }
+            let snapshot = snapshot.clone();
+            let json = executor.spawn(async move { serialize(&snapshot) }).shared();
+            running.catalog = Some(ScriptListingCache {
+                snapshot: key,
+                json: json.clone(),
+            });
+            Some(json)
         });
-    });
-    with_catalog(cx, |catalog| catalog.scan = Some(task));
-}
-
-pub(super) fn find(id: &str, cx: &mut App) -> Option<(PathBuf, ScriptIdentity)> {
-    let current = roots(cx)?;
-    with_catalog(cx, |catalog| {
-        let latest = catalog
-            .latest
-            .as_ref()
-            .filter(|latest| latest.roots == current)?;
-        latest.scripts.get(id).cloned()
+        if let Some(json) = json {
+            let json = json.await;
+            cx.update(|cx| {
+                if ScriptCatalog::is_current(&snapshot, cx) {
+                    let _ = reply.send(json);
+                } else if !reply.is_closed() {
+                    list(reply, cx);
+                }
+            });
+        }
     })
-    .flatten()
+    .detach();
 }
 
 #[derive(Serialize)]
@@ -202,55 +64,31 @@ struct Script<'a> {
     source: Option<&'a str>,
 }
 
-fn scan(
-    key: &RandomState,
-    roots: Roots,
-    modified: Vec<Option<SystemTime>>,
-    expires: Instant,
-) -> Listing {
-    let real: Vec<PathBuf> = roots
-        .paths()
-        .filter_map(|root| fs::canonicalize(root).ok())
+fn serialize(snapshot: &LibrarySnapshot) -> Bytes {
+    let scripts = snapshot
+        .entries
+        .iter()
+        .filter_map(|entry| {
+            Some(Script {
+                id: &entry.remote.as_ref()?.id,
+                name: &entry.name,
+                folder: entry.folder.as_deref(),
+                source: entry.source.map(|i| snapshot.sources[i].name.as_ref()),
+            })
+        })
         .collect();
-    let listed: Vec<_> =
-        runnable_scripts(&roots.built_in, &roots.added, &roots.packages, &roots.skua)
-            .filter(|listed| {
-                fs::canonicalize(&listed.path)
-                    .is_ok_and(|path| real.iter().any(|root| path.starts_with(root)))
-            })
-            .filter_map(|listed| {
-                let identity = script_identity(&listed.path)?;
-                let id = format!("{:016x}", key.hash_one((&listed.path, identity)));
-                Some((id, identity, listed))
-            })
-            .collect();
-    let json = serde_json::to_vec(&Body {
-        scripts: listed
-            .iter()
-            .map(|(id, _, listed)| Script {
-                id,
-                name: &listed.name,
-                folder: listed.folder.as_deref(),
-                source: listed.source.as_deref(),
-            })
-            .collect(),
-    })
-    .expect("the catalog serializes");
-    Listing {
-        json: Bytes::from(json),
-        roots,
-        modified,
-        expires,
-        scripts: listed
-            .into_iter()
-            .map(|(id, identity, listed)| (id, (listed.path, identity)))
-            .collect(),
-    }
+    serde_json::to_vec(&Body { scripts })
+        .expect("the catalog serializes")
+        .into()
 }
 
 #[cfg(test)]
 mod tests {
-    use std::fs;
+    use std::{
+        fs,
+        path::PathBuf,
+        time::{Duration, SystemTime},
+    };
 
     use serde_json::{Value, json};
 
@@ -263,6 +101,7 @@ mod tests {
         let script = scripts.join("hunt.ts");
         fs::write(&script, "export default function* () {}").unwrap();
         cx.update(|cx| {
+            cx.set_global(ScriptCatalog::new(scripts.clone()));
             crate::settings::init(root.join("settings.json"), cx);
             crate::packages::init_against(
                 String::new(),
@@ -275,16 +114,21 @@ mod tests {
         scripts
     }
 
-    fn enqueue(cx: &mut App) -> oneshot::Receiver<Arc<Listing>> {
+    fn enqueue(cx: &mut App) -> oneshot::Receiver<Bytes> {
         let (reply, result) = oneshot::channel();
         list(reply, cx);
         result
     }
 
-    fn request(cx: &mut gpui::TestAppContext) -> Arc<Listing> {
+    fn request(cx: &mut gpui::TestAppContext) -> Bytes {
         let mut result = cx.update(enqueue);
         cx.run_until_parked();
         result.try_recv().unwrap()
+    }
+
+    fn listed(json: &Bytes) -> Vec<Value> {
+        let body: Value = serde_json::from_slice(json).unwrap();
+        body["scripts"].as_array().unwrap().clone()
     }
 
     #[gpui::test]
@@ -293,8 +137,8 @@ mod tests {
     ) {
         let scripts = setup(cx, "remote-catalog-cache");
         let first = request(cx);
-        assert_eq!(first.scripts.len(), 1);
-        assert!(Arc::ptr_eq(&first, &request(cx)));
+        assert_eq!(listed(&first).len(), 1);
+        assert_eq!(first.as_ptr(), request(cx).as_ptr());
 
         fs::write(scripts.join("daily.ts"), "export default function* () {}").unwrap();
         fs::File::open(&scripts)
@@ -302,16 +146,54 @@ mod tests {
             .set_modified(SystemTime::UNIX_EPOCH)
             .unwrap();
         let added = request(cx);
-        assert_eq!(added.scripts.len(), 2);
+        assert_eq!(listed(&added).len(), 2);
 
         fs::write(
             scripts.join("hunt.ts"),
             "export default function* () { yield; }",
         )
         .unwrap();
-        cx.executor().advance_clock(LISTING_TTL);
+        cx.executor().advance_clock(Duration::from_secs(1));
         let edited = request(cx);
-        assert_ne!(added.json, edited.json);
+        assert_ne!(added, edited);
+    }
+
+    #[gpui::test]
+    fn a_forced_refresh_during_a_remote_cache_check_publishes_one_new_name(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let path = setup(cx, "remote-catalog-names").join("hunt.ts");
+        let first = request(cx);
+        let old = listed(&first)[0]["id"].as_str().unwrap().to_owned();
+        let changes = std::rc::Rc::new(std::cell::Cell::new(0));
+        let _watch = cx.update(|cx| {
+            let changes = changes.clone();
+            let path = path.clone();
+            cx.observe_global::<ScriptCatalog>(move |cx| {
+                let snapshot = ScriptCatalog::latest(cx).unwrap();
+                assert_eq!(snapshot.entries[0].name, "Hunt Ultra");
+                assert_eq!(crate::tabs::script_catalog::name(&path, cx), "Hunt Ultra");
+                changes.set(changes.get() + 1);
+            })
+        });
+        fs::write(&path, "export const meta = { name: 'Hunt Ultra' };").unwrap();
+        let (mut remote, first_scan, second_scan) = cx.update(|cx| {
+            (
+                enqueue(cx),
+                ScriptCatalog::refresh(cx),
+                ScriptCatalog::refresh(cx),
+            )
+        });
+        cx.run_until_parked();
+        let first_scan = first_scan.now_or_never().unwrap();
+        assert!(Arc::ptr_eq(
+            &first_scan,
+            &second_scan.now_or_never().unwrap()
+        ));
+        let rows = listed(&remote.try_recv().unwrap());
+        assert_eq!(rows[0]["name"], "Hunt Ultra");
+        assert_ne!(rows[0]["id"], old);
+        assert_eq!(changes.get(), 1);
     }
 
     #[gpui::test]
@@ -320,7 +202,7 @@ mod tests {
     ) {
         let scripts = setup(cx, "remote-catalog-edited");
         let first = request(cx);
-        let old = first.scripts.keys().next().unwrap();
+        let old = listed(&first)[0]["id"].as_str().unwrap().to_owned();
         let mut pending = cx.update(|cx| {
             let pending = enqueue(cx);
             fs::write(
@@ -328,13 +210,17 @@ mod tests {
                 "export default function* () { yield; }",
             )
             .unwrap();
-            expire(cx);
+            ScriptCatalog::invalidate(cx);
             pending
         });
         let next = request(cx);
-        assert!(Arc::ptr_eq(&next, &pending.try_recv().unwrap()));
-        assert_eq!(next.scripts.len(), 1);
-        assert!(!next.scripts.contains_key(old));
+        assert_eq!(next.as_ptr(), pending.try_recv().unwrap().as_ptr());
+        assert_eq!(listed(&next).len(), 1);
+        assert_ne!(listed(&next)[0]["id"], old);
+        assert!(
+            cx.update(|cx| ScriptCatalog::resolve_id(&old, cx))
+                .is_none()
+        );
     }
 
     #[gpui::test]
@@ -345,7 +231,7 @@ mod tests {
         let added = scripts.with_file_name("added");
         fs::create_dir_all(&added).unwrap();
         fs::write(added.join("daily.ts"), "export default function* () {}").unwrap();
-        assert_eq!(request(cx).scripts.len(), 1);
+        assert_eq!(listed(&request(cx)).len(), 1);
         let (mut before, mut after) = cx.update(|cx| {
             let before = enqueue(cx);
             crate::settings::add_script_folder(added, cx);
@@ -353,13 +239,40 @@ mod tests {
         });
         cx.run_until_parked();
         let listing = before.try_recv().unwrap();
-        assert!(Arc::ptr_eq(&listing, &after.try_recv().unwrap()));
-        assert_eq!(listing.scripts.len(), 2);
+        assert_eq!(listing.as_ptr(), after.try_recv().unwrap().as_ptr());
+        let rows = listed(&listing);
+        assert_eq!(rows.len(), 2);
+        cx.update(|cx| {
+            let id = rows[1]["id"].as_str().unwrap();
+            assert!(ScriptCatalog::resolve_id(id, cx).is_some());
+            crate::settings::remove_script_folder(&scripts.with_file_name("added"), cx);
+            assert!(ScriptCatalog::resolve_id(id, cx).is_none());
+        });
     }
 
-    #[test]
-    fn the_catalog_lists_library_scripts_under_its_roots_with_ids_bound_to_each_file() {
-        let root = crate::test_support::scratch("remote-catalog");
+    #[gpui::test]
+    fn a_folder_removed_after_the_scan_is_excluded_from_the_response(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let added = setup(cx, "remote-catalog-removed").with_file_name("added");
+        fs::create_dir_all(&added).unwrap();
+        fs::write(added.join("daily.ts"), "").unwrap();
+        let _watch = cx.update(|cx| {
+            crate::settings::add_script_folder(added.clone(), cx);
+            cx.observe_global::<ScriptCatalog>(move |cx| {
+                crate::settings::remove_script_folder(&added, cx);
+            })
+        });
+        let rows = listed(&request(cx));
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0]["name"], "hunt.ts");
+    }
+
+    #[gpui::test]
+    fn the_catalog_lists_library_scripts_under_its_roots_with_ids_bound_to_each_file(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let root = setup(cx, "remote-catalog").parent().unwrap().to_owned();
         let (built_in, added, packages) = (
             root.join("scripts"),
             root.join("added"),
@@ -405,23 +318,14 @@ mod tests {
         std::os::unix::fs::symlink(root.join("outside.ts"), added.join("linked.ts")).unwrap();
         std::os::unix::fs::symlink(root.join("elsewhere"), packages.join("linked/scripts"))
             .unwrap();
-        let key = RandomState::new();
-        let scan = || {
-            let roots = Roots {
-                built_in: built_in.clone(),
-                added: vec![added.clone()],
-                packages: packages.clone(),
-                skua: root.join("skua/Scripts"),
-            };
-            scan(&key, roots, vec![], Instant::now())
-        };
-        let listed = |listing: &Listing| -> Vec<Value> {
-            let body: Value = serde_json::from_slice(&listing.json).unwrap();
-            body["scripts"].as_array().unwrap().clone()
+        cx.update(|cx| crate::settings::add_script_folder(added.clone(), cx));
+        let scan = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| ScriptCatalog::invalidate(cx));
+            request(cx)
         };
         let id = |entry: &Value| entry["id"].as_str().unwrap().to_owned();
 
-        let first = scan();
+        let first = scan(cx);
         let entries = listed(&first);
         let without_ids: Vec<Value> = entries
             .iter()
@@ -442,14 +346,34 @@ mod tests {
                 json!({"name": "Free Daily Boost", "folder": "Dailies", "source": "Skua"}),
             ]
         );
-        assert_eq!(first.scripts[&id(&entries[0])].0, built_in.join("hunt.ts"));
-        assert_eq!(first.scripts[&id(&entries[2])].0, added.join("Bot.cs"));
-        assert_eq!(
-            first.scripts[&id(&entries[5])].0,
-            root.join("skua/Scripts/Dailies/Boost.cs")
-        );
+        let resolve =
+            |i: usize| cx.update(|cx| ScriptCatalog::resolve_id(&id(&entries[i]), cx).unwrap().0);
+        assert_eq!(resolve(0), built_in.join("hunt.ts"));
+        assert_eq!(resolve(2), added.join("Bot.cs"));
+        assert_eq!(resolve(5), root.join("skua/Scripts/Dailies/Boost.cs"));
 
-        let again = listed(&scan());
+        let boost = resolve(5);
+        cx.update(|cx| {
+            let library = ScriptCatalog::latest(cx).unwrap();
+            for path in [
+                added.join("linked.ts"),
+                packages.join("linked/scripts/far.ts"),
+            ] {
+                let local = library
+                    .entries
+                    .iter()
+                    .find(|entry| entry.path == path)
+                    .unwrap();
+                assert!(local.remote.is_none());
+            }
+            crate::tabs::script_catalog::refresh_name(&boost, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(
+            cx.update(|cx| crate::tabs::script_catalog::name(&boost, cx)),
+            "Free Daily Boost"
+        );
+        let again = listed(&scan(cx));
         assert_eq!(
             again.iter().map(id).collect::<Vec<_>>(),
             entries.iter().map(id).collect::<Vec<_>>()
@@ -460,7 +384,7 @@ mod tests {
             "export default function* () { yield; }",
         )
         .unwrap();
-        let edited = listed(&scan());
+        let edited = listed(&scan(cx));
         assert_ne!(id(&edited[0]), id(&entries[0]));
         assert_eq!(id(&edited[1]), id(&entries[1]));
     }

@@ -12,7 +12,7 @@ use flate2::write::GzDecoder;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::remote::{catalog, setups, tabs::exhaustive_cases};
+use crate::remote::{setups, tabs::exhaustive_cases};
 
 const SNAPSHOT: &str = r#"{"api":3,"revision":1,"tabs":[]}"#;
 
@@ -564,7 +564,7 @@ fn a_device_on_its_own_origin_commands_a_tab_at_the_revision_it_saw() {
             });
         }
         Request::Scripts(reply) => {
-            let _ = reply.send(Arc::new(catalog::Listing::fake(r#"{"scripts":[]}"#)));
+            let _ = reply.send(Bytes::from_static(br#"{"scripts":[]}"#));
         }
         request => answer(request),
     });

@@ -60,7 +60,7 @@ use crate::{
     script_inputs::{Declared, Supplied, Values},
     scripting::{
         self, Launch, Limit, Outcome, SkuaDiscovery,
-        catalog::{self, ScriptSource, SourceKind, file_name},
+        catalog::{ScriptSource, SourceKind, file_name},
     },
     settings::{self, CollapsedSources},
     tabs::{
@@ -69,7 +69,7 @@ use crate::{
         presence::{PresenceChanged, TabSummaryChanged},
         queue::{QueueState, QueuedJob, QueuedJobId},
         script::ScriptHost,
-        script_catalog::{self, ScriptCatalog},
+        script_catalog::{self, LibraryEntry, LibrarySnapshot, ScriptCatalog},
         script_log::duration,
         setup::SetupCoordinator,
     },
@@ -100,90 +100,34 @@ const SKUA_OPTIONS_DELAY: Duration = Duration::from_millis(350);
 struct Entry {
     path: PathBuf,
     name: SharedString,
-    description: Option<SharedString>,
-    tags: Arc<[SharedString]>,
     folder: Option<SharedString>,
-    source: Option<usize>,
-    searched: SharedString,
 }
 
-impl From<catalog::CatalogEntry> for Entry {
-    fn from(entry: catalog::CatalogEntry) -> Self {
-        let tags = if entry.tags.is_empty() {
-            Arc::default()
-        } else {
-            entry.tags.into_iter().map(SharedString::from).collect()
-        };
+impl From<&LibraryEntry> for Entry {
+    fn from(entry: &LibraryEntry) -> Self {
         Self {
-            source: entry.source,
-            ..Self::new(
-                entry.path,
-                entry.name.into(),
-                entry.folder.map(Into::into),
-                entry.description.map(Into::into),
-                tags,
-            )
+            path: entry.path.clone(),
+            name: entry.name.clone(),
+            folder: entry.folder.clone(),
         }
     }
 }
 
-impl Entry {
-    fn new(
-        path: PathBuf,
-        name: SharedString,
-        folder: Option<SharedString>,
-        description: Option<SharedString>,
-        tags: Arc<[SharedString]>,
-    ) -> Self {
-        let file = file_name(&path);
-        let searched = [name.as_ref(), file.as_str()]
-            .into_iter()
-            .chain(folder.as_deref())
-            .chain(description.as_deref())
-            .chain(tags.iter().map(AsRef::as_ref))
-            .collect::<Vec<_>>()
-            .join("\n")
-            .to_lowercase()
-            .into();
-        Self {
-            path,
-            name,
-            description,
-            tags,
-            folder,
-            source: None,
-            searched,
-        }
-    }
-
-    fn matches(&self, query: &str) -> bool {
-        self.searched.contains(query)
-    }
-}
-
-struct About {
+struct About<'a> {
     name: SharedString,
     description: Option<SharedString>,
-    tags: Arc<[SharedString]>,
+    tags: &'a [SharedString],
 }
 
-#[derive(Debug, Default, PartialEq, Eq)]
-struct Library {
-    entries: Vec<Entry>,
-    sources: Vec<ScriptSource>,
-}
-
-impl Library {
-    fn scope(&self, root: Option<&Path>, built_in: &Path) -> Option<Scope> {
-        match root {
-            None => Some(Scope::All),
-            Some(root) if root == built_in => Some(Scope::BuiltIn),
-            Some(root) => self
-                .sources
-                .iter()
-                .position(|source| source.root == root)
-                .map(Scope::Source),
-        }
+fn scope(library: &LibrarySnapshot, root: Option<&Path>, built_in: &Path) -> Option<Scope> {
+    match root {
+        None => Some(Scope::All),
+        Some(root) if root == built_in => Some(Scope::BuiltIn),
+        Some(root) => library
+            .sources
+            .iter()
+            .position(|source| source.root == root)
+            .map(Scope::Source),
     }
 }
 
@@ -207,13 +151,17 @@ enum Scope {
     Source(usize),
 }
 
-fn library_rows(library: &Library, query: &str, scope: Scope) -> Vec<Row> {
+fn library_rows(
+    entries: &[LibraryEntry],
+    sources: &[ScriptSource],
+    query: &str,
+    scope: Scope,
+) -> Vec<Row> {
     let scripts = |source: Option<usize>| {
-        library
-            .entries
+        entries
             .iter()
             .filter(move |entry| entry.source == source && entry.matches(query))
-            .cloned()
+            .map(Entry::from)
             .map(Row::Script)
     };
     match scope {
@@ -222,13 +170,12 @@ fn library_rows(library: &Library, query: &str, scope: Scope) -> Vec<Row> {
         Scope::All => {}
     }
     let mut rows: Vec<Row> = scripts(None).collect();
-    for (index, source) in library.sources.iter().enumerate() {
+    for (index, source) in sources.iter().enumerate() {
         let named = source.name.to_lowercase().contains(query);
-        let scripts: Vec<Row> = library
-            .entries
+        let scripts: Vec<Row> = entries
             .iter()
             .filter(|entry| entry.source == Some(index) && (named || entry.matches(query)))
-            .cloned()
+            .map(Entry::from)
             .map(Row::Script)
             .collect();
         if !scripts.is_empty() {
@@ -418,10 +365,9 @@ pub(super) struct ScriptsWindow {
     tab: ToolTarget,
     shown: Option<ShownTab>,
     folder: PathBuf,
-    packages: PathBuf,
     skua: PathBuf,
     types: PathBuf,
-    library: Option<Library>,
+    library: Option<Arc<LibrarySnapshot>>,
     scanning: Option<Task<()>>,
     search: Entity<Input>,
     room: Entity<Input>,
@@ -721,7 +667,12 @@ impl ScriptsWindow {
                 this.commit_minutes(WatchdogRule::Every, cx);
             }),
             cx.observe_window_activation(window, Self::on_activation),
-            cx.observe_global::<ScriptCatalog>(|_, cx| cx.notify()),
+            cx.observe_global::<ScriptCatalog>(|this, cx| {
+                if this.scanning.is_none() {
+                    this.sync_library(None, cx);
+                }
+                cx.notify();
+            }),
             cx.observe_global::<crate::script_inputs::ScriptInputStore>(|_, cx| cx.notify()),
         ];
         let mut scripts = Self {
@@ -729,7 +680,6 @@ impl ScriptsWindow {
             focus: cx.focus_handle(),
             tab,
             shown: None,
-            packages: folder.with_file_name("packages"),
             skua,
             folder,
             types,
@@ -917,43 +867,39 @@ impl ScriptsWindow {
     }
 
     fn rescan(&mut self, cx: &mut Context<Self>) {
+        let scan = ScriptCatalog::refresh(cx);
+        self.refresh_forms(Some(scan), cx);
+    }
+
+    fn refresh_forms(&mut self, scan: Option<script_catalog::Scan>, cx: &mut Context<Self>) {
         if let Some(load) = &self.inspecting {
             load.recheck.set(true);
         }
         let inputs = crate::script_inputs::changed_paths(cx);
         let options: Vec<_> = self.skua_options.values().cloned().collect();
-        let built_in = self.folder.clone();
-        let added = settings::script_folders(cx).to_vec();
-        let packages = self.packages.clone();
         let skua = self.skua.clone();
-        let types = self.types.clone();
-        let scan_revision = script_catalog::begin_scan(cx);
-        let link_revision = scripting::begin_package_link();
-        let scanned = cx.background_spawn(async move {
-            let scanned = catalog::scan_all(&built_in, &added, &packages, &skua);
-            let library = Library {
-                sources: scanned.sources,
-                entries: scanned.entries.into_iter().map(Entry::from).collect(),
-            };
-            let roots = library
-                .sources
-                .iter()
-                .filter(|source| matches!(source.kind, SourceKind::Package { .. }))
-                .map(|source| &source.root);
-            let folders = iter::once(&built_in).chain(&added).chain(roots);
-            scripting::link_types(folders.map(PathBuf::as_path), &types);
-            scripting::link_importable(&types, &scanned.importable, link_revision);
-            let mut stamps = scripting::SkuaSourceScan::default();
-            let mut changed = Vec::new();
-            for options in &options {
-                if !options.unchanged(&skua, &mut stamps) {
-                    changed.push(options.clone());
-                }
-            }
-            (library, changed)
-        });
+        let links = scan.map(|scan| (scan, self.types.clone(), scripting::begin_package_link()));
         self.scanning = Some(cx.spawn(async move |this, cx| {
-            let (scanned, changed) = scanned.await;
+            let (checked, changed) = cx
+                .background_spawn(async move {
+                    let checked = if let Some((scan, types, revision)) = links {
+                        let library = scan.await;
+                        scripting::link_types(library.type_folders(), &types);
+                        scripting::link_importable(&types, &library.importable, revision);
+                        Some(library)
+                    } else {
+                        None
+                    };
+                    let mut stamps = scripting::SkuaSourceScan::default();
+                    let mut changed = Vec::new();
+                    for options in &options {
+                        if !options.unchanged(&skua, &mut stamps) {
+                            changed.push(options.clone());
+                        }
+                    }
+                    (checked, changed)
+                })
+                .await;
             let retargeted = inputs.await;
             let _ = this.update(cx, |this, cx| {
                 this.scanning = None;
@@ -982,67 +928,76 @@ impl ScriptsWindow {
                         true
                     });
                 }
-                script_catalog::learn_at(
-                    scan_revision,
-                    scanned
-                        .entries
-                        .iter()
-                        .map(|entry| (entry.path.clone(), entry.name.clone())),
-                    cx,
-                );
-                if let Some(old) = &this.library {
-                    let present: HashSet<_> = scanned
-                        .entries
-                        .iter()
-                        .map(|entry| entry.path.as_path())
-                        .collect();
-                    for (source, navigation) in &mut this.library_views {
-                        let Some(scope) = old.scope(source.as_deref(), &this.folder) else {
-                            continue;
-                        };
-                        let previous = old.entries.iter().filter(|entry| match scope {
-                            Scope::All => true,
-                            Scope::BuiltIn => entry.source.is_none(),
-                            Scope::Source(index) => entry.source == Some(index),
-                        });
-                        remember_neighbor(
-                            navigation,
-                            previous.map(|entry| entry.path.as_path()),
-                            &this.picks,
-                            &present,
-                        );
-                    }
-                    if this.searching(cx) {
-                        let previous = this.rows(cx);
-                        let query = this.search.read(cx).text().trim().to_lowercase();
-                        let current = library_rows(&scanned, &query, Scope::All);
-                        remember_neighbor(
-                            &mut this.search_view,
-                            script_paths(&previous),
-                            &this.picks,
-                            &script_paths(&current).collect(),
-                        );
-                    }
-                    this.picks
-                        .retain(|path, _| present.contains(path.as_path()));
-                }
-                if let Page::Library(root) = &this.page
-                    && scanned.scope(root.as_deref(), &this.folder).is_none()
-                {
-                    this.page = Page::Library(None);
-                }
-                if this.library.is_none()
-                    && let Some(path) = this
-                        .view()
-                        .and_then(|view| view.read(cx).script.entry().cloned())
-                        .filter(|path| scanned.entries.iter().any(|entry| &entry.path == path))
-                {
-                    this.picks.insert(path, 0);
-                }
-                this.library = Some(scanned);
+                this.sync_library(checked.as_ref(), cx);
                 cx.notify();
             });
         }));
+    }
+
+    fn sync_library(&mut self, checked: Option<&Arc<LibrarySnapshot>>, cx: &mut Context<Self>) {
+        let Some(scanned) = ScriptCatalog::latest(cx) else {
+            return;
+        };
+        if self
+            .library
+            .as_ref()
+            .is_some_and(|old| Arc::ptr_eq(old, &scanned))
+        {
+            return;
+        }
+        if let Some(old) = &self.library {
+            let present: HashSet<_> = scanned
+                .entries
+                .iter()
+                .map(|entry| entry.path.as_path())
+                .collect();
+            for (source, navigation) in &mut self.library_views {
+                let Some(scope) = scope(old, source.as_deref(), &self.folder) else {
+                    continue;
+                };
+                let previous = old.entries.iter().filter(|entry| match scope {
+                    Scope::All => true,
+                    Scope::BuiltIn => entry.source.is_none(),
+                    Scope::Source(index) => entry.source == Some(index),
+                });
+                remember_neighbor(
+                    navigation,
+                    previous.map(|entry| entry.path.as_path()),
+                    &self.picks,
+                    &present,
+                );
+            }
+            if self.searching(cx) {
+                let previous = self.rows(cx);
+                let query = self.search.read(cx).text().trim().to_lowercase();
+                let current = library_rows(&scanned.entries, &scanned.sources, &query, Scope::All);
+                remember_neighbor(
+                    &mut self.search_view,
+                    script_paths(&previous),
+                    &self.picks,
+                    &script_paths(&current).collect(),
+                );
+            }
+            self.picks
+                .retain(|path, _| present.contains(path.as_path()));
+        }
+        if let Page::Library(root) = &self.page
+            && scope(&scanned, root.as_deref(), &self.folder).is_none()
+        {
+            self.page = Page::Library(None);
+        }
+        if self.library.is_none()
+            && let Some(path) = self
+                .view()
+                .and_then(|view| view.read(cx).script.entry().cloned())
+                .filter(|path| scanned.entries.iter().any(|entry| &entry.path == path))
+        {
+            self.picks.insert(path, 0);
+        }
+        if checked.is_none_or(|library| !Arc::ptr_eq(library, &scanned)) {
+            self.refresh_forms(None, cx);
+        }
+        self.library = Some(scanned);
     }
 
     fn selection(&self, rows: &[Row], cx: &App) -> Option<usize> {
@@ -1074,11 +1029,11 @@ impl ScriptsWindow {
             Page::Library(root) => root.as_deref(),
             _ => None,
         };
-        let Some(scope) = library.scope(root, &self.folder) else {
+        let Some(scope) = scope(library, root, &self.folder) else {
             return Rc::new([]);
         };
         let query = self.search.read(cx).text().trim().to_lowercase();
-        library_rows(library, &query, scope).into()
+        library_rows(&library.entries, &library.sources, &query, scope).into()
     }
 
     fn searching(&self, cx: &App) -> bool {
@@ -1837,13 +1792,11 @@ impl ScriptsWindow {
 
     fn target_in(&self, rows: &[Row], cx: &App) -> Option<Entry> {
         if let Some(path) = self.chosen_file(cx) {
-            return Some(Entry::new(
-                path.to_owned(),
-                file_name(path).into(),
-                None,
-                None,
-                Arc::default(),
-            ));
+            return Some(Entry {
+                path: path.to_owned(),
+                name: file_name(path).into(),
+                folder: None,
+            });
         }
         match &rows[self.selection(rows, cx)?] {
             Row::Script(entry) => Some(entry.clone()),
@@ -2493,7 +2446,7 @@ impl ScriptsWindow {
             .into_any_element()
     }
 
-    fn about(&self, path: &Path, key: &FormKey, cx: &App) -> About {
+    fn about(&self, path: &Path, key: &FormKey, cx: &App) -> About<'_> {
         let meta = self.inputs_form(key).map(|form| &form.read(cx).meta);
         let listed = self
             .library
@@ -2510,7 +2463,9 @@ impl ScriptsWindow {
                 .and_then(|meta| meta.description.clone())
                 .map(SharedString::from)
                 .or_else(|| listed.and_then(|entry| entry.description.clone())),
-            tags: listed.map(|entry| entry.tags.clone()).unwrap_or_default(),
+            tags: listed
+                .map(|entry| entry.tags.as_slice())
+                .unwrap_or_default(),
         }
     }
 
@@ -2555,7 +2510,6 @@ impl ScriptsWindow {
             _ => None,
         };
         let key = FormKey::Entry(queued.id);
-        let about = self.about(&queued.script, &key, cx);
         let form = self.inputs_form(&key).map(|form| form.read(cx));
         let available = self.available();
         let value_row = |(index, (label, value)): (usize, (SharedString, SharedString))| {
@@ -2623,6 +2577,7 @@ impl ScriptsWindow {
                 None => vec![muted(theme, "Inputs unavailable").into_any_element()],
             }
         };
+        let about = self.about(&queued.script, &key, cx);
         Some(Detail {
             heading: heading(
                 theme,
@@ -2834,7 +2789,7 @@ impl ScriptsWindow {
 
     fn library(
         &self,
-        library: &Library,
+        library: &LibrarySnapshot,
         rows: Rc<[Row]>,
         folder_width: Pixels,
         list: &VirtualListState,
@@ -3492,7 +3447,7 @@ fn error_bar_clearance(theme: &Theme) -> Pixels {
 
 fn heading(
     theme: &Theme,
-    about: &About,
+    about: &About<'_>,
     detail: SharedString,
     action: Option<AnyElement>,
 ) -> impl IntoElement {
