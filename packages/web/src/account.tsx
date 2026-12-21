@@ -194,6 +194,15 @@ function Actions(props: { member: Member; onRun: () => void }) {
 function Queue(props: { member: Member }) {
   const remote = useRemote();
   const [confirming, setConfirming] = createSignal<Confirmation | null>(null);
+  createEffect(
+    () =>
+      props.member.key.kind === "account"
+        ? `a:${props.member.key.id}`
+        : `t:${props.member.key.tabId}`,
+    () => {
+      setConfirming(null);
+    },
+  );
   const row = () => props.member.row;
   const waiting = () => row().queue.waiting;
   const tab = () => tabTarget(row());
@@ -210,7 +219,7 @@ function Queue(props: { member: Member }) {
     setConfirming({
       instance: remote.fleet().instance,
       orders: [{ type: "skip_current", ...target }],
-      title: `Skip ${name ?? "the current script"}?`,
+      title: `Skip ${name ?? "the current script"} on ${props.member.name}?`,
       body: row().queue.paused
         ? `${stops} stops. The queue stays paused.`
         : `${stops} stops and ${next} starts.`,
@@ -223,7 +232,7 @@ function Queue(props: { member: Member }) {
     setConfirming({
       instance: remote.fleet().instance,
       orders: [{ type: "clear_queue", ...target }],
-      title: "Clear the queue?",
+      title: `Clear ${props.member.name}'s queue?`,
       body: `${count(waiting().length, "script leaves", "scripts leave")} the queue.`,
       confirm: "Clear queue",
     });

@@ -291,10 +291,13 @@ function SetupActions(props: { setup: Setup; onEdit: () => void }) {
       mode,
     };
     const sent = await remote.send(order, instance);
-    if (sent.kind === "refused" && sent.names.length > 0) {
-      if (shown && props.setup.id === order.setupId) {
-        setConflict({ names: sent.names, order, instance });
-      }
+    if (
+      sent.kind === "refused" &&
+      sent.names.length > 0 &&
+      shown &&
+      props.setup.id === order.setupId
+    ) {
+      setConflict({ names: sent.names, order, instance });
       return;
     }
     remote.report(sent);

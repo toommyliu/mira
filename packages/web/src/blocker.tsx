@@ -375,8 +375,14 @@ export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
     () => servers(remote.token),
   );
   const [polls, setPolls] = createSignal(0);
+  let readyAt = 0;
   createEffect(load.state, (state) => {
-    if (state?.kind !== "ok" || state.value.status !== "running" || polls() >= SERVER_POLLS) return;
+    if (state?.kind !== "ok") return;
+    readyAt =
+      state.value.ready || state.value.ageMs === null
+        ? 0
+        : performance.now() + Math.max(0, SERVER_RECHECK_MS - state.value.ageMs);
+    if (state.value.status !== "running" || polls() >= SERVER_POLLS) return;
     const timer = setTimeout(() => {
       setPolls((count) => count + 1);
       load.retry();
@@ -395,11 +401,7 @@ export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
   const stalled = () => !rechecking() && list()?.status === "running" && polls() >= SERVER_POLLS;
   const failed = () => !rechecking() && list()?.status === "failed";
   const checkAgain = () => {
-    const current = list();
-    const wait =
-      current === null || current.ready || current.ageMs === null
-        ? 0
-        : Math.max(0, SERVER_RECHECK_MS - current.ageMs);
+    const wait = Math.max(0, readyAt - performance.now());
     setPolls(0);
     setRechecking(true);
     clearTimeout(recheck);

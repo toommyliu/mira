@@ -736,9 +736,17 @@ fn one_stream_switches_logs_only_for_its_owner_and_releases_its_viewer() {
     assert!(stream.text().contains(r#""tabId":0,"reset":0"#));
     assert!(stream.text().find("Hunt started").unwrap() < stream.text().find("Hunting").unwrap());
     assert!(stream.text().contains(r#""run":true"#));
+    let event = || received.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(follow(&owner, json!(0)), 204);
+    assert_eq!(event(), Some(0));
+    while stream.text().matches(r#""tabId":0,"reset":0"#).count() < 2 {
+        stream
+            .next_chunk()
+            .expect("the stream ended before the replayed reset");
+    }
+    assert_eq!(stream.text().matches(r#""tabId":0,"reset":0"#).count(), 2);
     assert_eq!(follow(&owner, json!(7)), 204);
     stream.until("progress 7");
-    let event = || received.recv_timeout(Duration::from_secs(2)).unwrap();
     assert_eq!(event(), Some(0));
     assert_eq!(follow(&owner, Value::Null), 204);
     assert_eq!(event(), Some(7));

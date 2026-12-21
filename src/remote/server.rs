@@ -252,13 +252,7 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
                 else {
                     return refused(Refusal::Stream, accepted);
                 };
-                stream.target.send_if_modified(|target| {
-                    if *target == follow.tab_id {
-                        return false;
-                    }
-                    *target = follow.tab_id;
-                    true
-                });
+                stream.target.send_replace(follow.tab_id);
                 return status(StatusCode::NO_CONTENT);
             }
             let command = match read_json::<Command>(request).await {
