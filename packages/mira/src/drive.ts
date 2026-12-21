@@ -88,8 +88,7 @@ const run = <A, R>(
   });
   return Effect.onInterrupt(started, () => {
     if (exiting.request !== undefined && suspended) interruptedYields.add(suspended);
-    return Effect.andThen(
-      beforeReturn,
+    return Effect.onExit(beforeReturn, () =>
       Effect.asVoid(run<unknown, R>(generator, (driven) => driven.return(undefined))),
     );
   });
