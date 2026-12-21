@@ -771,35 +771,41 @@ pub(crate) async fn equip_outfit(
         .collect();
     for id in &items {
         let item = ItemQuery::ItemId { item_id: *id };
-        if inventory::item(loader, &item)?.is_none()
+        if !bridge::inventory::has_item(loader, item.selector())?
             && !bank::withdraw(loader, &subscribe, &item).await?
         {
             return Ok(false);
         }
     }
-    if !wait_for_action(loader, GameAction::EquipLoadout).await?
-        || !bridge::outfits::equip(loader, name, keep_colors)?
-    {
+    if !wait_for_action(loader, GameAction::EquipLoadout).await? {
         return Ok(false);
     }
-    let equipped = poll(POLL, OUTFIT_TIMEOUT, || {
-        for id in &items {
-            if !equipped(loader, *id)? {
-                return Ok(None);
-            }
+    let changes = subscribe(Packets::<inventory::EquipItemPacket>::wants);
+    if !bridge::outfits::equip(loader, name, keep_colors)? {
+        return Ok(false);
+    }
+    let deadline = Instant::now() + OUTFIT_TIMEOUT;
+    let ids = Value::List(
+        items
+            .into_iter()
+            .map(|id| Value::Number(f64::from(id)))
+            .collect(),
+    );
+    while !bridge::outfits::is_equipped(loader, ids.clone())? {
+        let now = Instant::now();
+        if now >= deadline {
+            return Ok(false);
         }
-        Ok(Some(()))
-    })
-    .await?;
-    if equipped.is_none() {
-        return Ok(false);
+        // Some slots can settle locally without another equipItem packet.
+        let wake = deadline.min(now + Duration::from_secs(1));
+        if let Ok(batch) = timeout_at(wake, changes.drain()).await
+            && batch.events.iter().any(disconnected)
+        {
+            return Ok(false);
+        }
     }
+    drop(changes);
     wear_outfit(loader, Packets::subscribe(&subscribe), name, keep_colors).await
-}
-
-fn equipped(loader: &impl Loader, id: i32) -> Result<bool, BridgeError> {
-    Ok(inventory::item(loader, &ItemQuery::ItemId { item_id: id })?
-        .is_some_and(|item| item.equipped))
 }
 
 #[derive(Deserialize)]

@@ -81,6 +81,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "inventory.getQuantity",
     "inventory.getSlots",
     "inventory.getUsedSlots",
+    "inventory.hasItem",
     "inventory.isEquipped",
     "inventory.unequip",
     "inventory.use",
@@ -90,6 +91,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "outfits.equip",
     "outfits.get",
     "outfits.getAll",
+    "outfits.isEquipped",
     "outfits.wear",
     "player.getAcs",
     "player.getAura",
@@ -149,6 +151,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "quests.load",
     "settings.enemyMagnet",
     "settings.provokeCell",
+    "settings.refresh",
     "settings.resetCustomGuild",
     "settings.resetCustomName",
     "settings.setAdsVisible",
@@ -224,6 +227,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "skua.questReady",
     "skua.rejectExcept",
     "skua.selfAuras",
+    "skua.skillTurn",
     "skua.targetAuras",
     "skua.untargetSelf",
     "skua.walkTo",
@@ -936,6 +940,12 @@ pub(crate) mod inventory {
         Ok(decode("inventory.getUsedSlots", reply)?)
     }
 
+    pub(crate) fn has_item(loader: &impl Loader, selector: Value) -> Result<bool, BridgeError> {
+        let call_args = vec![selector];
+        let reply = loader.call("inventory.hasItem", call_args)?;
+        Ok(decode("inventory.hasItem", reply)?)
+    }
+
     pub(crate) fn is_equipped(loader: &impl Loader, selector: Value) -> Result<bool, BridgeError> {
         let call_args = vec![selector];
         let reply = loader.call("inventory.isEquipped", call_args)?;
@@ -1003,6 +1013,12 @@ pub(crate) mod outfits {
         let call_args = vec![];
         let reply = loader.call("outfits.getAll", call_args)?;
         Ok(decode("outfits.getAll", reply)?)
+    }
+
+    pub(crate) fn is_equipped(loader: &impl Loader, item_ids: Value) -> Result<bool, BridgeError> {
+        let call_args = vec![item_ids];
+        let reply = loader.call("outfits.isEquipped", call_args)?;
+        Ok(decode("outfits.isEquipped", reply)?)
     }
 
     pub(crate) fn wear(
@@ -1449,6 +1465,23 @@ pub(crate) mod settings {
         let call_args = vec![];
         let reply = loader.call("settings.provokeCell", call_args)?;
         Ok(decode("settings.provokeCell", reply)?)
+    }
+
+    pub(crate) fn refresh(
+        loader: &impl Loader,
+        infinite_range: bool,
+        walk_speed: i32,
+        provoke: bool,
+        magnet: bool,
+    ) -> Result<(), BridgeError> {
+        let call_args = vec![
+            Value::Bool(infinite_range),
+            Value::Number(f64::from(walk_speed)),
+            Value::Bool(provoke),
+            Value::Bool(magnet),
+        ];
+        let reply = loader.call("settings.refresh", call_args)?;
+        Ok(decode("settings.refresh", reply)?)
     }
 
     pub(crate) fn reset_custom_guild(loader: &impl Loader) -> Result<(), BridgeError> {
@@ -2081,6 +2114,15 @@ pub(crate) mod skua {
         let call_args = vec![];
         let reply = loader.call("skua.selfAuras", call_args)?;
         Ok(decode("skua.selfAuras", reply)?)
+    }
+
+    pub(crate) fn skill_turn(
+        loader: &impl Loader,
+        ignore_target: bool,
+    ) -> Result<Value, BridgeError> {
+        let call_args = vec![Value::Bool(ignore_target)];
+        let reply = loader.call("skua.skillTurn", call_args)?;
+        Ok(decode("skua.skillTurn", reply)?)
     }
 
     pub(crate) fn target_auras(loader: &impl Loader) -> Result<Option<String>, BridgeError> {

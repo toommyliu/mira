@@ -101,6 +101,11 @@ package mira.game {
     }
 
     [BridgeExport]
+    public static function hasItem(selector:Object):Boolean {
+      return Player.hasAvatar() && ItemLookup.validItem(find(selector));
+    }
+
+    [BridgeExport]
     public static function isEquipped(selector:Object):Boolean {
       var item:Object = Player.hasAvatar() ? find(selector) : null;
       return ItemLookup.validItem(item) && item.bEquip == 1;

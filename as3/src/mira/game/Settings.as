@@ -29,6 +29,42 @@ package mira.game {
     }
 
     [BridgeExport]
+    public static function refresh(infiniteRange:Boolean, walkSpeed:int, provoke:Boolean, magnet:Boolean):void {
+      if (!Auth.isLoggedIn() || !World.isLoaded()) {
+        return;
+      }
+      // An unavailable action must not prevent the other settings from refreshing.
+      var failure:Error;
+      try {
+        if (infiniteRange) {
+          setInfiniteRange(true);
+        }
+      } catch (rangeError:Error) {
+        failure = rangeError;
+      }
+      try {
+        if (walkSpeed > 0) {
+          setWalkSpeed(walkSpeed);
+        }
+      } catch (speedError:Error) {
+        failure = speedError;
+      }
+      try {
+        if (provoke) {
+          provokeCell();
+        }
+      } catch (provokeError:Error) {
+        failure = provokeError;
+      }
+      if (magnet) {
+        enemyMagnet();
+      }
+      if (failure) {
+        throw failure;
+      }
+    }
+
+    [BridgeExport]
     public static function setInfiniteRange(enabled:Boolean):void {
       var world:* = Main.Game.world;
       var active:* = world && world.actions ? world.actions.active : null;

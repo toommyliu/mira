@@ -321,19 +321,24 @@ internal sealed class Skills(MiraBot bot, IAdvancedSkillContainer rotations, Gam
     private int Turn(Worker current, CancellationToken cancel)
     {
         var provider = current.Provider = active!;
-        if (!bot.Player.Alive)
+        // Custom callbacks can change the target or block. Sample readiness after they return.
+        bool checkReset = provider.GetType() != typeof(AdvancedSkillProvider) || provider.ResetOnTarget;
+        if (checkReset && !bot.Player.Alive)
             provider.OnPlayerDeath();
         bool ignoreTarget = bot.Options.AttackWithoutTarget;
-        if (provider.OnTargetReset())
+        if (checkReset && provider.OnTargetReset())
             return TargetChanged;
-        if ((!ignoreTarget && !bot.Player.HasTarget) || !bot.Player.Loaded || !bot.Player.Alive)
-            return Interval;
 
-        int global = GlobalCooldownRemaining();
+        var state = game.Loader("skua.skillTurn", [ignoreTarget])!;
+        if (!checkReset && !state["alive"]!.GetValue<bool>())
+            provider.OnPlayerDeath();
+        if (!state["ready"]!.GetValue<bool>())
+            return Interval;
+        int global = (int)state["cooldown"]!.GetValue<double>();
         if (global > 0)
             return Math.Min(global, Interval);
 
-        int rank = bot.Player.CurrentClassRank;
+        int rank = (int)state["rank"]!.GetValue<double>();
         if (rank != current.Rank || current.Slots.Length == 0)
         {
             current.Slots = bot.Player.Skills ?? [];

@@ -92,6 +92,16 @@ package mira.game {
     }
 
     [BridgeExport]
+    public static function isEquipped(itemIds:Array):Boolean {
+      for each (var id:int in itemIds) {
+        if (!Inventory.isEquipped({itemId: id})) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    [BridgeExport]
     public static function equip(name:String, keepColors:Boolean = false):Boolean {
       return sendLoadoutCommand("equipLoadout", name, keepColors);
     }

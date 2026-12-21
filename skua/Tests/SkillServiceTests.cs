@@ -188,8 +188,8 @@ public class SkillServiceTests
     {
         var fight = new Fight();
         int checks = 0;
-        var game = new Offline((key, request) => key == "skua.globalCooldownRemaining:" && Interlocked.Increment(ref checks) == 1
-            ? 20 : fight.Answer(key, request));
+        var game = new Offline((key, request) => key == "skua.skillTurn:false" && Interlocked.Increment(ref checks) == 1
+            ? Fight.Turn(cooldown: 20) : fight.Answer(key, request));
         var skills = game.Bot().Skills;
         skills.SkillInterval = 60_000;
         skills.StartAdvanced("1 | 2");
@@ -198,9 +198,9 @@ public class SkillServiceTests
             Assert.True(SpinWait.SpinUntil(() => !fight.Used.IsEmpty, Limit));
             Assert.Equal(1, fight.Used.First());
             var calls = game.Calls.ToArray();
-            var cooldowns = calls.Select((call, index) => (call, index)).Where(entry => (string?)entry.call["function"] == "skua.globalCooldownRemaining")
+            var cooldowns = calls.Select((call, index) => (call, index)).Where(entry => (string?)entry.call["function"] == "skua.skillTurn")
                 .Select(entry => entry.index).ToArray();
-            Assert.Equal(5, cooldowns[1] - cooldowns[0]);
+            Assert.Equal(1, cooldowns[1] - cooldowns[0]);
         }
         finally
         {
@@ -249,7 +249,7 @@ public class SkillServiceTests
             }
             if (key == "combat.useSkill")
                 changed = true;
-            if (!unavailable && key == "skua.globalCooldownRemaining:" && ++cooldownChecks == 2)
+            if (!unavailable && key == "skua.globalCooldownRemaining:" && ++cooldownChecks == 1)
                 return 10;
             return fight.Answer(key, request);
         });
@@ -969,7 +969,7 @@ public class SkillServiceTests
         int rank = 1;
         var game = new Offline((key, request) => key switch
         {
-            "flash.getGameObject:world.myAvatar.objData.iRank" => rank.ToString(),
+            "skua.skillTurn:false" => Fight.Turn(rank: rank),
             "flash.getGameObject:world.actions.active" when rank == 1 => """[{},{"isOK":false},{"isOK":true}]""",
             _ => fight.Answer(key, request),
         });
@@ -982,7 +982,8 @@ public class SkillServiceTests
             Assert.All(fight.Used, skill => Assert.Equal(2, skill));
             Volatile.Write(ref rank, 2);
             Assert.True(SpinWait.SpinUntil(() => fight.Used.Contains(1), Limit));
-            Assert.Equal(2, game.Calls.Count(call => (string?)call["args"]?.AsArray().FirstOrDefault() == "world.actions.active"));
+            Assert.Equal(2, game.Calls.Count(call => (string?)call["function"] == "flash.getGameObject"
+                && (string?)call["args"]![0] == "world.actions.active"));
         }
         finally
         {

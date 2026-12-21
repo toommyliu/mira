@@ -901,8 +901,6 @@ mod tests {
     struct Wardrobe {
         equipped: Vec<f64>,
         sent: Vec<(&'static str, Vec<Value>)>,
-        lands_after: u32,
-        consumable_in: Option<u32>,
         away: Vec<f64>,
         bank: Vec<f64>,
         withdrawn: Vec<f64>,
@@ -910,7 +908,7 @@ mod tests {
 
     fn dresser(
         outfit: Value,
-        lands_after: u32,
+        auto_equip: bool,
         away: &[f64],
         bank: &[f64],
     ) -> (FakeLoader, Rc<RefCell<Wardrobe>>, Rc<Events>) {
@@ -918,8 +916,6 @@ mod tests {
         let state = Rc::new(RefCell::new(Wardrobe {
             equipped: vec![50741.0],
             sent: Vec::new(),
-            lands_after,
-            consumable_in: None,
             away: away.to_vec(),
             bank: bank.to_vec(),
             withdrawn: Vec::new(),
@@ -945,6 +941,11 @@ mod tests {
                 "outfits.get" => outfit.clone(),
                 "outfits.equip" => {
                     wardrobe.sent.push(("equip", args.to_vec()));
+                    if auto_equip {
+                        let withdrawn = wardrobe.withdrawn.clone();
+                        wardrobe.equipped.extend([7.0, 12.0, 20.0]);
+                        wardrobe.equipped.extend(withdrawn);
+                    }
                     Value::Bool(true)
                 }
                 "outfits.wear" => {
@@ -982,35 +983,14 @@ mod tests {
                     });
                     Value::Bool(true)
                 }
-                "inventory.getItem" => {
-                    let id = &id(args);
-                    if wardrobe.away.contains(id) {
-                        return Ok(Value::Null);
-                    }
-                    if !wardrobe.sent.is_empty() {
-                        if wardrobe.lands_after == 0 && wardrobe.consumable_in.is_none() {
-                            let withdrawn = wardrobe.withdrawn.clone();
-                            wardrobe.equipped.extend([7.0, 12.0]);
-                            wardrobe.equipped.extend(withdrawn);
-                            wardrobe.consumable_in = Some(3);
-                        }
-                        wardrobe.lands_after = wardrobe.lands_after.saturating_sub(1);
-                        match wardrobe.consumable_in {
-                            Some(0) => {
-                                wardrobe.equipped.push(20.0);
-                                wardrobe.consumable_in = Some(u32::MAX);
-                            }
-                            Some(left) if left != u32::MAX => {
-                                wardrobe.consumable_in = Some(left - 1)
-                            }
-                            _ => {}
-                        }
-                    }
-                    let flag = wardrobe.equipped.contains(id);
-                    object(&[
-                        ("itemId", Value::Number(*id)),
-                        ("equipped", Value::Bool(flag)),
-                    ])
+                "inventory.hasItem" => Value::Bool(!wardrobe.away.contains(&id(args))),
+                "outfits.isEquipped" => {
+                    let [Value::List(ids)] = args else {
+                        panic!("missing outfit ids")
+                    };
+                    Value::Bool(ids.iter().all(
+                        |id| matches!(id, Value::Number(id) if wardrobe.equipped.contains(id)),
+                    ))
                 }
                 other => panic!("unexpected call {other}"),
             })
@@ -1045,8 +1025,30 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn equipping_an_outfit_equips_its_items_then_shows_its_look() {
-        let (loader, wardrobe, events) = dresser(farming_outfit(), 4, &[], &[]);
-        assert_eq!(dress(&loader, &events).await, Ok(json!(true)));
+        let (loader, wardrobe, events) = dresser(farming_outfit(), false, &[], &[]);
+        let mut pending = std::pin::pin!(dress(&loader, &events));
+        let short = Duration::from_millis(50);
+        assert!(tokio::time::timeout(short, &mut pending).await.is_err());
+        assert_eq!(loader.count("outfits.isEquipped"), 1);
+        let equip = |id: i32| {
+            wardrobe.borrow_mut().equipped.push(f64::from(id));
+            events.publish(&Event::ExtensionResponse {
+                packet: json!({"type":"json","dataObj":{"cmd":"equipItem","uid":1,"ItemID":id}})
+                    .to_string()
+                    .into(),
+            });
+        };
+        equip(7);
+        equip(12);
+        assert!(tokio::time::timeout(short, &mut pending).await.is_err());
+        assert_eq!(loader.count("outfits.isEquipped"), 2);
+        equip(20);
+        assert_eq!(
+            tokio::time::timeout(short, pending).await.unwrap(),
+            Ok(json!(true))
+        );
+        assert_eq!(loader.count("outfits.isEquipped"), 3);
+        assert_eq!(loader.count("inventory.getItem"), 0);
         let farming = vec![Value::String("Farming".into()), Value::Bool(true)];
         assert_eq!(
             wardrobe.borrow().sent,
@@ -1054,11 +1056,13 @@ mod tests {
         );
         assert!(wardrobe.borrow().equipped.contains(&20.0));
 
-        let (loader, _, events) = dresser(farming_outfit(), u32::MAX, &[], &[]);
+        let (loader, _, events) = dresser(farming_outfit(), false, &[], &[]);
         assert_eq!(dress(&loader, &events).await, Ok(json!(false)));
         assert_eq!(loader.count("outfits.wear"), 0);
+        assert_eq!(loader.count("outfits.isEquipped"), 6);
+        assert_eq!(loader.count("inventory.getItem"), 0);
 
-        let (loader, wardrobe, events) = dresser(Value::Null, 0, &[], &[]);
+        let (loader, wardrobe, events) = dresser(Value::Null, false, &[], &[]);
         assert_eq!(dress(&loader, &events).await, Ok(json!(false)));
         assert!(wardrobe.borrow().sent.is_empty());
     }
@@ -1073,13 +1077,13 @@ mod tests {
             Value::Object(outfit)
         };
 
-        let (loader, wardrobe, events) = dresser(necklace(), 4, &[30.0], &[30.0]);
+        let (loader, wardrobe, events) = dresser(necklace(), true, &[30.0], &[30.0]);
         assert_eq!(dress(&loader, &events).await, Ok(json!(true)));
         assert_eq!(wardrobe.borrow().withdrawn, [30.0]);
         assert!(wardrobe.borrow().equipped.contains(&30.0));
         assert_eq!(loader.count("outfits.equip"), 1);
 
-        let (loader, wardrobe, events) = dresser(necklace(), 4, &[30.0], &[]);
+        let (loader, wardrobe, events) = dresser(necklace(), true, &[30.0], &[]);
         assert_eq!(dress(&loader, &events).await, Ok(json!(false)));
         assert!(wardrobe.borrow().sent.is_empty());
     }

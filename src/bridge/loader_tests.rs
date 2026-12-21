@@ -137,6 +137,7 @@ fn loader_callbacks() {
         assert_eq!(game.call("skua.canUseSkill", json!([2, true])), "false");
     });
     with_game(&root, loader, |game, _| {
+        game.check_settings_refresh();
         game.check_avatar_reads();
         game.check_aura_lookups();
         game.check_offline_reads();
@@ -434,7 +435,16 @@ impl Callbacks<'_> {
         self.set("world.myAvatar.tempitems", json!([{"ItemID":8,"iQty":4}]));
         self.set("world.myAvatar.houseitems", json!([{"ItemID":8,"iQty":2}]));
         assert_eq!(self.call("inventory.getQuantity", class.clone()), 1200.0);
+        assert_eq!(self.call("inventory.hasItem", class.clone()), true);
+        assert_eq!(
+            self.call("inventory.hasItem", json!([{"itemId":10}])),
+            false
+        );
         assert_eq!(self.call("inventory.isEquipped", class.clone()), true);
+        assert_eq!(self.call("outfits.isEquipped", json!([[8, 9]])), false);
+        self.set("world.myAvatar.items.1.bEquip", json!(1));
+        assert_eq!(self.call("outfits.isEquipped", json!([[8, 9]])), true);
+        assert_eq!(self.call("outfits.isEquipped", json!([[8, 10]])), false);
         assert_eq!(
             self.call("inventory.getQuantity", json!([{"name":"oRE"}])),
             0.0
@@ -905,6 +915,24 @@ impl Callbacks<'_> {
         );
     }
 
+    fn check_settings_refresh(&self) {
+        self.set("world.map", json!({"currentScene":{"labels":[]}}));
+        self.call("flash.callGameFunction0", json!(["startForegroundLoad"]));
+        let refresh = || self.call("settings.refresh", json!([true, 20, true, true]));
+        self.set("world.mapLoadInProgress", json!(true));
+        refresh();
+        assert_eq!(self.get("world.WALKSPEED"), 13);
+        assert_eq!(self.get("world.actions.active.1.range"), 15);
+        assert_eq!(self.get("world.myAvatar.target.pMC.x"), 45);
+        assert_eq!(self.history(), json!([]));
+        self.set("world.mapLoadInProgress", json!(false));
+        refresh();
+        assert_eq!(self.get("world.WALKSPEED"), 20);
+        assert_eq!(self.get("world.actions.active.1.range"), 20000);
+        assert_eq!(self.get("world.myAvatar.target.pMC.x"), 12);
+        assert_eq!(self.history(), json!([["provoke"]]));
+    }
+
     fn check_settings_restore(&self) {
         self.call("skua.disableDeathAd", json!([true]));
         assert_eq!(self.get("userPreference.data.bDeathAd"), false);
@@ -1084,6 +1112,13 @@ impl Callbacks<'_> {
             true
         );
         self.set("world.myAvatar.dataLeaf.intState", json!(2));
+        assert_eq!(self.call("skua.skillTurn", json!([false]))["ready"], false);
+        self.set("world.mapLoadInProgress", json!(false));
+        self.set("world.myAvatar.objData.iRank", json!(4));
+        assert_eq!(
+            self.call("skua.skillTurn", json!([false])),
+            json!({"alive":true, "ready":true, "cooldown":0.0, "rank":4.0})
+        );
         assert_eq!(self.call("skua.questReady", json!([42, true])), false);
         assert_eq!(self.call("skua.questReady", json!([43, true])), true);
         assert_eq!(self.call("skua.questReady", json!([43, false])), false);
@@ -1112,6 +1147,13 @@ impl Callbacks<'_> {
         };
         check_empty_target();
         self.set("world.myAvatar.target", Json::Null);
+        assert_eq!(self.call("skua.skillTurn", json!([true]))["ready"], true);
+        self.set("world.myAvatar.dataLeaf.intState", json!(0));
+        assert_eq!(
+            self.call("skua.skillTurn", json!([true])),
+            json!({"alive":false, "ready":false})
+        );
+        self.set("world.myAvatar.dataLeaf.intState", json!(2));
         check_empty_target();
 
         self.call("flash.callGameFunction0", json!(["startSelfAttack"]));

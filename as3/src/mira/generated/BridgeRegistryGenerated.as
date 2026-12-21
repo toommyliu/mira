@@ -105,6 +105,7 @@ package mira.generated
       external.externalize("inventory.getQuantity", Inventory.getQuantity);
       external.externalize("inventory.getSlots", Inventory.slots);
       external.externalize("inventory.getUsedSlots", Inventory.usedSlots);
+      external.externalize("inventory.hasItem", Inventory.hasItem);
       external.externalize("inventory.isEquipped", Inventory.isEquipped);
       external.externalize("inventory.unequip", Inventory.unequip);
       external.externalize("inventory.use", Inventory.useItem);
@@ -114,6 +115,7 @@ package mira.generated
       external.externalize("outfits.equip", Outfits.equip);
       external.externalize("outfits.get", Outfits.get);
       external.externalize("outfits.getAll", Outfits.getAll);
+      external.externalize("outfits.isEquipped", Outfits.isEquipped);
       external.externalize("outfits.wear", Outfits.wear);
       external.externalize("player.getAcs", Player.getAcs);
       external.externalize("player.getAura", Auras.getAura);
@@ -173,6 +175,7 @@ package mira.generated
       external.externalize("quests.load", Quests.load);
       external.externalize("settings.enemyMagnet", Settings.enemyMagnet);
       external.externalize("settings.provokeCell", Settings.provokeCell);
+      external.externalize("settings.refresh", Settings.refresh);
       external.externalize("settings.resetCustomGuild", Settings.resetCustomGuild);
       external.externalize("settings.resetCustomName", Settings.resetCustomName);
       external.externalize("settings.setAdsVisible", Settings.setAdsVisible);
@@ -248,6 +251,7 @@ package mira.generated
       external.externalize("skua.questReady", Skua.questReady);
       external.externalize("skua.rejectExcept", Skua.rejectExcept);
       external.externalize("skua.selfAuras", SkuaAuras.selfAuras);
+      external.externalize("skua.skillTurn", Skua.skillTurn);
       external.externalize("skua.targetAuras", SkuaAuras.targetAuras);
       external.externalize("skua.untargetSelf", Skua.untargetSelf);
       external.externalize("skua.walkTo", Skua.walkTo);
