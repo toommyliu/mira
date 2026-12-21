@@ -30,6 +30,11 @@ export type Signatures = [
   Expect<Equals<typeof Player.boosts.configure, Edit<Partial<BoostConfig>, BoostConfig>>>,
 ];
 
+export function* restore() {
+  yield* Settings.update(yield* Settings.get());
+  yield* Quests.register(yield* Quests.getRegistered());
+}
+
 export function* configure() {
   const options: TemporaryOptions = { temporary: true };
   yield* Settings.update({ rendering: "minimal", customName: null }, options);
