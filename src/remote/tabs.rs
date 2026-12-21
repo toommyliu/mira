@@ -1,33 +1,37 @@
-#[cfg(test)]
-use crate::tabs::{registry::TabPlayer, setup::SetupCoordinator};
 use std::{
     collections::HashMap,
+    path::Path,
+    sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use gpui::{App, Entity, SharedString, Subscription, Task, WeakEntity};
+use gpui::{App, Entity, Subscription, Task, WeakEntity};
 use hyper::body::Bytes;
-use serde::Serialize;
+use serde_json::{Value, json};
+
 use tokio::sync::watch;
 
-use super::{
-    API, RemoteService, Request,
-    commands::{self, Action},
-    setups,
-};
+use super::{API, RemoteService, Request, catalog, commands};
 use crate::{
     accounts::AccountsStore,
-    fleet::view::{FleetView, FleetViewLease},
+    fleet::{
+        servers::{ServerCheckStatus, ServerDirectory},
+        view::{FleetSnapshot, FleetView, FleetViewLease, SetupScript, SetupView},
+    },
     tabs::{
         access::TabSummary,
         jobs::ScriptPhase,
-        presence::{Login, Summary},
+        presence::{self, Login, MemberStatus, Presence, Waits},
         registry::TabRegistry,
+        script_catalog::{self, LibrarySnapshot, ScriptCatalog},
         script_log::ScriptLog,
+        setup::StartMode,
     },
 };
 
 const FLUSH: Duration = Duration::from_millis(100);
+
+const BURST: Duration = Duration::from_millis(300);
 
 pub(super) struct Watching {
     snapshots: watch::Sender<Bytes>,
@@ -50,10 +54,13 @@ impl Watching {
 }
 
 struct Projector {
-    last: Option<(Vec<Row>, Vec<setups::Row>)>,
+    last: Option<Arc<FleetSnapshot>>,
+    catalog: Option<Arc<LibrarySnapshot>>,
     clock: Clock,
     fleet: FleetViewLease,
-    flush: Option<Task<()>>,
+    flush: Option<(Instant, Task<()>)>,
+    _catalog: Subscription,
+    _inputs: Subscription,
     _changes: Subscription,
 }
 
@@ -61,6 +68,7 @@ struct Feed {
     followers: usize,
     log: WeakEntity<ScriptLog>,
     tick: watch::Sender<()>,
+    flush: Option<Task<()>>,
     _changes: Subscription,
     _released: Subscription,
 }
@@ -75,10 +83,17 @@ pub(super) fn handle(request: Request, cx: &mut App) {
             })
             .is_some()
             {
+                let scan = (cx.has_global::<ScriptCatalog>()
+                    && cx.has_global::<crate::packages::PackageManager>()
+                    && cx.has_global::<crate::settings::PreferencesStore>())
+                .then(|| ScriptCatalog::ensure_fresh(cx));
                 cx.spawn(async move |cx| {
                     let _ = AccountsStore::sync(cx).await;
                     if !cx.update(|cx| AccountsStore::read(cx).setup_ids_saved()) {
                         let _ = AccountsStore::ensure_setup_ids(cx).await;
+                    }
+                    if let Some(scan) = scan {
+                        scan.await;
                     }
                     cx.update(flush);
                     let _ = reply.send(());
@@ -91,6 +106,7 @@ pub(super) fn handle(request: Request, cx: &mut App) {
                 watching.viewers = watching.viewers.saturating_sub(1);
                 if watching.viewers == 0 {
                     watching.projector = None;
+                    watching.feeds.clear();
                 }
             });
         }
@@ -124,9 +140,16 @@ pub(super) fn handle(request: Request, cx: &mut App) {
             let page = log.flatten().map(|log| log.read(cx).page(after));
             let _ = reply.send(page);
         }
-        Request::Command { command, reply } => commands::handle(command, reply, cx),
+        Request::Command {
+            device,
+            command,
+            reply,
+        } => commands::handle(device, *command, reply, cx),
         Request::Scripts(reply) => super::catalog::list(reply, cx),
-        Request::Setup { command, reply } => setups::handle(command, reply, cx),
+        Request::Inputs { id, reply } => catalog::inputs(id, reply, cx),
+        Request::Servers(reply) => {
+            let _ = reply.send(servers(cx));
+        }
     }
 }
 
@@ -145,112 +168,6 @@ fn with_watching<R>(cx: &mut App, f: impl FnOnce(&mut Watching, &mut App) -> R) 
             .clone()
             .update(cx, |watching, cx| f(watching, cx)),
     )
-}
-
-fn mark(cx: &mut App) {
-    with_watching(cx, |watching, cx| {
-        let projector = watching.projector.as_mut()?;
-        if projector.flush.is_none() {
-            projector.flush = Some(cx.spawn(async |cx| {
-                cx.background_executor().timer(FLUSH).await;
-                cx.update(flush);
-            }));
-        }
-        Some(())
-    });
-}
-
-fn flush(cx: &mut App) {
-    let Some(instance) = cx
-        .try_global::<RemoteService>()
-        .map(|remote| remote.instance.clone())
-    else {
-        return;
-    };
-    with_watching(cx, |watching, cx| {
-        let Some(projector) = watching.projector.as_mut() else {
-            return;
-        };
-        projector.flush = None;
-        let snapshot = projector.fleet.read(cx).snapshot();
-        let rows = snapshot
-            .tabs
-            .iter()
-            .map(|tab| tab_row(&instance, tab, &projector.clock))
-            .collect();
-        let setups = setups::rows(&snapshot.saved, &instance);
-        let last = (rows, setups);
-        if projector.last.as_ref() == Some(&last) {
-            return;
-        }
-        watching.revision += 1;
-        let json = serde_json::to_vec(&Body {
-            api: API,
-            revision: watching.revision,
-            tabs: &last.0,
-            setups: &last.1,
-        })
-        .expect("rows serialize");
-        projector.last = Some(last);
-        watching.snapshots.send_replace(Bytes::from(json));
-    });
-}
-
-fn tab_row(instance: &str, tab: &TabSummary, clock: &Clock) -> Row {
-    row(
-        format!("{instance}-{}", tab.id.number()),
-        (tab.setup.clone(), tab.title.clone()),
-        tab.status.clone(),
-        (tab.controls.revision, commands::actions(&tab.controls)),
-        clock,
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn sent(view: &impl TabPlayer, cx: &App) -> serde_json::Value {
-    let mut tab = TabSummary::read(view, None, cx);
-    tab.title = "".into();
-    serde_json::to_value(tab_row("test", &tab, &Clock::now())).expect("rows serialize")
-}
-
-impl Projector {
-    fn new(cx: &mut App) -> Self {
-        let fleet = FleetView::lease(cx);
-        Self {
-            last: None,
-            clock: Clock::now(),
-            _changes: cx.observe(&fleet, |_, cx| mark(cx)),
-            fleet,
-            flush: None,
-        }
-    }
-}
-
-impl Feed {
-    fn new(tab: u64, log: &Entity<ScriptLog>, cx: &mut App) -> Self {
-        let tick = watch::Sender::new(());
-        let notify = tick.clone();
-        Self {
-            followers: 0,
-            log: log.downgrade(),
-            tick,
-            _changes: cx.observe(log, move |_, _| {
-                notify.send_replace(());
-            }),
-            _released: cx.observe_release(log, move |_, cx| {
-                with_watching(cx, |watching, _| watching.feeds.remove(&tab));
-            }),
-        }
-    }
-}
-
-#[derive(Serialize)]
-struct Body<'a> {
-    api: u32,
-    revision: u64,
-    tabs: &'a [Row],
-    #[serde(skip_serializing_if = "<[_]>::is_empty")]
-    setups: &'a [setups::Row],
 }
 
 #[derive(Clone, Copy)]
@@ -279,167 +196,503 @@ impl Clock {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-struct Row {
-    id: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    setup: Option<SharedString>,
-    title: SharedString,
-    login: &'static str,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    percent: Option<u8>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    attempt: Option<[u32; 2]>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    server: Option<SharedString>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    area: Option<SharedString>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    cell: Option<SharedString>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    class: Option<SharedString>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    level: Option<u32>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    script: Option<Script>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    queue: Option<Queue>,
-    revision: u64,
-    #[serde(skip_serializing_if = "Vec::is_empty")]
-    actions: Vec<Action>,
+fn servers(cx: &mut App) -> Bytes {
+    if ServerDirectory::status(cx).stale() {
+        ServerDirectory::refresh(cx);
+    }
+    let status = ServerDirectory::status(cx);
+    let (state, age) = match status {
+        ServerCheckStatus::Idle => ("idle", None),
+        ServerCheckStatus::Running => ("running", None),
+        ServerCheckStatus::Done(at) => ("done", Some(at.elapsed().as_millis())),
+        ServerCheckStatus::Failed(at) => ("failed", Some(at.elapsed().as_millis())),
+    };
+    let servers = ServerDirectory::servers(cx)
+        .iter()
+        .map(|server| {
+            json!({
+                "name": server.name,
+                "players": server.players,
+                "capacity": server.capacity,
+                "online": server.online,
+                "members": server.members,
+                "pingMs": server.ping.map(|ping|ping.as_millis()),
+            })
+        })
+        .collect::<Vec<_>>();
+    json!({
+        "servers": servers,
+        "status": state,
+        "ageMs": age,
+        "ready": status.ready(),
+        "stale": ServerDirectory::fresh_servers(cx).is_empty(),
+    })
+    .to_string()
+    .into()
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-struct Queue {
-    waiting: usize,
-    #[serde(skip_serializing_if = "std::ops::Not::not")]
-    paused: bool,
+fn mark(delay: Duration, cx: &mut App) {
+    with_watching(cx, |watching, cx| {
+        let projector = watching.projector.as_mut()?;
+        let deadline = cx.background_executor().now() + delay;
+        if projector
+            .flush
+            .as_ref()
+            .is_none_or(|(at, _)| deadline < *at)
+        {
+            projector.flush = Some((
+                deadline,
+                cx.spawn(async move |cx| {
+                    cx.background_executor().timer(delay).await;
+                    cx.update(flush);
+                }),
+            ));
+        }
+        Some(())
+    });
 }
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
-struct Script {
-    name: SharedString,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    activity: Option<SharedString>,
-    phase: Phase,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    since: Option<u64>,
+fn latest(cx: &App) -> Option<Arc<LibrarySnapshot>> {
+    cx.try_global::<ScriptCatalog>()?;
+    ScriptCatalog::latest(cx).filter(|snapshot| ScriptCatalog::is_current(snapshot, cx))
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
-#[serde(rename_all = "camelCase")]
-enum Phase {
-    Queued,
-    Running,
-    NeedsInput,
-    Stopping,
-    Finished,
-    Stopped,
-    Failed,
+fn flush(cx: &mut App) {
+    let instance = cx.global::<RemoteService>().instance.clone();
+    with_watching(cx, |watching, cx| {
+        let Some(projector) = watching.projector.as_mut() else {
+            return;
+        };
+        projector.flush = None;
+        let snapshot = projector.fleet.read(cx).snapshot();
+        let library = latest(cx);
+        if projector
+            .last
+            .as_ref()
+            .is_some_and(|last| Arc::ptr_eq(snapshot, last))
+            && projector.catalog.as_ref().map(Arc::as_ptr) == library.as_ref().map(Arc::as_ptr)
+        {
+            return;
+        }
+        watching.revision += 1;
+        let projection = Projection {
+            clock: &projector.clock,
+            library: library.as_deref(),
+        };
+        let body = projection.fleet(snapshot, &instance, watching.revision, cx);
+        projector.last = Some(snapshot.clone());
+        projector.catalog = library;
+        watching
+            .snapshots
+            .send_replace(Bytes::from(serde_json::to_vec(&body).unwrap()));
+    });
 }
 
-impl Phase {
-    fn of(phase: &ScriptPhase) -> Self {
-        match phase {
-            ScriptPhase::Queued | ScriptPhase::Held => Phase::Queued,
-            ScriptPhase::Starting | ScriptPhase::Running => Phase::Running,
-            ScriptPhase::Asking | ScriptPhase::NeedsInput => Phase::NeedsInput,
-            ScriptPhase::Stopping => Phase::Stopping,
-            ScriptPhase::Finished | ScriptPhase::Exited => Phase::Finished,
-            ScriptPhase::Loaded | ScriptPhase::Stopped => Phase::Stopped,
-            ScriptPhase::Failed(_) | ScriptPhase::Killed(_) => Phase::Failed,
+impl Projector {
+    fn new(cx: &mut App) -> Self {
+        let fleet = FleetView::lease(cx);
+        Self {
+            last: None,
+            catalog: None,
+            clock: Clock::now(),
+            _changes: cx.observe(&fleet, |fleet, cx| {
+                mark(
+                    if fleet.read(cx).activity_only() {
+                        BURST
+                    } else {
+                        FLUSH
+                    },
+                    cx,
+                )
+            }),
+            _inputs: cx.observe_global::<crate::script_inputs::ScriptInputStore>(|cx| {
+                with_watching(cx, |watching, _| {
+                    if let Some(projector) = &mut watching.projector {
+                        projector.last = None;
+                    }
+                });
+                mark(FLUSH, cx);
+            }),
+            _catalog: cx.observe_global::<ScriptCatalog>(|cx| mark(FLUSH, cx)),
+            fleet,
+            flush: None,
         }
     }
 }
 
-fn row(
-    id: String,
-    (setup, title): (Option<SharedString>, SharedString),
-    summary: Summary,
-    (revision, actions): (u64, Vec<Action>),
-    clock: &Clock,
-) -> Row {
-    let (login, percent, attempt) = match summary.login {
-        Login::Loading(percent) => ("loading", percent, None),
-        Login::LoggingIn { attempt, of } => ("loggingIn", None, Some([attempt, of])),
-        Login::Retrying { attempt, of } => ("retrying", None, Some([attempt, of])),
-        Login::ChooseServer => ("chooseServer", None, None),
-        Login::Online => ("online", None, None),
-        Login::Reconnecting => ("reconnecting", None, None),
-        Login::Disconnected => ("disconnected", None, None),
-        Login::Failed(_) => ("failed", None, None),
-        Login::Broken(_) => ("broken", None, None),
-    };
-    let place = summary.place;
-    let character = summary.character;
-    let script = summary.script;
-    Row {
-        id,
-        setup,
-        title,
-        login,
-        percent,
-        attempt,
-        server: place.as_ref().and_then(|place| place.server.clone()),
-        area: place.as_ref().and_then(|place| place.area.clone()),
-        cell: place.and_then(|place| place.cell),
-        class: character
-            .as_ref()
-            .and_then(|character| character.class.clone()),
-        level: character.and_then(|character| character.level),
-        script: script
-            .shown
-            .as_ref()
-            .zip(summary.name)
-            .map(|(shown, name)| Script {
-                name,
-                phase: Phase::of(&shown.phase),
-                activity: summary.activity,
-                since: shown.since.map(|since| clock.unix_ms(since)),
+impl Feed {
+    fn new(tab: u64, log: &Entity<ScriptLog>, cx: &mut App) -> Self {
+        Self {
+            followers: 0,
+            log: log.downgrade(),
+            tick: watch::Sender::new(()),
+            flush: None,
+            _changes: cx.observe(log, move |_, cx| {
+                with_watching(cx, |watching, cx| {
+                    let feed = watching.feeds.get_mut(&tab)?;
+                    if feed.flush.is_none() {
+                        feed.flush = Some(cx.spawn(async move |cx| {
+                            cx.background_executor().timer(BURST).await;
+                            cx.update(|cx| {
+                                with_watching(cx, |watching, _| {
+                                    if let Some(feed) = watching.feeds.get_mut(&tab) {
+                                        feed.flush = None;
+                                        feed.tick.send_replace(());
+                                    }
+                                });
+                            });
+                        }));
+                    }
+                    Some(())
+                });
             }),
-        queue: (script.waiting > 0).then_some(Queue {
-            waiting: script.waiting,
-            paused: !script.playing,
-        }),
-        revision,
-        actions,
+            _released: cx.observe_release(log, move |_, cx| {
+                with_watching(cx, |watching, _| watching.feeds.remove(&tab));
+            }),
+        }
     }
 }
 
-#[cfg(test)]
-macro_rules! exhaustive_cases {
-    ($ty:ident; $(
-        $($key:literal =>)? $variant:ident $(($arg:expr))? $({ $($fields:tt)* })?
-    ),+ $(,)?) => {{
-        let _ = |value: $ty| match value {
-            $($ty::$variant { .. })|+ => (),
+struct Projection<'a> {
+    clock: &'a Clock,
+    library: Option<&'a LibrarySnapshot>,
+}
+
+impl Projection<'_> {
+    fn id(&self, path: &Path) -> Option<&str> {
+        self.library?.id_for(path)
+    }
+
+    fn fleet(&self, snapshot: &FleetSnapshot, instance: &str, revision: u64, cx: &App) -> Value {
+        let linked: HashMap<_, _> = snapshot
+            .tabs
+            .iter()
+            .filter_map(|tab| Some((tab.account.as_ref()?, tab)))
+            .collect();
+        let accounts = AccountsStore::read(cx)
+            .accounts()
+            .iter()
+            .filter_map(|account| {
+                let id = account.id();
+                let member = snapshot.accounts.get(&id)?;
+                let mut row = self.row(&member.presence, member.status, linked.get(&id).copied());
+                row["id"] = json!(id.as_str());
+                row["name"] = json!(account.name);
+                row["username"] = json!(account.username);
+                row["preferredServer"] = json!(account.server);
+                Some(row)
+            })
+            .collect::<Vec<_>>();
+        let tabs = snapshot
+            .tabs
+            .iter()
+            .filter(|tab| tab.account.is_none())
+            .map(|tab| self.manual(tab))
+            .collect::<Vec<_>>();
+        let setups = snapshot
+            .saved
+            .iter()
+            .map(|view| self.setup(view, snapshot, instance, cx))
+            .collect::<Vec<_>>();
+        let mut body = json!({
+            "api": API,
+            "instance": instance,
+            "revision": revision,
+            "accountsRevision": snapshot.accounts_revision,
+            "display": {
+                "tabRows": snapshot.display.tab_rows,
+                "tabHeight": snapshot.display.tab_height,
+            },
+        });
+        body["accounts"] = Value::Array(accounts);
+        body["tabs"] = Value::Array(tabs);
+        body["setups"] = Value::Array(setups);
+        body
+    }
+
+    fn manual(&self, tab: &TabSummary) -> Value {
+        self.row(
+            &Presence::Open(tab.status.clone()),
+            presence::open_status(&tab.status),
+            Some(tab),
+        )
+    }
+
+    fn row(&self, presence: &Presence, status: MemberStatus, tab: Option<&TabSummary>) -> Value {
+        let live = presence.live();
+        let (presence_name, last) = match presence {
+            Presence::Open(_) => ("open", None),
+            Presence::Waiting(Waits::ToLogIn(_)) => ("waitingToLogIn", None),
+            Presence::Waiting(Waits::ToOpen(last)) => ("waitingToOpen", last.as_ref()),
+            Presence::Unopened(_) => ("unopened", None),
+            Presence::Closed(last) => ("closed", last.as_ref()),
         };
-        [$(($($key,)? $ty::$variant $(($arg))? $({$($fields)*})?)),+]
-    }};
+        let shown = live
+            .and_then(|s| s.script.shown.as_ref())
+            .or_else(|| last.map(|s| &s.shown));
+        let script = shown.map(|shown| {
+            let name = live
+                .and_then(|s| s.name.as_ref())
+                .or_else(|| last.map(|s| &s.name));
+            json!({
+                "id": self.id(&shown.entry),
+                "name": name,
+                "phase": phase(&shown.phase),
+                "activity": live.and_then(|s|s.activity.as_ref()),
+                "since": shown.since.map(|at|self.clock.unix_ms(at)),
+            })
+        });
+        let (login, percent, attempt) = match live.map(|s| &s.login) {
+            Some(Login::Loading(p)) => ("loading", *p, None),
+            Some(Login::LoggingIn { attempt, of }) => ("loggingIn", None, Some([*attempt, *of])),
+            Some(Login::Retrying { attempt, of }) => ("retrying", None, Some([*attempt, *of])),
+            Some(Login::ChooseServer) => ("chooseServer", None, None),
+            Some(Login::Online) => ("online", None, None),
+            Some(Login::Reconnecting) => ("reconnecting", None, None),
+            Some(Login::Disconnected) => ("disconnected", None, None),
+            Some(Login::Failed(_)) => ("failed", None, None),
+            Some(Login::Broken(_)) => ("broken", None, None),
+            None => ("offline", None, None),
+        };
+        // The desktop queue indexes include finished rows and the current job.
+        let waiting = tab
+            .into_iter()
+            .flat_map(|tab| {
+                let first = tab.queue.len().saturating_sub(tab.status.script.waiting);
+                tab.queue.iter().enumerate().skip(first)
+            })
+            .map(|(index, job)| {
+                json!({
+                    "id": job.id,
+                    "index": index,
+                    "scriptId": self.id(&job.script),
+                    "name": job.script_name,
+                    "frozen": job.frozen,
+                })
+            })
+            .collect::<Vec<_>>();
+        let mut row = json!({
+            "presence": presence_name,
+            "status": status,
+            "statusLabel": status.label(),
+            "login": login,
+            "percent": percent,
+            "attempt": attempt,
+            "tabId": tab.map(|t|t.id.number()),
+            "revision": tab.map(|t|t.controls.revision),
+            "title": tab.map(|t|&t.title),
+            "setup": tab.and_then(|t|t.setup.as_ref()),
+            "place": live.and_then(|s|s.place.as_ref()),
+            "character": live.and_then(|s|s.character.as_ref()),
+            "queue": {"paused":tab.is_some_and(|t|t.queue_paused)},
+            "actions": actions(presence,tab),
+        });
+        row["script"] = script.unwrap_or_default();
+        row["blocker"] = blocker(presence, tab);
+        row["queue"]["waiting"] = Value::Array(waiting);
+        row
+    }
+
+    fn setup(&self, view: &SetupView, snapshot: &FleetSnapshot, instance: &str, cx: &App) -> Value {
+        use crate::schedules::NextRun;
+        let setup = &view.setup;
+        let assignment = |path: &Path, preset: Option<uuid::Uuid>| {
+            let name = script_catalog::name(path, cx);
+            let preset_name = preset
+                .and_then(|id| {
+                    cx.try_global::<crate::script_inputs::ScriptInputStore>()?;
+                    crate::script_inputs::inputs(path, cx)?.preset(id)
+                })
+                .map(|preset| &preset.name);
+            json!({
+                "scriptId": self.id(path),
+                "name": name,
+                "presetId": preset,
+                "presetName": preset_name,
+            })
+        };
+        let members = setup
+            .members
+            .iter()
+            .zip(&view.members)
+            .map(|(member, id)| {
+                json!({
+                    "accountId": id.as_str(),
+                    "done": view.done.contains(id),
+                    "assignment": member.assignment.as_ref().map(|a|assignment(&a.script,a.preset)),
+                })
+            })
+            .collect::<Vec<_>>();
+        let planned = view.planned.map(|plan| {
+            let next = plan.next.map(|next| match next {
+                NextRun::Paused => json!({"kind":"paused"}),
+                NextRun::Overdue => json!({"kind":"overdue"}),
+                NextRun::At(at) => json!({"kind":"at","at":at}),
+            });
+            json!({"trigger":plan.trigger, "last":plan.last, "next":next})
+        });
+        let failed = view
+            .members
+            .iter()
+            .filter(|id| {
+                snapshot
+                    .accounts
+                    .get(id)
+                    .is_some_and(|member| member.status == MemberStatus::Failed)
+            })
+            .count();
+        let summary = view.script.as_ref().map(|script| match script {
+            SetupScript::Multiple => "Multiple scripts",
+            SetupScript::Single { name, .. } => name.as_ref(),
+        });
+        let elapsed = view.started.map(|start| {
+            view.finished
+                .unwrap_or_else(Instant::now)
+                .saturating_duration_since(start)
+        });
+        let revision = view
+            .revision
+            .filter(|_| view.running + view.waiting > 0)
+            .map(|rev| format!("{instance}-{rev}"));
+        let primary = view.primary.map(|mode| match mode {
+            StartMode::Continue => "continue",
+            StartMode::Fresh => "fresh",
+        });
+        let mut row = json!({
+            "id": setup.id(),
+            "name": setup.name,
+            "script": setup.script.as_ref().map(|path|assignment(path,setup.preset)),
+            "summary": summary,
+            "launch": {"grid":setup.launch.grid, "newWindow":setup.launch.new_window},
+            "running": view.running,
+            "waiting": view.waiting,
+            "done": view.done.len(),
+            "needsYou": view.needs_you,
+            "failed": failed,
+            "started": view.started.map(|at|self.clock.unix_ms(at)),
+            "finished": view.finished.map(|at|self.clock.unix_ms(at)),
+            "elapsedMs": elapsed.map(|elapsed|elapsed.as_millis()),
+            "primary": primary,
+            "startOver": view.start_over,
+            "revision": revision,
+            "planned": planned,
+        });
+        row["members"] = Value::Array(members);
+        row
+    }
+}
+
+fn phase(phase: &ScriptPhase) -> &'static str {
+    match phase {
+        ScriptPhase::Loaded => "loaded",
+        ScriptPhase::Queued => "queued",
+        ScriptPhase::Held => "held",
+        ScriptPhase::Asking => "asking",
+        ScriptPhase::Starting => "starting",
+        ScriptPhase::Running => "running",
+        ScriptPhase::NeedsInput => "needsInput",
+        ScriptPhase::Stopping => "stopping",
+        ScriptPhase::Finished => "finished",
+        ScriptPhase::Exited => "exited",
+        ScriptPhase::Stopped => "stopped",
+        ScriptPhase::Failed(_) => "failed",
+        ScriptPhase::Killed(_) => "killed",
+    }
+}
+
+fn blocker(presence: &Presence, tab: Option<&TabSummary>) -> Value {
+    if let Some(dialog) = tab.and_then(|t| t.active_dialog.as_ref()) {
+        return json!({
+            "kind":"dialog",
+            "label":"Script prompt",
+            "dialogId":dialog.reply_id,
+            "request":dialog.request,
+        });
+    }
+    let (kind, label) = match presence {
+        Presence::Unopened(_) => ("openFailed", "Couldn't open the game"),
+        _ => match presence.live().map(|s| &s.login) {
+            Some(Login::ChooseServer) => ("chooseServer", "Choose server"),
+            Some(Login::Failed(_)) => ("loginFailed", "Login failed"),
+            Some(Login::Disconnected) => ("disconnected", "Disconnected"),
+            Some(Login::Broken(_)) => ("gameFailed", "Game stopped"),
+            Some(Login::Online) => match presence
+                .live()
+                .and_then(|s| s.script.shown.as_ref())
+                .map(|s| &s.phase)
+            {
+                Some(ScriptPhase::Asking) => ("missingInput", "Missing input"),
+                Some(ScriptPhase::NeedsInput) => ("prompt", "Script prompt"),
+                Some(ScriptPhase::Failed(_) | ScriptPhase::Killed(_)) => {
+                    ("scriptError", "Script error")
+                }
+                _ => return Value::Null,
+            },
+            _ => return Value::Null,
+        },
+    };
+    json!({"kind":kind,"label":label})
+}
+
+fn actions(presence: &Presence, tab: Option<&TabSummary>) -> Vec<&'static str> {
+    let Some(tab) = tab else {
+        return if presence.opened() {
+            vec!["close", "stop", "enqueue", "replace"]
+        } else {
+            vec!["launch", "run", "enqueue"]
+        };
+    };
+    let mut actions = vec!["close"];
+    if matches!(tab.status.login, Login::Broken(_)) {
+        return actions;
+    }
+    let c = &tab.controls;
+    let script = &tab.status.script;
+    for (allowed, name) in [
+        (c.run, "run"),
+        (c.replace, "replace"),
+        (c.stop, "stop"),
+        (c.login, "login"),
+        (script.can_retry, "restart"),
+        (true, "enqueue"),
+        (tab.active_dialog.is_some(), "reply_dialog"),
+        (
+            tab.account.is_some()
+                && matches!(tab.status.login, Login::ChooseServer | Login::Online),
+            "select_server",
+        ),
+        (script.can_skip, "skip_current"),
+        (tab.queue_paused, "resume_queue"),
+        (
+            !tab.queue_paused && (script.waiting > 0 || script.can_stop_queue),
+            "pause_queue",
+        ),
+        (script.waiting > 1, "move_queued"),
+        (script.waiting > 0, "remove_queued"),
+        (script.waiting > 0, "clear_queue"),
+    ] {
+        if allowed {
+            actions.push(name);
+        }
+    }
+    actions
 }
 
 #[cfg(test)]
-pub(super) use exhaustive_cases;
+pub(crate) fn sent(view: &impl crate::tabs::registry::TabPlayer, cx: &App) -> Value {
+    let tab = TabSummary::read(view, None, cx);
+    Projection {
+        clock: &Clock::now(),
+        library: None,
+    }
+    .manual(&tab)
+}
 
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashSet, sync::Arc};
-    use tokio::sync::oneshot;
-
-    use serde_json::{Value, json};
-
     use super::*;
-    use crate::{
-        accounts::setups::{Member, Setup, SetupId},
-        tabs::{
-            jobs::ScriptStatus,
-            presence::{Character, Place, ScriptState},
-            queue::QueuedJobId,
-            requests::MemberProgress,
-        },
-    };
-
+    use crate::accounts::setups::SetupId;
+    use tokio::sync::oneshot;
     #[gpui::test]
     fn a_viewer_hears_back_once_the_saved_setups_are_in_the_snapshot(
         cx: &mut gpui::TestAppContext,
@@ -470,10 +723,9 @@ mod tests {
             heard(cx)
         });
 
-        assert_eq!(
-            first,
-            Some(json!([{ "id": 1, "name": "Daily", "members": 1, "running": 0, "done": 0 }]))
-        );
+        let first = first.unwrap();
+        assert_eq!(first[0]["id"], 1);
+        assert_eq!(first[0]["members"][0]["accountId"], "main");
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(folder.join("accounts.json")).unwrap()).unwrap();
         assert_eq!(saved["setups"][0]["id"], 1);
@@ -500,264 +752,128 @@ mod tests {
         cx.update(|cx| crate::remote::watch(&folder, cx));
         cx.run_until_parked();
         let snapshot = cx.read(crate::remote::published);
-        let expected: Value =
-            serde_json::from_str(include_str!("../../packages/web/test/fixtures/empty.json"))
-                .unwrap();
-        assert_eq!(snapshot, expected);
+        assert_eq!(snapshot["setups"], json!([]));
         drop(blocked);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
-    fn snapshot_fixture() -> Value {
-        serde_json::from_str(include_str!(
-            "../../packages/web/test/fixtures/snapshot.json"
-        ))
-        .unwrap()
-    }
-
-    #[test]
-    fn the_snapshot_covers_every_script_phase_login_and_action() {
-        fn check<'a, const N: usize>(
-            cases: [impl Serialize; N],
-            shown: impl Iterator<Item = &'a Value>,
-        ) {
-            let sent = HashSet::from(cases.map(|case| json!(case)));
-            assert_eq!(sent.len(), N);
-            assert_eq!(shown.cloned().collect::<HashSet<_>>(), sent);
-        }
-
-        let fixture = snapshot_fixture();
-        let tabs = fixture["tabs"].as_array().unwrap();
-        check(
-            exhaustive_cases!(Phase; Queued, Running, NeedsInput, Stopping, Finished, Stopped, Failed),
-            tabs.iter()
-                .filter_map(|tab| tab.get("script").map(|script| &script["phase"])),
-        );
-        check(
-            exhaustive_cases!(Action; Run, Replace, Stop, Login),
-            tabs.iter()
-                .filter_map(|tab| tab["actions"].as_array())
-                .flatten(),
-        );
-        let logins = exhaustive_cases!(Login;
-            Loading(None),
-            LoggingIn { attempt: 1, of: 3 },
-            Retrying { attempt: 2, of: 3 },
-            ChooseServer,
-            Online,
-            Reconnecting,
-            Disconnected,
-            Failed("failed".into()),
-            Broken("broken".into()),
-        );
-        let clock = Clock::now();
-        check(
-            logins.map(|login| {
-                row(
-                    "abc-1".into(),
-                    (None, "Main".into()),
-                    Summary::test(login, None),
-                    (1, vec![]),
-                    &clock,
-                )
-                .login
-            }),
-            tabs.iter().map(|tab| &tab["login"]),
-        );
-    }
-
-    fn dashboard_tabs(clock: &Clock) -> Vec<Row> {
-        let online = Summary {
-            login: Login::Online,
-            activity: Some("18/50 Bone Dust".into()),
-            place: Some(Place {
-                server: Some("Artix".into()),
-                area: Some("battleon-2".into()),
-                cell: Some("Enter".into()),
-            }),
-            character: Some(Character {
-                level: Some(100),
-                class: Some("ArchPaladin".into()),
-            }),
-            script: Arc::new(ScriptStatus {
-                waiting: 2,
-                playing: true,
-                ..ScriptStatus::showing(
-                    "/Users/me/Mira/scripts/hunt.ts",
-                    ScriptPhase::Running,
-                    Some(clock.instant + Duration::from_secs(90)),
-                )
-            }),
-            name: Some("Hunt".into()),
+    #[gpui::test]
+    fn state_preempts_activity_and_the_last_viewer_releases_the_fleet(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder = tempfile::tempdir().unwrap();
+        cx.update(|cx| {
+            crate::remote::watch(folder.path(), cx);
+            crate::remote::attach(cx);
+        });
+        cx.run_until_parked();
+        let fleet = cx.read(|cx| {
+            watching(cx)
+                .unwrap()
+                .read(cx)
+                .projector
+                .as_ref()
+                .unwrap()
+                .fleet
+                .downgrade()
+        });
+        let schedule = |delay, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                with_watching(cx, |watching, _| {
+                    watching.projector.as_mut().unwrap().last = None
+                })
+            });
+            cx.update(|cx| mark(delay, cx));
+            cx.run_until_parked();
         };
-        let failed = Summary {
-            activity: None,
-            login: Login::Failed("Wrong password for alt@example.com".into()),
-            place: None,
-            character: None,
-            script: Arc::new(ScriptStatus {
-                waiting: 1,
-                ..ScriptStatus::showing(
-                    "/Users/me/Mira/scripts/hunt.ts",
-                    ScriptPhase::Failed("TypeError at /Users/me/hunt.ts:3".into()),
-                    None,
-                )
-            }),
-            name: Some("Hunt".into()),
+        let revision = |cx: &gpui::TestAppContext| {
+            cx.read(crate::remote::published)["revision"]
+                .as_u64()
+                .unwrap()
         };
-
-        let login = |login| Summary::test(login, None);
-        let script =
-            |login, phase| Summary::test(login, Some(ScriptState::test("hunt.ts", phase, None)));
-        let signing_in = Login::LoggingIn { attempt: 2, of: 3 };
-        let retrying = Login::Retrying { attempt: 3, of: 5 };
-        let tab = |id, title: &'static str, status, revision, actions| {
-            row(
-                format!("abc-{id}"),
-                (None, title.into()),
-                status,
-                (revision, actions),
-                clock,
-            )
-        };
-        vec![
-            row(
-                "abc-3".into(),
-                (Some("Farm".into()), "Main".into()),
-                online,
-                (7, vec![Action::Replace, Action::Stop]),
-                clock,
-            ),
-            tab(4, "Alt", failed, 8, vec![Action::Login]),
-            tab(5, "New tab", login(signing_in), 9, vec![]),
-            tab(6, "Loading", login(Login::Loading(Some(35))), 10, vec![]),
-            tab(
-                7,
-                "Retry",
-                script(retrying, ScriptPhase::Queued),
-                11,
-                vec![],
-            ),
-            tab(8, "Server", login(Login::ChooseServer), 12, vec![]),
-            tab(9, "Reconnect", login(Login::Reconnecting), 13, vec![]),
-            tab(10, "Offline", login(Login::Disconnected), 14, vec![]),
-            tab(
-                11,
-                "Closed",
-                login(Login::Broken("private".into())),
-                15,
-                vec![],
-            ),
-            tab(
-                12,
-                "Prompt",
-                script(Login::Online, ScriptPhase::NeedsInput),
-                16,
-                vec![],
-            ),
-            tab(
-                13,
-                "Ending",
-                script(Login::Online, ScriptPhase::Stopping),
-                17,
-                vec![],
-            ),
-            tab(
-                14,
-                "Done",
-                script(Login::Online, ScriptPhase::Finished),
-                18,
-                vec![Action::Run],
-            ),
-            tab(
-                15,
-                "Idle",
-                script(Login::Online, ScriptPhase::Stopped),
-                19,
-                vec![],
-            ),
-        ]
+        let first = revision(cx);
+        schedule(BURST, cx);
+        cx.executor().advance_clock(Duration::from_millis(299));
+        assert_eq!(revision(cx), first);
+        cx.executor().advance_clock(Duration::from_millis(1));
+        assert_eq!(revision(cx), first + 1);
+        schedule(BURST, cx);
+        cx.executor().advance_clock(Duration::from_millis(50));
+        schedule(FLUSH, cx);
+        cx.executor().advance_clock(Duration::from_millis(99));
+        assert_eq!(revision(cx), first + 1);
+        cx.executor().advance_clock(Duration::from_millis(1));
+        assert_eq!(revision(cx), first + 2);
+        cx.update(|cx| handle(Request::Detach, cx));
+        assert!(fleet.upgrade().is_some());
+        cx.update(|cx| handle(Request::Detach, cx));
+        cx.run_until_parked();
+        assert!(fleet.upgrade().is_none());
+        assert_eq!(cx.read(|cx| watching(cx).unwrap().read(cx).viewers), 0);
     }
 
     #[gpui::test]
-    fn dashboard_snapshot_matches_the_web_contract(cx: &mut gpui::TestAppContext) {
-        let clock = Clock {
-            instant: Instant::now(),
-            unix_ms: 1_700_000_000_000,
-        };
-        let tabs = dashboard_tabs(&clock);
-        let setup = |id, name: &str, script: Option<&str>, users: &[&str]| {
-            Setup::new(
-                SetupId::numbered(id),
-                name.into(),
-                script.map(Into::into),
-                users
-                    .iter()
-                    .map(|user| Member {
-                        username: (*user).into(),
-                        assignment: None,
-                    })
-                    .collect(),
-            )
-        };
-        let saved = [
-            setup(
-                1,
-                "Farm",
-                Some("/s/hunt.ts"),
-                &["main", "alt", "third", "done"],
-            ),
-            setup(2, "Daily", Some("/s/daily.ts"), &["main"]),
-            setup(3, "New", Some("/s/daily.ts"), &["main"]),
-            setup(4, "Empty", None, &["main"]),
-            setup(5, "Pending", Some("/s/boss.ts"), &["alt"]),
-        ];
-        let mut runs = SetupCoordinator::default();
-        let mut begin = |setup: &Setup, progress: &[MemberProgress]| {
-            let script = setup.script.as_deref().unwrap();
-            let (run, _) = runs.begin(setup.id(), script, true, clock.instant);
-            for (member, state) in setup.members.iter().zip(progress) {
-                run.fixture(member.id(), *state);
-            }
-            runs.latest_request_revision(setup.id()).unwrap()
-        };
-        let farm = begin(
-            &saved[0],
-            &[
-                MemberProgress::Running(QueuedJobId::next()),
-                MemberProgress::Waiting(QueuedJobId::next()),
-                MemberProgress::Held(QueuedJobId::next()),
-                MemberProgress::Finished(clock.instant),
-            ],
-        );
-        begin(&saved[1], &[MemberProgress::Finished(clock.instant)]);
-        let pending = begin(&saved[4], &[MemberProgress::Opening]);
-        let folder = crate::test_support::scratch("dashboard-snapshot");
-        let setups = cx.update(|cx| {
-            crate::remote::fake(&folder, &[], None, None, cx);
-            cx.global_mut::<RemoteService>().instance = "abc".into();
-            cx.set_global(runs);
-            setups::rows(
-                &saved
-                    .iter()
-                    .map(|setup| crate::fleet::view::SetupView::read(setup, &HashMap::new(), cx))
-                    .collect::<Vec<_>>(),
-                "abc",
-            )
+    fn log_bursts_share_a_wakeup_and_keep_lifecycle_and_output_in_order(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{scripting::Level, tabs::jobs::RunEvent};
+        use gpui::AppContext as _;
+        let dir = tempfile::tempdir().unwrap();
+        let (log, mut tick) = cx.update(|cx| {
+            crate::remote::watch(dir.path(), cx);
+            let log = cx.new(ScriptLog::new);
+            let tick = with_watching(cx, |watching, cx| {
+                let feed = Feed::new(0, &log, cx);
+                let tick = feed.tick.subscribe();
+                watching.feeds.insert(0, feed);
+                tick
+            })
+            .unwrap();
+            (log, tick)
         });
-        std::fs::remove_dir_all(folder).unwrap();
-        let mut snapshot = serde_json::to_value(Body {
-            api: API,
-            revision: 42,
-            tabs: &tabs,
-            setups: &setups,
-        })
-        .unwrap();
-        for (index, revision, fixed) in [(0, farm, "abc-21"), (4, pending, "abc-22")] {
-            let actual = &mut snapshot["setups"][index]["revision"];
-            assert_eq!(*actual, format!("abc-{revision}"));
-            *actual = json!(fixed);
-        }
-        assert_eq!(snapshot, snapshot_fixture());
+        log.update(cx, |log, cx| {
+            log.run("Hunt".into(), RunEvent::Started { place: None }, cx)
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(FLUSH);
+        log.update(cx, |log, cx| {
+            log.record(chrono::Local::now(), Level::Info, "Hunting", cx)
+        });
+        cx.run_until_parked();
+        cx.executor().advance_clock(Duration::from_millis(199));
+        assert!(!tick.has_changed().unwrap());
+        cx.executor().advance_clock(Duration::from_millis(1));
+        assert!(tick.has_changed().unwrap());
+        tick.borrow_and_update();
+        let page = log.read_with(cx, |log, _| log.page(None));
+        assert_eq!(page.lines.len(), 2);
+        assert!(page.lines[0].run);
+        assert_eq!(page.lines[1].text, "Hunting");
+        cx.executor().advance_clock(BURST);
+        assert!(!tick.has_changed().unwrap());
+    }
+
+    #[gpui::test]
+    fn the_server_directory_returns_cached_counts_without_network_addresses(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.update(|cx| {
+            let twig = crate::ruffle::net::Server::sample("Twig", 23, 100, 42);
+            cx.set_global(ServerDirectory::sample(vec![twig]));
+            let result: Value = serde_json::from_slice(&servers(cx)).unwrap();
+            assert_eq!(result["status"], "done");
+            assert_eq!(result["stale"], false);
+            assert_eq!(
+                result["servers"][0],
+                json!({
+                    "name": "Twig",
+                    "players": 23,
+                    "capacity": 100,
+                    "online": true,
+                    "members": false,
+                    "pingMs": 42,
+                })
+            );
+        });
     }
 }

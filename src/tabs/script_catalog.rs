@@ -124,9 +124,14 @@ pub(crate) struct LibrarySnapshot {
     pub(crate) entries: Vec<LibraryEntry>,
     pub(crate) importable: Vec<(String, PathBuf)>,
     by_id: HashMap<String, usize>,
+    by_path: HashMap<PathBuf, usize>,
 }
 
 impl LibrarySnapshot {
+    pub(crate) fn id_for(&self, path: &Path) -> Option<&str> {
+        Some(&self.entries[*self.by_path.get(path)?].remote.as_ref()?.id)
+    }
+
     pub(crate) fn type_folders(&self) -> impl Iterator<Item = &Path> {
         iter::once(&self.roots.built_in)
             .chain(&self.roots.added)
@@ -160,6 +165,7 @@ impl LibrarySnapshot {
             .filter_map(|root| fs::canonicalize(root).ok())
             .collect();
         let library = scan_all(&roots.built_in, &roots.added, &roots.packages, &roots.skua);
+        let mut by_path = HashMap::with_capacity(library.entries.len());
         let mut by_id = HashMap::with_capacity(library.entries.len());
         let entries = library
             .entries
@@ -172,6 +178,7 @@ impl LibrarySnapshot {
                     && let Some(identity) = script_identity(&entry.path)
                 {
                     let id = format!("{:016x}", key.hash_one((&entry.path, identity)));
+                    by_path.insert(entry.path.clone(), index);
                     by_id.insert(id.clone(), index);
                     entry.remote = Some(RemoteScriptId { id, identity });
                 }
@@ -187,6 +194,7 @@ impl LibrarySnapshot {
             entries,
             importable: library.importable,
             by_id,
+            by_path,
         })
     }
 }
@@ -356,6 +364,7 @@ impl ScriptCatalog {
             sources: vec![],
             entries: vec![entry],
             importable: vec![],
+            by_path: HashMap::from([(path.to_owned(), 0)]),
             by_id: HashMap::from([(id.clone(), 0)]),
         };
         cx.global_mut::<Self>()

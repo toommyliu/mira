@@ -27,11 +27,11 @@ use tokio::sync::{oneshot, watch};
 
 #[cfg(test)]
 pub(crate) use commands::{Sent, send};
+#[cfg(test)]
+pub(crate) use commands::{start_fresh, stop_setup};
 use devices::Devices;
 pub(crate) use devices::now;
 pub(crate) use devices::{Device, DeviceId};
-#[cfg(test)]
-pub(crate) use setups::{start_fresh, stop_setup};
 #[cfg(test)]
 pub(crate) use tabs::sent;
 use tailscale::Problem;
@@ -40,7 +40,7 @@ use crate::{tabs::script_log, worker::AppIoRuntime};
 
 pub(crate) const PORT: u16 = 47613;
 pub(crate) const LOOPBACK: &str = "http://127.0.0.1:47613";
-const API: u32 = 3;
+const API: u32 = 4;
 const RETRY: Duration = Duration::from_secs(15);
 
 enum Request {
@@ -60,14 +60,16 @@ enum Request {
         reply: oneshot::Sender<Option<script_log::ScriptLogPage>>,
     },
     Command {
-        command: commands::Command,
-        reply: oneshot::Sender<Result<(), commands::Refusal>>,
+        command: Box<commands::Command>,
+        device: DeviceId,
+        reply: commands::Reply,
     },
     Scripts(oneshot::Sender<Bytes>),
-    Setup {
-        command: setups::Command,
-        reply: setups::Reply,
+    Inputs {
+        id: String,
+        reply: commands::Reply,
     },
+    Servers(oneshot::Sender<Bytes>),
 }
 
 #[derive(Clone, Debug, PartialEq)]

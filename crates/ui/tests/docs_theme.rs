@@ -97,6 +97,43 @@ fn theme_css() -> String {
             writeln!(css, "  --{name}: light-dark({light}, {dark});").unwrap();
         }
     }
+    let layout = light.layout;
+    let typography = light.typography;
+    for size in [2, 4, 6, 8, 10, 12, 16, 24] {
+        let space = layout.space(size as f32 / 4.0);
+        writeln!(css, "  --space-{size}: {}px;", f32::from(space)).unwrap();
+    }
+    for (name, value) in [
+        ("layout-unit", layout.unit),
+        ("layout-control-xs", layout.control_xs),
+        ("layout-control-sm", layout.control_sm),
+        ("layout-control", layout.control),
+        ("layout-control-lg", layout.control_lg),
+        ("layout-cell-header", layout.cell_header),
+        ("layout-check", layout.check),
+        ("layout-check-mark", layout.check_mark),
+        ("layout-chip", layout.chip),
+        ("layout-track", layout.track),
+        ("layout-thumb", layout.thumb),
+        ("layout-chrome", layout.chrome),
+        ("layout-toolbar", layout.toolbar),
+        ("layout-sidebar", layout.sidebar),
+        ("layout-inspector", layout.inspector),
+        ("layout-compact-overlay", layout.compact_overlay),
+        ("layout-overlay-max-width", layout.overlay_max_width),
+        ("layout-split-forms", layout.split_forms),
+        ("layout-split-packets", layout.split_packets),
+        ("layout-card-min", layout.card_min),
+        ("text-body", typography.body),
+        ("text-secondary", typography.secondary),
+        ("text-heading", typography.heading),
+        ("text-mono", typography.mono),
+        ("line-body", typography.body_line),
+        ("line-secondary", typography.secondary_line),
+        ("line-heading", typography.heading_line),
+    ] {
+        writeln!(css, "  --{name}: {}px;", f32::from(value)).unwrap();
+    }
     let radius = light.radius;
     for (name, value) in [
         ("xs", radius.xs),

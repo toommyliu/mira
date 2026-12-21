@@ -57,14 +57,14 @@ pub(crate) enum Login {
     Broken(SharedString),
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub(crate) struct Place {
     pub(crate) server: Option<SharedString>,
     pub(crate) area: Option<SharedString>,
     pub(crate) cell: Option<SharedString>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub(crate) struct Character {
     pub(crate) level: Option<u32>,
     pub(crate) class: Option<SharedString>,
@@ -213,7 +213,8 @@ impl Presence {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) enum MemberStatus {
     NotOpen,
     Starting,

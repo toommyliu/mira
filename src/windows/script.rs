@@ -758,7 +758,10 @@ export default function* () { yield* Player.getMap(); }"#,
             );
             assert!(!status.playing && !status.running && !status.can_skip);
             assert_eq!(status.waiting, 1);
-            assert!(crate::remote::sent(tab, cx).get("actions").is_none());
+            assert_eq!(
+                crate::remote::sent(tab, cx)["actions"],
+                serde_json::json!(["close"])
+            );
         });
     }
 
@@ -784,7 +787,10 @@ export default function* () { yield* Player.getMap(); }"#,
             tab.watchdog_fired(late, cx);
             assert!(tab.watched_run().is_none());
             assert!(tab.seat.viewer().get("main").is_none());
-            assert!(crate::remote::sent(tab, cx).get("actions").is_none());
+            assert_eq!(
+                crate::remote::sent(tab, cx)["actions"],
+                serde_json::json!(["close"])
+            );
         });
         settle(&tab, cx, |_, _| {
             player
@@ -1255,7 +1261,7 @@ export default function* () {
             assert_eq!(shown.sidebar, "Running · hunt.ts · 18/50 Bone Dust");
             tab.script.jobs.ask(true);
             let waiting = crate::remote::sent(tab, cx);
-            assert!(waiting["script"].get("activity").is_none());
+            assert!(waiting["script"]["activity"].is_null());
             assert_eq!(waiting["script"]["phase"], "needsInput");
             tab.script.jobs.ask(false);
             assert_eq!(tab.script_activity().as_deref(), Some("18/50 Bone Dust"));
@@ -1871,6 +1877,12 @@ export default function* () {
         };
         let (game, folder) = live_client(cx).await;
         let tab = held_tab(game, "main", online_as("main"), cx);
+        cx.update(|cx| {
+            AccountsStore::save_account(None, crate::accounts::Draft::of(&account("main")), cx)
+                .unwrap();
+            crate::remote::attach(cx);
+        });
+        cx.run_until_parked();
         let view = cx.update(FleetView::lease);
         let (send, messages) = async_channel::unbounded();
         tab.update(cx, |tab, cx| {
@@ -1895,6 +1907,21 @@ export default function* () {
             view.read_with(cx, |view, _| view.snapshot().tabs[0].clone())
         };
         let first = read(cx);
+        cx.executor().advance_clock(Duration::from_millis(100));
+        let snapshot = cx.read(crate::remote::published);
+        assert_eq!(snapshot["tabs"], json!([]));
+        let linked = &snapshot["accounts"][0];
+        assert_eq!(linked["id"], "main");
+        assert_eq!(linked["tabId"], first.id.number());
+        assert!(linked.get("password").is_none());
+        assert_eq!(linked["blocker"]["label"], "Script prompt");
+        assert_eq!(
+            linked["blocker"]["dialogId"],
+            first.active_dialog.as_ref().unwrap().reply_id.0
+        );
+        assert_eq!(linked["blocker"]["request"]["op"], "prompt");
+        assert_eq!(linked["blocker"]["request"]["message"], "1");
+        assert!(offers(linked, "reply_dialog"));
         let number = first.id.number();
         tab.update(cx, |tab, cx| tab.changed(cx));
         let refreshed = read(cx);
@@ -2018,6 +2045,13 @@ export default function* () {
         let running = read(cx);
         assert!(!running.queue_paused);
         let [a, b, c] = &*running.queue else { panic!() };
+        let web = tab.read_with(cx, crate::remote::sent);
+        let waiting = web["queue"]["waiting"].as_array().unwrap();
+        assert_eq!(waiting.len(), 2);
+        assert_eq!(waiting[0]["index"], 1);
+        assert_eq!(waiting[0]["id"], json!(b.id));
+        assert_eq!(waiting[1]["id"], json!(c.id));
+        assert!(!web.to_string().contains(folder.to_str().unwrap()));
         cx.update(|cx| commands::pause_queue(number, cx).unwrap());
         add("d.ts", account(), cx).await;
         cx.update(|cx| {
@@ -2376,7 +2410,10 @@ export default function* () {
         });
         assert_eq!(answered(sent, cx), Err("NotNow".into()));
         tab.read_with(cx, |tab, cx| {
-            assert!(crate::remote::sent(tab, cx).get("actions").is_none());
+            assert_eq!(
+                crate::remote::sent(tab, cx)["actions"],
+                serde_json::json!(["close"])
+            );
             assert!(matches!(
                 tab.summary(cx).login,
                 crate::tabs::presence::Login::Broken(_)
@@ -2389,7 +2426,10 @@ export default function* () {
             tab.queue_script(folder.join("farm.ts"), Values::new(), false, cx);
             assert!(tab.signed_out() && tab.can_stop());
             tab.session.exit.fail("Player stopped");
-            assert!(crate::remote::sent(tab, cx).get("actions").is_none());
+            assert_eq!(
+                crate::remote::sent(tab, cx)["actions"],
+                serde_json::json!(["close"])
+            );
         });
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -3088,8 +3128,8 @@ export default function* () {
             client.stop_script(&AccountId::of("main"), cx)
         })
         .unwrap();
-        let mut sent = cx.update(|cx| crate::remote::send(alt, "stop", None, cx));
-        assert_eq!(sent.reply(), Some(Ok(())));
+        let sent = cx.update(|cx| crate::remote::send(alt, "stop", None, cx));
+        assert_eq!(answered(sent, cx), Ok(()));
         assert_eq!(state(main, cx), (false, false), "the Manager's Stop");
         assert_eq!(state(alt, cx), (false, false), "the dashboard's Stop");
 
@@ -3102,8 +3142,8 @@ export default function* () {
         unlinked.update(cx, |tab, cx| {
             tab.queue_script(hunt, Values::default(), false, cx);
         });
-        let mut sent = cx.update(|cx| crate::remote::send(&unlinked, "stop", None, cx));
-        assert_eq!(sent.reply(), Some(Ok(())));
+        let sent = cx.update(|cx| crate::remote::send(&unlinked, "stop", None, cx));
+        assert_eq!(answered(sent, cx), Ok(()));
         assert!(!unlinked.read_with(cx, |tab, _| tab.script.status().playing));
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -3172,8 +3212,8 @@ export default function* () {
             .update(cx, |scripts, _, cx| scripts.stop(cx))
             .unwrap();
         cx.update(|cx| Client::stop_accounts(&[AccountId::of("manager")], cx));
-        let mut sent = cx.update(|cx| crate::remote::send(&dashboard, "stop", None, cx));
-        assert_eq!(sent.reply(), Some(Ok(())));
+        let sent = cx.update(|cx| crate::remote::send(&dashboard, "stop", None, cx));
+        assert_eq!(answered(sent, cx), Ok(()));
         cx.run_until_parked();
         for _ in 0..=stops.len() {
             game.update(cx, |client, window, cx| client.take_turn(window, cx))
@@ -3479,7 +3519,7 @@ export default function* () {
                 ))
             );
             assert_eq!(readers.bar, "Stop forever.ts");
-            assert_eq!(readers.dashboard["script"]["phase"], "queued");
+            assert_eq!(readers.dashboard["script"]["phase"], "held");
             assert!(offers_stop(&readers.dashboard));
             tab.stop_script(cx);
         });
@@ -3504,7 +3544,8 @@ export default function* () {
                 ))
             );
             assert_eq!(readers.bar, "Stop kills.ts");
-            assert_eq!(readers.dashboard["script"]["phase"], "needsInput");
+            assert_eq!(readers.dashboard["script"]["phase"], "asking");
+            assert_eq!(readers.dashboard["blocker"]["label"], "Missing input");
         });
     }
 
@@ -3524,7 +3565,7 @@ export default function* () {
             assert_eq!(readers.bar, "Start quick.ts");
             assert_eq!(readers.header, None);
             assert_eq!(readers.dashboard["script"]["name"], "quick.ts");
-            assert_eq!(readers.dashboard["script"]["phase"], "stopped");
+            assert_eq!(readers.dashboard["script"]["phase"], "loaded");
             assert_eq!(readers.roster, None);
         });
     }

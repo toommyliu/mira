@@ -209,6 +209,7 @@ impl Global for Fleet {}
 pub(crate) struct FleetView {
     snapshot: Arc<FleetSnapshot>,
     pending: bool,
+    activity_only: bool,
     scan: Box<dyn FnMut(&mut App) -> TabState>,
     _subscriptions: [Subscription; 6],
 }
@@ -218,7 +219,7 @@ pub(crate) type FleetViewLease = Entity<FleetView>;
 impl FleetView {
     pub(crate) fn lease(cx: &mut App) -> FleetViewLease {
         Self::acquire(cx, |cx| {
-            let mut tabs = TabRegistry::observe(Self::mark, cx);
+            let mut tabs = TabRegistry::observe(Self::mark, |cx| Self::changed(true, cx), cx);
             move |cx: &mut App| TabObserver::scan(tabs.as_mut(), cx)
         })
     }
@@ -249,6 +250,7 @@ impl FleetView {
         let view = cx.new(|_| Self {
             snapshot,
             pending: false,
+            activity_only: false,
             scan: Box::new(scan),
             _subscriptions: subscriptions,
         });
@@ -257,14 +259,29 @@ impl FleetView {
     }
 
     fn mark(cx: &mut App) {
+        Self::changed(false, cx);
+    }
+
+    pub(crate) fn activity_only(&self) -> bool {
+        self.activity_only
+    }
+
+    fn changed(activity: bool, cx: &mut App) {
         let Some(weak) = cx.global::<Fleet>().active.clone() else {
             return;
         };
         let Some(view) = weak.upgrade() else { return };
-        if view.read(cx).pending {
+        if view.update(cx, |view, _| {
+            if view.pending {
+                view.activity_only &= activity;
+                return true;
+            }
+            view.activity_only = activity;
+            view.pending = true;
+            false
+        }) {
             return;
         }
-        view.update(cx, |view, _| view.pending = true);
         cx.defer(move |cx| {
             let _ = weak.update(cx, |view, cx| {
                 view.pending = false;

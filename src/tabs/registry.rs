@@ -480,7 +480,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
             for client in clients {
                 client.collect_presences(
                     presences,
-                    |session, linked| linked.then(|| session.view.read(cx).summary(cx)),
+                    |session, linked| linked.map(|_| session.view.read(cx).summary(cx)),
                     cx,
                 );
             }
@@ -490,7 +490,10 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
     fn collect_presences(
         &self,
         presences: &mut HashMap<AccountId, Presence>,
-        mut read: impl FnMut(&GameTab<Self::Player>, bool) -> Option<super::presence::Summary>,
+        mut read: impl FnMut(
+            &GameTab<Self::Player>,
+            Option<AccountId>,
+        ) -> Option<super::presence::Summary>,
         cx: &App,
     ) {
         let mut waiting = self.group().launches.queue.waiting_scripts();
@@ -503,7 +506,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
             let queued = account
                 .as_ref()
                 .is_some_and(|id| waiting.remove(id).is_some());
-            if let Some(summary) = read(session, target.is_some())
+            if let Some(summary) = read(session, account.filter(|_| target.is_some()))
                 && let Some(presence) = target
             {
                 *presence = if queued {

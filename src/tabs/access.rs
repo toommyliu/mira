@@ -27,6 +27,7 @@ use crate::{
     scripting::{DialogId, Launch, SkuaDiscovery},
 };
 
+type ObserveTabs = fn(fn(&mut App), fn(&mut App), &mut App) -> TabObserver;
 type PresenceSource = Box<dyn Fn(&mut HashMap<AccountId, Presence>, &App)>;
 
 pub(super) struct TabAccess {
@@ -39,7 +40,7 @@ pub(super) struct TabAccess {
     collect: fn(&mut TabObserver, &mut TabState, &mut App),
     find: fn(u64, &App) -> Option<TabHandle>,
     account_tab: fn(&AccountId, &App) -> Option<u64>,
-    observe: fn(fn(&mut App), &mut App) -> TabObserver,
+    observe: ObserveTabs,
 }
 
 impl TabAccess {
@@ -230,8 +231,12 @@ impl TabRegistry {
         presences
     }
 
-    pub(crate) fn observe(mark: fn(&mut App), cx: &mut App) -> Option<TabObserver> {
-        Some((Self::access(cx)?.observe)(mark, cx))
+    pub(crate) fn observe(
+        mark: fn(&mut App),
+        activity: fn(&mut App),
+        cx: &mut App,
+    ) -> Option<TabObserver> {
+        Some((Self::access(cx)?.observe)(mark, activity, cx))
     }
 }
 
@@ -265,6 +270,7 @@ pub(crate) struct TabState {
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct TabSummary {
+    pub(crate) account: Option<AccountId>,
     pub(crate) active_dialog: Option<Arc<ActiveDialog>>,
     pub(crate) queue: Arc<[QueuedJobSummary]>,
     pub(crate) queue_paused: bool,
@@ -279,6 +285,7 @@ impl TabSummary {
     pub(crate) fn read(tab: &impl TabPlayer, setup: Option<SharedString>, cx: &App) -> Self {
         let status = tab.script().status();
         Self {
+            account: None,
             active_dialog: tab.dialog_queue().read(cx).active(),
             queue: tab.script().queue_summary(cx),
             queue_paused: !status.playing && (status.waiting > 0 || status.can_stop_queue),
@@ -308,7 +315,6 @@ pub(crate) enum TabCommand {
     ClearQueue,
     RestartScript,
     Run(Launch),
-    Replace(PathBuf),
     ReplaceWith(Launch),
     Close,
     SelectServer(String),
@@ -444,9 +450,6 @@ impl TabHandle {
                         None => view.update(cx, |view, cx| view.stop_script(cx)),
                     },
                     TabCommand::Login => return W::log_in(&view, cx),
-                    TabCommand::Replace(entry) => {
-                        view.update(cx, |view, cx| view.load_script(entry, true, cx))
-                    }
                     TabCommand::ReplaceWith(launch) => view.update(cx, |view, cx| {
                         view.script_event(JobEvent::Replace(launch), cx);
                         view.changed(cx);
@@ -481,7 +484,6 @@ impl TabHandle {
                 | TabCommand::RestartScript
                 | TabCommand::Stop
                 | TabCommand::Run(_)
-                | TabCommand::Replace(_)
                 | TabCommand::ReplaceWith(_)
         );
         if !(self.dispatch)(command, cx) {
@@ -503,15 +505,17 @@ impl TabHandle {
 
 pub(crate) struct TabObserver {
     mark: fn(&mut App),
+    activity: fn(&mut App),
     clients: HashMap<EntityId, [Subscription; 2]>,
     views: HashMap<EntityId, [Subscription; 3]>,
     _new_clients: Subscription,
 }
 
 impl TabObserver {
-    fn new<W: TabWindow>(mark: fn(&mut App), cx: &mut App) -> Self {
+    fn new<W: TabWindow>(mark: fn(&mut App), activity: fn(&mut App), cx: &mut App) -> Self {
         Self {
             mark,
+            activity,
             clients: HashMap::new(),
             views: HashMap::new(),
             _new_clients: cx.observe_new::<W>(move |_, _, cx| mark(cx)),
@@ -532,6 +536,7 @@ impl TabObserver {
 
     fn follow<W: TabWindow>(&mut self, state: &mut TabState, cx: &mut App) {
         let mark = self.mark;
+        let activity = self.activity;
         let mut clients = std::mem::take(&mut self.clients);
         let mut views = std::mem::take(&mut self.views);
         let mut subscriptions = Vec::new();
@@ -545,8 +550,9 @@ impl TabObserver {
                     let view = &session.view;
                     let player = view.read(cx);
                     state.loaded.extend(player.script().entry().cloned());
-                    let tab = TabSummary::read(player, setup.clone(), cx);
-                    let summary = linked.then(|| tab.status.clone());
+                    let mut tab = TabSummary::read(player, setup.clone(), cx);
+                    tab.account = linked;
+                    let summary = tab.account.as_ref().map(|_| tab.status.clone());
                     state.tabs.push(tab);
                     subscriptions.push(view.clone());
                     summary
@@ -577,7 +583,13 @@ impl TabObserver {
                             &view.read(cx).dialog_queue().clone(),
                             move |_, _: &DialogQueueChanged, cx| mark(cx),
                         ),
-                        cx.subscribe(&view, move |_, _: &TabSummaryChanged, cx| mark(cx)),
+                        cx.subscribe(
+                            &view,
+                            move |_, change: &TabSummaryChanged, cx| match change {
+                                TabSummaryChanged::Activity => activity(cx),
+                                TabSummaryChanged::State => mark(cx),
+                            },
+                        ),
                         cx.subscribe(&view, move |_, _: &PresenceChanged, cx| mark(cx)),
                     ]
                 }),
@@ -605,7 +617,7 @@ impl TabRegistry {
             count: |_| 0,
             presences: Box::new(|_, _| {}),
             collect: |_, _, _| unreachable!(),
-            observe: |_, _| unreachable!(),
+            observe: |_, _, _| unreachable!(),
         });
     }
 }

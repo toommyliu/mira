@@ -620,6 +620,39 @@ impl ScriptInputStore {
     }
 }
 
+/// Resolve library paths on the scan worker without filling the live input cache.
+pub(crate) fn preset_lookup(cx: &App) -> impl Fn(&Path) -> Vec<(Uuid, String)> + Send + use<> {
+    let mut presets = HashMap::new();
+    let mut packages = Packages::default();
+    if let Some(store) = cx
+        .try_global::<ScriptInputStore>()
+        .filter(|s| s.open_error().is_none())
+    {
+        packages = store.packages.clone();
+        for (name, file) in &store.files {
+            if !file.inputs.presets.is_empty() && !store.damaged.contains_key(name) {
+                presets.insert(
+                    file.script.clone(),
+                    file.inputs
+                        .presets
+                        .iter()
+                        .map(|p| (p.id, p.name.clone()))
+                        .collect::<Vec<_>>(),
+                );
+            }
+        }
+    }
+    move |path| {
+        if presets.is_empty() {
+            return vec![];
+        }
+        presets
+            .get(&packages.identify(path))
+            .cloned()
+            .unwrap_or_default()
+    }
+}
+
 pub(crate) fn changed_paths(cx: &App) -> Task<Vec<PathBuf>> {
     let Some(store) = cx
         .try_global::<ScriptInputStore>()

@@ -1,19 +1,11 @@
-#[cfg(test)]
-use std::path::Path;
-
-use gpui::{App, AsyncApp, SharedString};
-use serde::{Deserialize, Serialize};
-use tokio::sync::oneshot;
-
-use super::{RemoteService, devices::DeviceId, now};
+use super::{RemoteService, commands::Refusal};
 use crate::{
     accounts::setups::SetupId,
-    fleet::{
-        commands::{self, Attention, SavedSetup, SetupLaunchRequest, StartMode, Unstarted},
-        view::{SetupScript, SetupView},
-    },
+    fleet::commands::{self, Attention, SavedSetup, SetupLaunchRequest, StartMode, Unstarted},
     tabs::setup::{DispatchOutcome, SetupCoordinator},
 };
+use gpui::{App, AsyncApp};
+use serde::Deserialize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -29,45 +21,12 @@ pub(super) enum Conflicts {
     Skip,
 }
 
-pub(super) enum Order {
-    Start {
-        mode: Mode,
-        conflicts: Option<Conflicts>,
-    },
-    Stop {
-        revision: String,
-    },
-}
-
-pub(super) struct Command {
-    pub(super) device: DeviceId,
-    pub(super) id: SetupId,
-    pub(super) name: String,
-    pub(super) order: Order,
-}
-
-#[derive(Debug, PartialEq)]
-pub(super) enum Refusal {
-    Revoked,
-    Gone,
-    Stale,
-    NoScript,
-    PlayersFailed,
-    Conflicts(Vec<String>),
-    Broken,
-    DotnetUnavailable,
-    Inputs,
-    InputsUnreadable,
-    Window,
-    Unreadable,
-}
-
 impl From<Unstarted> for Refusal {
     fn from(unstarted: Unstarted) -> Self {
         match unstarted {
             Unstarted::Withdrawn => Refusal::Revoked,
             Unstarted::Unreadable | Unstarted::SaveScript(_) => Refusal::Unreadable,
-            Unstarted::Gone => Refusal::Gone,
+            Unstarted::Gone => Refusal::SetupGone,
             Unstarted::NoScript => Refusal::NoScript,
             Unstarted::PlayersFailed => Refusal::PlayersFailed,
             Unstarted::DotnetUnavailable(_) => Refusal::DotnetUnavailable,
@@ -79,30 +38,14 @@ impl From<Unstarted> for Refusal {
     }
 }
 
-pub(super) type Reply = oneshot::Sender<Result<(), Refusal>>;
-
-pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
-    if !cx.has_global::<RemoteService>() || reply.is_closed() {
-        return;
-    }
-    cx.spawn(async move |cx| {
-        let done = commit(command, cx).await;
-        let _ = reply.send(done);
-    })
-    .detach();
-}
-
-async fn commit(command: Command, cx: &mut AsyncApp) -> Result<(), Refusal> {
-    let setup = SavedSetup::Displayed {
-        id: command.id,
-        name: &command.name,
-    };
-    let (mode, conflicts) = match command.order {
-        Order::Stop { revision } => {
-            return cx.update(|cx| stop(&command.device, setup, &revision, cx));
-        }
-        Order::Start { mode, conflicts } => (mode, conflicts),
-    };
+pub(super) async fn start(
+    id: SetupId,
+    name: &str,
+    mode: Mode,
+    conflicts: Option<Conflicts>,
+    cx: &mut AsyncApp,
+) -> Result<(), Refusal> {
+    let setup = SavedSetup::Displayed { id, name };
     let start = match mode {
         Mode::Continue => StartMode::Continue,
         Mode::Fresh => StartMode::Fresh,
@@ -119,7 +62,7 @@ async fn commit(command: Command, cx: &mut AsyncApp) -> Result<(), Refusal> {
             attention: Attention::Front,
             script: None,
         },
-        |cx| holds(&command.device, cx),
+        |_| true,
         cx,
     )
     .await?;
@@ -129,7 +72,7 @@ async fn commit(command: Command, cx: &mut AsyncApp) -> Result<(), Refusal> {
     }
 }
 
-fn revision(setup: SetupId, cx: &App) -> Option<String> {
+pub(super) fn revision(setup: SetupId, cx: &App) -> Option<String> {
     let version = cx
         .try_global::<SetupCoordinator>()?
         .latest_request_revision(setup)?;
@@ -137,10 +80,8 @@ fn revision(setup: SetupId, cx: &App) -> Option<String> {
     Some(format!("{instance}-{version}"))
 }
 
-fn stop(device: &DeviceId, setup: SavedSetup<'_>, seen: &str, cx: &mut App) -> Result<(), Refusal> {
-    if !holds(device, cx) {
-        return Err(Refusal::Revoked);
-    }
+pub(super) fn stop(id: SetupId, name: &str, seen: &str, cx: &mut App) -> Result<(), Refusal> {
+    let setup = SavedSetup::Displayed { id, name };
     let setup = setup.resolve(cx)?;
     if revision(setup.id(), cx).as_deref() != Some(seen) {
         return Err(Refusal::Stale);
@@ -149,105 +90,12 @@ fn stop(device: &DeviceId, setup: SavedSetup<'_>, seen: &str, cx: &mut App) -> R
     Ok(())
 }
 
-fn holds(device: &DeviceId, cx: &App) -> bool {
-    super::devices(cx).is_some_and(|devices| devices.holds(device, now()))
-}
-
-#[cfg(test)]
-pub(crate) struct Sent(oneshot::Receiver<Result<(), Refusal>>);
-
-#[cfg(test)]
-impl Sent {
-    pub(crate) fn reply(&mut self) -> Option<Result<(), String>> {
-        let reply = self.0.try_recv().ok()?;
-        Some(reply.map_err(|refusal| format!("{refusal:?}")))
-    }
-}
-
-#[cfg(test)]
-pub(crate) fn start_fresh(id: SetupId, name: &str, cx: &mut App) -> Sent {
-    send(
-        id,
-        name,
-        Order::Start {
-            mode: Mode::Fresh,
-            conflicts: None,
-        },
-        cx,
-    )
-}
-
-#[cfg(test)]
-pub(crate) fn stop_setup(id: SetupId, name: &str, cx: &mut App) -> Sent {
-    let revision = revision(id, cx).unwrap_or_default();
-    send(id, name, Order::Stop { revision }, cx)
-}
-
-#[cfg(test)]
-fn send(id: SetupId, name: &str, order: Order, cx: &mut App) -> Sent {
-    let devices = super::devices(cx).expect("the remote is set up");
-    let command = Command {
-        device: devices.list(now())[0].id.clone(),
-        id,
-        name: name.into(),
-        order,
-    };
-    let (reply, replied) = oneshot::channel();
-    handle(command, reply, cx);
-    Sent(replied)
-}
-
-#[derive(Clone, Debug, PartialEq, Serialize)]
-pub(super) struct Row {
-    id: SetupId,
-    name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    script: Option<SharedString>,
-    members: usize,
-    running: usize,
-    #[serde(skip_serializing_if = "is_zero")]
-    waiting: usize,
-    done: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    revision: Option<String>,
-}
-
-fn is_zero(count: &usize) -> bool {
-    *count == 0
-}
-
-pub(super) fn rows(setups: &[SetupView], instance: &str) -> Vec<Row> {
-    setups
-        .iter()
-        .map(|view| Row {
-            id: view.setup.id(),
-            name: view.setup.name.clone(),
-            script: view.script.as_ref().map(|script| match script {
-                SetupScript::Single { name, .. } => name.clone(),
-                SetupScript::Multiple => "Multiple scripts".into(),
-            }),
-            members: view.members.len(),
-            running: view.running,
-            waiting: view.waiting,
-            done: view.done.len(),
-            revision: view
-                .revision
-                .filter(|_| view.running + view.waiting > 0)
-                .map(|revision| format!("{instance}-{revision}")),
-        })
-        .collect()
-}
-
 #[cfg(test)]
 mod tests {
-    use serde_json::json;
-
     use super::*;
-    use crate::accounts::{
-        AccountsStore,
-        setups::{Member, Setup},
-    };
-
+    use crate::{accounts::AccountsStore, remote::commands::start_replacing};
+    use serde_json::json;
+    use std::path::Path;
     #[gpui::test]
     fn a_setup_whose_script_would_fail_to_start_is_refused_before_anything_runs(
         cx: &mut gpui::TestAppContext,
@@ -285,7 +133,7 @@ export default function* () {}"#,
             .unwrap(),
         )
         .unwrap();
-        let device = cx.update(|cx| {
+        cx.update(|cx| {
             crate::script_inputs::init(folder.join("script-inputs.json"), cx);
             crate::remote::fake(
                 &folder,
@@ -294,22 +142,9 @@ export default function* () {}"#,
                 None,
                 cx,
             );
-            crate::remote::devices(cx).unwrap().list(now())[0]
-                .id
-                .clone()
         });
         let replace = |id, name: &str, cx: &mut gpui::TestAppContext| {
-            let (reply, mut replied) = oneshot::channel();
-            let command = Command {
-                device: device.clone(),
-                id: SetupId::numbered(id),
-                name: name.into(),
-                order: Order::Start {
-                    mode: Mode::Fresh,
-                    conflicts: Some(Conflicts::Replace),
-                },
-            };
-            cx.update(|cx| handle(command, reply, cx));
+            let mut replied = cx.update(|cx| start_replacing(SetupId::numbered(id), name, cx));
             cx.run_until_parked();
             replied.try_recv().unwrap()
         };
@@ -369,8 +204,7 @@ export default function* () {}"#,
             let hunt = folder.join("hunt.ts");
             std::fs::write(&hunt, "export default function* () {}").unwrap();
             save_setups(&folder, &[(Some(1), "Hunt", &hunt)]);
-            let (reply, mut replied) = oneshot::channel();
-            cx.update(|cx| {
+            let mut replied = cx.update(|cx| {
                 crate::script_inputs::init(folder.join("script-inputs.json"), cx);
                 crate::remote::fake(
                     &folder,
@@ -379,18 +213,7 @@ export default function* () {}"#,
                     None,
                     cx,
                 );
-                let command = Command {
-                    device: crate::remote::devices(cx).unwrap().list(now())[0]
-                        .id
-                        .clone(),
-                    id: SetupId::numbered(1),
-                    name: "Hunt".into(),
-                    order: Order::Start {
-                        mode: Mode::Fresh,
-                        conflicts: Some(Conflicts::Replace),
-                    },
-                };
-                handle(command, reply, cx);
+                start_replacing(SetupId::numbered(1), "Hunt", cx)
             });
             for _ in 0..moment {
                 assert!(cx.executor().tick());
@@ -421,7 +244,7 @@ export default function* () {}"#,
         edited_at_each_moment_before_a_dashboard_start(
             "deleted",
             |folder| save_setups(folder, &[]),
-            Refusal::Gone,
+            Refusal::SetupGone,
         );
     }
 
@@ -430,7 +253,7 @@ export default function* () {}"#,
         edited_at_each_moment_before_a_dashboard_start(
             "renamed",
             |folder| save_setups(folder, &[(Some(1), "Boss", &folder.join("hunt.ts"))]),
-            Refusal::Gone,
+            Refusal::SetupGone,
         );
     }
 
@@ -439,7 +262,7 @@ export default function* () {}"#,
         edited_at_each_moment_before_a_dashboard_start(
             "unsaved",
             |folder| save_setups(folder, &[(None, "Hunt", &folder.join("hunt.ts"))]),
-            Refusal::Gone,
+            Refusal::SetupGone,
         );
     }
 
@@ -458,44 +281,6 @@ export default function* () {}"#,
                 save_setups(folder, &[(Some(1), "Hunt", &legion)]);
             },
             Refusal::Inputs,
-        );
-    }
-
-    #[gpui::test]
-    fn a_setup_row_names_its_script_and_leaves_out_what_it_lacks(cx: &mut gpui::TestAppContext) {
-        let members = |usernames: &[&str]| {
-            usernames
-                .iter()
-                .map(|username| Member {
-                    assignment: None,
-                    username: (*username).into(),
-                })
-                .collect()
-        };
-        let daily = Setup::new(
-            SetupId::numbered(1),
-            "Daily".into(),
-            Some("/s/daily.ts".into()),
-            members(&["main", "alt1", "alt2"]),
-        );
-        let empty = Setup::new(
-            SetupId::numbered(2),
-            "Empty".into(),
-            None,
-            members(&["main"]),
-        );
-        let rows = cx.update(|cx| {
-            rows(
-                &[daily, empty].map(|setup| SetupView::read(&setup, &Default::default(), cx)),
-                "abc",
-            )
-        });
-        assert_eq!(
-            serde_json::to_value(rows).unwrap(),
-            json!([
-                { "id": 1, "name": "Daily", "script": "daily.ts", "members": 3, "running": 0, "done": 0 },
-                { "id": 2, "name": "Empty", "members": 1, "running": 0, "done": 0 },
-            ])
         );
     }
 }
