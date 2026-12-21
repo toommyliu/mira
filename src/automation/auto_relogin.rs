@@ -2021,4 +2021,29 @@ pub(super) mod tests {
             })
             .await;
     }
+
+    #[tokio::test(start_paused = true)]
+    async fn deferred_script_connect_timeout_rejects_late_wrong_server_connection() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings::default());
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().deferred_connect = true;
+                running.world.game.borrow_mut().redirect = Some("Twilly".into());
+                let (_stop, stopped) = watch::channel(false);
+                assert_eq!(
+                    running.logins.switch("Yorumi", &stopped).await,
+                    Err(auth::SwitchError::Connect(ConnectError::PlayerUnready))
+                );
+                running.world.connect();
+                after(2).await;
+                assert!(!running.world.game.borrow().connected);
+                assert!(!matches!(
+                    running.statuses.borrow().last(),
+                    Some(sign_in::SignInStatus::Online { .. })
+                ));
+            })
+            .await;
+    }
 }

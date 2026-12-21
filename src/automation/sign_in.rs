@@ -192,6 +192,7 @@ impl ConnectionController {
                     let desired_server = attempt.desired_server().map(str::to_owned);
                     let attempting = Cell::new(false);
                     let mut lost = false;
+                    let mut saw_connection = false;
                     let result = {
                         let work = self.attempt(
                             &loader,
@@ -264,6 +265,12 @@ impl ConnectionController {
                                     continue 'outer;
                                 }
                                 event = self.connections.next() => {
+                                    if matches!(
+                                        &event,
+                                        Ok(Event::Connection { status }) if status == "OnConnection"
+                                    ) {
+                                        saw_connection = true;
+                                    }
                                     if attempting.get() {
                                         aborted_target = None;
                                     }
@@ -310,7 +317,7 @@ impl ConnectionController {
                     if attempting.get() {
                         aborted_target = None;
                     }
-                    self.drain_connections(
+                    saw_connection |= self.drain_connections(
                         &loader,
                         &mut link,
                         &mut dialog,
@@ -326,6 +333,13 @@ impl ConnectionController {
                         Err(error) => {
                             link = Link::Down;
                             dialog = None;
+                            if attempting.get() && !saw_connection && desired_server.is_some() {
+                                aborted_target = self.cleanup_aborted_target(
+                                    &loader,
+                                    &link,
+                                    desired_server.clone(),
+                                );
+                            }
                             if automatic {
                                 self.phase(ReloginPhase::Failed(error.to_string()));
                             } else {
@@ -358,25 +372,35 @@ impl ConnectionController {
                         Ok(AttemptOutcome::Script(outcome)) => {
                             if matches!(link, Link::Down) {
                                 dialog = None;
-                                if bridge::auth::is_logged_in(&loader).unwrap_or(false)
-                                    && !self.reject_aborted_connection(&loader, &mut aborted_target)
-                                {
-                                    if attempting.get()
-                                        && !auth::matches_server(
-                                            desired_server.as_deref(),
-                                            auth::current_server(&loader).ok().flatten().as_deref(),
-                                        )
+                                if bridge::auth::is_logged_in(&loader).unwrap_or(false) {
+                                    if !self.reject_aborted_connection(&loader, &mut aborted_target)
                                     {
-                                        if let Err(error) = self.logins.log_out_now(&loader) {
-                                            tracing::warn!(
-                                                %error,
-                                                "couldn't log out of a redirected server"
-                                            );
+                                        if attempting.get()
+                                            && !auth::matches_server(
+                                                desired_server.as_deref(),
+                                                auth::current_server(&loader)
+                                                    .ok()
+                                                    .flatten()
+                                                    .as_deref(),
+                                            )
+                                        {
+                                            if let Err(error) = self.logins.log_out_now(&loader) {
+                                                tracing::warn!(
+                                                    %error,
+                                                    "couldn't log out of a redirected server"
+                                                );
+                                            }
+                                            self.discard_connections();
+                                        } else {
+                                            self.connection(&loader, &mut link, None, None, true);
                                         }
-                                        self.discard_connections();
-                                    } else {
-                                        self.connection(&loader, &mut link, None, None, true);
                                     }
+                                } else if attempting.get()
+                                    && !saw_connection
+                                    && !outcome.logged_out
+                                    && desired_server.is_some()
+                                {
+                                    aborted_target = desired_server.clone();
                                 }
                             }
                             let should_reconnect = (lost || resume_reconnect)
@@ -494,13 +518,21 @@ impl ConnectionController {
         lost: &mut bool,
         desired_server: Option<&str>,
         report_loss: bool,
-    ) {
+    ) -> bool {
+        let mut saw = false;
         while let Some(event) = self.connections.next().now_or_never() {
+            if matches!(
+                &event,
+                Ok(Event::Connection { status }) if status == "OnConnection"
+            ) {
+                saw = true;
+            }
             *lost |= self.connection(loader, link, Some(event), desired_server, report_loss);
             if matches!(link, Link::Down) {
                 *dialog = None;
             }
         }
+        saw
     }
 
     fn discard_connections(&self) {

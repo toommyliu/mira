@@ -241,8 +241,16 @@ async fn connect_tracked(
                 break;
             }
             Selection::NotReady if Instant::now() < deadline => sleep(POLL).await,
-            Selection::NotReady => return Err(ConnectError::SelectionNotReady),
+            Selection::NotReady => {
+                if let Some(selected) = selected {
+                    selected.set(false);
+                }
+                return Err(ConnectError::SelectionNotReady);
+            }
             Selection::Refused(refusal, message) => {
+                if let Some(selected) = selected {
+                    selected.set(false);
+                }
                 return Err(ConnectError::Refused { refusal, message });
             }
         }
