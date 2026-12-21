@@ -1,6 +1,5 @@
 use mira_ui::StyledExt as _;
 use std::{
-    collections::HashMap,
     path::PathBuf,
     rc::Rc,
     sync::Arc,
@@ -46,9 +45,7 @@ use crate::{
     tabs::{
         jobs::Queue,
         launches::{self, Attention},
-        presence::{
-            Home, MemberStatus, PlayerIdentified, Presence, PresenceChanged, TabSummaryChanged,
-        },
+        presence::{Home, MemberStatus, PlayerIdentified, TabSummaryChanged},
         registry::{
             GameTab, TabPlayer, TabRegistry, TabResources, TabWindow, TabsChanged, WindowEffect,
             WindowTabs,
@@ -663,7 +660,10 @@ pub(crate) fn init(
     cx: &mut App,
 ) {
     cx.set_global(ScriptCatalog::default());
-    let tabs = TabRegistry::new(data, accounts, device, armies, Default::default(), cx);
+    if !cx.has_global::<crate::accounts::AccountsStore>() {
+        cx.set_global(crate::accounts::AccountsStore::open(accounts));
+    }
+    let tabs = TabRegistry::new(data, device, armies, Default::default(), cx);
     register(tabs, cx);
 }
 
@@ -700,14 +700,14 @@ pub(crate) fn open_initial_window(cx: &mut App) -> Task<bool> {
     let Some(resources) = TabRegistry::resources(cx) else {
         return Task::ready(false);
     };
-    let (accounts, device) = (resources.accounts.clone(), resources.network.device.clone());
+    let device = resources.network.device.clone();
     match settings::start(cx) {
         settings::Start::Client => {
             let opening = Client::open(Home::Shared, true, Attention::Front, cx);
             cx.spawn(async move |_| opening.await.is_some())
         }
         settings::Start::Manager => {
-            let opening = super::open_manager(accounts, device, cx);
+            let opening = super::open_manager(device, cx);
             cx.spawn(async move |_| opening.await.is_some())
         }
     }
@@ -749,28 +749,6 @@ fn window_options(home: &Home, attention: Attention, cx: &App) -> WindowOptions 
 
 impl TabWindow for Client {
     type Player = PlayerView;
-    type Manager = super::manager::Manager;
-
-    fn saved_setups(cx: &App) -> Option<&[crate::accounts::setups::Setup]> {
-        super::manager::saved_setups(cx)
-    }
-
-    fn open_manager(cx: &mut App) -> Option<Entity<Self::Manager>> {
-        super::manager::open_manager_entity(cx)
-    }
-
-    fn setup_presences(
-        setup: &crate::accounts::setups::Setup,
-        cx: &App,
-    ) -> HashMap<AccountId, Presence> {
-        super::manager::presences_of(
-            setup
-                .members
-                .iter()
-                .map(crate::accounts::setups::Member::id),
-            cx,
-        )
-    }
 
     fn show_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_layout(Layout::Grid, window, cx);
@@ -854,7 +832,6 @@ impl Client {
     ) -> anyhow::Result<Entity<Client>> {
         let TabResources {
             data,
-            accounts,
             network,
             armies,
             roster,
@@ -871,7 +848,7 @@ impl Client {
                 dotnet: super::dotnet::Notice::watch(window, cx, |client| &mut client.dotnet),
                 extras,
                 data,
-                group: WindowTabs::new(accounts, cx),
+                group: WindowTabs::new(cx),
                 network,
                 armies,
                 roster,
@@ -943,7 +920,7 @@ impl Client {
                 dotnet: None,
                 extras: Rc::new(ExtrasStore::new(Default::default())),
                 data: folder.to_path_buf(),
-                group: WindowTabs::new(folder.join("accounts.json"), cx),
+                group: WindowTabs::new(cx),
                 network: Arc::new(PlayerNetwork::new(
                     Arc::default(),
                     reqwest::header::HeaderValue::from_static("test"),
@@ -998,9 +975,6 @@ impl Client {
             unseen: false,
             _subscriptions: [
                 cx.subscribe(&view, |_, _, _: &TabSummaryChanged, cx| cx.notify()),
-                cx.subscribe(&view, |_, _, _: &PresenceChanged, cx| {
-                    cx.emit(PresenceChanged)
-                }),
                 cx.subscribe(&view, |this, view, PlayerIdentified(name), cx| {
                     this.link(&view, name, cx)
                 }),
@@ -1121,13 +1095,6 @@ impl Client {
         self.sessions
             .iter()
             .any(|session| session.view.read(cx).settings_account.as_ref() == Some(account))
-    }
-
-    pub(crate) fn loaded_scripts(&self, cx: &App) -> Vec<PathBuf> {
-        self.sessions
-            .iter()
-            .filter_map(|session| session.view.read(cx).script.entry().cloned())
-            .collect()
     }
 
     pub(super) fn active_view(&self, cx: &App) -> Option<(Entity<PlayerView>, SharedString)> {
@@ -2555,8 +2522,6 @@ pub(super) fn load_script(cx: &mut App) {
         let _ = game.update(cx, |client, window, cx| client.load_script(window, cx));
     }
 }
-
-impl gpui::EventEmitter<PresenceChanged> for Client {}
 
 impl gpui::EventEmitter<TabsChanged> for Client {}
 

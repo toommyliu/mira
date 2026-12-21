@@ -10,7 +10,11 @@ use super::{
     Days, ScheduleDriver, ScheduleStore,
     schedule::{RunResult, ScheduleOutcome, ScheduleTrigger},
 };
-use crate::{accounts::setups::SetupId, data_file, test_support::scratch};
+use crate::{
+    accounts::{AccountsStore, setups::SetupId},
+    data_file,
+    test_support::scratch,
+};
 
 fn id(number: u64) -> SetupId {
     SetupId::numbered(number)
@@ -335,7 +339,10 @@ fn a_due_schedule_still_starts_when_the_file_cannot_be_saved(cx: &mut gpui::Test
     fs::write(&path, AFTER_RESET).unwrap();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
     let now: DateTime<Utc> = "2026-12-10T05:03:00Z".parse().unwrap();
-    cx.update(|cx| super::init(path.clone(), folder.join("accounts.json"), move || now, cx));
+    cx.update(|cx| {
+        cx.set_global(AccountsStore::open(folder.join("accounts.json")));
+        super::init(path.clone(), move || now, cx)
+    });
     cx.run_until_parked();
     let ran = Some(ScheduleOutcome {
         at: "2026-12-10T05:02:00Z".parse().unwrap(),
@@ -362,7 +369,10 @@ fn a_schedule_taken_through_centuries_ahead_asks_for_a_wait_the_system_timer_can
     }}});
     fs::write(&path, far.to_string()).unwrap();
     let now: DateTime<Utc> = "2026-12-10T05:31:00Z".parse().unwrap();
-    cx.update(|cx| super::init(path, folder.join("accounts.json"), move || now, cx));
+    cx.update(|cx| {
+        cx.set_global(AccountsStore::open(folder.join("accounts.json")));
+        super::init(path, move || now, cx)
+    });
     let wait = cx.update(super::evaluate).unwrap();
     assert!(wait.as_nanos() <= i64::MAX as u128, "{wait:?}");
     fs::remove_dir_all(folder).unwrap();
@@ -381,9 +391,9 @@ fn waking_or_a_clock_change_fires_what_came_due_while_the_timer_was_stopped(
         let executor = cx.background_executor().clone();
         let since = executor.now();
         let asleep = asleep.clone();
+        cx.set_global(AccountsStore::open(folder.join("accounts.json")));
         super::init(
             path.clone(),
-            folder.join("accounts.json"),
             move || opened + (executor.now() - since) + asleep.get(),
             cx,
         );
@@ -432,12 +442,8 @@ fn a_start_still_pending_when_a_later_occurrence_comes_due_leaves_the_later_resu
     ));
     cx.update(|cx| {
         let now = now.clone();
-        super::init(
-            path.clone(),
-            folder.join("accounts.json"),
-            move || now.get(),
-            cx,
-        );
+        cx.set_global(AccountsStore::open(folder.join("accounts.json")));
+        super::init(path.clone(), move || now.get(), cx);
         super::evaluate(cx);
     });
 
@@ -492,12 +498,8 @@ fn open_scheduler(
     cx.update(|cx| {
         let executor = cx.background_executor().clone();
         let since = executor.now();
-        super::init(
-            saved,
-            folder.join("accounts.json"),
-            move || opened + (executor.now() - since),
-            cx,
-        );
+        AccountsStore::open(folder.join("accounts.json")).install(cx);
+        super::init(saved, move || opened + (executor.now() - since), cx);
     });
     cx.run_until_parked();
     path
@@ -615,6 +617,8 @@ fn saving_a_schedule_first_saves_the_ids_of_a_file_that_has_none(cx: &mut gpui::
 
     save_setups(&folder, &["Dailies", "Bosses"]);
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+    cx.update(AccountsStore::reload);
+    cx.run_until_parked();
     let refused = cx.update(|cx| super::save(id(1), daily_at(chrono::NaiveTime::MIN), cx));
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
     assert!(refused.is_err());

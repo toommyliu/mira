@@ -4,24 +4,27 @@ use gpui::{App, Entity, EntityId, SharedString, Subscription};
 
 use super::{
     inspector::{self, InputRead},
-    presence::{PresenceChanged, Summary, TabSummaryChanged},
+    presence::{Presence, PresenceChanged, Summary, TabSummaryChanged},
     registry::{TabPlayer, TabRegistry, TabWindow, TabsChanged},
     script::ScriptHost,
     script_log::ScriptLog,
     setup::SetupWindows,
 };
 use crate::{
-    accounts::setups::Setup,
+    accounts::{Account, AccountId, AccountsStore},
     ids::TabId,
     ruffle::PlayerExit,
     scripting::{Launch, SkuaDiscovery},
 };
 
+type PresenceSource = Box<dyn Fn(&mut HashMap<AccountId, Presence>, &App)>;
+
 pub(super) struct TabAccess {
     pub(super) setup: &'static SetupWindows,
     pub(super) count: fn(&App) -> usize,
+    presences: PresenceSource,
+    collect: fn(&mut TabObserver, &mut TabState, &mut App),
     find: fn(u64, &App) -> Option<TabHandle>,
-    saved: fn(&App) -> Option<&[Setup]>,
     observe: fn(fn(&mut App), &mut App) -> TabObserver,
 }
 
@@ -34,8 +37,11 @@ impl TabAccess {
                     .map(|game| game.client.read(cx).sessions().len())
                     .sum()
             },
+            presences: Box::new(|presences, cx| {
+                W::read_presences(W::live(cx).map(|game| game.client.read(cx)), presences, cx);
+            }),
+            collect: TabObserver::follow::<W>,
             find: TabHandle::find::<W>,
-            saved: W::saved_setups,
             observe: TabObserver::new::<W>,
         }
     }
@@ -50,8 +56,31 @@ impl TabRegistry {
         (Self::access(cx)?.find)(number, cx)
     }
 
-    pub(crate) fn saved_setups(cx: &App) -> Option<&[Setup]> {
-        (Self::access(cx)?.saved)(cx)
+    #[cfg(test)]
+    pub(crate) fn supply_presences(
+        source: impl Fn(&AccountId) -> Presence + 'static,
+        cx: &mut App,
+    ) {
+        let access = cx.global_mut::<Self>().access.as_mut().unwrap();
+        access.presences = Box::new(move |presences, _| {
+            for (id, presence) in presences {
+                *presence = source(id);
+            }
+        });
+        access.collect = |_, state, cx| {
+            (Self::access(cx).unwrap().presences)(&mut state.presences, cx);
+        };
+    }
+
+    pub(crate) fn presences(
+        accounts: impl IntoIterator<Item = AccountId>,
+        cx: &App,
+    ) -> HashMap<AccountId, Presence> {
+        let mut presences = Self::initial(accounts, cx);
+        if let Some(access) = Self::access(cx) {
+            (access.presences)(&mut presences, cx);
+        }
+        presences
     }
 
     pub(crate) fn observe(mark: fn(&mut App), cx: &mut App) -> Option<TabObserver> {
@@ -59,6 +88,7 @@ impl TabRegistry {
     }
 }
 
+#[derive(Clone, PartialEq)]
 pub(crate) struct TabControls {
     pub(crate) revision: u64,
     pub(crate) run: bool,
@@ -79,6 +109,14 @@ impl TabControls {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct TabState {
+    pub(crate) presences: HashMap<AccountId, Presence>,
+    pub(crate) tabs: Vec<TabSummary>,
+    pub(crate) loaded: Vec<PathBuf>,
+}
+
+#[derive(Clone, PartialEq)]
 pub(crate) struct TabSummary {
     pub(crate) id: TabId,
     pub(crate) setup: Option<SharedString>,
@@ -177,78 +215,82 @@ impl TabHandle {
 
 pub(crate) struct TabObserver {
     mark: fn(&mut App),
-    collect: fn(&mut Self, &mut App) -> Vec<TabSummary>,
     clients: HashMap<EntityId, [Subscription; 2]>,
     views: HashMap<EntityId, [Subscription; 2]>,
-    manager: Option<(EntityId, Subscription)>,
     _new_clients: Subscription,
-    _new_managers: Subscription,
 }
 
 impl TabObserver {
     fn new<W: TabWindow>(mark: fn(&mut App), cx: &mut App) -> Self {
         Self {
             mark,
-            collect: Self::follow::<W>,
             clients: HashMap::new(),
             views: HashMap::new(),
-            manager: None,
             _new_clients: cx.observe_new::<W>(move |_, _, cx| mark(cx)),
-            _new_managers: cx.observe_new::<W::Manager>(move |_, _, cx| mark(cx)),
         }
     }
 
-    pub(crate) fn summaries(&mut self, cx: &mut App) -> Vec<TabSummary> {
-        (self.collect)(self, cx)
+    pub(crate) fn scan(observer: Option<&mut Self>, cx: &mut App) -> TabState {
+        let accounts = AccountsStore::read(cx).accounts().iter().map(Account::id);
+        let mut state = TabState {
+            presences: TabRegistry::initial(accounts, cx),
+            ..Default::default()
+        };
+        if let (Some(observer), Some(access)) = (observer, TabRegistry::access(cx)) {
+            (access.collect)(observer, &mut state, cx);
+        }
+        state
     }
 
-    fn follow<W: TabWindow>(&mut self, cx: &mut App) -> Vec<TabSummary> {
+    fn follow<W: TabWindow>(&mut self, state: &mut TabState, cx: &mut App) {
         let mark = self.mark;
-        match W::open_manager(cx) {
-            Some(manager)
-                if self.manager.as_ref().map(|(id, _)| *id) == Some(manager.entity_id()) => {}
-            Some(manager) => {
-                self.manager = Some((
-                    manager.entity_id(),
-                    cx.observe(&manager, move |_, cx| mark(cx)),
-                ));
-            }
-            None => self.manager = None,
+        let mut clients = std::mem::take(&mut self.clients);
+        let mut views = std::mem::take(&mut self.views);
+        let mut subscriptions = Vec::new();
+        let mut live = Vec::new();
+        for game in W::live(cx) {
+            let setup = game.home.name().cloned();
+            let client = game.client;
+            client.read(cx).collect_presences(
+                &mut state.presences,
+                |session, linked| {
+                    let view = &session.view;
+                    let player = view.read(cx);
+                    state.loaded.extend(player.script().entry().cloned());
+                    let tab = TabSummary::read(player, setup.clone(), cx);
+                    let summary = linked.then(|| tab.status.clone());
+                    state.tabs.push(tab);
+                    subscriptions.push(view.clone());
+                    summary
+                },
+                cx,
+            );
+            live.push(client);
         }
-        let mut clients: Vec<_> = W::live(cx)
-            .map(|game| (game.home.name().cloned(), game.client))
-            .collect();
-        clients.sort_by(|a, b| a.0.cmp(&b.0));
-        self.clients
-            .retain(|id, _| clients.iter().any(|(_, client)| client.entity_id() == *id));
-        let mut tabs = Vec::new();
-        for (setup, client) in clients {
-            self.clients.entry(client.entity_id()).or_insert_with(|| {
-                [
-                    cx.subscribe(&client, move |_, _: &TabsChanged, cx| mark(cx)),
-                    cx.observe_release(&client, move |_, cx| mark(cx)),
-                ]
-            });
-            tabs.extend(
-                client
-                    .read(cx)
-                    .sessions()
-                    .iter()
-                    .map(|tab| (setup.clone(), tab.view.clone())),
+        for client in live {
+            let id = client.entity_id();
+            self.clients.insert(
+                id,
+                clients.remove(&id).unwrap_or_else(|| {
+                    [
+                        cx.subscribe(&client, move |_, _: &TabsChanged, cx| mark(cx)),
+                        cx.observe_release(&client, move |_, cx| mark(cx)),
+                    ]
+                }),
             );
         }
-        self.views
-            .retain(|id, _| tabs.iter().any(|(_, view)| view.entity_id() == *id));
-        tabs.into_iter()
-            .map(|(setup, view)| {
-                self.views.entry(view.entity_id()).or_insert_with(|| {
+        for view in subscriptions {
+            let id = view.entity_id();
+            self.views.insert(
+                id,
+                views.remove(&id).unwrap_or_else(|| {
                     [
                         cx.subscribe(&view, move |_, _: &TabSummaryChanged, cx| mark(cx)),
                         cx.subscribe(&view, move |_, _: &PresenceChanged, cx| mark(cx)),
                     ]
-                });
-                TabSummary::read(view.read(cx), setup, cx)
-            })
-            .collect()
+                }),
+            );
+        }
+        state.tabs.sort_by(|a, b| a.setup.cmp(&b.setup));
     }
 }

@@ -14,16 +14,18 @@ fn a_manual_run_checks_live_work_after_reading_and_again_at_confirmation(
             ScriptPhase::Running,
             None,
         );
-        cx.global_mut::<Fake>()
-            .presences
-            .insert(id("main"), online("main", "battleon", "Enter", Some(state)));
+        set_presence(
+            id("main"),
+            online("main", "battleon", "Enter", Some(state)),
+            cx,
+        );
     };
     manager.update(cx, |manager, cx| {
         cx.default_global::<TabRegistry>().detached = true;
         account_settings::init(dir.join("characters"), cx);
-        cx.global_mut::<Fake>().presences.clear();
+        supply(HashMap::new(), cx);
         crate::script_inputs::save(&hunt, kills(500), cx);
-        manager.run(accounts(manager, &["main"]), hunt.clone(), cx);
+        manager.run(accounts(cx, &["main"]), hunt.clone(), cx);
         running("daily.ts", cx);
     });
     cx.run_until_parked();
@@ -69,16 +71,14 @@ fn a_manual_run_matches_effective_inputs_and_asks_before_replacing_different_val
         let state = ScriptState::test(hunt.to_str().unwrap(), ScriptPhase::Running, None);
         let mut summary = Summary::test(Login::Online, Some(state));
         std::sync::Arc::make_mut(&mut summary.script).effective_inputs = Some(kills(500).into());
-        cx.global_mut::<Fake>()
-            .presences
-            .insert(id("main"), Presence::Open(summary));
-        manager.run(accounts(manager, &["main"]), hunt.clone(), cx);
+        set_presence(id("main"), Presence::Open(summary), cx);
+        manager.run(accounts(cx, &["main"]), hunt.clone(), cx);
     });
     cx.run_until_parked();
     manager.update(cx, |manager, cx| {
         assert!(manager.confirm.is_none());
         crate::script_inputs::save(&hunt, kills(750), cx);
-        manager.run(accounts(manager, &["main"]), hunt.clone(), cx);
+        manager.run(accounts(cx, &["main"]), hunt.clone(), cx);
     });
     cx.run_until_parked();
     manager.read_with(cx, |manager, cx| {
@@ -99,10 +99,9 @@ fn leaving_a_conflict_keeps_the_completion_of_the_original_assignment(
 ) {
     let (manager, cx, dir) = open_manager("leave-finished", Some("Daily"), cx);
     manager.update(cx, |manager, cx| {
-        let mut original = manager.setup().unwrap().clone();
+        let mut original = manager.setup(cx).unwrap().clone();
         original.members.retain(|member| member.id() == id("alt4"));
-        let saved = manager.accounts.as_ref().ok().unwrap();
-        cx.global_mut::<Fake>().presences.insert(
+        set_presence(
             id("alt4"),
             online(
                 "alt4",
@@ -110,12 +109,13 @@ fn leaving_a_conflict_keeps_the_completion_of_the_original_assignment(
                 "Enter",
                 Some(ended("other.ts", ScriptPhase::Running, Instant::now())),
             ),
+            cx,
         );
         for change_default in [false, true] {
             start_run(
-                manager,
                 "Daily",
                 Instant::now() - Duration::from_secs(3600),
+                &HashMap::from([((id("alt4"), dir.join("daily.ts")), Instant::now())]),
                 cx,
             );
             assert!(setup_done(&original, cx).contains(&id("alt4")));
@@ -131,7 +131,6 @@ fn leaving_a_conflict_keeps_the_completion_of_the_original_assignment(
             assert!(
                 super::start_saved_setup(
                     &changed,
-                    saved,
                     StartMode::Continue,
                     Conflicts::Leave,
                     Attention::Background,
@@ -141,13 +140,8 @@ fn leaving_a_conflict_keeps_the_completion_of_the_original_assignment(
             );
             assert!(setup_done(&changed, cx).is_empty());
             assert!(setup_done(&original, cx).contains(&id("alt4")));
-            let work = super::prepare_saved_setup(
-                &original,
-                saved,
-                StartMode::Continue,
-                Conflicts::Ask,
-                cx,
-            );
+            let work =
+                super::prepare_saved_setup(&original, StartMode::Continue, Conflicts::Ask, cx);
             assert!(work.is_ok_and(|work| work.runs.is_empty()));
         }
     });
@@ -168,10 +162,13 @@ fn a_setup_only_replaces_the_jobs_confirmed_by_the_user(cx: &mut gpui::TestAppCo
     manager.update(cx, |m, cx| {
         cx.default_global::<TabRegistry>().detached = true;
         account_settings::init(dir.join("characters"), cx);
-        cx.global_mut::<Fake>().presences = HashMap::from([
-            (id("main"), running("hunt.ts")),
-            (id("alt2"), running("warlord.ts")),
-        ]);
+        supply(
+            HashMap::from([
+                (id("main"), running("hunt.ts")),
+                (id("alt2"), running("warlord.ts")),
+            ]),
+            cx,
+        );
         crate::script_inputs::save(&farm, kills(500), cx);
         m.start_current(cx);
     });
@@ -188,9 +185,7 @@ fn a_setup_only_replaces_the_jobs_confirmed_by_the_user(cx: &mut gpui::TestAppCo
                 if expected == 1 {
                     crate::script_inputs::save(&farm, kills(750), cx);
                 } else if let Some(next) = next {
-                    cx.global_mut::<Fake>()
-                        .presences
-                        .insert(id("main"), running(next));
+                    set_presence(id("main"), running(next), cx);
                 }
                 m.confirm(true, window, cx);
             })
@@ -208,19 +203,16 @@ fn an_account_keeping_another_script_is_asked_about_replaced_or_left(
     let (_, cx, dir) = open_manager("conflicts", None, cx);
     cx.update(|_, cx| {
         let hunting = ended("hunt.ts", ScriptPhase::Running, Instant::now());
-        cx.set_global(Fake {
-            presences: HashMap::from([(
-                id("main"),
-                online("main", "yulgar", "Enter", Some(hunting)),
-            )]),
-            finished: HashMap::new(),
-        });
+        supply(
+            HashMap::from([(id("main"), online("main", "yulgar", "Enter", Some(hunting)))]),
+            cx,
+        );
     });
     let saved = Accounts::open(dir.join("accounts.json")).unwrap();
     let farm = saved.setup_named("Warlord farm").unwrap();
     let mut runs = |conflicts| {
         cx.update(|_, cx| {
-            super::prepare_saved_setup(farm, &saved, StartMode::Fresh, conflicts, cx)
+            super::prepare_saved_setup(farm, StartMode::Fresh, conflicts, cx)
                 .map(|work| {
                     let runs = work.runs.iter();
                     runs.map(|run| (run.account.id(), run.replace))
@@ -244,7 +236,7 @@ fn an_account_keeping_another_script_is_asked_about_replaced_or_left(
 fn dashboard_farm(name: &str, cx: &mut gpui::TestAppContext) -> Scheduled {
     let scheduled = open_with_schedules(name, serde_json::json!({}), cx);
     cx.update(|cx| {
-        unfake(cx);
+        Client::bind(cx);
         cx.default_global::<TabRegistry>().detached = true;
         account_settings::init(scheduled.dir.join("characters"), cx);
         let phone = [("Phone", "https://phone.test", 0)];
@@ -262,6 +254,7 @@ fn a_dashboard_start_refuses_a_replacement_while_reading_inputs(cx: &mut gpui::T
     assert_eq!(sent.reply(), None);
     let replacement = SetupId::numbered(41);
     scheduled.save_setups(&[(replacement, "Warlord farm", &scheduled.warlord, &["alt3"])]);
+    cx.update(AccountsStore::reload);
     cx.run_until_parked();
     assert_eq!(sent.reply(), Some(Err("Gone".into())));
     assert_warlord_farm_never_starts(&scheduled, cx);
@@ -279,7 +272,7 @@ fn a_stale_dashboard_stop_is_refused_when_a_member_joins_manual_work(
     let scheduled = dashboard_farm("dashboard-stop-joined", cx);
     let saved = Accounts::open(scheduled.dir.join("accounts.json")).unwrap();
     let setup = saved.setup(scheduled.farm).unwrap();
-    cx.update(|cx| start_one(setup, &saved, cx));
+    cx.update(|cx| start_one(setup, cx));
     cx.run_until_parked();
     let pending = queued("alt2", cx).unwrap();
     let mut stale = cx.update(|cx| {
@@ -326,6 +319,7 @@ fn a_stale_dashboard_stop_leaves_the_replacements_launch_queued(cx: &mut gpui::T
         &scheduled.warlord,
         &["main", "alt3"],
     )]);
+    cx.update(AccountsStore::reload);
     let mut start = cx.update(|cx| crate::remote::start_fresh(replacement, "Warlord farm", cx));
     cx.run_until_parked();
     assert_eq!(start.reply(), Some(Ok(())));
@@ -341,7 +335,7 @@ fn a_stale_dashboard_stop_leaves_the_replacements_launch_queued(cx: &mut gpui::T
     let setup = saved.setup(replacement).unwrap();
     let mut stale = cx.update(|cx| {
         let stop = crate::remote::stop_setup(replacement, "Warlord farm", cx);
-        start_one(setup, &saved, cx);
+        start_one(setup, cx);
         stop
     });
     cx.run_until_parked();
@@ -363,7 +357,6 @@ fn overlapping_setups(
     let (manager, cx, dir) = open_manager(name, Some("Daily"), cx);
     init_client(&dir, cx);
     cx.update(|_, cx| {
-        unfake(cx);
         cx.default_global::<TabRegistry>().detached = true;
         account_settings::init(dir.join("characters"), cx);
         Client::open(Home::Shared, false, Attention::Front, cx).detach();
@@ -392,7 +385,7 @@ fn open_main(cx: &mut gpui::App) -> gpui::Entity<crate::windows::PlayerView> {
 
 #[gpui::test]
 fn setup_stop_keeps_the_other_setups_launch_on_the_same_account(cx: &mut gpui::TestAppContext) {
-    overlapping_setups("overlap", cx, |[first, second], saved, _, cx| {
+    overlapping_setups("overlap", cx, |[first, second], _, _, cx| {
         cx.update(|_, cx| {
             let work = |cx: &gpui::App| {
                 (
@@ -400,8 +393,8 @@ fn setup_stop_keeps_the_other_setups_launch_on_the_same_account(cx: &mut gpui::T
                     super::setup_at_work(second, cx),
                 )
             };
-            start_one(first, saved, cx);
-            start_one(second, saved, cx);
+            start_one(first, cx);
+            start_one(second, cx);
             assert_eq!(work(cx), ((0, 1), (0, 1)));
             crate::tabs::setup::stop_saved_setup(second, cx);
             assert_eq!(work(cx), ((0, 1), (0, 0)));
@@ -409,8 +402,8 @@ fn setup_stop_keeps_the_other_setups_launch_on_the_same_account(cx: &mut gpui::T
             crate::tabs::setup::stop_saved_setup(first, cx);
             assert!(Client::holding(&id("main"), cx).is_none());
 
-            start_one(first, saved, cx);
-            start_one(second, saved, cx);
+            start_one(first, cx);
+            start_one(second, cx);
             crate::tabs::setup::stop_saved_setup(first, cx);
             assert_eq!(work(cx), ((0, 0), (0, 1)));
         });
@@ -427,41 +420,11 @@ fn setup_stop_keeps_the_other_setups_launch_on_the_same_account(cx: &mut gpui::T
 }
 
 #[gpui::test]
-fn setup_stop_during_an_account_read_only_withdraws_the_requested_job(
-    cx: &mut gpui::TestAppContext,
-) {
-    use crate::accounts::READS;
-
-    overlapping_setups("overlap-read", cx, |[first, second], saved, _, cx| {
-        let before = READS.get();
-        cx.update(|_, cx| {
-            start_one(first, saved, cx);
-            start_one(second, saved, cx);
-        });
-        while READS.get() == before {
-            assert!(cx.executor().tick());
-        }
-        cx.update(|_, cx| {
-            assert_eq!(TabRegistry::open_tabs(cx), 0);
-            crate::tabs::setup::stop_saved_setup(first, cx);
-        });
-        cx.run_until_parked();
-        cx.update(|_, cx| {
-            let entries = open_main(cx).read(cx).script.entries();
-            assert_eq!(entries.len(), 1);
-            assert_eq!(Some(&entries[0].script), second.script.as_ref());
-            assert_eq!(super::setup_at_work(second, cx), (0, 1));
-        });
-        assert_eq!(READS.get() - before, 1);
-    });
-}
-
-#[gpui::test]
 fn setup_job_changing_script_keeps_its_login_position(cx: &mut gpui::TestAppContext) {
     overlapping_setups("changed-script", cx, |[first, second], saved, _, cx| {
         cx.update(|_, cx| {
             let main = id("main");
-            start_one(first, saved, cx);
+            start_one(first, cx);
             let game = Client::holding(&main, cx).unwrap();
             game.update(cx, |client, window, cx| {
                 client.launch(
@@ -474,7 +437,7 @@ fn setup_job_changing_script_keeps_its_login_position(cx: &mut gpui::TestAppCont
             .unwrap();
             let mut changed = first.clone();
             changed.script.clone_from(&second.script);
-            start_one(&changed, saved, cx);
+            start_one(&changed, cx);
             assert_eq!(game.read(cx).unwrap().waiting(&main), Some((1, 2)));
         });
         cx.run_until_parked();
@@ -494,10 +457,10 @@ fn setup_stop_follows_a_waiting_entry_into_the_tab_and_spares_the_other_entry(
     overlapping_setups(
         "stop-after-transfer",
         cx,
-        |[first, second], saved, manager, cx| {
+        |[first, second], _, manager, cx| {
             cx.update(|_, cx| {
-                start_one(second, saved, cx);
-                start_one(first, saved, cx);
+                start_one(second, cx);
+                start_one(first, cx);
                 manager.update(cx, |manager, cx| manager.stop_setup(cx));
             });
             cx.run_until_parked();
@@ -518,14 +481,14 @@ fn setup_stop_follows_a_waiting_entry_into_the_tab_and_spares_the_other_entry(
 fn setup_stop_confirmation_expires_on_a_fresh_run_even_when_the_entry_is_reused(
     cx: &mut gpui::TestAppContext,
 ) {
-    overlapping_setups("stale-stop", cx, |[first, _], saved, manager, cx| {
+    overlapping_setups("stale-stop", cx, |[first, _], _, manager, cx| {
         cx.update(|window, cx| {
-            start_one(first, saved, cx);
+            start_one(first, cx);
             manager.update(cx, |manager, cx| {
                 manager.stop_setup(cx);
                 assert!(manager.confirm.as_ref().unwrap().open);
             });
-            start_one(first, saved, cx);
+            start_one(first, cx);
             manager.update(cx, |manager, cx| manager.confirm(true, window, cx));
             assert_eq!(super::setup_at_work(first, cx), (0, 1));
         });
@@ -541,8 +504,8 @@ fn setup_stop_confirmation_expires_on_a_fresh_run_even_when_the_entry_is_reused(
 fn stopping_a_setup_keeps_a_tab_login_bound_to_its_original_tab(cx: &mut gpui::TestAppContext) {
     use crate::{automation::sign_in::SignInStatus, domain::player::Identity};
 
-    overlapping_setups("tab-login", cx, |[setup, _], saved, _, cx| {
-        cx.update(|_, cx| start_one(setup, saved, cx));
+    overlapping_setups("tab-login", cx, |[setup, _], _, _, cx| {
+        cx.update(|_, cx| start_one(setup, cx));
         cx.run_until_parked();
         let game = cx.update(|_, cx| {
             let tab = open_main(cx);
@@ -555,7 +518,7 @@ fn stopping_a_setup_keeps_a_tab_login_bound_to_its_original_tab(cx: &mut gpui::T
                     queue.add("own.ts".into(), crate::script_inputs::Values::new());
                 });
             });
-            start_one(setup, saved, cx);
+            start_one(setup, cx);
             assert_eq!(super::setup_at_work(setup, cx), (0, 1));
             crate::tabs::setup::stop_saved_setup(setup, cx);
             assert!(game.read(cx).unwrap().waiting(&id("main")).is_some());
@@ -597,8 +560,8 @@ fn setup_stop_releases_only_its_share_of_a_script_and_preserves_an_explicit_logi
             let mut second = second.clone();
             second.script.clone_from(&first.script);
             for login in [false, true] {
-                start_one(first, saved, cx);
-                start_one(&second, saved, cx);
+                start_one(first, cx);
+                start_one(&second, cx);
                 let main = id("main");
                 let game = Client::holding(&main, cx).unwrap();
                 if login {
@@ -626,19 +589,26 @@ fn setup_job_removing_a_member_releases_only_its_share_of_the_launch(
         "remove-member",
         cx,
         |[first, second], saved, manager, cx| {
-            cx.update(|_, cx| {
-                let mut second = second.clone();
-                second.script.clone_from(&first.script);
-                let main = id("main");
-                let account = saved.get(&main).unwrap();
-                for shared in [true, false] {
-                    start_one(first, saved, cx);
+            manager.update(cx, |manager, cx| {
+                manager.launch(accounts(cx, &["alt8"]), cx)
+            });
+            cx.run_until_parked();
+            let mut second = second.clone();
+            second.script.clone_from(&first.script);
+            let main = id("main");
+            let account = saved.get(&main).unwrap();
+            for shared in [true, false] {
+                cx.update(|_, cx| {
+                    start_one(first, cx);
                     if shared {
-                        start_one(&second, saved, cx);
+                        start_one(&second, cx);
                     }
                     manager.update(cx, |manager, cx| {
                         manager.toggle_member(first.id(), account, cx);
                     });
+                });
+                cx.run_until_parked();
+                cx.update(|_, cx| {
                     assert_eq!(Client::holding(&main, cx).is_some(), shared);
                     if shared {
                         assert_eq!(super::setup_at_work(&second, cx), (0, 1));
@@ -649,8 +619,9 @@ fn setup_job_removing_a_member_releases_only_its_share_of_the_launch(
                         manager.toggle_member(first.id(), account, cx);
                     });
                     assert_eq!(super::setup_at_work(first, cx), (0, 0));
-                }
-            });
+                });
+                cx.run_until_parked();
+            }
         },
     );
 }
@@ -661,19 +632,42 @@ fn setup_job_only_leaves_the_queue_once_its_removal_is_saved(cx: &mut gpui::Test
         "failed-removal",
         cx,
         |[first, second], saved, manager, cx| {
-            cx.update(|window, cx| {
-                let main = id("main");
-                start_one(first, saved, cx);
-                start_one(second, saved, cx);
-                let blocked = block_replacement(saved.path());
+            manager.update(cx, |manager, cx| {
+                manager.launch(accounts(cx, &["alt8"]), cx)
+            });
+            cx.run_until_parked();
+            let main = id("main");
+            let blocked = cx.update(|_, cx| {
+                start_one(first, cx);
+                start_one(second, cx);
+                crate::schedules::save(
+                    first.id(),
+                    crate::schedules::ScheduleTrigger::Reset {
+                        days: crate::schedules::Days::default(),
+                    },
+                    cx,
+                )
+                .unwrap();
+                let blocked = block_replacement(AccountsStore::read(cx).path().to_owned());
                 manager.update(cx, |manager, cx| {
                     manager.toggle_member(first.id(), saved.get(&main).unwrap(), cx);
                 });
+                blocked
+            });
+            cx.run_until_parked();
+            drop(blocked);
+            cx.update(|window, cx| {
                 assert_eq!(super::setup_at_work(first, cx), (0, 1));
-                drop(blocked);
+                assert!(crate::schedules::planned(first.id(), cx).is_some());
                 manager.update(cx, |manager, cx| {
                     manager.delete_setup(first.id(), window, cx)
                 });
+            });
+            cx.run_until_parked();
+            cx.update(|_, cx| {
+                assert!(crate::tabs::setup::setup_run(first.id(), cx).is_none());
+                assert!(crate::schedules::planned(first.id(), cx).is_none());
+                assert!(AccountsStore::read(cx).setup(first.id()).is_none());
                 assert_eq!(super::setup_at_work(second, cx), (0, 1));
                 crate::tabs::setup::stop_saved_setup(second, cx);
                 assert!(Client::holding(&main, cx).is_none());

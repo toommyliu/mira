@@ -262,6 +262,8 @@ function analyze(files: Record<string, string>) {
       if (
         (to === "windows" && from !== "app") ||
         (to === "app" && from !== "main") ||
+        (to === "fleet" && ["accounts", "tabs", "schedules"].includes(from)) ||
+        (from === "fleet" && to === "remote") ||
         (from === "tabs" && ["remote", "schedules"].includes(to)) ||
         ((to === "gpui" || to === "mira_ui") && prod && HEADLESS.has(from))
       ) {
@@ -445,6 +447,29 @@ test("only main imports app and only app imports windows, including inline modul
     "a.rs": "#[cfg(test)] mod tests { use crate::{app, windows::Thing}; }",
   });
   assert.deepEqual(result.violations, ["a.rs imports app", "a.rs imports windows"]);
+});
+
+test("fleet reads accounts, tabs and schedules and stays independent of its viewers", () => {
+  const result = analyze({
+    "main.rs":
+      "mod accounts; mod tabs; mod schedules; mod fleet; mod remote; mod windows; mod app;",
+    "accounts.rs": "use crate::fleet;",
+    "tabs.rs": "#[cfg(test)] mod tests { use crate::fleet::view; }",
+    "schedules.rs": "use crate::fleet;",
+    "fleet/mod.rs":
+      "use crate::{accounts, tabs, schedules, remote, windows}; #[cfg(test)] use crate::app;",
+    "remote.rs": "use crate::fleet;",
+    "windows.rs": "use crate::fleet;",
+    "app.rs": "use crate::fleet;",
+  });
+  assert.deepEqual(result.violations, [
+    "accounts.rs imports fleet",
+    "tabs.rs imports fleet",
+    "schedules.rs imports fleet",
+    "fleet/mod.rs imports remote",
+    "fleet/mod.rs imports windows",
+    "fleet/mod.rs imports app",
+  ]);
 });
 
 test("tabs stays independent of views, remote and schedules, including tests", () => {

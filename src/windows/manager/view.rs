@@ -1,8 +1,9 @@
 use std::{
     cell::LazyCell,
-    collections::{HashMap, HashSet},
+    collections::HashSet,
     path::{Path, PathBuf},
     rc::Rc,
+    sync::Arc,
     time::Instant,
 };
 
@@ -34,15 +35,16 @@ use super::{
 };
 use crate::{
     accounts::{
-        Account, AccountId,
+        Account, AccountId, AccountsStore,
         setups::{Assignment, Launch, Setup, SetupId},
     },
+    fleet::view::{FleetSnapshot, SetupScript, SetupView},
     ruffle::net,
     schedules, script_inputs,
     tabs::{
-        presence::{MemberStatus, Presence, status},
+        presence::{MemberStatus, Presence},
         script_catalog,
-        setup::{Conflicts, SetupCoordinator, StartMode, setup_done, stoppable, work_of},
+        setup::{Conflicts, StartMode, stoppable},
     },
     windows::{
         account_card::{About, Card, CardAction, CardJob, CardLine, Mood, ago, card},
@@ -166,10 +168,10 @@ fn card_height(theme: &Theme) -> gpui::Pixels {
         + (typography.secondary_line + px(2.0)) * 3.0
 }
 
-fn attention(theme: &Theme, statuses: &[MemberStatus]) -> Option<AnyElement> {
-    let (glyph, color, label) = if statuses.contains(&MemberStatus::Failed) {
+fn attention(theme: &Theme, failed: bool, needs_you: bool) -> Option<AnyElement> {
+    let (glyph, color, label) = if failed {
         (Icon::CircleAlert, theme.destructive, "Something failed")
-    } else if statuses.contains(&MemberStatus::NeedsYou) {
+    } else if needs_you {
         (Icon::TriangleAlert, theme.warning, "Something needs you")
     } else {
         return None;
@@ -710,9 +712,8 @@ fn setup_menu(this: &WeakEntity<Manager>, id: SetupId) -> Vec<MenuItem> {
 }
 
 struct Frame {
-    done: usize,
     now: Instant,
-    presences: Rc<HashMap<AccountId, Presence>>,
+    fleet: Arc<FleetSnapshot>,
     cards: Rc<[(Account, Card)]>,
     scripts: Vec<PathBuf>,
 }
@@ -720,33 +721,40 @@ struct Frame {
 struct SetupRow {
     id: SetupId,
     name: SharedString,
-    statuses: Vec<MemberStatus>,
+    failed: bool,
+    needs_you: bool,
     script: Option<SharedString>,
     card: Vec<CardRow>,
     scheduled: bool,
 }
 
 impl Manager {
+    pub(super) fn cards<'a>(
+        &self,
+        fleet: &'a FleetSnapshot,
+        now: Instant,
+        cx: &App,
+    ) -> impl Iterator<Item = (Account, Card)> + use<'a> {
+        let setup = match self.view {
+            View::All => None,
+            View::Setup(id) => fleet.setup(id),
+        };
+        self.view_accounts(cx).into_iter().map(move |account| {
+            let id = account.id();
+            let presence = fleet.presence(&id).unwrap_or(&Presence::Closed(None));
+            let done = setup.is_some_and(|view| view.done.contains(&id));
+            let card = card(&account, presence, done, now);
+            (account, card)
+        })
+    }
+
     fn frame(&self, cx: &App) -> Frame {
         let now = Instant::now();
-        let presences = self.presences(cx);
-        let done = self
-            .setup()
-            .map(|setup| setup_done(setup, cx))
-            .unwrap_or_default();
-        let cards = self
-            .view_accounts()
-            .into_iter()
-            .map(|account| {
-                let id = account.id();
-                let card = card(&account, &presences[&id], done.contains(&id), now);
-                (account, card)
-            })
-            .collect();
+        let fleet = self.fleet.read(cx).snapshot().clone();
+        let cards = self.cards(&fleet, now, cx).collect();
         Frame {
-            done: done.len(),
             now,
-            presences: Rc::new(presences),
+            fleet,
             cards,
             scripts: self.recent_scripts(cx),
         }
@@ -757,7 +765,7 @@ impl Manager {
         window_bar(window, cx)
             .child(bar_title("Manager", cx))
             .child(drag_area().flex_1().h_full())
-            .when(self.accounts.is_ok(), |bar| {
+            .when(AccountsStore::read(cx).open_error().is_none(), |bar| {
                 bar.child(
                     div()
                         .min_w(px(120.0))
@@ -771,33 +779,29 @@ impl Manager {
     fn sidebar(
         &self,
         theme: &Theme,
-        presences: &HashMap<AccountId, Presence>,
+        fleet: &FleetSnapshot,
         hours: &LazyCell<Hours>,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let layout = theme.layout;
         let typography = theme.typography;
-        let accounts = self.account_list();
-        let setups = self.setups();
-        let base = |ids: &mut dyn Iterator<Item = AccountId>| -> Vec<MemberStatus> {
-            ids.map(|id| {
-                presences
-                    .get(&id)
-                    .map_or(MemberStatus::NotOpen, |presence| status(presence, false))
-            })
-            .collect()
-        };
+        let setups = &fleet.setups;
         let tertiary = theme.muted_foreground;
-        let marked = {
-            let theme = theme.clone();
-            move |tab: Tab, statuses: &[MemberStatus]| match attention(&theme, statuses) {
+        let failed = fleet
+            .accounts
+            .values()
+            .any(|member| member.status == MemberStatus::Failed);
+        let needs_you = fleet
+            .accounts
+            .values()
+            .any(|member| member.status.needs_you());
+        let all_theme = theme.clone();
+        let all = Tabs::new("all-accounts", "Accounts", 1, move |_| {
+            let tab = Tab::new("All accounts");
+            match attention(&all_theme, failed, needs_you) {
                 Some(mark) => tab.end_slot(mark),
                 None => tab,
             }
-        };
-        let all_statuses: Rc<[MemberStatus]> = base(&mut accounts.iter().map(Account::id)).into();
-        let all = Tabs::new("all-accounts", "Accounts", 1, move |_| {
-            marked(Tab::new("All accounts"), &all_statuses)
         })
         .page_sidebar()
         .small()
@@ -815,18 +819,23 @@ impl Manager {
         });
         let selected = match &self.view {
             View::All => None,
-            View::Setup(id) => setups.iter().position(|setup| setup.id() == *id),
+            View::Setup(id) => setups.iter().position(|view| view.setup.id() == *id),
         };
         let now = schedules::now(cx);
         let rows: Rc<[SetupRow]> = setups
             .iter()
-            .map(|setup| {
-                let planned = schedules::planned(setup.id(), cx);
+            .map(|view| {
+                let setup = &view.setup;
+                let planned = view.planned;
                 SetupRow {
                     id: setup.id(),
                     name: setup.name.clone().into(),
-                    statuses: base(&mut setup.members.iter().map(|member| member.id())),
-                    script: crate::tabs::setup::script_label(setup, home_relative),
+                    failed: view.failed,
+                    needs_you: view.needs_you > 0,
+                    script: view.script.as_ref().map(|script| match script {
+                        SetupScript::Single { path, .. } => home_relative(path),
+                        SetupScript::Multiple => "Multiple scripts".into(),
+                    }),
                     card: planned
                         .as_ref()
                         .map(|planned| card_rows(planned, now, **hours))
@@ -860,7 +869,7 @@ impl Manager {
                     .items_center()
                     .child(icon(Icon::Clock, tertiary).size(px(12.0)))
             });
-            let mark = attention(theme, &row.statuses);
+            let mark = attention(theme, row.failed, row.needs_you);
             let tab = Tab::new(row.name.clone())
                 .description(description)
                 .child(div().truncate().child(row.name.clone()))
@@ -915,7 +924,7 @@ impl Manager {
                         Button::icon("new-setup", Icon::Plus, "New setup")
                             .size(Size::Small)
                             .tooltip("New setup (⌘N)")
-                            .disabled(self.accounts.is_err())
+                            .disabled(AccountsStore::read(cx).open_error().is_some())
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.new_setup(window, cx)),
                             ),
@@ -930,7 +939,7 @@ impl Manager {
                         .child(list),
                 )
             })
-            .when(setups.is_empty() && !accounts.is_empty(), |sidebar| {
+            .when(setups.is_empty() && !fleet.accounts.is_empty(), |sidebar| {
                 sidebar.child(
                     div()
                         .px(layout.space(4.0))
@@ -1084,7 +1093,7 @@ impl Manager {
                     .child(
                         Button::new("add-account", "Add account")
                             .start_slot(icon(Icon::Plus, theme.secondary_foreground).size(px(14.0)))
-                            .disabled(self.accounts.is_err())
+                            .disabled(AccountsStore::read(cx).open_error().is_some())
                             .on_click(cx.listener(|this, _, _, cx| this.edit(None, cx))),
                     ),
             )
@@ -1098,31 +1107,26 @@ impl Manager {
     fn watch_header(
         &self,
         theme: &Theme,
-        setup: &Setup,
+        view: &SetupView,
         frame: &Frame,
         statuses: &[MemberStatus],
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let complete = !statuses.is_empty() && count(statuses, Filter::Done) == statuses.len();
-        let when = cx.global::<SetupCoordinator>().run(setup.id()).map(|run| {
-            let finished = setup
-                .members
-                .iter()
-                .filter_map(|member| run.finished(&member.id()))
-                .max()
-                .filter(|_| complete);
-            match finished {
+        let setup = &view.setup;
+        let when = view
+            .started
+            .map(|started| match view.finished.filter(|_| complete) {
                 Some(at) => format!("Finished {}", ago(frame.now - at)),
-                None => format!("Started {}", ago(frame.now - run.started)),
-            }
-        });
-        let can_stop = !work_of(setup, cx).is_empty();
+                None => format!("Started {}", ago(frame.now - started)),
+            });
+        let can_stop = view.running + view.waiting > 0;
         let layout = theme.layout;
         let measure = Measure { window, theme };
         let shown = self.shown_filters(&RUN_FILTERS, statuses);
         let gap = layout.space(2.0);
-        let start = self.start_label(setup, frame.done, cx);
+        let start = self.start_label(view, cx);
         let short = start
             .as_ref()
             .map_or_else(|| "Start".to_owned(), StartLabel::short);
@@ -1183,11 +1187,13 @@ impl Manager {
                                 .on_click(cx.listener(|this, _, _, cx| this.stop_setup(cx))),
                         )
                     })
-                    .child(self.start_controls(setup, &frame.scripts, when, start, fit, cx)),
+                    .child(self.start_controls(view, &frame.scripts, when, start, fit, cx)),
             )
     }
 
-    fn start_label(&self, setup: &Setup, done: usize, cx: &App) -> Option<StartLabel> {
+    fn start_label(&self, view: &SetupView, cx: &App) -> Option<StartLabel> {
+        let setup = &view.setup;
+        let done = view.done.len();
         let script = setup.script.as_deref()?;
         let name = if setup.members.iter().any(|m| m.assignment.is_some()) {
             "Setup".into()
@@ -1198,7 +1204,7 @@ impl Manager {
         } else {
             script_catalog::name(script, cx)
         };
-        Some(match Self::primary_start(setup, done) {
+        Some(match view.primary {
             Some(StartMode::Fresh) => StartLabel {
                 verb: "Start",
                 again: true,
@@ -1229,7 +1235,7 @@ impl Manager {
 
     fn start_controls(
         &self,
-        setup: &Setup,
+        view: &SetupView,
         scripts: &[PathBuf],
         when: Option<String>,
         label: Option<StartLabel>,
@@ -1238,22 +1244,20 @@ impl Manager {
     ) -> AnyElement {
         let theme = cx.theme().clone();
         let this = cx.weak_entity();
+        let setup = &view.setup;
         let id = setup.id();
         let current = setup.script.clone();
         let launch = setup.launch;
-        let started = cx
-            .global::<SetupCoordinator>()
-            .started(setup.id())
-            .is_some();
+        let start_over = view.start_over;
         let scripts = scripts.to_vec();
         let empty = setup.members.is_empty();
-        let scheduled = schedules::planned(id, cx).is_some();
+        let scheduled = view.planned.is_some();
         let items = move |window: &mut Window, cx: &mut App| {
             let mut items = Vec::new();
             if let Some(when) = &when {
                 items.push(MenuItem::header(when.clone()));
             }
-            if started && current.is_some() && !empty {
+            if start_over {
                 let this = this.clone();
                 items.push(MenuItem::action("Start over", move |_, cx| {
                     this.update(cx, |manager, cx| {
@@ -1401,7 +1405,7 @@ impl Manager {
         let preset_menu = preset_picker(cx.weak_entity(), setup, None, cx);
         let members_menu = {
             let this = cx.weak_entity();
-            let all = self.account_list().to_vec();
+            let all = AccountsStore::read(cx).accounts().to_vec();
             let setup = setup.clone();
             DropdownMenu::new("setup-accounts")
                 .width(px(220.0))
@@ -1510,14 +1514,14 @@ impl Manager {
         let focused = self.cursor.as_ref() == Some(&id)
             && self.focus.is_focused(window)
             && mira_ui::nav::keyboard_input(window, cx);
-        let presence = frame.presences.get(&id);
+        let presence = frame.fleet.presence(&id);
         let open = presence.is_some_and(Presence::opened);
         let items = account_menu(
             cx.weak_entity(),
             account.clone(),
             presence.cloned(),
             frame.scripts.clone(),
-            self.setup().is_some(),
+            self.setup(cx).is_some(),
         );
         let more_items = items.clone();
         let tint = theme
@@ -1981,8 +1985,7 @@ impl Manager {
                 .h(px(16.0))
                 .bg(theme.border)
         };
-        let presences = frame.presences.clone();
-        let presence = |account: &Account| presences.get(&account.id());
+        let presence = |account: &Account| frame.fleet.presence(&account.id());
         let bulk = |id: &'static str,
                     label: &'static str,
                     run: fn(&mut Manager, Vec<Account>, &mut Context<Manager>),
@@ -2054,10 +2057,10 @@ impl Manager {
             )
         });
         let add_items: Option<Items> = (self.view == View::All).then(|| {
-            let setups: Vec<(SetupId, String)> = self
+            let setups: Vec<(SetupId, String)> = AccountsStore::read(cx)
                 .setups()
-                .into_iter()
-                .map(|setup| (setup.id(), setup.name))
+                .iter()
+                .map(|setup| (setup.id(), setup.name.clone()))
                 .collect();
             let this = cx.weak_entity();
             let targets = selected.clone();
@@ -2523,62 +2526,51 @@ impl Render for Manager {
         let layout = theme.layout;
         let hours: LazyCell<Hours> = LazyCell::new(Hours::of_this_mac);
         if let View::Setup(id) = self.view
-            && self.setup().is_none()
+            && self.setup(cx).is_none()
         {
             tracing::debug!(setup = ?id, "the shown setup is gone");
             self.view = View::All;
             self.editing = None;
         }
         let frame = self.frame(cx);
-        let setup = self.setup().cloned();
+        let selected_setup = match self.view {
+            View::All => None,
+            View::Setup(id) => frame.fleet.setup(id),
+        };
+        let setup = selected_setup.map(|view| &view.setup);
         let editing = setup.as_ref().is_some_and(|setup| {
             self.editing
                 .as_ref()
                 .is_some_and(|editing| editing.setup == setup.id())
         });
         let statuses: Vec<MemberStatus> = frame.cards.iter().map(|(_, card)| card.status).collect();
-        let ticking = setup.as_ref().is_some_and(|setup| {
-            cx.global::<SetupCoordinator>()
-                .started(setup.id())
-                .is_some()
-        }) || frame.presences.values().any(|presence| {
-            match presence {
-                Presence::Closed(last) => last.as_ref().map(|last| &last.shown),
-                other => other
-                    .live()
-                    .and_then(|summary| summary.script.shown.as_ref()),
-            }
-            .is_some_and(|script| script.since.is_some())
-        });
+        let ticking =
+            selected_setup.is_some_and(|view| view.started.is_some()) || frame.fleet.timed;
         self.keep_clock(ticking, cx);
         self.columns = theme.account_columns(window.viewport_size().width - layout.sidebar);
         mira_ui::nav::set_scroll_root(&self.grid_scroll, window, cx);
         let title_bar = self.title_bar(window, cx);
-        let sidebar = self
-            .accounts
-            .is_ok()
-            .then(|| self.sidebar(&theme, &frame.presences, &hours, cx));
+        let loaded = AccountsStore::read(cx).open_error().is_none();
+        let sidebar = loaded.then(|| self.sidebar(&theme, &frame.fleet, &hours, cx));
         let selected = if editing || self.checked.is_empty() {
             Vec::new()
         } else {
-            self.checked_accounts()
+            self.checked_accounts(cx)
         };
-        let content = match &self.accounts {
-            Err(unloaded) => {
-                let path = unloaded.path.clone();
+        let content = match AccountsStore::read(cx).open_error() {
+            Some(error) => {
+                let path = AccountsStore::read(cx).path().to_owned();
                 div()
                     .flex()
                     .flex_1()
                     .items_center()
                     .justify_center()
                     .child(
-                        Empty::new("Couldn't load your accounts", unloaded.error.clone())
+                        Empty::new("Couldn't load your accounts", error.clone())
                             .action(
                                 Button::new("accounts-retry", "Try again")
                                     .variant(Variant::Primary)
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.reload_accounts(cx)),
-                                    ),
+                                    .on_click(cx.listener(|_, _, _, cx| AccountsStore::reload(cx))),
                             )
                             .action(
                                 Button::new("accounts-show", "Show in Finder")
@@ -2587,20 +2579,22 @@ impl Render for Manager {
                     )
                     .into_any_element()
             }
-            Ok(all) if all.list().is_empty() => self.empty(cx).into_any_element(),
-            Ok(_) => {
-                let header = match &setup {
-                    Some(setup) if editing => self
-                        .edit_header(&theme, setup, &frame.scripts, cx)
+            None if AccountsStore::read(cx).accounts().is_empty() => {
+                self.empty(cx).into_any_element()
+            }
+            None => {
+                let header = match selected_setup {
+                    Some(view) if editing => self
+                        .edit_header(&theme, &view.setup, &frame.scripts, cx)
                         .into_any_element(),
-                    Some(setup) => self
-                        .watch_header(&theme, setup, &frame, &statuses, window, cx)
+                    Some(view) => self
+                        .watch_header(&theme, view, &frame, &statuses, window, cx)
                         .into_any_element(),
                     None => self
                         .roster_header(&theme, &statuses, window, cx)
                         .into_any_element(),
                 };
-                let grid = match &setup {
+                let grid = match setup {
                     Some(setup) if editing => self.edit_grid(&theme, setup, &frame, window, cx),
                     _ => {
                         let query = self.search.read(cx).text().to_owned();
@@ -2719,7 +2713,7 @@ impl Render for Manager {
             .role(Role::Group)
             .track_focus(&self.focus)
             .on_action(|_: &CloseSession, window, _| window.remove_window())
-            .when(self.accounts.is_ok() && !self.dialog_open(), |root| {
+            .when(loaded && !self.dialog_open(), |root| {
                 root.on_action(cx.listener(|this, _: &AddAccount, _, cx| this.edit(None, cx)))
                     .on_action(
                         cx.listener(|this, _: &NewSetup, window, cx| this.new_setup(window, cx)),

@@ -11,7 +11,10 @@ use mira_ui::{
 
 use super::{Manager, Topic, input};
 use crate::{
-    accounts::setups::{Setup, SetupId},
+    accounts::{
+        AccountsStore,
+        setups::{Setup, SetupId},
+    },
     schedules::{self, Days, NextRun, Planned, RunResult, ScheduleTrigger},
     tabs::{
         inspector,
@@ -275,7 +278,7 @@ impl Manager {
         let Some(form) = self.schedule.as_ref().filter(|form| form.open) else {
             return;
         };
-        let Some(setup) = self.setup_by(form.setup) else {
+        let Some(setup) = AccountsStore::read(cx).setup(form.setup) else {
             return self.close_schedule(cx);
         };
         let checked = form.trigger(cx).and_then(|trigger| {
@@ -298,8 +301,16 @@ impl Manager {
                     .await;
                 definitions.insert(script, read);
             }
+            let saved = AccountsStore::ensure_setup_ids(cx).await;
             this.update(cx, |this, cx| {
-                if this.setup_by(setup.id()) != Some(&setup) {
+                if let Err(error) = saved {
+                    this.close_schedule(cx);
+                    this.report_schedule_change(Err(schedules::ScheduleError::Ids(
+                        error.to_string(),
+                    )));
+                    return;
+                }
+                if AccountsStore::read(cx).setup(setup.id()) != Some(&setup) {
                     return this.refuse_schedule(
                         Part::Setup,
                         "The setup changed. Save the schedule again.".into(),
@@ -333,10 +344,10 @@ impl Manager {
         trigger: ScheduleTrigger,
         cx: &App,
     ) -> Option<SharedString> {
-        let accounts = self.account_list();
+        let library = AccountsStore::read(cx);
         schedules::sharing_a_start(setup.id(), trigger, cx)
             .into_iter()
-            .filter_map(|other| self.setup_by(other))
+            .filter_map(|other| library.setup(other))
             .find_map(|other| {
                 let shared = setup.members.iter().find(|member| {
                     other
@@ -344,9 +355,7 @@ impl Manager {
                         .iter()
                         .any(|theirs| theirs.id() == member.id())
                 })?;
-                let account = accounts
-                    .iter()
-                    .find(|account| account.id() == shared.id())?;
+                let account = library.account(&shared.id())?;
                 Some(
                     format!(
                         "{} is also in {}, which is scheduled to start at the same time.",
@@ -465,8 +474,8 @@ impl Manager {
                     .map(|error| Alert::new("schedule-refused", Tone::Danger, error)),
             );
         let exists = schedules::planned(form.setup, cx).is_some();
-        let name = self
-            .setup_by(form.setup)
+        let name = AccountsStore::read(cx)
+            .setup(form.setup)
             .map(|setup| setup.name.as_str())
             .unwrap_or_default();
         let close = cx.listener(|this, _: &(), _, cx| this.close_schedule(cx));

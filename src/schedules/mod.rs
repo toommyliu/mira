@@ -1,12 +1,6 @@
 mod schedule;
 
-use std::{
-    collections::BTreeMap,
-    fs, future, io,
-    path::{Path, PathBuf},
-    ptr::NonNull,
-    time::Duration,
-};
+use std::{collections::BTreeMap, fs, future, io, path::PathBuf, ptr::NonNull, time::Duration};
 
 use block2::RcBlock;
 use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, Utc};
@@ -22,7 +16,7 @@ use serde::{Deserialize, Serialize};
 pub(crate) use self::schedule::{Days, RunResult, ScheduleOutcome, ScheduleTrigger};
 use self::schedule::{Due, Schedule};
 use crate::{
-    accounts::{Accounts, setups::SetupId},
+    accounts::{AccountsStore, setups::SetupId},
     data_file, script_inputs,
     tabs::{
         launches::Attention,
@@ -127,7 +121,6 @@ struct Retry {
 
 pub(crate) struct ScheduleDriver {
     store: ScheduleStore,
-    accounts: PathBuf,
     now: Box<dyn Fn() -> DateTime<Utc>>,
     wake: async_channel::Sender<()>,
     woken: async_channel::Receiver<()>,
@@ -173,15 +166,10 @@ fn persist(cx: &mut App) -> Result<(), ScheduleError> {
 }
 
 impl ScheduleDriver {
-    pub(crate) fn open(
-        path: PathBuf,
-        accounts: PathBuf,
-        now: impl Fn() -> DateTime<Utc> + 'static,
-    ) -> Self {
+    pub(crate) fn open(path: PathBuf, now: impl Fn() -> DateTime<Utc> + 'static) -> Self {
         let (wake, woken) = async_channel::bounded(1);
         Self {
             store: ScheduleStore::open(path),
-            accounts,
             now: Box::new(now),
             wake,
             woken,
@@ -233,13 +221,8 @@ impl ScheduleDriver {
 }
 
 #[cfg(test)]
-pub(crate) fn init(
-    path: PathBuf,
-    accounts: PathBuf,
-    now: impl Fn() -> DateTime<Utc> + 'static,
-    cx: &mut App,
-) {
-    ScheduleDriver::open(path, accounts, now).start(cx);
+pub(crate) fn init(path: PathBuf, now: impl Fn() -> DateTime<Utc> + 'static, cx: &mut App) {
+    ScheduleDriver::open(path, now).start(cx);
 }
 
 pub(crate) fn wake_on_system_changes(cx: &App) {
@@ -330,10 +313,10 @@ pub(crate) fn save(
     trigger: ScheduleTrigger,
     cx: &mut App,
 ) -> Result<(), ScheduleError> {
+    if !AccountsStore::read(cx).setup_ids_saved() {
+        return Err(ScheduleError::Ids("setup IDs are not saved".into()));
+    }
     let scheduler = cx.global_mut::<ScheduleDriver>();
-    Accounts::open(scheduler.accounts.clone())
-        .and_then(|mut accounts| accounts.save_setup_ids().map_err(|error| error.to_string()))
-        .map_err(ScheduleError::Ids)?;
     let through = (scheduler.now)();
     let last = scheduler
         .store
@@ -405,12 +388,11 @@ fn evaluate(cx: &mut App) -> Option<Duration> {
         Some(zone) => schedule::step(schedules, now, &zone),
         None => schedule::step(schedules, now, &Local),
     };
-    let accounts = scheduler.accounts.clone();
     if step.changed {
         let _ = persist(cx);
     }
     for due in step.due {
-        fire(due, accounts.clone(), cx);
+        fire(due, cx);
     }
     step.wake
         .map(|at| (at - now).to_std().unwrap_or_default().min(LONGEST_WAIT))
@@ -420,9 +402,9 @@ fn system_zone() -> Option<Tz> {
     NSTimeZone::systemTimeZone().name().to_string().parse().ok()
 }
 
-fn fire(due: Due, accounts: PathBuf, cx: &mut App) {
+fn fire(due: Due, cx: &mut App) {
     cx.spawn(async move |cx| {
-        let Some(result) = start(&due, &accounts, cx).await else {
+        let Some(result) = start(&due, cx).await else {
             return;
         };
         cx.update(|cx| {
@@ -438,9 +420,8 @@ fn fire(due: Due, accounts: PathBuf, cx: &mut App) {
     .detach();
 }
 
-async fn start(due: &Due, accounts: &Path, cx: &mut AsyncApp) -> Option<RunResult> {
+async fn start(due: &Due, cx: &mut AsyncApp) -> Option<RunResult> {
     let started = setup::start_as_saved(
-        accounts,
         SetupLaunchRequest {
             setup: SavedSetup::Id(due.setup),
             start: StartMode::Fresh,
@@ -458,7 +439,7 @@ async fn start(due: &Due, accounts: &Path, cx: &mut AsyncApp) -> Option<RunResul
             DispatchOutcome::Unreached => RunResult::Unavailable,
         },
         Err(Unstarted::Withdrawn) => return None,
-        Err(Unstarted::Unreadable) => RunResult::AccountsUnreadable,
+        Err(Unstarted::Unreadable | Unstarted::SaveScript(_)) => RunResult::AccountsUnreadable,
         Err(Unstarted::Gone) => RunResult::NoSetup,
         Err(Unstarted::NoScript) => RunResult::NoScript,
         Err(Unstarted::PlayersFailed) => RunResult::Unavailable,

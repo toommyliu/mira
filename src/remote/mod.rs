@@ -117,7 +117,6 @@ pub(crate) struct RemoteService {
     data: PathBuf,
     instance: Arc<str>,
     scripts: PathBuf,
-    accounts: PathBuf,
     running: Option<Running>,
     failure: Option<SharedString>,
     saves: u64,
@@ -127,12 +126,7 @@ pub(crate) struct RemoteService {
 impl Global for RemoteService {}
 
 impl RemoteService {
-    pub(crate) fn new(
-        data: PathBuf,
-        scripts: PathBuf,
-        accounts: PathBuf,
-        io: Arc<AppIoRuntime>,
-    ) -> Self {
+    pub(crate) fn new(data: PathBuf, scripts: PathBuf, io: Arc<AppIoRuntime>) -> Self {
         let mut random = [0; 4];
         getrandom::getrandom(&mut random).expect("the system random source works");
         Self {
@@ -142,7 +136,6 @@ impl RemoteService {
             data,
             instance: hex::encode(random).into(),
             scripts,
-            accounts,
             running: None,
             failure: None,
             saves: 0,
@@ -607,6 +600,9 @@ pub(crate) fn fake(
     unsaved: Option<&str>,
     cx: &mut App,
 ) {
+    if !cx.has_global::<crate::accounts::AccountsStore>() {
+        crate::accounts::AccountsStore::open(folder.join("accounts.json")).install(cx);
+    }
     let lock = File::create(folder.join("remote.lock")).unwrap();
     let devices = Arc::new(Devices::load(folder.join("remote-devices.json"), lock, now()).unwrap());
     for (label, origin, days) in paired {
@@ -650,7 +646,6 @@ pub(crate) fn fake(
         data: folder.to_owned(),
         instance: "test".into(),
         scripts: folder.join("scripts"),
-        accounts: folder.join("accounts.json"),
         running,
         failure: None,
         saves: 0,

@@ -5,7 +5,9 @@ use std::{iter, path::PathBuf, sync::Arc};
 use gpui::{App, AppContext as _, Task};
 
 use crate::{
-    accounts::{account_settings::AccountSettingsStore, combat_profiles::CombatProfileStore},
+    accounts::{
+        AccountsStore, account_settings::AccountSettingsStore, combat_profiles::CombatProfileStore,
+    },
     army::Armies,
     data_file,
     packages::{self, PackageManager, dotnet::DotnetProgress, github::Account},
@@ -87,6 +89,7 @@ struct AppServices {
     packages: PackageManager,
     dotnet: Option<Arc<DotnetProgress>>,
     catalog: ScriptCatalog,
+    library: AccountsStore,
     tabs: TabRegistry,
     setups: SetupCoordinator,
     schedules: ScheduleDriver,
@@ -97,7 +100,7 @@ struct AppServices {
 impl AppServices {
     fn build(paths: AppPaths, device: DeviceId, inputs: ScriptInputStore, cx: &mut App) -> Self {
         let AppPaths { data, files } = &paths;
-        let accounts = data.join("accounts.json");
+        let library = AccountsStore::open(data.join("accounts.json"));
         let account_settings = AccountSettingsStore::open(data.join("characters"));
         let profiles = CombatProfileStore::open(data.join("combat-profiles.json"));
 
@@ -129,19 +132,14 @@ impl AppServices {
         let catalog = ScriptCatalog::default();
         let tabs = TabRegistry::new(
             data.clone(),
-            accounts.clone(),
             device.into_header(),
             Armies::new(files.join("armies")),
             io.clone(),
             cx,
         );
         let setups = SetupCoordinator::default();
-        let schedules = ScheduleDriver::open(
-            data.join("schedules.json"),
-            accounts.clone(),
-            chrono::Utc::now,
-        );
-        let remote = RemoteService::new(data.clone(), files.join("scripts"), accounts, io.clone());
+        let schedules = ScheduleDriver::open(data.join("schedules.json"), chrono::Utc::now);
+        let remote = RemoteService::new(data.clone(), files.join("scripts"), io.clone());
         let updates = UpdateController::new(io);
         Self {
             paths,
@@ -151,6 +149,7 @@ impl AppServices {
             packages,
             dotnet,
             catalog,
+            library,
             tabs,
             setups,
             schedules,
@@ -165,6 +164,7 @@ impl AppServices {
         cx.set_global(self.profiles);
         script_inputs::install(self.inputs, cx);
         cx.set_global(self.catalog);
+        self.library.install(cx);
         windows::register_client(self.tabs, cx);
         cx.set_global(self.setups);
         scripting::init_files(files.join("data"));
@@ -198,12 +198,7 @@ impl AppServices {
         cx.on_action(|_: &windows::OpenManager, cx| {
             cx.defer(|cx| {
                 if let Some(resources) = TabRegistry::resources(cx) {
-                    windows::open_manager(
-                        resources.accounts.clone(),
-                        resources.network.device.clone(),
-                        cx,
-                    )
-                    .detach();
+                    windows::open_manager(resources.network.device.clone(), cx).detach();
                 }
             });
         });

@@ -589,13 +589,11 @@ fn launch_with_the_dashboard_on(dir: &Path, cx: &mut gpui::TestAppContext) {
             },
             cx,
         );
-        remote::RemoteService::new(
-            dir.to_owned(),
-            dir.join("scripts"),
+        cx.set_global(crate::accounts::AccountsStore::open(
             dir.join("accounts.json"),
-            Default::default(),
-        )
-        .start(cx);
+        ));
+        remote::RemoteService::new(dir.to_owned(), dir.join("scripts"), Default::default())
+            .start(cx);
     });
 }
 

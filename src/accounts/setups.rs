@@ -138,10 +138,6 @@ impl Setups {
         self.list.iter().find(|setup| setup.id == id)
     }
 
-    pub(crate) fn keep_ahead_of(&mut self, other: &Self) {
-        self.next = SetupId::counted(self.counter().max(other.counter()));
-    }
-
     fn take_id(&mut self) -> Result<SetupId, Full> {
         let id = self.next.ok_or(Full)?;
         self.next = SetupId::counted(id.0 + 1);
@@ -506,7 +502,7 @@ mod tests {
             { "name": "Bosses", "members": [] },
             { "id": 1, "name": "Farm", "members": [] },
         ]);
-        let mut setups = identified(saved(file.clone()), Some(last));
+        let mut setups = identified(saved(file), Some(last));
         assert_eq!(ids(&setups), [last, 2, 1]);
         assert_eq!(setups.counter(), last + 1);
         let before = setups.clone();
@@ -514,12 +510,6 @@ mod tests {
         assert_eq!(setups.duplicate(SetupId(1)), Err(Full));
         assert_eq!(setups.duplicate(SetupId(9)), Ok(None));
         assert_eq!(setups, before);
-
-        let mut behind = identified(saved(file), Some(3));
-        behind.keep_ahead_of(&setups);
-        assert_eq!(behind.counter(), last + 1);
-        setups.keep_ahead_of(&identified(Vec::new(), None));
-        assert_eq!(setups.counter(), last + 1);
     }
 
     #[test]

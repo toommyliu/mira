@@ -1,3 +1,4 @@
+#[cfg(test)]
 use std::path::Path;
 
 use gpui::{App, AsyncApp, SharedString};
@@ -6,13 +7,10 @@ use tokio::sync::oneshot;
 
 use super::{RemoteService, devices::DeviceId, now};
 use crate::{
-    accounts::{
-        Accounts,
-        setups::{Setup, SetupId},
-    },
+    accounts::setups::SetupId,
+    fleet::view::{SetupScript, SetupView},
     tabs::{
         launches::Attention,
-        script_catalog,
         setup::{
             self, DispatchOutcome, SavedSetup, SetupCoordinator, SetupLaunchRequest, StartMode,
             Unstarted,
@@ -70,28 +68,24 @@ pub(super) enum Refusal {
 pub(super) type Reply = oneshot::Sender<Result<(), Refusal>>;
 
 pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
-    let Some(accounts) = cx
-        .try_global::<RemoteService>()
-        .map(|remote| remote.accounts.clone())
-        .filter(|_| !reply.is_closed())
-    else {
+    if !cx.has_global::<RemoteService>() || reply.is_closed() {
         return;
-    };
+    }
     cx.spawn(async move |cx| {
-        let done = commit(command, &accounts, cx).await;
+        let done = commit(command, cx).await;
         let _ = reply.send(done);
     })
     .detach();
 }
 
-async fn commit(command: Command, accounts: &Path, cx: &mut AsyncApp) -> Result<(), Refusal> {
+async fn commit(command: Command, cx: &mut AsyncApp) -> Result<(), Refusal> {
     let setup = SavedSetup::Displayed {
         id: command.id,
         name: &command.name,
     };
     let (mode, conflicts) = match command.order {
         Order::Stop { revision } => {
-            return cx.update(|cx| stop(&command.device, setup, &revision, accounts, cx));
+            return cx.update(|cx| stop(&command.device, setup, &revision, cx));
         }
         Order::Start { mode, conflicts } => (mode, conflicts),
     };
@@ -100,7 +94,6 @@ async fn commit(command: Command, accounts: &Path, cx: &mut AsyncApp) -> Result<
         Mode::Fresh => StartMode::Fresh,
     };
     let reached = setup::start_as_saved(
-        accounts,
         SetupLaunchRequest {
             setup,
             start,
@@ -118,7 +111,7 @@ async fn commit(command: Command, accounts: &Path, cx: &mut AsyncApp) -> Result<
     .await
     .map_err(|unstarted| match unstarted {
         Unstarted::Withdrawn => Refusal::Revoked,
-        Unstarted::Unreadable => Refusal::Unreadable,
+        Unstarted::Unreadable | Unstarted::SaveScript(_) => Refusal::Unreadable,
         Unstarted::Gone => Refusal::Gone,
         Unstarted::NoScript => Refusal::NoScript,
         Unstarted::PlayersFailed => Refusal::PlayersFailed,
@@ -142,25 +135,21 @@ fn revision(setup: SetupId, cx: &App) -> Option<String> {
     Some(format!("{instance}-{version}"))
 }
 
-fn stop(
-    device: &DeviceId,
-    setup: SavedSetup<'_>,
-    seen: &str,
-    accounts: &Path,
-    cx: &mut App,
-) -> Result<(), Refusal> {
+fn stop(device: &DeviceId, setup: SavedSetup<'_>, seen: &str, cx: &mut App) -> Result<(), Refusal> {
     if !holds(device, cx) {
         return Err(Refusal::Revoked);
     }
-    let accounts = Accounts::open(accounts.to_path_buf()).map_err(|error| {
-        tracing::error!(%error, "couldn't read the saved setups");
-        Refusal::Unreadable
-    })?;
-    let setup = setup.of(&accounts).ok_or(Refusal::Gone)?;
+    let setup = setup
+        .resolve(cx)
+        .map_err(|error| {
+            tracing::error!(%error, "couldn't read the saved setups");
+            Refusal::Unreadable
+        })?
+        .ok_or(Refusal::Gone)?;
     if revision(setup.id(), cx).as_deref() != Some(seen) {
         return Err(Refusal::Stale);
     }
-    setup::stop_saved_setup(setup, cx);
+    setup::stop_saved_setup(&setup.clone(), cx);
     Ok(())
 }
 
@@ -231,27 +220,24 @@ fn is_zero(count: &usize) -> bool {
     *count == 0
 }
 
-pub(super) fn rows(setups: &[Setup], cx: &App) -> Vec<Row> {
-    if setups.is_empty() {
-        return Vec::new();
-    }
-    setup::setup_activity(setups, cx)
-        .map(|(setup, running, waiting)| {
-            let done = setup::setup_done(setup, cx).len();
-            Row {
-                id: setup.id(),
-                name: setup.name.clone(),
-                script: setup::script_label(setup, |script| script_catalog::name(script, cx)),
-                members: setup.members.len(),
-                running,
-                waiting,
-                done,
-                revision: if running + waiting > 0 {
-                    revision(setup.id(), cx)
-                } else {
-                    None
-                },
-            }
+pub(super) fn rows(setups: &[SetupView], instance: &str) -> Vec<Row> {
+    setups
+        .iter()
+        .map(|view| Row {
+            id: view.setup.id(),
+            name: view.setup.name.clone(),
+            script: view.script.as_ref().map(|script| match script {
+                SetupScript::Single { name, .. } => name.clone(),
+                SetupScript::Multiple => "Multiple scripts".into(),
+            }),
+            members: view.members.len(),
+            running: view.running,
+            waiting: view.waiting,
+            done: view.done.len(),
+            revision: view
+                .revision
+                .filter(|_| view.running + view.waiting > 0)
+                .map(|revision| format!("{instance}-{revision}")),
         })
         .collect()
 }
@@ -261,7 +247,10 @@ mod tests {
     use serde_json::json;
 
     use super::*;
-    use crate::accounts::setups::Member;
+    use crate::accounts::{
+        AccountsStore,
+        setups::{Member, Setup},
+    };
 
     #[gpui::test]
     fn a_setup_whose_script_would_fail_to_start_is_refused_before_anything_runs(
@@ -413,6 +402,8 @@ export default function* () {}"#,
             let started = cx.read(|cx| cx.has_global::<SetupCoordinator>());
             if !started {
                 edit(&folder);
+                let _blocked = crate::data_file::block_replacement(folder.join("accounts.json"));
+                cx.update(AccountsStore::reload);
                 cx.run_until_parked();
                 assert_eq!(
                     replied.try_recv().unwrap().as_ref(),
@@ -497,7 +488,12 @@ export default function* () {}"#,
             None,
             members(&["main"]),
         );
-        let rows = cx.update(|cx| rows(&[daily, empty], cx));
+        let rows = cx.update(|cx| {
+            rows(
+                &[daily, empty].map(|setup| SetupView::read(&setup, &Default::default(), cx)),
+                "abc",
+            )
+        });
         assert_eq!(
             serde_json::to_value(rows).unwrap(),
             json!([

@@ -1,5 +1,5 @@
 use super::*;
-use crate::tabs::presence::{ScriptState, Waits};
+use crate::tabs::presence::{Presence, ScriptState, Waits};
 
 #[gpui::test]
 fn manager_presences_use_the_first_window_holding_each_account(cx: &mut gpui::TestAppContext) {
