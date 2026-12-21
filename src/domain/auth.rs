@@ -5,7 +5,7 @@ use std::{
 
 use serde::Serialize;
 use tokio::{
-    sync::{Mutex, MutexGuard, watch},
+    sync::{Notify, oneshot, watch},
     time::{Instant, sleep},
 };
 
@@ -54,6 +54,8 @@ pub(crate) enum ConnectError {
     SelectionNotReady,
     #[error("the player didn't become ready")]
     PlayerUnready,
+    #[error("the game connected to a different server")]
+    WrongServer,
     #[error(transparent)]
     Call(#[from] BridgeError),
 }
@@ -120,7 +122,9 @@ impl ConnectError {
     pub(crate) fn retryable(&self) -> bool {
         match self {
             Self::Refused { refusal, .. } => matches!(refusal, Refusal::Full | Refusal::Offline),
-            Self::SelectionNotReady | Self::PlayerUnready | Self::Call(_) => true,
+            Self::SelectionNotReady | Self::PlayerUnready | Self::WrongServer | Self::Call(_) => {
+                true
+            }
         }
     }
 }
@@ -214,19 +218,73 @@ pub(crate) async fn login(
     .ok_or(LoginError::NoServerSelection)
 }
 
+pub(crate) fn matches_server(desired: Option<&str>, actual: Option<&str>) -> bool {
+    desired.is_none_or(|server| actual.is_some_and(|here| here.eq_ignore_ascii_case(server.trim())))
+}
+
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum ConnectProgress {
+    #[default]
+    Idle,
+    Selected,
+    Landed,
+}
+
+impl ConnectProgress {
+    pub(crate) fn active(self) -> bool {
+        !matches!(self, Self::Idle)
+    }
+
+    pub(crate) fn pending(self) -> bool {
+        matches!(self, Self::Selected)
+    }
+}
+
 pub(crate) async fn connect(loader: &impl Loader, server: &str) -> Result<(), ConnectError> {
+    connect_tracked(loader, server, None).await
+}
+
+async fn connect_tracked(
+    loader: &impl Loader,
+    server: &str,
+    progress: Option<&Cell<ConnectProgress>>,
+) -> Result<(), ConnectError> {
     let deadline = Instant::now() + SELECTION_RETRY;
     loop {
         match Selection::parse(bridge::auth::connect_to(loader, server.trim())?) {
-            Selection::Selected => break,
+            Selection::Selected => {
+                if let Some(progress) = progress {
+                    progress.set(ConnectProgress::Selected);
+                }
+                break;
+            }
             Selection::NotReady if Instant::now() < deadline => sleep(POLL).await,
-            Selection::NotReady => return Err(ConnectError::SelectionNotReady),
+            Selection::NotReady => {
+                if let Some(progress) = progress {
+                    progress.set(ConnectProgress::Idle);
+                }
+                return Err(ConnectError::SelectionNotReady);
+            }
             Selection::Refused(refusal, message) => {
+                if let Some(progress) = progress {
+                    progress.set(ConnectProgress::Idle);
+                }
                 return Err(ConnectError::Refused { refusal, message });
             }
         }
     }
-    player_ready(loader).await
+    player_ready(loader).await?;
+    if !matches_server(Some(server), current_server(loader)?.as_deref()) {
+        bridge::auth::logout(loader)?;
+        if let Some(progress) = progress {
+            progress.set(ConnectProgress::Idle);
+        }
+        return Err(ConnectError::WrongServer);
+    }
+    if let Some(progress) = progress {
+        progress.set(ConnectProgress::Idle);
+    }
+    Ok(())
 }
 
 pub(crate) async fn player_ready(loader: &impl Loader) -> Result<(), ConnectError> {
@@ -278,9 +336,89 @@ impl LoginGate {
     }
 }
 
+pub(crate) enum Request {
+    SignIn {
+        credentials: Credentials,
+        server: Option<String>,
+    },
+    Relog,
+    Script(ScriptRequest),
+}
+
+pub(crate) enum ScriptRequest {
+    Login(oneshot::Sender<Result<bool, BridgeError>>),
+    Logout(oneshot::Sender<Result<(), BridgeError>>),
+    Connect {
+        server: String,
+        reply: oneshot::Sender<Result<(), ConnectError>>,
+    },
+    SwitchServer {
+        server: String,
+        stop: watch::Receiver<bool>,
+        reply: oneshot::Sender<Result<bool, SwitchError>>,
+    },
+}
+
+pub(crate) struct ScriptOutcome {
+    pub(crate) logged_out: bool,
+}
+
+impl ScriptRequest {
+    pub(crate) fn server(&self) -> Option<&str> {
+        match self {
+            Self::Connect { server, .. } | Self::SwitchServer { server, .. } => Some(server),
+            Self::Login(_) | Self::Logout(_) => None,
+        }
+    }
+
+    pub(crate) async fn run(
+        self,
+        loader: &impl Loader,
+        logins: &Logins,
+        progress: &Cell<ConnectProgress>,
+    ) -> ScriptOutcome {
+        async fn respond<T>(mut reply: oneshot::Sender<T>, work: impl Future<Output = T>) {
+            tokio::select! {
+                biased;
+                _ = reply.closed() => {}
+                result = work => { let _ = reply.send(result); }
+            }
+        }
+        let mut logged_out = false;
+        match self {
+            Self::Login(reply) => respond(reply, logins.restore(loader)).await,
+            Self::Logout(reply) => {
+                respond(reply, async {
+                    let result = logins.log_out_now(loader);
+                    logged_out = result.is_ok();
+                    result
+                })
+                .await;
+            }
+            Self::Connect { server, reply } => {
+                respond(reply, connect_tracked(loader, &server, Some(progress))).await;
+            }
+            Self::SwitchServer {
+                server,
+                mut stop,
+                reply,
+            } => {
+                respond(
+                    reply,
+                    logins.switch_server(loader, &server, &mut stop, progress),
+                )
+                .await;
+            }
+        }
+        ScriptOutcome { logged_out }
+    }
+}
+
 #[derive(Default)]
 pub(crate) struct Logins {
-    turn: Mutex<()>,
+    explicit: Cell<Option<Request>>,
+    script: Cell<Option<ScriptRequest>>,
+    requested: Notify,
     last: RefCell<Option<LastLogin>>,
     gate: Option<&'static LoginGate>,
     logouts: Cell<u32>,
@@ -294,8 +432,42 @@ impl Logins {
         }
     }
 
-    pub(crate) async fn turn(&self) -> MutexGuard<'_, ()> {
-        self.turn.lock().await
+    pub(crate) fn request(&self, request: Request) {
+        match request {
+            Request::Script(script) => self.script.set(Some(script)),
+            explicit => {
+                self.script.set(None);
+                self.explicit.set(Some(explicit));
+            }
+        }
+        self.requested.notify_one();
+    }
+
+    pub(crate) async fn next(&self) -> Request {
+        loop {
+            if let Some(request) = self
+                .explicit
+                .take()
+                .or_else(|| self.script.take().map(Request::Script))
+            {
+                return request;
+            }
+            self.requested.notified().await;
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) async fn drive<T>(&self, loader: &impl Loader, task: impl Future<Output = T>) -> T {
+        tokio::select! {
+            result = task => result,
+            () = async {
+                let progress = Cell::new(ConnectProgress::Idle);
+                while let Request::Script(request) = self.next().await {
+                    progress.set(ConnectProgress::Idle);
+                    request.run(loader, self, &progress).await;
+                }
+            } => unreachable!(),
+        }
     }
 
     pub(crate) fn reserve_slot(&self) -> Duration {
@@ -304,35 +476,56 @@ impl Logins {
         })
     }
 
-    pub(crate) async fn space_out(&self) {
+    async fn space_out(&self) {
         let wait = self.reserve_slot();
         if !wait.is_zero() {
             sleep(wait).await;
         }
     }
 
-    pub(crate) fn connected(&self, loader: &impl Loader) -> Option<String> {
-        let credentials = credentials(loader).ok().flatten();
-        let server = current_server(loader).ok().flatten();
-        if let Some((credentials, server)) = credentials.zip(server.clone()) {
+    #[cfg(test)]
+    pub(crate) fn connected(&self, loader: &impl Loader) {
+        self.capture(loader, current_server(loader).ok().flatten().as_deref());
+    }
+
+    pub(crate) fn capture(&self, loader: &impl Loader, server: Option<&str>) -> bool {
+        if let Some((credentials, server)) = credentials(loader).ok().flatten().zip(server) {
             self.last.replace(Some(LastLogin {
                 credentials,
-                server,
+                server: server.to_owned(),
             }));
         }
-        server
+        self.last.borrow().is_some()
     }
 
     pub(crate) fn last(&self) -> Option<LastLogin> {
         self.last.borrow().clone()
     }
 
-    pub(crate) async fn log_out(&self, loader: &impl Loader) -> Result<(), BridgeError> {
-        let _turn = self.turn().await;
-        self.log_out_now(loader)
+    pub(crate) async fn script<T>(
+        &self,
+        build: impl FnOnce(oneshot::Sender<T>) -> ScriptRequest,
+    ) -> Option<T> {
+        let (reply, result) = oneshot::channel();
+        self.request(Request::Script(build(reply)));
+        result.await.ok()
     }
 
-    fn log_out_now(&self, loader: &impl Loader) -> Result<(), BridgeError> {
+    pub(crate) async fn switch(
+        &self,
+        server: &str,
+        stop: &watch::Receiver<bool>,
+    ) -> Result<bool, SwitchError> {
+        self.script(|reply| ScriptRequest::SwitchServer {
+            server: server.to_owned(),
+            stop: stop.clone(),
+            reply,
+        })
+        .await
+        .unwrap_or(Ok(false))
+    }
+
+    pub(crate) fn log_out_now(&self, loader: &impl Loader) -> Result<(), BridgeError> {
         let connected = bridge::auth::is_logged_in(loader).unwrap_or(false);
         bridge::auth::logout(loader)?;
         if connected {
@@ -347,9 +540,8 @@ impl Logins {
         pending > 0
     }
 
-    pub(crate) async fn log_in(&self, loader: &impl Loader) -> Result<bool, BridgeError> {
+    async fn restore(&self, loader: &impl Loader) -> Result<bool, BridgeError> {
         self.space_out().await;
-        let _turn = self.turn().await;
         if bridge::auth::is_logged_in(loader)? || server_selection_shown(loader)? {
             return Ok(true);
         }
@@ -363,30 +555,18 @@ impl Logins {
         }
     }
 
-    pub(crate) async fn connect(
-        &self,
-        loader: &impl Loader,
-        server: &str,
-    ) -> Result<(), ConnectError> {
-        let _turn = self.turn().await;
-        connect(loader, server).await
-    }
-
-    pub(crate) async fn switch(
+    async fn switch_server(
         &self,
         loader: &impl Loader,
         server: &str,
         stop: &mut watch::Receiver<bool>,
+        progress: &Cell<ConnectProgress>,
     ) -> Result<bool, SwitchError> {
-        let _turn = tokio::select! {
-            biased;
-            _ = stop.changed() => return Ok(false),
-            turn = self.turn() => turn,
-        };
+        if *stop.borrow() {
+            return Ok(false);
+        }
         let connected = bridge::auth::is_logged_in(loader)?;
-        if connected
-            && current_server(loader)?.is_some_and(|here| here.eq_ignore_ascii_case(server.trim()))
-        {
+        if connected && matches_server(Some(server), current_server(loader)?.as_deref()) {
             return Ok(false);
         }
         if connected || !server_selection_shown(loader)? {
@@ -399,10 +579,26 @@ impl Logins {
             if connected {
                 self.log_out_now(loader)?;
             }
-            login(loader, &last.credentials).await?;
+            progress.set(ConnectProgress::Selected);
+            let logged_in = match login(loader, &last.credentials).await {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    progress.set(ConnectProgress::Idle);
+                    return Err(error.into());
+                }
+            };
+            if logged_in == LoginOutcome::InGame {
+                if matches_server(Some(server), current_server(loader)?.as_deref()) {
+                    progress.set(ConnectProgress::Idle);
+                    return Ok(true);
+                }
+                self.log_out_now(loader)?;
+                progress.set(ConnectProgress::Idle);
+                return Err(ConnectError::WrongServer.into());
+            }
+            progress.set(ConnectProgress::Idle);
         }
-        connect(loader, server).await?;
-        self.connected(loader);
+        connect_tracked(loader, server, Some(progress)).await?;
         Ok(true)
     }
 }
@@ -637,6 +833,7 @@ mod tests {
                     let ready = ready_after.is_some_and(|after| start.elapsed() >= after);
                     readiness(ready, ready, ready)
                 }
+                "flash.getGameObject" => Value::from(r#""Twilly""#.to_owned()),
                 other => panic!("unexpected call {other}"),
             })
         });

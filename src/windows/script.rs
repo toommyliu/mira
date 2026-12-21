@@ -1684,6 +1684,22 @@ export default function* () {
             commands::select_server(connect(), cx).unwrap();
         });
         assert!(player.try_iter().any(|message| matches!(message, Msg::SignIn { credentials, server: Some(name) } if credentials.username == "main" && name == "Twig")));
+        for status in [
+            SignInStatus::Offline,
+            SignInStatus::Retrying { attempt: 1, of: 4 },
+            SignInStatus::LoggingIn { attempt: 2, of: 4 },
+        ] {
+            tab.update(cx, |tab, cx| {
+                tab.auto_relogin =
+                    crate::automation::auto_relogin::ReloginPhase::Attempt { attempt: 1, of: 4 };
+                tab.signed_in(status, cx);
+            });
+            cx.update(|cx| commands::select_server(connect(), cx))
+                .unwrap();
+            assert!(player.try_iter().any(
+                |message| matches!(message, Msg::SignIn {server: Some(name), ..} if name == "Twig")
+            ));
+        }
         AccountsStore::flush(&mut cx.to_async()).await.unwrap();
         tab.update(cx, |tab, _| {
             tab.automation
