@@ -461,9 +461,12 @@ fn a_setup_deleted_while_a_window_opens_for_it_never_starts(cx: &mut gpui::TestA
         let setup = cx.read(|cx| id_of(name, cx));
         start_until_its_window_opens(&manager, setup, cx);
         cx.update(|window, cx| {
-            manager.update(cx, |manager, cx| manager.delete_setup(setup, window, cx))
+            manager.update(cx, |manager, cx| {
+                manager.delete_setup(setup, AccountsStore::read(cx).generation(), window, cx)
+            })
         });
         cx.run_until_parked();
+        assert_ne!(notice(&manager, cx).as_deref(), Some(super::UNAVAILABLE));
         cx.update(|_, cx| {
             let held = ROSTER
                 .iter()
@@ -496,7 +499,7 @@ fn a_new_setup_never_starts_in_the_window_of_a_deleted_one_with_its_name(
     let old = start(deleted, cx);
     let created = cx.update(|window, cx| {
         manager.update(cx, |manager, cx| {
-            manager.delete_setup(deleted, window, cx);
+            manager.delete_setup(deleted, AccountsStore::read(cx).generation(), window, cx);
             let members = ["main", "alt2"].map(|username| Member {
                 assignment: None,
                 username: username.into(),

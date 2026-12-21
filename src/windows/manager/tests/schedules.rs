@@ -1481,7 +1481,7 @@ fn manager_warns_when_removing_a_schedule_or_its_setup_leaves_the_schedule_on_di
                     while let Some(account) = AccountsStore::read(cx).accounts().first() {
                         AccountsStore::remove_account(&account.id(), cx).unwrap();
                     }
-                    manager.delete_setup(daily, window, cx);
+                    manager.delete_setup(daily, AccountsStore::read(cx).generation(), window, cx);
                 } else {
                     manager.edit_schedule(daily, cx);
                     manager.remove_schedule(cx);

@@ -385,6 +385,7 @@ fn snapshot_every_confirmation() {
         |manager, _, cx| {
             manager.ask(
                 super::Ask::Delete {
+                    revision: AccountsStore::read(cx).generation(),
                     setup: id_of("Daily", cx),
                     name: "Daily".into(),
                 },
