@@ -27,6 +27,20 @@ fn every_run_starts_with_fresh_globals() {
 }
 
 #[test]
+fn scripts_can_queue_microtasks_and_convert_base64() {
+    let finished = run(&[(
+        "main.ts",
+        r#"queueMicrotask(() => console.log(atob("TWlyYQ==")));
+console.log(btoa("Mira"));
+
+export default function* () {}
+"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["TWlyYQ==", "Mira"]);
+}
+
+#[test]
 fn effect_promises_get_a_signal_that_aborts_when_interrupted() {
     let finished = run(&[(
         "main.ts",
