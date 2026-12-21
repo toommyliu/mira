@@ -1,139 +1,56 @@
-use std::{
-    cell::LazyCell,
-    collections::HashSet,
-    path::{Path, PathBuf},
-    rc::Rc,
-    sync::Arc,
-    time::Instant,
-};
+use std::{cell::LazyCell, rc::Rc, sync::Arc, time::Instant};
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Toggled, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, ClickEvent, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Toggled, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
-    ActiveTheme as _, FOCUS_SCOPE, StyledExt as _, Theme, Tone,
+    ActiveTheme as _, FOCUS_SCOPE, PointerCursor as _, StyledExt as _, Theme, Tone,
     components::Empty,
     h_flex,
     primitives::{
-        Alert, Align, Button, ContextMenu, Dialog, DropdownMenu, Field, Flow, HoverCard, Icon,
-        Marquee, MenuItem, Placement, Pose, Scrollbar, SegmentedProgress, Side, Signal, Sortable,
-        Tab, Tabs,
+        Alert, Align, Button, ContextMenu, Dialog, DropdownMenu, Field, HoverCard, Icon, MenuItem,
+        Placement, Scrollbar, SegmentedProgress, Side, Signal, Tab, Tabs,
         button::{Joined, Size, Variant},
-        icon, small_icon, text_field,
+        small_icon, text_field,
     },
     theme::tabular,
     v_flex,
 };
 
 use super::{
-    AddAccount, Ask, ClearSelection, Confirming, Form, Manager, NewSetup, Pick, PickServer,
-    Problem, ServerCheckStatus, ServerDirectory, StartSetup, View, join_names, plural,
-    schedule::{CardRow, card_rows},
-    server_note, shared,
+    AddAccount, Ask, Confirming, Dismiss, Form, Manager, NewSetup, Page, PickServer, Problem,
+    Scope, ServerCheckStatus, ServerDirectory, StartSetup,
+    blocker::Blocker,
+    join_names, plural,
+    schedule::{card_rows, next_run},
+    server_note, tab_of,
 };
 use crate::{
-    accounts::{
-        Account, AccountId, AccountsStore,
-        setups::{Assignment, Launch, Setup, SetupId},
-    },
+    accounts::{Account, AccountId, AccountsStore, setups::SetupId},
     fleet::view::{FleetSnapshot, SetupScript, SetupView},
     ruffle::net,
     schedules, script_inputs,
     tabs::{
         presence::{MemberStatus, Presence},
         script_catalog,
-        setup::{Conflicts, StartMode, stoppable},
+        setup::{Conflicts, StartMode},
     },
     windows::{
-        account_card::{About, Card, CardAction, CardJob, CardLine, Mood, ago, card},
+        account_card::{CardAction, CardJob, CardLine, Mood, ago, card, glance},
         client::{CloseSession, bar_title, drag_area, window_bar},
         clock::Hours,
-        scripts::{fit_path_to, home_relative},
+        tab_row::{TabFace, shown_rows},
     },
 };
 
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(super) enum Filter {
-    Done,
-    Running,
-    Starting,
-    Needs,
-    Rest,
-    NotOpen,
-}
-
-const RUN_FILTERS: [Filter; 5] = [
-    Filter::Done,
-    Filter::Running,
-    Filter::Starting,
-    Filter::Needs,
-    Filter::Rest,
-];
-
-const ROSTER_FILTERS: [Filter; 4] = [
-    Filter::Running,
-    Filter::Starting,
-    Filter::Needs,
-    Filter::NotOpen,
-];
-
-impl Filter {
-    pub(super) fn admits(self, status: MemberStatus) -> bool {
-        match self {
-            Filter::Done => status == MemberStatus::Done,
-            Filter::Running => status == MemberStatus::Running,
-            Filter::Starting => status == MemberStatus::Starting,
-            Filter::Needs => status.needs_you(),
-            Filter::Rest => matches!(status, MemberStatus::Idle | MemberStatus::NotOpen),
-            Filter::NotOpen => status == MemberStatus::NotOpen,
-        }
-    }
-
-    fn name(self) -> &'static str {
-        match self {
-            Filter::Done => "Done",
-            Filter::Running => "Running",
-            Filter::Starting => "Starting",
-            Filter::Needs => "Needs you",
-            Filter::Rest => "Not started",
-            Filter::NotOpen => "Not open",
-        }
-    }
-}
-
-fn count(statuses: &[MemberStatus], filter: Filter) -> usize {
-    statuses
-        .iter()
-        .filter(|status| filter.admits(**status))
-        .count()
-}
-
-fn any_failed(statuses: &[MemberStatus]) -> bool {
-    statuses.contains(&MemberStatus::Failed)
-}
-
-const CARD_GROUP: &str = "account-card";
 const NO_SERVER: &str = "Choose a server";
-const SCRIPT_MENU_WIDTH: gpui::Pixels = px(224.0);
-const SCRIPT_PICKER_WIDTH: gpui::Pixels = px(260.0);
-const CHECK_GUTTER: gpui::Pixels = px(32.0);
-const REMOVE_SLOT: gpui::Pixels = px(18.0);
-const SCRIPT_ROW_INSET: gpui::Pixels = px(24.0);
-const SERVER_MENU_WIDTH: gpui::Pixels = px(280.0);
-const BAR_ROOM: gpui::Pixels = px(64.0);
-const NARROW_BAR: gpui::Pixels = px(640.0);
-const TAB_CHROME: gpui::Pixels = px(28.0);
-const TAB_LIST_INSET: gpui::Pixels = px(6.0);
-const BUTTON_CHROME: gpui::Pixels = px(18.0);
-const START_CHROME: gpui::Pixels = px(20.0);
-const START_MENU: gpui::Pixels = px(27.0);
 const START_KEYS: &str = "⌘⏎";
-const SCRIPT_NAME_ROOM: gpui::Pixels = px(64.0);
-const FILTER_MENU_WIDTH: gpui::Pixels = px(176.0);
+const START_MENU_WIDTH: gpui::Pixels = px(224.0);
+const BAR_ROOM: gpui::Pixels = px(64.0);
 
-fn mood_color(theme: &Theme, mood: Mood) -> Hsla {
+fn mood_color(theme: &Theme, mood: Mood) -> gpui::Hsla {
     match mood {
         Mood::Quiet => theme.muted_foreground,
         Mood::Plain => theme.foreground,
@@ -142,21 +59,12 @@ fn mood_color(theme: &Theme, mood: Mood) -> Hsla {
     }
 }
 
-fn status_color(theme: &Theme, status: MemberStatus) -> Hsla {
+fn status_color(theme: &Theme, status: MemberStatus) -> gpui::Hsla {
     match status {
         MemberStatus::Failed => theme.destructive,
         MemberStatus::NeedsYou => theme.warning,
         _ => theme.muted_foreground,
     }
-}
-
-fn fact_icon(theme: &Theme, glyph: Icon, label: &'static str) -> impl IntoElement + use<> {
-    div()
-        .id(label)
-        .role(Role::Image)
-        .aria_label(label)
-        .flex_none()
-        .child(icon(glyph, theme.muted_foreground).size(px(12.0)))
 }
 
 fn card_height(theme: &Theme) -> gpui::Pixels {
@@ -168,28 +76,7 @@ fn card_height(theme: &Theme) -> gpui::Pixels {
         + (typography.secondary_line + px(2.0)) * 3.0
 }
 
-fn attention(theme: &Theme, failed: bool, needs_you: bool) -> Option<AnyElement> {
-    let (glyph, color, label) = if failed {
-        (Icon::CircleAlert, theme.destructive, "Something failed")
-    } else if needs_you {
-        (Icon::TriangleAlert, theme.warning, "Something needs you")
-    } else {
-        return None;
-    };
-    Some(
-        div()
-            .id(label)
-            .role(Role::Image)
-            .aria_label(label)
-            .flex_none()
-            .flex()
-            .items_center()
-            .child(icon(glyph, color).size(px(12.0)))
-            .into_any_element(),
-    )
-}
-
-fn server_items(
+pub(super) fn server_items(
     servers: &[net::Server],
     current: Option<Option<&str>>,
     theme: &Theme,
@@ -259,69 +146,26 @@ fn server_stats(server: &net::Server, theme: &Theme) -> Div {
         ))
 }
 
-type ShownFilters = Rc<[(Option<Filter>, usize)]>;
-
-fn filter_name(filter: Option<Filter>) -> &'static str {
-    filter.map_or("All", Filter::name)
+fn figure(theme: &Theme, text: impl Into<SharedString>) -> Div {
+    div()
+        .flex_none()
+        .text_caption(theme.typography)
+        .font_weight(FontWeight::NORMAL)
+        .font_features(tabular())
+        .text_color(theme.muted_foreground)
+        .child(text.into())
 }
 
-struct Measure<'a> {
-    window: &'a Window,
-    theme: &'a Theme,
-}
-
-impl Measure<'_> {
-    fn text(&self, text: &str, size: gpui::Pixels, weight: FontWeight) -> gpui::Pixels {
-        let run = gpui::TextRun {
-            len: text.len(),
-            font: gpui::Font {
-                weight,
-                ..gpui::font(self.theme.font_family.clone())
-            },
-            color: Hsla::default(),
-            background_color: None,
-            underline: None,
-            strikethrough: None,
-        };
-        self.window
-            .text_system()
-            .shape_line(text.to_owned().into(), size, &[run], None)
-            .width
-            .ceil()
-    }
-
-    fn label(&self, text: &str) -> gpui::Pixels {
-        self.text(text, self.theme.typography.body, FontWeight::MEDIUM)
-    }
-
-    fn button(&self, label: &str) -> gpui::Pixels {
-        self.label(label) + BUTTON_CHROME
-    }
-
-    fn tabs(&self, shown: &[(Option<Filter>, usize)]) -> gpui::Pixels {
-        let typography = self.theme.typography;
-        shown
-            .iter()
-            .map(|(filter, count)| {
-                self.label(filter_name(*filter))
-                    + self.text(&count.to_string(), typography.secondary, FontWeight::NORMAL)
-                    + TAB_CHROME
-            })
-            .fold(TAB_LIST_INSET, |total, tab| total + tab)
-    }
-
-    fn filter_button(
-        &self,
-        shown: &[(Option<Filter>, usize)],
-        current: Option<Filter>,
-    ) -> gpui::Pixels {
-        let total = shown.first().map_or(0, |(_, count)| *count);
-        let label = current.map_or_else(
-            || plural(total, "account"),
-            |filter| filter.name().to_owned(),
-        );
-        self.text(&label, self.theme.typography.body, FontWeight::NORMAL) + px(36.0)
-    }
+fn section(theme: &Theme, label: &'static str) -> Div {
+    h_flex()
+        .flex_none()
+        .justify_between()
+        .h(px(28.0))
+        .pl(theme.space(4.0))
+        .pr(theme.space(2.5))
+        .text_caption(theme.typography)
+        .text_color(theme.muted_foreground)
+        .child(label)
 }
 
 struct StartLabel {
@@ -341,439 +185,110 @@ impl StartLabel {
             format!("{verb} {name}")
         }
     }
-
-    fn short(&self) -> String {
-        if self.again {
-            format!("{} again", self.verb)
-        } else {
-            self.verb.to_owned()
-        }
-    }
 }
 
-#[derive(Clone, Copy)]
-struct StartFit {
-    compact: bool,
-    named: bool,
-    min_width: gpui::Pixels,
+struct Counts {
+    running: usize,
+    idle: usize,
+    closed: usize,
+    done: usize,
 }
 
-#[derive(Clone, Copy)]
-enum Recents<'a> {
-    Removable,
-    Listed,
-    Checked(Option<&'a Path>),
-}
-
-fn script_items(
-    this: &WeakEntity<Manager>,
-    scripts: &[PathBuf],
-    header: &'static str,
-    recents: Recents,
-    window: &Window,
-    cx: &App,
-    run: Pick,
-) -> Vec<MenuItem> {
-    let theme = cx.theme();
-    let room = match recents {
-        Recents::Removable => SCRIPT_MENU_WIDTH - REMOVE_SLOT,
-        Recents::Listed => SCRIPT_MENU_WIDTH - CHECK_GUTTER,
-        Recents::Checked(_) => SCRIPT_PICKER_WIDTH - CHECK_GUTTER,
-    } - SCRIPT_ROW_INSET;
-    let item = |label: SharedString, script: Option<PathBuf>| {
-        let this = this.clone();
-        let run = run.clone();
-        MenuItem::action(label, move |window, cx| {
-            this.update(cx, |manager, cx| run(manager, script.clone(), window, cx))
-                .ok();
-        })
-    };
-    let mut listed: Vec<&Path> = scripts.iter().map(PathBuf::as_path).collect();
-    if let Recents::Checked(Some(current)) = recents
-        && !listed.contains(&current)
-    {
-        listed.insert(0, current);
-    }
-    let mut items = Vec::new();
-    if !listed.is_empty() {
-        items.push(MenuItem::header(header));
-        items.extend(listed.into_iter().map(|script| {
-            let folder = script.parent().map(home_relative).unwrap_or_default();
-            let row = item(script_catalog::name(script, cx), Some(script.to_path_buf()))
-                .description(fit_path_to(&folder, room, window, theme));
-            match recents {
-                Recents::Removable => {
-                    let hidden = script.to_path_buf();
-                    let refresh = this.clone();
-                    row.dismiss("Remove from recent", move |_, cx| {
-                        crate::settings::hide_recent_script(hidden.clone(), cx);
-                        refresh.update(cx, |_, cx| cx.notify()).ok();
-                    })
-                }
-                Recents::Listed => row,
-                Recents::Checked(current) => row.checked(current == Some(script)),
-            }
-        }));
-        items.push(MenuItem::separator());
-    }
-    items.push(item("Choose a file…".into(), None));
-    items
-}
-
-fn script_picker(
-    this: WeakEntity<Manager>,
-    setup: &Setup,
-    member: Option<&Account>,
-    scripts: &[PathBuf],
-    cx: &App,
-) -> DropdownMenu {
-    let id = setup.id();
-    let member = member.map(Account::id);
-    let current = match &member {
-        Some(account) => setup
-            .member(account)
-            .and_then(|m| m.assignment.as_ref())
-            .map(|a| a.script.clone()),
-        None => setup.script.clone(),
-    };
-    let initial = if member.is_some() {
-        "Use default"
-    } else {
-        "None"
-    };
-    let title = match current.as_deref() {
-        Some(script) => script_catalog::name(script, cx),
-        None if member.is_some()
-            && let Some(default) = &setup.script =>
-        {
-            format!("Default · {}", script_catalog::name(default, cx)).into()
-        }
-        None => initial.into(),
-    };
-    let scripts = scripts.to_vec();
-    DropdownMenu::new("setup-script")
-        .width(SCRIPT_PICKER_WIDTH)
-        .max_height(px(360.0))
-        .trigger(
-            Button::new("setup-script-trigger", title.clone())
-                .variant(Variant::Outline)
-                .size(Size::Small)
-                .min_w_0()
-                .max_w_full()
-                .tooltip(current.as_deref().map_or(title, home_relative))
-                .end_slot(small_icon(Icon::ChevronDown, cx.theme().muted_foreground)),
-        )
-        .items(move |window, cx| {
-            let manager = this.clone();
-            let target = member.clone();
-            let mut items = vec![
-                MenuItem::action(initial, move |_, cx| {
-                    let _ = manager.update(cx, |manager, cx| match &target {
-                        None => manager.set_setup_script(id, None, cx),
-                        Some(account) => manager.change_script(id, Some(account.clone()), None, cx),
-                    });
-                })
-                .checked(current.is_none()),
-                MenuItem::separator(),
-            ];
-            let target = member.clone();
-            let pick: Pick = Rc::new(move |manager, script, window, cx| match script {
-                Some(script) => manager.change_script(id, target.clone(), Some(script), cx),
-                None => manager.choose_setup_script(id, target.clone(), window, cx),
-            });
-            items.extend(script_items(
-                &this,
-                &scripts,
-                "Recent",
-                Recents::Checked(current.as_deref()),
-                window,
-                cx,
-                pick,
-            ));
-            items
-        })
-}
-
-fn preset_picker(
-    this: WeakEntity<Manager>,
-    setup: &Setup,
-    member: Option<&Account>,
-    cx: &App,
-) -> Option<DropdownMenu> {
-    let account = member.map(Account::id);
-    let inherited = account
-        .as_ref()
-        .is_some_and(|id| setup.member(id).is_some_and(|m| m.assignment.is_none()));
-    let Assignment { script, preset } = match &account {
-        Some(id) => setup.assignment(setup.member(id)?)?,
-        None => Assignment {
-            script: setup.script.clone()?,
-            preset: setup.preset,
-        },
-    };
-    let inputs = script_inputs::inputs(&script, cx);
-    if preset.is_none() && inputs.is_none_or(|i| i.presets.is_empty()) {
-        return None;
-    }
-    let id = setup.id();
-    let name = match preset {
-        None => "Current inputs",
-        Some(id) => inputs
-            .and_then(|i| i.preset(id))
-            .map_or("Missing preset", |p| &p.name),
-    };
-    let label = if inherited {
-        format!("Default · {name}")
-    } else {
-        name.to_owned()
-    };
-    let theme = cx.theme();
-    Some(
-        DropdownMenu::new("setup-preset")
-            .trigger(
-                Button::new("setup-preset-trigger", label.clone())
-                    .tooltip(label)
-                    .min_w_0()
-                    .max_w_full()
-                    .size(Size::Small)
-                    .variant(Variant::Ghost)
-                    .start_slot(icon(Icon::Bookmark, theme.tone(Tone::Accent).0))
-                    .end_slot(small_icon(Icon::ChevronDown, theme.muted_foreground)),
-            )
-            .items(move |_, cx| {
-                let item = |label: String, selected| {
-                    let this = this.clone();
-                    let account = account.clone();
-                    let script = script.clone();
-                    MenuItem::action(label, move |_, cx| {
-                        if selected == preset {
-                            return;
-                        }
-                        let _ = this.update(cx, |m, cx| {
-                            m.change_setup(id, cx, |setup| match &account {
-                                Some(account) => {
-                                    if let Some(member) =
-                                        setup.members.iter_mut().find(|m| &m.id() == account)
-                                    {
-                                        member.assignment = Some(Assignment {
-                                            script: script.clone(),
-                                            preset: selected,
-                                        });
-                                    }
-                                }
-                                None if setup.script.as_ref() == Some(&script) => {
-                                    setup.preset = selected
-                                }
-                                _ => {}
-                            });
-                        });
-                    })
-                    .checked(preset == selected)
-                };
-                let mut items = vec![item("Current inputs".into(), None)];
-                if let Some(inputs) = script_inputs::inputs(&script, cx) {
-                    items.extend(
-                        inputs
-                            .presets
-                            .iter()
-                            .map(|p| item(p.name.clone(), Some(p.id))),
-                    );
-                }
-                items
-            }),
-    )
-}
-
-fn targets_item(
-    this: &WeakEntity<Manager>,
-    targets: &[Account],
-    label: impl Into<SharedString>,
-    run: impl Fn(&mut Manager, Vec<Account>, &mut Window, &mut Context<Manager>) + 'static,
-) -> MenuItem {
-    let this = this.clone();
-    let targets = targets.to_vec();
-    MenuItem::action(label, move |window, cx| {
-        this.update(cx, |manager, cx| run(manager, targets.clone(), window, cx))
-            .ok();
-    })
-}
-
-fn run_pick(targets: Vec<Account>) -> Pick {
-    Rc::new(move |manager, script, window, cx| match script {
-        Some(script) => manager.run(targets.clone(), script, cx),
-        None => manager.run_chosen(targets.clone(), window, cx),
-    })
-}
-
-type Items = Rc<dyn Fn(&mut Window, &mut App) -> Vec<MenuItem>>;
-
-fn account_menu(
-    this: WeakEntity<Manager>,
-    account: Account,
-    presence: Option<Presence>,
-    scripts: Vec<PathBuf>,
-    in_setup: bool,
-) -> Items {
-    Rc::new(move |window, cx| {
-        let targets = [account.clone()];
-        let act = |label: &'static str,
-                   run: fn(&mut Manager, Vec<Account>, &mut Context<Manager>)| {
-            targets_item(&this, &targets, label, move |manager, targets, _, cx| {
-                run(manager, targets, cx)
-            })
+impl Counts {
+    fn of(statuses: impl IntoIterator<Item = MemberStatus>) -> Self {
+        let mut counts = Counts {
+            running: 0,
+            idle: 0,
+            closed: 0,
+            done: 0,
         };
-        let open = presence.as_ref().is_some_and(Presence::opened);
-        let mut items = Vec::new();
-        if open {
-            let shown = account.clone();
-            items.push(targets_item(
-                &this,
-                &targets,
-                "Show",
-                move |manager, _, _, cx| manager.show_account(shown.clone(), cx),
-            ));
-        } else {
-            items.push(act("Launch", Manager::launch));
-        }
-        items.push(
-            MenuItem::submenu(
-                "Run script",
-                script_items(
-                    &this,
-                    &scripts,
-                    "Recent",
-                    Recents::Removable,
-                    window,
-                    cx,
-                    run_pick(targets.to_vec()),
-                ),
-            )
-            .disabled(presence.as_ref().is_some_and(Presence::broken)),
-        );
-        let busy = presence
-            .as_ref()
-            .is_some_and(|presence| presence.running().is_some() || presence.queued().is_some());
-        if busy {
-            items.push(act("Stop", Manager::stop));
-        }
-        if open {
-            items.push(act("Close", Manager::close));
-        }
-        let edited = account.clone();
-        items.extend([
-            MenuItem::separator(),
-            targets_item(
-                &this,
-                &targets,
-                "Edit account…",
-                move |manager, _, _, cx| manager.edit(Some(&edited), cx),
-            ),
-        ]);
-        if !in_setup {
-            let removed = account.clone();
-            let mut remove = targets_item(
-                &this,
-                &targets,
-                "Remove account…",
-                move |manager, _, _, cx| {
-                    manager.ask(
-                        Ask::Remove {
-                            account: removed.clone(),
-                        },
-                        cx,
-                    )
-                },
-            )
-            .danger();
-            if let Some(blocked) = super::busy(&account.id(), "removing it", cx) {
-                remove = remove.disabled(true).description(blocked);
+        for status in statuses {
+            match status {
+                MemberStatus::Running | MemberStatus::Starting => counts.running += 1,
+                MemberStatus::Idle => counts.idle += 1,
+                MemberStatus::NotOpen => counts.closed += 1,
+                MemberStatus::Done => counts.done += 1,
+                MemberStatus::NeedsYou | MemberStatus::Failed => {}
             }
-            items.push(remove);
         }
-        items
-    })
+        counts
+    }
+
+    fn said(&self) -> String {
+        [
+            (self.running, "running"),
+            (self.done, "done"),
+            (self.idle, "idle"),
+            (self.closed, "not open"),
+        ]
+        .into_iter()
+        .filter(|(count, _)| *count > 0)
+        .map(|(count, word)| format!("{count} {word}"))
+        .collect::<Vec<_>>()
+        .join(" · ")
+    }
 }
 
-fn setup_menu(this: &WeakEntity<Manager>, id: SetupId) -> Vec<MenuItem> {
-    let item = |label: &'static str,
-                run: fn(&mut Manager, SetupId, &mut Window, &mut Context<Manager>)| {
-        let this = this.clone();
-        MenuItem::action(label, move |window, cx| {
-            this.update(cx, |manager, cx| run(manager, id, window, cx))
-                .ok();
-        })
-    };
-    vec![
-        item("Edit", Manager::edit_setup),
-        item("Duplicate", Manager::duplicate_setup),
-        MenuItem::separator(),
-        item("Delete…", |manager, id, _, cx| manager.ask_delete(id, cx)).danger(),
-    ]
+struct Shown {
+    account: Account,
+    status: MemberStatus,
+    blocker: Option<Blocker>,
 }
 
-struct Frame {
-    now: Instant,
-    fleet: Arc<FleetSnapshot>,
-    cards: Rc<[(Account, Card)]>,
-    scripts: Vec<PathBuf>,
-}
+const TITLE_MIN: gpui::Pixels = px(144.0);
 
 struct SetupRow {
     id: SetupId,
     name: SharedString,
-    failed: bool,
-    needs_you: bool,
-    script: Option<SharedString>,
-    card: Vec<CardRow>,
-    scheduled: bool,
+    caption: SharedString,
+    members: usize,
+    card: Vec<super::schedule::CardRow>,
 }
 
-impl Manager {
-    pub(super) fn cards<'a>(
-        &self,
-        fleet: &'a FleetSnapshot,
-        now: Instant,
-        cx: &App,
-    ) -> impl Iterator<Item = (Account, Card)> + use<'a> {
-        let setup = match self.view {
-            View::All => None,
-            View::Setup(id) => fleet.setup(id),
-        };
-        self.view_accounts(cx).into_iter().map(move |account| {
-            let id = account.id();
-            let presence = fleet.presence(&id).unwrap_or(&Presence::Closed(None));
-            let done = setup.is_some_and(|view| view.done.contains(&id));
-            let card = card(&account, presence, done, now);
-            (account, card)
-        })
-    }
+type MenuRun = Rc<dyn Fn(&mut Manager, &mut Context<Manager>)>;
 
-    fn frame(&self, cx: &App) -> Frame {
-        let now = Instant::now();
-        let fleet = self.fleet.read(cx).snapshot().clone();
-        let cards = self.cards(&fleet, now, cx).collect();
-        Frame {
-            now,
-            fleet,
-            cards,
-            scripts: self.recent_scripts(cx),
+impl Manager {
+    fn perform(&mut self, action: CardAction, target: &Account, cx: &mut Context<Self>) {
+        match action {
+            CardAction::EditLogin => self.edit(Some(target), cx),
+            CardAction::Restart => self.restart(target, cx),
+            CardAction::LogIn | CardAction::Launch => self.launch(vec![target.clone()], cx),
+            CardAction::Show => self.show_account(target.clone(), cx),
+            CardAction::Stop => self.stop(vec![target.clone()], cx),
         }
     }
 
     fn title_bar(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let layout = cx.theme().layout;
         window_bar(window, cx)
             .child(bar_title("Manager", cx))
             .child(drag_area().flex_1().h_full())
-            .when(AccountsStore::read(cx).open_error().is_none(), |bar| {
-                bar.child(
-                    div()
-                        .min_w(px(120.0))
-                        .w(px(200.0))
-                        .mr(layout.space(1.5))
-                        .child(self.search.clone()),
-                )
+    }
+
+    fn shown(&self, fleet: &FleetSnapshot, cx: &App) -> Vec<Shown> {
+        let setup = match self.page.scope() {
+            Scope::All => None,
+            Scope::Setup(id) => fleet.setup(id),
+        };
+        self.scope_accounts(cx)
+            .into_iter()
+            .map(|account| {
+                let id = account.id();
+                let member = fleet.accounts.get(&id);
+                let presence = member.map(|member| &member.presence);
+                let done = setup.is_some_and(|view| view.done.contains(&id));
+                let status = presence.map_or(MemberStatus::NotOpen, |presence| {
+                    crate::tabs::presence::status(presence, done)
+                });
+                let blocker = presence
+                    .filter(|_| status.needs_you())
+                    .and_then(|presence| Blocker::of(presence, tab_of(fleet, &id)));
+                Shown {
+                    account,
+                    status,
+                    blocker,
+                }
             })
+            .collect()
     }
 
     fn sidebar(
@@ -781,115 +296,109 @@ impl Manager {
         theme: &Theme,
         fleet: &FleetSnapshot,
         hours: &LazyCell<Hours>,
+        now: Instant,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let layout = theme.layout;
         let typography = theme.typography;
-        let setups = &fleet.setups;
-        let tertiary = theme.muted_foreground;
-        let failed = fleet
-            .accounts
-            .values()
-            .any(|member| member.status == MemberStatus::Failed);
-        let needs_you = fleet
-            .accounts
-            .values()
-            .any(|member| member.status.needs_you());
-        let all_theme = theme.clone();
-        let all = Tabs::new("all-accounts", "Accounts", 1, move |_| {
-            let tab = Tab::new("All accounts");
-            match attention(&all_theme, failed, needs_you) {
-                Some(mark) => tab.end_slot(mark),
-                None => tab,
-            }
+        let total = AccountsStore::read(cx).accounts().len();
+        let face = theme.clone();
+        let overview = Tabs::new("overview", "Overview", 1, move |_| {
+            Tab::new("Overview").end_slot(figure(&face, total.to_string()))
         })
         .page_sidebar()
         .small()
-        .selected(if self.view == View::All {
+        .selected(if self.page == Page::Overview(Scope::All) {
             0
         } else {
             usize::MAX
         })
         .on_select({
             let this = cx.weak_entity();
-            move |_, window, cx| {
-                this.update(cx, |manager, cx| manager.set_view(View::All, window, cx))
-                    .ok();
+            move |_, _, cx| {
+                this.update(cx, |manager, cx| {
+                    manager.set_page(Page::Overview(Scope::All), cx)
+                })
+                .ok();
             }
         });
-        let selected = match &self.view {
-            View::All => None,
-            View::Setup(id) => setups.iter().position(|view| view.setup.id() == *id),
-        };
-        let now = schedules::now(cx);
-        let rows: Rc<[SetupRow]> = setups
+        let clock = schedules::now(cx);
+        let rows: Rc<[SetupRow]> = fleet
+            .setups
             .iter()
             .map(|view| {
                 let setup = &view.setup;
-                let planned = view.planned;
+                let state = if view.running + view.waiting > 0 {
+                    "Running".to_owned()
+                } else if !view.members.is_empty() && view.done.len() == view.members.len() {
+                    "Done".to_owned()
+                } else if view.script.is_none() {
+                    "No script".to_owned()
+                } else {
+                    "Idle".to_owned()
+                };
+                let next = view
+                    .planned
+                    .as_ref()
+                    .and_then(|planned| next_run(planned, clock, **hours));
+                let caption = match next {
+                    Some(next) => format!("{state} · {next}"),
+                    None => state,
+                };
+                let card = view
+                    .planned
+                    .as_ref()
+                    .map(|planned| card_rows(planned, clock, **hours))
+                    .unwrap_or_default();
                 SetupRow {
                     id: setup.id(),
                     name: setup.name.clone().into(),
-                    failed: view.failed,
-                    needs_you: view.needs_you > 0,
-                    script: view.script.as_ref().map(|script| match script {
-                        SetupScript::Single { path, .. } => home_relative(path),
-                        SetupScript::Multiple => "Multiple scripts".into(),
-                    }),
-                    card: planned
-                        .as_ref()
-                        .map(|planned| card_rows(planned, now, **hours))
-                        .unwrap_or_default(),
-                    scheduled: planned.is_some_and(|planned| planned.next.is_some()),
+                    caption: caption.into(),
+                    members: view.members.len(),
+                    card,
                 }
             })
             .collect();
+        let selected = match &self.page {
+            Page::Overview(Scope::Setup(id)) => rows.iter().position(|row| row.id == *id),
+            _ => None,
+        };
         let choices = rows.clone();
         let this = cx.weak_entity();
         let row_theme = theme.clone();
-        let list = Tabs::new("setups", "Setups", setups.len(), move |index| {
+        let setups = Tabs::new("setups", "Setups", rows.len(), move |index| {
             let theme = &row_theme;
-            let row = &rows[index];
+            let SetupRow {
+                id,
+                name,
+                caption,
+                members,
+                card,
+            } = &rows[index];
             let this = this.clone();
-            let menu_setup = row.id;
-            let description = row.script.clone().unwrap_or_else(|| "No script".into());
-            let caption = div()
-                .text_caption(typography)
-                .text_color(tertiary)
-                .child(Marquee::new(("setup-script", index), description.clone()));
-            let scheduled = row.scheduled.then(|| {
-                let name = row.name.clone();
-                div()
-                    .id("scheduled")
-                    .role(Role::Image)
-                    .aria_label("Scheduled")
-                    .debug_selector(move || format!("scheduled-{name}"))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .child(icon(Icon::Clock, tertiary).size(px(12.0)))
-            });
-            let mark = attention(theme, row.failed, row.needs_you);
-            let tab = Tab::new(row.name.clone())
-                .description(description)
-                .child(div().truncate().child(row.name.clone()))
-                .detail(caption)
-                .menu(move |_, _| setup_menu(&this, menu_setup));
-            let tab = if scheduled.is_some() || mark.is_some() {
-                tab.end_slot(
-                    h_flex()
-                        .gap(theme.space(1.5))
-                        .children(scheduled)
-                        .children(mark),
+            let id = *id;
+            let tab = Tab::new(name.clone())
+                .description(caption.clone())
+                .child(
+                    div()
+                        .truncate()
+                        .debug_selector(move || format!("setup-{index}"))
+                        .child(name.clone()),
                 )
-            } else {
+                .detail(
+                    div()
+                        .text_caption(theme.typography)
+                        .text_color(theme.muted_foreground)
+                        .truncate()
+                        .child(caption.clone()),
+                )
+                .end_slot(figure(theme, members.to_string()))
+                .menu(move |_, _| setup_menu(&this, id));
+            if card.is_empty() {
                 tab
-            };
-            if row.card.is_empty() {
-                tab
             } else {
-                tab.hover_card(row.card.iter().fold(
-                    HoverCard::new(("setup-card", index), row.name.clone()),
+                tab.hover_card(card.iter().fold(
+                    HoverCard::new(("setup-card", index), name.clone()),
                     |card, (label, text, tone)| card.row(*label, text.clone(), *tone),
                 ))
             }
@@ -899,56 +408,185 @@ impl Manager {
         .selected(selected.unwrap_or(usize::MAX))
         .on_select({
             let this = cx.weak_entity();
-            move |index, window, cx| {
+            move |index, _, cx| {
                 let id = choices[index].id;
                 this.update(cx, |manager, cx| {
-                    manager.set_view(View::Setup(id), window, cx)
+                    manager.set_page(Page::Overview(Scope::Setup(id)), cx)
                 })
                 .ok();
             }
         });
+        let accounts = AccountsStore::read(cx).accounts().to_vec();
+        let (live, offline): (Vec<Account>, Vec<Account>) = accounts
+            .into_iter()
+            .partition(|account| matches!(fleet.presence(&account.id()), Some(Presence::Open(_))));
+        let glances: Vec<_> = live
+            .iter()
+            .map(|account| match fleet.presence(&account.id()) {
+                Some(Presence::Open(summary)) => glance(summary, now),
+                _ => crate::windows::account_card::Glance::quiet("Not open"),
+            })
+            .collect();
+        let rows_shown = shown_rows(fleet.display.tab_rows, fleet.display.tab_height, &glances);
+        let faces: Rc<[(AccountId, TabFace)]> = live
+            .iter()
+            .zip(glances)
+            .map(|(account, glance)| {
+                (
+                    account.id(),
+                    TabFace {
+                        title: account.name.clone().into(),
+                        glance,
+                        unseen: false,
+                        rows: rows_shown,
+                        height: fleet.display.tab_height,
+                    },
+                )
+            })
+            .collect();
+        let shown_account = self.page.account().cloned();
+        let live_selected = shown_account
+            .as_ref()
+            .and_then(|id| faces.iter().position(|(face, _)| face == id));
+        let live_theme = theme.clone();
+        let live_faces = faces.clone();
+        let live_tabs = Tabs::new(
+            "live-accounts",
+            "Live accounts",
+            faces.len(),
+            move |index| {
+                let (_, face) = &live_faces[index];
+                face.tab(
+                    ("live-card", index),
+                    &live_theme,
+                    Some(index) == live_selected,
+                    None,
+                )
+            },
+        )
+        .vertical()
+        .page_sidebar()
+        .selected(live_selected.unwrap_or(usize::MAX))
+        .on_select({
+            let this = cx.weak_entity();
+            let faces = faces.clone();
+            move |index, _, cx| {
+                let id = faces[index].0.clone();
+                this.update(cx, |manager, cx| manager.open_page(id, cx))
+                    .ok();
+            }
+        });
+        let offline_rows: Rc<[(AccountId, SharedString, SharedString)]> = offline
+            .iter()
+            .map(|account| {
+                let id = account.id();
+                let state = match fleet.presence(&id) {
+                    Some(Presence::Waiting(_)) => "Queued",
+                    Some(Presence::Unopened(_)) => "Couldn't open",
+                    _ => "Not open",
+                };
+                (id, account.name.clone().into(), state.into())
+            })
+            .collect();
+        let offline_selected = shown_account
+            .as_ref()
+            .and_then(|id| offline_rows.iter().position(|(row, ..)| row == id));
+        let offline_theme = theme.clone();
+        let offline_list = offline_rows.clone();
+        let offline_tabs = Tabs::new(
+            "offline-accounts",
+            "Offline accounts",
+            offline_rows.len(),
+            move |index| {
+                let (_, name, state) = &offline_list[index];
+                let ink = if state.as_ref() == "Couldn't open" {
+                    offline_theme.destructive
+                } else {
+                    offline_theme.muted_foreground
+                };
+                Tab::new(name.clone())
+                    .description(state.clone())
+                    .child(
+                        div()
+                            .truncate()
+                            .text_color(offline_theme.muted_foreground)
+                            .child(name.clone()),
+                    )
+                    .end_slot(
+                        div()
+                            .text_caption(offline_theme.typography)
+                            .text_color(ink)
+                            .child(state.clone()),
+                    )
+            },
+        )
+        .page_sidebar()
+        .small()
+        .selected(offline_selected.unwrap_or(usize::MAX))
+        .on_select({
+            let this = cx.weak_entity();
+            move |index, _, cx| {
+                let id = offline_rows[index].0.clone();
+                this.update(cx, |manager, cx| manager.open_page(id, cx))
+                    .ok();
+            }
+        });
+        let loaded = AccountsStore::read(cx).open_error().is_none();
+        let add = |id: &'static str, label: &'static str, tip: &'static str| {
+            Button::icon(id, Icon::Plus, label)
+                .size(Size::Small)
+                .tooltip(tip)
+                .disabled(!loaded)
+        };
         theme
             .sidebar_pane()
             .h_full()
-            .child(all)
+            .child(overview)
             .child(
-                h_flex()
-                    .flex_none()
-                    .justify_between()
-                    .pl(layout.space(4.0))
-                    .pr(layout.space(2.5))
-                    .text_caption(typography)
-                    .text_color(theme.muted_foreground)
-                    .child("Setups")
+                v_flex()
+                    .id("sidebar-lists")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
                     .child(
-                        Button::icon("new-setup", Icon::Plus, "New setup")
-                            .size(Size::Small)
-                            .tooltip("New setup (⌘N)")
-                            .disabled(AccountsStore::read(cx).open_error().is_some())
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.new_setup(window, cx)),
-                            ),
-                    ),
+                        section(theme, "Setups").child(
+                            add("new-setup", "New setup", "New setup (⌘N)")
+                                .on_click(cx.listener(|this, _, _, cx| this.new_setup(cx))),
+                        ),
+                    )
+                    .when(!fleet.setups.is_empty(), |list| list.child(setups))
+                    .when(fleet.setups.is_empty(), |list| {
+                        list.child(
+                            div()
+                                .px(layout.space(4.0))
+                                .pb(layout.space(2.0))
+                                .text_caption(typography)
+                                .text_color(theme.muted_foreground)
+                                .child("Setups run scripts on a group of accounts."),
+                        )
+                    })
+                    .child(
+                        section(theme, "Accounts").child(
+                            add("new-account", "Add account", "Add account (⌘⇧N)")
+                                .on_click(cx.listener(|this, _, _, cx| this.edit(None, cx))),
+                        ),
+                    )
+                    .when(!live.is_empty(), |list| list.child(live_tabs))
+                    .when(!offline.is_empty(), |list| {
+                        list.when(!live.is_empty(), |list| {
+                            list.child(
+                                div()
+                                    .px(layout.space(4.0))
+                                    .pt(layout.space(2.0))
+                                    .pb(layout.space(0.5))
+                                    .text_caption(typography)
+                                    .text_color(theme.muted_foreground)
+                                    .child("Offline"),
+                            )
+                        })
+                        .child(offline_tabs)
+                    }),
             )
-            .when(!setups.is_empty(), |sidebar| {
-                sidebar.child(
-                    div()
-                        .id("setups-list")
-                        .min_h_0()
-                        .overflow_y_scroll()
-                        .child(list),
-                )
-            })
-            .when(setups.is_empty() && !fleet.accounts.is_empty(), |sidebar| {
-                sidebar.child(
-                    div()
-                        .px(layout.space(4.0))
-                        .text_caption(typography)
-                        .text_color(theme.muted_foreground)
-                        .child("Setups run scripts on a group of accounts."),
-                )
-            })
-            .child(drag_area().flex_1())
             .children(
                 crate::windows::updates::button(Placement::new(Side::Right, Align::End), cx).map(
                     |update| {
@@ -959,235 +597,6 @@ impl Manager {
                             .child(update)
                     },
                 ),
-            )
-    }
-
-    fn shown_filters(&self, filters: &'static [Filter], statuses: &[MemberStatus]) -> ShownFilters {
-        std::iter::once((None, statuses.len()))
-            .chain(
-                filters
-                    .iter()
-                    .map(|filter| (Some(*filter), count(statuses, *filter)))
-                    .filter(|(filter, count)| *count > 0 || self.filter == *filter),
-            )
-            .collect()
-    }
-
-    fn filters(
-        &self,
-        theme: &Theme,
-        shown: ShownFilters,
-        statuses: &[MemberStatus],
-        compact: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let ink = status_color(
-            theme,
-            if any_failed(statuses) {
-                MemberStatus::Failed
-            } else {
-                MemberStatus::NeedsYou
-            },
-        );
-        let quiet = theme.muted_foreground;
-        let selected = shown
-            .iter()
-            .position(|(filter, _)| *filter == self.filter)
-            .unwrap_or(0);
-        let tally = move |filter: Option<Filter>, count: usize| {
-            div()
-                .font_features(tabular())
-                .text_color(if filter == Some(Filter::Needs) {
-                    ink
-                } else {
-                    quiet
-                })
-                .child(count.to_string())
-        };
-        let this = cx.weak_entity();
-        if compact {
-            let (current, total) = (shown[selected].0, statuses.len());
-            let all = move |filter: Option<Filter>| filter.map_or("All accounts", Filter::name);
-            return DropdownMenu::new("status-filter")
-                .width(FILTER_MENU_WIDTH)
-                .trigger(
-                    Button::new(
-                        "status-filter-trigger",
-                        current.map_or_else(
-                            || plural(total, "account"),
-                            |filter| filter.name().to_owned(),
-                        ),
-                    )
-                    .variant(Variant::Outline)
-                    .shows_value(),
-                )
-                .items(move |_, _| {
-                    shown
-                        .iter()
-                        .map(|(filter, count)| {
-                            let this = this.clone();
-                            let filter = *filter;
-                            MenuItem::action(all(filter), move |_, cx| {
-                                this.update(cx, |manager, cx| manager.set_filter(filter, cx))
-                                    .ok();
-                            })
-                            .end_slot(tally(filter, *count))
-                            .checked(filter == current)
-                        })
-                        .collect()
-                })
-                .into_any_element();
-        }
-        let tabs = shown.clone();
-        Tabs::new("status-filter", "Show", shown.len(), move |index| {
-            let (filter, count) = tabs[index];
-            Tab::new(filter_name(filter)).end_slot(tally(filter, count))
-        })
-        .selected(selected)
-        .on_select(move |index, _, cx| {
-            let filter = shown[index].0;
-            this.update(cx, |manager, cx| manager.set_filter(filter, cx))
-                .ok();
-        })
-        .into_any_element()
-    }
-
-    fn filter_slot(&self, filters: AnyElement) -> Div {
-        div()
-            .flex_none()
-            .debug_selector(|| "toolbar-filters".into())
-            .child(filters)
-    }
-
-    fn header_row(&self, theme: &Theme) -> Div {
-        let layout = theme.layout;
-        h_flex()
-            .flex_none()
-            .min_h(layout.toolbar)
-            .gap(layout.space(2.0))
-            .px(layout.space(3.0))
-            .pt(layout.space(2.0))
-            .pb(layout.space(1.0))
-    }
-
-    fn roster_header(
-        &self,
-        theme: &Theme,
-        statuses: &[MemberStatus],
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let layout = theme.layout;
-        let measure = Measure { window, theme };
-        let shown = self.shown_filters(&ROSTER_FILTERS, statuses);
-        let add = measure.button("Add account") + px(16.0);
-        let compact =
-            self.toolbar_room(window, theme) < measure.tabs(&shown) + layout.space(2.0) + add;
-        self.header_row(theme)
-            .child(self.filter_slot(self.filters(theme, shown, statuses, compact, cx)))
-            .child(
-                div()
-                    .flex_none()
-                    .ml_auto()
-                    .debug_selector(|| "toolbar-end".into())
-                    .child(
-                        Button::new("add-account", "Add account")
-                            .start_slot(icon(Icon::Plus, theme.secondary_foreground).size(px(14.0)))
-                            .disabled(AccountsStore::read(cx).open_error().is_some())
-                            .on_click(cx.listener(|this, _, _, cx| this.edit(None, cx))),
-                    ),
-            )
-    }
-
-    fn toolbar_room(&self, window: &Window, theme: &Theme) -> gpui::Pixels {
-        let layout = theme.layout;
-        window.viewport_size().width - layout.sidebar - layout.space(3.0) * 2.0
-    }
-
-    fn watch_header(
-        &self,
-        theme: &Theme,
-        view: &SetupView,
-        frame: &Frame,
-        statuses: &[MemberStatus],
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let complete = !statuses.is_empty() && count(statuses, Filter::Done) == statuses.len();
-        let setup = &view.setup;
-        let when = view
-            .started
-            .map(|started| match view.finished.filter(|_| complete) {
-                Some(at) => format!("Finished {}", ago(frame.now - at)),
-                None => format!("Started {}", ago(frame.now - started)),
-            });
-        let can_stop = view.running + view.waiting > 0;
-        let layout = theme.layout;
-        let measure = Measure { window, theme };
-        let shown = self.shown_filters(&RUN_FILTERS, statuses);
-        let gap = layout.space(2.0);
-        let start = self.start_label(view, cx);
-        let short = start
-            .as_ref()
-            .map_or_else(|| "Start".to_owned(), StartLabel::short);
-        let min_width = measure.label(&short)
-            + if start.is_some() {
-                layout.space(1.0) + measure.label(START_KEYS) + START_CHROME
-            } else {
-                px(36.0)
-            };
-        let commands = gap * 2.0
-            + measure.button("Edit")
-            + if can_stop {
-                gap + measure.button("Stop")
-            } else {
-                px(0.0)
-            }
-            + if start.is_some() { START_MENU } else { px(0.0) };
-        let room = self.toolbar_room(window, theme) - commands;
-        let compact = !statuses.is_empty() && room - measure.tabs(&shown) < min_width;
-        let filters = if statuses.is_empty() {
-            px(0.0)
-        } else if compact {
-            measure.filter_button(&shown, self.filter)
-        } else {
-            measure.tabs(&shown)
-        };
-        let named = start.as_ref().is_some_and(|start| {
-            let name = measure.label(&start.name) + measure.label(" ");
-            room - filters - min_width >= name.min(SCRIPT_NAME_ROOM)
-        });
-        let fit = StartFit {
-            compact,
-            named,
-            min_width,
-        };
-        self.header_row(theme)
-            .when(!statuses.is_empty(), |row| {
-                row.child(self.filter_slot(self.filters(theme, shown, statuses, fit.compact, cx)))
-            })
-            .child(
-                h_flex()
-                    .ml_auto()
-                    .min_w_0()
-                    .gap(gap)
-                    .debug_selector(|| "toolbar-end".into())
-                    .child(
-                        Button::new("edit-setup", "Edit")
-                            .variant(Variant::Ghost)
-                            .on_click(cx.listener({
-                                let id = setup.id();
-                                move |this, _, window, cx| this.edit_setup(id, window, cx)
-                            })),
-                    )
-                    .when(can_stop, |row| {
-                        row.child(
-                            Button::new("stop-setup", "Stop")
-                                .variant(Variant::Ghost)
-                                .on_click(cx.listener(|this, _, _, cx| this.stop_setup(cx))),
-                        )
-                    })
-                    .child(self.start_controls(view, &frame.scripts, when, start, fit, cx)),
             )
     }
 
@@ -1235,24 +644,19 @@ impl Manager {
 
     fn start_controls(
         &self,
+        theme: &Theme,
         view: &SetupView,
-        scripts: &[PathBuf],
         when: Option<String>,
-        label: Option<StartLabel>,
-        fit: StartFit,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let theme = cx.theme().clone();
         let this = cx.weak_entity();
         let setup = &view.setup;
         let id = setup.id();
-        let current = setup.script.clone();
-        let launch = setup.launch;
         let start_over = view.start_over;
-        let scripts = scripts.to_vec();
+        let no_script = setup.script.is_none();
         let empty = setup.members.is_empty();
         let scheduled = view.planned.is_some();
-        let items = move |window: &mut Window, cx: &mut App| {
+        let items = move |_: &mut Window, _: &mut App| {
             let mut items = Vec::new();
             if let Some(when) = &when {
                 items.push(MenuItem::header(when.clone()));
@@ -1265,46 +669,20 @@ impl Manager {
                     })
                     .ok();
                 }));
-                items.push(MenuItem::separator());
             }
-            if current.is_none() && !empty {
-                let pick: Pick = Rc::new(move |manager, script, window, cx| match script {
-                    Some(script) => manager.start_with(id, script, cx),
-                    None => manager.choose_start(id, window, cx),
-                });
-                if scripts.is_empty() {
-                    items.push(MenuItem::header("Start with"));
-                }
-                items.extend(script_items(
-                    &this,
-                    &scripts,
-                    "Start with",
-                    Recents::Listed,
-                    window,
-                    cx,
-                    pick,
-                ));
-                items.push(MenuItem::separator());
-            }
-            let toggle = |label: &'static str, on: bool, edit: fn(&mut Launch)| {
+            if no_script && !empty {
                 let this = this.clone();
-                MenuItem::action(label, move |_, cx| {
-                    this.update(cx, |manager, cx| manager.set_launch(id, edit, cx))
-                        .ok();
-                })
-                .checked(on)
-                .keep_open()
-            };
-            items.push(MenuItem::header("Window"));
-            items.push(toggle(
-                "Open in a new window",
-                launch.new_window,
-                |launch| launch.new_window = !launch.new_window,
-            ));
-            items.push(toggle("Show in grid view", launch.grid, |launch| {
-                launch.grid = !launch.grid
-            }));
-            items.push(MenuItem::separator());
+                items.push(MenuItem::action(
+                    "Start with a file…",
+                    move |window, cx| {
+                        this.update(cx, |manager, cx| manager.choose_start(id, window, cx))
+                            .ok();
+                    },
+                ));
+            }
+            if !items.is_empty() {
+                items.push(MenuItem::separator());
+            }
             let label = if scheduled {
                 "Edit schedule…"
             } else {
@@ -1331,17 +709,16 @@ impl Manager {
                 .joined(Joined::Previous),
             };
             DropdownMenu::new("start-with")
-                .width(SCRIPT_MENU_WIDTH)
+                .width(START_MENU_WIDTH)
                 .max_height(px(360.0))
                 .align(Align::End)
                 .trigger(trigger.disabled(empty && !scheduled))
                 .items(items.clone())
         };
-        let Some(label) = label else {
+        let Some(label) = self.start_label(view, cx) else {
             return menu(Some("Start")).into_any_element();
         };
         let start = label.start;
-        let id = setup.id();
         h_flex()
             .min_w_0()
             .flex_shrink(1000.0)
@@ -1350,12 +727,12 @@ impl Manager {
                     .variant(Variant::Primary)
                     .joined(Joined::Next)
                     .flex_shrink(1.0)
-                    .min_w(fit.min_width)
+                    .min_w(px(96.0))
                     .when_some(label.tooltip.as_ref(), |button, tip| {
                         button.tooltip(tip.clone())
                     })
                     .disabled(empty)
-                    .child(if fit.named {
+                    .child(
                         h_flex()
                             .min_w_0()
                             .gap(theme.space(1.0))
@@ -1368,14 +745,12 @@ impl Manager {
                                         .debug_selector(|| "start-again".into())
                                         .child("again"),
                                 )
-                            })
-                    } else {
-                        div().truncate().child(label.short())
-                    })
+                            }),
+                    )
                     .end_slot(
                         div()
                             .text_color(theme.primary_foreground.opacity(0.6))
-                            .child("⌘⏎"),
+                            .child(START_KEYS),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.start_setup(id, start, Conflicts::Ask, None, cx)
@@ -1385,193 +760,215 @@ impl Manager {
             .into_any_element()
     }
 
-    fn edit_header(
+    fn overview_header(
         &self,
         theme: &Theme,
-        setup: &Setup,
-        scripts: &[PathBuf],
+        fleet: &FleetSnapshot,
+        shown: &[Shown],
+        now: Instant,
         cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let layout = theme.layout;
+    ) -> AnyElement {
         let typography = theme.typography;
-        let editing = self.editing.as_ref();
-        let label = |text: &'static str| {
-            div()
-                .text_caption(typography)
-                .text_color(theme.muted_foreground)
-                .child(text)
-        };
-        let script_menu = script_picker(cx.weak_entity(), setup, None, scripts, cx);
-        let preset_menu = preset_picker(cx.weak_entity(), setup, None, cx);
-        let members_menu = {
-            let this = cx.weak_entity();
-            let all = AccountsStore::read(cx).accounts().to_vec();
-            let setup = setup.clone();
-            DropdownMenu::new("setup-accounts")
-                .width(px(220.0))
-                .max_height(px(360.0))
-                .align(Align::End)
-                .trigger(
-                    Button::new("setup-accounts-trigger", "Choose accounts")
-                        .variant(Variant::Outline)
-                        .size(Size::Small)
-                        .end_slot(small_icon(Icon::ChevronDown, theme.muted_foreground)),
+        let counts = Counts::of(shown.iter().map(|shown| shown.status));
+        let title_row = |title: SharedString, said: String| {
+            v_flex()
+                .flex_1()
+                .min_w(TITLE_MIN)
+                .debug_selector(|| "overview-title".into())
+                .child(div().truncate().text_title(typography).child(title))
+                .child(
+                    div()
+                        .h(typography.secondary_line)
+                        .truncate()
+                        .text_size(typography.secondary)
+                        .font_features(tabular())
+                        .text_color(theme.muted_foreground)
+                        .child(said),
                 )
-                .items(move |_, _| {
-                    all.iter()
-                        .map(|account| {
-                            let this = this.clone();
-                            let toggled = account.clone();
-                            let id = setup.id();
-                            MenuItem::action(account.name.clone(), move |_, cx| {
-                                this.update(cx, |manager, cx| {
-                                    manager.toggle_member(id, &toggled, cx)
-                                })
-                                .ok();
-                            })
-                            .checked(setup.member(&account.id()).is_some())
-                            .keep_open()
-                        })
-                        .collect()
-                })
         };
-        let error = editing.and_then(|editing| editing.error.clone());
+        let setup = match self.page.scope() {
+            Scope::Setup(id) => fleet.setup(id),
+            Scope::All => None,
+        };
+        let actions = || {
+            h_flex()
+                .flex_none()
+                .min_w_0()
+                .gap(theme.space(2.0))
+                .debug_selector(|| "overview-actions".into())
+        };
+        let Some(view) = setup else {
+            let running: Vec<Account> = shown
+                .iter()
+                .filter(|shown| {
+                    fleet.presence(&shown.account.id()).is_some_and(|presence| {
+                        presence.running().is_some() || presence.queued().is_some()
+                    })
+                })
+                .map(|shown| shown.account.clone())
+                .collect();
+            return h_flex()
+                .flex_none()
+                .gap(theme.space(2.0))
+                .px(theme.space(4.0))
+                .pt(theme.space(3.0))
+                .pb(theme.space(2.0))
+                .child(title_row("All accounts".into(), counts.said()))
+                .child(
+                    actions()
+                        .when(!running.is_empty(), |row| {
+                            row.child(
+                                Button::new("stop-running", "Stop all")
+                                    .variant(Variant::Ghost)
+                                    .tooltip(format!(
+                                        "Stops the scripts on {}",
+                                        plural(running.len(), "account")
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.stop(running.clone(), cx)
+                                    })),
+                            )
+                        })
+                        .child(
+                            Button::new("run-script", "Run…")
+                                .variant(Variant::Primary)
+                                .disabled(shown.is_empty())
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    let targets = this.default_targets(cx);
+                                    this.open_run(targets, cx)
+                                })),
+                        ),
+                )
+                .into_any_element();
+        };
+        let setup = &view.setup;
+        let total = view.members.len();
+        let complete = total > 0 && view.done.len() == total;
+        let when = view
+            .started
+            .map(|started| match view.finished.filter(|_| complete) {
+                Some(at) => format!("Finished {}", ago(now - at)),
+                None => format!("Started {}", ago(now - started)),
+            });
+        let script = match &view.script {
+            Some(SetupScript::Single { name, .. }) => name.to_string(),
+            Some(SetupScript::Multiple) => "Multiple scripts".to_owned(),
+            None => "No script".to_owned(),
+        };
+        let said = [script, plural(total, "account")]
+            .into_iter()
+            .chain(when.clone())
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let failed = shown
+            .iter()
+            .filter(|shown| shown.status == MemberStatus::Failed)
+            .count();
+        let needs = shown
+            .iter()
+            .filter(|shown| shown.status == MemberStatus::NeedsYou)
+            .count();
+        let progress = (view.started.is_some() && total > 0).then(|| {
+            h_flex()
+                .gap(theme.space(2.0))
+                .child(
+                    div().flex_1().child(
+                        SegmentedProgress::new(
+                            "setup-progress",
+                            format!("{} progress", setup.name),
+                            total,
+                        )
+                        .part(view.done.len(), Tone::Success)
+                        .part(counts.running, Tone::Neutral)
+                        .part(needs, Tone::Attention)
+                        .part(failed, Tone::Danger),
+                    ),
+                )
+                .child(figure(
+                    theme,
+                    format!("{} of {total} done", view.done.len()),
+                ))
+        });
+        let id = setup.id();
+        let can_stop = view.running + view.waiting > 0;
         v_flex()
             .flex_none()
+            .gap(theme.space(2.0))
+            .px(theme.space(4.0))
+            .pt(theme.space(3.0))
+            .pb(theme.space(2.0))
             .child(
-                self.header_row(theme)
-                    .items_end()
+                h_flex()
+                    .gap(theme.space(2.0))
+                    .child(title_row(setup.name.clone().into(), said))
                     .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .flex_wrap()
-                            .items_end()
-                            .gap(layout.space(3.0))
-                            .children(editing.map(|editing| {
-                                v_flex()
-                                    .gap(layout.space(1.0))
-                                    .w(px(200.0))
-                                    .child(label("Name"))
-                                    .child(editing.name.clone())
-                            }))
+                        actions()
+                            .flex_shrink(1.0)
                             .child(
-                                v_flex()
-                                    .min_w_0()
-                                    .max_w_full()
-                                    .gap(layout.space(1.0))
-                                    .child(label("Default script"))
-                                    .child(script_menu),
+                                Button::new("edit-setup", "Edit setup")
+                                    .variant(Variant::Ghost)
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| this.edit_setup(id, cx)),
+                                    ),
                             )
-                            .when_some(preset_menu, |row, menu| {
+                            .when(can_stop, |row| {
                                 row.child(
-                                    v_flex()
-                                        .min_w_0()
-                                        .gap(layout.space(1.0))
-                                        .child(label("Preset"))
-                                        .child(menu),
+                                    Button::new("stop-setup", "Stop")
+                                        .variant(Variant::Ghost)
+                                        .on_click(
+                                            cx.listener(|this, _, _, cx| this.stop_setup(cx)),
+                                        ),
                                 )
-                            }),
-                    )
-                    .child(members_menu)
-                    .child(
-                        Button::new("done-editing", "Done")
-                            .variant(Variant::Primary)
-                            .size(Size::Small)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.finish_edit(window, cx)),
-                            ),
+                            })
+                            .child(self.start_controls(theme, view, when, cx)),
                     ),
             )
-            .child(
-                div()
-                    .px(layout.space(3.0))
-                    .pb(layout.space(2.0))
-                    .text_caption(typography)
-                    .map(|hint| match error {
-                        Some(error) => hint.text_color(theme.destructive).child(error),
-                        None => hint.text_color(theme.muted_foreground).child(
-                            "Drag cards, or press Option and an arrow key, to reorder. Accounts \
-                             launch in this order, each to its own login server.",
-                        ),
-                    }),
-            )
+            .children(progress)
+            .into_any_element()
+    }
+
+    fn default_targets(&self, cx: &App) -> Vec<AccountId> {
+        if !self.marked.ids.is_empty() {
+            return self.marked_accounts(cx).iter().map(Account::id).collect();
+        }
+        if let Some(id) = self.page.account() {
+            return vec![id.clone()];
+        }
+        let fleet = self.fleet.read(cx).snapshot();
+        self.scope_accounts(cx)
+            .iter()
+            .map(Account::id)
+            .filter(|id| {
+                fleet
+                    .accounts
+                    .get(id)
+                    .is_some_and(|member| member.status == MemberStatus::Idle)
+            })
+            .collect()
     }
 
     fn card(
         &self,
         theme: &Theme,
-        account: &Account,
-        card: Card,
-        frame: &Frame,
-        window: &Window,
+        shown: &Shown,
+        order: Rc<[AccountId]>,
+        fleet: &FleetSnapshot,
+        now: Instant,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let layout = theme.layout;
         let typography = theme.typography;
+        let account = &shown.account;
         let id = account.id();
-        let checked = self.checked.contains(&id);
-        let focused = self.cursor.as_ref() == Some(&id)
-            && self.focus.is_focused(window)
-            && mira_ui::nav::keyboard_input(window, cx);
-        let presence = frame.fleet.presence(&id);
-        let open = presence.is_some_and(Presence::opened);
-        let items = account_menu(
-            cx.weak_entity(),
-            account.clone(),
-            presence.cloned(),
-            frame.scripts.clone(),
-            self.setup(cx).is_some(),
-        );
-        let more_items = items.clone();
-        let tint = theme
-            .primary
-            .opacity(if theme.dark_mode { 0.1 } else { 0.05 });
-        let surface = if checked {
-            theme.background.blend(tint)
-        } else {
-            theme.card
-        };
-        let more = DropdownMenu::new(SharedString::from(format!(
-            "card-more-{}",
-            account.username
-        )))
-        .align(Align::End)
-        .trigger(
-            Button::icon(
-                SharedString::from(format!("card-more-trigger-{}", account.username)),
-                Icon::Ellipsis,
-                format!("Account actions for {}", account.name),
-            )
-            .size(Size::XSmall)
-            .hide_tooltip(),
-        )
-        .items(move |window, cx| more_items(window, cx));
-        let reveal = |slot: Div| {
-            if focused {
-                slot
-            } else {
-                slot.invisible()
-                    .group_hover(CARD_GROUP, |slot| slot.visible())
-            }
-        };
-        let fix = card.status.needs_you();
-        let mut actions = card.actions.iter().enumerate().map(|(at, &action)| {
-            let target = account.clone();
-            Button::new(
-                SharedString::from(format!("card-action-{at}-{}", account.username)),
-                action.label(),
-            )
-            .variant(if fix && at == 0 {
-                Variant::Outline
-            } else {
-                Variant::Ghost
-            })
-            .size(Size::XSmall)
-            .on_click(cx.listener(move |this, _, _, cx| this.perform(action, &target, cx)))
-        });
-        let pinned = fix.then(|| actions.next()).flatten();
-        let quick: Vec<Button> = actions.collect();
+        let presence = fleet
+            .presence(&id)
+            .cloned()
+            .unwrap_or(Presence::Closed(None));
+        let done = shown.status == MemberStatus::Done;
+        let face = card(account, &presence, done, now);
+        let marked = self.marked.ids.contains(&id);
+        let open = presence.opened();
+        let line = typography.secondary_line + px(2.0);
         let text = |line: &CardLine| {
             div()
                 .min_w_0()
@@ -1589,43 +986,44 @@ impl Manager {
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
-        let shown = |id: &'static str, line: &CardLine| {
-            let id = SharedString::from(format!("{id}-{}", account.username));
+        let shown_line = |key: &'static str, line: &CardLine| {
+            let key = SharedString::from(format!("{key}-{}", account.username));
+            let selector = key.clone();
+            let placement = Placement::new(Side::Bottom, Align::Start);
+            let said: AnyElement = match (&line.detail, &line.path) {
+                (Some((title, message)), path) => HoverCard::new(key, title.clone())
+                    .placement(placement)
+                    .when_some(path.clone(), |card, path| card.path_row("Script", path))
+                    .row("Error", message.clone(), Tone::Danger)
+                    .child(text(line))
+                    .into_any_element(),
+                (None, Some(path)) => HoverCard::new(key, account.name.clone())
+                    .placement(placement)
+                    .path_row("Script", path.clone())
+                    .when_some(line.activity.clone(), |card, message| {
+                        card.row("Activity", message, Tone::Neutral)
+                    })
+                    .child(text(line))
+                    .into_any_element(),
+                (None, None) => text(line).into_any_element(),
+            };
             h_flex()
-                .gap(layout.space(2.0))
-                .child(match (&line.detail, &line.path) {
-                    (Some((title, message)), path) => HoverCard::new(id, title.clone())
-                        .placement(Placement::new(Side::Bottom, Align::Start))
-                        .when_some(path.clone(), |card, path| card.path_row("Script", path))
-                        .row("Error", message.clone(), Tone::Danger)
-                        .child({
-                            let ink = mood_color(theme, line.mood);
-                            text(line)
-                                .border_b_1()
-                                .border_dashed()
-                                .border_color(ink.opacity(0.5))
-                                .hover(move |style| style.border_color(ink))
-                        })
-                        .into_any_element(),
-                    (None, Some(path)) => HoverCard::new(id, account.name.clone())
-                        .placement(Placement::new(Side::Bottom, Align::Start))
-                        .path_row("Script", path.clone())
-                        .when_some(line.activity.clone(), |card, message| {
-                            card.row("Activity", message, Tone::Neutral)
-                        })
-                        .child(text(line).id("script-name").aria_description(path.clone()))
-                        .into_any_element(),
-                    (None, None) => text(line).into_any_element(),
-                })
-                .when(line.path.is_none() && line.detail.is_none(), |row| {
-                    row.child(div().flex_1())
-                })
-                .children(line.time.clone().map(aside))
-        };
-        let job = match &card.job {
-            CardJob::Loading(Some(percent)) => h_flex()
+                .min_w_0()
+                .h(line_height(typography))
                 .gap(layout.space(2.0))
                 .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .flex()
+                        .debug_selector(move || format!("{selector}-line"))
+                        .child(said),
+                )
+                .children(line.time.clone().map(aside))
+        };
+        let job = match &face.job {
+            CardJob::Loading(Some(percent)) => Some(
+                h_flex().h(line_height(typography)).child(
                     div().flex_1().child(
                         SegmentedProgress::new(
                             SharedString::from(format!("loading-{}", account.username)),
@@ -1634,55 +1032,31 @@ impl Manager {
                         )
                         .part(usize::from(*percent), Tone::Success),
                     ),
-                )
-                .child(aside(format!("{percent}%").into())),
-            CardJob::Loading(None) => h_flex().child(aside("Loading".into())),
-            CardJob::Line(line) => shown("card-line", line),
+                ),
+            ),
+            CardJob::Loading(None) => None,
+            CardJob::Line(line) if line.text.is_empty() && line.time.is_none() => None,
+            CardJob::Line(line) => Some(shown_line("card-job", line)),
         };
-        let status = div()
-            .flex_none()
-            .text_caption(typography)
-            .text_color(status_color(theme, card.status))
-            .map(|status| {
-                if focused {
-                    status.invisible()
-                } else {
-                    status.group_hover(CARD_GROUP, |status| status.invisible())
-                }
-            })
-            .child(card.status.label());
-        let line = typography.secondary_line + px(2.0);
-        let blank =
-            matches!(&card.job, CardJob::Line(line) if line.text.is_empty() && line.time.is_none());
-        let fact = |glyph: Icon, label: &'static str, body: Div| {
-            h_flex()
+        let held = face.held.as_ref().map(|line| shown_line("card-held", line));
+        let place = (!face.place.text.is_empty()).then(|| shown_line("card-place", &face.place));
+        let who = face.who.clone().map(|who| {
+            div()
+                .h(line_height(typography))
                 .min_w_0()
-                .h(line)
-                .gap(layout.space(1.5))
-                .child(fact_icon(theme, glyph, label))
-                .child(body)
-        };
-        let held = card.held.as_ref().map(|held| {
-            let held = shown("card-held", held);
-            fact(Icon::FileCode, "Script", held.flex_1().min_w_0())
+                .truncate()
+                .text_color(theme.muted_foreground)
+                .child(who)
         });
-        let place = (!card.place.text.is_empty())
-            .then(|| fact(Icon::MapPin, "Location", text(&card.place)));
-        let who = card.who.clone().map(|who| {
-            fact(
-                Icon::User,
-                "Character",
-                div().min_w_0().truncate().child(who),
-            )
-        });
-        let (place, last) = match who {
-            None if held.is_some() => (None, place),
-            who => (place, who),
-        };
+        let this = cx.weak_entity();
+        let items = account_menu(this, account.clone(), face.actions.clone(), open);
         let clicked = id.clone();
         let element = v_flex()
             .id(SharedString::from(format!("account-{}", account.username)))
-            .group(CARD_GROUP)
+            .debug_selector({
+                let username = account.username.clone();
+                move || format!("card-{username}")
+            })
             .relative()
             .h_full()
             .min_w_0()
@@ -1691,24 +1065,35 @@ impl Manager {
             .p(layout.space(3.0))
             .rounded(theme.radius.control)
             .border_1()
+            .pointer_cursor(theme)
             .map(|card| {
-                if checked {
+                if marked {
+                    let tint = theme
+                        .primary
+                        .opacity(if theme.dark_mode { 0.1 } else { 0.05 });
                     card.border_color(theme.ring).bg(tint)
                 } else {
-                    card.border_color(theme.surface_edge()).bg(theme.card)
+                    card.border_color(theme.surface_edge())
+                        .bg(theme.card)
+                        .hover(|card| card.border_color(theme.border))
                 }
             })
-            .role(Role::CheckBox)
+            .role(Role::Button)
             .aria_label(account.name.clone())
-            .aria_description(card.state.clone())
-            .aria_toggled(if checked {
+            .aria_description(face.state.clone())
+            .aria_toggled(if marked {
                 Toggled::True
             } else {
                 Toggled::False
             })
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
-                this.toggle(clicked.clone(), cx);
+                let modifiers = event.modifiers();
+                if modifiers.platform || modifiers.shift {
+                    this.mark(clicked.clone(), modifiers, &order, cx);
+                } else {
+                    this.open_page(clicked.clone(), cx);
+                }
             }))
             .child(
                 h_flex()
@@ -1724,7 +1109,13 @@ impl Manager {
                             .when(!open, |name| name.text_color(theme.muted_foreground))
                             .child(account.name.clone()),
                     )
-                    .child(status),
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_caption(typography)
+                            .text_color(status_color(theme, shown.status))
+                            .child(face.state.clone()),
+                    ),
             )
             .child(
                 v_flex()
@@ -1732,47 +1123,11 @@ impl Manager {
                     .text_size(typography.secondary)
                     .line_height(line)
                     .flex_1()
-                    .when(!blank, |facts| {
-                        let (glyph, label) = match card.about() {
-                            About::Script => (Icon::FileCode, "Script"),
-                            About::Login => (Icon::LogIn, "Login"),
-                        };
-                        facts.child(fact(glyph, label, job.flex_1().min_w_0()))
-                    })
+                    .children(job)
                     .children(held)
                     .children(place)
-                    .when(last.is_some() || pinned.is_some(), |facts| {
-                        facts.child(
-                            h_flex()
-                                .min_w_0()
-                                .h(line)
-                                .gap(layout.space(2.0))
-                                .when(last.is_none(), |row| row.mt_auto())
-                                .child(div().flex_1().min_w_0().children(last))
-                                .children(pinned),
-                        )
-                    }),
-            )
-            .child(
-                reveal(
-                    h_flex()
-                        .absolute()
-                        .top(layout.space(3.0))
-                        .right(layout.space(2.0))
-                        .gap(px(2.0))
-                        .pl(layout.space(5.0))
-                        .bg(gpui::linear_gradient(
-                            90.0,
-                            gpui::linear_color_stop(surface.opacity(0.0), 0.0),
-                            gpui::linear_color_stop(surface, 0.4),
-                        )),
-                )
-                .children(quick)
-                .child(more),
-            )
-            .when(focused, |card| {
-                card.child(theme.ring_around(theme.ring, theme.radius.control, px(1.0)))
-            });
+                    .children(who),
+            );
         ContextMenu::new(
             SharedString::from(format!("account-menu-{}", account.username)),
             "Account actions",
@@ -1782,409 +1137,240 @@ impl Manager {
         .into_any_element()
     }
 
-    fn perform(&mut self, action: CardAction, target: &Account, cx: &mut Context<Self>) {
-        match action {
-            CardAction::EditLogin => self.edit(Some(target), cx),
-            CardAction::Restart => self.restart(target, cx),
-            CardAction::LogIn | CardAction::Launch => self.launch(vec![target.clone()], cx),
-            CardAction::Show => self.show_account(target.clone(), cx),
-            CardAction::Stop => self.stop(vec![target.clone()], cx),
-        }
-    }
-
-    fn edit_grid(
+    fn overview(
         &self,
         theme: &Theme,
-        setup: &Setup,
-        frame: &Frame,
-        window: &Window,
+        fleet: &FleetSnapshot,
+        now: Instant,
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let layout = theme.layout;
-        let cards = frame.cards.clone();
-        if cards.is_empty() {
-            return div()
+        let typography = theme.typography;
+        let shown = self.shown(fleet, cx);
+        let header = self.overview_header(theme, fleet, &shown, now, cx);
+        let (blocked, others): (Vec<&Shown>, Vec<&Shown>) =
+            shown.iter().partition(|shown| shown.blocker.is_some());
+        let order: Rc<[AccountId]> = others.iter().map(|shown| shown.account.id()).collect();
+        let needs: Vec<AnyElement> = blocked
+            .iter()
+            .filter_map(|shown| {
+                let blocker = shown.blocker.as_ref()?;
+                let tab = tab_of(fleet, &shown.account.id());
+                Some(self.needs_row(&shown.account, blocker, tab, theme, cx))
+            })
+            .enumerate()
+            .map(|(index, row)| {
+                div()
+                    .when(index > 0, |row| row.border_t_1().border_color(theme.border))
+                    .child(row)
+                    .into_any_element()
+            })
+            .collect();
+        let cards: Vec<AnyElement> = others
+            .iter()
+            .map(|shown| self.card(theme, shown, order.clone(), fleet, now, cx))
+            .collect();
+        let bar = !self.marked.ids.is_empty();
+        let heading = |label: &'static str, count: usize| {
+            h_flex()
+                .flex_none()
+                .gap(theme.space(2.0))
+                .px(theme.space(4.0))
+                .pt(theme.space(3.0))
+                .pb(theme.space(1.5))
+                .text_caption(typography)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(theme.muted_foreground)
+                .child(label)
+                .child(figure(theme, count.to_string()))
+        };
+        let empty = shown.is_empty().then(|| {
+            let content = match self.setup(cx) {
+                Some(setup) => {
+                    let id = setup.id();
+                    Empty::new(
+                        "No accounts in this setup",
+                        "Edit the setup to choose its accounts.",
+                    )
+                    .action(
+                        Button::new("edit-empty-setup", "Edit setup")
+                            .on_click(cx.listener(move |this, _, _, cx| this.edit_setup(id, cx))),
+                    )
+                }
+                None => Empty::new("No accounts yet", "Add an account to launch it from here.")
+                    .action(
+                        Button::new("add-first-account", "Add account")
+                            .variant(Variant::Primary)
+                            .on_click(cx.listener(|this, _, _, cx| this.edit(None, cx))),
+                    ),
+            };
+            div()
                 .flex()
                 .flex_1()
                 .items_center()
                 .justify_center()
-                .child(Empty::new(
-                    "No accounts in this setup",
-                    "Use Choose accounts to add some.",
-                ))
-                .into_any_element();
-        }
-        let columns = self.columns.max(1);
-        let inset = layout.space(3.0);
-        let gap = layout.space(2.0);
-        let width = window.viewport_size().width - layout.sidebar - inset * 2.0;
-        let card_width = (width - gap * (columns as f32 - 1.0)) / columns as f32;
-        let theme_for = theme.clone();
-        let cursor = self
-            .cursor
-            .clone()
-            .filter(|_| self.focus.is_focused(window) && mira_ui::nav::keyboard_input(window, cx));
-        let keys: Vec<SharedString> = cards
-            .iter()
-            .map(|(account, _)| SharedString::from(format!("edit-{}", account.username)))
-            .collect();
-        let count = cards.len();
-        let this = cx.weak_entity();
-        let id = setup.id();
-        let setup = setup.clone();
-        let picker = this.clone();
-        let scripts = frame.scripts.clone();
-        let sortable = Sortable::new(
+                .child(content)
+        });
+        let body = (!shown.is_empty()).then(|| {
             div()
-                .id("edit-grid")
+                .relative()
+                .flex()
+                .flex_col()
                 .flex_1()
                 .min_h_0()
-                .flex()
-                .flex_wrap()
-                .content_start()
-                .gap(gap)
-                .px(inset)
-                .pt(layout.space(1.0))
-                .pb(layout.space(3.0)),
-            Flow::Wrap,
-            keys,
-            move |(index, pose), _, cx| {
-                let theme = &theme_for;
-                let typography = theme.typography;
-                let (account, card) = &cards[index];
-                let current = cursor.as_ref() == Some(&account.id());
-                let height = typography.secondary_line + px(2.0);
-                let line = |glyph: Icon, label: &'static str, value: SharedString, quiet: bool| {
-                    h_flex()
-                        .min_w_0()
-                        .h(height)
-                        .gap(theme.space(1.5))
-                        .child(
-                            div()
-                                .id(label)
-                                .role(Role::Image)
-                                .aria_label(label)
-                                .flex_none()
-                                .child(icon(glyph, theme.muted_foreground).size(px(12.0))),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(typography.secondary)
-                                .text_color(if quiet {
-                                    theme.muted_foreground
-                                } else {
-                                    theme.foreground
+                .child(
+                    v_flex()
+                        .id("overview")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&self.grid_scroll)
+                        .pb(if bar { BAR_ROOM } else { layout.space(3.0) })
+                        .when(!needs.is_empty(), |body| {
+                            body.child(heading("Needs you", needs.len()))
+                                .child(
+                                    v_flex()
+                                        .id("needs-you")
+                                        .flex_none()
+                                        .role(Role::List)
+                                        .aria_label("Needs you")
+                                        .mx(layout.space(3.0))
+                                        .rounded(theme.radius.panel)
+                                        .border_1()
+                                        .border_color(theme.border)
+                                        .bg(theme.card)
+                                        .overflow_hidden()
+                                        .children(needs),
+                                )
+                                .when(!cards.is_empty(), |body| {
+                                    body.child(heading("Other accounts", cards.len()))
                                 })
-                                .child(value),
-                        )
-                };
-                v_flex()
-                    .id(index)
-                    .relative()
-                    .w(card_width)
-                    .self_stretch()
-                    .min_h(
-                        theme.space(3.0) * 2.0
-                            + theme.space(1.0)
-                            + typography.body_line
-                            + height * 2.0,
-                    )
-                    .gap(theme.space(1.0))
-                    .p(theme.space(3.0))
-                    .rounded(theme.radius.control)
-                    .bg(theme.card)
-                    .cursor_grab()
-                    .when(pose == Pose::Lifted, |card| {
-                        card.shadow(theme.popup_shadow())
-                    })
-                    .child(theme.surface_ring(theme.radius.control))
-                    .role(Role::ListItem)
-                    .aria_label(format!("{}, {} of {count}", account.name, index + 1))
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .h(typography.body_line)
-                            .gap(theme.space(1.5))
-                            .child(div().flex_none().child(
-                                icon(Icon::GripVertical, theme.muted_foreground).size(px(12.0)),
-                            ))
-                            .child(
+                        })
+                        .when(!cards.is_empty(), |body| {
+                            body.child(
                                 div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(account.name.clone()),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .children(account.server.clone().map(|server| {
-                                line(Icon::Server, "Login server", server.into(), true)
-                            }))
-                            .children(
-                                card.who
-                                    .clone()
-                                    .map(|who| line(Icon::User, "Character", who, false)),
-                            ),
-                    )
-                    .when(setup.script.is_some(), |card| {
-                        card.child(script_picker(
-                            picker.clone(),
-                            &setup,
-                            Some(account),
-                            &scripts,
-                            cx,
-                        ))
-                        .children(preset_picker(
-                            picker.clone(),
-                            &setup,
-                            Some(account),
-                            cx,
-                        ))
-                    })
-                    .when(current, |card| {
-                        card.child(theme.ring_around(theme.ring, theme.radius.control, px(1.0)))
-                    })
-                    .into_any_element()
-            },
-            move |from, to, _, cx| {
-                this.update(cx, |manager, cx| manager.move_member(id, from, to, cx))
-                    .ok();
-            },
-        )
-        .scrolls(&self.grid_scroll);
-        div()
+                                    .id("accounts-grid")
+                                    .flex_none()
+                                    .grid()
+                                    .grid_cols(self.columns as u16)
+                                    .content_start()
+                                    .gap(layout.space(2.0))
+                                    .px(layout.space(3.0))
+                                    .pt(layout.space(1.0))
+                                    .children(cards),
+                            )
+                        }),
+                )
+                .child(Scrollbar::new(
+                    "overview-scrollbar",
+                    self.grid_scroll.clone(),
+                ))
+                .when(bar, |body| body.child(self.bulk_bar(theme, cx)))
+        });
+        v_flex()
             .relative()
-            .flex()
-            .flex_col()
             .flex_1()
+            .min_w_0()
             .min_h_0()
-            .child(sortable)
-            .child(Scrollbar::new("edit-scrollbar", self.grid_scroll.clone()))
+            .child(header)
+            .children(empty)
+            .children(body)
             .into_any_element()
     }
 
-    fn selection_bar(
-        &self,
-        theme: &Theme,
-        selected: Vec<Account>,
-        frame: &Frame,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let layout = theme.layout;
-        let narrow = window.viewport_size().width - layout.sidebar < NARROW_BAR;
-        let separator = || {
-            div()
-                .flex_none()
-                .mx(layout.space(1.0))
-                .w(px(1.0))
-                .h(px(16.0))
-                .bg(theme.border)
-        };
-        let presence = |account: &Account| frame.fleet.presence(&account.id());
-        let bulk = |id: &'static str,
-                    label: &'static str,
-                    run: fn(&mut Manager, Vec<Account>, &mut Context<Manager>),
-                    cx: &mut Context<Self>| {
-            let targets = selected.clone();
+    fn bulk_bar(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let marked = self.marked_accounts(cx);
+        let count = marked.len();
+        let presences = self.presences(cx);
+        let closed: Vec<Account> = marked
+            .iter()
+            .filter(|account| {
+                presences
+                    .get(&account.id())
+                    .is_none_or(|presence| matches!(presence, Presence::Closed(_)))
+            })
+            .cloned()
+            .collect();
+        let busy = marked.iter().any(|account| {
+            presences
+                .get(&account.id())
+                .is_some_and(|presence| presence.running().is_some() || presence.queued().is_some())
+        });
+        let button = |id: &'static str, label: &'static str| {
             Button::new(id, label)
                 .variant(Variant::Ghost)
                 .size(Size::Small)
-                .on_click(cx.listener(move |this, _, _, cx| run(this, targets.clone(), cx)))
         };
-        let menu_button = |id: &'static str, label: &'static str| {
-            Button::new(id, label)
-                .variant(Variant::Ghost)
-                .size(Size::Small)
-                .end_slot(small_icon(Icon::ChevronDown, theme.muted_foreground))
+        let stopped = marked.clone();
+        let ids: std::collections::HashSet<AccountId> = marked.iter().map(Account::id).collect();
+        let saved: Option<Option<String>> = {
+            let mut servers = marked.iter().map(|account| account.server.clone());
+            let first = servers.next();
+            first.filter(|first| servers.all(|server| server == *first))
         };
         let this = cx.weak_entity();
-        let run = run_pick(selected.clone());
-        let scripts = frame.scripts.clone();
-        let runnable = selected
-            .iter()
-            .any(|account| !presence(account).is_some_and(Presence::broken));
-        let run_menu = DropdownMenu::new("run-selected")
-            .width(SCRIPT_MENU_WIDTH)
-            .max_height(px(320.0))
-            .trigger(menu_button("run-selected-trigger", "Run script"))
-            .disabled(!runnable)
-            .items(move |window, cx| {
-                script_items(
-                    &this,
-                    &scripts,
-                    "Recent",
-                    Recents::Removable,
-                    window,
-                    cx,
-                    run.clone(),
-                )
-            });
-        let launchable = selected
-            .iter()
-            .any(|account| !presence(account).is_some_and(Presence::opened));
-        let stoppable_any = !stoppable(
-            selected
-                .iter()
-                .filter_map(|account| Some((account.id(), presence(account)?))),
-        )
-        .is_empty();
-        let closable = selected
-            .iter()
-            .any(|account| presence(account).is_some_and(Presence::opened));
-        let ids: HashSet<AccountId> = selected.iter().map(Account::id).collect();
-        let current = shared(&selected, |account| &account.server);
-        let servers = ServerDirectory::servers(cx).to_vec();
-        let this = cx.weak_entity();
-        let server_items: Items = Rc::new(move |_, cx| {
-            let this = this.clone();
+        let pick: PickServer = Rc::new(move |server, _, cx| {
             let ids = ids.clone();
-            let pick: PickServer = Rc::new(move |server, _, cx| {
-                this.update(cx, |manager, cx| {
-                    manager.set_servers(ids.clone(), server, cx)
-                })
+            this.update(cx, |manager, cx| manager.set_servers(ids, server, cx))
                 .ok();
-            });
-            server_items(
-                &servers,
-                current.as_ref().map(Option::as_deref),
-                cx.theme(),
-                &pick,
-            )
         });
-        let add_items: Option<Items> = (self.view == View::All).then(|| {
-            let setups: Vec<(SetupId, String)> = AccountsStore::read(cx)
-                .setups()
-                .iter()
-                .map(|setup| (setup.id(), setup.name.clone()))
-                .collect();
-            let this = cx.weak_entity();
-            let targets = selected.clone();
-            Rc::new(move |_: &mut Window, _: &mut App| {
-                let mut items: Vec<MenuItem> = setups
-                    .iter()
-                    .map(|(id, name)| {
-                        let id = *id;
-                        targets_item(
-                            &this,
-                            &targets,
-                            name.clone(),
-                            move |manager, targets, _, cx| manager.add_to_setup(id, targets, cx),
-                        )
-                    })
-                    .collect();
-                if !items.is_empty() {
-                    items.push(MenuItem::separator());
-                }
-                items.push(targets_item(
-                    &this,
-                    &targets,
-                    "New setup",
-                    |manager, targets, window, cx| manager.new_setup_from(targets, window, cx),
-                ));
-                items
-            }) as Items
-        });
-        let settings: Vec<AnyElement> = if narrow {
-            let add = add_items.clone();
-            vec![
-                DropdownMenu::new("selected-more")
-                    .width(px(200.0))
-                    .align(Align::End)
-                    .trigger(menu_button("selected-more-trigger", "More"))
-                    .items(move |window, cx| {
-                        let mut items =
-                            vec![MenuItem::submenu("Login server", server_items(window, cx))];
-                        if let Some(add) = &add {
-                            items.push(MenuItem::submenu("Add to setup", add(window, cx)));
-                        }
-                        items
-                    })
-                    .into_any_element(),
-            ]
-        } else {
-            let mut menus = vec![
-                DropdownMenu::new("selected-server")
-                    .width(SERVER_MENU_WIDTH)
-                    .max_height(px(360.0))
-                    .trigger(menu_button("selected-server-trigger", "Login server"))
-                    .items(move |window, cx| server_items(window, cx))
-                    .into_any_element(),
-            ];
-            if let Some(add) = add_items {
-                menus.push(
-                    DropdownMenu::new("add-to-setup")
-                        .width(px(200.0))
-                        .max_height(px(320.0))
-                        .trigger(menu_button("add-to-setup-trigger", "Add to setup"))
-                        .items(move |window, cx| add(window, cx))
-                        .into_any_element(),
-                );
-            }
-            menus
-        };
+        let server = self.server_menu(
+            "bulk-server",
+            "Server",
+            saved.as_ref().and_then(Option::as_deref),
+            pick,
+            Variant::Ghost,
+            cx,
+        );
         h_flex()
             .absolute()
+            .bottom(theme.space(3.0))
             .left_0()
             .right_0()
-            .bottom_0()
             .justify_center()
-            .px(layout.space(3.0))
-            .pt(layout.space(6.0))
-            .pb(layout.space(3.0))
-            .bg(gpui::linear_gradient(
-                180.0,
-                gpui::linear_color_stop(theme.background.opacity(0.0), 0.0),
-                gpui::linear_color_stop(theme.background, 0.45),
-            ))
             .child(
                 theme
                     .floating_bar()
-                    .id("selection-bar")
+                    .id("bulk-bar")
+                    .debug_selector(|| "bulk-bar".into())
                     .role(Role::Toolbar)
                     .aria_label("Selected accounts")
-                    .max_w_full()
+                    .items_center()
                     .child(
                         div()
-                            .pr(px(2.0))
-                            .font_weight(FontWeight::MEDIUM)
+                            .pr(theme.space(2.0))
                             .font_features(tabular())
-                            .whitespace_nowrap()
-                            .child(format!("{} selected", selected.len())),
+                            .child(format!("{count} selected")),
                     )
                     .child(
-                        Button::icon("clear-selection", Icon::X, "Clear selection")
-                            .size(Size::Small)
-                            .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx))),
+                        button("bulk-run", "Run…").on_click(cx.listener(|this, _, _, cx| {
+                            let targets = this.default_targets(cx);
+                            this.open_run(targets, cx)
+                        })),
                     )
-                    .child(separator())
-                    .when(launchable, |bar| {
-                        bar.child(bulk("launch-selected", "Launch", Manager::launch, cx))
+                    .when(!closed.is_empty(), |bar| {
+                        bar.child(button("bulk-log-in", "Log in").on_click(
+                            cx.listener(move |this, _, _, cx| this.launch(closed.clone(), cx)),
+                        ))
                     })
-                    .child(run_menu)
-                    .when(stoppable_any, |bar| {
-                        bar.child(bulk("stop-selected", "Stop", Manager::stop, cx))
+                    .when(busy, |bar| {
+                        bar.child(button("bulk-stop", "Stop").on_click(
+                            cx.listener(move |this, _, _, cx| this.stop(stopped.clone(), cx)),
+                        ))
                     })
-                    .when(closable, |bar| {
-                        bar.child(bulk("close-selected", "Close", Manager::close, cx))
-                    })
-                    .child(separator())
-                    .children(settings),
+                    .child(server)
+                    .child(
+                        button("bulk-setup", "New setup")
+                            .on_click(cx.listener(|this, _, _, cx| this.new_setup(cx))),
+                    )
+                    .child(
+                        Button::icon("bulk-clear", Icon::X, "Clear selection")
+                            .variant(Variant::Ghost)
+                            .size(Size::Small)
+                            .tooltip("Clear selection (Esc)")
+                            .on_click(cx.listener(|this, _, _, cx| this.clear_marks(cx))),
+                    ),
             )
-    }
-
-    fn empty(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        div().flex().flex_1().items_center().justify_center().child(
-            Empty::new("No accounts yet", "Add an account to launch it from here.").action(
-                Button::new("add-first-account", "Add account")
-                    .variant(Variant::Primary)
-                    .on_click(cx.listener(|this, _, _, cx| this.edit(None, cx))),
-            ),
-        )
     }
 
     fn form(&self, theme: &Theme, form: &Form, cx: &mut Context<Self>) -> impl IntoElement + use<> {
@@ -2214,11 +1400,11 @@ impl Manager {
                 .find(|server| server.name == name)
                 .map(|server| server_stats(server, theme))
         });
-        let server = DropdownMenu::new("account-server")
+        let server = DropdownMenu::new("account-server-choice")
             .max_height(px(320.0))
             .trigger(
                 Button::new(
-                    "account-server-trigger",
+                    "account-server-choice-trigger",
                     current.clone().unwrap_or_else(|| NO_SERVER.into()),
                 )
                 .variant(Variant::Outline)
@@ -2305,6 +1491,12 @@ impl Manager {
                         .child(error)
                 }));
         let close = cx.listener(|this, _: &(), _, cx| this.close_form(cx));
+        let removable = form.editing.as_ref().and_then(|id| {
+            AccountsStore::read(cx)
+                .account(id)
+                .cloned()
+                .map(|account| (account, super::busy(id, "removing it", cx)))
+        });
         Dialog::new(
             "account-form",
             form.open,
@@ -2315,6 +1507,23 @@ impl Manager {
             },
         )
         .body(body)
+        .when_some(removable, |dialog, (account, busy)| {
+            dialog.footer_start_slot(
+                Button::new("remove-account", "Remove account…")
+                    .variant(Variant::Ghost)
+                    .disabled(busy.is_some())
+                    .when_some(busy, |button, busy| button.tooltip(busy))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.close_form(cx);
+                        this.ask(
+                            Ask::Remove {
+                                account: account.clone(),
+                            },
+                            cx,
+                        )
+                    })),
+            )
+        })
         .action(
             Button::new("cancel", "Cancel")
                 .on_click(cx.listener(|this, _, _, cx| this.close_form(cx))),
@@ -2341,7 +1550,7 @@ impl Manager {
         let choose = |id: &'static str, label: String, variant: Variant, choice: bool| {
             Button::new(id, label)
                 .variant(variant)
-                .on_click(cx.listener(move |this, _, window, cx| this.confirm(choice, window, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| this.confirm(choice, cx)))
                 .into_any_element()
         };
         let (title, description, actions): (String, String, Vec<AnyElement>) = match &confirm.ask {
@@ -2466,20 +1675,6 @@ impl Manager {
                     ),
                 ],
             ),
-            Ask::ChangeScript { .. } => (
-                "Change script?".to_owned(),
-                "This clears the preset for this assignment. You can still use it in Scripts."
-                    .to_owned(),
-                vec![
-                    cancel(),
-                    choose(
-                        "confirm-change-script",
-                        "Change script".into(),
-                        Variant::Primary,
-                        true,
-                    ),
-                ],
-            ),
             Ask::Remove { account } => (
                 format!("Remove {}?", account.name),
                 format!(
@@ -2523,43 +1718,132 @@ impl Manager {
     }
 }
 
+fn line_height(typography: mira_ui::theme::Typography) -> gpui::Pixels {
+    typography.secondary_line + px(2.0)
+}
+
+type Items = Rc<dyn Fn(&mut Window, &mut App) -> Vec<MenuItem>>;
+
+fn account_menu(
+    this: WeakEntity<Manager>,
+    account: Account,
+    actions: Vec<CardAction>,
+    open: bool,
+) -> Items {
+    Rc::new(move |_, cx| {
+        let item = |label: &'static str, run: MenuRun| {
+            let this = this.clone();
+            MenuItem::action(label, move |_, cx| {
+                this.update(cx, |manager, cx| run(manager, cx)).ok();
+            })
+        };
+        let target = account.clone();
+        let mut items = vec![item(
+            "Open",
+            Rc::new(move |manager, cx| manager.open_page(target.id(), cx)),
+        )];
+        let mut acts: Vec<CardAction> = actions
+            .iter()
+            .copied()
+            .filter(|action| *action != CardAction::EditLogin)
+            .collect();
+        if open && !acts.contains(&CardAction::Show) {
+            acts.push(CardAction::Show);
+        }
+        for action in acts {
+            let target = account.clone();
+            items.push(item(
+                action.label(),
+                Rc::new(move |manager, cx| manager.perform(action, &target, cx)),
+            ));
+        }
+        let target = account.clone();
+        items.push(item(
+            "Run…",
+            Rc::new(move |manager, cx| manager.open_run(vec![target.id()], cx)),
+        ));
+        if open {
+            let target = account.clone();
+            items.push(item(
+                "Close",
+                Rc::new(move |manager, cx| manager.close(vec![target.clone()], cx)),
+            ));
+        }
+        let edited = account.clone();
+        items.extend([
+            MenuItem::separator(),
+            item(
+                "Edit account…",
+                Rc::new(move |manager, cx| manager.edit(Some(&edited), cx)),
+            ),
+        ]);
+        let removed = account.clone();
+        let mut remove = item(
+            "Remove account…",
+            Rc::new(move |manager, cx| {
+                manager.ask(
+                    Ask::Remove {
+                        account: removed.clone(),
+                    },
+                    cx,
+                )
+            }),
+        )
+        .danger();
+        if let Some(blocked) = super::busy(&account.id(), "removing it", cx) {
+            remove = remove.disabled(true).description(blocked);
+        }
+        items.push(remove);
+        items
+    })
+}
+
+fn setup_menu(this: &WeakEntity<Manager>, id: SetupId) -> Vec<MenuItem> {
+    let item = |label: &'static str, run: fn(&mut Manager, SetupId, &mut Context<Manager>)| {
+        let this = this.clone();
+        MenuItem::action(label, move |_, cx| {
+            this.update(cx, |manager, cx| run(manager, id, cx)).ok();
+        })
+    };
+    vec![
+        item("Edit setup…", Manager::edit_setup),
+        item("Duplicate", Manager::duplicate_setup),
+        item("Schedule…", |manager, id, cx| {
+            manager.edit_schedule(id, cx)
+        }),
+        MenuItem::separator(),
+        item("Delete…", Manager::ask_delete).danger(),
+    ]
+}
+
 impl Render for Manager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let layout = theme.layout;
         let hours: LazyCell<Hours> = LazyCell::new(Hours::of_this_mac);
-        if let View::Setup(id) = self.view
+        let now = Instant::now();
+        if let Scope::Setup(id) = self.page.scope()
             && self.setup(cx).is_none()
         {
             tracing::debug!(setup = ?id, "the shown setup is gone");
-            self.view = View::All;
-            self.editing = None;
+            self.page = Page::Overview(Scope::All);
         }
-        let frame = self.frame(cx);
-        let selected_setup = match self.view {
-            View::All => None,
-            View::Setup(id) => frame.fleet.setup(id),
+        if let Some(id) = self.page.account()
+            && AccountsStore::read(cx).account(id).is_none()
+        {
+            self.page = Page::Overview(self.page.scope());
+        }
+        let fleet: Arc<FleetSnapshot> = self.fleet.read(cx).snapshot().clone();
+        let started = match self.page.scope() {
+            Scope::Setup(id) => fleet.setup(id).is_some_and(|view| view.started.is_some()),
+            Scope::All => false,
         };
-        let setup = selected_setup.map(|view| &view.setup);
-        let editing = setup.as_ref().is_some_and(|setup| {
-            self.editing
-                .as_ref()
-                .is_some_and(|editing| editing.setup == setup.id())
-        });
-        let statuses: Vec<MemberStatus> = frame.cards.iter().map(|(_, card)| card.status).collect();
-        let ticking =
-            selected_setup.is_some_and(|view| view.started.is_some()) || frame.fleet.timed;
-        self.keep_clock(ticking, cx);
+        self.keep_clock(started || fleet.timed, cx);
         self.columns = theme.account_columns(window.viewport_size().width - layout.sidebar);
         mira_ui::nav::set_scroll_root(&self.grid_scroll, window, cx);
         let title_bar = self.title_bar(window, cx);
         let loaded = AccountsStore::read(cx).open_error().is_none();
-        let sidebar = loaded.then(|| self.sidebar(&theme, &frame.fleet, &hours, cx));
-        let selected = if editing || self.checked.is_empty() {
-            Vec::new()
-        } else {
-            self.checked_accounts(cx)
-        };
+        let sidebar = loaded.then(|| self.sidebar(&theme, &fleet, &hours, now, cx));
         let content = match AccountsStore::read(cx).open_error() {
             Some(error) => {
                 let path = AccountsStore::read(cx).path().to_owned();
@@ -2582,117 +1866,30 @@ impl Render for Manager {
                     )
                     .into_any_element()
             }
-            None if AccountsStore::read(cx).accounts().is_empty() => {
-                self.empty(cx).into_any_element()
-            }
             None => {
-                let header = match selected_setup {
-                    Some(view) if editing => self
-                        .edit_header(&theme, &view.setup, &frame.scripts, cx)
-                        .into_any_element(),
-                    Some(view) => self
-                        .watch_header(&theme, view, &frame, &statuses, window, cx)
-                        .into_any_element(),
-                    None => self
-                        .roster_header(&theme, &statuses, window, cx)
-                        .into_any_element(),
-                };
-                let grid = match setup {
-                    Some(setup) if editing => self.edit_grid(&theme, setup, &frame, window, cx),
-                    _ => {
-                        let query = self.search.read(cx).text().to_owned();
-                        let shown: Vec<AnyElement> = frame
-                            .cards
-                            .iter()
-                            .filter(|(account, card)| {
-                                self.filter.is_none_or(|filter| filter.admits(card.status))
-                                    && card.matches(account, &query)
-                            })
-                            .map(|(account, card)| {
-                                self.card(&theme, account, card.clone(), &frame, window, cx)
-                            })
-                            .collect();
-                        if shown.is_empty() {
-                            let unfilled = setup.as_ref().filter(|setup| setup.members.is_empty());
-                            let empty =
-                                match (query.trim(), unfilled) {
-                                    ("", Some(setup)) => Empty::new(
-                                        "No accounts in this setup",
-                                        "Edit the setup to choose its accounts.",
-                                    )
-                                    .action(Button::new("edit-empty-setup", "Edit").on_click(
-                                        cx.listener({
-                                            let id = setup.id();
-                                            move |this, _, window, cx| {
-                                                this.edit_setup(id, window, cx)
-                                            }
-                                        }),
-                                    )),
-                                    ("", None) => Empty::new(
-                                        "No accounts here",
-                                        "No account has this status right now.",
-                                    ),
-                                    _ => Empty::new("No accounts match", "Try a different search."),
-                                };
-                            div()
-                                .flex()
-                                .flex_1()
-                                .items_center()
-                                .justify_center()
-                                .child(empty)
-                                .into_any_element()
-                        } else {
-                            div()
-                                .relative()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_h_0()
-                                .child(
-                                    div()
-                                        .id("accounts-grid")
-                                        .flex_1()
-                                        .min_h_0()
-                                        .overflow_y_scroll()
-                                        .track_scroll(&self.grid_scroll)
-                                        .grid()
-                                        .grid_cols(self.columns as u16)
-                                        .content_start()
-                                        .gap(layout.space(2.0))
-                                        .px(layout.space(3.0))
-                                        .pt(layout.space(1.0))
-                                        .pb(if selected.is_empty() {
-                                            layout.space(3.0)
-                                        } else {
-                                            BAR_ROOM
-                                        })
-                                        .children(shown),
-                                )
-                                .child(Scrollbar::new(
-                                    "accounts-scrollbar",
-                                    self.grid_scroll.clone(),
-                                ))
-                                .into_any_element()
+                let page = match self.page.account().cloned() {
+                    Some(id) => {
+                        let account = AccountsStore::read(cx).account(&id).cloned();
+                        match account {
+                            Some(account) => self.account_page(&theme, &fleet, &account, now, cx),
+                            None => self.overview(&theme, &fleet, now, cx),
                         }
                     }
+                    None => self.overview(&theme, &fleet, now, cx),
                 };
                 v_flex()
                     .relative()
                     .flex_1()
                     .min_w_0()
                     .min_h_0()
-                    .child(header)
                     .children(self.notice.as_ref().map(|notice| {
                         div()
                             .flex_none()
                             .px(layout.space(3.0))
-                            .pb(layout.space(2.0))
+                            .pt(layout.space(2.0))
                             .child(Alert::new("notice", Tone::Danger, notice.text.clone()))
                     }))
-                    .child(grid)
-                    .when(!selected.is_empty(), |content| {
-                        content.child(self.selection_bar(&theme, selected, &frame, window, cx))
-                    })
+                    .child(page)
                     .into_any_element()
             }
         };
@@ -2701,6 +1898,14 @@ impl Render for Manager {
             .schedule
             .as_ref()
             .map(|form| self.schedule_dialog(&theme, form, *hours, cx));
+        let run = self
+            .run
+            .as_ref()
+            .map(|run| self.run_dialog(run, &theme, window, cx));
+        let setup_form = self
+            .setup_form
+            .as_ref()
+            .map(|form| self.setup_dialog(form, &theme, window, cx));
         let confirmation = self
             .confirm
             .as_ref()
@@ -2718,21 +1923,12 @@ impl Render for Manager {
             .on_action(|_: &CloseSession, window, _| window.remove_window())
             .when(loaded && !self.dialog_open(), |root| {
                 root.on_action(cx.listener(|this, _: &AddAccount, _, cx| this.edit(None, cx)))
-                    .on_action(
-                        cx.listener(|this, _: &NewSetup, window, cx| this.new_setup(window, cx)),
-                    )
+                    .on_action(cx.listener(|this, _: &NewSetup, _, cx| this.new_setup(cx)))
                     .on_action(cx.listener(|this, _: &StartSetup, _, cx| this.start_current(cx)))
                     .on_action(
-                        cx.listener(|this, _: &text_field::SelectAll, _, cx| this.select_shown(cx)),
+                        cx.listener(|this, _: &text_field::SelectAll, _, cx| this.mark_all(cx)),
                     )
-                    .on_action(cx.listener(|this, _: &ClearSelection, window, cx| {
-                        if this.editing.is_some() {
-                            this.finish_edit(window, cx);
-                        } else {
-                            this.clear_selection(cx);
-                        }
-                    }))
-                    .on_action(text_field::Find::in_search(&self.search))
+                    .on_action(cx.listener(|this, _: &Dismiss, _, cx| this.dismiss_key(cx)))
             })
             .on_key_down(cx.listener(Self::key_down))
             .child(mira_ui::nav::pointer_probe())
@@ -2777,6 +1973,8 @@ impl Render for Manager {
             )
             .children(form)
             .children(schedule)
+            .children(run)
+            .children(setup_form)
             .children(confirmation)
     }
 }
@@ -2786,21 +1984,17 @@ mod tests {
     use super::*;
 
     #[test]
-    fn filters_count_the_statuses_they_name() {
-        let statuses = [
-            MemberStatus::Done,
+    fn the_summary_counts_each_status_once_and_skips_empty_ones() {
+        let counts = Counts::of([
             MemberStatus::Running,
+            MemberStatus::Starting,
             MemberStatus::NeedsYou,
             MemberStatus::Failed,
             MemberStatus::Idle,
             MemberStatus::NotOpen,
-        ];
-        let counts: Vec<_> = RUN_FILTERS
-            .iter()
-            .map(|filter| count(&statuses, *filter))
-            .collect();
-        assert_eq!(counts, [1, 1, 0, 2, 2]);
-        assert_eq!(count(&statuses, Filter::NotOpen), 1);
-        assert!(any_failed(&statuses));
+            MemberStatus::NotOpen,
+        ]);
+        assert_eq!(counts.said(), "2 running · 1 idle · 2 not open");
+        assert_eq!(Counts::of([]).said(), "");
     }
 }

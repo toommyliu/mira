@@ -41,14 +41,14 @@ fn a_manual_run_checks_live_work_after_reading_and_again_at_confirmation(
         });
     };
     check_prompt(cx);
-    cx.update(|window, cx| {
+    cx.update(|_, cx| {
         crate::script_inputs::save(&hunt, kills(750), cx);
         running("warlord.ts", cx);
-        manager.update(cx, |m, cx| m.confirm(true, window, cx));
+        manager.update(cx, |m, cx| m.confirm(true, cx));
     });
     cx.run_until_parked();
     check_prompt(cx);
-    cx.update(|window, cx| manager.update(cx, |m, cx| m.confirm(true, window, cx)));
+    cx.update(|_, cx| manager.update(cx, |m, cx| m.confirm(true, cx)));
     cx.run_until_parked();
     let [client] = cx.update(|_, cx| Client::clients(cx)).try_into().unwrap();
     assert_eq!(listed_in(&client, cx), [(hunt, Some(kills(500)))]);
@@ -174,7 +174,7 @@ fn a_setup_only_replaces_the_jobs_confirmed_by_the_user(cx: &mut gpui::TestAppCo
     });
     for (expected, next) in [(1, None), (2, Some("daily.ts")), (2, None)] {
         cx.run_until_parked();
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             manager.update(cx, |m, cx| {
                 assert!(Client::clients(cx).is_empty());
                 let prompt = m.confirm.as_ref().filter(|c| c.open).unwrap();
@@ -187,7 +187,7 @@ fn a_setup_only_replaces_the_jobs_confirmed_by_the_user(cx: &mut gpui::TestAppCo
                 } else if let Some(next) = next {
                     set_presence(id("main"), running(next), cx);
                 }
-                m.confirm(true, window, cx);
+                m.confirm(true, cx);
             })
         });
     }
@@ -464,10 +464,10 @@ fn setup_stop_follows_a_waiting_entry_into_the_tab_and_spares_the_other_entry(
                 manager.update(cx, |manager, cx| manager.stop_setup(cx));
             });
             cx.run_until_parked();
-            cx.update(|window, cx| {
+            cx.update(|_, cx| {
                 let tab = open_main(cx);
                 assert_eq!(tab.read(cx).script.entries().len(), 2);
-                manager.update(cx, |manager, cx| manager.confirm(true, window, cx));
+                manager.update(cx, |manager, cx| manager.confirm(true, cx));
                 let entries = tab.read(cx).script.entries();
                 assert_eq!(entries.len(), 1);
                 assert_eq!(Some(&entries[0].script), second.script.as_ref());
@@ -482,14 +482,14 @@ fn setup_stop_confirmation_expires_on_a_fresh_run_even_when_the_entry_is_reused(
     cx: &mut gpui::TestAppContext,
 ) {
     overlapping_setups("stale-stop", cx, |[first, _], _, manager, cx| {
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             start_one(first, cx);
             manager.update(cx, |manager, cx| {
                 manager.stop_setup(cx);
                 assert!(manager.confirm.as_ref().unwrap().open);
             });
             start_one(first, cx);
-            manager.update(cx, |manager, cx| manager.confirm(true, window, cx));
+            manager.update(cx, |manager, cx| manager.confirm(true, cx));
             assert_eq!(super::setup_at_work(first, cx), (0, 1));
         });
         cx.run_until_parked();
@@ -604,7 +604,7 @@ fn setup_job_removing_a_member_releases_only_its_share_of_the_launch(
                         start_one(&second, cx);
                     }
                     manager.update(cx, |manager, cx| {
-                        manager.toggle_member(first.id(), account, cx);
+                        manager.include(first.id(), account, false, cx);
                     });
                 });
                 cx.run_until_parked();
@@ -616,7 +616,7 @@ fn setup_job_removing_a_member_releases_only_its_share_of_the_launch(
                         assert!(Client::holding(&main, cx).is_none());
                     }
                     manager.update(cx, |manager, cx| {
-                        manager.toggle_member(first.id(), account, cx);
+                        manager.include(first.id(), account, true, cx);
                     });
                     assert_eq!(super::setup_at_work(first, cx), (0, 0));
                 });
@@ -650,22 +650,17 @@ fn setup_job_only_leaves_the_queue_once_its_removal_is_saved(cx: &mut gpui::Test
                 .unwrap();
                 let blocked = block_replacement(AccountsStore::read(cx).path().to_owned());
                 manager.update(cx, |manager, cx| {
-                    manager.toggle_member(first.id(), saved.get(&main).unwrap(), cx);
+                    manager.include(first.id(), saved.get(&main).unwrap(), false, cx);
                 });
                 blocked
             });
             cx.run_until_parked();
             drop(blocked);
-            cx.update(|window, cx| {
+            cx.update(|_, cx| {
                 assert_eq!(super::setup_at_work(first, cx), (0, 1));
                 assert!(crate::schedules::planned(first.id(), cx).is_some());
                 manager.update(cx, |manager, cx| {
-                    manager.delete_setup(
-                        first.id(),
-                        AccountsStore::read(cx).generation(),
-                        window,
-                        cx,
-                    )
+                    manager.delete_setup(first.id(), AccountsStore::read(cx).generation(), cx)
                 });
             });
             cx.run_until_parked();

@@ -326,33 +326,6 @@ impl Setup {
     pub(crate) fn id(&self) -> SetupId {
         self.id
     }
-
-    pub(crate) fn member(&self, account: &AccountId) -> Option<&Member> {
-        self.members.iter().find(|member| &member.id() == account)
-    }
-
-    pub(crate) fn add(&mut self, usernames: impl IntoIterator<Item = String>) {
-        for username in usernames {
-            if self.member(&AccountId::of(&username)).is_none() {
-                self.members.push(Member {
-                    username,
-                    assignment: None,
-                });
-            }
-        }
-    }
-
-    pub(crate) fn remove(&mut self, accounts: &[AccountId]) {
-        self.members
-            .retain(|member| !accounts.contains(&member.id()));
-    }
-
-    pub(crate) fn move_member(&mut self, from: usize, to: usize) {
-        if from < self.members.len() && to < self.members.len() {
-            let member = self.members.remove(from);
-            self.members.insert(to, member);
-        }
-    }
 }
 
 const NEW: &str = "New setup";
@@ -521,19 +494,5 @@ mod tests {
         assert_eq!(unused_name(&list, "New setup"), "New setup 2");
         assert_eq!(unused_name(&list, "Dailies copy"), "Dailies copy 2");
         assert_eq!(unused_name(&list, "Bosses copy"), "Bosses copy");
-    }
-
-    #[test]
-    fn members_are_added_once_and_keep_the_order_they_launch_in() {
-        let mut dailies = setup(1, "Dailies", vec![member("main")]);
-        dailies.add(["Main".to_owned(), "alt1".to_owned(), "alt2".to_owned()]);
-        dailies.move_member(2, 0);
-        dailies.move_member(0, 9);
-        assert_eq!(
-            dailies.members,
-            [member("alt2"), member("main"), member("alt1")]
-        );
-        dailies.remove(&[AccountId::of("main")]);
-        assert_eq!(dailies.members, [member("alt2"), member("alt1")]);
     }
 }

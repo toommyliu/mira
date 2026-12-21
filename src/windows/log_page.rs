@@ -1,12 +1,13 @@
 use std::{ops::Range, rc::Rc};
 
 use chrono::{DateTime, Local};
+use gpui::prelude::FluentBuilder as _;
 use gpui::{
     AppContext as _, ClipboardItem, Context, Entity, IntoElement, ParentElement as _, Render,
     SharedString, Styled as _, Subscription, Window, div, px,
 };
 use mira_ui::{
-    ActiveTheme as _,
+    ActiveTheme as _, StyledExt as _,
     components::{Empty, LogBody, LogLevel, LogRow, LogState, LogView},
     primitives::{Button, Input, InputEvent, button::Variant},
     v_flex,
@@ -20,6 +21,7 @@ use crate::{
 
 pub(super) struct LogPage {
     search: Entity<Input>,
+    embedded: bool,
     log: Option<Entity<ScriptLog>>,
     state: LogState,
     shown: Rc<Shown>,
@@ -127,6 +129,7 @@ impl LogPage {
         });
         Self {
             search,
+            embedded: false,
             log: None,
             state: LogState::default(),
             shown: Rc::default(),
@@ -136,6 +139,11 @@ impl LogPage {
             _log_changes: None,
             _search: changes,
         }
+    }
+
+    pub(super) fn embedded(mut self) -> Self {
+        self.embedded = true;
+        self
     }
 
     pub(super) fn show(&mut self, log: Option<Entity<ScriptLog>>, cx: &mut Context<Self>) {
@@ -339,7 +347,19 @@ impl Render for LogPage {
             .is_none_or(|log| log.read(cx).entries().is_empty());
         let toolbar = theme
             .toolbar()
-            .child(div().w(px(240.0)).child(self.search.clone()))
+            .map(|bar| {
+                if self.embedded {
+                    bar.child(
+                        div()
+                            .text_caption(theme.typography)
+                            .font_weight(gpui::FontWeight::MEDIUM)
+                            .text_color(theme.muted_foreground)
+                            .child("Log"),
+                    )
+                } else {
+                    bar.child(div().w(px(240.0)).child(self.search.clone()))
+                }
+            })
             .child(div().flex_1())
             .child(
                 Button::new("log-copy", "Copy")
@@ -358,6 +378,10 @@ impl Render for LogPage {
                     .on_click(cx.listener(|this, _, _, cx| this.clear(cx))),
             );
         let empty = match &self.log {
+            None if self.embedded => Some(Empty::new(
+                "Not logged in",
+                "Log in to see what this account's scripts print.",
+            )),
             None => Some(Empty::new(
                 "No tabs open",
                 "Open a tab to see what its scripts print.",

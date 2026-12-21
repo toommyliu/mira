@@ -35,12 +35,11 @@ pub(super) enum CardAction {
 impl CardAction {
     pub(super) fn label(self) -> &'static str {
         match self {
-            CardAction::EditLogin => "Edit login",
+            CardAction::EditLogin => "Edit login…",
             CardAction::Restart => "Restart",
-            CardAction::LogIn => "Log in",
-            CardAction::Show => "Show",
+            CardAction::LogIn | CardAction::Launch => "Log in",
+            CardAction::Show => "Show in Client",
             CardAction::Stop => "Stop",
-            CardAction::Launch => "Launch",
         }
     }
 }
@@ -100,7 +99,6 @@ pub(super) enum CardJob {
 
 #[derive(Clone, Debug)]
 pub(super) struct Card {
-    pub(super) status: MemberStatus,
     pub(super) state: SharedString,
     pub(super) job: CardJob,
     pub(super) held: Option<CardLine>,
@@ -115,44 +113,9 @@ pub(super) enum About {
     Login,
 }
 
-impl Card {
-    pub(super) fn about(&self) -> About {
-        match &self.job {
-            CardJob::Line(line) => line.about,
-            CardJob::Loading(_) => About::Login,
-        }
-    }
-
-    pub(super) fn matches(&self, account: &Account, query: &str) -> bool {
-        let query = query.trim().to_lowercase();
-        if query.is_empty() {
-            return true;
-        }
-        let job = match &self.job {
-            CardJob::Line(line) => line.text.as_ref(),
-            CardJob::Loading(_) => "",
-        };
-        let held = self.held.as_ref().map(|line| line.text.as_ref());
-        [
-            account.name.as_str(),
-            account.username.as_str(),
-            self.status.label(),
-            &self.state,
-            &self.place.text,
-            self.who.as_deref().unwrap_or_default(),
-            job,
-            held.unwrap_or_default(),
-        ]
-        .iter()
-        .any(|text| text.to_lowercase().contains(&query))
-    }
-}
-
 pub(super) fn card(account: &Account, presence: &Presence, done: bool, now: Instant) -> Card {
-    let status = status(presence, done);
     let saved = CardLine::new(account.server.clone().unwrap_or_default(), Mood::Quiet);
     let closed = |state: &str, job: CardJob, action: Option<CardAction>| Card {
-        status,
         state: state.to_owned().into(),
         job,
         held: None,
@@ -160,8 +123,8 @@ pub(super) fn card(account: &Account, presence: &Presence, done: bool, now: Inst
         who: None,
         actions: action.into_iter().collect(),
     };
-    match presence {
-        Presence::Open(summary) => open(summary, status, saved, now),
+    let mut card = match presence {
+        Presence::Open(summary) => open(summary, saved, now),
         Presence::Waiting(waits) => closed(
             "Queued",
             CardJob::Line(match waits.queued() {
@@ -187,10 +150,14 @@ pub(super) fn card(account: &Account, presence: &Presence, done: bool, now: Inst
             ),
             Some(CardAction::Launch),
         ),
+    };
+    if status(presence, done) == MemberStatus::Done {
+        card.state = MemberStatus::Done.label().into();
     }
+    card
 }
 
-fn open(summary: &Summary, status: MemberStatus, saved: CardLine, now: Instant) -> Card {
+fn open(summary: &Summary, saved: CardLine, now: Instant) -> Card {
     let place = match &summary.place {
         Some(place) => CardLine::new(
             [&place.server, &place.area]
@@ -216,7 +183,6 @@ fn open(summary: &Summary, status: MemberStatus, saved: CardLine, now: Instant) 
     let (state, job) = job(summary, now);
     let held = held(summary);
     Card {
-        status,
         state: state.into(),
         job,
         actions: actions(summary, held.is_some()),
@@ -810,10 +776,7 @@ pub(super) mod tests {
         let held = online("/s/daily.ts", ScriptPhase::Held);
         assert_eq!(job(&held).0, "Waiting to restart daily.ts");
         let idle = signing_in(Login::Online);
-        assert_eq!(card(&account, &idle, true, now).status, MemberStatus::Done);
-        assert_eq!(card(&account, &idle, true, now).about(), About::Script);
-        let loading = signing_in(Login::Loading(None));
-        assert_eq!(card(&account, &loading, false, now).about(), About::Login);
+        assert_eq!(card(&account, &idle, true, now).state, "Done");
         assert_eq!(
             card(&account, &Presence::Closed(None), false, now)
                 .place
@@ -867,11 +830,9 @@ pub(super) mod tests {
 
             let card = card(&account, &Presence::Open(held(login.clone())), false, now);
             assert_eq!(card.state, state, "{login:?}");
-            assert_eq!(card.about(), About::Login, "{login:?}");
             let script = card.held.as_ref().expect("the card names the script");
             assert_eq!(script.text, "Waiting to restart daily.ts", "{login:?}");
             assert_eq!(script.path.as_deref(), Some("/s/daily.ts"), "{login:?}");
-            assert!(card.matches(&account, "restart daily"), "{login:?}");
         }
         let online = card(&account, &Presence::Open(held(Login::Online)), false, now);
         assert!(online.held.is_none(), "an online card says it once");

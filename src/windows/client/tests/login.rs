@@ -56,7 +56,12 @@ fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_ou
                 CardJob::Loading(_) => String::new(),
             };
             (
-                (card.status, card.state.to_string(), line, card.actions),
+                (
+                    crate::tabs::presence::status(presence, false),
+                    card.state.to_string(),
+                    line,
+                    card.actions,
+                ),
                 presence.queued().map(Path::to_path_buf),
                 presence.busy_with().map(Path::to_path_buf),
                 reach_with_inputs(presence, &hunt, None) == MemberAction::Start,

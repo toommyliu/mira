@@ -217,7 +217,17 @@ impl TabRegistry {
         });
         access.collect = |_, state, cx| {
             (Self::access(cx).unwrap().presences)(&mut state.presences, cx);
+            if let Some(tabs) = cx.try_global::<SuppliedTabs>() {
+                state.tabs = tabs.0.clone();
+            }
         };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn supply_tabs(tabs: Vec<TabSummary>, cx: &mut App) {
+        use gpui::BorrowAppContext as _;
+        cx.set_global(SuppliedTabs(tabs));
+        cx.update_global::<Self, _>(|_, _| {});
     }
 
     pub(crate) fn presences(
@@ -239,6 +249,12 @@ impl TabRegistry {
         Some((Self::access(cx)?.observe)(mark, activity, cx))
     }
 }
+
+#[cfg(test)]
+struct SuppliedTabs(Vec<TabSummary>);
+
+#[cfg(test)]
+impl gpui::Global for SuppliedTabs {}
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct TabControls {
@@ -285,7 +301,7 @@ impl TabSummary {
     pub(crate) fn read(tab: &impl TabPlayer, setup: Option<SharedString>, cx: &App) -> Self {
         let status = tab.script().status();
         Self {
-            account: None,
+            account: tab.account_id(),
             active_dialog: tab.dialog_queue().read(cx).active(),
             queue: tab.script().queue_summary(cx),
             queue_paused: !status.playing && (status.waiting > 0 || status.can_stop_queue),

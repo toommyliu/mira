@@ -532,7 +532,7 @@ fn rows_in_a_sidebar(
                 .child(
                     Tabs::new("sessions", "Tabs", rows.len(), move |index| {
                         let row = &rows[index];
-                        let (view, title) = (row.view, row.title.clone());
+                        let (view, title) = (row.view, row.face.title.clone());
                         let tab = row.tab(&face, index == current).context_menu(move |_, _| {
                             row_menu(&WeakEntity::new_invalid(), view, &title)
                         });
@@ -556,21 +556,23 @@ impl Render for SessionRow {
         let row = TabPresentation {
             view: cx.entity_id(),
             number: 1,
-            title: "Artix".into(),
-            glance: Glance {
-                server: Some("Twig".into()),
-                script: Some("~/Mira/scripts/daily.ts".into()),
-                activity: Some("18/50 Bone Dust".into()),
-                ..glance(
-                    MemberStatus::Running,
-                    "Running",
-                    Some("daily.ts"),
-                    Some("14m"),
-                )
+            face: TabFace {
+                title: "Artix".into(),
+                glance: Glance {
+                    server: Some("Twig".into()),
+                    script: Some("~/Mira/scripts/daily.ts".into()),
+                    activity: Some("18/50 Bone Dust".into()),
+                    ..glance(
+                        MemberStatus::Running,
+                        "Running",
+                        Some("daily.ts"),
+                        Some("14m"),
+                    )
+                },
+                unseen: false,
+                rows: TabRows::default(),
+                height: TabHeight::Fit,
             },
-            unseen: false,
-            rows: TabRows::default(),
-            height: TabHeight::Fit,
             hint: None,
         };
         rows_in_a_sidebar(&theme, vec![row], 0)
@@ -599,6 +601,7 @@ impl Render for StressRows {
         .map(|(index, (title, glance, hint))| TabPresentation {
             view,
             number: index + 1,
+            face: TabFace {
             title: title.into(),
             glance: Glance {
                 note: Some("legion-revenant-fealty-and-exalted-crown-farm.ts is waiting for you".into()),
@@ -611,6 +614,7 @@ impl Render for StressRows {
             unseen: false,
             rows: self.rows,
             height: self.height,
+            },
             hint: hint.filter(|_| self.hints),
         })
         .collect();
@@ -737,21 +741,23 @@ impl Render for StatusRows {
         .map(|(index, (title, glance, unseen))| TabPresentation {
             view,
             number: index + 1,
-            title: title.into(),
-            glance: Glance {
-                server: Some(if index % 2 == 0 { "Twig" } else { "Yorumi" }.into()),
-                queued: [2, 1].get(index).copied().unwrap_or(0),
-                activity: [
-                    "18/50 Bone Dust",
-                    "2,146/10,000 Dark Spirit Orbs for the Blinding Light of Destiny",
-                ]
-                .get(index)
-                .map(|msg| (*msg).into()),
-                ..glance
+            face: TabFace {
+                title: title.into(),
+                glance: Glance {
+                    server: Some(if index % 2 == 0 { "Twig" } else { "Yorumi" }.into()),
+                    queued: [2, 1].get(index).copied().unwrap_or(0),
+                    activity: [
+                        "18/50 Bone Dust",
+                        "2,146/10,000 Dark Spirit Orbs for the Blinding Light of Destiny",
+                    ]
+                    .get(index)
+                    .map(|msg| (*msg).into()),
+                    ..glance
+                },
+                unseen,
+                rows: self.rows,
+                height: self.height,
             },
-            unseen,
-            rows: self.rows,
-            height: self.height,
             hint: None,
         })
         .collect();

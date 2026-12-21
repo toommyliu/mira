@@ -12,12 +12,12 @@ use std::{
 };
 
 use futures::FutureExt as _;
-use gpui::{AppContext as _, Context, Focusable as _, Window, px, size};
+use gpui::{AppContext as _, Context, Window, px, size};
 use reqwest::header::HeaderValue;
 
 use super::{
-    Ask, INPUTS_UNREADABLE, Manager, SCRIPT_BROKEN, ScheduleForm, Stop, Topic, UNAVAILABLE, View,
-    games, prepare_saved_setup,
+    AddAccount, Ask, INPUTS_UNREADABLE, Manager, Page, SCRIPT_BROKEN, ScheduleForm, Scope, Stop,
+    Topic, UNAVAILABLE, games, prepare_saved_setup,
     schedule::{self, Kind},
     setup_at_work, start_saved_setup,
 };
@@ -318,11 +318,34 @@ fn id_of(name: &str, cx: &gpui::App) -> SetupId {
 }
 
 impl Manager {
-    fn rename(&mut self, id: SetupId, name: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.edit_setup(id, window, cx);
-        let input = self.editing.as_ref().unwrap().name.clone();
-        set_text(&input, name, cx);
-        self.finish_edit(window, cx);
+    fn edit_and_save(
+        &mut self,
+        id: SetupId,
+        cx: &mut Context<Self>,
+        edit: impl FnOnce(&mut Self, &mut Context<Self>),
+    ) {
+        self.edit_setup(id, cx);
+        edit(self, cx);
+        self.save_setup_form(cx);
+    }
+
+    fn rename(&mut self, id: SetupId, name: &str, cx: &mut Context<Self>) {
+        self.edit_and_save(id, cx, |manager, cx| {
+            let input = manager.setup_form.as_ref().unwrap().name.clone();
+            set_text(&input, name, cx);
+        });
+    }
+
+    fn choose_setup_script(&mut self, id: SetupId, script: PathBuf, cx: &mut Context<Self>) {
+        self.edit_and_save(id, cx, |manager, _| {
+            manager.setup_form.as_mut().unwrap().script = Some(script);
+        });
+    }
+
+    fn include(&mut self, id: SetupId, account: &Account, on: bool, cx: &mut Context<Self>) {
+        self.edit_and_save(id, cx, |manager, cx| {
+            manager.include_member(account.id(), on, cx)
+        });
     }
 }
 
@@ -400,12 +423,14 @@ fn open_manager<'a>(
     let path = write_accounts(&dir, &dir);
     cx.update(|cx| {
         mira_ui::init(cx);
+        super::bind_keys(cx);
         crate::settings::init(dir.join("settings.json"), cx);
         crate::script_inputs::init(dir.join("script-inputs.json"), cx);
         let executor = cx.background_executor().clone();
         let since = executor.now();
         AccountsStore::open(path).install(cx);
         account_settings::init(dir.join("characters"), cx);
+        cx.set_global(crate::tabs::script_catalog::ScriptCatalog::default());
         init_schedules(&dir, move || fixed_now() + (executor.now() - since), cx);
         supply(
             scene_state(Scene::MidRun, Instant::now(), &dir).0.presences,
@@ -415,7 +440,8 @@ fn open_manager<'a>(
     cx.run_until_parked();
     let (manager, cx) = cx.add_window_view(|_, cx| {
         let mut manager = Manager::new(cx);
-        manager.view = view.map_or(View::All, |name| View::Setup(id_of(name, cx)));
+        manager.page =
+            Page::Overview(view.map_or(Scope::All, |name| Scope::Setup(id_of(name, cx))));
         manager
     });
     (manager, cx, dir)
@@ -482,6 +508,13 @@ fn queued(
         let states = Client::presences_across(&games(cx), [account.clone()], cx);
         Some((window, states[&account].queued()?.to_path_buf()))
     })
+}
+
+fn bounds(
+    selector: String,
+    cx: &mut gpui::VisualTestContext,
+) -> Option<gpui::Bounds<gpui::Pixels>> {
+    cx.debug_bounds(selector.leak())
 }
 
 fn set_text(input: &gpui::Entity<mira_ui::primitives::Input>, text: &str, cx: &mut gpui::App) {

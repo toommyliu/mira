@@ -48,14 +48,14 @@ const WIDTH: Pixels = px(420.0);
 const STOP_INSET: Pixels = px(8.0);
 
 #[derive(Debug, PartialEq)]
-struct Content {
-    title: SharedString,
-    message: SharedString,
-    responses: Responses,
+pub(super) struct Content {
+    pub(super) title: SharedString,
+    pub(super) message: SharedString,
+    pub(super) responses: Responses,
 }
 
 #[derive(Debug, PartialEq)]
-enum Responses {
+pub(super) enum Responses {
     Answer {
         cancel: Option<SharedString>,
         accept: SharedString,
@@ -64,7 +64,7 @@ enum Responses {
 }
 
 impl Content {
-    fn of(request: &DialogRequest, script: &SharedString) -> Self {
+    pub(super) fn of(request: &DialogRequest, script: &SharedString) -> Self {
         let label = |label: &Option<String>, fallback: &'static str| -> SharedString {
             label
                 .as_deref()

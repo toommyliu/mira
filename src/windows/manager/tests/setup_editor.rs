@@ -2,48 +2,34 @@ use super::*;
 use crate::tabs::setup::setup_activity;
 
 #[gpui::test]
-fn setup_rows_switch_on_click_and_script_lines_preview_their_paths(cx: &mut gpui::TestAppContext) {
+fn setup_rows_open_their_overview_and_card_lines_preview_their_paths(
+    cx: &mut gpui::TestAppContext,
+) {
     let (manager, cx, dir) = open_manager("setup-row-hover", None, cx);
     cx.simulate_resize(size(px(720.0), px(420.0)));
     cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.run_until_parked();
     let mods = gpui::Modifiers::none();
-    let account_script = gpui::point(px(262.0), px(122.0));
-    cx.simulate_mouse_move(account_script, None, mods);
+    let line = cx.debug_bounds("card-job-main-line").unwrap().center();
+    cx.simulate_mouse_move(line, None, mods);
     cx.run_until_parked();
-    assert!(cx.debug_bounds("card-line-main-card").is_none());
+    assert!(cx.debug_bounds("card-job-main-card").is_none());
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
-    assert!(cx.debug_bounds("card-line-main-card").is_some());
+    assert!(cx.debug_bounds("card-job-main-card").is_some());
     cx.simulate_mouse_move(gpui::point(px(8.0), px(300.0)), None, mods);
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.run_until_parked();
 
-    let daily_path = gpui::point(px(100.0), px(136.0));
-    cx.simulate_mouse_move(daily_path, None, mods);
-    cx.simulate_click(daily_path, mods);
-    cx.run_until_parked();
-    assert!(manager.read_with(cx, |m, cx| m.view == View::Setup(id_of("Daily", cx))));
-
-    let warlord_padding = gpui::point(px(175.0), px(180.0));
-    cx.simulate_mouse_move(warlord_padding, None, mods);
-    cx.simulate_click(warlord_padding, mods);
-    cx.run_until_parked();
-    assert!(manager.read_with(cx, |m, cx| m.view == View::Setup(id_of("Warlord farm", cx))));
-
-    let daily_actions = gpui::point(px(184.0), px(115.0));
-    cx.simulate_mouse_move(daily_actions, None, mods);
-    cx.simulate_click(daily_actions, mods);
-    cx.run_until_parked();
-    let edit = gpui::point(px(225.0), px(148.0));
-    cx.simulate_mouse_move(edit, None, mods);
-    cx.simulate_click(edit, mods);
-    cx.run_until_parked();
-    assert!(manager.read_with(cx, |m, cx| {
-        m.editing
-            .as_ref()
-            .is_some_and(|editing| editing.setup == id_of("Daily", cx))
-    }));
+    for (row, name) in [("setup-0", "Daily"), ("setup-1", "Warlord farm")] {
+        let at = cx.debug_bounds(row).unwrap().center();
+        cx.simulate_mouse_move(at, None, mods);
+        cx.simulate_click(at, mods);
+        cx.run_until_parked();
+        assert!(manager.read_with(cx, |m, cx| {
+            m.page == Page::Overview(Scope::Setup(id_of(name, cx)))
+        }));
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -72,7 +58,7 @@ fn start_with_remembers_the_script_only_once_the_start_goes_ahead(cx: &mut gpui:
     manager.update(cx, |manager, cx| manager.dismiss(cx));
     assert_eq!(remembered(cx), Some(dir.join("daily.ts")));
     start_with_hunt(cx);
-    cx.update(|window, cx| manager.update(cx, |manager, cx| manager.confirm(false, window, cx)));
+    manager.update(cx, |manager, cx| manager.confirm(false, cx));
     cx.run_until_parked();
     assert_eq!(remembered(cx), Some(dir.join("hunt.ts")));
     assert_eq!(crate::accounts::READS.get() - before, 0);
@@ -86,59 +72,121 @@ fn start_with_remembers_the_script_only_once_the_start_goes_ahead(cx: &mut gpui:
 }
 
 #[gpui::test]
-fn arrow_keys_in_a_setup_being_edited_scroll_the_cursor_into_view(cx: &mut gpui::TestAppContext) {
+fn option_arrows_reorder_the_members_being_edited_and_saving_keeps_the_order(
+    cx: &mut gpui::TestAppContext,
+) {
     let (manager, cx, dir) = open_manager("edit-keys", Some("Daily"), cx);
-    cx.simulate_resize(size(px(720.0), px(420.0)));
+    let order = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|cx| {
+            let setup = AccountsStore::read(cx).setup(id_of("Daily", cx)).unwrap();
+            setup.members[..3]
+                .iter()
+                .map(|member| member.username.clone())
+                .collect::<Vec<_>>()
+        })
+    };
     cx.update(|window, cx| {
         manager.update(cx, |manager, cx| {
-            manager.edit_setup(id_of("Daily", cx), window, cx);
+            manager.edit_setup(id_of("Daily", cx), cx);
+            manager.setup_form.as_mut().unwrap().cursor = Some(id("main"));
             window.focus(&manager.focus, cx);
         })
     });
     cx.run_until_parked();
-    cx.simulate_keystrokes("down down down down");
+    cx.simulate_keystrokes("alt-down alt-down");
+    assert_eq!(order(cx), ["main", "alt2", "alt5"]);
+    manager.update(cx, |manager, cx| manager.save_setup_form(cx));
     cx.run_until_parked();
-    let cursor_in_view = |cx: &mut gpui::VisualTestContext| {
-        manager.read_with(cx, |manager, cx| {
-            let setup = AccountsStore::read(cx).setup(id_of("Daily", cx)).unwrap();
-            let index = manager
-                .members(setup, cx)
-                .iter()
-                .position(|account| manager.cursor.as_ref() == Some(&account.id()))
+    assert_eq!(order(cx), ["alt2", "alt5", "main"]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_new_setup_starts_from_the_marked_accounts_and_the_script_they_share(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("new-from-marked", None, cx);
+    manager.update(cx, |manager, cx| {
+        manager.marked.ids = [id("alt2"), id("main")].into();
+        manager.new_setup(cx);
+        let form = manager.setup_form.as_ref().unwrap();
+        let members: Vec<_> = form.members.iter().map(|m| m.account.clone()).collect();
+        assert_eq!(members, [id("main"), id("alt2")]);
+        assert_eq!(form.script, Some(dir.join("daily.ts")));
+        manager.save_setup_form(cx);
+    });
+    cx.run_until_parked();
+    manager.read_with(cx, |manager, _| {
+        let form = manager.setup_form.as_ref().unwrap();
+        assert!(form.open);
+        assert_eq!(form.error.as_deref(), Some("Enter a name."));
+    });
+    manager.update(cx, |manager, cx| {
+        let name = manager.setup_form.as_ref().unwrap().name.clone();
+        set_text(&name, "Bosses", cx);
+        manager.save_setup_form(cx);
+    });
+    cx.run_until_parked();
+    manager.read_with(cx, |manager, cx| {
+        assert!(!manager.setup_form.as_ref().unwrap().open);
+        let bosses = id_of("Bosses", cx);
+        assert_eq!(manager.page, Page::Overview(Scope::Setup(bosses)));
+        let setup = AccountsStore::read(cx).setup(bosses).unwrap();
+        assert_eq!(setup.script, Some(dir.join("daily.ts")));
+        let members: Vec<_> = setup.members.iter().map(|m| m.id()).collect();
+        assert_eq!(members, [id("main"), id("alt2")]);
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn an_edit_changes_the_setup_only_once_it_is_saved(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("edit-draft", Some("Warlord farm"), cx);
+    let members = |cx: &mut gpui::VisualTestContext| {
+        cx.read(|cx| {
+            let setup = AccountsStore::read(cx)
+                .setup(id_of("Warlord farm", cx))
                 .unwrap();
-            let scroll = &manager.grid_scroll;
-            let (view, shift) = (scroll.bounds(), scroll.offset().y);
-            scroll.bounds_for_item(index).is_some_and(|card| {
-                card.top() + shift >= view.top() && card.bottom() + shift <= view.bottom()
-            })
+            setup.members.iter().map(|m| m.id()).collect::<Vec<_>>()
         })
     };
-    let scrolled = manager.read_with(cx, |manager, _| manager.grid_scroll.offset().y);
-    assert!(scrolled < px(0.0));
-    assert!(cursor_in_view(cx));
-    manager.update(cx, |manager, _| manager.cursor = None);
-    cx.simulate_keystrokes("down");
+    manager.update(cx, |manager, cx| {
+        manager.edit_setup(id_of("Warlord farm", cx), cx);
+        manager.include_member(id("main"), false, cx);
+        manager.include_member(id("alt8"), true, cx);
+        manager.dismiss(cx);
+    });
     cx.run_until_parked();
-    assert!(cursor_in_view(cx));
+    assert_eq!(members(cx), [id("main"), id("alt2")]);
+    manager.update(cx, |manager, cx| {
+        let farm = id_of("Warlord farm", cx);
+        manager.edit_and_save(farm, cx, |manager, cx| {
+            manager.include_member(id("main"), false, cx);
+            manager.include_member(id("alt8"), true, cx);
+        });
+    });
+    cx.run_until_parked();
+    assert_eq!(members(cx), [id("alt2"), id("alt8")]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
 fn a_finished_setup_with_a_long_script_name_still_says_again(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("start-again", Some("Daily"), cx);
-    manager.update(cx, |manager, cx| {
+    manager.update(cx, |_, cx| {
         let (mut state, started) = scene_state(Scene::Done, Instant::now(), &dir);
         let long = script("daily-quests-weekly-bosses-and-the-seasonal-event-farm.ts");
         let with_long = |((account, _), at)| ((account, long.clone()), at);
         state.finished = state.finished.into_iter().map(with_long).collect();
         supply(state.presences, cx);
-        manager.set_setup_script(id_of("Daily", cx), Some(long), cx);
+        let daily = id_of("Daily", cx);
+        AccountsStore::edit_setup(daily, |setup| setup.set_script(Some(long)), cx).unwrap();
         start_run("Daily", started.unwrap(), &state.finished, cx);
         cx.notify();
     });
     cx.simulate_resize(size(px(720.0), px(420.0)));
     cx.run_until_parked();
-    let end = cx.debug_bounds("toolbar-end").unwrap();
+    let end = cx.debug_bounds("overview-actions").unwrap();
     let again = cx.debug_bounds("start-again").unwrap();
     assert!(
         again.size.width > px(0.0) && again.right() < end.right(),
@@ -177,8 +225,9 @@ fn changing_the_script_preserves_stop_but_requires_new_completions(cx: &mut gpui
     assert!(!starts_alt4);
 
     manager.update(cx, |manager, cx| {
-        manager.set_setup_script(id_of("Daily", cx), Some(dir.join("hunt.ts")), cx);
+        manager.choose_setup_script(id_of("Daily", cx), dir.join("hunt.ts"), cx);
     });
+    cx.run_until_parked();
 
     assert_eq!(read(cx), (at_work, Default::default(), true));
     std::fs::remove_dir_all(dir).unwrap();
@@ -210,7 +259,7 @@ fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui
     let (manager, cx, dir) = open_manager("notice-save", None, cx);
     let blocked = block_replacement(dir.join("accounts.json"));
     manager.update(cx, |manager, cx| {
-        manager.move_member(id_of("Daily", cx), 0, 1, cx)
+        manager.duplicate_setup(id_of("Daily", cx), cx)
     });
     cx.run_until_parked();
     let failed = notice(&manager, cx).expect("the locked accounts file cannot be replaced");
@@ -223,7 +272,7 @@ fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui
     assert_eq!(notice(&manager, cx), Some(failed));
     drop(blocked);
     manager.update(cx, |manager, cx| {
-        manager.move_member(id_of("Daily", cx), 0, 1, cx)
+        manager.duplicate_setup(id_of("Daily", cx), cx)
     });
     cx.run_until_parked();
     assert_eq!(notice(&manager, cx), None);
@@ -259,13 +308,18 @@ fn per_member_presets_are_validated_together_and_frozen_before_opening_tabs(
         }
         let daily = script_inputs::inputs(&farm, cx).unwrap().selected_preset_id;
         let alt = script_inputs::inputs(&hunt, cx).unwrap().selected_preset_id;
-        m.change_setup(id, cx, |s| {
-            s.preset = daily;
-            s.members[1].assignment = Some(Assignment {
-                script: hunt.clone(),
-                preset: Some(uuid::Uuid::new_v4()),
-            });
-        });
+        AccountsStore::edit_setup(
+            id,
+            |s| {
+                s.preset = daily;
+                s.members[1].assignment = Some(Assignment {
+                    script: hunt.clone(),
+                    preset: Some(uuid::Uuid::new_v4()),
+                });
+            },
+            cx,
+        )
+        .unwrap();
         m.start_setup(id, StartMode::Fresh, Conflicts::Ask, None, cx);
         alt
     });
@@ -285,9 +339,12 @@ fn per_member_presets_are_validated_together_and_frozen_before_opening_tabs(
             .all(|setup| !setup.customized())
     );
     manager.update(cx, |m, cx| {
-        m.change_setup(id, cx, |s| {
-            s.members[1].assignment.as_mut().unwrap().preset = alt
-        });
+        AccountsStore::edit_setup(
+            id,
+            |s| s.members[1].assignment.as_mut().unwrap().preset = alt,
+            cx,
+        )
+        .unwrap();
         m.start_setup(id, StartMode::Fresh, Conflicts::Ask, None, cx);
     });
     while cx.update(|_, cx| setup_started(id, cx).is_none()) {

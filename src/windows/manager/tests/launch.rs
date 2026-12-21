@@ -1,8 +1,5 @@
 use super::*;
-use crate::{
-    accounts::setups::Member,
-    tabs::setup::{DispatchFuture, home_of},
-};
+use crate::tabs::setup::{DispatchFuture, home_of};
 
 #[test]
 fn reopening_mira_opens_the_configured_window_only_when_all_windows_are_closed() {
@@ -181,6 +178,26 @@ fn closing_an_account_during_input_checks_cancels_only_its_manual_run(
 }
 
 #[gpui::test]
+fn logging_in_several_accounts_opens_one_window_holding_all_of_them(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("log-in-several", None, cx);
+    init_client(&dir, cx);
+    manager.update(cx, |manager, cx| {
+        cx.default_global::<TabRegistry>().detached = true;
+        account_settings::init(dir.join("characters"), cx);
+        manager.launch(accounts(cx, &["main", "alt2", "alt5"]), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.update(|_, cx| Client::clients(cx).len()), 1);
+    let held: Vec<_> = ["main", "alt2", "alt5"]
+        .map(|username| cx.update(|_, cx| Client::holding(&id(username), cx)))
+        .into_iter()
+        .collect();
+    assert!(held[0].is_some());
+    assert!(held.iter().all(|game| *game == held[0]), "{held:?}");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn a_later_manual_run_supersedes_an_unfinished_check_for_the_same_account(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -252,7 +269,7 @@ fn a_manual_account_queue_freezes_untouched_defaults_before_a_setup_joins(
         cx.default_global::<TabRegistry>().detached = true;
         account_settings::init(dir.join("characters"), cx);
         let setup = id_of("Warlord farm", cx);
-        manager.change_setup(setup, cx, |s| s.members.truncate(1));
+        AccountsStore::edit_setup(setup, |s| s.members.truncate(1), cx).unwrap();
         manager.run(accounts(cx, &["main"]), hunt.clone(), cx);
     });
     cx.run_until_parked();
@@ -427,11 +444,7 @@ fn a_setup_renamed_while_its_window_opens_starts_in_that_window_again(
     let farm = cx.read(|cx| id_of("Warlord farm", cx));
     start_until_its_window_opens(&manager, farm, cx);
     assert_eq!(cx.update(|_, cx| Client::clients(cx).len()), 0);
-    cx.update(|window, cx| {
-        manager.update(cx, |manager, cx| {
-            manager.rename(farm, "Boss farm", window, cx)
-        })
-    });
+    manager.update(cx, |manager, cx| manager.rename(farm, "Boss farm", cx));
     cx.run_until_parked();
     let home = Home::Setup {
         id: farm,
@@ -460,10 +473,8 @@ fn a_setup_deleted_while_a_window_opens_for_it_never_starts(cx: &mut gpui::TestA
     let mut start_then_delete = |name: &str| {
         let setup = cx.read(|cx| id_of(name, cx));
         start_until_its_window_opens(&manager, setup, cx);
-        cx.update(|window, cx| {
-            manager.update(cx, |manager, cx| {
-                manager.delete_setup(setup, AccountsStore::read(cx).generation(), window, cx)
-            })
+        manager.update(cx, |manager, cx| {
+            manager.delete_setup(setup, AccountsStore::read(cx).generation(), cx)
         });
         cx.run_until_parked();
         assert_ne!(notice(&manager, cx).as_deref(), Some(super::UNAVAILABLE));
@@ -497,19 +508,21 @@ fn a_new_setup_never_starts_in_the_window_of_a_deleted_one_with_its_name(
     };
     let deleted = cx.read(|cx| id_of("Warlord farm", cx));
     let old = start(deleted, cx);
-    let created = cx.update(|window, cx| {
-        manager.update(cx, |manager, cx| {
-            manager.delete_setup(deleted, AccountsStore::read(cx).generation(), window, cx);
-            let members = ["main", "alt2"].map(|username| Member {
-                assignment: None,
-                username: username.into(),
-            });
-            manager.create_setup(Some(dir.join("warlord.ts")), members.into(), window, cx);
-            let created = manager.editing.as_ref().unwrap().setup;
-            manager.rename(created, "Warlord farm", window, cx);
-            manager.set_launch(created, |launch| launch.new_window = true, cx);
-            created
-        })
+    manager.update(cx, |manager, cx| {
+        manager.delete_setup(deleted, AccountsStore::read(cx).generation(), cx);
+        manager.marked.ids = [id("main"), id("alt2")].into();
+        manager.new_setup(cx);
+        let form = manager.setup_form.as_mut().unwrap();
+        form.launch.new_window = true;
+        form.script = Some(dir.join("warlord.ts"));
+        let name = form.name.clone();
+        set_text(&name, "Warlord farm", cx);
+        manager.save_setup_form(cx);
+    });
+    cx.run_until_parked();
+    let created = manager.read_with(cx, |manager, _| match manager.page {
+        Page::Overview(Scope::Setup(id)) => id,
+        _ => panic!("creating a setup shows it"),
     });
     assert_ne!(created, deleted);
     assert_ne!(start(created, cx), old);
@@ -630,7 +643,10 @@ fn the_manager_refuses_a_script_that_is_broken_or_needs_inputs_and_says_why(
         let script = dir.join("farm.ts");
         std::fs::write(&script, source).unwrap();
         manager.update(cx, |manager, cx| {
-            manager.set_setup_script(farm, Some(script), cx);
+            manager.choose_setup_script(farm, script, cx)
+        });
+        cx.run_until_parked();
+        manager.update(cx, |manager, cx| {
             manager.start_setup(farm, StartMode::Fresh, Conflicts::Ask, None, cx);
         });
         cx.run_until_parked();
@@ -859,9 +875,12 @@ fn a_watching_dashboard_hears_when_a_stop_cancels_launches_still_waiting(
         )
     });
     manager.update(cx, |manager, cx| {
-        manager.change_setup(id_of("Daily", cx), cx, |setup| {
-            setup.remove(&[id("alt2")]);
-        });
+        AccountsStore::edit_setup(
+            id_of("Daily", cx),
+            |setup| setup.members.retain(|member| member.id() != id("alt2")),
+            cx,
+        )
+        .unwrap();
         let first = accounts(cx, &["alt8"]);
         manager.launch(first, cx);
     });
@@ -1069,7 +1088,7 @@ fn a_preset_edit_during_opening_does_not_reuse_the_old_inputs(cx: &mut gpui::Tes
     init_client(&dir, cx);
     let script = dir.join("warlord.ts");
     std::fs::write(&script, NEEDS_KILLS).unwrap();
-    let farm = manager.update(cx, |manager, cx| {
+    let farm = cx.update(|_, cx| {
         cx.default_global::<TabRegistry>().detached = true;
         account_settings::init(dir.join("characters"), cx);
         crate::script_inputs::edit(&script, cx, |i| i.create("Daily", kills(500)));
@@ -1077,10 +1096,15 @@ fn a_preset_edit_during_opening_does_not_reuse_the_old_inputs(cx: &mut gpui::Tes
             .unwrap()
             .selected_preset_id;
         let farm = id_of("Warlord farm", cx);
-        manager.change_setup(farm, cx, |s| {
-            s.preset = preset;
-            s.members.truncate(1);
-        });
+        AccountsStore::edit_setup(
+            farm,
+            |s| {
+                s.preset = preset;
+                s.members.truncate(1);
+            },
+            cx,
+        )
+        .unwrap();
         farm
     });
     start_until_its_window_opens(&manager, farm, cx);

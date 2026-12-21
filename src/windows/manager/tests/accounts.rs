@@ -1,5 +1,3 @@
-use mira_ui::primitives::text_field::Find;
-
 use super::*;
 use crate::tabs::script_catalog::ScriptCatalog;
 
@@ -52,7 +50,7 @@ fn closing_a_running_account_asks_only_while_the_setting_is_on(cx: &mut gpui::Te
 }
 
 #[gpui::test]
-fn the_edit_menu_select_all_checks_every_shown_account(cx: &mut gpui::TestAppContext) {
+fn select_all_marks_every_account_and_escape_clears_the_marks(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("select-all", None, cx);
     cx.update(|window, cx| {
         let focus = manager.read(cx).focus.clone();
@@ -63,41 +61,125 @@ fn the_edit_menu_select_all_checks_every_shown_account(cx: &mut gpui::TestAppCon
     assert!(cx.update(|window, cx| window.is_action_available(&select_all, cx)));
     cx.dispatch_action(select_all);
     manager.read_with(cx, |manager, cx| {
-        assert!(!manager.checked.is_empty());
-        assert_eq!(manager.checked.len(), manager.shown(cx).len());
+        assert_eq!(
+            manager.marked.ids.len(),
+            AccountsStore::read(cx).accounts().len()
+        );
     });
-    cx.simulate_click(gpui::point(px(250.0), px(62.0)), gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("bulk-bar").is_some());
+    cx.simulate_keystrokes("escape");
     cx.run_until_parked();
     manager.read_with(cx, |manager, _| {
-        assert!(
-            !manager.checked.is_empty(),
-            "picking the filter that's already showing keeps the selection"
-        );
+        assert!(manager.marked.ids.is_empty());
+        assert_eq!(manager.page, Page::Overview(Scope::All));
     });
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
-fn the_toolbar_keeps_its_filters_and_commands_inside_the_pane_at_every_width(
+fn clicking_a_card_opens_the_account_and_modifier_clicks_mark_it_instead(
     cx: &mut gpui::TestAppContext,
 ) {
-    for (name, view) in [("toolbar-all", None), ("toolbar-setup", Some("Daily"))] {
+    let (manager, cx, dir) = open_manager("card-clicks", None, cx);
+    cx.simulate_resize(size(px(1100.0), px(700.0)));
+    cx.run_until_parked();
+    let card = |username: &str, cx: &mut gpui::VisualTestContext| {
+        bounds(format!("card-{username}"), cx).unwrap().center()
+    };
+    let marked = |cx: &mut gpui::VisualTestContext| {
+        manager.read_with(cx, |manager, _| manager.marked.ids.clone())
+    };
+    let command = gpui::Modifiers::command();
+    let shift = gpui::Modifiers::shift();
+    let at = card("main", cx);
+    cx.simulate_click(at, command);
+    assert_eq!(marked(cx), [id("main")].into());
+    let at = card("alt4", cx);
+    cx.simulate_click(at, shift);
+    cx.run_until_parked();
+    assert!(marked(cx).len() > 2, "shift marks the run between the two");
+    let at = card("main", cx);
+    cx.simulate_click(at, command);
+    assert!(!marked(cx).contains(&id("main")));
+
+    let at = card("alt8", cx);
+    cx.simulate_click(at, gpui::Modifiers::none());
+    cx.run_until_parked();
+    manager.read_with(cx, |manager, _| {
+        assert_eq!(
+            manager.page,
+            Page::Account {
+                id: id("alt8"),
+                back: Scope::All
+            }
+        );
+        assert!(manager.marked.ids.is_empty());
+    });
+    cx.update(|window, cx| {
+        let focus = manager.read(cx).focus.clone();
+        window.focus(&focus, cx);
+    });
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(manager.read_with(cx, |manager, _| manager.page == Page::Overview(Scope::All)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn every_account_shows_once_with_blocked_ones_in_needs_you(cx: &mut gpui::TestAppContext) {
+    let (_manager, cx, dir) = open_manager("needs-you-once", None, cx);
+    cx.simulate_resize(size(px(1100.0), px(900.0)));
+    cx.run_until_parked();
+    let blocked = ["alt6", "alt1", "alt5"];
+    for (username, ..) in ROSTER {
+        let username = username.replace(' ', "");
+        let card = bounds(format!("card-{username}"), cx).is_some();
+        let row = bounds(format!("needs-{username}"), cx).is_some();
+        assert_eq!(
+            (row, card),
+            (
+                blocked.contains(&username.as_str()),
+                !blocked.contains(&username.as_str())
+            ),
+            "{username}"
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_overview_header_keeps_its_title_and_commands_inside_the_pane_at_every_width(
+    cx: &mut gpui::TestAppContext,
+) {
+    let long = "legion-revenant-fealty-and-exalted-crown-farm-with-every-quest.ts";
+    for (name, view, script) in [
+        ("header-all", None, None),
+        ("header-setup", Some("Daily"), None),
+        ("header-long-script", Some("Daily"), Some(long)),
+    ] {
         let (_manager, cx, dir) = open_manager(name, view, cx);
+        if let Some(script) = script {
+            let daily = cx.read(|cx| id_of("Daily", cx));
+            cx.update(|_, cx| {
+                AccountsStore::edit_setup(daily, |setup| setup.script = Some(dir.join(script)), cx)
+            })
+            .unwrap();
+        }
         for width in 720..=1100 {
             cx.simulate_resize(size(px(width as f32), px(600.0)));
             cx.run_until_parked();
-            let filters = cx.debug_bounds("toolbar-filters").unwrap();
-            let end = cx.debug_bounds("toolbar-end").unwrap();
+            let actions = cx.debug_bounds("overview-actions").unwrap();
+            let title = cx.debug_bounds("overview-title").unwrap();
             assert!(
-                filters.right() + px(8.0) <= end.left(),
-                "{name} at {width}: the filters end at {:?} and the commands start at {:?}",
-                filters.right(),
-                end.left()
+                actions.right() <= px(width as f32 - 12.0),
+                "{name} at {width}: the commands end at {:?}",
+                actions.right()
             );
             assert!(
-                end.right() <= px(width as f32 - 12.0),
-                "{name} at {width}: the commands end at {:?}",
-                end.right()
+                title.size.width >= px(140.0),
+                "{name} at {width}: the title is {:?} wide",
+                title.size.width
             );
         }
         std::fs::remove_dir_all(dir).unwrap();
@@ -124,7 +206,7 @@ fn trying_again_loads_accounts_once_the_file_is_fixed(cx: &mut gpui::TestAppCont
     cx.update(|_, cx| AccountsStore::reload(cx));
     assert!(cx.read(|cx| AccountsStore::read(cx).open_error().is_some()));
     cx.run_until_parked();
-    assert!(!cx.update(|window, cx| window.is_action_available(&Find, cx)));
+    assert!(!cx.update(|window, cx| window.is_action_available(&AddAccount, cx)));
 
     write_accounts(&dir, &dir);
     cx.update(|_, cx| AccountsStore::reload(cx));
@@ -133,20 +215,17 @@ fn trying_again_loads_accounts_once_the_file_is_fixed(cx: &mut gpui::TestAppCont
         ROSTER.len()
     );
     cx.run_until_parked();
-    cx.simulate_keystrokes("cmd-f");
-    cx.simulate_input("main");
-    assert_eq!(
-        manager.read_with(cx, |manager, cx| manager.search.read(cx).text().to_owned()),
-        "main"
-    );
+    assert!(cx.update(|window, cx| window.is_action_available(&AddAccount, cx)));
+    cx.dispatch_action(AddAccount);
+    assert!(manager.read_with(cx, |manager, _| {
+        manager.form.as_ref().is_some_and(|form| form.open)
+    }));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
-fn player_failure_disables_run_unless_a_healthy_account_is_selected(cx: &mut gpui::TestAppContext) {
+fn running_on_marked_accounts_skips_one_whose_player_stopped(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("failed-selection", None, cx);
-    cx.simulate_resize(size(px(1100.0), px(600.0)));
-    cx.simulate_accessibility_activation();
     manager.update(cx, |manager, cx| {
         let (mut state, _) = scene_state(Scene::MidRun, Instant::now(), &dir);
         state.presences.insert(
@@ -154,30 +233,8 @@ fn player_failure_disables_run_unless_a_healthy_account_is_selected(cx: &mut gpu
             signing_in(Login::Broken("Player stopped".into())),
         );
         supply(state.presences, cx);
-        manager.checked.insert(id("main"));
-        cx.notify();
-    });
-    let run_focusable = |cx: &mut gpui::VisualTestContext| {
-        cx.run_until_parked();
-        let tree = accessibility_tree(cx);
-        let button = tree["nodes"]
-            .as_object()
-            .unwrap()
-            .values()
-            .find(|node| node["aria"]["label"] == "Run script")
-            .unwrap();
-        button["aria"]["on_action"]
-            .as_array()
-            .is_some_and(|actions| actions.iter().any(|action| action == "Focus"))
-    };
-    assert!(!run_focusable(cx));
-    manager.update(cx, |manager, cx| {
-        manager.checked.insert(id("alt2"));
-        cx.notify();
-    });
-    assert!(run_focusable(cx));
-    manager.update(cx, |manager, cx| {
-        manager.run(manager.checked_accounts(cx), dir.join("hunt.ts"), cx);
+        manager.marked.ids = [id("main"), id("alt2")].into();
+        manager.run(manager.marked_accounts(cx), dir.join("hunt.ts"), cx);
     });
     cx.run_until_parked();
     manager.read_with(cx, |manager, _| {
@@ -209,11 +266,13 @@ fn a_screen_reader_hears_only_the_tab_strip_that_holds_focus(cx: &mut gpui::Test
     cx.run_until_parked();
     assert_eq!(announced(cx), None);
 
-    let daily = gpui::point(px(100.0), px(136.0));
+    let daily = cx.debug_bounds("setup-0").unwrap().center();
     cx.simulate_mouse_move(daily, None, gpui::Modifiers::none());
     cx.simulate_click(daily, gpui::Modifiers::none());
     cx.run_until_parked();
-    assert!(manager.read_with(cx, |m, cx| m.view == View::Setup(id_of("Daily", cx))));
+    assert!(manager.read_with(cx, |m, cx| {
+        m.page == Page::Overview(Scope::Setup(id_of("Daily", cx)))
+    }));
     assert_eq!(announced(cx).as_deref(), Some("Daily"));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -272,7 +331,7 @@ fn saving_the_account_form_clears_an_earlier_save_error(cx: &mut gpui::TestAppCo
     let (manager, cx, dir) = open_manager("notice-form-save", None, cx);
     let blocked = block_replacement(dir.join("accounts.json"));
     manager.update(cx, |manager, cx| {
-        manager.move_member(id_of("Daily", cx), 0, 1, cx)
+        manager.duplicate_setup(id_of("Daily", cx), cx)
     });
     cx.run_until_parked();
     assert!(notice(&manager, cx).is_some());
@@ -294,7 +353,7 @@ fn a_failed_account_rename_keeps_the_draft_and_settings_for_retry(cx: &mut gpui:
     std::fs::create_dir_all(root.join("alt8")).unwrap();
     let blocked = block_replacement(dir.join("accounts.json"));
     manager.update(cx, |manager, cx| {
-        manager.checked.insert(id("alt8"));
+        manager.marked.ids.insert(id("alt8"));
         manager.edit(Some(&accounts(cx, &["alt8"])[0]), cx);
         set_text(&manager.form.as_ref().unwrap().username, "renamed", cx);
         manager.save(cx);
@@ -305,7 +364,7 @@ fn a_failed_account_rename_keeps_the_draft_and_settings_for_retry(cx: &mut gpui:
         let form = manager.form.as_ref().unwrap();
         assert!(form.open && form.error.is_some());
         assert_eq!(form.draft(cx).username, "renamed");
-        assert!(manager.checked.contains(&id("alt8")));
+        assert!(manager.marked.ids.contains(&id("alt8")));
         assert!(root.join("alt8").exists());
         assert!(AccountsStore::read(cx).account(&id("renamed")).is_none());
         manager.save(cx);
@@ -352,7 +411,7 @@ async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_remo
     manager.update(cx, |manager, cx| {
         let account = accounts(cx, &["alt8"]).remove(0);
         manager.remove(&account.id(), cx);
-        assert_eq!(accounts(cx, &["alt8"]), [account.clone()]);
+        assert_eq!(accounts(cx, &["alt8"]), std::slice::from_ref(&account));
         manager.edit(Some(&account), cx);
         set_text(&manager.form.as_ref().unwrap().username, "renamed", cx);
         manager.save(cx);

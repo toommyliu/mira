@@ -2606,7 +2606,10 @@ export default function* () {
         let script = folder.join("hunt.ts");
         std::fs::write(&script, FOREVER).unwrap();
         let mut setup = setup_for_main(1, &script);
-        setup.add(["alt".to_owned()]);
+        setup.members.push(Member {
+            username: "alt".to_owned(),
+            assignment: None,
+        });
         let main = held_tab(game, "main", online_as("main"), cx);
         let alt = held_tab(game, "alt", online_as("alt"), cx);
         cx.update(|cx| {
@@ -2788,7 +2791,10 @@ export default function* () {
             script: hunt.clone(),
             preset,
         });
-        setup.add(["alt".to_owned()]);
+        setup.members.push(Member {
+            username: "alt".to_owned(),
+            assignment: None,
+        });
         let id = cx
             .update(|cx| AccountsStore::create_setup(setup.script, setup.members, cx))
             .unwrap();

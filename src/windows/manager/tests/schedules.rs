@@ -117,13 +117,13 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
     assert!(screen.contains("Reinstall Mira"), "{screen}");
     fs::rename(dir.join("host"), &host).unwrap();
 
-    let search = window.update(|window, cx| {
-        let search = manager.read(cx).search.focus_handle(cx);
-        window.focus(&search, cx);
-        search
+    let focus = window.update(|window, cx| {
+        let focus = manager.read(cx).focus.clone();
+        window.focus(&focus, cx);
+        focus
     });
     window.simulate_keystrokes("f6");
-    assert!(!window.update(|window, _| search.is_focused(window)));
+    assert!(!window.update(|window, _| focus.is_focused(window)));
     manager.update(&mut cx, |manager, cx| manager.refuse("Unrelated error", cx));
     fs::remove_file(&runtime).unwrap();
     fs::rename(&saved, &runtime).unwrap();
@@ -133,7 +133,7 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
     let screen = accessibility_tree(&mut window).to_string();
     assert!(!screen.contains("Retry"));
     assert!(screen.contains("Unrelated error"));
-    assert!(window.update(|window, _| search.is_focused(window)));
+    assert!(window.update(|window, _| focus.is_focused(window)));
 
     // A later C# script can restore the runtime before Manager receives the first failure.
     manager.update(&mut cx, |manager, cx| {
@@ -860,7 +860,8 @@ fn a_setup_left_with_no_accounts_can_still_open_its_schedule(cx: &mut gpui::Test
     });
     cx.run_until_parked();
 
-    let trigger = gpui::point(px(705.0), px(62.0));
+    let actions = cx.debug_bounds("overview-actions").unwrap();
+    let trigger = gpui::point(actions.right() - px(12.0), actions.center().y);
     cx.simulate_mouse_move(trigger, None, gpui::Modifiers::none());
     cx.simulate_click(trigger, gpui::Modifiers::none());
     cx.run_until_parked();
@@ -1069,10 +1070,11 @@ fn refused_saving(
 fn with_script(
     source: &'static str,
 ) -> impl FnOnce(&mut Manager, &std::path::Path, &mut Context<Manager>) {
-    move |manager, dir, cx| {
+    move |_, dir, cx| {
         let script = dir.join("farm.ts");
         std::fs::write(&script, source).unwrap();
-        manager.set_setup_script(id_of("Warlord farm", cx), Some(script), cx);
+        let farm = id_of("Warlord farm", cx);
+        AccountsStore::edit_setup(farm, |setup| setup.set_script(Some(script)), cx).unwrap();
     }
 }
 
@@ -1081,7 +1083,10 @@ fn saving_refuses_a_setup_with_no_script(cx: &mut gpui::TestAppContext) {
     let shown = refused_saving(
         "schedule-no-script",
         "Warlord farm",
-        |manager, _, cx| manager.set_setup_script(id_of("Warlord farm", cx), None, cx),
+        |_, _, cx| {
+            let farm = id_of("Warlord farm", cx);
+            AccountsStore::edit_setup(farm, |setup| setup.set_script(None), cx).unwrap();
+        },
         cx,
     );
     assert_eq!(
@@ -1103,7 +1108,7 @@ fn saving_a_skua_schedule_defers_the_runner_check_until_start(cx: &mut gpui::Tes
     std::fs::write(&script, "public class Farm {}").unwrap();
     let farm = manager.update(cx, |manager, cx| {
         let farm = id_of("Warlord farm", cx);
-        manager.set_setup_script(farm, Some(script), cx);
+        AccountsStore::edit_setup(farm, |setup| setup.set_script(Some(script)), cx).unwrap();
         manager.edit_schedule(farm, cx);
         farm
     });
@@ -1132,14 +1137,19 @@ fn saving_a_skua_schedule_checks_member_presets_without_inspecting_options(
             .unwrap()
             .selected_preset_id
             .unwrap();
-        manager.change_setup(farm, cx, |setup| {
-            setup.set_script(Some(script.clone()));
-            setup.preset = Some(preset);
-            setup.members[1].assignment = Some(Assignment {
-                script,
-                preset: Some(uuid::Uuid::new_v4()),
-            });
-        });
+        AccountsStore::edit_setup(
+            farm,
+            |setup| {
+                setup.set_script(Some(script.clone()));
+                setup.preset = Some(preset);
+                setup.members[1].assignment = Some(Assignment {
+                    script,
+                    preset: Some(uuid::Uuid::new_v4()),
+                });
+            },
+            cx,
+        )
+        .unwrap();
         manager.edit_schedule(farm, cx);
         (farm, preset)
     });
@@ -1149,9 +1159,12 @@ fn saving_a_skua_schedule_checks_member_presets_without_inspecting_options(
     assert!(cx.read(|cx| crate::schedules::planned(farm, cx).is_none()));
     manager.update(cx, |manager, cx| {
         manager.close_schedule(cx);
-        manager.change_setup(farm, cx, |setup| {
-            setup.members[1].assignment.as_mut().unwrap().preset = Some(preset);
-        });
+        AccountsStore::edit_setup(
+            farm,
+            |setup| setup.members[1].assignment.as_mut().unwrap().preset = Some(preset),
+            cx,
+        )
+        .unwrap();
         manager.edit_schedule(farm, cx);
     });
     assert_eq!(save_shown(&manager, cx), (false, None));
@@ -1319,11 +1332,7 @@ fn renaming_a_setup_keeps_its_schedule_and_leaves_the_schedule_file_alone(
     assert!(planned.is_some());
     std::fs::remove_file(&schedules).unwrap();
 
-    cx.update(|window, cx| {
-        manager.update(cx, |manager, cx| {
-            manager.rename(daily, "Dailies", window, cx)
-        })
-    });
+    manager.update(cx, |manager, cx| manager.rename(daily, "Dailies", cx));
     cx.run_until_parked();
     assert!(!schedules.exists(), "a rename writes no schedule file");
     assert_eq!(cx.read(|cx| crate::schedules::planned(daily, cx)), planned);
@@ -1473,7 +1482,7 @@ fn manager_warns_when_removing_a_schedule_or_its_setup_leaves_the_schedule_on_di
     cx.simulate_accessibility_activation();
     let daily = cx.read(|cx| id_of("Daily", cx));
     for delete_setup in [false, true] {
-        let blocked = cx.update(|window, cx| {
+        let blocked = cx.update(|_, cx| {
             crate::schedules::save(daily, every_reset(), cx).unwrap();
             let blocked = block_replacement(dir.join("schedules.json"));
             manager.update(cx, |manager, cx| {
@@ -1481,7 +1490,7 @@ fn manager_warns_when_removing_a_schedule_or_its_setup_leaves_the_schedule_on_di
                     while let Some(account) = AccountsStore::read(cx).accounts().first() {
                         AccountsStore::remove_account(&account.id(), cx).unwrap();
                     }
-                    manager.delete_setup(daily, AccountsStore::read(cx).generation(), window, cx);
+                    manager.delete_setup(daily, AccountsStore::read(cx).generation(), cx);
                 } else {
                     manager.edit_schedule(daily, cx);
                     manager.remove_schedule(cx);
@@ -1538,9 +1547,21 @@ fn removing_a_schedule_deletes_it_from_the_file(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn a_scheduled_run_updates_the_setup_card_and_glyph_on_its_own(cx: &mut gpui::TestAppContext) {
     let (_, cx, dir) = open_manager("schedule-card-updates", None, cx);
+    cx.simulate_accessibility_activation();
     cx.update(|_, cx| {
         supply(HashMap::new(), cx);
     });
+    let caption = |cx: &mut gpui::VisualTestContext| {
+        let tree = accessibility_tree(cx);
+        tree["nodes"]
+            .as_object()
+            .unwrap()
+            .values()
+            .find(|node| node["aria"]["label"] == "Warlord farm")
+            .and_then(|node| node["aria"]["description"].as_str())
+            .unwrap_or_default()
+            .to_owned()
+    };
     let at = fixed_now() + chrono::TimeDelta::minutes(1);
     let local = |at: chrono::DateTime<chrono::Utc>| {
         at.with_timezone(&chrono::Local)
@@ -1580,10 +1601,16 @@ fn a_scheduled_run_updates_the_setup_card_and_glyph_on_its_own(cx: &mut gpui::Te
             ("Next run", local(at), Tone::Neutral),
         ]
     );
-    assert!(cx.debug_bounds("scheduled-Warlord farm").is_some());
+    let before = caption(cx);
+    assert!(before.starts_with("Idle · Next "), "{before}");
 
     cx.executor().advance_clock(Duration::from_secs(60));
     cx.run_until_parked();
+    let after = caption(cx);
+    assert!(
+        after.starts_with("Idle · Next ") && after != before,
+        "{after}"
+    );
     assert_eq!(
         rows(cx),
         [

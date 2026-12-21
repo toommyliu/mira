@@ -33,6 +33,7 @@ pub(crate) mod shortcuts;
 mod shown_tab;
 mod single_window;
 mod stats;
+mod tab_row;
 mod text_input;
 mod tools;
 mod updates;
@@ -1207,7 +1208,7 @@ fn minimal_rendering(
                     .w_full()
                     .px(theme.space(2.0))
                     .justify_center()
-                    .child(client::tab_state(theme, glance, false)),
+                    .child(tab_row::tab_state(theme, glance, false)),
             )
         })
         .when_some(

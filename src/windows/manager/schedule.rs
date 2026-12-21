@@ -213,6 +213,14 @@ pub(super) fn card_rows(planned: &Planned, now: DateTime<Utc>, hours: Hours) -> 
     rows
 }
 
+pub(super) fn next_run(planned: &Planned, now: DateTime<Utc>, hours: Hours) -> Option<String> {
+    match planned.next? {
+        NextRun::At(at) => Some(format!("Next {}", when(at, now, hours))),
+        NextRun::Paused => Some("Paused".into()),
+        NextRun::Overdue => Some("Overdue".into()),
+    }
+}
+
 impl Manager {
     pub(super) fn edit_schedule(&mut self, setup: SetupId, cx: &mut Context<Self>) {
         let hours = Hours::of_this_mac();

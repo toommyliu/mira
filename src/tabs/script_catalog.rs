@@ -373,6 +373,30 @@ impl ScriptCatalog {
         id
     }
 
+    #[cfg(test)]
+    pub(crate) fn supply(sources: Vec<ScriptSource>, entries: Vec<CatalogEntry>, cx: &mut App) {
+        let snapshot = Arc::new(LibrarySnapshot {
+            roots: Roots {
+                built_in: PathBuf::new(),
+                added: vec![],
+                packages: PathBuf::new(),
+                skua: PathBuf::new(),
+            },
+            invalidation: cx.global::<Self>().invalidation.get(),
+            modified: vec![],
+            expires: cx.background_executor().now(),
+            sources,
+            entries: entries.into_iter().map(LibraryEntry::from).collect(),
+            importable: vec![],
+            by_id: HashMap::new(),
+        });
+        let catalog = cx.global::<Self>();
+        catalog.latest.replace(Some(snapshot.clone()));
+        catalog
+            .pending
+            .replace(Some(Task::ready(snapshot).shared()));
+    }
+
     fn next_revision(&self) -> u64 {
         let next = self.revision.get() + 1;
         self.revision.set(next);

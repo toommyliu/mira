@@ -562,7 +562,10 @@ mod tests {
             AccountsStore::edit_setup(
                 dailies,
                 |setup| {
-                    setup.add(["main".to_owned()]);
+                    setup.members.push(Member {
+                        username: "main".to_owned(),
+                        assignment: None,
+                    });
                     setup.launch.grid = true;
                 },
                 cx,

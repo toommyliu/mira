@@ -11,7 +11,7 @@ use gpui::{App, AppContext as _, AsyncApp, Global, SharedString, Task};
 use super::{
     Account, AccountId, Accounts, Change, Draft, Revision, SaveError, SetupError, account_settings,
     persist,
-    setups::{Member, Setup, SetupId},
+    setups::{Setup, SetupId},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -398,9 +398,10 @@ impl AccountsStore {
         })
     }
 
+    #[cfg(test)]
     pub(crate) fn create_setup(
         script: Option<PathBuf>,
-        members: Vec<Member>,
+        members: Vec<super::setups::Member>,
         cx: &mut App,
     ) -> io::Result<SetupId> {
         Self::edit("setups", cx, |accounts| {
@@ -430,6 +431,7 @@ impl AccountsStore {
         Ok((id, AccountWrite(Self::latest(cx).write.clone())))
     }
 
+    #[cfg(test)]
     pub(crate) fn rename_setup(id: SetupId, name: &str, cx: &mut App) -> Result<(), SetupError> {
         Self::edit("setups", cx, |accounts| {
             Ok(accounts.setups.rename(id, name)?)
