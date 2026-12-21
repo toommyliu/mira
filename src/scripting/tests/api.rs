@@ -179,6 +179,147 @@ export default function* () {
     );
 }
 
+fn assert_script_requests(source: &str, expected: serde_json::Value) {
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[("main.ts", source)]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(null)))),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    let requests: Vec<_> = player
+        .seen()
+        .into_iter()
+        .filter_map(|seen| match seen {
+            Seen::Call(_, request) => Some(request),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        requests,
+        serde_json::from_value::<Vec<Request>>(expected).unwrap()
+    );
+}
+
+#[test]
+fn extra_fields_in_options_and_queries_cannot_override_arguments() {
+    let by_name =
+        json!({ "domain": "inventory", "op": "contains", "query": "Blade", "quantity": 2 });
+    let by_item = json!({ "domain": "shops", "op": "item", "query": { "itemId": 7 } });
+    assert_script_requests(
+        r#"import { Drops, Inventory, Player, Quests, Shops } from "mira";
+
+export default function* () {
+  const destination = { map: "other", cell: "Enter", pad: "Spawn", rooms: { kind: "public" }, label: "home" };
+  yield* Player.joinMap("battleon", destination);
+  const faction = { factionId: 20, name: "Arcangrove", timestamp: 1n };
+  yield* Player.factions.getRank(faction);
+  const item = { itemId: 7, name: "Blade", timestamp: 1n };
+  yield* Inventory.equip(item, { wear: true });
+  yield* Drops.register([item]);
+  for (const id of [undefined, null, "unknown"]) {
+    const byName = { itemId: id, name: "Blade", quantity: 2 };
+    yield* Inventory.contains(byName);
+    const byItem = { shopItemId: id, itemId: 7 };
+    yield* Shops.getItem(byItem);
+  }
+  const order = { quantity: 2, query: "other", price: 100 };
+  yield* Shops.sell(item, order);
+  const selector = { enhancement: "forge", slot: "helm" } as const;
+  yield* Shops.enhanceItem(item, selector);
+  const quest = { questId: 13, rewardItemId: 7, name: "Reward" };
+  yield* Quests.register([quest]);
+  yield* Quests.complete(14, quest);
+}
+"#,
+        json!([
+            { "domain": "player", "op": "joinMap", "map": "battleon", "cell": "Enter", "pad": "Spawn" },
+            { "domain": "player", "op": "factionRank", "query": { "factionId": 20 } },
+            { "domain": "inventory", "op": "equip", "query": { "itemId": 7 }, "wear": true },
+            { "domain": "dropRegistry", "op": "register", "items": [{ "itemId": 7 }] },
+            by_name, by_item,
+            by_name, by_item,
+            by_name, by_item,
+            { "domain": "shops", "op": "sell", "query": { "itemId": 7 }, "quantity": 2 },
+            { "domain": "shops", "op": "enhanceItem", "query": { "itemId": 7 }, "enhancement": "forge" },
+            { "domain": "questRegistry", "op": "register", "quests": [{ "questId": 13, "rewardItemId": 7 }] },
+            { "domain": "quests", "op": "complete", "questId": 14, "rewardItemId": 7 }
+        ]),
+    );
+}
+
+#[test]
+fn patches_ignore_extra_fields_and_preserve_explicit_resets() {
+    assert_script_requests(
+        r#"import { AutoRelogin, Script, Settings } from "mira";
+
+export default function* () {
+  const settings = { customName: null, hidePlayers: false, temporary: true, label: "defaults" };
+  yield* Settings.update(settings);
+  const relogin = { enabled: true, server: null, label: "reconnect" };
+  yield* AutoRelogin.update(relogin);
+  yield* AutoRelogin.update({ retries: 0 });
+  const rooms = { kind: "private", room: 4242, timestamp: 1n } as const;
+  const stalled = { minutes: 15, enabled: true };
+  const every = { action: null, enabled: false };
+  const options = { rooms, stalled, every, label: "farm" };
+  yield* Script.options.update(options);
+}
+"#,
+        json!([
+            { "domain": "settings", "op": "update", "customName": null, "hidePlayers": false },
+            { "domain": "autoRelogin", "op": "update", "enabled": true, "server": null },
+            { "domain": "autoRelogin", "op": "update", "retries": 0 },
+            { "domain": "scriptOptions", "op": "update", "rooms": { "kind": "private", "room": 4242 },
+              "stalled": { "minutes": 15 }, "every": { "action": null } }
+        ]),
+    );
+}
+
+#[test]
+fn combat_and_event_filters_only_send_fields_for_the_selected_variant() {
+    let conditions = json!([
+        { "type": "mp", "atLeast": 10 },
+        { "type": "aura", "on": "target", "name": "Focus", "measure": "value", "atMost": 0 }
+    ]);
+    assert_script_requests(
+        r#"import { Combat, Events } from "mira";
+
+export default function* () {
+  const monster = { monMapId: 5, name: "Boss", timestamp: 1n };
+  const trigger = { includes: "prepares", skill: 2, label: "interrupt" } as const;
+  const when = [
+    { type: "mp", atMost: undefined, atLeast: 10, of: "me", timestamp: 1n },
+    { type: "aura", on: "target", name: "Focus", measure: "value", atMost: 0, label: "missing" },
+  ] as const;
+  const step = { skill: 1, when, onCooldown: "skip", pauseAfter: "1 second", label: "attack" } as const;
+  const profile = { onCooldown: "wait", triggers: [trigger], priority: [step], steps: [step], name: "solo" } as const;
+  const options = { profile, targetPriority: [monster], query: "other", label: "fight" };
+  yield* Combat.kill(monster, options);
+  const filter = { type: "monsterDeath", monMapId: 5, name: "Boss", label: "kill" } as const;
+  const deaths = yield* Events.subscribe(filter);
+  yield* deaths.close();
+}
+"#,
+        json!([
+            {
+                "domain": "combat", "op": "kill", "query": { "monMapId": 5 },
+                "targetPriority": [{ "monMapId": 5 }],
+                "profile": {
+                    "onCooldown": "wait", "triggers": [{ "includes": "prepares", "skill": 2 }],
+                    "priority": [{ "skill": 1, "pauseAfter": 1000, "when": conditions }],
+                    "steps": [{ "skill": 1, "pauseAfter": 1000, "onCooldown": "skip", "when": conditions }]
+                }
+            },
+            { "domain": "events", "op": "subscribe", "id": 1,
+              "filter": { "type": "monsterDeath", "fields": [["monMapId", { "number": "5" }]] } },
+            { "domain": "feeds", "op": "close", "id": 1 }
+        ]),
+    );
+}
+
 fn room_call(map: &str, room: u32, callback: &str, args: &[Value]) -> Value {
     use crate::domain::testing::{readiness, value};
 
@@ -2323,12 +2464,13 @@ fn loop_taunt_sends_the_plan_asks_skip_when_on_each_turn_and_leaves_on_stop() {
 
 export default function* () {
   yield* Army.start("ultras");
+  const boss = { monMapId: 3, name: "Right Boss", timestamp: 1n };
   const taunt = yield* Army.loopTaunt(
     [
       [{ target: "Left Boss", players: [1], on: "focus" }],
       [
         {
-          target: { monMapId: 3 },
+          target: boss,
           players: [2, 1],
           on: { includes: "prepares" },
           skipWhen: function* () {
@@ -2468,7 +2610,8 @@ fn join_map_joins_the_army_room_and_agrees_on_the_result() {
 
 export default function* () {
   yield* Army.start("ultras");
-  console.log(yield* Army.joinMap("bossmap", { cell: "Enter", timeout: "1 second" }));
+  const destination = { map: "other", cell: "Enter", timeout: "1 second", label: "boss" } as const;
+  console.log(yield* Army.joinMap("bossmap", destination));
 }
 "#,
         )]),
