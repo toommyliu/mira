@@ -63,7 +63,7 @@ enum Request {
         command: commands::Command,
         reply: oneshot::Sender<Result<(), commands::Refusal>>,
     },
-    Scripts(oneshot::Sender<Arc<catalog::Listing>>),
+    Scripts(oneshot::Sender<Bytes>),
     Setup {
         command: setups::Command,
         reply: setups::Reply,
@@ -105,7 +105,7 @@ struct Running {
     reach: Reach,
     route: Option<tailscale::Route>,
     connecting: Option<(watch::Sender<()>, Task<()>)>,
-    catalog: catalog::Catalog,
+    catalog: Option<catalog::ScriptListingCache>,
     _server: server::Handle,
     _requests: Task<()>,
 }
@@ -116,7 +116,6 @@ pub(crate) struct RemoteService {
     owner: Owner,
     data: PathBuf,
     instance: Arc<str>,
-    scripts: PathBuf,
     running: Option<Running>,
     failure: Option<SharedString>,
     saves: u64,
@@ -126,7 +125,7 @@ pub(crate) struct RemoteService {
 impl Global for RemoteService {}
 
 impl RemoteService {
-    pub(crate) fn new(data: PathBuf, scripts: PathBuf, io: Arc<AppIoRuntime>) -> Self {
+    pub(crate) fn new(data: PathBuf, io: Arc<AppIoRuntime>) -> Self {
         let mut random = [0; 4];
         getrandom::getrandom(&mut random).expect("the system random source works");
         Self {
@@ -135,7 +134,6 @@ impl RemoteService {
             owner: Owner::Idle,
             data,
             instance: hex::encode(random).into(),
-            scripts,
             running: None,
             failure: None,
             saves: 0,
@@ -310,7 +308,7 @@ fn start(cx: &mut App) {
         reach: Reach::Off,
         route: None,
         connecting: None,
-        catalog: catalog::Catalog::default(),
+        catalog: None,
         _server: server,
         _requests: task,
     });
@@ -635,7 +633,7 @@ pub(crate) fn fake(
             reach,
             route: None,
             connecting: None,
-            catalog: catalog::Catalog::default(),
+            catalog: None,
             _requests: Task::ready(()),
         }
     });
@@ -645,7 +643,6 @@ pub(crate) fn fake(
         owner: Owner::Ready(devices),
         data: folder.to_owned(),
         instance: "test".into(),
-        scripts: folder.join("scripts"),
         running,
         failure: None,
         saves: 0,

@@ -1,17 +1,15 @@
 use super::*;
-use crate::packages;
+use crate::{packages, scripting::catalog::CatalogEntry};
 
 #[test]
 fn search_and_the_chosen_source_narrow_the_list() {
-    let entry = |name: &str, folder: Option<&str>, source: Option<usize>| Entry {
+    let entry = |name: &str, folder: Option<&str>, source: Option<usize>| CatalogEntry {
         source,
-        ..Entry::new(
-            PathBuf::from(name),
-            name.to_owned().into(),
-            folder.map(|folder| folder.to_owned().into()),
-            None,
-            Arc::default(),
-        )
+        path: PathBuf::from(name),
+        name: name.to_owned(),
+        folder: folder.map(str::to_owned),
+        description: None,
+        tags: vec![],
     };
     let source = |name: &str| ScriptSource {
         root: PathBuf::from(name),
@@ -19,36 +17,27 @@ fn search_and_the_chosen_source_narrow_the_list() {
         kind: SourceKind::Folder,
         problem: None,
     };
-    let library = Library {
-        entries: vec![
-            entry("daily.ts", None, None),
-            Entry::new(
-                PathBuf::from("hunt.ts"),
-                "Frogzard hunt".into(),
-                None,
-                None,
-                Arc::default(),
-            ),
-            entry("daily.ts", Some("weekly"), Some(0)),
-            Entry {
-                source: Some(0),
-                ..Entry::new(
-                    PathBuf::from("dage.ts"),
-                    "dage.ts".into(),
-                    None,
-                    Some("Fights Dage the Evil.".into()),
-                    Arc::from(["Legion".into(), "boss".into()]),
-                )
-            },
-            entry("spin.ts", None, Some(1)),
-        ],
-        sources: vec![source("community"), source("dailies"), source("unplugged")],
-    };
+    let entries = [
+        entry("daily.ts", None, None),
+        CatalogEntry {
+            name: "Frogzard hunt".into(),
+            ..entry("hunt.ts", None, None)
+        },
+        entry("daily.ts", Some("weekly"), Some(0)),
+        CatalogEntry {
+            description: Some("Fights Dage the Evil.".into()),
+            tags: vec!["Legion".into(), "boss".into()],
+            ..entry("dage.ts", None, Some(0))
+        },
+        entry("spin.ts", None, Some(1)),
+    ]
+    .map(LibraryEntry::from);
+    let sources = [source("community"), source("dailies"), source("unplugged")];
     let names_in = |query: &str, scope: Scope| -> Vec<String> {
-        library_rows(&library, query, scope)
+        library_rows(&entries, &sources, query, scope)
             .iter()
             .map(|row| match row {
-                Row::Source(index) => format!("[{}]", library.sources[*index].name),
+                Row::Source(index) => format!("[{}]", sources[*index].name),
                 Row::Script(entry) => entry.name.to_string(),
             })
             .collect()
@@ -156,7 +145,7 @@ fn a_collapsed_source_header_keeps_its_whole_focus_ring() {
         crate::script_inputs::init(temp.join("inputs.json"), cx);
         crate::windows::shortcuts::apply(cx);
         cx.new(|cx| {
-            let client = Client::empty_for_tests(&temp, cx);
+            let client = scripts_client(&temp, cx);
             let mut scripts = ScriptsWindow::new(
                 client,
                 temp.join("scripts"),
@@ -386,7 +375,7 @@ fn returning_to_the_window_picks_up_script_changes(cx: &mut gpui::TestAppContext
             cx,
         );
         window.activate_window();
-        let client = Client::empty_for_tests(&temp, cx);
+        let client = scripts_client(&temp, cx);
         ScriptsWindow::new(
             client,
             temp.join("scripts"),
@@ -428,6 +417,19 @@ fn returning_to_the_window_picks_up_script_changes(cx: &mut gpui::TestAppContext
     cx.update(|window, _| window.activate_window());
     cx.run_until_parked();
     assert_eq!(names(cx), ["daily.ts", "Hunt Ultra"]);
+
+    scripts.update(cx, |scripts, cx| {
+        scripts.pick(hunt.clone());
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(kills(cx), 5);
+    write("second.ts", &source.replace("default: 5", "default: 12"));
+    write("scripts/daily.ts", "export const meta = { name: 'Daily' };");
+    cx.update(|_, cx| drop(ScriptCatalog::refresh(cx)));
+    cx.run_until_parked();
+    assert_eq!(names(cx), ["Daily", "Hunt"]);
+    assert_eq!(kills(cx), 12);
     fs::remove_dir_all(temp).unwrap();
 }
 
@@ -456,7 +458,7 @@ fn the_library_loads_the_scripts_in_view_and_lets_go_of_far_ones(cx: &mut gpui::
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
-        let client = Client::empty_for_tests(&temp, cx);
+        let client = scripts_client(&temp, cx);
         ScriptsWindow::new(
             client,
             folder.clone(),
@@ -536,7 +538,7 @@ fn search_covers_every_source_until_a_source_is_chosen(cx: &mut gpui::TestAppCon
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
-        let client = Client::empty_for_tests(&temp, cx);
+        let client = scripts_client(&temp, cx);
         let scripts = ScriptsWindow::new(
             client,
             temp.join("scripts"),
@@ -621,7 +623,7 @@ fn a_long_source_name_leaves_room_for_its_problem_mark(cx: &mut gpui::TestAppCon
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
         window.activate_window();
-        let client = Client::empty_for_tests(&temp, cx);
+        let client = scripts_client(&temp, cx);
         ScriptsWindow::new(
             client,
             temp.join("scripts"),

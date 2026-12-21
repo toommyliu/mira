@@ -1,11 +1,6 @@
 use gpui::{App, AppContext as _, AsyncApp};
 use serde::{Deserialize, Serialize};
-use std::{
-    fs, io,
-    os::unix::fs::MetadataExt as _,
-    path::{Path, PathBuf},
-    time::SystemTime,
-};
+use std::{io, path::PathBuf};
 
 use crate::{
     accounts::{
@@ -20,6 +15,7 @@ use crate::{
         inspector::{self, StartBlocker, ready_to_run},
         registry::TabRegistry,
         requests::CancelTarget,
+        script_catalog::{ScriptIdentity, script_identity},
         setup::{
             Check, Definitions, DispatchFuture, DispatchOutcome, SetupCoordinator,
             begin_saved_setup, join_saved_setup, prepare_with_inputs, setup_run,
@@ -217,26 +213,6 @@ pub(crate) async fn start_scheduled(due: &schedules::Due, cx: &mut AsyncApp) -> 
     })
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub(crate) struct ScriptIdentity {
-    device: u64,
-    inode: u64,
-    size: u64,
-    modified: Option<SystemTime>,
-}
-
-pub(crate) fn script_identity(path: &Path) -> Option<ScriptIdentity> {
-    let metadata = fs::symlink_metadata(path)
-        .ok()
-        .filter(fs::Metadata::is_file)?;
-    Some(ScriptIdentity {
-        device: metadata.dev(),
-        inode: metadata.ino(),
-        size: metadata.len(),
-        modified: metadata.modified().ok(),
-    })
-}
-
 #[derive(Clone, Copy, Debug, PartialEq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum TabAction {
@@ -403,6 +379,7 @@ mod tests {
     };
     use futures::FutureExt as _;
     use gpui::{Entity, Global, Task, TestAppContext};
+    use std::{fs, path::Path};
 
     struct Client {
         setup: Option<Dispatch>,

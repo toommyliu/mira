@@ -23,7 +23,10 @@ fn inputs_scroll_under_a_pinned_heading() {
                 cx.notify();
             });
             update_scripts(cx, window, |scripts, cx| {
-                scripts.set_page(Page::Library(Some(scripts.packages.join("alt"))), cx);
+                scripts.set_page(
+                    Page::Library(Some(scripts.folder.with_file_name("packages").join("alt"))),
+                    cx,
+                );
             });
             update_scripts(cx, window, |scripts, cx| {
                 assert_eq!(
@@ -287,6 +290,7 @@ fn skua_drafts_survive_store_recovery_unless_newer_values_are_saved(cx: &mut gpu
             field.read_with(cx, |input, _| input.text().to_owned()),
             expected.map_or_else(|| draft.to_owned(), |value| value.to_string())
         );
+        cx.update(|window, _| window.remove_window());
     }
 }
 
@@ -549,7 +553,7 @@ fn the_window_and_saved_inputs_stay_in_step(cx: &mut gpui::TestAppContext) {
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
-        let client = Client::empty_for_tests(&temp, cx);
+        let client = scripts_client(&temp, cx);
         ScriptsWindow::new(
             client,
             temp.join("scripts"),
@@ -635,7 +639,7 @@ fn open_damaged_library<'a>(
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
-        let client = Client::empty_for_tests(temp, cx);
+        let client = scripts_client(temp, cx);
         window.activate_window();
         ScriptsWindow::new(
             client,
@@ -765,7 +769,7 @@ fn the_inputs_bar_counts_inputs_to_fix_and_steps_through_them(cx: &mut gpui::Tes
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
-        let client = Client::empty_for_tests(&temp, cx);
+        let client = scripts_client(&temp, cx);
         ScriptsWindow::new(
             client,
             temp.join("scripts"),
@@ -878,7 +882,7 @@ fn tabbing_through_inputs_keeps_the_focused_field_in_view(cx: &mut gpui::TestApp
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
         window.activate_window();
-        let client = Client::empty_for_tests(&temp, cx);
+        let client = scripts_client(&temp, cx);
         ScriptsWindow::new(
             client,
             temp.join("scripts"),

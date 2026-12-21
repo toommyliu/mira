@@ -39,7 +39,7 @@ fn a_package_appearing_above_the_selection_keeps_it(cx: &mut gpui::TestAppContex
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
-        let client = Client::empty_for_tests(&temp, cx);
+        let client = scripts_client(&temp, cx);
         ScriptsWindow::new(
             client,
             temp.join("scripts"),
@@ -159,7 +159,7 @@ fn installing_a_package_selects_its_first_script_in_the_library(cx: &mut gpui::T
             cx,
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
-        let client = Client::empty_for_tests(&temp, cx);
+        let client = scripts_client(&temp, cx);
         ScriptsWindow::new(
             client,
             temp.join("scripts"),

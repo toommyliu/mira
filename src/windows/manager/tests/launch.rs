@@ -14,6 +14,7 @@ fn reopening_mira_opens_the_configured_window_only_when_all_windows_are_closed()
     let client = cx.update(|cx| {
         mira_ui::init(cx);
         crate::settings::init(settings, cx);
+        crate::packages::init_against(String::new(), dir.join("packages"), dir.join("skua"), cx);
         init_schedules(&dir, fixed_now, cx);
         client::init(
             dir.clone(),

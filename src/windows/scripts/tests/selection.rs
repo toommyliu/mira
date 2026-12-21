@@ -357,7 +357,7 @@ fn arrowing_through_sources_keeps_the_selected_one_in_view(cx: &mut gpui::TestAp
         );
         crate::script_inputs::init(temp.join("inputs.json"), cx);
         window.activate_window();
-        let client = Client::empty_for_tests(&temp, cx);
+        let client = scripts_client(&temp, cx);
         ScriptsWindow::new(
             client,
             temp.join("scripts"),

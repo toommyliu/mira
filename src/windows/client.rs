@@ -659,7 +659,7 @@ pub(crate) fn init(
     armies: Armies,
     cx: &mut App,
 ) {
-    cx.set_global(ScriptCatalog::default());
+    cx.set_global(ScriptCatalog::new(data.join("scripts")));
     if !cx.has_global::<crate::accounts::AccountsStore>() {
         cx.set_global(crate::accounts::AccountsStore::open(accounts));
     }

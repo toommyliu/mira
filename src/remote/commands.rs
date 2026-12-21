@@ -8,10 +8,11 @@ use serde::{
 };
 use tokio::sync::oneshot;
 
-use super::{catalog, devices::DeviceId, now};
+use super::{devices::DeviceId, now};
 pub(super) use crate::fleet::commands::{
     TabAction as Action, TabOrder as Order, TabRefusal as Refusal,
 };
+use crate::tabs::script_catalog::ScriptCatalog;
 use crate::{fleet::commands::tab_command, tabs::access::TabControls};
 
 impl Action {
@@ -45,7 +46,7 @@ pub(super) fn handle(command: Command, mut reply: Reply, cx: &mut App) {
     };
     let send = |result, reply: Reply, cx: &mut App| {
         if result == Err(Refusal::Script) {
-            catalog::expire(cx);
+            ScriptCatalog::invalidate(cx);
         }
         let _ = reply.send(result);
     };
@@ -54,7 +55,7 @@ pub(super) fn handle(command: Command, mut reply: Reply, cx: &mut App) {
         command.revision,
         command.order,
         authorized,
-        catalog::find,
+        ScriptCatalog::resolve_id,
         cx,
     ) {
         Ok(Some(start)) => {
@@ -90,7 +91,7 @@ pub(crate) fn send(
     script: Option<&std::path::Path>,
     cx: &mut App,
 ) -> Sent {
-    let script = script.map(|script| catalog::list_only(script, cx));
+    let script = script.map(|script| ScriptCatalog::list_only(script, cx));
     let order = match (Action::parse(action), script) {
         (Some(Action::Run), Some(script)) => Order::Run(script),
         (Some(Action::Replace), Some(script)) => Order::Replace(script),
