@@ -104,7 +104,8 @@ pub(super) async fn serve(
             json!(inventory::quantity(loader, &query)?)
         }
         Request::Contains { query, quantity } => {
-            json!(inventory::quantity(loader, &query)? >= quantity.unwrap_or(1).max(1))
+            let wanted = quantity.unwrap_or(1);
+            json!(wanted <= 0 || inventory::quantity(loader, &query)? >= wanted)
         }
         Request::Equipped { query } => {
             json!(inventory::is_equipped(loader, &query)?)
@@ -151,7 +152,8 @@ pub(super) fn serve_temp(loader: &impl Loader, request: TempRequest) -> CallResu
             json!(inventory::temp_quantity(loader, &query)?)
         }
         TempRequest::Contains { query, quantity } => {
-            json!(inventory::temp_quantity(loader, &query)? >= quantity.unwrap_or(1).max(1))
+            let wanted = quantity.unwrap_or(1);
+            json!(wanted <= 0 || inventory::temp_quantity(loader, &query)? >= wanted)
         }
     })
 }
@@ -268,6 +270,7 @@ mod tests {
         for (quantity, expected) in [
             (None, true),
             (Some(0), true),
+            (Some(-1), true),
             (Some(3), true),
             (Some(4), false),
         ] {
@@ -293,7 +296,7 @@ mod tests {
             );
         }
         assert_eq!(ask(Request::Quantity { query: item() }).await, Ok(json!(3)));
-        assert_eq!(loader.total_calls(), 9);
+        assert_eq!(loader.total_calls(), 7);
         assert_eq!(
             ask(Request::AvailableSlots {
                 pool: Some(Pool::Misc)
@@ -301,6 +304,6 @@ mod tests {
             .await,
             Ok(json!(0))
         );
-        assert_eq!(loader.total_calls(), 10);
+        assert_eq!(loader.total_calls(), 8);
     }
 }

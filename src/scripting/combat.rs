@@ -137,6 +137,10 @@ pub(super) async fn serve(
         Request::SkillCooldown { skill } => {
             json!(bridge::combat::get_skill_cooldown_remaining(loader, skill.index())?.max(0))
         }
+        Request::Farm(farm) if matches!(farm.quantity, Some(..=0)) => {
+            fighter(farm.skills, farm.profile, profiles)?;
+            json!(Farmed::Held)
+        }
         Request::Farm(_) if !domain::has_avatar(loader)? => json!(Farmed::Interrupted),
         Request::CancelTarget | Request::CancelAutoAttack if !domain::has_avatar(loader)? => {
             serde_json::Value::Null
@@ -162,7 +166,7 @@ pub(super) async fn serve(
                     Goal {
                         monster: &monster,
                         item: &item,
-                        quantity: quantity.unwrap_or(1).max(1),
+                        quantity: quantity.unwrap_or(1),
                         search: if stay_in_cell.unwrap_or(false) {
                             TargetSearch::Cell
                         } else {
@@ -312,7 +316,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_kill_names_a_saved_profile_or_passes_one_but_not_both() {
+    async fn kill_and_farm_validate_profiles_before_fighting() {
         let loader = FakeLoader::new(|callback, _| panic!("{callback} was called"));
         let events = Events::default();
         let kill = |skills: Option<Vec<Skill>>, profile: serde_json::Value| Request::Kill {
@@ -325,6 +329,14 @@ mod tests {
         for (request, error) in [
             (
                 kill(None, json!("Missing")),
+                ProfileError::Unknown("Missing".into()),
+            ),
+            (
+                serde_json::from_value(json!({
+                    "op": "farm", "monster": "Frogzard", "item": "Gem",
+                    "quantity": 0, "profile": "Missing"
+                }))
+                .unwrap(),
                 ProfileError::Unknown("Missing".into()),
             ),
             (

@@ -60,6 +60,9 @@ impl Stacks {
 }
 
 async fn find(loader: &impl Loader, query: &ItemQuery, wanted: i32) -> Result<Found, BridgeError> {
+    if wanted <= 0 {
+        return Ok(Found::InReach);
+    }
     let look = || -> Result<Option<Found>, BridgeError> {
         Ok(match locate(loader, query)? {
             Some(stacks) => stacks.found(wanted),

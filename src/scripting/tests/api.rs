@@ -1876,6 +1876,71 @@ export default function* () {
     assert_eq!(requests, expected);
 }
 
+#[tokio::test]
+async fn nonpositive_item_requirements_are_met_without_game_calls() {
+    use crate::domain::{CombatCooldown, counter_attack::CounterAttacks, profiles::ProfileLibrary};
+
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Bank, Combat, Drops, House, Inventory, Items, TempInventory } from "mira";
+
+export default function* () {
+  for (const quantity of [0, -1]) {
+    const item = { name: "Gem", quantity };
+    console.log(
+      yield* Inventory.contains("Gem", quantity),
+      yield* TempInventory.contains(item),
+      yield* Bank.contains(item),
+      yield* House.contains(item),
+      yield* Items.contains({ name: "Gem", quantity: 5 }, quantity),
+      yield* Drops.contains(item),
+      yield* Items.ensure("Gem", quantity),
+      yield* Combat.farm("Frogzard", item),
+    );
+  }
+}
+"#,
+    )]);
+    let (send, messages) = mpsc::channel();
+    let started = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        Box::new(move |message| {
+            let _ = send.send(message);
+        }),
+    );
+    let loader = FakeLoader::new(|callback, _| panic!("unexpected call {callback}"));
+    let events = Events::default();
+    let cooldown = CombatCooldown::default();
+    let counters = CounterAttacks::default();
+    let (_, profiles) = tokio::sync::watch::channel(Arc::new(ProfileLibrary::default()));
+    while let ToPlayer::Call(call) = messages.recv_timeout(Duration::from_secs(5)).unwrap() {
+        let subscribe = |wants| events.subscribe(wants);
+        let reply = match call.request {
+            Request::Inventory(request) => {
+                scripting::inventory::serve(&loader, subscribe, &cooldown, request).await
+            }
+            Request::TempInventory(request) => scripting::inventory::serve_temp(&loader, request),
+            Request::Bank(request) => scripting::bank::serve(&loader, subscribe, request).await,
+            Request::House(request) => scripting::house::serve(&loader, request),
+            Request::Items(request) => scripting::items::serve(&loader, subscribe, request).await,
+            Request::Drops(request) => scripting::drops::serve(&loader, subscribe, request).await,
+            Request::Combat(request) => {
+                scripting::combat::serve(&loader, subscribe, &counters, &profiles, request).await
+            }
+            other => panic!("unexpected request {other:?}"),
+        };
+        call.reply.send(reply);
+    }
+    let finished = started.finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        finished.logs,
+        ["true true true true true true true true"; 2]
+    );
+}
+
 #[test]
 fn ensure_warns_when_a_banked_stack_cant_be_withdrawn() {
     use crate::domain::inventory::ItemQuery;

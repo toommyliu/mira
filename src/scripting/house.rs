@@ -39,7 +39,8 @@ pub(super) fn serve(loader: &impl Loader, request: Request) -> CallResult {
             json!(house::quantity(loader, &query)?)
         }
         Request::Contains { query, quantity } => {
-            json!(house::quantity(loader, &query)? >= quantity.unwrap_or(1).max(1))
+            let wanted = quantity.unwrap_or(1);
+            json!(wanted <= 0 || house::quantity(loader, &query)? >= wanted)
         }
         Request::Slots => json!(bridge::house::get_slots(loader)?),
         Request::UsedSlots => json!(bridge::house::get_used_slots(loader)?),
