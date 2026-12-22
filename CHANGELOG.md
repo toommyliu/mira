@@ -2,6 +2,34 @@
 
 # Changelog
 
+## 0.6.0
+
+December 20, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.6.0)
+
+### Breaking changes
+
+- Faction.id and Player.getFactions are removed in favor of Faction.factionId and Player.factions.getAll.
+
+### New
+
+- **Input presets.** Save as preset keeps several named sets of inputs for one script, beyond the last values used.
+- Setups in Manager can run a different script or preset on each account.
+- Skua scripts no longer need .NET installed, since the runtime downloads the first time a C# script runs.
+- Install package reads the branch from the GitHub link and installs in the background, with Cancel and Retry.
+
+### Bugfixes and improvements
+
+- Skill rotations count haste instead of waiting out the full base cooldown.
+- Skipped cutscenes no longer block cell jumps and quest turn-ins.
+- Tabs share cached game files, so new tabs and later launches download less.
+- App updates download a smaller patch when one is available.
+- Skua scripts start faster after their first run.
+- The web dashboard's script picker lists Skua scripts.
+- Skua log lines show one timestamp.
+- Windows keep moving when macOS declines a title bar drag.
+- Bank.load and Quests.getMaxTurnIns are deprecated in favor of Bank.open and Quests.canComplete.
+- Saved script inputs carry over on upgrade, and the startup window offers Retry if that step fails.
+
 ## 0.5.5
 
 December 17, 2026 · [GitHub release](https://github.com/toommyliu/mira/releases/tag/v0.5.5)
