@@ -1,7 +1,8 @@
 ---
 import { ArrowRight, ChevronDown, Download } from "lucide-static";
 
-import logo from "../favicon.svg?raw";
+import Cat from "../components/Cat.astro";
+import ThemeMenu from "../components/ThemeMenu.astro";
 import Layout from "../layouts/Layout.astro";
 import { home } from "../nav.ts";
 
@@ -20,48 +21,46 @@ const questions = [
   {
     question: "Why does macOS block Mira the first time?",
     answer:
-      "Mira isn't notarized, so macOS blocks the first launch. After trying to open it once, go to System Settings → Privacy & Security and click Open Anyway.",
+      "Mira isn't notarized. After trying to open it once, go to System Settings → Privacy & Security and click Open Anyway.",
   },
 ];
 ---
 
 <Layout title="Mira" bare>
+  <div class="landing-theme">
+    <ThemeMenu />
+  </div>
   <div class="landing">
-    <section class="landing-top">
+    <div class="landing-top">
       <div class="landing-hero">
-        <h1>
-          <span class="logo" aria-hidden="true" set:html={logo} />
-          Mira
-        </h1>
-        <p class="landing-intro">An automation client for AdventureQuest Worlds on Apple silicon Macs.</p>
+        <h1>Mira</h1>
+        <p class="landing-intro">An automation client for AdventureQuest Worlds.</p>
         <div class="landing-actions">
           <a class="landing-download" href={download}>
             <Fragment set:html={Download} />
-            Download for Mac
+            Download
           </a>
           <a class="landing-secondary" href={docsHome}>
             Read the docs
             <Fragment set:html={ArrowRight} />
           </a>
         </div>
-        <p class="landing-note">Unofficial client. Use at your own risk.</p>
+        <p class="landing-note">Apple silicon, macOS 26 or later. Unofficial, use at your own risk.</p>
       </div>
-    </section>
-    <section class="landing-section" aria-labelledby="faq-heading">
-      <h2 id="faq-heading">Questions</h2>
-      <div class="landing-faq">
-        {
-          questions.map((entry) => (
-            <details>
-              <summary>
-                <span>{entry.question}</span>
-                <Fragment set:html={ChevronDown} />
-              </summary>
-              <p>{entry.answer}</p>
-            </details>
-          ))
-        }
-      </div>
+      <Cat />
+    </div>
+    <section class="landing-faq" aria-label="Questions">
+      {
+        questions.map((entry) => (
+          <details>
+            <summary>
+              <span>{entry.question}</span>
+              <Fragment set:html={ChevronDown} />
+            </summary>
+            <p>{entry.answer}</p>
+          </details>
+        ))
+      }
     </section>
   </div>
 </Layout>

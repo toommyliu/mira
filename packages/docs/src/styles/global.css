@@ -156,7 +156,8 @@ a {
   fill: light-dark(#f2f1ec, #101012);
 }
 
-.logo .body {
+.logo .body,
+.cat .body {
   fill: light-dark(#18181b, #f2f1ec);
 }
 
@@ -1782,38 +1783,58 @@ kbd {
   }
 }
 
+:root:not(:has(.bar)) {
+  --bar: 0px;
+}
+
+main:has(> .landing) {
+  --side: min(24px, 8vw);
+  --edge: 56px;
+  --closed: 320px;
+  --answers: 142px;
+  --centered: calc(50svh - var(--closed) / 2);
+  --fits-open: calc(100svh - var(--closed) - var(--answers) - var(--edge));
+  position: relative;
+  padding: max(var(--edge), min(var(--centered), var(--fits-open))) var(--side) var(--edge);
+}
+
+.landing-theme {
+  position: absolute;
+  top: 16px;
+  right: 16px;
+}
+
 .landing {
-  max-width: 1040px;
+  width: 100%;
+  max-width: 600px;
   margin-inline: auto;
+  overflow-wrap: anywhere;
 }
 
 .landing-top {
-  padding-block: 24px 16px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.landing-hero {
+  grid-area: 1 / 1;
+  padding-bottom: 28px;
 }
 
 .landing h1 {
-  display: flex;
-  align-items: center;
-  gap: 14px;
-  margin: 0 0 12px;
-  font-size: 40px;
+  margin: 0;
+  font-size: 32px;
   font-weight: 600;
-  line-height: 48px;
+  line-height: 40px;
   letter-spacing: -0.02em;
-  text-wrap: balance;
-}
-
-.landing h1 .logo svg {
-  width: 44px;
-  height: 44px;
 }
 
 .landing-intro {
-  max-width: 480px;
-  margin: 0 0 24px;
+  margin: 4px 0 20px;
   color: var(--muted-foreground);
-  font-size: 17px;
-  line-height: 28px;
+  font-size: 16px;
+  line-height: 24px;
+  text-wrap: balance;
 }
 
 .landing-actions {
@@ -1827,18 +1848,18 @@ kbd {
   display: inline-flex;
   align-items: center;
   gap: 8px;
-  height: 36px;
-  padding: 0 14px;
+  min-height: 36px;
+  padding: 6px 14px;
   border-radius: var(--radius-control);
   font-size: 14px;
   font-weight: 500;
+  line-height: 24px;
   text-decoration: none;
 }
 
 .landing-download svg,
 .landing-secondary svg {
-  width: 16px;
-  height: 16px;
+  flex: none;
 }
 
 .landing-download {
@@ -1860,21 +1881,15 @@ kbd {
 }
 
 .landing-note {
-  margin: 16px 0 0;
+  margin: 12px 164px 0 0;
   color: var(--muted-foreground);
   font-size: 13px;
   line-height: 20px;
+  text-wrap: balance;
 }
 
-.landing-section {
-  margin-top: 56px;
-}
-
-.landing h2 {
-  margin: 0 0 16px;
-  font-size: 20px;
-  font-weight: 600;
-  line-height: 28px;
+.landing-faq {
+  border-top: 1px solid var(--border);
 }
 
 .landing-faq details {
@@ -1886,7 +1901,7 @@ kbd {
   align-items: center;
   justify-content: space-between;
   gap: 16px;
-  padding: 12px 0;
+  padding: 10px 0;
   font-weight: 500;
   cursor: pointer;
   list-style: none;
@@ -1898,8 +1913,6 @@ kbd {
 
 .landing-faq summary svg {
   flex: none;
-  width: 16px;
-  height: 16px;
   color: var(--muted-foreground);
 }
 
@@ -1908,14 +1921,81 @@ kbd {
 }
 
 .landing-faq p {
-  max-width: 640px;
-  margin: 0 0 16px;
+  margin: 0 0 14px;
   color: var(--muted-foreground);
 }
 
-@media (max-width: 840px) {
-  .landing h1 {
-    font-size: 32px;
-    line-height: 40px;
+.cat {
+  grid-area: 1 / 1;
+  place-self: end;
+  width: 152px;
+  aspect-ratio: 1344 / 530;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-control) var(--radius-control) 0 0;
+  background: none;
+  cursor: pointer;
+}
+
+.cat svg {
+  width: 100%;
+  height: 100%;
+}
+
+.cat-gaze {
+  transition: transform 180ms ease-out;
+}
+
+.cat-open rect {
+  fill: var(--background);
+  transform-box: fill-box;
+  transform-origin: center;
+  transition: transform 90ms ease-out;
+}
+
+.cat:is([data-blink], [data-asleep]) .cat-open rect {
+  transform: scaleY(0.08);
+}
+
+.cat-happy {
+  fill: none;
+  stroke: var(--background);
+  stroke-width: 30;
+  stroke-linecap: round;
+  visibility: hidden;
+}
+
+@media (hover: hover) {
+  .cat:not([data-asleep]):hover .cat-open {
+    visibility: hidden;
+  }
+
+  .cat:not([data-asleep]):hover .cat-happy {
+    visibility: visible;
+  }
+}
+
+@media (max-width: 640px) {
+  main:has(> .landing) {
+    --closed: 364px;
+    --answers: 112px;
+  }
+
+  .landing-note {
+    margin-right: 0;
+  }
+
+  .cat {
+    position: absolute;
+    right: var(--side);
+    bottom: 0;
+    width: min(112px, 100% - 2 * var(--side));
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .cat-gaze,
+  .cat-open rect {
+    transition: none;
   }
 }
