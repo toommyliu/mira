@@ -14,6 +14,7 @@ import {
   type DialogId,
   type DialogRequest,
   type ScriptId,
+  type Server,
   type TabId,
   inputs,
   servers,
@@ -367,6 +368,12 @@ const SERVER_POLL_MS = 1_500;
 const SERVER_POLLS = 8;
 const SERVER_RECHECK_MS = 5_000;
 
+function unavailable(server: Server, here: string | null): string | null {
+  if (!server.online) return "Offline";
+  if (server.name === here) return "Current";
+  return server.players >= server.capacity ? "Full" : null;
+}
+
 export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
   const remote = useRemote();
   const load = createLoad(
@@ -452,15 +459,7 @@ export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
                       <Act
                         class="server"
                         onPress={() => choose(server.name)}
-                        reason={
-                          !server.online
-                            ? "Offline"
-                            : server.name === here()
-                              ? "Already here"
-                              : server.players >= server.capacity
-                                ? "Full"
-                                : null
-                        }
+                        disabled={unavailable(server, here()) !== null}
                       >
                         <strong class="server-name">{server.name}</strong>
                         <Show when={server.members}>
@@ -469,8 +468,8 @@ export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
                         <span class="server-count tnum">
                           {server.players.toLocaleString()}/{server.capacity.toLocaleString()}
                         </span>
-                        <Show when={server.name === here()}>
-                          <span class="muted">Current</span>
+                        <Show when={unavailable(server, here())}>
+                          {(label) => <span class="muted">{label()}</span>}
                         </Show>
                       </Act>
                     </li>

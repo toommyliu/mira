@@ -100,6 +100,7 @@ export function Act(props: {
   children: JSX.Element;
   onPress: () => unknown;
   variant?: Variant;
+  disabled?: boolean;
   reason?: string | null;
   label?: string;
   shortcut?: string;
@@ -110,7 +111,11 @@ export function Act(props: {
   next?: () => HTMLElement | null | undefined;
 }) {
   const remote = useRemote();
-  const reason = () => (props.offline === true ? null : remote.blocked()) ?? props.reason ?? null;
+  const reason = () => props.reason ?? null;
+  const disabled = () =>
+    props.disabled === true ||
+    reason() !== null ||
+    (props.offline !== true && remote.blocked() !== null);
   const tip = () => reason() ?? props.label ?? null;
   const recover = recoverFocus(() => props.next?.());
   return (
@@ -129,12 +134,12 @@ export function Act(props: {
             class={`btn ${props.class ?? ""}`}
             data-variant={props.variant ?? "secondary"}
             aria-label={props.label}
-            disabled={reason() !== null}
+            disabled={disabled()}
             focusableWhenDisabled
             onClick={(event: MouseEvent) => {
               const dismiss: unknown = trigger.onClick;
               if (typeof dismiss === "function") dismiss(event);
-              return reason() === null ? props.onPress() : undefined;
+              return disabled() ? undefined : props.onPress();
             }}
           />
         )}
@@ -151,6 +156,19 @@ export function Act(props: {
   );
 }
 
+export function Blocked(props: { class: string }) {
+  const remote = useRemote();
+  return (
+    <Show when={remote.blocked()}>
+      {(reason) => (
+        <p class={props.class} data-tone="attention" role="status">
+          {reason()}
+        </p>
+      )}
+    </Show>
+  );
+}
+
 export function Question(props: {
   open: boolean;
   onOpenChange: NonNullable<AlertDialogProps["onOpenChange"]>;
@@ -160,7 +178,6 @@ export function Question(props: {
   class?: string;
   ref?: (element: HTMLElement) => void;
 }) {
-  const remote = useRemote();
   return (
     <AlertDialog
       open={props.open}
@@ -172,13 +189,7 @@ export function Question(props: {
         <Show when={props.body}>
           {(body) => <AlertDialogDescription class="dialog-body">{body()}</AlertDialogDescription>}
         </Show>
-        <Show when={remote.blocked()}>
-          {(reason) => (
-            <p class="dialog-body" data-tone="attention" role="status">
-              {reason()}
-            </p>
-          )}
-        </Show>
+        <Blocked class="dialog-body" />
         <div class="dialog-foot">
           <AlertDialogClose class="btn" data-variant="ghost">
             Cancel

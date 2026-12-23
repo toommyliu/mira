@@ -242,7 +242,7 @@ h1[tabindex]:focus-visible {
 
 .btn:is(:disabled, [aria-disabled="true"], [data-disabled]) {
   opacity: 0.42;
-  cursor: default;
+  cursor: not-allowed;
   transform: none;
 }
 
@@ -309,7 +309,7 @@ textarea.input {
 }
 
 .select:disabled {
-  cursor: default;
+  cursor: not-allowed;
 }
 
 .select > .icon {
@@ -1479,12 +1479,10 @@ span.log-text[data-tone] {
 .dialog-foot .why {
   flex: 1;
   min-width: 0;
-  overflow: hidden;
   color: var(--muted-foreground);
   font-size: 11.5px;
   text-align: right;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .failures {
@@ -1962,7 +1960,6 @@ span.log-text[data-tone] {
     flex-basis: 100%;
     order: -1;
     text-align: left;
-    white-space: normal;
   }
 
   .dialog-foot .btn {

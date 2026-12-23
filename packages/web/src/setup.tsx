@@ -45,7 +45,7 @@ import {
   withPreset,
   withScript,
 } from "./setup-draft.ts";
-import { Act, Icon, LoadProblem, createLoad, problem, useRemote } from "./ui.tsx";
+import { Act, Blocked, Icon, LoadProblem, createLoad, problem, useRemote } from "./ui.tsx";
 
 const scriptOf = (pick: Pick) =>
   pick.kind === "script" ? pick.scriptId : isMissing(pick) ? "missing" : "";
@@ -243,7 +243,7 @@ export function SetupDialog(props: {
                             offline
                             label={`Move step ${at() + 1} up`}
                             shortcut="alt+arrowup"
-                            reason={at() === 0 ? "Already first" : null}
+                            disabled={at() === 0}
                             onPress={() => move(step().key, -1)}
                           >
                             <Icon name="up" />
@@ -254,7 +254,7 @@ export function SetupDialog(props: {
                             offline
                             label={`Move step ${at() + 1} down`}
                             shortcut="alt+arrowdown"
-                            reason={at() === steps().length - 1 ? "Already last" : null}
+                            disabled={at() === steps().length - 1}
                             onPress={() => move(step().key, 1)}
                           >
                             <Icon name="down" />
@@ -380,6 +380,7 @@ export function SetupDialog(props: {
             )}
           </Show>
           <span class="grow" />
+          <Blocked class="why" />
           <DialogClose class="btn" data-variant="ghost">
             Cancel
           </DialogClose>
