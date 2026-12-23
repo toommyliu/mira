@@ -1,4 +1,5 @@
 import { Button } from "@ui-sdk/solid/button";
+import { useShortcut } from "@ui-sdk/solid/shortcuts";
 import { Toast, ToastClose, ToastRegion, ToastTitle, createToaster } from "@ui-sdk/solid/toast";
 import {
   For,
@@ -36,6 +37,7 @@ import { Act, Icon, type Remote, RemoteContext, Toned, problem, useRemote } from
 
 const TICK_MS = 10_000;
 const SIDEBAR = "mira.sidebar";
+const SIDEBAR_KEYS = /Mac|iPhone|iPad/.test(navigator.platform) ? "control+meta+s" : "control+b";
 
 const page: Page = {
   hidden: () => document.visibilityState === "hidden",
@@ -197,15 +199,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
           <RemoteContext value={remote}>
             <div class="app" data-view={shown().kind}>
               <div class="topbar lead">
-                <Act
-                  variant="ghost"
-                  class="icon sidebar-toggle"
-                  offline
-                  label={sidebar() ? "Hide sidebar" : "Show sidebar"}
-                  onPress={toggleSidebar}
-                >
-                  <Icon name={sidebar() ? "sidebarOpen" : "sidebar"} />
-                </Act>
+                <SidebarToggle open={sidebar()} onToggle={toggleSidebar} />
                 <span class="brand">
                   Mira<span class="brand-web"> Web</span>
                 </span>
@@ -290,6 +284,24 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
         );
       }}
     </Show>
+  );
+}
+
+function SidebarToggle(props: { open: boolean; onToggle: () => void }) {
+  useShortcut(SIDEBAR_KEYS, () => props.onToggle(), {
+    when: () => !matchMedia("(max-width: 600px)").matches,
+  });
+  return (
+    <Act
+      variant="ghost"
+      class="icon sidebar-toggle"
+      offline
+      label={props.open ? "Hide sidebar" : "Show sidebar"}
+      shortcut={SIDEBAR_KEYS}
+      onPress={props.onToggle}
+    >
+      <Icon name={props.open ? "sidebarOpen" : "sidebar"} />
+    </Act>
   );
 }
 

@@ -1644,6 +1644,12 @@ span.log-text[data-tone] {
   pointer-events: none;
 }
 
+.tip-keys {
+  margin-left: var(--space-8);
+  color: var(--muted-foreground);
+  font-weight: 500;
+}
+
 .toasts {
   position: fixed;
   bottom: max(12px, env(safe-area-inset-bottom));
