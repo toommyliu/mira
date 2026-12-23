@@ -498,9 +498,19 @@ textarea.input {
 /* Shell */
 
 .app {
+  position: relative;
   display: flex;
-  flex-direction: column;
   height: 100dvh;
+}
+
+.stage {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--radius-control) 0 0 var(--radius-control);
+  background: var(--background);
 }
 
 .topbar {
@@ -512,6 +522,14 @@ textarea.input {
   padding-inline: var(--space-16) var(--space-12);
   padding-top: env(safe-area-inset-top);
   box-sizing: content-box;
+}
+
+.lead {
+  position: absolute;
+}
+
+.lead + .stage {
+  border-radius: 0;
 }
 
 .sidebar-toggle {
@@ -551,18 +569,13 @@ textarea.input {
   flex: 1;
 }
 
-.body {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-}
-
 .sidebar {
   display: flex;
   flex-direction: column;
   gap: 1px;
   width: var(--layout-sidebar);
   flex: none;
+  margin-top: calc(max(var(--layout-chrome), var(--control)) + env(safe-area-inset-top));
   padding: var(--space-2) var(--space-8) var(--space-12);
   overflow-y: auto;
 }
@@ -670,18 +683,11 @@ textarea.input {
 
 .pane {
   flex: 1;
-  min-width: 0;
-  padding: var(--space-16) var(--space-16) var(--space-24);
+  min-height: 0;
+  padding: var(--space-8) var(--space-16) var(--space-24);
   overflow-y: auto;
-  border-top: 1px solid var(--border);
-  border-left: 1px solid var(--border);
-  border-top-left-radius: var(--radius-panel);
   background: var(--background);
-}
-
-.pane:first-child {
-  border-left: 0;
-  border-top-left-radius: 0;
+  mask-image: linear-gradient(transparent, #000 var(--space-4));
 }
 
 .welcome {
@@ -722,7 +728,7 @@ textarea.input {
   align-items: center;
   gap: var(--space-4);
   height: 24px;
-  margin: -4px 0 var(--space-6) -6px;
+  margin: 0 0 var(--space-6) -6px;
   padding: 0 var(--space-6);
   border: 0;
   border-radius: var(--radius-small);
@@ -1679,8 +1685,13 @@ span.log-text[data-tone] {
     display: none;
   }
 
-  .app[data-view="member"] .brand {
+  .app[data-view="member"] .lead {
     display: none;
+  }
+
+  .stage {
+    border-radius: 0;
+    background: var(--frame);
   }
 
   .topbar {
@@ -1722,8 +1733,7 @@ span.log-text[data-tone] {
 
   .pane {
     padding: var(--space-12) var(--space-16) var(--space-24);
-    border: 0;
-    border-radius: 0;
+    mask-image: none;
   }
 
   .btn {
