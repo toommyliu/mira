@@ -135,6 +135,29 @@ test("removing queued scripts keeps focus on the next Remove, then the heading",
   expect(document.activeElement?.id).toBe("pane-title");
 });
 
+test("a moved queued script keeps focus, even once it can't move further", async () => {
+  const { orders, update } = show(queued("#1", "#2", "#3"), page);
+  await settle();
+  const up = find("button", "Move #2 up");
+  up.focus();
+  up.click();
+  update(queued("#2", "#1", "#3"));
+  await settle();
+  expect(up.ariaDisabled).toBe("true");
+  expect(document.activeElement).toBe(up);
+
+  const last = find("button", "Remove #3 from the queue");
+  last.focus();
+  last.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowUp", altKey: true, bubbles: true }));
+  update(queued("#2", "#3", "#1"));
+  await settle();
+  expect(document.activeElement).toBe(last);
+  expect(orders).toMatchObject([
+    { type: "move_queued", jobId: 2, toIndex: 0 },
+    { type: "move_queued", jobId: 3, toIndex: 1 },
+  ]);
+});
+
 test("an action that goes away leaves focus on the heading", async () => {
   const { update } = show(fleet({ accounts: [account("ruby")] }), page);
   await settle();
