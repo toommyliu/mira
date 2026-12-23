@@ -12,6 +12,8 @@ import type {
   TabId,
 } from "./api.ts";
 import type { Order, RunInputs, Target } from "./commands.ts";
+import { character, place } from "./facts.ts";
+import { hasWords } from "./words.ts";
 
 export type MemberKey = { kind: "account"; id: AccountId } | { kind: "tab"; tabId: TabId };
 
@@ -57,6 +59,20 @@ export const keyText = (key: MemberKey) =>
 
 export function find(all: readonly Member[], key: MemberKey): Member | null {
   return all.find((member) => sameKey(member.key, key)) ?? null;
+}
+
+export function matches({ name, account, row }: Member, query: string): boolean {
+  return hasWords(
+    [
+      name,
+      account?.username ?? null,
+      row.statusLabel,
+      row.script?.name ?? null,
+      place(row),
+      character(row),
+    ],
+    query,
+  );
 }
 
 export function backLabel(fleet: Fleet, scope: Scope, home: string): string {

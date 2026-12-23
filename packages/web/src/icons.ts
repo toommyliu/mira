@@ -5,6 +5,7 @@ import up from "lucide-static/icons/chevron-up.svg?raw";
 import failed from "lucide-static/icons/circle-alert.svg?raw";
 import clock from "lucide-static/icons/clock.svg?raw";
 import folder from "lucide-static/icons/folder.svg?raw";
+import overview from "lucide-static/icons/layout-grid.svg?raw";
 import plus from "lucide-static/icons/plus.svg?raw";
 import search from "lucide-static/icons/search.svg?raw";
 import skip from "lucide-static/icons/skip-forward.svg?raw";
@@ -26,6 +27,7 @@ export const ICONS = {
   down,
   failed,
   folder,
+  overview,
   plus,
   search,
   sidebar,

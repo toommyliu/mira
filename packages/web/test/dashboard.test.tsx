@@ -1141,6 +1141,162 @@ test("focus moves to the heading when a focused account leaves the sidebar", asy
   expect(document.activeElement).toBe(find("h1"));
 });
 
+const searchField = () => find<HTMLInputElement>('[role="combobox"]', "Search");
+const searchOpen = () => document.querySelector('[role="dialog"][aria-label="Search"]') !== null;
+const results = () =>
+  [...document.querySelectorAll('[role="option"] .search-name')].map((name) => name.textContent);
+const search = async (query: string) => {
+  searchField().value = query;
+  searchField().dispatchEvent(new InputEvent("input", { bubbles: true }));
+  await settle();
+};
+const key = async (target: HTMLElement, init: KeyboardEventInit) => {
+  target.dispatchEvent(new KeyboardEvent("keydown", { bubbles: true, cancelable: true, ...init }));
+  await settle();
+};
+const openSearch = async () => {
+  const row = find("button.nav");
+  row.focus();
+  row.click();
+  await settle();
+};
+
+const pills = () => [
+  ...document.querySelectorAll<HTMLElement>('[role="group"][aria-label="Show"] button'),
+];
+const filters = () => pills().map((pill) => pill.textContent.trim());
+const filter = async (name: string) => {
+  const pill = only(pills().filter((each) => each.textContent.startsWith(name)));
+  pill.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
+  pill.dispatchEvent(new MouseEvent("click", { bubbles: true, detail: 1 }));
+  await settle();
+};
+const highlighted = () => find('[role="option"][data-highlighted] .search-name').textContent;
+const emptyText = () => find('[role="dialog"] [role="status"]').textContent;
+
+test("search lists accounts, then setups, then actions, and Enter opens the highlighted one", async () => {
+  await openDashboard(
+    "#/",
+    fleet({
+      accounts: [account("ruby"), account("jade"), account("rubicon", unopened)],
+      setups: [setup()],
+    }),
+  );
+  await openSearch();
+  expect(document.activeElement).toBe(searchField());
+  const actions = ["New setup", "Run…", "Launch all"];
+  expect(results()).toEqual(["ruby", "jade", "rubicon", "Daily", ...actions]);
+
+  await search("opal");
+  expect(results()).toEqual([]);
+  expect(emptyText()).toBe("Nothing matches.");
+
+  await search("ultra");
+  expect(results()).toEqual(["Daily"]);
+
+  await search("ru");
+  expect(results()).toEqual(["ruby", "jade", "rubicon", "Run…"]);
+
+  await search("rub");
+  await key(searchField(), { key: "ArrowDown" });
+  await key(searchField(), { key: "Enter" });
+  await vi.waitFor(() => expect(heading()).toBe("rubicon"));
+  expect(searchOpen()).toBe(false);
+});
+
+test("clearing a search or changing its filter highlights the first result again", async () => {
+  await openDashboard("#/", fleet({ accounts: [account("ruby"), account("jade")] }));
+  await openSearch();
+  await search("run…");
+  expect(highlighted()).toBe("Run…");
+  await key(searchField(), { key: "Escape" });
+  expect(highlighted()).toBe("ruby");
+
+  await filter("Actions");
+  expect(highlighted()).toBe("New setup");
+  await key(searchField(), { key: "ArrowDown" });
+  expect(highlighted()).toBe("Run…");
+  await filter("All");
+  expect(highlighted()).toBe("ruby");
+});
+
+test("search filters narrow the results to one kind and count what matches", async () => {
+  await openDashboard("#/", fleet({ accounts: [account("ruby"), account("jade")] }));
+  await openSearch();
+  expect(filters()).toEqual(["All 5", "Accounts 2", "Setups 0", "Actions 3"]);
+
+  await search("ruby");
+  expect(filters()).toEqual(["All 1", "Accounts 1", "Setups 0", "Actions 0"]);
+  await filter("Actions");
+  expect(document.activeElement).toBe(searchField());
+  expect(results()).toEqual([]);
+  expect(emptyText()).toBe("No actions match.");
+  await filter("Setups");
+  expect(emptyText()).toBe("A setup runs scripts on a group of accounts.");
+  await filter("All");
+  expect(results()).toEqual(["ruby"]);
+});
+
+test("search opens setups and the dialogs its actions name", async () => {
+  await openDashboard("#/", fleet({ accounts: [account("ruby")], setups: [setup()] }));
+  const choose = async (query: string) => {
+    await openSearch();
+    await search(query);
+    await key(searchField(), { key: "Enter" });
+    expect(searchOpen()).toBe(false);
+  };
+  const dialogTitle = () => find('[role="dialog"] h2').textContent;
+  await choose("daily");
+  await vi.waitFor(() => expect(heading()).toBe("Daily"));
+
+  await choose("new setup");
+  expect(dialogTitle()).toBe("New setup");
+  await key(find('[role="dialog"]'), { key: "Escape" });
+  expect(document.activeElement).toBe(find("h1"));
+
+  await choose("run…");
+  expect(dialogTitle()).toBe("Run a script");
+});
+
+test("Launch all in search launches only the accounts that can launch", async () => {
+  const closed = { ...unopened, actions: ["launch"] };
+  const { commands } = await openDashboard(
+    "#/",
+    fleet({ accounts: [account("ruby"), account("jade", closed), account("opal", closed)] }),
+  );
+  await openSearch();
+  await search("launch all");
+  await key(searchField(), { key: "Enter" });
+  expect(commands.map(({ body }) => body)).toMatchObject([
+    { type: "launch", accountId: "jade" },
+    { type: "launch", accountId: "opal" },
+  ]);
+});
+
+test("Escape clears a search, then closes it and returns focus to where it opened", async () => {
+  await openDashboard("#/");
+  await openSearch();
+  await search("rub");
+  await key(searchField(), { key: "Escape" });
+  expect(searchField().value).toBe("");
+  await key(searchField(), { key: "Escape" });
+  expect(searchOpen()).toBe(false);
+  expect(document.activeElement).toBe(find("button.nav"));
+});
+
+test("the search shortcut works with the sidebar hidden, but not over another dialog", async () => {
+  await openDashboard("#/");
+  await press("Hide sidebar");
+  await press("Run…");
+  await key(document.body, { key: "k", code: "KeyK", ctrlKey: true });
+  expect(searchOpen()).toBe(false);
+  await press("Close");
+  await key(document.body, { key: "k", code: "KeyK", ctrlKey: true });
+  expect(searchOpen()).toBe(true);
+  await key(searchField(), { key: "k", code: "KeyK", ctrlKey: true });
+  expect(searchOpen()).toBe(false);
+});
+
 const sidebarEdge = () => find('[role="separator"]', "Resize sidebar");
 const sidebarWidth = () => {
   const width = Number(sidebarEdge().ariaValueNow);
