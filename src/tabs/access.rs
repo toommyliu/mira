@@ -17,7 +17,7 @@ use super::{
     registry::{TabPlayer, TabRegistry, TabWindow, TabsChanged},
     script::{QueuedJobSummary, ScriptHost},
     script_log::ScriptLog,
-    setup::{DispatchOutcome, SetupWindows},
+    setup::{Dispatch, DispatchOutcome},
 };
 use crate::{
     accounts::{Account, AccountId, AccountsStore},
@@ -33,7 +33,7 @@ pub(super) struct TabAccess {
     stop_accounts: fn(&[AccountId], &mut App),
     account_command: fn(Account, AccountCommand, Attention, &mut App) -> Task<DispatchOutcome>,
     rename_setup: fn(crate::accounts::setups::SetupId, &str, &mut App),
-    pub(super) setup: &'static SetupWindows,
+    dispatch_setup: fn(Dispatch, &mut App) -> Task<DispatchOutcome>,
     pub(super) count: fn(&App) -> usize,
     presences: PresenceSource,
     collect: fn(&mut TabObserver, &mut TabState, &mut App),
@@ -45,7 +45,7 @@ pub(super) struct TabAccess {
 impl TabAccess {
     pub(super) fn new<W: TabWindow>() -> Self {
         Self {
-            setup: &W::SETUP_WINDOWS,
+            dispatch_setup: W::dispatch_setup,
             account_command: dispatch_account::<W>,
             rename_setup: W::rename_setup,
             stop_accounts: W::stop_accounts,
@@ -103,6 +103,12 @@ impl PendingRuns {
 
     pub(crate) fn cancel(&mut self, account: &AccountId) {
         self.0.remove(account);
+    }
+
+    pub(crate) fn pending(account: &AccountId, cx: &App) -> bool {
+        cx.try_global::<Self>()
+            .and_then(|runs| runs.0.get(account))
+            .is_some_and(|run| Rc::weak_count(run) > 0)
     }
 }
 
@@ -187,6 +193,13 @@ impl TabRegistry {
             return Task::ready(DispatchOutcome::Unreached);
         };
         (access.account_command)(account, command, attention, cx)
+    }
+
+    pub(super) fn dispatch_setup(dispatch: Dispatch, cx: &mut App) -> Task<DispatchOutcome> {
+        let Some(access) = Self::access(cx) else {
+            return Task::ready(DispatchOutcome::Unreached);
+        };
+        (access.dispatch_setup)(dispatch, cx)
     }
 
     pub(crate) fn rename_setup(id: crate::accounts::setups::SetupId, name: &str, cx: &mut App) {
@@ -321,14 +334,14 @@ pub(crate) enum Rejected {
     Stopped,
 }
 
-type Dispatch = Box<dyn FnOnce(TabCommand, &mut App) -> bool>;
+type Command = Box<dyn FnOnce(TabCommand, &mut App) -> bool>;
 
 pub(crate) struct TabHandle {
     pub(crate) controls: TabControls,
     pub(crate) account: Option<AccountId>,
     pub(crate) log: Entity<ScriptLog>,
     exit: PlayerExit,
-    dispatch: Dispatch,
+    dispatch: Command,
 }
 
 impl TabHandle {
@@ -590,13 +603,13 @@ impl TabObserver {
 #[cfg(test)]
 impl TabRegistry {
     pub(crate) fn bind_commands(
-        setup: &'static SetupWindows,
+        dispatch_setup: fn(Dispatch, &mut App) -> Task<DispatchOutcome>,
         find: fn(u64, &App) -> Option<TabHandle>,
         stop_accounts: fn(&[AccountId], &mut App),
         cx: &mut App,
     ) {
         cx.default_global::<Self>().access = Some(TabAccess {
-            setup,
+            dispatch_setup,
             account_command: |_, _, _, _| Task::ready(DispatchOutcome::Unreached),
             rename_setup: |_, _, _| {},
             find,

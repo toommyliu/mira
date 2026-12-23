@@ -655,14 +655,13 @@ impl Tile {
 #[cfg(test)]
 pub(crate) fn init(
     data: PathBuf,
-    accounts: PathBuf,
     device: reqwest::header::HeaderValue,
     armies: Armies,
     cx: &mut App,
 ) {
     cx.set_global(ScriptCatalog::new(data.join("scripts")));
     if !cx.has_global::<crate::accounts::AccountsStore>() {
-        cx.set_global(crate::accounts::AccountsStore::open(accounts));
+        crate::accounts::install_from(&data, cx);
     }
     let tabs = TabRegistry::new(data, device, armies, Default::default(), cx);
     register(tabs, cx);

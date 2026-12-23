@@ -1,5 +1,5 @@
 use super::*;
-use crate::{accounts::AccountsStore, script_inputs::MAX_PRESET_NAME, windows::script_form::shown};
+use crate::{accounts::SetupsStore, script_inputs::MAX_PRESET_NAME, windows::script_form::shown};
 use mira_ui::{
     ActiveTheme as _,
     primitives::{Dialog, DropdownMenu, MenuItem, icon, small_icon},
@@ -167,19 +167,17 @@ impl InputsForm {
         };
         let name = preset.name.clone();
         let deleting = matches!(prompt.action, PresetAction::Delete(_));
-        let library = AccountsStore::read(cx);
+        let library = SetupsStore::read(cx);
         if library.open_error().is_some() {
             prompt.blocked = true;
             prompt.message = Some("Mira couldn’t check which setups use this preset.".into());
             cx.notify();
             return;
         }
-        let mut seen = std::collections::HashSet::new();
         let names = library
             .setups()
             .iter()
-            .chain(library.saved_setups())
-            .filter(|s| s.uses(id) && seen.insert(s.id()))
+            .filter(|s| s.uses(id))
             .map(|s| s.name.as_str())
             .collect::<Vec<_>>()
             .join(", ");
@@ -211,7 +209,7 @@ impl InputsForm {
         if let PresetAction::Delete(id) = prompt.action {
             prompt.blocked = true;
             prompt.deletion = Some(cx.spawn(async move |this, cx| {
-                let saved = AccountsStore::sync(cx).await;
+                let saved = SetupsStore::sync(cx).await;
                 let _ = this.update(cx, |form, cx| {
                     if saved.is_ok() {
                         form.check_setups(id, true, cx);
@@ -510,6 +508,10 @@ pub(in crate::windows) fn control(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accounts::{
+        self,
+        setups::{Setup, Setups, Step},
+    };
     use std::fs;
 
     #[gpui::test]
@@ -520,7 +522,7 @@ mod tests {
         let path = folder.join("farm.ts");
         let (form, daily, stack) = cx.update(|cx| {
             mira_ui::init(cx);
-            cx.set_global(AccountsStore::open(folder.join("accounts.json")));
+            accounts::install_from(&folder, cx);
             script_inputs::init(folder.join("script-inputs.json"), cx);
             let read = Ok(script_inputs::extract(
                 "farm.ts",
@@ -589,14 +591,13 @@ mod tests {
         form.update(cx, |form, cx| form.prompt(PresetAction::Delete(daily), cx));
         cx.run_until_parked();
         assert!(!form.read_with(cx, |form, _| form.presets.prompt.as_ref().unwrap().blocked));
-        crate::data_file::write_json(
-            &folder.join("accounts.json"),
-            &serde_json::json!({
-                "accounts": [],
-                "setups": [{"name": "Morning", "script": path, "preset": daily, "members": []}]
-            }),
-        )
-        .unwrap();
+        let morning = Step {
+            script: path.clone(),
+            preset: Some(daily),
+        };
+        let queue = vec![Step::of("boss.ts"), morning];
+        Setups::from_list(vec![Setup::new("Morning".into(), Vec::new(), queue)])
+            .save(&folder.join("setups.json"));
         form.update(cx, |form, cx| form.confirm(cx));
         cx.run_until_parked();
         form.update(cx, |form, cx| {
@@ -611,17 +612,16 @@ mod tests {
                     .is_some()
             );
         });
-        let blocked = crate::data_file::block_replacement(folder.join("accounts.json"));
+        let blocked = crate::data_file::block_replacement(folder.join("setups.json"));
         form.update(cx, |form, cx| {
-            let setup = AccountsStore::read(cx).setups()[0].id();
-            AccountsStore::edit_setup(setup, |setup| setup.preset = None, cx).unwrap();
+            let setup = SetupsStore::read(cx).setups()[0].id();
+            SetupsStore::edit_setup(setup, |setup| setup.queue[1].preset = None, cx).unwrap();
             form.prompt(PresetAction::Delete(daily), cx);
-            assert!(form.presets.prompt.as_ref().unwrap().blocked);
             form.confirm(cx);
         });
         cx.run_until_parked();
         cx.read(|cx| {
-            assert!(AccountsStore::read(cx).setups()[0].uses(daily));
+            assert!(SetupsStore::read(cx).setups()[0].uses(daily));
             assert!(
                 script_inputs::inputs(&path, cx)
                     .unwrap()

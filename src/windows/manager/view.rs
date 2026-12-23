@@ -17,9 +17,8 @@ use mira_ui::{
     components::Empty,
     h_flex,
     primitives::{
-        Alert, Align, Button, ContextMenu, Dialog, DropdownMenu, Field, Flow, HoverCard, Icon,
-        Marquee, MenuItem, Placement, Pose, Scrollbar, SegmentedProgress, Side, Signal, Sortable,
-        Tab, Tabs,
+        Alert, Align, Button, ContextMenu, Dialog, DropdownMenu, Field, HoverCard, Icon, Marquee,
+        MenuItem, Placement, Scrollbar, SegmentedProgress, Side, Signal, Tab, Tabs,
         button::{Joined, Size, Variant},
         icon, small_icon, text_field,
     },
@@ -35,19 +34,19 @@ use super::{
 };
 use crate::{
     accounts::{
-        Account, AccountId, AccountsStore,
-        setups::{Assignment, Launch, Setup, SetupId},
+        self, Account, AccountId, AccountsStore, SetupsStore,
+        setups::{Setup, SetupId, Step},
     },
-    fleet::view::{FleetSnapshot, SetupScript, SetupView},
+    fleet::view::{FleetSnapshot, SetupView},
     ruffle::net,
     schedules, script_inputs,
     tabs::{
         presence::{MemberStatus, Presence},
         script_catalog,
-        setup::{Conflicts, StartMode, stoppable},
+        setup::{Conflicts, stoppable},
     },
     windows::{
-        account_card::{About, Card, CardAction, CardJob, CardLine, Mood, ago, card},
+        account_card::{About, Card, CardAction, CardJob, CardLine, Mood, card},
         client::{CloseSession, bar_title, drag_area, window_bar},
         clock::Hours,
         scripts::{fit_path_to, home_relative},
@@ -324,33 +323,6 @@ impl Measure<'_> {
     }
 }
 
-struct StartLabel {
-    verb: &'static str,
-    name: SharedString,
-    again: bool,
-    start: StartMode,
-    tooltip: Option<String>,
-}
-
-impl StartLabel {
-    fn full(&self) -> String {
-        let Self { verb, name, .. } = self;
-        if self.again {
-            format!("{verb} {name} again")
-        } else {
-            format!("{verb} {name}")
-        }
-    }
-
-    fn short(&self) -> String {
-        if self.again {
-            format!("{} again", self.verb)
-        } else {
-            self.verb.to_owned()
-        }
-    }
-}
-
 #[derive(Clone, Copy)]
 struct StartFit {
     compact: bool,
@@ -362,7 +334,7 @@ struct StartFit {
 enum Recents<'a> {
     Removable,
     Listed,
-    Checked(Option<&'a Path>),
+    Checked(&'a Path),
 }
 
 fn script_items(
@@ -389,7 +361,7 @@ fn script_items(
         })
     };
     let mut listed: Vec<&Path> = scripts.iter().map(PathBuf::as_path).collect();
-    if let Recents::Checked(Some(current)) = recents
+    if let Recents::Checked(current) = recents
         && !listed.contains(&current)
     {
         listed.insert(0, current);
@@ -411,7 +383,7 @@ fn script_items(
                     })
                 }
                 Recents::Listed => row,
-                Recents::Checked(current) => row.checked(current == Some(script)),
+                Recents::Checked(current) => row.checked(current == script),
             }
         }));
         items.push(MenuItem::separator());
@@ -420,119 +392,93 @@ fn script_items(
     items
 }
 
+fn add_script_menu(this: WeakEntity<Manager>, id: SetupId, scripts: Vec<PathBuf>) -> DropdownMenu {
+    DropdownMenu::new("add-script")
+        .width(SCRIPT_MENU_WIDTH)
+        .max_height(px(360.0))
+        .trigger(
+            Button::new("add-script-trigger", "Add script")
+                .variant(Variant::Outline)
+                .size(Size::Small),
+        )
+        .items(move |window, cx| {
+            let pick: Pick = Rc::new(move |manager, script, window, cx| match script {
+                Some(script) => manager.add_script(id, script, cx),
+                None => manager.choose_script(window, cx, move |manager, script, cx| {
+                    manager.add_script(id, script, cx)
+                }),
+            });
+            script_items(&this, &scripts, "Recent", Recents::Listed, window, cx, pick)
+        })
+}
+
 fn script_picker(
     this: WeakEntity<Manager>,
-    setup: &Setup,
-    member: Option<&Account>,
-    scripts: &[PathBuf],
+    id: SetupId,
+    index: usize,
+    step: &Step,
+    scripts: Vec<PathBuf>,
     cx: &App,
 ) -> DropdownMenu {
-    let id = setup.id();
-    let member = member.map(Account::id);
-    let current = match &member {
-        Some(account) => setup
-            .member(account)
-            .and_then(|m| m.assignment.as_ref())
-            .map(|a| a.script.clone()),
-        None => setup.script.clone(),
-    };
-    let initial = if member.is_some() {
-        "Use default"
-    } else {
-        "None"
-    };
-    let title = match current.as_deref() {
-        Some(script) => script_catalog::name(script, cx),
-        None if member.is_some()
-            && let Some(default) = &setup.script =>
-        {
-            format!("Default · {}", script_catalog::name(default, cx)).into()
-        }
-        None => initial.into(),
-    };
-    let scripts = scripts.to_vec();
-    DropdownMenu::new("setup-script")
+    let current = step.script.clone();
+    DropdownMenu::new(("step-script", index))
         .width(SCRIPT_PICKER_WIDTH)
         .max_height(px(360.0))
         .trigger(
-            Button::new("setup-script-trigger", title.clone())
-                .variant(Variant::Outline)
-                .size(Size::Small)
-                .min_w_0()
-                .max_w_full()
-                .tooltip(current.as_deref().map_or(title, home_relative))
-                .end_slot(small_icon(Icon::ChevronDown, cx.theme().muted_foreground)),
+            Button::new(
+                ("step-script-trigger", index),
+                script_catalog::name(&current, cx),
+            )
+            .variant(Variant::Outline)
+            .size(Size::Small)
+            .min_w_0()
+            .max_w_full()
+            .tooltip(home_relative(&current))
+            .end_slot(small_icon(Icon::ChevronDown, cx.theme().muted_foreground)),
         )
         .items(move |window, cx| {
-            let manager = this.clone();
-            let target = member.clone();
-            let mut items = vec![
-                MenuItem::action(initial, move |_, cx| {
-                    let _ = manager.update(cx, |manager, cx| match &target {
-                        None => manager.set_setup_script(id, None, cx),
-                        Some(account) => manager.change_script(id, Some(account.clone()), None, cx),
-                    });
-                })
-                .checked(current.is_none()),
-                MenuItem::separator(),
-            ];
-            let target = member.clone();
             let pick: Pick = Rc::new(move |manager, script, window, cx| match script {
-                Some(script) => manager.change_script(id, target.clone(), Some(script), cx),
-                None => manager.choose_setup_script(id, target.clone(), window, cx),
+                Some(script) => manager.change_script(id, index, script, cx),
+                None => manager.choose_script(window, cx, move |manager, script, cx| {
+                    manager.change_script(id, index, script, cx)
+                }),
             });
-            items.extend(script_items(
+            script_items(
                 &this,
                 &scripts,
                 "Recent",
-                Recents::Checked(current.as_deref()),
+                Recents::Checked(&current),
                 window,
                 cx,
                 pick,
-            ));
-            items
+            )
         })
 }
 
 fn preset_picker(
     this: WeakEntity<Manager>,
-    setup: &Setup,
-    member: Option<&Account>,
+    id: SetupId,
+    index: usize,
+    step: &Step,
     cx: &App,
 ) -> Option<DropdownMenu> {
-    let account = member.map(Account::id);
-    let inherited = account
-        .as_ref()
-        .is_some_and(|id| setup.member(id).is_some_and(|m| m.assignment.is_none()));
-    let Assignment { script, preset } = match &account {
-        Some(id) => setup.assignment(setup.member(id)?)?,
-        None => Assignment {
-            script: setup.script.clone()?,
-            preset: setup.preset,
-        },
-    };
-    let inputs = script_inputs::inputs(&script, cx);
-    if preset.is_none() && inputs.is_none_or(|i| i.presets.is_empty()) {
+    let inputs = script_inputs::inputs(&step.script, cx);
+    if step.preset.is_none() && inputs.is_none_or(|inputs| inputs.presets.is_empty()) {
         return None;
     }
-    let id = setup.id();
-    let name = match preset {
-        None => "Current inputs",
+    let name: SharedString = match step.preset {
+        None => "Current inputs".into(),
         Some(id) => inputs
-            .and_then(|i| i.preset(id))
-            .map_or("Missing preset", |p| &p.name),
-    };
-    let label = if inherited {
-        format!("Default · {name}")
-    } else {
-        name.to_owned()
+            .and_then(|inputs| inputs.preset(id))
+            .map_or("Missing preset".into(), |preset| preset.name.clone().into()),
     };
     let theme = cx.theme();
+    let step = step.clone();
     Some(
-        DropdownMenu::new("setup-preset")
+        DropdownMenu::new(("step-preset", index))
             .trigger(
-                Button::new("setup-preset-trigger", label.clone())
-                    .tooltip(label)
+                Button::new(("step-preset-trigger", index), name.clone())
+                    .tooltip(name)
                     .min_w_0()
                     .max_w_full()
                     .size(Size::Small)
@@ -541,42 +487,29 @@ fn preset_picker(
                     .end_slot(small_icon(Icon::ChevronDown, theme.muted_foreground)),
             )
             .items(move |_, cx| {
-                let item = |label: String, selected| {
+                let item = |label: String, preset| {
                     let this = this.clone();
-                    let account = account.clone();
-                    let script = script.clone();
+                    let step = step.clone();
+                    let checked = step.preset == preset;
                     MenuItem::action(label, move |_, cx| {
-                        if selected == preset {
-                            return;
-                        }
-                        let _ = this.update(cx, |m, cx| {
-                            m.change_setup(id, cx, |setup| match &account {
-                                Some(account) => {
-                                    if let Some(member) =
-                                        setup.members.iter_mut().find(|m| &m.id() == account)
-                                    {
-                                        member.assignment = Some(Assignment {
-                                            script: script.clone(),
-                                            preset: selected,
-                                        });
-                                    }
-                                }
-                                None if setup.script.as_ref() == Some(&script) => {
-                                    setup.preset = selected
-                                }
-                                _ => {}
-                            });
-                        });
+                        let to = Step {
+                            preset,
+                            ..step.clone()
+                        };
+                        this.update(cx, |manager, cx| {
+                            manager.change_step(id, index, &step, to, cx)
+                        })
+                        .ok();
                     })
-                    .checked(preset == selected)
+                    .checked(checked)
                 };
                 let mut items = vec![item("Current inputs".into(), None)];
-                if let Some(inputs) = script_inputs::inputs(&script, cx) {
+                if let Some(inputs) = script_inputs::inputs(&step.script, cx) {
                     items.extend(
                         inputs
                             .presets
                             .iter()
-                            .map(|p| item(p.name.clone(), Some(p.id))),
+                            .map(|preset| item(preset.name.clone(), Some(preset.id))),
                     );
                 }
                 items
@@ -601,7 +534,12 @@ fn targets_item(
 fn run_pick(targets: Vec<Account>) -> Pick {
     Rc::new(move |manager, script, window, cx| match script {
         Some(script) => manager.run(targets.clone(), script, cx),
-        None => manager.run_chosen(targets.clone(), window, cx),
+        None => {
+            let targets = targets.clone();
+            manager.choose_script(window, cx, move |manager, script, cx| {
+                manager.run(targets, script, cx)
+            })
+        }
     })
 }
 
@@ -712,7 +650,6 @@ fn setup_menu(this: &WeakEntity<Manager>, id: SetupId) -> Vec<MenuItem> {
 }
 
 struct Frame {
-    now: Instant,
     fleet: Arc<FleetSnapshot>,
     cards: Rc<[(Account, Card)]>,
     scripts: Vec<PathBuf>,
@@ -735,25 +672,19 @@ impl Manager {
         now: Instant,
         cx: &App,
     ) -> impl Iterator<Item = (Account, Card)> + use<'a> {
-        let setup = match self.view {
-            View::All => None,
-            View::Setup(id) => fleet.setup(id),
-        };
         self.view_accounts(cx).into_iter().map(move |account| {
-            let id = account.id();
-            let presence = fleet.presence(&id).unwrap_or(&Presence::Closed(None));
-            let done = setup.is_some_and(|view| view.done.contains(&id));
-            let card = card(&account, presence, done, now);
+            let presence = fleet
+                .presence(&account.id())
+                .unwrap_or(&Presence::Closed(None));
+            let card = card(&account, presence, now);
             (account, card)
         })
     }
 
     fn frame(&self, cx: &App) -> Frame {
-        let now = Instant::now();
         let fleet = self.fleet.read(cx).snapshot().clone();
-        let cards = self.cards(&fleet, now, cx).collect();
+        let cards = self.cards(&fleet, Instant::now(), cx).collect();
         Frame {
-            now,
             fleet,
             cards,
             scripts: self.recent_scripts(cx),
@@ -832,10 +763,7 @@ impl Manager {
                     name: setup.name.clone().into(),
                     failed: view.failed,
                     needs_you: view.needs_you > 0,
-                    script: view.script.as_ref().map(|script| match script {
-                        SetupScript::Single { path, .. } => home_relative(path),
-                        SetupScript::Multiple => "Multiple scripts".into(),
-                    }),
+                    script: view.summary.clone(),
                     card: planned
                         .as_ref()
                         .map(|planned| card_rows(planned, now, **hours))
@@ -924,7 +852,7 @@ impl Manager {
                         Button::icon("new-setup", Icon::Plus, "New setup")
                             .size(Size::Small)
                             .tooltip("New setup (⌘N)")
-                            .disabled(AccountsStore::read(cx).open_error().is_some())
+                            .disabled(SetupsStore::read(cx).open_error().is_some())
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.new_setup(window, cx)),
                             ),
@@ -1108,34 +1036,18 @@ impl Manager {
         &self,
         theme: &Theme,
         view: &SetupView,
-        frame: &Frame,
         statuses: &[MemberStatus],
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let complete = !statuses.is_empty() && count(statuses, Filter::Done) == statuses.len();
         let setup = &view.setup;
-        let when = view
-            .started
-            .map(|started| match view.finished.filter(|_| complete) {
-                Some(at) => format!("Finished {}", ago(frame.now - at)),
-                None => format!("Started {}", ago(frame.now - started)),
-            });
         let can_stop = view.running + view.waiting > 0;
         let layout = theme.layout;
         let measure = Measure { window, theme };
         let shown = self.shown_filters(&RUN_FILTERS, statuses);
         let gap = layout.space(2.0);
-        let start = self.start_label(view, cx);
-        let short = start
-            .as_ref()
-            .map_or_else(|| "Start".to_owned(), StartLabel::short);
-        let min_width = measure.label(&short)
-            + if start.is_some() {
-                layout.space(1.0) + measure.label(START_KEYS) + START_CHROME
-            } else {
-                px(36.0)
-            };
+        let min_width =
+            measure.label("Start") + layout.space(1.0) + measure.label(START_KEYS) + START_CHROME;
         let commands = gap * 2.0
             + measure.button("Edit")
             + if can_stop {
@@ -1143,7 +1055,7 @@ impl Manager {
             } else {
                 px(0.0)
             }
-            + if start.is_some() { START_MENU } else { px(0.0) };
+            + START_MENU;
         let room = self.toolbar_room(window, theme) - commands;
         let compact = !statuses.is_empty() && room - measure.tabs(&shown) < min_width;
         let filters = if statuses.is_empty() {
@@ -1153,8 +1065,8 @@ impl Manager {
         } else {
             measure.tabs(&shown)
         };
-        let named = start.as_ref().is_some_and(|start| {
-            let name = measure.label(&start.name) + measure.label(" ");
+        let named = view.summary.as_ref().is_some_and(|name| {
+            let name = measure.label(name) + measure.label(" ");
             room - filters - min_width >= name.min(SCRIPT_NAME_ROOM)
         });
         let fit = StartFit {
@@ -1187,202 +1099,111 @@ impl Manager {
                                 .on_click(cx.listener(|this, _, _, cx| this.stop_setup(cx))),
                         )
                     })
-                    .child(self.start_controls(view, &frame.scripts, when, start, fit, cx)),
+                    .child(self.start_controls(theme, view, fit, cx)),
             )
-    }
-
-    fn start_label(&self, view: &SetupView, cx: &App) -> Option<StartLabel> {
-        let setup = &view.setup;
-        let done = view.done.len();
-        let script = setup.script.as_deref()?;
-        let name = if setup.members.iter().any(|m| m.assignment.is_some()) {
-            "Setup".into()
-        } else if let Some(id) = setup.preset {
-            script_inputs::inputs(script, cx)
-                .and_then(|i| i.preset(id))
-                .map_or_else(|| "Missing preset".into(), |p| p.name.clone().into())
-        } else {
-            script_catalog::name(script, cx)
-        };
-        Some(match view.primary {
-            Some(StartMode::Fresh) => StartLabel {
-                verb: "Start",
-                again: true,
-                start: StartMode::Fresh,
-                tooltip: Some(if setup.customized() {
-                    "Runs each account’s assignment again".into()
-                } else {
-                    format!("Runs {name} on every account again")
-                }),
-                name,
-            },
-            _ if done > 0 => StartLabel {
-                verb: "Continue",
-                again: false,
-                start: StartMode::Continue,
-                tooltip: Some(format!("Skips the {done} already done")),
-                name,
-            },
-            _ => StartLabel {
-                verb: "Start",
-                again: false,
-                start: StartMode::Continue,
-                tooltip: None,
-                name,
-            },
-        })
     }
 
     fn start_controls(
         &self,
+        theme: &Theme,
         view: &SetupView,
-        scripts: &[PathBuf],
-        when: Option<String>,
-        label: Option<StartLabel>,
         fit: StartFit,
         cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let theme = cx.theme().clone();
+    ) -> impl IntoElement + use<> {
         let this = cx.weak_entity();
-        let setup = &view.setup;
-        let id = setup.id();
-        let current = setup.script.clone();
-        let launch = setup.launch;
-        let start_over = view.start_over;
-        let scripts = scripts.to_vec();
-        let empty = setup.members.is_empty();
+        let id = view.setup.id();
+        let launch = view.setup.launch;
         let scheduled = view.planned.is_some();
-        let items = move |window: &mut Window, cx: &mut App| {
-            let mut items = Vec::new();
-            if let Some(when) = &when {
-                items.push(MenuItem::header(when.clone()));
-            }
-            if start_over {
-                let this = this.clone();
-                items.push(MenuItem::action("Start over", move |_, cx| {
-                    this.update(cx, |manager, cx| {
-                        manager.start_setup(id, StartMode::Fresh, Conflicts::Ask, None, cx)
-                    })
-                    .ok();
-                }));
-                items.push(MenuItem::separator());
-            }
-            if current.is_none() && !empty {
-                let pick: Pick = Rc::new(move |manager, script, window, cx| match script {
-                    Some(script) => manager.start_with(id, script, cx),
-                    None => manager.choose_start(id, window, cx),
-                });
-                if scripts.is_empty() {
-                    items.push(MenuItem::header("Start with"));
-                }
-                items.extend(script_items(
-                    &this,
-                    &scripts,
-                    "Start with",
-                    Recents::Listed,
-                    window,
-                    cx,
-                    pick,
-                ));
-                items.push(MenuItem::separator());
-            }
-            let toggle = |label: &'static str, on: bool, edit: fn(&mut Launch)| {
-                let this = this.clone();
-                MenuItem::action(label, move |_, cx| {
-                    this.update(cx, |manager, cx| manager.set_launch(id, edit, cx))
-                        .ok();
-                })
-                .checked(on)
-                .keep_open()
-            };
-            items.push(MenuItem::header("Window"));
-            items.push(toggle(
-                "Open in a new window",
-                launch.new_window,
-                |launch| launch.new_window = !launch.new_window,
-            ));
-            items.push(toggle("Show in grid view", launch.grid, |launch| {
-                launch.grid = !launch.grid
-            }));
-            items.push(MenuItem::separator());
-            let label = if scheduled {
-                "Edit schedule…"
-            } else {
-                "Schedule…"
-            };
-            let this = this.clone();
-            items.push(MenuItem::action(label, move |_, cx| {
-                this.update(cx, |manager, cx| manager.edit_schedule(id, cx))
-                    .ok();
-            }));
-            items
+        let missing = if view.setup.members.is_empty() {
+            Some("Edit the setup to choose its accounts")
+        } else if view.setup.queue.is_empty() {
+            Some("Edit the setup to choose a script")
+        } else {
+            None
         };
-        let menu = |label: Option<&'static str>| {
-            let trigger = match label {
-                Some(label) => Button::new("start-with-trigger", label)
+        let startable = missing.is_none();
+        let menu = DropdownMenu::new("start-options")
+            .width(SCRIPT_MENU_WIDTH)
+            .max_height(px(360.0))
+            .align(Align::End)
+            .trigger(
+                Button::icon("start-options-trigger", Icon::ChevronDown, "Start options")
                     .variant(Variant::Primary)
-                    .end_slot(small_icon(Icon::ChevronDown, theme.primary_foreground)),
-                None => Button::icon(
-                    "start-with-trigger",
-                    Icon::ChevronDown,
-                    "More ways to start",
-                )
-                .variant(Variant::Primary)
-                .joined(Joined::Previous),
-            };
-            DropdownMenu::new("start-with")
-                .width(SCRIPT_MENU_WIDTH)
-                .max_height(px(360.0))
-                .align(Align::End)
-                .trigger(trigger.disabled(empty && !scheduled))
-                .items(items.clone())
-        };
-        let Some(label) = label else {
-            return menu(Some("Start")).into_any_element();
-        };
-        let start = label.start;
-        let id = setup.id();
+                    .joined(Joined::Previous),
+            )
+            .items(move |_, _| {
+                let item =
+                    |label: &'static str, run: fn(&mut Manager, SetupId, &mut Context<Manager>)| {
+                        let this = this.clone();
+                        MenuItem::action(label, move |_, cx| {
+                            this.update(cx, |manager, cx| run(manager, id, cx)).ok();
+                        })
+                    };
+                let toggle = |label, on, edit: fn(&mut Manager, SetupId, &mut Context<Manager>)| {
+                    item(label, edit).checked(on).keep_open()
+                };
+                vec![
+                    item("Add to queue", |manager, id, cx| {
+                        manager.start_setup(id, Conflicts::Enqueue, cx)
+                    })
+                    .disabled(!startable),
+                    MenuItem::separator(),
+                    MenuItem::header("Window"),
+                    toggle(
+                        "Open in a new window",
+                        launch.new_window,
+                        |manager, id, cx| {
+                            manager.set_launch(id, |launch| launch.new_window ^= true, cx)
+                        },
+                    ),
+                    toggle("Show in grid view", launch.grid, |manager, id, cx| {
+                        manager.set_launch(id, |launch| launch.grid ^= true, cx)
+                    }),
+                    MenuItem::separator(),
+                    item(
+                        if scheduled {
+                            "Edit schedule…"
+                        } else {
+                            "Schedule…"
+                        },
+                        Manager::edit_schedule,
+                    ),
+                ]
+            });
+        let name = view.summary.clone();
         h_flex()
             .min_w_0()
             .flex_shrink(1000.0)
             .child(
-                Button::new("start-setup", label.full())
-                    .variant(Variant::Primary)
-                    .joined(Joined::Next)
-                    .flex_shrink(1.0)
-                    .min_w(fit.min_width)
-                    .when_some(label.tooltip.as_ref(), |button, tip| {
-                        button.tooltip(tip.clone())
-                    })
-                    .disabled(empty)
-                    .child(if fit.named {
-                        h_flex()
-                            .min_w_0()
-                            .gap(theme.space(1.0))
-                            .child(div().flex_none().child(label.verb))
-                            .child(div().min_w_0().truncate().child(label.name.clone()))
-                            .when(label.again, |parts| {
-                                parts.child(
-                                    div()
-                                        .flex_none()
-                                        .debug_selector(|| "start-again".into())
-                                        .child("again"),
-                                )
-                            })
-                    } else {
-                        div().truncate().child(label.short())
-                    })
-                    .end_slot(
-                        div()
-                            .text_color(theme.primary_foreground.opacity(0.6))
-                            .child("⌘⏎"),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.start_setup(id, start, Conflicts::Ask, None, cx)
-                    })),
+                Button::new(
+                    "start-setup",
+                    name.as_ref()
+                        .map_or_else(|| "Start".to_owned(), |name| format!("Start {name}")),
+                )
+                .variant(Variant::Primary)
+                .joined(Joined::Next)
+                .flex_shrink(1.0)
+                .min_w(fit.min_width)
+                .when_some(missing, Button::tooltip)
+                .disabled(!startable)
+                .child(match name.filter(|_| fit.named) {
+                    Some(name) => h_flex()
+                        .min_w_0()
+                        .gap(theme.space(1.0))
+                        .child(div().flex_none().child("Start"))
+                        .child(div().min_w_0().truncate().child(name)),
+                    None => div().truncate().child("Start"),
+                })
+                .end_slot(
+                    div()
+                        .text_color(theme.primary_foreground.opacity(0.6))
+                        .child("⌘⏎"),
+                )
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.start_setup(id, Conflicts::Ask, cx)),
+                ),
             )
-            .child(menu(None))
-            .into_any_element()
+            .child(menu)
     }
 
     fn edit_header(
@@ -1401,8 +1222,44 @@ impl Manager {
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
-        let script_menu = script_picker(cx.weak_entity(), setup, None, scripts, cx);
-        let preset_menu = preset_picker(cx.weak_entity(), setup, None, cx);
+        let id = setup.id();
+        let steps =
+            setup.queue.iter().enumerate().map(|(index, step)| {
+                let removed = step.clone();
+                h_flex()
+                    .min_w_0()
+                    .gap(layout.space(1.0))
+                    .child(
+                        div()
+                            .flex_none()
+                            .min_w(typography.secondary * 1.5)
+                            .text_size(typography.secondary)
+                            .font_features(tabular())
+                            .text_color(theme.muted_foreground)
+                            .child(format!("{}.", index + 1)),
+                    )
+                    .child(script_picker(
+                        cx.weak_entity(),
+                        id,
+                        index,
+                        step,
+                        scripts.to_vec(),
+                        cx,
+                    ))
+                    .children(preset_picker(cx.weak_entity(), id, index, step, cx))
+                    .child(
+                        Button::icon(
+                            ("remove-step", index),
+                            Icon::X,
+                            format!("Remove step {}", index + 1),
+                        )
+                        .size(Size::Small)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.remove_step(id, index, &removed, cx)
+                        })),
+                    )
+            });
+        let steps: Vec<_> = steps.collect();
         let members_menu = {
             let this = cx.weak_entity();
             let all = AccountsStore::read(cx).accounts().to_vec();
@@ -1429,7 +1286,7 @@ impl Manager {
                                 })
                                 .ok();
                             })
-                            .checked(setup.member(&account.id()).is_some())
+                            .checked(setup.has(&account.id()))
                             .keep_open()
                         })
                         .collect()
@@ -1441,38 +1298,14 @@ impl Manager {
             .child(
                 self.header_row(theme)
                     .items_end()
-                    .child(
-                        h_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .flex_wrap()
-                            .items_end()
-                            .gap(layout.space(3.0))
-                            .children(editing.map(|editing| {
-                                v_flex()
-                                    .gap(layout.space(1.0))
-                                    .w(px(200.0))
-                                    .child(label("Name"))
-                                    .child(editing.name.clone())
-                            }))
-                            .child(
-                                v_flex()
-                                    .min_w_0()
-                                    .max_w_full()
-                                    .gap(layout.space(1.0))
-                                    .child(label("Default script"))
-                                    .child(script_menu),
-                            )
-                            .when_some(preset_menu, |row, menu| {
-                                row.child(
-                                    v_flex()
-                                        .min_w_0()
-                                        .gap(layout.space(1.0))
-                                        .child(label("Preset"))
-                                        .child(menu),
-                                )
-                            }),
-                    )
+                    .children(editing.map(|editing| {
+                        v_flex()
+                            .gap(layout.space(1.0))
+                            .w(px(200.0))
+                            .child(label("Name"))
+                            .child(editing.name.clone())
+                    }))
+                    .child(div().flex_1())
                     .child(members_menu)
                     .child(
                         Button::new("done-editing", "Done")
@@ -1483,18 +1316,23 @@ impl Manager {
                             ),
                     ),
             )
-            .child(
+            .children(error.map(|error| {
                 div()
                     .px(layout.space(3.0))
                     .pb(layout.space(2.0))
                     .text_caption(typography)
-                    .map(|hint| match error {
-                        Some(error) => hint.text_color(theme.destructive).child(error),
-                        None => hint.text_color(theme.muted_foreground).child(
-                            "Drag cards, or press Option and an arrow key, to reorder. Accounts \
-                             launch in this order, each to its own login server.",
-                        ),
-                    }),
+                    .text_color(theme.destructive)
+                    .child(error)
+            }))
+            .child(
+                v_flex()
+                    .items_start()
+                    .gap(layout.space(1.0))
+                    .px(layout.space(3.0))
+                    .pb(layout.space(2.0))
+                    .child(label("Scripts"))
+                    .children(steps)
+                    .child(add_script_menu(cx.weak_entity(), id, scripts.to_vec())),
             )
     }
 
@@ -1792,181 +1630,6 @@ impl Manager {
         }
     }
 
-    fn edit_grid(
-        &self,
-        theme: &Theme,
-        setup: &Setup,
-        frame: &Frame,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let layout = theme.layout;
-        let cards = frame.cards.clone();
-        if cards.is_empty() {
-            return div()
-                .flex()
-                .flex_1()
-                .items_center()
-                .justify_center()
-                .child(Empty::new(
-                    "No accounts in this setup",
-                    "Use Choose accounts to add some.",
-                ))
-                .into_any_element();
-        }
-        let columns = self.columns.max(1);
-        let inset = layout.space(3.0);
-        let gap = layout.space(2.0);
-        let width = window.viewport_size().width - layout.sidebar - inset * 2.0;
-        let card_width = (width - gap * (columns as f32 - 1.0)) / columns as f32;
-        let theme_for = theme.clone();
-        let cursor = self
-            .cursor
-            .clone()
-            .filter(|_| self.focus.is_focused(window) && mira_ui::nav::keyboard_input(window, cx));
-        let keys: Vec<SharedString> = cards
-            .iter()
-            .map(|(account, _)| SharedString::from(format!("edit-{}", account.username)))
-            .collect();
-        let count = cards.len();
-        let this = cx.weak_entity();
-        let id = setup.id();
-        let setup = setup.clone();
-        let picker = this.clone();
-        let scripts = frame.scripts.clone();
-        let sortable = Sortable::new(
-            div()
-                .id("edit-grid")
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_wrap()
-                .content_start()
-                .gap(gap)
-                .px(inset)
-                .pt(layout.space(1.0))
-                .pb(layout.space(3.0)),
-            Flow::Wrap,
-            keys,
-            move |(index, pose), _, cx| {
-                let theme = &theme_for;
-                let typography = theme.typography;
-                let (account, card) = &cards[index];
-                let current = cursor.as_ref() == Some(&account.id());
-                let height = typography.secondary_line + px(2.0);
-                let line = |glyph: Icon, label: &'static str, value: SharedString, quiet: bool| {
-                    h_flex()
-                        .min_w_0()
-                        .h(height)
-                        .gap(theme.space(1.5))
-                        .child(
-                            div()
-                                .id(label)
-                                .role(Role::Image)
-                                .aria_label(label)
-                                .flex_none()
-                                .child(icon(glyph, theme.muted_foreground).size(px(12.0))),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(typography.secondary)
-                                .text_color(if quiet {
-                                    theme.muted_foreground
-                                } else {
-                                    theme.foreground
-                                })
-                                .child(value),
-                        )
-                };
-                v_flex()
-                    .id(index)
-                    .relative()
-                    .w(card_width)
-                    .self_stretch()
-                    .min_h(
-                        theme.space(3.0) * 2.0
-                            + theme.space(1.0)
-                            + typography.body_line
-                            + height * 2.0,
-                    )
-                    .gap(theme.space(1.0))
-                    .p(theme.space(3.0))
-                    .rounded(theme.radius.control)
-                    .bg(theme.card)
-                    .cursor_grab()
-                    .when(pose == Pose::Lifted, |card| {
-                        card.shadow(theme.popup_shadow())
-                    })
-                    .child(theme.surface_ring(theme.radius.control))
-                    .role(Role::ListItem)
-                    .aria_label(format!("{}, {} of {count}", account.name, index + 1))
-                    .child(
-                        h_flex()
-                            .min_w_0()
-                            .h(typography.body_line)
-                            .gap(theme.space(1.5))
-                            .child(div().flex_none().child(
-                                icon(Icon::GripVertical, theme.muted_foreground).size(px(12.0)),
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(account.name.clone()),
-                            ),
-                    )
-                    .child(
-                        v_flex()
-                            .children(account.server.clone().map(|server| {
-                                line(Icon::Server, "Login server", server.into(), true)
-                            }))
-                            .children(
-                                card.who
-                                    .clone()
-                                    .map(|who| line(Icon::User, "Character", who, false)),
-                            ),
-                    )
-                    .when(setup.script.is_some(), |card| {
-                        card.child(script_picker(
-                            picker.clone(),
-                            &setup,
-                            Some(account),
-                            &scripts,
-                            cx,
-                        ))
-                        .children(preset_picker(
-                            picker.clone(),
-                            &setup,
-                            Some(account),
-                            cx,
-                        ))
-                    })
-                    .when(current, |card| {
-                        card.child(theme.ring_around(theme.ring, theme.radius.control, px(1.0)))
-                    })
-                    .into_any_element()
-            },
-            move |from, to, _, cx| {
-                this.update(cx, |manager, cx| manager.move_member(id, from, to, cx))
-                    .ok();
-            },
-        )
-        .scrolls(&self.grid_scroll);
-        div()
-            .relative()
-            .flex()
-            .flex_col()
-            .flex_1()
-            .min_h_0()
-            .child(sortable)
-            .child(Scrollbar::new("edit-scrollbar", self.grid_scroll.clone()))
-            .into_any_element()
-    }
-
     fn selection_bar(
         &self,
         theme: &Theme,
@@ -2057,7 +1720,7 @@ impl Manager {
             )
         });
         let add_items: Option<Items> = (self.view == View::All).then(|| {
-            let setups: Vec<(SetupId, String)> = AccountsStore::read(cx)
+            let setups: Vec<(SetupId, String)> = SetupsStore::read(cx)
                 .setups()
                 .iter()
                 .map(|setup| (setup.id(), setup.name.clone()))
@@ -2338,55 +2001,41 @@ impl Manager {
                 .on_click(cx.listener(|this, _, _, cx| this.dismiss(cx)))
                 .into_any_element()
         };
-        let choose = |id: &'static str, label: String, variant: Variant, choice: bool| {
+        let confirmed = |id: &'static str, label: &'static str, variant: Variant| {
             Button::new(id, label)
                 .variant(variant)
-                .on_click(cx.listener(move |this, _, window, cx| this.confirm(choice, window, cx)))
+                .on_click(cx.listener(|this, _, window, cx| this.confirm(window, cx)))
+                .into_any_element()
+        };
+        let beside = |id: &'static str, label: &'static str, conflicts: Conflicts| {
+            Button::new(id, label)
+                .on_click(cx.listener(move |this, _, _, cx| this.start_beside(conflicts, cx)))
                 .into_any_element()
         };
         let (title, description, actions): (String, String, Vec<AnyElement>) = match &confirm.ask {
-            Ask::Start {
-                name, conflicts, ..
-            } => {
-                let conflicts = &conflicts.names;
-                let one = conflicts.len() == 1;
-                (
-                    format!("Start {name}?"),
-                    match conflicts.as_slice() {
-                        [one] => format!(
-                            "{one} is running a different script or using different inputs."
-                        ),
-                        many => format!(
-                            "{} are running different scripts or using different inputs.",
-                            join_names(many)
-                        ),
-                    },
-                    vec![
-                        choose(
-                            "confirm-leave",
-                            (if one {
-                                "Leave it running"
-                            } else {
-                                "Leave them running"
-                            })
-                            .into(),
-                            Variant::Outline,
-                            false,
-                        ),
-                        choose(
-                            "confirm-replace",
-                            (if one {
-                                "Replace script"
-                            } else {
-                                "Replace scripts"
-                            })
-                            .into(),
-                            Variant::Primary,
-                            true,
-                        ),
-                    ],
-                )
-            }
+            Ask::Start { name, busy, .. } => (
+                format!("Start {name}?"),
+                match busy.as_slice() {
+                    [one] => format!("{one} already has a script running or waiting."),
+                    many => format!(
+                        "{} already have scripts running or waiting.",
+                        join_names(many)
+                    ),
+                },
+                vec![
+                    beside(
+                        "confirm-leave",
+                        if busy.len() == 1 {
+                            "Leave it running"
+                        } else {
+                            "Leave them running"
+                        },
+                        Conflicts::Skip,
+                    ),
+                    beside("confirm-enqueue", "Add to queue", Conflicts::Enqueue),
+                    confirmed("confirm-replace", "Replace", Variant::Primary),
+                ],
+            ),
             Ask::Run {
                 script, conflicts, ..
             } => {
@@ -2394,29 +2043,27 @@ impl Manager {
                 (
                     format!("Run {}?", script_catalog::name(script, cx)),
                     match conflicts.as_slice() {
-                        [(name, running)] => format!("{name} is already running {running}."),
+                        [one] => format!("{} is already running {}.", one.account, one.running),
                         many => format!(
                             "{} are running different scripts or using different inputs.",
                             join_names(
                                 &many
                                     .iter()
-                                    .map(|(name, _)| name.clone())
+                                    .map(|conflict| conflict.account.clone())
                                     .collect::<Vec<_>>()
                             )
                         ),
                     },
                     vec![
                         cancel(),
-                        choose(
+                        confirmed(
                             "confirm-replace",
-                            (if one {
+                            if one {
                                 "Replace script"
                             } else {
                                 "Replace scripts"
-                            })
-                            .into(),
+                            },
                             Variant::Primary,
-                            true,
                         ),
                     ],
                 )
@@ -2431,11 +2078,10 @@ impl Manager {
                 description.clone(),
                 vec![
                     cancel(),
-                    choose(
+                    confirmed(
                         "confirm-stop",
-                        (if *many { "Stop scripts" } else { "Stop script" }).into(),
+                        if *many { "Stop scripts" } else { "Stop script" },
                         Variant::Danger,
-                        true,
                     ),
                 ],
             ),
@@ -2453,31 +2099,24 @@ impl Manager {
                 },
                 vec![
                     cancel(),
-                    choose(
+                    confirmed(
                         "confirm-close",
-                        (if targets.len() == 1 {
+                        if targets.len() == 1 {
                             "Close account"
                         } else {
                             "Close accounts"
-                        })
-                        .into(),
+                        },
                         Variant::Danger,
-                        true,
                     ),
                 ],
             ),
             Ask::ChangeScript { .. } => (
                 "Change script?".to_owned(),
-                "This clears the preset for this assignment. You can still use it in Scripts."
+                "This step stops using its preset. You can still use the preset in Scripts."
                     .to_owned(),
                 vec![
                     cancel(),
-                    choose(
-                        "confirm-change-script",
-                        "Change script".into(),
-                        Variant::Primary,
-                        true,
-                    ),
+                    confirmed("confirm-change-script", "Change script", Variant::Primary),
                 ],
             ),
             Ask::Remove { account } => (
@@ -2489,12 +2128,7 @@ impl Manager {
                 ),
                 vec![
                     cancel(),
-                    choose(
-                        "confirm-remove",
-                        "Remove account".into(),
-                        Variant::Danger,
-                        true,
-                    ),
+                    confirmed("confirm-remove", "Remove account", Variant::Danger),
                 ],
             ),
             Ask::Delete { name, .. } => (
@@ -2502,12 +2136,7 @@ impl Manager {
                 format!("The accounts in {name} stay in Mira. Only the setup is deleted."),
                 vec![
                     cancel(),
-                    choose(
-                        "confirm-delete",
-                        "Delete setup".into(),
-                        Variant::Danger,
-                        true,
-                    ),
+                    confirmed("confirm-delete", "Delete setup", Variant::Danger),
                 ],
             ),
         };
@@ -2547,15 +2176,13 @@ impl Render for Manager {
                 .is_some_and(|editing| editing.setup == setup.id())
         });
         let statuses: Vec<MemberStatus> = frame.cards.iter().map(|(_, card)| card.status).collect();
-        let ticking =
-            selected_setup.is_some_and(|view| view.started.is_some()) || frame.fleet.timed;
-        self.keep_clock(ticking, cx);
+        self.keep_clock(frame.fleet.timed, cx);
         self.columns = theme.account_columns(window.viewport_size().width - layout.sidebar);
         mira_ui::nav::set_scroll_root(&self.grid_scroll, window, cx);
         let title_bar = self.title_bar(window, cx);
         let loaded = AccountsStore::read(cx).open_error().is_none();
         let sidebar = loaded.then(|| self.sidebar(&theme, &frame.fleet, &hours, cx));
-        let selected = if editing || self.checked.is_empty() {
+        let selected = if self.checked.is_empty() {
             Vec::new()
         } else {
             self.checked_accounts(cx)
@@ -2573,7 +2200,7 @@ impl Render for Manager {
                             .action(
                                 Button::new("accounts-retry", "Try again")
                                     .variant(Variant::Primary)
-                                    .on_click(cx.listener(|_, _, _, cx| AccountsStore::reload(cx))),
+                                    .on_click(cx.listener(|_, _, _, cx| accounts::reload(cx))),
                             )
                             .action(
                                 Button::new("accounts-show", "Show in Finder")
@@ -2591,90 +2218,84 @@ impl Render for Manager {
                         .edit_header(&theme, &view.setup, &frame.scripts, cx)
                         .into_any_element(),
                     Some(view) => self
-                        .watch_header(&theme, view, &frame, &statuses, window, cx)
+                        .watch_header(&theme, view, &statuses, window, cx)
                         .into_any_element(),
                     None => self
                         .roster_header(&theme, &statuses, window, cx)
                         .into_any_element(),
                 };
-                let grid = match setup {
-                    Some(setup) if editing => self.edit_grid(&theme, setup, &frame, window, cx),
-                    _ => {
-                        let query = self.search.read(cx).text().to_owned();
-                        let shown: Vec<AnyElement> = frame
-                            .cards
-                            .iter()
-                            .filter(|(account, card)| {
-                                self.filter.is_none_or(|filter| filter.admits(card.status))
-                                    && card.matches(account, &query)
-                            })
-                            .map(|(account, card)| {
-                                self.card(&theme, account, card.clone(), &frame, window, cx)
-                            })
-                            .collect();
-                        if shown.is_empty() {
-                            let unfilled = setup.as_ref().filter(|setup| setup.members.is_empty());
-                            let empty =
-                                match (query.trim(), unfilled) {
-                                    ("", Some(setup)) => Empty::new(
-                                        "No accounts in this setup",
-                                        "Edit the setup to choose its accounts.",
-                                    )
-                                    .action(Button::new("edit-empty-setup", "Edit").on_click(
-                                        cx.listener({
-                                            let id = setup.id();
-                                            move |this, _, window, cx| {
-                                                this.edit_setup(id, window, cx)
-                                            }
-                                        }),
-                                    )),
-                                    ("", None) => Empty::new(
-                                        "No accounts here",
-                                        "No account has this status right now.",
-                                    ),
-                                    _ => Empty::new("No accounts match", "Try a different search."),
-                                };
+                let query = self.search.read(cx).text().to_owned();
+                let shown: Vec<AnyElement> = frame
+                    .cards
+                    .iter()
+                    .filter(|(account, card)| {
+                        self.filter.is_none_or(|filter| filter.admits(card.status))
+                            && card.matches(account, &query)
+                    })
+                    .map(|(account, card)| {
+                        self.card(&theme, account, card.clone(), &frame, window, cx)
+                    })
+                    .collect();
+                let grid = if shown.is_empty() {
+                    let unfilled = setup.as_ref().filter(|setup| setup.members.is_empty());
+                    let empty = match (query.trim(), unfilled) {
+                        ("", Some(_)) if editing => {
+                            Empty::new("No accounts in this setup", "Choose accounts to add some.")
+                        }
+                        ("", Some(setup)) => Empty::new(
+                            "No accounts in this setup",
+                            "Edit the setup to choose its accounts.",
+                        )
+                        .action(
+                            Button::new("edit-empty-setup", "Edit").on_click(cx.listener({
+                                let id = setup.id();
+                                move |this, _, window, cx| this.edit_setup(id, window, cx)
+                            })),
+                        ),
+                        ("", None) => {
+                            Empty::new("No accounts here", "No account has this status right now.")
+                        }
+                        _ => Empty::new("No accounts match", "Try a different search."),
+                    };
+                    div()
+                        .flex()
+                        .flex_1()
+                        .items_center()
+                        .justify_center()
+                        .child(empty)
+                        .into_any_element()
+                } else {
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_h_0()
+                        .child(
                             div()
-                                .flex()
-                                .flex_1()
-                                .items_center()
-                                .justify_center()
-                                .child(empty)
-                                .into_any_element()
-                        } else {
-                            div()
-                                .relative()
-                                .flex()
-                                .flex_col()
+                                .id("accounts-grid")
                                 .flex_1()
                                 .min_h_0()
-                                .child(
-                                    div()
-                                        .id("accounts-grid")
-                                        .flex_1()
-                                        .min_h_0()
-                                        .overflow_y_scroll()
-                                        .track_scroll(&self.grid_scroll)
-                                        .grid()
-                                        .grid_cols(self.columns as u16)
-                                        .content_start()
-                                        .gap(layout.space(2.0))
-                                        .px(layout.space(3.0))
-                                        .pt(layout.space(1.0))
-                                        .pb(if selected.is_empty() {
-                                            layout.space(3.0)
-                                        } else {
-                                            BAR_ROOM
-                                        })
-                                        .children(shown),
-                                )
-                                .child(Scrollbar::new(
-                                    "accounts-scrollbar",
-                                    self.grid_scroll.clone(),
-                                ))
-                                .into_any_element()
-                        }
-                    }
+                                .overflow_y_scroll()
+                                .track_scroll(&self.grid_scroll)
+                                .grid()
+                                .grid_cols(self.columns as u16)
+                                .content_start()
+                                .gap(layout.space(2.0))
+                                .px(layout.space(3.0))
+                                .pt(layout.space(1.0))
+                                .pb(if selected.is_empty() {
+                                    layout.space(3.0)
+                                } else {
+                                    BAR_ROOM
+                                })
+                                .children(shown),
+                        )
+                        .child(Scrollbar::new(
+                            "accounts-scrollbar",
+                            self.grid_scroll.clone(),
+                        ))
+                        .into_any_element()
                 };
                 v_flex()
                     .relative()
@@ -2755,6 +2376,30 @@ impl Render for Manager {
                             .body(message),
                     )
             }))
+            .children(
+                SetupsStore::read(cx)
+                    .open_error()
+                    .filter(|_| loaded)
+                    .map(|error| {
+                        div()
+                            .flex_none()
+                            .px(layout.space(3.0))
+                            .pb(layout.space(2.0))
+                            .child(
+                                Alert::new(
+                                    "unread-setups",
+                                    Tone::Danger,
+                                    "Couldn't load your setups",
+                                )
+                                .body(error.clone())
+                                .action(
+                                    Button::new("setups-retry", "Try again")
+                                        .size(Size::Small)
+                                        .on_click(|_, _, cx| accounts::reload(cx)),
+                                ),
+                            )
+                    }),
+            )
             .children(schedules::unsaved(cx).map(|warning| {
                 div()
                     .flex_none()

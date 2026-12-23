@@ -546,50 +546,51 @@ async fn a_background_start_leaves_the_layout_of_a_window_the_user_has_seen(
 ) {
     let folder = std::env::temp_dir().join(format!("mira-background-grid-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
-    let accounts = folder.join("accounts.json");
     std::fs::write(
-        &accounts,
+        folder.join("accounts.json"),
         serde_json::json!({
             "accounts": [{ "name": "main", "username": "main", "password": "saved" }],
-            "setups": [{
-                "name": "Farm",
-                "script": folder.join("farm.ts"),
-                "members": [{ "username": "main" }],
-                "launch": { "newWindow": true, "grid": true },
-            }],
         })
         .to_string(),
     )
     .unwrap();
+    let script = folder.join("farm.ts");
+    let mut setup = Setup::new(
+        "Farm".into(),
+        vec![AccountId::of("main")],
+        vec![Step::of(&script)],
+    );
+    setup.launch = setups::Launch {
+        new_window: true,
+        grid: true,
+    };
+    Setups::from_list(vec![setup.clone()]).save(&folder.join("setups.json"));
     cx.update(|cx| {
         mira_ui::init(cx);
         crate::settings::init(folder.join("settings.json"), cx);
         crate::script_inputs::init(folder.join("script-inputs.json"), cx);
         init(
             folder.clone(),
-            accounts.clone(),
             reqwest::header::HeaderValue::from_static("test"),
             Armies::new(folder.join("armies")),
             cx,
         );
     });
-    let saved = Accounts::open(accounts).unwrap();
-    let setup = saved.setup_named("Farm").unwrap();
     let home = Home::Setup {
         id: setup.id(),
         name: "Farm".into(),
     };
     let start = async |attention, cx: &mut gpui::TestAppContext| {
-        use crate::tabs::setup::{Conflicts, DispatchOutcome, StartMode};
-        let started = cx.update(|cx| {
-            crate::windows::manager::start_saved_setup(
-                setup,
-                StartMode::Fresh,
-                Conflicts::Ask,
-                attention,
-                cx,
-            )
-        });
+        use crate::tabs::{
+            jobs::ResolvedStep,
+            setup::{Conflicts, DispatchOutcome, dispatch},
+        };
+        let steps = vec![ResolvedStep {
+            script: script.clone(),
+            values: Default::default(),
+            preset: None,
+        }];
+        let started = cx.update(|cx| dispatch(&setup, steps, Conflicts::Replace, attention, cx));
         let Ok(started) = started else {
             panic!("the setup should start");
         };

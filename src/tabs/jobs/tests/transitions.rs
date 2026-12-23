@@ -523,33 +523,21 @@ fn entries_in_different_tabs_never_share_an_id() {
 }
 
 #[test]
-fn only_equal_inputs_merge_and_a_replacing_ask_runs_first() {
+fn every_ask_waits_its_turn_and_a_replacing_ask_runs_first() {
     let mut queue = Queue::default();
     queue.enqueue_request(request("a.ts", 1, false));
     queue.enqueue_request(request("b.ts", 1, false));
-    queue.enqueue_request(request("a.ts", 2, false));
-    queue.enqueue_request(request("a.ts", 2, false));
-    assert_eq!(
-        waiting(&queue),
-        [
-            ("a.ts", Some(kills(1))),
-            ("b.ts", Some(kills(1))),
-            ("a.ts", Some(kills(2)))
-        ]
-    );
-
-    queue.enqueue_request(request("b.ts", 2, true));
+    queue.enqueue_request(request("a.ts", 1, false));
+    queue.enqueue_request(request("b.ts", 1, true));
     queue.enqueue_request(request("c.ts", 1, true));
-    queue.enqueue_request(request("c.ts", 3, true));
     assert_eq!(
         waiting(&queue),
         [
-            ("c.ts", Some(kills(3))),
             ("c.ts", Some(kills(1))),
-            ("b.ts", Some(kills(2))),
+            ("b.ts", Some(kills(1))),
             ("a.ts", Some(kills(1))),
             ("b.ts", Some(kills(1))),
-            ("a.ts", Some(kills(2)))
+            ("a.ts", Some(kills(1)))
         ]
     );
     assert!(queue.playing);

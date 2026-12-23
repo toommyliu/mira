@@ -194,6 +194,14 @@ impl Presence {
         Some(&shown.entry)
     }
 
+    pub(crate) fn has_work(&self) -> bool {
+        self.busy_with().is_some()
+            || self.queued().is_some()
+            || self
+                .live()
+                .is_some_and(|summary| summary.script.waiting > 0)
+    }
+
     pub(crate) fn mid_run(&self) -> bool {
         self.live().is_some_and(|summary| summary.script.live)
     }
@@ -242,16 +250,12 @@ impl MemberStatus {
     }
 }
 
-pub(crate) fn status(presence: &Presence, done: bool) -> MemberStatus {
-    let status = match presence {
+pub(crate) fn status(presence: &Presence) -> MemberStatus {
+    match presence {
         Presence::Waiting(_) => MemberStatus::Starting,
         Presence::Unopened(_) => MemberStatus::Failed,
         Presence::Closed(_) => MemberStatus::NotOpen,
         Presence::Open(summary) => open_status(summary),
-    };
-    match status {
-        MemberStatus::Idle | MemberStatus::NotOpen if done => MemberStatus::Done,
-        status => status,
     }
 }
 
@@ -270,13 +274,8 @@ pub(crate) fn open_status(summary: &Summary) -> MemberStatus {
             Some(ScriptPhase::Asking | ScriptPhase::NeedsInput) => MemberStatus::NeedsYou,
             Some(ScriptPhase::Failed(_) | ScriptPhase::Killed(_)) => MemberStatus::Failed,
             Some(ScriptPhase::Queued | ScriptPhase::Held) => MemberStatus::Starting,
-            Some(
-                ScriptPhase::Loaded
-                | ScriptPhase::Finished
-                | ScriptPhase::Exited
-                | ScriptPhase::Stopped,
-            )
-            | None => MemberStatus::Idle,
+            Some(ScriptPhase::Finished | ScriptPhase::Exited) => MemberStatus::Done,
+            Some(ScriptPhase::Loaded | ScriptPhase::Stopped) | None => MemberStatus::Idle,
         },
     }
 }

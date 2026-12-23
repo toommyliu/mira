@@ -71,7 +71,6 @@ use crate::{
         script::ScriptHost,
         script_catalog::{self, LibraryEntry, LibrarySnapshot, ScriptCatalog},
         script_log::duration,
-        setup::SetupCoordinator,
     },
 };
 
@@ -1837,7 +1836,7 @@ impl ScriptsWindow {
 
     fn load_form(&mut self, load: Load<'_>, cx: &mut Context<Self>) {
         if let Load::Queued(entry) = load
-            && (!entry.waiting() || entry.frozen)
+            && !entry.waiting()
             && packages::is_skua_script(&entry.script)
         {
             self.forms.remove(&FormKey::Entry(entry.id));
@@ -2075,16 +2074,6 @@ impl ScriptsWindow {
         queued: Option<&QueuedJob>,
         cx: &mut Context<Self>,
     ) {
-        if let FormKey::Script(path) = &key
-            && unread.is_none()
-            && match &source {
-                FormSource::Static(generation) => *generation == self.generation,
-                FormSource::Skua(_) => true,
-                FormSource::Failed(_) => false,
-            }
-        {
-            SetupCoordinator::refresh_script(path, &read, cx);
-        }
         if let Some(form) = self.forms.get_mut(&key)
             && let Ok(Declared {
                 meta,
@@ -2123,9 +2112,9 @@ impl ScriptsWindow {
                 let values = values.clone();
                 this.edit_queue(cx, |queue| queue.set_values(id, values));
             }));
-            if queued.is_some_and(|entry| {
-                entry.waiting() && !entry.frozen && !packages::is_skua_script(&entry.script)
-            }) && inputs.read(cx).definition().is_some()
+            if queued
+                .is_some_and(|entry| entry.waiting() && !packages::is_skua_script(&entry.script))
+                && inputs.read(cx).definition().is_some()
             {
                 let values = inputs.read(cx).edited();
                 self.edit_queue(cx, |queue| queue.set_values(id, values));
@@ -2542,7 +2531,7 @@ impl ScriptsWindow {
                 .map(value_row)
                 .collect()
         };
-        let body = if queued.waiting() && !queued.frozen && available {
+        let body = if queued.waiting() && available {
             let mut body = Vec::new();
             if skua
                 && form.is_none_or(|form| form.definition().is_none())
@@ -2995,7 +2984,7 @@ impl Render for ScriptsWindow {
                         && available
                         && selected.is_some_and(|i| {
                             let entry = &queue[i];
-                            entry.id == id && entry.waiting() && !entry.frozen
+                            entry.id == id && entry.waiting()
                         })
                 }
             };

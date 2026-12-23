@@ -12,7 +12,7 @@ use mira_ui::{
 use super::{Manager, Topic, commands, input};
 use crate::{
     accounts::{
-        AccountsStore,
+        AccountsStore, SetupsStore,
         setups::{Setup, SetupId},
     },
     schedules::{self, Days, NextRun, Planned, RunResult, ScheduleTrigger},
@@ -26,9 +26,6 @@ use crate::{
 const TIME: &str = "Enter a time like 18:30 or 6:30 PM.";
 const DAYS: &str = "Choose at least one day.";
 const NO_SCRIPT: &str = "Choose a script for this setup before scheduling it.";
-const SCRIPT_BROKEN: &str = "This setup's script has an error, so a scheduled run couldn't start. Open it in Scripts to see it.";
-const INPUTS_UNREADY: &str = "This setup's script inputs aren't ready, so a scheduled run couldn't start. Set them in Scripts first.";
-const INPUTS_UNREADABLE: &str = "Saved script inputs can't be read, so a scheduled run couldn't start. Open Scripts to recover them.";
 const WEEK: [Weekday; 7] = [
     Weekday::Mon,
     Weekday::Tue,
@@ -278,11 +275,13 @@ impl Manager {
         let Some(form) = self.schedule.as_ref().filter(|form| form.open) else {
             return;
         };
-        let Some(setup) = AccountsStore::read(cx).setup(form.setup) else {
+        let Some(setup) = SetupsStore::read(cx).setup(form.setup) else {
             return self.close_schedule(cx);
         };
         let checked = form.trigger(cx).and_then(|trigger| {
-            setup.script.as_ref().ok_or((Part::Setup, NO_SCRIPT))?;
+            if setup.queue.is_empty() {
+                return Err((Part::Setup, NO_SCRIPT));
+            }
             Ok(trigger)
         });
         let trigger = match checked {
@@ -301,16 +300,8 @@ impl Manager {
                     .await;
                 definitions.insert(script, read);
             }
-            let saved = AccountsStore::ensure_setup_ids(cx).await;
             this.update(cx, |this, cx| {
-                if let Err(error) = saved {
-                    this.close_schedule(cx);
-                    this.report_schedule_change(Err(schedules::ScheduleError::Ids(
-                        error.to_string(),
-                    )));
-                    return;
-                }
-                if AccountsStore::read(cx).setup(setup.id()) != Some(&setup) {
+                if SetupsStore::read(cx).setup(setup.id()) != Some(&setup) {
                     return this.refuse_schedule(
                         Part::Setup,
                         "The setup changed. Save the schedule again.".into(),
@@ -318,15 +309,13 @@ impl Manager {
                     );
                 }
                 let message = match definitions.resolve(&setup, Check::Schedule, cx) {
-                    Err(Unstarted::ScriptBroken(detail)) => {
-                        detail.map_or_else(|| SCRIPT_BROKEN.into(), Into::into)
-                    }
-                    Err(Unstarted::InputsUnreadable(detail)) => {
-                        detail.map_or_else(|| INPUTS_UNREADABLE.into(), Into::into)
-                    }
+                    Err(
+                        Unstarted::ScriptBroken(message)
+                        | Unstarted::InputsUnreadable(message)
+                        | Unstarted::NeedsInputs(message),
+                    ) => message.into(),
                     Err(Unstarted::DotnetUnavailable(error)) => error.into_message().into(),
-                    Err(Unstarted::NeedsInputs(Some(message))) => message.into(),
-                    Err(_) => INPUTS_UNREADY.into(),
+                    Err(_) => NO_SCRIPT.into(),
                     Ok(_) => return this.store_schedule(trigger, cx),
                 };
                 this.refuse_schedule(Part::Setup, message, cx)
@@ -344,18 +333,16 @@ impl Manager {
         trigger: ScheduleTrigger,
         cx: &App,
     ) -> Option<SharedString> {
-        let library = AccountsStore::read(cx);
+        let (accounts, setups) = (AccountsStore::read(cx), SetupsStore::read(cx));
         schedules::sharing_a_start(setup.id(), trigger, cx)
             .into_iter()
-            .filter_map(|other| library.setup(other))
+            .filter_map(|other| setups.setup(other))
             .find_map(|other| {
-                let shared = setup.members.iter().find(|member| {
-                    other
-                        .members
-                        .iter()
-                        .any(|theirs| theirs.id() == member.id())
-                })?;
-                let account = library.account(&shared.id())?;
+                let account = setup
+                    .members
+                    .iter()
+                    .filter(|member| other.has(member))
+                    .find_map(|member| accounts.account(member))?;
                 Some(
                     format!(
                         "{} is also in {}, which is scheduled to start at the same time.",
@@ -397,7 +384,7 @@ impl Manager {
 
     pub(super) fn report_schedule_change(&mut self, result: Result<(), schedules::ScheduleError>) {
         match result {
-            Err(error @ (schedules::ScheduleError::Ids(_) | schedules::ScheduleError::Unsaved)) => {
+            Err(error @ schedules::ScheduleError::Unsaved) => {
                 self.warn(Topic::Edits, format!("couldn't save the schedule: {error}"))
             }
             _ => self.settle(Topic::Edits),
@@ -474,7 +461,7 @@ impl Manager {
                     .map(|error| Alert::new("schedule-refused", Tone::Danger, error)),
             );
         let exists = schedules::planned(form.setup, cx).is_some();
-        let name = AccountsStore::read(cx)
+        let name = SetupsStore::read(cx)
             .setup(form.setup)
             .map(|setup| setup.name.as_str())
             .unwrap_or_default();

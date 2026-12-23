@@ -792,11 +792,6 @@ pub(crate) fn inputs<'a>(script: &Path, cx: &'a App) -> Option<&'a ScriptInputs>
     cx.global::<ScriptInputStore>().inputs(script)
 }
 
-pub(crate) fn cached_inputs<'a>(script: &Path, cx: &'a App) -> Option<&'a ScriptInputs> {
-    let store = cx.try_global::<ScriptInputStore>()?;
-    store.lookup(store.keys.borrow().get(script)?)
-}
-
 pub(crate) fn for_launch<'a>(script: &Path, cx: &'a App) -> Option<&'a ScriptInputs> {
     cx.global::<ScriptInputStore>().for_launch(script)
 }

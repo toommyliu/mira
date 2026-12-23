@@ -1211,7 +1211,6 @@ fn snapshot_queue() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, contents).unwrap();
         entries.push(QueuedJob {
-            frozen: false,
             id: QueuedJobId::next(),
             script: path,
             values: Some(Values::new()),

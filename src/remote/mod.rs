@@ -31,7 +31,7 @@ use devices::Devices;
 pub(crate) use devices::now;
 pub(crate) use devices::{Device, DeviceId};
 #[cfg(test)]
-pub(crate) use setups::{start_fresh, stop_setup};
+pub(crate) use setups::{start_setup, stop_setup};
 #[cfg(test)]
 pub(crate) use tabs::sent;
 use tailscale::Problem;
@@ -40,7 +40,7 @@ use crate::{tabs::script_log, worker::AppIoRuntime};
 
 pub(crate) const PORT: u16 = 47613;
 pub(crate) const LOOPBACK: &str = "http://127.0.0.1:47613";
-const API: u32 = 3;
+const API: u32 = 4;
 const RETRY: Duration = Duration::from_secs(15);
 
 enum Request {
@@ -599,7 +599,7 @@ pub(crate) fn fake(
     cx: &mut App,
 ) {
     if !cx.has_global::<crate::accounts::AccountsStore>() {
-        crate::accounts::AccountsStore::open(folder.join("accounts.json")).install(cx);
+        crate::accounts::install_from(folder, cx);
     }
     let lock = File::create(folder.join("remote.lock")).unwrap();
     let devices = Arc::new(Devices::load(folder.join("remote-devices.json"), lock, now()).unwrap());

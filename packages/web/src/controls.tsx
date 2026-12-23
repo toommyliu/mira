@@ -34,12 +34,11 @@ import {
   type Setup,
   type SetupOrder,
   type SetupSent,
-  type StartMode,
   command,
   scripts,
   setupCommand,
 } from "./api.ts";
-import { names, startLabel } from "./format.ts";
+import { canStart, canStop, names } from "./format.ts";
 
 const DOTNET_UNAVAILABLE = ".NET is unavailable. Check Mira on your Mac and retry while online.";
 
@@ -290,14 +289,12 @@ function setupReport(sent: SetupSent): string {
       return "";
     case "gone":
       return "This setup was renamed or deleted.";
-    case "stale":
-      return "This setup's work changed. Check it before stopping it again.";
     case "script":
-      return "This setup has no script. Choose one in Mira's Manager.";
+      return "This setup has no scripts. Add one in Mira's Manager.";
     case "dotnet":
       return DOTNET_UNAVAILABLE;
     case "broken":
-      return "This setup's script has an error, so it can't start. Open it in Mira's Scripts window to see it.";
+      return "A script in this setup has an error, so the setup can't start. Open the script in Mira's Scripts window to see the error.";
     case "inputs":
       return "This setup's script inputs aren't ready. Set or recover them in Mira's Scripts window.";
     case "window":
@@ -317,57 +314,44 @@ export function SetupControls(props: {
   onSignedOut: (token: string) => void;
 }) {
   const [note, setNote] = createSignal("");
-  const [asking, setAsking] = createSignal<{ names: readonly string[]; mode: StartMode } | null>(
-    null,
-  );
-  let stopRevision: Setup["revision"];
+  const [conflicts, setConflicts] = createSignal<readonly string[] | null>(null);
   let fade: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(fade));
   const send = async (order: SetupOrder) => {
     const token = props.token;
     const sent = await setupCommand(token, props.setup, order);
     if (sent.kind === "signedOut") props.onSignedOut(token);
-    if (sent.kind === "conflicts" && order.action === "start") {
-      setAsking({ names: sent.names, mode: order.mode });
-    }
+    if (sent.kind === "conflicts") setConflicts(sent.names);
     clearTimeout(fade);
     setNote(setupReport(sent));
     fade = setTimeout(() => setNote(""), NOTE_MS);
   };
-  const one = () => asking()?.names.length === 1;
+  const busy = () => conflicts() ?? [];
   return (
     <div class="setup-controls">
       <div class="actions">
-        <Show when={startLabel(props.setup)}>
-          {(label) => (
-            <Button onClick={() => send({ action: "start", mode: label().mode })}>
-              {label().verb}
-            </Button>
-          )}
+        <Show when={canStart(props.setup)}>
+          <Button onClick={() => send({ action: "start" })}>Start</Button>
+          <Button onClick={() => send({ action: "start", conflicts: "enqueue" })}>
+            Add to queue
+          </Button>
         </Show>
-        <Show when={props.setup.revision}>
-          <AlertDialog
-            onOpenChange={(open) => {
-              if (open) stopRevision = props.setup.revision;
-            }}
-          >
+        <Show when={canStop(props.setup)}>
+          <AlertDialog>
             <AlertDialogTrigger>Stop</AlertDialogTrigger>
             <AlertDialogBackdrop />
             <AlertDialogContent class="confirm">
               <AlertDialogTitle>Stop {props.setup.name}?</AlertDialogTitle>
               <AlertDialogDescription>
-                This stops running and queued scripts for this setup. Shared scripts continue for
-                other setups. The accounts stay logged in.
+                This stops running and queued scripts on this setup's accounts. The accounts stay
+                logged in.
               </AlertDialogDescription>
               <div class="dialog-actions">
                 <AlertDialogClose>Cancel</AlertDialogClose>
                 <AlertDialogClose
                   value="confirm"
                   class="danger"
-                  action={() => {
-                    if (stopRevision !== undefined)
-                      return send({ action: "stop", revision: stopRevision });
-                  }}
+                  action={() => send({ action: "stop" })}
                 >
                   Stop
                 </AlertDialogClose>
@@ -377,36 +361,33 @@ export function SetupControls(props: {
         </Show>
       </div>
       <AlertDialog
-        open={asking() !== null}
+        open={conflicts() !== null}
         onOpenChange={(open) => {
-          if (!open) setAsking(null);
+          if (!open) setConflicts(null);
         }}
       >
         <AlertDialogBackdrop />
         <AlertDialogContent class="confirm">
           <AlertDialogTitle>Start {props.setup.name}?</AlertDialogTitle>
           <AlertDialogDescription>
-            {one()
-              ? `${names(asking()?.names ?? [])} is already running another script.`
-              : `${names(asking()?.names ?? [])} are already running other scripts.`}
+            {busy().length === 1
+              ? `${names(busy())} is already running another script.`
+              : `${names(busy())} are already running other scripts.`}
           </AlertDialogDescription>
           <div class="dialog-actions">
             <AlertDialogClose>Cancel</AlertDialogClose>
-            <AlertDialogClose
-              action={() =>
-                send({ action: "start", mode: asking()?.mode ?? "continue", conflicts: "skip" })
-              }
-            >
-              {one() ? "Leave it running" : "Leave them running"}
+            <AlertDialogClose action={() => send({ action: "start", conflicts: "skip" })}>
+              Leave running
+            </AlertDialogClose>
+            <AlertDialogClose action={() => send({ action: "start", conflicts: "enqueue" })}>
+              Add to queue
             </AlertDialogClose>
             <AlertDialogClose
               value="confirm"
               class="primary"
-              action={() =>
-                send({ action: "start", mode: asking()?.mode ?? "continue", conflicts: "replace" })
-              }
+              action={() => send({ action: "start", conflicts: "replace" })}
             >
-              {one() ? "Replace script" : "Replace scripts"}
+              Replace
             </AlertDialogClose>
           </div>
         </AlertDialogContent>

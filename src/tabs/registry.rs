@@ -1,10 +1,10 @@
 use super::{
-    jobs::{JobRequest, Queue},
+    access::PendingRuns,
+    jobs::{BatchMode, JobRequest, Queue, ResolvedStep},
     launches::{self, Attention, Launch, Launches, LoginPacer},
     presence::{Home, Presence, PresenceChanged, ScriptState, Waits},
-    queue::QueuedJobId,
     script::ScriptHost,
-    setup::{self, DispatchOutcome, SetupWindows},
+    setup::{Dispatch, DispatchOutcome},
     workers::Workers,
 };
 use crate::{
@@ -204,19 +204,6 @@ impl TabRegistry {
         })
     }
 
-    pub(crate) fn setup_windows(cx: &App) -> &'static SetupWindows {
-        static UNAVAILABLE: SetupWindows = SetupWindows {
-            reveal: |_, _| {},
-            withdraw: |_, _, _, _| {},
-            dispatch: |_, _| Task::ready(DispatchOutcome::Unreached),
-        };
-        let Some(access) = Self::access(cx) else {
-            tracing::warn!("setup requested before tab window callbacks were registered");
-            return &UNAVAILABLE;
-        };
-        access.setup
-    }
-
     pub(crate) fn open_tabs(cx: &App) -> usize {
         Self::access(cx).map_or(0, |access| (access.count)(cx))
     }
@@ -230,16 +217,6 @@ pub(crate) enum WindowEffect {
 
 pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
     type Player: TabPlayer;
-
-    const SETUP_WINDOWS: SetupWindows = SetupWindows {
-        reveal: |home, cx| {
-            if let Some(game) = Self::home_window(home, cx) {
-                Self::reveal(game, cx);
-            }
-        },
-        withdraw: Self::withdraw,
-        dispatch: Self::dispatch_setup,
-    };
 
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>);
     fn show_grid(&mut self, window: &mut Window, cx: &mut Context<Self>);
@@ -639,24 +616,68 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
             return;
         }
         let id = account.id();
-        let Some(index) = self.session_of(&id, cx) else {
-            self.wait_to_launch(id, None, attention, window, cx)
-                .pending_jobs
-                .enqueue_request(request);
-            return;
-        };
-        let view = self.sessions()[index].view.clone();
-        let signed_out = view.read(cx).signed_out();
-        view.update(cx, |view, cx| {
-            if signed_out {
-                view.signing_in(id.clone(), Queue::default(), cx);
+        match self.session_for_work(&id, cx) {
+            Some(view) => {
+                view.update(cx, |view, cx| view.enqueue_script(request, cx));
+                self.sign_in_for_work(id, attention, window, cx);
             }
-            view.enqueue_script(request, cx);
-        });
-        if signed_out {
-            self.wait_to_launch(id, None, attention, window, cx);
+            None => self
+                .wait_to_launch(id, None, attention, window, cx)
+                .pending_jobs
+                .enqueue_request(request),
+        }
+    }
+
+    fn run_batch(
+        &mut self,
+        account: &Account,
+        mode: BatchMode,
+        steps: &[ResolvedStep],
+        attention: Attention,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.group().closing {
+            return;
+        }
+        let id = account.id();
+        match self.session_for_work(&id, cx) {
+            Some(view) => {
+                view.update(cx, |view, cx| view.run_batch(mode, steps, cx));
+                self.sign_in_for_work(id, attention, window, cx);
+            }
+            None => self
+                .wait_to_launch(id, None, attention, window, cx)
+                .pending_jobs
+                .batch(mode, steps),
+        }
+    }
+
+    fn session_for_work(
+        &self,
+        account: &AccountId,
+        cx: &mut Context<Self>,
+    ) -> Option<Entity<Self::Player>> {
+        let view = self.sessions()[self.session_of(account, cx)?].view.clone();
+        if view.read(cx).signed_out() {
+            view.update(cx, |view, cx| {
+                view.signing_in(account.clone(), Queue::default(), cx)
+            });
+        }
+        Some(view)
+    }
+
+    fn sign_in_for_work(
+        &mut self,
+        account: AccountId,
+        attention: Attention,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.needs_login(&account, cx) {
+            self.wait_to_launch(account, None, attention, window, cx);
         } else {
-            self.cancel_launch(&id, cx);
+            self.cancel_launch(&account, cx);
         }
     }
 
@@ -667,28 +688,6 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
 
     fn waiting(&self, account: &AccountId) -> Option<(usize, usize)> {
         self.group().launches.queue.position(account)
-    }
-
-    fn withdraw_script(
-        &mut self,
-        account: &AccountId,
-        id: QueuedJobId,
-        restarting: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let needs_login = self.session_of(account, cx).is_some_and(|index| {
-            self.sessions()[index]
-                .view
-                .update(cx, |view, cx| view.withdraw_script(id, cx))
-        });
-        if self
-            .group_mut()
-            .launches
-            .queue
-            .withdraw(account, id, needs_login || restarting)
-        {
-            Self::launches_changed(cx);
-        }
     }
 
     fn wait_to_launch(
@@ -901,36 +900,28 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
             .is_ok()
     }
 
-    fn withdraw(account: &AccountId, id: QueuedJobId, restarting: bool, cx: &mut App) {
-        if let Some(game) = Self::holding(account, cx) {
-            let _ = game.update(cx, |client, _, cx| {
-                client.withdraw_script(account, id, restarting, cx)
-            });
-        }
-    }
-
-    fn dispatch_setup(dispatch: setup::Dispatch, cx: &mut App) -> Task<DispatchOutcome> {
-        let setup::Dispatch {
-            setup,
+    fn dispatch_setup(dispatch: Dispatch, cx: &mut App) -> Task<DispatchOutcome> {
+        let Dispatch {
             home,
             grid,
             attention,
             targets,
-            mut requests,
+            mode,
+            steps,
+            pending,
         } = dispatch;
+        let accounts: Vec<_> = targets.iter().map(Account::id).collect();
         Self::act_on(
             targets,
             Some(home),
             attention,
-            move |cx| setup::setup_started(setup, cx).is_some(),
+            move |cx| accounts.iter().any(|id| PendingRuns::pending(id, cx)),
             move |client, account, window, cx| {
-                let Some(request) = requests.remove(&account.id()) else {
-                    return;
-                };
-                if !request.claim.as_ref().is_some_and(|claim| claim.wanted()) {
+                let id = account.id();
+                if !pending[&id].wanted() || AccountsStore::read(cx).account(&id).is_none() {
                     return;
                 }
-                client.run_script(account, request, attention, window, cx);
+                client.run_batch(account, mode, &steps, attention, window, cx);
                 if grid
                     && (attention == Attention::Front
                         || !TabRegistry::was_shown(window.window_handle().window_id(), cx))

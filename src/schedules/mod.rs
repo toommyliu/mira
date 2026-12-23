@@ -11,14 +11,17 @@ use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSSystemClockDidChangeNotification,
     NSSystemTimeZoneDidChangeNotification, NSTimeZone,
 };
-use serde::{Deserialize, Serialize};
+use serde::{
+    Deserialize, Serialize,
+    de::{
+        IntoDeserializer as _,
+        value::{Error, StrDeserializer},
+    },
+};
 
 use self::schedule::Schedule;
 pub(crate) use self::schedule::{Days, Due, RunResult, ScheduleOutcome, ScheduleTrigger};
-use crate::{
-    accounts::{AccountsStore, setups::SetupId},
-    data_file, script_inputs,
-};
+use crate::{accounts::setups::SetupId, data_file, script_inputs};
 
 struct ScheduleStore {
     path: PathBuf,
@@ -30,8 +33,6 @@ struct ScheduleStore {
 pub(crate) enum ScheduleError {
     #[error("Save the setup before scheduling it.")]
     Unsaved,
-    #[error("couldn't save the setups' ids: {0}")]
-    Ids(String),
     #[error("Couldn't back up unreadable schedules: {0}")]
     Backup(io::Error),
     #[error("{0}")]
@@ -98,9 +99,9 @@ impl ScheduleStore {
 }
 
 fn read_entry(key: &str, entry: serde_json::Value) -> anyhow::Result<(SetupId, Schedule)> {
-    let setup: SetupId = serde_json::from_str(key)?;
+    let setup = SetupId::deserialize(key.into_deserializer() as StrDeserializer<Error>)?;
     anyhow::ensure!(
-        serde_json::to_string(&setup)? == key,
+        serde_json::to_value(setup)? == key,
         "its key isn't a setup's id as Mira writes it"
     );
     anyhow::ensure!(
@@ -314,9 +315,6 @@ pub(crate) fn save(
     trigger: ScheduleTrigger,
     cx: &mut App,
 ) -> Result<(), ScheduleError> {
-    if !AccountsStore::read(cx).setup_ids_saved() {
-        return Err(ScheduleError::Ids("setup IDs are not saved".into()));
-    }
     let scheduler = cx.global_mut::<ScheduleDriver>();
     let through = (scheduler.now)();
     let last = scheduler

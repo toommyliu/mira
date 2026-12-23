@@ -35,12 +35,11 @@ fn a_signed_out_tab_lists_a_script_as_soon_as_it_is_asked_for(cx: &mut gpui::Tes
 fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_out_tab(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::tabs::setup::{MemberAction, reach_with_inputs};
     use crate::windows::account_card::{self, CardJob};
 
     let (client, cx, folder) = launching("waiting-readers", cx);
     let (main, alt) = (account("main"), account("alt"));
-    let (hunt, farm) = (folder.join("hunt.ts"), folder.join("farm.ts"));
+    let hunt = folder.join("hunt.ts");
     let tab = signed_out_tab(&client, &alt, cx);
 
     run(&client, &main, &hunt, false, cx);
@@ -50,7 +49,7 @@ fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_ou
         client.read_with(cx, |client, cx| {
             let states = Client::presences_across(&[client], [account.id()], cx);
             let presence = &states[&account.id()];
-            let card = account_card::card(&main, presence, false, Instant::now());
+            let card = account_card::card(&main, presence, Instant::now());
             let line = match &card.job {
                 CardJob::Line(line) => line.text.to_string(),
                 CardJob::Loading(_) => String::new(),
@@ -59,8 +58,7 @@ fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_ou
                 (card.status, card.state.to_string(), line, card.actions),
                 presence.queued().map(Path::to_path_buf),
                 presence.busy_with().map(Path::to_path_buf),
-                reach_with_inputs(presence, &hunt, None) == MemberAction::Start,
-                reach_with_inputs(presence, &farm, None) == MemberAction::Start,
+                presence.has_work(),
             )
         })
     };
@@ -207,14 +205,14 @@ fn a_paced_login_skips_removed_accounts_and_recovers_after_a_bad_file(
 
     let valid = std::fs::read(&path).unwrap();
     break_accounts(&folder);
-    cx.update(|_, cx| crate::accounts::AccountsStore::reload(cx));
+    cx.update(|_, cx| crate::accounts::reload(cx));
     take_turn(&client, cx);
     let alt = AccountId::of("alt");
     assert!(!client.read_with(cx, |client, cx| client.holds(&alt, cx)));
     assert!(cx.update(|_, cx| TabRegistry::unopened(&alt, cx)).is_some());
 
     std::fs::write(&path, valid).unwrap();
-    cx.update(|_, cx| crate::accounts::AccountsStore::reload(cx));
+    cx.update(|_, cx| crate::accounts::reload(cx));
     take_turn(&client, cx);
     assert_eq!(
         listed(&client, &account("last"), cx),
@@ -254,7 +252,7 @@ fn a_tab_that_cannot_be_logged_in_says_why_and_leaves_no_error_behind(
     let main = account("main");
     let tab = signed_out_tab(&client, &main, cx);
     break_accounts(&folder);
-    cx.update(|_, cx| crate::accounts::AccountsStore::reload(cx));
+    cx.update(|_, cx| crate::accounts::reload(cx));
 
     cx.update(|window, cx| {
         client.update(cx, |client, cx| {
@@ -283,7 +281,7 @@ fn an_error_opening_an_account_lasts_until_it_is_asked_for_again_or_a_tab_holds_
     let valid = std::fs::read(folder.join("accounts.json")).unwrap();
     let fail_to_open = |cx: &mut gpui::VisualTestContext| {
         break_accounts(&folder);
-        cx.update(|_, cx| crate::accounts::AccountsStore::reload(cx));
+        cx.update(|_, cx| crate::accounts::reload(cx));
         cx.update(|window, cx| {
             client.update(cx, |client, cx| {
                 client.launch(&main, Attention::Background, window, cx);
@@ -291,7 +289,7 @@ fn an_error_opening_an_account_lasts_until_it_is_asked_for_again_or_a_tab_holds_
         });
         take_turn(&client, cx);
         std::fs::write(folder.join("accounts.json"), &valid).unwrap();
-        cx.update(|_, cx| crate::accounts::AccountsStore::reload(cx));
+        cx.update(|_, cx| crate::accounts::reload(cx));
         let error = cx.update(|_, cx| TabRegistry::unopened(&main.id(), cx));
         assert!(error.is_some_and(|error| error.contains("accounts.json isn't valid")));
     };

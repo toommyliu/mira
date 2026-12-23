@@ -7,7 +7,7 @@ mod tabs;
 
 use super::*;
 use crate::{
-    accounts::{Accounts, setups::SetupId},
+    accounts::setups::{self, Setup, SetupId, Setups, Step},
     script_inputs::{self, Values},
     tabs::jobs::{JobRequest, ScriptPhase},
 };
@@ -69,13 +69,11 @@ fn launching<'a>(
     std::fs::create_dir_all(&folder).unwrap();
     let accounts = ["main", "alt"]
         .map(|name| serde_json::json!({ "name": name, "username": name, "password": "hunter2" }));
-    let saved = serde_json::json!({ "accounts": accounts, "setups": [] });
+    let saved = serde_json::json!({ "accounts": accounts });
     std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
     cx.update(|_, cx| {
         cx.default_global::<TabRegistry>().detached = true;
-        cx.set_global(crate::accounts::AccountsStore::open(
-            folder.join("accounts.json"),
-        ));
+        crate::accounts::install_from(&folder, cx);
         account_settings::init(folder.join("characters"), cx);
         script_inputs::init(folder.join("inputs.json"), cx);
     });
@@ -120,7 +118,7 @@ fn run(
 ) {
     cx.update(|window, cx| {
         let request = JobRequest {
-            claim: None,
+            preset: None,
             script: script.to_path_buf(),
             values: script_inputs::values(script, cx).unwrap().into(),
             replace,

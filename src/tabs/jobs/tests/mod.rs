@@ -1,4 +1,4 @@
-mod claims;
+mod batch;
 mod randomized;
 mod reconnect;
 mod transitions;
@@ -210,9 +210,9 @@ fn kills(count: u32) -> Values {
 
 fn request(script: &str, count: u32, replace: bool) -> JobRequest {
     JobRequest {
-        claim: None,
         script: script.into(),
         values: kills(count).into(),
+        preset: None,
         replace,
     }
 }
