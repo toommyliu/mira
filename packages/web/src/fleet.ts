@@ -175,6 +175,13 @@ export function simpleOrder(member: Member, fleet: Fleet, action: Simple): Order
   }
 }
 
+export function ordersFor(all: readonly Member[], fleet: Fleet, action: Simple) {
+  return all.flatMap((member) => {
+    const order = can(member.row, action) ? simpleOrder(member, fleet, action) : null;
+    return order === null ? [] : [{ name: member.name, order }];
+  });
+}
+
 export function runOrder(
   member: Member,
   fleet: Fleet,

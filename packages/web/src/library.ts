@@ -1,16 +1,9 @@
 import type { Entry, Library } from "./api.ts";
 import type { Options } from "./select.tsx";
+import { hasWords } from "./words.ts";
 
 export function matches(entry: Entry, query: string): boolean {
-  const words = query
-    .toLowerCase()
-    .split(/\s+/)
-    .filter((word) => word !== "");
-  if (words.length === 0) return true;
-  const text = [entry.name, entry.folder ?? "", entry.description ?? "", ...entry.tags]
-    .join(" ")
-    .toLowerCase();
-  return words.every((word) => text.includes(word));
+  return hasWords([entry.name, entry.folder, entry.description, ...entry.tags], query);
 }
 
 export function sourceName(library: Library, id: number | null): string {

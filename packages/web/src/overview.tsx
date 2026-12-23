@@ -5,7 +5,7 @@ import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-
 import { Toggle, ToggleGroup } from "@ui-sdk/solid/toggle";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
-import type { Day, Fleet, Instance, Setup, SetupId, Status, Trigger } from "./api.ts";
+import type { Day, Instance, Setup, SetupId, Status, Trigger } from "./api.ts";
 import { QuickFix } from "./blocker.tsx";
 import type { StartConflicts } from "./commands.ts";
 import {
@@ -24,13 +24,12 @@ import {
 import {
   type Member,
   type Scope,
-  type Simple,
   blocked,
   can,
   inScope,
   keyText,
+  ordersFor,
   setupOf,
-  simpleOrder,
 } from "./fleet.ts";
 import { keepFocusInOrder, recoverFocus } from "./focus.ts";
 import { usePhone } from "./phone.ts";
@@ -179,28 +178,18 @@ export function Overview(props: {
   );
 }
 
-function ordersFor(members: readonly Member[], fleet: Fleet, action: Simple) {
-  return members.flatMap((member) => {
-    const order = simpleOrder(member, fleet, action);
-    return order === null ? [] : [{ name: member.name, order }];
-  });
-}
-
 function FleetActions(props: { list: readonly Member[]; onRun: () => void }) {
   const remote = useRemote();
   const [stopping, setStopping] = createSignal<Confirmation | null>(null);
-  const closed = () => props.list.filter((member) => can(member.row, "launch"));
-  const running = () => props.list.filter((member) => can(member.row, "stop"));
   const launch = () =>
     Promise.all(
-      ordersFor(closed(), remote.fleet(), "launch").map(({ order }) => remote.act(order)),
+      ordersFor(props.list, remote.fleet(), "launch").map(({ order }) => remote.act(order)),
     );
   const confirmStop = () => {
-    const fleet = remote.fleet();
-    const targets = ordersFor(running(), fleet, "stop");
+    const targets = ordersFor(props.list, remote.fleet(), "stop");
     const one = targets.length === 1;
     setStopping({
-      instance: fleet.instance,
+      instance: remote.fleet().instance,
       orders: targets.map(({ order }) => order),
       title: `Stop ${count(targets.length, "script", "scripts")}?`,
       body: `${names(targets.map(({ name }) => name))} ${one ? "stays" : "stay"} logged in.`,
@@ -209,10 +198,10 @@ function FleetActions(props: { list: readonly Member[]; onRun: () => void }) {
   };
   return (
     <div class="actions">
-      <Act onPress={launch} disabled={closed().length === 0}>
+      <Act onPress={launch} disabled={!props.list.some(({ row }) => can(row, "launch"))}>
         Launch all
       </Act>
-      <Act onPress={confirmStop} disabled={running().length === 0}>
+      <Act onPress={confirmStop} disabled={!props.list.some(({ row }) => can(row, "stop"))}>
         Stop running
       </Act>
       <Act variant="primary" onPress={props.onRun}>
