@@ -1,3 +1,4 @@
+import { createHotkey, detectPlatform } from "@tanstack/solid-hotkeys";
 import { Button } from "@ui-sdk/solid/button";
 import { Toast, ToastClose, ToastRegion, ToastTitle, createToaster } from "@ui-sdk/solid/toast";
 import {
@@ -36,6 +37,7 @@ import { Act, Icon, type Remote, RemoteContext, Toned, problem, useRemote } from
 
 const TICK_MS = 10_000;
 const SIDEBAR = "mira.sidebar";
+const SIDEBAR_KEYS = detectPlatform() === "mac" ? "Control+Meta+S" : "Control+B";
 
 const page: Page = {
   hidden: () => document.visibilityState === "hidden",
@@ -197,15 +199,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
           <RemoteContext value={remote}>
             <div class="app" data-view={shown().kind}>
               <header class="topbar">
-                <Act
-                  variant="ghost"
-                  class="icon sidebar-toggle"
-                  offline
-                  label={sidebar() ? "Hide sidebar" : "Show sidebar"}
-                  onPress={toggleSidebar}
-                >
-                  <Icon name={sidebar() ? "sidebarOpen" : "sidebar"} />
-                </Act>
+                <SidebarToggle open={sidebar()} onToggle={toggleSidebar} />
                 <span class="brand">
                   Mira<span class="brand-web"> Web</span>
                 </span>
@@ -288,6 +282,27 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
         );
       }}
     </Show>
+  );
+}
+
+function SidebarToggle(props: { open: boolean; onToggle: () => void }) {
+  createHotkey(SIDEBAR_KEYS, () => props.onToggle(), {
+    enabled: () =>
+      !matchMedia("(max-width: 600px)").matches &&
+      document.querySelector('[aria-modal="true"]') === null,
+    requireReset: true,
+  });
+  return (
+    <Act
+      variant="ghost"
+      class="icon sidebar-toggle"
+      offline
+      label={props.open ? "Hide sidebar" : "Show sidebar"}
+      shortcut={SIDEBAR_KEYS}
+      onPress={props.onToggle}
+    >
+      <Icon name={props.open ? "sidebarOpen" : "sidebar"} />
+    </Act>
   );
 }
 

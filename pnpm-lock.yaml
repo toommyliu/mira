@@ -106,6 +106,9 @@ importers:
       '@solidjs/web':
         specifier: ^2.0.4
         version: 2.0.4(solid-js@2.0.4)
+      '@tanstack/solid-hotkeys':
+        specifier: ^1.0.1
+        version: 1.0.1(solid-js@2.0.4)
       '@ui-sdk/core':
         specifier: 0.1.0-beta.24
         version: 0.1.0-beta.24
@@ -1217,6 +1220,16 @@ packages:
     engines: {node: '>=22.12.0'}
     peerDependencies:
       solid-js: ^2.0.4
+
+  '@tanstack/hotkeys@1.0.1':
+    resolution: {integrity: sha512-x3jkEZb9TipvEPQDxQPMZrUPxHWyHa2uYUlt09yDf1MpY54CUQPzOGUocB5fBWTPyV1s5icPs+a0qxuVVupJ9g==}
+    engines: {node: '>=20'}
+
+  '@tanstack/solid-hotkeys@1.0.1':
+    resolution: {integrity: sha512-isX3Ufc6+OS6oe0iSz6WZ0NGUJhxgpzRmr+N6olYmhH3LD5rv8O9/uXNScSTrblshozfnWjP1NOTmb05UvDMYg==}
+    engines: {node: '>=22.12.0'}
+    peerDependencies:
+      solid-js: ^2.0.0
 
   '@tybys/wasm-util@0.10.5':
     resolution: {integrity: sha512-dOGOPxlaNV+G046mZzN+9C0dAcQZeSKcXiVaM0TYy/LM4ttTmgSBDxYfovcYI8Em3+eAbiAYpvWLOv8+ZVRJKA==}
@@ -2840,6 +2853,13 @@ snapshots:
       csstype: 3.2.4
       seroval: 1.8.2
       seroval-plugins: 1.8.0(seroval@1.8.2)
+      solid-js: 2.0.4
+
+  '@tanstack/hotkeys@1.0.1': {}
+
+  '@tanstack/solid-hotkeys@1.0.1(solid-js@2.0.4)':
+    dependencies:
+      '@tanstack/hotkeys': 1.0.1
       solid-js: 2.0.4
 
   '@tybys/wasm-util@0.10.5':

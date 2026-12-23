@@ -7,7 +7,7 @@ import {
   AlertDialogTitle,
 } from "@ui-sdk/solid/alert-dialog";
 import { Button } from "@ui-sdk/solid/button";
-import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/solid/tooltip";
+import { Tooltip, TooltipContent, TooltipShortcut, TooltipTrigger } from "@ui-sdk/solid/tooltip";
 import type { JSX } from "@solidjs/web";
 import {
   type Accessor,
@@ -100,6 +100,7 @@ export function Act(props: {
   variant?: Variant;
   reason?: string | null;
   label?: string;
+  shortcut?: string;
   class?: string;
   offline?: boolean;
 }) {
@@ -107,7 +108,7 @@ export function Act(props: {
   const reason = () => (props.offline === true ? null : remote.blocked()) ?? props.reason ?? null;
   const tip = () => reason() ?? props.label ?? null;
   return (
-    <Tooltip disabled={tip() === null}>
+    <Tooltip disabled={tip() === null} shortcut={props.shortcut ?? ""}>
       <TooltipTrigger
         render={(trigger) => (
           <Button
@@ -129,6 +130,9 @@ export function Act(props: {
       </TooltipTrigger>
       <TooltipContent class="tip" side="top">
         {tip()}
+        <Show when={props.shortcut}>
+          <TooltipShortcut class="tip-keys" />
+        </Show>
       </TooltipContent>
     </Tooltip>
   );
