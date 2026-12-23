@@ -1544,7 +1544,7 @@ span.log-text[data-tone] {
   display: block;
 }
 
-.search .icon {
+.search > .icon {
   position: absolute;
   top: calc((var(--control) - 14px) / 2);
   left: var(--space-8);
@@ -1554,7 +1554,7 @@ span.log-text[data-tone] {
 .search-input {
   width: 100%;
   height: var(--control);
-  padding: 0 var(--space-8) 0 28px;
+  padding: 0 28px;
   border: 1px solid var(--input);
   border-radius: var(--radius-control);
   background: var(--input-fill);
@@ -1564,6 +1564,30 @@ span.log-text[data-tone] {
 .search-input:focus {
   outline: none;
   border-color: var(--ring);
+}
+
+.search-input::-webkit-search-cancel-button {
+  display: none;
+}
+
+.search-clear {
+  position: absolute;
+  top: calc((var(--control) - 20px) / 2);
+  right: var(--space-4);
+  display: grid;
+  place-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--radius-small);
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.search-clear:hover {
+  color: var(--foreground);
 }
 
 .library-list {
@@ -1599,7 +1623,7 @@ span.log-text[data-tone] {
   background: var(--ghost-hover);
 }
 
-.script[aria-pressed="true"] {
+.script[aria-selected="true"] {
   background: var(--accent);
 }
 
