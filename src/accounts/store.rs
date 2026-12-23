@@ -34,14 +34,14 @@ pub(super) fn persist(path: &Path, accounts: &Accounts) -> io::Result<()> {
 }
 
 #[derive(Debug, thiserror::Error)]
-enum WriteError {
+pub(super) enum WriteError {
     #[error("accounts.json changed outside Mira")]
     ChangedOutside,
     #[error(transparent)]
     Io(#[from] io::Error),
 }
 
-fn write(
+pub(super) fn write(
     path: &Path,
     expected: Option<FileRevision>,
     next: &Accounts,

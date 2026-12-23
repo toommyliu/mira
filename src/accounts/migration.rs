@@ -13,7 +13,7 @@ use uuid::Uuid;
 use super::{
     Account, AccountId, Accounts, Format,
     setups::{Launch, Setup, SetupId, Setups, Step, unused_name},
-    store::persist,
+    store::{WriteError, write},
 };
 use crate::data_file::{self, FileRevision};
 
@@ -95,7 +95,8 @@ fn unread(path: &Path, error: &io::Error) -> String {
 }
 
 fn migrate(accounts: &Path, schedules: &Path) -> Result<bool, String> {
-    if !is_old(accounts)? {
+    let before = FileRevision::of(accounts).map_err(|e| unread(accounts, &e))?;
+    if before.is_none() || !is_old(accounts)? {
         return Ok(false);
     }
     let Some(old) =
@@ -120,7 +121,13 @@ fn migrate(accounts: &Path, schedules: &Path) -> Result<bool, String> {
         Err(error) => return Err(unmoved(error)),
     };
     let migrated = Accounts::new(old.accounts, Setups::parse(setups)?);
-    persist(accounts, &migrated).map_err(unmoved)?;
+    write(accounts, before, &migrated).map_err(|error| match error {
+        WriteError::ChangedOutside => format!(
+            "couldn't update the setups in {}: {error}",
+            accounts.display()
+        ),
+        WriteError::Io(error) => unmoved(error),
+    })?;
     if let Some(expected) = copied
         && let Err(error) = rekey(schedules, &ids, Keep::NewKeys(expected))
     {

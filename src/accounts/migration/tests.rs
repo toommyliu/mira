@@ -558,3 +558,25 @@ fn cleanup_leaves_a_restored_schedule_whose_replacements_are_missing() {
     );
     assert_eq!(read(dir.path(), "schedules.json"), restored);
 }
+
+#[test]
+fn migration_refuses_to_overwrite_accounts_edited_after_reading() {
+    let dir = split_farm();
+    let accounts_path = dir.path().join("accounts.json");
+    let before = FileRevision::of(&accounts_path).unwrap();
+    let old: OldAccounts = serde_json::from_value(read(dir.path(), "accounts.json")).unwrap();
+    let (setups, _) = converted(old.setups, old.next_setup_id);
+    let migrated = Accounts::new(old.accounts, Setups::parse(setups).unwrap());
+
+    let edited = old_accounts(json!([{ "id": 1, "name": "Edited externally", "members": [] }]));
+    data_file::write_json(&accounts_path, &edited).unwrap();
+
+    assert!(matches!(
+        write(&accounts_path, before, &migrated),
+        Err(WriteError::ChangedOutside)
+    ));
+    assert_eq!(read(dir.path(), "accounts.json"), edited);
+
+    let setups = super::tests::migrated(dir.path());
+    assert_eq!(setups[0].name, "Edited externally");
+}
