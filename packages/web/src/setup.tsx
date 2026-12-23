@@ -32,6 +32,7 @@ import {
   draftOf,
   hasMissing,
   hydrated,
+  isMissing,
   moved,
   picked,
   presetOptions,
@@ -47,7 +48,7 @@ import {
 import { Act, Icon, LoadProblem, createLoad, problem, useRemote } from "./ui.tsx";
 
 const scriptOf = (pick: Pick) =>
-  pick.kind === "script" ? pick.scriptId : pick.kind === "missing" ? "missing" : "";
+  pick.kind === "script" ? pick.scriptId : isMissing(pick) ? "missing" : "";
 
 const presetOf = (pick: Pick) => (pick.kind === "script" ? (pick.preset?.id ?? "") : "");
 
@@ -215,7 +216,7 @@ export function SetupDialog(props: {
                         label={`Step ${at() + 1} script`}
                         hideLabel
                         placeholder="Choose a script"
-                        invalid={step().pick.kind === "missing" && load.state()?.kind === "ok"}
+                        invalid={isMissing(step().pick) && load.state()?.kind === "ok"}
                         value={scriptOf(step().pick)}
                         options={[...unlisted(step().pick, entries()), ...scripts()]}
                         onChange={(value) =>

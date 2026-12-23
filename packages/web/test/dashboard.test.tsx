@@ -911,30 +911,35 @@ test("closing the selected account keeps its visible log until another account o
   );
 });
 
-test("a refused 422 setup save refreshes the library and marks the rejected script missing", async () => {
+test("a refused 422 setup save marks an edited script stale and fleet updates never revert it", async () => {
   const refreshed = {
     ...LIBRARY,
-    entries: [entry("hunt-v2", { name: "Hunt" })],
+    entries: [entry("hunt", { name: "Hunt Ultra" }), entry("farm-v2", { name: "Farm gold" })],
   };
-  const { commands } = await openDashboard(`#/setup/${DAILY}`, twoSetups(), [LIBRARY, refreshed]);
+  const start = twoSetups();
+  const { commands, update } = await openDashboard(`#/setup/${DAILY}`, start, [LIBRARY, refreshed]);
   await press("Edit setup");
   await name("Daily renamed");
+  await act(["Step 1 script", "setValue", "farm"]);
   await press("Save");
   await only(commands).answer(
     Response.json({ error: "The script changed or moved." }, { status: 422 }),
   );
   await vi.waitFor(() => expect(find("button", "Save").getAttribute("aria-disabled")).toBe("true"));
   expect(setupName()).toBe("Daily renamed");
+
+  await update(twoSetups({ revision: start.revision + 1 }));
+  expect(find("button", "Save").getAttribute("aria-disabled")).toBe("true");
   await press("Save");
   expect(commands).toHaveLength(1);
 
-  await act(["Step 1 script", "setValue", "hunt-v2"]);
+  await act(["Step 1 script", "setValue", "farm-v2"]);
   expect(find("button", "Save").getAttribute("aria-disabled")).toBeNull();
   await press("Save");
   expect(commands).toHaveLength(2);
   expect(commands[1]?.body).toMatchObject({
     type: "update_setup",
     setupId: DAILY,
-    setup: { name: "Daily renamed", steps: [{ scriptId: "hunt-v2", presetId: null }] },
+    setup: { name: "Daily renamed", steps: [{ scriptId: "farm-v2", presetId: null }] },
   });
 });

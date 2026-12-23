@@ -185,14 +185,20 @@ test("a step keeps its preset until another preset or script is chosen", () => {
   assert.equal(presetFor(""), null);
 });
 
-test("pruning against a refreshed library marks removed scripts missing while keeping edits", () => {
-  const draft = { ...open(daily(true)), name: "Edited" };
-  const pruned = pruneMissing(draft, [entry("farm", { name: "Farm gold" })]);
+test("pruning against a refreshed library marks removed scripts stale so hydration never reverts edits", () => {
+  const edited = {
+    ...picked(open(daily(true)), stepAt(open(daily(true)), 0).key, (pick) =>
+      withScript(pick, LIBRARY, "farm"),
+    ),
+    name: "Edited",
+  };
+  const pruned = pruneMissing(edited, [entry("hunt", { name: "Hunt Ultra" })]);
   assert.equal(pruned.name, "Edited");
   assert.equal(reasonOf(pruned), "Replace missing scripts before saving");
   assert.deepEqual(
     pruned.steps.map((step) => step.pick.kind),
-    ["missing", "script", "missing"],
+    ["stale", "stale", "script"],
   );
-  assert.equal(pruneMissing(draft, LIBRARY), draft);
+  assert.equal(hydrated(pruned, open(daily(true))), pruned);
+  assert.equal(pruneMissing(edited, LIBRARY), edited);
 });

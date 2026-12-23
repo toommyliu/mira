@@ -11,7 +11,10 @@ export type Pick =
       name: string;
       preset: { id: PresetId; name: string | null } | null;
     }
-  | { kind: "missing"; name: string };
+  | { kind: "missing"; name: string }
+  | { kind: "stale"; name: string };
+
+export const isMissing = (pick: Pick) => pick.kind === "missing" || pick.kind === "stale";
 
 export type Step = { key: number; pick: Pick };
 
@@ -54,6 +57,7 @@ export function unlisted(pick: Pick, entries: readonly Entry[]): Option[] {
     case "none":
       return [];
     case "missing":
+    case "stale":
       return [{ value: "missing", label: `${pick.name} · missing` }];
     case "script":
       return entries.some((entry) => entry.id === pick.scriptId)
@@ -107,7 +111,7 @@ export function pruneMissing(draft: Draft, entries: readonly Entry[]): Draft {
   const known = new Set(entries.map((entry) => entry.id));
   const steps = draft.steps.map((step) =>
     step.pick.kind === "script" && !known.has(step.pick.scriptId)
-      ? { ...step, pick: { kind: "missing" as const, name: step.pick.name } }
+      ? { ...step, pick: { kind: "stale" as const, name: step.pick.name } }
       : step,
   );
   return steps.every((step, at) => step === draft.steps[at]) ? draft : { ...draft, steps };
@@ -117,7 +121,9 @@ export function reasonOf(draft: Draft): string | null {
   if (draft.name.trim() === "") return "Name the setup";
   if (draft.steps.some((step) => step.pick.kind === "none"))
     return "Choose a script for every step";
-  return hasMissing(draft) ? "Replace missing scripts before saving" : null;
+  return draft.steps.some((step) => isMissing(step.pick))
+    ? "Replace missing scripts before saving"
+    : null;
 }
 
 export function wire(draft: Draft): SetupDraft {
