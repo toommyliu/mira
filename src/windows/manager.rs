@@ -973,17 +973,15 @@ impl Manager {
             return;
         }
         let modifiers = event.keystroke.modifiers;
-        if let Some(editing) = &self.editing {
-            let setup = editing.setup;
-            if !modifiers.platform && !modifiers.control {
-                self.reorder_key(setup, event, modifiers.alt, cx);
-            }
-            return;
-        }
         if modifiers.platform || modifiers.control || modifiers.alt {
             return;
         }
-        let shown = self.shown(cx);
+        let editing = self.editing.is_some();
+        let shown = if editing {
+            self.view_accounts(cx)
+        } else {
+            self.shown(cx)
+        };
         if shown.is_empty() {
             return;
         }
@@ -999,12 +997,12 @@ impl Manager {
             ("right", Some(at)) => Some((at + 1).min(last)),
             ("up", Some(at)) => Some(at.saturating_sub(columns)),
             ("down", Some(at)) => Some((at + columns).min(last)),
-            ("space", Some(at)) => {
+            ("space", Some(at)) if !editing => {
                 self.toggle(shown[at].id(), cx);
                 cx.stop_propagation();
                 return;
             }
-            ("enter", Some(at)) => {
+            ("enter", Some(at)) if !editing => {
                 self.open_account(shown[at].clone(), cx);
                 cx.stop_propagation();
                 return;
@@ -1014,60 +1012,13 @@ impl Manager {
         if let Some(index) = moved {
             self.grid_scroll.scroll_to_item(index);
             let id = shown[index].id();
-            if modifiers.shift {
+            if modifiers.shift && !editing {
                 self.checked.insert(id.clone());
             }
             self.cursor = Some(id);
             cx.stop_propagation();
             cx.notify();
         }
-    }
-
-    fn reorder_key(
-        &mut self,
-        id: SetupId,
-        event: &KeyDownEvent,
-        alt: bool,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(setup) = AccountsStore::read(cx).setup(id) else {
-            return;
-        };
-        let ids: Vec<AccountId> = self.members(setup, cx).iter().map(Account::id).collect();
-        if ids.is_empty() {
-            return;
-        }
-        let at = self
-            .cursor
-            .as_ref()
-            .and_then(|cursor| ids.iter().position(|id| id == cursor));
-        let columns = self.columns.max(1);
-        let last = ids.len() - 1;
-        let to = match (event.keystroke.key.as_str(), at) {
-            ("left" | "right" | "up" | "down", None) => {
-                self.cursor = Some(ids[0].clone());
-                self.grid_scroll.scroll_to_item(0);
-                cx.stop_propagation();
-                cx.notify();
-                return;
-            }
-            ("left", Some(at)) => at.saturating_sub(1),
-            ("right", Some(at)) => (at + 1).min(last),
-            ("up", Some(at)) => at.saturating_sub(columns),
-            ("down", Some(at)) => (at + columns).min(last),
-            _ => return,
-        };
-        let Some(at) = at else {
-            return;
-        };
-        if alt {
-            self.move_member(id, at, to, cx);
-        } else {
-            self.cursor = Some(ids[to].clone());
-        }
-        self.grid_scroll.scroll_to_item(to);
-        cx.stop_propagation();
-        cx.notify();
     }
 
     fn dialog_open(&self) -> bool {
@@ -1649,10 +1600,6 @@ impl Manager {
         self.change_setup(id, cx, |setup| {
             setup.add(targets.into_iter().map(|account| account.username));
         });
-    }
-
-    fn move_member(&mut self, id: SetupId, from: usize, to: usize, cx: &mut Context<Self>) {
-        self.change_setup(id, cx, |setup| setup.move_member(from, to));
     }
 
     fn duplicate_setup(&mut self, id: SetupId, window: &mut Window, cx: &mut Context<Self>) {

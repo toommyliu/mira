@@ -214,6 +214,14 @@ impl Setups {
         }
     }
 
+    pub(crate) fn sort_members(&mut self, position: impl Fn(&AccountId) -> Option<usize>) {
+        for setup in &mut self.list {
+            setup
+                .members
+                .sort_by_cached_key(|member| position(&member.id()).unwrap_or(usize::MAX));
+        }
+    }
+
     pub(crate) fn forget_member(&mut self, account: &AccountId) {
         for setup in &mut self.list {
             setup.members.retain(|member| &member.id() != account);
@@ -345,13 +353,6 @@ impl Setup {
     pub(crate) fn remove(&mut self, accounts: &[AccountId]) {
         self.members
             .retain(|member| !accounts.contains(&member.id()));
-    }
-
-    pub(crate) fn move_member(&mut self, from: usize, to: usize) {
-        if from < self.members.len() && to < self.members.len() {
-            let member = self.members.remove(from);
-            self.members.insert(to, member);
-        }
     }
 }
 
@@ -524,16 +525,14 @@ mod tests {
     }
 
     #[test]
-    fn members_are_added_once_and_keep_the_order_they_launch_in() {
+    fn members_are_added_once() {
         let mut dailies = setup(1, "Dailies", vec![member("main")]);
         dailies.add(["Main".to_owned(), "alt1".to_owned(), "alt2".to_owned()]);
-        dailies.move_member(2, 0);
-        dailies.move_member(0, 9);
         assert_eq!(
             dailies.members,
-            [member("alt2"), member("main"), member("alt1")]
+            [member("main"), member("alt1"), member("alt2")]
         );
         dailies.remove(&[AccountId::of("main")]);
-        assert_eq!(dailies.members, [member("alt2"), member("alt1")]);
+        assert_eq!(dailies.members, [member("alt1"), member("alt2")]);
     }
 }
