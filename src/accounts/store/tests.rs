@@ -1,0 +1,415 @@
+use std::{cell::Cell, fs, os::unix::fs::PermissionsExt as _, rc::Rc};
+
+use super::READS;
+use crate::{
+    accounts::{AccountId, Accounts, AccountsStore, Draft, account_settings, install_from},
+    data_file,
+};
+
+fn draft(username: &str) -> Draft {
+    Draft {
+        username: username.into(),
+        password: "saved".into(),
+        ..Draft::default()
+    }
+}
+
+#[gpui::test]
+fn unreadable_files_are_protected_until_reload(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    cx.update(|cx| install_from(dir.path(), cx));
+    fs::write(&path, "{").unwrap();
+    cx.update(|cx| AccountsStore::create_setup(vec![], vec![], cx).unwrap());
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert!(AccountsStore::read(cx).open_error().is_some());
+        assert!(AccountsStore::read(cx).save_error().is_some());
+        assert!(AccountsStore::create_setup(vec![], vec![], cx).is_err());
+    });
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+    fs::remove_file(&path).unwrap();
+    cx.update(AccountsStore::reload);
+    cx.read(|cx| assert!(AccountsStore::read(cx).open_error().is_none()));
+    cx.update(|cx| AccountsStore::create_setup(vec![], vec![], cx).unwrap());
+    cx.run_until_parked();
+    assert_eq!(Accounts::open(&path).unwrap().setups().list().len(), 1);
+}
+
+#[gpui::test]
+fn observers_see_the_persisted_account_after_a_save(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| install_from(dir.path(), cx));
+    let seen = Rc::new(Cell::new(0));
+    let observed = seen.clone();
+    let _watch = cx.update(|cx| {
+        cx.observe_global::<AccountsStore>(move |cx| {
+            observed.set(AccountsStore::read(cx).accounts().len());
+        })
+    });
+    cx.update(|cx| AccountsStore::save_account(None, draft("main"), cx))
+        .unwrap();
+    assert_eq!(seen.get(), 1);
+    cx.run_until_parked();
+    let saved = Accounts::open(dir.path().join("accounts.json")).unwrap();
+    cx.read(|cx| assert_eq!(AccountsStore::read(cx).accounts(), saved.list()));
+}
+
+#[gpui::test]
+fn quit_drains_pending_edits_in_order(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let id = cx.update(|cx| {
+        install_from(dir.path(), cx);
+        let id = AccountsStore::create_setup(vec![], vec![], cx).unwrap();
+        AccountsStore::rename_setup(id, "Daily", cx).unwrap();
+        assert_eq!(AccountsStore::read(cx).setup(id).unwrap().name, "Daily");
+        id
+    });
+    cx.quit();
+    let saved = Accounts::open(dir.path().join("accounts.json")).unwrap();
+    assert_eq!(saved.setups().get(id).unwrap().name, "Daily");
+}
+
+#[gpui::test]
+fn an_external_change_refreshes_the_setups_for_the_next_edit(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    let id = cx.update(|cx| {
+        install_from(dir.path(), cx);
+        AccountsStore::create_setup(vec![], vec![], cx).unwrap()
+    });
+    cx.run_until_parked();
+    let edited = fs::read_to_string(&path)
+        .unwrap()
+        .replace("New setup", "External");
+    fs::write(&path, edited).unwrap();
+    cx.update(|cx| AccountsStore::rename_setup(id, "Stale", cx).unwrap());
+    cx.run_until_parked();
+    cx.update(|cx| {
+        let store = AccountsStore::read(cx);
+        assert_eq!(
+            store.save_error().unwrap(),
+            "couldn't save the accounts and setups: accounts.json changed outside Mira"
+        );
+        assert_eq!(store.setup(id).unwrap().name, "External");
+        AccountsStore::create_setup(vec![], vec![], cx).unwrap();
+    });
+    cx.run_until_parked();
+    let reopened = Accounts::open(&path).unwrap();
+    assert_eq!(reopened.setups().get(id).unwrap().name, "External");
+    assert_eq!(reopened.setups().list().len(), 2);
+    assert!(cx.read(|cx| AccountsStore::read(cx).save_error().is_none()));
+}
+
+#[gpui::test]
+fn a_failed_write_rolls_back_dependent_edits_and_allows_retry(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    let id = cx.update(|cx| {
+        install_from(dir.path(), cx);
+        AccountsStore::create_setup(vec![], vec![], cx).unwrap()
+    });
+    cx.run_until_parked();
+    let original = fs::read(&path).unwrap();
+    let failures = Rc::new(Cell::new(0));
+    let blocked = data_file::block_replacement(&path);
+    cx.update(|cx| {
+        for _ in 0..2 {
+            let failures = failures.clone();
+            AccountsStore::duplicate_setup(id, cx).unwrap();
+            AccountsStore::after_save(cx, |_| panic!("the save failed"));
+            AccountsStore::on_failure(cx, move |_, _| failures.set(failures.get() + 1));
+        }
+        assert_eq!(AccountsStore::read(cx).setups().len(), 3);
+    });
+    cx.run_until_parked();
+    assert_eq!(failures.get(), 2);
+    assert_eq!(fs::read(&path).unwrap(), original);
+    drop(blocked);
+    cx.update(|cx| {
+        let store = AccountsStore::read(cx);
+        assert!(store.save_error().is_some());
+        let saved = Accounts::open(&path).unwrap();
+        assert_eq!(store.setups(), saved.setups().list());
+        AccountsStore::rename_setup(id, "Retry", cx).unwrap();
+    });
+    cx.run_until_parked();
+    let reopened = Accounts::open(&path).unwrap();
+    assert_eq!(reopened.setups().list().len(), 1);
+    assert_eq!(reopened.setups().get(id).unwrap().name, "Retry");
+    assert!(cx.read(|cx| AccountsStore::read(cx).save_error().is_none()));
+}
+
+#[gpui::test]
+async fn a_sync_picks_up_an_external_change_and_leaves_unchanged_files_unread(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    let id = cx.update(|cx| {
+        install_from(dir.path(), cx);
+        AccountsStore::create_setup(vec![], vec![], cx).unwrap()
+    });
+    AccountsStore::sync(&mut cx.to_async()).await.unwrap();
+    let before = (
+        READS.get(),
+        cx.read(|cx| AccountsStore::read(cx).generation()),
+    );
+    AccountsStore::sync(&mut cx.to_async()).await.unwrap();
+    let after = (
+        READS.get(),
+        cx.read(|cx| AccountsStore::read(cx).generation()),
+    );
+    assert_eq!(after, before);
+
+    let edited = fs::read_to_string(&path)
+        .unwrap()
+        .replace("New setup", "External");
+    fs::write(&path, edited).unwrap();
+    AccountsStore::sync(&mut cx.to_async()).await.unwrap();
+    cx.read(|cx| {
+        let store = AccountsStore::read(cx);
+        assert_eq!(store.setup(id).unwrap().name, "External");
+        assert_ne!(store.generation(), before.1);
+    });
+}
+
+#[gpui::test]
+fn every_action_added_to_one_edit_runs(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    let ran = Rc::new(Cell::new((0, 0)));
+    let edit = |cx: &mut gpui::App| {
+        AccountsStore::create_setup(vec![], vec![], cx).unwrap();
+        for _ in 0..2 {
+            let (saved, failed) = (ran.clone(), ran.clone());
+            AccountsStore::after_save(cx, move |_| saved.set((saved.get().0 + 1, saved.get().1)));
+            AccountsStore::on_failure(cx, move |_, _| {
+                failed.set((failed.get().0, failed.get().1 + 1));
+            });
+        }
+    };
+    cx.update(|cx| {
+        install_from(dir.path(), cx);
+        edit(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(ran.get(), (2, 0));
+    let blocked = data_file::block_replacement(&path);
+    cx.update(edit);
+    cx.run_until_parked();
+    drop(blocked);
+    assert_eq!(ran.get(), (2, 2));
+}
+
+fn setup_of(usernames: &[&str], folder: &std::path::Path, cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        install_from(folder, cx);
+        account_settings::init(folder.join("characters"), cx);
+        let members = usernames
+            .iter()
+            .map(|name| AccountsStore::save_account(None, draft(name), cx).unwrap())
+            .collect();
+        AccountsStore::create_setup(members, vec![], cx).unwrap();
+    });
+    cx.run_until_parked();
+    for name in usernames {
+        fs::create_dir_all(folder.join("characters").join(name)).unwrap();
+    }
+}
+
+type Held = (Vec<String>, String, Vec<String>);
+
+fn held(accounts: &Accounts) -> Held {
+    let [setup] = accounts.setups().list() else {
+        panic!("one setup is saved: {:?}", accounts.setups());
+    };
+    (
+        accounts.list().iter().map(|a| a.username.clone()).collect(),
+        setup.name.clone(),
+        setup
+            .members
+            .iter()
+            .map(|m| m.as_str().to_owned())
+            .collect(),
+    )
+}
+
+fn assert_held(
+    folder: &std::path::Path,
+    usernames: &[&str],
+    setup: &str,
+    members: &[&str],
+    cx: &gpui::TestAppContext,
+) {
+    let owned = |names: &[&str]| names.iter().map(|name| (*name).to_owned()).collect();
+    let expected: Held = (owned(usernames), setup.to_owned(), owned(members));
+    assert_eq!(
+        held(&Accounts::open(folder.join("accounts.json")).unwrap()),
+        expected
+    );
+    cx.read(|cx| assert_eq!(held(AccountsStore::read(cx).loaded().unwrap()), expected));
+}
+
+fn rename(from: &str, to: &str, cx: &mut gpui::App) {
+    AccountsStore::save_account(Some(&AccountId::of(from)), draft(to), cx).unwrap();
+}
+
+fn remove(username: &str, cx: &mut gpui::App) {
+    AccountsStore::remove_account(&AccountId::of(username), cx).unwrap();
+}
+
+#[gpui::test]
+fn an_account_and_its_setups_change_together_or_not_at_all(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let characters = dir.path().join("characters");
+    setup_of(&["main", "other", "third"], dir.path(), cx);
+    let change = |cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| {
+            rename("main", "prime", cx);
+            rename("other", "main", cx);
+            remove("third", cx);
+        });
+        cx.run_until_parked();
+    };
+
+    let blocked = data_file::block_replacement(dir.path().join("accounts.json"));
+    change(cx);
+    drop(blocked);
+    let before = ["main", "other", "third"];
+    assert_held(dir.path(), &before, "New setup", &before, cx);
+    assert!(before.iter().all(|name| characters.join(name).exists()));
+    assert!(cx.read(|cx| AccountsStore::read(cx).save_error().is_some()));
+
+    change(cx);
+    let after = ["prime", "main"];
+    assert_held(dir.path(), &after, "New setup", &after, cx);
+    assert!(after.iter().all(|name| characters.join(name).exists()));
+    assert!(!characters.join("other").exists() && !characters.join("third").exists());
+    assert_eq!(cx.read(|cx| AccountsStore::read(cx).save_error()), None);
+}
+
+#[gpui::test]
+fn an_account_change_never_replaces_a_file_that_changed_outside_mira(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    setup_of(&["main", "alt"], dir.path(), cx);
+    let edited = fs::read_to_string(&path)
+        .unwrap()
+        .replace("New setup", "External");
+    fs::write(&path, edited).unwrap();
+    cx.update(|cx| rename("main", "prime", cx));
+    cx.run_until_parked();
+    assert_held(
+        dir.path(),
+        &["main", "alt"],
+        "External",
+        &["main", "alt"],
+        cx,
+    );
+    assert!(cx.read(|cx| AccountsStore::read(cx).save_error().is_some()));
+
+    cx.update(|cx| rename("main", "prime", cx));
+    cx.run_until_parked();
+    assert_held(
+        dir.path(),
+        &["prime", "alt"],
+        "External",
+        &["prime", "alt"],
+        cx,
+    );
+}
+
+#[gpui::test]
+fn an_account_added_back_before_its_removal_is_saved_keeps_its_settings(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let settings = dir.path().join("characters/main");
+    setup_of(&["main"], dir.path(), cx);
+    cx.update(|cx| {
+        remove("main", cx);
+        AccountsStore::save_account(None, draft("Main"), cx).unwrap();
+    });
+    cx.run_until_parked();
+    assert_held(dir.path(), &["Main"], "New setup", &[], cx);
+    assert!(settings.exists());
+
+    cx.update(|cx| remove("main", cx));
+    cx.run_until_parked();
+    assert!(!settings.exists());
+}
+
+#[gpui::test]
+async fn syncing_a_store_that_stays_unreadable_changes_nothing(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    fs::write(&path, "{ not json").unwrap();
+    cx.update(|cx| install_from(dir.path(), cx));
+    let generation = |cx: &gpui::TestAppContext| {
+        cx.read(|cx| {
+            let store = AccountsStore::read(cx);
+            assert!(store.open_error().is_some());
+            store.generation()
+        })
+    };
+    let before = generation(cx);
+    for _ in 0..3 {
+        AccountsStore::sync(&mut cx.to_async()).await.unwrap();
+    }
+    assert_eq!(generation(cx), before);
+
+    fs::write(&path, r#"{"accounts":[]}"#).unwrap();
+    AccountsStore::sync(&mut cx.to_async()).await.unwrap();
+    cx.read(|cx| assert_eq!(AccountsStore::read(cx).open_error(), None));
+}
+
+#[gpui::test]
+async fn a_sync_reads_a_file_again_once_its_permissions_allow_it(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    setup_of(&["main"], dir.path(), cx);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    cx.update(AccountsStore::reload);
+    cx.read(|cx| assert!(AccountsStore::read(cx).open_error().is_some()));
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    AccountsStore::sync(&mut cx.to_async()).await.unwrap();
+    cx.read(|cx| {
+        let store = AccountsStore::read(cx);
+        assert_eq!(store.open_error(), None);
+        assert!(store.setups()[0].has(&AccountId::of("main")));
+    });
+}
+
+#[gpui::test]
+fn an_edit_saves_over_a_file_whose_permissions_alone_changed(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    setup_of(&["main"], dir.path(), cx);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    cx.update(|cx| {
+        let id = AccountsStore::read(cx).setups()[0].id();
+        AccountsStore::rename_setup(id, "Daily", cx).unwrap();
+    });
+    cx.run_until_parked();
+    assert_held(dir.path(), &["main"], "Daily", &["main"], cx);
+    cx.read(|cx| assert_eq!(AccountsStore::read(cx).save_error(), None));
+}
+
+#[gpui::test(iterations = 10)]
+async fn sync_keeps_a_flush_failure_when_another_sync_reloads_first(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    setup_of(&["main"], dir.path(), cx);
+    let edited = fs::read_to_string(&path)
+        .unwrap()
+        .replace("New setup", "External");
+    fs::write(&path, edited).unwrap();
+    cx.update(|cx| rename("main", "prime", cx));
+    let mut app = cx.to_async();
+    assert!(AccountsStore::sync(&mut app).await.is_err());
+    assert_held(dir.path(), &["main"], "External", &["main"], cx);
+}

@@ -6,7 +6,6 @@ pub(crate) mod launches;
 pub(crate) mod presence;
 pub(crate) mod queue;
 pub(crate) mod registry;
-pub(crate) mod requests;
 pub(crate) mod script;
 pub(crate) mod script_catalog;
 pub(crate) mod script_log;

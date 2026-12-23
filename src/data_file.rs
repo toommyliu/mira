@@ -14,6 +14,45 @@ const TEMPORARY_PREFIX: &str = ".mira-";
 const TEMPORARY_SUFFIX: &str = ".tmp";
 const RANDOM_CHARS: usize = 12;
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Contents {
+    device: u64,
+    inode: u64,
+    size: u64,
+    modified: (i64, i64),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FileRevision {
+    contents: Contents,
+    mode: u32,
+    changed: (i64, i64),
+}
+
+impl FileRevision {
+    pub(crate) fn of(path: &Path) -> io::Result<Option<Self>> {
+        match fs::metadata(path) {
+            Ok(file) => Ok(Some(Self {
+                contents: Contents {
+                    device: file.dev(),
+                    inode: file.ino(),
+                    size: file.len(),
+                    modified: (file.mtime(), file.mtime_nsec()),
+                },
+                mode: file.mode(),
+                changed: (file.ctime(), file.ctime_nsec()),
+            })),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
+    pub(crate) fn contents_changed(path: &Path, since: Option<Self>) -> io::Result<bool> {
+        let contents = |revision: Self| revision.contents;
+        Ok(Self::of(path)?.map(contents) != since.map(contents))
+    }
+}
+
 pub(crate) fn canonical(path: &Path) -> PathBuf {
     fs::canonicalize(path).unwrap_or_else(|_| path.to_owned())
 }
@@ -26,6 +65,13 @@ pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T
     }
 }
 
+pub(crate) fn is_damaged(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof | io::ErrorKind::IsADirectory
+    )
+}
+
 pub(crate) fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
     read_json(path)
         .unwrap_or_else(|error| {
@@ -35,13 +81,16 @@ pub(crate) fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
         .unwrap_or_default()
 }
 
-pub(crate) fn set_aside(path: &Path, problem: &dyn fmt::Display) {
+pub(crate) fn set_aside(path: &Path, problem: &dyn fmt::Display) -> bool {
     match move_aside(path) {
         Ok(backup) => {
             tracing::warn!(%problem, path = %path.display(), backup = %backup.display(), "moved an unreadable file aside");
+            true
         }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => true,
         Err(error) => {
             tracing::error!(%problem, %error, path = %path.display(), "couldn't move an unreadable file aside");
+            false
         }
     }
 }

@@ -3,7 +3,8 @@ use std::time::Instant;
 use std::{path::Path, sync::Arc};
 
 use super::{
-    jobs::{ScriptPhase, ScriptStatus, ScriptSummary},
+    jobs::{Queue, ScriptPhase, ScriptStatus, ScriptSummary},
+    queue::QueuedJobId,
     script_catalog,
 };
 use crate::accounts::setups::SetupId;
@@ -144,15 +145,43 @@ pub(crate) enum Presence {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Waits {
-    ToOpen(Option<ScriptState>),
+    ToOpen(Option<QueuedLaunch>),
     ToLogIn(Summary),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct QueuedLaunch {
+    pub(crate) script: ScriptState,
+    pub(crate) waiting: usize,
+    ends: [QueuedJobId; 2],
+}
+
+impl QueuedLaunch {
+    pub(super) fn read(queue: &Queue, cx: &App) -> Option<Self> {
+        Some(Self {
+            script: ScriptState::queued(queue.next()?, cx),
+            waiting: queue.waiting_len(),
+            ends: queue.ends()?,
+        })
+    }
+}
+
+#[cfg(test)]
+impl Waits {
+    pub(crate) fn to_open(script: ScriptState) -> Self {
+        Self::ToOpen(Some(QueuedLaunch {
+            script,
+            waiting: 1,
+            ends: [QueuedJobId::next(); 2],
+        }))
+    }
 }
 
 impl Waits {
     pub(crate) fn queued(&self) -> Option<(&SharedString, &Path)> {
         match self {
-            Waits::ToOpen(script) => {
-                let script = script.as_ref()?;
+            Waits::ToOpen(launch) => {
+                let script = &launch.as_ref()?.script;
                 Some((&script.name, &script.shown.entry))
             }
             Waits::ToLogIn(summary) => {
@@ -185,13 +214,21 @@ impl Presence {
     }
 
     pub(crate) fn queued(&self) -> Option<&Path> {
-        if let Presence::Waiting(Waits::ToOpen(Some(script))) = self {
-            return Some(&script.shown.entry);
+        if let Presence::Waiting(Waits::ToOpen(Some(launch))) = self {
+            return Some(&launch.script.shown.entry);
         }
         let script = &self.live()?.script;
         let stoppable = script.can_stop && !script.engaged;
         let shown = script.shown.as_ref().filter(|_| stoppable)?;
         Some(&shown.entry)
+    }
+
+    pub(crate) fn has_work(&self) -> bool {
+        self.busy_with().is_some()
+            || self.queued().is_some()
+            || self
+                .live()
+                .is_some_and(|summary| summary.script.waiting > 0)
     }
 
     pub(crate) fn mid_run(&self) -> bool {
@@ -242,16 +279,12 @@ impl MemberStatus {
     }
 }
 
-pub(crate) fn status(presence: &Presence, done: bool) -> MemberStatus {
-    let status = match presence {
+pub(crate) fn status(presence: &Presence) -> MemberStatus {
+    match presence {
         Presence::Waiting(_) => MemberStatus::Starting,
         Presence::Unopened(_) => MemberStatus::Failed,
         Presence::Closed(_) => MemberStatus::NotOpen,
         Presence::Open(summary) => open_status(summary),
-    };
-    match status {
-        MemberStatus::Idle | MemberStatus::NotOpen if done => MemberStatus::Done,
-        status => status,
     }
 }
 
@@ -270,13 +303,8 @@ pub(crate) fn open_status(summary: &Summary) -> MemberStatus {
             Some(ScriptPhase::Asking | ScriptPhase::NeedsInput) => MemberStatus::NeedsYou,
             Some(ScriptPhase::Failed(_) | ScriptPhase::Killed(_)) => MemberStatus::Failed,
             Some(ScriptPhase::Queued | ScriptPhase::Held) => MemberStatus::Starting,
-            Some(
-                ScriptPhase::Loaded
-                | ScriptPhase::Finished
-                | ScriptPhase::Exited
-                | ScriptPhase::Stopped,
-            )
-            | None => MemberStatus::Idle,
+            Some(ScriptPhase::Finished | ScriptPhase::Exited) => MemberStatus::Done,
+            Some(ScriptPhase::Loaded | ScriptPhase::Stopped) | None => MemberStatus::Idle,
         },
     }
 }

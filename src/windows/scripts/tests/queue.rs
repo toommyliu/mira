@@ -3,7 +3,6 @@ use super::*;
 #[test]
 fn queue_selection_follows_the_entry_and_moves_to_its_neighbor_on_removal() {
     let waiting = |script: &str| QueuedJob {
-        frozen: false,
         id: QueuedJobId::next(),
         script: script.into(),
         values: Some(Values::new()),
@@ -230,7 +229,6 @@ fn skua_queue_history_keeps_captured_values_after_a_declaration_changes(
     let (page, cx) = cx.add_window_view(|_, _| QueuePage {
         scripts: scripts.clone(),
         entries: vec![QueuedJob {
-            frozen: false,
             id: QueuedJobId::next(),
             script: path.clone(),
             values: Some(serde_json::from_value(serde_json::json!({"Count":7})).unwrap()),
@@ -259,7 +257,6 @@ fn skua_queue_history_keeps_captured_values_after_a_declaration_changes(
         );
     });
     for state in [
-        QueueState::Waiting,
         QueueState::Underway(ScriptPhase::Running),
         QueueState::Ended {
             outcome: Outcome::Completed,
@@ -268,7 +265,6 @@ fn skua_queue_history_keeps_captured_values_after_a_declaration_changes(
     ] {
         page.update(cx, |page, cx| {
             page.entries[0].state = state;
-            page.entries[0].frozen = true;
             cx.notify();
         });
         cx.run_until_parked();

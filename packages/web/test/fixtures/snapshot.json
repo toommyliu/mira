@@ -1,5 +1,5 @@
 {
-  "api": 3,
+  "api": 4,
   "revision": 42,
   "tabs": [
     {
@@ -77,27 +77,45 @@
   ],
   "setups": [
     {
-      "id": 1,
+      "id": "00000000-0000-4000-8000-000000000001",
       "name": "Farm",
-      "script": "hunt.ts",
+      "script": "hunt.ts + 1 more",
       "members": 4,
       "running": 1,
       "waiting": 2,
-      "done": 1,
-      "revision": "abc-21"
+      "done": 1
     },
-    { "id": 2, "name": "Daily", "script": "daily.ts", "members": 1, "running": 0, "done": 1 },
-    { "id": 3, "name": "New", "script": "daily.ts", "members": 1, "running": 0, "done": 0 },
-    { "id": 4, "name": "Empty", "members": 1, "running": 0, "done": 0 },
     {
-      "id": 5,
+      "id": "00000000-0000-4000-8000-000000000002",
+      "name": "Daily",
+      "script": "daily.ts",
+      "members": 1,
+      "running": 0,
+      "done": 1
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000003",
+      "name": "New",
+      "script": "daily.ts",
+      "members": 1,
+      "running": 0,
+      "done": 0
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000004",
+      "name": "Empty",
+      "members": 1,
+      "running": 0,
+      "done": 0
+    },
+    {
+      "id": "00000000-0000-4000-8000-000000000005",
       "name": "Pending",
       "script": "boss.ts",
       "members": 1,
       "running": 0,
       "waiting": 1,
-      "done": 0,
-      "revision": "abc-22"
+      "done": 0
     }
   ]
 }

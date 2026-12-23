@@ -1,5 +1,5 @@
 #[cfg(test)]
-use crate::tabs::{registry::TabPlayer, setup::SetupCoordinator};
+use crate::tabs::registry::TabPlayer;
 use std::{
     collections::HashMap,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -77,9 +77,6 @@ pub(super) fn handle(request: Request, cx: &mut App) {
             {
                 cx.spawn(async move |cx| {
                     let _ = AccountsStore::sync(cx).await;
-                    if !cx.update(|cx| AccountsStore::read(cx).setup_ids_saved()) {
-                        let _ = AccountsStore::ensure_setup_ids(cx).await;
-                    }
                     cx.update(flush);
                     let _ = reply.send(());
                 })
@@ -178,7 +175,7 @@ fn flush(cx: &mut App) {
             .iter()
             .map(|tab| tab_row(&instance, tab, &projector.clock))
             .collect();
-        let setups = setups::rows(&snapshot.saved, &instance);
+        let setups = setups::rows(&snapshot.setups);
         let last = (rows, setups);
         if projector.last.as_ref() == Some(&last) {
             return;
@@ -431,12 +428,17 @@ mod tests {
 
     use super::*;
     use crate::{
-        accounts::setups::{Member, Setup, SetupId},
+        accounts::{
+            self, AccountId,
+            setups::{Setup, SetupId, Step},
+        },
+        fleet::view::{MemberView, SetupView},
         tabs::{
             jobs::ScriptStatus,
-            presence::{Character, Place, ScriptState},
-            queue::QueuedJobId,
-            requests::MemberProgress,
+            presence::{
+                self, Character, Place, Presence, ScriptState, Waits,
+                fixtures::{online, queued},
+            },
         },
     };
 
@@ -450,13 +452,13 @@ mod tests {
         });
         std::fs::write(
             folder.join("accounts.json"),
-            serde_json::to_vec(&json!({
-                "accounts": [{ "name": "Main", "username": "main", "password": "saved" }],
-                "setups": [{ "name": "Daily", "members": [{ "username": "main" }] }],
-            }))
-            .unwrap(),
+            json!({ "accounts": [{ "name": "Main", "username": "main", "password": "saved" }] })
+                .to_string(),
         )
         .unwrap();
+        let id = SetupId::numbered(1);
+        let daily = Setup::new("Daily".into(), vec![AccountId::of("main")], vec![]).with_id(id);
+        accounts::write_setups(&folder, vec![daily]);
         let (reply, mut replied) = oneshot::channel();
         let mut heard = |cx: &mut gpui::TestAppContext| {
             replied.try_recv().ok()?;
@@ -472,13 +474,10 @@ mod tests {
 
         assert_eq!(
             first,
-            Some(json!([{ "id": 1, "name": "Daily", "members": 1, "running": 0, "done": 0 }]))
+            Some(json!([{ "id": id, "name": "Daily", "members": 1, "running": 0, "done": 0 }]))
         );
-        let saved: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(folder.join("accounts.json")).unwrap()).unwrap();
-        assert_eq!(saved["setups"][0]["id"], 1);
 
-        cx.update(|cx| AccountsStore::rename_setup(SetupId::numbered(1), "Farm", cx))
+        cx.update(|cx| AccountsStore::rename_setup(id, "Farm", cx))
             .unwrap();
         cx.run_until_parked();
         cx.executor().advance_clock(FLUSH);
@@ -489,14 +488,8 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_dashboard_omits_setups_if_their_ids_cannot_be_saved(cx: &mut gpui::TestAppContext) {
-        let folder = crate::test_support::scratch("remote-unsaved-ids");
-        std::fs::write(
-            folder.join("accounts.json"),
-            r#"{"accounts":[],"setups":[{"name":"Daily","members":[]}]}"#,
-        )
-        .unwrap();
-        let blocked = crate::data_file::block_replacement(folder.join("accounts.json"));
+    fn a_dashboard_without_setups_leaves_them_out(cx: &mut gpui::TestAppContext) {
+        let folder = crate::test_support::scratch("remote-no-setups");
         cx.update(|cx| crate::remote::watch(&folder, cx));
         cx.run_until_parked();
         let snapshot = cx.read(crate::remote::published);
@@ -504,7 +497,6 @@ mod tests {
             serde_json::from_str(include_str!("../../packages/web/test/fixtures/empty.json"))
                 .unwrap();
         assert_eq!(snapshot, expected);
-        drop(blocked);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -686,78 +678,48 @@ mod tests {
             unix_ms: 1_700_000_000_000,
         };
         let tabs = dashboard_tabs(&clock);
-        let setup = |id, name: &str, script: Option<&str>, users: &[&str]| {
-            Setup::new(
-                SetupId::numbered(id),
-                name.into(),
-                script.map(Into::into),
-                users
-                    .iter()
-                    .map(|user| Member {
-                        username: (*user).into(),
-                        assignment: None,
-                    })
-                    .collect(),
-            )
+        let setup = |id, name: &str, scripts: &[&str], users: &[&str]| {
+            let members = users.iter().map(|user| AccountId::of(user)).collect();
+            Setup::new(name.into(), members, scripts.iter().map(Step::of).collect())
+                .with_id(SetupId::numbered(id))
         };
         let saved = [
             setup(
                 1,
                 "Farm",
-                Some("/s/hunt.ts"),
-                &["main", "alt", "third", "done"],
+                &["/s/hunt.ts", "/s/boss.ts"],
+                &["running", "queued", "opening", "done"],
             ),
-            setup(2, "Daily", Some("/s/daily.ts"), &["main"]),
-            setup(3, "New", Some("/s/daily.ts"), &["main"]),
-            setup(4, "Empty", None, &["main"]),
-            setup(5, "Pending", Some("/s/boss.ts"), &["alt"]),
+            setup(2, "Daily", &["/s/daily.ts"], &["done"]),
+            setup(3, "New", &["/s/daily.ts"], &["closed"]),
+            setup(4, "Empty", &[], &["closed"]),
+            setup(5, "Pending", &["/s/boss.ts"], &["opening"]),
         ];
-        let mut runs = SetupCoordinator::default();
-        let mut begin = |setup: &Setup, progress: &[MemberProgress]| {
-            let script = setup.script.as_deref().unwrap();
-            let (run, _) = runs.begin(setup.id(), script, true, clock.instant);
-            for (member, state) in setup.members.iter().zip(progress) {
-                run.fixture(member.id(), *state);
-            }
-            runs.latest_request_revision(setup.id()).unwrap()
-        };
-        let farm = begin(
-            &saved[0],
-            &[
-                MemberProgress::Running(QueuedJobId::next()),
-                MemberProgress::Waiting(QueuedJobId::next()),
-                MemberProgress::Held(QueuedJobId::next()),
-                MemberProgress::Finished(clock.instant),
-            ],
-        );
-        begin(&saved[1], &[MemberProgress::Finished(clock.instant)]);
-        let pending = begin(&saved[4], &[MemberProgress::Opening]);
-        let folder = crate::test_support::scratch("dashboard-snapshot");
-        let setups = cx.update(|cx| {
-            crate::remote::fake(&folder, &[], None, None, cx);
-            cx.global_mut::<RemoteService>().instance = "abc".into();
-            cx.set_global(runs);
-            setups::rows(
-                &saved
-                    .iter()
-                    .map(|setup| crate::fleet::view::SetupView::read(setup, &HashMap::new(), cx))
-                    .collect::<Vec<_>>(),
-                "abc",
-            )
-        });
-        std::fs::remove_dir_all(folder).unwrap();
-        let mut snapshot = serde_json::to_value(Body {
+        let accounts = [
+            ("running", online("/s/hunt.ts", ScriptPhase::Running)),
+            ("queued", online("/s/hunt.ts", ScriptPhase::Queued)),
+            (
+                "opening",
+                Presence::Waiting(Waits::to_open(queued("/s/hunt.ts"))),
+            ),
+            ("done", online("/s/hunt.ts", ScriptPhase::Finished)),
+            ("closed", Presence::Closed(None)),
+        ]
+        .into_iter()
+        .map(|(username, presence)| {
+            let status = presence::status(&presence);
+            (AccountId::of(username), MemberView { presence, status })
+        })
+        .collect();
+        let setups = cx
+            .update(|cx| setups::rows(&saved.map(|setup| SetupView::read(&setup, &accounts, cx))));
+        let snapshot = serde_json::to_value(Body {
             api: API,
             revision: 42,
             tabs: &tabs,
             setups: &setups,
         })
         .unwrap();
-        for (index, revision, fixed) in [(0, farm, "abc-21"), (4, pending, "abc-22")] {
-            let actual = &mut snapshot["setups"][index]["revision"];
-            assert_eq!(*actual, format!("abc-{revision}"));
-            *actual = json!(fixed);
-        }
         assert_eq!(snapshot, snapshot_fixture());
     }
 }

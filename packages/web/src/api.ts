@@ -58,20 +58,21 @@ export const Row = Schema.Struct({
 });
 export type Row = typeof Row.Type;
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export const Setup = Schema.Struct({
-  id: Schema.Int.check(Schema.isGreaterThan(0)).pipe(Schema.brand("SetupId")),
+  id: Schema.String.pipe(Schema.check(Schema.isPattern(UUID)), Schema.brand("SetupId")),
   name: Schema.String,
   script: Text,
   members: Schema.Int,
   running: Schema.Int,
   waiting: Schema.optionalKey(Schema.Int),
   done: Schema.Int,
-  revision: Schema.optionalKey(Schema.String.pipe(Schema.brand("SetupRevision"))),
 });
 export type Setup = typeof Setup.Type;
 
 export const Snapshot = Schema.Struct({
-  api: Schema.Literal(3),
+  api: Schema.Literal(4),
   revision: Schema.Int,
   tabs: Schema.Array(Row),
   setups: Schema.optionalKey(Schema.Array(Setup)),
@@ -117,9 +118,16 @@ const decodePaired = Schema.decodeUnknownExit(Paired);
 const decodeCatalog = Schema.decodeUnknownExit(Catalog);
 const decodeProblem = Schema.decodeUnknownExit(Problem);
 const SetupProblem = Schema.Union([
-  Schema.Struct({ error: Schema.Literal("conflicts"), names: Schema.Array(Schema.String) }),
   Schema.Struct({
-    error: Schema.Union([ScriptProblem, Schema.Literals(["players", "window", "accounts"])]),
+    error: Schema.Literal("conflicts"),
+    names: Schema.Array(Schema.String),
+    confirm: Schema.NonEmptyString,
+  }),
+  Schema.Struct({
+    error: Schema.Union([
+      ScriptProblem,
+      Schema.Literals(["members", "players", "window", "accounts"]),
+    ]),
   }),
 ]);
 const decodeSetupProblem = Schema.decodeUnknownExit(SetupProblem);
@@ -227,16 +235,15 @@ export async function scripts(token: string): Promise<Listed> {
     : { kind: "failed" };
 }
 
-export type StartMode = "continue" | "fresh";
-
 export type SetupOrder =
-  | { action: "start"; mode: StartMode; conflicts?: "replace" | "skip" }
-  | { action: "stop"; revision: NonNullable<Setup["revision"]> };
+  | { action: "start"; conflicts?: "enqueue" | "skip" }
+  | { action: "start"; conflicts: "replace"; confirm: string }
+  | { action: "stop" };
 
 export type SetupSent =
-  | { kind: "sent" | "signedOut" | "gone" | "stale" | "failed" }
+  | { kind: "sent" | "signedOut" | "gone" | "failed" }
   | { kind: Exclude<(typeof SetupProblem.Type)["error"], "conflicts"> }
-  | { kind: "conflicts"; names: readonly string[] };
+  | { kind: "conflicts"; names: readonly string[]; confirm: string };
 
 export async function setupCommand(
   token: string,
@@ -256,8 +263,6 @@ export async function setupCommand(
       return { kind: "signedOut" };
     case 404:
       return { kind: "gone" };
-    case 412:
-      return { kind: "stale" };
     case 409:
     case 422:
     case 500: {
@@ -265,7 +270,7 @@ export async function setupCommand(
       if (problem._tag === "Failure") return { kind: "failed" };
       const value = problem.value;
       return value.error === "conflicts"
-        ? { kind: "conflicts", names: value.names }
+        ? { kind: "conflicts", names: value.names, confirm: value.confirm }
         : { kind: value.error };
     }
     default:

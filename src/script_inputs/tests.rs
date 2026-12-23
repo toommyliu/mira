@@ -192,7 +192,7 @@ fn a_retargeted_link_loads_and_edits_only_its_new_target(cx: &mut gpui::TestAppC
         symlink(&b, &link).unwrap();
         assert!(for_launch(&link, cx).unwrap().presets.is_empty());
         save(&link, values(json!({"count": 2})), cx);
-        assert_eq!(cached_inputs(&link, cx).unwrap().current["count"], 2);
+        assert_eq!(for_launch(&link, cx).unwrap().current["count"], 2);
     });
     cx.run_until_parked();
     let reopened = open(&legacy);

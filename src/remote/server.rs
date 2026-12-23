@@ -512,18 +512,27 @@ async fn command(
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum ConflictChoice {
+    Replace,
+    Enqueue,
+    Skip,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
 struct SetupOrder {
     id: SetupId,
     name: String,
-    mode: Option<setups::Mode>,
-    conflicts: Option<setups::Conflicts>,
-    revision: Option<String>,
+    conflicts: Option<ConflictChoice>,
+    confirm: Option<String>,
 }
 
 #[derive(Serialize)]
 struct Conflicting<'a> {
     error: &'static str,
     names: &'a [String],
+    confirm: &'a str,
 }
 
 async fn setup(
@@ -541,9 +550,20 @@ async fn setup(
         Ok(wanted) => wanted,
         Err(refused) => return status(refused),
     };
-    let order = match (start, wanted.mode, wanted.conflicts, wanted.revision) {
-        (true, Some(mode), conflicts, None) => setups::Order::Start { mode, conflicts },
-        (false, None, None, Some(revision)) => setups::Order::Stop { revision },
+    let order = match (start, wanted.conflicts, wanted.confirm) {
+        (true, None, None) => setups::Order::Start { conflicts: None },
+        (true, Some(ConflictChoice::Enqueue), None) => setups::Order::Start {
+            conflicts: Some(setups::Conflicts::Enqueue),
+        },
+        (true, Some(ConflictChoice::Skip), None) => setups::Order::Start {
+            conflicts: Some(setups::Conflicts::Skip),
+        },
+        (true, Some(ConflictChoice::Replace), Some(confirm)) if !confirm.is_empty() => {
+            setups::Order::Start {
+                conflicts: Some(setups::Conflicts::Replace(confirm)),
+            }
+        }
+        (false, None, None) => setups::Order::Stop,
         _ => return status(StatusCode::BAD_REQUEST),
     };
     let command = setups::Command {
@@ -557,14 +577,15 @@ async fn setup(
         Some(Ok(())) => status(StatusCode::ACCEPTED),
         Some(Err(setups::Refusal::Revoked)) => status(StatusCode::UNAUTHORIZED),
         Some(Err(setups::Refusal::Gone)) => status(StatusCode::NOT_FOUND),
-        Some(Err(setups::Refusal::Stale)) => status(StatusCode::PRECONDITION_FAILED),
         Some(Err(setups::Refusal::NoScript)) => problem(StatusCode::CONFLICT, "script"),
+        Some(Err(setups::Refusal::NoMembers)) => problem(StatusCode::CONFLICT, "members"),
         Some(Err(setups::Refusal::PlayersFailed)) => problem(StatusCode::CONFLICT, "players"),
-        Some(Err(setups::Refusal::Conflicts(names))) => json(
+        Some(Err(setups::Refusal::Conflicts { names, confirm })) => json(
             StatusCode::CONFLICT,
             &Conflicting {
                 error: "conflicts",
                 names: &names,
+                confirm: &confirm,
             },
             accepted,
         ),

@@ -253,10 +253,7 @@ function Dashboard(props: { session: Session; onSignedOut: (token: string) => vo
                       Setups
                     </h2>
                     <ul class="setup-list">
-                      <For
-                        each={current().setups ?? []}
-                        keyed={(setup: Setup) => `${setup.id}:${setup.name}`}
-                      >
+                      <For each={current().setups ?? []} keyed={(setup: Setup) => setup.id}>
                         {(setup) => (
                           <li class="setup">
                             <span class="tab-title">{setup().name}</span>

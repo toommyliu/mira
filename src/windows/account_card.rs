@@ -148,8 +148,8 @@ impl Card {
     }
 }
 
-pub(super) fn card(account: &Account, presence: &Presence, done: bool, now: Instant) -> Card {
-    let status = status(presence, done);
+pub(super) fn card(account: &Account, presence: &Presence, now: Instant) -> Card {
+    let status = status(presence);
     let saved = CardLine::new(account.server.clone().unwrap_or_default(), Mood::Quiet);
     let closed = |state: &str, job: CardJob, action: Option<CardAction>| Card {
         status,
@@ -446,11 +446,7 @@ pub(super) fn glance(summary: &Summary, now: Instant) -> Glance {
     let online = summary.login == Login::Online;
     let script = summary.script.shown.as_ref().filter(|_| online);
     let phase = script.map(|script| &script.phase);
-    let finished = matches!(phase, Some(ScriptPhase::Finished | ScriptPhase::Exited));
-    let status = match open_status(summary) {
-        MemberStatus::Idle if finished => MemberStatus::Done,
-        status => status,
-    };
+    let status = open_status(summary);
     let server = summary
         .place
         .as_ref()
@@ -586,7 +582,7 @@ pub(super) mod tests {
                     can_run: false,
                     ..(*summary.script).clone()
                 });
-                let card = card(&account, &Presence::Open(summary), false, now);
+                let card = card(&account, &Presence::Open(summary), now);
                 let allowed = [
                     asks.then_some(CardAction::Show),
                     can_stop.then_some(CardAction::Stop),
@@ -630,7 +626,7 @@ pub(super) mod tests {
                 phase,
                 ScriptPhase::Finished | ScriptPhase::Exited | ScriptPhase::Stopped
             );
-            let actions = card(&account, &online("/s/daily.ts", phase.clone()), false, now).actions;
+            let actions = card(&account, &online("/s/daily.ts", phase.clone()), now).actions;
             assert_eq!(actions.contains(&CardAction::Restart), failed, "{phase:?}");
             if ended {
                 assert_eq!(actions, [CardAction::Show], "{phase:?}");
@@ -650,7 +646,7 @@ pub(super) mod tests {
         let actions = |login: Login, phase: Option<ScriptPhase>| {
             let script = phase.map(|phase| ScriptState::test("/s/daily.ts", phase, None));
             let presence = Presence::Open(Summary::test(login, script));
-            card(&account, &presence, false, now).actions
+            card(&account, &presence, now).actions
         };
         assert_eq!(actions(Login::Online, None), [CardAction::Show]);
         assert_eq!(
@@ -705,7 +701,7 @@ pub(super) mod tests {
                         can_retry: flags & 4 != 0,
                         ..(*summary.script).clone()
                     });
-                    let card = card(&account, &Presence::Open(summary), false, now);
+                    let card = card(&account, &Presence::Open(summary), now);
                     let named = card.held.is_some();
                     assert_eq!(named, phase == ScriptPhase::Held, "{login:?} {phase:?}");
                     let stop = (named && can_stop).then_some(CardAction::Stop);
@@ -758,29 +754,14 @@ pub(super) mod tests {
                 MemberStatus::NeedsYou,
             ),
             (online("/s/a.ts", failed), MemberStatus::Failed),
-            (online("/s/a.ts", ScriptPhase::Finished), MemberStatus::Idle),
+            (online("/s/a.ts", ScriptPhase::Finished), MemberStatus::Done),
+            (online("/s/a.ts", ScriptPhase::Exited), MemberStatus::Done),
+            (online("/s/a.ts", ScriptPhase::Loaded), MemberStatus::Idle),
             (online("/s/a.ts", ScriptPhase::Stopped), MemberStatus::Idle),
         ];
         for (presence, expected) in cases {
-            assert_eq!(status(&presence, false), expected, "{presence:?}");
+            assert_eq!(status(&presence), expected, "{presence:?}");
         }
-    }
-
-    #[test]
-    fn done_only_replaces_a_quiet_status() {
-        assert_eq!(status(&Presence::Closed(None), true), MemberStatus::Done);
-        assert_eq!(
-            status(&online("/s/a.ts", ScriptPhase::Finished), true),
-            MemberStatus::Done
-        );
-        assert_eq!(
-            status(&online("/s/a.ts", ScriptPhase::Running), true),
-            MemberStatus::Running
-        );
-        assert_eq!(
-            status(&signing_in(Login::Disconnected), true),
-            MemberStatus::NeedsYou
-        );
     }
 
     #[test]
@@ -797,7 +778,7 @@ pub(super) mod tests {
             ScriptPhase::Finished,
             Some(now - Duration::from_secs(20 * 60)),
         )));
-        let job = |presence: &Presence| match card(&account, presence, false, now).job {
+        let job = |presence: &Presence| match card(&account, presence, now).job {
             CardJob::Line(line) => (
                 line.text.to_string(),
                 line.time.map(|time| time.to_string()),
@@ -805,26 +786,26 @@ pub(super) mod tests {
             CardJob::Loading(_) => (String::new(), None),
         };
         assert_eq!(job(&ended).0, "daily.ts finished 20m ago");
-        let queued = Presence::Waiting(Waits::ToOpen(Some(queued("/s/daily.ts"))));
+        let queued = Presence::Waiting(Waits::to_open(queued("/s/daily.ts")));
         assert_eq!(job(&queued), ("daily.ts".to_owned(), None));
         let held = online("/s/daily.ts", ScriptPhase::Held);
         assert_eq!(job(&held).0, "Waiting to restart daily.ts");
         let idle = signing_in(Login::Online);
-        assert_eq!(card(&account, &idle, true, now).status, MemberStatus::Done);
-        assert_eq!(card(&account, &idle, true, now).about(), About::Script);
+        assert_eq!(card(&account, &idle, now).status, MemberStatus::Idle);
+        assert_eq!(card(&account, &idle, now).about(), About::Script);
+        let finished = online("/s/daily.ts", ScriptPhase::Finished);
+        assert_eq!(card(&account, &finished, now).status, MemberStatus::Done);
         let loading = signing_in(Login::Loading(None));
-        assert_eq!(card(&account, &loading, false, now).about(), About::Login);
+        assert_eq!(card(&account, &loading, now).about(), About::Login);
         assert_eq!(
-            card(&account, &Presence::Closed(None), false, now)
-                .place
-                .text,
+            card(&account, &Presence::Closed(None), now).place.text,
             "Twig"
         );
         let failed = online(
             "/s/daily.ts",
             ScriptPhase::Failed("couldn't join house-12345678, the room is full".into()),
         );
-        let CardJob::Line(line) = card(&account, &failed, false, now).job else {
+        let CardJob::Line(line) = card(&account, &failed, now).job else {
             panic!("a failed script names its error");
         };
         assert_eq!(line.text, "Couldn't join house-12345678, the room is full");
@@ -865,7 +846,7 @@ pub(super) mod tests {
             );
             assert_eq!(glance.script.as_deref(), Some("/s/daily.ts"), "{login:?}");
 
-            let card = card(&account, &Presence::Open(held(login.clone())), false, now);
+            let card = card(&account, &Presence::Open(held(login.clone())), now);
             assert_eq!(card.state, state, "{login:?}");
             assert_eq!(card.about(), About::Login, "{login:?}");
             let script = card.held.as_ref().expect("the card names the script");
@@ -873,10 +854,10 @@ pub(super) mod tests {
             assert_eq!(script.path.as_deref(), Some("/s/daily.ts"), "{login:?}");
             assert!(card.matches(&account, "restart daily"), "{login:?}");
         }
-        let online = card(&account, &Presence::Open(held(Login::Online)), false, now);
+        let online = card(&account, &Presence::Open(held(Login::Online)), now);
         assert!(online.held.is_none(), "an online card says it once");
         let signed_out = Presence::Open(held(Login::Disconnected));
-        let actions = card(&account, &signed_out, false, now).actions;
+        let actions = card(&account, &signed_out, now).actions;
         assert_eq!(actions, [CardAction::LogIn, CardAction::Stop]);
         let away = glance(&held(Login::Disconnected), now);
         assert_eq!(away.status, MemberStatus::NeedsYou);

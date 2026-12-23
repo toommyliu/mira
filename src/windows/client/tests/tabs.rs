@@ -125,7 +125,6 @@ async fn cmd_shift_t_skips_an_account_launching_in_another_window(cx: &mut gpui:
         bind_keys(cx);
         init(
             folder.clone(),
-            folder.join("accounts.json"),
             reqwest::header::HeaderValue::from_static("test"),
             Armies::new(folder.join("armies")),
             cx,
@@ -177,7 +176,6 @@ async fn tab_layout_changes_refresh_client_windows_without_notifying_observers_o
         );
         init(
             folder.clone(),
-            folder.join("accounts.json"),
             reqwest::header::HeaderValue::from_static("test"),
             Armies::new(folder.join("armies")),
             cx,
@@ -247,7 +245,6 @@ async fn a_setup_renamed_while_its_window_opens_names_that_window(cx: &mut gpui:
         crate::settings::init(folder.join("settings.json"), cx);
         init(
             folder.clone(),
-            folder.join("accounts.json"),
             reqwest::header::HeaderValue::from_static("test"),
             Armies::new(folder.join("armies")),
             cx,
@@ -282,7 +279,6 @@ async fn the_sidebar_shortcut_works_after_it_hides_the_open_tab_menu(
         crate::settings::set_sidebar(false, cx);
         init(
             folder.clone(),
-            folder.join("accounts.json"),
             reqwest::header::HeaderValue::from_static("test"),
             Armies::new(folder.join("armies")),
             cx,
@@ -324,7 +320,6 @@ async fn tools_open_for_an_open_client_and_never_open_one(cx: &mut gpui::TestApp
         crate::settings::init(folder.join("settings.json"), cx);
         init(
             folder.clone(),
-            folder.join("accounts.json"),
             reqwest::header::HeaderValue::from_static("test"),
             Armies::new(folder.join("armies")),
             cx,
@@ -376,7 +371,6 @@ fn init_tool_windows(cx: &mut gpui::TestAppContext) -> PathBuf {
         crate::script_inputs::init(folder.join("inputs.json"), cx);
         init(
             folder.clone(),
-            folder.join("accounts.json"),
             reqwest::header::HeaderValue::from_static("test"),
             Armies::new(folder.join("armies")),
             cx,

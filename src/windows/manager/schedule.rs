@@ -11,14 +11,11 @@ use mira_ui::{
 
 use super::{Manager, Topic, commands, input};
 use crate::{
-    accounts::{
-        AccountsStore,
-        setups::{Setup, SetupId},
-    },
-    schedules::{self, Days, NextRun, Planned, RunResult, ScheduleTrigger},
+    accounts::{AccountsStore, setups::SetupId},
+    schedules::{self, Days, NextRun, Planned, RunResult, ScheduleError, ScheduleTrigger},
     tabs::{
         inspector,
-        setup::{Check, Definitions, Unstarted},
+        setup::{Check, Definitions, Unstarted, at_step},
     },
     windows::clock::Hours,
 };
@@ -26,9 +23,6 @@ use crate::{
 const TIME: &str = "Enter a time like 18:30 or 6:30 PM.";
 const DAYS: &str = "Choose at least one day.";
 const NO_SCRIPT: &str = "Choose a script for this setup before scheduling it.";
-const SCRIPT_BROKEN: &str = "This setup's script has an error, so a scheduled run couldn't start. Open it in Scripts to see it.";
-const INPUTS_UNREADY: &str = "This setup's script inputs aren't ready, so a scheduled run couldn't start. Set them in Scripts first.";
-const INPUTS_UNREADABLE: &str = "Saved script inputs can't be read, so a scheduled run couldn't start. Open Scripts to recover them.";
 const WEEK: [Weekday; 7] = [
     Weekday::Mon,
     Weekday::Tue,
@@ -173,8 +167,9 @@ fn result_word(result: RunResult) -> &'static str {
     match result {
         RunResult::Started => "Started",
         RunResult::NoSetup => "Setup not found",
-        RunResult::AccountsUnreadable => "Accounts unreadable",
+        RunResult::AccountsUnreadable => "Accounts or setups unreadable",
         RunResult::NoScript => "No script",
+        RunResult::NoMembers => "No accounts",
         RunResult::DotnetUnavailable => ".NET unavailable",
         RunResult::ScriptBroken => "Script broken",
         RunResult::NeedsInputs => "Needs inputs",
@@ -282,88 +277,64 @@ impl Manager {
             return self.close_schedule(cx);
         };
         let checked = form.trigger(cx).and_then(|trigger| {
-            setup.script.as_ref().ok_or((Part::Setup, NO_SCRIPT))?;
+            if setup.queue.is_empty() {
+                return Err((Part::Setup, NO_SCRIPT));
+            }
             Ok(trigger)
         });
         let trigger = match checked {
             Ok(checked) => checked,
             Err((part, message)) => return self.refuse_schedule(part, message.into(), cx),
         };
-        if let Some(shared) = self.sharing_a_start(setup, trigger, cx) {
-            return self.refuse_schedule(Part::When, shared, cx);
+        if let Some(overlap) = commands::schedule_overlap(setup, trigger, cx) {
+            return self.refuse_schedule(Part::When, overlap.into(), cx);
         }
         let setup = setup.clone();
         let checking = cx.spawn(async move |this, cx| {
             let mut definitions = Definitions::default();
-            while let Some(script) = definitions.next(&setup) {
-                let read = cx
-                    .update(|cx| inspector::read_static(script.clone(), cx))
-                    .await;
-                definitions.insert(script, read);
-            }
-            let saved = AccountsStore::ensure_setup_ids(cx).await;
-            this.update(cx, |this, cx| {
-                if let Err(error) = saved {
-                    this.close_schedule(cx);
-                    this.report_schedule_change(Err(schedules::ScheduleError::Ids(
-                        error.to_string(),
-                    )));
+            let scripts = definitions.unread(&setup);
+            definitions.read(scripts, inspector::read_static, cx).await;
+            let resolved = cx.update(|cx| {
+                let message = match definitions.resolve(&setup, Check::Schedule, cx) {
+                    Err(
+                        Unstarted::ScriptBroken(message)
+                        | Unstarted::InputsUnreadable(message)
+                        | Unstarted::NeedsInputs(message),
+                    ) => message,
+                    Err(Unstarted::DotnetUnavailable { failure, step }) => {
+                        at_step(step, &failure.into_message())
+                    }
+                    Err(_) => NO_SCRIPT.into(),
+                    Ok(_) => return Ok(()),
+                };
+                Err(SharedString::from(message))
+            });
+            let saved = match resolved {
+                Ok(()) => commands::set_schedule(&setup, trigger, cx).await,
+                Err(message) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.refuse_schedule(Part::Setup, message, cx)
+                    });
                     return;
                 }
-                if AccountsStore::read(cx).setup(setup.id()) != Some(&setup) {
-                    return this.refuse_schedule(
-                        Part::Setup,
-                        "The setup changed. Save the schedule again.".into(),
-                        cx,
-                    );
+            };
+            let _ = this.update(cx, |this, cx| match saved {
+                Err(error) if !error.retries() => {
+                    let part = match error {
+                        ScheduleError::Overlap(_) => Part::When,
+                        _ => Part::Setup,
+                    };
+                    this.refuse_schedule(part, error.to_string().into(), cx)
                 }
-                let message = match definitions.resolve(&setup, Check::Schedule, cx) {
-                    Err(Unstarted::ScriptBroken(detail)) => {
-                        detail.map_or_else(|| SCRIPT_BROKEN.into(), Into::into)
-                    }
-                    Err(Unstarted::InputsUnreadable(detail)) => {
-                        detail.map_or_else(|| INPUTS_UNREADABLE.into(), Into::into)
-                    }
-                    Err(Unstarted::DotnetUnavailable(error)) => error.into_message().into(),
-                    Err(Unstarted::NeedsInputs(Some(message))) => message.into(),
-                    Err(_) => INPUTS_UNREADY.into(),
-                    Ok(_) => return this.store_schedule(trigger, cx),
-                };
-                this.refuse_schedule(Part::Setup, message, cx)
-            })
-            .ok();
+                saved => {
+                    this.close_schedule(cx);
+                    this.report_schedule_change(saved);
+                }
+            });
         });
         if let Some(form) = &mut self.schedule {
             form.checking = Some(checking);
         }
-    }
-
-    fn sharing_a_start(
-        &self,
-        setup: &Setup,
-        trigger: ScheduleTrigger,
-        cx: &App,
-    ) -> Option<SharedString> {
-        let library = AccountsStore::read(cx);
-        schedules::sharing_a_start(setup.id(), trigger, cx)
-            .into_iter()
-            .filter_map(|other| library.setup(other))
-            .find_map(|other| {
-                let shared = setup.members.iter().find(|member| {
-                    other
-                        .members
-                        .iter()
-                        .any(|theirs| theirs.id() == member.id())
-                })?;
-                let account = library.account(&shared.id())?;
-                Some(
-                    format!(
-                        "{} is also in {}, which is scheduled to start at the same time.",
-                        account.name, other.name
-                    )
-                    .into(),
-                )
-            })
     }
 
     fn refuse_schedule(&mut self, part: Part, message: SharedString, cx: &mut Context<Self>) {
@@ -372,14 +343,6 @@ impl Manager {
             form.error = Some((part, message));
             cx.notify();
         }
-    }
-
-    fn store_schedule(&mut self, trigger: ScheduleTrigger, cx: &mut Context<Self>) {
-        let Some(setup) = self.schedule.as_ref().map(|form| form.setup) else {
-            return;
-        };
-        self.close_schedule(cx);
-        self.report_schedule_change(commands::set_schedule(setup, trigger, cx));
     }
 
     pub(super) fn remove_schedule(&mut self, cx: &mut Context<Self>) {
@@ -395,9 +358,9 @@ impl Manager {
         self.report_schedule_change(commands::clear_schedule(setup, cx));
     }
 
-    pub(super) fn report_schedule_change(&mut self, result: Result<(), schedules::ScheduleError>) {
+    pub(super) fn report_schedule_change(&mut self, result: Result<(), ScheduleError>) {
         match result {
-            Err(error @ (schedules::ScheduleError::Ids(_) | schedules::ScheduleError::Unsaved)) => {
+            Err(error) if !error.retries() => {
                 self.warn(Topic::Edits, format!("couldn't save the schedule: {error}"))
             }
             _ => self.settle(Topic::Edits),

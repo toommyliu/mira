@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use super::*;
 use crate::remote::{setups, tabs::exhaustive_cases};
 
-const SNAPSHOT: &str = r#"{"api":3,"revision":1,"tabs":[]}"#;
+const SNAPSHOT: &str = r#"{"api":4,"revision":1,"tabs":[]}"#;
 
 struct Harness {
     port: u16,
@@ -367,7 +367,7 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
     assert_eq!(tabs.body, SNAPSHOT.as_bytes());
 
     let large = format!(
-        r#"{{"api":3,"revision":2,"tabs":[{}]}}"#,
+        r#"{{"api":4,"revision":2,"tabs":[{}]}}"#,
         vec![r#"{"id":"abc-1","title":"Artix","login":"online"}"#; 40].join(",")
     );
     harness
@@ -439,7 +439,7 @@ fn command_replies<R>(
 
 #[test]
 fn dashboard_commands_and_refusals_match_the_web_contract() {
-    use setups::{Conflicts, Mode, Order as SetupOrder, Refusal as SetupRefusal};
+    use setups::{Conflicts, Order as SetupOrder, Refusal as SetupRefusal};
 
     let (tabs, tab_results) = std::sync::mpsc::channel();
     let (setups, setup_results) = std::sync::mpsc::channel();
@@ -460,16 +460,16 @@ fn dashboard_commands_and_refusals_match_the_web_contract() {
         }
         Request::Setup { command, reply } => {
             let (id, name, action) = match command.order {
-                SetupOrder::Start { mode, conflicts } => match (mode, conflicts) {
-                    (Mode::Continue, None) => (1, "Farm", "start"),
-                    (Mode::Continue, Some(Conflicts::Replace)) => (1, "Farm", "replace"),
-                    (Mode::Fresh, Some(Conflicts::Skip)) => (2, "Daily", "skip"),
-                    _ => panic!("unexpected setup start"),
+                SetupOrder::Start { conflicts } => match conflicts {
+                    None => (1, "Farm", "start"),
+                    Some(Conflicts::Replace(confirm)) => {
+                        assert_eq!(confirm, "example-confirm");
+                        (1, "Farm", "replace")
+                    }
+                    Some(Conflicts::Enqueue) => (1, "Farm", "enqueue"),
+                    Some(Conflicts::Skip) => (2, "Daily", "skip"),
                 },
-                SetupOrder::Stop { revision } => {
-                    assert_eq!(revision, "abc-21");
-                    (1, "Farm", "stop")
-                }
+                SetupOrder::Stop => (1, "Farm", "stop"),
             };
             assert_eq!(command.id, SetupId::numbered(id));
             assert_eq!(command.name, name);
@@ -524,16 +524,19 @@ fn dashboard_commands_and_refusals_match_the_web_contract() {
         fixture["tabReplies"]
     );
 
-    for action in ["replace", "skip", "stop"] {
+    for action in ["replace", "enqueue", "skip", "stop"] {
         assert_eq!(setup(action, Some(Ok(()))), fixture["setupReplies"]["sent"]);
     }
     let setup_refusals = exhaustive_cases!(SetupRefusal;
         "signedOut" => Revoked,
         "gone" => Gone,
-        "stale" => Stale,
         "script" => NoScript,
+        "members" => NoMembers,
         "players" => PlayersFailed,
-        "conflicts" => Conflicts(vec!["Main".into(), "Alt".into()]),
+        "conflicts" => Conflicts {
+            names: vec!["Main".into(), "Alt".into()],
+            confirm: "example-confirm".into(),
+        },
         "broken" => Broken,
         "inputs" => Inputs,
         "inputs" => InputsUnreadable,
@@ -730,16 +733,13 @@ fn a_device_on_its_own_origin_starts_or_stops_a_setup_and_hears_why_one_did_not_
     let harness = harness_with(|request, _| match request {
         Request::Setup { command, reply } => {
             let _ = reply.send(match (command.name.as_str(), command.order) {
-                ("Daily", setups::Order::Stop { revision }) if revision != "current" => {
-                    Err(setups::Refusal::Stale)
-                }
                 ("Daily", _) if command.id == SetupId::numbered(7) => Ok(()),
-                (
-                    "Farm",
-                    setups::Order::Start {
-                        conflicts: None, ..
-                    },
-                ) => Err(setups::Refusal::Conflicts(vec!["Main".into()])),
+                ("Farm", setups::Order::Start { conflicts: None }) => {
+                    Err(setups::Refusal::Conflicts {
+                        names: vec!["Main".into()],
+                        confirm: "seen".into(),
+                    })
+                }
                 ("Farm", _) => Ok(()),
                 ("Empty", _) => Err(setups::Refusal::NoScript),
                 ("Locked", _) => Err(setups::Refusal::Inputs),
@@ -767,7 +767,8 @@ fn a_device_on_its_own_origin_starts_or_stops_a_setup_and_hears_why_one_did_not_
     };
     let start = |body: &str| send_as("/api/v1/setups/start", &controller, LOOPBACK, body);
     let stop = |body: &str| send_as("/api/v1/setups/stop", &controller, LOOPBACK, body);
-    let daily = r#"{"id":7,"name":"Daily","mode":"continue"}"#;
+    let named = |id: u128, name: &str| json!({ "id": SetupId::numbered(id), "name": name });
+    let daily = &named(7, "Daily").to_string();
 
     assert_eq!(
         send_as(
@@ -783,60 +784,75 @@ fn a_device_on_its_own_origin_starts_or_stops_a_setup_and_hears_why_one_did_not_
         send_as("/api/v1/setups/start", "Bearer forged", LOOPBACK, daily).status,
         401
     );
-    assert_eq!(start(r#"{"id":7,"name":"Daily"}"#).status, 400);
-    assert_eq!(stop(daily).status, 400);
-    assert_eq!(start(r#"{"setup":"Daily","mode":"continue"}"#).status, 400);
-    assert_eq!(stop(r#"{"name":"Daily"}"#).status, 400);
-    assert_eq!(stop(r#"{"id":7}"#).status, 400);
-    assert_eq!(stop(r#"{"id":7,"name":"Daily"}"#).status, 400);
-    assert_eq!(
-        stop(r#"{"id":8,"name":"Daily","revision":"current"}"#).status,
-        404
-    );
+    let with = |field: &str, value: &str| {
+        let mut body = named(7, "Daily");
+        body[field] = value.into();
+        body.to_string()
+    };
+    let confirmed = |conflicts: &str, confirm: &str| {
+        let mut body = named(7, "Daily");
+        body["conflicts"] = conflicts.into();
+        body["confirm"] = confirm.into();
+        body.to_string()
+    };
+    for malformed in [
+        r#"{"name":"Daily"}"#.to_owned(),
+        json!({ "id": SetupId::numbered(7) }).to_string(),
+        r#"{"id":7,"name":"Daily"}"#.to_owned(),
+        with("mode", "continue"),
+        with("revision", "current"),
+        with("conflicts", "ask"),
+        with("conflicts", "replace"),
+        with("confirm", "seen"),
+        confirmed("replace", ""),
+        confirmed("enqueue", "seen"),
+        confirmed("skip", "seen"),
+    ] {
+        assert_eq!(start(&malformed).status, 400, "{malformed}");
+        assert_eq!(stop(&malformed).status, 400, "{malformed}");
+    }
+    assert_eq!(stop(&with("conflicts", "skip")).status, 400);
+    assert_eq!(stop(&confirmed("replace", "seen")).status, 400);
+    assert_eq!(start(&confirmed("replace", "seen")).status, 202);
+    assert_eq!(stop(&named(8, "Daily").to_string()).status, 404);
 
     assert_eq!(start(daily).status, 202);
-    let farm = start(r#"{"id":8,"name":"Farm","mode":"fresh"}"#);
+    let farm = start(&named(8, "Farm").to_string());
     assert_eq!(farm.status, 409);
-    assert_eq!(farm.body, br#"{"error":"conflicts","names":["Main"]}"#);
     assert_eq!(
-        start(r#"{"id":8,"name":"Farm","mode":"fresh","conflicts":"skip"}"#).status,
-        202
+        farm.body,
+        br#"{"error":"conflicts","names":["Main"],"confirm":"seen"}"#
     );
-    let empty = start(r#"{"id":9,"name":"Empty","mode":"fresh"}"#);
+    for conflicts in ["enqueue", "skip"] {
+        let mut farm = named(8, "Farm");
+        farm["conflicts"] = conflicts.into();
+        assert_eq!(start(&farm.to_string()).status, 202);
+    }
+    let empty = start(&named(9, "Empty").to_string());
     assert_eq!(
         (empty.status, empty.body),
         (409, br#"{"error":"script"}"#.to_vec())
     );
-    let locked = start(r#"{"id":10,"name":"Locked","mode":"fresh"}"#);
+    let locked = start(&named(10, "Locked").to_string());
     assert_eq!(
         (locked.status, locked.body),
         (422, br#"{"error":"inputs"}"#.to_vec())
     );
-    let broken = start(r#"{"id":11,"name":"Broken","mode":"fresh"}"#);
+    let broken = start(&named(11, "Broken").to_string());
     assert_eq!(
         (broken.status, broken.body),
         (422, br#"{"error":"broken"}"#.to_vec())
     );
-    let skua = start(r#"{"id":14,"name":"Skua","mode":"fresh"}"#);
+    let skua = start(&named(14, "Skua").to_string());
     assert_eq!(skua.status, 422);
     assert_eq!(skua.body, br#"{"error":"dotnet"}"#);
-    let offline = start(r#"{"id":13,"name":"Offline","mode":"fresh"}"#);
+    let offline = start(&named(13, "Offline").to_string());
     assert_eq!(
         (offline.status, offline.body),
         (409, br#"{"error":"players"}"#.to_vec())
     );
-    assert_eq!(
-        start(r#"{"id":12,"name":"Renamed","mode":"fresh"}"#).status,
-        404
-    );
-    assert_eq!(
-        stop(r#"{"id":7,"name":"Daily","revision":"old"}"#).status,
-        412
-    );
-    assert_eq!(
-        stop(r#"{"id":7,"name":"Daily","revision":"current"}"#).status,
-        202
-    );
+    assert_eq!(start(&named(12, "Renamed").to_string()).status, 404);
+    assert_eq!(stop(daily).status, 202);
 }
 
 #[test]
@@ -848,7 +864,7 @@ fn an_event_stream_sends_each_snapshot_small_and_ends_when_its_device_is_revoked
     stream.until(&format!("event: tabs\ndata: {SNAPSHOT}\n\n"));
 
     let rows = [r#"{"id":"abc-1","title":"Artix","login":"online","area":"battleon"}"#; 10];
-    let first = format!(r#"{{"api":3,"revision":2,"tabs":[{}]}}"#, rows.join(","));
+    let first = format!(r#"{{"api":4,"revision":2,"tabs":[{}]}}"#, rows.join(","));
     harness
         .snapshots
         .send_replace(Bytes::from(first.clone().into_bytes()));
