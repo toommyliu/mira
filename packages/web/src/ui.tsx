@@ -28,6 +28,7 @@ import {
 } from "./api.ts";
 import type { Captured, Order, Sent } from "./commands.ts";
 import { type Tone, statusTone } from "./facts.ts";
+import { recoverFocus } from "./focus.ts";
 import type { Member } from "./fleet.ts";
 import { ICONS, type IconName } from "./icons.ts";
 import type { View } from "./route.ts";
@@ -103,16 +104,26 @@ export function Act(props: {
   shortcut?: string;
   class?: string;
   offline?: boolean;
+  submit?: boolean;
+  next?: () => HTMLElement | null | undefined;
 }) {
   const remote = useRemote();
   const reason = () => (props.offline === true ? null : remote.blocked()) ?? props.reason ?? null;
   const tip = () => reason() ?? props.label ?? null;
+  const recover = recoverFocus(() => props.next?.());
   return (
-    <Tooltip disabled={tip() === null} shortcut={props.shortcut ?? ""}>
+    <Tooltip
+      disabled={tip() === null}
+      shortcut={props.shortcut ?? ""}
+      type={reason() === null && props.label !== undefined ? "label" : "description"}
+    >
       <TooltipTrigger
         render={(trigger) => (
           <Button
             {...trigger}
+            ref={[trigger.ref, recover]}
+            type={props.submit === true ? "submit" : "button"}
+            aria-describedby={reason() === null ? undefined : trigger["aria-describedby"]}
             class={`btn ${props.class ?? ""}`}
             data-variant={props.variant ?? "secondary"}
             aria-label={props.label}

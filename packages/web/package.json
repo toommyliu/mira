@@ -5,7 +5,7 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
-    "test": "node --test test/*.test.ts",
+    "test": "node --test test/*.test.ts && vitest run",
     "typecheck": "effect-tsgo tsrs --noEmit",
     "lint": "oxlint .",
     "fmt": "oxfmt .",
@@ -23,8 +23,10 @@
     "@effect/tsgo": "catalog:",
     "@solidjs/vite-plugin": "3.0.1",
     "@types/node": "catalog:",
+    "jsdom": "^31.3.0",
     "oxfmt": "catalog:",
     "oxlint": "catalog:",
-    "vite": "^8.3.8"
+    "vite": "^8.3.8",
+    "vitest": "^5.1.2"
   }
 }

@@ -1,7 +1,8 @@
 import { Button } from "@ui-sdk/solid/button";
+import { Input } from "@ui-sdk/solid/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
-import { Toggle } from "@ui-sdk/solid/toggle";
+import { Toggle, ToggleGroup } from "@ui-sdk/solid/toggle";
 import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 
 import type { Day, Fleet, Instance, Setup, SetupId, Status } from "./api.ts";
@@ -31,6 +32,7 @@ import {
   setupOf,
   simpleOrder,
 } from "./fleet.ts";
+import { keepFocusInOrder, recoverFocus } from "./focus.ts";
 import { hashOf } from "./route.ts";
 import type { RunRequest } from "./run.tsx";
 import {
@@ -75,17 +77,21 @@ export function Overview(props: {
   const list = createMemo(() => inScope(remote.members(), remote.fleet(), props.scope));
   const waiting = () => list().filter((member) => blocked(member.row));
   const rest = () => list().filter((member) => !blocked(member.row));
+  keepFocusInOrder(".needs-list", () => waiting().map((member) => keyText(member.key)));
+  keepFocusInOrder(".cards", () => rest().map((member) => keyText(member.key)));
   const setup = () => {
     const scope = props.scope;
     return scope.kind === "setup" ? setupOf(remote.fleet(), scope.id) : null;
   };
   const parts = createMemo(() => summary(list()));
   return (
-    <section class="overview" aria-labelledby="pane-title">
+    <section class="overview" aria-labelledby="pane-title" ref={recoverFocus()}>
       <ScopePills scope={props.scope} onNewSetup={() => props.onEditSetup(null)} />
       <header class="pane-head">
         <div class="pane-title">
-          <h1 id="pane-title">{setup()?.name ?? "All accounts"}</h1>
+          <h1 id="pane-title" tabindex={-1}>
+            {setup()?.name ?? "All accounts"}
+          </h1>
           <p class="summary tnum">
             <For each={parts()}>
               {(part, at) => (
@@ -190,6 +196,7 @@ function ScopePills(props: { scope: Scope; onNewSetup: () => void }) {
         {(setup) => (
           <a
             class="pill"
+            ref={recoverFocus()}
             href={hashOf({ kind: "overview", scope: { kind: "setup", id: setup().id } })}
             aria-current={current(setup().id)}
           >
@@ -197,10 +204,10 @@ function ScopePills(props: { scope: Scope; onNewSetup: () => void }) {
           </a>
         )}
       </For>
-      <button type="button" class="pill" onClick={() => props.onNewSetup()}>
+      <Button class="pill" onClick={() => props.onNewSetup()}>
         <Icon name="plus" />
         New setup
-      </button>
+      </Button>
     </nav>
   );
 }
@@ -412,11 +419,6 @@ function Schedule(props: { setup: Setup }) {
     }
     return null;
   };
-  const toggleDay = (day: Day, on: boolean) =>
-    setDraft((current) => ({
-      ...current,
-      days: DAYS.filter((each) => (each === day ? on : current.days.includes(each))),
-    }));
   const save = async () => {
     const current = draft();
     const sent = await remote.send({
@@ -451,7 +453,7 @@ function Schedule(props: { setup: Setup }) {
         setOpen(next);
       }}
     >
-      <PopoverTrigger class="schedule-trigger">
+      <PopoverTrigger class="schedule-trigger" ref={recoverFocus()}>
         <Icon name="clock" />
         <span class="tnum">
           {(() => {
@@ -468,88 +470,102 @@ function Schedule(props: { setup: Setup }) {
         </Show>
         <Icon name="down" class="small" />
       </PopoverTrigger>
-      <PopoverContent class="popover schedule" side="bottom" align="start" sideOffset={4}>
-        <div class="popover-body">
-          <div class="field">
-            <span class="field-label">Starts</span>
-            <SegmentedControl
-              class="segmented"
-              value={draft().kind}
-              onValueChange={(value) => {
-                if (value === "daily" || value === "reset") {
-                  setDraft((current) => ({ ...current, kind: value }));
-                }
-              }}
-              aria-label="Starts"
-            >
-              <SegmentedControlItem value="reset">At daily reset</SegmentedControlItem>
-              <SegmentedControlItem value="daily">At a time</SegmentedControlItem>
-            </SegmentedControl>
-            <Show when={draft().kind === "daily"}>
-              <input
-                class="input tnum"
-                type="time"
-                aria-label="Start time"
-                value={draft().at}
-                onInput={(event) => {
-                  const at = event.currentTarget.value;
-                  setDraft((current) => ({ ...current, at }));
+      <PopoverContent
+        class="popover schedule"
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        aria-label="Schedule"
+      >
+        <form onSubmit={(event) => event.preventDefault()}>
+          <div class="popover-body">
+            <div class="field">
+              <span class="field-label">Starts</span>
+              <SegmentedControl
+                class="segmented"
+                value={draft().kind}
+                onValueChange={(value) => {
+                  if (value === "daily" || value === "reset") {
+                    setDraft((current) => ({ ...current, kind: value }));
+                  }
                 }}
-              />
+                aria-label="Starts"
+              >
+                <SegmentedControlItem value="reset">At daily reset</SegmentedControlItem>
+                <SegmentedControlItem value="daily">At a time</SegmentedControlItem>
+              </SegmentedControl>
+              <Show when={draft().kind === "daily"}>
+                <Input
+                  class="input tnum"
+                  type="time"
+                  aria-label="Start time"
+                  value={draft().at}
+                  onValueChange={(at) => setDraft((current) => ({ ...current, at }))}
+                />
+              </Show>
+            </div>
+            <div class="field">
+              <span class="field-label">Days</span>
+              <ToggleGroup
+                class="days"
+                multiple
+                aria-label="Days"
+                value={[...draft().days]}
+                onValueChange={(days) =>
+                  setDraft((current) => ({
+                    ...current,
+                    days: DAYS.filter((day) => days.includes(day)),
+                  }))
+                }
+              >
+                <For each={DAYS}>
+                  {(day) => (
+                    <Toggle class="day" value={day}>
+                      {day}
+                    </Toggle>
+                  )}
+                </For>
+              </ToggleGroup>
+            </div>
+            <Show when={last()}>
+              {(line) => (
+                <Toned tone={line().tone} class="note">
+                  {line().text}
+                </Toned>
+              )}
+            </Show>
+            <Show when={error()}>
+              {(text) => (
+                <p class="error" role="alert">
+                  {text()}
+                </p>
+              )}
             </Show>
           </div>
-          <div class="field">
-            <span class="field-label">Days</span>
-            <div class="days">
-              <For each={DAYS}>
-                {(day) => (
-                  <Toggle
-                    class="day"
-                    pressed={draft().days.includes(day)}
-                    onPressedChange={(on) => toggleDay(day, on)}
-                  >
-                    {day}
-                  </Toggle>
-                )}
-              </For>
-            </div>
-          </div>
-          <Show when={last()}>
-            {(line) => (
-              <Toned tone={line().tone} class="note">
-                {line().text}
-              </Toned>
-            )}
-          </Show>
-          <Show when={error()}>
-            {(text) => (
-              <p class="error" role="alert">
-                {text()}
-              </p>
-            )}
-          </Show>
-        </div>
-        <div class="popover-foot">
-          <Show when={planned() !== null}>
-            <Act variant="ghost" class="danger-text" onPress={clear}>
-              Remove schedule
+          <div class="popover-foot">
+            <Show when={planned() !== null}>
+              <Act variant="ghost" class="danger-text" onPress={clear}>
+                Remove schedule
+              </Act>
+            </Show>
+            <span class="grow" />
+            <Button class="btn" data-variant="ghost" onClick={() => setOpen(false)}>
+              Cancel
+            </Button>
+            <Act variant="primary" submit onPress={save} reason={reason()}>
+              Save
             </Act>
-          </Show>
-          <span class="grow" />
-          <Button class="btn" data-variant="ghost" onClick={() => setOpen(false)}>
-            Cancel
-          </Button>
-          <Act variant="primary" onPress={save} reason={reason()}>
-            Save
-          </Act>
-        </div>
+          </div>
+        </form>
       </PopoverContent>
     </Popover>
   );
 }
 
+const sameAccount = (gone: HTMLElement) =>
+  document.querySelector<HTMLElement>(`.overview [href="${gone.getAttribute("href")}"]`);
+
 function NeedsRow(props: { member: Member }) {
-  const remote = useRemote();
   const context = () => {
     const blocker = props.member.row.blocker;
     if (blocker?.kind === "dialog") return blocker.request.message;
@@ -558,17 +574,17 @@ function NeedsRow(props: { member: Member }) {
   const label = () => props.member.row.blocker?.label ?? props.member.row.statusLabel;
   return (
     <li class="needs-row">
-      <button
-        type="button"
+      <a
         class="needs-open"
-        onClick={() => remote.go({ kind: "member", key: props.member.key })}
+        ref={recoverFocus(sameAccount)}
+        href={hashOf({ kind: "member", key: props.member.key })}
       >
         <strong class="needs-name">{props.member.name}</strong>
         <Toned tone={statusTone[props.member.row.status]} class="needs-label">
           {label()}
         </Toned>
         <Show when={context()}>{(text) => <span class="needs-context muted">{text()}</span>}</Show>
-      </button>
+      </a>
       <QuickFix member={props.member} />
     </li>
   );
@@ -587,10 +603,10 @@ function Card(props: { member: Member }) {
       .join(" · ");
   };
   return (
-    <button
-      type="button"
+    <a
       class="card"
-      onClick={() => remote.go({ kind: "member", key: props.member.key })}
+      ref={recoverFocus(sameAccount)}
+      href={hashOf({ kind: "member", key: props.member.key })}
     >
       <span class="card-head">
         <strong>{props.member.name}</strong>
@@ -602,6 +618,6 @@ function Card(props: { member: Member }) {
       <Show when={row().script?.activity}>
         {(text) => <span class="line muted">{text()}</span>}
       </Show>
-    </button>
+    </a>
   );
 }

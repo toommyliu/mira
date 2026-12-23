@@ -65,7 +65,13 @@ function Unpaired(props: { notice: string | null }) {
     <main class="welcome">
       <div class="pair">
         <h1>This browser isn't paired</h1>
-        <Show when={props.notice}>{(notice) => <p class="notice">{notice()}</p>}</Show>
+        <Show when={props.notice}>
+          {(notice) => (
+            <p class="notice" role="alert">
+              {notice()}
+            </p>
+          )}
+        </Show>
         <p>
           In Mira on your Mac, open Settings → Remote access, press Pair… and open the link it
           shows.
@@ -99,7 +105,9 @@ function Pair(props: {
       <div class="pair">
         <h1>Pair this browser</h1>
         <Show when={failed()}>
-          <p class="notice">Mira didn't answer. Check that it's open on your Mac.</p>
+          <p class="notice" role="alert">
+            Mira didn't answer. Check that it's open on your Mac.
+          </p>
         </Show>
         <Button class="btn" data-variant="primary" onClick={connect}>
           Connect
