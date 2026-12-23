@@ -213,6 +213,7 @@ impl AccountsStore {
         let mut accounts = (*before).clone();
         let result = change(&mut accounts)?;
         accounts.unsaved_ids = false;
+        accounts.sort_members();
         let accounts = Arc::new(accounts);
         let previous = store.last_write();
         let revision = store.revision;

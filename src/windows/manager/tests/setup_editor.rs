@@ -210,7 +210,7 @@ fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui
     let (manager, cx, dir) = open_manager("notice-save", None, cx);
     let blocked = block_replacement(dir.join("accounts.json"));
     manager.update(cx, |manager, cx| {
-        manager.move_member(id_of("Daily", cx), 0, 1, cx)
+        manager.set_launch(id_of("Daily", cx), |launch| launch.grid ^= true, cx)
     });
     cx.run_until_parked();
     let failed = notice(&manager, cx).expect("the locked accounts file cannot be replaced");
@@ -223,7 +223,7 @@ fn a_failed_save_stays_through_actions_until_a_later_save_succeeds(cx: &mut gpui
     assert_eq!(notice(&manager, cx), Some(failed));
     drop(blocked);
     manager.update(cx, |manager, cx| {
-        manager.move_member(id_of("Daily", cx), 0, 1, cx)
+        manager.set_launch(id_of("Daily", cx), |launch| launch.grid ^= true, cx)
     });
     cx.run_until_parked();
     assert_eq!(notice(&manager, cx), None);

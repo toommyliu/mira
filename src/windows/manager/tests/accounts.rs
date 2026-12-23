@@ -272,7 +272,7 @@ fn saving_the_account_form_clears_an_earlier_save_error(cx: &mut gpui::TestAppCo
     let (manager, cx, dir) = open_manager("notice-form-save", None, cx);
     let blocked = block_replacement(dir.join("accounts.json"));
     manager.update(cx, |manager, cx| {
-        manager.move_member(id_of("Daily", cx), 0, 1, cx)
+        manager.set_launch(id_of("Daily", cx), |launch| launch.grid ^= true, cx)
     });
     cx.run_until_parked();
     assert!(notice(&manager, cx).is_some());

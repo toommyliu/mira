@@ -193,12 +193,18 @@ impl Accounts {
             }
             Err(error) => return Err(format!("couldn't read {}: {error}", path.display())),
         };
-        Ok(Self {
+        let mut accounts = Self {
             by_id: index(&list),
             list,
             setups,
             unsaved_ids,
-        })
+        };
+        accounts.sort_members();
+        Ok(accounts)
+    }
+
+    fn sort_members(&mut self) {
+        self.setups.sort_members(|id| self.by_id.get(id).copied());
     }
 
     pub(crate) fn list(&self) -> &[Account] {
@@ -591,6 +597,49 @@ mod tests {
             }]
         );
         assert!(copy.launch.grid);
+    }
+
+    #[gpui::test]
+    fn setup_members_follow_the_account_list(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("accounts.json");
+        let account = |name| serde_json::json!({ "name": name, "username": name, "password": "p" });
+        fs::write(
+            &path,
+            serde_json::json!({
+                "accounts": (["main", "alt1", "alt2"].map(account)),
+                "setups": [{
+                    "id": 1,
+                    "name": "Dailies",
+                    "members": [{ "username": "alt2" }, { "username": "Main" }],
+                }],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let members = |setups: &[Setup]| -> Vec<Vec<String>> {
+            setups
+                .iter()
+                .map(|setup| setup.members.iter().map(|m| m.username.clone()).collect())
+                .collect()
+        };
+        cx.update(|cx| {
+            install(&path, cx);
+            assert_eq!(
+                members(AccountsStore::read(cx).setups()),
+                [["Main", "alt2"]]
+            );
+            let dailies = SetupId::numbered(1);
+            AccountsStore::edit_setup(dailies, |setup| setup.add(["alt1".to_owned()]), cx).unwrap();
+            add_setup(cx, setup(2, "Bosses", &["alt2", "main"]));
+            assert_eq!(
+                members(AccountsStore::read(cx).setups()),
+                [vec!["Main", "alt1", "alt2"], vec!["main", "alt2"]]
+            );
+        });
+        cx.run_until_parked();
+        let setups = cx.read(|cx| serde_json::to_value(AccountsStore::read(cx).setups()).unwrap());
+        assert_eq!(saved_setups(&path), setups);
     }
 
     fn saved_setups(path: &Path) -> serde_json::Value {

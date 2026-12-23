@@ -42,7 +42,7 @@ function daily(members: readonly { accountId: string; done: boolean }[]) {
   };
 }
 
-test("a setup scope follows the setup's member order", () => {
+test("a setup scope lists its accounts in fleet order", () => {
   const current = fleet({
     accounts: [account("ana"), account("bo"), account("cy")],
     setups: [
@@ -57,7 +57,7 @@ test("a setup scope follows the setup's member order", () => {
     inScope(members(current), current, { kind: "setup", id: setup.id }).map(
       (member) => member.name,
     ),
-    ["cy", "ana"],
+    ["ana", "cy"],
   );
 });
 

@@ -17,9 +17,8 @@ use mira_ui::{
     components::Empty,
     h_flex,
     primitives::{
-        Alert, Align, Button, ContextMenu, Dialog, DropdownMenu, Field, Flow, HoverCard, Icon,
-        Marquee, MenuItem, Placement, Pose, Scrollbar, SegmentedProgress, Side, Signal, Sortable,
-        Tab, Tabs,
+        Alert, Align, Button, ContextMenu, Dialog, DropdownMenu, Field, HoverCard, Icon, Marquee,
+        MenuItem, Placement, Scrollbar, SegmentedProgress, Side, Signal, Tab, Tabs,
         button::{Joined, Size, Variant},
         icon, small_icon, text_field,
     },
@@ -1483,19 +1482,14 @@ impl Manager {
                             ),
                     ),
             )
-            .child(
+            .children(error.map(|error| {
                 div()
                     .px(layout.space(3.0))
                     .pb(layout.space(2.0))
                     .text_caption(typography)
-                    .map(|hint| match error {
-                        Some(error) => hint.text_color(theme.destructive).child(error),
-                        None => hint.text_color(theme.muted_foreground).child(
-                            "Drag cards, or press Option and an arrow key, to reorder. Accounts \
-                             launch in this order, each to its own login server.",
-                        ),
-                    }),
-            )
+                    .text_color(theme.destructive)
+                    .child(error)
+            }))
     }
 
     fn card(
@@ -1801,8 +1795,7 @@ impl Manager {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let layout = theme.layout;
-        let cards = frame.cards.clone();
-        if cards.is_empty() {
+        if frame.cards.is_empty() {
             return div()
                 .flex()
                 .flex_1()
@@ -1819,105 +1812,68 @@ impl Manager {
         let gap = layout.space(2.0);
         let width = window.viewport_size().width - layout.sidebar - inset * 2.0;
         let card_width = (width - gap * (columns as f32 - 1.0)) / columns as f32;
-        let theme_for = theme.clone();
         let cursor = self
             .cursor
-            .clone()
+            .as_ref()
             .filter(|_| self.focus.is_focused(window) && mira_ui::nav::keyboard_input(window, cx));
-        let keys: Vec<SharedString> = cards
-            .iter()
-            .map(|(account, _)| SharedString::from(format!("edit-{}", account.username)))
-            .collect();
-        let count = cards.len();
-        let this = cx.weak_entity();
-        let id = setup.id();
-        let setup = setup.clone();
-        let picker = this.clone();
-        let scripts = frame.scripts.clone();
-        let sortable = Sortable::new(
-            div()
-                .id("edit-grid")
-                .flex_1()
-                .min_h_0()
-                .flex()
-                .flex_wrap()
-                .content_start()
-                .gap(gap)
-                .px(inset)
-                .pt(layout.space(1.0))
-                .pb(layout.space(3.0)),
-            Flow::Wrap,
-            keys,
-            move |(index, pose), _, cx| {
-                let theme = &theme_for;
-                let typography = theme.typography;
-                let (account, card) = &cards[index];
-                let current = cursor.as_ref() == Some(&account.id());
-                let height = typography.secondary_line + px(2.0);
-                let line = |glyph: Icon, label: &'static str, value: SharedString, quiet: bool| {
-                    h_flex()
+        let typography = theme.typography;
+        let height = typography.secondary_line + px(2.0);
+        let line = |glyph: Icon, label: &'static str, value: SharedString, quiet: bool| {
+            h_flex()
+                .min_w_0()
+                .h(height)
+                .gap(layout.space(1.5))
+                .child(
+                    div()
+                        .id(label)
+                        .role(Role::Image)
+                        .aria_label(label)
+                        .flex_none()
+                        .child(icon(glyph, theme.muted_foreground).size(px(12.0))),
+                )
+                .child(
+                    div()
                         .min_w_0()
-                        .h(height)
-                        .gap(theme.space(1.5))
-                        .child(
-                            div()
-                                .id(label)
-                                .role(Role::Image)
-                                .aria_label(label)
-                                .flex_none()
-                                .child(icon(glyph, theme.muted_foreground).size(px(12.0))),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(typography.secondary)
-                                .text_color(if quiet {
-                                    theme.muted_foreground
-                                } else {
-                                    theme.foreground
-                                })
-                                .child(value),
-                        )
-                };
+                        .truncate()
+                        .text_size(typography.secondary)
+                        .text_color(if quiet {
+                            theme.muted_foreground
+                        } else {
+                            theme.foreground
+                        })
+                        .child(value),
+                )
+        };
+        let this = cx.weak_entity();
+        let cards: Vec<_> = frame
+            .cards
+            .iter()
+            .map(|(account, card)| {
                 v_flex()
-                    .id(index)
+                    .id(SharedString::from(format!("edit-{}", account.username)))
                     .relative()
                     .w(card_width)
                     .self_stretch()
                     .min_h(
-                        theme.space(3.0) * 2.0
-                            + theme.space(1.0)
+                        layout.space(3.0) * 2.0
+                            + layout.space(1.0)
                             + typography.body_line
                             + height * 2.0,
                     )
-                    .gap(theme.space(1.0))
-                    .p(theme.space(3.0))
+                    .gap(layout.space(1.0))
+                    .p(layout.space(3.0))
                     .rounded(theme.radius.control)
                     .bg(theme.card)
-                    .cursor_grab()
-                    .when(pose == Pose::Lifted, |card| {
-                        card.shadow(theme.popup_shadow())
-                    })
                     .child(theme.surface_ring(theme.radius.control))
                     .role(Role::ListItem)
-                    .aria_label(format!("{}, {} of {count}", account.name, index + 1))
+                    .aria_label(account.name.clone())
                     .child(
-                        h_flex()
+                        div()
                             .min_w_0()
                             .h(typography.body_line)
-                            .gap(theme.space(1.5))
-                            .child(div().flex_none().child(
-                                icon(Icon::GripVertical, theme.muted_foreground).size(px(12.0)),
-                            ))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .font_weight(FontWeight::MEDIUM)
-                                    .child(account.name.clone()),
-                            ),
+                            .truncate()
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(account.name.clone()),
                     )
                     .child(
                         v_flex()
@@ -1932,37 +1888,46 @@ impl Manager {
                     )
                     .when(setup.script.is_some(), |card| {
                         card.child(script_picker(
-                            picker.clone(),
-                            &setup,
+                            this.clone(),
+                            setup,
                             Some(account),
-                            &scripts,
+                            &frame.scripts,
                             cx,
                         ))
                         .children(preset_picker(
-                            picker.clone(),
-                            &setup,
+                            this.clone(),
+                            setup,
                             Some(account),
                             cx,
                         ))
                     })
-                    .when(current, |card| {
+                    .when(cursor == Some(&account.id()), |card| {
                         card.child(theme.ring_around(theme.ring, theme.radius.control, px(1.0)))
                     })
-                    .into_any_element()
-            },
-            move |from, to, _, cx| {
-                this.update(cx, |manager, cx| manager.move_member(id, from, to, cx))
-                    .ok();
-            },
-        )
-        .scrolls(&self.grid_scroll);
+            })
+            .collect();
         div()
             .relative()
             .flex()
             .flex_col()
             .flex_1()
             .min_h_0()
-            .child(sortable)
+            .child(
+                div()
+                    .id("edit-grid")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.grid_scroll)
+                    .flex()
+                    .flex_wrap()
+                    .content_start()
+                    .gap(gap)
+                    .px(inset)
+                    .pt(layout.space(1.0))
+                    .pb(layout.space(3.0))
+                    .children(cards),
+            )
             .child(Scrollbar::new("edit-scrollbar", self.grid_scroll.clone()))
             .into_any_element()
     }
