@@ -11,7 +11,6 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/solid/tooltip";
 import type { JSX } from "@solidjs/web";
 import {
   type Accessor,
-  For,
   Show,
   createContext,
   createEffect,
@@ -30,55 +29,14 @@ import {
 import type { Captured, Order, Sent } from "./commands.ts";
 import { type Tone, statusTone } from "./facts.ts";
 import type { Member } from "./fleet.ts";
+import { ICONS, type IconName } from "./icons.ts";
 import type { View } from "./route.ts";
 import type { Link } from "./stream.ts";
 import type { Loaded } from "./values.ts";
 
-const PATHS = {
-  alert: [
-    "m21.73 18-8-14a2 2 0 0 0-3.48 0l-8 14A2 2 0 0 0 4 21h16a2 2 0 0 0 1.73-3",
-    "M12 9v4",
-    "M12 17h.01",
-  ],
-  failed: ["M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20", "M12 8v4", "M12 16h.01"],
-  check: ["M20 6 9 17l-5-5"],
-  loader: ["M21 12a9 9 0 1 1-6.219-8.56"],
-  back: ["m15 18-6-6 6-6"],
-  up: ["m18 15-6-6-6 6"],
-  down: ["m6 9 6 6 6-6"],
-  close: ["M18 6 6 18", "m6 6 12 12"],
-  plus: ["M5 12h14", "M12 5v14"],
-  search: ["m21 21-4.34-4.34", "M11 3a8 8 0 1 0 0 16a8 8 0 1 0 0-16"],
-  clock: ["M12 2a10 10 0 1 0 0 20a10 10 0 1 0 0-20", "M12 6v6l4 2"],
-  folder: [
-    "M20 20a2 2 0 0 0 2-2V8a2 2 0 0 0-2-2h-7.9a2 2 0 0 1-1.69-.9L9.6 3.9A2 2 0 0 0 7.93 3H4a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2Z",
-  ],
-  wifi: [
-    "M12 20h.01",
-    "M2 8.82a15 15 0 0 1 20 0",
-    "M5 12.859a10 10 0 0 1 14 0",
-    "M8.5 16.429a5 5 0 0 1 7 0",
-  ],
-  offline: [
-    "M12 20h.01",
-    "M8.5 16.429a5 5 0 0 1 7 0",
-    "M5 12.859a10 10 0 0 1 5.17-2.69",
-    "M19 12.859a10 10 0 0 0-2.007-1.523",
-    "M2 8.82a15 15 0 0 1 4.177-2.643",
-    "M22 8.82a15 15 0 0 0-11.288-3.764",
-    "m2 2 20 20",
-  ],
-  skip: ["M5 4v16l10-8z", "M19 5v14"],
-  trash: ["M3 6h18", "M19 6v14c0 1-1 2-2 2H7c-1 0-2-1-2-2V6", "M8 6V4c0-1 1-2 2-2h4c1 0 2 1 2 2v2"],
-} as const;
-
-export type IconName = keyof typeof PATHS;
-
 export function Icon(props: { name: IconName; class?: string }) {
   return (
-    <svg class={`icon ${props.class ?? ""}`} viewBox="0 0 24 24" aria-hidden="true">
-      <For each={PATHS[props.name]}>{(d) => <path d={d} />}</For>
-    </svg>
+    <span class={`icon ${props.class ?? ""}`} aria-hidden="true" innerHTML={ICONS[props.name]} />
   );
 }
 

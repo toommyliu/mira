@@ -16,6 +16,7 @@
     "@ui-sdk/core": "0.1.0-beta.24",
     "@ui-sdk/solid": "0.1.0-beta.24",
     "effect": "catalog:",
+    "lucide-static": "catalog:",
     "solid-js": "^2.0.4"
   },
   "devDependencies": {

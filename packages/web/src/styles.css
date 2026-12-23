@@ -135,14 +135,18 @@ span[data-tone] {
 }
 
 .icon {
+  display: inline-block;
   width: 14px;
   height: 14px;
   flex: none;
-  fill: none;
-  stroke: currentColor;
   stroke-width: 1.75;
-  stroke-linecap: round;
-  stroke-linejoin: round;
+}
+
+.icon > svg {
+  display: block;
+  width: 100%;
+  height: 100%;
+  stroke-width: inherit;
 }
 
 .icon.small {
