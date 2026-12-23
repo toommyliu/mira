@@ -8,7 +8,14 @@ import {
   AlertDialogTitle,
 } from "@ui-sdk/solid/alert-dialog";
 import { Button } from "@ui-sdk/solid/button";
-import { Tooltip, TooltipContent, TooltipShortcut, TooltipTrigger } from "@ui-sdk/solid/tooltip";
+import {
+  Tooltip,
+  TooltipContent,
+  type TooltipOpenChangeReason,
+  TooltipShortcut,
+  TooltipTrigger,
+  createTooltipController,
+} from "@ui-sdk/solid/tooltip";
 import type { JSX } from "@solidjs/web";
 import {
   type Accessor,
@@ -128,13 +135,20 @@ export function Act(props: {
     (props.offline !== true && remote.blocked() !== null);
   const tip = () => reason() ?? props.label ?? null;
   const recover = recoverFocus(() => props.next?.());
+  const tooltip = createTooltipController();
+  const [cause, setCause] = createSignal<TooltipOpenChangeReason | null>(null);
   return (
     <Tooltip
+      controller={tooltip}
+      onOpenChange={(_, details) => setCause(details.reason)}
       disabled={tip() === null}
       shortcut={props.shortcut ?? ""}
       type={reason() === null && props.label !== undefined ? "label" : "description"}
     >
       <TooltipTrigger
+        onPointerLeave={() => {
+          if (cause() === "trigger-hover") tooltip.close();
+        }}
         render={(trigger) => (
           <Button
             {...trigger}
@@ -156,7 +170,11 @@ export function Act(props: {
       >
         {props.children}
       </TooltipTrigger>
-      <TooltipContent class="tip" side="top">
+      <TooltipContent
+        class="tip"
+        side="top"
+        data-pressed={cause() === "trigger-press" ? "" : undefined}
+      >
         {tip()}
         <Show when={props.shortcut}>
           <TooltipShortcut class="tip-keys" />
