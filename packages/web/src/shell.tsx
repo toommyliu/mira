@@ -14,7 +14,7 @@ import {
 
 import { type Display, type Fleet, type Session, type SetupId, type Token } from "./api.ts";
 import { type Order, type Sent, blocked, send } from "./commands.ts";
-import { type Tone, clock, nextRun, sidebarDisplay, statusTone, tabRow } from "./facts.ts";
+import { type Tone, nextRun, sidebarDisplay, span, statusTone, tabRow } from "./facts.ts";
 import {
   type Member,
   type MemberKey,
@@ -37,6 +37,7 @@ import { type View, hashOf, parseView } from "./route.ts";
 import { Act, Icon, type Remote, RemoteContext, Toned, problem, useRemote } from "./ui.tsx";
 
 const TICK_MS = 10_000;
+const MINUTE_MS = 60_000;
 const SIDEBAR = "mira.sidebar";
 const SIDEBAR_KEYS = /Mac|iPhone|iPad/.test(navigator.platform) ? "control+meta+s" : "control+b";
 
@@ -54,7 +55,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   const token = props.session.token;
   const [link, setLink] = createSignal<Link>({ kind: "connecting" }, { ownedWrite: true });
   const [fleet, setFleet] = createSignal<Fleet | null>(null);
-  const [updated, setUpdated] = createSignal<number | null>(null);
+  const [lostAt, setLostAt] = createSignal<number | null>(null, { ownedWrite: true });
   const [log, setLog] = createSignal<Log>(emptyLog(null));
   const [view, setView] = createSignal<View>(parseView(location.hash));
   const [back, setBack] = createSignal<Scope>({ kind: "all" });
@@ -71,12 +72,10 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     listener: {
       link: (next) => {
         setLink(next);
+        setLostAt((at) => (next.kind === "live" ? null : (at ?? Date.now())));
         if (next.kind === "signedOut") props.onSignedOut(token);
       },
-      fleet: (next) => {
-        setFleet(next);
-        setUpdated(Date.now());
-      },
+      fleet: setFleet,
       log: (event) => setLog((current) => applyLog(current, event)),
     },
   });
@@ -98,6 +97,11 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), TICK_MS);
     return () => clearInterval(timer);
+  });
+
+  const offline = createMemo(() => {
+    const at = lostAt();
+    return at === null || now() - at < MINUTE_MS ? null : span(now() - at);
   });
 
   const all = createMemo(() => {
@@ -187,7 +191,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
       when={fleet()}
       fallback={
         <main class="welcome">
-          <Connection link={link()} updated={updated()} />
+          <Connection link={link()} offline={offline()} />
         </main>
       }
     >
@@ -234,7 +238,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                     </Button>
                   </Show>
                   <span class="grow" />
-                  <Connection link={link()} updated={updated()} />
+                  <Connection link={link()} offline={offline()} />
                 </header>
                 <Show when={link().kind === "outdated"}>
                   <div class="banner" role="status">
@@ -322,8 +326,7 @@ function SidebarToggle(props: { open: boolean; onToggle: () => void }) {
   );
 }
 
-function Connection(props: { link: Link; updated: number | null }) {
-  const since = () => (props.updated === null ? "" : ` · Updated ${clock(props.updated)}`);
+function Connection(props: { link: Link; offline: string | null }) {
   return (
     <span class="connection" role="status">
       <Switch>
@@ -347,9 +350,18 @@ function Connection(props: { link: Link; updated: number | null }) {
         <Match when={true}>
           <Toned tone="attention">
             <Icon name="offline" />
-            Reconnecting…
+            <span class="tnum">
+              Offline
+              <Show when={props.offline}>
+                {(time) => (
+                  <span class="offline-time" aria-live="off">
+                    {" "}
+                    for {time()}
+                  </span>
+                )}
+              </Show>
+            </span>
           </Toned>
-          <span class="muted tnum">{since()}</span>
         </Match>
       </Switch>
     </span>

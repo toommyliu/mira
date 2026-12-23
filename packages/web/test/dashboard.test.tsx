@@ -748,7 +748,12 @@ async function openDashboard(
   };
   await update(start);
   await vi.waitFor(() => find("h1"));
-  return { commands, update, emit };
+  const drop = async () => {
+    vi.stubGlobal("fetch", () => Promise.reject(new TypeError("offline")));
+    await writer.close();
+    await settle();
+  };
+  return { commands, update, emit, drop };
 }
 
 const heading = () => find("h1").textContent;
@@ -1003,4 +1008,19 @@ test("a refused 422 setup save marks an edited script stale and fleet updates ne
     setupId: DAILY,
     setup: { name: "Daily renamed", steps: [{ scriptId: "farm-v2", presetId: null }] },
   });
+});
+
+test("a lost connection says how long the page has been offline, not when an account last changed", async () => {
+  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  const { drop } = await openDashboard("#/");
+  const connection = () => find(".connection").textContent?.trim();
+  vi.advanceTimersByTime(10 * 60_000);
+  await settle();
+  expect(connection()).toBe("Connected");
+
+  await drop();
+  await vi.waitFor(() => expect(connection()).toBe("Offline"));
+  vi.advanceTimersByTime(3 * 60_000 + 10_000);
+  await settle();
+  expect(connection()).toBe("Offline for 3m");
 });

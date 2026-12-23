@@ -1986,6 +1986,12 @@ span.log-text[data-tone] {
   }
 }
 
+@media (max-width: 359px) {
+  .offline-time {
+    display: none;
+  }
+}
+
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
