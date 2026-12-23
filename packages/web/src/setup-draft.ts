@@ -103,6 +103,16 @@ export function hydrated(current: Draft, fresh: Draft): Draft {
   return steps.every((step, at) => step === current.steps[at]) ? current : { ...current, steps };
 }
 
+export function pruneMissing(draft: Draft, entries: readonly Entry[]): Draft {
+  const known = new Set(entries.map((entry) => entry.id));
+  const steps = draft.steps.map((step) =>
+    step.pick.kind === "script" && !known.has(step.pick.scriptId)
+      ? { ...step, pick: { kind: "missing" as const, name: step.pick.name } }
+      : step,
+  );
+  return steps.every((step, at) => step === draft.steps[at]) ? draft : { ...draft, steps };
+}
+
 export function reasonOf(draft: Draft): string | null {
   if (draft.name.trim() === "") return "Name the setup";
   if (draft.steps.some((step) => step.pick.kind === "none"))

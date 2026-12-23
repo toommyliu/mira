@@ -17,6 +17,7 @@ import { type Order, type Sent, blocked, send } from "./commands.ts";
 import { type Tone, clock, nextRun, sidebarDisplay, statusTone, tabRow } from "./facts.ts";
 import {
   type Member,
+  type MemberKey,
   type Scope,
   backLabel,
   find,
@@ -141,10 +142,22 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     const key = opened();
     return key === null ? null : (find(all(), key)?.row.tabId ?? null);
   });
-  createEffect(followed, (tab) => {
-    setLog(emptyLog(tab));
-    stream.follow(tab);
-  });
+  let viewed: MemberKey | null = null;
+  createEffect(
+    () => ({ key: opened(), tab: followed() }),
+    ({ key, tab }) => {
+      const same = key !== null && viewed !== null && sameKey(key, viewed);
+      viewed = key;
+      stream.follow(tab);
+      if (same && tab === null) {
+        setLog((current) =>
+          current.tab === null ? current : { ...current, tab: null, closed: true },
+        );
+        return;
+      }
+      setLog((current) => (same && current.tab === tab ? current : emptyLog(tab)));
+    },
+  );
 
   const toggleSidebar = () => {
     const open = !sidebar();

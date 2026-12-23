@@ -14,7 +14,7 @@ import { RunDialog } from "../src/run.tsx";
 import { SetupDialog } from "../src/setup.tsx";
 import { Dashboard } from "../src/shell.tsx";
 import { type Remote, RemoteContext } from "../src/ui.tsx";
-import { DAILY, FARM, account, fleet, live, only, setup, step, token } from "./fixtures.ts";
+import { DAILY, FARM, account, entry, fleet, live, only, setup, step, token } from "./fixtures.ts";
 
 const agent = createAgent();
 
@@ -639,17 +639,34 @@ const twoSetups = (over: Record<string, unknown> = {}) =>
 const accepted = () => new Response(null, { status: 204 });
 const refused = () => Response.json({ error: "Accounts changed." }, { status: 409 });
 
-async function openDashboard(hash: string, start = twoSetups()) {
+async function openDashboard(
+  hash: string,
+  start = twoSetups(),
+  libraries: readonly unknown[] = [LIBRARY],
+) {
   const commands: { body: unknown; answer: (response: Response) => Promise<void> }[] = [];
   const events = new TransformStream<string, string>();
   const writer = events.writable.getWriter();
   const emit = (event: string, data: unknown) =>
     writer.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
+  let libraryIndex = 0;
   vi.stubGlobal("fetch", (path: string, init?: RequestInit) => {
-    if (path === "/api/v1/events")
+    if (path === "/api/v1/events") {
+      init?.signal?.addEventListener(
+        "abort",
+        () => {
+          void writer.abort();
+        },
+        { once: true },
+      );
       return Promise.resolve(new Response(events.readable.pipeThrough(new TextEncoderStream())));
+    }
     if (path === "/api/v1/events/follow") return Promise.resolve(accepted());
-    if (path !== "/api/v1/commands") return Promise.resolve(Response.json(LIBRARY));
+    if (path !== "/api/v1/commands") {
+      const current = libraries[Math.min(libraryIndex, libraries.length - 1)] ?? LIBRARY;
+      libraryIndex += 1;
+      return Promise.resolve(Response.json(current));
+    }
     return new Promise<Response>((resolve) => {
       commands.push({
         body: JSON.parse(String(init?.body)),
@@ -670,7 +687,7 @@ async function openDashboard(hash: string, start = twoSetups()) {
   };
   await update(start);
   await vi.waitFor(() => find("h1"));
-  return { commands, update };
+  return { commands, update, emit };
 }
 
 const heading = () => find("h1").textContent;
@@ -837,4 +854,87 @@ test("a dismissed run finishing late keeps the setup editor and its draft", asyn
   await name("Boss rush");
   await only(commands).answer(accepted());
   expect(setupName()).toBe("Boss rush");
+});
+
+test("clearing a queue warns that completed queue history is cleared too", async () => {
+  const start = fleet({
+    accounts: [
+      account("ruby", {
+        queue: {
+          paused: false,
+          waiting: [{ id: 1, index: 1, scriptId: "hunt", name: "Hunt" }],
+        },
+        actions: ["clear_queue"],
+      }),
+    ],
+  });
+  await openDashboard("#/account/ruby", start);
+  await press("Clear");
+  const body = document.querySelector(".dialog-body")?.textContent ?? "";
+  expect(body).toContain("1 waiting script leaves the queue");
+  expect(body).toContain("finished queue history is cleared too");
+});
+
+test("closing the selected account keeps its visible log until another account or new tab opens", async () => {
+  const start = fleet({
+    accounts: [account("ruby", { tabId: 1 }), account("bo", { tabId: 2 })],
+  });
+  const { update, emit } = await openDashboard("#/account/ruby", start);
+  void emit("log", {
+    tabId: 1,
+    lines: [{ id: 1, at: 1000, level: "error", text: "Connection lost before exit" }],
+  });
+  await vi.waitFor(() =>
+    expect(document.querySelector(".log-list")?.textContent).toContain(
+      "Connection lost before exit",
+    ),
+  );
+
+  await update(
+    fleet({
+      accounts: [
+        account("ruby", { presence: "closed", status: "notOpen", tabId: null, revision: null }),
+        account("bo", { tabId: 2 }),
+      ],
+    }),
+  );
+  expect(document.querySelector(".log-list")?.textContent).toContain("Connection lost before exit");
+  expect(document.querySelector(".log-list")?.textContent).toContain("This tab closed.");
+
+  await update(
+    fleet({
+      accounts: [account("ruby", { tabId: 3 }), account("bo", { tabId: 2 })],
+    }),
+  );
+  expect(document.querySelector(".log-list")?.textContent).not.toContain(
+    "Connection lost before exit",
+  );
+});
+
+test("a refused 422 setup save refreshes the library and marks the rejected script missing", async () => {
+  const refreshed = {
+    ...LIBRARY,
+    entries: [entry("hunt-v2", { name: "Hunt" })],
+  };
+  const { commands } = await openDashboard(`#/setup/${DAILY}`, twoSetups(), [LIBRARY, refreshed]);
+  await press("Edit setup");
+  await name("Daily renamed");
+  await press("Save");
+  await only(commands).answer(
+    Response.json({ error: "The script changed or moved." }, { status: 422 }),
+  );
+  await vi.waitFor(() => expect(find("button", "Save").getAttribute("aria-disabled")).toBe("true"));
+  expect(setupName()).toBe("Daily renamed");
+  await press("Save");
+  expect(commands).toHaveLength(1);
+
+  await act(["Step 1 script", "setValue", "hunt-v2"]);
+  expect(find("button", "Save").getAttribute("aria-disabled")).toBeNull();
+  await press("Save");
+  expect(commands).toHaveLength(2);
+  expect(commands[1]?.body).toMatchObject({
+    type: "update_setup",
+    setupId: DAILY,
+    setup: { name: "Daily renamed", steps: [{ scriptId: "hunt-v2", presetId: null }] },
+  });
 });

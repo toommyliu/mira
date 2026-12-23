@@ -247,7 +247,7 @@ function Queue(props: { member: Member }) {
       instance: remote.fleet().instance,
       orders: [{ type: "clear_queue", ...target }],
       title: `Clear ${props.member.name}'s queue?`,
-      body: `${count(waiting().length, "script leaves", "scripts leave")} the queue.`,
+      body: `${count(waiting().length, "waiting script leaves", "waiting scripts leave")} the queue, and finished queue history is cleared too.`,
       confirm: "Clear queue",
     });
   };

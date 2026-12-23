@@ -35,6 +35,7 @@ import {
   moved,
   picked,
   presetOptions,
+  pruneMissing,
   reasonOf,
   removed,
   toggled,
@@ -74,6 +75,11 @@ export function SetupDialog(props: {
     };
   });
   const [draft, setDraft] = createSignal<Draft>(opened.draft);
+  createEffect(load.state, (state) => {
+    if (state?.kind === "ok") {
+      setDraft((current) => pruneMissing(current, state.value.entries));
+    }
+  });
   createEffect(remote.fleet, (fleet) => {
     const id = props.id;
     if (

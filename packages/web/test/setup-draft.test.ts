@@ -12,6 +12,7 @@ import {
   moved,
   picked,
   presetOptions,
+  pruneMissing,
   reasonOf,
   removed,
   toggled,
@@ -182,4 +183,16 @@ test("a step keeps its preset until another preset or script is chosen", () => {
     ).presetId;
   assert.equal(presetFor("engineer"), "engineer");
   assert.equal(presetFor(""), null);
+});
+
+test("pruning against a refreshed library marks removed scripts missing while keeping edits", () => {
+  const draft = { ...open(daily(true)), name: "Edited" };
+  const pruned = pruneMissing(draft, [entry("farm", { name: "Farm gold" })]);
+  assert.equal(pruned.name, "Edited");
+  assert.equal(reasonOf(pruned), "Replace missing scripts before saving");
+  assert.deepEqual(
+    pruned.steps.map((step) => step.pick.kind),
+    ["missing", "script", "missing"],
+  );
+  assert.equal(pruneMissing(draft, LIBRARY), draft);
 });
