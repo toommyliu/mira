@@ -9,9 +9,10 @@ import {
 } from "@ui-sdk/solid/dialog";
 import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
 
-import { type AccountId, type Entry, type ScriptId, type SetupId, library } from "./api.ts";
+import { type AccountId, type ScriptId, type SetupId, library } from "./api.ts";
 import { setupOf } from "./fleet.ts";
-import { folders } from "./library.ts";
+import { scriptOptions } from "./library.ts";
+import { Select } from "./select.tsx";
 import {
   type Draft,
   type Pick,
@@ -22,6 +23,7 @@ import {
   moved,
   reasonOf,
   toggled,
+  unlisted,
   wire,
 } from "./setup-draft.ts";
 import { Act, Icon, LoadProblem, createLoad, problem, useRemote } from "./ui.tsx";
@@ -72,6 +74,12 @@ export function SetupDialog(props: {
   const existing = createMemo(() => (props.id === null ? null : setupOf(remote.fleet(), props.id)));
   const reason = () => reasonOf(draft());
   const entry = (id: ScriptId) => entries().find((each) => each.id === id) ?? null;
+  const scripts = createMemo(() => scriptOptions(entries()));
+  const choices = (none: string, pick: Pick) => [
+    { value: "", label: none },
+    ...unlisted(pick, entries()),
+    ...scripts(),
+  ];
 
   const choose = (raw: string, previous: Pick): Pick => {
     if (raw === "") return { kind: "none" };
@@ -95,6 +103,14 @@ export function SetupDialog(props: {
     update((current) => toggled(current, accountId, on));
   const move = (accountId: AccountId, by: -1 | 1) =>
     update((current) => moved(current, accountId, by));
+  const reorder = (event: KeyboardEvent, row: Row) => {
+    if (!event.altKey || !row.on) return;
+    if (event.target instanceof Element && event.target.closest('[role="listbox"]') !== null)
+      return;
+    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+    event.preventDefault();
+    move(row.accountId, event.key === "ArrowUp" ? -1 : 1);
+  };
 
   const save = async () => {
     const { accountsRevision, instance } = opened;
@@ -164,50 +180,35 @@ export function SetupDialog(props: {
           </label>
           <LoadProblem state={load.state()} onRetry={load.retry} loading="Loading scripts…" />
           <div class="row2">
-            <label class="field">
-              <span class="field-label">Default script</span>
-              <select
-                class="input"
+            <div class="field">
+              <Select
+                label="Default script"
                 value={valueOf(draft().script)}
-                onChange={(event) => {
-                  const raw = event.currentTarget.value;
-                  update((current) => ({ ...current, script: choose(raw, current.script) }));
-                }}
-              >
-                <option value="" selected={draft().script.kind === "none"}>
-                  None
-                </option>
-                <ScriptOptions entries={entries()} current={draft().script} />
-              </select>
-            </label>
-            <label class="field">
-              <span class="field-label">Inputs</span>
-              <select
-                class="input"
+                options={choices("None", draft().script)}
+                onChange={(raw) =>
+                  update((current) => ({ ...current, script: choose(raw, current.script) }))
+                }
+              />
+            </div>
+            <div class="field">
+              <Select
+                label="Inputs"
                 disabled={draft().script.kind !== "script"}
                 value={presetOf(draft().script) ?? ""}
-                onChange={(event) => {
-                  const raw = event.currentTarget.value;
+                options={[
+                  { value: "", label: "Saved inputs" },
+                  ...presets().map((preset) => ({ value: preset.id, label: preset.name })),
+                ]}
+                onChange={(raw) =>
                   update((current) => {
                     const script = current.script;
                     if (script.kind !== "script") return current;
                     const preset = presets().find((each) => each.id === raw);
                     return { ...current, script: { ...script, presetId: preset?.id ?? null } };
-                  });
-                }}
-              >
-                <option value="" selected={presetOf(draft().script) === null}>
-                  Saved inputs
-                </option>
-                <For each={presets()}>
-                  {(preset) => (
-                    <option value={preset.id} selected={presetOf(draft().script) === preset.id}>
-                      {preset.name}
-                    </option>
-                  )}
-                </For>
-              </select>
-            </label>
+                  })
+                }
+              />
+            </div>
           </div>
           <fieldset class="field-group">
             <legend class="field-label">Window</legend>
@@ -259,17 +260,10 @@ export function SetupDialog(props: {
                   <li
                     class="member-row"
                     data-off={row().on ? undefined : ""}
-                    onKeyDown={(event) => {
-                      if (!event.altKey || !row().on) return;
-                      if (event.key === "ArrowUp") {
-                        event.preventDefault();
-                        move(row().accountId, -1);
-                      }
-                      if (event.key === "ArrowDown") {
-                        event.preventDefault();
-                        move(row().accountId, 1);
-                      }
-                    }}
+                    // Captured, because the select's trigger opens its list on Alt+ArrowDown.
+                    ref={(li) =>
+                      li.addEventListener("keydown", (event) => reorder(event, row()), true)
+                    }
                   >
                     <label class="check member-name">
                       <Checkbox
@@ -283,24 +277,19 @@ export function SetupDialog(props: {
                       </Checkbox>
                       <span>{row().name}</span>
                     </label>
-                    <select
-                      class="input"
+                    <Select
                       disabled={!row().on}
-                      aria-label={`Script for ${row().name}`}
+                      label={`Script for ${row().name}`}
+                      hideLabel
                       value={valueOf(row().script)}
-                      onChange={(event) => {
-                        const raw = event.currentTarget.value;
+                      options={choices("Setup default", row().script)}
+                      onChange={(raw) =>
                         setRow(row().accountId, (current) => ({
                           ...current,
                           script: choose(raw, current.script),
-                        }));
-                      }}
-                    >
-                      <option value="" selected={row().script.kind === "none"}>
-                        Setup default
-                      </option>
-                      <ScriptOptions entries={entries()} current={row().script} />
-                    </select>
+                        }))
+                      }
+                    />
                     <span class="member-move">
                       <Show when={row().on}>
                         <Act
@@ -373,61 +362,5 @@ export function SetupDialog(props: {
         </div>
       </DialogContent>
     </Dialog>
-  );
-}
-
-function ScriptOptions(props: { entries: readonly Entry[]; current: Pick }) {
-  const chosen = () => (props.current.kind === "script" ? props.current.scriptId : null);
-  const known = () => {
-    const current = props.current;
-    return (
-      current.kind !== "script" || props.entries.some((entry) => entry.id === current.scriptId)
-    );
-  };
-  return (
-    <>
-      <Show when={props.current.kind === "missing" ? props.current : null}>
-        {(missing) => (
-          <option value="missing" selected>
-            {missing().name} · missing
-          </option>
-        )}
-      </Show>
-      <Show when={!known() && props.current.kind === "script" ? props.current : null}>
-        {(current) => (
-          <option value={current().scriptId} selected>
-            {current().name}
-          </option>
-        )}
-      </Show>
-      <For each={folders(props.entries)}>
-        {(group) => (
-          <Show
-            when={group.folder}
-            fallback={
-              <For each={group.entries}>
-                {(entry) => (
-                  <option value={entry.id} selected={chosen() === entry.id}>
-                    {entry.name}
-                  </option>
-                )}
-              </For>
-            }
-          >
-            {(folder) => (
-              <optgroup label={folder()}>
-                <For each={group.entries}>
-                  {(entry) => (
-                    <option value={entry.id} selected={chosen() === entry.id}>
-                      {entry.name}
-                    </option>
-                  )}
-                </For>
-              </optgroup>
-            )}
-          </Show>
-        )}
-      </For>
-    </>
   );
 }

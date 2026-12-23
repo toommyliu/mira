@@ -25,6 +25,7 @@ import {
 } from "./fleet.ts";
 import { InputFields } from "./inputs.tsx";
 import { folders, matches, sourceName } from "./library.ts";
+import { Select } from "./select.tsx";
 import { Act, Icon, LoadProblem, StatusWord, createLoad, flag, problem, useRemote } from "./ui.tsx";
 import { cleanValues, firstInvalid, initialValues } from "./values.ts";
 
@@ -385,40 +386,35 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
                       <For each={current().tags}>{(tag) => <span class="tag">{tag}</span>}</For>
                     </div>
                   </Show>
-                  <label class="field">
-                    <span class="field-label">Inputs</span>
-                    <select
-                      class="input"
+                  <div class="field">
+                    <Select
+                      label="Inputs"
                       value={(() => {
                         const current = pick();
                         return current.kind === "preset" ? `preset:${current.id}` : current.kind;
                       })()}
-                      onChange={(event) => {
-                        const raw = event.currentTarget.value;
-                        if (raw === "missing") return;
+                      placeholder="Choose inputs…"
+                      options={[
+                        { value: "current", label: "Saved inputs" },
+                        ...current().presets.map((preset) => ({
+                          value: `preset:${preset.id}`,
+                          label: preset.name,
+                        })),
+                        ...(current().kind === "typescript"
+                          ? [{ value: "custom", label: "Custom for this run" }]
+                          : []),
+                      ]}
+                      onChange={(raw) =>
                         setPick(
                           raw === "custom"
                             ? { kind: "custom" }
                             : raw.startsWith("preset:")
                               ? { kind: "preset", id: raw.slice("preset:".length) }
                               : { kind: "current" },
-                        );
-                      }}
-                    >
-                      <Show when={pick().kind === "missing"}>
-                        <option value="missing" disabled hidden>
-                          Choose inputs…
-                        </option>
-                      </Show>
-                      <option value="current">Saved inputs</option>
-                      <For each={current().presets}>
-                        {(preset) => <option value={`preset:${preset.id}`}>{preset.name}</option>}
-                      </For>
-                      <Show when={current().kind === "typescript"}>
-                        <option value="custom">Custom for this run</option>
-                      </Show>
-                    </select>
-                  </label>
+                        )
+                      }
+                    />
+                  </div>
                   <Show when={pick().kind === "custom"}>
                     <LoadProblem
                       state={custom.state()}

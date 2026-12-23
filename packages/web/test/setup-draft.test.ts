@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { Fleet } from "../src/api.ts";
-import { draftOf, hydrated, moved, reasonOf, toggled, wire } from "../src/setup-draft.ts";
-import { account, fleet, only } from "./fixtures.ts";
+import { draftOf, hydrated, moved, reasonOf, toggled, unlisted, wire } from "../src/setup-draft.ts";
+import { account, entry, fleet, only } from "./fixtures.ts";
 
 const assignment = (scriptId: string | null, name: string, presetId: string | null) => ({
   scriptId,
@@ -86,4 +86,17 @@ test("added accounts join the end of the setup and moves stay among its accounts
   assert.deepEqual(order(removed), ["bo", "cy", "ana (off)"]);
   assert.equal(moved(removed, cy, 1), removed);
   assert.equal(moved(removed, ana, -1), removed);
+});
+
+test("a setup keeps offering the script it uses until the library lists it", () => {
+  const before = daily(false);
+  assert.deepEqual(unlisted(draftOf(before, setupId(before)).script, []), [
+    { value: "missing", label: "Hunt Ultra · missing" },
+  ]);
+
+  const after = daily(true);
+  const { script } = draftOf(after, setupId(after));
+  assert.deepEqual(unlisted(script, [entry("farm")]), [{ value: "hunt", label: "Hunt Ultra" }]);
+  assert.deepEqual(unlisted(script, [entry("farm"), entry("hunt")]), []);
+  assert.deepEqual(unlisted({ kind: "none" }, []), []);
 });

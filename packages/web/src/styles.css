@@ -281,7 +281,7 @@ textarea.input {
   resize: vertical;
 }
 
-.input:focus {
+.input:is(:focus, [data-open]) {
   outline: none;
   border-color: var(--ring);
   box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 35%, transparent);
@@ -298,6 +298,97 @@ textarea.input {
 
 .input[aria-invalid="true"] {
   border-color: var(--destructive);
+}
+
+.select {
+  display: flex;
+  align-items: center;
+  gap: var(--space-6);
+  text-align: start;
+  cursor: pointer;
+}
+
+.select:disabled {
+  cursor: default;
+}
+
+.select > .icon {
+  color: var(--muted-foreground);
+}
+
+.select-value,
+.select-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.select-value {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.select-value[data-placeholder] {
+  color: var(--muted-foreground);
+}
+
+.select-list {
+  min-width: max(var(--anchor-width), 128px);
+  max-width: min(360px, calc(100vw - 24px));
+  max-height: min(var(--available-height), 288px);
+  padding: var(--space-4);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  border: 1px solid var(--surface-edge);
+  border-radius: var(--radius-panel);
+  background: var(--popover);
+  color: var(--popover-foreground);
+  box-shadow: 0 14px 36px var(--shadow);
+  font-size: 12.5px;
+  overflow-wrap: anywhere;
+}
+
+.select-list[data-presentation="sheet"] {
+  width: 100%;
+  max-width: none;
+  max-height: min(var(--available-height), 60dvh);
+  margin: 0;
+  padding: var(--space-8) var(--space-8) max(var(--space-8), env(safe-area-inset-bottom));
+  border-bottom: 0;
+  border-radius: 18px 18px 0 0;
+  box-shadow: 0 -10px 36px var(--shadow);
+  font-size: 15px;
+}
+
+.select-group {
+  padding: var(--space-8) var(--space-8) var(--space-4);
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+
+.select-item {
+  display: flex;
+  align-items: center;
+  gap: var(--space-8);
+  min-height: var(--control);
+  padding: var(--space-4) var(--space-8);
+  border-radius: var(--radius-small);
+  outline-offset: -2px;
+  cursor: pointer;
+  user-select: none;
+}
+
+.select-list[data-presentation="sheet"] .select-item {
+  min-height: 44px;
+}
+
+.select-item[data-highlighted] {
+  background: var(--accent);
+}
+
+.select-check {
+  display: inline-flex;
 }
 
 .checkbox {
