@@ -15,6 +15,9 @@ import offline from "lucide-static/icons/wifi-off.svg?raw";
 import wifi from "lucide-static/icons/wifi.svg?raw";
 import close from "lucide-static/icons/x.svg?raw";
 
+import sidebarOpen from "../../../crates/ui/assets/icons/sidebar-open.svg?raw";
+import sidebar from "../../../crates/ui/assets/icons/sidebar.svg?raw";
+
 export const ICONS = {
   alert,
   back,
@@ -28,6 +31,8 @@ export const ICONS = {
   offline,
   plus,
   search,
+  sidebar,
+  sidebarOpen,
   skip,
   trash,
   up,

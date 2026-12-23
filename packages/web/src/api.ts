@@ -438,7 +438,7 @@ export type Session = typeof Paired.Type;
 const decodePaired = Schema.decodeUnknownExit(Paired);
 const decodeSession = Schema.decodeUnknownExit(Schema.fromJsonString(Paired));
 
-const SESSION = "mira.session";
+export const SESSION = "mira.session";
 
 export function savedSession(): Session | null {
   try {

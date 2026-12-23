@@ -1,7 +1,7 @@
 import { Button } from "@ui-sdk/solid/button";
 import { Match, Show, Switch, createSignal, lazy, onCleanup } from "solid-js";
 
-import { type Session, pair, savedSession } from "./api.ts";
+import { SESSION, type Session, pair, savedSession } from "./api.ts";
 
 const Dashboard = lazy(() => import("./shell.tsx"), { export: "Dashboard" });
 
@@ -28,7 +28,9 @@ export function App() {
     setSession(null);
     setNotice("This browser was signed out.");
   };
-  const stored = () => void adopt();
+  const stored = (event: StorageEvent) => {
+    if (event.key === SESSION) adopt();
+  };
   window.addEventListener("storage", stored);
   onCleanup(() => window.removeEventListener("storage", stored));
   return (

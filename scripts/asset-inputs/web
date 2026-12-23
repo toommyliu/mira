@@ -1,3 +1,5 @@
+crates/ui/assets/icons/sidebar-open.svg
+crates/ui/assets/icons/sidebar.svg
 packages/web/build.ts
 packages/web/index.html
 packages/web/src
