@@ -34,6 +34,7 @@ import { AccountView } from "./account.tsx";
 import { Overview } from "./overview.tsx";
 import { RunDialog, type RunRequest } from "./run.tsx";
 import { SetupDialog } from "./setup.tsx";
+import { SidebarHandle, createSidebarWidth } from "./sidebar.tsx";
 import { type Link, type Page, openStream } from "./stream.ts";
 import { SchedulesPaused, Setups } from "./setups.tsx";
 import { type View, hashOf, parseView } from "./route.ts";
@@ -41,7 +42,7 @@ import { Act, Icon, Mark, type Remote, RemoteContext, Toned, problem, useRemote 
 
 const TICK_MS = 10_000;
 const MINUTE_MS = 60_000;
-const SIDEBAR = "mira.sidebar";
+const SIDEBAR_ID = "sidebar";
 const SIDEBAR_KEYS = /Mac|iPhone|iPad/.test(navigator.platform) ? "control+meta+s" : "control+b";
 
 const page: Page = {
@@ -71,7 +72,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   const [dialog, setDialog] = createSignal<Dialog | null>(null);
   const [visible, setVisible] = createSignal(!page.hidden());
   const [now, setNow] = createSignal(Date.now());
-  const [sidebar, setSidebar] = createSignal(localStorage.getItem(SIDEBAR) !== "hidden");
+  const sidebar = createSidebarWidth();
   const phone = usePhone();
   const toaster = createToaster();
   const scrolled = new Map<number, number>();
@@ -179,12 +180,6 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     },
   );
 
-  const toggleSidebar = () => {
-    const open = !sidebar();
-    setSidebar(open);
-    localStorage.setItem(SIDEBAR, open ? "open" : "hidden");
-  };
-
   const go = (next: View) => {
     location.hash = hashOf(next);
   };
@@ -258,14 +253,15 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
             <div class="app" data-detail={parent() === null ? undefined : ""}>
               <Show when={!phone()}>
                 <div class="topbar lead">
-                  <SidebarToggle open={sidebar()} onToggle={toggleSidebar} />
+                  <SidebarToggle open={sidebar.open()} onToggle={sidebar.toggle} />
                   <span class="brand">
                     Mira<span class="brand-web"> Web</span>
                   </span>
                 </div>
-                <Show when={sidebar()}>
-                  <Sidebar view={shown()} />
+                <Show when={sidebar.open()}>
+                  <Sidebar view={shown()} width={sidebar.css()} />
                 </Show>
+                <SidebarHandle sidebar={sidebar} controls={SIDEBAR_ID} />
               </Show>
               <div class="stage">
                 <header class="topbar">
@@ -420,7 +416,7 @@ function Connection(props: { link: Link; offline: string | null }) {
   );
 }
 
-function Sidebar(props: { view: View }) {
+function Sidebar(props: { view: View; width: string }) {
   const remote = useRemote();
   const onScreen = (member: Member) =>
     props.view.kind === "member" && sameKey(member.key, props.view.key);
@@ -448,7 +444,9 @@ function Sidebar(props: { view: View }) {
   );
   return (
     <nav
+      id={SIDEBAR_ID}
       class="sidebar"
+      style={{ width: props.width }}
       aria-label="Mira Web"
       ref={(element) => {
         nav = element;

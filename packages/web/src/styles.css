@@ -625,7 +625,7 @@ textarea.input {
   position: absolute;
 }
 
-.lead + .stage {
+.lead + .sidebar-handle + .stage {
   border-radius: 0;
 }
 
@@ -674,12 +674,56 @@ textarea.input {
   display: flex;
   flex-direction: column;
   gap: 1px;
-  width: var(--layout-sidebar);
   flex: none;
   margin-top: calc(max(var(--layout-chrome), var(--control)) + env(safe-area-inset-top));
   padding: var(--space-2) var(--space-8) var(--space-12);
   overflow-y: auto;
   scroll-padding-block: var(--space-12);
+}
+
+.sidebar-handle {
+  position: relative;
+  z-index: 1;
+  width: 0;
+  flex: none;
+  cursor: col-resize;
+  touch-action: none;
+  -webkit-user-select: none;
+  user-select: none;
+}
+
+.sidebar-handle:focus-visible {
+  outline: none;
+}
+
+.sidebar-handle::before {
+  content: "";
+  position: absolute;
+  inset: 0 -5px 0 -3px;
+}
+
+.sidebar-handle:focus-visible::after {
+  content: "";
+  position: absolute;
+  inset-block: var(--radius-control);
+  left: -1px;
+  width: 2px;
+  border-radius: 1px;
+  background: var(--ring);
+}
+
+.lead + .sidebar-handle {
+  margin-top: calc(max(var(--layout-chrome), var(--control)) + env(safe-area-inset-top));
+}
+
+.lead + .sidebar-handle:focus-visible::after {
+  left: 0;
+}
+
+@media (pointer: coarse) {
+  .sidebar-handle::before {
+    inset-inline: -8px -16px;
+  }
 }
 
 .nav {
@@ -749,6 +793,10 @@ textarea.input {
 .tab-line .sep {
   padding: 0 3px;
   font-size: var(--text-secondary);
+}
+
+.tab-line .nav-fact {
+  display: block;
 }
 
 .tab-line:not(.name-line) .nav-fact {
