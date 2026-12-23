@@ -751,6 +751,10 @@ textarea.input {
   font-size: var(--text-secondary);
 }
 
+.tab-line .nav-fact {
+  display: block;
+}
+
 .tab-line:not(.name-line) .nav-fact {
   flex: 0 1 auto;
   max-width: none;
