@@ -74,6 +74,7 @@ const NO_SCRIPT: &str = "This setup has no script. Choose one, then start again.
 const NO_MEMBERS: &str = "This setup has no accounts. Choose some, then start again.";
 const SETUPS_UNREADABLE: &str = "Couldn't read the saved setups.";
 const SETUP_GONE: &str = "This setup is no longer in the saved setups.";
+const QUEUE_CHANGED: &str = "This setup's scripts changed. Check them and try again.";
 
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -174,7 +175,68 @@ struct Editing {
     setup: SetupId,
     name: Entity<Input>,
     error: Option<SharedString>,
+    steps_scroll: ScrollHandle,
+    queue: Rc<[Step]>,
+    queue_revision: u64,
+    step_focus: Vec<StepFocus>,
     _subscriptions: [Subscription; 1],
+}
+
+impl Editing {
+    fn follow(&mut self, queue: &[Step], revision: u64, cx: &App) {
+        if self.queue_revision != revision || *self.queue != *queue {
+            self.queue = queue.into();
+            self.queue_revision = revision;
+            self.step_focus = (0..queue.len()).map(|_| StepFocus::new(cx)).collect();
+        }
+    }
+
+    fn sync_local(&mut self, queue: &[Step], revision: u64) {
+        self.queue = queue.into();
+        self.queue_revision = revision;
+    }
+}
+
+#[derive(Clone)]
+struct StepRef {
+    setup: SetupId,
+    revision: u64,
+    row: Option<u64>,
+    queue: Rc<[Step]>,
+    index: usize,
+}
+
+impl StepRef {
+    fn step(&self) -> &Step {
+        &self.queue[self.index]
+    }
+}
+
+static NEXT_STEP_ROW: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[derive(Clone)]
+struct StepFocus {
+    id: u64,
+    script: FocusHandle,
+    preset: FocusHandle,
+    remove: FocusHandle,
+}
+
+impl StepFocus {
+    fn new(cx: &App) -> Self {
+        Self {
+            id: NEXT_STEP_ROW.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+            script: cx.focus_handle(),
+            preset: cx.focus_handle(),
+            remove: cx.focus_handle(),
+        }
+    }
+
+    fn is_focused(&self, window: &Window) -> bool {
+        [&self.script, &self.preset, &self.remove]
+            .iter()
+            .any(|control| control.is_focused(window))
+    }
 }
 
 struct Form {
@@ -215,9 +277,7 @@ struct Confirming {
 #[derive(Clone)]
 enum Ask {
     ChangeScript {
-        setup: SetupId,
-        index: usize,
-        from: Step,
+        step: StepRef,
         script: PathBuf,
     },
     Start {
@@ -1044,12 +1104,7 @@ impl Manager {
             return;
         };
         match ask {
-            Ask::ChangeScript {
-                setup,
-                index,
-                from,
-                script,
-            } => self.apply_script(setup, index, &from, script, cx),
+            Ask::ChangeScript { step, script } => self.apply_script(&step, script, cx),
             Ask::Start { setup, busy, .. } => {
                 self.start_setup(setup, Conflicts::Confirmed(busy), cx)
             }
@@ -1366,7 +1421,13 @@ impl Manager {
         if self.view != View::Setup(id) {
             return;
         }
-        let Some(name) = self.setup(cx).map(|setup| setup.name.clone()) else {
+        let Some((name, queue, queue_revision)) = self.setup(cx).map(|setup| {
+            (
+                setup.name.clone(),
+                setup.queue.clone(),
+                AccountsStore::read(cx).queue_revision(id),
+            )
+        }) else {
             return;
         };
         let input = input(name, |cx| Input::new("Setup name", cx).small(), cx);
@@ -1388,10 +1449,15 @@ impl Manager {
         )];
         let focus = input.focus_handle(cx);
         window.focus(&focus, cx);
+        let step_focus = (0..queue.len()).map(|_| StepFocus::new(cx)).collect();
         self.editing = Some(Editing {
             setup: id,
             name: input,
             error: None,
+            steps_scroll: ScrollHandle::new(),
+            queue: queue.into(),
+            queue_revision,
+            step_focus,
             _subscriptions: subscriptions,
         });
         self.filter = None;
@@ -1446,74 +1512,203 @@ impl Manager {
         saved.is_ok()
     }
 
-    fn add_script(&mut self, id: SetupId, script: PathBuf, cx: &mut Context<Self>) {
-        self.remember(&script, cx);
-        self.change_setup(id, cx, |setup| setup.queue.push(Step::of(script)));
+    fn editing_setup(&mut self, id: SetupId) -> Option<&mut Editing> {
+        self.editing.as_mut().filter(|editing| editing.setup == id)
     }
 
-    fn change_script(
-        &mut self,
-        id: SetupId,
-        index: usize,
-        script: PathBuf,
-        cx: &mut Context<Self>,
-    ) {
-        let Some(from) = AccountsStore::read(cx)
-            .setup(id)
-            .and_then(|setup| setup.queue.get(index))
-            .filter(|step| step.script != script)
-            .cloned()
-        else {
-            return;
-        };
-        if from.preset.is_some() {
-            self.ask(
-                Ask::ChangeScript {
-                    setup: id,
-                    index,
-                    from,
-                    script,
-                },
-                cx,
-            );
-        } else {
-            self.apply_script(id, index, &from, script, cx)
+    fn follow_queue(&mut self, id: SetupId, cx: &App) {
+        let store = AccountsStore::read(cx);
+        if let Some(editing) = self.editing_setup(id)
+            && let Some(setup) = store.setup(id)
+        {
+            editing.follow(&setup.queue, store.queue_revision(id), cx);
         }
     }
 
-    fn apply_script(
+    fn sync_local_queue(
         &mut self,
         id: SetupId,
-        index: usize,
-        from: &Step,
-        script: PathBuf,
-        cx: &mut Context<Self>,
+        cx: &App,
+        update_focus: impl FnOnce(&mut Editing, &App),
     ) {
-        self.remember(&script, cx);
-        self.change_step(id, index, from, Step::of(script), cx);
+        let store = AccountsStore::read(cx);
+        if let Some(editing) = self.editing_setup(id)
+            && let Some(setup) = store.setup(id)
+        {
+            update_focus(editing, cx);
+            editing.sync_local(&setup.queue, store.queue_revision(id));
+        }
     }
 
-    fn change_step(
+    fn add_script(&mut self, id: SetupId, script: PathBuf, cx: &mut Context<Self>) {
+        if AccountsStore::read(cx).setup(id).is_none() {
+            self.warn(Topic::Edits, SETUP_GONE);
+            cx.notify();
+            return;
+        }
+        self.follow_queue(id, cx);
+        let added = self.change_setup(id, cx, |setup| setup.queue.push(Step::of(&script)));
+        if added {
+            self.remember(&script, cx);
+            self.sync_local_queue(id, cx, |editing, cx| {
+                editing.step_focus.push(StepFocus::new(cx));
+                editing.steps_scroll.scroll_to_bottom();
+            });
+        }
+    }
+
+    fn check_step(&mut self, step: &StepRef, cx: &mut Context<Self>) -> bool {
+        let store = AccountsStore::read(cx);
+        let row_matches = step.row.is_none_or(|row| {
+            self.editing
+                .as_ref()
+                .filter(|editing| editing.setup == step.setup)
+                .is_none_or(|editing| {
+                    editing
+                        .step_focus
+                        .get(step.index)
+                        .is_some_and(|focus| focus.id == row)
+                })
+        });
+        let stale = match store.setup(step.setup) {
+            Some(setup)
+                if row_matches
+                    && store.queue_revision(step.setup) == step.revision
+                    && *setup.queue == *step.queue =>
+            {
+                return true;
+            }
+            Some(_) => QUEUE_CHANGED,
+            None => SETUP_GONE,
+        };
+        self.warn(Topic::Edits, stale);
+        cx.notify();
+        false
+    }
+
+    fn change_queue(
         &mut self,
-        id: SetupId,
-        index: usize,
-        from: &Step,
-        to: Step,
+        step: &StepRef,
         cx: &mut Context<Self>,
-    ) {
-        self.change_setup(id, cx, |setup| {
-            if let Some(step) = setup.queue.get_mut(index).filter(|step| *step == from) {
-                *step = to;
-            }
-        });
+        edit: impl FnOnce(&mut Vec<Step>),
+        update_focus: impl FnOnce(&mut Editing, &App),
+    ) -> bool {
+        if !self.check_step(step, cx) {
+            return false;
+        }
+        self.follow_queue(step.setup, cx);
+        let saved = self.change_setup(step.setup, cx, |setup| edit(&mut setup.queue));
+        if saved {
+            self.sync_local_queue(step.setup, cx, update_focus);
+        }
+        saved
     }
 
-    fn remove_step(&mut self, id: SetupId, index: usize, step: &Step, cx: &mut Context<Self>) {
-        self.change_setup(id, cx, |setup| {
-            if setup.queue.get(index) == Some(step) {
-                setup.queue.remove(index);
-            }
-        });
+    fn change_script(&mut self, step: &StepRef, script: PathBuf, cx: &mut Context<Self>) {
+        if step.step().script == script || !self.check_step(step, cx) {
+            return;
+        }
+        if step.step().preset.is_some() {
+            let step = step.clone();
+            self.ask(Ask::ChangeScript { step, script }, cx);
+        } else {
+            self.apply_script(step, script, cx)
+        }
+    }
+
+    fn apply_script(&mut self, step: &StepRef, script: PathBuf, cx: &mut Context<Self>) {
+        if self.change_step(step, Step::of(&script), cx) {
+            self.remember(&script, cx);
+        }
+    }
+
+    fn change_step(&mut self, step: &StepRef, to: Step, cx: &mut Context<Self>) -> bool {
+        self.change_queue(step, cx, |queue| queue[step.index] = to, |_, _| {})
+    }
+
+    fn remove_step(&mut self, step: &StepRef, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        let mut removed = None;
+        let saved = self.change_queue(
+            step,
+            cx,
+            |queue| {
+                queue.remove(step.index);
+            },
+            |editing, _| {
+                if step.index < editing.step_focus.len() {
+                    removed = Some(editing.step_focus.remove(step.index));
+                }
+            },
+        );
+        if saved
+            && let Some(window) = window
+            && let Some(removed) = removed
+            && removed.is_focused(window)
+            && let Some(editing) = self.editing_setup(step.setup)
+            && !editing.step_focus.is_empty()
+        {
+            let next = step.index.min(editing.step_focus.len() - 1);
+            let focus = editing.step_focus[next].remove.clone();
+            window.focus(&focus, cx);
+        }
+    }
+
+    fn move_step(&mut self, step: &StepRef, to: usize, cx: &mut Context<Self>) {
+        let from = step.index;
+        if from == to || to >= step.queue.len() {
+            return;
+        }
+        self.change_queue(
+            step,
+            cx,
+            |queue| {
+                let step = queue.remove(from);
+                queue.insert(to, step);
+            },
+            |editing, _| {
+                editing.steps_scroll.scroll_to_item(to);
+                if from < editing.step_focus.len() && to < editing.step_focus.len() {
+                    let focus = editing.step_focus.remove(from);
+                    editing.step_focus.insert(to, focus);
+                }
+            },
+        );
+    }
+
+    fn move_focused_step(&mut self, id: SetupId, row: u64, delta: isize, cx: &mut Context<Self>) {
+        let store = AccountsStore::read(cx);
+        let Some(setup) = store.setup(id) else {
+            self.warn(Topic::Edits, SETUP_GONE);
+            cx.notify();
+            return;
+        };
+        let revision = store.queue_revision(id);
+        let Some(editing) = self.editing_setup(id) else {
+            return;
+        };
+        if editing.queue_revision != revision || *editing.queue != *setup.queue {
+            self.warn(Topic::Edits, QUEUE_CHANGED);
+            self.follow_queue(id, cx);
+            cx.notify();
+            return;
+        }
+        let Some(from) = editing.step_focus.iter().position(|focus| focus.id == row) else {
+            return;
+        };
+        let Some(to) = from.checked_add_signed(delta) else {
+            return;
+        };
+        if to >= editing.queue.len() {
+            return;
+        }
+        let step = StepRef {
+            setup: id,
+            revision,
+            row: Some(row),
+            queue: editing.queue.clone(),
+            index: from,
+        };
+        self.move_step(&step, to, cx);
     }
 
     fn set_launch(&mut self, id: SetupId, edit: impl FnOnce(&mut Launch), cx: &mut Context<Self>) {

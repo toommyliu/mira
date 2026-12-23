@@ -15,7 +15,8 @@ use gpui::{AppContext as _, Context, Focusable as _, Task, Window, px, size};
 use reqwest::header::HeaderValue;
 
 use super::{
-    Ask, INPUTS_UNREADABLE, Manager, ScheduleForm, Topic, UNAVAILABLE, View, games,
+    Ask, INPUTS_UNREADABLE, Manager, QUEUE_CHANGED, ScheduleForm, StepRef, Topic, UNAVAILABLE,
+    View, games,
     schedule::{self, Kind},
 };
 use crate::{
@@ -350,6 +351,18 @@ fn open_manager<'a>(
         manager
     });
     (manager, cx, dir)
+}
+
+fn step_at(setup: SetupId, index: usize, cx: &gpui::App) -> StepRef {
+    let store = AccountsStore::read(cx);
+    let queue = &store.setup(setup).unwrap().queue;
+    StepRef {
+        setup,
+        revision: store.queue_revision(setup),
+        row: None,
+        queue: queue.as_slice().into(),
+        index,
+    }
 }
 
 fn init_client(dir: &std::path::Path, cx: &mut gpui::VisualTestContext) {
