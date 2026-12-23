@@ -275,7 +275,7 @@ fn player_failure_before_initial_sign_in_keeps_the_account_and_its_queue(
     let hunt = folder.join("hunt.ts");
     let mut queue = Queue::default();
     queue.enqueue_request(JobRequest {
-        claim: None,
+        preset: None,
         script: hunt.clone(),
         values: kills(3).into(),
         replace: false,
@@ -589,7 +589,6 @@ async fn cmd_w_closes_an_empty_client(cx: &mut gpui::TestAppContext) {
         crate::settings::init(folder.join("settings.json"), cx);
         init(
             folder.clone(),
-            folder.join("accounts.json"),
             reqwest::header::HeaderValue::from_static("test"),
             Armies::new(folder.join("armies")),
             cx,

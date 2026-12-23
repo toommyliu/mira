@@ -1,10 +1,12 @@
 use std::{
+    cell::Cell,
     collections::HashMap,
     path::PathBuf,
     rc::{Rc, Weak},
     sync::Arc,
 };
 
+use futures::{FutureExt as _, channel::oneshot, future::Shared};
 use gpui::{App, Entity, EntityId, SharedString, Subscription, Task};
 
 use super::{
@@ -17,7 +19,7 @@ use super::{
     registry::{TabPlayer, TabRegistry, TabWindow, TabsChanged},
     script::{QueuedJobSummary, ScriptHost},
     script_log::ScriptLog,
-    setup::{DispatchOutcome, SetupWindows},
+    setup::{Dispatch, DispatchOutcome},
 };
 use crate::{
     accounts::{Account, AccountId, AccountsStore},
@@ -34,7 +36,7 @@ pub(super) struct TabAccess {
     stop_accounts: fn(&[AccountId], &mut App),
     account_command: fn(Account, AccountCommand, Attention, &mut App) -> Task<DispatchOutcome>,
     rename_setup: fn(crate::accounts::setups::SetupId, &str, &mut App),
-    pub(super) setup: &'static SetupWindows,
+    dispatch_setup: fn(Dispatch, &mut App) -> Task<DispatchOutcome>,
     pub(super) count: fn(&App) -> usize,
     presences: PresenceSource,
     collect: fn(&mut TabObserver, &mut TabState, &mut App),
@@ -46,7 +48,7 @@ pub(super) struct TabAccess {
 impl TabAccess {
     pub(super) fn new<W: TabWindow>() -> Self {
         Self {
-            setup: &W::SETUP_WINDOWS,
+            dispatch_setup: W::dispatch_setup,
             account_command: dispatch_account::<W>,
             rename_setup: W::rename_setup,
             stop_accounts: W::stop_accounts,
@@ -72,8 +74,59 @@ impl TabAccess {
     }
 }
 
+pub(super) type Landing = Shared<Task<DispatchOutcome>>;
+
 #[derive(Default)]
-pub(crate) struct PendingRuns(HashMap<AccountId, Rc<()>>);
+struct Pending {
+    script: Rc<()>,
+    login: Rc<()>,
+    latest: Accepted,
+    landing: Option<Landing>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Accepted(u64);
+
+#[derive(Default)]
+struct Watermarks {
+    cancelled: Accepted,
+    latest_script: Accepted,
+}
+
+type Gate = Cell<Option<oneshot::Sender<()>>>;
+pub(crate) type Validated = Shared<oneshot::Receiver<()>>;
+
+struct Validating {
+    accepted: Accepted,
+    gate: Weak<Gate>,
+    done: Validated,
+}
+
+impl Validating {
+    fn live(&self) -> bool {
+        self.gate.strong_count() > 0
+    }
+
+    fn withdraw(&self) {
+        if let Some(gate) = self.gate.upgrade() {
+            gate.take();
+        }
+    }
+}
+
+#[must_use]
+pub(crate) struct Validation {
+    pub(crate) accepted: Accepted,
+    _gate: Rc<Gate>,
+}
+
+#[derive(Default)]
+pub(crate) struct PendingRuns {
+    accounts: HashMap<AccountId, Pending>,
+    validating: HashMap<AccountId, Vec<Validating>>,
+    accepted: u64,
+    watermarks: HashMap<AccountId, Watermarks>,
+}
 
 impl gpui::Global for PendingRuns {}
 
@@ -89,21 +142,182 @@ impl PendingRun {
 impl PendingRuns {
     pub(crate) fn edit(cx: &mut App) -> &mut Self {
         let runs = cx.default_global::<Self>();
-        runs.0.retain(|_, run| Rc::weak_count(run) > 0);
+        runs.accounts.retain(|_, pending| {
+            Rc::weak_count(&pending.script) > 0 || Rc::weak_count(&pending.login) > 0
+        });
+        runs.validating.retain(|_, validating| {
+            validating.retain(Validating::live);
+            !validating.is_empty()
+        });
         runs
     }
 
-    pub(crate) fn start(&mut self, account: &AccountId) -> PendingRun {
-        self.cancel(account);
-        self.append(account)
+    pub(crate) fn settle(cx: &mut App) {
+        Self::edit(cx);
     }
 
-    pub(crate) fn append(&mut self, account: &AccountId) -> PendingRun {
-        PendingRun(Rc::downgrade(self.0.entry(account.clone()).or_default()))
+    pub(crate) fn accept(&mut self) -> Accepted {
+        self.accepted += 1;
+        Accepted(self.accepted)
+    }
+
+    pub(crate) fn superseded(&self, account: &AccountId, accepted: Accepted) -> bool {
+        self.watermarks
+            .get(account)
+            .is_some_and(|marks| marks.cancelled > accepted)
+    }
+
+    pub(super) fn superseded_replace(&self, account: &AccountId, accepted: Accepted) -> bool {
+        self.watermarks
+            .get(account)
+            .is_some_and(|marks| marks.latest_script > accepted)
+    }
+
+    pub(crate) fn validate(&mut self, account: &AccountId, accepted: Accepted) -> Validation {
+        let (open, done) = oneshot::channel();
+        let gate = Rc::new(Cell::new(Some(open)));
+        if !self.superseded(account, accepted) {
+            let validating = self.validating.entry(account.clone()).or_default();
+            validating.push(Validating {
+                accepted,
+                gate: Rc::downgrade(&gate),
+                done: done.shared(),
+            });
+        }
+        Validation {
+            accepted,
+            _gate: gate,
+        }
+    }
+
+    pub(crate) fn earlier_validations(
+        accepted: Accepted,
+        accounts: &[AccountId],
+        cx: &App,
+    ) -> Vec<Validated> {
+        let Some(runs) = cx.try_global::<Self>() else {
+            return Vec::new();
+        };
+        accounts
+            .iter()
+            .flat_map(|account| runs.validating_before(accepted, account))
+            .map(|validating| validating.done.clone())
+            .collect()
+    }
+
+    pub(crate) fn start_accepted(&mut self, account: &AccountId, by: Accepted) -> PendingRun {
+        self.supersede(account, by);
+        self.append_accepted(account, by)
+    }
+
+    pub(crate) fn append_accepted(&mut self, account: &AccountId, by: Accepted) -> PendingRun {
+        let marks = self.watermarks.entry(account.clone()).or_default();
+        marks.latest_script = marks.latest_script.max(by);
+        let latest = self.accept();
+        let pending = self.accounts.entry(account.clone()).or_default();
+        pending.latest = latest;
+        PendingRun(Rc::downgrade(&pending.script))
+    }
+
+    pub(super) fn note_queue(&mut self, account: &AccountId) {
+        let by = self.accept();
+        self.watermarks
+            .entry(account.clone())
+            .or_default()
+            .latest_script = by;
+    }
+
+    pub(crate) fn log_in(&mut self, account: &AccountId) -> PendingRun {
+        let pending = self.accounts.entry(account.clone()).or_default();
+        PendingRun(Rc::downgrade(&pending.login))
     }
 
     pub(crate) fn cancel(&mut self, account: &AccountId) {
-        self.0.remove(account);
+        let accepted = self.accept();
+        self.supersede(account, accepted);
+    }
+
+    fn supersede(&mut self, account: &AccountId, by: Accepted) {
+        self.accounts.remove(account);
+        if let Some(validating) = self.validating.get_mut(account) {
+            validating.retain(|validating| {
+                let kept = validating.accepted >= by;
+                if !kept {
+                    validating.withdraw();
+                }
+                kept
+            });
+        }
+        let marks = self.watermarks.entry(account.clone()).or_default();
+        marks.cancelled = marks.cancelled.max(by);
+        marks.latest_script = marks.latest_script.max(by);
+    }
+
+    pub(crate) fn pending_script(account: &AccountId, cx: &App) -> Option<Accepted> {
+        Self::pending_before(account, Accepted(u64::MAX), cx)
+    }
+
+    pub(crate) fn dispatched_script(account: &AccountId, cx: &App) -> Option<Accepted> {
+        let pending = cx.try_global::<Self>()?.accounts.get(account)?;
+        (Rc::weak_count(&pending.script) > 0).then_some(pending.latest)
+    }
+
+    pub(super) fn pending_before(
+        account: &AccountId,
+        accepted: Accepted,
+        cx: &App,
+    ) -> Option<Accepted> {
+        let validating = cx
+            .try_global::<Self>()?
+            .validating_before(accepted, account);
+        let validating = validating.map(|validating| validating.accepted).max();
+        Self::dispatched_script(account, cx).max(validating)
+    }
+
+    fn validating_before(
+        &self,
+        accepted: Accepted,
+        account: &AccountId,
+    ) -> impl Iterator<Item = &Validating> {
+        self.validating
+            .get(account)
+            .into_iter()
+            .flatten()
+            .filter(move |validating| validating.live() && validating.accepted < accepted)
+    }
+
+    pub(super) fn landing(account: &AccountId, cx: &App) -> Option<Landing> {
+        let pending = cx.try_global::<Self>()?.accounts.get(account)?;
+        pending
+            .landing
+            .clone()
+            .filter(|landing| landing.peek().is_none())
+    }
+
+    pub(super) fn land_after(&mut self, account: &AccountId, landing: Landing) {
+        if let Some(pending) = self.accounts.get_mut(account) {
+            pending.landing = Some(landing);
+        }
+    }
+}
+
+pub(crate) struct Target {
+    pub(crate) account: Account,
+    pub(crate) run: Option<PendingRun>,
+}
+
+impl From<Account> for Target {
+    fn from(account: Account) -> Self {
+        Self { account, run: None }
+    }
+}
+
+impl Target {
+    pub(crate) fn wanted(&self, cx: &App) -> bool {
+        self.run.as_ref().is_none_or(PendingRun::wanted)
+            && AccountsStore::read(cx)
+                .account(&self.account.id())
+                .is_some()
     }
 }
 
@@ -124,33 +338,31 @@ fn dispatch_account<W: TabWindow>(
     cx: &mut App,
 ) -> Task<DispatchOutcome> {
     let home = (!matches!(command, AccountCommand::Close)).then_some(Home::Shared);
-    let pending = match &command {
+    let (run, joins_tab, require_idle) = match &command {
         AccountCommand::Launch => {
-            let id = account.id();
-            let wanted = PendingRuns::edit(cx).append(&id);
-            Some((id, wanted, false))
+            let run = PendingRuns::edit(cx).log_in(&account.id());
+            (Some(run), false, false)
         }
         AccountCommand::Run {
+            job,
             wanted,
             require_idle,
-            ..
-        } => Some((account.id(), wanted.clone(), *require_idle)),
-        AccountCommand::Close => None,
+        } => {
+            let joins_tab = !job.replace && !require_idle;
+            (Some(wanted.clone()), joins_tab, *require_idle)
+        }
+        AccountCommand::Close => (None, true, false),
     };
     W::act_on(
-        vec![account],
+        vec![Target { account, run }],
         home,
         attention,
-        move |cx| {
-            pending.as_ref().is_none_or(|(id, wanted, require_idle)| {
-                wanted.wanted()
-                    && AccountsStore::read(cx).account(id).is_some()
-                    && TabRegistry::account_tab(id, cx).is_none()
-                    && (!*require_idle
-                        || TabRegistry::presences([id.clone()], cx)[id]
-                            .queued()
-                            .is_none())
-            })
+        move |id, cx| {
+            (joins_tab || TabRegistry::account_tab(id, cx).is_none())
+                && (!require_idle
+                    || TabRegistry::presences([id.clone()], cx)[id]
+                        .queued()
+                        .is_none())
         },
         move |client, account, window, cx| match &command {
             AccountCommand::Launch => client.launch(account, attention, window, cx),
@@ -188,6 +400,13 @@ impl TabRegistry {
             return Task::ready(DispatchOutcome::Unreached);
         };
         (access.account_command)(account, command, attention, cx)
+    }
+
+    pub(super) fn dispatch_setup(dispatch: Dispatch, cx: &mut App) -> Task<DispatchOutcome> {
+        let Some(access) = Self::access(cx) else {
+            return Task::ready(DispatchOutcome::Unreached);
+        };
+        (access.dispatch_setup)(dispatch, cx)
     }
 
     pub(crate) fn rename_setup(id: crate::accounts::setups::SetupId, name: &str, cx: &mut App) {
@@ -327,14 +546,14 @@ pub(crate) enum Rejected {
     Stopped,
 }
 
-type Dispatch = Box<dyn FnOnce(TabCommand, &mut App) -> bool>;
+type Command = Box<dyn FnOnce(TabCommand, &mut App) -> bool>;
 
 pub(crate) struct TabHandle {
     pub(crate) controls: TabControls,
     pub(crate) account: Option<AccountId>,
     pub(crate) log: Entity<ScriptLog>,
     exit: PlayerExit,
-    dispatch: Dispatch,
+    dispatch: Command,
 }
 
 impl TabHandle {
@@ -403,7 +622,7 @@ impl TabHandle {
                     }
                     TabCommand::Enqueue(entry, values) => {
                         view.update(cx, |view, cx| {
-                            view.edit_queue(cx, |queue| {
+                            view.apply_queue_edit(cx, |queue| {
                                 queue.add(entry, values);
                             })
                         });
@@ -480,11 +699,7 @@ impl TabHandle {
         let login = matches!(command, TabCommand::Login);
         let supersedes = matches!(
             command,
-            TabCommand::Close
-                | TabCommand::RestartScript
-                | TabCommand::Stop
-                | TabCommand::Run(_)
-                | TabCommand::ReplaceWith(_)
+            TabCommand::Close | TabCommand::Stop | TabCommand::ReplaceWith(_)
         );
         if !(self.dispatch)(command, cx) {
             return Err(if login || closing {
@@ -602,13 +817,13 @@ impl TabObserver {
 #[cfg(test)]
 impl TabRegistry {
     pub(crate) fn bind_commands(
-        setup: &'static SetupWindows,
+        dispatch_setup: fn(Dispatch, &mut App) -> Task<DispatchOutcome>,
         find: fn(u64, &App) -> Option<TabHandle>,
         stop_accounts: fn(&[AccountId], &mut App),
         cx: &mut App,
     ) {
         cx.default_global::<Self>().access = Some(TabAccess {
-            setup,
+            dispatch_setup,
             account_command: |_, _, _, _| Task::ready(DispatchOutcome::Unreached),
             rename_setup: |_, _, _| {},
             find,

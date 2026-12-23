@@ -4,6 +4,7 @@ import {
   AlertDialogClose,
   AlertDialogContent,
   AlertDialogDescription,
+  type AlertDialogProps,
   AlertDialogTitle,
 } from "@ui-sdk/solid/alert-dialog";
 import { Button } from "@ui-sdk/solid/button";
@@ -150,21 +151,23 @@ export function Act(props: {
   );
 }
 
-export function Confirm(props: {
+export function Question(props: {
   open: boolean;
-  onOpenChange: (open: boolean) => void;
+  onOpenChange: NonNullable<AlertDialogProps["onOpenChange"]>;
   title: string;
-  body?: string | null;
-  confirm: string;
-  onConfirm: () => Promise<unknown>;
-  danger?: boolean;
-  alternate?: { label: string; onPress: () => Promise<unknown> };
+  body: string | null;
+  children: JSX.Element;
+  class?: string;
+  ref?: (element: HTMLElement) => void;
 }) {
   const remote = useRemote();
   return (
-    <AlertDialog open={props.open} onOpenChange={(open) => props.onOpenChange(open)}>
+    <AlertDialog
+      open={props.open}
+      onOpenChange={(open, details) => props.onOpenChange(open, details)}
+    >
       <AlertDialogBackdrop class="backdrop" />
-      <AlertDialogContent class="dialog narrow">
+      <AlertDialogContent class={`dialog ${props.class ?? "narrow"}`} ref={props.ref}>
         <AlertDialogTitle class="dialog-title">{props.title}</AlertDialogTitle>
         <Show when={props.body}>
           {(body) => <AlertDialogDescription class="dialog-body">{body()}</AlertDialogDescription>}
@@ -180,51 +183,51 @@ export function Confirm(props: {
           <AlertDialogClose class="btn" data-variant="ghost">
             Cancel
           </AlertDialogClose>
-          <Show when={props.alternate}>
-            {(alternate) => (
-              <AlertDialogClose
-                class="btn"
-                data-variant="secondary"
-                value="alternate"
-                disabled={remote.blocked() !== null}
-                action={() => alternate().onPress()}
-              >
-                {alternate().label}
-              </AlertDialogClose>
-            )}
-          </Show>
-          <AlertDialogClose
-            class="btn"
-            data-variant={props.danger === false ? "primary" : "danger"}
-            value="confirm"
-            disabled={remote.blocked() !== null}
-            action={() => props.onConfirm()}
-          >
-            {props.confirm}
-          </AlertDialogClose>
+          {props.children}
         </div>
       </AlertDialogContent>
     </AlertDialog>
   );
 }
 
-export function ConfirmOrders(props: { confirmation: Confirmation | null; onClose: () => void }) {
+export function Answer(props: {
+  children: JSX.Element;
+  onPress: () => Promise<unknown>;
+  variant: Variant;
+}) {
   const remote = useRemote();
   return (
-    <Confirm
+    <AlertDialogClose
+      class="btn"
+      data-variant={props.variant}
+      disabled={remote.blocked() !== null}
+      action={() => props.onPress()}
+    >
+      {props.children}
+    </AlertDialogClose>
+  );
+}
+
+export function ConfirmOrders(props: { confirmation: Confirmation | null; onClose: () => void }) {
+  const remote = useRemote();
+  const confirm = async () => {
+    const current = props.confirmation;
+    if (current === null) return;
+    await Promise.all(current.orders.map((order) => remote.act(order, current.instance)));
+  };
+  return (
+    <Question
       open={props.confirmation !== null}
       onOpenChange={(open) => {
         if (!open) props.onClose();
       }}
       title={props.confirmation?.title ?? ""}
       body={props.confirmation?.body ?? null}
-      confirm={props.confirmation?.confirm ?? ""}
-      onConfirm={async () => {
-        const current = props.confirmation;
-        if (current === null) return;
-        await Promise.all(current.orders.map((order) => remote.act(order, current.instance)));
-      }}
-    />
+    >
+      <Answer variant="danger" onPress={confirm}>
+        {props.confirmation?.confirm}
+      </Answer>
+    </Question>
   );
 }
 

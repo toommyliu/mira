@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { sidebarDisplay, tabRow } from "../src/facts.ts";
-import { account, fleet, only } from "./fixtures.ts";
+import { lastRun, sidebarDisplay, tabRow } from "../src/facts.ts";
+import { account, fleet, only, setup } from "./fixtures.ts";
 
 const START = 1_000_000;
 const NOW = START + 75 * 60_000;
@@ -40,7 +40,7 @@ test("puts the last configured fact of a line at the end", () => {
     {
       queue: {
         paused: false,
-        waiting: [{ id: 1, index: 2, scriptId: "farm", name: "Farm", frozen: false }],
+        waiting: [{ id: 1, index: 2, scriptId: "farm", name: "Farm" }],
       },
     },
   );
@@ -97,4 +97,16 @@ test("shows how long ago a finished script ended", () => {
     script: { id: "hunt", name: "Hunt", phase: "finished", activity: null, since: START },
   });
   assert.deepEqual(layout.lines, [{ start: ["1h ago"], end: null }]);
+});
+
+test("says a scheduled run had no accounts to start", () => {
+  const trigger = { kind: "reset", days: ["Mon"] };
+  const last = { at: "2026-12-21T09:00:00Z", result: "noMembers" };
+  const { planned } = only(
+    fleet({ setups: [setup({ planned: { trigger, last, next: null } })] }).setups,
+  );
+  if (planned === null) throw new Error("fixture has a schedule");
+  const shown = lastRun(planned, NOW);
+  assert.match(shown?.text ?? "", /^Last run: No accounts /);
+  assert.equal(shown?.tone, "danger");
 });

@@ -7,31 +7,48 @@ import {
   DialogContent,
   DialogTitle,
 } from "@ui-sdk/solid/dialog";
-import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
+import {
+  For,
+  Show,
+  createEffect,
+  createMemo,
+  createSignal,
+  flush,
+  onCleanup,
+  untrack,
+} from "solid-js";
 
-import { type AccountId, type ScriptId, type SetupId, library } from "./api.ts";
+import { type AccountId, type SetupId, library } from "./api.ts";
 import { setupOf } from "./fleet.ts";
+import { keepFocusInOrder } from "./focus.ts";
 import { scriptOptions } from "./library.ts";
 import { Select } from "./select.tsx";
 import {
   type Draft,
   type Pick,
   type Row,
+  type Step,
+  added,
   draftOf,
   hasMissing,
   hydrated,
   moved,
+  picked,
+  presetOptions,
   reasonOf,
+  removed,
   toggled,
   unlisted,
   wire,
+  withPreset,
+  withScript,
 } from "./setup-draft.ts";
 import { Act, Icon, LoadProblem, createLoad, problem, useRemote } from "./ui.tsx";
 
-const presetOf = (pick: Pick) => (pick.kind === "script" ? pick.presetId : null);
-
-const valueOf = (pick: Pick) =>
+const scriptOf = (pick: Pick) =>
   pick.kind === "script" ? pick.scriptId : pick.kind === "missing" ? "missing" : "";
+
+const presetOf = (pick: Pick) => (pick.kind === "script" ? (pick.preset?.id ?? "") : "");
 
 export function SetupDialog(props: {
   id: SetupId | null;
@@ -73,73 +90,68 @@ export function SetupDialog(props: {
   const [deleting, setDeleting] = createSignal(false);
   const existing = createMemo(() => (props.id === null ? null : setupOf(remote.fleet(), props.id)));
   const reason = () => reasonOf(draft());
-  const entry = (id: ScriptId) => entries().find((each) => each.id === id) ?? null;
   const scripts = createMemo(() => scriptOptions(entries()));
-  const choices = (none: string, pick: Pick) => [
-    { value: "", label: none },
-    ...unlisted(pick, entries()),
-    ...scripts(),
-  ];
 
-  const choose = (raw: string, previous: Pick): Pick => {
-    if (raw === "") return { kind: "none" };
-    if (raw === "missing") return previous;
-    const found = entries().find((each) => each.id === raw);
-    if (found === undefined) return previous;
-    return previous.kind === "script" && previous.scriptId === found.id
-      ? previous
-      : { kind: "script", scriptId: found.id, presetId: null, name: found.name };
-  };
   const update = (change: (current: Draft) => Draft) => {
     setError(null);
     setDraft(change);
   };
-  const setRow = (accountId: AccountId, change: (row: Row) => Row) =>
-    update((current) => ({
-      ...current,
-      rows: current.rows.map((row) => (row.accountId === accountId ? change(row) : row)),
-    }));
   const toggle = (accountId: AccountId, on: boolean) =>
     update((current) => toggled(current, accountId, on));
-  const move = (accountId: AccountId, by: -1 | 1) =>
-    update((current) => moved(current, accountId, by));
-  const reorder = (event: KeyboardEvent, row: Row) => {
-    if (!event.altKey || !row.on) return;
+
+  const steps = () => draft().steps;
+  keepFocusInOrder(".step-list", () => steps().map((step) => step.key));
+  const move = (key: number, by: -1 | 1) => update((current) => moved(current, key, by));
+  const pick = (key: number, change: (pick: Pick) => Pick) =>
+    update((current) => picked(current, key, change));
+  const add = () => {
+    update(added);
+    flush();
+    document.querySelector<HTMLElement>(".step-row:last-child button")?.focus();
+  };
+  const reorder = (event: KeyboardEvent, key: number) => {
+    if (!event.altKey || steps().length < 2) return;
     if (event.target instanceof Element && event.target.closest('[role="listbox"]') !== null)
       return;
     if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
     event.preventDefault();
-    move(row.accountId, event.key === "ArrowUp" ? -1 : 1);
+    move(key, event.key === "ArrowUp" ? -1 : 1);
+  };
+  const removeAt = (at: number) => {
+    const left = document.querySelectorAll<HTMLElement>(".step-remove");
+    return left[at] ?? left[left.length - 1] ?? document.querySelector<HTMLElement>(".step-add");
   };
 
+  let shown = true;
+  onCleanup(() => {
+    shown = false;
+  });
   const save = async () => {
+    const setupId = props.id;
     const { accountsRevision, instance } = opened;
     const setup = wire(draft());
     const sent = await remote.send(
-      props.id === null
+      setupId === null
         ? { type: "create_setup", accountsRevision, setup }
-        : { type: "update_setup", setupId: props.id, accountsRevision, setup },
+        : { type: "update_setup", setupId, accountsRevision, setup },
       instance,
     );
+    if (!shown) return;
     setError(problem(sent));
     if (sent.kind === "refused" && sent.status === 422) load.retry();
-    if (sent.kind === "ok") props.onSaved(props.id ?? sent.setupId);
+    if (sent.kind === "ok") props.onSaved(setupId ?? sent.setupId);
   };
   const remove = async () => {
-    if (props.id === null) return;
-    const sent = await remote.send(
-      { type: "delete_setup", setupId: props.id, accountsRevision: opened.accountsRevision },
-      opened.instance,
-    );
+    const setupId = props.id;
+    if (setupId === null) return;
+    const { accountsRevision, instance } = opened;
+    const sent = await remote.send({ type: "delete_setup", setupId, accountsRevision }, instance);
+    if (!shown) return;
     setError(problem(sent));
     if (sent.kind === "ok") props.onDeleted();
   };
 
   const included = () => draft().rows.filter((row) => row.on);
-  const presets = () => {
-    const current = draft().script;
-    return current.kind === "script" ? (entry(current.scriptId)?.presets ?? []) : [];
-  };
 
   return (
     <Dialog
@@ -179,37 +191,89 @@ export function SetupDialog(props: {
             />
           </label>
           <LoadProblem state={load.state()} onRetry={load.retry} loading="Loading scripts…" />
-          <div class="row2">
-            <div class="field">
-              <Select
-                label="Default script"
-                value={valueOf(draft().script)}
-                options={choices("None", draft().script)}
-                onChange={(raw) =>
-                  update((current) => ({ ...current, script: choose(raw, current.script) }))
-                }
-              />
-            </div>
-            <div class="field">
-              <Select
-                label="Inputs"
-                disabled={draft().script.kind !== "script"}
-                value={presetOf(draft().script) ?? ""}
-                options={[
-                  { value: "", label: "Saved inputs" },
-                  ...presets().map((preset) => ({ value: preset.id, label: preset.name })),
-                ]}
-                onChange={(raw) =>
-                  update((current) => {
-                    const script = current.script;
-                    if (script.kind !== "script") return current;
-                    const preset = presets().find((each) => each.id === raw);
-                    return { ...current, script: { ...script, presetId: preset?.id ?? null } };
-                  })
-                }
-              />
-            </div>
-          </div>
+          <fieldset class="field-group">
+            <legend class="field-label">Scripts</legend>
+            <Show when={steps().length > 0}>
+              <ol class="step-list">
+                <For each={steps()} keyed={(step: Step) => step.key}>
+                  {(step, at) => (
+                    <li
+                      class="step-row"
+                      // Captured, because the select's trigger opens its list on Alt+ArrowDown.
+                      ref={(li) =>
+                        li.addEventListener("keydown", (event) => reorder(event, step().key), true)
+                      }
+                    >
+                      <span class="step-index muted tnum">{at() + 1}</span>
+                      <Select
+                        label={`Step ${at() + 1} script`}
+                        hideLabel
+                        placeholder="Choose a script"
+                        invalid={step().pick.kind === "missing" && load.state()?.kind === "ok"}
+                        value={scriptOf(step().pick)}
+                        options={[...unlisted(step().pick, entries()), ...scripts()]}
+                        onChange={(value) =>
+                          pick(step().key, (current) => withScript(current, entries(), value))
+                        }
+                      />
+                      <div class="step-inputs">
+                        <Select
+                          label={`Step ${at() + 1} inputs`}
+                          hideLabel
+                          disabled={step().pick.kind !== "script"}
+                          value={presetOf(step().pick)}
+                          options={presetOptions(step().pick, entries())}
+                          onChange={(value) =>
+                            pick(step().key, (current) => withPreset(current, entries(), value))
+                          }
+                        />
+                      </div>
+                      <span class="step-tools">
+                        <Show when={steps().length > 1}>
+                          <Act
+                            variant="ghost"
+                            class="icon"
+                            offline
+                            label={`Move step ${at() + 1} up`}
+                            shortcut="alt+arrowup"
+                            reason={at() === 0 ? "Already first" : null}
+                            onPress={() => move(step().key, -1)}
+                          >
+                            <Icon name="up" />
+                          </Act>
+                          <Act
+                            variant="ghost"
+                            class="icon"
+                            offline
+                            label={`Move step ${at() + 1} down`}
+                            shortcut="alt+arrowdown"
+                            reason={at() === steps().length - 1 ? "Already last" : null}
+                            onPress={() => move(step().key, 1)}
+                          >
+                            <Icon name="down" />
+                          </Act>
+                        </Show>
+                        <Act
+                          variant="ghost"
+                          class="icon step-remove"
+                          offline
+                          label={`Remove step ${at() + 1}`}
+                          onPress={() => update((current) => removed(current, step().key))}
+                          next={() => removeAt(at())}
+                        >
+                          <Icon name="trash" />
+                        </Act>
+                      </span>
+                    </li>
+                  )}
+                </For>
+              </ol>
+            </Show>
+            <Act class="step-add" offline onPress={add}>
+              <Icon name="plus" />
+              Add script
+            </Act>
+          </fieldset>
           <fieldset class="field-group">
             <legend class="field-label">Window</legend>
             <label class="check">
@@ -256,15 +320,8 @@ export function SetupDialog(props: {
             </legend>
             <ul class="member-list">
               <For each={draft().rows} keyed={(row: Row) => row.accountId}>
-                {(row, at) => (
-                  <li
-                    class="member-row"
-                    data-off={row().on ? undefined : ""}
-                    // Captured, because the select's trigger opens its list on Alt+ArrowDown.
-                    ref={(li) =>
-                      li.addEventListener("keydown", (event) => reorder(event, row()), true)
-                    }
-                  >
+                {(row) => (
+                  <li data-off={row().on ? undefined : ""}>
                     <label class="check member-name">
                       <Checkbox
                         class="checkbox"
@@ -277,43 +334,6 @@ export function SetupDialog(props: {
                       </Checkbox>
                       <span>{row().name}</span>
                     </label>
-                    <Select
-                      disabled={!row().on}
-                      label={`Script for ${row().name}`}
-                      hideLabel
-                      value={valueOf(row().script)}
-                      options={choices("Setup default", row().script)}
-                      onChange={(raw) =>
-                        setRow(row().accountId, (current) => ({
-                          ...current,
-                          script: choose(raw, current.script),
-                        }))
-                      }
-                    />
-                    <span class="member-move">
-                      <Show when={row().on}>
-                        <Act
-                          variant="ghost"
-                          class="icon"
-                          offline
-                          label="Move up (⌥↑)"
-                          reason={at() === 0 ? "Already first" : null}
-                          onPress={() => move(row().accountId, -1)}
-                        >
-                          <Icon name="up" />
-                        </Act>
-                        <Act
-                          variant="ghost"
-                          class="icon"
-                          offline
-                          label="Move down (⌥↓)"
-                          reason={at() === included().length - 1 ? "Already last" : null}
-                          onPress={() => move(row().accountId, 1)}
-                        >
-                          <Icon name="down" />
-                        </Act>
-                      </Show>
-                    </span>
                   </li>
                 )}
               </For>

@@ -242,7 +242,9 @@ impl PlayerView {
 #[cfg(test)]
 mod tests {
     use std::{
+        cell::Cell,
         path::Path,
+        rc::Rc,
         time::{Duration, Instant},
     };
 
@@ -252,14 +254,14 @@ mod tests {
         super::{
             Client,
             account_card::{self, CardAction, CardJob},
-            client, game_bar, manager, scripts,
+            client, game_bar, scripts,
         },
         *,
     };
     use crate::{
         accounts::{
             Account, AccountId, AccountsStore, account_settings,
-            setups::{Assignment, Member, Setup, SetupId},
+            setups::{SetupId, Step},
         },
         automation::watchdog::{Fired, WatchdogAction, WatchdogTrigger},
         bridge::BridgeError,
@@ -269,13 +271,14 @@ mod tests {
         script_inputs::Values,
         scripting::{self, SkuaDiscovery},
         tabs::{
+            access::PendingRuns,
             jobs::{JobRequest, Queue, ScriptStatus},
             launches::Attention,
-            presence::{Home, Presence},
+            presence::{self, Home, MemberStatus, Presence},
             queue::{QueueState, QueuedJob},
             registry::{TabPlayer, TabRegistry, TabWindow},
             script::UNLAUNCHABLE,
-            setup::{Conflicts, StartMode, setup_done},
+            setup::{Conflicts, DispatchOutcome, StoppableMembers, stoppable},
         },
     };
 
@@ -304,8 +307,6 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
-    const DEFAULT_KILLS: &str =
-        r#"export const inputs = { kills: { type: "number", label: "Kills", default: 5 } };"#;
     const KILLS: &str = r#"export const inputs = { kills: { type: "number", label: "Kills" } };"#;
 
     const FOREVER: &str = r#"import { Effect } from "effect";
@@ -1421,7 +1422,7 @@ export default function* () {
     fn readers(tab: &PlayerView, cx: &App) -> Readers {
         let now = Instant::now();
         let presence = Presence::Open(tab.summary(cx));
-        let card = account_card::card(&account("main"), &presence, false, now);
+        let card = account_card::card(&account("main"), &presence, now);
         let line = match &card.job {
             CardJob::Line(line) => line.text.to_string(),
             CardJob::Loading(_) => String::new(),
@@ -1587,7 +1588,6 @@ export default function* () {
             packages::init_against(String::new(), folder.clone(), folder.clone(), cx);
             client::init(
                 folder.clone(),
-                folder.join("accounts.json"),
                 reqwest::header::HeaderValue::from_static("test"),
                 crate::army::Armies::new(folder.join("armies")),
                 cx,
@@ -1738,12 +1738,16 @@ export default function* () {
     async fn fleet_stop_and_window_shutdown_cancel_only_their_accounts(
         cx: &mut gpui::TestAppContext,
     ) {
-        use crate::{fleet::commands, tabs::access::PendingRuns};
+        use crate::fleet::commands;
         let (game, folder) = live_client(cx).await;
         held_tab(game, "main", online_as("main"), cx);
         let ids = ["main", "alt", "other"].map(AccountId::of);
         let [main, alt, other] = cx.update(|cx| {
-            let runs = ids.each_ref().map(|id| PendingRuns::edit(cx).start(id));
+            let runs = ids.each_ref().map(|id| {
+                let pending = PendingRuns::edit(cx);
+                let accepted = pending.accept();
+                pending.start_accepted(id, accepted)
+            });
             commands::stop_accounts(&ids[1..], cx);
             runs
         });
@@ -1785,6 +1789,48 @@ export default function* () {
         assert_eq!(result, Err(commands::TabRefusal::Gone));
         cx.run_until_parked();
         assert!(cx.read(|cx| Client::holding(&id, cx).is_none()));
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn viewers_hear_when_a_run_dropped_while_its_window_opened_has_landed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::fleet::commands::{RunInputs, RunMode, ScriptRef, ScriptTarget, run_script};
+        use futures::FutureExt as _;
+        let folder = init_client(cx);
+        save_accounts(&["main"], cx);
+        let id = AccountId::of("main");
+        let path = folder.join("daily.ts");
+        std::fs::write(&path, QUICK).unwrap();
+        let (waiting, opened) = (Rc::new(Cell::new(false)), Rc::new(Cell::new(false)));
+        let _subscriptions = cx.update(|cx| {
+            cx.global_mut::<TabRegistry>().detached = true;
+            let (id, waiting, opened) = (id.clone(), waiting.clone(), opened.clone());
+            [
+                cx.observe_global::<PendingRuns>(move |cx| {
+                    waiting.set(PendingRuns::pending_script(&id, cx).is_some())
+                }),
+                cx.observe_new::<Client>(move |_, _, _| opened.set(true)),
+            ]
+        });
+        let mut app = cx.to_async();
+        let mut run = Box::pin(run_script(
+            ScriptTarget::Account(id.clone(), Attention::Background),
+            RunMode::Run,
+            ScriptRef::Path(path),
+            RunInputs::Current,
+            &mut app,
+        ));
+        while !opened.get() {
+            assert!(run.as_mut().now_or_never().is_none());
+            cx.executor().tick();
+        }
+        assert!(waiting.get());
+        drop(run);
+        cx.run_until_parked();
+        assert!(cx.read(|cx| Client::holding(&id, cx).is_some()));
+        assert!(!waiting.get());
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1958,44 +2004,6 @@ export default function* () {
     }
 
     #[gpui::test]
-    async fn fleet_queue_reflects_claims_joining_and_leaving_a_running_job(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        use crate::tabs::{access::TabSummary, requests::ProgressHandle};
-        let (game, folder) = live_client(cx).await;
-        let tab = held_tab(game, "main", online_as("main"), cx);
-        let script = folder.join("daily.ts");
-        std::fs::write(&script, FOREVER).unwrap();
-        tab.update(cx, |tab, cx| {
-            tab.queue_script(script.clone(), Values::new(), false, cx);
-            let frozen =
-                |tab: &PlayerView, cx: &App| TabSummary::read(tab, None, cx).queue[0].frozen;
-            assert!(!frozen(tab, cx));
-            for withdraw in [true, false] {
-                let (handle, claim) = ProgressHandle::with_preset(None);
-                tab.enqueue_script(
-                    JobRequest {
-                        script: script.clone(),
-                        values: Default::default(),
-                        claim: Some(claim),
-                        replace: false,
-                    },
-                    cx,
-                );
-                assert!(frozen(tab, cx));
-                if withdraw {
-                    tab.withdraw_script(handle.target().cancel().unwrap(), cx);
-                } else {
-                    drop(handle);
-                }
-                assert!(!frozen(tab, cx));
-            }
-            tab.stop_script(cx);
-        });
-        std::fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[gpui::test]
     async fn fleet_queue_commands_follow_visible_indices_and_preserve_the_current_job(
         cx: &mut gpui::TestAppContext,
     ) {
@@ -2048,8 +2056,10 @@ export default function* () {
         let web = tab.read_with(cx, crate::remote::sent);
         let waiting = web["queue"]["waiting"].as_array().unwrap();
         assert_eq!(waiting.len(), 2);
-        assert_eq!(waiting[0]["index"], 1);
-        assert_eq!(waiting[0]["id"], json!(b.id));
+        assert_eq!(
+            waiting[0],
+            json!({ "id": b.id, "index": 1, "scriptId": null, "name": "b.ts" })
+        );
         assert_eq!(waiting[1]["id"], json!(c.id));
         assert!(!web.to_string().contains(folder.to_str().unwrap()));
         cx.update(|cx| commands::pause_queue(number, cx).unwrap());
@@ -2570,18 +2580,6 @@ export default function* () {
         }
     }
 
-    fn setup_for_main(n: u64, script: &Path) -> Setup {
-        Setup::new(
-            SetupId::numbered(n),
-            format!("Setup {n}"),
-            Some(script.to_owned()),
-            vec![Member {
-                assignment: None,
-                username: "main".into(),
-            }],
-        )
-    }
-
     fn save_accounts(usernames: &[&str], cx: &mut gpui::TestAppContext) {
         cx.update(|cx| {
             for name in usernames {
@@ -2591,250 +2589,401 @@ export default function* () {
         });
     }
 
-    fn start_setup(setup: &Setup, start: StartMode, cx: &mut App) {
-        let result =
-            manager::start_saved_setup(setup, start, Conflicts::Ask, Attention::Background, cx);
-        assert!(result.is_ok());
+    fn save_setup(members: &[&str], scripts: &[&Path], cx: &mut gpui::TestAppContext) -> SetupId {
+        let members = members.iter().map(|name| AccountId::of(name)).collect();
+        let queue = scripts.iter().copied().map(Step::of).collect();
+        cx.update(|cx| AccountsStore::create_setup(members, queue, cx))
+            .unwrap()
+    }
+
+    async fn start_setup(
+        id: SetupId,
+        conflicts: Conflicts,
+        cx: &mut gpui::TestAppContext,
+    ) -> Result<(), Vec<String>> {
+        use crate::fleet::commands::{SavedSetup, SetupLaunchRequest, Unstarted, start_setup};
+        let request = SetupLaunchRequest {
+            setup: SavedSetup::Id(id),
+            conflicts,
+            attention: Attention::Background,
+        };
+        match start_setup(request, |_| true, &mut cx.to_async()).await {
+            Ok(reached) => {
+                assert_eq!(reached.await, DispatchOutcome::Reached);
+                Ok(())
+            }
+            Err(Unstarted::Conflicts(busy)) => Err(busy.names()),
+            Err(_) => panic!("the setup didn't start"),
+        }
+    }
+
+    fn check_setup(
+        id: SetupId,
+        conflicts: Conflicts,
+        cx: &mut gpui::TestAppContext,
+    ) -> gpui::Task<DispatchOutcome> {
+        use crate::fleet::commands::{SavedSetup, SetupLaunchRequest, start_setup};
+        let latest = |cx: &App| PendingRuns::pending_script(&AccountId::of("main"), cx);
+        let earlier = cx.read(latest);
+        let started = cx.update(|cx| {
+            cx.spawn(async move |cx| {
+                let request = SetupLaunchRequest {
+                    setup: SavedSetup::Id(id),
+                    conflicts,
+                    attention: Attention::Background,
+                };
+                let started = start_setup(request, |_| true, cx).await;
+                started.ok().expect("the setup starts").await
+            })
+        });
+        while cx.read(latest) == earlier {
+            assert!(cx.executor().tick());
+        }
+        started
+    }
+
+    fn stop_setup(id: SetupId, cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            let setup = AccountsStore::read(cx).setup(id).unwrap().clone();
+            crate::fleet::commands::stop_setup(&setup, cx);
+        });
+    }
+
+    fn at_work(id: SetupId, cx: &mut gpui::TestAppContext) -> StoppableMembers {
+        cx.read(|cx| {
+            let members = AccountsStore::read(cx).setup(id).unwrap().members.clone();
+            let presences = TabRegistry::presences(members, cx);
+            stoppable(
+                presences
+                    .iter()
+                    .map(|(id, presence)| (id.clone(), presence)),
+                cx,
+            )
+        })
+    }
+
+    fn idle(tab: &Entity<PlayerView>, cx: &mut gpui::TestAppContext) {
+        until(cx, |cx| {
+            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
+        });
+    }
+
+    fn queued_scripts(tab: &Entity<PlayerView>, cx: &mut gpui::TestAppContext) -> Vec<PathBuf> {
+        tab.read_with(cx, |tab, _| {
+            let entries = tab.script.entries().into_iter();
+            entries.map(|entry| entry.script).collect()
+        })
+    }
+
+    fn started(tab: &PlayerView, cx: &App) -> Vec<String> {
+        let lines = logged(tab, cx).into_iter();
+        lines
+            .filter_map(|line| Some(line.split_once(" started")?.0.to_owned()))
+            .collect()
     }
 
     #[gpui::test]
-    async fn setup_job_player_failure_leaves_only_healthy_members_to_stop_and_finish(
+    async fn a_setup_leaves_out_a_failed_player_and_stops_the_members_still_running(
         cx: &mut gpui::TestAppContext,
     ) {
         let (game, folder) = live_client(cx).await;
         save_accounts(&["main", "alt"], cx);
         let script = folder.join("hunt.ts");
         std::fs::write(&script, FOREVER).unwrap();
-        let mut setup = setup_for_main(1, &script);
-        setup.add(["alt".to_owned()]);
+        let setup = save_setup(&["main", "alt"], &[&script], cx);
         let main = held_tab(game, "main", online_as("main"), cx);
         let alt = held_tab(game, "alt", online_as("alt"), cx);
-        cx.update(|cx| {
-            start_setup(&setup, StartMode::Fresh, cx);
-            assert_eq!(manager::setup_at_work(&setup, cx), (2, 0));
-            alt.update(cx, |tab, cx| {
-                tab.player_failed("Renderer failed".into(), cx);
-                let log = tab.script_log.read(cx).page(None);
-                assert_eq!(
-                    log.lines.last().unwrap().text,
-                    "hunt.ts stopped because the player failed"
-                );
-            });
-            assert_eq!(manager::setup_at_work(&setup, cx), (1, 0));
-            crate::fleet::commands::stop_setup(&setup, cx);
-            assert_eq!(manager::setup_at_work(&setup, cx), (0, 0));
+        start_setup(setup, Conflicts::Ask, cx).await.unwrap();
+        assert_eq!(at_work(setup, cx).running.len(), 2);
+
+        alt.update(cx, |tab, cx| {
+            tab.player_failed("Renderer failed".into(), cx);
+            let log = tab.script_log.read(cx).page(None);
+            assert_eq!(
+                log.lines.last().unwrap().text,
+                "hunt.ts stopped because the player failed"
+            );
         });
-        until(cx, |cx| {
-            main.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
-        });
+        assert_eq!(at_work(setup, cx).all(), [AccountId::of("main")]);
+        stop_setup(setup, cx);
+        idle(&main, cx);
+        assert!(at_work(setup, cx).is_empty());
+
         std::fs::write(&script, QUICK).unwrap();
-        cx.update(|cx| {
-            start_setup(&setup, StartMode::Fresh, cx);
-            assert_eq!(manager::setup_at_work(&setup, cx), (1, 0));
-        });
-        until(cx, |cx| {
-            main.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
-        });
+        start_setup(setup, Conflicts::Ask, cx).await.unwrap();
+        idle(&main, cx);
         cx.read(|cx| {
-            assert_eq!(setup_done(&setup, cx), [AccountId::of("main")].into());
+            assert_eq!(starts(main.read(cx), cx), 2);
             assert_eq!(starts(alt.read(cx), cx), 1);
         });
         std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]
-    async fn setup_job_retry_after_failure_belongs_to_the_same_setup(
+    async fn a_setup_runs_its_steps_in_order_and_leaves_its_member_done(
         cx: &mut gpui::TestAppContext,
     ) {
         let (game, folder) = live_client(cx).await;
         save_accounts(&["main"], cx);
-        let script = folder.join("retry.ts");
-        std::fs::write(&script, BROKEN).unwrap();
+        let [daily, boss] = ["daily.ts", "boss.ts"].map(|name| folder.join(name));
+        std::fs::write(&daily, QUICK).unwrap();
+        std::fs::write(&boss, QUICK).unwrap();
+        let setup = save_setup(&["main"], &[&daily, &boss, &daily], cx);
         let tab = held_tab(game, "main", online_as("main"), cx);
-        let setup = setup_for_main(1, &script);
-        cx.update(|cx| start_setup(&setup, StartMode::Fresh, cx));
-        until(cx, |cx| {
-            tab.read_with(cx, |tab, _| tab.script.status().can_retry)
-        });
-        cx.read(|cx| assert_eq!(manager::setup_at_work(&setup, cx), (0, 0)));
-        std::fs::write(&script, QUICK).unwrap();
-        cx.update(|cx| {
-            use crate::fleet::commands::{ScriptTarget, restart_script};
-            restart_script(
-                ScriptTarget::Account(AccountId::of("main"), Attention::Background),
-                cx,
-            )
-            .unwrap();
-            assert_eq!(manager::setup_at_work(&setup, cx), (1, 0));
-        });
-        until(cx, |cx| {
-            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
-        });
-        cx.update(|cx| {
-            assert!(setup_done(&setup, cx).contains(&AccountId::of("main")));
-            start_setup(&setup, StartMode::Continue, cx);
-            assert_eq!(manager::setup_at_work(&setup, cx), (0, 0));
+        start_setup(setup, Conflicts::Ask, cx).await.unwrap();
+        idle(&tab, cx);
+        tab.read_with(cx, |tab, cx| {
+            assert_eq!(started(tab, cx), ["daily.ts", "boss.ts", "daily.ts"]);
+            assert_eq!(presence::open_status(&tab.summary(cx)), MemberStatus::Done);
         });
         std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]
-    async fn setup_job_adopting_a_running_tab_joins_the_manual_script_once(
+    async fn a_setup_waits_behind_a_running_script_unless_it_replaces_it(
         cx: &mut gpui::TestAppContext,
     ) {
         let (game, folder) = live_client(cx).await;
         save_accounts(&["main"], cx);
-        let script = folder.join("manual.ts");
-        std::fs::write(&script, QUICK).unwrap();
-        let setup = setup_for_main(1, &script);
-        let tab = game
-            .update(cx, |client, window, cx| {
-                let tab = cx.new(|cx| PlayerView::detached(window, cx));
-                client.hold(tab.clone(), window, cx);
-                tab
-            })
-            .unwrap();
-        cx.update(|cx| {
-            start_setup(&setup, StartMode::Fresh, cx);
-            assert_eq!(manager::setup_at_work(&setup, cx), (0, 1));
-            tab.update(cx, |tab, cx| {
-                tab.automation
-                    .update_scripts(|scripts| scripts.safe_start_stop = false);
-                tab.start_script(with_no_inputs(script), cx);
-                tab.signed_in(online_as("main"), cx);
-            });
+        let [manual, first, second] =
+            ["manual.ts", "first.ts", "second.ts"].map(|name| folder.join(name));
+        std::fs::write(&manual, FOREVER).unwrap();
+        std::fs::write(&first, QUICK).unwrap();
+        std::fs::write(&second, QUICK).unwrap();
+        let setup = save_setup(&["main"], &[&first, &second], cx);
+        let tab = held_tab(game, "main", online_as("main"), cx);
+        tab.update(cx, |tab, cx| {
+            tab.queue_script(manual.clone(), Values::new(), false, cx)
         });
-        assert!(!waits_for_a_launch(game, &tab, cx));
         until(cx, |cx| {
-            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
+            tab.read_with(cx, |tab, _| tab.watched_run().is_some())
         });
-        cx.read(|cx| {
-            assert!(tab.read(cx).script.entries().is_empty());
-            assert!(setup_done(&setup, cx).contains(&AccountId::of("main")));
+        let running = tab.read_with(cx, |tab, _| tab.watched_run());
+
+        assert_eq!(
+            start_setup(setup, Conflicts::Ask, cx).await,
+            Err(vec![account("main").name])
+        );
+        start_setup(setup, Conflicts::Skip, cx).await.unwrap();
+        assert_eq!(queued_scripts(&tab, cx), std::slice::from_ref(&manual));
+
+        start_setup(setup, Conflicts::Enqueue, cx).await.unwrap();
+        assert_eq!(
+            queued_scripts(&tab, cx),
+            [manual.clone(), first.clone(), second.clone()]
+        );
+        assert_eq!(tab.read_with(cx, |tab, _| tab.watched_run()), running);
+
+        start_setup(setup, Conflicts::Replace, cx).await.unwrap();
+        idle(&tab, cx);
+        tab.read_with(cx, |tab, cx| {
+            assert_eq!(started(tab, cx), ["manual.ts", "first.ts", "second.ts"]);
+            assert_eq!(tab.script.status().waiting, 0);
         });
         std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]
-    async fn setup_job_queued_instead_of_joining_another_characters_run_keeps_saved_inputs(
+    async fn a_script_started_on_a_tab_outlives_an_older_setup_still_being_checked(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        type Start = fn(&mut PlayerView, PathBuf, &mut Context<PlayerView>);
+        let starts: [(&str, Start); 4] = [
+            ("Run", |tab, script, cx| {
+                tab.start_script(with_no_inputs(script), cx)
+            }),
+            ("Load and start", |tab, script, cx| {
+                tab.load_script(script, true, cx)
+            }),
+            ("Start", |tab, _, cx| tab.request_start(cx)),
+            ("Try again", |tab, _, cx| tab.retry_script(cx)),
+        ];
+        let (game, folder) = live_client(cx).await;
+        save_accounts(&["main", "alt"], cx);
+        let [manual, farm] = ["manual.ts", "farm.ts"].map(|name| folder.join(name));
+        std::fs::write(&farm, QUICK).unwrap();
+        let setup = save_setup(&["main", "alt"], &[&farm], cx);
+        let main = held_tab(game, "main", online_as("main"), cx);
+        let alt = held_tab(game, "alt", online_as("alt"), cx);
+        for (index, (name, start)) in starts.into_iter().enumerate() {
+            std::fs::write(&manual, "Army.").unwrap();
+            main.update(cx, |tab, cx| {
+                tab.start_script(with_no_inputs(manual.clone()), cx)
+            });
+            until(cx, |cx| {
+                main.read_with(cx, |tab, _| tab.script.status().can_retry)
+            });
+            std::fs::write(&manual, FOREVER).unwrap();
+
+            let replace = check_setup(setup, Conflicts::Replace, cx);
+            main.update(cx, |tab, cx| start(tab, manual.clone(), cx));
+            assert_eq!(replace.await, DispatchOutcome::Reached);
+            until(cx, |cx| {
+                let farmed = alt.read_with(cx, |tab, cx| started(tab, cx).len());
+                farmed == index + 1 && main.read_with(cx, |tab, _| tab.watched_run().is_some())
+            });
+            let scripts = main.read_with(cx, started);
+            assert_eq!(scripts, vec!["manual.ts"; 2 * (index + 1)], "{name}");
+            main.update(cx, |tab, cx| tab.stop_script(cx));
+            idle(&main, cx);
+            idle(&alt, cx);
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn a_start_with_no_script_loaded_leaves_a_setup_being_checked_alone(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (game, folder) = live_client(cx).await;
+        save_accounts(&["main"], cx);
+        let farm = folder.join("farm.ts");
+        std::fs::write(&farm, QUICK).unwrap();
+        let setup = save_setup(&["main"], &[&farm], cx);
+        let tab = held_tab(game, "main", online_as("main"), cx);
+        let replace = check_setup(setup, Conflicts::Replace, cx);
+        tab.update(cx, |tab, cx| tab.request_start(cx));
+        assert_eq!(replace.await, DispatchOutcome::Reached);
+        idle(&tab, cx);
+        assert_eq!(tab.read_with(cx, started), ["farm.ts"]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn scripts_queued_on_a_tab_outlive_an_older_replace_but_not_an_older_enqueue(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        type Edit = fn(&mut Queue, PathBuf);
+        let edits: [(&str, bool, Edit, DispatchOutcome, &[&str]); 3] = [
+            (
+                "Add to queue",
+                false,
+                |queue, script| _ = queue.add(script, Values::new()),
+                DispatchOutcome::Withdrawn,
+                &["manual.ts", "after.ts"],
+            ),
+            (
+                "Play",
+                true,
+                |queue, _| queue.play(),
+                DispatchOutcome::Withdrawn,
+                &["manual.ts", "after.ts"],
+            ),
+            (
+                "Clear",
+                true,
+                |queue, _| queue.clear(),
+                DispatchOutcome::Reached,
+                &["farm.ts", "after.ts"],
+            ),
+        ];
+        let (game, folder) = live_client(cx).await;
+        save_accounts(&["main"], cx);
+        let [manual, farm, after] =
+            ["manual.ts", "farm.ts", "after.ts"].map(|name| folder.join(name));
+        for script in [&manual, &farm, &after] {
+            std::fs::write(script, QUICK).unwrap();
+        }
+        let replacing = save_setup(&["main"], &[&farm], cx);
+        let enqueuing = save_setup(&["main"], &[&after], cx);
+        let tab = held_tab(game, "main", online_as("main"), cx);
+        for (name, listed, edit, replaced, ran) in edits {
+            let earlier = tab.read_with(cx, |tab, cx| started(tab, cx).len());
+            if listed {
+                tab.update(cx, |tab, cx| {
+                    tab.edit_queue(cx, |queue| {
+                        queue.add(manual.clone(), Values::new());
+                    })
+                });
+            }
+            let replace = check_setup(replacing, Conflicts::Replace, cx);
+            let enqueue = check_setup(enqueuing, Conflicts::Enqueue, cx);
+            tab.update(cx, |tab, cx| {
+                tab.edit_queue(cx, |queue| edit(queue, manual.clone()))
+            });
+            assert_eq!(replace.await, replaced, "{name}");
+            assert_eq!(enqueue.await, DispatchOutcome::Reached, "{name}");
+            idle(&tab, cx);
+            let scripts = tab.read_with(cx, |tab, cx| started(tab, cx).split_off(earlier));
+            assert_eq!(scripts, ran, "{name}");
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn a_replace_accepted_after_a_fleet_enqueue_clears_what_it_added(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::{
+            fleet::commands::{RunInputs, RunMode, ScriptRef, ScriptTarget, run_script},
+            tabs::{jobs::ResolvedStep, setup::dispatch},
+        };
+        let (game, folder) = live_client(cx).await;
+        save_accounts(&["main"], cx);
+        let [added, farm] = ["added.ts", "farm.ts"].map(|name| folder.join(name));
+        std::fs::write(&added, QUICK).unwrap();
+        std::fs::write(&farm, FOREVER).unwrap();
+        let setup = save_setup(&["main"], &[&farm], cx);
+        let main = AccountId::of("main");
+        let tab = held_tab(game, "main", online_as("main"), cx);
+        let enqueue = cx.update(|cx| {
+            let target = ScriptTarget::Account(main.clone(), Attention::Background);
+            let script = ScriptRef::Path(added.clone());
+            cx.spawn(async move |cx| {
+                run_script(target, RunMode::Enqueue, script, RunInputs::Current, cx).await
+            })
+        });
+        while cx.read(|cx| PendingRuns::pending_script(&main, cx).is_none()) {
+            assert!(cx.executor().tick());
+        }
+        let accepted = cx.update(|cx| PendingRuns::edit(cx).accept());
+        assert_eq!(enqueue.await, Ok(()));
+        assert_eq!(queued_scripts(&tab, cx), [added]);
+
+        let replace = cx.update(|cx| {
+            let setup = AccountsStore::read(cx).setup(setup).unwrap().clone();
+            let step = ResolvedStep {
+                script: farm.clone(),
+                values: Default::default(),
+                preset: None,
+            };
+            let attention = Attention::Background;
+            let replace = Conflicts::Replace;
+            dispatch(&setup, vec![step], replace, attention, accepted, cx)
+        });
+        let replace = replace.ok().expect("the setup starts");
+        assert_eq!(replace.await, DispatchOutcome::Reached);
+        assert_eq!(queued_scripts(&tab, cx), [farm]);
+        tab.update(cx, |tab, cx| tab.stop_script(cx));
+        idle(&tab, cx);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn a_setup_logs_in_a_signed_out_tab_with_the_inputs_it_started_with_until_it_is_stopped(
         cx: &mut gpui::TestAppContext,
     ) {
         let (game, folder) = live_client(cx).await;
         save_accounts(&["main"], cx);
         let script = folder.join("hunt.ts");
-        std::fs::write(&script, FOREVER).unwrap();
-        let setup = setup_for_main(1, &script);
-        let tab = held_tab(game, "alt", online_as("alt"), cx);
-        tab.update(cx, |tab, cx| {
-            tab.start_script(with_no_inputs(script.clone()), cx);
-            tab.signed_in(SignInStatus::Offline, cx);
-        });
-        until(cx, |cx| {
-            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
-        });
-        cx.update(|cx| {
-            tab.update(cx, |tab, cx| {
-                tab.bind_script("main", cx);
-                tab.adopt(&account("main"), Queue::default(), cx);
-            });
-            script_inputs::save(&script, kills(5), cx);
-            start_setup(&setup, StartMode::Fresh, cx);
-            let entries = tab.read(cx).script.entries();
-            assert_eq!(entries.len(), 1);
-            assert_eq!(entries[0].values, Some(kills(5)));
-            let main = AccountId::of("main");
-            assert!(game.read(cx).unwrap().waiting(&main).is_some());
-            crate::fleet::commands::stop_setup(&setup, cx);
-            assert!(tab.read(cx).script.entries().is_empty());
-            assert!(game.read(cx).unwrap().waiting(&main).is_none());
-        });
-        std::fs::remove_dir_all(folder).unwrap();
-    }
+        std::fs::write(&script, format!("{KILLS}\n{FOREVER}")).unwrap();
+        cx.update(|cx| script_inputs::save(&script, kills(5), cx));
+        let setup = save_setup(&["main"], &[&script], cx);
+        let tab = held_tab(game, "main", SignInStatus::LoggedOut, cx);
+        start_setup(setup, Conflicts::Ask, cx).await.unwrap();
+        cx.update(|cx| script_inputs::save(&script, kills(9), cx));
+        assert!(waits_for_a_launch(game, &tab, cx));
+        let values = tab.read_with(cx, |tab, _| tab.script.entries()[0].values.clone());
+        assert_eq!(values, Some(kills(5)));
 
-    async fn continue_saved_setup(id: SetupId, cx: &mut gpui::TestAppContext) {
-        use crate::{
-            fleet::commands::{SavedSetup, SetupLaunchRequest, start_setup},
-            tabs::setup::DispatchOutcome,
-        };
-        let request = SetupLaunchRequest {
-            setup: SavedSetup::Id(id),
-            start: StartMode::Continue,
-            conflicts: Conflicts::Ask,
-            attention: Attention::Background,
-            script: None,
-        };
-        let reached = start_setup(request, |_| true, &mut cx.to_async()).await;
-        assert_eq!(reached.ok().unwrap().await, DispatchOutcome::Reached);
-    }
-
-    #[gpui::test]
-    async fn setup_job_continue_keeps_completed_overrides_until_their_effective_inputs_change(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (game, folder) = live_client(cx).await;
-        save_accounts(&["main", "alt"], cx);
-        let hunt = folder.join("hunt.ts");
-        let other = folder.join("failed.ts");
-        let next = folder.join("next.ts");
-        std::fs::write(&hunt, format!("{DEFAULT_KILLS}\n{QUICK}")).unwrap();
-        std::fs::write(&other, BROKEN).unwrap();
-        std::fs::write(&next, QUICK).unwrap();
-        let preset = cx.update(|cx| {
-            script_inputs::edit(&hunt, cx, |inputs| inputs.create("Daily", Values::new()));
-            script_inputs::inputs(&hunt, cx).unwrap().selected_preset_id
-        });
-        let mut setup = setup_for_main(1, &other);
-        setup.members[0].assignment = Some(Assignment {
-            script: hunt.clone(),
-            preset,
-        });
-        setup.add(["alt".to_owned()]);
-        let id = cx
-            .update(|cx| AccountsStore::create_setup(setup.script, setup.members, cx))
-            .unwrap();
-        let main = held_tab(game, "main", online_as("main"), cx);
-        let alt = held_tab(game, "alt", online_as("alt"), cx);
-        let done = |cx: &App| setup_done(AccountsStore::read(cx).setup(id).unwrap(), cx);
-        for step in 0..2 {
-            if step == 1 {
-                cx.update(|cx| {
-                    AccountsStore::edit_setup(id, |setup| setup.set_script(Some(next.clone())), cx)
-                })
-                .unwrap();
-            }
-            continue_saved_setup(id, cx).await;
-            until(cx, |cx| {
-                cx.read(|cx| {
-                    [main.read(cx), alt.read(cx)]
-                        .iter()
-                        .all(|tab| tab.script.jobs.run().is_none())
-                })
-            });
-            cx.read(|cx| {
-                assert_eq!(starts(main.read(cx), cx), 1);
-                assert_eq!(done(cx).len(), step + 1);
-            });
-        }
-        for (count, expected) in [(5, 2), (6, 1), (5, 2)] {
-            cx.update(|cx| {
-                script_inputs::edit(&hunt, cx, |inputs| inputs.presets[0].values = kills(count))
-            });
-            cx.read(|cx| assert_eq!(done(cx).len(), expected));
-        }
-        cx.update(|cx| {
-            AccountsStore::edit_setup(
-                id,
-                |setup| setup.members[0].assignment.as_mut().unwrap().preset = None,
-                cx,
-            )
-        })
-        .unwrap();
-        cx.read(|cx| assert_eq!(done(cx), [AccountId::of("alt")].into()));
+        stop_setup(setup, cx);
+        assert!(!waits_for_a_launch(game, &tab, cx));
+        assert!(!tab.read_with(cx, |tab, _| tab.script.status().playing));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
     #[gpui::test]
-    async fn setup_job_changing_a_paused_preset_starts_only_the_new_values(
+    async fn replacing_a_paused_step_after_its_preset_changed_runs_only_the_new_values(
         cx: &mut gpui::TestAppContext,
     ) {
         let (game, folder) = live_client(cx).await;
@@ -2842,10 +2991,7 @@ export default function* () {
         let script = folder.join("hunt.ts");
         std::fs::write(&script, format!("{KILLS}\n{FOREVER}")).unwrap();
         let tab = held_tab(game, "main", SignInStatus::LoggedOut, cx);
-        let setup = setup_for_main(1, &script);
-        let id = cx
-            .update(|cx| AccountsStore::create_setup(setup.script, setup.members, cx))
-            .unwrap();
+        let setup = save_setup(&["main"], &[&script], cx);
         let [first, second] = cx.update(|cx| {
             script_inputs::edit(&script, cx, |inputs| {
                 inputs.create("First", kills(1));
@@ -2854,228 +3000,31 @@ export default function* () {
             let presets = &script_inputs::inputs(&script, cx).unwrap().presets;
             [presets[0].id, presets[1].id]
         });
-        cx.update(|cx| AccountsStore::edit_setup(id, |setup| setup.preset = Some(first), cx))
-            .unwrap();
-        continue_saved_setup(id, cx).await;
+        let choose = |preset, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                AccountsStore::edit_setup(setup, |setup| setup.queue[0].preset = Some(preset), cx)
+            })
+            .unwrap()
+        };
+        choose(first, cx);
+        start_setup(setup, Conflicts::Ask, cx).await.unwrap();
         tab.update(cx, |tab, cx| {
             tab.stop_script(cx);
             tab.signed_in(online_as("main"), cx);
             assert!(!tab.script.status().playing);
             assert_eq!(tab.script.entries()[0].values, Some(kills(1)));
         });
-        cx.update(|cx| AccountsStore::edit_setup(id, |setup| setup.preset = Some(second), cx))
-            .unwrap();
-        continue_saved_setup(id, cx).await;
-        cx.update(|cx| {
-            let entries = tab.read(cx).script.entries();
+        choose(second, cx);
+        start_setup(setup, Conflicts::Replace, cx).await.unwrap();
+        tab.update(cx, |tab, cx| {
+            let entries = tab.script.entries();
+            assert_eq!(entries.len(), 1);
             assert_eq!(entries[0].values, Some(kills(2)));
             assert!(entries[0].underway());
-            assert_eq!(entries.len(), 1);
-            tab.update(cx, |tab, cx| tab.stop_script(cx));
+            assert_eq!(tab.script.jobs.preset(), Some(second));
+            tab.stop_script(cx);
         });
-        until(cx, |cx| {
-            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
-        });
-        std::fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[gpui::test]
-    async fn setup_job_joins_a_manual_retry_with_untouched_defaults(cx: &mut gpui::TestAppContext) {
-        let (game, folder) = live_client(cx).await;
-        save_accounts(&["main"], cx);
-        let script = folder.join("hunt.ts");
-        std::fs::write(&script, format!("{DEFAULT_KILLS}\n{BROKEN}")).unwrap();
-        let id = cx
-            .update(|cx| {
-                AccountsStore::create_setup(
-                    Some(script.clone()),
-                    setup_for_main(1, &script).members,
-                    cx,
-                )
-            })
-            .unwrap();
-        let name = cx.read(|cx| AccountsStore::read(cx).setup(id).unwrap().name.clone());
-        let tab = held_tab(game, "main", online_as("main"), cx);
-        tab.update(cx, |tab, cx| tab.load_script(script.clone(), true, cx));
-        until(cx, |cx| {
-            tab.read_with(cx, |tab, _| tab.script.status().can_retry)
-        });
-        std::fs::write(&script, format!("{DEFAULT_KILLS}\n{FOREVER}")).unwrap();
-        tab.update(cx, |tab, cx| tab.retry_script(cx));
-        let running = tab.read_with(cx, |tab, _| tab.watched_run().unwrap());
-        let mut start = cx.update(|cx| crate::remote::start_fresh(id, &name, cx));
-        cx.run_until_parked();
-        assert_eq!(start.reply(), Some(Ok(())));
-        cx.read(|cx| {
-            assert_eq!(tab.read(cx).watched_run(), Some(running));
-            assert!(tab.read(cx).script.entries().is_empty());
-        });
-        tab.update(cx, |tab, cx| tab.stop_script(cx));
-        until(cx, |cx| {
-            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
-        });
-        std::fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[gpui::test]
-    async fn setup_job_joining_a_manual_run_observes_completion_without_offering_stop(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (game, folder) = live_client(cx).await;
-        save_accounts(&["main"], cx);
-        let script = folder.join("manual.ts");
-        std::fs::write(&script, QUICK).unwrap();
-        let tab = held_tab(game, "main", online_as("main"), cx);
-        let setup = setup_for_main(1, &script);
-        cx.update(|cx| {
-            tab.update(cx, |tab, cx| tab.start_script(with_no_inputs(script), cx));
-            start_setup(&setup, StartMode::Fresh, cx);
-            assert_eq!(manager::setup_at_work(&setup, cx), (0, 0));
-            assert!(tab.read(cx).script.status().can_stop);
-        });
-        until(cx, |cx| {
-            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
-        });
-        cx.read(|cx| {
-            assert!(setup_done(&setup, cx).contains(&AccountId::of("main")));
-        });
-        std::fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[gpui::test]
-    async fn setup_job_restarting_with_a_manual_copy_ahead_leaves_only_the_manual_copy(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (game, folder) = live_client(cx).await;
-        save_accounts(&["main"], cx);
-        let script = folder.join("quick.ts");
-        std::fs::write(&script, QUICK).unwrap();
-        let tab = held_tab(game, "main", SignInStatus::LoggedOut, cx);
-        let setup = setup_for_main(1, &script);
-        cx.update(|cx| {
-            for restart in [StartMode::Fresh, StartMode::Continue] {
-                start_setup(&setup, StartMode::Fresh, cx);
-                let original = tab.read(cx).script.entries()[0].id;
-                tab.update(cx, |tab, cx| {
-                    tab.edit_queue(cx, |queue| {
-                        let manual = queue.add(script.clone(), Values::new());
-                        queue.move_entry(manual, original);
-                    });
-                });
-                let manual = tab.read(cx).script.entries()[0].id;
-                assert_ne!(manual, original);
-                start_setup(&setup, restart, cx);
-                crate::fleet::commands::stop_setup(&setup, cx);
-                let entries = tab.read(cx).script.entries();
-                assert_eq!(entries.len(), 1);
-                assert_eq!(entries[0].id, manual);
-                tab.update(cx, |tab, cx| tab.edit_queue(cx, |queue| queue.clear()));
-            }
-        });
-        std::fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[gpui::test]
-    async fn setup_job_starting_over_and_leaving_a_conflict_withdraws_the_old_queue_entry(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (game, folder) = live_client(cx).await;
-        save_accounts(&["main"], cx);
-        let first = folder.join("forever.ts");
-        let second = folder.join("quick.ts");
-        std::fs::write(&first, FOREVER).unwrap();
-        std::fs::write(&second, QUICK).unwrap();
-        let tab = held_tab(game, "main", SignInStatus::LoggedOut, cx);
-        let running = setup_for_main(1, &first);
-        let [queued, shared] = [2, 3].map(|n| setup_for_main(n, &second));
-        cx.update(|cx| {
-            start_setup(&running, StartMode::Fresh, cx);
-            start_setup(&queued, StartMode::Fresh, cx);
-            start_setup(&shared, StartMode::Fresh, cx);
-            tab.update(cx, |tab, cx| tab.signed_in(online_as("main"), cx));
-            assert_eq!(manager::setup_at_work(&running, cx), (1, 0));
-            for (setup, left) in [(&queued, 2), (&shared, 1)] {
-                assert_eq!(manager::setup_at_work(setup, cx), (0, 1));
-                let started = manager::start_saved_setup(
-                    setup,
-                    StartMode::Fresh,
-                    Conflicts::Leave,
-                    Attention::Background,
-                    cx,
-                );
-                assert!(started.is_ok());
-                assert_eq!(manager::setup_at_work(setup, cx), (0, 0));
-                assert_eq!(manager::setup_at_work(&running, cx), (1, 0));
-                assert_eq!(tab.read(cx).script.entries().len(), left);
-            }
-            crate::fleet::commands::stop_setup(&running, cx);
-        });
-        until(cx, |cx| {
-            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
-        });
-        std::fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[gpui::test]
-    async fn setup_job_stopping_after_disconnect_does_not_keep_the_login_alive(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (game, folder) = live_client(cx).await;
-        save_accounts(&["main"], cx);
-        let script = folder.join("forever.ts");
-        std::fs::write(&script, FOREVER).unwrap();
-        let tab = held_tab(game, "main", online_as("main"), cx);
-        let setup = setup_for_main(1, &script);
-        cx.update(|cx| {
-            start_setup(&setup, StartMode::Fresh, cx);
-            tab.update(cx, |tab, cx| tab.signed_in(SignInStatus::LoggedOut, cx));
-            start_setup(&setup, StartMode::Continue, cx);
-            let waiting = |cx: &mut App| {
-                game.update(cx, |client, _, _| {
-                    client.waiting(&AccountId::of("main")).is_some()
-                })
-                .unwrap()
-            };
-            assert!(waiting(cx));
-            crate::fleet::commands::stop_setup(&setup, cx);
-            assert!(!waiting(cx));
-        });
-        until(cx, |cx| {
-            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
-        });
-        std::fs::remove_dir_all(folder).unwrap();
-    }
-
-    #[gpui::test]
-    async fn a_shared_script_finishes_only_for_the_setup_that_kept_it(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let (game, folder) = live_client(cx).await;
-        save_accounts(&["main"], cx);
-        let script = folder.join("quick.ts");
-        std::fs::write(&script, QUICK).unwrap();
-        let tab = held_tab(game, "main", online_as("main"), cx);
-        let [first, second] = [1, 2].map(|n| setup_for_main(n, &script));
-        cx.update(|cx| {
-            start_setup(&first, StartMode::Fresh, cx);
-            start_setup(&second, StartMode::Fresh, cx);
-            assert_eq!(manager::setup_at_work(&first, cx), (1, 0));
-            assert_eq!(manager::setup_at_work(&second, cx), (1, 0));
-            crate::fleet::commands::stop_setup(&first, cx);
-            assert_eq!(manager::setup_at_work(&first, cx), (0, 0));
-            assert_eq!(manager::setup_at_work(&second, cx), (1, 0));
-        });
-        until(cx, |cx| {
-            tab.read_with(cx, |tab, _| tab.script.jobs.run().is_none())
-        });
-        assert_eq!(tab.read_with(cx, |tab, _| tab.script.entries().len()), 1);
-        game.update(cx, |_, window, _| window.remove_window())
-            .unwrap();
-        cx.run_until_parked();
-        cx.read(|cx| {
-            assert!(setup_done(&first, cx).is_empty());
-            assert!(setup_done(&second, cx).contains(&AccountId::of("main")));
-        });
+        idle(&tab, cx);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -3087,9 +3036,9 @@ export default function* () {
         let (hunt, farm) = (folder.join("hunt.ts"), folder.join("farm.ts"));
         let accounts = ["first", "main", "alt"]
             .map(|name| json!({ "name": name, "username": name, "password": "hunter2" }));
-        let saved = json!({ "accounts": accounts, "setups": [] });
+        let saved = json!({ "accounts": accounts });
         std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
-        cx.update(AccountsStore::reload);
+        cx.update(crate::accounts::AccountsStore::reload);
         let tabs = ["main", "alt"].map(|name| {
             let tab = held_tab(game, name, online_as(name), cx);
             tab.update(cx, |tab, cx| {
@@ -3106,7 +3055,7 @@ export default function* () {
         game.update(cx, |client, window, cx| {
             for name in ["main", "alt"] {
                 let request = JobRequest {
-                    claim: None,
+                    preset: None,
                     script: farm.clone(),
                     values: Default::default(),
                     replace: true,
@@ -3160,9 +3109,9 @@ export default function* () {
             .chain(&stops)
             .map(|name| json!({ "name": name, "username": name, "password": "hunter2" }))
             .collect();
-        let saved = json!({ "accounts": accounts, "setups": [] });
+        let saved = json!({ "accounts": accounts });
         std::fs::write(folder.join("accounts.json"), saved.to_string()).unwrap();
-        cx.update(AccountsStore::reload);
+        cx.update(crate::accounts::AccountsStore::reload);
         game.update(cx, |client, window, cx| {
             client.launch(&account("first"), Attention::Background, window, cx);
         })
@@ -3172,7 +3121,7 @@ export default function* () {
             let tab = held_tab(game, name, SignInStatus::Offline, cx);
             game.update(cx, |client, window, cx| {
                 let request = JobRequest {
-                    claim: None,
+                    preset: None,
                     script: hunt.clone(),
                     values: Default::default(),
                     replace: false,

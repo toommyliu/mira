@@ -865,7 +865,10 @@ fn operational_routes_require_a_device_and_edits_require_its_origin() {
             .unwrap(),
         Request::Inputs { id, reply } => reply.send(Ok(json!({"id":id}))).unwrap(),
         Request::Command { reply, .. } => reply
-            .send(Err(Refusal::Conflicts(vec!["Main".into()])))
+            .send(Err(Refusal::Conflicts {
+                names: vec!["Main".into()],
+                confirm: "seen".into(),
+            }))
             .unwrap(),
         other => answer(other),
     });
@@ -904,15 +907,21 @@ fn operational_routes_require_a_device_and_edits_require_its_origin() {
         harness.port,
         "/api/v1/commands",
         &bearer,
-        json!({"instance":"abc","type":"start_setup","setupId":1,"name":"Daily","mode":"fresh"}),
+        json!({
+            "instance": "abc",
+            "type": "start_setup",
+            "setupId": "00000000-0000-4000-8000-000000000001",
+            "name": "Daily",
+        }),
     );
     assert_eq!(reply.status, 409);
-    assert_eq!(reply.contract()["body"]["names"], json!(["Main"]));
-    assert!(
-        reply.contract()["body"]["error"]
-            .as_str()
-            .unwrap()
-            .contains("Skip")
+    assert_eq!(
+        reply.contract()["body"],
+        json!({
+            "error": "Some accounts already have scripts. Skip those accounts, add to their queues, or replace their scripts.",
+            "names": ["Main"],
+            "confirm": "seen",
+        })
     );
     assert_eq!(get(harness.port, "/api/v1/tabs", &[]).status, 404);
 }

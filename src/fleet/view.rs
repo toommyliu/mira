@@ -1,25 +1,20 @@
-use std::{
-    collections::{HashMap, HashSet},
-    path::PathBuf,
-    sync::Arc,
-    time::Instant,
-};
+use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
 use gpui::{App, AppContext as _, Entity, Global, SharedString, Subscription, WeakEntity};
 
 use crate::{
     accounts::{
         AccountId, AccountsStore,
-        setups::{Member, Setup, SetupId},
+        setups::{Setup, SetupId},
     },
     schedules::{self, Planned, ScheduleDriver},
     settings::{self, PreferencesStore, TabHeight, TabRows},
     tabs::{
-        access::{TabObserver, TabState, TabSummary},
+        access::{PendingRuns, TabObserver, TabState, TabSummary},
         presence::{self, MemberStatus, Presence},
         registry::TabRegistry,
         script_catalog::{self, ScriptCatalog},
-        setup::{self, SetupCoordinator, StartMode},
+        setup,
     },
 };
 
@@ -30,95 +25,59 @@ pub(crate) struct MemberView {
 }
 
 #[derive(PartialEq)]
-pub(crate) enum SetupScript {
-    Single { path: PathBuf, name: SharedString },
-    Multiple,
-}
-
-impl SetupScript {
-    fn read(setup: &Setup, cx: &App) -> Option<Self> {
-        let default = setup.script.as_deref()?;
-        let mut scripts = setup.members.iter().map(|member| {
-            member
-                .assignment
-                .as_ref()
-                .map_or(default, |a| a.script.as_path())
-        });
-        let first = scripts.next().unwrap_or(default);
-        Some(if scripts.all(|script| script == first) {
-            Self::Single {
-                path: first.to_owned(),
-                name: script_catalog::name(first, cx),
-            }
-        } else {
-            Self::Multiple
-        })
-    }
-}
-
-#[derive(PartialEq)]
 pub(crate) struct SetupView {
     pub(crate) setup: Setup,
-    pub(crate) script: Option<SetupScript>,
+    pub(crate) summary: Option<SharedString>,
     pub(crate) members: Vec<AccountId>,
     pub(crate) running: usize,
     pub(crate) waiting: usize,
-    pub(crate) done: HashSet<AccountId>,
+    pub(crate) done: usize,
     pub(crate) needs_you: usize,
     pub(crate) failed: bool,
-    pub(crate) primary: Option<StartMode>,
-    pub(crate) start_over: bool,
-    pub(crate) started: Option<Instant>,
-    pub(crate) finished: Option<Instant>,
-    pub(crate) revision: Option<u64>,
     pub(crate) planned: Option<Planned>,
 }
 
 impl SetupView {
     pub(crate) fn read(setup: &Setup, accounts: &HashMap<AccountId, MemberView>, cx: &App) -> Self {
-        let members: Vec<_> = setup.members.iter().map(Member::id).collect();
-        let statuses = members
-            .iter()
-            .filter_map(|id| accounts.get(id).map(|m| m.status));
-        let needs_you = statuses.clone().filter(|s| s.needs_you()).count();
-        let failed = statuses.clone().any(|s| s == MemberStatus::Failed);
-        let work = setup::work_of(setup, cx);
-        let done = setup::setup_done(setup, cx);
-        let run = setup::setup_run(setup.id(), cx);
-        let started = run.map(|run| run.started);
-        let complete = !done.is_empty() && done.len() == members.len();
-        let finished = run
-            .filter(|_| complete)
-            .and_then(|run| members.iter().filter_map(|id| run.finished(id)).max());
-        let primary = setup.script.as_ref().map(|_| {
-            if complete {
-                StartMode::Fresh
-            } else {
-                StartMode::Continue
-            }
-        });
-        let revision = cx
-            .try_global::<SetupCoordinator>()
-            .and_then(|runs| runs.latest_request_revision(setup.id()));
-        Self {
+        let mut view = Self {
             setup: setup.clone(),
-            script: SetupScript::read(setup, cx),
-            start_over: started.is_some() && primary.is_some() && !members.is_empty(),
-            members,
-            running: work.running.len(),
-            waiting: work.waiting.len(),
-            done,
-            needs_you,
-            failed,
-            primary,
-            started,
-            finished,
-            revision,
+            summary: summary(setup, cx),
+            members: Vec::with_capacity(setup.members.len()),
+            running: 0,
+            waiting: 0,
+            done: 0,
+            needs_you: 0,
+            failed: false,
             planned: cx
                 .try_global::<ScheduleDriver>()
                 .and_then(|_| schedules::planned(setup.id(), cx)),
+        };
+        for id in &setup.members {
+            let Some(MemberView { presence, status }) = accounts.get(id) else {
+                continue;
+            };
+            view.members.push(id.clone());
+            if presence.running().is_some() {
+                view.running += 1;
+            } else if setup::waits(id, presence, cx) {
+                view.waiting += 1;
+            }
+            view.done += usize::from(*status == MemberStatus::Done);
+            view.needs_you += usize::from(status.needs_you());
+            view.failed |= *status == MemberStatus::Failed;
         }
+        view
     }
+}
+
+fn summary(setup: &Setup, cx: &App) -> Option<SharedString> {
+    let (first, rest) = setup.queue.split_first()?;
+    let first = script_catalog::name(&first.script, cx);
+    Some(if rest.is_empty() {
+        first
+    } else {
+        format!("{first} + {} more", rest.len()).into()
+    })
 }
 
 #[derive(Default, PartialEq)]
@@ -136,7 +95,6 @@ pub(crate) struct FleetSnapshot {
     pub(crate) loaded: Vec<PathBuf>,
     pub(crate) timed: bool,
     pub(crate) setups: Arc<[SetupView]>,
-    pub(crate) saved: Arc<[SetupView]>,
 }
 
 impl FleetSnapshot {
@@ -145,7 +103,7 @@ impl FleetSnapshot {
             .presences
             .into_iter()
             .map(|(id, presence)| {
-                let status = presence::status(&presence, false);
+                let status = presence::status(&presence);
                 (id, MemberView { presence, status })
             })
             .collect();
@@ -159,18 +117,11 @@ impl FleetSnapshot {
             .is_some_and(|script| script.since.is_some())
         });
         let store = AccountsStore::read(cx);
-        let read = |setups: &[Setup]| -> Arc<[SetupView]> {
-            setups
-                .iter()
-                .map(|setup| SetupView::read(setup, &accounts, cx))
-                .collect()
-        };
-        let setups = read(store.setups());
-        let saved = if std::ptr::eq(store.setups(), store.saved_setups()) {
-            setups.clone()
-        } else {
-            read(store.saved_setups())
-        };
+        let setups = store
+            .setups()
+            .iter()
+            .map(|setup| SetupView::read(setup, &accounts, cx))
+            .collect();
         Self {
             display: if cx.has_global::<PreferencesStore>() {
                 TabDisplaySettings {
@@ -186,7 +137,6 @@ impl FleetSnapshot {
             loaded: state.loaded,
             timed,
             setups,
-            saved,
         }
     }
 
@@ -228,7 +178,6 @@ impl FleetView {
         cx: &mut App,
         source: impl FnOnce(&mut App) -> S,
     ) -> FleetViewLease {
-        SetupCoordinator::refresh_finished(cx);
         if let Some(view) = cx
             .default_global::<Fleet>()
             .active
@@ -242,10 +191,10 @@ impl FleetView {
         let subscriptions = [
             cx.observe_global::<PreferencesStore>(Self::mark),
             cx.observe_global::<AccountsStore>(Self::mark),
-            cx.observe_global::<SetupCoordinator>(Self::mark),
             cx.observe_global::<ScheduleDriver>(Self::mark),
             cx.observe_global::<ScriptCatalog>(Self::mark),
             cx.observe_global::<TabRegistry>(Self::mark),
+            cx.observe_global::<PendingRuns>(Self::mark),
         ];
         let view = cx.new(|_| Self {
             snapshot,
@@ -303,8 +252,15 @@ impl FleetView {
 mod tests {
     use super::*;
     use crate::{
+        accounts::{self, setups::Step},
         schedules::{NextRun, ScheduleTrigger},
-        tabs::{queue::QueuedJobId, requests::MemberProgress},
+        tabs::{
+            jobs::ScriptPhase,
+            presence::{
+                Login, Waits,
+                fixtures::{online, queued, signing_in},
+            },
+        },
     };
     use std::{cell::Cell, rc::Rc};
 
@@ -313,7 +269,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let view = cx.update(|cx| {
             settings::init(dir.path().join("settings.json"), cx);
-            cx.set_global(AccountsStore::open(dir.path().join("accounts.json")));
+            accounts::install_from(dir.path(), cx);
             FleetView::lease(cx)
         });
         let before = view.read_with(cx, |view, _| view.snapshot().clone());
@@ -328,7 +284,7 @@ mod tests {
         });
         cx.update(AccountsStore::reload);
         view.read_with(cx, |view, _| {
-            assert!(view.snapshot().accounts_revision > before.accounts_revision)
+            assert!(view.snapshot().accounts_revision > before.accounts_revision);
         });
     }
 
@@ -341,13 +297,11 @@ mod tests {
         let changes = Rc::new(Cell::new(0));
         let burst = |cx: &mut App| {
             cx.global_mut::<AccountsStore>();
-            cx.global_mut::<SetupCoordinator>();
             cx.global_mut::<ScriptCatalog>();
         };
         cx.update(|cx| {
-            cx.set_global(AccountsStore::open(dir.path().join("accounts.json")));
+            accounts::install_from(dir.path(), cx);
             settings::init(dir.path().join("settings.json"), cx);
-            cx.set_global(SetupCoordinator::default());
             cx.set_global(ScriptCatalog::default());
         });
         cx.update(burst);
@@ -377,7 +331,7 @@ mod tests {
         cx.update(|cx| {
             std::fs::write(
                 dir.path().join("accounts.json"),
-                r#"{"accounts":[{"username":"main","name":"Main","password":"private"}],"setups":[]}"#,
+                r#"{"accounts":[{"username":"main","name":"Main","password":"private"}]}"#,
             )
             .unwrap();
             AccountsStore::reload(cx);
@@ -404,48 +358,77 @@ mod tests {
         assert_eq!(scans.get(), 5);
     }
 
-    #[gpui::test]
-    fn setup_progress_controls_and_next_run_follow_the_same_snapshot(
-        cx: &mut gpui::TestAppContext,
-    ) {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("accounts.json");
+    fn write_setup(folder: &std::path::Path, usernames: &[&str], queue: Vec<Step>) -> SetupId {
         let id = SetupId::numbered(1);
-        let users = ["main", "alt", "third"];
-        std::fs::write(&path, serde_json::json!({
-            "accounts": users.map(|username| serde_json::json!({"name":username,"username":username,"password":"secret"})),
-            "setups":[{"id":1,"name":"Daily","script":"daily.ts","members":users.map(|username| serde_json::json!({"username":username}))}]
-        }).to_string()).unwrap();
+        let accounts = usernames.iter().map(|username| {
+            serde_json::json!({ "name": username, "username": username, "password": "secret" })
+        });
+        std::fs::write(
+            folder.join("accounts.json"),
+            serde_json::json!({ "accounts": accounts.collect::<Vec<_>>() }).to_string(),
+        )
+        .unwrap();
+        let members = usernames
+            .iter()
+            .chain(&["removed"])
+            .map(|username| AccountId::of(username))
+            .collect();
+        let setup = Setup::new("Daily".into(), members, queue).with_id(id);
+        accounts::write_setups(folder, vec![setup]);
+        id
+    }
+
+    #[gpui::test]
+    fn setup_counts_and_next_run_follow_the_members_live_status(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let members: [(&str, Presence); 8] = [
+            ("running", online("other.ts", ScriptPhase::Running)),
+            (
+                "opening",
+                Presence::Waiting(Waits::to_open(queued("daily.ts"))),
+            ),
+            ("queued", online("daily.ts", ScriptPhase::Queued)),
+            ("finished", online("daily.ts", ScriptPhase::Finished)),
+            ("exited", online("daily.ts", ScriptPhase::Exited)),
+            ("stopped", online("daily.ts", ScriptPhase::Stopped)),
+            ("asking", online("daily.ts", ScriptPhase::NeedsInput)),
+            ("closed", Presence::Closed(None)),
+        ];
+        let usernames = members.each_ref().map(|(username, _)| *username);
+        let id = write_setup(dir.path(), &usernames, vec![Step::of("daily.ts")]);
         cx.update(|cx| {
-            cx.set_global(AccountsStore::open(path));
+            accounts::install_from(dir.path(), cx);
             settings::init(dir.path().join("settings.json"), cx);
-            cx.set_global(SetupCoordinator::default());
             cx.set_global(ScheduleDriver::open(
                 dir.path().join("schedules.json"),
                 || "2026-12-10T12:00:00Z".parse().unwrap(),
             ));
         });
-        let lease = cx.update(FleetView::lease);
+        let presences: HashMap<_, _> = members
+            .into_iter()
+            .map(|(username, presence)| (AccountId::of(username), presence))
+            .collect();
+        let shown = Rc::new(std::cell::RefCell::new(HashMap::new()));
+        let lease = cx.update(|cx| {
+            let shown = shown.clone();
+            FleetView::acquire(cx, |_| {
+                move |cx: &mut App| {
+                    let mut state = TabObserver::scan(None, cx);
+                    state.presences.extend(shown.borrow().clone());
+                    state
+                }
+            })
+        });
         let read = |cx: &gpui::TestAppContext| lease.read_with(cx, |v, _| v.snapshot().clone());
+        let counts = |view: &SetupView| (view.running, view.waiting, view.done, view.needs_you);
         let before = read(cx);
         let setup = before.setup(id).unwrap();
-        assert_eq!(setup.primary, Some(StartMode::Continue));
-        assert!(setup.done.is_empty() && !setup.start_over);
-        assert!(setup.planned.is_none());
-        let now = Instant::now();
-        let progress = |states: [MemberProgress; 3], cx: &mut App| {
-            let (run, _) = cx.global_mut::<SetupCoordinator>().begin(
-                id,
-                std::path::Path::new("daily.ts"),
-                true,
-                now,
-            );
-            for (username, state) in users.into_iter().zip(states) {
-                run.fixture(AccountId::of(username), state);
-            }
-        };
+        assert_eq!(setup.members, usernames.map(AccountId::of));
+        assert_eq!(counts(setup), (0, 0, 0, 0));
+        assert!(setup.planned.is_none() && !setup.failed);
+
+        *shown.borrow_mut() = presences;
         cx.update(|cx| {
-            TabRegistry::failed(AccountId::of("alt"), "unavailable".into(), cx);
             schedules::save(
                 id,
                 ScheduleTrigger::Reset {
@@ -454,34 +437,47 @@ mod tests {
                 cx,
             )
             .unwrap();
-            progress(
-                [
-                    MemberProgress::Finished(now),
-                    MemberProgress::Waiting(QueuedJobId::next()),
-                    MemberProgress::Running(QueuedJobId::next()),
-                ],
-                cx,
-            );
         });
         let during = read(cx);
         let setup = during.setup(id).unwrap();
-        assert_eq!(
-            (
-                setup.running,
-                setup.waiting,
-                setup.done.len(),
-                setup.needs_you
-            ),
-            (1, 1, 1, 1)
-        );
-        assert_eq!(setup.primary, Some(StartMode::Continue));
-        assert!(setup.start_over);
+        assert_eq!(counts(setup), (2, 2, 2, 1));
+        assert!(!setup.failed);
         assert_eq!(
             setup.planned.unwrap().next,
             Some(NextRun::At("2026-12-11T05:02:00Z".parse().unwrap()))
         );
-        cx.update(|cx| progress([MemberProgress::Finished(now); 3], cx));
+
+        shown.borrow_mut().insert(
+            AccountId::of("closed"),
+            signing_in(Login::Failed("no server".into())),
+        );
+        cx.update(|cx| {
+            cx.global_mut::<ScheduleDriver>();
+        });
         let after = read(cx);
-        assert_eq!(after.setup(id).unwrap().primary, Some(StartMode::Fresh));
+        let setup = after.setup(id).unwrap();
+        assert_eq!(counts(setup), (2, 2, 2, 2));
+        assert!(setup.failed);
+    }
+
+    #[gpui::test]
+    fn a_setup_is_summed_up_by_its_first_script_and_how_many_follow(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        for (scripts, expected) in [
+            (&[][..], None),
+            (&["/s/hunt.ts"], Some("hunt.ts")),
+            (&["/s/hunt.ts", "/s/hunt.ts"], Some("hunt.ts + 1 more")),
+            (
+                &["/s/hunt.ts", "/s/boss.ts", "/s/farm.ts"],
+                Some("hunt.ts + 2 more"),
+            ),
+        ] {
+            let queue = scripts.iter().map(Step::of).collect();
+            let setup = Setup::new("Daily".into(), Vec::new(), queue);
+            cx.update(|cx| {
+                accounts::install_from(dir.path(), cx);
+                assert_eq!(summary(&setup, cx).as_deref(), expected);
+            });
+        }
     }
 }

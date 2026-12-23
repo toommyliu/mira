@@ -21,6 +21,7 @@ impl AssetSource for Assets {
             "icons/check.svg" => include_str!("../assets/icons/lucide/check.svg"),
             "icons/spinner-track.svg" => include_str!("../assets/icons/spinner-track.svg"),
             "icons/spinner-arc.svg" => include_str!("../assets/icons/spinner-arc.svg"),
+            "icons/grip-vertical.svg" => include_str!("../assets/icons/lucide/grip-vertical.svg"),
             "icons/file-code.svg" => include_str!("../assets/icons/lucide/file-code.svg"),
             "icons/log-in.svg" => include_str!("../assets/icons/lucide/log-in.svg"),
             "icons/map-pin.svg" => include_str!("../assets/icons/lucide/map-pin.svg"),

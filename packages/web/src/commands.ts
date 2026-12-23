@@ -33,16 +33,14 @@ export type Answer =
 
 export type SetupDraft = {
   name: string;
-  scriptId: ScriptId | null;
-  presetId: PresetId | null;
-  members: readonly {
-    accountId: AccountId;
-    assignment: { scriptId: ScriptId; presetId: PresetId | null } | null;
-  }[];
+  steps: readonly { scriptId: ScriptId; presetId: PresetId | null }[];
+  members: readonly AccountId[];
   launch: { grid: boolean; newWindow: boolean };
 };
 
-export type StartMode = "continue" | "fresh";
+export type StartConflicts =
+  | { conflicts?: "enqueue" | "skip" }
+  | { conflicts: "replace"; confirm: string };
 
 export type Order =
   | ({ type: "launch" } & AccountTarget)
@@ -54,14 +52,8 @@ export type Order =
   | ({ type: "pause_queue" | "resume_queue" | "skip_current" | "clear_queue" } & TabTarget)
   | ({ type: "move_queued"; jobId: JobId; toIndex: number } & TabTarget)
   | ({ type: "remove_queued"; jobId: JobId } & TabTarget)
-  | {
-      type: "start_setup";
-      setupId: SetupId;
-      name: string;
-      mode: StartMode;
-      conflicts?: "replace" | "skip";
-    }
-  | { type: "stop_setup"; setupId: SetupId; name: string; revision: string }
+  | ({ type: "start_setup"; setupId: SetupId; name: string } & StartConflicts)
+  | { type: "stop_setup"; setupId: SetupId; name: string }
   | { type: "create_setup"; accountsRevision: number; setup: SetupDraft }
   | { type: "update_setup"; setupId: SetupId; accountsRevision: number; setup: SetupDraft }
   | { type: "delete_setup" | "clear_schedule"; setupId: SetupId; accountsRevision: number }

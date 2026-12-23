@@ -3,11 +3,11 @@ import { Input } from "@ui-sdk/solid/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
 import { Toggle, ToggleGroup } from "@ui-sdk/solid/toggle";
-import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
-import type { Day, Fleet, Instance, Setup, SetupId, Status } from "./api.ts";
+import type { Day, Fleet, Instance, Setup, SetupId, Status, Trigger } from "./api.ts";
 import { QuickFix } from "./blocker.tsx";
-import type { Order, StartMode } from "./commands.ts";
+import type { StartConflicts } from "./commands.ts";
 import {
   DAYS,
   type Tone,
@@ -37,10 +37,11 @@ import { hashOf } from "./route.ts";
 import type { RunRequest } from "./run.tsx";
 import {
   Act,
-  Confirm,
+  Answer,
   type Confirmation,
   ConfirmOrders,
   Icon,
+  Question,
   StatusWord,
   Toned,
   problem,
@@ -92,6 +93,9 @@ export function Overview(props: {
           <h1 id="pane-title" tabindex={-1}>
             {setup()?.name ?? "All accounts"}
           </h1>
+          <Show when={setup()?.summary}>
+            {(scripts) => <p class="scripts muted">{scripts()}</p>}
+          </Show>
           <p class="summary tnum">
             <For each={parts()}>
               {(part, at) => (
@@ -264,114 +268,138 @@ function FleetActions(props: {
   );
 }
 
-function startLabel(setup: Setup): { text: string; mode: StartMode } | null {
-  switch (setup.primary) {
-    case null:
-      return null;
-    case "fresh":
-      return { text: "Start again", mode: "fresh" };
-    case "continue":
-      return { text: setup.done > 0 ? "Continue" : "Start", mode: "continue" };
-  }
-}
+type Conflict = {
+  setup: Pick<Setup, "id" | "name">;
+  instance: Instance;
+  names: readonly string[];
+  confirm: string;
+};
 
-type StartOrder = Extract<Order, { type: "start_setup" }>;
+type Choice = NonNullable<StartConflicts["conflicts"]>;
+
+function startBlocked(setup: Setup): string | null {
+  if (setup.steps.length === 0) return "Add a script to this setup first";
+  return setup.members.length === 0 ? "Add at least one account to this setup first" : null;
+}
 
 function SetupActions(props: { setup: Setup; onEdit: () => void }) {
   const remote = useRemote();
+  const id = createMemo(() => props.setup.id);
   const [stopping, setStopping] = createSignal<Confirmation | null>(null);
-  const [conflict, setConflict] = createSignal<{
-    names: readonly string[];
-    order: StartOrder;
-    instance: Instance;
-  } | null>(null);
+  const [conflict, setConflict] = createSignal<Conflict | null>(() => {
+    id();
+    return null;
+  });
   let shown = true;
   onCleanup(() => {
     shown = false;
   });
-  const start = async (mode: StartMode) => {
-    const instance = remote.fleet().instance;
-    const order: StartOrder = {
-      type: "start_setup",
-      setupId: props.setup.id,
-      name: props.setup.name,
-      mode,
-    };
-    const sent = await remote.send(order, instance);
+  const start = async (
+    { setup, instance }: Pick<Conflict, "setup" | "instance">,
+    conflicts: StartConflicts,
+  ): Promise<Conflict | null> => {
+    const sent = await remote.send(
+      { type: "start_setup", setupId: setup.id, name: setup.name, ...conflicts },
+      instance,
+    );
     if (
       sent.kind === "refused" &&
+      sent.status === 409 &&
       sent.names.length > 0 &&
+      sent.confirm !== null &&
       shown &&
-      props.setup.id === order.setupId
+      id() === setup.id
     ) {
-      setConflict({ names: sent.names, order, instance });
-      return;
+      return { setup, instance, names: sent.names, confirm: sent.confirm };
     }
     remote.report(sent);
+    return null;
   };
-  const resolve = (conflicts: "replace" | "skip") => {
-    const current = conflict();
-    return current === null
-      ? Promise.resolve()
-      : remote.act({ ...current.order, conflicts }, current.instance);
+  const begin = async (conflicts: StartConflicts) => {
+    const found = await start({ setup: props.setup, instance: remote.fleet().instance }, conflicts);
+    if (found !== null) setConflict(found);
+  };
+  const resolve = async (conflicts: Choice) => {
+    const asked = conflict();
+    if (asked === null) return;
+    const { confirm } = asked;
+    setConflict(
+      await start(asked, conflicts === "replace" ? { conflicts, confirm } : { conflicts }),
+    );
   };
   const confirmStop = () => {
-    const { id, name, revision } = props.setup;
-    if (revision === null) return;
+    const { id, name } = props.setup;
     setStopping({
       instance: remote.fleet().instance,
-      orders: [{ type: "stop_setup", setupId: id, name, revision }],
+      orders: [{ type: "stop_setup", setupId: id, name }],
       title: `Stop ${name}?`,
-      body: "Running and queued scripts for this setup stop. The accounts stay logged in.",
+      body: "This stops running and queued scripts on this setup's accounts. The accounts stay logged in.",
       confirm: "Stop setup",
     });
   };
-  const label = () => startLabel(props.setup);
-  const one = () => conflict()?.names.length === 1;
+  const reason = () => startBlocked(props.setup);
   return (
     <div class="actions">
       <Act variant="ghost" onPress={props.onEdit}>
         Edit setup
       </Act>
-      <Show when={props.setup.revision}>
+      <Show when={props.setup.stoppable}>
         <Act onPress={confirmStop}>Stop</Act>
       </Show>
-      <Show
-        when={props.setup.startOver && props.setup.primary === "continue" && props.setup.done > 0}
-      >
-        <Act onPress={() => start("fresh")}>Start over</Act>
-      </Show>
-      <Act
-        variant="primary"
-        onPress={() => {
-          const current = label();
-          return current === null ? undefined : start(current.mode);
-        }}
-        reason={label() === null ? "Choose a script for this setup first" : null}
-      >
-        {label()?.text ?? "Start"}
+      <Act onPress={() => begin({ conflicts: "enqueue" })} reason={reason()}>
+        Add to queue
+      </Act>
+      <Act variant="primary" onPress={() => begin({})} reason={reason()}>
+        Start
       </Act>
       <ConfirmOrders confirmation={stopping()} onClose={() => setStopping(null)} />
-      <Confirm
-        open={conflict() !== null}
-        onOpenChange={(open) => {
-          if (!open) setConflict(null);
-        }}
-        title={`Start ${conflict()?.order.name ?? props.setup.name}?`}
-        body={
-          one()
-            ? `${names(conflict()?.names ?? [])} is already running another script.`
-            : `${names(conflict()?.names ?? [])} are already running other scripts.`
-        }
-        confirm={one() ? "Replace script" : "Replace scripts"}
-        danger={false}
-        onConfirm={() => resolve("replace")}
-        alternate={{
-          label: one() ? "Leave it running" : "Leave them running",
-          onPress: () => resolve("skip"),
-        }}
-      />
+      <ConflictDialog conflict={conflict()} onClose={() => setConflict(null)} onResolve={resolve} />
     </div>
+  );
+}
+
+function ConflictDialog(props: {
+  conflict: Conflict | null;
+  onClose: () => void;
+  onResolve: (choice: Choice) => Promise<void>;
+}) {
+  let content: HTMLElement | undefined;
+  createEffect(
+    () => props.conflict,
+    (now, before) => {
+      if (now !== null && before) content?.focus();
+    },
+  );
+  const busy = () => props.conflict?.names ?? [];
+  const one = () => busy().length === 1;
+  return (
+    <Question
+      class="choices"
+      ref={(element) => {
+        content = element;
+      }}
+      open={props.conflict !== null}
+      onOpenChange={(open, details) => {
+        if (details.reason === "action") details.cancel();
+        else if (!open) props.onClose();
+      }}
+      title={`Start ${props.conflict?.setup.name ?? ""}?`}
+      body={
+        one()
+          ? `${names(busy())} is busy. Replace stops it and clears its waiting queue.`
+          : `${names(busy())} are busy. Replace stops them and clears their waiting queues.`
+      }
+    >
+      <Answer variant="secondary" onPress={() => props.onResolve("skip")}>
+        Skip busy
+      </Answer>
+      <Answer variant="secondary" onPress={() => props.onResolve("enqueue")}>
+        Add to queue
+      </Answer>
+      <Answer variant="primary" onPress={() => props.onResolve("replace")}>
+        {one() ? "Replace script" : "Replace scripts"}
+      </Answer>
+    </Question>
   );
 }
 
@@ -397,9 +425,17 @@ function draftOf(setup: Setup): Draft {
     : { kind: "reset", at: "", days: trigger.days };
 }
 
+type ScheduleTarget = { setupId: SetupId; instance: Instance; accountsRevision: number };
+
 function Schedule(props: { setup: Setup }) {
   const remote = useRemote();
-  const [open, setOpen] = createSignal(false);
+  const setupId = createMemo(() => props.setup.id);
+  const instance = createMemo(() => remote.fleet().instance);
+  const [target, setTarget] = createSignal<ScheduleTarget | null>(() => {
+    setupId();
+    instance();
+    return null;
+  });
   const [draft, setDraft] = createSignal<Draft>(draftOf(props.setup));
   const [error, setError] = createSignal<string | null>(null);
   const planned = () => props.setup.planned;
@@ -419,38 +455,40 @@ function Schedule(props: { setup: Setup }) {
     }
     return null;
   };
-  const save = async () => {
-    const current = draft();
-    const sent = await remote.send({
+  const open = () => {
+    setDraft(draftOf(props.setup));
+    setError(null);
+    setTarget({
+      setupId: setupId(),
+      instance: instance(),
+      accountsRevision: remote.fleet().accountsRevision,
+    });
+  };
+  const change = async (
+    order: { type: "set_schedule"; trigger: Trigger } | { type: "clear_schedule" },
+  ) => {
+    const opened = target();
+    if (opened === null) return;
+    const { setupId, instance, accountsRevision } = opened;
+    const sent = await remote.send({ ...order, setupId, accountsRevision }, instance);
+    if (target() !== opened) return;
+    setError(problem(sent));
+    if (sent.kind === "ok") setTarget(null);
+  };
+  const save = () => {
+    const { kind, at, days } = draft();
+    return change({
       type: "set_schedule",
-      setupId: props.setup.id,
-      accountsRevision: remote.fleet().accountsRevision,
-      trigger:
-        current.kind === "daily"
-          ? { kind: "daily", at: `${current.at}:00`, days: current.days }
-          : { kind: "reset", days: current.days },
+      trigger: kind === "daily" ? { kind, at: `${at}:00`, days } : { kind, days },
     });
-    setError(problem(sent));
-    if (sent.kind === "ok") setOpen(false);
   };
-  const clear = async () => {
-    const sent = await remote.send({
-      type: "clear_schedule",
-      setupId: props.setup.id,
-      accountsRevision: remote.fleet().accountsRevision,
-    });
-    setError(problem(sent));
-    if (sent.kind === "ok") setOpen(false);
-  };
+  const clear = () => change({ type: "clear_schedule" });
   return (
     <Popover
-      open={open()}
+      open={target() !== null}
       onOpenChange={(next) => {
-        if (next) {
-          setDraft(draftOf(props.setup));
-          setError(null);
-        }
-        setOpen(next);
+        if (next) open();
+        else setTarget(null);
       }}
     >
       <PopoverTrigger class="schedule-trigger" ref={recoverFocus()}>
@@ -549,7 +587,7 @@ function Schedule(props: { setup: Setup }) {
               </Act>
             </Show>
             <span class="grow" />
-            <Button class="btn" data-variant="ghost" onClick={() => setOpen(false)}>
+            <Button class="btn" data-variant="ghost" onClick={() => setTarget(null)}>
               Cancel
             </Button>
             <Act variant="primary" submit onPress={save} reason={reason()}>

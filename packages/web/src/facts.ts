@@ -172,6 +172,7 @@ const RESULT: Record<RunResult, string> = {
   noSetup: "Setup not found",
   accountsUnreadable: "Accounts unreadable",
   noScript: "No script",
+  noMembers: "No accounts",
   scriptBroken: "Script broken",
   dotnetUnavailable: ".NET unavailable",
   needsInputs: "Needs inputs",

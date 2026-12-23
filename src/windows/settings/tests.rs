@@ -589,9 +589,7 @@ fn launch_with_the_dashboard_on(dir: &Path, cx: &mut gpui::TestAppContext) {
             },
             cx,
         );
-        cx.set_global(crate::accounts::AccountsStore::open(
-            dir.join("accounts.json"),
-        ));
+        crate::accounts::install_from(dir, cx);
         remote::RemoteService::new(dir.to_owned(), Default::default()).start(cx);
     });
 }

@@ -51,7 +51,7 @@ type Dialog = { kind: "run"; request: RunRequest } | { kind: "setup"; id: SetupI
 
 export function Dashboard(props: { session: Session; onSignedOut: (token: Token) => void }) {
   const token = props.session.token;
-  const [link, setLink] = createSignal<Link>({ kind: "connecting" });
+  const [link, setLink] = createSignal<Link>({ kind: "connecting" }, { ownedWrite: true });
   const [fleet, setFleet] = createSignal<Fleet | null>(null);
   const [updated, setUpdated] = createSignal<number | null>(null);
   const [log, setLog] = createSignal<Log>(emptyLog(null));
@@ -125,11 +125,16 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   });
   const running = () => {
     const current = dialog();
-    return current?.kind === "run" ? current.request : null;
+    return current?.kind === "run" ? current : null;
   };
   const editing = () => {
     const current = dialog();
     return current?.kind === "setup" ? current : null;
+  };
+  const dismiss = (closing: Dialog) => {
+    if (dialog() !== closing) return false;
+    setDialog(null);
+    return true;
   };
 
   const followed = createMemo(() => {
@@ -249,21 +254,20 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                   </Show>
                 </main>
               </div>
-              <Show when={running()}>
-                {(request) => <RunDialog request={request()} onClose={() => setDialog(null)} />}
+              <Show when={running()} keyed>
+                {(run) => <RunDialog request={run.request} onClose={() => dismiss(run)} />}
               </Show>
-              <Show when={editing()}>
+              <Show when={editing()} keyed>
                 {(edit) => (
                   <SetupDialog
-                    id={edit().id}
-                    onClose={() => setDialog(null)}
+                    id={edit.id}
+                    onClose={() => dismiss(edit)}
                     onSaved={(id) => {
-                      setDialog(null);
-                      if (id !== null) go({ kind: "overview", scope: { kind: "setup", id } });
+                      if (dismiss(edit) && id !== null)
+                        go({ kind: "overview", scope: { kind: "setup", id } });
                     }}
                     onDeleted={() => {
-                      setDialog(null);
-                      go({ kind: "overview", scope: { kind: "all" } });
+                      if (dismiss(edit)) go({ kind: "overview", scope: { kind: "all" } });
                     }}
                   />
                 )}

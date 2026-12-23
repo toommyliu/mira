@@ -16,8 +16,9 @@ use crate::{
     accounts::AccountsStore,
     fleet::{
         servers::{ServerCheckStatus, ServerDirectory},
-        view::{FleetSnapshot, FleetView, FleetViewLease, SetupScript, SetupView},
+        view::{FleetSnapshot, FleetView, FleetViewLease, SetupView},
     },
+    script_inputs::{self, ScriptInputStore},
     tabs::{
         access::TabSummary,
         jobs::ScriptPhase,
@@ -25,7 +26,6 @@ use crate::{
         registry::TabRegistry,
         script_catalog::{self, LibrarySnapshot, ScriptCatalog},
         script_log::ScriptLog,
-        setup::StartMode,
     },
 };
 
@@ -89,9 +89,6 @@ pub(super) fn handle(request: Request, cx: &mut App) {
                 .then(|| ScriptCatalog::ensure_fresh(cx));
                 cx.spawn(async move |cx| {
                     let _ = AccountsStore::sync(cx).await;
-                    if !cx.update(|cx| AccountsStore::read(cx).setup_ids_saved()) {
-                        let _ = AccountsStore::ensure_setup_ids(cx).await;
-                    }
                     cx.update(flush);
                     let _ = reply.send(());
                     if let Some(scan) = scan {
@@ -306,7 +303,7 @@ impl Projector {
                     cx,
                 )
             }),
-            _inputs: cx.observe_global::<crate::script_inputs::ScriptInputStore>(|cx| {
+            _inputs: cx.observe_global::<ScriptInputStore>(|cx| {
                 with_watching(cx, |watching, _| {
                     if let Some(projector) = &mut watching.projector {
                         projector.last = None;
@@ -391,9 +388,9 @@ impl Projection<'_> {
             .map(|tab| self.manual(tab))
             .collect::<Vec<_>>();
         let setups = snapshot
-            .saved
+            .setups
             .iter()
-            .map(|view| self.setup(view, snapshot, instance, cx))
+            .map(|view| self.setup(view, snapshot, cx))
             .collect::<Vec<_>>();
         let mut body = json!({
             "api": API,
@@ -424,7 +421,9 @@ impl Projection<'_> {
         let (presence_name, last) = match presence {
             Presence::Open(_) => ("open", None),
             Presence::Waiting(Waits::ToLogIn(_)) => ("waitingToLogIn", None),
-            Presence::Waiting(Waits::ToOpen(last)) => ("waitingToOpen", last.as_ref()),
+            Presence::Waiting(Waits::ToOpen(last)) => {
+                ("waitingToOpen", last.as_ref().map(|launch| &launch.script))
+            }
             Presence::Unopened(_) => ("unopened", None),
             Presence::Closed(last) => ("closed", last.as_ref()),
         };
@@ -468,7 +467,6 @@ impl Projection<'_> {
                     "index": index,
                     "scriptId": self.id(&job.script),
                     "name": job.script_name,
-                    "frozen": job.frozen,
                 })
             })
             .collect::<Vec<_>>();
@@ -494,36 +492,34 @@ impl Projection<'_> {
         row
     }
 
-    fn setup(&self, view: &SetupView, snapshot: &FleetSnapshot, instance: &str, cx: &App) -> Value {
+    fn setup(&self, view: &SetupView, snapshot: &FleetSnapshot, cx: &App) -> Value {
         use crate::schedules::NextRun;
         let setup = &view.setup;
-        let assignment = |path: &Path, preset: Option<uuid::Uuid>| {
-            let name = script_catalog::name(path, cx);
-            let preset_name = preset
-                .and_then(|id| {
-                    cx.try_global::<crate::script_inputs::ScriptInputStore>()?;
-                    crate::script_inputs::inputs(path, cx)?.preset(id)
-                })
-                .map(|preset| &preset.name);
-            json!({
-                "scriptId": self.id(path),
-                "name": name,
-                "presetId": preset,
-                "presetName": preset_name,
-            })
-        };
-        let members = setup
-            .members
+        let steps = setup
+            .queue
             .iter()
-            .zip(&view.members)
-            .map(|(member, id)| {
+            .map(|step| {
+                let preset_name = step
+                    .preset
+                    .and_then(|id| {
+                        cx.try_global::<ScriptInputStore>()?;
+                        script_inputs::inputs(&step.script, cx)?.preset(id)
+                    })
+                    .map(|preset| &preset.name);
                 json!({
-                    "accountId": id.as_str(),
-                    "done": view.done.contains(id),
-                    "assignment": member.assignment.as_ref().map(|a|assignment(&a.script,a.preset)),
+                    "scriptId": self.id(&step.script),
+                    "name": script_catalog::name(&step.script, cx),
+                    "presetId": step.preset,
+                    "presetName": preset_name,
                 })
             })
             .collect::<Vec<_>>();
+        let failed = view
+            .members
+            .iter()
+            .filter_map(|id| snapshot.accounts.get(id))
+            .filter(|member| member.status == MemberStatus::Failed)
+            .count();
         let planned = view.planned.map(|plan| {
             let next = plan.next.map(|next| match next {
                 NextRun::Paused => json!({"kind":"paused"}),
@@ -532,54 +528,21 @@ impl Projection<'_> {
             });
             json!({"trigger":plan.trigger, "last":plan.last, "next":next})
         });
-        let failed = view
-            .members
-            .iter()
-            .filter(|id| {
-                snapshot
-                    .accounts
-                    .get(id)
-                    .is_some_and(|member| member.status == MemberStatus::Failed)
-            })
-            .count();
-        let summary = view.script.as_ref().map(|script| match script {
-            SetupScript::Multiple => "Multiple scripts",
-            SetupScript::Single { name, .. } => name.as_ref(),
-        });
-        let elapsed = view.started.map(|start| {
-            view.finished
-                .unwrap_or_else(Instant::now)
-                .saturating_duration_since(start)
-        });
-        let revision = view
-            .revision
-            .filter(|_| view.running + view.waiting > 0)
-            .map(|rev| format!("{instance}-{rev}"));
-        let primary = view.primary.map(|mode| match mode {
-            StartMode::Continue => "continue",
-            StartMode::Fresh => "fresh",
-        });
-        let mut row = json!({
+        json!({
             "id": setup.id(),
             "name": setup.name,
-            "script": setup.script.as_ref().map(|path|assignment(path,setup.preset)),
-            "summary": summary,
+            "steps": steps,
+            "summary": view.summary,
+            "members": view.members,
             "launch": {"grid":setup.launch.grid, "newWindow":setup.launch.new_window},
             "running": view.running,
             "waiting": view.waiting,
-            "done": view.done.len(),
+            "done": view.done,
             "needsYou": view.needs_you,
             "failed": failed,
-            "started": view.started.map(|at|self.clock.unix_ms(at)),
-            "finished": view.finished.map(|at|self.clock.unix_ms(at)),
-            "elapsedMs": elapsed.map(|elapsed|elapsed.as_millis()),
-            "primary": primary,
-            "startOver": view.start_over,
-            "revision": revision,
+            "stoppable": view.running > 0 || view.waiting > 0,
             "planned": planned,
-        });
-        row["members"] = Value::Array(members);
-        row
+        })
     }
 }
 
@@ -692,7 +655,14 @@ pub(crate) fn sent(view: &impl crate::tabs::registry::TabPlayer, cx: &App) -> Va
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::accounts::setups::SetupId;
+    use crate::{
+        accounts::{
+            self, AccountId,
+            setups::{Setup, SetupId, Step},
+        },
+        fleet::view::{MemberView, TabDisplaySettings},
+        tabs::presence::fixtures::online,
+    };
     use tokio::sync::oneshot;
     #[gpui::test]
     fn a_viewer_hears_back_once_the_saved_setups_are_in_the_snapshot(
@@ -704,13 +674,13 @@ mod tests {
         });
         std::fs::write(
             folder.join("accounts.json"),
-            serde_json::to_vec(&json!({
-                "accounts": [{ "name": "Main", "username": "main", "password": "saved" }],
-                "setups": [{ "name": "Daily", "members": [{ "username": "main" }] }],
-            }))
-            .unwrap(),
+            json!({ "accounts": [{ "name": "Main", "username": "main", "password": "saved" }] })
+                .to_string(),
         )
         .unwrap();
+        let id = SetupId::numbered(1);
+        let daily = Setup::new("Daily".into(), vec![AccountId::of("main")], vec![]).with_id(id);
+        accounts::write_setups(&folder, vec![daily]);
         let (reply, mut replied) = oneshot::channel();
         let mut heard = |cx: &mut gpui::TestAppContext| {
             replied.try_recv().ok()?;
@@ -725,13 +695,10 @@ mod tests {
         });
 
         let first = first.unwrap();
-        assert_eq!(first[0]["id"], 1);
-        assert_eq!(first[0]["members"][0]["accountId"], "main");
-        let saved: serde_json::Value =
-            serde_json::from_slice(&std::fs::read(folder.join("accounts.json")).unwrap()).unwrap();
-        assert_eq!(saved["setups"][0]["id"], 1);
+        assert_eq!(first[0]["id"], "00000000-0000-4000-8000-000000000001");
+        assert_eq!(first[0]["members"], json!(["main"]));
 
-        cx.update(|cx| AccountsStore::rename_setup(SetupId::numbered(1), "Farm", cx))
+        cx.update(|cx| AccountsStore::rename_setup(id, "Farm", cx))
             .unwrap();
         cx.run_until_parked();
         cx.executor().advance_clock(FLUSH);
@@ -750,15 +717,8 @@ mod tests {
         std::fs::create_dir_all(&scripts).unwrap();
         let hunt = scripts.join("hunt.ts");
         std::fs::write(&hunt, "export default function* () {}").unwrap();
-        std::fs::write(
-            folder.join("accounts.json"),
-            serde_json::to_vec(&json!({
-                "accounts": [],
-                "setups": [{ "id": 1, "name": "Daily", "script": hunt, "members": [] }],
-            }))
-            .unwrap(),
-        )
-        .unwrap();
+        let daily = Setup::new("Daily".into(), vec![], vec![Step::of(&hunt)]);
+        accounts::write_setups(&folder, vec![daily]);
         cx.update(|cx| {
             cx.set_global(ScriptCatalog::new(scripts.clone()));
             crate::settings::init(folder.join("settings.json"), cx);
@@ -786,7 +746,7 @@ mod tests {
             cx.update(|cx| ScriptCatalog::invalidate(cx));
         }
         let script = |cx: &mut gpui::TestAppContext| {
-            cx.read(crate::remote::published)["setups"][0]["script"]["scriptId"].clone()
+            cx.read(crate::remote::published)["setups"][0]["steps"][0]["scriptId"].clone()
         };
         assert_eq!(script(cx), Value::Null);
 
@@ -801,19 +761,120 @@ mod tests {
     }
 
     #[gpui::test]
-    fn the_dashboard_omits_setups_if_their_ids_cannot_be_saved(cx: &mut gpui::TestAppContext) {
-        let folder = crate::test_support::scratch("remote-unsaved-ids");
+    fn a_setup_lists_its_steps_and_members_and_counts_their_status(cx: &mut gpui::TestAppContext) {
+        let folder = crate::test_support::scratch("remote-setup-row");
+        let hunt = folder.join("hunt.ts");
+        std::fs::write(&hunt, "export default function* () {}").unwrap();
+        let id = SetupId::numbered(1);
         std::fs::write(
-            folder.join("accounts.json"),
-            r#"{"accounts":[],"setups":[{"name":"Daily","members":[]}]}"#,
+            folder.join("schedules.json"),
+            json!({ "setups": { "00000000-0000-4000-8000-000000000001": {
+                "trigger": { "kind": "reset" },
+                "through": "2026-12-09T09:00:00Z",
+                "last": { "at": "2026-12-09T05:01:00Z", "result": "noMembers" },
+            } } })
+            .to_string(),
         )
         .unwrap();
-        let blocked = crate::data_file::block_replacement(folder.join("accounts.json"));
-        cx.update(|cx| crate::remote::watch(&folder, cx));
-        cx.run_until_parked();
-        let snapshot = cx.read(crate::remote::published);
-        assert_eq!(snapshot["setups"], json!([]));
-        drop(blocked);
+        let members = [
+            ("running", online("hunt.ts", ScriptPhase::Running)),
+            ("queued", online("hunt.ts", ScriptPhase::Queued)),
+            ("done", online("hunt.ts", ScriptPhase::Finished)),
+            ("asking", online("hunt.ts", ScriptPhase::NeedsInput)),
+            (
+                "failed",
+                online("hunt.ts", ScriptPhase::Failed("Stopped".into())),
+            ),
+            ("closed", Presence::Closed(None)),
+        ];
+        let names = members.each_ref().map(|(name, _)| *name);
+        let accounts: HashMap<_, _> = members
+            .into_iter()
+            .map(|(name, presence)| {
+                let status = presence::status(&presence);
+                (AccountId::of(name), MemberView { presence, status })
+            })
+            .collect();
+        let (script, preset, rows) = cx.update(|cx| {
+            accounts::install_from(&folder, cx);
+            script_inputs::init(folder.join("inputs.json"), cx);
+            script_inputs::edit(&hunt, cx, |inputs| {
+                inputs.create("Bones", Default::default());
+            });
+            let preset = script_inputs::inputs(&hunt, cx).unwrap().presets[0].id;
+            cx.set_global(crate::schedules::ScheduleDriver::open(
+                folder.join("schedules.json"),
+                || "2026-12-09T09:00:00Z".parse().unwrap(),
+            ));
+            crate::settings::init(folder.join("settings.json"), cx);
+            crate::packages::init_against(
+                String::new(),
+                folder.join("packages"),
+                folder.join("skua"),
+                cx,
+            );
+            cx.set_global(ScriptCatalog::default());
+            let script = ScriptCatalog::list_only(&hunt, cx);
+            let queue = vec![
+                Step {
+                    script: hunt.clone(),
+                    preset: Some(preset),
+                },
+                Step::of(folder.join("gone.ts")),
+            ];
+            let mut daily =
+                Setup::new("Daily".into(), names.map(AccountId::of).to_vec(), queue).with_id(id);
+            daily.launch.new_window = true;
+            let idle = Setup::new("Idle".into(), vec![AccountId::of("closed")], vec![]);
+            let setups = [daily, idle].map(|setup| SetupView::read(&setup, &accounts, cx));
+            let snapshot = FleetSnapshot {
+                display: TabDisplaySettings::default(),
+                accounts_revision: 1,
+                accounts,
+                tabs: vec![],
+                loaded: vec![],
+                timed: false,
+                setups: setups.into(),
+            };
+            let library = ScriptCatalog::latest(cx);
+            let projection = Projection {
+                clock: &Clock::now(),
+                library: library.as_deref(),
+            };
+            let rows = projection.fleet(&snapshot, "abc", 1, cx)["setups"].take();
+            (script, preset, rows)
+        });
+        assert_eq!(
+            rows[0],
+            json!({
+                "id": "00000000-0000-4000-8000-000000000001",
+                "name": "Daily",
+                "steps": [
+                    { "scriptId": script, "name": "hunt.ts", "presetId": preset, "presetName": "Bones" },
+                    { "scriptId": null, "name": "gone.ts", "presetId": null, "presetName": null },
+                ],
+                "summary": "hunt.ts + 1 more",
+                "members": names,
+                "launch": { "grid": false, "newWindow": true },
+                "running": 2,
+                "waiting": 1,
+                "done": 1,
+                "needsYou": 2,
+                "failed": 1,
+                "stoppable": true,
+                "planned": {
+                    "trigger": {
+                        "kind": "reset",
+                        "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+                    },
+                    "last": { "at": "2026-12-09T05:01:00Z", "result": "noMembers" },
+                    "next": { "kind": "at", "at": "2026-12-10T05:02:00Z" },
+                },
+            })
+        );
+        assert_eq!(rows[1]["stoppable"], false);
+        assert_eq!(rows[1]["summary"], Value::Null);
+        assert_eq!(rows[1]["planned"], Value::Null);
         std::fs::remove_dir_all(folder).unwrap();
     }
 

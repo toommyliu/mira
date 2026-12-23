@@ -174,12 +174,10 @@ impl InputsForm {
             cx.notify();
             return;
         }
-        let mut seen = std::collections::HashSet::new();
         let names = library
             .setups()
             .iter()
-            .chain(library.saved_setups())
-            .filter(|s| s.uses(id) && seen.insert(s.id()))
+            .filter(|s| s.uses(id))
             .map(|s| s.name.as_str())
             .collect::<Vec<_>>()
             .join(", ");
@@ -510,6 +508,10 @@ pub(in crate::windows) fn control(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::accounts::{
+        self,
+        setups::{Setup, Step},
+    };
     use std::fs;
 
     #[gpui::test]
@@ -520,7 +522,7 @@ mod tests {
         let path = folder.join("farm.ts");
         let (form, daily, stack) = cx.update(|cx| {
             mira_ui::init(cx);
-            cx.set_global(AccountsStore::open(folder.join("accounts.json")));
+            accounts::install_from(&folder, cx);
             script_inputs::init(folder.join("script-inputs.json"), cx);
             let read = Ok(script_inputs::extract(
                 "farm.ts",
@@ -589,14 +591,13 @@ mod tests {
         form.update(cx, |form, cx| form.prompt(PresetAction::Delete(daily), cx));
         cx.run_until_parked();
         assert!(!form.read_with(cx, |form, _| form.presets.prompt.as_ref().unwrap().blocked));
-        crate::data_file::write_json(
-            &folder.join("accounts.json"),
-            &serde_json::json!({
-                "accounts": [],
-                "setups": [{"name": "Morning", "script": path, "preset": daily, "members": []}]
-            }),
-        )
-        .unwrap();
+        let morning = Step {
+            script: path.clone(),
+            preset: Some(daily),
+        };
+        let queue = vec![Step::of("boss.ts"), morning];
+        let morning = Setup::new("Morning".into(), Vec::new(), queue);
+        accounts::write_setups(&folder, vec![morning]);
         form.update(cx, |form, cx| form.confirm(cx));
         cx.run_until_parked();
         form.update(cx, |form, cx| {
@@ -614,9 +615,8 @@ mod tests {
         let blocked = crate::data_file::block_replacement(folder.join("accounts.json"));
         form.update(cx, |form, cx| {
             let setup = AccountsStore::read(cx).setups()[0].id();
-            AccountsStore::edit_setup(setup, |setup| setup.preset = None, cx).unwrap();
+            AccountsStore::edit_setup(setup, |setup| setup.queue[1].preset = None, cx).unwrap();
             form.prompt(PresetAction::Delete(daily), cx);
-            assert!(form.presets.prompt.as_ref().unwrap().blocked);
             form.confirm(cx);
         });
         cx.run_until_parked();

@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { blocked, fixOf, inScope, members } from "../src/fleet.ts";
+import { isSetupId } from "../src/api.ts";
+import { blocked, fixOf, inScope, members, setupOf } from "../src/fleet.ts";
 import { hashOf, parseView } from "../src/route.ts";
-import { account, fleet, only, row } from "./fixtures.ts";
+import { DAILY, FARM, account, fleet, only, row, setup } from "./fixtures.ts";
 
 test("lists saved accounts once, then manual tabs", () => {
   const current = fleet({
@@ -19,81 +20,30 @@ test("lists saved accounts once, then manual tabs", () => {
   );
 });
 
-function daily(members: readonly { accountId: string; done: boolean }[]) {
-  return {
-    id: 2,
-    name: "Daily",
-    script: null,
-    summary: null,
-    members: members.map((member) => ({ ...member, assignment: null })),
-    launch: { grid: false, newWindow: false },
-    running: 0,
-    waiting: 0,
-    done: 0,
-    needsYou: 0,
-    failed: 0,
-    started: null,
-    finished: null,
-    elapsedMs: null,
-    primary: "continue",
-    startOver: false,
-    revision: null,
-    planned: null,
-  };
-}
-
-test("a setup scope lists its accounts in fleet order", () => {
-  const current = fleet({
-    accounts: [account("ana"), account("bo"), account("cy")],
-    setups: [
-      daily([
-        { accountId: "cy", done: false },
-        { accountId: "ana", done: false },
-      ]),
-    ],
-  });
-  const setup = only(current.setups);
-  assert.deepEqual(
-    inScope(members(current), current, { kind: "setup", id: setup.id }).map(
-      (member) => member.name,
-    ),
-    ["ana", "cy"],
-  );
-});
-
-test("a setup scope shows idle and closed members that finished as done", () => {
+test("a setup scope lists its accounts in fleet order with the status Mira gave them", () => {
   const current = fleet({
     accounts: [
-      account("ana", { status: "idle", statusLabel: "Idle" }),
-      account("bo", { status: "notOpen", statusLabel: "Not open" }),
-      account("cy", { status: "running", statusLabel: "Running" }),
-      account("dee", { status: "idle", statusLabel: "Idle" }),
+      account("ana", { status: "done", statusLabel: "Done" }),
+      account("bo"),
+      account("cy", { status: "idle", statusLabel: "Idle" }),
     ],
-    setups: [
-      daily([
-        { accountId: "ana", done: true },
-        { accountId: "bo", done: true },
-        { accountId: "cy", done: true },
-        { accountId: "dee", done: false },
-      ]),
-    ],
+    tabs: [row({ tabId: 4, title: "Alt" })],
+    setups: [setup({ members: ["cy", "ana"], done: 1 })],
   });
-  const setup = only(current.setups);
+  const { id } = only(current.setups);
   assert.deepEqual(
-    inScope(members(current), current, { kind: "setup", id: setup.id }).map((member) => [
-      member.row.status,
+    inScope(members(current), current, { kind: "setup", id }).map((member) => [
+      member.name,
       member.row.statusLabel,
     ]),
     [
-      ["done", "Done"],
-      ["done", "Done"],
-      ["running", "Running"],
-      ["idle", "Idle"],
+      ["ana", "Done"],
+      ["cy", "Idle"],
     ],
   );
   assert.deepEqual(
-    inScope(members(current), current, { kind: "all" }).map((member) => member.row.status),
-    ["idle", "notOpen", "running", "idle"],
+    inScope(members(current), current, { kind: "all" }).map((member) => member.name),
+    ["ana", "bo", "cy", "Alt"],
   );
 });
 
@@ -138,9 +88,36 @@ test("each blocker offers the fix the server allows", () => {
 });
 
 test("routes round-trip through the hash and reject junk", () => {
-  for (const hash of ["#/", "#/setup/0", "#/account/ana%20b", "#/tab/0"]) {
+  for (const hash of ["#/", `#/setup/${FARM}`, "#/account/ana%20b", "#/tab/0"]) {
     assert.equal(hashOf(parseView(hash)), hash);
   }
-  assert.deepEqual(parseView("#/account/%E0"), { kind: "overview", scope: { kind: "all" } });
-  assert.deepEqual(parseView("#/setup/x"), { kind: "overview", scope: { kind: "all" } });
+  assert.deepEqual(parseView(`#/setup/${FARM}`), {
+    kind: "overview",
+    scope: { kind: "setup", id: FARM },
+  });
+  for (const hash of ["#/account/%E0", "#/setup/x", "#/setup/2", `#/setup/${FARM}0`]) {
+    assert.deepEqual(parseView(hash), { kind: "overview", scope: { kind: "all" } }, hash);
+  }
+});
+
+test("a setup link in uppercase opens that setup", () => {
+  const current = fleet({
+    accounts: [account("ana"), account("bo")],
+    setups: [setup({ members: ["bo"] })],
+  });
+  const view = parseView(`#/setup/${DAILY.toUpperCase()}`);
+  assert.deepEqual(view, { kind: "overview", scope: { kind: "setup", id: DAILY } });
+  assert.ok(view.kind === "overview" && view.scope.kind === "setup");
+  assert.equal(setupOf(current, view.scope.id)?.name, "Daily");
+  assert.deepEqual(
+    inScope(members(current), current, view.scope).map((member) => member.name),
+    ["bo"],
+  );
+});
+
+test("a setup's ID is a UUID", () => {
+  for (const id of [FARM, FARM.toUpperCase()]) assert.equal(isSetupId(id), true, id);
+  for (const id of [2, "2", "", "daily", FARM.slice(1), `${FARM} `, `{${FARM}}`]) {
+    assert.equal(isSetupId(id), false, String(id));
+  }
 });

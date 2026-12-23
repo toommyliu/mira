@@ -4,12 +4,16 @@ export const API = 4;
 
 const Text = Schema.NullOr(Schema.String);
 const Millis = Schema.Finite;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 
 export const AccountId = Schema.String.pipe(Schema.brand("AccountId"));
 export type AccountId = typeof AccountId.Type;
 export const TabId = Schema.Int.pipe(Schema.brand("TabId"));
 export type TabId = typeof TabId.Type;
-export const SetupId = Schema.Int.pipe(Schema.brand("SetupId"));
+export const SetupId = Schema.String.pipe(
+  Schema.check(Schema.isPattern(UUID)),
+  Schema.brand("SetupId"),
+);
 export type SetupId = typeof SetupId.Type;
 export const ScriptId = Schema.String.pipe(Schema.brand("ScriptId"));
 export type ScriptId = typeof ScriptId.Type;
@@ -23,7 +27,6 @@ export const StreamId = Schema.String.pipe(Schema.brand("StreamId"));
 export type StreamId = typeof StreamId.Type;
 const Instance = Schema.String.pipe(Schema.brand("Instance"));
 export type Instance = typeof Instance.Type;
-const SetupRevision = Schema.String.pipe(Schema.brand("SetupRevision"));
 
 export const Status = Schema.Literals([
   "notOpen",
@@ -158,7 +161,6 @@ const QueuedJob = Schema.Struct({
   index: Schema.Int,
   scriptId: Schema.NullOr(ScriptId),
   name: Schema.String,
-  frozen: Schema.Boolean,
 });
 export type QueuedJob = typeof QueuedJob.Type;
 
@@ -201,13 +203,13 @@ const Account = Schema.Struct({
 });
 export type Account = typeof Account.Type;
 
-const Assignment = Schema.Struct({
+const SetupStep = Schema.Struct({
   scriptId: Schema.NullOr(ScriptId),
   name: Schema.String,
   presetId: Schema.NullOr(PresetId),
   presetName: Text,
 });
-export type Assignment = typeof Assignment.Type;
+export type SetupStep = typeof SetupStep.Type;
 
 export const Day = Schema.Literals(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
 export type Day = typeof Day.Type;
@@ -223,6 +225,7 @@ export const RunResult = Schema.Literals([
   "noSetup",
   "accountsUnreadable",
   "noScript",
+  "noMembers",
   "scriptBroken",
   "dotnetUnavailable",
   "needsInputs",
@@ -246,27 +249,16 @@ export type Planned = typeof Planned.Type;
 const Setup = Schema.Struct({
   id: SetupId,
   name: Schema.String,
-  script: Schema.NullOr(Assignment),
+  steps: Schema.Array(SetupStep),
   summary: Text,
-  members: Schema.Array(
-    Schema.Struct({
-      accountId: AccountId,
-      done: Schema.Boolean,
-      assignment: Schema.NullOr(Assignment),
-    }),
-  ),
+  members: Schema.Array(AccountId),
   launch: Schema.Struct({ grid: Schema.Boolean, newWindow: Schema.Boolean }),
   running: Schema.Int,
   waiting: Schema.Int,
   done: Schema.Int,
   needsYou: Schema.Int,
   failed: Schema.Int,
-  started: Schema.NullOr(Millis),
-  finished: Schema.NullOr(Millis),
-  elapsedMs: Schema.NullOr(Millis),
-  primary: Schema.NullOr(Schema.Literals(["continue", "fresh"])),
-  startOver: Schema.Boolean,
-  revision: Schema.NullOr(SetupRevision),
+  stoppable: Schema.Boolean,
   planned: Schema.NullOr(Planned),
 });
 export type Setup = typeof Setup.Type;
@@ -419,6 +411,7 @@ export type Server = Servers["servers"][number];
 const Problem = Schema.Struct({
   error: Schema.String,
   names: Schema.optionalKey(Schema.Array(Schema.String)),
+  confirm: Schema.optionalKey(Schema.String),
 });
 const Created = Schema.Struct({ setupId: Schema.optionalKey(SetupId) });
 
@@ -489,11 +482,13 @@ export const UNREACHABLE = "Couldn't reach Mira. Check that it's open on your Ma
 const UNREADABLE = "Mira sent something this page can't read. Reload the page.";
 const REFUSED = "Mira refused the request. Reload the page and try again.";
 
-async function problem(response: Response): Promise<{ error: string; names: readonly string[] }> {
+type Refusal = { error: string; names: readonly string[]; confirm: string | null };
+
+async function problem(response: Response): Promise<Refusal> {
   const decoded = decodeProblem(await response.json().catch(() => null));
-  return decoded._tag === "Success"
-    ? { error: decoded.value.error, names: decoded.value.names ?? [] }
-    : { error: REFUSED, names: [] };
+  if (decoded._tag === "Failure") return { error: REFUSED, names: [], confirm: null };
+  const { error, names = [], confirm = null } = decoded.value;
+  return { error, names, confirm };
 }
 
 async function read<T>(
@@ -521,7 +516,7 @@ export const servers = (token: Token) => read(token, "/api/v1/servers", decodeSe
 
 export type Posted =
   | { kind: "ok"; setupId: SetupId | null }
-  | { kind: "refused"; status: number; error: string; names: readonly string[] }
+  | ({ kind: "refused"; status: number } & Refusal)
   | { kind: "signedOut" }
   | { kind: "unreachable" };
 

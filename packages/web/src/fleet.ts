@@ -71,14 +71,8 @@ export function inScope(all: readonly Member[], fleet: Fleet, scope: Scope): rea
   if (scope.kind === "all") return all;
   const setup = setupOf(fleet, scope.id);
   if (setup === null) return [];
-  const done = new Map(setup.members.map((member) => [member.accountId, member.done]));
-  return all.flatMap((member) => {
-    if (member.key.kind !== "account" || !done.has(member.key.id)) return [];
-    const { status } = member.row;
-    return done.get(member.key.id) === true && (status === "idle" || status === "notOpen")
-      ? [{ ...member, row: { ...member.row, status: "done", statusLabel: "Done" } }]
-      : [member];
-  });
+  const ids = new Set(setup.members);
+  return all.filter((member) => member.key.kind === "account" && ids.has(member.key.id));
 }
 
 export const blocked = (row: Row) => row.status === "needsYou" || row.blocker !== null;

@@ -15,12 +15,12 @@ export function parseView(hash: string): View {
   const [, kind = "", raw = ""] = /^#\/(setup|account|tab)\/(.+)$/.exec(hash) ?? [];
   const id = decoded(raw);
   if (id === null) return { kind: "overview", scope: { kind: "all" } };
-  const number = Number(id);
-  if (kind === "setup" && isSetupId(number)) {
-    return { kind: "overview", scope: { kind: "setup", id: number } };
-  }
+  const setupId = id.toLowerCase();
+  if (kind === "setup" && isSetupId(setupId))
+    return { kind: "overview", scope: { kind: "setup", id: setupId } };
   if (kind === "account" && isAccountId(id))
     return { kind: "member", key: { kind: "account", id } };
+  const number = Number(id);
   if (kind === "tab" && isTabId(number))
     return { kind: "member", key: { kind: "tab", tabId: number } };
   return { kind: "overview", scope: { kind: "all" } };

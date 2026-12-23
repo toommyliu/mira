@@ -286,8 +286,8 @@ struct Health<'a> {
 }
 
 #[derive(Serialize)]
-struct Problem {
-    error: &'static str,
+struct Problem<'a> {
+    error: &'a str,
 }
 
 fn status(code: StatusCode) -> Response<Body> {
@@ -512,10 +512,10 @@ fn invalid(code: StatusCode, accepted: Accepted) -> Response<Body> {
 
 fn refused(reason: Refusal, accepted: Accepted) -> Response<Body> {
     let (code, message) = reason.describe();
-    if let Refusal::Conflicts(names) = reason {
+    if let Refusal::Conflicts { names, confirm } = &reason {
         return json(
             code,
-            &serde_json::json!({"error":message, "names":names}),
+            &serde_json::json!({"error":message, "names":names, "confirm":confirm}),
             accepted,
         );
     }

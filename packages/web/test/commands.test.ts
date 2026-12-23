@@ -4,7 +4,7 @@ import { afterEach, test } from "node:test";
 import { type Order, send } from "../src/commands.ts";
 import { tabTarget } from "../src/fleet.ts";
 import type { Link } from "../src/stream.ts";
-import { account, fleet, live, only, token } from "./fixtures.ts";
+import { FARM, account, fleet, live, only, token } from "./fixtures.ts";
 
 const realFetch = globalThis.fetch;
 afterEach(() => {
@@ -51,7 +51,33 @@ test("sends the instance with each command while live", async () => {
 });
 
 test("reports refusals with the server's words instead of success", async () => {
-  recordFetch(() => Response.json({ error: "Ana is busy", names: ["Ana"] }, { status: 409 }));
-  const sent = await send({ token, link: live, instance: current.instance }, stop);
-  assert.deepEqual(sent, { kind: "refused", status: 409, error: "Ana is busy", names: ["Ana"] });
+  const refused = async (status: number, body: unknown) => {
+    recordFetch(() => Response.json(body, { status }));
+    return send({ token, link: live, instance: current.instance }, stop);
+  };
+  assert.deepEqual(await refused(409, { error: "Ana is busy", names: ["Ana"], confirm: "c1" }), {
+    kind: "refused",
+    status: 409,
+    error: "Ana is busy",
+    names: ["Ana"],
+    confirm: "c1",
+  });
+  assert.deepEqual(await refused(404, { error: "This tab closed." }), {
+    kind: "refused",
+    status: 404,
+    error: "This tab closed.",
+    names: [],
+    confirm: null,
+  });
+});
+
+test("hands back the ID of a new setup", async () => {
+  const create: Order = {
+    type: "create_setup",
+    accountsRevision: 3,
+    setup: { name: "Farm", steps: [], members: [], launch: { grid: false, newWindow: false } },
+  };
+  recordFetch(() => Response.json({ setupId: FARM }));
+  const sent = await send({ token, link: live, instance: current.instance }, create);
+  assert.deepEqual(sent, { kind: "ok", setupId: FARM });
 });

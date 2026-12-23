@@ -1,4 +1,4 @@
-use gpui::{App, AsyncApp};
+use gpui::{App, AsyncApp, Task};
 use hyper::StatusCode;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -8,18 +8,18 @@ use uuid::Uuid;
 use super::{DeviceId, RemoteService, now, setups};
 use crate::{
     accounts::{
-        AccountId, AccountsStore, SetupError,
-        setups::{Launch, SetupId},
+        AccountId, AccountsStore,
+        setups::{Launch, SetupError, SetupId},
     },
     fleet::commands::{
         self as fleet, Attention, RunInputs, RunMode, ScriptRef, ScriptTarget, ServerSelection,
-        ServerSelectionError, SetupDraft, SetupMemberDraft, SetupUpdateError, TabRefusal,
+        ServerSelectionError, SetupDraft, SetupUpdateError, TabRefusal,
     },
     schedules::{ScheduleError, ScheduleTrigger},
     script_inputs::Values,
     scripting::DialogId,
     tabs::{
-        dialogs::DialogReply, queue::QueuedJobId, registry::TabRegistry,
+        access::PendingRuns, dialogs::DialogReply, queue::QueuedJobId, registry::TabRegistry,
         script_catalog::ScriptCatalog, setup::DispatchOutcome,
     },
 };
@@ -102,13 +102,12 @@ enum Action {
     StartSetup {
         setup_id: SetupId,
         name: String,
-        mode: setups::Mode,
         conflicts: Option<setups::Conflicts>,
+        confirm: Option<String>,
     },
     StopSetup {
         setup_id: SetupId,
         name: String,
-        revision: String,
     },
     CreateSetup {
         accounts_revision: u64,
@@ -181,23 +180,15 @@ enum Answer {
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
 struct Draft {
     name: String,
-    script_id: Option<String>,
-    preset_id: Option<Uuid>,
-    members: Vec<Member>,
+    steps: Vec<StepDraft>,
+    members: Vec<String>,
     #[serde(default)]
     launch: Launch,
 }
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Member {
-    account_id: String,
-    assignment: Option<Assignment>,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase", deny_unknown_fields)]
-struct Assignment {
+struct StepDraft {
     script_id: String,
     preset_id: Option<Uuid>,
 }
@@ -206,19 +197,13 @@ impl From<Draft> for SetupDraft {
     fn from(draft: Draft) -> Self {
         Self {
             name: draft.name,
-            script: draft.script_id.map(ScriptRef::CatalogId),
-            preset: draft.preset_id,
-            launch: draft.launch,
-            members: draft
-                .members
+            members: draft.members.into_iter().map(AccountId::from).collect(),
+            queue: draft
+                .steps
                 .into_iter()
-                .map(|m| SetupMemberDraft {
-                    account: AccountId::of(&m.account_id),
-                    assignment: m
-                        .assignment
-                        .map(|a| (ScriptRef::CatalogId(a.script_id), a.preset_id)),
-                })
+                .map(|step| (ScriptRef::CatalogId(step.script_id), step.preset_id))
                 .collect(),
+            launch: draft.launch,
         }
     }
 }
@@ -239,14 +224,15 @@ pub(super) enum Refusal {
     Window,
     Unreadable,
     PlayersFailed,
-    Conflicts(Vec<String>),
+    Conflicts { names: Vec<String>, confirm: String },
     NoScript,
+    NoMembers,
     Member,
     Name,
     Taken,
     Save,
     Schedule,
-    Unsaved,
+    ScheduleOverlap(String),
     NoAccount,
     Server,
     NotReady,
@@ -256,7 +242,7 @@ pub(super) enum Refusal {
 }
 
 impl Refusal {
-    pub(super) fn describe(&self) -> (StatusCode, &'static str) {
+    pub(super) fn describe(&self) -> (StatusCode, &str) {
         use StatusCode as S;
         match self {
             Self::Busy => (
@@ -320,11 +306,12 @@ impl Refusal {
                 S::CONFLICT,
                 "The game couldn't start. Reopen the affected tabs and try again.",
             ),
-            Self::Conflicts(_) => (
+            Self::Conflicts { .. } => (
                 S::CONFLICT,
-                "Some accounts already have scripts. Skip those accounts or replace their scripts.",
+                "Some accounts already have scripts. Skip those accounts, add to their queues, or replace their scripts.",
             ),
             Self::NoScript => (S::CONFLICT, "Choose a script for this setup."),
+            Self::NoMembers => (S::CONFLICT, "Add at least one account to this setup."),
             Self::Member => (
                 S::UNPROCESSABLE_ENTITY,
                 "Choose each saved account only once.",
@@ -342,7 +329,7 @@ impl Refusal {
                 S::INTERNAL_SERVER_ERROR,
                 "Mira couldn't save the schedule. Check disk space and permissions on the Mac.",
             ),
-            Self::Unsaved => (S::CONFLICT, "Save the setup before scheduling it."),
+            Self::ScheduleOverlap(message) => (S::CONFLICT, message),
             Self::NoAccount => (
                 S::CONFLICT,
                 "Choose a saved account to connect to a server.",
@@ -385,7 +372,6 @@ impl From<SetupUpdateError> for Refusal {
             SetupUpdateError::Gone => Self::SetupGone,
             SetupUpdateError::Script => Self::Script,
             SetupUpdateError::Member => Self::Member,
-            SetupUpdateError::NoScript => Self::NoScript,
             SetupUpdateError::Save(SetupError::Invalid(Invalid::NoName)) => Self::Name,
             SetupUpdateError::Save(SetupError::Invalid(Invalid::Taken(_))) => Self::Taken,
             SetupUpdateError::Save(SetupError::Io(_)) => Self::Save,
@@ -396,8 +382,13 @@ impl From<SetupUpdateError> for Refusal {
 impl From<ScheduleError> for Refusal {
     fn from(error: ScheduleError) -> Self {
         match error {
-            ScheduleError::Unsaved => Self::Unsaved,
-            _ => Self::Schedule,
+            ScheduleError::Unsaved => Self::SetupGone,
+            ScheduleError::SetupUnsaved(_) => Self::Save,
+            ScheduleError::SetupChanged => Self::AccountsChanged,
+            ScheduleError::Overlap(message) => Self::ScheduleOverlap(message),
+            ScheduleError::Unread | ScheduleError::Backup(_) | ScheduleError::Write(_) => {
+                Self::Schedule
+            }
         }
     }
 }
@@ -466,7 +457,7 @@ impl Script {
     }
 }
 
-pub(super) fn handle(device: DeviceId, command: Command, reply: Reply, cx: &mut App) {
+pub(super) fn handle(device: DeviceId, command: Command, mut reply: Reply, cx: &mut App) {
     let Some(devices) = super::devices(cx) else {
         return;
     };
@@ -475,16 +466,23 @@ pub(super) fn handle(device: DeviceId, command: Command, reply: Reply, cx: &mut 
         return;
     }
     cx.spawn(async move |cx| {
-        // Recheck ownership on every resume, including after input and catalog reads.
-        let result = {
-            let mut work = std::pin::pin!(command.action.execute(cx));
+        let executed = {
+            let mut work = std::pin::pin!(command.action.execute(&device, cx));
             std::future::poll_fn(|task| {
-                if reply.is_closed() || !devices.holds(&device, now()) {
-                    return std::task::Poll::Ready(Err(Refusal::Revoked));
+                if reply.poll_closed(task).is_ready() || !devices.holds(&device, now()) {
+                    return std::task::Poll::Ready(None);
                 }
-                work.as_mut().poll(task)
+                work.as_mut().poll(task).map(Some)
             })
             .await
+        };
+        let result = match executed {
+            Some(Ok(executed)) => executed.finish().await,
+            Some(Err(refusal)) => Err(refusal),
+            None => {
+                cx.update(PendingRuns::settle);
+                Err(Refusal::Revoked)
+            }
         };
         if result == Err(Refusal::Script) {
             cx.update(|cx| ScriptCatalog::invalidate(cx));
@@ -494,16 +492,29 @@ pub(super) fn handle(device: DeviceId, command: Command, reply: Reply, cx: &mut 
     .detach();
 }
 
-fn reached(outcome: DispatchOutcome) -> Result<(), Refusal> {
-    match outcome {
-        DispatchOutcome::Reached => Ok(()),
-        DispatchOutcome::Withdrawn => Err(Refusal::Stale),
-        DispatchOutcome::Unreached => Err(Refusal::Window),
+enum Executed {
+    Done(Value),
+    Account(Task<DispatchOutcome>),
+    Setup(Task<DispatchOutcome>),
+}
+
+impl Executed {
+    async fn finish(self) -> Result<Value, Refusal> {
+        let (outcome, withdrawn) = match self {
+            Self::Done(value) => return Ok(value),
+            Self::Account(task) => (task.await, Err(Refusal::Stale)),
+            Self::Setup(task) => (task.await, Ok(json!({}))),
+        };
+        match outcome {
+            DispatchOutcome::Reached => Ok(json!({})),
+            DispatchOutcome::Withdrawn => withdrawn,
+            DispatchOutcome::Unreached => Err(Refusal::Window),
+        }
     }
 }
 
 impl Action {
-    async fn execute(self, cx: &mut AsyncApp) -> Result<Value, Refusal> {
+    async fn execute(self, device: &DeviceId, cx: &mut AsyncApp) -> Result<Executed, Refusal> {
         use Action::*;
         match self {
             Launch {
@@ -511,15 +522,13 @@ impl Action {
                 accounts_revision,
             } => {
                 let id = AccountId::of(&account_id);
-                reached(
-                    cx.update(|cx| {
-                        accounts(accounts_revision, cx)?
-                            .account(&id)
-                            .ok_or(Refusal::AccountsChanged)?;
-                        Ok::<_, Refusal>(fleet::launch_account(&id, Attention::Background, cx)?)
-                    })?
-                    .await,
-                )?;
+                return cx.update(|cx| {
+                    accounts(accounts_revision, cx)?
+                        .account(&id)
+                        .ok_or(Refusal::AccountsChanged)?;
+                    let launch = fleet::launch_account(&id, Attention::Background, cx)?;
+                    Ok(Executed::Account(launch))
+                });
             }
             Close { target } => {
                 let task = cx.update(|cx| match target.resolve(cx)? {
@@ -530,7 +539,7 @@ impl Action {
                     ScriptTarget::Account(id, _) => Ok(Some(fleet::close_account(&id, cx)?)),
                 })?;
                 if let Some(task) = task {
-                    reached(task.await)?;
+                    return Ok(Executed::Account(task));
                 }
             }
             Stop { target } => cx.update(|cx| {
@@ -610,20 +619,19 @@ impl Action {
             StartSetup {
                 setup_id,
                 name,
-                mode,
                 conflicts,
-            } => setups::start(setup_id, &name, mode, conflicts, cx).await?,
-            StopSetup {
-                setup_id,
-                name,
-                revision,
-            } => cx.update(|cx| setups::stop(setup_id, &name, &revision, cx))?,
+                confirm,
+            } => {
+                let start = setups::start(device, setup_id, &name, conflicts, confirm, cx).await?;
+                return Ok(Executed::Setup(start));
+            }
+            StopSetup { setup_id, name } => setups::stop(device, setup_id, &name, cx).await?,
             CreateSetup {
                 accounts_revision,
                 setup,
             } => {
                 let id = fleet::create_setup(setup.into(), Some(accounts_revision), cx).await?;
-                return Ok(json!({"setupId":id}));
+                return Ok(Executed::Done(json!({"setupId":id})));
             }
             UpdateSetup {
                 accounts_revision,
@@ -651,11 +659,20 @@ impl Action {
                 accounts_revision,
                 setup_id,
                 trigger,
-            } => cx.update(|cx| {
-                accounts(accounts_revision, cx)?;
-                fleet::set_schedule(setup_id, trigger, cx)?;
-                Ok::<_, Refusal>(())
-            })?,
+            } => {
+                let setup = cx.update(|cx| {
+                    accounts(accounts_revision, cx)?
+                        .setup(setup_id)
+                        .cloned()
+                        .ok_or(Refusal::SetupGone)
+                })?;
+                let checked = fleet::check_schedule(&setup, cx).await;
+                cx.update(|cx| {
+                    accounts(accounts_revision, cx)?;
+                    checked.map_err(|unstarted| setups::refuse(unstarted, device, setup_id, cx))
+                })?;
+                fleet::set_schedule(&setup, trigger, cx).await?;
+            }
             ClearSchedule {
                 accounts_revision,
                 setup_id,
@@ -667,7 +684,7 @@ impl Action {
                 Ok::<_, Refusal>(())
             })?,
         }
-        Ok(json!({}))
+        Ok(Executed::Done(json!({})))
     }
 }
 
@@ -688,23 +705,21 @@ pub(crate) struct Sent(oneshot::Receiver<Result<Value, Refusal>>);
 
 #[cfg(test)]
 impl Sent {
+    pub(super) fn refusal(&mut self) -> Option<Result<(), Refusal>> {
+        Some(self.0.try_recv().ok()?.map(|_| ()))
+    }
+
     pub(crate) fn reply(&mut self) -> Option<Result<(), String>> {
-        Some(
-            self.0
-                .try_recv()
-                .ok()?
-                .map(|_| ())
-                .map_err(|reason| match reason {
-                    Refusal::SetupGone => "Gone".to_owned(),
-                    _ => format!("{reason:?}"),
-                }),
-        )
+        Some(self.refusal()?.map_err(|reason| match reason {
+            Refusal::SetupGone => "Gone".to_owned(),
+            _ => format!("{reason:?}"),
+        }))
     }
 }
 
 #[cfg(test)]
-fn post(action: Action, cx: &mut App) -> Sent {
-    let device = super::devices(cx).unwrap().list(now())[0].id.clone();
+fn post(paired: usize, action: Action, cx: &mut App) -> Sent {
+    let device = super::devices(cx).unwrap().list(now())[paired].id.clone();
     let command = Command {
         instance: cx.global::<RemoteService>().instance.to_string(),
         action,
@@ -715,27 +730,35 @@ fn post(action: Action, cx: &mut App) -> Sent {
 }
 
 #[cfg(test)]
-pub(crate) fn start_fresh(id: SetupId, name: &str, cx: &mut App) -> Sent {
-    post(
-        Action::StartSetup {
-            setup_id: id,
-            name: name.into(),
-            mode: setups::Mode::Fresh,
-            conflicts: None,
-        },
-        cx,
-    )
+pub(super) fn start_setup_as(
+    paired: usize,
+    id: SetupId,
+    name: &str,
+    conflicts: Option<setups::Conflicts>,
+    confirm: Option<&str>,
+    cx: &mut App,
+) -> Sent {
+    let start = Action::StartSetup {
+        setup_id: id,
+        name: name.into(),
+        conflicts,
+        confirm: confirm.map(str::to_owned),
+    };
+    post(paired, start, cx)
 }
+
+#[cfg(test)]
+pub(crate) fn start_setup(id: SetupId, name: &str, cx: &mut App) -> Sent {
+    start_setup_as(0, id, name, None, None, cx)
+}
+
 #[cfg(test)]
 pub(crate) fn stop_setup(id: SetupId, name: &str, cx: &mut App) -> Sent {
-    post(
-        Action::StopSetup {
-            setup_id: id,
-            name: name.into(),
-            revision: setups::revision(id, cx).unwrap_or_default(),
-        },
-        cx,
-    )
+    let stop = Action::StopSetup {
+        setup_id: id,
+        name: name.into(),
+    };
+    post(0, stop, cx)
 }
 
 #[cfg(test)]
@@ -764,34 +787,23 @@ pub(crate) fn send(
         assert_eq!(action, "stop");
         Action::Stop { target }
     };
-    post(action, cx)
-}
-
-#[cfg(test)]
-pub(super) fn start_replacing(
-    id: SetupId,
-    name: &str,
-    cx: &mut App,
-) -> oneshot::Receiver<Result<Value, Refusal>> {
-    post(
-        Action::StartSetup {
-            setup_id: id,
-            name: name.into(),
-            mode: setups::Mode::Fresh,
-            conflicts: Some(setups::Conflicts::Replace),
-        },
-        cx,
-    )
-    .0
+    post(0, action, cx)
 }
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
     use crate::{
+        accounts::setups::Step,
         schedules::{self, ScheduleDriver},
-        tabs::setup::SetupCoordinator,
     };
+
+    async fn run(action: Action, cx: &mut AsyncApp) -> Result<Value, Refusal> {
+        let device = serde_json::from_value(json!("phone")).unwrap();
+        action.execute(&device, cx).await?.finish().await
+    }
 
     #[test]
     fn only_explicit_targets_and_catalog_ids_reach_run_commands() {
@@ -829,40 +841,106 @@ mod tests {
         );
     }
 
+    #[test]
+    fn setup_commands_take_only_the_fields_they_use() {
+        let id = SetupId::numbered(1);
+        let accepts = |kind: &str, fields: Value| {
+            let mut body = json!({"instance":"a","type":kind,"setupId":id,"name":"Daily"});
+            body.as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            serde_json::from_value::<Command>(body).is_ok()
+        };
+        for fields in [
+            json!({}),
+            json!({"conflicts":"enqueue"}),
+            json!({"conflicts":"skip"}),
+            json!({"conflicts":"replace","confirm":"seen"}),
+        ] {
+            assert!(accepts("start_setup", fields.clone()), "{fields}");
+        }
+        for fields in [
+            json!({"mode":"fresh"}),
+            json!({"conflicts":"ask"}),
+            json!({"setupId":1}),
+        ] {
+            assert!(!accepts("start_setup", fields.clone()), "{fields}");
+        }
+        assert!(accepts("stop_setup", json!({})));
+        assert!(!accepts("stop_setup", json!({"revision":"a-3"})));
+    }
+
+    const PLAIN: &str = "export default function* () {}";
+    const NEEDS_KILLS: &str = r#"export const inputs = { kills: { type: "number", label: "Kills" } };
+export default function* () {}"#;
+
+    fn install_library(folder: &Path, cx: &mut App) {
+        let accounts = ["Main", "Alt"]
+            .map(|name| json!({"name":name,"username":name.to_lowercase(),"password":"secret"}));
+        std::fs::write(
+            folder.join("accounts.json"),
+            json!({ "accounts": accounts }).to_string(),
+        )
+        .unwrap();
+        crate::accounts::install_from(folder, cx);
+        cx.set_global(ScheduleDriver::open(
+            folder.join("schedules.json"),
+            chrono::Utc::now,
+        ));
+        crate::script_inputs::init(folder.join("script-inputs.json"), cx);
+        crate::settings::init(folder.join("settings.json"), cx);
+        crate::packages::init_against(
+            String::new(),
+            folder.join("packages"),
+            folder.join("skua"),
+            cx,
+        );
+        cx.set_global(ScriptCatalog::default());
+    }
+
     #[gpui::test]
     async fn setup_edits_and_schedules_check_revisions_before_mutating(
         cx: &mut gpui::TestAppContext,
     ) {
         let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("accounts.json");
-        std::fs::write(
-            &path,
-            r#"{"accounts":[{"name":"Main","username":"main","password":"secret"}],"setups":[]}"#,
-        )
-        .unwrap();
-        cx.update(|cx| {
-            cx.set_global(AccountsStore::open(path));
-            cx.set_global(SetupCoordinator::default());
-            cx.set_global(ScheduleDriver::open(
-                dir.path().join("schedules.json"),
-                chrono::Utc::now,
-            ));
+        let hunt = dir.path().join("hunt.ts");
+        std::fs::write(&hunt, PLAIN).unwrap();
+        let script = cx.update(|cx| {
+            install_library(dir.path(), cx);
+            ScriptCatalog::list_only(&hunt, cx)
         });
         let revision = || cx.read(|cx| AccountsStore::read(cx).generation());
         let initial = revision();
         let edit = |mut body: Value| {
             body["instance"] = json!("abc");
-            let cmd: Command = serde_json::from_value(body).unwrap();
+            let command: Command = serde_json::from_value(body).unwrap();
             let mut app = cx.to_async();
-            async move { cmd.action.execute(&mut app).await }
+            async move { run(command.action, &mut app).await }
         };
-        let setup = json!({"name":"Daily","members":[{"accountId":"main"}],"launch":{"grid":true}});
-        let create = json!({"type":"create_setup","accountsRevision":initial,"setup":setup});
+        let preset = Uuid::new_v4();
+        let daily = json!({
+            "name": "Daily",
+            "steps": [{"scriptId":script}, {"scriptId":script,"presetId":preset}],
+            "members": ["alt", "main"],
+            "launch": {"grid":true},
+        });
+        let create = json!({"type":"create_setup","accountsRevision":initial,"setup":daily});
         let id = edit(create.clone()).await.unwrap()["setupId"].clone();
+        let setup_id: SetupId = serde_json::from_value(id.clone()).unwrap();
+        assert!(Uuid::parse_str(id.as_str().unwrap()).is_ok());
+        let saved = || cx.read(|cx| AccountsStore::read(cx).setup(setup_id).unwrap().clone());
+        let with_preset = Step {
+            script: hunt.clone(),
+            preset: Some(preset),
+        };
+        assert_eq!(saved().queue, [Step::of(&hunt), with_preset]);
+        assert_eq!(saved().members, ["main", "alt"].map(AccountId::of));
+        assert!(saved().launch.grid && !saved().launch.new_window);
+
         assert_eq!(edit(create).await, Err(Refusal::AccountsChanged));
         let trigger = json!({"kind":"daily","at":"12:30:00","days":["Mon","Fri"]});
         for mut body in [
-            json!({"type":"update_setup","setup":setup}),
+            json!({"type":"update_setup","setup":daily}),
             json!({"type":"delete_setup"}),
             json!({"type":"set_schedule","trigger":trigger}),
             json!({"type":"clear_schedule"}),
@@ -871,25 +949,183 @@ mod tests {
             body["setupId"] = id.clone();
             assert_eq!(edit(body).await, Err(Refusal::AccountsChanged));
         }
-        edit(json!({"type":"update_setup","setupId":id,"accountsRevision":revision(),"setup":{"name":"Farm","members":[{"accountId":"main"}]}})).await.unwrap();
-        edit(json!({"type":"set_schedule","setupId":id,"accountsRevision":revision(),"trigger":trigger})).await.unwrap();
-        let setup_id = serde_json::from_value(id.clone()).unwrap();
+        let update = |steps: Value, members: Value| {
+            edit(
+                json!({"type":"update_setup","setupId":id,"accountsRevision":revision(),
+                "setup":{"name":"Farm","steps":steps,"members":members}}),
+            )
+        };
+        assert_eq!(
+            update(json!([{"scriptId":"gone"}]), json!(["main"])).await,
+            Err(Refusal::Script)
+        );
+        for members in [json!(["main", "main"]), json!(["stranger"])] {
+            assert_eq!(update(json!([]), members).await, Err(Refusal::Member));
+        }
+        update(json!([{"scriptId":script}]), json!(["main"]))
+            .await
+            .unwrap();
+        assert_eq!(saved().name, "Farm");
+        assert_eq!(saved().queue, [Step::of(&hunt)]);
+        assert_eq!(saved().members, [AccountId::of("main")]);
+
+        let schedule = |id: &Value| {
+            edit(
+                json!({"type":"set_schedule","setupId":id,"accountsRevision":revision(),"trigger":trigger}),
+            )
+        };
+        schedule(&id).await.unwrap();
         assert_eq!(
             cx.read(|cx| json!(schedules::planned(setup_id, cx).unwrap().trigger)),
             trigger
         );
+        let boss = json!({"name":"Boss","steps":[{"scriptId":script}],"members":["main"]});
+        let boss = edit(json!({"type":"create_setup","accountsRevision":revision(),"setup":boss}))
+            .await
+            .unwrap()["setupId"]
+            .clone();
+        let overlap = schedule(&boss).await.unwrap_err();
+        let (code, message) = overlap.describe();
+        assert_eq!(code, StatusCode::CONFLICT);
+        assert_eq!(
+            message,
+            "Main is also in Farm, which is scheduled to start at the same time."
+        );
+        assert_eq!(
+            schedule(&json!(SetupId::numbered(9))).await,
+            Err(Refusal::SetupGone)
+        );
+
         edit(json!({"type":"clear_schedule","setupId":id,"accountsRevision":revision()}))
             .await
             .unwrap();
         assert!(cx.read(|cx| schedules::planned(setup_id, cx).is_none()));
-        assert_eq!(
-            edit(json!({"type":"stop_setup","name":"Farm","setupId":id,"revision":"abc-3"})).await,
-            Err(Refusal::Stale)
-        );
-        edit(json!({"type":"delete_setup","setupId":id,"accountsRevision":revision()}))
-            .await
-            .unwrap();
+        let stop = |name: &str| edit(json!({"type":"stop_setup","name":name,"setupId":id}));
+        assert_eq!(stop("Daily").await, Err(Refusal::SetupGone));
+        assert_eq!(stop("Farm").await, Ok(json!({})));
+        for id in [&id, &boss] {
+            edit(json!({"type":"delete_setup","setupId":id,"accountsRevision":revision()}))
+                .await
+                .unwrap();
+        }
         assert!(cx.read(|cx| AccountsStore::read(cx).setups().is_empty()));
+    }
+
+    async fn schedule(setup: SetupId, cx: &mut AsyncApp) -> Result<Value, Refusal> {
+        let revision = cx.update(|cx| AccountsStore::read(cx).generation());
+        let action = json!({
+            "type": "set_schedule",
+            "setupId": setup,
+            "accountsRevision": revision,
+            "trigger": {"kind":"reset"},
+        });
+        run(serde_json::from_value(action).unwrap(), cx).await
+    }
+
+    #[gpui::test]
+    async fn a_schedule_is_saved_only_when_every_step_can_start(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [hunt, farm, broken] = [
+            ("hunt.ts", PLAIN),
+            ("farm.ts", NEEDS_KILLS),
+            ("broken.ts", "export default function* ( {"),
+        ]
+        .map(|(name, source)| {
+            let path = dir.path().join(name);
+            std::fs::write(&path, source).unwrap();
+            path
+        });
+        let bones = cx.update(|cx| {
+            install_library(dir.path(), cx);
+            crate::script_inputs::edit(&farm, cx, |inputs| {
+                inputs.create("Bones", [("kills".into(), json!(4))].into_iter().collect());
+                inputs.current.clear();
+            });
+            crate::script_inputs::inputs(&farm, cx).unwrap().presets[0].id
+        });
+        let farm_with = |preset| Step {
+            script: farm.clone(),
+            preset: Some(preset),
+        };
+        let mut app = cx.to_async();
+        let daily = cx.update(|cx| {
+            AccountsStore::create_setup(vec![AccountId::of("main")], vec![], cx).unwrap()
+        });
+        let queue = |steps: Vec<Step>| {
+            cx.update(|cx| {
+                AccountsStore::edit_setup(daily, |setup| setup.queue = steps, cx).unwrap()
+            })
+        };
+        let planned = || cx.read(|cx| schedules::planned(daily, cx).is_some());
+        for (case, steps, refusal) in [
+            ("an empty queue", vec![], Refusal::NoScript),
+            (
+                "a broken later step",
+                vec![Step::of(&hunt), Step::of(&broken)],
+                Refusal::Broken,
+            ),
+            (
+                "a deleted later step",
+                vec![Step::of(&hunt), Step::of(dir.path().join("gone.ts"))],
+                Refusal::Broken,
+            ),
+            (
+                "a missing preset",
+                vec![Step::of(&hunt), farm_with(Uuid::new_v4())],
+                Refusal::Inputs,
+            ),
+            (
+                "a required input left blank",
+                vec![Step::of(&hunt), Step::of(&farm)],
+                Refusal::Inputs,
+            ),
+        ] {
+            queue(steps);
+            assert_eq!(schedule(daily, &mut app).await, Err(refusal), "{case}");
+            assert!(!planned(), "{case}");
+        }
+
+        queue(vec![Step::of(&hunt), farm_with(bones)]);
+        schedule(daily, &mut app).await.unwrap();
+        assert!(planned());
+
+        cx.update(|cx| schedules::forget(daily, cx)).unwrap();
+        let unreadable = dir.path().join("unreadable.json");
+        std::fs::write(&unreadable, "{").unwrap();
+        cx.update(|cx| crate::script_inputs::init(unreadable, cx));
+        assert_eq!(
+            schedule(daily, &mut app).await,
+            Err(Refusal::InputsUnreadable)
+        );
+        assert!(!planned());
+    }
+
+    #[gpui::test]
+    async fn accounts_or_setups_changed_during_the_script_check_refuse_the_schedule(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let hunt = dir.path().join("hunt.ts");
+        std::fs::write(&hunt, PLAIN).unwrap();
+        let [daily, other] = cx.update(|cx| {
+            install_library(dir.path(), cx);
+            ["main", "alt"].map(|member| {
+                AccountsStore::create_setup(vec![AccountId::of(member)], vec![Step::of(&hunt)], cx)
+                    .unwrap()
+            })
+        });
+        for edited in [daily, other] {
+            let mut app = cx.to_async();
+            let mut saving = std::pin::pin!(schedule(daily, &mut app));
+            assert!(futures::poll!(saving.as_mut()).is_pending());
+            cx.update(|cx| {
+                AccountsStore::edit_setup(edited, |setup| setup.launch.grid = true, cx).unwrap()
+            });
+            assert_eq!(saving.await, Err(Refusal::AccountsChanged));
+            assert!(cx.read(|cx| schedules::planned(daily, cx).is_none()));
+        }
+        schedule(daily, &mut cx.to_async()).await.unwrap();
+        assert!(cx.read(|cx| schedules::planned(daily, cx).is_some()));
     }
 
     #[gpui::test]
@@ -899,20 +1135,15 @@ mod tests {
         use crate::tabs::{
             access::{TabCommand, TabControls, TabHandle},
             script_log::ScriptLog,
-            setup::SetupWindows,
         };
-        use gpui::{AppContext as _, Entity, Global, Task};
+        use gpui::{AppContext as _, Entity, Global};
         struct Received(Entity<ScriptLog>, Vec<TabCommand>);
         impl Global for Received {}
         cx.update(|cx| {
             let log = cx.new(ScriptLog::new);
             cx.set_global(Received(log, vec![]));
             TabRegistry::bind_commands(
-                &SetupWindows {
-                    withdraw: |_, _, _, _| unreachable!(),
-                    reveal: |_, _| unreachable!(),
-                    dispatch: |_, _| Task::ready(DispatchOutcome::Reached),
-                },
+                |_, _| Task::ready(DispatchOutcome::Reached),
                 |id, cx| {
                     assert_eq!(id, 0);
                     Some(TabHandle::test(
@@ -956,7 +1187,7 @@ mod tests {
                         .extend(target.as_object().unwrap().clone());
                 }
                 let action: Action = serde_json::from_value(body.clone()).unwrap();
-                let result = action.execute(&mut cx.to_async()).await;
+                let result = run(action, &mut cx.to_async()).await;
                 assert_eq!(
                     result,
                     if revision == 4 {
@@ -968,7 +1199,7 @@ mod tests {
             }
         }
         let reply:Action=serde_json::from_value(json!({"type":"reply_dialog","tabId":0,"dialogId":5,"reply":{"kind":"accept","text":"Go"}})).unwrap();
-        reply.execute(&mut cx.to_async()).await.unwrap();
+        run(reply, &mut cx.to_async()).await.unwrap();
         cx.read(|cx|{
             use TabCommand::*;
             assert!(matches!(cx.global::<Received>().1.as_slice(),[PauseQueue, ResumeQueue,SkipCurrent,MoveQueued{to_index:1,..},RemoveQueued(_), ClearQueue,RestartScript, Login,Close,Stop,ReplyDialog{reply_id:DialogId(5),reply:DialogReply::Accept{text:Some(text)}}] if text=="Go"));
@@ -980,7 +1211,8 @@ mod tests {
         let problem = SetupUpdateError::Save(SetupError::Io(std::io::Error::other(
             "/Users/example/private.json",
         )));
-        let (code, message) = Refusal::from(problem).describe();
+        let refusal = Refusal::from(problem);
+        let (code, message) = refusal.describe();
         assert_eq!(code, StatusCode::INTERNAL_SERVER_ERROR);
         assert!(message.contains("setup") && message.contains("permissions"));
         assert!(!message.contains("private.json"));

@@ -34,6 +34,32 @@ export function account(id: string, over: Record<string, unknown> = {}) {
   return { ...row(over), id, name: id, username: id, preferredServer: null };
 }
 
+export const FARM = "6f9619ff-8b86-4d01-b42d-00cf4fc964ff";
+export const DAILY = "0b0f6a52-3a0f-4c55-9d4e-5a1c2f7e9b11";
+
+export function step(scriptId: string | null, name: string, over: Record<string, unknown> = {}) {
+  return { scriptId, name, presetId: null, presetName: null, ...over };
+}
+
+export function setup(over: Record<string, unknown> = {}) {
+  return {
+    id: DAILY,
+    name: "Daily",
+    steps: [step("hunt", "Hunt Ultra")],
+    summary: "Hunt Ultra",
+    members: [],
+    launch: { grid: false, newWindow: false },
+    running: 0,
+    waiting: 0,
+    done: 0,
+    needsYou: 0,
+    failed: 0,
+    stoppable: false,
+    planned: null,
+    ...over,
+  };
+}
+
 export function fleet(over: Record<string, unknown> = {}): Fleet {
   const decoded = decodeFleet(
     JSON.stringify({

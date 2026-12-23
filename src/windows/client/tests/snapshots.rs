@@ -191,10 +191,6 @@ fn dropping_a_fact_on_a_line_moves_it_there_in_the_sidebar_and_the_preview() {
         TABS_DIALOG,
         |_, cx| customizing(&folder, cx),
         |cx, owner| {
-            cx.update_window(owner, |_, window, cx| {
-                cx.stop_active_drag(window);
-            })
-            .unwrap();
             send(
                 cx,
                 owner,
@@ -340,8 +336,6 @@ fn snapshot_a_lane_wrapping_the_facts_its_row_has_no_room_for() {
                 shown
             },
             |cx, owner| {
-                cx.update_window(owner, |_, window, cx| cx.stop_active_drag(window))
-                    .unwrap();
                 let Some((from, to)) = carry else {
                     return;
                 };

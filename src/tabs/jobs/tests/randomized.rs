@@ -512,9 +512,9 @@ impl World {
             None
         };
         JobRequest {
-            claim: None,
             script,
             values: values.unwrap_or_else(|| self.values().into()),
+            preset: None,
             replace,
         }
     }
@@ -545,7 +545,7 @@ impl World {
                 .filter(|job| job.script == script && job.values() == Some(&values));
             after = listed.map(|job| job.id).collect();
         });
-        let expected = if replace { 1 } else { before.len().max(1) };
+        let expected = before.len() + 1;
         if after.len() != expected {
             let (script, listed) = (script.display(), after.len());
             self.fail(format!(
@@ -557,11 +557,6 @@ impl World {
             self.inputs.insert(*id, Supplied::Values((*values).clone()));
             self.asked_for.insert(*id, self.expected.clone());
         }
-        if let Some(claimed) = before.first().filter(|_| !replace) {
-            self.asked_for.insert(*claimed, self.expected.clone());
-        }
-        let replaced = before.iter().filter(|id| !after.contains(id));
-        self.removed.extend(replaced);
         self.carry_out(effects, false);
     }
 
@@ -572,42 +567,76 @@ impl World {
             carried.enqueue_request(self.request(replace));
         }
         let arriving = carried.waiting.clone();
-        let before: Vec<Vec<QueuedJobId>> = arriving
+        if arriving
             .iter()
-            .map(|job| self.listed(&job.script, job.values()))
-            .collect();
-        let mut after = Vec::new();
+            .any(|job| !self.listed(&job.script, job.values()).is_empty())
+        {
+            self.reach("a launch carried a script that waits");
+        }
+        let mut expected: HashSet<_> = self.jobs.queue.waiting.iter().map(|job| job.id).collect();
+        expected.extend(arriving.iter().map(|job| job.id));
+        let mut after = HashSet::new();
         self.played();
         let effects = self.edited("take a launch's list", |queue| {
             queue.take(carried);
-            after.clone_from(&queue.waiting);
+            after = queue.waiting.iter().map(|job| job.id).collect();
         });
-        for (job, before) in arriving.into_iter().zip(before) {
-            if !before.is_empty() {
-                self.reach("a launch carried a script that waits");
+        if after != expected {
+            self.fail(format!(
+                "{after:?} wait after a launch arrived, expected {expected:?}"
+            ));
+        }
+        for job in arriving {
+            self.accepted.insert(job.id);
+            self.inputs
+                .extend(job.supplied().map(|inputs| (job.id, inputs)));
+            self.asked_for.insert(job.id, self.expected.clone());
+        }
+        self.carry_out(effects, false);
+    }
+
+    fn batch(&mut self) {
+        let steps: Vec<_> = (0..=self.dice.roll(2))
+            .map(|_| ResolvedStep {
+                script: self.dice.script(),
+                values: self.values().into(),
+                preset: None,
+            })
+            .collect();
+        let replace = self.dice.chance(1, 2);
+        if let Some(trail) = &mut self.trail {
+            trail.push(format!("batch {steps:?}, replacing {replace}"));
+        }
+        let before: Vec<_> = self.jobs.queue.waiting.iter().map(|job| job.id).collect();
+        self.played();
+        let effects = if replace {
+            if self.jobs.busy() {
+                self.reach("a batch replaced a script");
             }
-            let listed = after
-                .iter()
-                .filter(|listed| listed.script == job.script && listed.values() == job.values());
-            let expected = if job.ahead { 1 } else { before.len().max(1) };
-            let listed = listed.count();
-            if listed != expected {
-                let script = job.script.display();
-                self.fail(format!(
-                    "{script} arrived with a launch and waits {listed} times, expected \
-                     {expected}"
-                ));
-            }
-            if after.iter().any(|listed| listed.id == job.id) {
-                self.accepted.insert(job.id);
-                self.inputs
-                    .extend(job.supplied().map(|inputs| (job.id, inputs)));
-                self.asked_for.insert(job.id, self.expected.clone());
-            } else if let Some(claimed) = before.first() {
-                self.asked_for.insert(*claimed, self.expected.clone());
-            }
-            let replaced = |id: &QueuedJobId| !after.iter().any(|listed| listed.id == *id);
-            self.removed.extend(before.into_iter().filter(replaced));
+            self.removed.extend(&before);
+            self.jobs.replace_batch(&steps, &self.tab)
+        } else {
+            self.jobs.enqueue_batch(&steps, &self.tab)
+        };
+        self.published();
+        let current = self.jobs.current.as_ref().and_then(JobState::job);
+        let listed: Vec<_> = current
+            .into_iter()
+            .chain(&self.jobs.queue.waiting)
+            .skip_while(|job| job.values() != Some(&steps[0].values))
+            .cloned()
+            .collect();
+        let expected: Vec<_> = steps.iter().map(|step| Some(&step.values)).collect();
+        if listed.iter().map(Job::values).collect::<Vec<_>>() != expected {
+            self.fail(format!(
+                "a batch of {steps:?} left {listed:?} at the end of the list"
+            ));
+        }
+        for job in listed {
+            self.accepted.insert(job.id);
+            self.inputs
+                .extend(job.supplied().map(|inputs| (job.id, inputs)));
+            self.asked_for.insert(job.id, self.expected.clone());
         }
         self.carry_out(effects, false);
     }
@@ -709,7 +738,7 @@ impl World {
         if self.dice.chance(1, 3) && self.follow() {
             return;
         }
-        match self.dice.roll(45) {
+        match self.dice.roll(48) {
             0..=1 => {
                 let start = self.dice.chance(1, 2);
                 self.halted = !start;
@@ -810,6 +839,7 @@ impl World {
             }
             38..=39 => self.sign_in(),
             40..=42 => self.ask(),
+            43..=45 => self.batch(),
             _ => self.tidy(),
         }
     }
@@ -1239,6 +1269,7 @@ fn run_sequences(sequences: u64) {
         "asked again for a script that waits",
         "asked to replace a script that waits",
         "a launch carried a script that waits",
+        "a batch replaced a script",
         "scripts left with their account",
     ] {
         let times = reached.get(stage).copied().unwrap_or(0);

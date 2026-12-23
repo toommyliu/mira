@@ -85,14 +85,8 @@ fn recent_ids(snapshot: &LibrarySnapshot, cx: &mut App) -> Vec<String> {
     let fleet = FleetView::lease(cx);
     let fleet = fleet.read(cx).snapshot();
     let hidden = crate::settings::hidden_recent_scripts(cx);
-    let setup_scripts = fleet.saved.iter().flat_map(|view| {
-        view.setup.script.iter().chain(
-            view.setup
-                .members
-                .iter()
-                .filter_map(|m| Some(&m.assignment.as_ref()?.script)),
-        )
-    });
+    let setup_steps = fleet.setups.iter().flat_map(|view| &view.setup.queue);
+    let setup_scripts = setup_steps.map(|step| &step.script);
     let mut ids = vec![];
     for path in fleet.loaded.iter().chain(setup_scripts) {
         if !hidden.contains(path)

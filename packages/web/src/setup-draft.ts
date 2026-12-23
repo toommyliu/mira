@@ -1,55 +1,50 @@
-import type { AccountId, Assignment, Entry, Fleet, PresetId, ScriptId, SetupId } from "./api.ts";
+import type { AccountId, Entry, Fleet, PresetId, ScriptId, SetupId, SetupStep } from "./api.ts";
 import type { SetupDraft } from "./commands.ts";
 import { setupOf } from "./fleet.ts";
 import type { Option } from "./select.tsx";
 
 export type Pick =
   | { kind: "none" }
-  | { kind: "script"; scriptId: ScriptId; presetId: PresetId | null; name: string }
+  | {
+      kind: "script";
+      scriptId: ScriptId;
+      name: string;
+      preset: { id: PresetId; name: string | null } | null;
+    }
   | { kind: "missing"; name: string };
 
-export type Row = { accountId: AccountId; name: string; on: boolean; script: Pick };
+export type Step = { key: number; pick: Pick };
+
+export type Row = { accountId: AccountId; name: string; on: boolean };
 
 export type Draft = {
   name: string;
-  script: Pick;
+  steps: readonly Step[];
+  nextKey: number;
   rows: readonly Row[];
   launch: { grid: boolean; newWindow: boolean };
 };
 
-function pickOf(assignment: Assignment | null): Pick {
-  if (assignment === null) return { kind: "none" };
-  return assignment.scriptId === null
-    ? { kind: "missing", name: assignment.name }
+function pickOf(step: SetupStep): Pick {
+  return step.scriptId === null
+    ? { kind: "missing", name: step.name }
     : {
         kind: "script",
-        scriptId: assignment.scriptId,
-        presetId: assignment.presetId,
-        name: assignment.name,
+        scriptId: step.scriptId,
+        name: step.name,
+        preset: step.presetId === null ? null : { id: step.presetId, name: step.presetName },
       };
 }
 
 export function draftOf(fleet: Fleet, id: SetupId | null): Draft {
   const setup = id === null ? null : setupOf(fleet, id);
-  const named = new Map(fleet.accounts.map((account) => [account.id, account.name]));
-  const included = (setup?.members ?? []).flatMap((member) => {
-    const name = named.get(member.accountId);
-    return name === undefined
-      ? []
-      : [{ accountId: member.accountId, name, on: true, script: pickOf(member.assignment) }];
-  });
-  const rest = fleet.accounts
-    .filter((account) => !included.some((row) => row.accountId === account.id))
-    .map((account) => ({
-      accountId: account.id,
-      name: account.name,
-      on: false,
-      script: pickOf(null),
-    }));
+  const steps = (setup?.steps ?? []).map((step, key) => ({ key, pick: pickOf(step) }));
+  const members = new Set(setup?.members);
   return {
     name: setup?.name ?? "",
-    script: pickOf(setup?.script ?? null),
-    rows: [...included, ...rest],
+    steps,
+    nextKey: steps.length,
+    rows: fleet.accounts.map(({ id, name }) => ({ accountId: id, name, on: members.has(id) })),
     launch: setup?.launch ?? { grid: false, newWindow: false },
   };
 }
@@ -67,64 +62,102 @@ export function unlisted(pick: Pick, entries: readonly Entry[]): Option[] {
   }
 }
 
-const filled = (pick: Pick, fresh: Pick | undefined): Pick =>
-  pick.kind === "missing" && fresh?.kind === "script" ? fresh : pick;
+const presetsOf = (pick: Pick, entries: readonly Entry[]) =>
+  pick.kind === "script"
+    ? (entries.find((entry) => entry.id === pick.scriptId)?.presets ?? [])
+    : [];
+
+export function presetOptions(pick: Pick, entries: readonly Entry[]): Option[] {
+  const presets = presetsOf(pick, entries);
+  const saved = pick.kind === "script" ? pick.preset : null;
+  const missing = saved !== null && !presets.some((preset) => preset.id === saved.id);
+  return [
+    { value: "", label: "Saved inputs" },
+    ...(missing ? [{ value: saved.id, label: saved.name ?? "Missing preset" }] : []),
+    ...presets.map((preset) => ({ value: preset.id, label: preset.name })),
+  ];
+}
+
+export function withScript(pick: Pick, entries: readonly Entry[], value: string): Pick {
+  const entry = entries.find((each) => each.id === value);
+  if (entry === undefined || (pick.kind === "script" && pick.scriptId === entry.id)) return pick;
+  return { kind: "script", scriptId: entry.id, name: entry.name, preset: null };
+}
+
+export function withPreset(pick: Pick, entries: readonly Entry[], value: string): Pick {
+  if (pick.kind !== "script" || pick.preset?.id === value) return pick;
+  return { ...pick, preset: presetsOf(pick, entries).find((each) => each.id === value) ?? null };
+}
 
 export const hasMissing = (draft: Draft) =>
-  draft.script.kind === "missing" || draft.rows.some((row) => row.script.kind === "missing");
+  draft.steps.some((step) => step.pick.kind === "missing");
 
 export function hydrated(current: Draft, fresh: Draft): Draft {
-  const picks = new Map(fresh.rows.map((row) => [row.accountId, row.script]));
-  const script = filled(current.script, fresh.script);
-  const rows = current.rows.map((row) => {
-    const pick = filled(row.script, picks.get(row.accountId));
-    return pick === row.script ? row : { ...row, script: pick };
+  const found = new Map(
+    fresh.steps.flatMap(({ key, pick }) => (pick.kind === "script" ? [[key, pick]] : [])),
+  );
+  const steps = current.steps.map((step) => {
+    const pick = step.pick.kind === "missing" ? found.get(step.key) : undefined;
+    return pick === undefined ? step : { ...step, pick };
   });
-  return script === current.script && rows.every((row, at) => row === current.rows[at])
-    ? current
-    : { ...current, script, rows };
+  return steps.every((step, at) => step === current.steps[at]) ? current : { ...current, steps };
 }
 
 export function reasonOf(draft: Draft): string | null {
   if (draft.name.trim() === "") return "Name the setup";
-  const on = draft.rows.filter((row) => row.on);
-  if (on.length === 0) return "Add at least one account";
-  if (draft.script.kind === "missing") return "Choose a default script";
-  const missing = on.find((row) => row.script.kind === "missing");
-  return missing === undefined ? null : `Choose a script for ${missing.name}`;
-}
-
-function assignment(pick: Pick): SetupDraft["members"][number]["assignment"] {
-  return pick.kind === "script" ? { scriptId: pick.scriptId, presetId: pick.presetId } : null;
+  if (draft.steps.some((step) => step.pick.kind === "none"))
+    return "Choose a script for every step";
+  return hasMissing(draft) ? "Replace missing scripts before saving" : null;
 }
 
 export function wire(draft: Draft): SetupDraft {
   return {
     name: draft.name.trim(),
-    scriptId: draft.script.kind === "script" ? draft.script.scriptId : null,
-    presetId: draft.script.kind === "script" ? draft.script.presetId : null,
-    members: draft.rows
-      .filter((row) => row.on)
-      .map((row) => ({ accountId: row.accountId, assignment: assignment(row.script) })),
+    steps: draft.steps.flatMap(({ pick }) =>
+      pick.kind === "script"
+        ? [{ scriptId: pick.scriptId, presetId: pick.preset?.id ?? null }]
+        : [],
+    ),
+    members: draft.rows.filter((row) => row.on).map((row) => row.accountId),
     launch: draft.launch,
   };
 }
 
 export function toggled(draft: Draft, accountId: AccountId, on: boolean): Draft {
-  const row = draft.rows.find((each) => each.accountId === accountId);
-  if (row === undefined || row.on === on) return draft;
-  const others = draft.rows.filter((each) => each.accountId !== accountId);
-  const split = others.filter((each) => each.on).length;
-  return { ...draft, rows: [...others.slice(0, split), { ...row, on }, ...others.slice(split)] };
+  return {
+    ...draft,
+    rows: draft.rows.map((row) => (row.accountId === accountId ? { ...row, on } : row)),
+  };
 }
 
-export function moved(draft: Draft, accountId: AccountId, by: -1 | 1): Draft {
-  const rows = [...draft.rows];
-  const at = rows.findIndex((row) => row.accountId === accountId);
-  const here = rows[at];
-  const there = rows[at + by];
-  if (here === undefined || there === undefined || !here.on || !there.on) return draft;
-  rows[at] = there;
-  rows[at + by] = here;
-  return { ...draft, rows };
+export function added(draft: Draft): Draft {
+  return {
+    ...draft,
+    steps: [...draft.steps, { key: draft.nextKey, pick: { kind: "none" } }],
+    nextKey: draft.nextKey + 1,
+  };
+}
+
+export function removed(draft: Draft, key: number): Draft {
+  return { ...draft, steps: draft.steps.filter((step) => step.key !== key) };
+}
+
+export function picked(draft: Draft, key: number, change: (pick: Pick) => Pick): Draft {
+  return {
+    ...draft,
+    steps: draft.steps.map((step) =>
+      step.key === key ? { ...step, pick: change(step.pick) } : step,
+    ),
+  };
+}
+
+export function moved(draft: Draft, key: number, by: -1 | 1): Draft {
+  const steps = [...draft.steps];
+  const at = steps.findIndex((step) => step.key === key);
+  const here = steps[at];
+  const there = steps[at + by];
+  if (here === undefined || there === undefined) return draft;
+  steps[at] = there;
+  steps[at + by] = here;
+  return { ...draft, steps };
 }
