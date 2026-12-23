@@ -154,8 +154,21 @@ span[data-tone] {
   height: 12px;
 }
 
-.spin {
-  animation: spin 0.9s linear infinite;
+.spinner {
+  display: inline-grid;
+  stroke-width: 2.5;
+}
+
+.spinner > svg {
+  grid-area: 1 / 1;
+}
+
+.spinner > svg:first-child {
+  opacity: 0.2;
+}
+
+.spinner > svg:last-child {
+  animation: spin 1s linear infinite;
 }
 
 @keyframes spin {
@@ -1980,7 +1993,7 @@ span.log-text[data-tone] {
     transition-duration: 0ms !important;
   }
 
-  .spin {
+  .spinner > svg:last-child {
     animation-duration: 2.4s;
   }
 }

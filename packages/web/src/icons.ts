@@ -5,7 +5,6 @@ import up from "lucide-static/icons/chevron-up.svg?raw";
 import failed from "lucide-static/icons/circle-alert.svg?raw";
 import clock from "lucide-static/icons/clock.svg?raw";
 import folder from "lucide-static/icons/folder.svg?raw";
-import loader from "lucide-static/icons/loader-circle.svg?raw";
 import plus from "lucide-static/icons/plus.svg?raw";
 import search from "lucide-static/icons/search.svg?raw";
 import skip from "lucide-static/icons/skip-forward.svg?raw";
@@ -17,6 +16,8 @@ import close from "lucide-static/icons/x.svg?raw";
 
 import sidebarOpen from "../../../crates/ui/assets/icons/sidebar-open.svg?raw";
 import sidebar from "../../../crates/ui/assets/icons/sidebar.svg?raw";
+import spinnerArc from "../../../crates/ui/assets/icons/spinner-arc.svg?raw";
+import spinnerTrack from "../../../crates/ui/assets/icons/spinner-track.svg?raw";
 
 export const ICONS = {
   alert,
@@ -27,13 +28,13 @@ export const ICONS = {
   down,
   failed,
   folder,
-  loader,
   offline,
   plus,
   search,
   sidebar,
   sidebarOpen,
   skip,
+  spinner: spinnerTrack + spinnerArc,
   trash,
   up,
   wifi,

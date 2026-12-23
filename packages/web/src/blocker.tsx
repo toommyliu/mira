@@ -432,7 +432,7 @@ export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
           <>
             <Show when={checking()}>
               <p class="muted note">
-                <Icon name="loader" class="spin" />
+                <Icon name="spinner" />
                 Checking servers…
               </p>
             </Show>

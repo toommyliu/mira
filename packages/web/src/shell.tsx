@@ -332,7 +332,7 @@ function Connection(props: { link: Link; updated: number | null }) {
           <span class="muted">Connected</span>
         </Match>
         <Match when={props.link.kind === "connecting"}>
-          <Icon name="loader" class="spin muted" />
+          <Icon name="spinner" class="muted" />
           <span class="muted">Connecting…</span>
         </Match>
         <Match when={props.link.kind === "outdated"}>
