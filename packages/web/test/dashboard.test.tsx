@@ -51,8 +51,8 @@ const INPUTS = {
       key: "kills",
       label: "Kills",
       kind: "number",
-      integer: true,
-      min: 1,
+      integer: false,
+      min: 0,
       max: 100,
       default: 5,
     },
@@ -225,8 +225,11 @@ test("a number stays as typed and doesn't carry over to another script", async (
     ["Script library", "setValue", { id: "hunt", recent: false }],
   );
   await customInputs();
-  await act(["Boss", "setValue", "Nulgath"], ["Kills", "setValue", "2.0"]);
-  expect(kills()).toBe("2.0");
+  await act(["Boss", "setValue", "Nulgath"]);
+  for (const typed of ["0", "0.0", "0.05"]) {
+    await act(["Kills", "setValue", typed]);
+    expect(kills()).toBe(typed);
+  }
   await act(["Run on 1 account", "press"]);
 
   await act(["Script library", "setValue", { id: "farm", recent: false }]);
@@ -234,7 +237,7 @@ test("a number stays as typed and doesn't carry over to another script", async (
   expect(kills()).toBe("12");
   await act(["Boss", "setValue", "Nulgath"], ["Run on 1 account", "press"]);
   expect(orders).toMatchObject([
-    { scriptId: "hunt", inputs: { values: { kills: 2 } } },
+    { scriptId: "hunt", inputs: { values: { kills: 0.05 } } },
     { scriptId: "farm", inputs: { values: { kills: 12 } } },
   ]);
 });
