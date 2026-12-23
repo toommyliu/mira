@@ -194,7 +194,7 @@ fn scene_presences(
                 (id("alt3"), signing_in(Login::Loading(Some(46)))),
                 (
                     id("accountwithalongname"),
-                    Presence::Waiting(Waits::ToOpen(Some(waiting("daily.ts")))),
+                    Presence::Waiting(Waits::to_open(waiting("daily.ts"))),
                 ),
                 (
                     id("alt4"),
@@ -417,7 +417,8 @@ fn start_one(setup: &Setup, cx: &mut gpui::App) {
 
 fn dispatched(username: &str, cx: &gpui::App) -> bool {
     let account = id(username);
-    PendingRuns::pending_script(&account, cx).is_some() || Client::holding(&account, cx).is_some()
+    PendingRuns::dispatched_script(&account, cx).is_some()
+        || Client::holding(&account, cx).is_some()
 }
 
 fn at_work(setup: &Setup, cx: &gpui::App) -> (usize, usize) {

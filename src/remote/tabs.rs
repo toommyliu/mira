@@ -700,7 +700,7 @@ mod tests {
             ("queued", online("/s/hunt.ts", ScriptPhase::Queued)),
             (
                 "opening",
-                Presence::Waiting(Waits::ToOpen(Some(queued("/s/hunt.ts")))),
+                Presence::Waiting(Waits::to_open(queued("/s/hunt.ts"))),
             ),
             ("done", online("/s/hunt.ts", ScriptPhase::Finished)),
             ("closed", Presence::Closed(None)),

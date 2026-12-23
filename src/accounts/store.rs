@@ -47,21 +47,32 @@ pub(super) fn persist<D: Document>(path: &Path, document: &D) -> io::Result<()> 
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-struct Revision {
+struct Contents {
     device: u64,
     inode: u64,
     size: u64,
     modified: (i64, i64),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct Revision {
+    contents: Contents,
+    mode: u32,
+    changed: (i64, i64),
+}
+
 impl Revision {
     fn of(path: &Path) -> io::Result<Option<Self>> {
         match fs::metadata(path) {
             Ok(file) => Ok(Some(Self {
-                device: file.dev(),
-                inode: file.ino(),
-                size: file.len(),
-                modified: (file.mtime(), file.mtime_nsec()),
+                contents: Contents {
+                    device: file.dev(),
+                    inode: file.ino(),
+                    size: file.len(),
+                    modified: (file.mtime(), file.mtime_nsec()),
+                },
+                mode: file.mode(),
+                changed: (file.ctime(), file.ctime_nsec()),
             })),
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error),
@@ -82,7 +93,8 @@ fn write<D: Document>(
     expected: Option<Revision>,
     next: &D,
 ) -> Result<Option<Revision>, WriteError> {
-    if Revision::of(path)? != expected {
+    let contents = |revision: Revision| revision.contents;
+    if Revision::of(path)?.map(contents) != expected.map(contents) {
         return Err(WriteError::ChangedOutside(D::NAME));
     }
     persist(path, next)?;
@@ -170,11 +182,17 @@ impl<D: Document> Store<D> {
     }
 
     pub(super) fn drain(cx: &mut App) {
-        while let Some(write) = Self::read(cx).last_write() {
-            let _ = cx.foreground_executor().block_on(write.0);
-            Self::finish(cx);
-            if !Self::read(cx).replays.is_empty() {
-                Self::reload(cx);
+        loop {
+            while let Some(write) = Self::read(cx).last_write() {
+                let _ = cx.foreground_executor().block_on(write.0);
+                Self::finish(cx);
+            }
+            if Self::read(cx).replays.is_empty() {
+                return;
+            }
+            Self::reload(cx);
+            if Self::read(cx).pending.is_empty() {
+                return;
             }
         }
     }
@@ -397,17 +415,20 @@ impl<D: Document> Store<D> {
         let message: SharedString = format!("couldn't save the {}: {error}", D::NAME).into();
         let mut lost = false;
         let mut on_failure = Vec::new();
+        let mut earlier = Vec::new();
         let store = cx.global_mut::<Self>();
         for edit in failed {
             on_failure.extend(edit.on_failure);
             lost |= edit.replays.is_empty();
             for replay in edit.replays {
                 match replay.left.checked_sub(1).filter(|_| outside) {
-                    Some(left) => store.replays.push(Replay { left, ..replay }),
+                    Some(left) => earlier.push(Replay { left, ..replay }),
                     None => lost = true,
                 }
             }
         }
+        earlier.append(&mut store.replays);
+        store.replays = earlier;
         if lost {
             tracing::error!("{message}");
             store.save_error = Some(message.clone());

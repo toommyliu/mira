@@ -19,7 +19,7 @@ use crate::{
         inspector::{InputError, InputRead},
         jobs::{BatchMode, ResolvedStep, ScriptStatus},
         launches::Attention,
-        presence::{Home, Presence, ScriptState, Waits},
+        presence::{Home, Presence, QueuedLaunch, Waits},
         registry::TabRegistry,
         script_catalog,
     },
@@ -60,26 +60,31 @@ struct BusyMember {
 }
 
 #[derive(Clone, Debug)]
-struct Work {
+pub(crate) struct Work {
     script: Option<Arc<ScriptStatus>>,
-    to_open: Option<ScriptState>,
+    to_open: Option<QueuedLaunch>,
     pending: Option<Accepted>,
 }
 
 impl Work {
-    fn of(account: &AccountId, presence: &Presence, cx: &App) -> Option<Self> {
-        let pending = PendingRuns::pending_script(account, cx);
+    pub(crate) fn of(
+        account: &AccountId,
+        presence: &Presence,
+        accepted: Accepted,
+        cx: &App,
+    ) -> Option<Self> {
+        let pending = PendingRuns::pending_before(account, accepted, cx);
         (presence.has_work() || pending.is_some()).then(|| Self {
             script: presence.live().map(|summary| summary.script.clone()),
             to_open: match presence {
-                Presence::Waiting(Waits::ToOpen(script)) => script.clone(),
+                Presence::Waiting(Waits::ToOpen(launch)) => launch.clone(),
                 _ => None,
             },
             pending,
         })
     }
 
-    fn same(&self, other: &Self) -> bool {
+    pub(crate) fn same(&self, other: &Self) -> bool {
         let script = match (&self.script, &other.script) {
             (Some(one), Some(other)) => Arc::ptr_eq(one, other),
             (None, None) => true,
@@ -312,7 +317,7 @@ pub(crate) fn dispatch(
     }
     let work = |account: &Account| {
         let id = account.id();
-        Work::of(&id, &presences[&id], cx)
+        Work::of(&id, &presences[&id], accepted, cx)
     };
     let mode = match conflicts {
         Conflicts::Ask | Conflicts::Confirmed(_) => {
@@ -341,13 +346,19 @@ pub(crate) fn dispatch(
         Conflicts::Replace => BatchMode::Replace,
     };
     let runs = PendingRuns::edit(cx);
+    if mode == BatchMode::Replace {
+        targets.retain(|account| !runs.superseded_replace(&account.id(), accepted));
+        if targets.is_empty() {
+            return Ok(Task::ready(DispatchOutcome::Withdrawn));
+        }
+    }
     let targets = targets
         .into_iter()
         .map(|account| {
             let id = account.id();
             let run = match mode {
                 BatchMode::Replace => runs.start_accepted(&id, accepted),
-                BatchMode::Enqueue => runs.append(&id),
+                BatchMode::Enqueue => runs.append_accepted(&id, accepted),
             };
             Target {
                 account,

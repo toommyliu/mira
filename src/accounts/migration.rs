@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     io,
     path::{Path, PathBuf},
     sync::{Mutex, PoisonError},
@@ -11,7 +11,7 @@ use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 
 use super::{
-    Account, AccountId, Accounts,
+    Account, AccountId, Accounts, SetupsStore,
     setups::{Launch, Setup, SetupId, Setups, Step, unused_name},
     store::persist,
 };
@@ -58,9 +58,25 @@ struct OldMember {
     assignment: Option<Step>,
 }
 
+static REKEYED: Mutex<BTreeMap<PathBuf, u64>> = Mutex::new(BTreeMap::new());
+
+fn in_real_folder(path: &Path) -> PathBuf {
+    match (path.parent(), path.file_name()) {
+        (Some(folder), Some(name)) => data_file::canonical(folder).join(name),
+        _ => path.to_owned(),
+    }
+}
+
+impl SetupsStore {
+    pub(crate) fn schedules_rekeyed(path: &Path) -> u64 {
+        let path = in_real_folder(path);
+        let rekeyed = REKEYED.lock().unwrap_or_else(PoisonError::into_inner);
+        rekeyed.get(&path).copied().unwrap_or_default()
+    }
+}
+
 pub(super) fn split_setups(folder: &Path) -> Result<(), String> {
-    static MOVING: Mutex<()> = Mutex::new(());
-    let _moving = MOVING.lock().unwrap_or_else(PoisonError::into_inner);
+    let mut rekeyed = REKEYED.lock().unwrap_or_else(PoisonError::into_inner);
     let accounts = folder.join("accounts.json");
     let setups = folder.join("setups.json");
     if setups
@@ -94,7 +110,7 @@ pub(super) fn split_setups(folder: &Path) -> Result<(), String> {
     };
     // The old keys stay until setups.json exists, so an interrupted move can start over.
     let copied = match rekey(&schedules, &ids, Keep::OldKeys) {
-        Ok(()) => true,
+        Ok(copied) => copied,
         Err(error) if data_file::is_damaged(&error) => {
             tracing::warn!(%error, "left the unreadable schedules as they are");
             false
@@ -105,8 +121,11 @@ pub(super) fn split_setups(folder: &Path) -> Result<(), String> {
     if let Err(error) = persist(&accounts, &Accounts::from_list(old.accounts)) {
         tracing::warn!(%error, "couldn't clear the moved setups out of accounts.json");
     }
-    if copied && let Err(error) = rekey(&schedules, &ids, Keep::NewKeys) {
-        tracing::warn!(%error, "couldn't clear the moved setups' old schedules");
+    if copied {
+        if let Err(error) = rekey(&schedules, &ids, Keep::NewKeys) {
+            tracing::warn!(%error, "couldn't clear the moved setups' old schedules");
+        }
+        *rekeyed.entry(in_real_folder(&schedules)).or_default() += 1;
     }
     Ok(())
 }
@@ -240,12 +259,12 @@ enum Keep {
     NewKeys,
 }
 
-fn rekey(path: &Path, ids: &NewIds, keep: Keep) -> io::Result<()> {
+fn rekey(path: &Path, ids: &NewIds, keep: Keep) -> io::Result<bool> {
     let Some(mut file) = data_file::read_json::<Map<String, Value>>(path)? else {
-        return Ok(());
+        return Ok(false);
     };
     let Some(schedules) = file.get_mut("setups").and_then(Value::as_object_mut) else {
-        return Ok(());
+        return Ok(false);
     };
     let mut changed = false;
     for (old, new) in ids {
@@ -268,7 +287,7 @@ fn rekey(path: &Path, ids: &NewIds, keep: Keep) -> io::Result<()> {
     if changed {
         data_file::write_json(path, &file)?;
     }
-    Ok(())
+    Ok(changed)
 }
 
 #[cfg(test)]

@@ -22,7 +22,7 @@ use serde::{
 use self::schedule::Schedule;
 pub(crate) use self::schedule::{Days, Due, RunResult, ScheduleOutcome, ScheduleTrigger};
 use crate::{
-    accounts::{SetupsStore, setups::SetupId},
+    accounts::{AccountsStore, SetupsStore, setups::SetupId},
     data_file, script_inputs,
 };
 
@@ -33,6 +33,7 @@ struct ScheduleStore {
     schedules: BTreeMap<SetupId, Schedule>,
     left_out: bool,
     unread: bool,
+    rekeyed: u64,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -43,6 +44,8 @@ pub(crate) enum ScheduleError {
     SetupUnsaved(#[source] io::Error),
     #[error("The setup changed. Save the schedule again.")]
     SetupChanged,
+    #[error("{0}")]
+    Overlap(String),
     #[error(
         "Mira can't read schedules.json, so it can't change schedules. Check the file's permissions, then try again."
     )]
@@ -72,6 +75,7 @@ struct File<'a> {
 impl ScheduleStore {
     fn unread(path: PathBuf) -> Self {
         Self {
+            rekeyed: SetupsStore::schedules_rekeyed(&path),
             path,
             schedules: BTreeMap::new(),
             left_out: false,
@@ -177,15 +181,19 @@ pub(crate) fn unsaved(cx: &App) -> Option<SharedString> {
 fn migrating(cx: &App) -> bool {
     cx.try_global::<SetupsStore>()
         .is_some_and(SetupsStore::unmigrated)
+        || cx
+            .try_global::<AccountsStore>()
+            .is_some_and(AccountsStore::unmigrated)
 }
 
 fn ready(cx: &mut App) -> Result<(), ScheduleError> {
     let store = &cx.global::<ScheduleDriver>().store;
+    let rekeyed = SetupsStore::schedules_rekeyed(&store.path) != store.rekeyed;
     let store = match (migrating(cx), store.unread) {
-        (false, false) => return Ok(()),
         (true, true) => return Err(ScheduleError::Unread),
         (true, false) => ScheduleStore::unread(store.path.clone()),
-        (false, true) => ScheduleStore::open(store.path.clone()),
+        (false, false) if !rekeyed => return Ok(()),
+        (false, _) => ScheduleStore::open(store.path.clone()),
     };
     let unread = store.unread;
     let scheduler = cx.global_mut::<ScheduleDriver>();
@@ -213,7 +221,7 @@ fn persist(cx: &mut App) -> Result<(), ScheduleError> {
             let mut wait = Duration::from_secs(1);
             loop {
                 cx.background_executor().timer(wait).await;
-                if cx.update(persist).is_ok() {
+                if cx.update(|cx| ready(cx).and_then(|()| persist(cx))).is_ok() {
                     return;
                 }
                 wait = (wait * 2).min(Duration::from_secs(60));
@@ -247,6 +255,10 @@ impl ScheduleDriver {
         let woken = self.woken.clone();
         cx.set_global(self);
         let _ = ready(cx);
+        cx.observe_global::<AccountsStore>(|cx| {
+            let _ = ready(cx);
+        })
+        .detach();
         cx.observe_global::<SetupsStore>(|cx| {
             let _ = ready(cx);
         })
@@ -468,6 +480,7 @@ fn evaluate(
                 return;
             };
             cx.update(|cx| {
+                let _ = ready(cx);
                 let store = &mut cx.global_mut::<ScheduleDriver>().store;
                 if store.awaits(&due)
                     && let Some(schedule) = store.schedules.get_mut(&due.setup)

@@ -46,7 +46,14 @@ fn places(
 ) -> (bool, usize) {
     client.read_with(cx, |client, cx| {
         let id = account.id();
-        let carried = client.group.launches.queue.waiting_scripts().get(&id) == Some(&Some(script));
+        let carried = client
+            .group
+            .launches
+            .queue
+            .waiting_queues()
+            .get(&id)
+            .and_then(|queue| queue.next())
+            == Some(script);
         let listed = client.session_of(&id, cx).map_or(0, |tab| {
             let entries = client.sessions[tab].view.read(cx).script.entries();
             entries.iter().filter(|e| e.script == script).count()

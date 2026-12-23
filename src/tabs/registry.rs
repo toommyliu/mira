@@ -2,7 +2,7 @@ use super::{
     access::{PendingRuns, Target},
     jobs::{BatchMode, JobRequest, Queue, ResolvedStep},
     launches::{self, Attention, Launch, Launches, LoginPacer},
-    presence::{Home, Presence, PresenceChanged, ScriptState, Waits},
+    presence::{Home, Presence, PresenceChanged, QueuedLaunch, ScriptState, Waits},
     script::ScriptHost,
     setup::{Dispatch, DispatchOutcome},
     workers::Workers,
@@ -21,6 +21,7 @@ use gpui::{
     SharedString, Subscription, Task, Window, WindowHandle, WindowId,
 };
 use std::{
+    cell::Cell,
     collections::HashMap,
     path::PathBuf,
     rc::{Rc, Weak},
@@ -126,6 +127,8 @@ struct GameWindow {
 
 type Opening = futures::future::Shared<Task<Option<AnyWindowHandle>>>;
 
+type AwaitedWindow = Cell<Option<AnyWindowHandle>>;
+
 #[derive(Default)]
 pub(crate) struct TabRegistry {
     pub(super) inspector: super::inspector::ScriptInspector,
@@ -134,7 +137,7 @@ pub(crate) struct TabRegistry {
     pace: LoginPacer,
     windows: Vec<GameWindow>,
     opening: Vec<(Home, Opening)>,
-    awaited: HashMap<SetupId, Weak<()>>,
+    awaited: HashMap<SetupId, Weak<AwaitedWindow>>,
     unopened: HashMap<AccountId, SharedString>,
     pub(super) workers: Workers,
     pub(super) folders: Folders,
@@ -211,12 +214,12 @@ impl TabRegistry {
         })
     }
 
-    fn await_window(setup: SetupId, cx: &mut App) -> Rc<()> {
+    fn await_window(setup: SetupId, cx: &mut App) -> Rc<AwaitedWindow> {
         let awaited = &mut cx.global_mut::<Self>().awaited;
         awaited.retain(|_, waiting| waiting.strong_count() > 0);
         let waiting = awaited.get(&setup).and_then(Weak::upgrade);
         waiting.unwrap_or_else(|| {
-            let waiting = Rc::new(());
+            let waiting = Rc::default();
             awaited.insert(setup, Rc::downgrade(&waiting));
             waiting
         })
@@ -488,7 +491,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         mut read: impl FnMut(&GameTab<Self::Player>, bool) -> Option<super::presence::Summary>,
         cx: &App,
     ) {
-        let mut waiting = self.group().launches.queue.waiting_scripts();
+        let mut waiting = self.group().launches.queue.waiting_queues();
         for session in self.sessions() {
             let account = session.account(cx);
             let target = account
@@ -508,12 +511,11 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
                 };
             }
         }
-        for (id, script) in waiting {
+        for (id, queue) in waiting {
             if let Some(presence) = presences.get_mut(id)
                 && !presence.opened()
             {
-                let queued = script.map(|entry| ScriptState::queued(entry, cx));
-                *presence = Presence::Waiting(Waits::ToOpen(queued));
+                *presence = Presence::Waiting(Waits::ToOpen(QueuedLaunch::read(queue, cx)));
             }
         }
         for (id, script) in &self.group().ended {
@@ -815,6 +817,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
     }
 
     fn stop_script(&mut self, account: &AccountId, cx: &mut Context<Self>) {
+        PendingRuns::edit(cx).cancel(account);
         self.cancel_launch(account, cx);
         if let Some(index) = self.session_of(account, cx) {
             self.sessions()[index]
@@ -931,13 +934,19 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
                             outcome = DispatchOutcome::Unreached;
                         }
                     }
-                    if let (Some(awaited), Some(opened)) = (awaited, opened)
-                        && Rc::strong_count(&awaited) == 1
-                        && opened.read(cx).is_ok_and(|client| {
-                            client.sessions().is_empty() && client.group().launches.queue.is_empty()
-                        })
-                    {
-                        Self::apply(opened, WindowEffect::Close, cx);
+                    if let Some(awaited) = awaited {
+                        if let Some(opened) = opened {
+                            awaited.set(Some(opened.into()));
+                        }
+                        if Rc::strong_count(&awaited) == 1
+                            && let Some(opened) = awaited.get().and_then(|window| window.downcast())
+                            && opened.read(cx).is_ok_and(|client: &Self| {
+                                client.sessions().is_empty()
+                                    && client.group().launches.queue.is_empty()
+                            })
+                        {
+                            Self::apply(opened, WindowEffect::Close, cx);
+                        }
                     }
                     outcome
                 })

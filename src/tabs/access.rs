@@ -1,11 +1,12 @@
 use std::{
+    cell::Cell,
     collections::HashMap,
     path::PathBuf,
     rc::{Rc, Weak},
     sync::Arc,
 };
 
-use futures::future::Shared;
+use futures::{FutureExt as _, channel::oneshot, future::Shared};
 use gpui::{App, Entity, EntityId, SharedString, Subscription, Task};
 
 use super::{
@@ -86,10 +87,44 @@ struct Pending {
 pub(crate) struct Accepted(u64);
 
 #[derive(Default)]
+struct Watermarks {
+    cancelled: Accepted,
+    latest_script: Accepted,
+}
+
+type Gate = Cell<Option<oneshot::Sender<()>>>;
+pub(crate) type Validated = Shared<oneshot::Receiver<()>>;
+
+struct Validating {
+    accepted: Accepted,
+    gate: Weak<Gate>,
+    done: Validated,
+}
+
+impl Validating {
+    fn live(&self) -> bool {
+        self.gate.strong_count() > 0
+    }
+
+    fn withdraw(&self) {
+        if let Some(gate) = self.gate.upgrade() {
+            gate.take();
+        }
+    }
+}
+
+#[must_use]
+pub(crate) struct Validation {
+    pub(crate) accepted: Accepted,
+    _gate: Rc<Gate>,
+}
+
+#[derive(Default)]
 pub(crate) struct PendingRuns {
     accounts: HashMap<AccountId, Pending>,
+    validating: HashMap<AccountId, Vec<Validating>>,
     accepted: u64,
-    superseded: HashMap<AccountId, Accepted>,
+    watermarks: HashMap<AccountId, Watermarks>,
 }
 
 impl gpui::Global for PendingRuns {}
@@ -109,6 +144,10 @@ impl PendingRuns {
         runs.accounts.retain(|_, pending| {
             Rc::weak_count(&pending.script) > 0 || Rc::weak_count(&pending.login) > 0
         });
+        runs.validating.retain(|_, validating| {
+            validating.retain(Validating::live);
+            !validating.is_empty()
+        });
         runs
     }
 
@@ -122,29 +161,64 @@ impl PendingRuns {
     }
 
     pub(crate) fn superseded(&self, account: &AccountId, accepted: Accepted) -> bool {
-        self.superseded
+        self.watermarks
             .get(account)
-            .is_some_and(|by| *by > accepted)
+            .is_some_and(|marks| marks.cancelled > accepted)
     }
 
-    pub(crate) fn start(&mut self, account: &AccountId) -> PendingRun {
-        let accepted = self.accept();
-        self.start_accepted(account, accepted)
+    pub(super) fn superseded_replace(&self, account: &AccountId, accepted: Accepted) -> bool {
+        self.watermarks
+            .get(account)
+            .is_some_and(|marks| marks.latest_script > accepted)
     }
 
-    pub(super) fn start_accepted(&mut self, account: &AccountId, by: Accepted) -> PendingRun {
+    pub(crate) fn validate(&mut self, account: &AccountId, accepted: Accepted) -> Validation {
+        let (open, done) = oneshot::channel();
+        let gate = Rc::new(Cell::new(Some(open)));
+        if !self.superseded(account, accepted) {
+            let validating = self.validating.entry(account.clone()).or_default();
+            validating.push(Validating {
+                accepted,
+                gate: Rc::downgrade(&gate),
+                done: done.shared(),
+            });
+        }
+        Validation {
+            accepted,
+            _gate: gate,
+        }
+    }
+
+    pub(crate) fn earlier_validations(
+        accepted: Accepted,
+        accounts: &[AccountId],
+        cx: &App,
+    ) -> Vec<Validated> {
+        let Some(runs) = cx.try_global::<Self>() else {
+            return Vec::new();
+        };
+        accounts
+            .iter()
+            .flat_map(|account| runs.validating_before(accepted, account))
+            .map(|validating| validating.done.clone())
+            .collect()
+    }
+
+    pub(crate) fn start_accepted(&mut self, account: &AccountId, by: Accepted) -> PendingRun {
         self.supersede(account, by);
-        self.append(account)
+        self.append_accepted(account, by)
     }
 
-    pub(crate) fn append(&mut self, account: &AccountId) -> PendingRun {
+    pub(crate) fn append_accepted(&mut self, account: &AccountId, by: Accepted) -> PendingRun {
+        let marks = self.watermarks.entry(account.clone()).or_default();
+        marks.latest_script = marks.latest_script.max(by);
         let latest = self.accept();
         let pending = self.accounts.entry(account.clone()).or_default();
         pending.latest = latest;
         PendingRun(Rc::downgrade(&pending.script))
     }
 
-    fn log_in(&mut self, account: &AccountId) -> PendingRun {
+    pub(crate) fn log_in(&mut self, account: &AccountId) -> PendingRun {
         let pending = self.accounts.entry(account.clone()).or_default();
         PendingRun(Rc::downgrade(&pending.login))
     }
@@ -156,13 +230,51 @@ impl PendingRuns {
 
     fn supersede(&mut self, account: &AccountId, by: Accepted) {
         self.accounts.remove(account);
-        let latest = self.superseded.entry(account.clone()).or_insert(by);
-        *latest = by.max(*latest);
+        if let Some(validating) = self.validating.get_mut(account) {
+            validating.retain(|validating| {
+                let kept = validating.accepted >= by;
+                if !kept {
+                    validating.withdraw();
+                }
+                kept
+            });
+        }
+        let marks = self.watermarks.entry(account.clone()).or_default();
+        marks.cancelled = marks.cancelled.max(by);
+        marks.latest_script = marks.latest_script.max(by);
     }
 
     pub(crate) fn pending_script(account: &AccountId, cx: &App) -> Option<Accepted> {
+        Self::pending_before(account, Accepted(u64::MAX), cx)
+    }
+
+    pub(crate) fn dispatched_script(account: &AccountId, cx: &App) -> Option<Accepted> {
         let pending = cx.try_global::<Self>()?.accounts.get(account)?;
         (Rc::weak_count(&pending.script) > 0).then_some(pending.latest)
+    }
+
+    pub(super) fn pending_before(
+        account: &AccountId,
+        accepted: Accepted,
+        cx: &App,
+    ) -> Option<Accepted> {
+        let validating = cx
+            .try_global::<Self>()?
+            .validating_before(accepted, account);
+        let validating = validating.map(|validating| validating.accepted).max();
+        Self::dispatched_script(account, cx).max(validating)
+    }
+
+    fn validating_before(
+        &self,
+        accepted: Accepted,
+        account: &AccountId,
+    ) -> impl Iterator<Item = &Validating> {
+        self.validating
+            .get(account)
+            .into_iter()
+            .flatten()
+            .filter(move |validating| validating.live() && validating.accepted < accepted)
     }
 
     pub(super) fn landing(account: &AccountId, cx: &App) -> Option<Landing> {

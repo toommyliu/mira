@@ -786,7 +786,7 @@ pub(super) mod tests {
             CardJob::Loading(_) => (String::new(), None),
         };
         assert_eq!(job(&ended).0, "daily.ts finished 20m ago");
-        let queued = Presence::Waiting(Waits::ToOpen(Some(queued("/s/daily.ts"))));
+        let queued = Presence::Waiting(Waits::to_open(queued("/s/daily.ts")));
         assert_eq!(job(&queued), ("daily.ts".to_owned(), None));
         let held = online("/s/daily.ts", ScriptPhase::Held);
         assert_eq!(job(&held).0, "Waiting to restart daily.ts");

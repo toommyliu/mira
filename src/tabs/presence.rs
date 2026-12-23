@@ -3,7 +3,8 @@ use std::time::Instant;
 use std::{path::Path, sync::Arc};
 
 use super::{
-    jobs::{ScriptPhase, ScriptStatus, ScriptSummary},
+    jobs::{Queue, ScriptPhase, ScriptStatus, ScriptSummary},
+    queue::QueuedJobId,
     script_catalog,
 };
 use crate::accounts::setups::SetupId;
@@ -144,15 +145,43 @@ pub(crate) enum Presence {
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Waits {
-    ToOpen(Option<ScriptState>),
+    ToOpen(Option<QueuedLaunch>),
     ToLogIn(Summary),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct QueuedLaunch {
+    pub(crate) script: ScriptState,
+    pub(crate) waiting: usize,
+    ends: [QueuedJobId; 2],
+}
+
+impl QueuedLaunch {
+    pub(super) fn read(queue: &Queue, cx: &App) -> Option<Self> {
+        Some(Self {
+            script: ScriptState::queued(queue.next()?, cx),
+            waiting: queue.waiting_len(),
+            ends: queue.ends()?,
+        })
+    }
+}
+
+#[cfg(test)]
+impl Waits {
+    pub(crate) fn to_open(script: ScriptState) -> Self {
+        Self::ToOpen(Some(QueuedLaunch {
+            script,
+            waiting: 1,
+            ends: [QueuedJobId::next(); 2],
+        }))
+    }
 }
 
 impl Waits {
     pub(crate) fn queued(&self) -> Option<(&SharedString, &Path)> {
         match self {
-            Waits::ToOpen(script) => {
-                let script = script.as_ref()?;
+            Waits::ToOpen(launch) => {
+                let script = &launch.as_ref()?.script;
                 Some((&script.name, &script.shown.entry))
             }
             Waits::ToLogIn(summary) => {
@@ -185,8 +214,8 @@ impl Presence {
     }
 
     pub(crate) fn queued(&self) -> Option<&Path> {
-        if let Presence::Waiting(Waits::ToOpen(Some(script))) = self {
-            return Some(&script.shown.entry);
+        if let Presence::Waiting(Waits::ToOpen(Some(launch))) = self {
+            return Some(&launch.script.shown.entry);
         }
         let script = &self.live()?.script;
         let stoppable = script.can_stop && !script.engaged;

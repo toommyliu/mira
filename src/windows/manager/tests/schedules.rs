@@ -1266,6 +1266,52 @@ fn saving_refuses_a_start_another_setup_with_a_shared_account_makes_at_the_same_
 }
 
 #[gpui::test]
+fn saving_refuses_a_start_shared_with_a_setup_that_takes_the_account_in_outside_mira(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("schedule-clash-outside", None, cx);
+    let path = dir.join("setups.json");
+    let (daily, farm) = cx.update(|_, cx| (id_of("Daily", cx), id_of("Warlord farm", cx)));
+    let with_daily_members = |members: &[&str]| {
+        let mut setups = Setups::open(&path).unwrap().list().to_vec();
+        let daily = setups.iter_mut().find(|setup| setup.id() == daily).unwrap();
+        daily.members = members.iter().map(|username| id(username)).collect();
+        Setups::from_list(setups).save(&path);
+    };
+    with_daily_members(&["alt1"]);
+    cx.update(|_, cx| {
+        crate::accounts::reload(cx);
+        crate::schedules::save(daily, every_reset(), cx).unwrap();
+    });
+    let before = schedules_file(&dir);
+    manager.update(cx, |manager, cx| {
+        manager.edit_schedule(farm, cx);
+        manager.save_schedule(cx);
+        assert_eq!(manager.schedule.as_ref().unwrap().error, None);
+    });
+    with_daily_members(&["alt1", "alt2"]);
+    cx.run_until_parked();
+    schedule_form(&manager, cx, |form, _| {
+        assert!(form.open);
+        assert_eq!(
+            form.error,
+            Some((
+                Part::When,
+                "alt2 is also in Daily, which is scheduled to start at the same time.".into()
+            ))
+        );
+    });
+    assert_eq!(schedules_file(&dir), before);
+    assert_eq!(cx.read(|cx| crate::schedules::planned(farm, cx)), None);
+
+    with_daily_members(&["alt1"]);
+    cx.update(|_, cx| crate::accounts::reload(cx));
+    assert!(!save_shown(&manager, cx).0);
+    assert!(cx.read(|cx| crate::schedules::planned(farm, cx)).is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn setups_sharing_an_account_can_start_at_different_moments(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("schedule-no-clash", None, cx);
     let farm = manager.update(cx, |manager, cx| {

@@ -20,7 +20,8 @@
       "body": {
         "id": "00000000-0000-4000-8000-000000000001",
         "name": "Farm",
-        "conflicts": "replace"
+        "conflicts": "replace",
+        "confirm": "example-confirm"
       }
     },
     "enqueue": {
@@ -59,7 +60,10 @@
     "script": { "status": 409, "body": { "error": "script" } },
     "members": { "status": 409, "body": { "error": "members" } },
     "players": { "status": 409, "body": { "error": "players" } },
-    "conflicts": { "status": 409, "body": { "error": "conflicts", "names": ["Main", "Alt"] } },
+    "conflicts": {
+      "status": 409,
+      "body": { "error": "conflicts", "names": ["Main", "Alt"], "confirm": "example-confirm" }
+    },
     "broken": { "status": 422, "body": { "error": "broken" } },
     "inputs": { "status": 422, "body": { "error": "inputs" } },
     "dotnet": { "status": 422, "body": { "error": "dotnet" } },

@@ -11,7 +11,7 @@ use super::{
     schedule::{RunResult, ScheduleOutcome, ScheduleTrigger},
 };
 use crate::{
-    accounts::{self, SetupsStore, setups::SetupId},
+    accounts::{self, AccountsStore, SetupsStore, setups::SetupId},
     data_file,
     test_support::scratch,
 };
@@ -669,4 +669,157 @@ fn a_file_mira_may_not_read_yet_is_left_alone_and_loads_once_it_can_be_read(
     cx.run_until_parked();
     assert!(cx.read(|cx| super::planned(id(1), cx)).is_some());
     fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+async fn schedules_restored_with_old_accounts_while_mira_runs_load_and_outlive_the_next_save(
+    cx: &mut gpui::TestAppContext,
+) {
+    let trigger = ScheduleTrigger::Reset {
+        days: Days::default(),
+    };
+    for saved_before in [false, true] {
+        let folder = scratch("schedules-restored-while-running");
+        let (accounts, path) = (folder.join("accounts.json"), folder.join("schedules.json"));
+        cx.update(|cx| {
+            accounts::install_from(&folder, cx);
+            let now = "2026-12-10T09:00:00Z".parse().unwrap();
+            ScheduleDriver::open(path.clone(), move || now).start(started, cx);
+        });
+        cx.run_until_parked();
+        if saved_before {
+            cx.update(|cx| super::save(id(1), trigger, cx)).unwrap();
+        }
+
+        fs::write(&accounts, OLD_ACCOUNTS).unwrap();
+        fs::write(&path, OLD_SCHEDULES).unwrap();
+        accounts::sync(&mut cx.to_async()).await.unwrap();
+        cx.run_until_parked();
+        let farm = cx.read(|cx| SetupsStore::read(cx).setups()[0].id());
+        let planned = cx.read(|cx| super::planned(farm, cx)).unwrap();
+        assert_eq!(planned.trigger, trigger);
+        assert_eq!(planned.last.unwrap().result, RunResult::Started);
+
+        cx.update(|cx| super::save(id(2), trigger, cx)).unwrap();
+        let kept = open(&folder).schedules;
+        assert_eq!(kept.len(), 2);
+        assert_eq!(kept[&farm].trigger, trigger);
+        assert_eq!(kept[&id(2)].trigger, trigger);
+        fs::remove_dir_all(folder).unwrap();
+    }
+}
+
+#[gpui::test]
+async fn schedules_moved_by_the_accounts_alone_load_before_the_setups_are_read(
+    cx: &mut gpui::TestAppContext,
+) {
+    let trigger = ScheduleTrigger::Reset {
+        days: Days::default(),
+    };
+    let folder = scratch("schedules-moved-by-accounts");
+    let path = folder.join("schedules.json");
+    cx.update(|cx| {
+        accounts::install_from(&folder, cx);
+        let now = "2026-12-09T09:00:00Z".parse().unwrap();
+        ScheduleDriver::open(path.clone(), move || now).start(started, cx);
+    });
+    cx.run_until_parked();
+    fs::write(folder.join("accounts.json"), OLD_ACCOUNTS).unwrap();
+    fs::write(&path, OLD_SCHEDULES.replace("12-09", "12-08")).unwrap();
+    AccountsStore::sync(&mut cx.to_async()).await.unwrap();
+    cx.read(|cx| assert!(SetupsStore::read(cx).setups().is_empty()));
+
+    let moved = open(&folder).schedules;
+    let [farm] = moved.keys().copied().collect::<Vec<_>>()[..] else {
+        panic!("one schedule moves: {:?}", moved.keys());
+    };
+    assert!(cx.read(|cx| super::planned(farm, cx)).is_some());
+    cx.update(|cx| super::save(id(2), trigger, cx)).unwrap();
+    let kept: Vec<_> = open(&folder).schedules.into_keys().collect();
+    assert_eq!(kept.len(), 2);
+    assert!(kept.contains(&farm));
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+async fn schedules_stay_as_they_are_while_restored_accounts_cannot_be_moved(
+    cx: &mut gpui::TestAppContext,
+) {
+    let trigger = ScheduleTrigger::Reset {
+        days: Days::default(),
+    };
+    let folder = scratch("schedules-restored-unmovable");
+    let (accounts, path) = (folder.join("accounts.json"), folder.join("schedules.json"));
+    cx.update(|cx| {
+        accounts::install_from(&folder, cx);
+        let now = "2026-12-10T09:00:00Z".parse().unwrap();
+        ScheduleDriver::open(path.clone(), move || now).start(started, cx);
+    });
+    cx.run_until_parked();
+    fs::write(&accounts, "{ not json").unwrap();
+    fs::write(&path, OLD_SCHEDULES).unwrap();
+    AccountsStore::sync(&mut cx.to_async()).await.unwrap();
+    let refused = cx.update(|cx| super::save(id(1), trigger, cx));
+    assert!(matches!(refused, Err(super::ScheduleError::Unread)));
+    assert_eq!(fs::read_to_string(&path).unwrap(), OLD_SCHEDULES);
+
+    fs::write(&accounts, OLD_ACCOUNTS).unwrap();
+    accounts::sync(&mut cx.to_async()).await.unwrap();
+    let farm = cx.read(|cx| SetupsStore::read(cx).setups()[0].id());
+    assert!(cx.read(|cx| super::planned(farm, cx)).is_some());
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+fn a_save_retried_after_old_schedules_were_moved_does_not_replace_them(
+    cx: &mut gpui::TestAppContext,
+) {
+    let trigger = ScheduleTrigger::Reset {
+        days: Days::default(),
+    };
+    let folder = scratch("schedules-retry-after-move");
+    let path = open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+    let refused = cx.update(|cx| super::save(id(1), trigger, cx));
+    cx.run_until_parked();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(refused, Err(super::ScheduleError::Write(_))));
+
+    fs::write(folder.join("accounts.json"), OLD_ACCOUNTS).unwrap();
+    fs::write(&path, OLD_SCHEDULES).unwrap();
+    let farm = SetupsStore::open(folder.join("setups.json")).setups()[0].id();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(open(&folder).schedules[&farm].trigger, trigger);
+    assert!(cx.read(|cx| super::planned(farm, cx)).is_some());
+    assert_eq!(cx.read(super::unsaved), None);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+fn a_run_that_starts_as_old_schedules_are_moved_does_not_replace_them(
+    cx: &mut gpui::TestAppContext,
+) {
+    let folder = scratch("schedules-started-during-move");
+    let path = folder.join("schedules.json");
+    fs::write(&path, AFTER_RESET).unwrap();
+    let now = "2026-12-10T05:03:00Z".parse().unwrap();
+    cx.update(|cx| {
+        accounts::install_from(&folder, cx);
+        ScheduleDriver::open(path.clone(), move || now).start(started_late, cx);
+    });
+    cx.run_until_parked();
+    fs::write(folder.join("accounts.json"), OLD_ACCOUNTS).unwrap();
+    fs::write(&path, OLD_SCHEDULES).unwrap();
+    let farm = SetupsStore::open(folder.join("setups.json")).setups()[0].id();
+    cx.executor().advance_clock(Duration::from_secs(5));
+    cx.run_until_parked();
+    let kept: Vec<_> = open(&folder).schedules.into_keys().collect();
+    assert_eq!(kept, [farm]);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+async fn started_late(_: &super::Due, cx: &mut gpui::AsyncApp) -> Option<RunResult> {
+    cx.background_executor().timer(Duration::from_secs(5)).await;
+    Some(RunResult::Started)
 }

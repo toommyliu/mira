@@ -1,8 +1,12 @@
 #[cfg(test)]
 use std::path::Path;
+use std::{
+    collections::VecDeque,
+    time::{Duration, Instant},
+};
 
 use gpui::{App, AsyncApp, SharedString};
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 use tokio::sync::oneshot;
 
 use super::{RemoteService, devices::DeviceId, now};
@@ -12,13 +16,70 @@ use crate::{
         commands::{self, Attention, SavedSetup, SetupLaunchRequest, Unstarted},
         view::SetupView,
     },
-    tabs::setup::DispatchOutcome,
+    tabs::setup::{BusyMembers, DispatchOutcome},
 };
 
-#[derive(Clone, Copy, Debug, PartialEq, Deserialize)]
-#[serde(rename_all = "lowercase")]
+const CONFIRMATION_LIFETIME: Duration = Duration::from_secs(10 * 60);
+const MAX_CONFIRMATIONS: usize = 64;
+
+struct Confirmation {
+    token: String,
+    device: DeviceId,
+    setup: SetupId,
+    busy: BusyMembers,
+    at: Instant,
+}
+
+#[derive(Default)]
+pub(super) struct Confirmations(VecDeque<Confirmation>);
+
+impl Confirmations {
+    fn issue(
+        &mut self,
+        device: DeviceId,
+        setup: SetupId,
+        busy: BusyMembers,
+        now: Instant,
+    ) -> String {
+        self.expire(now);
+        if self.0.len() == MAX_CONFIRMATIONS {
+            self.0.pop_front();
+        }
+        let mut random = [0; 16];
+        getrandom::getrandom(&mut random).expect("the system random source works");
+        let token = hex::encode(random);
+        self.0.push_back(Confirmation {
+            token: token.clone(),
+            device,
+            setup,
+            busy,
+            at: now,
+        });
+        token
+    }
+
+    fn take(
+        &mut self,
+        token: &str,
+        device: &DeviceId,
+        setup: SetupId,
+        now: Instant,
+    ) -> Option<BusyMembers> {
+        self.expire(now);
+        let index = self.0.iter().position(|pending| {
+            pending.token == token && pending.device == *device && pending.setup == setup
+        })?;
+        self.0.remove(index).map(|pending| pending.busy)
+    }
+
+    fn expire(&mut self, now: Instant) {
+        self.0
+            .retain(|pending| now.duration_since(pending.at) < CONFIRMATION_LIFETIME);
+    }
+}
+
 pub(super) enum Conflicts {
-    Replace,
+    Replace(String),
     Enqueue,
     Skip,
 }
@@ -42,7 +103,7 @@ pub(super) enum Refusal {
     NoScript,
     NoMembers,
     PlayersFailed,
-    Conflicts(Vec<String>),
+    Conflicts { names: Vec<String>, confirm: String },
     Broken,
     DotnetUnavailable,
     Inputs,
@@ -51,21 +112,25 @@ pub(super) enum Refusal {
     Unreadable,
 }
 
-impl From<Unstarted> for Refusal {
-    fn from(unstarted: Unstarted) -> Self {
-        match unstarted {
-            Unstarted::Withdrawn => Refusal::Revoked,
-            Unstarted::Unreadable => Refusal::Unreadable,
-            Unstarted::Gone => Refusal::Gone,
-            Unstarted::NoScript => Refusal::NoScript,
-            Unstarted::NoMembers => Refusal::NoMembers,
-            Unstarted::PlayersFailed => Refusal::PlayersFailed,
-            Unstarted::DotnetUnavailable { .. } => Refusal::DotnetUnavailable,
-            Unstarted::ScriptBroken(_) => Refusal::Broken,
-            Unstarted::Conflicts(busy) => Refusal::Conflicts(busy.names()),
-            Unstarted::NeedsInputs(_) => Refusal::Inputs,
-            Unstarted::InputsUnreadable(_) => Refusal::InputsUnreadable,
+fn refuse(unstarted: Unstarted, device: &DeviceId, id: SetupId, cx: &mut App) -> Refusal {
+    match unstarted {
+        Unstarted::Withdrawn => Refusal::Revoked,
+        Unstarted::Unreadable => Refusal::Unreadable,
+        Unstarted::Gone => Refusal::Gone,
+        Unstarted::NoScript => Refusal::NoScript,
+        Unstarted::NoMembers => Refusal::NoMembers,
+        Unstarted::PlayersFailed => Refusal::PlayersFailed,
+        Unstarted::DotnetUnavailable { .. } => Refusal::DotnetUnavailable,
+        Unstarted::ScriptBroken(_) => Refusal::Broken,
+        Unstarted::Conflicts(busy) => {
+            let names = busy.names();
+            let now = cx.background_executor().now();
+            let remote = cx.global_mut::<RemoteService>();
+            let confirm = remote.confirmations.issue(device.clone(), id, busy, now);
+            Refusal::Conflicts { names, confirm }
         }
+        Unstarted::NeedsInputs(_) => Refusal::Inputs,
+        Unstarted::InputsUnreadable(_) => Refusal::InputsUnreadable,
     }
 }
 
@@ -83,41 +148,56 @@ pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
 }
 
 async fn commit(command: Command, cx: &mut AsyncApp) -> Result<(), Refusal> {
-    let setup = SavedSetup::Displayed {
-        id: command.id,
-        name: &command.name,
-    };
-    let conflicts = match command.order {
+    let Command {
+        device,
+        id,
+        name,
+        order,
+    } = command;
+    let setup = SavedSetup::Displayed { id, name: &name };
+    let conflicts = match order {
         Order::Stop => {
             let _ = crate::accounts::sync(cx).await;
-            return cx.update(|cx| stop(&command.device, setup, cx));
+            return cx.update(|cx| {
+                stop(&device, setup, cx).map_err(|unstarted| refuse(unstarted, &device, id, cx))
+            });
         }
-        Order::Start { conflicts } => conflicts,
+        Order::Start { conflicts } => match conflicts {
+            None => commands::Conflicts::Ask,
+            Some(Conflicts::Replace(token)) => cx
+                .update(|cx| confirmed(&token, &device, id, cx))
+                .map_or(commands::Conflicts::Ask, commands::Conflicts::Confirmed),
+            Some(Conflicts::Enqueue) => commands::Conflicts::Enqueue,
+            Some(Conflicts::Skip) => commands::Conflicts::Skip,
+        },
     };
-    let reached = commands::start_setup(
+    let started = commands::start_setup(
         SetupLaunchRequest {
             setup,
-            conflicts: match conflicts {
-                None => commands::Conflicts::Ask,
-                Some(Conflicts::Replace) => commands::Conflicts::Replace,
-                Some(Conflicts::Enqueue) => commands::Conflicts::Enqueue,
-                Some(Conflicts::Skip) => commands::Conflicts::Skip,
-            },
+            conflicts,
             attention: Attention::Front,
         },
-        |cx| holds(&command.device, cx),
+        |cx| holds(&device, cx),
         cx,
     )
-    .await?;
+    .await;
+    let reached =
+        started.map_err(|unstarted| cx.update(|cx| refuse(unstarted, &device, id, cx)))?;
     match reached.await {
         DispatchOutcome::Reached | DispatchOutcome::Withdrawn => Ok(()),
         DispatchOutcome::Unreached => Err(Refusal::Window),
     }
 }
 
-fn stop(device: &DeviceId, setup: SavedSetup<'_>, cx: &mut App) -> Result<(), Refusal> {
+fn confirmed(token: &str, device: &DeviceId, id: SetupId, cx: &mut App) -> Option<BusyMembers> {
+    let now = cx.background_executor().now();
+    let remote = cx.global_mut::<RemoteService>();
+    remote.confirmations.take(token, device, id, now)
+}
+
+fn stop(device: &DeviceId, setup: SavedSetup<'_>, cx: &mut App) -> Result<(), Unstarted> {
     if !holds(device, cx) {
-        return Err(Refusal::Revoked);
+        return Err(Unstarted::Withdrawn);
     }
     let setup = setup.resolve(cx)?.clone();
     commands::stop_setup(&setup, cx);
@@ -141,19 +221,19 @@ impl Sent {
 
 #[cfg(test)]
 pub(crate) fn start_setup(id: SetupId, name: &str, cx: &mut App) -> Sent {
-    send(id, name, Order::Start { conflicts: None }, cx)
+    send(0, id, name, Order::Start { conflicts: None }, cx)
 }
 
 #[cfg(test)]
 pub(crate) fn stop_setup(id: SetupId, name: &str, cx: &mut App) -> Sent {
-    send(id, name, Order::Stop, cx)
+    send(0, id, name, Order::Stop, cx)
 }
 
 #[cfg(test)]
-fn send(id: SetupId, name: &str, order: Order, cx: &mut App) -> Sent {
+fn send(paired: usize, id: SetupId, name: &str, order: Order, cx: &mut App) -> Sent {
     let devices = super::devices(cx).expect("the remote is set up");
     let command = Command {
-        device: devices.list(now())[0].id.clone(),
+        device: devices.list(now())[paired].id.clone(),
         id,
         name: name.into(),
         order,
@@ -197,8 +277,9 @@ pub(super) fn rows(setups: &[SetupView]) -> Vec<Row> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::PathBuf;
+    use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
 
+    use gpui::{Global, Task, TestAppContext};
     use serde_json::json;
 
     use super::*;
@@ -208,31 +289,252 @@ mod tests {
             setups::{Setup, Setups, Step},
         },
         fleet::view::MemberView,
-        tabs::presence::{MemberStatus, Presence},
+        remote,
+        tabs::{
+            jobs::{BatchMode, ScriptPhase},
+            presence::{MemberStatus, Presence, fixtures::online},
+            registry::TabRegistry,
+        },
     };
 
     const PHONE: [(&str, &str, u64); 1] = [("Phone", "https://phone.test", 0)];
+    const MEMBERS: [&str; 2] = ["main", "alt2"];
     const NEEDS_KILLS: &str = r#"export const inputs = { kills: { type: "number", label: "Kills" } };
 export default function* () {}"#;
 
     fn save_setups(folder: &Path, setups: &[(u128, &str, Vec<PathBuf>)]) {
         std::fs::write(
             folder.join("accounts.json"),
-            json!({ "accounts": [{ "name": "Main", "username": "main", "password": "saved" }] })
-                .to_string(),
+            json!({ "accounts": MEMBERS.map(|name| {
+                json!({ "name": name, "username": name, "password": "saved" })
+            }) })
+            .to_string(),
         )
         .unwrap();
         let setups = setups.iter().map(|(id, name, scripts)| {
             let queue = scripts.iter().map(Step::of).collect();
-            Setup::new((*name).into(), vec![AccountId::of("main")], queue)
+            Setup::new((*name).into(), MEMBERS.map(AccountId::of).to_vec(), queue)
                 .with_id(SetupId::numbered(*id))
         });
         Setups::from_list(setups.collect()).save(&folder.join("setups.json"));
     }
 
-    fn replace(id: u128, name: &str, cx: &mut App) -> oneshot::Receiver<Result<(), Refusal>> {
-        let conflicts = Some(Conflicts::Replace);
-        send(SetupId::numbered(id), name, Order::Start { conflicts }, cx).0
+    #[derive(Default)]
+    struct Dispatched(Vec<(BatchMode, Vec<AccountId>)>);
+
+    impl Global for Dispatched {}
+
+    struct Farm<'a> {
+        folder: PathBuf,
+        working: Rc<RefCell<HashMap<AccountId, Presence>>>,
+        cx: &'a mut TestAppContext,
+    }
+
+    impl<'a> Farm<'a> {
+        fn open(cx: &'a mut TestAppContext) -> Self {
+            let folder = crate::test_support::scratch("remote-setups-confirm");
+            let hunt = folder.join("hunt.ts");
+            std::fs::write(&hunt, "export default function* () {}").unwrap();
+            save_setups(
+                &folder,
+                &[(1, "Farm", vec![hunt.clone()]), (2, "Daily", vec![hunt])],
+            );
+            let working = Rc::<RefCell<HashMap<AccountId, Presence>>>::default();
+            cx.update(|cx| {
+                cx.set_global(Dispatched::default());
+                TabRegistry::bind_commands(
+                    |dispatch, cx| {
+                        let targets = dispatch.targets.iter();
+                        let accounts = targets.map(|target| target.account.id()).collect();
+                        let sent = &mut cx.global_mut::<Dispatched>().0;
+                        sent.push((dispatch.mode, accounts));
+                        Task::ready(DispatchOutcome::Reached)
+                    },
+                    |_, _| None,
+                    |_, _| {},
+                    cx,
+                );
+                let presences = working.clone();
+                TabRegistry::supply_presences(
+                    move |account| {
+                        let working = presences.borrow().get(account).cloned();
+                        working.unwrap_or(Presence::Closed(None))
+                    },
+                    cx,
+                );
+                crate::script_inputs::init(folder.join("script-inputs.json"), cx);
+                let paired = [PHONE[0], ("Tablet", "https://tablet.test", 0)];
+                remote::fake(&folder, &paired, None, None, cx);
+            });
+            Self {
+                folder,
+                working,
+                cx,
+            }
+        }
+
+        fn runs(&self, account: &str, script: &str) {
+            let running = online(script, ScriptPhase::Running);
+            let mut working = self.working.borrow_mut();
+            working.insert(AccountId::of(account), running);
+        }
+
+        fn send(
+            &mut self,
+            paired: usize,
+            (id, name): (u128, &str),
+            conflicts: Option<Conflicts>,
+        ) -> Result<(), Refusal> {
+            let id = SetupId::numbered(id);
+            let order = Order::Start { conflicts };
+            let mut sent = self.cx.update(|cx| send(paired, id, name, order, cx));
+            self.cx.run_until_parked();
+            sent.0.try_recv().unwrap()
+        }
+
+        fn asks(&mut self) -> (Vec<String>, String) {
+            asked(self.send(0, (1, "Farm"), None))
+        }
+
+        fn replaces(&mut self, confirm: &str) -> Result<(), Refusal> {
+            let conflicts = Some(Conflicts::Replace(confirm.into()));
+            self.send(0, (1, "Farm"), conflicts)
+        }
+
+        fn dispatched(&mut self) -> Vec<(BatchMode, Vec<AccountId>)> {
+            self.cx
+                .update(|cx| std::mem::take(&mut cx.global_mut::<Dispatched>().0))
+        }
+    }
+
+    impl Drop for Farm<'_> {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.folder);
+        }
+    }
+
+    fn asked(reply: Result<(), Refusal>) -> (Vec<String>, String) {
+        match reply {
+            Err(Refusal::Conflicts { names, confirm }) => (names, confirm),
+            other => panic!("expected a prompt, got {other:?}"),
+        }
+    }
+
+    fn replaced_everyone() -> Vec<(BatchMode, Vec<AccountId>)> {
+        vec![(BatchMode::Replace, MEMBERS.map(AccountId::of).to_vec())]
+    }
+
+    #[gpui::test]
+    fn a_confirmed_dashboard_start_replaces_the_work_it_asked_about(cx: &mut TestAppContext) {
+        let mut farm = Farm::open(cx);
+        farm.runs("main", "/s/other.ts");
+        let (names, confirm) = farm.asks();
+        assert_eq!(names, ["main"]);
+        assert_eq!(farm.dispatched(), []);
+
+        assert_eq!(farm.replaces(&confirm), Ok(()));
+        assert_eq!(farm.dispatched(), replaced_everyone());
+    }
+
+    #[test]
+    fn a_dashboard_start_asks_again_when_work_changed_since_its_prompt() {
+        for (account, busy) in [("alt2", &["main", "alt2"][..]), ("main", &["main"])] {
+            let mut cx = TestAppContext::single();
+            let mut farm = Farm::open(&mut cx);
+            farm.runs("main", "/s/other.ts");
+            let (_, stale) = farm.asks();
+
+            farm.runs(account, "/s/daily.ts");
+            let (names, confirm) = asked(farm.replaces(&stale));
+            assert_eq!(names, busy);
+            assert_ne!(confirm, stale);
+            assert_eq!(farm.dispatched(), [], "{account}");
+
+            assert_eq!(farm.replaces(&confirm), Ok(()));
+            assert_eq!(farm.dispatched(), replaced_everyone());
+            drop(farm);
+            cx.quit();
+        }
+    }
+
+    #[gpui::test]
+    fn a_confirmation_works_once_for_the_device_and_setup_it_was_given_to(cx: &mut TestAppContext) {
+        let mut farm = Farm::open(cx);
+        farm.runs("main", "/s/other.ts");
+        let (_, confirm) = farm.asks();
+        let replace = |confirm: &str| Some(Conflicts::Replace(confirm.into()));
+
+        for refused in [
+            farm.send(0, (1, "Farm"), replace("unknown")),
+            farm.send(1, (1, "Farm"), replace(&confirm)),
+            farm.send(0, (2, "Daily"), replace(&confirm)),
+        ] {
+            let (names, fresh) = asked(refused);
+            assert_eq!(names, ["main"]);
+            assert_ne!(fresh, confirm);
+        }
+        assert_eq!(farm.dispatched(), []);
+
+        assert_eq!(farm.replaces(&confirm), Ok(()));
+        assert_eq!(farm.dispatched(), replaced_everyone());
+        asked(farm.replaces(&confirm));
+        assert_eq!(farm.dispatched(), []);
+    }
+
+    #[gpui::test]
+    fn a_confirmation_expires_after_ten_minutes(cx: &mut TestAppContext) {
+        let mut farm = Farm::open(cx);
+        farm.runs("main", "/s/other.ts");
+        for (seconds, accepted) in [(599, true), (600, false)] {
+            let (_, confirm) = farm.asks();
+            farm.cx
+                .executor()
+                .advance_clock(Duration::from_secs(seconds));
+            let reply = farm.replaces(&confirm);
+            assert_eq!(reply.is_ok(), accepted, "{seconds}: {reply:?}");
+            assert_eq!(!farm.dispatched().is_empty(), accepted);
+        }
+    }
+
+    #[gpui::test]
+    fn only_the_latest_64_prompts_can_be_confirmed(cx: &mut TestAppContext) {
+        let mut farm = Farm::open(cx);
+        farm.runs("main", "/s/other.ts");
+        let prompts: Vec<_> = (0..65).map(|_| farm.asks().1).collect();
+        assert_eq!(farm.replaces(&prompts[1]), Ok(()));
+        assert_eq!(farm.dispatched(), replaced_everyone());
+        asked(farm.replaces(&prompts[0]));
+        assert_eq!(farm.dispatched(), []);
+    }
+
+    #[gpui::test]
+    fn turning_remote_access_off_forgets_its_prompts(cx: &mut TestAppContext) {
+        let mut farm = Farm::open(cx);
+        farm.runs("main", "/s/other.ts");
+        let (_, confirm) = farm.asks();
+        let settings = farm.folder.join("settings.json");
+        let devices = farm.cx.update(|cx| {
+            crate::settings::init(settings, cx);
+            let devices = remote::devices(cx).unwrap();
+            remote::sync(cx);
+            devices
+        });
+        farm.cx.run_until_parked();
+        farm.cx.update(|cx| {
+            cx.global_mut::<RemoteService>().owner = remote::Owner::Ready(devices);
+        });
+        asked(farm.replaces(&confirm));
+        assert_eq!(farm.dispatched(), []);
+    }
+
+    #[gpui::test]
+    fn an_unknown_confirmation_starts_idle_members_without_replacing(cx: &mut TestAppContext) {
+        let mut farm = Farm::open(cx);
+        assert_eq!(farm.replaces("unknown"), Ok(()));
+        assert_eq!(
+            farm.dispatched(),
+            [(BatchMode::Enqueue, MEMBERS.map(AccountId::of).to_vec())]
+        );
     }
 
     #[gpui::test]
@@ -261,29 +563,29 @@ export default function* () {}"#;
             crate::script_inputs::init(folder.join("script-inputs.json"), cx);
             crate::remote::fake(&folder, &PHONE, None, None, cx);
         });
-        let replace = |id, name: &str, cx: &mut gpui::TestAppContext| {
-            let mut replied = cx.update(|cx| replace(id, name, cx));
+        let start = |id, name: &str, cx: &mut gpui::TestAppContext| {
+            let mut sent = cx.update(|cx| start_setup(SetupId::numbered(id), name, cx));
             cx.run_until_parked();
-            replied.try_recv().unwrap()
+            sent.0.try_recv().unwrap()
         };
 
-        assert_eq!(replace(1, "Broken", cx), Err(Refusal::Broken));
-        assert_eq!(replace(2, "Hunt", cx), Err(Refusal::Inputs));
-        assert_eq!(replace(3, "Later", cx), Err(Refusal::Broken));
-        assert_eq!(replace(4, "Empty", cx), Err(Refusal::NoScript));
+        assert_eq!(start(1, "Broken", cx), Err(Refusal::Broken));
+        assert_eq!(start(2, "Hunt", cx), Err(Refusal::Inputs));
+        assert_eq!(start(3, "Later", cx), Err(Refusal::Broken));
+        assert_eq!(start(4, "Empty", cx), Err(Refusal::NoScript));
         cx.update(|cx| {
             let kills = json!({ "kills": 5 }).as_object().unwrap().clone();
             crate::script_inputs::save(&hunt, kills, cx);
         });
         assert_eq!(
-            replace(2, "Hunt", cx),
+            start(2, "Hunt", cx),
             Err(Refusal::Window),
             "a ready script reaches the start, which has no game client to open"
         );
         let damaged = folder.join("damaged.json");
         std::fs::write(&damaged, "{").unwrap();
         cx.update(|cx| crate::script_inputs::init(damaged, cx));
-        assert_eq!(replace(2, "Hunt", cx), Err(Refusal::InputsUnreadable));
+        assert_eq!(start(2, "Hunt", cx), Err(Refusal::InputsUnreadable));
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -301,7 +603,7 @@ export default function* () {}"#;
             let mut replied = cx.update(|cx| {
                 crate::script_inputs::init(folder.join("script-inputs.json"), cx);
                 crate::remote::fake(&folder, &PHONE, None, None, cx);
-                replace(1, "Hunt", cx)
+                start_setup(SetupId::numbered(1), "Hunt", cx).0
             });
             for _ in 0..moment {
                 assert!(cx.executor().tick());

@@ -117,6 +117,7 @@ pub(crate) struct RemoteService {
     data: PathBuf,
     instance: Arc<str>,
     running: Option<Running>,
+    confirmations: setups::Confirmations,
     failure: Option<SharedString>,
     saves: u64,
     unsaved: Option<SharedString>,
@@ -135,6 +136,7 @@ impl RemoteService {
             data,
             instance: hex::encode(random).into(),
             running: None,
+            confirmations: Default::default(),
             failure: None,
             saves: 0,
             unsaved: None,
@@ -226,6 +228,7 @@ pub(crate) fn sync(cx: &mut App) {
     } else {
         remote.failure = None;
         remote.running = None;
+        remote.confirmations = Default::default();
         match &remote.owner {
             Owner::Ready(devices) => {
                 devices.cancel_grant();
@@ -644,6 +647,7 @@ pub(crate) fn fake(
         data: folder.to_owned(),
         instance: "test".into(),
         running,
+        confirmations: Default::default(),
         failure: None,
         saves: 0,
         unsaved: unsaved.map(|problem| problem.to_owned().into()),

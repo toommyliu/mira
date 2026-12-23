@@ -326,6 +326,7 @@ fn snapshot_every_confirmation() {
                 script("hunt.ts"),
                 Some(Default::default()),
                 &[],
+                Default::default(),
                 cx,
             )
         },
@@ -448,7 +449,7 @@ fn snapshot_every_card_state() {
         ),
         (
             "queued-to-log-in",
-            Presence::Waiting(Waits::ToOpen(Some(waiting("daily.ts")))),
+            Presence::Waiting(Waits::to_open(waiting("daily.ts"))),
         ),
         ("loading", signing_in(Login::Loading(Some(46)))),
         (
@@ -657,7 +658,7 @@ fn snapshot_stress() {
         (
             "Wwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
             "wide",
-            Presence::Waiting(Waits::ToOpen(Some(waiting(long_script)))),
+            Presence::Waiting(Waits::to_open(waiting(long_script))),
         ),
         (
             "needs a server",

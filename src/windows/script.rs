@@ -1734,7 +1734,11 @@ export default function* () {
         held_tab(game, "main", online_as("main"), cx);
         let ids = ["main", "alt", "other"].map(AccountId::of);
         let [main, alt, other] = cx.update(|cx| {
-            let runs = ids.each_ref().map(|id| PendingRuns::edit(cx).start(id));
+            let runs = ids.each_ref().map(|id| {
+                let pending = PendingRuns::edit(cx);
+                let accepted = pending.accept();
+                pending.start_accepted(id, accepted)
+            });
             commands::stop_accounts(&ids[1..], cx);
             runs
         });

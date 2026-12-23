@@ -376,7 +376,7 @@ mod tests {
             ("running", online("other.ts", ScriptPhase::Running)),
             (
                 "opening",
-                Presence::Waiting(Waits::ToOpen(Some(queued("daily.ts")))),
+                Presence::Waiting(Waits::to_open(queued("daily.ts"))),
             ),
             ("queued", online("daily.ts", ScriptPhase::Queued)),
             ("finished", online("daily.ts", ScriptPhase::Finished)),

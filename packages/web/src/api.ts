@@ -118,7 +118,11 @@ const decodePaired = Schema.decodeUnknownExit(Paired);
 const decodeCatalog = Schema.decodeUnknownExit(Catalog);
 const decodeProblem = Schema.decodeUnknownExit(Problem);
 const SetupProblem = Schema.Union([
-  Schema.Struct({ error: Schema.Literal("conflicts"), names: Schema.Array(Schema.String) }),
+  Schema.Struct({
+    error: Schema.Literal("conflicts"),
+    names: Schema.Array(Schema.String),
+    confirm: Schema.NonEmptyString,
+  }),
   Schema.Struct({
     error: Schema.Union([
       ScriptProblem,
@@ -231,14 +235,15 @@ export async function scripts(token: string): Promise<Listed> {
     : { kind: "failed" };
 }
 
-export type SetupConflicts = "replace" | "enqueue" | "skip";
-
-export type SetupOrder = { action: "start"; conflicts?: SetupConflicts } | { action: "stop" };
+export type SetupOrder =
+  | { action: "start"; conflicts?: "enqueue" | "skip" }
+  | { action: "start"; conflicts: "replace"; confirm: string }
+  | { action: "stop" };
 
 export type SetupSent =
   | { kind: "sent" | "signedOut" | "gone" | "failed" }
   | { kind: Exclude<(typeof SetupProblem.Type)["error"], "conflicts"> }
-  | { kind: "conflicts"; names: readonly string[] };
+  | { kind: "conflicts"; names: readonly string[]; confirm: string };
 
 export async function setupCommand(
   token: string,
@@ -265,7 +270,7 @@ export async function setupCommand(
       if (problem._tag === "Failure") return { kind: "failed" };
       const value = problem.value;
       return value.error === "conflicts"
-        ? { kind: "conflicts", names: value.names }
+        ? { kind: "conflicts", names: value.names, confirm: value.confirm }
         : { kind: value.error };
     }
     default:

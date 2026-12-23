@@ -2042,9 +2042,9 @@ impl Manager {
                 (
                     format!("Run {}?", script_catalog::name(script, cx)),
                     match conflicts.as_slice() {
-                        [one] => format!("{} is already running {}.", one.name, one.running),
+                        [one] => format!("{} {}.", one.name, one.running),
                         many => format!(
-                            "{} are running different scripts or using different inputs.",
+                            "{} already have scripts running or waiting.",
                             join_names(
                                 &many
                                     .iter()

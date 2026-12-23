@@ -234,7 +234,7 @@ fn waiting_behind_a_finished_script() -> Presence {
 fn a_member_with_any_script_running_or_waiting_is_busy(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let _dir = install(cx);
-        let waiting = Presence::Waiting(Waits::ToOpen(Some(queued("/s/daily.ts"))));
+        let waiting = Presence::Waiting(Waits::to_open(queued("/s/daily.ts")));
         for busy in [
             online("/s/daily.ts", ScriptPhase::Running),
             online("/s/other.ts", ScriptPhase::NeedsInput),
@@ -382,7 +382,7 @@ fn account_stop_includes_any_running_or_waiting_script(cx: &mut TestAppContext) 
         ("main", online("/s/daily.ts", ScriptPhase::Running)),
         (
             "alt1",
-            Presence::Waiting(Waits::ToOpen(Some(queued("/s/daily.ts")))),
+            Presence::Waiting(Waits::to_open(queued("/s/daily.ts"))),
         ),
         ("alt2", online("/s/daily.ts", ScriptPhase::Queued)),
         ("alt3", online("/s/hunt.ts", ScriptPhase::Running)),

@@ -24,7 +24,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@ui-sdk/solid/dialog";
-import { For, Show, createSignal, onCleanup } from "solid-js";
+import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 
 import {
   type Action,
@@ -315,20 +315,34 @@ export function SetupControls(props: {
   token: string;
   onSignedOut: (token: string) => void;
 }) {
+  const id = createMemo(() => props.setup.id);
   const [note, setNote] = createSignal("");
-  const [conflicts, setConflicts] = createSignal<readonly string[] | null>(null);
+  const [conflicts, setConflicts] = createSignal<{
+    names: readonly string[];
+    confirm: string;
+  } | null>(() => {
+    id();
+    return null;
+  });
   let fade: ReturnType<typeof setTimeout> | undefined;
   onCleanup(() => clearTimeout(fade));
   const send = async (order: SetupOrder) => {
     const token = props.token;
-    const sent = await setupCommand(token, props.setup, order);
+    const setup = props.setup;
+    const sent = await setupCommand(token, setup, order);
     if (sent.kind === "signedOut") props.onSignedOut(token);
-    if (sent.kind === "conflicts") setConflicts(sent.names);
+    if (id() !== setup.id) return;
+    setConflicts(sent.kind === "conflicts" ? { names: sent.names, confirm: sent.confirm } : null);
     clearTimeout(fade);
     setNote(setupReport(sent));
     fade = setTimeout(() => setNote(""), NOTE_MS);
   };
-  const busy = () => conflicts() ?? [];
+  const busy = () => conflicts()?.names ?? [];
+  const replace = async () => {
+    const current = conflicts();
+    if (current === null) return;
+    await send({ action: "start", conflicts: "replace", confirm: current.confirm });
+  };
   return (
     <div class="setup-controls">
       <div class="actions">
@@ -364,8 +378,9 @@ export function SetupControls(props: {
       </div>
       <AlertDialog
         open={conflicts() !== null}
-        onOpenChange={(open) => {
-          if (!open) setConflicts(null);
+        onOpenChange={(open, details) => {
+          if (details.reason === "action") details.cancel();
+          else if (!open) setConflicts(null);
         }}
       >
         <AlertDialogBackdrop />
@@ -384,11 +399,7 @@ export function SetupControls(props: {
             <AlertDialogClose action={() => send({ action: "start", conflicts: "enqueue" })}>
               Add to queue
             </AlertDialogClose>
-            <AlertDialogClose
-              value="confirm"
-              class="primary"
-              action={() => send({ action: "start", conflicts: "replace" })}
-            >
+            <AlertDialogClose value="confirm" class="primary" action={replace}>
               Replace
             </AlertDialogClose>
           </div>

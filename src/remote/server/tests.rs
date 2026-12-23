@@ -462,7 +462,10 @@ fn dashboard_commands_and_refusals_match_the_web_contract() {
             let (id, name, action) = match command.order {
                 SetupOrder::Start { conflicts } => match conflicts {
                     None => (1, "Farm", "start"),
-                    Some(Conflicts::Replace) => (1, "Farm", "replace"),
+                    Some(Conflicts::Replace(confirm)) => {
+                        assert_eq!(confirm, "example-confirm");
+                        (1, "Farm", "replace")
+                    }
                     Some(Conflicts::Enqueue) => (1, "Farm", "enqueue"),
                     Some(Conflicts::Skip) => (2, "Daily", "skip"),
                 },
@@ -530,7 +533,10 @@ fn dashboard_commands_and_refusals_match_the_web_contract() {
         "script" => NoScript,
         "members" => NoMembers,
         "players" => PlayersFailed,
-        "conflicts" => Conflicts(vec!["Main".into(), "Alt".into()]),
+        "conflicts" => Conflicts {
+            names: vec!["Main".into(), "Alt".into()],
+            confirm: "example-confirm".into(),
+        },
         "broken" => Broken,
         "inputs" => Inputs,
         "inputs" => InputsUnreadable,
@@ -729,7 +735,10 @@ fn a_device_on_its_own_origin_starts_or_stops_a_setup_and_hears_why_one_did_not_
             let _ = reply.send(match (command.name.as_str(), command.order) {
                 ("Daily", _) if command.id == SetupId::numbered(7) => Ok(()),
                 ("Farm", setups::Order::Start { conflicts: None }) => {
-                    Err(setups::Refusal::Conflicts(vec!["Main".into()]))
+                    Err(setups::Refusal::Conflicts {
+                        names: vec!["Main".into()],
+                        confirm: "seen".into(),
+                    })
                 }
                 ("Farm", _) => Ok(()),
                 ("Empty", _) => Err(setups::Refusal::NoScript),
@@ -780,6 +789,12 @@ fn a_device_on_its_own_origin_starts_or_stops_a_setup_and_hears_why_one_did_not_
         body[field] = value.into();
         body.to_string()
     };
+    let confirmed = |conflicts: &str, confirm: &str| {
+        let mut body = named(7, "Daily");
+        body["conflicts"] = conflicts.into();
+        body["confirm"] = confirm.into();
+        body.to_string()
+    };
     for malformed in [
         r#"{"name":"Daily"}"#.to_owned(),
         json!({ "id": SetupId::numbered(7) }).to_string(),
@@ -787,18 +802,28 @@ fn a_device_on_its_own_origin_starts_or_stops_a_setup_and_hears_why_one_did_not_
         with("mode", "continue"),
         with("revision", "current"),
         with("conflicts", "ask"),
+        with("conflicts", "replace"),
+        with("confirm", "seen"),
+        confirmed("replace", ""),
+        confirmed("enqueue", "seen"),
+        confirmed("skip", "seen"),
     ] {
         assert_eq!(start(&malformed).status, 400, "{malformed}");
         assert_eq!(stop(&malformed).status, 400, "{malformed}");
     }
     assert_eq!(stop(&with("conflicts", "skip")).status, 400);
+    assert_eq!(stop(&confirmed("replace", "seen")).status, 400);
+    assert_eq!(start(&confirmed("replace", "seen")).status, 202);
     assert_eq!(stop(&named(8, "Daily").to_string()).status, 404);
 
     assert_eq!(start(daily).status, 202);
     let farm = start(&named(8, "Farm").to_string());
     assert_eq!(farm.status, 409);
-    assert_eq!(farm.body, br#"{"error":"conflicts","names":["Main"]}"#);
-    for conflicts in ["replace", "enqueue", "skip"] {
+    assert_eq!(
+        farm.body,
+        br#"{"error":"conflicts","names":["Main"],"confirm":"seen"}"#
+    );
+    for conflicts in ["enqueue", "skip"] {
         let mut farm = named(8, "Farm");
         farm["conflicts"] = conflicts.into();
         assert_eq!(start(&farm.to_string()).status, 202);

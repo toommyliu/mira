@@ -216,6 +216,182 @@ fn a_confirmed_replacement_asks_again_once_another_account_gets_busy() {
     }
 }
 
+fn waiting_to_open(username: &str, cx: &gpui::App) -> Option<(PathBuf, usize)> {
+    let account = id(username);
+    let states = Client::presences_across(&games(cx), [account.clone()], cx);
+    let presence = &states[&account];
+    match presence {
+        Presence::Waiting(Waits::ToOpen(Some(launch))) => {
+            Some((presence.queued()?.to_path_buf(), launch.waiting))
+        }
+        _ => None,
+    }
+}
+
+#[test]
+fn a_confirmed_replacement_asks_again_once_more_scripts_queue_behind_a_closed_account() {
+    for appended in [false, true] {
+        let mut app = gpui::TestAppContext::single();
+        let name = format!("queued-behind-{appended}");
+        let (manager, cx, dir) = open_manager(&name, None, &mut app);
+        init_client(&dir, cx);
+        let (daily, more) = cx.update(|_, cx| {
+            cx.default_global::<TabRegistry>().detached = true;
+            account_settings::init(dir.join("characters"), cx);
+            start_one(&setup_named("Warlord farm", cx), cx);
+            let daily = id_of("Daily", cx);
+            let members = vec![id("alt2")];
+            SetupsStore::edit_setup(daily, |setup| setup.members = members.clone(), cx).unwrap();
+            let hunt = vec![Step::of(dir.join("hunt.ts"))];
+            (daily, Setup::new("More".into(), members, hunt))
+        });
+        cx.run_until_parked();
+        let warlord = dir.join("warlord.ts");
+        assert_eq!(
+            cx.read(|cx| waiting_to_open("alt2", cx)),
+            Some((warlord.clone(), 1))
+        );
+        manager.update(cx, |manager, cx| {
+            manager.start_setup(daily, Conflicts::Ask, cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(busy_in_prompt(&manager, cx).unwrap(), ["alt2"]);
+
+        if appended {
+            cx.update(|_, cx| {
+                start_now(&more, Conflicts::Enqueue, Attention::Background, cx).detach();
+            });
+            cx.run_until_parked();
+            cx.update(|window, cx| manager.update(cx, |m, cx| m.confirm(window, cx)));
+            cx.run_until_parked();
+            assert_eq!(busy_in_prompt(&manager, cx).unwrap(), ["alt2"]);
+            assert_eq!(
+                cx.read(|cx| waiting_to_open("alt2", cx)),
+                Some((warlord, 2))
+            );
+        }
+        cx.update(|window, cx| manager.update(cx, |m, cx| m.confirm(window, cx)));
+        cx.run_until_parked();
+        assert_eq!(busy_in_prompt(&manager, cx), None);
+        assert_eq!(
+            cx.read(|cx| waiting_to_open("alt2", cx)),
+            Some((dir.join("daily.ts"), 1))
+        );
+        app.quit();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[gpui::test]
+fn a_manual_run_asks_before_replacing_scripts_a_closed_account_waits_to_open_with(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("run-over-waiting", None, cx);
+    init_client(&dir, cx);
+    cx.update(|_, cx| {
+        cx.default_global::<TabRegistry>().detached = true;
+        account_settings::init(dir.join("characters"), cx);
+        start_one(&setup_named("Warlord farm", cx), cx);
+    });
+    cx.run_until_parked();
+    let [warlord, hunt] = ["warlord.ts", "hunt.ts"].map(|name| dir.join(name));
+    manager.update(cx, |manager, cx| {
+        manager.run(accounts(cx, &["alt2"]), hunt.clone(), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(busy_in_prompt(&manager, cx).unwrap(), ["alt2"]);
+    let waiting = |cx: &gpui::App| waiting_to_open("alt2", cx).unwrap().0;
+    assert_eq!(cx.read(waiting), warlord);
+    cx.update(|window, cx| manager.update(cx, |manager, cx| manager.confirm(window, cx)));
+    cx.run_until_parked();
+    assert_eq!(cx.read(waiting), hunt);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn confirming_a_manual_run_asks_about_a_setup_started_since(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("run-then-setup", None, cx);
+    init_client(&dir, cx);
+    manager.update(cx, |manager, cx| {
+        cx.default_global::<TabRegistry>().detached = true;
+        account_settings::init(dir.join("characters"), cx);
+        let hunting = ended("hunt.ts", ScriptPhase::Running, Instant::now());
+        supply(
+            HashMap::from([(id("main"), online("main", "yulgar", "Enter", Some(hunting)))]),
+            cx,
+        );
+        let targets = accounts(cx, &["main", "alt2"]);
+        manager.run(targets, dir.join("daily.ts"), cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(busy_in_prompt(&manager, cx).unwrap(), ["main"]);
+
+    let started = cx.update(|window, cx| {
+        let mut farm = setup_named("Warlord farm", cx);
+        farm.members = vec![id("alt2")];
+        let started = start_now(&farm, Conflicts::Ask, Attention::Background, cx);
+        manager.update(cx, |manager, cx| manager.confirm(window, cx));
+        started
+    });
+    assert_eq!(busy_in_prompt(&manager, cx).unwrap(), ["main", "alt2"]);
+    assert_eq!(
+        cx.foreground_executor().block_test(started),
+        DispatchOutcome::Reached
+    );
+    cx.run_until_parked();
+    let [client] = cx.update(|_, cx| Client::clients(cx)).try_into().unwrap();
+    assert_eq!(
+        listed_in(&client, cx),
+        [(dir.join("warlord.ts"), Some(Default::default()))]
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_manual_run_that_never_starts_leaves_a_setup_on_its_way_alone() {
+    for ending in ["unreadable inputs", "dismissed", "manager closed"] {
+        let mut app = gpui::TestAppContext::single();
+        let name = format!("run-abandoned-{}", ending.replace(' ', "-"));
+        let (manager, cx, dir) = open_manager(&name, None, &mut app);
+        init_client(&dir, cx);
+        cx.update(|_, cx| {
+            cx.default_global::<TabRegistry>().detached = true;
+            account_settings::init(dir.join("characters"), cx);
+            if ending == "unreadable inputs" {
+                let unreadable = dir.join("unreadable.json");
+                std::fs::write(&unreadable, "{").unwrap();
+                crate::script_inputs::init(unreadable, cx);
+            }
+            start_one(&setup_named("Warlord farm", cx), cx);
+            manager.update(cx, |manager, cx| {
+                manager.run(accounts(cx, &["alt2"]), dir.join("hunt.ts"), cx);
+            });
+            assert!(Client::clients(cx).is_empty());
+        });
+        match ending {
+            "unreadable inputs" => {
+                assert_eq!(notice(&manager, cx).as_deref(), Some(INPUTS_UNREADABLE));
+            }
+            "dismissed" => {
+                while busy_in_prompt(&manager, cx).is_none() {
+                    assert!(cx.executor().tick());
+                }
+                manager.update(cx, |manager, cx| manager.dismiss(cx));
+            }
+            _ => cx.update(|window, _| window.remove_window()),
+        }
+        drop(manager);
+        cx.run_until_parked();
+        assert_eq!(
+            queued("alt2", &mut cx.cx).unwrap().1,
+            dir.join("warlord.ts"),
+            "{ending}"
+        );
+        app.quit();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
 #[gpui::test]
 fn a_start_that_finds_busy_accounts_can_be_cancelled(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("start-cancelled", Some("Warlord farm"), cx);

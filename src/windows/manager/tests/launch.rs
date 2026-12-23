@@ -178,9 +178,7 @@ fn a_later_manual_run_supersedes_an_unfinished_check_for_the_same_account(
 }
 
 #[gpui::test]
-fn a_manual_run_on_an_idle_tab_goes_before_a_paused_job_missing_inputs(
-    cx: &mut gpui::TestAppContext,
-) {
+fn a_manual_run_asks_before_replacing_a_paused_job_missing_inputs(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("manual-paused", None, cx);
     init_client(&dir, cx);
     manager.update(cx, |manager, cx| {
@@ -203,6 +201,13 @@ fn a_manual_run_on_an_idle_tab_goes_before_a_paused_job_missing_inputs(
         });
     });
     manager.update(cx, |m, cx| m.run(accounts(cx, &["main"]), hunt.clone(), cx));
+    cx.run_until_parked();
+    assert_eq!(listed_in(&client, cx), [(daily.clone(), None)]);
+    assert!(manager.read_with(cx, |manager, _| {
+        let prompt = manager.confirm.as_ref().filter(|confirm| confirm.open);
+        prompt.is_some_and(|confirm| matches!(confirm.ask, Ask::Run { .. }))
+    }));
+    cx.update(|window, cx| manager.update(cx, |m, cx| m.confirm(window, cx)));
     cx.run_until_parked();
     assert_eq!(
         listed_in(&client, cx),
@@ -1034,6 +1039,257 @@ fn asked_to_stop(
     })
 }
 
+fn farm_waiting(manager: &gpui::Entity<Manager>, cx: &mut gpui::VisualTestContext) -> usize {
+    let farm = cx.read(|cx| id_of("Warlord farm", cx));
+    manager.read_with(cx, |manager, cx| {
+        let fleet = manager.fleet.read(cx).snapshot();
+        fleet.setup(farm).unwrap().waiting
+    })
+}
+
+fn start_until_checking(
+    manager: &gpui::Entity<Manager>,
+    conflicts: Conflicts,
+    cx: &mut gpui::VisualTestContext,
+) {
+    manager.update(cx, |manager, cx| {
+        manager.start_setup(id_of("Warlord farm", cx), conflicts, cx);
+    });
+    let pending = |cx: &gpui::App| PendingRuns::pending_script(&id("alt2"), cx).is_some();
+    while !cx.read(pending) {
+        assert!(cx.executor().tick());
+    }
+    assert!(!cx.read(|cx| dispatched("alt2", cx)));
+}
+
+#[gpui::test]
+fn members_count_as_waiting_while_their_setup_is_checked(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("stop-checking", Some("Warlord farm"), cx);
+    init_client(&dir, cx);
+    start_until_checking(&manager, Conflicts::Replace, cx);
+    assert_eq!(farm_waiting(&manager, cx), 2);
+    let (targets, _) = asked_to_stop(&manager, cx).unwrap();
+    assert_eq!(targets, [id("main"), id("alt2")]);
+    cx.update(|window, cx| manager.update(cx, |manager, cx| manager.confirm(window, cx)));
+    cx.run_until_parked();
+    assert_eq!(farm_waiting(&manager, cx), 0);
+    assert!(!cx.read(|cx| dispatched("main", cx) || dispatched("alt2", cx)));
+
+    std::fs::write(dir.join("warlord.ts"), BROKEN).unwrap();
+    start_until_checking(&manager, Conflicts::Replace, cx);
+    assert_eq!(farm_waiting(&manager, cx), 2);
+    cx.run_until_parked();
+    assert!(notice(&manager, cx).is_some());
+    assert_eq!(farm_waiting(&manager, cx), 0);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn stopping_an_account_in_a_client_withdraws_a_start_on_its_way_there() {
+    #[derive(Debug)]
+    enum Stop {
+        TabWhileChecking,
+        ClientWhileChecking,
+        ClientWhileOpening,
+    }
+    for stop in [
+        Stop::TabWhileChecking,
+        Stop::ClientWhileChecking,
+        Stop::ClientWhileOpening,
+    ] {
+        let mut app = gpui::TestAppContext::single();
+        let name = format!("client-stop-{stop:?}");
+        let (manager, cx, dir) = open_manager(&name, None, &mut app);
+        init_client(&dir, cx);
+        manager.update(cx, |manager, cx| {
+            cx.default_global::<TabRegistry>().detached = true;
+            account_settings::init(dir.join("characters"), cx);
+            manager.launch(accounts(cx, &["main"]), cx);
+        });
+        cx.run_until_parked();
+        let [client] = cx.update(|_, cx| Client::clients(cx)).try_into().unwrap();
+        let [tab] = client
+            .read_with(cx, |client, _| client.views())
+            .try_into()
+            .unwrap();
+
+        start_until_checking(&manager, Conflicts::Enqueue, cx);
+        match stop {
+            Stop::TabWhileChecking => tab.update(cx, |tab, cx| tab.stop_script(cx)),
+            Stop::ClientWhileChecking => {
+                client.update(cx, |client, cx| client.stop_script(&id("main"), cx));
+            }
+            Stop::ClientWhileOpening => {
+                while !cx.read(|cx| dispatched("alt2", cx)) {
+                    assert!(cx.executor().tick());
+                }
+                assert!(cx.read(|cx| Client::holding(&id("alt2"), cx).is_none()));
+                client.update(cx, |client, cx| client.stop_script(&id("alt2"), cx));
+            }
+        }
+        cx.run_until_parked();
+        let given = listed_in(&client, cx).len();
+        let holds_alt = cx.read(|cx| Client::holding(&id("alt2"), cx).is_some());
+        let expected = match stop {
+            Stop::ClientWhileOpening => (1, false),
+            _ => (0, true),
+        };
+        assert_eq!((given, holds_alt), expected, "{stop:?}");
+        app.quit();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[gpui::test]
+fn a_setup_still_being_checked_starts_after_the_manager_closes(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("close-while-checking", None, cx);
+    init_client(&dir, cx);
+    start_until_checking(&manager, Conflicts::Ask, cx);
+    cx.update(|window, _| window.remove_window());
+    drop(manager);
+    cx.run_until_parked();
+    assert_eq!(
+        queued("alt2", &mut cx.cx).unwrap().1,
+        dir.join("warlord.ts")
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn stopping_every_start_a_window_opens_for_closes_it(cx: &mut gpui::TestAppContext) {
+    let (own, _, cx, dir) = open_two_windows("stopped-queued-starts", cx);
+    let started = cx.update(|_, cx| {
+        let started = [Conflicts::Ask, Conflicts::Enqueue]
+            .map(|conflicts| start_now(&own, conflicts, Attention::Background, cx));
+        assert!(Client::clients(cx).is_empty());
+        crate::tabs::access::stop_accounts(&own.members, cx);
+        started
+    });
+    for start in started {
+        assert_eq!(
+            cx.foreground_executor().block_test(start),
+            DispatchOutcome::Withdrawn
+        );
+    }
+    cx.run_until_parked();
+    assert!(cx.read(|cx| Client::clients(cx).is_empty()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn an_account_opened_just_before_its_setup_starts_gets_its_script_where_it_opened(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("open-then-start", None, cx);
+    init_client(&dir, cx);
+    cx.update(|_, cx| {
+        cx.default_global::<TabRegistry>().detached = true;
+        account_settings::init(dir.join("characters"), cx);
+        Client::open(farm_home(&dir), false, Attention::Front, cx).detach();
+    });
+    cx.run_until_parked();
+    manager.update(cx, |manager, cx| {
+        manager.launch(accounts(cx, &["alt2"]), cx);
+        start_one(&setup_named("Warlord farm", cx), cx);
+    });
+    cx.run_until_parked();
+    let holding: Vec<_> = cx.read(|cx| {
+        let clients = Client::clients(cx).into_iter();
+        clients
+            .filter(|client| client.read(cx).holds(&id("alt2"), cx))
+            .collect()
+    });
+    assert_eq!(holding.len(), 1);
+    let shared = cx.read(|cx| Client::home_window(&Home::Shared, cx));
+    let (window, script) = queued("alt2", &mut cx.cx).unwrap();
+    assert_eq!((Some(window), script), (shared, dir.join("warlord.ts")));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn closing_an_account_withdraws_a_launch_still_opening_its_window(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("launch-then-close", None, cx);
+    init_client(&dir, cx);
+    manager.update(cx, |manager, cx| {
+        cx.default_global::<TabRegistry>().detached = true;
+        account_settings::init(dir.join("characters"), cx);
+        manager.launch(accounts(cx, &["main", "alt2"]), cx);
+        manager.close_now(accounts(cx, &["alt2"]), cx);
+    });
+    cx.run_until_parked();
+    let held = ["main", "alt2"].map(id);
+    let held = cx.read(|cx| held.map(|account| Client::holding(&account, cx).is_some()));
+    assert_eq!(held, [true, false]);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_dotnet_failure_of_a_later_step_is_named_beside_the_dotnet_notice() {
+    use std::{env, fs, process::Command, thread};
+
+    // Skua's runtime and home are process-wide.
+    const CHILD: &str = "MIRA_TEST_STEP_DOTNET";
+    if env::var_os(CHILD).is_none() {
+        let status = Command::new(env::current_exe().unwrap())
+            .args(["--exact", thread::current().name().unwrap()])
+            .env(CHILD, "1")
+            .status()
+            .unwrap();
+        assert!(status.success());
+        return;
+    }
+
+    let mut cx = gpui::TestAppContext::single();
+    let (manager, cx, dir) = open_manager("step-dotnet", None, &mut cx);
+    init_client(&dir, cx);
+    let resources = dir.join("Resources");
+    crate::scripting::fake_skua_runner(&resources, "#!/bin/sh\nexit 150\n");
+    let runtime = dir.join("private");
+    crate::scripting::init_skua_runner(
+        crate::packages::dotnet::init(
+            &resources,
+            runtime.clone(),
+            Default::default(),
+            Default::default(),
+        ),
+        dir.clone(),
+        dir.join("packages"),
+        dir.join("cache"),
+    );
+    fs::rename(&runtime, dir.join("saved-runtime")).unwrap();
+    fs::write(&runtime, "blocked").unwrap();
+    let script = dir.join("Farm.cs");
+    fs::write(&script, "public class Farm {}").unwrap();
+    let farm = cx.update(|window, cx| {
+        crate::windows::dotnet::init(cx);
+        cx.set_reduce_motion(true);
+        manager.update(cx, |manager, cx| {
+            manager.dotnet =
+                crate::windows::dotnet::Notice::watch(window, cx, |manager| &mut manager.dotnet);
+            assert!(manager.dotnet.is_some());
+        });
+        id_of("Warlord farm", cx)
+    });
+    let mut failure = |queue: Vec<Step>| {
+        manager.update(cx, |manager, cx| {
+            manager.change_setup(farm, cx, |setup| setup.queue = queue);
+            manager.start_setup(farm, Conflicts::Ask, cx);
+        });
+        cx.run_until_parked();
+        let progress = crate::packages::dotnet::progress().unwrap();
+        assert!(matches!(
+            *progress.borrow(),
+            crate::packages::dotnet::RuntimeState::Failed(_)
+        ));
+        assert!(cx.read(|cx| Client::clients(cx).is_empty()));
+        notice(&manager, cx)
+    };
+    assert_eq!(failure(vec![Step::of(&script)]), None);
+    let later = failure(vec![Step::of(dir.join("hunt.ts")), Step::of(&script)]).unwrap();
+    assert!(later.starts_with("Step 2 · Farm.cs"), "{later}");
+    fs::remove_dir_all(dir).unwrap();
+}
+
 #[gpui::test]
 fn stopping_a_setup_reaches_every_member_whose_window_is_still_opening(
     cx: &mut gpui::TestAppContext,
@@ -1054,21 +1310,14 @@ fn stopping_a_setup_reaches_every_member_whose_window_is_still_opening(
         start_now(&farm, Conflicts::Replace, Attention::Background, cx).detach();
         assert!(Client::clients(cx).is_empty());
     });
-    let waiting = |cx: &mut gpui::VisualTestContext| {
-        let farm = cx.read(|cx| id_of("Warlord farm", cx));
-        manager.read_with(cx, |manager, cx| {
-            let fleet = manager.fleet.read(cx).snapshot();
-            fleet.setup(farm).unwrap().waiting
-        })
-    };
-    assert_eq!(waiting(cx), 2);
+    assert_eq!(farm_waiting(&manager, cx), 2);
     let (targets, description) = asked_to_stop(&manager, cx).unwrap();
     assert_eq!(targets, [id("main"), id("alt2")]);
     assert_eq!(description, "This stops 2 scripts waiting to start.");
     cx.update(|window, cx| manager.update(cx, |manager, cx| manager.confirm(window, cx)));
     cx.run_until_parked();
     assert_eq!(asked_to_stop(&manager, cx), None);
-    assert_eq!(waiting(cx), 0);
+    assert_eq!(farm_waiting(&manager, cx), 0);
     assert!(
         cx.update(|_, cx| Client::home_window(&farm_home(&dir), cx))
             .is_none()

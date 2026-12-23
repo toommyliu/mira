@@ -436,6 +436,40 @@ fn a_move_interrupted_after_copying_the_schedules_leaves_no_extra_ones_when_it_i
 }
 
 #[test]
+fn moved_schedules_are_counted_once_however_their_folder_is_spelled() {
+    let dir = split_farm();
+    let links = tempfile::tempdir().unwrap();
+    let link = links.path().join("mira");
+    std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+    let counts = || {
+        [dir.path(), &link]
+            .map(|folder| SetupsStore::schedules_rekeyed(&folder.join("schedules.json")))
+    };
+    assert_eq!(counts(), [0, 0]);
+    split_setups(&link).unwrap();
+    assert_eq!(counts(), [1, 1]);
+    split_setups(dir.path()).unwrap();
+    assert_eq!(counts(), [1, 1]);
+}
+
+#[test]
+fn a_move_that_changes_no_schedules_is_not_counted() {
+    let dir = folder(&[
+        (
+            "accounts.json",
+            old_accounts(json!([{ "id": 1, "name": "Farm", "members": [] }])),
+        ),
+        (
+            "schedules.json",
+            json!({ "setups": { "8": schedule("Mon") } }),
+        ),
+    ]);
+    assert_eq!(migrated(dir.path()).len(), 1);
+    let path = dir.path().join("schedules.json");
+    assert_eq!(SetupsStore::schedules_rekeyed(&path), 0);
+}
+
+#[test]
 fn old_schedules_are_cleared_even_when_accounts_json_cannot_be_rewritten() {
     let dir = split_farm();
     let blocked = data_file::block_replacement(dir.path().join("accounts.json"));

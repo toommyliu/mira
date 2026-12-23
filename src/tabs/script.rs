@@ -15,6 +15,7 @@ use crate::{
     script_inputs::{self, Declared, Supplied},
     scripting::{Launch, Level, Limits, Outcome, Run, ScriptExecution, SkuaDiscovery, ToDialogs},
     tabs::{
+        access::PendingRuns,
         inspector::{self, InputRead, StartBlocker, ready_to_run},
         jobs::{
             BatchMode, Effect, JobEvent, JobRequest, Jobs, Queue, ResolvedStep, RetreatId,
@@ -22,7 +23,7 @@ use crate::{
         },
         presence::TabSummaryChanged,
         queue::{QueuedJob, QueuedJobId},
-        registry::TabRegistry,
+        registry::{TabPlayer, TabRegistry},
         script_catalog,
         script_log::ScriptLog,
     },
@@ -720,7 +721,13 @@ pub(crate) trait ScriptHost:
         self.carry_out(effects, cx);
     }
 
-    fn stop_script(&mut self, cx: &mut Context<Self>) {
+    fn stop_script(&mut self, cx: &mut Context<Self>)
+    where
+        Self: TabPlayer,
+    {
+        if let Some(account) = self.account_id() {
+            PendingRuns::edit(cx).cancel(&account);
+        }
         self.halt_script(cx);
         cx.emit(TabRequest::CancelLogin);
     }

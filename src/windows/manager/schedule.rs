@@ -11,11 +11,8 @@ use mira_ui::{
 
 use super::{Manager, Topic, commands, input};
 use crate::{
-    accounts::{
-        AccountsStore, SetupsStore,
-        setups::{Setup, SetupId},
-    },
-    schedules::{self, Days, NextRun, Planned, RunResult, ScheduleTrigger},
+    accounts::{SetupsStore, setups::SetupId},
+    schedules::{self, Days, NextRun, Planned, RunResult, ScheduleError, ScheduleTrigger},
     tabs::{
         inspector,
         setup::{Check, Definitions, Unstarted, at_step},
@@ -289,8 +286,8 @@ impl Manager {
             Ok(checked) => checked,
             Err((part, message)) => return self.refuse_schedule(part, message.into(), cx),
         };
-        if let Some(shared) = self.sharing_a_start(setup, trigger, cx) {
-            return self.refuse_schedule(Part::When, shared, cx);
+        if let Some(overlap) = commands::schedule_overlap(setup, trigger, cx) {
+            return self.refuse_schedule(Part::When, overlap.into(), cx);
         }
         let setup = setup.clone();
         let checking = cx.spawn(async move |this, cx| {
@@ -323,7 +320,11 @@ impl Manager {
             };
             let _ = this.update(cx, |this, cx| match saved {
                 Err(error) if !error.retries() => {
-                    this.refuse_schedule(Part::Setup, error.to_string().into(), cx)
+                    let part = match error {
+                        ScheduleError::Overlap(_) => Part::When,
+                        _ => Part::Setup,
+                    };
+                    this.refuse_schedule(part, error.to_string().into(), cx)
                 }
                 saved => {
                     this.close_schedule(cx);
@@ -334,32 +335,6 @@ impl Manager {
         if let Some(form) = &mut self.schedule {
             form.checking = Some(checking);
         }
-    }
-
-    fn sharing_a_start(
-        &self,
-        setup: &Setup,
-        trigger: ScheduleTrigger,
-        cx: &App,
-    ) -> Option<SharedString> {
-        let (accounts, setups) = (AccountsStore::read(cx), SetupsStore::read(cx));
-        schedules::sharing_a_start(setup.id(), trigger, cx)
-            .into_iter()
-            .filter_map(|other| setups.setup(other))
-            .find_map(|other| {
-                let account = setup
-                    .members
-                    .iter()
-                    .filter(|member| other.has(member))
-                    .find_map(|member| accounts.account(member))?;
-                Some(
-                    format!(
-                        "{} is also in {}, which is scheduled to start at the same time.",
-                        account.name, other.name
-                    )
-                    .into(),
-                )
-            })
     }
 
     fn refuse_schedule(&mut self, part: Part, message: SharedString, cx: &mut Context<Self>) {
@@ -383,7 +358,7 @@ impl Manager {
         self.report_schedule_change(commands::clear_schedule(setup, cx));
     }
 
-    pub(super) fn report_schedule_change(&mut self, result: Result<(), schedules::ScheduleError>) {
+    pub(super) fn report_schedule_change(&mut self, result: Result<(), ScheduleError>) {
         match result {
             Err(error) if !error.retries() => {
                 self.warn(Topic::Edits, format!("couldn't save the schedule: {error}"))

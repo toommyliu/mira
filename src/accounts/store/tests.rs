@@ -1,4 +1,4 @@
-use std::{cell::Cell, fs, rc::Rc};
+use std::{cell::Cell, fs, os::unix::fs::PermissionsExt as _, rc::Rc};
 
 use super::READS;
 use crate::{
@@ -374,4 +374,107 @@ async fn syncing_a_store_that_stays_unreadable_changes_nothing(cx: &mut gpui::Te
         assert_eq!(AccountsStore::read(cx).open_error(), None);
         assert_eq!(SetupsStore::read(cx).open_error(), None);
     });
+}
+
+fn take_in_outside_mira(account: &str, folder: &std::path::Path) {
+    let path = folder.join("setups.json");
+    let edited = fs::read_to_string(&path)
+        .unwrap()
+        .replace("\"main\"", &format!("\"main\", \"{account}\""));
+    fs::write(&path, edited).unwrap();
+}
+
+#[gpui::test]
+fn renames_made_after_an_edit_outside_mira_are_replayed_in_the_order_they_were_made(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    setup_of(&["main"], dir.path(), cx);
+    cx.update(|cx| AccountsStore::save_account(None, draft("other"), cx).unwrap());
+    cx.run_until_parked();
+    take_in_outside_mira("other", dir.path());
+    cx.update(|cx| {
+        AccountsStore::save_account(Some(&AccountId::of("main")), draft("prime"), cx).unwrap();
+        AccountsStore::save_account(Some(&AccountId::of("other")), draft("main"), cx).unwrap();
+        AccountsStore::drain(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(members(dir.path())[0].1, ["prime", "main"]);
+    cx.read(|cx| assert_eq!(SetupsStore::read(cx).save_error(), None));
+}
+
+#[gpui::test]
+fn quitting_right_after_a_rename_or_a_removal_still_reaches_setups_changed_outside_mira(
+    cx: &mut gpui::TestAppContext,
+) {
+    for (renamed, expected) in [(true, vec!["main", "second"]), (false, vec!["main"])] {
+        let dir = tempfile::tempdir().unwrap();
+        setup_of(&["main"], dir.path(), cx);
+        cx.update(|cx| AccountsStore::save_account(None, draft("alt"), cx).unwrap());
+        cx.run_until_parked();
+        take_in_outside_mira("alt", dir.path());
+        let alt = AccountId::of("alt");
+        cx.update(|cx| {
+            if renamed {
+                AccountsStore::save_account(Some(&alt), draft("second"), cx).unwrap();
+            } else {
+                AccountsStore::remove_account(&alt, cx).unwrap();
+            }
+            AccountsStore::drain(cx);
+            SetupsStore::drain(cx);
+        });
+        assert_eq!(members(dir.path())[0].1, expected);
+    }
+}
+
+#[gpui::test]
+fn quitting_with_a_rename_left_for_setups_that_cannot_be_read_still_quits(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("setups.json");
+    setup_of(&["main"], dir.path(), cx);
+    cx.update(|cx| AccountsStore::save_account(None, draft("alt"), cx).unwrap());
+    cx.run_until_parked();
+    fs::write(&path, "{").unwrap();
+    cx.update(|cx| {
+        AccountsStore::save_account(Some(&AccountId::of("alt")), draft("second"), cx).unwrap();
+        AccountsStore::drain(cx);
+        SetupsStore::drain(cx);
+        assert!(SetupsStore::read(cx).open_error().is_some());
+    });
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+}
+
+#[gpui::test]
+async fn a_sync_reads_a_file_again_once_its_permissions_allow_it(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("setups.json");
+    setup_of(&["main"], dir.path(), cx);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    cx.update(reload);
+    cx.read(|cx| assert!(SetupsStore::read(cx).open_error().is_some()));
+
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    sync(&mut cx.to_async()).await.unwrap();
+    cx.read(|cx| {
+        let store = SetupsStore::read(cx);
+        assert_eq!(store.open_error(), None);
+        assert!(store.setups()[0].has(&AccountId::of("main")));
+    });
+}
+
+#[gpui::test]
+fn an_edit_saves_over_a_file_whose_permissions_alone_changed(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("setups.json");
+    setup_of(&["main"], dir.path(), cx);
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+    cx.update(|cx| {
+        let id = SetupsStore::read(cx).setups()[0].id();
+        SetupsStore::rename_setup(id, "Daily", cx).unwrap();
+    });
+    cx.run_until_parked();
+    assert_eq!(members(dir.path())[0].0, "Daily");
+    cx.read(|cx| assert_eq!(SetupsStore::read(cx).save_error(), None));
 }

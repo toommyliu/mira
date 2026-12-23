@@ -161,7 +161,11 @@ test("setup orders send the displayed id and name with any conflict choice", asy
   assert.ok(farm && daily);
   await setupCommand("token", farm, { action: "start" });
   assert.deepEqual(request(), commands.setups.start);
-  await setupCommand("token", farm, { action: "start", conflicts: "replace" });
+  await setupCommand("token", farm, {
+    action: "start",
+    conflicts: "replace",
+    confirm: "example-confirm",
+  });
   assert.deepEqual(request(), commands.setups.replace);
   await setupCommand("token", farm, { action: "start", conflicts: "enqueue" });
   assert.deepEqual(request(), commands.setups.enqueue);
@@ -188,7 +192,22 @@ for (const [kind, reply] of Object.entries(
     assert.ok(farm);
     const result = await setupCommand("token", farm, { action: "start" });
     assert.deepEqual(request(), commands.setups.start);
-    assert.deepEqual(result, kind === "conflicts" ? { kind, names: ["Main", "Alt"] } : { kind });
+    assert.deepEqual(
+      result,
+      kind === "conflicts"
+        ? { kind, names: ["Main", "Alt"], confirm: "example-confirm" }
+        : { kind },
+    );
+  });
+}
+
+for (const confirm of [undefined, ""]) {
+  test(`setup conflicts are refused when confirm is ${JSON.stringify(confirm)}`, async (t) => {
+    const { status, body } = commands.setupReplies.conflicts;
+    respond(t, { status, body: { ...body, confirm } });
+    const farm = snapshot().setups?.[0];
+    assert.ok(farm);
+    assert.deepEqual(await setupCommand("token", farm, { action: "start" }), { kind: "failed" });
   });
 }
 

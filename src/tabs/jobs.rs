@@ -160,6 +160,14 @@ impl Queue {
         self.waiting.first().map(|job| job.script.as_path())
     }
 
+    pub(super) fn waiting_len(&self) -> usize {
+        self.waiting.len()
+    }
+
+    pub(super) fn ends(&self) -> Option<[QueuedJobId; 2]> {
+        Some([self.waiting.first()?.id, self.waiting.last()?.id])
+    }
+
     pub(crate) fn enqueue_request(&mut self, request: JobRequest) {
         self.enqueue(request.into());
     }

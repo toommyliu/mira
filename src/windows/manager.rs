@@ -2,7 +2,6 @@ mod schedule;
 mod view;
 
 use std::{
-    cell::Cell,
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
@@ -37,15 +36,15 @@ use crate::{
     script_inputs::{self, Declared, Values},
     scripting::RuntimeFailure,
     tabs::{
-        access::{PendingRuns, Target},
+        access::{Accepted, PendingRuns, Target, Validation},
         inspector::{self, InputError},
-        jobs::{JobRequest, ScriptStatus},
+        jobs::JobRequest,
         launches::Attention,
         presence::{Home, Presence},
         registry::{TabRegistry, TabWindow},
         script_catalog::{self, ScriptCatalog},
         setup::{
-            BusyMembers, Conflicts, DispatchOutcome, StoppableMembers, Unstarted, at_step,
+            BusyMembers, Conflicts, DispatchOutcome, StoppableMembers, Unstarted, Work, at_step,
             stoppable,
         },
     },
@@ -143,7 +142,8 @@ pub(crate) struct Manager {
     grid_scroll: ScrollHandle,
     focus: FocusHandle,
     clock: Option<Task<()>>,
-    starts: HashMap<SetupId, Rc<Cell<u64>>>,
+    starts: HashMap<SetupId, Task<()>>,
+    checking: HashMap<AccountId, Validation>,
     fleet: FleetViewLease,
     _subscriptions: [Subscription; 3],
 }
@@ -255,14 +255,25 @@ enum Ask {
 struct RunConflict {
     account: AccountId,
     name: String,
-    script: Arc<ScriptStatus>,
+    work: Work,
     running: String,
 }
 
 impl RunConflict {
     fn same(&self, other: &Self) -> bool {
-        self.account == other.account && Arc::ptr_eq(&self.script, &other.script)
+        self.account == other.account && self.work.same(&other.work)
     }
+}
+
+fn logging_in(accounts: Vec<Account>, cx: &mut App) -> Vec<Target> {
+    let pending = PendingRuns::edit(cx);
+    accounts
+        .into_iter()
+        .map(|account| Target {
+            run: Some(pending.log_in(&account.id())),
+            account,
+        })
+        .collect()
 }
 
 fn busy(account: &AccountId, action: &str, cx: &App) -> Option<String> {
@@ -385,6 +396,12 @@ impl Manager {
             .detach();
         cx.observe_global::<script_inputs::ScriptInputStore>(|_, cx| cx.notify())
             .detach();
+        cx.on_release(|this, cx| {
+            this.starts.drain().for_each(|(_, start)| start.detach());
+            this.checking.clear();
+            PendingRuns::settle(cx);
+        })
+        .detach();
         let fleet = FleetView::lease(cx);
         let focus = cx.focus_handle();
         let search = cx.new(|cx| {
@@ -427,6 +444,7 @@ impl Manager {
             focus,
             clock: None,
             starts: HashMap::new(),
+            checking: HashMap::new(),
             fleet,
             _subscriptions: subscriptions,
         }
@@ -533,7 +551,7 @@ impl Manager {
 
     fn launch(&mut self, targets: Vec<Account>, cx: &mut Context<Self>) {
         self.act(
-            targets,
+            logging_in(targets, cx),
             Some(Home::Shared),
             Attention::Front,
             cx,
@@ -549,27 +567,22 @@ impl Manager {
 
     fn run(&mut self, targets: Vec<Account>, script: PathBuf, cx: &mut Context<Self>) {
         let targets: Vec<_> = targets.iter().map(Account::id).collect();
-        let Ok(saved) = script_inputs::values(&script, cx) else {
-            let pending = PendingRuns::edit(cx);
-            for id in &targets {
-                pending.cancel(id);
-            }
-            return self.run_now(targets, script, None, &[], cx);
-        };
+        let saved = script_inputs::values(&script, cx);
         let pending = PendingRuns::edit(cx);
-        let checks: Vec<_> = targets
-            .into_iter()
-            .map(|id| (pending.start(&id), id))
-            .collect();
+        let accepted = pending.accept();
+        let Ok(saved) = saved else {
+            self.checking.retain(|id, _| !targets.contains(id));
+            return self.run_now(targets, script, None, &[], accepted, cx);
+        };
+        for id in &targets {
+            let check = pending.validate(id, accepted);
+            self.checking.insert(id.clone(), check);
+        }
         let read = inspector::read_for_start(script.clone(), cx);
         cx.spawn(async move |this, cx| {
             let read = read.await;
             let _ = this.update(cx, |this, cx| {
-                let targets: Vec<_> = checks
-                    .into_iter()
-                    .filter_map(|(check, id)| check.wanted().then_some(id))
-                    .collect();
-                PendingRuns::settle(cx);
+                let targets = this.finish_checks(targets, accepted, cx);
                 if targets.is_empty() {
                     return;
                 }
@@ -583,10 +596,29 @@ impl Manager {
                     }) => definition.resolve(&saved).unwrap_or(saved),
                     _ => saved,
                 };
-                this.run_now(targets, script, Some(Arc::new(values)), &[], cx);
+                let values = Some(Arc::new(values));
+                this.run_now(targets, script, values, &[], accepted, cx);
             });
         })
         .detach();
+    }
+
+    fn finish_checks(
+        &mut self,
+        mut targets: Vec<AccountId>,
+        accepted: Accepted,
+        cx: &mut App,
+    ) -> Vec<AccountId> {
+        targets.retain(|id| {
+            let latest = self.checking.get(id);
+            latest.is_some_and(|check| check.accepted == accepted)
+        });
+        for id in &targets {
+            self.checking.remove(id);
+        }
+        let pending = PendingRuns::edit(cx);
+        targets.retain(|id| !pending.superseded(id, accepted));
+        targets
     }
 
     fn run_now(
@@ -595,6 +627,7 @@ impl Manager {
         script: PathBuf,
         values: Option<Arc<Values>>,
         confirmed: &[RunConflict],
+        accepted: Accepted,
         cx: &mut Context<Self>,
     ) {
         let presences = TabRegistry::presences(targets.iter().cloned(), cx);
@@ -602,36 +635,47 @@ impl Manager {
         let mut logins = Vec::new();
         let mut conflicts = Vec::new();
         for account in AccountsStore::read(cx).named(&targets) {
-            let presence = &presences[&account.id()];
+            let id = account.id();
+            let presence = &presences[&id];
             if presence.broken() {
                 continue;
             }
-            let (Some(kept), Some(live)) = (presence.busy_with(), presence.live()) else {
-                runs.push(account);
-                continue;
-            };
-            let other_inputs = live
-                .script
-                .effective_inputs
-                .as_deref()
+            let kept = presence.busy_with().is_some_and(|kept| kept == script);
+            let other_inputs = presence
+                .live()
+                .and_then(|live| live.script.effective_inputs.as_deref())
                 .zip(values.as_deref())
                 .is_some_and(|(live, requested)| live != requested);
-            if kept != script || other_inputs {
-                let running = script_catalog::name(kept, cx);
-                conflicts.push(RunConflict {
-                    account: account.id(),
-                    name: account.name.clone(),
-                    script: live.script.clone(),
-                    running: if kept == script {
-                        format!("{running} with different inputs")
-                    } else {
-                        running.into()
-                    },
-                });
-                runs.push(account);
-            } else if presence.signed_out() {
-                logins.push(account);
+            if kept && !other_inputs {
+                if presence.signed_out() {
+                    logins.push(account);
+                }
+                continue;
             }
+            if let Some(work) = Work::of(&id, presence, accepted, cx) {
+                let running = if let Some(active) = presence.busy_with() {
+                    let name = script_catalog::name(active, cx);
+                    if kept {
+                        format!("is already running {name} with different inputs")
+                    } else {
+                        format!("is already running {name}")
+                    }
+                } else if let Some(queued) = presence.queued() {
+                    let name = script_catalog::name(queued, cx);
+                    format!("already has {name} waiting to start")
+                } else if presence.has_work() {
+                    "already has scripts waiting to start".to_owned()
+                } else {
+                    "already has a script starting".to_owned()
+                };
+                conflicts.push(RunConflict {
+                    account: id,
+                    name: account.name.clone(),
+                    work,
+                    running,
+                });
+            }
+            runs.push(account);
         }
         if runs.is_empty() {
             self.remember(&script, cx);
@@ -660,13 +704,14 @@ impl Manager {
         let runs: Vec<_> = runs
             .into_iter()
             .map(|account| Target {
-                run: Some(pending.start(&account.id())),
+                run: Some(pending.start_accepted(&account.id(), accepted)),
                 account,
             })
             .collect();
         let running: HashSet<_> = runs.iter().map(|target| target.account.id()).collect();
+        let logins = logging_in(logins, cx);
         self.act(
-            runs.into_iter().chain(logins.into_iter().map(Target::from)),
+            runs.into_iter().chain(logins),
             Some(Home::Shared),
             Attention::Front,
             cx,
@@ -1022,7 +1067,10 @@ impl Manager {
                 script,
                 values,
                 conflicts,
-            } => self.run_now(targets, script, Some(values), &conflicts, cx),
+            } => {
+                let accepted = PendingRuns::edit(cx).accept();
+                self.run_now(targets, script, Some(values), &conflicts, accepted, cx)
+            }
             Ask::Stop { targets, .. } => self.stop_now(&targets, cx),
             Ask::Close { targets, .. } => self.close_now(targets, cx),
             Ask::Delete {
@@ -1053,17 +1101,14 @@ impl Manager {
     }
 
     fn start_setup(&mut self, id: SetupId, conflicts: Conflicts, cx: &mut Context<Self>) {
-        let latest = self.starts.entry(id).or_default().clone();
-        let start = latest.get() + 1;
-        latest.set(start);
-        cx.spawn(async move |this, cx| {
+        let start = cx.spawn(async move |this, cx| {
             let request = SetupLaunchRequest {
                 setup: SavedSetup::Id(id),
                 conflicts,
                 attention: Attention::Front,
             };
-            let started = commands::start_setup(request, |_| latest.get() == start, cx).await;
-            this.update(cx, |this, cx| match started {
+            let started = commands::start_setup(request, |_| true, cx).await;
+            let _ = this.update(cx, |this, cx| match started {
                 Ok(acted) => this.report(acted, cx),
                 Err(Unstarted::Conflicts(busy)) => {
                     let Some(name) = SetupsStore::read(cx)
@@ -1098,9 +1143,9 @@ impl Manager {
                     cx,
                 ),
                 Err(Unstarted::Withdrawn) => {}
-            })
-        })
-        .detach();
+            });
+        });
+        self.starts.insert(id, start);
     }
 
     fn runtime_failed(
@@ -1109,22 +1154,21 @@ impl Manager {
         step: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        if self.dotnet.is_none() || matches!(error, RuntimeFailure::Runner(_)) {
-            self.refuse(at_step(step, &error.into_message()), cx);
-        } else if crate::packages::dotnet::progress().is_some_and(|progress| {
-            !matches!(
+        let alerted = self.dotnet.is_some() && !matches!(error, RuntimeFailure::Runner(_));
+        let failed = crate::packages::dotnet::progress().is_some_and(|progress| {
+            matches!(
                 *progress.borrow(),
                 crate::packages::dotnet::RuntimeState::Failed(_)
             )
-        }) {
-            self.refuse(
-                at_step(
-                    step,
-                    "The launch stopped before .NET was ready. Try starting again.",
-                ),
-                cx,
-            );
-        }
+        });
+        let message = if !alerted || (failed && step.is_some()) {
+            error.into_message()
+        } else if failed {
+            return;
+        } else {
+            "The launch stopped before .NET was ready. Try starting again.".into()
+        };
+        self.refuse(at_step(step, &message), cx);
     }
 
     fn refuse(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {

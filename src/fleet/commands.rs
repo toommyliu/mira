@@ -17,7 +17,10 @@ use crate::{
     script_inputs::{self, Definition, Supplied, Values},
     scripting::{DialogId, Launch},
     tabs::{
-        access::{AccountCommand, PendingRuns, Rejected, TabCommand, TabControls, TabHandle},
+        access::{
+            Accepted, AccountCommand, PendingRuns, Rejected, TabCommand, TabControls, TabHandle,
+            Validated, Validation,
+        },
         dialogs::DialogReply,
         inspector::{self, StartBlocker, ready_to_run},
         jobs::JobRequest,
@@ -401,11 +404,14 @@ async fn check_and_run(
             }
             ScriptTarget::Tab(_) => view.as_ref().and_then(|view| view.account.as_ref()),
         };
-        let wanted = match (account, mode) {
-            (None, _) => None,
-            (Some(id), RunMode::Enqueue) => Some(PendingRuns::edit(cx).append(id)),
-            (Some(id), _) => Some(PendingRuns::edit(cx).start(id)),
-        };
+        let wanted = account.map(|id| {
+            let pending = PendingRuns::edit(cx);
+            let accepted = pending.accept();
+            match mode {
+                RunMode::Enqueue => pending.append_accepted(id, accepted),
+                _ => pending.start_accepted(id, accepted),
+            }
+        });
         let revision = view.map(|view| view.controls.revision);
         Ok::<_, TabRefusal>((entry, number, revision, wanted))
     })?;
@@ -654,18 +660,47 @@ pub(crate) fn select_server(
     Ok(())
 }
 
+pub(crate) fn schedule_overlap(
+    setup: &Setup,
+    trigger: schedules::ScheduleTrigger,
+    cx: &App,
+) -> Option<String> {
+    let (accounts, setups) = (AccountsStore::read(cx), SetupsStore::read(cx));
+    schedules::sharing_a_start(setup.id(), trigger, cx)
+        .into_iter()
+        .filter_map(|other| setups.setup(other))
+        .find_map(|other| {
+            let account = setup
+                .members
+                .iter()
+                .filter(|member| other.has(member))
+                .find_map(|member| accounts.account(member))?;
+            Some(format!(
+                "{} is also in {}, which is scheduled to start at the same time.",
+                account.name, other.name
+            ))
+        })
+}
+
 pub(crate) async fn set_schedule(
     checked: &Setup,
     trigger: schedules::ScheduleTrigger,
     cx: &mut AsyncApp,
 ) -> Result<(), ScheduleError> {
-    SetupsStore::sync(cx)
+    SetupsStore::flush(cx)
         .await
         .map_err(ScheduleError::SetupUnsaved)?;
-    cx.update(|cx| match SetupsStore::read(cx).setup(checked.id()) {
-        None => Err(ScheduleError::Unsaved),
-        Some(saved) if saved != checked => Err(ScheduleError::SetupChanged),
-        Some(_) => schedules::save(checked.id(), trigger, cx),
+    let _ = accounts::sync(cx).await;
+    cx.update(|cx| {
+        match SetupsStore::read(cx).setup(checked.id()) {
+            None => return Err(ScheduleError::Unsaved),
+            Some(saved) if saved != checked => return Err(ScheduleError::SetupChanged),
+            Some(_) => {}
+        }
+        match schedule_overlap(checked, trigger, cx) {
+            Some(overlap) => Err(ScheduleError::Overlap(overlap)),
+            None => schedules::save(checked.id(), trigger, cx),
+        }
     })
 }
 
@@ -699,13 +734,17 @@ impl SavedSetup<'_> {
             tracing::error!(%error, "couldn't read the saved setups");
             return Err(Unstarted::Unreadable);
         }
+        self.find(cx).ok_or(Unstarted::Gone)
+    }
+
+    fn find(self, cx: &App) -> Option<&Setup> {
+        let library = SetupsStore::read(cx);
         match self {
             SavedSetup::Id(id) => library.setup(id),
             SavedSetup::Displayed { id, name } => {
                 library.setup(id).filter(|setup| setup.name == name)
             }
         }
-        .ok_or(Unstarted::Gone)
     }
 }
 
@@ -717,11 +756,53 @@ pub(crate) struct SetupLaunchRequest<'a> {
 
 enum LaunchStep {
     Read(Vec<PathBuf>),
+    Wait(Vec<Validated>),
     Started(Task<DispatchOutcome>),
+}
+
+fn validate_members(
+    members: &[AccountId],
+    accepted: Accepted,
+    validations: &mut HashMap<AccountId, Validation>,
+    cx: &mut App,
+) {
+    let added: Vec<_> = members
+        .iter()
+        .filter(|id| !validations.contains_key(*id))
+        .collect();
+    if added.is_empty() {
+        return;
+    }
+    let pending = PendingRuns::edit(cx);
+    for id in added {
+        validations.insert(id.clone(), pending.validate(id, accepted));
+    }
 }
 
 pub(crate) async fn start_setup(
     request: SetupLaunchRequest<'_>,
+    wanted: impl Fn(&App) -> bool,
+    cx: &mut AsyncApp,
+) -> Result<Task<DispatchOutcome>, Unstarted> {
+    let mut validations = HashMap::new();
+    let accepted = cx.update(|cx| {
+        let accepted = PendingRuns::edit(cx).accept();
+        if let Some(setup) = request.setup.find(cx) {
+            let members = setup.members.clone();
+            validate_members(&members, accepted, &mut validations, cx);
+        }
+        accepted
+    });
+    let started = check_and_start(request, accepted, &mut validations, wanted, cx).await;
+    drop(validations);
+    cx.update(PendingRuns::settle);
+    started
+}
+
+async fn check_and_start(
+    request: SetupLaunchRequest<'_>,
+    accepted: Accepted,
+    validations: &mut HashMap<AccountId, Validation>,
     wanted: impl Fn(&App) -> bool,
     cx: &mut AsyncApp,
 ) -> Result<Task<DispatchOutcome>, Unstarted> {
@@ -730,7 +811,6 @@ pub(crate) async fn start_setup(
         conflicts,
         attention,
     } = request;
-    let accepted = cx.update(|cx| PendingRuns::edit(cx).accept());
     let mut definitions = Definitions::default();
     loop {
         let _ = accounts::sync(cx).await;
@@ -738,13 +818,19 @@ pub(crate) async fn start_setup(
             if !wanted(cx) {
                 return Err(Unstarted::Withdrawn);
             }
-            let setup = setup.resolve(cx)?;
-            let unread = definitions.unread(setup);
+            let setup = setup.resolve(cx)?.clone();
+            validate_members(&setup.members, accepted, validations, cx);
+            let unread = definitions.unread(&setup);
             if !unread.is_empty() {
                 return Ok(LaunchStep::Read(unread));
             }
-            let steps = definitions.resolve(setup, Check::Start, cx)?;
-            let setup = setup.clone();
+            let steps = definitions.resolve(&setup, Check::Start, cx)?;
+            if !matches!(conflicts, Conflicts::Replace) {
+                let earlier = PendingRuns::earlier_validations(accepted, &setup.members, cx);
+                if !earlier.is_empty() {
+                    return Ok(LaunchStep::Wait(earlier));
+                }
+            }
             setup::dispatch(&setup, steps, conflicts.clone(), attention, accepted, cx)
                 .map(LaunchStep::Started)
         })?;
@@ -753,6 +839,9 @@ pub(crate) async fn start_setup(
                 definitions
                     .read(scripts, inspector::read_for_start, cx)
                     .await;
+            }
+            LaunchStep::Wait(earlier) => {
+                futures::future::join_all(earlier).await;
             }
             LaunchStep::Started(reached) => return Ok(reached),
         }
@@ -951,6 +1040,7 @@ mod tests {
         data_file::block_replacement,
         schedules::{ScheduleDriver, ScheduleTrigger},
         tabs::{
+            access::PendingRun,
             jobs::BatchMode,
             jobs::ScriptPhase,
             presence::{Login, Presence, ScriptState, Summary, Waits},
@@ -1223,15 +1313,17 @@ mod tests {
         let pending = cx.update(|cx| {
             TabRegistry::supply_presences(
                 |_| {
-                    Presence::Waiting(Waits::ToOpen(Some(ScriptState::test(
+                    Presence::Waiting(Waits::to_open(ScriptState::test(
                         "queued.ts",
                         ScriptPhase::Queued,
                         None,
-                    ))))
+                    )))
                 },
                 cx,
             );
-            PendingRuns::edit(cx).append(&id)
+            let pending = PendingRuns::edit(cx);
+            let accepted = pending.accept();
+            pending.append_accepted(&id, accepted)
         });
         assert_eq!(
             run_script(
@@ -1606,6 +1698,236 @@ mod tests {
         assert_eq!(sent_to(cx).unwrap(), ["main", "alt"]);
         assert_eq!(older.await.ok().unwrap().await, DispatchOutcome::Withdrawn);
         assert_eq!(sent_to(cx), None);
+    }
+
+    fn save_queues(dir: &Path, queues: &[(SetupId, &[&str], &str)]) {
+        let setups = queues.iter().map(|(id, members, script)| {
+            let members = members.iter().map(|name| AccountId::of(name)).collect();
+            let queue = vec![Step::of(dir.join(script))];
+            Setup::new(format!("{id:?}"), members, queue).with_id(*id)
+        });
+        Setups::from_list(setups.collect()).save(&dir.join("setups.json"));
+    }
+
+    async fn squad_with(dir: &Path, queues: &[(SetupId, &[&str], &str)], cx: &mut TestAppContext) {
+        squad(dir, cx);
+        SetupsStore::flush(&mut cx.to_async()).await.unwrap();
+        save_queues(dir, queues);
+        cx.update(accounts::reload);
+        cx.run_until_parked();
+    }
+
+    fn never_finishes(
+        mut start: std::pin::Pin<&mut impl Future<Output: Sized>>,
+        cx: &TestAppContext,
+    ) -> bool {
+        (0..20).all(|_| {
+            cx.run_until_parked();
+            start.as_mut().now_or_never().is_none()
+        })
+    }
+
+    fn waits(name: &str, cx: &App) -> bool {
+        setup::waits(&AccountId::of(name), &Presence::Closed(None), cx)
+    }
+
+    #[gpui::test]
+    async fn a_start_waits_for_older_ones_still_being_checked(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let first = squad(dir.path(), cx);
+        for conflicts in [Conflicts::Enqueue, Conflicts::Ask, Conflicts::Skip] {
+            let (mut slow, mut fast) = (cx.to_async(), cx.to_async());
+            let mut older = std::pin::pin!(start_setup(
+                request(first, Conflicts::Replace),
+                |_| true,
+                &mut slow
+            ));
+            assert!(older.as_mut().now_or_never().is_none());
+            let mut newer = std::pin::pin!(start_setup(
+                request(first, conflicts.clone()),
+                |_| true,
+                &mut fast
+            ));
+            assert!(newer.as_mut().now_or_never().is_none());
+            assert!(never_finishes(newer.as_mut(), cx), "{conflicts:?}");
+            assert!(cx.read(|cx| cx.global::<Client>().setup.is_none()));
+
+            assert_eq!(older.await.ok().unwrap().await, DispatchOutcome::Reached);
+            let landed = cx.update(|cx| cx.global_mut::<Client>().setup.take().unwrap());
+            assert_eq!(landed.mode, BatchMode::Replace);
+            let newer = newer.await;
+            assert!(cx.read(|cx| landed.targets.iter().all(|target| target.wanted(cx))));
+            match conflicts {
+                Conflicts::Enqueue => {
+                    newer.ok().unwrap().await;
+                    assert_eq!(sent_to(cx).unwrap(), ["main", "alt"]);
+                }
+                Conflicts::Skip => {
+                    newer.ok().unwrap().await;
+                    assert!(sent_to(cx).unwrap().is_empty());
+                }
+                _ => assert!(
+                    matches!(newer, Err(Unstarted::Conflicts(busy)) if busy.names() == ["main", "alt"])
+                ),
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn a_start_stops_waiting_once_the_older_one_is_refused_dropped_or_stopped(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let [ready, broken] = [1, 2].map(SetupId::numbered);
+        fs::write(dir.path().join("broken.ts"), "Army.").unwrap();
+        let queues = [
+            (ready, &["main", "alt"][..], "daily.ts"),
+            (broken, &["main", "alt"], "broken.ts"),
+        ];
+        squad_with(dir.path(), &queues, cx).await;
+        for ending in ["refused", "dropped", "stopped"] {
+            let (mut slow, mut fast) = (cx.to_async(), cx.to_async());
+            let mut older = Box::pin(start_setup(
+                request(broken, Conflicts::Replace),
+                |_| true,
+                &mut slow,
+            ));
+            assert!(older.as_mut().now_or_never().is_none());
+            if ending == "stopped" {
+                let members = ["main", "alt"].map(AccountId::of);
+                cx.update(|cx| stop_accounts(&members, cx));
+            }
+            let mut newer = std::pin::pin!(start_setup(
+                request(ready, Conflicts::Enqueue),
+                |_| true,
+                &mut fast
+            ));
+            assert!(newer.as_mut().now_or_never().is_none());
+            match ending {
+                "refused" => {
+                    assert!(never_finishes(newer.as_mut(), cx));
+                    assert!(matches!(older.await, Err(Unstarted::ScriptBroken(_))));
+                }
+                "dropped" => {
+                    assert!(never_finishes(newer.as_mut(), cx));
+                    drop(older);
+                }
+                _ => {}
+            }
+            let reached = newer.await.ok().unwrap().await;
+            assert_eq!(reached, DispatchOutcome::Reached, "{ending}");
+            assert_eq!(sent_to(cx).unwrap(), ["main", "alt"], "{ending}");
+        }
+    }
+
+    #[gpui::test]
+    async fn a_slow_replacement_leaves_out_accounts_given_newer_scripts(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let id = squad(dir.path(), cx);
+        for (given, outcome, left) in [
+            (
+                &["main"][..],
+                DispatchOutcome::Reached,
+                Some(vec!["alt".to_owned()]),
+            ),
+            (&["main", "alt"], DispatchOutcome::Withdrawn, None),
+        ] {
+            let mut app = cx.to_async();
+            let mut older = std::pin::pin!(start_setup(
+                request(id, Conflicts::Replace),
+                |_| true,
+                &mut app
+            ));
+            assert!(older.as_mut().now_or_never().is_none());
+            let given: Vec<_> = cx.update(|cx| {
+                let pending = PendingRuns::edit(cx);
+                let given = given.iter().map(|name| AccountId::of(name));
+                let accepted = pending.accept();
+                given
+                    .map(|account| pending.append_accepted(&account, accepted))
+                    .collect()
+            });
+            assert_eq!(older.await.ok().unwrap().await, outcome);
+            assert_eq!(sent_to(cx), left);
+            assert!(given.iter().all(PendingRun::wanted));
+        }
+    }
+
+    #[gpui::test]
+    async fn a_slow_replacement_leaves_out_a_member_added_on_disk_after_a_newer_start_took_it(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let [daily, alone] = [1, 2].map(SetupId::numbered);
+        let solo = (alone, &["alt"][..], "daily.ts");
+        squad_with(dir.path(), &[(daily, &["main"], "daily.ts"), solo], cx).await;
+        let (mut slow, mut fast) = (cx.to_async(), cx.to_async());
+        let mut older = std::pin::pin!(start_setup(
+            request(daily, Conflicts::Replace),
+            |_| true,
+            &mut slow
+        ));
+        assert!(older.as_mut().now_or_never().is_none());
+        save_queues(dir.path(), &[(daily, &["main", "alt"], "daily.ts"), solo]);
+
+        let newer = start_setup(request(alone, Conflicts::Enqueue), |_| true, &mut fast).await;
+        assert_eq!(newer.ok().unwrap().await, DispatchOutcome::Reached);
+        assert_eq!(sent_to(cx).unwrap(), ["alt"]);
+        assert_eq!(older.await.ok().unwrap().await, DispatchOutcome::Reached);
+        assert_eq!(sent_to(cx).unwrap(), ["main"]);
+    }
+
+    #[gpui::test]
+    async fn members_wait_from_the_moment_a_start_is_accepted_until_it_ends(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let [ready, broken, empty, gone] = [1, 2, 3, 4].map(SetupId::numbered);
+        fs::write(dir.path().join("broken.ts"), "Army.").unwrap();
+        let members = ["main", "alt"];
+        let queues = [
+            (ready, &members[..], "daily.ts"),
+            (broken, &members, "broken.ts"),
+            (empty, &members, "daily.ts"),
+            (gone, &members, "daily.ts"),
+        ];
+        squad_with(dir.path(), &queues, cx).await;
+        cx.update(|cx| {
+            SetupsStore::edit_setup(empty, |setup| setup.queue.clear(), cx).unwrap();
+        });
+        SetupsStore::flush(&mut cx.to_async()).await.unwrap();
+        for (id, wanted) in [
+            (ready, true),
+            (ready, false),
+            (broken, true),
+            (empty, true),
+            (gone, true),
+        ] {
+            let mut app = cx.to_async();
+            let conflicts = Conflicts::Replace;
+            let mut start =
+                std::pin::pin!(start_setup(request(id, conflicts), |_| wanted, &mut app));
+            assert!(start.as_mut().now_or_never().is_none());
+            assert!(cx.read(|cx| members.iter().all(|name| waits(name, cx))));
+            if id == gone {
+                save_queues(dir.path(), &queues[..3]);
+            }
+            match start.await {
+                Ok(reached) => {
+                    assert_eq!(reached.await, DispatchOutcome::Reached);
+                    assert!(cx.read(|cx| members.iter().all(|name| waits(name, cx))));
+                    assert_eq!(sent_to(cx).unwrap(), members);
+                }
+                Err(refused) => assert!(match refused {
+                    Unstarted::Withdrawn => !wanted,
+                    Unstarted::ScriptBroken(_) => id == broken,
+                    Unstarted::NoScript => id == empty,
+                    Unstarted::Gone => id == gone,
+                    _ => false,
+                }),
+            }
+            assert!(!cx.read(|cx| members.iter().any(|name| waits(name, cx))));
+        }
     }
 
     #[gpui::test]
