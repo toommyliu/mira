@@ -11,8 +11,6 @@
   --danger-fill: color-mix(in srgb, var(--destructive) 10%, var(--card));
   --control: var(--layout-control);
   --row: 30px;
-  --sidebar: light-dark(#f4f4f4, #262626);
-  --sidebar-accent: light-dark(#e6e6e6, #363636);
 }
 
 :root[data-theme="light"] {
@@ -502,7 +500,6 @@ textarea.input {
 .app {
   display: flex;
   height: 100dvh;
-  background: var(--sidebar);
 }
 
 .side {
