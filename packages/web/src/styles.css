@@ -11,6 +11,8 @@
   --danger-fill: color-mix(in srgb, var(--destructive) 10%, var(--card));
   --control: var(--layout-control);
   --row: 30px;
+  --sidebar: light-dark(#f4f4f4, #262626);
+  --sidebar-accent: light-dark(#e6e6e6, #363636);
 }
 
 :root[data-theme="light"] {
@@ -499,8 +501,32 @@ textarea.input {
 
 .app {
   display: flex;
-  flex-direction: column;
   height: 100dvh;
+  background: var(--sidebar);
+}
+
+.side {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  width: var(--layout-sidebar);
+  padding-top: env(safe-area-inset-top);
+}
+
+.side .brand {
+  flex: none;
+  padding-inline: var(--space-16);
+  line-height: max(var(--layout-chrome), var(--control));
+}
+
+.stage {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  overflow: hidden;
+  border-radius: var(--radius-control) 0 0 var(--radius-control);
+  background: var(--background);
 }
 
 .topbar {
@@ -521,6 +547,18 @@ textarea.input {
 .brand {
   font-size: 12.5px;
   font-weight: 600;
+}
+
+.topbar .brand {
+  display: none;
+}
+
+.stage:first-child {
+  border-radius: 0;
+}
+
+.stage:first-child .brand {
+  display: inline;
 }
 
 .brand-web {
@@ -551,18 +589,12 @@ textarea.input {
   flex: 1;
 }
 
-.body {
-  display: flex;
-  flex: 1;
-  min-height: 0;
-}
-
 .sidebar {
   display: flex;
   flex-direction: column;
+  flex: 1;
   gap: 1px;
-  width: var(--layout-sidebar);
-  flex: none;
+  min-height: 0;
   padding: var(--space-2) var(--space-8) var(--space-12);
   overflow-y: auto;
 }
@@ -670,18 +702,11 @@ textarea.input {
 
 .pane {
   flex: 1;
-  min-width: 0;
-  padding: var(--space-16) var(--space-16) var(--space-24);
+  min-height: 0;
+  padding: var(--space-8) var(--space-16) var(--space-24);
   overflow-y: auto;
-  border-top: 1px solid var(--border);
-  border-left: 1px solid var(--border);
-  border-top-left-radius: var(--radius-panel);
   background: var(--background);
-}
-
-.pane:first-child {
-  border-left: 0;
-  border-top-left-radius: 0;
+  mask-image: linear-gradient(transparent, #000 var(--space-4));
 }
 
 .welcome {
@@ -722,7 +747,7 @@ textarea.input {
   align-items: center;
   gap: var(--space-4);
   height: 24px;
-  margin: -4px 0 var(--space-6) -6px;
+  margin: 0 0 var(--space-6) -6px;
   padding: 0 var(--space-6);
   border: 0;
   border-radius: var(--radius-small);
@@ -1672,23 +1697,29 @@ span.log-text[data-tone] {
 
 @media (max-width: 600px) {
   .brand-web,
-  .sidebar,
+  .side,
   .sidebar-toggle,
   .desktop-back,
   .new-setup {
     display: none;
   }
 
-  .app[data-view="member"] .brand {
-    display: none;
+  .stage {
+    border-radius: 0;
+    background: var(--frame);
   }
 
   .topbar {
     height: 50px;
   }
 
-  .brand {
+  .topbar .brand {
+    display: inline;
     font-size: 15px;
+  }
+
+  .app[data-view="member"] .topbar .brand {
+    display: none;
   }
 
   .phone-back {
@@ -1722,8 +1753,7 @@ span.log-text[data-tone] {
 
   .pane {
     padding: var(--space-12) var(--space-16) var(--space-24);
-    border: 0;
-    border-radius: 0;
+    mask-image: none;
   }
 
   .btn {

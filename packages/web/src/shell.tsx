@@ -196,39 +196,40 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
         return (
           <RemoteContext value={remote}>
             <div class="app" data-view={shown().kind}>
-              <header class="topbar">
-                <Act
-                  variant="ghost"
-                  class="icon sidebar-toggle"
-                  offline
-                  label={sidebar() ? "Hide sidebar" : "Show sidebar"}
-                  onPress={toggleSidebar}
-                >
-                  <Icon name={sidebar() ? "sidebarOpen" : "sidebar"} />
-                </Act>
-                <span class="brand">
-                  Mira<span class="brand-web"> Web</span>
-                </span>
-                <Show when={opened() !== null}>
-                  <Button class="crumb phone-back" onClick={leave}>
-                    <Icon name="back" />
-                    <span>{backLabel(current(), back())}</span>
-                  </Button>
-                </Show>
-                <span class="grow" />
-                <Connection link={link()} updated={updated()} />
-              </header>
-              <Show when={link().kind === "outdated"}>
-                <div class="banner" role="status">
-                  <span>Mira was updated. Reload the page to keep going.</span>
-                  <Button class="btn" data-variant="primary" onClick={() => location.reload()}>
-                    Reload page
-                  </Button>
+              <Show when={sidebar()}>
+                <div class="side">
+                  <Brand />
+                  <Sidebar view={shown()} />
                 </div>
               </Show>
-              <div class="body">
-                <Show when={sidebar()}>
-                  <Sidebar view={shown()} />
+              <div class="stage">
+                <header class="topbar">
+                  <Act
+                    variant="ghost"
+                    class="icon sidebar-toggle"
+                    offline
+                    label={sidebar() ? "Hide sidebar" : "Show sidebar"}
+                    onPress={toggleSidebar}
+                  >
+                    <Icon name={sidebar() ? "sidebarOpen" : "sidebar"} />
+                  </Act>
+                  <Brand />
+                  <Show when={opened() !== null}>
+                    <Button class="crumb phone-back" onClick={leave}>
+                      <Icon name="back" />
+                      <span>{backLabel(current(), back())}</span>
+                    </Button>
+                  </Show>
+                  <span class="grow" />
+                  <Connection link={link()} updated={updated()} />
+                </header>
+                <Show when={link().kind === "outdated"}>
+                  <div class="banner" role="status">
+                    <span>Mira was updated. Reload the page to keep going.</span>
+                    <Button class="btn" data-variant="primary" onClick={() => location.reload()}>
+                      Reload page
+                    </Button>
+                  </div>
                 </Show>
                 <main class="pane">
                   <Show when={scope()}>
@@ -288,6 +289,14 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
         );
       }}
     </Show>
+  );
+}
+
+function Brand() {
+  return (
+    <span class="brand">
+      Mira<span class="brand-web"> Web</span>
+    </span>
   );
 }
 
