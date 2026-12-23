@@ -282,14 +282,14 @@ fn a_removal_reaches_a_setup_that_took_the_account_in_outside_mira(cx: &mut gpui
 }
 
 #[gpui::test]
-fn a_rename_gives_up_and_says_so_when_setups_keep_changing_outside_mira(
+async fn a_rename_gives_up_and_says_so_when_setups_keep_changing_outside_mira(
     cx: &mut gpui::TestAppContext,
 ) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("setups.json");
     setup_of(&["main"], dir.path(), cx);
     let writes = Rc::new(Cell::new(0));
-    let _changing = cx.update(|cx| {
+    let changing = cx.update(|cx| {
         let (path, writes) = (path.clone(), writes.clone());
         cx.observe_global::<SetupsStore>(move |_| {
             writes.set(writes.get() + 1);
@@ -307,6 +307,11 @@ fn a_rename_gives_up_and_says_so_when_setups_keep_changing_outside_mira(
     cx.run_until_parked();
     cx.read(|cx| assert!(SetupsStore::read(cx).save_error().is_some()));
     assert_eq!(members(dir.path())[0].1, ["main"]);
+
+    drop(changing);
+    sync(&mut cx.to_async()).await.unwrap();
+    assert_eq!(members(dir.path())[0].1, ["prime"]);
+    cx.read(|cx| assert_eq!(SetupsStore::read(cx).save_error(), None));
 }
 
 #[gpui::test]
@@ -436,6 +441,7 @@ fn quitting_with_a_rename_left_for_setups_that_cannot_be_read_still_quits(
     setup_of(&["main"], dir.path(), cx);
     cx.update(|cx| AccountsStore::save_account(None, draft("alt"), cx).unwrap());
     cx.run_until_parked();
+    let saved = fs::read_to_string(&path).unwrap();
     fs::write(&path, "{").unwrap();
     cx.update(|cx| {
         AccountsStore::save_account(Some(&AccountId::of("alt")), draft("second"), cx).unwrap();
@@ -444,6 +450,10 @@ fn quitting_with_a_rename_left_for_setups_that_cannot_be_read_still_quits(
         assert!(SetupsStore::read(cx).open_error().is_some());
     });
     assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+
+    fs::write(&path, saved.replace("\"main\"", "\"main\", \"alt\"")).unwrap();
+    cx.update(|cx| install_from(dir.path(), cx));
+    assert_eq!(members(dir.path())[0].1, ["main", "second"]);
 }
 
 #[gpui::test]
@@ -477,4 +487,254 @@ fn an_edit_saves_over_a_file_whose_permissions_alone_changed(cx: &mut gpui::Test
     cx.run_until_parked();
     assert_eq!(members(dir.path())[0].0, "Daily");
     cx.read(|cx| assert_eq!(SetupsStore::read(cx).save_error(), None));
+}
+
+fn rename(from: &str, to: &str, cx: &mut gpui::App) -> Result<AccountId, SaveError> {
+    AccountsStore::save_account(Some(&AccountId::of(from)), draft(to), cx)
+}
+
+fn remove(username: &str, cx: &mut gpui::App) -> Result<(), SaveError> {
+    AccountsStore::remove_account(&AccountId::of(username), cx)
+}
+
+fn add(username: &str, cx: &mut gpui::App) -> Result<AccountId, SaveError> {
+    AccountsStore::save_account(None, draft(username), cx)
+}
+
+fn change_accounts_while_setups_are_blocked(
+    usernames: &[&str],
+    folder: &std::path::Path,
+    change: fn(&mut gpui::App),
+    cx: &mut gpui::TestAppContext,
+) -> impl Drop + use<> {
+    setup_of(usernames, folder, cx);
+    let blocked = data_file::block_replacement(folder.join("setups.json"));
+    cx.update(change);
+    cx.run_until_parked();
+    assert_eq!(members(folder)[0].1, usernames);
+    assert_account_changes_are_refused(cx);
+    blocked
+}
+
+fn assert_account_changes_are_refused(cx: &mut gpui::TestAppContext) {
+    cx.update(|cx| {
+        assert!(SetupsStore::read(cx).save_error().is_some());
+        let last = AccountsStore::read(cx).accounts().last().unwrap().clone();
+        let refused = [
+            add("newcomer", cx).map(drop),
+            rename(&last.username, "newcomer", cx).map(drop),
+            remove(&last.username, cx),
+        ];
+        for refused in refused {
+            assert!(matches!(refused, Err(SaveError::SetupsUnreadable)));
+        }
+    });
+}
+
+fn assert_saved(folder: &std::path::Path, expected: &[&str], cx: &mut gpui::TestAppContext) {
+    assert_eq!(members(folder)[0].1, expected);
+    assert!(!folder.join("setups-pending.json").exists());
+    cx.read(|cx| {
+        let store = SetupsStore::read(cx);
+        assert_eq!((store.open_error(), store.save_error()), (None, None));
+        let shown = store.setups()[0].members.iter().map(AccountId::as_str);
+        assert_eq!(shown.collect::<Vec<_>>(), expected);
+    });
+}
+
+#[gpui::test]
+async fn a_rename_the_setups_could_not_take_reaches_them_on_the_next_sync(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let blocked = change_accounts_while_setups_are_blocked(
+        &["main", "alt"],
+        dir.path(),
+        |cx| drop(rename("main", "prime", cx).unwrap()),
+        cx,
+    );
+    assert!(sync(&mut cx.to_async()).await.is_err());
+    assert_account_changes_are_refused(cx);
+
+    drop(blocked);
+    sync(&mut cx.to_async()).await.unwrap();
+    assert_saved(dir.path(), &["prime", "alt"], cx);
+}
+
+#[gpui::test]
+async fn a_rename_the_setups_could_not_take_reaches_them_after_a_restart(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let blocked = change_accounts_while_setups_are_blocked(
+        &["main", "alt"],
+        dir.path(),
+        |cx| drop(rename("main", "prime", cx).unwrap()),
+        cx,
+    );
+    cx.update(|cx| {
+        install_from(dir.path(), cx);
+        assert!(SetupsStore::read(cx).open_error().is_some());
+    });
+    assert_account_changes_are_refused(cx);
+    assert!(sync(&mut cx.to_async()).await.is_err());
+    assert_account_changes_are_refused(cx);
+    cx.update(|cx| install_from(dir.path(), cx));
+    drop(blocked);
+
+    let reopened = SetupsStore::open(dir.path().join("setups.json"));
+    assert_eq!(reopened.open_error(), None);
+    assert_eq!(members(dir.path())[0].1, ["prime", "alt"]);
+    cx.update(|cx| install_from(dir.path(), cx));
+    assert_saved(dir.path(), &["prime", "alt"], cx);
+}
+
+#[gpui::test]
+async fn setups_blocked_at_startup_take_the_rename_once_they_can_be_saved(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let blocked = change_accounts_while_setups_are_blocked(
+        &["main"],
+        dir.path(),
+        |cx| drop(rename("main", "prime", cx).unwrap()),
+        cx,
+    );
+    cx.update(|cx| install_from(dir.path(), cx));
+    drop(blocked);
+    sync(&mut cx.to_async()).await.unwrap();
+    assert_saved(dir.path(), &["prime"], cx);
+}
+
+#[gpui::test]
+async fn a_removal_the_setups_could_not_take_reaches_them_before_the_username_is_used_again(
+    cx: &mut gpui::TestAppContext,
+) {
+    for restarted in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let blocked = change_accounts_while_setups_are_blocked(
+            &["main", "alt"],
+            dir.path(),
+            |cx| remove("main", cx).unwrap(),
+            cx,
+        );
+        cx.update(|cx| {
+            assert!(matches!(add("main", cx), Err(SaveError::SetupsUnreadable)));
+        });
+        drop(blocked);
+        if restarted {
+            cx.update(|cx| install_from(dir.path(), cx));
+        } else {
+            sync(&mut cx.to_async()).await.unwrap();
+        }
+        assert_saved(dir.path(), &["alt"], cx);
+
+        cx.update(|cx| add("main", cx).unwrap());
+        cx.run_until_parked();
+        cx.update(|cx| install_from(dir.path(), cx));
+        assert_saved(dir.path(), &["alt"], cx);
+    }
+}
+
+#[gpui::test]
+fn an_edit_carries_a_rename_the_setups_could_not_take(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let blocked = change_accounts_while_setups_are_blocked(
+        &["main"],
+        dir.path(),
+        |cx| drop(rename("main", "prime", cx).unwrap()),
+        cx,
+    );
+    let call = |name: &str, cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| {
+            let id = SetupsStore::read(cx).setups()[0].id();
+            SetupsStore::rename_setup(id, name, cx).unwrap();
+        });
+        cx.run_until_parked();
+    };
+    call("Refused", cx);
+    assert_eq!(
+        members(dir.path()),
+        [("New setup".into(), vec!["main".into()])]
+    );
+    assert_account_changes_are_refused(cx);
+
+    drop(blocked);
+    call("Daily", cx);
+    assert_eq!(members(dir.path())[0].0, "Daily");
+    assert_saved(dir.path(), &["prime"], cx);
+}
+
+#[gpui::test]
+fn every_change_made_while_the_setups_are_blocked_outlives_a_crash(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let blocked = change_accounts_while_setups_are_blocked(
+        &["main", "other", "third"],
+        dir.path(),
+        |cx| {
+            rename("main", "prime", cx).unwrap();
+            rename("other", "main", cx).unwrap();
+            remove("third", cx).unwrap();
+            AccountsStore::drain(cx);
+        },
+        cx,
+    );
+    drop(blocked);
+    cx.update(|cx| install_from(dir.path(), cx));
+    assert_saved(dir.path(), &["prime", "main"], cx);
+}
+
+#[gpui::test]
+async fn changes_the_setups_took_right_before_a_crash_are_not_made_twice(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let blocked = change_accounts_while_setups_are_blocked(
+        &["main", "other"],
+        dir.path(),
+        |cx| {
+            rename("main", "prime", cx).unwrap();
+            rename("other", "main", cx).unwrap();
+        },
+        cx,
+    );
+    assert!(sync(&mut cx.to_async()).await.is_err());
+    let pending = dir.path().join("setups-pending.json");
+    let unsaved = fs::read(&pending).unwrap();
+    drop(blocked);
+    sync(&mut cx.to_async()).await.unwrap();
+    assert_saved(dir.path(), &["prime", "main"], cx);
+
+    fs::write(&pending, unsaved).unwrap();
+    cx.update(|cx| install_from(dir.path(), cx));
+    assert_saved(dir.path(), &["prime", "main"], cx);
+}
+
+#[gpui::test]
+fn quitting_while_the_setups_are_blocked_still_quits_and_keeps_the_change(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    setup_of(&["main"], dir.path(), cx);
+    let blocked = data_file::block_replacement(dir.path().join("setups.json"));
+    cx.update(|cx| drop(rename("main", "prime", cx).unwrap()));
+    cx.quit();
+    drop(blocked);
+    SetupsStore::open(dir.path().join("setups.json"));
+    assert_eq!(members(dir.path())[0].1, ["prime"]);
+}
+
+#[gpui::test]
+fn renaming_an_account_in_no_setup_writes_no_setups(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        install_from(dir.path(), cx);
+        account_settings::init(dir.path().join("characters"), cx);
+        add("main", cx).unwrap();
+    });
+    cx.run_until_parked();
+    cx.update(|cx| drop(rename("main", "prime", cx).unwrap()));
+    cx.run_until_parked();
+    assert!(!dir.path().join("setups.json").exists());
+    assert!(!dir.path().join("setups-pending.json").exists());
 }

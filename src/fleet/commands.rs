@@ -697,10 +697,8 @@ pub(crate) async fn set_schedule(
             Some(saved) if saved != checked => return Err(ScheduleError::SetupChanged),
             Some(_) => {}
         }
-        match schedule_overlap(checked, trigger, cx) {
-            Some(overlap) => Err(ScheduleError::Overlap(overlap)),
-            None => schedules::save(checked.id(), trigger, cx),
-        }
+        let overlap = |cx: &App| schedule_overlap(checked, trigger, cx);
+        schedules::save_checked(checked.id(), trigger, overlap, cx)
     })
 }
 

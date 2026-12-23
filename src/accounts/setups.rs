@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 use super::{
-    AccountId, AccountsStore,
+    AccountId,
     store::{Document, Store, Write},
 };
 
@@ -167,6 +167,13 @@ pub(super) fn unused_name<'a>(name: &str, taken: impl Iterator<Item = &'a str> +
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct Setups(Vec<Setup>);
 
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) enum MemberOp {
+    Rename { from: AccountId, to: AccountId },
+    Remove { account: AccountId },
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Saved {
@@ -182,6 +189,8 @@ struct File<'a> {
 
 impl Document for Setups {
     const NAME: &'static str = "setups";
+
+    type Change = MemberOp;
 
     fn parse(bytes: &[u8]) -> Result<Self, String> {
         let saved: Saved = serde_json::from_slice(bytes).map_err(|error| error.to_string())?;
@@ -203,6 +212,17 @@ impl Document for Setups {
             version: VERSION,
             setups: &self.0,
         })
+    }
+
+    fn apply(&mut self, change: &MemberOp) -> bool {
+        match change {
+            MemberOp::Rename { from, to } => {
+                self.change_member(from, |setup| setup.rename_member(from, to))
+            }
+            MemberOp::Remove { account } => {
+                self.change_member(account, |setup| setup.remove(account))
+            }
+        }
     }
 }
 
@@ -348,17 +368,12 @@ impl SetupsStore {
         })
     }
 
-    pub(super) fn rename_member(old: AccountId, new: AccountId, cx: &mut App) {
-        Self::edit_or_replay(cx, move |setups, _| {
-            setups.change_member(&old, |setup| setup.rename_member(&old, &new))
-        });
+    pub(super) fn rename_member(from: AccountId, to: AccountId, cx: &mut App) {
+        Self::edit_or_replay(MemberOp::Rename { from, to }, cx);
     }
 
     pub(super) fn forget_member(account: AccountId, cx: &mut App) {
-        Self::edit_or_replay(cx, move |setups, cx| {
-            AccountsStore::read(cx).account(&account).is_none()
-                && setups.change_member(&account, |setup| setup.remove(&account))
-        });
+        Self::edit_or_replay(MemberOp::Remove { account }, cx);
     }
 }
 

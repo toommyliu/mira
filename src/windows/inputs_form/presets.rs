@@ -1,5 +1,9 @@
 use super::*;
-use crate::{accounts::SetupsStore, script_inputs::MAX_PRESET_NAME, windows::script_form::shown};
+use crate::{
+    accounts::{self, SetupsStore},
+    script_inputs::MAX_PRESET_NAME,
+    windows::script_form::shown,
+};
 use mira_ui::{
     ActiveTheme as _,
     primitives::{Dialog, DropdownMenu, MenuItem, icon, small_icon},
@@ -209,7 +213,7 @@ impl InputsForm {
         if let PresetAction::Delete(id) = prompt.action {
             prompt.blocked = true;
             prompt.deletion = Some(cx.spawn(async move |this, cx| {
-                let saved = SetupsStore::sync(cx).await;
+                let saved = accounts::sync(cx).await;
                 let _ = this.update(cx, |form, cx| {
                     if saved.is_ok() {
                         form.check_setups(id, true, cx);

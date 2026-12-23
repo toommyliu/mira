@@ -115,19 +115,21 @@ impl ScheduleStore {
         store
     }
 
-    fn save(&mut self) -> Result<(), ScheduleError> {
+    fn save(&mut self) -> Result<bool, ScheduleError> {
         if self.unread {
             return Err(ScheduleError::Unread);
         }
-        if self.left_out {
-            let backup = data_file::copy_aside(&self.path).map_err(ScheduleError::Backup)?;
-            tracing::warn!(backup = %backup.display(), "kept a copy of the schedules that couldn't be read");
-            self.left_out = false;
-        }
-        let file = File {
-            setups: &self.schedules,
-        };
-        Ok(data_file::write_json(&self.path, &file)?)
+        SetupsStore::write_schedules(&self.path, self.rekeyed, || {
+            if self.left_out {
+                let backup = data_file::copy_aside(&self.path).map_err(ScheduleError::Backup)?;
+                tracing::warn!(backup = %backup.display(), "kept a copy of the schedules that couldn't be read");
+                self.left_out = false;
+            }
+            let file = File {
+                setups: &self.schedules,
+            };
+            Ok(data_file::write_json(&self.path, &file)?)
+        })
     }
 
     fn awaits(&self, due: &Due) -> bool {
@@ -206,11 +208,23 @@ fn ready(cx: &mut App) -> Result<(), ScheduleError> {
     Ok(())
 }
 
-fn persist(cx: &mut App) -> Result<(), ScheduleError> {
+enum Persisted {
+    Saved,
+    Reloaded,
+}
+
+fn persist_once(cx: &mut App) -> Result<Persisted, ScheduleError> {
     let scheduler = cx.global_mut::<ScheduleDriver>();
-    let Err(error) = scheduler.store.save() else {
-        scheduler.retry = None;
-        return Ok(());
+    let error = match scheduler.store.save() {
+        Ok(true) => {
+            scheduler.retry = None;
+            return Ok(Persisted::Saved);
+        }
+        Ok(false) => {
+            let _ = ready(cx);
+            return Ok(Persisted::Reloaded);
+        }
+        Err(error) => error,
     };
     let warning = format!("Schedule changes are active but unsaved. {error}. Mira will retry. Quitting now will discard the changes.").into();
     if let Some(retry) = &mut scheduler.retry {
@@ -221,7 +235,14 @@ fn persist(cx: &mut App) -> Result<(), ScheduleError> {
             let mut wait = Duration::from_secs(1);
             loop {
                 cx.background_executor().timer(wait).await;
-                if cx.update(|cx| ready(cx).and_then(|()| persist(cx))).is_ok() {
+                let settled = cx.update(|cx| {
+                    ready(cx)?;
+                    if cx.global::<ScheduleDriver>().retry.is_some() {
+                        persist_once(cx)?;
+                    }
+                    Ok::<_, ScheduleError>(())
+                });
+                if settled.is_ok() {
                     return;
                 }
                 wait = (wait * 2).min(Duration::from_secs(60));
@@ -233,6 +254,21 @@ fn persist(cx: &mut App) -> Result<(), ScheduleError> {
         });
     }
     Err(error)
+}
+
+fn edit(
+    cx: &mut App,
+    change: impl Fn(&mut App) -> Result<bool, ScheduleError>,
+) -> Result<(), ScheduleError> {
+    loop {
+        ready(cx)?;
+        if !change(cx)? {
+            return Ok(());
+        }
+        if let Persisted::Saved = persist_once(cx)? {
+            return Ok(());
+        }
+    }
 }
 
 impl ScheduleDriver {
@@ -386,29 +422,43 @@ fn after(trigger: ScheduleTrigger, from: DateTime<Utc>) -> Option<DateTime<Utc>>
     }
 }
 
+pub(crate) fn save_checked(
+    setup: SetupId,
+    trigger: ScheduleTrigger,
+    overlap: impl Fn(&App) -> Option<String>,
+    cx: &mut App,
+) -> Result<(), ScheduleError> {
+    edit(cx, |cx| {
+        if let Some(message) = overlap(cx) {
+            return Err(ScheduleError::Overlap(message));
+        }
+        let scheduler = cx.global_mut::<ScheduleDriver>();
+        let through = (scheduler.now)();
+        let last = scheduler
+            .store
+            .schedules
+            .get(&setup)
+            .and_then(|schedule| schedule.last);
+        scheduler.store.schedules.insert(
+            setup,
+            Schedule {
+                trigger,
+                through,
+                last,
+            },
+        );
+        let _ = scheduler.wake.try_send(());
+        Ok(true)
+    })
+}
+
+#[cfg(test)]
 pub(crate) fn save(
     setup: SetupId,
     trigger: ScheduleTrigger,
     cx: &mut App,
 ) -> Result<(), ScheduleError> {
-    ready(cx)?;
-    let scheduler = cx.global_mut::<ScheduleDriver>();
-    let through = (scheduler.now)();
-    let last = scheduler
-        .store
-        .schedules
-        .get(&setup)
-        .and_then(|schedule| schedule.last);
-    scheduler.store.schedules.insert(
-        setup,
-        Schedule {
-            trigger,
-            through,
-            last,
-        },
-    );
-    let _ = scheduler.wake.try_send(());
-    persist(cx)
+    save_checked(setup, trigger, |_| None, cx)
 }
 
 pub(crate) fn sharing_a_start(setup: SetupId, trigger: ScheduleTrigger, cx: &App) -> Vec<SetupId> {
@@ -444,13 +494,14 @@ pub(crate) fn local(at: DateTime<Utc>) -> NaiveDateTime {
 }
 
 pub(crate) fn forget(setup: SetupId, cx: &mut App) -> Result<(), ScheduleError> {
-    ready(cx)?;
-    let scheduler = cx.global_mut::<ScheduleDriver>();
-    if scheduler.store.schedules.remove(&setup).is_none() {
-        return Ok(());
-    }
-    let _ = scheduler.wake.try_send(());
-    persist(cx)
+    edit(cx, |cx| {
+        let scheduler = cx.global_mut::<ScheduleDriver>();
+        let removed = scheduler.store.schedules.remove(&setup).is_some();
+        if removed {
+            let _ = scheduler.wake.try_send(());
+        }
+        Ok(removed)
+    })
 }
 
 // GPUI's macOS timer casts the wait to i64 nanoseconds, so one over about 292 years fires at once.
@@ -471,23 +522,23 @@ fn evaluate(
         Some(zone) => schedule::step(schedules, now, &zone),
         None => schedule::step(schedules, now, &Local),
     };
-    if step.changed {
-        let _ = persist(cx);
+    if step.changed && matches!(persist_once(cx), Ok(Persisted::Reloaded)) {
+        return evaluate(launch, cx);
     }
     for due in step.due {
         cx.spawn(async move |cx| {
             let Some(result) = launch(&due, cx).await else {
                 return;
             };
-            cx.update(|cx| {
-                let _ = ready(cx);
-                let store = &mut cx.global_mut::<ScheduleDriver>().store;
-                if store.awaits(&due)
-                    && let Some(schedule) = store.schedules.get_mut(&due.setup)
-                {
-                    schedule.last = Some(ScheduleOutcome { at: due.at, result });
-                    let _ = persist(cx);
-                }
+            let _ = cx.update(|cx| {
+                edit(cx, |cx| {
+                    let store = &mut cx.global_mut::<ScheduleDriver>().store;
+                    let awaited = store.awaits(&due);
+                    if awaited && let Some(schedule) = store.schedules.get_mut(&due.setup) {
+                        schedule.last = Some(ScheduleOutcome { at: due.at, result });
+                    }
+                    Ok(awaited)
+                })
             });
         })
         .detach();

@@ -209,10 +209,7 @@ fn a_manual_run_asks_before_replacing_a_paused_job_missing_inputs(cx: &mut gpui:
     }));
     cx.update(|window, cx| manager.update(cx, |m, cx| m.confirm(window, cx)));
     cx.run_until_parked();
-    assert_eq!(
-        listed_in(&client, cx),
-        [(hunt, Some(Default::default())), (daily, None)]
-    );
+    assert_eq!(listed_in(&client, cx), [(hunt, Some(Default::default()))]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

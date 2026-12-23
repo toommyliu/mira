@@ -300,11 +300,27 @@ fn a_manual_run_asks_before_replacing_scripts_a_closed_account_waits_to_open_wit
     });
     cx.run_until_parked();
     assert_eq!(busy_in_prompt(&manager, cx).unwrap(), ["alt2"]);
-    let waiting = |cx: &gpui::App| waiting_to_open("alt2", cx).unwrap().0;
-    assert_eq!(cx.read(waiting), warlord);
+    let waiting = |cx: &gpui::App| waiting_to_open("alt2", cx);
+    assert_eq!(cx.read(waiting), Some((warlord, 1)));
     cx.update(|window, cx| manager.update(cx, |manager, cx| manager.confirm(window, cx)));
     cx.run_until_parked();
-    assert_eq!(cx.read(waiting), hunt);
+    assert_eq!(cx.read(waiting), Some((hunt.clone(), 1)));
+
+    let game = cx.read(|cx| Client::holding(&id("alt2"), cx)).unwrap();
+    game.update(cx, |client, window, cx| client.take_turn(window, cx))
+        .unwrap();
+    cx.run_until_parked();
+    let opened = game
+        .read_with(cx, |client, cx| {
+            let tab = client.session_of(&id("alt2"), cx).expect("alt2 opened");
+            let entries = client.sessions()[tab].view.read(cx).script.entries();
+            entries
+                .into_iter()
+                .map(|entry| (entry.script, entry.values))
+                .collect::<Vec<_>>()
+        })
+        .unwrap();
+    assert_eq!(opened, [(hunt, Some(Default::default()))]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

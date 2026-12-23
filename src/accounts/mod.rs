@@ -126,7 +126,7 @@ pub(crate) enum SaveError {
     #[error("couldn't save the accounts: {0}")]
     Io(#[from] io::Error),
     #[error(
-        "Mira can't open your setups, so it can't update the ones this account is in. Fix setups.json, then try again."
+        "Mira can't open or save your setups, so it can't update the ones this account is in. Fix setups.json, then try again."
     )]
     SetupsUnreadable,
 }
@@ -146,6 +146,9 @@ struct File<'a> {
     accounts: &'a [Account],
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+pub(crate) enum NoChange {}
+
 #[derive(Clone, Default)]
 pub(crate) struct Accounts {
     list: Vec<Account>,
@@ -154,6 +157,8 @@ pub(crate) struct Accounts {
 
 impl Document for Accounts {
     const NAME: &'static str = "accounts";
+
+    type Change = NoChange;
 
     fn parse(bytes: &[u8]) -> Result<Self, String> {
         serde_json::from_slice::<Saved>(bytes)
@@ -165,6 +170,10 @@ impl Document for Accounts {
         serde_json::to_vec_pretty(&File {
             accounts: &self.list,
         })
+    }
+
+    fn apply(&mut self, change: &NoChange) -> bool {
+        match *change {}
     }
 }
 
@@ -283,10 +292,11 @@ impl AccountsStore {
         draft: Draft,
         cx: &mut App,
     ) -> Result<AccountId, SaveError> {
-        let setups_unreadable = SetupsStore::read(cx).open_error().is_some();
+        let setups = SetupsStore::read(cx);
+        let refused = setups.blocked() || editing.is_some() && setups.open_error().is_some();
         let id = Self::edit(cx, |accounts| {
             let id = accounts.save(editing, draft)?;
-            if setups_unreadable && editing.is_some_and(|old| *old != id) {
+            if refused && editing != Some(&id) {
                 return Err(SaveError::SetupsUnreadable);
             }
             Ok(id)
@@ -302,7 +312,8 @@ impl AccountsStore {
     }
 
     pub(crate) fn remove_account(id: &AccountId, cx: &mut App) -> Result<(), SaveError> {
-        if SetupsStore::read(cx).open_error().is_some() {
+        let setups = SetupsStore::read(cx);
+        if setups.blocked() || setups.open_error().is_some() {
             return Err(SaveError::SetupsUnreadable);
         }
         Self::edit(cx, |accounts| {

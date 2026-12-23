@@ -73,16 +73,36 @@ impl SetupsStore {
         let rekeyed = REKEYED.lock().unwrap_or_else(PoisonError::into_inner);
         rekeyed.get(&path).copied().unwrap_or_default()
     }
+
+    pub(crate) fn write_schedules<E>(
+        path: &Path,
+        expected_rekeyed: u64,
+        write: impl FnOnce() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let folder = in_real_folder(path);
+        let rekeyed = REKEYED.lock().unwrap_or_else(PoisonError::into_inner);
+        if rekeyed.get(&folder).copied().unwrap_or_default() != expected_rekeyed {
+            return Ok(false);
+        }
+        write()?;
+        Ok(true)
+    }
 }
 
 pub(super) fn split_setups(folder: &Path) -> Result<(), String> {
-    let mut rekeyed = REKEYED.lock().unwrap_or_else(PoisonError::into_inner);
     let accounts = folder.join("accounts.json");
     let setups = folder.join("setups.json");
-    if setups
-        .try_exists()
-        .map_err(|error| format!("couldn't read {}: {error}", setups.display()))?
-    {
+    let split = || {
+        setups
+            .try_exists()
+            .map_err(|error| format!("couldn't read {}: {error}", setups.display()))
+    };
+    let in_use = || REKEYED.try_lock().is_err();
+    if split()? && !in_use() {
+        return Ok(());
+    }
+    let mut rekeyed = REKEYED.lock().unwrap_or_else(PoisonError::into_inner);
+    if split()? {
         return Ok(());
     }
     let invalid = |error: io::Error| {
@@ -117,15 +137,15 @@ pub(super) fn split_setups(folder: &Path) -> Result<(), String> {
         }
         Err(error) => return Err(moved(error)),
     };
+    if copied {
+        *rekeyed.entry(in_real_folder(&schedules)).or_default() += 1;
+    }
     persist(&setups, &migrated).map_err(moved)?;
     if let Err(error) = persist(&accounts, &Accounts::from_list(old.accounts)) {
         tracing::warn!(%error, "couldn't clear the moved setups out of accounts.json");
     }
-    if copied {
-        if let Err(error) = rekey(&schedules, &ids, Keep::NewKeys) {
-            tracing::warn!(%error, "couldn't clear the moved setups' old schedules");
-        }
-        *rekeyed.entry(in_real_folder(&schedules)).or_default() += 1;
+    if copied && let Err(error) = rekey(&schedules, &ids, Keep::NewKeys) {
+        tracing::warn!(%error, "couldn't clear the moved setups' old schedules");
     }
     Ok(())
 }

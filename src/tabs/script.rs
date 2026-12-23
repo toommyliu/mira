@@ -278,16 +278,18 @@ pub(crate) trait ScriptHost:
         true
     }
 
-    fn script_event(&mut self, event: JobEvent<Run>, cx: &mut Context<Self>) {
+    fn script_event(&mut self, event: JobEvent<Run>, cx: &mut Context<Self>) -> bool {
         if !self.ensure_player(cx) && !matches!(event, JobEvent::RunEnded(_)) {
-            return;
+            return false;
         }
         let tab = self.tab();
         let effects = self.script_mut().jobs.handle(event, &tab);
+        let acted = !effects.is_empty();
         self.carry_out(effects, cx);
         if self.script().jobs.ready_to_close(&tab) {
             cx.emit(TabRequest::Close);
         }
+        acted
     }
 
     fn carry_out(&mut self, effects: Vec<Effect>, cx: &mut Context<Self>) {
@@ -349,9 +351,15 @@ pub(crate) trait ScriptHost:
         }
     }
 
-    fn load_script(&mut self, entry: PathBuf, start: bool, cx: &mut Context<Self>) {
+    fn load_script(&mut self, entry: PathBuf, start: bool, cx: &mut Context<Self>)
+    where
+        Self: TabPlayer,
+    {
         if !self.ensure_player(cx) {
             return;
+        }
+        if start {
+            self.supersede_pending_runs(cx);
         }
         if is_skua_script(&entry) {
             self.script_mut().forget_reads();
@@ -382,22 +390,46 @@ pub(crate) trait ScriptHost:
         }
     }
 
-    fn request_start(&mut self, cx: &mut Context<Self>) {
-        self.script_event(JobEvent::Start { again: false }, cx);
-        self.changed(cx);
+    fn request_start(&mut self, cx: &mut Context<Self>)
+    where
+        Self: TabPlayer,
+    {
+        self.begin(JobEvent::Start { again: false }, cx);
     }
 
-    fn retry_script(&mut self, cx: &mut Context<Self>) {
-        if !self.script().status().can_retry {
-            return;
+    fn retry_script(&mut self, cx: &mut Context<Self>)
+    where
+        Self: TabPlayer,
+    {
+        if self.script().status().can_retry {
+            self.begin(JobEvent::Start { again: true }, cx);
         }
-        self.script_event(JobEvent::Start { again: true }, cx);
+    }
+
+    fn start_script(&mut self, launch: Launch, cx: &mut Context<Self>)
+    where
+        Self: TabPlayer,
+    {
+        self.begin(JobEvent::Run(launch), cx);
+    }
+
+    fn begin(&mut self, event: JobEvent<Run>, cx: &mut Context<Self>)
+    where
+        Self: TabPlayer,
+    {
+        if self.script_event(event, cx) {
+            self.supersede_pending_runs(cx);
+        }
         self.changed(cx);
     }
 
-    fn start_script(&mut self, launch: Launch, cx: &mut Context<Self>) {
-        self.script_event(JobEvent::Run(launch), cx);
-        self.changed(cx);
+    fn supersede_pending_runs(&self, cx: &mut Context<Self>)
+    where
+        Self: TabPlayer,
+    {
+        if let Some(account) = self.account_id() {
+            PendingRuns::edit(cx).cancel(&account);
+        }
     }
 
     fn check_start(&mut self, id: QueuedJobId, entry: PathBuf, cx: &mut Context<Self>) {
@@ -658,7 +690,22 @@ pub(crate) trait ScriptHost:
         self.changed(cx);
     }
 
-    fn edit_queue(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Queue)) {
+    fn edit_queue(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Queue))
+    where
+        Self: TabPlayer,
+    {
+        let mut gave_work = false;
+        self.apply_queue_edit(cx, |queue| {
+            let (waiting, playing) = (queue.waiting_len(), queue.is_playing());
+            edit(queue);
+            gave_work = queue.waiting_len() > waiting || (queue.is_playing() && !playing);
+        });
+        if gave_work && let Some(account) = self.account_id() {
+            PendingRuns::edit(cx).note_queue(&account);
+        }
+    }
+
+    fn apply_queue_edit(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Queue)) {
         if !self.ensure_player(cx) {
             return;
         }
@@ -725,9 +772,7 @@ pub(crate) trait ScriptHost:
     where
         Self: TabPlayer,
     {
-        if let Some(account) = self.account_id() {
-            PendingRuns::edit(cx).cancel(&account);
-        }
+        self.supersede_pending_runs(cx);
         self.halt_script(cx);
         cx.emit(TabRequest::CancelLogin);
     }

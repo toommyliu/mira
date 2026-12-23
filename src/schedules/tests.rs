@@ -823,3 +823,194 @@ async fn started_late(_: &super::Due, cx: &mut gpui::AsyncApp) -> Option<RunResu
     cx.background_executor().timer(Duration::from_secs(5)).await;
     Some(RunResult::Started)
 }
+
+fn every_reset() -> ScheduleTrigger {
+    ScheduleTrigger::Reset {
+        days: Days::default(),
+    }
+}
+
+fn restore_old_files(folder: &std::path::Path, schedules: &str) {
+    fs::write(folder.join("accounts.json"), OLD_ACCOUNTS).unwrap();
+    fs::write(folder.join("schedules.json"), schedules).unwrap();
+}
+
+fn move_on_another_thread(folder: &std::path::Path) -> SetupId {
+    let setups = folder.join("setups.json");
+    let store = std::thread::spawn(move || SetupsStore::open(setups).setups()[0].id());
+    store.join().unwrap()
+}
+
+#[gpui::test]
+fn a_schedule_saved_as_old_ones_are_moved_joins_them(cx: &mut gpui::TestAppContext) {
+    let folder = scratch("schedules-save-during-move");
+    open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
+    cx.update(|cx| super::save(id(1), every_reset(), cx))
+        .unwrap();
+    restore_old_files(&folder, OLD_SCHEDULES);
+
+    let seen = std::cell::RefCell::new(Vec::new());
+    let moved = Cell::new(None);
+    let nothing_overlaps = |cx: &gpui::App| {
+        seen.borrow_mut()
+            .push(super::sharing_a_start(id(2), every_reset(), cx));
+        if moved.get().is_none() {
+            moved.set(Some(move_on_another_thread(&folder)));
+        }
+        None
+    };
+    cx.update(|cx| super::save_checked(id(2), every_reset(), nothing_overlaps, cx))
+        .unwrap();
+
+    let farm = moved.get().unwrap();
+    assert_eq!(seen.take(), [vec![id(1)], vec![farm]]);
+    let mut expected = [farm, id(2)];
+    expected.sort();
+    let kept: Vec<_> = open(&folder).schedules.into_keys().collect();
+    assert_eq!(kept, expected);
+    assert!(cx.read(|cx| super::planned(farm, cx)).is_some());
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+fn an_overlap_with_a_schedule_moved_during_the_save_is_refused(cx: &mut gpui::TestAppContext) {
+    let folder = scratch("schedules-overlap-during-move");
+    open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
+    restore_old_files(&folder, OLD_SCHEDULES);
+    let moved = Cell::new(None);
+    let overlap = |cx: &gpui::App| {
+        let shared = super::sharing_a_start(id(2), every_reset(), cx);
+        if moved.get().is_none() {
+            moved.set(Some(move_on_another_thread(&folder)));
+        }
+        (!shared.is_empty()).then(|| "it overlaps".to_owned())
+    };
+    let refused = cx.update(|cx| super::save_checked(id(2), every_reset(), overlap, cx));
+    assert!(matches!(refused, Err(super::ScheduleError::Overlap(_))));
+    let kept: Vec<_> = open(&folder).schedules.into_keys().collect();
+    assert_eq!(kept, [moved.get().unwrap()]);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+fn a_write_that_a_move_gets_ahead_of_loads_the_moved_schedules_instead(
+    cx: &mut gpui::TestAppContext,
+) {
+    let folder = scratch("schedules-write-after-move");
+    open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
+    cx.update(|cx| super::save(id(1), every_reset(), cx))
+        .unwrap();
+    restore_old_files(&folder, OLD_SCHEDULES);
+    let farm = cx.update(|cx| {
+        super::ready(cx).unwrap();
+        let farm = move_on_another_thread(&folder);
+        let persisted = super::persist_once(cx);
+        assert!(matches!(persisted, Ok(super::Persisted::Reloaded)));
+        farm
+    });
+    let kept: Vec<_> = open(&folder).schedules.into_keys().collect();
+    assert_eq!(kept, [farm]);
+    assert!(cx.read(|cx| super::planned(farm, cx)).is_some());
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+fn a_retry_that_finds_moved_schedules_neither_rewrites_nor_backs_them_up(
+    cx: &mut gpui::TestAppContext,
+) {
+    let folder = scratch("schedules-retry-leaves-moved");
+    let path = open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+    let refused = cx.update(|cx| super::save(id(1), every_reset(), cx));
+    cx.run_until_parked();
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(matches!(refused, Err(super::ScheduleError::Write(_))));
+
+    let mut old: serde_json::Value = serde_json::from_str(OLD_SCHEDULES).unwrap();
+    old["setups"]["8"] = old["setups"]["7"].clone();
+    restore_old_files(&folder, &old.to_string());
+    let farm = move_on_another_thread(&folder);
+    let moved = fs::read_to_string(&path).unwrap();
+    cx.executor().advance_clock(Duration::from_secs(120));
+    cx.run_until_parked();
+    assert_eq!(fs::read_to_string(&path).unwrap(), moved);
+    assert!(!data_file::backed_up(&folder, &moved));
+    assert_eq!(cx.read(super::unsaved), None);
+    assert!(cx.read(|cx| super::planned(farm, cx)).is_some());
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+fn a_run_that_comes_due_as_old_schedules_are_moved_starts_from_the_moved_ones(
+    cx: &mut gpui::TestAppContext,
+) {
+    let folder = scratch("schedules-due-during-move");
+    let path = folder.join("schedules.json");
+    fs::write(&path, AFTER_RESET).unwrap();
+    let launched = Rc::new(std::cell::RefCell::new(Vec::new()));
+    struct Launched(Rc<std::cell::RefCell<Vec<SetupId>>>);
+    impl gpui::Global for Launched {}
+    async fn note(due: &super::Due, cx: &mut gpui::AsyncApp) -> Option<RunResult> {
+        cx.update(|cx| cx.global::<Launched>().0.borrow_mut().push(due.setup));
+        Some(RunResult::Started)
+    }
+    let farm = Rc::new(Cell::new(None));
+    cx.update(|cx| {
+        cx.set_global(Launched(launched.clone()));
+        accounts::install_from(&folder, cx);
+        restore_old_files(&folder, OLD_SCHEDULES);
+        let (farm, folder) = (farm.clone(), folder.clone());
+        let now = move || {
+            if farm.get().is_none() {
+                farm.set(Some(move_on_another_thread(&folder)));
+            }
+            "2026-12-10T05:03:00Z".parse().unwrap()
+        };
+        let mut driver = ScheduleDriver::open(path.clone(), now);
+        driver.store.schedules = serde_json::from_str::<serde_json::Value>(AFTER_RESET)
+            .map(|saved| {
+                let schedule = saved["setups"][key(7)].clone();
+                [(id(7), serde_json::from_value(schedule).unwrap())].into()
+            })
+            .unwrap();
+        driver.start(note, cx);
+    });
+    cx.run_until_parked();
+    let farm = farm.get().unwrap();
+    assert_eq!(launched.take(), [farm]);
+    let kept = open(&folder).schedules;
+    assert_eq!(kept.keys().copied().collect::<Vec<_>>(), [farm]);
+    assert_eq!(kept[&farm].last.unwrap().result, RunResult::Started);
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+fn retries_that_keep_failing_leave_one_copy_of_the_schedules_mira_left_out(
+    cx: &mut gpui::TestAppContext,
+) {
+    let folder = scratch("schedules-one-backup");
+    let path = folder.join("schedules.json");
+    let mut saved: serde_json::Value = serde_json::from_str(AFTER_RESET).unwrap();
+    saved["setups"][key(8)] = serde_json::json!({ "trigger": "unknown" });
+    let text = saved.to_string();
+    fs::write(&path, &text).unwrap();
+    open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
+    let blocked = data_file::block_replacement(&path);
+    let removed = cx.update(|cx| super::forget(id(7), cx));
+    assert!(matches!(removed, Err(super::ScheduleError::Write(_))));
+    for seconds in [1, 2, 4] {
+        cx.executor().advance_clock(Duration::from_secs(seconds));
+    }
+    assert_eq!(fs::read_to_string(&path).unwrap(), text);
+    drop(blocked);
+    cx.executor().advance_clock(Duration::from_secs(8));
+    assert!(open(&folder).schedules.is_empty());
+    assert!(data_file::backed_up(&folder, &text));
+    assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+    let unlocked = std::process::Command::new("/usr/bin/chflags")
+        .args(["-R", "nouchg"])
+        .arg(&folder)
+        .status();
+    assert!(unlocked.unwrap().success());
+    fs::remove_dir_all(folder).unwrap();
+}

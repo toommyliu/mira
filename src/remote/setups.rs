@@ -2,10 +2,12 @@
 use std::path::Path;
 use std::{
     collections::VecDeque,
+    pin::pin,
     time::{Duration, Instant},
 };
 
-use gpui::{App, AsyncApp, SharedString};
+use futures::future::{Either, select};
+use gpui::{App, AsyncApp, SharedString, Task};
 use serde::Serialize;
 use tokio::sync::oneshot;
 
@@ -16,7 +18,10 @@ use crate::{
         commands::{self, Attention, SavedSetup, SetupLaunchRequest, Unstarted},
         view::SetupView,
     },
-    tabs::setup::{BusyMembers, DispatchOutcome},
+    tabs::{
+        access::PendingRuns,
+        setup::{BusyMembers, DispatchOutcome},
+    },
 };
 
 const CONFIRMATION_LIFETIME: Duration = Duration::from_secs(10 * 60);
@@ -136,18 +141,41 @@ fn refuse(unstarted: Unstarted, device: &DeviceId, id: SetupId, cx: &mut App) ->
 
 pub(super) type Reply = oneshot::Sender<Result<(), Refusal>>;
 
-pub(super) fn handle(command: Command, reply: Reply, cx: &mut App) {
-    if !cx.has_global::<RemoteService>() || reply.is_closed() {
+pub(super) fn handle(command: Command, mut reply: Reply, cx: &mut App) {
+    if !cx.has_global::<RemoteService>() {
         return;
     }
     cx.spawn(async move |cx| {
-        let done = commit(command, cx).await;
+        let Some(dispatched) = dispatch_unless_abandoned(command, &mut reply, cx).await else {
+            cx.update(PendingRuns::settle);
+            return;
+        };
+        let done = match dispatched {
+            Ok(reached) => match reached.await {
+                DispatchOutcome::Reached | DispatchOutcome::Withdrawn => Ok(()),
+                DispatchOutcome::Unreached => Err(Refusal::Window),
+            },
+            Err(refusal) => Err(refusal),
+        };
         let _ = reply.send(done);
     })
     .detach();
 }
 
-async fn commit(command: Command, cx: &mut AsyncApp) -> Result<(), Refusal> {
+async fn dispatch_unless_abandoned(
+    command: Command,
+    reply: &mut Reply,
+    cx: &mut AsyncApp,
+) -> Option<Result<Task<DispatchOutcome>, Refusal>> {
+    let abandoned = pin!(reply.closed());
+    let dispatched = pin!(dispatch(command, cx));
+    match select(abandoned, dispatched).await {
+        Either::Left(_) => None,
+        Either::Right((dispatched, _)) => Some(dispatched),
+    }
+}
+
+async fn dispatch(command: Command, cx: &mut AsyncApp) -> Result<Task<DispatchOutcome>, Refusal> {
     let Command {
         device,
         id,
@@ -159,7 +187,9 @@ async fn commit(command: Command, cx: &mut AsyncApp) -> Result<(), Refusal> {
         Order::Stop => {
             let _ = crate::accounts::sync(cx).await;
             return cx.update(|cx| {
-                stop(&device, setup, cx).map_err(|unstarted| refuse(unstarted, &device, id, cx))
+                stop(&device, setup, cx)
+                    .map(|()| Task::ready(DispatchOutcome::Reached))
+                    .map_err(|unstarted| refuse(unstarted, &device, id, cx))
             });
         }
         Order::Start { conflicts } => match conflicts {
@@ -171,7 +201,7 @@ async fn commit(command: Command, cx: &mut AsyncApp) -> Result<(), Refusal> {
             Some(Conflicts::Skip) => commands::Conflicts::Skip,
         },
     };
-    let started = commands::start_setup(
+    commands::start_setup(
         SetupLaunchRequest {
             setup,
             conflicts,
@@ -180,13 +210,8 @@ async fn commit(command: Command, cx: &mut AsyncApp) -> Result<(), Refusal> {
         |cx| holds(&device, cx),
         cx,
     )
-    .await;
-    let reached =
-        started.map_err(|unstarted| cx.update(|cx| refuse(unstarted, &device, id, cx)))?;
-    match reached.await {
-        DispatchOutcome::Reached | DispatchOutcome::Withdrawn => Ok(()),
-        DispatchOutcome::Unreached => Err(Refusal::Window),
-    }
+    .await
+    .map_err(|unstarted| cx.update(|cx| refuse(unstarted, &device, id, cx)))
 }
 
 fn confirmed(token: &str, device: &DeviceId, id: SetupId, cx: &mut App) -> Option<BusyMembers> {
@@ -291,6 +316,7 @@ mod tests {
         fleet::view::MemberView,
         remote,
         tabs::{
+            access::{PendingRuns, Validation},
             jobs::{BatchMode, ScriptPhase},
             presence::{MemberStatus, Presence, fixtures::online},
             registry::TabRegistry,
@@ -390,6 +416,24 @@ export default function* () {}"#;
             let mut sent = self.cx.update(|cx| send(paired, id, name, order, cx));
             self.cx.run_until_parked();
             sent.0.try_recv().unwrap()
+        }
+
+        fn request(&mut self, order: Order) -> Sent {
+            self.cx
+                .update(|cx| send(0, SetupId::numbered(1), "Farm", order, cx))
+        }
+
+        fn validates(&mut self, account: &str) -> Validation {
+            self.cx.update(|cx| {
+                let runs = PendingRuns::edit(cx);
+                let accepted = runs.accept();
+                runs.validate(&AccountId::of(account), accepted)
+            })
+        }
+
+        fn waits(&self, account: &str) -> bool {
+            self.cx
+                .read(|cx| PendingRuns::pending_script(&AccountId::of(account), cx).is_some())
         }
 
         fn asks(&mut self) -> (Vec<String>, String) {
@@ -535,6 +579,65 @@ export default function* () {}"#;
             farm.dispatched(),
             [(BatchMode::Enqueue, MEMBERS.map(AccountId::of).to_vec())]
         );
+    }
+
+    #[gpui::test]
+    fn an_add_to_queue_that_timed_out_never_runs_beside_its_retry(cx: &mut TestAppContext) {
+        let enqueue = || Order::Start {
+            conflicts: Some(Conflicts::Enqueue),
+        };
+        let mut farm = Farm::open(cx);
+        for times_out_as_the_wait_ends in [false, true] {
+            let earlier = farm.validates("main");
+            let mut timed_out = farm.request(enqueue());
+            farm.cx.run_until_parked();
+            assert_eq!(timed_out.reply(), None);
+            assert!(farm.waits("alt2"));
+
+            drop(timed_out);
+            if !times_out_as_the_wait_ends {
+                farm.cx.run_until_parked();
+                assert!(!farm.waits("alt2"));
+            }
+            let mut retry = farm.request(enqueue());
+            drop(earlier);
+            farm.cx.run_until_parked();
+            assert_eq!(retry.reply(), Some(Ok(())));
+            assert_eq!(
+                farm.dispatched(),
+                [(BatchMode::Enqueue, MEMBERS.map(AccountId::of).to_vec())],
+                "{times_out_as_the_wait_ends}"
+            );
+        }
+    }
+
+    #[gpui::test]
+    fn a_replacement_that_timed_out_leaves_its_confirmation_for_the_retry(cx: &mut TestAppContext) {
+        let mut farm = Farm::open(cx);
+        farm.runs("main", "/s/other.ts");
+        let (_, confirm) = farm.asks();
+        let conflicts = Some(Conflicts::Replace(confirm.clone()));
+        drop(farm.request(Order::Start { conflicts }));
+        farm.cx.run_until_parked();
+        assert_eq!(farm.dispatched(), []);
+
+        assert_eq!(farm.replaces(&confirm), Ok(()));
+        assert_eq!(farm.dispatched(), replaced_everyone());
+    }
+
+    #[gpui::test]
+    fn a_stop_that_timed_out_leaves_a_later_start_alone(cx: &mut TestAppContext) {
+        let mut farm = Farm::open(cx);
+        for timed_out in [true, false] {
+            let mut stop = Some(farm.request(Order::Stop));
+            let _start = farm.validates("main");
+            stop.take_if(|_| timed_out);
+            farm.cx.run_until_parked();
+            assert_eq!(farm.waits("main"), timed_out);
+            if let Some(stop) = &mut stop {
+                assert_eq!(stop.reply(), Some(Ok(())));
+            }
+        }
     }
 
     #[gpui::test]

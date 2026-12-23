@@ -218,6 +218,14 @@ impl PendingRuns {
         PendingRun(Rc::downgrade(&pending.script))
     }
 
+    pub(super) fn note_queue(&mut self, account: &AccountId) {
+        let by = self.accept();
+        self.watermarks
+            .entry(account.clone())
+            .or_default()
+            .latest_script = by;
+    }
+
     pub(crate) fn log_in(&mut self, account: &AccountId) -> PendingRun {
         let pending = self.accounts.entry(account.clone()).or_default();
         PendingRun(Rc::downgrade(&pending.login))
@@ -608,7 +616,7 @@ impl TabHandle {
                     }
                     TabCommand::Enqueue(entry, values) => {
                         view.update(cx, |view, cx| {
-                            view.edit_queue(cx, |queue| {
+                            view.apply_queue_edit(cx, |queue| {
                                 queue.add(entry, values);
                             })
                         });
@@ -688,12 +696,7 @@ impl TabHandle {
         let login = matches!(command, TabCommand::Login);
         let supersedes = matches!(
             command,
-            TabCommand::Close
-                | TabCommand::RestartScript
-                | TabCommand::Stop
-                | TabCommand::Run(_)
-                | TabCommand::Replace(_)
-                | TabCommand::ReplaceWith(_)
+            TabCommand::Close | TabCommand::Stop | TabCommand::ReplaceWith(_)
         );
         if !(self.dispatch)(command, cx) {
             return Err(if login || closing {

@@ -164,6 +164,10 @@ impl Queue {
         self.waiting.len()
     }
 
+    pub(super) fn is_playing(&self) -> bool {
+        self.playing
+    }
+
     pub(super) fn ends(&self) -> Option<[QueuedJobId; 2]> {
         Some([self.waiting.first()?.id, self.waiting.last()?.id])
     }

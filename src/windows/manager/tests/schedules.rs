@@ -1312,6 +1312,40 @@ fn saving_refuses_a_start_shared_with_a_setup_that_takes_the_account_in_outside_
 }
 
 #[gpui::test]
+async fn saving_refuses_a_start_shared_with_a_schedule_that_could_not_be_read_at_startup(
+    cx: &mut gpui::TestAppContext,
+) {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("schedules.json");
+    write_accounts(dir.path(), dir.path());
+    let (daily, farm) = (SetupId::numbered(1), SetupId::numbered(2));
+    let saved = serde_json::json!({ "setups": { (schedule_key(daily)): after_reset() } });
+    std::fs::write(&path, saved.to_string()).unwrap();
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+    cx.update(|cx| {
+        crate::accounts::install_from(dir.path(), cx);
+        let before_the_reset = || "2026-12-09T12:00:00Z".parse().unwrap();
+        init_schedules(dir.path(), before_the_reset, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(|cx| crate::schedules::planned(daily, cx)), None);
+
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+    let checked = cx.read(|cx| SetupsStore::read(cx).setup(farm).unwrap().clone());
+    let refused =
+        crate::fleet::commands::set_schedule(&checked, every_reset(), &mut cx.to_async()).await;
+    assert!(matches!(
+        refused,
+        Err(crate::schedules::ScheduleError::Overlap(message)) if message.contains("Daily")
+    ));
+    assert_eq!(std::fs::read_to_string(&path).unwrap(), saved.to_string());
+    assert!(cx.read(|cx| crate::schedules::planned(daily, cx)).is_some());
+    assert_eq!(cx.read(|cx| crate::schedules::planned(farm, cx)), None);
+}
+
+#[gpui::test]
 fn setups_sharing_an_account_can_start_at_different_moments(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("schedule-no-clash", None, cx);
     let farm = manager.update(cx, |manager, cx| {

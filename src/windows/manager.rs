@@ -38,7 +38,7 @@ use crate::{
     tabs::{
         access::{Accepted, PendingRuns, Target, Validation},
         inspector::{self, InputError},
-        jobs::JobRequest,
+        jobs::{BatchMode, ResolvedStep},
         launches::Attention,
         presence::{Home, Presence},
         registry::{TabRegistry, TabWindow},
@@ -710,6 +710,11 @@ impl Manager {
             .collect();
         let running: HashSet<_> = runs.iter().map(|target| target.account.id()).collect();
         let logins = logging_in(logins, cx);
+        let steps = [ResolvedStep {
+            script,
+            values,
+            preset: None,
+        }];
         self.act(
             runs.into_iter().chain(logins),
             Some(Home::Shared),
@@ -720,15 +725,12 @@ impl Manager {
                 if !running.contains(&id) {
                     return client.launch(account, Attention::Front, window, cx);
                 }
-                let request = JobRequest {
-                    script: script.clone(),
-                    values: values.clone(),
-                    preset: None,
-                    // Run ahead of an idle tab's queue. A tab that only opened
-                    // since the conflict check may already be doing newer work.
-                    replace: presences[&id].opened(),
+                let mode = if presences[&id].opened() {
+                    BatchMode::Replace
+                } else {
+                    BatchMode::Enqueue
                 };
-                client.run_script(account, request, Attention::Front, window, cx);
+                client.run_batch(account, mode, &steps, Attention::Front, window, cx);
             },
         );
     }

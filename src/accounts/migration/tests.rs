@@ -452,6 +452,77 @@ fn moved_schedules_are_counted_once_however_their_folder_is_spelled() {
     assert_eq!(counts(), [1, 1]);
 }
 
+fn write_schedules(
+    folder: &Path,
+    expected_rekeyed: u64,
+    write: impl FnOnce(&Path) -> std::io::Result<()>,
+) -> bool {
+    let path = folder.join("schedules.json");
+    SetupsStore::write_schedules(&path, expected_rekeyed, || write(&path)).unwrap()
+}
+
+#[test]
+fn schedules_loaded_before_a_move_are_never_written_over_the_moved_ones() {
+    let dir = split_farm();
+    migrated(dir.path());
+    let moved = read(dir.path(), "schedules.json");
+    assert!(!write_schedules(dir.path(), 0, |_| panic!(
+        "the move came first"
+    )));
+    assert_eq!(read(dir.path(), "schedules.json"), moved);
+
+    let next = json!({ "setups": {} });
+    assert!(write_schedules(dir.path(), 1, |path| {
+        data_file::write_json(path, &next)
+    }));
+    assert_eq!(read(dir.path(), "schedules.json"), next);
+}
+
+#[test]
+fn a_move_waits_for_a_schedule_write_to_finish_and_then_takes_what_it_wrote() {
+    let dir = split_farm();
+    let folder = dir.path().to_owned();
+    let (started, starts) = std::sync::mpsc::channel();
+    let mut moving = None;
+    assert!(write_schedules(dir.path(), 0, |path| {
+        moving = Some(std::thread::spawn(move || {
+            started.send(()).unwrap();
+            split_setups(&folder)
+        }));
+        starts.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        assert!(!dir.path().join("setups.json").exists());
+        data_file::write_json(path, &json!({ "setups": { "1": schedule("Fri") } }))
+    }));
+    moving.unwrap().join().unwrap().unwrap();
+    let setups = migrated(dir.path());
+    let schedules = read(dir.path(), "schedules.json");
+    assert_eq!(keys(&schedules), setups.iter().map(key).collect());
+    assert_eq!(schedules["setups"][key(&setups[0])], schedule("Fri"));
+}
+
+#[test]
+fn schedules_copied_by_a_move_that_then_fails_are_not_written_over_either() {
+    let dir = split_farm();
+    let link = dir.path().join("setups.json");
+    std::os::unix::fs::symlink(dir.path().join("missing"), &link).unwrap();
+    let set_flag = |flag: &str| {
+        let mut chflags = std::process::Command::new("/usr/bin/chflags");
+        let changed = chflags.args(["-h", flag]).arg(&link).status().unwrap();
+        assert!(changed.success());
+    };
+    set_flag("uchg");
+    let moved = split_setups(dir.path());
+    set_flag("nouchg");
+    assert!(moved.is_err());
+    let copied = read(dir.path(), "schedules.json");
+    assert_eq!(keys(&copied).len(), 3);
+    assert!(!write_schedules(dir.path(), 0, |_| panic!(
+        "the move had already copied them"
+    )));
+    assert_eq!(read(dir.path(), "schedules.json"), copied);
+}
+
 #[test]
 fn a_move_that_changes_no_schedules_is_not_counted() {
     let dir = folder(&[
