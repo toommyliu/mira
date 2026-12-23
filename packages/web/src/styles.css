@@ -702,7 +702,7 @@ textarea.input {
   inset: 0 -5px 0 -3px;
 }
 
-.sidebar-handle::after {
+.sidebar-handle:focus-visible::after {
   content: "";
   position: absolute;
   inset-block: var(--radius-control);
@@ -710,25 +710,13 @@ textarea.input {
   width: 2px;
   border-radius: 1px;
   background: var(--ring);
-  opacity: 0;
-  transition: opacity 120ms ease;
-}
-
-.sidebar-handle:hover::after {
-  opacity: 1;
-  transition-delay: 120ms;
-}
-
-.sidebar-handle:is(:active, :focus-visible)::after {
-  opacity: 1;
-  transition-delay: 0ms;
 }
 
 .lead + .sidebar-handle {
   margin-top: calc(max(var(--layout-chrome), var(--control)) + env(safe-area-inset-top));
 }
 
-.lead + .sidebar-handle::after {
+.lead + .sidebar-handle:focus-visible::after {
   left: 0;
 }
 
