@@ -498,22 +498,9 @@ textarea.input {
 /* Shell */
 
 .app {
+  position: relative;
   display: flex;
   height: 100dvh;
-}
-
-.side {
-  display: flex;
-  flex: none;
-  flex-direction: column;
-  width: var(--layout-sidebar);
-  padding-top: env(safe-area-inset-top);
-}
-
-.side .brand {
-  flex: none;
-  padding-inline: var(--space-16);
-  line-height: max(var(--layout-chrome), var(--control));
 }
 
 .stage {
@@ -537,6 +524,14 @@ textarea.input {
   box-sizing: content-box;
 }
 
+.lead {
+  position: absolute;
+}
+
+.lead + .stage {
+  border-radius: 0;
+}
+
 .sidebar-toggle {
   margin: 0 calc(-1 * var(--space-4)) 0 calc((14px - var(--control)) / 2);
 }
@@ -544,18 +539,6 @@ textarea.input {
 .brand {
   font-size: 12.5px;
   font-weight: 600;
-}
-
-.topbar .brand {
-  display: none;
-}
-
-.stage:first-child {
-  border-radius: 0;
-}
-
-.stage:first-child .brand {
-  display: inline;
 }
 
 .brand-web {
@@ -589,9 +572,10 @@ textarea.input {
 .sidebar {
   display: flex;
   flex-direction: column;
-  flex: 1;
   gap: 1px;
-  min-height: 0;
+  width: var(--layout-sidebar);
+  flex: none;
+  margin-top: calc(max(var(--layout-chrome), var(--control)) + env(safe-area-inset-top));
   padding: var(--space-2) var(--space-8) var(--space-12);
   overflow-y: auto;
 }
@@ -1694,10 +1678,14 @@ span.log-text[data-tone] {
 
 @media (max-width: 600px) {
   .brand-web,
-  .side,
+  .sidebar,
   .sidebar-toggle,
   .desktop-back,
   .new-setup {
+    display: none;
+  }
+
+  .app[data-view="member"] .lead {
     display: none;
   }
 
@@ -1710,13 +1698,8 @@ span.log-text[data-tone] {
     height: 50px;
   }
 
-  .topbar .brand {
-    display: inline;
+  .brand {
     font-size: 15px;
-  }
-
-  .app[data-view="member"] .topbar .brand {
-    display: none;
   }
 
   .phone-back {

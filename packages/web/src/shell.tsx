@@ -196,24 +196,25 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
         return (
           <RemoteContext value={remote}>
             <div class="app" data-view={shown().kind}>
+              <div class="topbar lead">
+                <Act
+                  variant="ghost"
+                  class="icon sidebar-toggle"
+                  offline
+                  label={sidebar() ? "Hide sidebar" : "Show sidebar"}
+                  onPress={toggleSidebar}
+                >
+                  <Icon name={sidebar() ? "sidebarOpen" : "sidebar"} />
+                </Act>
+                <span class="brand">
+                  Mira<span class="brand-web"> Web</span>
+                </span>
+              </div>
               <Show when={sidebar()}>
-                <div class="side">
-                  <Brand />
-                  <Sidebar view={shown()} />
-                </div>
+                <Sidebar view={shown()} />
               </Show>
               <div class="stage">
                 <header class="topbar">
-                  <Act
-                    variant="ghost"
-                    class="icon sidebar-toggle"
-                    offline
-                    label={sidebar() ? "Hide sidebar" : "Show sidebar"}
-                    onPress={toggleSidebar}
-                  >
-                    <Icon name={sidebar() ? "sidebarOpen" : "sidebar"} />
-                  </Act>
-                  <Brand />
                   <Show when={opened() !== null}>
                     <Button class="crumb phone-back" onClick={leave}>
                       <Icon name="back" />
@@ -289,14 +290,6 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
         );
       }}
     </Show>
-  );
-}
-
-function Brand() {
-  return (
-    <span class="brand">
-      Mira<span class="brand-web"> Web</span>
-    </span>
   );
 }
 
