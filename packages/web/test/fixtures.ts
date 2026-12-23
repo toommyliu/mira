@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { type Fleet, StreamId, Token, decodeFleet } from "../src/api.ts";
+import { type Entry, type Fleet, ScriptId, StreamId, Token, decodeFleet } from "../src/api.ts";
 
 export const token = Schema.decodeSync(Token)("token");
 export const live = {
@@ -50,6 +50,20 @@ export function fleet(over: Record<string, unknown> = {}): Fleet {
   );
   if (decoded._tag === "Failure") throw new Error(String(decoded.cause));
   return decoded.value;
+}
+
+export function entry(id: string, over: Partial<Entry> = {}): Entry {
+  return {
+    id: Schema.decodeSync(ScriptId)(id),
+    source: null,
+    folder: null,
+    name: id,
+    description: null,
+    tags: [],
+    kind: "typescript",
+    presets: [],
+    ...over,
+  };
 }
 
 export function only<T>(list: readonly T[]): T {

@@ -3,6 +3,7 @@ import { For, Match, Show, Switch, createSignal } from "solid-js";
 
 import type { InputField } from "./api.ts";
 import type { InputValue, Values } from "./commands.ts";
+import { Select } from "./select.tsx";
 import { Icon, flag } from "./ui.tsx";
 import { invalid } from "./values.ts";
 
@@ -62,8 +63,15 @@ function Field(props: {
     return (field.kind === "text" || field.kind === "multiText") && !field.required;
   };
   return (
-    <div class="field" data-invalid={error() === null ? undefined : ""}>
-      <Show when={props.field.kind !== "boolean"}>
+    <div
+      class="field"
+      data-invalid={error() === null ? undefined : ""}
+      onFocusOut={(event) => {
+        const to = event.relatedTarget;
+        if (!(to instanceof Node && event.currentTarget.contains(to))) setTouched(true);
+      }}
+    >
+      <Show when={props.field.kind !== "boolean" && props.field.kind !== "select"}>
         <label class="field-label" for={id()}>
           {props.field.label}
           <Show when={optional()}>
@@ -79,7 +87,6 @@ function Field(props: {
             value={text()}
             aria-invalid={flag(error() !== null)}
             onInput={(event) => props.onChange(event.currentTarget.value)}
-            onBlur={() => setTouched(true)}
           />
         </Match>
         <Match when={props.field.kind === "multiText"}>
@@ -90,7 +97,6 @@ function Field(props: {
             value={list().join("\n")}
             aria-invalid={flag(error() !== null)}
             onInput={(event) => props.onChange(event.currentTarget.value.split("\n"))}
-            onBlur={() => setTouched(true)}
           />
         </Match>
         <Match when={props.field.kind === "number" ? props.field : null}>
@@ -111,7 +117,6 @@ function Field(props: {
                 const raw = event.currentTarget.value;
                 props.onChange(raw === "" ? null : Number(raw));
               }}
-              onBlur={() => setTouched(true)}
             />
           )}
         </Match>
@@ -131,24 +136,13 @@ function Field(props: {
         </Match>
         <Match when={props.field.kind === "select" ? props.field : null}>
           {(field) => (
-            <select
-              id={id()}
-              class="input"
-              aria-invalid={flag(error() !== null)}
-              onChange={(event) => props.onChange(event.currentTarget.value)}
-              onBlur={() => setTouched(true)}
-            >
-              <Show when={!field().options.includes(text())}>
-                <option value="" disabled hidden selected />
-              </Show>
-              <For each={field().options}>
-                {(option) => (
-                  <option value={option} selected={option === text()}>
-                    {option}
-                  </option>
-                )}
-              </For>
-            </select>
+            <Select
+              label={field().label}
+              value={text()}
+              options={field().options.map((option) => ({ value: option, label: option }))}
+              onChange={props.onChange}
+              invalid={error() !== null}
+            />
           )}
         </Match>
         <Match when={props.field.kind === "multiSelect" ? props.field : null}>

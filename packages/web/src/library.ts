@@ -1,4 +1,5 @@
 import type { Entry, Library } from "./api.ts";
+import type { Options } from "./select.tsx";
 
 export function matches(entry: Entry, query: string): boolean {
   const words = query
@@ -25,4 +26,11 @@ export function folders(entries: readonly Entry[]): { folder: string | null; ent
     else group.push(entry);
   }
   return [...groups].map(([folder, list]) => ({ folder, entries: list }));
+}
+
+export function scriptOptions(entries: readonly Entry[]): Options {
+  return folders(entries).flatMap((group): Options => {
+    const items = group.entries.map((entry) => ({ value: entry.id, label: entry.name }));
+    return group.folder === null ? items : [{ type: "group", label: group.folder, items }];
+  });
 }

@@ -1,6 +1,7 @@
-import type { AccountId, Assignment, Fleet, PresetId, ScriptId, SetupId } from "./api.ts";
+import type { AccountId, Assignment, Entry, Fleet, PresetId, ScriptId, SetupId } from "./api.ts";
 import type { SetupDraft } from "./commands.ts";
 import { setupOf } from "./fleet.ts";
+import type { Option } from "./select.tsx";
 
 export type Pick =
   | { kind: "none" }
@@ -51,6 +52,19 @@ export function draftOf(fleet: Fleet, id: SetupId | null): Draft {
     rows: [...included, ...rest],
     launch: setup?.launch ?? { grid: false, newWindow: false },
   };
+}
+
+export function unlisted(pick: Pick, entries: readonly Entry[]): Option[] {
+  switch (pick.kind) {
+    case "none":
+      return [];
+    case "missing":
+      return [{ value: "missing", label: `${pick.name} · missing` }];
+    case "script":
+      return entries.some((entry) => entry.id === pick.scriptId)
+        ? []
+        : [{ value: pick.scriptId, label: pick.name }];
+  }
 }
 
 const filled = (pick: Pick, fresh: Pick | undefined): Pick =>
