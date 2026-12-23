@@ -105,6 +105,7 @@ export function Act(props: {
   class?: string;
   offline?: boolean;
   submit?: boolean;
+  describedBy?: string;
   next?: () => HTMLElement | null | undefined;
 }) {
   const remote = useRemote();
@@ -123,7 +124,7 @@ export function Act(props: {
             {...trigger}
             ref={[trigger.ref, recover]}
             type={props.submit === true ? "submit" : "button"}
-            aria-describedby={reason() === null ? undefined : trigger["aria-describedby"]}
+            aria-describedby={reason() === null ? props.describedBy : trigger["aria-describedby"]}
             class={`btn ${props.class ?? ""}`}
             data-variant={props.variant ?? "secondary"}
             aria-label={props.label}

@@ -1,4 +1,5 @@
 import { settle } from "@ui-sdk/core/testing";
+import { createAgent } from "@ui-sdk/solid/agent";
 import { type JSX, render } from "@solidjs/web";
 import { Show, createSignal } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
@@ -12,6 +13,8 @@ import { Overview } from "../src/overview.tsx";
 import { RunDialog } from "../src/run.tsx";
 import { type Remote, RemoteContext } from "../src/ui.tsx";
 import { account, fleet, live, only, token } from "./fixtures.ts";
+
+const agent = createAgent();
 
 const LIBRARY = {
   sources: [],
@@ -27,10 +30,56 @@ const LIBRARY = {
     presets: [],
   })),
 };
+const input = { group: null, description: null };
+const INPUTS = {
+  kind: "typescript",
+  presets: [],
+  current: {},
+  defaults: {},
+  fields: [
+    { ...input, key: "boss", label: "Boss", kind: "text", required: true, default: "" },
+    {
+      ...input,
+      key: "names",
+      label: "Item names",
+      kind: "multiText",
+      required: true,
+      default: ["Aura"],
+    },
+    {
+      ...input,
+      key: "kills",
+      label: "Kills",
+      kind: "number",
+      integer: true,
+      min: 1,
+      max: 100,
+      default: 5,
+    },
+    { ...input, key: "bank", label: "Bank drops", kind: "boolean", default: false },
+    {
+      ...input,
+      key: "drops",
+      label: "Drops",
+      kind: "multiSelect",
+      options: ["Gold", "Gems"],
+      default: ["Gold"],
+    },
+  ],
+};
+
 let unmount: (() => void) | undefined;
 
 beforeEach(() => {
-  vi.stubGlobal("fetch", () => Promise.resolve(Response.json(LIBRARY)));
+  vi.stubGlobal("fetch", (path: string) =>
+    Promise.resolve(
+      Response.json(
+        path.endsWith("/inputs")
+          ? { ...INPUTS, current: path.includes("/farm/") ? { kills: 12 } : {} }
+          : LIBRARY,
+      ),
+    ),
+  );
 });
 afterEach(() => {
   unmount?.();
@@ -106,6 +155,90 @@ const dialog = () => (
   <RunDialog request={{ kind: "scope", scope: { kind: "all" } }} onClose={() => {}} />
 );
 
+async function act(...steps: [ref: string, action: string, ...args: unknown[]][]) {
+  const done = await agent.act({
+    steps: steps.map(([ref, action, ...args]) => ({ ref, action, args })),
+  });
+  expect(done.error).toBeUndefined();
+  await settle();
+}
+
+const customInputs = () => act(["Inputs", "setValue", "custom"]);
+
+test("an agent can fill in and send a run", async () => {
+  const { orders } = show(fleet({ accounts: [account("ruby"), account("onyx")] }), dialog);
+  await settle();
+  await act(["Script library", "setValue", { id: "hunt", recent: false }]);
+  await customInputs();
+
+  for (const entry of agent.snapshot().filter((each) => !each.offPage)) {
+    expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy();
+  }
+  await act(
+    ["Boss", "setValue", "Nulgath"],
+    ["Item names", "setValue", "Aura\nGem"],
+    ["Kills", "setValue", "20"],
+    ["Bank drops", "setChecked", true],
+    ["Drops", "setValue", ["Gems", "Gold"]],
+    ["Accounts", "setValue", ["account:onyx"]],
+    ["Run on 1 account", "press"],
+  );
+  expect(orders).toEqual([
+    expect.objectContaining({
+      type: "replace",
+      scriptId: "hunt",
+      inputs: {
+        kind: "overrides",
+        values: {
+          boss: "Nulgath",
+          names: ["Aura", "Gem"],
+          kills: 20,
+          bank: true,
+          drops: ["Gold", "Gems"],
+        },
+      },
+    }),
+  ]);
+});
+
+test("a field left invalid is described by its error", async () => {
+  show(fleet({ accounts: [account("ruby")] }), dialog);
+  await settle();
+  await customInputs();
+  const boss = find<HTMLInputElement>("input[type=text], input:not([type])");
+  boss.focus();
+  boss.blur();
+  await settle();
+  const described = (boss.getAttribute("aria-describedby") ?? "")
+    .split(" ")
+    .map((id) => document.getElementById(id)?.textContent);
+  expect(described).toContain("Enter Boss");
+  expect(boss.getAttribute("aria-invalid")).toBe("true");
+});
+
+test("a number stays as typed and doesn't carry over to another script", async () => {
+  const { orders } = show(fleet({ accounts: [account("ruby")] }), dialog);
+  await settle();
+  const kills = () => find<HTMLInputElement>("input[type=number]").value;
+  await act(
+    ["Accounts", "setValue", ["account:ruby"]],
+    ["Script library", "setValue", { id: "hunt", recent: false }],
+  );
+  await customInputs();
+  await act(["Boss", "setValue", "Nulgath"], ["Kills", "setValue", "2.0"]);
+  expect(kills()).toBe("2.0");
+  await act(["Run on 1 account", "press"]);
+
+  await act(["Script library", "setValue", { id: "farm", recent: false }]);
+  await customInputs();
+  expect(kills()).toBe("12");
+  await act(["Boss", "setValue", "Nulgath"], ["Run on 1 account", "press"]);
+  expect(orders).toMatchObject([
+    { scriptId: "hunt", inputs: { values: { kills: 2 } } },
+    { scriptId: "farm", inputs: { values: { kills: 12 } } },
+  ]);
+});
+
 test("focus follows an account between the cards and the list that needs attention", async () => {
   const link = () => document.querySelector(".overview [href='#/account/ruby']");
   const { update } = show(fleet({ accounts: [account("ruby")] }), () => (
@@ -167,7 +300,7 @@ test("an action that goes away leaves focus on the heading", async () => {
   expect(document.activeElement?.id).toBe("pane-title");
 });
 
-test("closing a dialog returns focus to the button that opened it", async () => {
+test("closing a dialog returns focus to what had it, or to the heading", async () => {
   const [open, setOpen] = createSignal(false);
   show(fleet({ accounts: [account("ruby")] }), (list) => (
     <>
@@ -184,6 +317,13 @@ test("closing a dialog returns focus to the button that opened it", async () => 
   setOpen(false);
   await settle();
   expect(document.activeElement).toBe(opener);
+
+  opener.blur();
+  setOpen(true);
+  await settle();
+  setOpen(false);
+  await settle();
+  expect(document.activeElement?.id).toBe("pane-title");
 });
 
 test("an update that removes nothing leaves focus alone", async () => {

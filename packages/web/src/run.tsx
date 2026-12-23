@@ -1,5 +1,5 @@
 import { Button } from "@ui-sdk/solid/button";
-import { Checkbox, CheckboxIndicator } from "@ui-sdk/solid/checkbox";
+import { Checkbox, CheckboxGroup, CheckboxIndicator } from "@ui-sdk/solid/checkbox";
 import {
   Dialog,
   DialogBackdrop,
@@ -7,6 +7,9 @@ import {
   DialogContent,
   DialogTitle,
 } from "@ui-sdk/solid/dialog";
+import { Input, InputClear, InputGroup } from "@ui-sdk/solid/input";
+import { Listbox, ListboxGroup, ListboxGroupLabel, ListboxItem } from "@ui-sdk/solid/listbox";
+import { Toggle, ToggleGroup } from "@ui-sdk/solid/toggle";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 
 import { type Entry, type ScriptId, inputs, library } from "./api.ts";
@@ -23,20 +26,26 @@ import {
   runOrder,
   target,
 } from "./fleet.ts";
+import { keepFocusInOrder, recoverFocus } from "./focus.ts";
 import { InputFields } from "./inputs.tsx";
 import { folders, matches, sourceName } from "./library.ts";
 import { Select } from "./select.tsx";
-import { Act, Icon, LoadProblem, StatusWord, createLoad, flag, problem, useRemote } from "./ui.tsx";
+import { Act, Icon, LoadProblem, StatusWord, createLoad, problem, useRemote } from "./ui.tsx";
 import { cleanValues, firstInvalid, initialValues } from "./values.ts";
 
 export type RunRequest = { kind: "scope"; scope: Scope } | { kind: "member"; key: MemberKey };
 
 type SourcePick = { kind: "all" } | { kind: "source"; id: number | null };
+type Listed = { id: ScriptId; recent: boolean };
+type Section = { label: string | null; recent: boolean; entries: readonly Entry[] };
 type InputsPick =
   | { kind: "current" }
   | { kind: "preset"; id: string }
   | { kind: "custom" }
   | { kind: "missing" };
+
+const sourceKey = (pick: SourcePick) => (pick.kind === "all" ? "all" : `source:${pick.id}`);
+const listedKey = ({ id, recent }: Listed) => `${recent ? "recent" : "folder"}:${id}`;
 
 const idle = (member: Member) => can(member.row, "run") && member.row.login === "online";
 const online = (member: Member) => member.row.login === "online";
@@ -54,9 +63,11 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     const state = load.state();
     return state?.kind === "ok" ? state.value : null;
   };
+  const opener = document.activeElement;
   const [query, setQuery] = createSignal("");
   const [source, setSource] = createSignal<SourcePick>({ kind: "all" });
   const [chosen, setChosen] = createSignal<ScriptId | null>(null);
+  const [fromRecent, setFromRecent] = createSignal(true);
   const [pick, setPick] = createSignal<InputsPick>({ kind: "current" });
   const [values, setValues] = createSignal<Values>({});
   const [failures, setFailures] = createSignal<readonly { name: string; error: string }[]>([]);
@@ -73,6 +84,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
   });
   const [picked, setPicked] = createSignal<ReadonlySet<string>>(new Set());
   let seeded = false;
+  keepFocusInOrder(".targets", () => pool().map((member) => keyText(member.key)));
   createEffect(pool, (list) => {
     if (seeded || list.length === 0) return;
     seeded = true;
@@ -98,6 +110,16 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     if (current === null || query() !== "" || source().kind !== "all") return [];
     return current.recents.flatMap((id) => current.entries.find((entry) => entry.id === id) ?? []);
   });
+  const sections = createMemo((): readonly Section[] => [
+    ...(recents().length > 0 ? [{ label: "Recent", recent: true, entries: recents() }] : []),
+    ...folders(shown()).map(({ folder, entries }) => ({ label: folder, recent: false, entries })),
+  ]);
+  const listed = (): Listed | null => {
+    const id = chosen();
+    return id === null
+      ? null
+      : { id, recent: fromRecent() && recents().some((entry) => entry.id === id) };
+  };
   const sourcePills = createMemo(() => {
     const current = lib();
     if (current === null) return [];
@@ -260,13 +282,6 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     if (one !== null) return can(one.row, "run") ? "Run" : "Replace script";
     return `Run on ${count(targets().length, "account", "accounts")}`;
   };
-  const toggle = (member: Member, on: boolean) =>
-    setPicked((current) => {
-      const next = new Set(current);
-      if (on) next.add(keyText(member.key));
-      else next.delete(keyText(member.key));
-      return next;
-    });
   const select = (rule: (member: Member) => boolean) =>
     setPicked(
       new Set(
@@ -285,89 +300,97 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
       }}
     >
       <DialogBackdrop class="backdrop" />
-      <DialogContent class="dialog wide run-dialog">
+      <DialogContent
+        class="dialog wide run-dialog"
+        initialFocus={matchMedia("(pointer: coarse)").matches ? "content" : "auto"}
+        finalFocus={() =>
+          opener instanceof HTMLElement && opener !== document.body && opener.isConnected
+            ? opener
+            : document.getElementById("pane-title")
+        }
+      >
         <div class="dialog-head">
           <DialogTitle class="dialog-title">{title()}</DialogTitle>
-          <DialogClose class="btn icon" data-variant="ghost" aria-label="Close">
-            <Icon name="close" />
-          </DialogClose>
         </div>
         <div class="run-body">
           <div class="library">
-            <label class="search">
+            <InputGroup class="search">
               <Icon name="search" />
-              <input
+              <Input
                 class="search-input"
                 type="search"
                 aria-label="Search scripts"
                 value={query()}
-                onInput={(event) => setQuery(event.currentTarget.value)}
+                onValueChange={(value) => setQuery(value)}
               />
-            </label>
+              <InputClear class="search-clear" aria-label="Clear search">
+                <Icon name="close" />
+              </InputClear>
+            </InputGroup>
             <Show when={sourcePills().length > 1}>
-              <div class="pills" role="group" aria-label="Source">
-                <Button
-                  class="pill"
-                  aria-pressed={flag(source().kind === "all")}
-                  onClick={() => setSource({ kind: "all" })}
-                >
-                  All<span class="pill-count tnum">{searched().length}</span>
-                </Button>
-                <For each={sourcePills()}>
+              <ToggleGroup
+                class="pills"
+                aria-label="Source"
+                deselectable={false}
+                value={[sourceKey(source())]}
+                onValueChange={([key]) =>
+                  setSource(
+                    sourcePills()
+                      .map(({ id }): SourcePick => ({ kind: "source", id }))
+                      .find((pick) => sourceKey(pick) === key) ?? { kind: "all" },
+                  )
+                }
+              >
+                <Toggle class="pill" value="all">
+                  All <span class="pill-count tnum">{searched().length}</span>
+                </Toggle>
+                <For each={sourcePills()} keyed={(pill) => pill.id}>
                   {(pill) => (
-                    <Button
-                      class="pill"
-                      aria-pressed={flag(
-                        (() => {
-                          const current = source();
-                          return current.kind === "source" && current.id === pill.id;
-                        })(),
-                      )}
-                      onClick={() => setSource({ kind: "source", id: pill.id })}
-                    >
-                      {pill.name}
-                      <span class="pill-count tnum">{pill.count}</span>
-                    </Button>
+                    <Toggle class="pill" value={sourceKey({ kind: "source", id: pill().id })}>
+                      {pill().name} <span class="pill-count tnum">{pill().count}</span>
+                    </Toggle>
                   )}
                 </For>
-              </div>
+              </ToggleGroup>
             </Show>
             <div class="library-list">
               <LoadProblem state={load.state()} onRetry={load.retry} loading="Loading scripts…" />
-              <Show when={recents().length > 0}>
-                <h3 class="folder">Recent</h3>
-                <For each={recents()}>
-                  {(each) => (
-                    <ScriptButton entry={each} chosen={chosen() === each.id} onChoose={setChosen} />
-                  )}
-                </For>
+              <Show when={sections().length > 0}>
+                <Listbox
+                  aria-label="Script library"
+                  value={listed()}
+                  itemToValue={listedKey}
+                  isItemEqualToValue={(item, value) => listedKey(item) === listedKey(value)}
+                  onValueChange={(next) => {
+                    if (next === null) return;
+                    setFromRecent(next.recent);
+                    setChosen(next.id);
+                  }}
+                >
+                  <For each={sections()}>
+                    {(section) => (
+                      <Show when={section.label} fallback={<Scripts {...section} />}>
+                        {(label) => (
+                          <ListboxGroup>
+                            <ListboxGroupLabel class="folder">
+                              <Show when={!section.recent}>
+                                <Icon name="folder" />
+                              </Show>
+                              {label()}
+                            </ListboxGroupLabel>
+                            <Scripts {...section} />
+                          </ListboxGroup>
+                        )}
+                      </Show>
+                    )}
+                  </For>
+                </Listbox>
               </Show>
-              <For each={folders(shown())}>
-                {(group) => (
-                  <>
-                    <Show when={group.folder}>
-                      {(folder) => (
-                        <h3 class="folder">
-                          <Icon name="folder" />
-                          {folder()}
-                        </h3>
-                      )}
-                    </Show>
-                    <For each={group.entries}>
-                      {(each) => (
-                        <ScriptButton
-                          entry={each}
-                          chosen={chosen() === each.id}
-                          onChoose={setChosen}
-                        />
-                      )}
-                    </For>
-                  </>
-                )}
-              </For>
-              <Show when={lib() !== null && shown().length === 0}>
-                <p class="empty">No scripts match.</p>
-              </Show>
+              <div role="status">
+                <Show when={lib() !== null && shown().length === 0}>
+                  <p class="empty">No scripts match.</p>
+                </Show>
+              </div>
             </div>
           </div>
           <div class="detail">
@@ -445,7 +468,9 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
             <Show when={props.request.kind === "scope"}>
               <div class="targets">
                 <div class="targets-head">
-                  <span class="field-label">Accounts</span>
+                  <span class="field-label" id="run-accounts">
+                    Accounts
+                  </span>
                   <span class="grow" />
                   <Button class="btn" data-variant="ghost" onClick={() => select(idle)}>
                     Select idle
@@ -461,50 +486,48 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
                   when={pool().length > 0}
                   fallback={<p class="empty">No accounts here can run scripts.</p>}
                 >
-                  <ul class="target-list">
+                  <CheckboxGroup
+                    aria-labelledby="run-accounts"
+                    value={[...picked()]}
+                    onValueChange={(keys) => setPicked(new Set(keys))}
+                  >
                     <For each={pool()} keyed={(member: Member) => keyText(member.key)}>
                       {(member) => (
-                        <li>
-                          <label class="target">
-                            <Checkbox
-                              class="checkbox"
-                              checked={picked().has(keyText(member().key))}
-                              onCheckedChange={(checked) => toggle(member(), checked === true)}
-                            >
-                              <CheckboxIndicator class="checkbox-mark">
-                                <Icon name="check" />
-                              </CheckboxIndicator>
-                            </Checkbox>
-                            <span class="target-name">{member().name}</span>
-                            <StatusWord row={member().row} />
-                            <span class="muted target-script">
-                              {member().row.script?.name ?? ""}
-                            </span>
-                          </label>
-                        </li>
+                        <label class="target" ref={recoverFocus()}>
+                          <Checkbox class="checkbox" value={keyText(member().key)}>
+                            <CheckboxIndicator class="checkbox-mark">
+                              <Icon name="check" />
+                            </CheckboxIndicator>
+                          </Checkbox>
+                          <span class="target-name">{member().name}</span>
+                          <StatusWord row={member().row} />
+                          <span class="muted target-script">{member().row.script?.name ?? ""}</span>
+                        </label>
                       )}
                     </For>
-                  </ul>
+                  </CheckboxGroup>
                 </Show>
               </div>
             </Show>
           </div>
         </div>
         <div class="dialog-foot">
-          <Show
-            when={failures().length > 0}
-            fallback={<span class="why">{reason() ?? why()}</span>}
-          >
-            <ul class="failures" role="alert">
-              <For each={failures()}>
-                {(failure) => (
-                  <li>
-                    <strong>{failure.name}:</strong> {failure.error}
-                  </li>
-                )}
-              </For>
-            </ul>
+          <Show when={failures().length > 0}>
+            <div class="failures" role="alert">
+              <ul>
+                <For each={failures()}>
+                  {(failure) => (
+                    <li>
+                      <strong>{failure.name}:</strong> {failure.error}
+                    </li>
+                  )}
+                </For>
+              </ul>
+            </div>
           </Show>
+          <span class="why" id="run-why">
+            {reason() ?? why()}
+          </span>
           <Show when={(allBusy() || stuck().length > 0) && canQueue()}>
             <Act onPress={enqueue} reason={reason()}>
               Add to queue
@@ -513,6 +536,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
           <Act
             variant="primary"
             onPress={run}
+            describedBy="run-why"
             reason={
               reason() ??
               (stuck().length > 0
@@ -523,27 +547,34 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
             {primary()}
           </Act>
         </div>
+        <DialogClose class="btn icon dialog-close" data-variant="ghost" aria-label="Close">
+          <Icon name="close" />
+        </DialogClose>
       </DialogContent>
     </Dialog>
   );
 }
 
-function ScriptButton(props: { entry: Entry; chosen: boolean; onChoose: (id: ScriptId) => void }) {
+function Scripts(props: Section) {
   return (
-    <Button
-      class="script"
-      aria-pressed={flag(props.chosen)}
-      onClick={() => props.onChoose(props.entry.id)}
-    >
-      <span class="script-name">
-        {props.entry.name}
-        <Show when={props.entry.kind === "skua"}>
-          <span class="tag">Skua</span>
-        </Show>
-      </span>
-      <Show when={props.entry.description}>
-        {(text) => <span class="script-note muted">{text()}</span>}
-      </Show>
-    </Button>
+    <For each={props.entries}>
+      {(entry) => (
+        <ListboxItem
+          class="script"
+          value={{ id: entry.id, recent: props.recent } satisfies Listed}
+          label={entry.name}
+        >
+          <span class="script-name">
+            {entry.name}
+            <Show when={entry.kind === "skua"}>
+              <span class="tag">Skua</span>
+            </Show>
+          </span>
+          <Show when={entry.description}>
+            {(text) => <span class="script-note muted">{text()}</span>}
+          </Show>
+        </ListboxItem>
+      )}
+    </For>
   );
 }
