@@ -33,8 +33,10 @@ import {
   simpleOrder,
 } from "./fleet.ts";
 import { keepFocusInOrder, recoverFocus } from "./focus.ts";
+import { usePhone } from "./phone.ts";
 import { hashOf } from "./route.ts";
 import type { RunRequest } from "./run.tsx";
+import { ScopePills } from "./setups.tsx";
 import {
   Act,
   Answer,
@@ -71,10 +73,12 @@ function summary(list: readonly Member[]): { text: string; tone: Tone }[] {
 
 export function Overview(props: {
   scope: Scope;
+  onBack: () => void;
   onRun: (request: RunRequest) => void;
   onEditSetup: (id: SetupId | null) => void;
 }) {
   const remote = useRemote();
+  const phone = usePhone();
   const list = createMemo(() => inScope(remote.members(), remote.fleet(), props.scope));
   const waiting = () => list().filter((member) => blocked(member.row));
   const rest = () => list().filter((member) => !blocked(member.row));
@@ -87,7 +91,15 @@ export function Overview(props: {
   const parts = createMemo(() => summary(list()));
   return (
     <section class="overview" aria-labelledby="pane-title" ref={recoverFocus()}>
-      <ScopePills scope={props.scope} onNewSetup={() => props.onEditSetup(null)} />
+      <Show when={phone() && setup() !== null}>
+        <Button class="crumb" onClick={() => props.onBack()}>
+          <Icon name="back" />
+          <span>Setups</span>
+        </Button>
+      </Show>
+      <Show when={!phone()}>
+        <ScopePills scope={props.scope} onNewSetup={() => props.onEditSetup(null)} />
+      </Show>
       <header class="pane-head">
         <div class="pane-title">
           <h1 id="pane-title" tabindex={-1}>
@@ -117,7 +129,6 @@ export function Overview(props: {
             <FleetActions
               list={list()}
               onRun={() => props.onRun({ kind: "scope", scope: props.scope })}
-              onNewSetup={() => props.onEditSetup(null)}
             />
           }
         >
@@ -168,42 +179,6 @@ export function Overview(props: {
   );
 }
 
-function ScopePills(props: { scope: Scope; onNewSetup: () => void }) {
-  const remote = useRemote();
-  const current = (id: SetupId | null) => {
-    const scope = props.scope;
-    const on = id === null ? scope.kind === "all" : scope.kind === "setup" && scope.id === id;
-    return on ? "page" : undefined;
-  };
-  return (
-    <nav class="scope-pills" aria-label="Scope">
-      <a
-        class="pill"
-        href={hashOf({ kind: "overview", scope: { kind: "all" } })}
-        aria-current={current(null)}
-      >
-        All accounts
-      </a>
-      <For each={remote.fleet().setups} keyed={(setup: Setup) => setup.id}>
-        {(setup) => (
-          <a
-            class="pill"
-            ref={recoverFocus()}
-            href={hashOf({ kind: "overview", scope: { kind: "setup", id: setup().id } })}
-            aria-current={current(setup().id)}
-          >
-            {setup().name}
-          </a>
-        )}
-      </For>
-      <Button class="pill" onClick={() => props.onNewSetup()}>
-        <Icon name="plus" />
-        New setup
-      </Button>
-    </nav>
-  );
-}
-
 function ordersFor(members: readonly Member[], fleet: Fleet, action: Simple) {
   return members.flatMap((member) => {
     const order = simpleOrder(member, fleet, action);
@@ -211,11 +186,7 @@ function ordersFor(members: readonly Member[], fleet: Fleet, action: Simple) {
   });
 }
 
-function FleetActions(props: {
-  list: readonly Member[];
-  onRun: () => void;
-  onNewSetup: () => void;
-}) {
+function FleetActions(props: { list: readonly Member[]; onRun: () => void }) {
   const remote = useRemote();
   const [stopping, setStopping] = createSignal<Confirmation | null>(null);
   const closed = () => props.list.filter((member) => can(member.row, "launch"));
@@ -238,10 +209,6 @@ function FleetActions(props: {
   };
   return (
     <div class="actions">
-      <Act variant="ghost" class="new-setup" offline onPress={props.onNewSetup}>
-        <Icon name="plus" />
-        New setup
-      </Act>
       <Act onPress={launch} disabled={closed().length === 0}>
         Launch all
       </Act>

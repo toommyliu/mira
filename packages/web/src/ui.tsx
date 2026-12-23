@@ -71,6 +71,14 @@ export function Toned(props: { tone: Tone; children: JSX.Element; class?: string
   );
 }
 
+export function Mark(props: { icon: IconName; tone: Tone; label: string }) {
+  return (
+    <span data-tone={props.tone} role="img" aria-label={props.label} title={props.label}>
+      <Icon name={props.icon} class="small" />
+    </span>
+  );
+}
+
 export interface Remote {
   readonly token: Token;
   readonly link: Accessor<Link>;

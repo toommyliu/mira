@@ -88,7 +88,7 @@ test("each blocker offers the fix the server allows", () => {
 });
 
 test("routes round-trip through the hash and reject junk", () => {
-  for (const hash of ["#/", `#/setup/${FARM}`, "#/account/ana%20b", "#/tab/0"]) {
+  for (const hash of ["#/", "#/setups", `#/setup/${FARM}`, "#/account/ana%20b", "#/tab/0"]) {
     assert.equal(hashOf(parseView(hash)), hash);
   }
   assert.deepEqual(parseView(`#/setup/${FARM}`), {

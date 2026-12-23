@@ -85,8 +85,11 @@ beforeEach(() => {
   );
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   unmount?.();
   unmount = undefined;
+  vi.useRealTimers();
+  vi.unstubAllGlobals();
   document.body.replaceChildren();
 });
 
@@ -257,7 +260,7 @@ test("a number stays as typed and doesn't carry over to another script", async (
 test("focus follows an account between the cards and the list that needs attention", async () => {
   const link = () => document.querySelector(".overview [href='#/account/ruby']");
   const { update } = show(fleet({ accounts: [account("ruby")] }), () => (
-    <Overview scope={{ kind: "all" }} onRun={() => {}} onEditSetup={() => {}} />
+    <Overview scope={{ kind: "all" }} onBack={() => {}} onRun={() => {}} onEditSetup={() => {}} />
   ));
   await settle();
   const card = link();
@@ -362,6 +365,7 @@ const daily = (over: Record<string, unknown> = {}) =>
 const overview = (list: Fleet) => () => (
   <Overview
     scope={{ kind: "setup", id: only(list.setups).id }}
+    onBack={() => {}}
     onRun={() => {}}
     onEditSetup={() => {}}
   />
@@ -1010,6 +1014,41 @@ test("a refused 422 setup save marks an edited script stale and fleet updates ne
   });
 });
 
+const unopened = { presence: "unopened", status: "notOpen", statusLabel: "Not open", tabId: null };
+const sidebarNames = () =>
+  [...document.querySelectorAll(".sidebar a .nav-name")].map((name) => name.textContent);
+const WEEKLY = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+const marks = (link: HTMLElement) =>
+  [...link.querySelectorAll('[role="img"]')].map((mark) => mark.ariaLabel);
+
+test("the sidebar lists accounts that are open, need you, or are on screen", async () => {
+  await openDashboard(
+    "#/account/jade",
+    fleet({
+      accounts: [
+        account("ruby"),
+        account("jade", unopened),
+        account("opal", unopened),
+        account("bo", {
+          ...unopened,
+          status: "failed",
+          statusLabel: "Couldn't open",
+          blocker: { kind: "openFailed", label: "Couldn't open" },
+        }),
+      ],
+      setups: [setup()],
+    }),
+  );
+  expect(sidebarNames()).toEqual(["Overview", "ruby", "jade", "bo"]);
+  expect(find(".sidebar [aria-current=page] .nav-name").textContent).toBe("jade");
+  expect(marks(find(".sidebar a[href='#/']"))).toEqual(["Something failed"]);
+
+  find(".sidebar a[href='#/']").click();
+  await vi.waitFor(() => expect(heading()).toBe("All accounts"));
+  await settle();
+  expect(sidebarNames()).toEqual(["Overview", "ruby", "bo"]);
+});
+
 test("a lost connection says how long the page has been offline, not when an account last changed", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   const { drop } = await openDashboard("#/");
@@ -1023,4 +1062,163 @@ test("a lost connection says how long the page has been offline, not when an acc
   vi.advanceTimersByTime(3 * 60_000 + 10_000);
   await settle();
   expect(connection()).toBe("Offline for 3m");
+});
+
+test("focus moves to the heading when a focused account leaves the sidebar", async () => {
+  const { update } = await openDashboard("#/", fleet({ accounts: [account("ruby")] }));
+  find(".sidebar a[href='#/account/ruby']").focus();
+
+  await update(fleet({ accounts: [account("ruby", unopened)] }));
+  expect(sidebarNames()).toEqual(["Overview"]);
+  expect(document.activeElement).toBe(find("h1"));
+});
+
+test("setups that don't fit on one row are in a menu", async () => {
+  const wide = vi.spyOn(Element.prototype, "getBoundingClientRect");
+  wide.mockImplementation(function (this: Element) {
+    return new DOMRect(0, 0, this.matches(".scope-pills") ? 400 : 100, 26);
+  });
+  await openDashboard(
+    "#/",
+    fleet({
+      setups: [
+        setup({ id: BOSS, name: "Boss" }),
+        setup({ summary: "Hunt Ultra" }),
+        setup({
+          id: WEEKLY,
+          name: "Weekly",
+          steps: [],
+          summary: null,
+        }),
+      ],
+    }),
+  );
+  const more = find(".scope-more");
+  expect(more.textContent?.trim()).toBe("2 more");
+
+  more.click();
+  await settle();
+  const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
+  expect(items.map((item) => item.textContent?.trim())).toEqual([
+    "DailyHunt Ultra",
+    "WeeklyNo script",
+  ]);
+
+  items[1]?.click();
+  await vi.waitFor(() => expect(heading()).toBe("Weekly"));
+  await settle();
+  expect(find(".scope-more").ariaCurrent).toBe("true");
+});
+
+const onPhone = () =>
+  vi.stubGlobal("matchMedia", () => ({
+    matches: true,
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+
+async function follow(link: HTMLElement | undefined, to: string) {
+  link?.click();
+  await vi.waitFor(() => expect(heading()).toBe(to));
+  await settle();
+}
+
+const section = (name: string) =>
+  only(
+    [...document.querySelectorAll<HTMLElement>(".sections a")].filter((link) =>
+      link.textContent?.includes(name),
+    ),
+  );
+const current = () => [section("Accounts").ariaCurrent, section("Setups").ariaCurrent];
+
+test("on a phone, every page can switch between accounts and setups", async () => {
+  onPhone();
+  await openDashboard(
+    "#/",
+    fleet({
+      accounts: [account("ruby", { status: "failed", statusLabel: "Failed" })],
+      setups: [
+        setup({ summary: "Hunt Ultra" }),
+        setup({
+          id: WEEKLY,
+          name: "Weekly",
+          members: ["ruby"],
+          summary: null,
+        }),
+      ],
+    }),
+  );
+  expect(document.querySelector(".scope-pills")).toBeNull();
+  expect(current()).toEqual(["page", null]);
+  expect(marks(section("Accounts"))).toEqual(["Something failed"]);
+
+  await follow(find(".cards a"), "ruby");
+  expect(current()).toEqual(["true", null]);
+  await follow(section("Setups"), "Setups");
+  expect(current()).toEqual([null, "page"]);
+  expect(marks(section("Accounts"))).toEqual(["Something failed"]);
+  const rows = [...document.querySelectorAll<HTMLElement>(".setup-list a")];
+  expect(rows.map((row) => row.textContent?.trim())).toEqual([
+    "DailyHunt Ultra",
+    "WeeklyNo script",
+  ]);
+
+  await follow(rows[1], "Weekly");
+  await follow(find(".cards a"), "ruby");
+  expect(current()).toEqual([null, "true"]);
+  await follow(find(".crumb", "Weekly"), "Weekly");
+  await follow(section("Accounts"), "All accounts");
+  expect(current()).toEqual(["page", null]);
+});
+
+test("on a phone, a setup opened from a link goes back to Setups", async () => {
+  onPhone();
+  await openDashboard(`#/setup/${DAILY}`);
+  await follow(section("Setups"), "Setups");
+  await goBack("Daily");
+  await follow(find(".crumb", "Setups"), "Setups");
+});
+
+test("an account goes back to where it was opened, even after leaving it for Accounts", async () => {
+  onPhone();
+  await openDashboard(
+    `#/setup/${DAILY}`,
+    fleet({ accounts: [account("ruby")], setups: [setup({ members: ["ruby"] })] }),
+  );
+  await follow(find(".cards a"), "ruby");
+  await follow(section("Accounts"), "All accounts");
+  await goBack("ruby");
+  await follow(find(".crumb", "Daily"), "Daily");
+});
+
+test("going back returns to where you were in the list", async () => {
+  onPhone();
+  await openDashboard(
+    "#/setups",
+    fleet({ accounts: [account("ruby")], setups: [setup({ members: ["ruby"] })] }),
+  );
+  const pane = find(".pane");
+  pane.scrollTop = 300;
+  await follow(find(".setup-list a"), "Daily");
+  expect(pane.scrollTop).toBe(0);
+
+  pane.scrollTop = 200;
+  await follow(find(".cards a"), "ruby");
+  expect(pane.scrollTop).toBe(0);
+
+  await follow(find(".crumb"), "Daily");
+  expect(pane.scrollTop).toBe(200);
+  await follow(find(".crumb"), "Setups");
+  expect(pane.scrollTop).toBe(300);
+
+  await follow(section("Accounts"), "All accounts");
+  pane.scrollTop = 400;
+  await follow(section("Setups"), "Setups");
+  await goBack("All accounts");
+  expect(pane.scrollTop).toBe(400);
+  await follow(section("Setups"), "Setups");
+
+  pane.scrollTop = 250;
+  section("Setups").click();
+  expect(pane.scrollTop).toBe(0);
 });
