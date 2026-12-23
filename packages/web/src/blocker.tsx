@@ -1,3 +1,4 @@
+import { Input } from "@ui-sdk/solid/input";
 import {
   For,
   Match,
@@ -28,6 +29,7 @@ import {
   simpleOrder,
   tabTarget,
 } from "./fleet.ts";
+import { recoverFocus } from "./focus.ts";
 import { InputFields } from "./inputs.tsx";
 import { Act, Icon, LoadProblem, Toned, createLoad, useRemote } from "./ui.tsx";
 import { cleanValues, firstInvalid, missingForm } from "./values.ts";
@@ -179,6 +181,7 @@ export function BlockerCard(props: { member: Member }) {
           class="blocker"
           data-tone={statusTone[props.member.row.status]}
           aria-labelledby="blocker-title"
+          ref={recoverFocus()}
         >
           <h2 id="blocker-title" class="blocker-title">
             <Toned tone={statusTone[props.member.row.status]}>
@@ -188,8 +191,8 @@ export function BlockerCard(props: { member: Member }) {
           </h2>
           <Switch>
             <Match when={reply()}>{(fix) => <Reply fix={fix()} />}</Match>
-            <Match when={missing()}>
-              {(scriptId) => <MissingInputs member={props.member} scriptId={scriptId()} />}
+            <Match when={missing()} keyed>
+              {(scriptId) => <MissingInputs member={props.member} scriptId={scriptId} />}
             </Match>
             <Match when={fix().kind === "server"}>
               <ServerPicker member={props.member} />
@@ -230,7 +233,9 @@ function Reply(props: { fix: Extract<Fix, { kind: "reply" }> }) {
       <Show when={request().title}>
         {(title) => <strong class="reply-title">{title()}</strong>}
       </Show>
-      <p class="reply-message">{request().message}</p>
+      <p id="reply-message" class="reply-message">
+        {request().message}
+      </p>
       <Switch>
         <Match when={request().op === "alert"}>
           <div class="blocker-actions">
@@ -241,7 +246,7 @@ function Reply(props: { fix: Extract<Fix, { kind: "reply" }> }) {
         </Match>
         <Match when={confirmOf(request())}>
           {(confirm) => (
-            <div class="blocker-actions">
+            <div class="blocker-actions" role="group" aria-labelledby="reply-message">
               <Act variant="ghost" onPress={() => send({ kind: "cancel" })}>
                 {confirm().cancel ?? "Cancel"}
               </Act>
@@ -256,7 +261,7 @@ function Reply(props: { fix: Extract<Fix, { kind: "reply" }> }) {
         </Match>
         <Match when={chooseOf(request())}>
           {(choose) => (
-            <div class="choices">
+            <div class="choices" role="group" aria-labelledby="reply-message">
               <For each={choose().choices}>
                 {(choice, index) => (
                   <Act class="choice" onPress={() => send({ kind: "pick", index: index() })}>
@@ -288,24 +293,18 @@ function PromptReply(props: {
     },
   );
   return (
-    <form
-      class="blocker-form"
-      onSubmit={(event) => {
-        event.preventDefault();
-        void props.send({ kind: "accept", text: text() });
-      }}
-    >
-      <input
+    <form class="blocker-form" ref={recoverFocus()} onSubmit={(event) => event.preventDefault()}>
+      <Input
         class="input"
-        aria-label="Answer"
+        aria-labelledby="reply-message"
         value={text()}
         placeholder={props.prompt.placeholder ?? ""}
-        onInput={(event) => setText(event.currentTarget.value)}
+        onValueChange={(value) => setText(value)}
       />
       <Act variant="ghost" onPress={() => props.send({ kind: "cancel" })}>
         Cancel
       </Act>
-      <Act variant="primary" onPress={() => props.send({ kind: "accept", text: text() })}>
+      <Act variant="primary" submit onPress={() => props.send({ kind: "accept", text: text() })}>
         Send
       </Act>
     </form>
@@ -341,7 +340,7 @@ function MissingInputs(props: { member: Member; scriptId: ScriptId }) {
     return order === null ? undefined : remote.act(order);
   };
   return (
-    <div class="blocker-inputs">
+    <div class="blocker-inputs" ref={recoverFocus()}>
       <LoadProblem state={load.state()} onRetry={load.retry} loading="Loading inputs…" />
       <Show when={form()}>
         {(current) => (

@@ -1,0 +1,36 @@
+import { createFocusRecovery, keepFocus } from "@ui-sdk/core";
+import { createEffect, createMemo, onCleanup } from "solid-js";
+
+type Next = (gone: HTMLElement) => HTMLElement | null | undefined;
+
+const DIALOG = '[role="dialog"], [role="alertdialog"]';
+
+const recovery = createFocusRecovery<{ next: Next | undefined }>({
+  fallback: ({ el, props }) =>
+    el.closest(DIALOG) === null
+      ? (props.next?.(el) ??
+        document.querySelector<HTMLElement>(DIALOG) ??
+        document.getElementById("pane-title"))
+      : null,
+});
+
+export function recoverFocus(next?: Next) {
+  let unbind: (() => void) | undefined;
+  onCleanup(() => unbind?.());
+  return (element: HTMLElement) => {
+    unbind = recovery.bind(element, { key: "", props: { next } });
+  };
+}
+
+export function keepFocusInOrder(list: string, keys: () => readonly (string | number)[]) {
+  const order = createMemo(() => keys().join());
+  createEffect(
+    () => {
+      order();
+      return document.activeElement;
+    },
+    (focused) => {
+      if (focused instanceof HTMLElement && focused.closest(list)) keepFocus(() => focused);
+    },
+  );
+}

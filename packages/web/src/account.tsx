@@ -1,5 +1,12 @@
+import { announce } from "@ui-sdk/core";
 import { Button } from "@ui-sdk/solid/button";
-import { Dialog, DialogBackdrop, DialogContent, DialogTitle } from "@ui-sdk/solid/dialog";
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent,
+  DialogTitle,
+} from "@ui-sdk/solid/dialog";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 
 import type { LogLine, QueuedJob } from "./api.ts";
@@ -17,6 +24,7 @@ import {
   simpleOrder,
   tabTarget,
 } from "./fleet.ts";
+import { keepFocusInOrder, recoverFocus } from "./focus.ts";
 import { type Log, type LogItem, createLogScroll } from "./log.ts";
 import type { RunRequest } from "./run.tsx";
 import {
@@ -39,7 +47,7 @@ export function AccountView(props: {
   const remote = useRemote();
   const member = createMemo(() => find(remote.members(), props.memberKey));
   return (
-    <section class="account" aria-labelledby="pane-title">
+    <section class="account" aria-labelledby="pane-title" ref={recoverFocus()}>
       <Button class="crumb desktop-back" onClick={() => props.onBack()}>
         <Icon name="back" />
         <span>{backLabel(remote.fleet(), props.back)}</span>
@@ -47,7 +55,7 @@ export function AccountView(props: {
       <Show
         when={member()}
         fallback={
-          <p class="empty" id="pane-title">
+          <p class="empty" id="pane-title" tabindex={-1}>
             This tab closed.
           </p>
         }
@@ -82,7 +90,9 @@ function Header(props: { member: Member }) {
   return (
     <header class="account-head">
       <div class="account-title">
-        <h1 id="pane-title">{props.member.name}</h1>
+        <h1 id="pane-title" tabindex={-1}>
+          {props.member.name}
+        </h1>
         <StatusWord row={row()} />
       </div>
       <Show when={meta()}>{(text) => <p class="meta">{text()}</p>}</Show>
@@ -185,6 +195,9 @@ function Actions(props: { member: Member; onRun: () => void }) {
           <div class="dialog-scroll">
             <ServerPicker member={props.member} onPicked={() => setPicking(false)} />
           </div>
+          <DialogClose class="btn icon dialog-close" data-variant="ghost" aria-label="Close">
+            <Icon name="close" />
+          </DialogClose>
         </DialogContent>
       </Dialog>
     </div>
@@ -205,6 +218,7 @@ function Queue(props: { member: Member }) {
   );
   const row = () => props.member.row;
   const waiting = () => row().queue.waiting;
+  keepFocusInOrder(".queue-list", () => waiting().map((job) => job.id));
   const tab = () => tabTarget(row());
   const queue = (type: "pause_queue" | "resume_queue") => {
     const target = tab();
@@ -237,19 +251,29 @@ function Queue(props: { member: Member }) {
       confirm: "Clear queue",
     });
   };
-  const move = (job: QueuedJob, by: -1 | 1) => {
+  const move = async (job: QueuedJob, by: -1 | 1) => {
     const target = tab();
     const list = waiting();
-    const to = list[list.indexOf(job) + by];
-    return target === null || to === undefined
-      ? undefined
-      : remote.act({ type: "move_queued", jobId: job.id, toIndex: to.index, ...target });
+    const at = list.indexOf(job) + by;
+    const to = list[at];
+    if (target === null || to === undefined) return;
+    const sent = await remote.act({
+      type: "move_queued",
+      jobId: job.id,
+      toIndex: to.index,
+      ...target,
+    });
+    if (sent.kind === "ok") announce(`${job.name}, ${at + 1} of ${list.length}`);
   };
   const remove = (job: QueuedJob) => {
     const target = tab();
     return target === null
       ? undefined
       : remote.act({ type: "remove_queued", jobId: job.id, ...target });
+  };
+  const removeAt = (at: number) => {
+    const left = document.querySelectorAll<HTMLElement>(".queue-remove");
+    return left[at] ?? left[left.length - 1];
   };
   return (
     <Show when={waiting().length > 0}>
@@ -292,7 +316,6 @@ function Queue(props: { member: Member }) {
             {(job, at) => (
               <li
                 class="queue-row"
-                tabindex={0}
                 onKeyDown={(event) => {
                   if (!event.altKey || !can(row(), "move_queued")) return;
                   if (event.key === "ArrowUp" && at() > 0) {
@@ -312,7 +335,8 @@ function Queue(props: { member: Member }) {
                     <Act
                       variant="ghost"
                       class="icon"
-                      label="Move up (⌥↑)"
+                      label={`Move ${job().name} up`}
+                      shortcut="alt+arrowup"
                       reason={at() === 0 ? "Already first" : null}
                       onPress={() => move(job(), -1)}
                     >
@@ -321,7 +345,8 @@ function Queue(props: { member: Member }) {
                     <Act
                       variant="ghost"
                       class="icon"
-                      label="Move down (⌥↓)"
+                      label={`Move ${job().name} down`}
+                      shortcut="alt+arrowdown"
                       reason={at() === waiting().length - 1 ? "Already last" : null}
                       onPress={() => move(job(), 1)}
                     >
@@ -331,9 +356,10 @@ function Queue(props: { member: Member }) {
                   <Show when={can(row(), "remove_queued")}>
                     <Act
                       variant="ghost"
-                      class="icon"
-                      label="Remove from queue"
+                      class="icon queue-remove"
+                      label={`Remove ${job().name} from the queue`}
                       onPress={() => remove(job())}
+                      next={() => removeAt(at())}
                     >
                       <Icon name="trash" />
                     </Act>
@@ -367,9 +393,12 @@ function LogPanel(props: { log: Log; open: boolean }) {
       </div>
       <div
         class="log-list"
-        ref={(element) => {
-          list = element;
-        }}
+        ref={[
+          (element) => {
+            list = element;
+          },
+          recoverFocus(),
+        ]}
         tabindex={0}
         role="log"
         aria-labelledby="log-title"

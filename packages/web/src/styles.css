@@ -1446,6 +1446,17 @@ span.log-text[data-tone] {
   flex: none;
 }
 
+.dialog-close {
+  position: absolute;
+  top: var(--space-12);
+  right: var(--space-10);
+}
+
+.dialog-head:has(~ .dialog-close) {
+  min-height: calc(var(--control) + var(--space-12) + var(--space-10));
+  padding-right: calc(var(--control) + var(--space-10) + var(--space-8));
+}
+
 .dialog-title {
   flex: 1;
   min-width: 0;
@@ -1840,6 +1851,10 @@ span.log-text[data-tone] {
 
   .btn.icon {
     width: 36px;
+  }
+
+  .dialog-head:has(~ .dialog-close) {
+    min-height: calc(36px + var(--space-12) + var(--space-10));
   }
 
   .cards {
