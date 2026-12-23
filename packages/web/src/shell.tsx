@@ -32,9 +32,10 @@ import { RunDialog, type RunRequest } from "./run.tsx";
 import { SetupDialog } from "./setup.tsx";
 import { type Link, type Page, openStream } from "./stream.ts";
 import { type View, hashOf, parseView } from "./route.ts";
-import { Icon, type Remote, RemoteContext, Toned, problem, useRemote } from "./ui.tsx";
+import { Act, Icon, type Remote, RemoteContext, Toned, problem, useRemote } from "./ui.tsx";
 
 const TICK_MS = 10_000;
+const SIDEBAR = "mira.sidebar";
 
 const page: Page = {
   hidden: () => document.visibilityState === "hidden",
@@ -57,6 +58,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   const [dialog, setDialog] = createSignal<Dialog | null>(null);
   const [visible, setVisible] = createSignal(!page.hidden());
   const [now, setNow] = createSignal(Date.now());
+  const [sidebar, setSidebar] = createSignal(localStorage.getItem(SIDEBAR) !== "hidden");
   const toaster = createToaster();
   let returnable = false;
 
@@ -137,6 +139,12 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     stream.follow(tab);
   });
 
+  const toggleSidebar = () => {
+    const open = !sidebar();
+    setSidebar(open);
+    localStorage.setItem(SIDEBAR, open ? "open" : "hidden");
+  };
+
   const go = (next: View) => {
     location.hash = hashOf(next);
   };
@@ -189,6 +197,15 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
           <RemoteContext value={remote}>
             <div class="app" data-view={shown().kind}>
               <header class="topbar">
+                <Act
+                  variant="ghost"
+                  class="icon sidebar-toggle"
+                  offline
+                  label={sidebar() ? "Hide sidebar" : "Show sidebar"}
+                  onPress={toggleSidebar}
+                >
+                  <Icon name={sidebar() ? "sidebarOpen" : "sidebar"} />
+                </Act>
                 <span class="brand">
                   Mira<span class="brand-web"> Web</span>
                 </span>
@@ -210,7 +227,9 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                 </div>
               </Show>
               <div class="body">
-                <Sidebar view={shown()} />
+                <Show when={sidebar()}>
+                  <Sidebar view={shown()} />
+                </Show>
                 <main class="pane">
                   <Show when={scope()}>
                     {(scope) => (
