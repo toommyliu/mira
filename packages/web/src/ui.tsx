@@ -38,12 +38,16 @@ import type { Loaded } from "./values.ts";
 
 export function Icon(props: { name: IconName; class?: string }) {
   return (
-    <span class={`icon ${props.class ?? ""}`} aria-hidden="true" innerHTML={ICONS[props.name]} />
+    <span
+      class={`icon ${props.name === "spinner" ? "spinner" : ""} ${props.class ?? ""}`}
+      aria-hidden="true"
+      innerHTML={ICONS[props.name]}
+    />
   );
 }
 
 const STATUS_ICON: Partial<Record<Row["status"], IconName>> = {
-  starting: "loader",
+  starting: "spinner",
   needsYou: "alert",
   failed: "failed",
   done: "check",
@@ -53,9 +57,7 @@ export function StatusWord(props: { row: Row }) {
   const icon = () => STATUS_ICON[props.row.status];
   return (
     <span class="status" data-tone={statusTone[props.row.status]}>
-      <Show when={icon()}>
-        {(name) => <Icon name={name()} class={name() === "loader" ? "spin" : ""} />}
-      </Show>
+      <Show when={icon()}>{(name) => <Icon name={name()} />}</Show>
       <span>{props.row.statusLabel}</span>
     </span>
   );
@@ -65,6 +67,14 @@ export function Toned(props: { tone: Tone; children: JSX.Element; class?: string
   return (
     <span class={props.class} data-tone={props.tone}>
       {props.children}
+    </span>
+  );
+}
+
+export function Mark(props: { icon: IconName; tone: Tone; label: string }) {
+  return (
+    <span data-tone={props.tone} role="img" aria-label={props.label} title={props.label}>
+      <Icon name={props.icon} class="small" />
     </span>
   );
 }
@@ -295,7 +305,7 @@ export function LoadProblem(props: {
             when={state().kind !== "loading"}
             fallback={
               <span class="muted">
-                <Icon name="loader" class="spin" />
+                <Icon name="spinner" />
                 {props.loading}
               </span>
             }

@@ -10,6 +10,9 @@ Object.assign(globalThis, {
 Object.assign(Element.prototype, {
   getAnimations: () => [],
   scrollIntoView() {},
+  scrollTo(this: Element, { top }: { top: number }) {
+    this.scrollTop = top;
+  },
   checkVisibility: () => true,
 });
 Object.assign(HTMLElement.prototype, { showPopover() {}, hidePopover() {} });

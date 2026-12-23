@@ -26,6 +26,7 @@ import {
 } from "./fleet.ts";
 import { keepFocusInOrder, recoverFocus } from "./focus.ts";
 import { type Log, type LogItem, createLogScroll } from "./log.ts";
+import { usePhone } from "./phone.ts";
 import type { RunRequest } from "./run.tsx";
 import {
   Act,
@@ -46,12 +47,13 @@ export function AccountView(props: {
   onRun: (request: RunRequest) => void;
 }) {
   const remote = useRemote();
+  const phone = usePhone();
   const member = createMemo(() => find(remote.members(), props.memberKey));
   return (
     <section class="account" aria-labelledby="pane-title" ref={recoverFocus()}>
-      <Button class="crumb desktop-back" onClick={() => props.onBack()}>
+      <Button class="crumb" onClick={() => props.onBack()}>
         <Icon name="back" />
-        <span>{backLabel(remote.fleet(), props.back)}</span>
+        <span>{backLabel(remote.fleet(), props.back, phone() ? "Accounts" : "Overview")}</span>
       </Button>
       <Show
         when={member()}

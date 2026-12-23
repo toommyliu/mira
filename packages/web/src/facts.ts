@@ -163,7 +163,7 @@ export function nextRun(planned: Planned, now: number): { text: string; tone: To
     case "paused":
       return { text: "Paused", tone: "attention" };
     case "overdue":
-      return { text: "Overdue · After recovery", tone: "attention" };
+      return { text: "Overdue", tone: "attention" };
   }
 }
 

@@ -1,5 +1,7 @@
 crates/ui/assets/icons/sidebar-open.svg
 crates/ui/assets/icons/sidebar.svg
+crates/ui/assets/icons/spinner-arc.svg
+crates/ui/assets/icons/spinner-track.svg
 packages/web/build.ts
 packages/web/index.html
 packages/web/src

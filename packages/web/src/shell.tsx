@@ -14,29 +14,33 @@ import {
 
 import { type Display, type Fleet, type Session, type SetupId, type Token } from "./api.ts";
 import { type Order, type Sent, blocked, send } from "./commands.ts";
-import { type Tone, clock, nextRun, sidebarDisplay, statusTone, tabRow } from "./facts.ts";
+import { sidebarDisplay, span, tabRow } from "./facts.ts";
 import {
   type Member,
   type MemberKey,
   type Scope,
-  backLabel,
   find,
   isOpen,
   keyText,
+  blocked as memberBlocked,
   members,
   sameKey,
   setupOf,
 } from "./fleet.ts";
+import { recoverFocus } from "./focus.ts";
+import { usePhone } from "./phone.ts";
 import { type Log, applyLog, emptyLog } from "./log.ts";
 import { AccountView } from "./account.tsx";
 import { Overview } from "./overview.tsx";
 import { RunDialog, type RunRequest } from "./run.tsx";
 import { SetupDialog } from "./setup.tsx";
 import { type Link, type Page, openStream } from "./stream.ts";
+import { SchedulesPaused, Setups } from "./setups.tsx";
 import { type View, hashOf, parseView } from "./route.ts";
-import { Act, Icon, type Remote, RemoteContext, Toned, problem, useRemote } from "./ui.tsx";
+import { Act, Icon, Mark, type Remote, RemoteContext, Toned, problem, useRemote } from "./ui.tsx";
 
 const TICK_MS = 10_000;
+const MINUTE_MS = 60_000;
 const SIDEBAR = "mira.sidebar";
 const SIDEBAR_KEYS = /Mac|iPhone|iPad/.test(navigator.platform) ? "control+meta+s" : "control+b";
 
@@ -48,22 +52,30 @@ const page: Page = {
   },
 };
 
+type Section = "accounts" | "setups";
+
+type Entry = { key: number; from: string | null; back: Scope };
+
 type Dialog = { kind: "run"; request: RunRequest } | { kind: "setup"; id: SetupId | null };
 
 export function Dashboard(props: { session: Session; onSignedOut: (token: Token) => void }) {
   const token = props.session.token;
   const [link, setLink] = createSignal<Link>({ kind: "connecting" }, { ownedWrite: true });
   const [fleet, setFleet] = createSignal<Fleet | null>(null);
-  const [updated, setUpdated] = createSignal<number | null>(null);
+  const [lostAt, setLostAt] = createSignal<number | null>(null, { ownedWrite: true });
   const [log, setLog] = createSignal<Log>(emptyLog(null));
   const [view, setView] = createSignal<View>(parseView(location.hash));
-  const [back, setBack] = createSignal<Scope>({ kind: "all" });
+  let entry: Entry = history.state ?? { key: Math.random(), from: null, back: { kind: "all" } };
+  history.replaceState(entry, "", hashOf(view()));
+  const [back, setBack] = createSignal(entry.back);
   const [dialog, setDialog] = createSignal<Dialog | null>(null);
   const [visible, setVisible] = createSignal(!page.hidden());
   const [now, setNow] = createSignal(Date.now());
   const [sidebar, setSidebar] = createSignal(localStorage.getItem(SIDEBAR) !== "hidden");
+  const phone = usePhone();
   const toaster = createToaster();
-  let returnable = false;
+  const scrolled = new Map<number, number>();
+  let pane: HTMLElement | undefined;
 
   const stream = openStream({
     token,
@@ -71,12 +83,10 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     listener: {
       link: (next) => {
         setLink(next);
+        setLostAt((at) => (next.kind === "live" ? null : (at ?? Date.now())));
         if (next.kind === "signedOut") props.onSignedOut(token);
       },
-      fleet: (next) => {
-        setFleet(next);
-        setUpdated(Date.now());
-      },
+      fleet: setFleet,
       log: (event) => setLog((current) => applyLog(current, event)),
     },
   });
@@ -85,10 +95,15 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
 
   const routed = () => {
     const previous = shown();
-    const next = parseView(location.hash);
-    returnable = next.kind === "member" && previous.kind === "overview";
-    if (previous.kind === "overview" && next.kind === "member") setBack(previous.scope);
-    setView(next);
+    scrolled.set(entry.key, pane?.scrollTop ?? 0);
+    entry = history.state ?? {
+      key: Math.random(),
+      from: hashOf(previous),
+      back: previous.kind === "overview" ? previous.scope : back(),
+    };
+    history.replaceState(entry, "");
+    setBack(entry.back);
+    setView(parseView(location.hash));
   };
   window.addEventListener("hashchange", routed);
   onCleanup(() => window.removeEventListener("hashchange", routed));
@@ -98,6 +113,11 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     setNow(Date.now());
     const timer = setInterval(() => setNow(Date.now()), TICK_MS);
     return () => clearInterval(timer);
+  });
+
+  const offline = createMemo(() => {
+    const at = lostAt();
+    return at === null || now() - at < MINUTE_MS ? null : span(now() - at);
   });
 
   const all = createMemo(() => {
@@ -168,13 +188,33 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   const go = (next: View) => {
     location.hash = hashOf(next);
   };
-  const leave = () => {
-    if (returnable) {
-      history.back();
-    } else {
-      go({ kind: "overview", scope: back() });
-    }
+  const parent = createMemo((): View | null => {
+    const current = shown();
+    if (current.kind === "member") return { kind: "overview", scope: back() };
+    return current.kind === "overview" && current.scope.kind === "setup"
+      ? { kind: "setups" }
+      : null;
+  });
+  const section = (): Section => {
+    const root = opened() === null ? shown() : parent();
+    return root?.kind === "overview" && root.scope.kind === "all" ? "accounts" : "setups";
   };
+  const toTop = () => {
+    const still = matchMedia("(prefers-reduced-motion: reduce)").matches;
+    pane?.scrollTo({ top: 0, behavior: still ? "auto" : "smooth" });
+  };
+  const leave = () => {
+    const to = parent();
+    if (to === null) return;
+    if (entry.from === hashOf(to)) history.back();
+    else go(to);
+  };
+  createEffect(
+    () => hashOf(shown()),
+    () => {
+      if (pane !== undefined) pane.scrollTop = scrolled.get(entry.key) ?? 0;
+    },
+  );
 
   const sendOrder = async (order: Order, instance = fleet()?.instance ?? null) => {
     const sent = await send({ token, link: link(), instance }, order);
@@ -187,7 +227,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
       when={fleet()}
       fallback={
         <main class="welcome">
-          <Connection link={link()} updated={updated()} />
+          <Connection link={link()} offline={offline()} />
         </main>
       }
     >
@@ -215,26 +255,29 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
         };
         return (
           <RemoteContext value={remote}>
-            <div class="app" data-view={shown().kind}>
-              <div class="topbar lead">
-                <SidebarToggle open={sidebar()} onToggle={toggleSidebar} />
-                <span class="brand">
-                  Mira<span class="brand-web"> Web</span>
-                </span>
-              </div>
-              <Show when={sidebar()}>
-                <Sidebar view={shown()} />
+            <div class="app" data-detail={parent() === null ? undefined : ""}>
+              <Show when={!phone()}>
+                <div class="topbar lead">
+                  <SidebarToggle open={sidebar()} onToggle={toggleSidebar} />
+                  <span class="brand">
+                    Mira<span class="brand-web"> Web</span>
+                  </span>
+                </div>
+                <Show when={sidebar()}>
+                  <Sidebar view={shown()} />
+                </Show>
               </Show>
               <div class="stage">
                 <header class="topbar">
-                  <Show when={opened() !== null}>
-                    <Button class="crumb phone-back" onClick={leave}>
-                      <Icon name="back" />
-                      <span>{backLabel(current(), back())}</span>
-                    </Button>
+                  <Show when={phone()}>
+                    <Sections
+                      current={section()}
+                      at={parent() === null ? "page" : "true"}
+                      onAgain={toTop}
+                    />
                   </Show>
                   <span class="grow" />
-                  <Connection link={link()} updated={updated()} />
+                  <Connection link={link()} offline={offline()} />
                 </header>
                 <Show when={link().kind === "outdated"}>
                   <div class="banner" role="status">
@@ -244,15 +287,27 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                     </Button>
                   </div>
                 </Show>
-                <main class="pane">
+                <main
+                  class="pane"
+                  ref={(element) => {
+                    pane = element;
+                  }}
+                >
+                  <Show when={opened() === null}>
+                    <SchedulesPaused scope={scope()} />
+                  </Show>
                   <Show when={scope()}>
                     {(scope) => (
                       <Overview
                         scope={scope()}
+                        onBack={leave}
                         onRun={(request) => setDialog({ kind: "run", request })}
                         onEditSetup={(id) => setDialog({ kind: "setup", id })}
                       />
                     )}
+                  </Show>
+                  <Show when={shown().kind === "setups"}>
+                    <Setups onNew={() => setDialog({ kind: "setup", id: null })} />
                   </Show>
                   <Show when={opened()}>
                     {(key) => (
@@ -280,7 +335,12 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                         go({ kind: "overview", scope: { kind: "setup", id } });
                     }}
                     onDeleted={() => {
-                      if (dismiss(edit)) go({ kind: "overview", scope: { kind: "all" } });
+                      if (dismiss(edit))
+                        go(
+                          phone()
+                            ? { kind: "setups" }
+                            : { kind: "overview", scope: { kind: "all" } },
+                        );
                     }}
                   />
                 )}
@@ -305,9 +365,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
 }
 
 function SidebarToggle(props: { open: boolean; onToggle: () => void }) {
-  useShortcut(SIDEBAR_KEYS, () => props.onToggle(), {
-    when: () => !matchMedia("(max-width: 600px)").matches,
-  });
+  useShortcut(SIDEBAR_KEYS, () => props.onToggle());
   return (
     <Act
       variant="ghost"
@@ -322,8 +380,7 @@ function SidebarToggle(props: { open: boolean; onToggle: () => void }) {
   );
 }
 
-function Connection(props: { link: Link; updated: number | null }) {
-  const since = () => (props.updated === null ? "" : ` · Updated ${clock(props.updated)}`);
+function Connection(props: { link: Link; offline: string | null }) {
   return (
     <span class="connection" role="status">
       <Switch>
@@ -332,7 +389,7 @@ function Connection(props: { link: Link; updated: number | null }) {
           <span class="muted">Connected</span>
         </Match>
         <Match when={props.link.kind === "connecting"}>
-          <Icon name="loader" class="spin muted" />
+          <Icon name="spinner" class="muted" />
           <span class="muted">Connecting…</span>
         </Match>
         <Match when={props.link.kind === "outdated"}>
@@ -347,9 +404,18 @@ function Connection(props: { link: Link; updated: number | null }) {
         <Match when={true}>
           <Toned tone="attention">
             <Icon name="offline" />
-            Reconnecting…
+            <span class="tnum">
+              Offline
+              <Show when={props.offline}>
+                {(time) => (
+                  <span class="offline-time" aria-live="off">
+                    {" "}
+                    for {time()}
+                  </span>
+                )}
+              </Show>
+            </span>
           </Toned>
-          <span class="muted tnum">{since()}</span>
         </Match>
       </Switch>
     </span>
@@ -358,99 +424,99 @@ function Connection(props: { link: Link; updated: number | null }) {
 
 function Sidebar(props: { view: View }) {
   const remote = useRemote();
-  const current = (view: View) => {
-    const shown = props.view;
-    if (view.kind === "overview" && shown.kind === "overview") {
-      return view.scope.kind === shown.scope.kind &&
-        (view.scope.kind === "all" ||
-          (shown.scope.kind === "setup" && shown.scope.id === view.scope.id))
-        ? "page"
-        : undefined;
-    }
-    return view.kind === "member" && shown.kind === "member" && sameKey(view.key, shown.key)
-      ? "page"
-      : undefined;
-  };
-  const open = createMemo(() => remote.members().filter((member) => isOpen(member.row)));
-  const closed = () => remote.members().filter((member) => !isOpen(member.row));
+  const onScreen = (member: Member) =>
+    props.view.kind === "member" && sameKey(member.key, props.view.key);
+  const listed = createMemo(() =>
+    remote
+      .members()
+      .filter((member) => isOpen(member.row) || memberBlocked(member.row) || onScreen(member)),
+  );
   const display = createMemo(() =>
     sidebarDisplay(
       remote.fleet().display,
-      open().map((member) => member.row),
+      listed().map((member) => member.row),
     ),
   );
+  const overview = () => {
+    if (props.view.kind === "member") return undefined;
+    return props.view.kind === "overview" && props.view.scope.kind === "all" ? "page" : "true";
+  };
+  let nav: HTMLElement | undefined;
+  createEffect(
+    () => hashOf(props.view),
+    () => {
+      nav?.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
+    },
+  );
   return (
-    <nav class="sidebar" aria-label="Mira Web">
+    <nav
+      class="sidebar"
+      aria-label="Mira Web"
+      ref={(element) => {
+        nav = element;
+      }}
+    >
       <a
         class="nav"
         href={hashOf({ kind: "overview", scope: { kind: "all" } })}
-        aria-current={current({ kind: "overview", scope: { kind: "all" } })}
+        aria-current={overview()}
       >
         <span class="nav-name">Overview</span>
-        <span class="muted tnum">{remote.members().length}</span>
+        <Trouble />
       </a>
-      <h2 class="section">Setups</h2>
-      <For each={remote.fleet().setups} keyed={(setup) => setup.id}>
-        {(setup) => {
-          const view = (): View => ({ kind: "overview", scope: { kind: "setup", id: setup().id } });
-          const sub = (): { text: string; tone: Tone } | null => {
-            const value = setup();
-            if (value.needsYou > 0) {
-              return {
-                text: `${value.needsYou} ${value.needsYou === 1 ? "needs" : "need"} you`,
-                tone: "attention",
-              };
-            }
-            if (value.running > 0) return { text: `${value.running} running`, tone: "default" };
-            return value.planned === null ? null : nextRun(value.planned, remote.now());
-          };
-          return (
-            <a class="nav" href={hashOf(view())} aria-current={current(view())}>
-              <span class="nav-text">
-                <span class="nav-name">{setup().name}</span>
-                <Show when={sub()}>
-                  {(line) => (
-                    <Toned tone={line().tone} class="nav-sub">
-                      {line().text}
-                    </Toned>
-                  )}
-                </Show>
-              </span>
-              <span class="muted tnum">{setup().members.length}</span>
-            </a>
-          );
-        }}
-      </For>
-      <h2 class="section">Accounts</h2>
-      <For each={open()} keyed={(member: Member) => keyText(member.key)}>
+      <Show when={listed().length > 0}>
+        <h2 class="section">Accounts</h2>
+      </Show>
+      <For each={listed()} keyed={(member: Member) => keyText(member.key)}>
         {(member) => (
           <TabRowLink
             member={member()}
             display={display()}
-            current={current({ kind: "member", key: member().key })}
+            current={onScreen(member()) ? "page" : undefined}
           />
         )}
       </For>
-      <Show when={closed().length > 0}>
-        <h3 class="subsection">Not open</h3>
-        <For each={closed()} keyed={(member: Member) => keyText(member.key)}>
-          {(member) => (
-            <a
-              class="nav"
-              href={hashOf({ kind: "member", key: member().key })}
-              aria-current={current({ kind: "member", key: member().key })}
-            >
-              <span class="nav-name">{member().name}</span>
-              <Show when={member().row.status !== "notOpen"}>
-                <Toned tone={statusTone[member().row.status]} class="nav-fact">
-                  {member().row.statusLabel}
-                </Toned>
-              </Show>
-            </a>
-          )}
-        </For>
-      </Show>
     </nav>
+  );
+}
+
+function Sections(props: { current: Section; at: "page" | "true"; onAgain: () => void }) {
+  const at = (section: Section) => (props.current === section ? props.at : undefined);
+  const press = (section: Section) => {
+    if (at(section) === "page") props.onAgain();
+  };
+  return (
+    <nav class="sections" aria-label="Mira Web">
+      <a
+        href={hashOf({ kind: "overview", scope: { kind: "all" } })}
+        aria-current={at("accounts")}
+        onClick={() => press("accounts")}
+      >
+        Accounts
+        <Trouble />
+      </a>
+      <a
+        href={hashOf({ kind: "setups" })}
+        aria-current={at("setups")}
+        onClick={() => press("setups")}
+      >
+        Setups
+      </a>
+    </nav>
+  );
+}
+
+function Trouble() {
+  const remote = useRemote();
+  return (
+    <Switch>
+      <Match when={remote.members().some((member) => member.row.status === "failed")}>
+        <Mark icon="failed" tone="danger" label="Something failed" />
+      </Match>
+      <Match when={remote.members().some((member) => memberBlocked(member.row))}>
+        <Mark icon="alert" tone="attention" label="Something needs you" />
+      </Match>
+    </Switch>
   );
 }
 
@@ -460,6 +526,7 @@ function TabRowLink(props: { member: Member; display: Display; current: "page" |
   return (
     <a
       class="nav tab-row"
+      ref={recoverFocus()}
       href={hashOf({ kind: "member", key: props.member.key })}
       aria-current={props.current}
     >

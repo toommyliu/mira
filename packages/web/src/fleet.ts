@@ -59,8 +59,8 @@ export function find(all: readonly Member[], key: MemberKey): Member | null {
   return all.find((member) => sameKey(member.key, key)) ?? null;
 }
 
-export function backLabel(fleet: Fleet, scope: Scope): string {
-  return scope.kind === "setup" ? (setupOf(fleet, scope.id)?.name ?? "Overview") : "Overview";
+export function backLabel(fleet: Fleet, scope: Scope, home: string): string {
+  return scope.kind === "setup" ? (setupOf(fleet, scope.id)?.name ?? home) : home;
 }
 
 export function setupOf(fleet: Fleet, id: SetupId): Setup | null {

@@ -1,7 +1,10 @@
 import { isAccountId, isSetupId, isTabId } from "./api.ts";
 import type { MemberKey, Scope } from "./fleet.ts";
 
-export type View = { kind: "overview"; scope: Scope } | { kind: "member"; key: MemberKey };
+export type View =
+  | { kind: "overview"; scope: Scope }
+  | { kind: "setups" }
+  | { kind: "member"; key: MemberKey };
 
 function decoded(raw: string): string | null {
   try {
@@ -12,6 +15,7 @@ function decoded(raw: string): string | null {
 }
 
 export function parseView(hash: string): View {
+  if (hash === "#/setups") return { kind: "setups" };
   const [, kind = "", raw = ""] = /^#\/(setup|account|tab)\/(.+)$/.exec(hash) ?? [];
   const id = decoded(raw);
   if (id === null) return { kind: "overview", scope: { kind: "all" } };
@@ -27,6 +31,7 @@ export function parseView(hash: string): View {
 }
 
 export function hashOf(view: View): string {
+  if (view.kind === "setups") return "#/setups";
   if (view.kind === "overview") {
     return view.scope.kind === "all" ? "#/" : `#/setup/${view.scope.id}`;
   }
