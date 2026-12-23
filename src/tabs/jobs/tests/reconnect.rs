@@ -196,15 +196,13 @@ fn scripts_asked_for_an_account_leave_with_it_and_the_tabs_own_stay_paused() {
 }
 
 #[test]
-fn a_script_the_tab_already_lists_leaves_with_the_account_it_is_then_asked_for() {
+fn an_equal_script_the_tab_lists_itself_stays_when_the_accounts_one_leaves() {
     let mut tab = Scene::offline();
     tab.send(JobEvent::SigningIn(AccountId::of("main")));
     tab.edit(|queue| {
         queue.add("farm.ts".into(), kills(1));
-        queue.add("hunt.ts".into(), kills(1));
-        queue.add("own.ts".into(), kills(1));
+        queue.enqueue_request(request("farm.ts", 1, false));
     });
-    tab.edit(|queue| queue.enqueue_request(request("farm.ts", 1, false)));
     let mut carried = Queue::default();
     carried.enqueue_request(request("hunt.ts", 1, false));
     tab.edit(|queue| queue.take(carried));
@@ -218,5 +216,5 @@ fn a_script_the_tab_already_lists_leaves_with_the_account_it_is_then_asked_for()
         waiting(pending_jobs),
         [("farm.ts", Some(kills(1))), ("hunt.ts", Some(kills(1)))]
     );
-    assert_eq!(waiting(&tab.jobs.queue), [("own.ts", Some(kills(1)))]);
+    assert_eq!(waiting(&tab.jobs.queue), [("farm.ts", Some(kills(1)))]);
 }

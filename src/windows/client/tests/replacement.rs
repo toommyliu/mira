@@ -17,7 +17,7 @@ fn a_tab_opens_with_every_script_asked_for_while_it_waited(cx: &mut gpui::TestAp
         .into_iter()
         .map(|(script, _)| script)
         .collect();
-    assert_eq!(scripts, [boss, hunt, farm]);
+    assert_eq!(scripts, [boss.clone(), boss, hunt.clone(), farm, hunt]);
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -46,7 +46,14 @@ fn places(
 ) -> (bool, usize) {
     client.read_with(cx, |client, cx| {
         let id = account.id();
-        let carried = client.group.launches.queue.waiting_scripts().get(&id) == Some(&Some(script));
+        let carried = client
+            .group
+            .launches
+            .queue
+            .waiting_queues()
+            .get(&id)
+            .and_then(|queue| queue.next())
+            == Some(script);
         let listed = client.session_of(&id, cx).map_or(0, |tab| {
             let entries = client.sessions[tab].view.read(cx).script.entries();
             entries.iter().filter(|e| e.script == script).count()
@@ -65,7 +72,7 @@ fn shown_by(
     client.read_with(cx, |client, cx| {
         let id = account.id();
         let states = Client::presences_across(&[client], [id.clone()], cx);
-        let card = match account_card::card(account, &states[&id], false, Instant::now()).job {
+        let card = match account_card::card(account, &states[&id], Instant::now()).job {
             CardJob::Line(line) => Some(line.text.to_string()),
             CardJob::Loading(_) => None,
         };
@@ -116,8 +123,6 @@ fn a_tab_that_adopts_an_account_takes_the_scripts_its_launch_carries_at_once(
     assert_eq!(places(&client, &alt, &hunt, cx), listed_once);
     assert_eq!(shown_by(&client, &alt, cx), queued);
     assert!(waits(&alt, cx), "the login still waits for its turn");
-    run(&client, &alt, &hunt, false, cx);
-    assert_eq!(places(&client, &alt, &hunt, cx), listed_once);
     take_turn(&client, cx);
     assert!(!tab.read_with(cx, |tab, _| tab.signed_out()));
     assert_eq!(places(&client, &alt, &hunt, cx), listed_once);

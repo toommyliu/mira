@@ -109,11 +109,11 @@ fn trying_again_loads_accounts_once_the_file_is_fixed(cx: &mut gpui::TestAppCont
     let dir = std::env::temp_dir().join(format!("mira-manager-retry-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("accounts.json");
-    std::fs::write(&path, r#"{ "accounts": [], "setups": [], }"#).unwrap();
+    std::fs::write(&path, r#"{ "accounts": [], }"#).unwrap();
     cx.update(|cx| {
         mira_ui::init(cx);
         crate::settings::init(dir.join("settings.json"), cx);
-        cx.set_global(AccountsStore::open(path));
+        crate::accounts::install_from(&dir, cx);
         init_schedules(&dir, fixed_now, cx);
     });
     let (manager, cx) = cx.add_window_view(|window, cx| {
@@ -121,13 +121,13 @@ fn trying_again_loads_accounts_once_the_file_is_fixed(cx: &mut gpui::TestAppCont
         window.focus(&manager.focus, cx);
         manager
     });
-    cx.update(|_, cx| AccountsStore::reload(cx));
+    cx.update(|_, cx| crate::accounts::AccountsStore::reload(cx));
     assert!(cx.read(|cx| AccountsStore::read(cx).open_error().is_some()));
     cx.run_until_parked();
     assert!(!cx.update(|window, cx| window.is_action_available(&Find, cx)));
 
     write_accounts(&dir, &dir);
-    cx.update(|_, cx| AccountsStore::reload(cx));
+    cx.update(|_, cx| crate::accounts::AccountsStore::reload(cx));
     assert_eq!(
         cx.read(|cx| AccountsStore::read(cx).accounts().len()),
         ROSTER.len()
@@ -148,12 +148,12 @@ fn player_failure_disables_run_unless_a_healthy_account_is_selected(cx: &mut gpu
     cx.simulate_resize(size(px(1100.0), px(600.0)));
     cx.simulate_accessibility_activation();
     manager.update(cx, |manager, cx| {
-        let (mut state, _) = scene_state(Scene::MidRun, Instant::now(), &dir);
-        state.presences.insert(
+        let mut presences = scene_presences(Scene::MidRun, Instant::now(), &dir);
+        presences.insert(
             id("main"),
             signing_in(Login::Broken("Player stopped".into())),
         );
-        supply(state.presences, cx);
+        supply(presences, cx);
         manager.checked.insert(id("main"));
         cx.notify();
     });
@@ -272,7 +272,7 @@ fn saving_the_account_form_clears_an_earlier_save_error(cx: &mut gpui::TestAppCo
     let (manager, cx, dir) = open_manager("notice-form-save", None, cx);
     let blocked = block_replacement(dir.join("accounts.json"));
     manager.update(cx, |manager, cx| {
-        manager.move_member(id_of("Daily", cx), 0, 1, cx)
+        manager.set_servers([id("alt8")].into(), Some("Artix".into()), cx)
     });
     cx.run_until_parked();
     assert!(notice(&manager, cx).is_some());
@@ -352,7 +352,7 @@ async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_remo
     manager.update(cx, |manager, cx| {
         let account = accounts(cx, &["alt8"]).remove(0);
         manager.remove(&account.id(), cx);
-        assert_eq!(accounts(cx, &["alt8"]), [account.clone()]);
+        assert_eq!(accounts(cx, &["alt8"]), std::slice::from_ref(&account));
         manager.edit(Some(&account), cx);
         set_text(&manager.form.as_ref().unwrap().username, "renamed", cx);
         manager.save(cx);

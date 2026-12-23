@@ -11,32 +11,27 @@ use std::{
     time::{Duration, Instant},
 };
 
-use futures::FutureExt as _;
-use gpui::{AppContext as _, Context, Focusable as _, Window, px, size};
+use gpui::{AppContext as _, Context, Focusable as _, Task, Window, px, size};
 use reqwest::header::HeaderValue;
 
 use super::{
-    Ask, INPUTS_UNREADABLE, Manager, SCRIPT_BROKEN, ScheduleForm, Stop, Topic, UNAVAILABLE, View,
-    games, prepare_saved_setup,
+    Ask, INPUTS_UNREADABLE, Manager, ScheduleForm, Topic, UNAVAILABLE, View, games,
     schedule::{self, Kind},
-    setup_at_work, start_saved_setup,
 };
 use crate::{
     accounts::{
         Account, AccountId, Accounts, AccountsStore, account_settings,
-        setups::{Assignment, Setup, SetupId},
+        setups::{Launch, Setup, SetupId, Step},
     },
     data_file::block_replacement,
     tabs::{
-        jobs::ScriptPhase,
+        access::PendingRuns,
+        jobs::{ResolvedStep, ScriptPhase},
         launches::Attention,
         presence::{Character, Home, Login, Place, Presence, ScriptState, Summary, Waits},
         registry::{TabRegistry, TabWindow},
         script::ScriptHost,
-        setup::{
-            Conflicts, DispatchOutcome, SetupCoordinator, StartMode, Unstarted, join_saved_setup,
-            setup_done, setup_started,
-        },
+        setup::{BusyMembers, Conflicts, DispatchOutcome, dispatch, stoppable},
     },
     windows::{Client, client},
 };
@@ -77,11 +72,6 @@ fn script(name: &str) -> PathBuf {
     shown_scripts().join(name)
 }
 
-struct SceneState {
-    presences: HashMap<AccountId, Presence>,
-    finished: HashMap<(AccountId, PathBuf), Instant>,
-}
-
 fn supply(presences: HashMap<AccountId, Presence>, cx: &mut gpui::App) {
     Client::bind(cx);
     TabRegistry::supply_presences(
@@ -97,57 +87,6 @@ fn set_presence(id: AccountId, presence: Presence, cx: &mut gpui::App) {
     );
     presences.insert(id, presence);
     supply(presences, cx);
-}
-
-fn start_run(
-    setup: &str,
-    at: Instant,
-    finished: &HashMap<(AccountId, PathBuf), Instant>,
-    cx: &mut gpui::App,
-) {
-    let id = id_of(setup, cx);
-    let script = AccountsStore::read(cx)
-        .setup(id)
-        .unwrap()
-        .script
-        .clone()
-        .unwrap();
-    use crate::tabs::{queue::QueuedJobId, requests::MemberProgress};
-    let presences = TabRegistry::presences(
-        AccountsStore::read(cx).accounts().iter().map(Account::id),
-        cx,
-    );
-    let states: Vec<_> = AccountsStore::read(cx)
-        .setup(id)
-        .unwrap()
-        .members
-        .iter()
-        .filter_map(|member| {
-            let account = member.id();
-            let progress = if let Some(time) = finished
-                .get(&(account.clone(), script.clone()))
-                .filter(|time| **time >= at)
-            {
-                MemberProgress::Finished(*time)
-            } else {
-                let presence = presences.get(&account)?;
-                if presence.running() == Some(&script) {
-                    MemberProgress::Running(QueuedJobId::next())
-                } else if presence.queued() == Some(&script) {
-                    MemberProgress::Waiting(QueuedJobId::next())
-                } else {
-                    return None;
-                }
-            };
-            Some((account, progress))
-        })
-        .collect();
-    let (run, _) = cx
-        .global_mut::<SetupCoordinator>()
-        .begin(id, &script, true, at);
-    for (account, progress) in states {
-        run.fixture(account, progress);
-    }
 }
 
 fn id(username: &str) -> AccountId {
@@ -189,19 +128,18 @@ enum Scene {
     Done,
 }
 
-fn scene_state(
+fn scene_presences(
     scene: Scene,
     now: Instant,
     scripts: &std::path::Path,
-) -> (SceneState, Option<Instant>) {
+) -> HashMap<AccountId, Presence> {
     let minutes = |count: u64| now - Duration::from_secs(count * 60);
     let state =
         |name: &str, phase, at| ScriptState::test(scripts.join(name).to_str().unwrap(), phase, at);
     let ended = |name: &str, phase, at| state(name, phase, Some(at));
     let waiting = |name: &str| state(name, ScriptPhase::Queued, None);
     let mut presences = HashMap::new();
-    let mut finished = HashMap::new();
-    let started = match scene {
+    match scene {
         Scene::NotStarted => {
             for username in DAILY {
                 presences.insert(
@@ -213,7 +151,6 @@ fn scene_state(
                     ))),
                 );
             }
-            None
         }
         Scene::MidRun => {
             let running =
@@ -257,40 +194,26 @@ fn scene_state(
                 (id("alt3"), signing_in(Login::Loading(Some(46)))),
                 (
                     id("accountwithalongname"),
-                    Presence::Waiting(Waits::ToOpen(Some(waiting("daily.ts")))),
+                    Presence::Waiting(Waits::to_open(waiting("daily.ts"))),
                 ),
                 (
                     id("alt4"),
                     Presence::Closed(Some(ended("daily.ts", ScriptPhase::Finished, minutes(20)))),
                 ),
             ]);
-            finished.insert((id("alt4"), scripts.join("daily.ts")), minutes(20));
-            Some(minutes(32))
         }
         Scene::Done => {
             for (index, username) in DAILY.into_iter().enumerate() {
                 let at = minutes(3 + index as u64 * 5);
-                finished.insert((id(username), scripts.join("daily.ts")), at);
                 let state = ended("daily.ts", ScriptPhase::Finished, at);
                 presences.insert(
                     id(username),
-                    if index % 2 == 0 {
-                        online(username, "battleon", "Enter", Some(state))
-                    } else {
-                        Presence::Closed(Some(state))
-                    },
+                    online(username, "battleon", "Enter", Some(state)),
                 );
             }
-            Some(minutes(50))
         }
-    };
-    (
-        SceneState {
-            presences,
-            finished,
-        },
-        started,
-    )
+    }
+    presences
 }
 
 const NOW: &str = "2026-12-10T12:00:00Z";
@@ -309,12 +232,16 @@ fn fixed_now() -> chrono::DateTime<chrono::Utc> {
 }
 
 fn id_of(name: &str, cx: &gpui::App) -> SetupId {
+    setup_named(name, cx).id()
+}
+
+fn setup_named(name: &str, cx: &gpui::App) -> Setup {
     AccountsStore::read(cx)
         .setups()
         .iter()
         .find(|setup| setup.name == name)
         .unwrap_or_else(|| panic!("no setup is called {name}"))
-        .id()
+        .clone()
 }
 
 impl Manager {
@@ -324,6 +251,12 @@ impl Manager {
         set_text(&input, name, cx);
         self.finish_edit(window, cx);
     }
+
+    fn set_script(&mut self, id: SetupId, script: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.change_setup(id, cx, |setup| {
+            setup.queue = script.into_iter().map(Step::of).collect();
+        });
+    }
 }
 
 fn write_scripts(dir: &std::path::Path) {
@@ -332,7 +265,7 @@ fn write_scripts(dir: &std::path::Path) {
     }
 }
 
-fn write_accounts(dir: &std::path::Path, scripts: &std::path::Path) -> PathBuf {
+fn write_accounts(dir: &std::path::Path, scripts: &std::path::Path) {
     let accounts: Vec<_> = ROSTER
         .iter()
         .map(|(name, server, ..)| {
@@ -347,29 +280,30 @@ fn write_accounts(dir: &std::path::Path, scripts: &std::path::Path) -> PathBuf {
             account
         })
         .collect();
-    let members: Vec<_> = DAILY
-        .iter()
-        .map(|username| serde_json::json!({ "username": username }))
-        .collect();
-    let path = dir.join("accounts.json");
     std::fs::write(
-        &path,
-        serde_json::to_vec(&serde_json::json!({
-            "accounts": accounts,
-            "setups": [
-                { "name": "Daily", "script": scripts.join("daily.ts"), "members": members },
-                {
-                    "name": "Warlord farm",
-                    "script": scripts.join("warlord.ts"),
-                    "members": [{ "username": "main" }, { "username": "alt2" }],
-                    "launch": { "newWindow": true, "grid": true },
-                },
-            ],
-        }))
-        .unwrap(),
+        dir.join("accounts.json"),
+        serde_json::json!({ "accounts": accounts }).to_string(),
     )
     .unwrap();
-    path
+    let daily = Setup::new(
+        "Daily".into(),
+        DAILY.map(id).into(),
+        vec![Step::of(scripts.join("daily.ts"))],
+    );
+    let mut farm = Setup::new(
+        "Warlord farm".into(),
+        ["main", "alt2"].map(id).into(),
+        vec![Step::of(scripts.join("warlord.ts"))],
+    );
+    farm.launch = Launch {
+        new_window: true,
+        grid: true,
+    };
+    let setups = vec![
+        daily.with_id(SetupId::numbered(1)),
+        farm.with_id(SetupId::numbered(2)),
+    ];
+    crate::accounts::write_setups(dir, setups);
 }
 
 const BROKEN: &str = "Army.\nexport default function* () {}";
@@ -397,20 +331,17 @@ fn open_manager<'a>(
     let dir = std::env::temp_dir().join(format!("mira-manager-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     write_scripts(&dir);
-    let path = write_accounts(&dir, &dir);
+    write_accounts(&dir, &dir);
     cx.update(|cx| {
         mira_ui::init(cx);
         crate::settings::init(dir.join("settings.json"), cx);
         crate::script_inputs::init(dir.join("script-inputs.json"), cx);
         let executor = cx.background_executor().clone();
         let since = executor.now();
-        AccountsStore::open(path).install(cx);
+        crate::accounts::install_from(&dir, cx);
         account_settings::init(dir.join("characters"), cx);
         init_schedules(&dir, move || fixed_now() + (executor.now() - since), cx);
-        supply(
-            scene_state(Scene::MidRun, Instant::now(), &dir).0.presences,
-            cx,
-        );
+        supply(scene_presences(Scene::MidRun, Instant::now(), &dir), cx);
     });
     cx.run_until_parked();
     let (manager, cx) = cx.add_window_view(|_, cx| {
@@ -425,7 +356,6 @@ fn init_client(dir: &std::path::Path, cx: &mut gpui::VisualTestContext) {
     cx.update(|_, cx| {
         client::init(
             dir.to_path_buf(),
-            dir.join("accounts.json"),
             HeaderValue::from_static("test"),
             crate::army::Armies::new(dir.join("armies")),
             cx,
@@ -455,21 +385,51 @@ fn kills(count: u32) -> crate::script_inputs::Values {
 
 fn farm_home(dir: &std::path::Path) -> Home {
     let saved = Accounts::open(dir.join("accounts.json")).unwrap();
+    let mut setups = saved.setups().list().iter();
+    let farm = setups.find(|setup| setup.name == "Warlord farm").unwrap();
     Home::Setup {
-        id: saved.setup_named("Warlord farm").unwrap().id(),
+        id: farm.id(),
         name: "Warlord farm".into(),
     }
 }
 
+fn start_now(
+    setup: &Setup,
+    conflicts: Conflicts,
+    attention: Attention,
+    cx: &mut gpui::App,
+) -> Task<DispatchOutcome> {
+    let steps = setup.queue.iter().map(|step| ResolvedStep {
+        script: step.script.clone(),
+        values: Default::default(),
+        preset: step.preset,
+    });
+    let accepted = PendingRuns::edit(cx).accept();
+    let Ok(started) = dispatch(setup, steps.collect(), conflicts, attention, accepted, cx) else {
+        panic!("the setup should start");
+    };
+    started
+}
+
 fn start_one(setup: &Setup, cx: &mut gpui::App) {
-    let started = super::start_saved_setup(
-        setup,
-        StartMode::Fresh,
-        Conflicts::Ask,
-        Attention::Background,
+    start_now(setup, Conflicts::Ask, Attention::Background, cx).detach();
+}
+
+fn dispatched(username: &str, cx: &gpui::App) -> bool {
+    let account = id(username);
+    PendingRuns::dispatched_script(&account, cx).is_some()
+        || Client::holding(&account, cx).is_some()
+}
+
+fn at_work(setup: &Setup, cx: &gpui::App) -> (usize, usize) {
+    let presences = TabRegistry::presences(setup.members.iter().cloned(), cx);
+    let found = stoppable(
+        presences
+            .iter()
+            .map(|(id, presence)| (id.clone(), presence)),
         cx,
     );
-    assert!(started.is_ok());
+    (found.running.len(), found.waiting.len())
 }
 
 fn queued(
@@ -532,46 +492,27 @@ impl Scheduled {
     }
 
     fn save_setups(&self, setups: &[(SetupId, &str, &std::path::Path, &[&str])]) {
-        let account = |username: &str| serde_json::json!({ "name": username, "username": username, "password": "saved" });
-        let setups: Vec<_> = setups
-            .iter()
-            .map(|(id, name, script, members)| {
-                let members: Vec<_> = members
-                    .iter()
-                    .map(|username| serde_json::json!({ "username": username }))
-                    .collect();
-                serde_json::json!({
-                    "id": id,
-                    "name": name,
-                    "script": script,
-                    "members": members,
-                    "launch": { "newWindow": true },
-                })
-            })
-            .collect();
-        std::fs::write(
-            self.dir.join("accounts.json"),
-            serde_json::json!({
-                "accounts": [account("main"), account("alt2"), account("alt3")],
-                "setups": setups,
-            })
-            .to_string(),
-        )
-        .unwrap();
+        let setups = setups.iter().map(|(setup, name, script, members)| {
+            let members = members.iter().map(|username| id(username)).collect();
+            let mut saved = Setup::new((*name).into(), members, vec![Step::of(*script)]);
+            saved.launch.new_window = true;
+            saved.with_id(*setup)
+        });
+        crate::accounts::write_setups(&self.dir, setups.collect());
     }
 }
 
-fn assert_warlord_farm_never_starts(scheduled: &Scheduled, cx: &mut gpui::TestAppContext) {
+fn assert_warlord_farm_never_starts(_: &Scheduled, cx: &mut gpui::TestAppContext) {
     cx.run_until_parked();
     cx.read(|cx| {
-        assert_eq!(setup_started(scheduled.farm, cx), None);
-        assert_eq!(Client::holding(&id("main"), cx), None);
-        assert_eq!(Client::holding(&id("alt2"), cx), None);
+        assert!(!dispatched("main", cx));
+        assert!(!dispatched("alt2", cx));
     });
 }
 
 fn schedule_key(setup: SetupId) -> String {
-    serde_json::to_string(&setup).unwrap()
+    let key = serde_json::to_value(setup).unwrap();
+    key.as_str().unwrap().to_owned()
 }
 
 fn after_reset() -> serde_json::Value {
@@ -590,26 +531,24 @@ fn open_with_schedules(
     std::fs::create_dir_all(&dir).unwrap();
     let warlord = dir.join("warlord.ts");
     std::fs::write(&warlord, "export default function* () {}").unwrap();
-    let path = dir.join("accounts.json");
-    let account = |username: &str| serde_json::json!({ "name": username, "username": username, "password": "saved" });
+    let accounts = ["main", "alt2", "alt3"].map(
+        |username| serde_json::json!({ "name": username, "username": username, "password": "saved" }),
+    );
     std::fs::write(
-        &path,
-        serde_json::json!({
-            "accounts": [account("main"), account("alt2")],
-            "setups": [{
-                "id": 1,
-                "name": "Warlord farm",
-                "script": warlord,
-                "members": [{ "username": "main" }, { "username": "alt2" }],
-                "launch": { "newWindow": true },
-            }],
-        })
-        .to_string(),
+        dir.join("accounts.json"),
+        serde_json::json!({ "accounts": accounts }).to_string(),
     )
     .unwrap();
-    let schedules = dir.join("schedules.json");
+    let scheduled = Scheduled {
+        schedules: dir.join("schedules.json"),
+        dir: dir.clone(),
+        warlord,
+        farm: SetupId::numbered(1),
+    };
+    let members: &[&str] = &["main", "alt2"];
+    scheduled.save_setups(&[(scheduled.farm, "Warlord farm", &scheduled.warlord, members)]);
     std::fs::write(
-        &schedules,
+        &scheduled.schedules,
         serde_json::json!({ "setups": setups }).to_string(),
     )
     .unwrap();
@@ -620,7 +559,6 @@ fn open_with_schedules(
         crate::script_inputs::init(dir.join("script-inputs.json"), cx);
         client::init(
             dir.clone(),
-            path.clone(),
             HeaderValue::from_static("test"),
             crate::army::Armies::new(dir.join("armies")),
             cx,
@@ -634,15 +572,5 @@ fn open_with_schedules(
         let since = executor.now();
         init_schedules(&dir, move || opened + (executor.now() - since), cx);
     });
-    let farm = Accounts::open(path)
-        .unwrap()
-        .setup_named("Warlord farm")
-        .unwrap()
-        .id();
-    Scheduled {
-        dir,
-        schedules,
-        warlord,
-        farm,
-    }
+    scheduled
 }

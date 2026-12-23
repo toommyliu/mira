@@ -1,0 +1,294 @@
+use std::{fs, os::unix::fs::PermissionsExt as _};
+
+use super::*;
+use crate::accounts::setups::SetupId;
+
+fn install(path: &Path, cx: &mut gpui::App) {
+    install_from(path.parent().unwrap(), cx);
+    account_settings::init(path.with_extension("characters"), cx);
+}
+
+fn draft(username: &str) -> Draft {
+    Draft {
+        username: username.into(),
+        password: "secret".into(),
+        ..Draft::default()
+    }
+}
+
+#[test]
+fn debug_output_hides_the_password() {
+    let draft = draft("Artix");
+    let account = Account {
+        name: draft.name.clone(),
+        username: draft.username.clone(),
+        password: draft.password.clone(),
+        server: None,
+    };
+    for debugged in [format!("{draft:?}"), format!("{account:?}")] {
+        assert!(debugged.contains("Artix"), "{debugged}");
+        assert!(!debugged.contains("secret"), "{debugged}");
+    }
+}
+
+#[gpui::test]
+fn saved_accounts_come_back_after_a_restart_in_a_file_only_the_owner_can_read(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    cx.update(|cx| {
+        install(&path, cx);
+        AccountsStore::save_account(
+            None,
+            Draft {
+                name: " Farmer ".into(),
+                username: " player1 ".into(),
+                password: " pass word ".into(),
+                server: Some(" Twilly ".into()),
+            },
+            cx,
+        )
+        .unwrap();
+        AccountsStore::save_account(None, draft("player2"), cx).unwrap();
+    });
+    cx.run_until_parked();
+    let reopened = Accounts::open(path.clone()).unwrap();
+    assert_eq!(
+        reopened.list(),
+        [
+            Account {
+                name: "Farmer".into(),
+                username: "player1".into(),
+                password: " pass word ".into(),
+                server: Some("Twilly".into()),
+            },
+            Account {
+                name: "player2".into(),
+                username: "player2".into(),
+                password: "secret".into(),
+                server: None,
+            },
+        ]
+    );
+    assert_eq!(
+        fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
+}
+
+#[test]
+fn a_username_belongs_to_one_account_whatever_its_case() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    let mut accounts = Accounts::open(path.clone()).unwrap();
+    let first = accounts.save(None, draft("Player1")).unwrap();
+    let second = accounts.save(None, draft("player2")).unwrap();
+    assert_eq!(
+        accounts
+            .save(None, draft("PLAYER1"))
+            .unwrap_err()
+            .to_string(),
+        "You've already added PLAYER1. Edit that account instead."
+    );
+    assert!(matches!(
+        accounts.save(Some(&second), draft("player1")),
+        Err(Invalid::Taken(_))
+    ));
+    let renamed = accounts.save(Some(&first), draft("player1")).unwrap();
+    assert_eq!(renamed, first);
+    assert_eq!(accounts.list().len(), 2);
+    assert_eq!(accounts.list()[0].username, "player1");
+    accounts.remove(&first);
+    assert_eq!(accounts.list().len(), 1);
+}
+
+#[gpui::test]
+fn a_change_applies_only_to_the_chosen_accounts(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    cx.update(|cx| {
+        install(&path, cx);
+        let first = AccountsStore::save_account(None, draft("player1"), cx).unwrap();
+        let second = AccountsStore::save_account(None, draft("player2"), cx).unwrap();
+        AccountsStore::save_account(None, draft("player3"), cx).unwrap();
+        AccountsStore::change_accounts(
+            &HashSet::from([first.clone(), second]),
+            Change {
+                server: Some(Some(" Twig ".into())),
+            },
+            cx,
+        )
+        .unwrap();
+        AccountsStore::change_accounts(
+            &HashSet::from([first]),
+            Change {
+                server: Some(Some(" ".into())),
+            },
+            cx,
+        )
+        .unwrap();
+    });
+    cx.run_until_parked();
+    let saved: Vec<_> = Accounts::open(path.clone())
+        .unwrap()
+        .list()
+        .iter()
+        .map(|account| account.server.clone())
+        .collect();
+    assert_eq!(saved, [None, Some("Twig".into()), None]);
+}
+
+#[test]
+fn an_account_needs_a_username_and_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    let mut accounts = Accounts::open(path.clone()).unwrap();
+    assert!(matches!(
+        accounts.save(None, draft("  ")),
+        Err(Invalid::NoUsername)
+    ));
+    let no_password = Draft {
+        password: String::new(),
+        ..draft("player1")
+    };
+    assert!(matches!(
+        accounts.save(None, no_password),
+        Err(Invalid::NoPassword)
+    ));
+    assert!(accounts.list().is_empty());
+    assert!(!path.exists());
+}
+
+#[gpui::test]
+fn renaming_or_removing_an_account_updates_its_setups(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    cx.update(|cx| {
+        install(&path, cx);
+        let main = AccountsStore::save_account(None, draft("main"), cx).unwrap();
+        let alt = AccountsStore::save_account(None, draft("alt1"), cx).unwrap();
+        AccountsStore::create_setup(vec![main.clone(), alt.clone()], Vec::new(), cx).unwrap();
+        AccountsStore::create_setup(vec![alt.clone()], Vec::new(), cx).unwrap();
+        AccountsStore::save_account(Some(&alt), draft("Alt-One"), cx).unwrap();
+        AccountsStore::remove_account(&main, cx).unwrap();
+    });
+    cx.run_until_parked();
+    let saved = Accounts::open(&path).unwrap();
+    let setups = saved.setups().list().iter();
+    let members: Vec<_> = setups.map(|setup| &setup.members).collect();
+    let renamed = vec![AccountId::of("alt-one")];
+    assert_eq!(members, [&renamed, &renamed]);
+}
+
+#[gpui::test]
+fn quitting_right_after_a_rename_still_saves_it_in_the_setups(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    cx.update(|cx| {
+        install(&path, cx);
+        let alt = AccountsStore::save_account(None, draft("alt1"), cx).unwrap();
+        AccountsStore::create_setup(vec![alt.clone()], Vec::new(), cx).unwrap();
+        AccountsStore::save_account(Some(&alt), draft("alt2"), cx).unwrap();
+    });
+    cx.quit();
+    let saved = Accounts::open(&path).unwrap();
+    assert_eq!(saved.setups().list()[0].members, [AccountId::of("alt2")]);
+}
+
+#[test]
+fn accounts_and_setups_are_saved_as_version_2_and_read_back() {
+    let main = Account {
+        name: "Main".into(),
+        username: "main".into(),
+        password: "secret".into(),
+        server: None,
+    };
+    let members = vec![main.id(), AccountId::of("alt2")];
+    let step = setups::Step {
+        script: "/path/hunt.ts".into(),
+        preset: Some(uuid::Uuid::from_u128(7)),
+    };
+    let mut farm = Setup::new("Farm".into(), members, vec![step]).with_id(SetupId::numbered(1));
+    farm.launch = setups::Launch {
+        new_window: true,
+        grid: true,
+    };
+    let accounts = Accounts::new(vec![main], Setups::parse(vec![farm]).unwrap());
+    let encoded = accounts.encode().unwrap();
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&encoded).unwrap(),
+        serde_json::json!({
+            "version": 2,
+            "accounts": [{ "name": "Main", "username": "main", "password": "secret" }],
+            "setups": [{
+                "id": "00000000-0000-4000-8000-000000000001",
+                "name": "Farm",
+                "members": ["main", "alt2"],
+                "queue": [{
+                    "script": "/path/hunt.ts",
+                    "preset": "00000000-0000-0000-0000-000000000007",
+                }],
+                "launch": { "newWindow": true, "grid": true },
+            }],
+        })
+    );
+    let reopened = Accounts::parse(&encoded).unwrap();
+    assert_eq!(reopened.list(), accounts.list());
+    assert_eq!(reopened.setups(), accounts.setups());
+    let empty: serde_json::Value =
+        serde_json::from_slice(&Accounts::default().encode().unwrap()).unwrap();
+    assert_eq!(
+        empty,
+        serde_json::json!({ "version": 2, "accounts": [], "setups": [] })
+    );
+}
+
+#[test]
+fn a_file_is_read_only_in_a_format_this_mira_knows() {
+    let parse = |file: serde_json::Value| Accounts::parse(file.to_string().as_bytes());
+    let setup = |id: SetupId, name: &str| Setup::new(name.into(), vec![], vec![]).with_id(id);
+    let (farm, bosses) = (SetupId::numbered(1), SetupId::numbered(2));
+    let with_setups = |second: SetupId| {
+        serde_json::json!({
+            "version": 2,
+            "accounts": [],
+            "setups": [setup(farm, "Farm"), setup(second, "Bosses")],
+        })
+    };
+    assert_eq!(parse(with_setups(bosses)).unwrap().setups().list().len(), 2);
+    assert_eq!(
+        parse(with_setups(farm)).err().unwrap(),
+        "Bosses has the same id as another setup"
+    );
+    assert_eq!(
+        parse(serde_json::json!({ "version": 3, "people": [] }))
+            .err()
+            .unwrap(),
+        "its version is 3, and this Mira reads version 2"
+    );
+    for plain in [
+        serde_json::json!({ "accounts": [] }),
+        serde_json::json!({ "accounts": [], "setups": [] }),
+    ] {
+        assert!(parse(plain).unwrap().setups().list().is_empty());
+    }
+    for refused in [
+        serde_json::json!({ "version": 2, "accounts": [], "setups": [], "nextSetupId": 1 }),
+        serde_json::json!({ "accounts": [], "other": [] }),
+        serde_json::json!({ "accounts": [], "setups": [], "nextSetupId": 1 }),
+        serde_json::json!({ "accounts": [], "setups": [{ "name": "Old", "members": [] }] }),
+        serde_json::json!({ "accounts": [], "setups": [setup(farm, "Farm")] }),
+    ] {
+        assert!(parse(refused.clone()).is_err(), "{refused}");
+    }
+}
+
+#[test]
+fn a_file_that_cant_be_read_is_reported_and_left_alone() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    fs::write(&path, "{ not json").unwrap();
+    assert!(Accounts::open(path.clone()).is_err());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
+}

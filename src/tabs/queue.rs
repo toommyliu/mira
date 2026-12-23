@@ -23,7 +23,6 @@ pub(crate) struct QueuedJob {
     pub(crate) script: PathBuf,
     pub(crate) values: Option<Values>,
     pub(crate) state: QueueState,
-    pub(crate) frozen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]

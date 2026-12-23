@@ -15,14 +15,15 @@ use crate::{
     script_inputs::{self, Declared, Supplied},
     scripting::{Launch, Level, Limits, Outcome, Run, ScriptExecution, SkuaDiscovery, ToDialogs},
     tabs::{
+        access::PendingRuns,
         inspector::{self, InputRead, StartBlocker, ready_to_run},
         jobs::{
-            Effect, JobEvent, JobRequest, Jobs, Queue, RetreatId, RunEvent, ScriptPhase,
-            ScriptStatus, Tab,
+            BatchMode, Effect, JobEvent, JobRequest, Jobs, Queue, ResolvedStep, RetreatId,
+            RunEvent, ScriptPhase, ScriptStatus, Tab,
         },
         presence::TabSummaryChanged,
         queue::{QueuedJob, QueuedJobId},
-        registry::TabRegistry,
+        registry::{TabPlayer, TabRegistry},
         script_catalog,
         script_log::ScriptLog,
     },
@@ -93,7 +94,6 @@ pub(crate) struct QueuedJobSummary {
     pub(crate) script_name: SharedString,
     pub(crate) phase: ScriptPhase,
     pub(crate) took: Option<Duration>,
-    pub(crate) frozen: bool,
 }
 
 struct QueueSummary {
@@ -145,21 +145,18 @@ impl Script {
         if let Some(summary) = cache.as_ref()
             && summary.status.as_ptr() == Arc::as_ptr(self.status())
             && summary.names == names
-            // Setup claims can expire without a change to the job status.
-            && self.jobs.frozen_matches(summary.rows.iter().map(|row| row.frozen))
         {
             return summary.rows.clone();
         }
         let rows: Arc<[_]> = self
             .jobs
             .summaries()
-            .map(|(id, script, phase, took, frozen)| QueuedJobSummary {
+            .map(|(id, script, phase, took)| QueuedJobSummary {
                 id,
                 script_name: script_catalog::name(&script, cx),
                 script,
                 phase,
                 took,
-                frozen,
             })
             .collect();
         *cache = Some(QueueSummary {
@@ -281,16 +278,18 @@ pub(crate) trait ScriptHost:
         true
     }
 
-    fn script_event(&mut self, event: JobEvent<Run>, cx: &mut Context<Self>) {
+    fn script_event(&mut self, event: JobEvent<Run>, cx: &mut Context<Self>) -> bool {
         if !self.ensure_player(cx) && !matches!(event, JobEvent::RunEnded(_)) {
-            return;
+            return false;
         }
         let tab = self.tab();
         let effects = self.script_mut().jobs.handle(event, &tab);
+        let acted = !effects.is_empty();
         self.carry_out(effects, cx);
         if self.script().jobs.ready_to_close(&tab) {
             cx.emit(TabRequest::Close);
         }
+        acted
     }
 
     fn carry_out(&mut self, effects: Vec<Effect>, cx: &mut Context<Self>) {
@@ -352,9 +351,15 @@ pub(crate) trait ScriptHost:
         }
     }
 
-    fn load_script(&mut self, entry: PathBuf, start: bool, cx: &mut Context<Self>) {
+    fn load_script(&mut self, entry: PathBuf, start: bool, cx: &mut Context<Self>)
+    where
+        Self: TabPlayer,
+    {
         if !self.ensure_player(cx) {
             return;
+        }
+        if start {
+            self.supersede_pending_runs(cx);
         }
         if is_skua_script(&entry) {
             self.script_mut().forget_reads();
@@ -385,22 +390,46 @@ pub(crate) trait ScriptHost:
         }
     }
 
-    fn request_start(&mut self, cx: &mut Context<Self>) {
-        self.script_event(JobEvent::Start { again: false }, cx);
-        self.changed(cx);
+    fn request_start(&mut self, cx: &mut Context<Self>)
+    where
+        Self: TabPlayer,
+    {
+        self.begin(JobEvent::Start { again: false }, cx);
     }
 
-    fn retry_script(&mut self, cx: &mut Context<Self>) {
-        if !self.script().status().can_retry {
-            return;
+    fn retry_script(&mut self, cx: &mut Context<Self>)
+    where
+        Self: TabPlayer,
+    {
+        if self.script().status().can_retry {
+            self.begin(JobEvent::Start { again: true }, cx);
         }
-        self.script_event(JobEvent::Start { again: true }, cx);
+    }
+
+    fn start_script(&mut self, launch: Launch, cx: &mut Context<Self>)
+    where
+        Self: TabPlayer,
+    {
+        self.begin(JobEvent::Run(launch), cx);
+    }
+
+    fn begin(&mut self, event: JobEvent<Run>, cx: &mut Context<Self>)
+    where
+        Self: TabPlayer,
+    {
+        if self.script_event(event, cx) {
+            self.supersede_pending_runs(cx);
+        }
         self.changed(cx);
     }
 
-    fn start_script(&mut self, launch: Launch, cx: &mut Context<Self>) {
-        self.script_event(JobEvent::Run(launch), cx);
-        self.changed(cx);
+    fn supersede_pending_runs(&self, cx: &mut Context<Self>)
+    where
+        Self: TabPlayer,
+    {
+        if let Some(account) = self.account_id() {
+            PendingRuns::edit(cx).cancel(&account);
+        }
     }
 
     fn check_start(&mut self, id: QueuedJobId, entry: PathBuf, cx: &mut Context<Self>) {
@@ -661,7 +690,22 @@ pub(crate) trait ScriptHost:
         self.changed(cx);
     }
 
-    fn edit_queue(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Queue)) {
+    fn edit_queue(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Queue))
+    where
+        Self: TabPlayer,
+    {
+        let mut gave_work = false;
+        self.apply_queue_edit(cx, |queue| {
+            let (waiting, playing) = (queue.waiting_len(), queue.is_playing());
+            edit(queue);
+            gave_work = queue.waiting_len() > waiting || (queue.is_playing() && !playing);
+        });
+        if gave_work && let Some(account) = self.account_id() {
+            PendingRuns::edit(cx).note_queue(&account);
+        }
+    }
+
+    fn apply_queue_edit(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Queue)) {
         if !self.ensure_player(cx) {
             return;
         }
@@ -683,22 +727,11 @@ pub(crate) trait ScriptHost:
             JobRequest {
                 script,
                 values: values.into(),
+                preset: None,
                 replace,
-                claim: None,
             },
             cx,
         );
-    }
-
-    fn withdraw_script(&mut self, id: QueuedJobId, cx: &mut Context<Self>) -> bool {
-        if !self.ensure_player(cx) {
-            return false;
-        }
-        let tab = self.tab();
-        let effects = self.script_mut().jobs.withdraw(id, &tab);
-        self.carry_out(effects, cx);
-        self.changed(cx);
-        self.script_mut().jobs.needs_login()
     }
 
     fn enqueue_script(&mut self, request: JobRequest, cx: &mut Context<Self>) {
@@ -711,19 +744,35 @@ pub(crate) trait ScriptHost:
         self.changed(cx);
     }
 
+    fn run_batch(&mut self, mode: BatchMode, steps: &[ResolvedStep], cx: &mut Context<Self>) {
+        if !self.ensure_player(cx) {
+            return;
+        }
+        let tab = self.tab();
+        let jobs = &mut self.script_mut().jobs;
+        let effects = match mode {
+            BatchMode::Replace => jobs.replace_batch(steps, &tab),
+            BatchMode::Enqueue => jobs.enqueue_batch(steps, &tab),
+        };
+        self.carry_out(effects, cx);
+        self.changed(cx);
+    }
+
     fn signing_in(&mut self, account: AccountId, pending_jobs: Queue, cx: &mut Context<Self>) {
         let tab = self.tab();
         let mut effects = self
             .script_mut()
             .jobs
             .handle(JobEvent::SigningIn(account), &tab);
-        if pending_jobs.next().is_some() {
-            effects.extend(self.script_mut().jobs.take(pending_jobs, &tab));
-        }
+        effects.extend(self.script_mut().jobs.take(pending_jobs, &tab));
         self.carry_out(effects, cx);
     }
 
-    fn stop_script(&mut self, cx: &mut Context<Self>) {
+    fn stop_script(&mut self, cx: &mut Context<Self>)
+    where
+        Self: TabPlayer,
+    {
+        self.supersede_pending_runs(cx);
         self.halt_script(cx);
         cx.emit(TabRequest::CancelLogin);
     }

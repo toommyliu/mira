@@ -35,12 +35,11 @@ fn a_signed_out_tab_lists_a_script_as_soon_as_it_is_asked_for(cx: &mut gpui::Tes
 fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_out_tab(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::tabs::setup::{MemberAction, reach_with_inputs};
     use crate::windows::account_card::{self, CardJob};
 
     let (client, cx, folder) = launching("waiting-readers", cx);
     let (main, alt) = (account("main"), account("alt"));
-    let (hunt, farm) = (folder.join("hunt.ts"), folder.join("farm.ts"));
+    let hunt = folder.join("hunt.ts");
     let tab = signed_out_tab(&client, &alt, cx);
 
     run(&client, &main, &hunt, false, cx);
@@ -50,7 +49,7 @@ fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_ou
         client.read_with(cx, |client, cx| {
             let states = Client::presences_across(&[client], [account.id()], cx);
             let presence = &states[&account.id()];
-            let card = account_card::card(&main, presence, false, Instant::now());
+            let card = account_card::card(&main, presence, Instant::now());
             let line = match &card.job {
                 CardJob::Line(line) => line.text.to_string(),
                 CardJob::Loading(_) => String::new(),
@@ -59,8 +58,7 @@ fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_ou
                 (card.status, card.state.to_string(), line, card.actions),
                 presence.queued().map(Path::to_path_buf),
                 presence.busy_with().map(Path::to_path_buf),
-                reach_with_inputs(presence, &hunt, None) == MemberAction::Start,
-                reach_with_inputs(presence, &farm, None) == MemberAction::Start,
+                presence.has_work(),
             )
         })
     };

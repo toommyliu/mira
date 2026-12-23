@@ -1,4 +1,4 @@
-import type { Row, Setup, StartMode } from "./api.ts";
+import type { Row, Setup } from "./api.ts";
 
 export type Tone = "neutral" | "good" | "warning" | "danger";
 
@@ -96,18 +96,20 @@ export function clock(at: number): string {
   });
 }
 
-export function startLabel(setup: Setup): { verb: string; mode: StartMode } | null {
-  if (setup.script === undefined) return null;
-  if (setup.members > 0 && setup.done >= setup.members)
-    return { verb: "Start again", mode: "fresh" };
-  if (setup.done > 0) return { verb: "Continue", mode: "continue" };
-  return { verb: "Start", mode: "continue" };
+export function canStart(setup: Setup): boolean {
+  return setup.script !== undefined && setup.members > 0;
+}
+
+export function canStop(setup: Setup): boolean {
+  return setup.running + (setup.waiting ?? 0) > 0;
 }
 
 export function progress(setup: Setup): string {
+  const waiting = setup.waiting ?? 0;
   const parts = [
-    setup.script ?? "No script",
+    setup.script ?? "No scripts",
     `${setup.running} of ${setup.members} running`,
+    waiting > 0 ? `${waiting} waiting` : null,
     setup.done > 0 ? `${setup.done} done` : null,
   ];
   return parts.filter((part) => part !== null).join(" · ");

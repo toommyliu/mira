@@ -73,7 +73,7 @@ fn shoot_with(
 ) {
     let dir = std::env::temp_dir().join(format!("mira-manager-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = write_accounts(&dir, &shown_scripts());
+    write_accounts(&dir, &shown_scripts());
     let view = view.map(str::to_owned);
     for written in mira_ui::snapshot_with(
         name,
@@ -81,17 +81,13 @@ fn shoot_with(
         |window, cx| {
             crate::settings::init(dir.join("settings.json"), cx);
             crate::script_inputs::init(dir.join("script-inputs.json"), cx);
-            cx.set_global(AccountsStore::open(path.clone()));
+            crate::accounts::install_from(&dir, cx);
             init_schedules(&dir, fixed_now, cx);
-            let now = Instant::now();
-            let (state, started) = scene_state(scene, now, &shown_scripts());
+            let presences = scene_presences(scene, Instant::now(), &shown_scripts());
             cx.new(|cx| {
-                supply(state.presences, cx);
+                supply(presences, cx);
                 let mut manager = Manager::new(cx);
                 manager.recent = vec![script("daily.ts"), script("warlord.ts"), script("hunt.ts")];
-                if let Some(started) = started {
-                    start_run("Daily", started, &state.finished, cx);
-                }
                 if let Some(view) = &view {
                     manager.view = View::Setup(id_of(view, cx));
                 }
@@ -223,8 +219,8 @@ fn snapshot_manager_hover_states() {
         hover_at(175.0, 136.0),
         |manager, _, cx| {
             let path = PathBuf::from("/Volumes/Shared/Scripts/farming/daily.ts");
-            manager.set_setup_script(id_of("Daily", cx), Some(path), cx);
-            manager.set_setup_script(id_of("Warlord farm", cx), None, cx);
+            manager.set_script(id_of("Daily", cx), Some(path), cx);
+            manager.set_script(id_of("Warlord farm", cx), None, cx);
         },
     );
     shoot_with(
@@ -276,7 +272,7 @@ fn snapshot_editing_a_setup() {
         Some("Daily"),
         |manager, window, cx| {
             let daily = id_of("Daily", cx);
-            manager.set_setup_script(daily, None, cx);
+            manager.set_script(daily, None, cx);
             manager.edit_setup(daily, window, cx);
         },
     );
@@ -329,7 +325,8 @@ fn snapshot_every_confirmation() {
                 targets.iter().map(Account::id).collect(),
                 script("hunt.ts"),
                 Some(Default::default()),
-                HashMap::new(),
+                &[],
+                Default::default(),
                 cx,
             )
         },
@@ -340,29 +337,10 @@ fn snapshot_every_confirmation() {
         Scene::MidRun,
         Some("Daily"),
         |manager, _, cx| {
-            set_presence(
-                id("main"),
-                online(
-                    "main",
-                    "yulgar",
-                    "Enter",
-                    Some(ended("hunt.ts", ScriptPhase::Running, Instant::now())),
-                ),
-                cx,
-            );
-            let daily = manager.setup(cx).unwrap();
-            let start = StartMode::Continue;
-            let Err(Unstarted::Conflicts(conflicts)) =
-                super::prepare_saved_setup(daily, start, Conflicts::Ask, cx)
-            else {
-                panic!("an account keeps another script");
-            };
             let ask = Ask::Start {
-                setup: daily.id(),
-                name: daily.name.clone(),
-                start,
-                with: None,
-                conflicts,
+                setup: id_of("Daily", cx),
+                name: "Daily".into(),
+                busy: BusyMembers::test(&["main", "alt2"]),
             };
             manager.ask(ask, cx)
         },
@@ -471,7 +449,7 @@ fn snapshot_every_card_state() {
         ),
         (
             "queued-to-log-in",
-            Presence::Waiting(Waits::ToOpen(Some(waiting("daily.ts")))),
+            Presence::Waiting(Waits::to_open(waiting("daily.ts"))),
         ),
         ("loading", signing_in(Login::Loading(Some(46)))),
         (
@@ -554,29 +532,26 @@ fn snapshot_every_card_state() {
     ];
     let dir = std::env::temp_dir().join(format!("mira-manager-states-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("accounts.json");
     let accounts: Vec<_> = states
         .iter()
         .map(|(name, _)| {
             serde_json::json!({ "name": name, "username": name, "password": "x", "server": "Twig" })
         })
         .collect();
-    let members: Vec<_> = states
-        .iter()
-        .map(|(name, _)| serde_json::json!({ "username": name }))
-        .collect();
     std::fs::write(
-        &path,
-        serde_json::to_vec(&serde_json::json!({
-            "accounts": accounts,
-            "setups": [{ "name": "Every state", "script": script("daily.ts"), "members": members }],
-        }))
-        .unwrap(),
+        dir.join("accounts.json"),
+        serde_json::json!({ "accounts": accounts }).to_string(),
     )
     .unwrap();
+    let every_state = Setup::new(
+        "Every state".into(),
+        states.iter().map(|(name, _)| id(name)).collect(),
+        vec![Step::of(script("daily.ts"))],
+    );
+    crate::accounts::write_setups(&dir, vec![every_state]);
     for written in mira_ui::snapshot("manager-states", size(px(1000.0), px(1160.0)), |_, cx| {
         crate::settings::init(dir.join("settings.json"), cx);
-        cx.set_global(AccountsStore::open(path.clone()));
+        crate::accounts::install_from(&dir, cx);
         init_schedules(&dir, fixed_now, cx);
         let presences = states
             .iter()
@@ -585,11 +560,6 @@ fn snapshot_every_card_state() {
         cx.new(|cx| {
             supply(presences, cx);
             let mut manager = Manager::new(cx);
-            let finished = HashMap::from([
-                ((id("done"), script("daily.ts")), minutes(5)),
-                ((id("finished-before-run"), script("daily.ts")), minutes(90)),
-            ]);
-            start_run("Every state", minutes(30), &finished, cx);
             manager.view = View::Setup(id_of("Every state", cx));
             manager
         })
@@ -619,14 +589,14 @@ fn snapshot_accounts_that_fail_to_load() {
     let dir = std::env::temp_dir().join(format!("mira-manager-broken-{}", std::process::id()));
     let path = dir.join("Application Support").join("accounts.json");
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-    std::fs::write(&path, r#"{ "accounts": [], "setups": [], }"#).unwrap();
+    std::fs::write(&path, r#"{ "accounts": [], }"#).unwrap();
     for written in mira_ui::snapshot(
         "manager-accounts-invalid",
         size(px(720.0), px(420.0)),
         |_, cx| {
             crate::settings::init(dir.join("settings.json"), cx);
             crate::script_inputs::init(dir.join("script-inputs.json"), cx);
-            cx.set_global(AccountsStore::open(path.clone()));
+            crate::accounts::install_from(path.parent().unwrap(), cx);
             init_schedules(&dir, fixed_now, cx);
             cx.new(Manager::new)
         },
@@ -688,7 +658,7 @@ fn snapshot_stress() {
         (
             "Wwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
             "wide",
-            Presence::Waiting(Waits::ToOpen(Some(waiting(long_script)))),
+            Presence::Waiting(Waits::to_open(waiting(long_script))),
         ),
         (
             "needs a server",
@@ -717,34 +687,32 @@ fn snapshot_stress() {
     ];
     let dir = std::env::temp_dir().join(format!("mira-manager-stress-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
-    let path = dir.join("accounts.json");
     let accounts: Vec<_> = states
         .iter()
         .map(|(name, username, _)| {
             serde_json::json!({ "name": name, "username": username, "password": "x", "server": "Swordhaven (EU)" })
         })
         .collect();
-    let members: Vec<_> = states
-        .iter()
-        .map(|(_, username, _)| serde_json::json!({ "username": username }))
-        .collect();
-    let long_setup = "Daily quests, weekly bosses and the seasonal event farm";
-    let mut setups = vec![
-        serde_json::json!({ "name": long_setup, "script": script(long_script), "members": members }),
-        serde_json::json!({ "name": "No script", "members": [] }),
-    ];
-    for index in 0..14 {
-        setups.push(serde_json::json!({
-            "name": format!("Setup {index}"),
-            "script": script("daily.ts"),
-            "members": [{ "username": "a" }],
-        }));
-    }
     std::fs::write(
-        &path,
-        serde_json::to_vec(&serde_json::json!({ "accounts": accounts, "setups": setups })).unwrap(),
+        dir.join("accounts.json"),
+        serde_json::json!({ "accounts": accounts }).to_string(),
     )
     .unwrap();
+    let long_setup = "Daily quests, weekly bosses and the seasonal event farm";
+    let members = states.iter().map(|(_, username, _)| id(username)).collect();
+    let long_queue = [long_script, "daily.ts", "hunt.ts"].map(|name| Step::of(script(name)));
+    let mut setups = vec![
+        Setup::new(long_setup.into(), members, long_queue.into()),
+        Setup::new("No script".into(), Vec::new(), Vec::new()),
+    ];
+    for index in 0..14 {
+        setups.push(Setup::new(
+            format!("Setup {index}"),
+            vec![id("a")],
+            vec![Step::of(script("daily.ts"))],
+        ));
+    }
+    crate::accounts::write_setups(&dir, setups);
     type Act = fn(&mut Manager, &mut Window, &mut Context<Manager>);
     let cases: [(&str, (f32, f32), Option<&str>, Act); 8] = [
         (
@@ -813,7 +781,7 @@ fn snapshot_stress() {
         for written in mira_ui::snapshot(name, size(px(w), px(h)), |window, cx| {
             crate::settings::init(dir.join("settings.json"), cx);
             crate::script_inputs::init(dir.join("script-inputs.json"), cx);
-            cx.set_global(AccountsStore::open(path.clone()));
+            crate::accounts::install_from(&dir, cx);
             init_schedules(&dir, fixed_now, cx);
             let presences = states
                 .iter()
@@ -822,7 +790,6 @@ fn snapshot_stress() {
             cx.new(|cx| {
                 supply(presences, cx);
                 let mut manager = Manager::new(cx);
-                start_run(long_setup, minutes(60 * 30), &HashMap::new(), cx);
                 if let Some(view) = &view {
                     manager.view = View::Setup(id_of(view, cx));
                 }
@@ -848,12 +815,12 @@ fn shoot_scheduled(
     std::fs::write(
         dir.join("schedules.json"),
         serde_json::json!({ "setups": {
-            "2": {
+            (schedule_key(SetupId::numbered(2))): {
                 "trigger": { "kind": "daily", "at": "03:00:00", "days": ["Mon", "Wed", "Fri"] },
                 "through": NOW,
                 "last": { "at": "2026-12-09T11:00:00Z", "result": "dotnetUnavailable" },
             },
-            "1": {
+            (schedule_key(SetupId::numbered(1))): {
                 "trigger": { "kind": "reset", "days": ["Sat", "Sun"] },
                 "through": NOW,
             },
@@ -868,18 +835,8 @@ fn shoot_scheduled(
         None,
         interact,
         move |manager, window, cx| {
-            let farm = match AccountsStore::read(cx)
-                .setups()
-                .iter()
-                .find(|setup| setup.name == LONG_SETUP)
-            {
-                Some(renamed) => renamed.id(),
-                None => {
-                    let farm = id_of("Warlord farm", cx);
-                    AccountsStore::rename_setup(farm, LONG_SETUP, cx).unwrap();
-                    farm
-                }
-            };
+            let farm = SetupId::numbered(2);
+            AccountsStore::rename_setup(farm, LONG_SETUP, cx).unwrap();
             manager.view = View::Setup(farm);
             act(manager, window, cx);
         },
@@ -938,7 +895,7 @@ fn snapshot_scheduling_a_setup() {
         |_, _| {},
         |manager, _, cx| {
             let farm = id_of(LONG_SETUP, cx);
-            manager.set_setup_script(farm, None, cx);
+            manager.set_script(farm, None, cx);
             manager.edit_schedule(farm, cx);
             let this = cx.weak_entity();
             cx.defer(move |cx| {
@@ -970,15 +927,13 @@ fn snapshot_scheduling_a_setup() {
     shoot_scheduled(
         "manager-schedule-hover-card",
         hover_at(100.0, 165.0),
-        |manager, _, cx| {
-            manager.set_setup_script(id_of(LONG_SETUP, cx), Some(script("Warlord.cs")), cx)
-        },
+        |manager, _, cx| manager.set_script(id_of(LONG_SETUP, cx), Some(script("Warlord.cs")), cx),
     );
     shoot_scheduled(
         "manager-schedule-dotnet",
         |_, _| {},
         |manager, _, cx| {
-            manager.set_setup_script(id_of(LONG_SETUP, cx), Some(script("Warlord.cs")), cx);
+            manager.set_script(id_of(LONG_SETUP, cx), Some(script("Warlord.cs")), cx);
             manager.refuse("Mira couldn’t load .NET. Quit Mira, move ~/Library/Application Support/Mira/dotnet/10.0.16 to the Trash, then retry while online to download a fresh copy.", cx);
         },
     );
@@ -993,7 +948,8 @@ fn snapshot_paused_schedules() {
     std::fs::write(dir.join("script-inputs.json"), "{").unwrap();
     std::fs::write(
         dir.join("schedules.json"),
-        serde_json::json!({ "setups": { "2": after_reset() } }).to_string(),
+        serde_json::json!({ "setups": { (schedule_key(SetupId::numbered(2))): after_reset() } })
+            .to_string(),
     )
     .unwrap();
     shoot_with(
@@ -1007,9 +963,9 @@ fn snapshot_paused_schedules() {
 }
 
 #[test]
-fn snapshot_setup_assignments_min() {
-    fn edit_assignments(manager: &mut Manager, window: &mut Window, cx: &mut Context<Manager>) {
-        let id = id_of("Daily", cx);
+fn snapshot_a_setup_with_several_scripts() {
+    fn edit_steps(manager: &mut Manager, window: &mut Window, cx: &mut Context<Manager>) {
+        let id = SetupId::numbered(1);
         crate::script_inputs::edit(&script("daily.ts"), cx, |inputs| {
             if inputs.presets.is_empty() {
                 inputs.create("Weekly restock for daily quests", kills(500));
@@ -1020,29 +976,41 @@ fn snapshot_setup_assignments_min() {
             .unwrap()
             .selected_preset_id;
         manager.change_setup(id, cx, |setup| {
-            setup.preset = preset;
-            setup.members[1].assignment = Some(Assignment {
-                script: script("hunt.ts"),
-                preset: None,
-            });
+            setup.queue = vec![
+                Step {
+                    script: script("daily.ts"),
+                    preset,
+                },
+                Step::of(script("hunt.ts")),
+                Step::of(script("daily.ts")),
+            ];
         });
         manager.edit_setup(id, window, cx);
     }
 
     shoot(
-        "manager-assignments-min",
-        size(px(720.0), px(420.0)),
-        Scene::NotStarted,
+        "manager-steps",
+        opening(),
+        Scene::MidRun,
         Some("Daily"),
-        edit_assignments,
+        |manager, window, cx| {
+            edit_steps(manager, window, cx);
+            manager.finish_edit(window, cx);
+        },
     );
-    shoot_with(
-        "manager-preset-menu-min",
+    shoot(
+        "manager-edit-steps",
+        opening(),
+        Scene::MidRun,
+        Some("Daily"),
+        edit_steps,
+    );
+    shoot(
+        "manager-edit-steps-min",
         size(px(720.0), px(420.0)),
         Scene::NotStarted,
         Some("Daily"),
-        click_at(310.0, 133.0),
-        edit_assignments,
+        edit_steps,
     );
     shoot(
         "manager-dialog-change-script",
@@ -1050,14 +1018,9 @@ fn snapshot_setup_assignments_min() {
         Scene::NotStarted,
         Some("Daily"),
         |manager, window, cx| {
-            edit_assignments(manager, window, cx);
-            manager.change_script(
-                id_of("Daily", cx),
-                Some(id("main")),
-                Some(script("hunt.ts")),
-                cx,
-            );
-            assert!(manager.confirm.as_ref().is_some_and(|c| c.open));
+            edit_steps(manager, window, cx);
+            manager.change_script(SetupId::numbered(1), 0, script("hunt.ts"), cx);
+            assert!(manager.confirm.as_ref().is_some_and(|confirm| confirm.open));
         },
     );
 }

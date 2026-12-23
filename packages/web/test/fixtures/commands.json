@@ -13,19 +13,32 @@
   "setups": {
     "start": {
       "path": "/api/v1/setups/start",
-      "body": { "id": 1, "name": "Farm", "mode": "continue" }
+      "body": { "id": "00000000-0000-4000-8000-000000000001", "name": "Farm" }
     },
     "replace": {
       "path": "/api/v1/setups/start",
-      "body": { "id": 1, "name": "Farm", "mode": "continue", "conflicts": "replace" }
+      "body": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Farm",
+        "conflicts": "replace",
+        "confirm": "example-confirm"
+      }
+    },
+    "enqueue": {
+      "path": "/api/v1/setups/start",
+      "body": {
+        "id": "00000000-0000-4000-8000-000000000001",
+        "name": "Farm",
+        "conflicts": "enqueue"
+      }
     },
     "skip": {
       "path": "/api/v1/setups/start",
-      "body": { "id": 2, "name": "Daily", "mode": "fresh", "conflicts": "skip" }
+      "body": { "id": "00000000-0000-4000-8000-000000000002", "name": "Daily", "conflicts": "skip" }
     },
     "stop": {
       "path": "/api/v1/setups/stop",
-      "body": { "id": 1, "name": "Farm", "revision": "abc-21" }
+      "body": { "id": "00000000-0000-4000-8000-000000000001", "name": "Farm" }
     }
   },
   "tabReplies": {
@@ -44,10 +57,13 @@
     "sent": { "status": 202 },
     "signedOut": { "status": 401 },
     "gone": { "status": 404 },
-    "stale": { "status": 412 },
     "script": { "status": 409, "body": { "error": "script" } },
+    "members": { "status": 409, "body": { "error": "members" } },
     "players": { "status": 409, "body": { "error": "players" } },
-    "conflicts": { "status": 409, "body": { "error": "conflicts", "names": ["Main", "Alt"] } },
+    "conflicts": {
+      "status": 409,
+      "body": { "error": "conflicts", "names": ["Main", "Alt"], "confirm": "example-confirm" }
+    },
     "broken": { "status": 422, "body": { "error": "broken" } },
     "inputs": { "status": 422, "body": { "error": "inputs" } },
     "dotnet": { "status": 422, "body": { "error": "dotnet" } },

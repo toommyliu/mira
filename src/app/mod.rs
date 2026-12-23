@@ -16,7 +16,7 @@ use crate::{
     schedules::{self, ScheduleDriver},
     script_inputs::{self, ScriptInputStore},
     scripting, settings,
-    tabs::{registry::TabRegistry, script_catalog::ScriptCatalog, setup::SetupCoordinator},
+    tabs::{registry::TabRegistry, script_catalog::ScriptCatalog},
     updates::{self, UpdateController},
     windows::{self, app_menu, migrations, quit, shortcuts},
     worker::AppIoRuntime,
@@ -89,9 +89,8 @@ struct AppServices {
     packages: PackageManager,
     dotnet: Option<Arc<DotnetProgress>>,
     catalog: ScriptCatalog,
-    library: AccountsStore,
+    accounts: AccountsStore,
     tabs: TabRegistry,
-    setups: SetupCoordinator,
     schedules: ScheduleDriver,
     remote: RemoteService,
     updates: UpdateController,
@@ -100,7 +99,7 @@ struct AppServices {
 impl AppServices {
     fn build(paths: AppPaths, device: DeviceId, inputs: ScriptInputStore, cx: &mut App) -> Self {
         let AppPaths { data, files } = &paths;
-        let library = AccountsStore::open(data.join("accounts.json"));
+        let accounts = AccountsStore::open(data.join("accounts.json"));
         let account_settings = AccountSettingsStore::open(data.join("characters"));
         let profiles = CombatProfileStore::open(data.join("combat-profiles.json"));
 
@@ -142,7 +141,6 @@ impl AppServices {
             io.clone(),
             cx,
         );
-        let setups = SetupCoordinator::default();
         let schedules = ScheduleDriver::open(data.join("schedules.json"), chrono::Utc::now);
         let remote = RemoteService::new(data.clone(), io.clone());
         let updates = UpdateController::new(io);
@@ -154,9 +152,8 @@ impl AppServices {
             packages,
             dotnet,
             catalog,
-            library,
+            accounts,
             tabs,
-            setups,
             schedules,
             remote,
             updates,
@@ -169,9 +166,8 @@ impl AppServices {
         cx.set_global(self.profiles);
         script_inputs::install(self.inputs, cx);
         cx.set_global(self.catalog);
-        self.library.install(cx);
+        self.accounts.install(cx);
         windows::register_client(self.tabs, cx);
-        cx.set_global(self.setups);
         scripting::init_files(files.join("data"));
         if let Some(runtime) = self.dotnet {
             let home = files.join("skua");

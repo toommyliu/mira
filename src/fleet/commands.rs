@@ -11,24 +11,23 @@ use super::servers::ServerDirectory;
 use crate::{
     accounts::{
         AccountId, AccountsStore,
-        setups::{self, Setup, SetupId},
+        setups::{self, Setup, SetupError, SetupId, Step},
     },
     schedules::{self, RunResult, ScheduleError},
     script_inputs::{self, Definition, Supplied, Values},
     scripting::{DialogId, Launch},
     tabs::{
-        access::{AccountCommand, PendingRuns, Rejected, TabCommand, TabControls, TabHandle},
+        access::{
+            Accepted, AccountCommand, PendingRuns, Rejected, TabCommand, TabControls, TabHandle,
+            Validated, Validation,
+        },
         dialogs::DialogReply,
         inspector::{self, StartBlocker, ready_to_run},
         jobs::JobRequest,
         queue::QueuedJobId,
         registry::TabRegistry,
-        requests::CancelTarget,
         script_catalog::{ScriptCatalog, ScriptIdentity, script_identity},
-        setup::{
-            Check, Definitions, DispatchFuture, DispatchOutcome, SetupCoordinator,
-            begin_saved_setup, join_saved_setup, prepare_with_inputs, setup_run,
-        },
+        setup::{self, Check, Definitions, DispatchOutcome},
     },
 };
 
@@ -36,7 +35,7 @@ pub(crate) use crate::schedules::forget as clear_schedule;
 pub(crate) use crate::tabs::{
     access::stop_accounts,
     launches::Attention,
-    setup::{Conflicts, StartMode, Unstarted},
+    setup::{Conflicts, Unstarted},
 };
 
 pub(crate) enum ScriptRef {
@@ -83,22 +82,16 @@ impl CatalogChecks {
     }
 }
 
-pub(crate) struct SetupMemberDraft {
-    pub(crate) account: AccountId,
-    pub(crate) assignment: Option<(ScriptRef, Option<Uuid>)>,
-}
-
 pub(crate) struct SetupDraft {
     pub(crate) name: String,
-    pub(crate) script: Option<ScriptRef>,
-    pub(crate) preset: Option<Uuid>,
-    pub(crate) members: Vec<SetupMemberDraft>,
+    pub(crate) members: Vec<AccountId>,
+    pub(crate) queue: Vec<(ScriptRef, Option<Uuid>)>,
     pub(crate) launch: setups::Launch,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SetupUpdateError {
-    #[error("The account library changed. Reload the setup before saving.")]
+    #[error("The saved setups changed. Reload the setup before saving.")]
     Stale,
     #[error("The setup no longer exists.")]
     Gone,
@@ -106,21 +99,32 @@ pub(crate) enum SetupUpdateError {
     Script,
     #[error("Each member must be a distinct saved account.")]
     Member,
-    #[error("Select a script before assigning a preset.")]
-    NoScript,
     #[error(transparent)]
-    Save(#[from] crate::accounts::SetupError),
+    Save(#[from] SetupError),
 }
 
 fn check_revision(expected: Option<u64>, cx: &App) -> Result<&AccountsStore, SetupUpdateError> {
     let store = AccountsStore::read(cx);
     if let Some(error) = store.open_error() {
-        return Err(crate::accounts::SetupError::from(io::Error::other(error.to_string())).into());
+        return Err(SetupError::from(io::Error::other(error.to_string())).into());
     }
     if expected.is_some_and(|expected| expected != store.generation()) {
         return Err(SetupUpdateError::Stale);
     }
     Ok(store)
+}
+
+fn check_members(members: &[AccountId], cx: &App) -> Result<(), SetupUpdateError> {
+    let library = AccountsStore::read(cx);
+    let mut seen = HashSet::new();
+    if members
+        .iter()
+        .all(|id| library.account(id).is_some() && seen.insert(id))
+    {
+        Ok(())
+    } else {
+        Err(SetupUpdateError::Member)
+    }
 }
 
 pub(crate) async fn create_setup(
@@ -148,46 +152,29 @@ async fn save_setup(
     expected_revision: Option<u64>,
     cx: &mut AsyncApp,
 ) -> Result<SetupId, SetupUpdateError> {
+    let SetupDraft {
+        name,
+        members,
+        queue,
+        launch,
+    } = draft;
+    let name = name.trim().to_owned();
     let mut checks = CatalogChecks::default();
-    let name = draft.name.trim().to_owned();
-    let (generation, renamed, removed, script, members) = cx.update(|cx| {
-        let library = check_revision(expected_revision, cx)?;
-        let generation = library.generation();
+    let (generation, renamed, queue) = cx.update(|cx| {
+        let store = check_revision(expected_revision, cx)?;
         let previous = id
-            .map(|id| library.setup(id).ok_or(SetupUpdateError::Gone))
+            .map(|id| store.setup(id).ok_or(SetupUpdateError::Gone))
             .transpose()?;
         let renamed = previous.is_some_and(|setup| setup.name != name);
-        let mut resolve = |script| checks.resolve(script, cx).ok_or(SetupUpdateError::Script);
-        let script = draft.script.map(&mut resolve).transpose()?;
-        if script.is_none() && draft.preset.is_some() {
-            return Err(SetupUpdateError::NoScript);
-        }
-        let mut seen = HashSet::new();
-        let mut members = Vec::with_capacity(draft.members.len());
-        for member in draft.members {
-            let assignment = match member.assignment {
-                Some((script, preset)) => Some(setups::Assignment {
-                    script: resolve(script)?,
-                    preset,
-                }),
-                None => None,
-            };
-            let account = library
-                .account(&member.account)
-                .filter(|_| seen.insert(member.account))
-                .ok_or(SetupUpdateError::Member)?;
-            members.push(setups::Member {
-                username: account.username.clone(),
-                assignment,
-            });
-        }
-        let removed: Vec<_> = previous
+        check_members(&members, cx)?;
+        let queue = queue
             .into_iter()
-            .flat_map(|setup| &setup.members)
-            .map(setups::Member::id)
-            .filter(|id| !seen.contains(id))
-            .collect();
-        Ok((generation, renamed, removed, script, members))
+            .map(|(script, preset)| {
+                let script = checks.resolve(script, cx).ok_or(SetupUpdateError::Script)?;
+                Ok(Step { script, preset })
+            })
+            .collect::<Result<Vec<_>, SetupUpdateError>>()?;
+        Ok::<_, SetupUpdateError>((store.generation(), renamed, queue))
     })?;
     if !checks.verify(cx).await {
         return Err(SetupUpdateError::Script);
@@ -197,38 +184,25 @@ async fn save_setup(
             return Err(SetupUpdateError::Script);
         }
         check_revision(Some(generation), cx)?;
+        check_members(&members, cx)?;
         let (id, saved) = AccountsStore::save_setup(
             id,
             &name,
             move |setup| {
-                setup.script = script;
-                setup.preset = draft.preset;
                 setup.members = members;
-                setup.launch = draft.launch;
+                setup.queue = queue;
+                setup.launch = launch;
             },
             cx,
         )?;
-        if renamed || !removed.is_empty() {
-            AccountsStore::after_save(cx, move |cx| {
-                if renamed {
-                    TabRegistry::rename_setup(id, &name, cx);
-                }
-                for account in removed {
-                    if let Some(entry) = cx
-                        .global_mut::<SetupCoordinator>()
-                        .remove_member(id, &account)
-                    {
-                        (TabRegistry::setup_windows(cx).withdraw)(&account, entry, false, cx);
-                    }
-                }
-            });
+        if renamed {
+            AccountsStore::after_save(cx, move |cx| TabRegistry::rename_setup(id, &name, cx));
         }
         Ok((id, saved))
     })?;
-    saved
-        .wait(cx)
+    AccountsStore::wait(saved, cx)
         .await
-        .map_err(crate::accounts::SetupError::from)?;
+        .map_err(SetupError::from)?;
     Ok(id)
 }
 
@@ -398,6 +372,18 @@ pub(crate) async fn run_script(
     inputs: RunInputs,
     cx: &mut AsyncApp,
 ) -> Result<(), TabRefusal> {
+    let ran = check_and_run(target, mode, script, inputs, cx).await;
+    cx.update(PendingRuns::settle);
+    ran
+}
+
+async fn check_and_run(
+    target: ScriptTarget,
+    mode: RunMode,
+    script: ScriptRef,
+    inputs: RunInputs,
+    cx: &mut AsyncApp,
+) -> Result<(), TabRefusal> {
     let mut checks = CatalogChecks::default();
     let (entry, number, revision, wanted) = cx.update(|cx| {
         let entry = checks.resolve(script, cx).ok_or(TabRefusal::Script)?;
@@ -415,11 +401,14 @@ pub(crate) async fn run_script(
             }
             ScriptTarget::Tab(_) => view.as_ref().and_then(|view| view.account.as_ref()),
         };
-        let wanted = match (account, mode) {
-            (None, _) => None,
-            (Some(id), RunMode::Enqueue) => Some(PendingRuns::edit(cx).append(id)),
-            (Some(id), _) => Some(PendingRuns::edit(cx).start(id)),
-        };
+        let wanted = account.map(|id| {
+            let pending = PendingRuns::edit(cx);
+            let accepted = pending.accept();
+            match mode {
+                RunMode::Enqueue => pending.append_accepted(id, accepted),
+                _ => pending.start_accepted(id, accepted),
+            }
+        });
         let revision = view.map(|view| view.controls.revision);
         Ok::<_, TabRefusal>((entry, number, revision, wanted))
     })?;
@@ -481,7 +470,7 @@ pub(crate) async fn run_script(
         let request = JobRequest {
             script: launch.entry,
             values: values.into(),
-            claim: None,
+            preset: None,
             replace: mode == RunMode::Replace,
         };
         account_command(
@@ -668,16 +657,50 @@ pub(crate) fn select_server(
     Ok(())
 }
 
-pub(crate) fn set_schedule(
-    id: SetupId,
+pub(crate) fn schedule_overlap(
+    setup: &Setup,
     trigger: schedules::ScheduleTrigger,
-    cx: &mut App,
+    cx: &App,
+) -> Option<String> {
+    let store = AccountsStore::read(cx);
+    schedules::sharing_a_start(setup.id(), trigger, cx)
+        .into_iter()
+        .filter_map(|other| store.setup(other))
+        .find_map(|other| {
+            let account = setup
+                .members
+                .iter()
+                .filter(|member| other.has(member))
+                .find_map(|member| store.account(member))?;
+            Some(format!(
+                "{} is also in {}, which is scheduled to start at the same time.",
+                account.name, other.name
+            ))
+        })
+}
+
+pub(crate) async fn set_schedule(
+    checked: &Setup,
+    trigger: schedules::ScheduleTrigger,
+    cx: &mut AsyncApp,
 ) -> Result<(), ScheduleError> {
-    let library = AccountsStore::read(cx);
-    if library.setup(id).is_none() || !library.saved_setups().iter().any(|setup| setup.id() == id) {
-        return Err(ScheduleError::Unsaved);
+    loop {
+        AccountsStore::sync(cx)
+            .await
+            .map_err(ScheduleError::SetupUnsaved)?;
+        let saved = cx.update(|cx| {
+            match AccountsStore::read(cx).setup(checked.id()) {
+                None => return Err(ScheduleError::Unsaved),
+                Some(saved) if saved != checked => return Err(ScheduleError::SetupChanged),
+                Some(_) => {}
+            }
+            let overlap = |cx: &App| schedule_overlap(checked, trigger, cx);
+            schedules::try_save_checked(checked.id(), trigger, overlap, cx)
+        })?;
+        if saved {
+            return Ok(());
+        }
     }
-    schedules::save(id, trigger, cx)
 }
 
 pub(crate) fn delete_setup(
@@ -689,15 +712,8 @@ pub(crate) fn delete_setup(
     check_revision(expected_revision, cx)?
         .setup(id)
         .ok_or(SetupUpdateError::Gone)?;
-    AccountsStore::remove_setup(id, cx).map_err(crate::accounts::SetupError::from)?;
-    AccountsStore::after_save(cx, move |cx| {
-        if let Some(run) = cx.global_mut::<SetupCoordinator>().forget(id) {
-            for (account, entry) in run.into_queued() {
-                (TabRegistry::setup_windows(cx).withdraw)(&account, entry, false, cx);
-            }
-        }
-        saved(clear_schedule(id, cx), cx);
-    });
+    AccountsStore::remove_setup(id, cx).map_err(SetupError::from)?;
+    AccountsStore::after_save(cx, move |cx| saved(clear_schedule(id, cx), cx));
     Ok(())
 }
 
@@ -709,107 +725,118 @@ pub(crate) enum SavedSetup<'a> {
 
 impl SavedSetup<'_> {
     pub(crate) fn resolve(self, cx: &App) -> Result<&Setup, Unstarted> {
-        let library = AccountsStore::read(cx);
-        if let Some(error) = library.open_error() {
+        if let Some(error) = AccountsStore::read(cx).open_error() {
             tracing::error!(%error, "couldn't read the saved setups");
             return Err(Unstarted::Unreadable);
         }
+        self.find(cx).ok_or(Unstarted::Gone)
+    }
+
+    fn find(self, cx: &App) -> Option<&Setup> {
+        let library = AccountsStore::read(cx);
         match self {
             SavedSetup::Id(id) => library.setup(id),
-            SavedSetup::Displayed { id, name } => library
-                .saved_setups()
-                .iter()
-                .find(|setup| setup.id() == id && setup.name == name),
+            SavedSetup::Displayed { id, name } => {
+                library.setup(id).filter(|setup| setup.name == name)
+            }
         }
-        .ok_or(Unstarted::Gone)
     }
 }
 
 pub(crate) struct SetupLaunchRequest<'a> {
     pub(crate) setup: SavedSetup<'a>,
-    pub(crate) start: StartMode,
     pub(crate) conflicts: Conflicts,
     pub(crate) attention: Attention,
-    pub(crate) script: Option<PathBuf>,
 }
 
 enum LaunchStep {
-    Saving,
-    Read(PathBuf),
-    Started(DispatchFuture),
+    Read(Vec<PathBuf>),
+    Wait(Vec<Validated>),
+    Started(Task<DispatchOutcome>),
+}
+
+fn validate_members(
+    members: &[AccountId],
+    accepted: Accepted,
+    validations: &mut HashMap<AccountId, Validation>,
+    cx: &mut App,
+) {
+    let added: Vec<_> = members
+        .iter()
+        .filter(|id| !validations.contains_key(*id))
+        .collect();
+    if added.is_empty() {
+        return;
+    }
+    let pending = PendingRuns::edit(cx);
+    for id in added {
+        validations.insert(id.clone(), pending.validate(id, accepted));
+    }
 }
 
 pub(crate) async fn start_setup(
     request: SetupLaunchRequest<'_>,
     wanted: impl Fn(&App) -> bool,
     cx: &mut AsyncApp,
-) -> Result<DispatchFuture, Unstarted> {
+) -> Result<Task<DispatchOutcome>, Unstarted> {
+    let mut validations = HashMap::new();
+    let accepted = cx.update(|cx| {
+        let accepted = PendingRuns::edit(cx).accept();
+        if let Some(setup) = request.setup.find(cx) {
+            let members = setup.members.clone();
+            validate_members(&members, accepted, &mut validations, cx);
+        }
+        accepted
+    });
+    let started = check_and_start(request, accepted, &mut validations, wanted, cx).await;
+    drop(validations);
+    cx.update(PendingRuns::settle);
+    started
+}
+
+async fn check_and_start(
+    request: SetupLaunchRequest<'_>,
+    accepted: Accepted,
+    validations: &mut HashMap<AccountId, Validation>,
+    wanted: impl Fn(&App) -> bool,
+    cx: &mut AsyncApp,
+) -> Result<Task<DispatchOutcome>, Unstarted> {
     let SetupLaunchRequest {
         setup,
-        start,
         conflicts,
         attention,
-        script: mut chosen,
     } = request;
     let mut definitions = Definitions::default();
-    let (SavedSetup::Id(id) | SavedSetup::Displayed { id, .. }) = setup;
-    let mut opening = cx.update(|cx| join_saved_setup(id, cx));
-    let mut committed_chosen = false;
     loop {
         let _ = AccountsStore::sync(cx).await;
         let step = cx.update(|cx| {
-            if !committed_chosen && !wanted(cx) {
+            if !wanted(cx) {
                 return Err(Unstarted::Withdrawn);
             }
-            let setup = setup.resolve(cx)?;
-            opening = join_saved_setup(setup.id(), cx).or(opening.take());
-            let mut edited;
-            let setup = if let Some(script) = &chosen {
-                edited = setup.clone();
-                edited.set_script(Some(script.clone()));
-                &edited
-            } else {
-                setup
-            };
-            setup.script.as_ref().ok_or(Unstarted::NoScript)?;
-            if let Some(script) = definitions.next(setup) {
-                return Ok(LaunchStep::Read(script));
+            let setup = setup.resolve(cx)?.clone();
+            validate_members(&setup.members, accepted, validations, cx);
+            let unread = definitions.unread(&setup);
+            if !unread.is_empty() {
+                return Ok(LaunchStep::Read(unread));
             }
-            let inputs = definitions.resolve(setup, Check::Start, cx)?;
-            let presences = TabRegistry::presences(setup.members.iter().map(|m| m.id()), cx);
-            let work = prepare_with_inputs(setup, start, &conflicts, inputs, &presences, cx)?;
-            if let Some(script) = &chosen {
-                AccountsStore::edit_setup(
-                    setup.id(),
-                    |setup| setup.set_script(Some(script.clone())),
-                    cx,
-                )
-                .map_err(Unstarted::SaveScript)?;
-                chosen = None;
-                return Ok(LaunchStep::Saving);
+            let steps = definitions.resolve(&setup, Check::Start, cx)?;
+            if !matches!(conflicts, Conflicts::Replace) {
+                let earlier = PendingRuns::earlier_validations(accepted, &setup.members, cx);
+                if !earlier.is_empty() {
+                    return Ok(LaunchStep::Wait(earlier));
+                }
             }
-            if let Some(opening) = opening.take().filter(|opening| opening.matches(&work, cx)) {
-                return Ok(LaunchStep::Started(opening.join(
-                    attention,
-                    TabRegistry::setup_windows(cx),
-                    cx,
-                )));
-            }
-            Ok(LaunchStep::Started(begin_saved_setup(work, attention, cx)))
+            setup::dispatch(&setup, steps, conflicts.clone(), attention, accepted, cx)
+                .map(LaunchStep::Started)
         })?;
         match step {
-            LaunchStep::Saving => {
-                AccountsStore::flush(cx)
-                    .await
-                    .map_err(Unstarted::SaveScript)?;
-                committed_chosen = true;
-                continue;
-            }
-            LaunchStep::Read(script) => {
-                let inputs = cx
-                    .update(|cx| inspector::read_for_start(script.clone(), cx))
+            LaunchStep::Read(scripts) => {
+                definitions
+                    .read(scripts, inspector::read_for_start, cx)
                     .await;
-                definitions.insert(script, inputs);
+            }
+            LaunchStep::Wait(earlier) => {
+                futures::future::join_all(earlier).await;
             }
             LaunchStep::Started(reached) => return Ok(reached),
         }
@@ -817,32 +844,15 @@ pub(crate) async fn start_setup(
 }
 
 pub(crate) fn stop_setup(setup: &Setup, cx: &mut App) {
-    if let Some(run) = setup_run(setup.id(), cx) {
-        stop_setup_requests(setup.id(), run.targets(run.work(setup).all()), cx);
-    }
-}
-
-pub(crate) fn stop_setup_requests(
-    setup: SetupId,
-    requests: Vec<(AccountId, CancelTarget)>,
-    cx: &mut App,
-) {
-    for (account, request) in requests {
-        if let Some(id) = request.cancel() {
-            (TabRegistry::setup_windows(cx).withdraw)(&account, id, false, cx);
-        }
-    }
-    cx.global_mut::<SetupCoordinator>().cancel_if_stopped(setup);
+    stop_accounts(&setup.members, cx);
 }
 
 pub(crate) async fn start_scheduled(due: &schedules::Due, cx: &mut AsyncApp) -> Option<RunResult> {
     let started = start_setup(
         SetupLaunchRequest {
             setup: SavedSetup::Id(due.setup),
-            start: StartMode::Fresh,
             conflicts: Conflicts::Replace,
             attention: Attention::Background,
-            script: None,
         },
         |cx| due.wanted(cx),
         cx,
@@ -854,11 +864,12 @@ pub(crate) async fn start_scheduled(due: &schedules::Due, cx: &mut AsyncApp) -> 
             DispatchOutcome::Unreached => RunResult::Unavailable,
         },
         Err(Unstarted::Withdrawn) => return None,
-        Err(Unstarted::Unreadable | Unstarted::SaveScript(_)) => RunResult::AccountsUnreadable,
+        Err(Unstarted::Unreadable) => RunResult::AccountsUnreadable,
         Err(Unstarted::Gone) => RunResult::NoSetup,
         Err(Unstarted::NoScript) => RunResult::NoScript,
+        Err(Unstarted::NoMembers) => RunResult::NoMembers,
         Err(Unstarted::PlayersFailed) => RunResult::Unavailable,
-        Err(Unstarted::DotnetUnavailable(_)) => RunResult::DotnetUnavailable,
+        Err(Unstarted::DotnetUnavailable { .. }) => RunResult::DotnetUnavailable,
         Err(Unstarted::ScriptBroken(_)) => RunResult::ScriptBroken,
         Err(Unstarted::NeedsInputs(_)) => RunResult::NeedsInputs,
         Err(Unstarted::InputsUnreadable(_)) => RunResult::InputsUnreadable,
@@ -1020,15 +1031,16 @@ where
 mod tests {
     use super::*;
     use crate::{
+        accounts,
         data_file::block_replacement,
         schedules::{ScheduleDriver, ScheduleTrigger},
         tabs::{
+            access::PendingRun,
+            jobs::BatchMode,
             jobs::ScriptPhase,
             presence::{Login, Presence, ScriptState, Summary, Waits},
-            queue::QueuedJobId,
-            requests::MemberProgress,
             script_log::ScriptLog,
-            setup::{Dispatch, SetupWindows, work_of},
+            setup::Dispatch,
         },
     };
     use futures::FutureExt as _;
@@ -1037,7 +1049,6 @@ mod tests {
 
     struct Client {
         setup: Option<Dispatch>,
-        withdrawn: Vec<(AccountId, QueuedJobId)>,
         stopped: Vec<AccountId>,
         log: Entity<ScriptLog>,
         revision: u64,
@@ -1050,25 +1061,15 @@ mod tests {
         let log = cx.new(ScriptLog::new);
         cx.set_global(Client {
             setup: None,
-            withdrawn: vec![],
             stopped: vec![],
             log,
             revision: 7,
             commands: vec![],
         });
         TabRegistry::bind_commands(
-            &SetupWindows {
-                reveal: |_, _| unreachable!(),
-                withdraw: |account, id, restarting, cx| {
-                    assert!(!restarting);
-                    cx.global_mut::<Client>()
-                        .withdrawn
-                        .push((account.clone(), id));
-                },
-                dispatch: |dispatch, cx| {
-                    cx.global_mut::<Client>().setup = Some(dispatch);
-                    Task::ready(DispatchOutcome::Reached)
-                },
+            |dispatch, cx| {
+                cx.global_mut::<Client>().setup = Some(dispatch);
+                Task::ready(DispatchOutcome::Reached)
             },
             |tab, cx| {
                 let client = cx.global::<Client>();
@@ -1099,31 +1100,51 @@ mod tests {
     }
 
     fn library(dir: &Path, cx: &mut TestAppContext) -> SetupId {
-        let path = dir.join("accounts.json");
-        fs::write(dir.join("daily.ts"), "export default function* () {}").unwrap();
-        fs::write(&path, serde_json::json!({
-            "accounts": [{"name":"Main","username":"main","password":"saved"}],
-            "setups":[{"id":1,"name":"Daily","script":dir.join("daily.ts"),"members":[{"username":"main"}]}]
-        }).to_string()).unwrap();
+        let script = dir.join("daily.ts");
+        fs::write(&script, "export default function* () {}").unwrap();
+        fs::write(
+            dir.join("accounts.json"),
+            serde_json::json!({
+                "accounts": [{ "name": "Main", "username": "main", "password": "saved" }],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let id = write_setup(dir, vec![Step::of(script)]);
         cx.update(|cx| {
             install(cx);
             script_inputs::init(dir.join("inputs.json"), cx);
-            cx.set_global(AccountsStore::open(path));
+            accounts::install_from(dir, cx);
             cx.set_global(ScheduleDriver::open(
                 dir.join("schedules.json"),
                 chrono::Utc::now,
             ));
         });
-        SetupId::numbered(1)
+        id
+    }
+
+    fn write_setup(dir: &Path, queue: Vec<Step>) -> SetupId {
+        let id = SetupId::numbered(1);
+        let setup = Setup::new("Daily".into(), vec![AccountId::of("main")], queue).with_id(id);
+        accounts::write_setups(dir, vec![setup]);
+        id
     }
 
     fn request(id: SetupId, conflicts: Conflicts) -> SetupLaunchRequest<'static> {
         SetupLaunchRequest {
             setup: SavedSetup::Id(id),
-            start: StartMode::Fresh,
             conflicts,
             attention: Attention::Front,
-            script: None,
+        }
+    }
+
+    fn setup(id: SetupId, cx: &App) -> &Setup {
+        AccountsStore::read(cx).setup(id).unwrap()
+    }
+
+    fn reset() -> ScheduleTrigger {
+        ScheduleTrigger::Reset {
+            days: Default::default(),
         }
     }
 
@@ -1287,15 +1308,17 @@ mod tests {
         let pending = cx.update(|cx| {
             TabRegistry::supply_presences(
                 |_| {
-                    Presence::Waiting(Waits::ToOpen(Some(ScriptState::test(
+                    Presence::Waiting(Waits::to_open(ScriptState::test(
                         "queued.ts",
                         ScriptPhase::Queued,
                         None,
-                    ))))
+                    )))
                 },
                 cx,
             );
-            PendingRuns::edit(cx).append(&id)
+            let pending = PendingRuns::edit(cx);
+            let accepted = pending.accept();
+            pending.append_accepted(&id, accepted)
         });
         assert_eq!(
             run_script(
@@ -1317,12 +1340,10 @@ mod tests {
         let id = library(dir.path(), cx);
         let draft = SetupDraft {
             name: "Saved".into(),
-            script: None,
-            preset: None,
             members: vec![],
+            queue: vec![],
             launch: Default::default(),
         };
-        cx.update(|cx| cx.set_global(SetupCoordinator::default()));
         let mut app = cx.to_async();
         let mut saving = std::pin::pin!(update_setup(id, draft, None, &mut app));
         assert!(saving.as_mut().now_or_never().is_none());
@@ -1331,7 +1352,7 @@ mod tests {
         cx.update(|cx| AccountsStore::rename_setup(id, "Later", cx).unwrap());
         saving.await.unwrap();
         assert!(AccountsStore::flush(&mut cx.to_async()).await.is_err());
-        cx.read(|cx| assert_eq!(AccountsStore::read(cx).setup(id).unwrap().name, "Saved"));
+        cx.read(|cx| assert_eq!(setup(id, cx).name, "Saved"));
     }
 
     #[gpui::test]
@@ -1350,17 +1371,13 @@ mod tests {
                 cx,
             );
             cx.set_global(ScriptCatalog::default());
-            cx.set_global(SetupCoordinator::default());
             ScriptCatalog::list_only(&path, cx)
         });
+        let main = AccountId::of("main");
         let draft = |name: &str, script| SetupDraft {
             name: name.to_owned(),
-            script: Some(script),
-            preset: None,
-            members: vec![SetupMemberDraft {
-                account: AccountId::of("main"),
-                assignment: None,
-            }],
+            members: vec![main.clone()],
+            queue: vec![(script, None)],
             launch: Default::default(),
         };
         let mut app = cx.to_async();
@@ -1374,6 +1391,19 @@ mod tests {
             .await,
             Err(SetupUpdateError::Script)
         ));
+        for members in [
+            vec![main.clone(), main.clone()],
+            vec![AccountId::of("unknown")],
+        ] {
+            let draft = SetupDraft {
+                members,
+                ..draft("Members", ScriptRef::Path(path.clone()))
+            };
+            assert!(matches!(
+                create_setup(draft, None, &mut app).await,
+                Err(SetupUpdateError::Member)
+            ));
+        }
         let id = create_setup(
             draft("Hunt", ScriptRef::CatalogId(catalog.clone())),
             Some(before),
@@ -1382,17 +1412,19 @@ mod tests {
         .await
         .unwrap();
         let current = cx.read(|cx| {
-            let store = AccountsStore::read(cx);
-            let created = store.setup(id).unwrap();
-            assert_eq!(created.script.as_ref(), Some(&path));
-            assert_eq!(created.members[0].username, "main");
-            store.generation()
+            let created = setup(id, cx);
+            assert_eq!(created.queue, [Step::of(&path)]);
+            assert_eq!(created.members, std::slice::from_ref(&main));
+            AccountsStore::read(cx).generation()
         });
+        let created = cx.read(|cx| setup(id, cx).clone());
+        set_schedule(&created, reset(), &mut app).await.unwrap();
+        let unsaved = Setup::new("Unsaved".into(), vec![], vec![]);
+        assert!(matches!(
+            set_schedule(&unsaved, reset(), &mut app).await,
+            Err(ScheduleError::Unsaved)
+        ));
         cx.update(|cx| {
-            let trigger = ScheduleTrigger::Reset {
-                days: Default::default(),
-            };
-            set_schedule(id, trigger, cx).unwrap();
             assert!(matches!(
                 delete_setup(id, Some(before), |_, _| panic!(), cx),
                 Err(SetupUpdateError::Stale)
@@ -1407,20 +1439,27 @@ mod tests {
             update_setup(id, update(), Some(before), &mut app).await,
             Err(SetupUpdateError::Stale)
         ));
-        let mut custom = update();
-        custom.script = None;
-        custom.members[0].assignment = Some((ScriptRef::CatalogId(catalog.clone()), None));
-        update_setup(id, custom, Some(current), &mut app)
+        let preset = Uuid::from_u128(7);
+        let steps = SetupDraft {
+            queue: vec![
+                (ScriptRef::CatalogId(catalog.clone()), Some(preset)),
+                (ScriptRef::Path("/s/hunt.ts".into()), None),
+                (ScriptRef::CatalogId(catalog.clone()), None),
+            ],
+            ..update()
+        };
+        update_setup(id, steps, Some(current), &mut app)
             .await
             .unwrap();
         cx.read(|cx| {
-            let saved = AccountsStore::read(cx)
-                .saved_setups()
-                .iter()
-                .find(|setup| setup.id() == id)
-                .unwrap();
-            assert!(saved.script.is_none());
-            assert_eq!(saved.members[0].assignment.as_ref().unwrap().script, path);
+            let with_preset = Step {
+                script: path.clone(),
+                preset: Some(preset),
+            };
+            assert_eq!(
+                setup(id, cx).queue,
+                [with_preset, Step::of("/s/hunt.ts"), Step::of(&path)]
+            );
         });
         {
             let mut saving = std::pin::pin!(update_setup(
@@ -1432,20 +1471,9 @@ mod tests {
             assert!(saving.as_mut().now_or_never().is_none());
             cx.update(|cx| {
                 AccountsStore::rename_setup(id, "Another edit", cx).unwrap();
-                set_schedule(
-                    id,
-                    ScheduleTrigger::Reset {
-                        days: Default::default(),
-                    },
-                    cx,
-                )
-                .unwrap();
             });
             assert!(matches!(saving.await, Err(SetupUpdateError::Stale)));
-            assert_eq!(
-                cx.read(|cx| AccountsStore::read(cx).setup(id).unwrap().name.clone()),
-                "Another edit"
-            );
+            assert_eq!(cx.read(|cx| setup(id, cx).name.clone()), "Another edit");
         }
         AccountsStore::flush(&mut app).await.unwrap();
         let blocked = block_replacement(dir.path().join("accounts.json"));
@@ -1466,10 +1494,15 @@ mod tests {
                 .all(|setup| setup.name != "Blocked")
         }));
         fs::write(&path, "export default function* () { yield 1; }").unwrap();
-        let mut custom = update();
-        custom.members[0].assignment = Some((ScriptRef::CatalogId(catalog.clone()), None));
+        let changed = SetupDraft {
+            queue: vec![
+                (ScriptRef::Path(path.clone()), None),
+                (ScriptRef::CatalogId(catalog.clone()), None),
+            ],
+            ..update()
+        };
         assert!(matches!(
-            update_setup(id, custom, None, &mut app).await,
+            update_setup(id, changed, None, &mut app).await,
             Err(SetupUpdateError::Script)
         ));
         assert!(matches!(
@@ -1494,33 +1527,20 @@ mod tests {
         );
     }
 
-    async fn queue_main(id: SetupId, cx: &mut TestAppContext) -> (AccountId, QueuedJobId) {
-        let account = AccountId::of("main");
-        let queued = QueuedJobId::next();
-        let started = start_setup(request(id, Conflicts::Ask), |_| true, &mut cx.to_async()).await;
-        assert_eq!(started.ok().unwrap().await, DispatchOutcome::Reached);
-        cx.update(|cx| {
-            let job = &cx.global::<Client>().setup.as_ref().unwrap().requests[&account];
-            job.claim
-                .as_ref()
-                .unwrap()
-                .update(MemberProgress::Waiting(queued));
-        });
-        (account, queued)
-    }
-
     #[gpui::test]
-    async fn updating_a_setup_withdraws_removed_members_only_after_save(cx: &mut TestAppContext) {
+    async fn an_update_changes_the_setup_only_once_it_is_saved(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let id = library(dir.path(), cx);
-        let (account, queued) = queue_main(id, cx).await;
         let draft = || SetupDraft {
             name: "Renamed".into(),
-            script: Some(ScriptRef::Path(dir.path().join("daily.ts"))),
-            preset: None,
             members: vec![],
-            launch: Default::default(),
+            queue: vec![],
+            launch: setups::Launch {
+                new_window: true,
+                grid: false,
+            },
         };
+        let before = cx.read(|cx| setup(id, cx).clone());
         let mut app = cx.to_async();
         let blocked = block_replacement(dir.path().join("accounts.json"));
         assert!(matches!(
@@ -1528,39 +1548,21 @@ mod tests {
             Err(SetupUpdateError::Save(_))
         ));
         drop(blocked);
-        cx.read(|cx| {
-            assert!(cx.global::<Client>().withdrawn.is_empty());
-            assert_eq!(
-                work_of(AccountsStore::read(cx).setup(id).unwrap(), cx).waiting,
-                [account.clone()]
-            );
-        });
+        cx.read(|cx| assert_eq!(setup(id, cx), &before));
         update_setup(id, draft(), None, &mut app).await.unwrap();
         cx.read(|cx| {
-            let setup = AccountsStore::read(cx).setup(id).unwrap();
+            let setup = setup(id, cx);
             assert_eq!(setup.name, "Renamed");
-            assert!(setup.members.is_empty());
-            assert_eq!(cx.global::<Client>().withdrawn, [(account, queued)]);
+            assert!(setup.members.is_empty() && setup.queue.is_empty());
+            assert!(setup.launch.new_window);
         });
     }
 
     #[gpui::test]
-    async fn deleting_only_withdraws_work_and_forgets_the_schedule_after_save(
-        cx: &mut TestAppContext,
-    ) {
+    async fn deleting_forgets_the_schedule_only_once_it_is_saved(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let id = library(dir.path(), cx);
-        let (account, queued) = queue_main(id, cx).await;
-        cx.update(|cx| {
-            schedules::save(
-                id,
-                ScheduleTrigger::Reset {
-                    days: Default::default(),
-                },
-                cx,
-            )
-            .unwrap();
-        });
+        cx.update(|cx| schedules::save(id, reset(), cx).unwrap());
 
         let (failed, error) = tokio::sync::oneshot::channel();
         let blocked = block_replacement(dir.path().join("accounts.json"));
@@ -1573,26 +1575,19 @@ mod tests {
         cx.update(|cx| {
             let store = AccountsStore::read(cx);
             assert_eq!(store.save_error(), Some(message));
-            assert_eq!(
-                work_of(store.setup(id).unwrap(), cx).waiting,
-                [account.clone()]
-            );
+            assert!(store.setup(id).is_some());
             assert!(schedules::planned(id, cx).is_some());
-            assert!(cx.global::<Client>().withdrawn.is_empty());
             delete_setup(id, None, |schedule, _| schedule.unwrap(), cx).unwrap();
-            assert!(setup_run(id, cx).is_some());
         });
         cx.run_until_parked();
         cx.read(|cx| {
             assert!(AccountsStore::read(cx).setup(id).is_none());
-            assert!(setup_run(id, cx).is_none());
             assert!(schedules::planned(id, cx).is_none());
-            assert_eq!(cx.global::<Client>().withdrawn, [(account, queued)]);
         });
     }
 
     #[gpui::test]
-    async fn asking_protects_live_work_and_stopping_only_cancels_the_replacement(
+    async fn asking_protects_live_work_and_replacing_or_stopping_reaches_every_member(
         cx: &mut TestAppContext,
     ) {
         let dir = tempfile::tempdir().unwrap();
@@ -1610,7 +1605,7 @@ mod tests {
         });
         let mut app = cx.to_async();
         let ask = start_setup(request(id, Conflicts::Ask), |_| true, &mut app).await;
-        assert!(matches!(ask, Err(Unstarted::Conflicts(jobs)) if jobs.names == ["Main"]));
+        assert!(matches!(ask, Err(Unstarted::Conflicts(busy)) if busy.names() == ["Main"]));
         assert!(cx.read(|cx| cx.global::<Client>().setup.is_none()));
         let replacement = start_setup(request(id, Conflicts::Replace), |_| true, &mut app).await;
         assert_eq!(replacement.ok().unwrap().await, DispatchOutcome::Reached);
@@ -1618,19 +1613,411 @@ mod tests {
             let account = AccountId::of("main");
             let sent = cx.global::<Client>().setup.as_ref().unwrap();
             assert_eq!(sent.attention, Attention::Front);
-            let job = &sent.requests[&account];
-            assert!(job.replace);
-            let running = QueuedJobId::next();
-            job.claim
-                .as_ref()
-                .unwrap()
-                .update(MemberProgress::Running(running));
-            let setup = AccountsStore::read(cx).setup(id).unwrap().clone();
+            assert_eq!(sent.mode, BatchMode::Replace);
+            assert_eq!(sent.targets[0].account.id(), account);
+            assert_eq!(sent.steps[0].script, dir.path().join("daily.ts"));
+            assert!(sent.targets[0].wanted(cx));
+            let setup = setup(id, cx).clone();
             stop_setup(&setup, cx);
-            stop_setup(&setup, cx);
-            assert!(work_of(&setup, cx).is_empty());
-            assert_eq!(cx.global::<Client>().withdrawn, [(account, running)]);
+            let client = cx.global::<Client>();
+            assert_eq!(client.stopped, std::slice::from_ref(&account));
+            assert!(!client.setup.as_ref().unwrap().targets[0].wanted(cx));
         });
+    }
+
+    fn squad(dir: &Path, cx: &mut TestAppContext) -> SetupId {
+        let id = library(dir, cx);
+        let names = ["main", "alt"];
+        let accounts = names
+            .map(|name| serde_json::json!({ "name": name, "username": name, "password": "saved" }));
+        fs::write(
+            dir.join("accounts.json"),
+            serde_json::json!({ "accounts": accounts }).to_string(),
+        )
+        .unwrap();
+        let members = names.map(AccountId::of).to_vec();
+        let queue = vec![Step::of(dir.join("daily.ts"))];
+        let setup = Setup::new("Daily".into(), members, queue).with_id(id);
+        accounts::write_setups(dir, vec![setup]);
+        cx.update(AccountsStore::reload);
+        id
+    }
+
+    fn sent_to(cx: &mut TestAppContext) -> Option<Vec<String>> {
+        cx.update(|cx| {
+            let sent = cx.global_mut::<Client>().setup.take()?;
+            let targets = sent.targets.iter().filter(|target| target.wanted(cx));
+            Some(targets.map(|target| target.account.name.clone()).collect())
+        })
+    }
+
+    #[gpui::test]
+    async fn accounts_stopped_while_a_setup_is_checked_are_left_out(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let id = squad(dir.path(), cx);
+        for (stopped, outcome, left) in [
+            (
+                &["main"][..],
+                DispatchOutcome::Reached,
+                Some(vec!["alt".to_owned()]),
+            ),
+            (&["main", "alt"], DispatchOutcome::Withdrawn, None),
+        ] {
+            for conflicts in [Conflicts::Ask, Conflicts::Replace, Conflicts::Enqueue] {
+                let mut app = cx.to_async();
+                let mut start =
+                    std::pin::pin!(start_setup(request(id, conflicts), |_| true, &mut app));
+                assert!(start.as_mut().now_or_never().is_none());
+                let stopped: Vec<_> = stopped.iter().map(|name| AccountId::of(name)).collect();
+                cx.update(|cx| stop_accounts(&stopped, cx));
+                assert_eq!(start.await.ok().unwrap().await, outcome);
+                assert_eq!(sent_to(cx), left);
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn a_replacement_accepted_later_wins_over_a_start_still_being_checked(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let id = squad(dir.path(), cx);
+        let (mut slow, mut fast) = (cx.to_async(), cx.to_async());
+        let mut older = std::pin::pin!(start_setup(
+            request(id, Conflicts::Replace),
+            |_| true,
+            &mut slow
+        ));
+        assert!(older.as_mut().now_or_never().is_none());
+        let newer = start_setup(request(id, Conflicts::Replace), |_| true, &mut fast).await;
+        assert_eq!(newer.ok().unwrap().await, DispatchOutcome::Reached);
+        assert_eq!(sent_to(cx).unwrap(), ["main", "alt"]);
+        assert_eq!(older.await.ok().unwrap().await, DispatchOutcome::Withdrawn);
+        assert_eq!(sent_to(cx), None);
+    }
+
+    fn save_queues(dir: &Path, queues: &[(SetupId, &[&str], &str)]) {
+        let setups = queues.iter().map(|(id, members, script)| {
+            let members = members.iter().map(|name| AccountId::of(name)).collect();
+            let queue = vec![Step::of(dir.join(script))];
+            Setup::new(format!("{id:?}"), members, queue).with_id(*id)
+        });
+        accounts::write_setups(dir, setups.collect());
+    }
+
+    async fn squad_with(dir: &Path, queues: &[(SetupId, &[&str], &str)], cx: &mut TestAppContext) {
+        squad(dir, cx);
+        save_queues(dir, queues);
+        cx.update(AccountsStore::reload);
+        cx.run_until_parked();
+    }
+
+    fn never_finishes(
+        mut start: std::pin::Pin<&mut impl Future<Output: Sized>>,
+        cx: &TestAppContext,
+    ) -> bool {
+        (0..20).all(|_| {
+            cx.run_until_parked();
+            start.as_mut().now_or_never().is_none()
+        })
+    }
+
+    fn waits(name: &str, cx: &App) -> bool {
+        setup::waits(&AccountId::of(name), &Presence::Closed(None), cx)
+    }
+
+    #[gpui::test]
+    async fn a_start_waits_for_older_ones_still_being_checked(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let first = squad(dir.path(), cx);
+        for conflicts in [Conflicts::Enqueue, Conflicts::Ask, Conflicts::Skip] {
+            let (mut slow, mut fast) = (cx.to_async(), cx.to_async());
+            let mut older = std::pin::pin!(start_setup(
+                request(first, Conflicts::Replace),
+                |_| true,
+                &mut slow
+            ));
+            assert!(older.as_mut().now_or_never().is_none());
+            let mut newer = std::pin::pin!(start_setup(
+                request(first, conflicts.clone()),
+                |_| true,
+                &mut fast
+            ));
+            assert!(newer.as_mut().now_or_never().is_none());
+            assert!(never_finishes(newer.as_mut(), cx), "{conflicts:?}");
+            assert!(cx.read(|cx| cx.global::<Client>().setup.is_none()));
+
+            assert_eq!(older.await.ok().unwrap().await, DispatchOutcome::Reached);
+            let landed = cx.update(|cx| cx.global_mut::<Client>().setup.take().unwrap());
+            assert_eq!(landed.mode, BatchMode::Replace);
+            let newer = newer.await;
+            assert!(cx.read(|cx| landed.targets.iter().all(|target| target.wanted(cx))));
+            match conflicts {
+                Conflicts::Enqueue => {
+                    newer.ok().unwrap().await;
+                    assert_eq!(sent_to(cx).unwrap(), ["main", "alt"]);
+                }
+                Conflicts::Skip => {
+                    newer.ok().unwrap().await;
+                    assert!(sent_to(cx).unwrap().is_empty());
+                }
+                _ => assert!(
+                    matches!(newer, Err(Unstarted::Conflicts(busy)) if busy.names() == ["main", "alt"])
+                ),
+            }
+        }
+    }
+
+    #[gpui::test]
+    async fn a_start_stops_waiting_once_the_older_one_is_refused_dropped_or_stopped(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let [ready, broken] = [1, 2].map(SetupId::numbered);
+        fs::write(dir.path().join("broken.ts"), "Army.").unwrap();
+        let queues = [
+            (ready, &["main", "alt"][..], "daily.ts"),
+            (broken, &["main", "alt"], "broken.ts"),
+        ];
+        squad_with(dir.path(), &queues, cx).await;
+        for ending in ["refused", "dropped", "stopped"] {
+            let (mut slow, mut fast) = (cx.to_async(), cx.to_async());
+            let mut older = Box::pin(start_setup(
+                request(broken, Conflicts::Replace),
+                |_| true,
+                &mut slow,
+            ));
+            assert!(older.as_mut().now_or_never().is_none());
+            if ending == "stopped" {
+                let members = ["main", "alt"].map(AccountId::of);
+                cx.update(|cx| stop_accounts(&members, cx));
+            }
+            let mut newer = std::pin::pin!(start_setup(
+                request(ready, Conflicts::Enqueue),
+                |_| true,
+                &mut fast
+            ));
+            assert!(newer.as_mut().now_or_never().is_none());
+            match ending {
+                "refused" => {
+                    assert!(never_finishes(newer.as_mut(), cx));
+                    assert!(matches!(older.await, Err(Unstarted::ScriptBroken(_))));
+                }
+                "dropped" => {
+                    assert!(never_finishes(newer.as_mut(), cx));
+                    drop(older);
+                }
+                _ => {}
+            }
+            let reached = newer.await.ok().unwrap().await;
+            assert_eq!(reached, DispatchOutcome::Reached, "{ending}");
+            assert_eq!(sent_to(cx).unwrap(), ["main", "alt"], "{ending}");
+        }
+    }
+
+    #[gpui::test]
+    async fn a_slow_replacement_leaves_out_accounts_given_newer_scripts(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let id = squad(dir.path(), cx);
+        for (given, outcome, left) in [
+            (
+                &["main"][..],
+                DispatchOutcome::Reached,
+                Some(vec!["alt".to_owned()]),
+            ),
+            (&["main", "alt"], DispatchOutcome::Withdrawn, None),
+        ] {
+            let mut app = cx.to_async();
+            let mut older = std::pin::pin!(start_setup(
+                request(id, Conflicts::Replace),
+                |_| true,
+                &mut app
+            ));
+            assert!(older.as_mut().now_or_never().is_none());
+            let given: Vec<_> = cx.update(|cx| {
+                let pending = PendingRuns::edit(cx);
+                let given = given.iter().map(|name| AccountId::of(name));
+                let accepted = pending.accept();
+                given
+                    .map(|account| pending.append_accepted(&account, accepted))
+                    .collect()
+            });
+            assert_eq!(older.await.ok().unwrap().await, outcome);
+            assert_eq!(sent_to(cx), left);
+            assert!(given.iter().all(PendingRun::wanted));
+        }
+    }
+
+    #[gpui::test]
+    async fn a_slow_replacement_leaves_out_a_member_added_on_disk_after_a_newer_start_took_it(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let [daily, alone] = [1, 2].map(SetupId::numbered);
+        let solo = (alone, &["alt"][..], "daily.ts");
+        squad_with(dir.path(), &[(daily, &["main"], "daily.ts"), solo], cx).await;
+        let (mut slow, mut fast) = (cx.to_async(), cx.to_async());
+        let mut older = std::pin::pin!(start_setup(
+            request(daily, Conflicts::Replace),
+            |_| true,
+            &mut slow
+        ));
+        assert!(older.as_mut().now_or_never().is_none());
+        save_queues(dir.path(), &[(daily, &["main", "alt"], "daily.ts"), solo]);
+
+        let newer = start_setup(request(alone, Conflicts::Enqueue), |_| true, &mut fast).await;
+        assert_eq!(newer.ok().unwrap().await, DispatchOutcome::Reached);
+        assert_eq!(sent_to(cx).unwrap(), ["alt"]);
+        assert_eq!(older.await.ok().unwrap().await, DispatchOutcome::Reached);
+        assert_eq!(sent_to(cx).unwrap(), ["main"]);
+    }
+
+    #[gpui::test]
+    async fn members_wait_from_the_moment_a_start_is_accepted_until_it_ends(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let [ready, broken, empty, gone] = [1, 2, 3, 4].map(SetupId::numbered);
+        fs::write(dir.path().join("broken.ts"), "Army.").unwrap();
+        let members = ["main", "alt"];
+        let queues = [
+            (ready, &members[..], "daily.ts"),
+            (broken, &members, "broken.ts"),
+            (empty, &members, "daily.ts"),
+            (gone, &members, "daily.ts"),
+        ];
+        squad_with(dir.path(), &queues, cx).await;
+        cx.update(|cx| {
+            AccountsStore::edit_setup(empty, |setup| setup.queue.clear(), cx).unwrap();
+        });
+        AccountsStore::flush(&mut cx.to_async()).await.unwrap();
+        for (id, wanted) in [
+            (ready, true),
+            (ready, false),
+            (broken, true),
+            (empty, true),
+            (gone, true),
+        ] {
+            let mut app = cx.to_async();
+            let conflicts = Conflicts::Replace;
+            let mut start =
+                std::pin::pin!(start_setup(request(id, conflicts), |_| wanted, &mut app));
+            assert!(start.as_mut().now_or_never().is_none());
+            assert!(cx.read(|cx| members.iter().all(|name| waits(name, cx))));
+            if id == gone {
+                save_queues(dir.path(), &queues[..3]);
+            }
+            match start.await {
+                Ok(reached) => {
+                    assert_eq!(reached.await, DispatchOutcome::Reached);
+                    assert!(cx.read(|cx| members.iter().all(|name| waits(name, cx))));
+                    assert_eq!(sent_to(cx).unwrap(), members);
+                }
+                Err(refused) => assert!(match refused {
+                    Unstarted::Withdrawn => !wanted,
+                    Unstarted::ScriptBroken(_) => id == broken,
+                    Unstarted::NoScript => id == empty,
+                    Unstarted::Gone => id == gone,
+                    _ => false,
+                }),
+            }
+            assert!(!cx.read(|cx| members.iter().any(|name| waits(name, cx))));
+        }
+    }
+
+    #[gpui::test]
+    async fn a_schedule_is_saved_only_with_the_setup_it_was_checked_against(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let id = library(dir.path(), cx);
+        let mut app = cx.to_async();
+        let edited = |script: &str, cx: &mut TestAppContext| {
+            cx.update(|cx| {
+                let queue = vec![Step::of(script)];
+                AccountsStore::edit_setup(id, |setup| setup.queue = queue, cx).unwrap();
+                setup(id, cx).clone()
+            })
+        };
+        let planned = |cx: &mut TestAppContext| cx.read(|cx| schedules::planned(id, cx).is_some());
+
+        let blocked = block_replacement(dir.path().join("accounts.json"));
+        let unsaved = edited("/s/unsaved.ts", cx);
+        assert!(matches!(
+            set_schedule(&unsaved, reset(), &mut app).await,
+            Err(ScheduleError::SetupUnsaved(_))
+        ));
+        assert!(!planned(cx));
+        drop(blocked);
+
+        let checked = edited("/s/checked.ts", cx);
+        AccountsStore::flush(&mut app).await.unwrap();
+        write_setup(dir.path(), vec![Step::of("/s/elsewhere.ts")]);
+        assert!(matches!(
+            set_schedule(&checked, reset(), &mut app).await,
+            Err(ScheduleError::SetupChanged)
+        ));
+        assert!(!planned(cx));
+
+        let current = cx.read(|cx| setup(id, cx).clone());
+        set_schedule(&current, reset(), &mut app).await.unwrap();
+        assert!(planned(cx));
+    }
+
+    #[gpui::test]
+    async fn set_schedule_refreshes_accounts_before_retrying_a_schedule_conflict(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let id = library(dir.path(), cx);
+        let checked = cx.read(|cx| setup(id, cx).clone());
+        let other = SetupId::numbered(2);
+        let other_setup = Setup::new(
+            "Farm".into(),
+            vec![AccountId::of("main")],
+            vec![Step::of("/s/farm.ts")],
+        )
+        .with_id(other);
+        let accounts = cx.read(|cx| AccountsStore::read(cx).accounts().to_vec());
+        let encoded = serde_json::json!({
+            "version": 2,
+            "accounts": accounts,
+            "setups": [checked.clone(), other_setup],
+        });
+        let other_key = serde_json::to_value(other).unwrap();
+        let other_schedule = serde_json::json!({
+            "setups": {
+                other_key.as_str().unwrap(): {
+                    "trigger": { "kind": "reset" },
+                    "through": "2026-12-09T09:00:00Z"
+                }
+            }
+        });
+        let armed = std::rc::Rc::new(std::cell::Cell::new(false));
+        let injected = std::rc::Rc::new(std::cell::Cell::new(false));
+        let folder = dir.path().to_owned();
+        cx.update(|cx| {
+            let (armed, injected) = (armed.clone(), injected.clone());
+            let now = move || {
+                if armed.get() && !injected.replace(true) {
+                    crate::data_file::write_json(&folder.join("accounts.json"), &encoded).unwrap();
+                    crate::data_file::write_json(&folder.join("schedules.json"), &other_schedule)
+                        .unwrap();
+                }
+                "2026-12-09T09:00:00Z".parse().unwrap()
+            };
+            schedules::ScheduleDriver::open(dir.path().join("schedules.json"), now)
+                .start(async |_, _| None, cx);
+        });
+        cx.run_until_parked();
+        armed.set(true);
+        let mut app = cx.to_async();
+        assert!(matches!(
+            set_schedule(&checked, reset(), &mut app).await,
+            Err(ScheduleError::Overlap(message)) if message.contains("Farm")
+        ));
+        assert!(injected.get());
+        assert!(cx.read(|cx| schedules::planned(id, cx).is_none()));
     }
 
     #[gpui::test]
@@ -1643,7 +2030,6 @@ mod tests {
             start_setup(start(), |_| false, &mut app).await,
             Err(Unstarted::Withdrawn)
         ));
-        let mut chosen = start();
         let path = dir.path().join("hunt.ts");
         fs::write(
             &path,
@@ -1651,18 +2037,14 @@ mod tests {
 export default function* () {}"#,
         )
         .unwrap();
-        chosen.script = Some(path);
-        assert!(matches!(
-            start_setup(chosen, |_| true, &mut app).await,
-            Err(Unstarted::NeedsInputs(_))
-        ));
         cx.update(|cx| {
-            assert_eq!(
-                AccountsStore::read(cx).setup(id).unwrap().script,
-                Some(dir.path().join("daily.ts"))
-            );
-            AccountsStore::edit_setup(id, |setup| setup.set_script(None), cx).unwrap();
+            AccountsStore::edit_setup(id, |setup| setup.queue.push(Step::of(path)), cx).unwrap();
         });
+        assert!(matches!(
+            start_setup(start(), |_| true, &mut app).await,
+            Err(Unstarted::NeedsInputs(message)) if message.starts_with("Step 2 · hunt.ts — ")
+        ));
+        cx.update(|cx| AccountsStore::edit_setup(id, |setup| setup.queue.clear(), cx).unwrap());
         assert!(matches!(
             start_setup(start(), |_| true, &mut app).await,
             Err(Unstarted::NoScript)
@@ -1713,32 +2095,20 @@ export default function* () {}"#,
     }
 
     #[gpui::test]
-    async fn a_launch_rereads_only_changed_accounts(cx: &mut TestAppContext) {
+    async fn a_launch_rereads_only_changed_files(cx: &mut TestAppContext) {
         use crate::accounts::READS;
 
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("accounts.json");
-        fs::write(
-            &path,
-            r#"{"accounts":[],"setups":[{"id":1,"name":"Daily","members":[]}]}"#,
-        )
-        .unwrap();
-        cx.update(|cx| AccountsStore::open(path.clone()).install(cx));
-        let start = async || {
-            let request = SetupLaunchRequest {
-                setup: SavedSetup::Id(SetupId::numbered(1)),
-                start: StartMode::Fresh,
-                conflicts: Conflicts::Ask,
-                attention: Attention::Background,
-                script: None,
-            };
-            start_setup(request, |_| true, &mut cx.to_async()).await
-        };
+        let id = write_setup(dir.path(), vec![]);
+        cx.update(|cx| accounts::install_from(dir.path(), cx));
+        let start =
+            async || start_setup(request(id, Conflicts::Ask), |_| true, &mut cx.to_async()).await;
         let before = READS.get();
         assert!(matches!(start().await, Err(Unstarted::NoScript)));
         assert_eq!(READS.get(), before);
 
-        fs::write(&path, r#"{"accounts":[],"setups":[]}"#).unwrap();
+        fs::write(&path, r#"{"version":2,"accounts":[],"setups":[]}"#).unwrap();
         assert!(matches!(start().await, Err(Unstarted::Gone)));
         fs::remove_file(&path).unwrap();
         std::os::unix::fs::symlink(&path, &path).unwrap();

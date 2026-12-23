@@ -2,12 +2,11 @@ use std::{
     cell::Cell,
     collections::{HashMap, VecDeque},
     mem,
-    path::Path,
     rc::Rc,
     time::{Duration, Instant},
 };
 
-use super::{jobs::Queue, queue::QueuedJobId};
+use super::jobs::Queue;
 use crate::{accounts::AccountId, ids::TabId};
 
 const GAP: Duration = Duration::from_secs(1);
@@ -93,22 +92,6 @@ impl Launches {
         launch
     }
 
-    pub(crate) fn withdraw(
-        &mut self,
-        account: &AccountId,
-        id: QueuedJobId,
-        needs_login: bool,
-    ) -> bool {
-        let Some(launch) = self.waiting_mut(account) else {
-            return false;
-        };
-        launch.pending_jobs.withdraw(id);
-        if launch.login.is_none() && !needs_login && launch.pending_jobs.next().is_none() {
-            self.remove(account);
-        }
-        true
-    }
-
     pub(crate) fn unload(&mut self, account: &AccountId) -> Queue {
         self.waiting_mut(account)
             .map_or_else(Queue::default, |launch| mem::take(&mut launch.pending_jobs))
@@ -137,14 +120,18 @@ impl Launches {
         self.waiting.len() != before
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.waiting.is_empty()
+    }
+
     pub(crate) fn accounts(&self) -> impl Iterator<Item = &AccountId> {
         self.waiting.iter().map(|launch| &launch.account)
     }
 
-    pub(crate) fn waiting_scripts(&self) -> HashMap<&AccountId, Option<&Path>> {
+    pub(crate) fn waiting_queues(&self) -> HashMap<&AccountId, &Queue> {
         self.waiting
             .iter()
-            .map(|launch| (&launch.account, launch.pending_jobs.next()))
+            .map(|launch| (&launch.account, &launch.pending_jobs))
             .collect()
     }
 
@@ -191,7 +178,12 @@ pub(crate) fn jitter() -> Duration {
 
 #[cfg(test)]
 mod tests {
-    use super::{super::jobs::JobRequest, *};
+    use std::path::Path;
+
+    use super::{
+        super::jobs::{BatchMode, JobRequest, ResolvedStep},
+        *,
+    };
 
     fn id(name: &str) -> AccountId {
         AccountId::of(name)
@@ -209,9 +201,9 @@ mod tests {
 
     fn enqueue_request(launches: &mut Launches, name: &str, script: &str, replace: bool) {
         add(launches, name).enqueue_request(JobRequest {
-            claim: None,
             script: script.into(),
             values: Default::default(),
+            preset: None,
             replace,
         });
     }
@@ -313,9 +305,9 @@ mod tests {
         add(&mut launches, "main");
         assert_eq!(launches.position(&id("main")), Some((1, 2)));
         assert_eq!(launches.position(&id("alt1")), Some((2, 2)));
-        let scripts = launches.waiting_scripts();
-        assert_eq!(scripts[&id("main")], Some(Path::new("hunt.ts")));
-        assert_eq!(scripts[&id("alt1")], Some(Path::new("daily.ts")));
+        let queues = launches.waiting_queues();
+        assert_eq!(queues[&id("main")].next(), Some(Path::new("hunt.ts")));
+        assert_eq!(queues[&id("alt1")].next(), Some(Path::new("daily.ts")));
     }
 
     #[test]
@@ -324,19 +316,53 @@ mod tests {
         enqueue_request(&mut launches, "main", "a.ts", false);
         enqueue_request(&mut launches, "main", "b.ts", false);
         assert_eq!(
-            launches.waiting_scripts()[&id("main")],
+            launches.waiting_queues()[&id("main")].next(),
             Some(Path::new("a.ts"))
         );
         enqueue_request(&mut launches, "main", "b.ts", true);
         assert_eq!(
-            launches.waiting_scripts()[&id("main")],
+            launches.waiting_queues()[&id("main")].next(),
             Some(Path::new("b.ts"))
         );
         enqueue_request(&mut launches, "main", "a.ts", false);
         assert_eq!(
-            launches.waiting_scripts()[&id("main")],
+            launches.waiting_queues()[&id("main")].next(),
             Some(Path::new("b.ts"))
         );
+    }
+
+    #[test]
+    fn a_batch_for_a_waiting_account_keeps_its_place_and_adds_or_replaces_scripts() {
+        let steps = |scripts: &[&str]| -> Vec<_> {
+            scripts
+                .iter()
+                .map(|script| ResolvedStep {
+                    script: script.into(),
+                    values: Default::default(),
+                    preset: None,
+                })
+                .collect()
+        };
+        let mut launches = Launches::default();
+        enqueue_request(&mut launches, "main", "own.ts", false);
+        add(&mut launches, "alt1");
+        add(&mut launches, "main").batch(BatchMode::Enqueue, &steps(&["a.ts", "b.ts"]));
+        add(&mut launches, "alt1").batch(BatchMode::Enqueue, &steps(&["a.ts"]));
+        assert_eq!(launches.position(&id("main")), Some((1, 2)));
+        let next = |launches: &Launches| {
+            let mut next: Vec<_> = launches
+                .waiting_queues()
+                .into_values()
+                .map(|queue| queue.next().unwrap().to_owned())
+                .collect();
+            next.sort();
+            next
+        };
+        assert_eq!(next(&launches), [Path::new("a.ts"), Path::new("own.ts")]);
+
+        add(&mut launches, "main").batch(BatchMode::Replace, &steps(&["c.ts", "d.ts"]));
+        assert_eq!(launches.position(&id("main")), Some((1, 2)));
+        assert_eq!(next(&launches), [Path::new("a.ts"), Path::new("c.ts")]);
     }
 
     #[test]

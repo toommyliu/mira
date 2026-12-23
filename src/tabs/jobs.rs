@@ -1,15 +1,13 @@
 use std::{
     mem,
     path::{Path, PathBuf},
-    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
 
-use super::{
-    queue::{QueueState, QueuedJob, QueuedJobId},
-    requests::{JobClaim, MemberProgress},
-};
+use uuid::Uuid;
+
+use super::queue::{QueueState, QueuedJob, QueuedJobId};
 use crate::{
     accounts::AccountId,
     automation::watchdog::{Fired, WatchdogAction},
@@ -22,8 +20,8 @@ struct Job {
     id: QueuedJobId,
     script: PathBuf,
     inputs: JobInputs,
+    preset: Option<Uuid>,
     origin: Origin,
-    claims: Vec<Rc<JobClaim>>,
     ahead: bool,
 }
 
@@ -31,7 +29,6 @@ struct Job {
 enum Origin {
     Tab,
     Account,
-    Setup,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -57,27 +54,14 @@ impl Job {
             id: QueuedJobId::next(),
             script,
             inputs,
+            preset: None,
             origin: Origin::Tab,
-            claims: Vec::new(),
             ahead: false,
         }
     }
 
     fn added(script: PathBuf, values: Arc<Values>) -> Self {
         Self::new(script, JobInputs::Listed(Some(values)))
-    }
-
-    fn publish(&self, progress: MemberProgress) {
-        let progress = match (self.origin, progress) {
-            (
-                Origin::Tab | Origin::Account,
-                MemberProgress::Waiting(_) | MemberProgress::Running(_) | MemberProgress::Held(_),
-            ) => MemberProgress::Joined(self.id),
-            _ => progress,
-        };
-        for claim in &self.claims {
-            claim.update(progress);
-        }
     }
 
     fn values(&self) -> Option<&Arc<Values>> {
@@ -87,30 +71,8 @@ impl Job {
         }
     }
 
-    fn merge(&mut self, other: &mut Job) -> bool {
-        if self.script != other.script || self.values() != other.values() {
-            return false;
-        }
-        if self.origin == Origin::Setup || other.origin == Origin::Account {
-            self.origin = other.origin;
-        }
-        self.claims.retain(|claim| claim.wanted());
-        self.claims.append(&mut other.claims);
-        self.publish(MemberProgress::Waiting(self.id));
-        true
-    }
-
-    fn unclaimed(&mut self) -> bool {
-        self.claims.retain(|claim| claim.wanted());
-        self.origin == Origin::Setup && self.claims.is_empty()
-    }
-
     fn follows_account(&self) -> bool {
-        self.origin != Origin::Tab || !self.claims.is_empty()
-    }
-
-    fn frozen(&self) -> bool {
-        self.claims.iter().any(|claim| claim.wanted())
+        self.origin == Origin::Account
     }
 
     fn listed(&self) -> bool {
@@ -133,7 +95,6 @@ impl Job {
         };
         QueuedJob {
             id: self.id,
-            frozen: self.frozen(),
             script: self.script.clone(),
             values,
             state,
@@ -145,24 +106,42 @@ impl Job {
 pub(crate) struct JobRequest {
     pub(crate) script: PathBuf,
     pub(crate) values: Arc<Values>,
+    pub(crate) preset: Option<Uuid>,
     pub(crate) replace: bool,
-    pub(crate) claim: Option<Rc<JobClaim>>,
 }
 
 impl From<JobRequest> for Job {
     fn from(request: JobRequest) -> Self {
-        let origin = if request.claim.is_some() {
-            Origin::Setup
-        } else {
-            Origin::Account
-        };
         Self {
-            origin,
+            preset: request.preset,
+            origin: Origin::Account,
             ahead: request.replace,
-            claims: request.claim.into_iter().collect(),
             ..Self::added(request.script, request.values)
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct ResolvedStep {
+    pub(crate) script: PathBuf,
+    pub(crate) values: Arc<Values>,
+    pub(crate) preset: Option<Uuid>,
+}
+
+impl From<&ResolvedStep> for Job {
+    fn from(step: &ResolvedStep) -> Self {
+        Self {
+            preset: step.preset,
+            origin: Origin::Account,
+            ..Self::added(step.script.clone(), step.values.clone())
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BatchMode {
+    Replace,
+    Enqueue,
 }
 
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -181,38 +160,41 @@ impl Queue {
         self.waiting.first().map(|job| job.script.as_path())
     }
 
+    pub(super) fn waiting_len(&self) -> usize {
+        self.waiting.len()
+    }
+
+    pub(super) fn is_playing(&self) -> bool {
+        self.playing
+    }
+
+    pub(super) fn ends(&self) -> Option<[QueuedJobId; 2]> {
+        Some([self.waiting.first()?.id, self.waiting.last()?.id])
+    }
+
     pub(crate) fn enqueue_request(&mut self, request: JobRequest) {
         self.enqueue(request.into());
     }
 
-    fn enqueue(&mut self, mut job: Job) {
-        if job.ahead {
-            self.waiting.retain_mut(|listed| !job.merge(listed));
-            self.insert(0, job);
-        } else if !self.waiting.iter_mut().any(|listed| listed.merge(&mut job)) {
-            self.insert(self.waiting.len(), job);
-        }
+    fn enqueue(&mut self, job: Job) {
+        let at = if job.ahead { 0 } else { self.waiting.len() };
+        self.waiting.insert(at, job);
         self.play();
     }
 
-    pub(super) fn withdraw(&mut self, id: QueuedJobId) -> bool {
-        let before = self.waiting.len();
-        self.waiting
-            .retain_mut(|job| job.id != id || !job.unclaimed());
-        self.waiting.len() < before
+    pub(super) fn batch(&mut self, mode: BatchMode, steps: &[ResolvedStep]) {
+        if mode == BatchMode::Replace {
+            self.waiting.clear();
+        }
+        self.waiting.extend(steps.iter().map(Job::from));
+        self.play();
     }
 
-    pub(super) fn take(&mut self, mut pending_jobs: Queue) {
-        if self.playing {
-            pending_jobs.play();
-        }
-        let (mut ahead, mut behind): (Vec<Job>, Vec<Job>) =
+    pub(super) fn take(&mut self, pending_jobs: Queue) {
+        let (ahead, behind): (Vec<Job>, Vec<Job>) =
             pending_jobs.waiting.into_iter().partition(|job| job.ahead);
-        self.waiting
-            .retain_mut(|job| !ahead.iter_mut().any(|incoming| incoming.merge(job)));
-        behind.retain_mut(|job| !self.waiting.iter_mut().any(|listed| listed.merge(job)));
         self.waiting.splice(0..0, ahead);
-        self.waiting.append(&mut behind);
+        self.waiting.extend(behind);
         self.play();
     }
 
@@ -229,13 +211,9 @@ impl Queue {
     }
 
     pub(crate) fn add(&mut self, script: PathBuf, values: Values) -> QueuedJobId {
-        self.insert(self.waiting.len(), Job::added(script, Arc::new(values)))
-    }
-
-    fn insert(&mut self, at: usize, job: Job) -> QueuedJobId {
+        let job = Job::added(script, Arc::new(values));
         let id = job.id;
-        job.publish(MemberProgress::Waiting(id));
-        self.waiting.insert(at, job);
+        self.waiting.push(job);
         id
     }
 
@@ -244,26 +222,20 @@ impl Queue {
     }
 
     pub(super) fn resume(&mut self, active: bool) {
-        if !self.playing {
-            for job in &self.waiting {
-                job.publish(MemberProgress::Waiting(job.id));
-            }
-        }
         self.playing = active || !self.waiting.is_empty();
     }
 
     pub(crate) fn pause(&mut self) {
         self.playing = false;
-        for job in &self.waiting {
-            job.publish(MemberProgress::Paused(job.id));
-        }
     }
 
     pub(crate) fn set_values(&mut self, id: QueuedJobId, values: Option<Values>) {
-        if let Some(job) = self.waiting.iter_mut().find(|job| job.id == id)
-            && !job.frozen()
-        {
-            job.inputs = JobInputs::Listed(values.map(Arc::new));
+        if let Some(job) = self.waiting.iter_mut().find(|job| job.id == id) {
+            let inputs = JobInputs::Listed(values.map(Arc::new));
+            if job.inputs != inputs {
+                job.inputs = inputs;
+                job.preset = None;
+            }
         }
     }
 
@@ -359,16 +331,6 @@ impl<R> JobState<R> {
             | JobState::Stopping { job, .. }
             | JobState::Held { job, .. }
             | JobState::Ended(Ending { job, .. }) => Some(job),
-        }
-    }
-
-    fn active_job(&mut self) -> Option<(&mut Job, Option<&AccountId>)> {
-        match self {
-            Self::Starting { job, character, .. }
-            | Self::Running { job, character, .. }
-            | Self::Stopping { job, character, .. } => Some((job, character.as_ref())),
-            Self::Held { job, character, .. } => Some((job, Some(character))),
-            _ => None,
         }
     }
 
@@ -854,12 +816,6 @@ impl<R> Jobs<R> {
         &self.status
     }
 
-    fn kept_job(&mut self) -> Option<&mut Job> {
-        let (job, character) = self.current.as_mut()?.active_job()?;
-        (self.status.keeps && (character.is_none() || character == self.owner.as_ref()))
-            .then_some(job)
-    }
-
     pub(crate) fn has_account_request(&self) -> bool {
         if self.queue.has_account_request() {
             return true;
@@ -873,31 +829,15 @@ impl<R> Jobs<R> {
         }
     }
 
-    pub(crate) fn needs_login(&mut self) -> bool {
-        (self.queue.playing && !self.queue.waiting.is_empty()) || self.kept_job().is_some()
-    }
-
-    fn join_current(&mut self, job: &mut Job) -> bool {
-        job.origin == Origin::Setup && self.kept_job().is_some_and(|current| current.merge(job))
-    }
-
-    pub(crate) fn take(&mut self, mut pending_jobs: Queue, tab: &Tab) -> Vec<Effect> {
-        pending_jobs
-            .waiting
-            .retain_mut(|job| !self.join_current(job));
+    pub(crate) fn take(&mut self, pending_jobs: Queue, tab: &Tab) -> Vec<Effect> {
         if pending_jobs.waiting.is_empty() {
-            self.publish_claims();
             return Vec::new();
         }
         self.edit(|queue| queue.take(pending_jobs), tab)
     }
 
     pub(crate) fn enqueue(&mut self, request: JobRequest, tab: &Tab) -> Vec<Effect> {
-        let mut job = Job::from(request);
-        if !job.ahead && self.join_current(&mut job) {
-            self.publish_claims();
-            return Vec::new();
-        }
+        let job = Job::from(request);
         let skips = job.ahead && !self.status.can_run;
         let mut effects = self.edit(|queue| queue.enqueue(job), tab);
         if skips {
@@ -906,50 +846,27 @@ impl<R> Jobs<R> {
         effects
     }
 
-    pub(crate) fn withdraw(&mut self, id: QueuedJobId, tab: &Tab) -> Vec<Effect> {
-        if let Some((job, _)) = self.current.as_mut().and_then(JobState::active_job)
-            && job.id == id
-        {
-            if !job.unclaimed() {
-                return Vec::new();
-            }
-            let stop = if self.queue.waiting.is_empty() {
-                JobEvent::Stop
-            } else {
-                JobEvent::Skip
-            };
-            return self.handle(stop, tab);
-        }
-        let keeps_playing = self.kept_job().is_some_and(|job| job.listed());
-        self.edit(
-            |queue| {
-                if queue.withdraw(id) && !keeps_playing && queue.waiting.is_empty() {
-                    queue.pause();
-                }
-            },
-            tab,
-        )
+    pub(crate) fn enqueue_batch(&mut self, steps: &[ResolvedStep], tab: &Tab) -> Vec<Effect> {
+        self.edit(|queue| queue.batch(BatchMode::Enqueue, steps), tab)
     }
 
-    fn publish_claims(&self) {
-        if let Some(job) = self.current.as_ref().and_then(JobState::job)
-            && !job.claims.is_empty()
-        {
-            job.publish(if self.status.engaged {
-                MemberProgress::Running(job.id)
-            } else if self.status.keeps {
-                MemberProgress::Held(job.id)
-            } else if matches!(self.current, Some(JobState::Ended(_))) {
-                MemberProgress::Failed
-            } else {
-                MemberProgress::Inactive
-            });
+    pub(crate) fn replace_batch(&mut self, steps: &[ResolvedStep], tab: &Tab) -> Vec<Effect> {
+        if self.closing || matches!(self.current, Some(JobState::Disabled { .. })) {
+            return Vec::new();
         }
+        let skips = !self.status.can_run;
+        if let Some(JobState::Stopping { why, .. }) = &mut self.current {
+            *why = StopReason::Skipped;
+        }
+        let mut effects = self.edit(|queue| queue.batch(BatchMode::Replace, steps), tab);
+        if skips {
+            effects.extend(self.handle(JobEvent::Skip, tab));
+        }
+        effects
     }
 
     fn publish(&mut self) {
         self.status = Arc::new(self.fresh());
-        self.publish_claims();
     }
 
     fn fresh(&self) -> ScriptStatus {
@@ -1146,9 +1063,6 @@ impl<R> Jobs<R> {
                 if let JobInputs::Listed(values) = &job.inputs {
                     job.inputs = values.clone().map_or(JobInputs::Saved, JobInputs::Given);
                 }
-                if job.unclaimed() {
-                    job.origin = Origin::Tab;
-                }
                 let job = Job {
                     id: QueuedJobId::next(),
                     ..job
@@ -1285,12 +1199,6 @@ impl<R> Jobs<R> {
         effects: &mut Vec<Effect>,
     ) {
         job.inputs = inputs.into();
-        if self.queue.playing && (character.is_none() || character == self.owner) {
-            self.queue
-                .waiting
-                .retain_mut(|waiting| waiting.origin != Origin::Setup || !job.merge(waiting));
-            self.queue.playing = !self.queue.waiting.is_empty();
-        }
         self.start(job, character, None, tab, effects);
     }
 
@@ -1515,18 +1423,12 @@ impl<R> Jobs<R> {
 
     fn end(
         &mut self,
-        mut job: Job,
+        job: Job,
         outcome: Outcome,
         took: Option<Duration>,
         tab: &Tab,
         effects: &mut Vec<Effect>,
     ) {
-        if matches!(outcome, Outcome::Completed | Outcome::Exited { .. }) {
-            job.publish(MemberProgress::Finished(tab.now));
-        }
-        if !matches!(outcome, Outcome::Failed { .. } | Outcome::Killed(_)) {
-            job.claims.clear();
-        }
         if let Some(took) = took {
             let ended = RunEvent::Ended {
                 outcome: outcome.clone(),
@@ -1591,25 +1493,6 @@ impl<R> Jobs<R> {
         let Some(from) = self.owner.replace(to.clone()) else {
             return false;
         };
-        if let Some((job, _)) = self.current.as_mut().and_then(JobState::active_job) {
-            job.claims.clear();
-        }
-        if let Some(
-            JobState::Ended(ending)
-            | JobState::Starting {
-                step:
-                    StartStep::Checking {
-                        after: Some(ending),
-                    }
-                    | StartStep::Asking {
-                        after: Some(ending),
-                    },
-                ..
-            },
-        ) = &mut self.current
-        {
-            ending.job.claims.clear();
-        }
         let pending_jobs = self.queue.release();
         if pending_jobs.next().is_some() {
             effects.push(Effect::Return {
@@ -1756,13 +1639,8 @@ impl<R> Jobs<R> {
         }
     }
 
-    pub(crate) fn preset(&self) -> Option<uuid::Uuid> {
-        self.current
-            .as_ref()?
-            .job()?
-            .claims
-            .iter()
-            .find_map(|claim| claim.1)
+    pub(crate) fn preset(&self) -> Option<Uuid> {
+        self.current.as_ref()?.job()?.preset
     }
 
     pub(crate) fn upcoming(&self) -> Option<&PathBuf> {
@@ -1793,7 +1671,7 @@ impl<R> Jobs<R> {
 
     pub(super) fn summaries(
         &self,
-    ) -> impl Iterator<Item = (QueuedJobId, PathBuf, ScriptPhase, Option<Duration>, bool)> {
+    ) -> impl Iterator<Item = (QueuedJobId, PathBuf, ScriptPhase, Option<Duration>)> {
         let ended = self.queue.ended.iter().map(|job| {
             let QueueState::Ended { outcome, took } = &job.state else {
                 unreachable!()
@@ -1803,7 +1681,6 @@ impl<R> Jobs<R> {
                 job.script.clone(),
                 ScriptPhase::ended(outcome),
                 Some(*took),
-                job.frozen,
             )
         });
         ended.chain(self.live_rows(false).map(|job| {
@@ -1812,16 +1689,8 @@ impl<R> Jobs<R> {
                 QueueState::Underway(phase) => phase,
                 QueueState::Ended { .. } => unreachable!(),
             };
-            (job.id, job.script, phase, None, job.frozen)
+            (job.id, job.script, phase, None)
         }))
-    }
-
-    pub(super) fn frozen_matches(&self, cached: impl Iterator<Item = bool>) -> bool {
-        self.listed()
-            .into_iter()
-            .chain(&self.queue.waiting)
-            .map(Job::frozen)
-            .eq(cached.skip(self.queue.ended.len()))
     }
 
     fn live_rows(&self, include_values: bool) -> impl Iterator<Item = QueuedJob> {

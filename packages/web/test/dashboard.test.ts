@@ -15,13 +15,14 @@ import {
   setupCommand,
 } from "../src/api.ts";
 import {
+  canStart,
+  canStop,
   character,
   login,
   place,
   progress,
   queue,
   script,
-  startLabel,
   tone,
 } from "../src/format.ts";
 import commands from "./fixtures/commands.json" with { type: "json" };
@@ -32,6 +33,11 @@ function snapshot(payload: unknown = fixture): Snapshot {
   const decoded = decodeSnapshot(JSON.stringify(payload));
   assert.equal(decoded._tag, "Success");
   return decoded.value;
+}
+
+function withSetupId(id: string): string {
+  const [setup] = fixture.setups;
+  return JSON.stringify({ ...fixture, setups: [{ ...setup, id }] });
 }
 
 test("the dashboard decodes every snapshot field, phase and action", () => {
@@ -48,6 +54,20 @@ test("the dashboard decodes every snapshot field, phase and action", () => {
     new Set(Action.literals),
   );
 });
+
+for (const id of ["", "broken", "1"]) {
+  test(`a snapshot is refused when a setup's id is ${JSON.stringify(id)}`, () => {
+    assert.equal(decodeSnapshot(withSetupId(id))._tag, "Failure");
+  });
+}
+
+for (const id of ["6f9619ff-8b86-4d01-b42d-00cf4fc964ff", "6F9619FF-8B86-4D01-B42D-00CF4FC964FF"]) {
+  test(`a snapshot keeps the setup id ${id}`, () => {
+    const decoded = decodeSnapshot(withSetupId(id));
+    assert.equal(decoded._tag, "Success");
+    assert.equal(decoded.value.setups?.[0]?.id, id);
+  });
+}
 
 test("tab details and statuses reflect the snapshot", () => {
   const { tabs } = snapshot();
@@ -77,17 +97,31 @@ test("tab details and statuses reflect the snapshot", () => {
   );
 });
 
-test("setups distinguish active, completed, new and unconfigured runs", () => {
+test("setups show their progress and offer only the orders they can take", () => {
   assert.deepEqual(
-    snapshot().setups?.map((setup) => [progress(setup), startLabel(setup)]),
+    snapshot().setups?.map((setup) => ({
+      progress: progress(setup),
+      start: canStart(setup),
+      stop: canStop(setup),
+    })),
     [
-      ["hunt.ts · 1 of 4 running · 1 done", { verb: "Continue", mode: "continue" }],
-      ["daily.ts · 0 of 1 running · 1 done", { verb: "Start again", mode: "fresh" }],
-      ["daily.ts · 0 of 1 running", { verb: "Start", mode: "continue" }],
-      ["No script · 0 of 1 running", null],
-      ["boss.ts · 0 of 1 running", { verb: "Start", mode: "continue" }],
+      {
+        progress: "hunt.ts + 1 more · 1 of 4 running · 2 waiting · 1 done",
+        start: true,
+        stop: true,
+      },
+      { progress: "daily.ts · 0 of 1 running · 1 done", start: true, stop: false },
+      { progress: "daily.ts · 0 of 1 running", start: true, stop: false },
+      { progress: "No scripts · 0 of 1 running", start: false, stop: false },
+      { progress: "boss.ts · 0 of 1 running · 1 waiting", start: true, stop: true },
     ],
   );
+});
+
+test("a setup without accounts can't start", () => {
+  const setup = snapshot().setups?.[0];
+  assert.ok(setup);
+  assert.equal(canStart({ ...setup, members: 0 }), false);
 });
 
 type Reply = { status: number; body?: unknown };
@@ -121,17 +155,23 @@ test("tab actions send the displayed id, revision and selected script", async (t
   }
 });
 
-test("setup orders carry the start mode, conflict choice or current stop revision", async (t) => {
+test("setup orders send the displayed id and name with any conflict choice", async (t) => {
   const request = respond(t, commands.setupReplies.sent);
   const [farm, daily] = snapshot().setups ?? [];
-  assert.ok(farm?.revision && daily);
-  await setupCommand("token", farm, { action: "start", mode: "continue" });
+  assert.ok(farm && daily);
+  await setupCommand("token", farm, { action: "start" });
   assert.deepEqual(request(), commands.setups.start);
-  await setupCommand("token", farm, { action: "start", mode: "continue", conflicts: "replace" });
+  await setupCommand("token", farm, {
+    action: "start",
+    conflicts: "replace",
+    confirm: "example-confirm",
+  });
   assert.deepEqual(request(), commands.setups.replace);
-  await setupCommand("token", daily, { action: "start", mode: "fresh", conflicts: "skip" });
+  await setupCommand("token", farm, { action: "start", conflicts: "enqueue" });
+  assert.deepEqual(request(), commands.setups.enqueue);
+  await setupCommand("token", daily, { action: "start", conflicts: "skip" });
   assert.deepEqual(request(), commands.setups.skip);
-  await setupCommand("token", farm, { action: "stop", revision: farm.revision });
+  await setupCommand("token", farm, { action: "stop" });
   assert.deepEqual(request(), commands.setups.stop);
 });
 
@@ -150,9 +190,24 @@ for (const [kind, reply] of Object.entries(
     const request = respond(t, reply);
     const farm = snapshot().setups?.[0];
     assert.ok(farm);
-    const result = await setupCommand("token", farm, { action: "start", mode: "continue" });
+    const result = await setupCommand("token", farm, { action: "start" });
     assert.deepEqual(request(), commands.setups.start);
-    assert.deepEqual(result, kind === "conflicts" ? { kind, names: ["Main", "Alt"] } : { kind });
+    assert.deepEqual(
+      result,
+      kind === "conflicts"
+        ? { kind, names: ["Main", "Alt"], confirm: "example-confirm" }
+        : { kind },
+    );
+  });
+}
+
+for (const confirm of [undefined, ""]) {
+  test(`setup conflicts are refused when confirm is ${JSON.stringify(confirm)}`, async (t) => {
+    const { status, body } = commands.setupReplies.conflicts;
+    respond(t, { status, body: { ...body, confirm } });
+    const farm = snapshot().setups?.[0];
+    assert.ok(farm);
+    assert.deepEqual(await setupCommand("token", farm, { action: "start" }), { kind: "failed" });
   });
 }
 
