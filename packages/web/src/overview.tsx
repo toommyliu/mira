@@ -126,19 +126,7 @@ export function Overview(props: {
           )}
         </Show>
       </header>
-      <Show when={setup()}>
-        {(current) => (
-          <>
-            <Progress
-              list={list()}
-              label={parts()
-                .map((part) => part.text)
-                .join(", ")}
-            />
-            <Schedule setup={current()} />
-          </>
-        )}
-      </Show>
+      <Show when={setup()}>{(current) => <Schedule setup={current()} />}</Show>
       <Show when={waiting().length > 0}>
         <section class="needs" aria-labelledby="needs-title">
           <h2 id="needs-title" class="needs-title">
@@ -400,18 +388,6 @@ function ConflictDialog(props: {
         {one() ? "Replace script" : "Replace scripts"}
       </Answer>
     </Question>
-  );
-}
-
-function Progress(props: { list: readonly Member[]; label: string }) {
-  return (
-    <div class="progress" role="img" aria-label={props.label}>
-      <For each={props.list} keyed={(member: Member) => keyText(member.key)}>
-        {(member) => (
-          <span data-tone={statusTone[member().row.status]} data-status={member().row.status} />
-        )}
-      </For>
-    </div>
   );
 }
 

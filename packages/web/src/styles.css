@@ -874,38 +874,6 @@ textarea.input {
   gap: var(--space-6);
 }
 
-.progress {
-  display: flex;
-  gap: 3px;
-  height: var(--layout-track);
-  margin-top: var(--space-12);
-}
-
-.progress > span {
-  flex: 1;
-  border-radius: var(--radius-xs);
-  background: var(--muted);
-  transition: background-color 240ms ease;
-}
-
-.progress > [data-status="running"],
-.progress > [data-status="starting"] {
-  background: var(--foreground);
-}
-
-.progress > [data-status="needsYou"] {
-  background: var(--warning);
-}
-
-.progress > [data-status="failed"] {
-  background: var(--destructive);
-}
-
-.progress > [data-status="idle"],
-.progress > [data-status="done"] {
-  background: color-mix(in srgb, var(--muted-foreground) 45%, transparent);
-}
-
 .schedule-trigger {
   display: inline-flex;
   align-items: center;
