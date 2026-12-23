@@ -291,6 +291,8 @@ function setupReport(sent: SetupSent): string {
       return "This setup was renamed or deleted.";
     case "script":
       return "This setup has no scripts. Add one in Mira's Manager.";
+    case "members":
+      return "This setup has no accounts. Add some in Mira's Manager.";
     case "dotnet":
       return DOTNET_UNAVAILABLE;
     case "broken":
@@ -371,13 +373,13 @@ export function SetupControls(props: {
           <AlertDialogTitle>Start {props.setup.name}?</AlertDialogTitle>
           <AlertDialogDescription>
             {busy().length === 1
-              ? `${names(busy())} is already running another script.`
-              : `${names(busy())} are already running other scripts.`}
+              ? `${names(busy())} already has a script running or waiting. Replacing stops active scripts and clears waiting queues.`
+              : `${names(busy())} already have scripts running or waiting. Replacing stops active scripts and clears waiting queues.`}
           </AlertDialogDescription>
           <div class="dialog-actions">
             <AlertDialogClose>Cancel</AlertDialogClose>
             <AlertDialogClose action={() => send({ action: "start", conflicts: "skip" })}>
-              Leave running
+              Skip busy
             </AlertDialogClose>
             <AlertDialogClose action={() => send({ action: "start", conflicts: "enqueue" })}>
               Add to queue

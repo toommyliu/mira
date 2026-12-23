@@ -34,11 +34,10 @@ fn read_all(
     source: impl Fn(&std::path::Path) -> &'static str,
 ) -> (Definitions, Vec<PathBuf>) {
     let mut definitions = Definitions::default();
-    let mut read = Vec::new();
-    while let Some(script) = definitions.next(setup) {
+    let read = definitions.unread(setup);
+    for script in read.iter().cloned() {
         let declared = extract("script", &script, source(&script)).unwrap();
-        definitions.insert(script.clone(), Ok(declared));
-        read.push(script);
+        definitions.insert(script, Ok(declared));
     }
     (definitions, read)
 }
@@ -186,7 +185,9 @@ fn send(
         preset: None,
     });
     let setup = setup(&["main", "alt1", "alt2", "removed"], Vec::new());
-    dispatch(&setup, steps.into(), conflicts, Attention::Background, cx).map(drop)
+    let accepted = PendingRuns::edit(cx).accept();
+    let attention = Attention::Background;
+    dispatch(&setup, steps.into(), conflicts, attention, accepted, cx).map(drop)
 }
 
 fn install(cx: &mut App) -> tempfile::TempDir {
@@ -217,7 +218,7 @@ fn sent(cx: &mut App) -> (BatchMode, Vec<String>) {
     let dispatch = cx.global_mut::<Sent>().0.pop().unwrap();
     assert_eq!(dispatch.steps.len(), 2);
     let targets = dispatch.targets.iter();
-    let names = targets.map(|account| account.name.clone()).collect();
+    let names = targets.map(|target| target.account.name.clone()).collect();
     (dispatch.mode, names)
 }
 
@@ -243,7 +244,7 @@ fn a_member_with_any_script_running_or_waiting_is_busy(cx: &mut TestAppContext) 
             waiting,
         ] {
             let asked = send([("alt1", busy)], Conflicts::Ask, cx);
-            assert!(matches!(asked, Err(Unstarted::Conflicts(names)) if names == ["alt1"]));
+            assert!(matches!(asked, Err(Unstarted::Conflicts(busy)) if busy.names() == ["alt1"]));
         }
         assert!(cx.global::<Sent>().0.is_empty());
         let idle = [
@@ -287,15 +288,64 @@ fn each_answer_for_busy_members_sends_the_right_accounts_and_mode(cx: &mut TestA
 }
 
 #[gpui::test]
+fn a_setup_whose_accounts_are_all_gone_refuses_but_skipping_every_busy_one_does_not(
+    cx: &mut TestAppContext,
+) {
+    cx.update(|cx| {
+        let _dir = install(cx);
+        let gone = setup(&["removed"], Vec::new());
+        for conflicts in [Conflicts::Ask, Conflicts::Replace, Conflicts::Skip] {
+            let accepted = PendingRuns::edit(cx).accept();
+            let attention = Attention::Background;
+            let refused = dispatch(&gone, Vec::new(), conflicts, attention, accepted, cx);
+            assert!(matches!(refused, Err(Unstarted::NoMembers)));
+        }
+        let busy = ["main", "alt1", "alt2"]
+            .map(|username| (username, online("/s/other.ts", ScriptPhase::Running)));
+        send(busy, Conflicts::Skip, cx).ok().unwrap();
+        assert_eq!(sent(cx), (BatchMode::Enqueue, Vec::new()));
+    });
+}
+
+#[gpui::test]
+fn a_dotnet_failure_names_the_step_only_when_there_are_several(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    cx.update(|cx| {
+        script_inputs::init(dir.path().join("inputs.json"), cx);
+        let step = |queue: Vec<Step>, cx: &App| {
+            let setup = setup(&["main"], queue);
+            let (mut definitions, _) = read_all(&setup, |_| "");
+            let offline = scripting::RuntimeFailure::Setup("Offline".into());
+            definitions.insert(
+                "/Users/me/Farm.cs".into(),
+                Err(InputError::DotnetUnavailable(offline)),
+            );
+            match definitions.resolve(&setup, Check::Start, cx) {
+                Err(Unstarted::DotnetUnavailable { step, .. }) => step,
+                _ => panic!("the runtime is missing"),
+            }
+        };
+        let farm = Step::of("/Users/me/Farm.cs");
+        assert_eq!(step(vec![farm.clone()], cx), None);
+        let several = vec![Step::of("/s/hunt.ts"), farm];
+        assert_eq!(step(several, cx).as_deref(), Some("Step 2 · Farm.cs"));
+    });
+}
+
+#[gpui::test]
 fn a_start_still_opening_a_members_window_keeps_that_member_busy(cx: &mut TestAppContext) {
     cx.update(|cx| {
         let _dir = install(cx);
-        let runs = |cx: &mut App| cx.global::<Sent>().0.last().unwrap().pending.clone();
+        let runs = |cx: &mut App| -> HashMap<_, _> {
+            let targets = &cx.global::<Sent>().0.last().unwrap().targets;
+            let run = |target: &Target| (target.account.id(), target.run.clone().unwrap());
+            targets.iter().map(run).collect()
+        };
         send([], Conflicts::Ask, cx).ok().unwrap();
         let first = runs(cx);
         let again = send([], Conflicts::Ask, cx);
         assert!(
-            matches!(again, Err(Unstarted::Conflicts(names)) if names == ["main", "alt1", "alt2"])
+            matches!(again, Err(Unstarted::Conflicts(busy)) if busy.names() == ["main", "alt1", "alt2"])
         );
 
         send([], Conflicts::Enqueue, cx).ok().unwrap();
@@ -305,7 +355,7 @@ fn a_start_still_opening_a_members_window_keeps_that_member_busy(cx: &mut TestAp
 
         send([], Conflicts::Replace, cx).ok().unwrap();
         assert!(!first[&id("alt1")].wanted());
-        assert!(runs(cx).values().all(PendingRun::wanted));
+        assert!(runs(cx).values().all(|run| run.wanted()));
     });
 }
 
@@ -326,8 +376,8 @@ fn a_failed_player_is_left_out_and_a_setup_with_no_other_member_refuses(cx: &mut
     });
 }
 
-#[test]
-fn account_stop_includes_any_running_or_waiting_script() {
+#[gpui::test]
+fn account_stop_includes_any_running_or_waiting_script(cx: &mut TestAppContext) {
     let presences = [
         ("main", online("/s/daily.ts", ScriptPhase::Running)),
         (
@@ -338,11 +388,10 @@ fn account_stop_includes_any_running_or_waiting_script() {
         ("alt3", online("/s/hunt.ts", ScriptPhase::Running)),
         ("alt4", signing_in(Login::Online)),
     ];
-    let found = stoppable(
-        presences
-            .iter()
-            .map(|(username, presence)| (id(username), presence)),
-    );
+    let found = cx.read(|cx| {
+        let members = presences.iter();
+        stoppable(members.map(|(name, presence)| (id(name), presence)), cx)
+    });
     assert_eq!(
         found,
         StoppableMembers {

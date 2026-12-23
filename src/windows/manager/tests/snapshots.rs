@@ -339,7 +339,7 @@ fn snapshot_every_confirmation() {
             let ask = Ask::Start {
                 setup: id_of("Daily", cx),
                 name: "Daily".into(),
-                busy: vec!["main".into(), "alt2".into()],
+                busy: BusyMembers::test(&["main", "alt2"]),
             };
             manager.ask(ask, cx)
         },

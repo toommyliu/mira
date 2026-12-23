@@ -222,3 +222,72 @@ fn steps_are_added_changed_and_removed_one_at_a_time(cx: &mut gpui::TestAppConte
     assert_eq!(queue(cx), [Step::of(&warlord), Step::of(&daily)]);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[gpui::test]
+fn a_name_mira_cannot_use_keeps_the_setup_being_edited_in_view(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("edit-invalid", Some("Daily"), cx);
+    cx.update(|window, cx| {
+        manager.update(cx, |manager, cx| {
+            let daily = id_of("Daily", cx);
+            let farm = id_of("Warlord farm", cx);
+            manager.rename(daily, "Warlord farm", window, cx);
+            let setups = SetupsStore::read(cx).setups().len();
+            manager.set_view(View::Setup(farm), window, cx);
+            manager.edit_setup(farm, window, cx);
+            manager.new_setup(window, cx);
+            manager.duplicate_setup(farm, window, cx);
+            assert!(manager.view == View::Setup(daily));
+            let editing = manager.editing.as_ref().unwrap();
+            assert!(editing.setup == daily && editing.error.is_some());
+            assert_eq!(SetupsStore::read(cx).setups().len(), setups);
+
+            let name = editing.name.clone();
+            set_text(&name, "Dailies", cx);
+            manager.set_view(View::Setup(farm), window, cx);
+            assert!(manager.view == View::Setup(farm) && manager.editing.is_none());
+        })
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn leaving_a_setup_deleted_outside_mira_drops_what_was_picked_in_it(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("deleted-view", Some("Daily"), cx);
+    manager.update(cx, |manager, cx| {
+        manager.set_filter(Some(super::super::view::Filter::Running), cx);
+        manager.checked.insert(id("main"));
+        manager.cursor = Some(id("main"));
+    });
+    Setups::from_list(Vec::new()).save(&dir.join("setups.json"));
+    cx.update(|_, cx| crate::accounts::reload(cx));
+    cx.run_until_parked();
+    manager.read_with(cx, |manager, _| {
+        assert!(manager.view == View::All);
+        assert!(manager.filter.is_none() && manager.cursor.is_none());
+        assert!(manager.checked.is_empty());
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn recent_scripts_stop_at_the_limit_and_leave_out_repeats_and_hidden_ones(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("recent-limit", None, cx);
+    let scripts: Vec<_> = (0..12)
+        .map(|index| dir.join(format!("step-{index}.ts")))
+        .collect();
+    manager.update(cx, |manager, cx| {
+        manager.recent = scripts[..2].to_vec();
+        crate::settings::hide_recent_script(scripts[2].clone(), cx);
+        let queue: Vec<_> = scripts.iter().map(Step::of).collect();
+        SetupsStore::edit_setup(id_of("Daily", cx), |setup| setup.queue = queue, cx).unwrap();
+        let recent = manager.recent_scripts(cx);
+        assert_eq!(recent.len(), 8);
+        assert_eq!(recent[..2], scripts[..2]);
+        assert!(!recent.contains(&scripts[2]));
+        let distinct: std::collections::HashSet<_> = recent.iter().collect();
+        assert_eq!(distinct.len(), recent.len());
+    });
+    std::fs::remove_dir_all(dir).unwrap();
+}

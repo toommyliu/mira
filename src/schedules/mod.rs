@@ -21,22 +21,42 @@ use serde::{
 
 use self::schedule::Schedule;
 pub(crate) use self::schedule::{Days, Due, RunResult, ScheduleOutcome, ScheduleTrigger};
-use crate::{accounts::setups::SetupId, data_file, script_inputs};
+use crate::{
+    accounts::{SetupsStore, setups::SetupId},
+    data_file, script_inputs,
+};
+
+const UNREAD_WAIT: Duration = Duration::from_secs(60);
 
 struct ScheduleStore {
     path: PathBuf,
     schedules: BTreeMap<SetupId, Schedule>,
     left_out: bool,
+    unread: bool,
 }
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum ScheduleError {
     #[error("Save the setup before scheduling it.")]
     Unsaved,
+    #[error("Mira couldn't save the setup, so it didn't save the schedule. Try again.")]
+    SetupUnsaved(#[source] io::Error),
+    #[error("The setup changed. Save the schedule again.")]
+    SetupChanged,
+    #[error(
+        "Mira can't read schedules.json, so it can't change schedules. Check the file's permissions, then try again."
+    )]
+    Unread,
     #[error("Couldn't back up unreadable schedules: {0}")]
     Backup(io::Error),
     #[error("{0}")]
     Write(#[from] io::Error),
+}
+
+impl ScheduleError {
+    pub(crate) fn retries(&self) -> bool {
+        matches!(self, Self::Backup(_) | Self::Write(_))
+    }
 }
 
 #[derive(Deserialize)]
@@ -50,12 +70,18 @@ struct File<'a> {
 }
 
 impl ScheduleStore {
-    fn open(path: PathBuf) -> Self {
-        let mut store = Self {
+    fn unread(path: PathBuf) -> Self {
+        Self {
             path,
             schedules: BTreeMap::new(),
             left_out: false,
-        };
+            unread: true,
+        }
+    }
+
+    fn open(path: PathBuf) -> Self {
+        let mut store = Self::unread(path);
+        store.unread = false;
         match fs::read(&store.path) {
             Ok(bytes) => match serde_json::from_slice::<Saved>(&bytes) {
                 Ok(saved) => {
@@ -74,12 +100,21 @@ impl ScheduleStore {
                 Err(error) => data_file::set_aside(&store.path, &error),
             },
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => data_file::set_aside(&store.path, &error),
+            Err(error) if data_file::is_damaged(&error) => {
+                data_file::set_aside(&store.path, &error);
+            }
+            Err(error) => {
+                tracing::error!(%error, path = %store.path.display(), "couldn't read the schedules");
+                store.unread = true;
+            }
         }
         store
     }
 
     fn save(&mut self) -> Result<(), ScheduleError> {
+        if self.unread {
+            return Err(ScheduleError::Unread);
+        }
         if self.left_out {
             let backup = data_file::copy_aside(&self.path).map_err(ScheduleError::Backup)?;
             tracing::warn!(backup = %backup.display(), "kept a copy of the schedules that couldn't be read");
@@ -139,6 +174,30 @@ pub(crate) fn unsaved(cx: &App) -> Option<SharedString> {
         .map(|retry| retry.warning.clone())
 }
 
+fn migrating(cx: &App) -> bool {
+    cx.try_global::<SetupsStore>()
+        .is_some_and(SetupsStore::unmigrated)
+}
+
+fn ready(cx: &mut App) -> Result<(), ScheduleError> {
+    let store = &cx.global::<ScheduleDriver>().store;
+    let store = match (migrating(cx), store.unread) {
+        (false, false) => return Ok(()),
+        (true, true) => return Err(ScheduleError::Unread),
+        (true, false) => ScheduleStore::unread(store.path.clone()),
+        (false, true) => ScheduleStore::open(store.path.clone()),
+    };
+    let unread = store.unread;
+    let scheduler = cx.global_mut::<ScheduleDriver>();
+    scheduler.store = store;
+    scheduler.retry = None;
+    if unread {
+        return Err(ScheduleError::Unread);
+    }
+    let _ = scheduler.wake.try_send(());
+    Ok(())
+}
+
 fn persist(cx: &mut App) -> Result<(), ScheduleError> {
     let scheduler = cx.global_mut::<ScheduleDriver>();
     let Err(error) = scheduler.store.save() else {
@@ -187,6 +246,11 @@ impl ScheduleDriver {
     ) {
         let woken = self.woken.clone();
         cx.set_global(self);
+        let _ = ready(cx);
+        cx.observe_global::<SetupsStore>(|cx| {
+            let _ = ready(cx);
+        })
+        .detach();
         cx.spawn(async move |cx| {
             while let Some(_recovery) = cx.update(|cx| {
                 cx.try_global::<script_inputs::ScriptInputStore>()?
@@ -315,6 +379,7 @@ pub(crate) fn save(
     trigger: ScheduleTrigger,
     cx: &mut App,
 ) -> Result<(), ScheduleError> {
+    ready(cx)?;
     let scheduler = cx.global_mut::<ScheduleDriver>();
     let through = (scheduler.now)();
     let last = scheduler
@@ -367,6 +432,7 @@ pub(crate) fn local(at: DateTime<Utc>) -> NaiveDateTime {
 }
 
 pub(crate) fn forget(setup: SetupId, cx: &mut App) -> Result<(), ScheduleError> {
+    ready(cx)?;
     let scheduler = cx.global_mut::<ScheduleDriver>();
     if scheduler.store.schedules.remove(&setup).is_none() {
         return Ok(());
@@ -382,6 +448,9 @@ fn evaluate(
     launch: impl AsyncFn(&Due, &mut AsyncApp) -> Option<RunResult> + Copy + 'static,
     cx: &mut App,
 ) -> Option<Duration> {
+    if ready(cx).is_err() {
+        return (!migrating(cx)).then_some(UNREAD_WAIT);
+    }
     let scheduler = cx.global_mut::<ScheduleDriver>();
     let now = (scheduler.now)();
     let schedules = &mut scheduler.store.schedules;

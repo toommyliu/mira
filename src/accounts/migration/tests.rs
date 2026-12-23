@@ -1,4 +1,4 @@
-use std::{collections::BTreeSet, fs, path::Path};
+use std::{collections::BTreeSet, fs, os::unix::fs::PermissionsExt as _, path::Path};
 
 use serde_json::{Value, json};
 use tempfile::TempDir;
@@ -381,6 +381,69 @@ fn a_move_that_fails_part_way_loses_nothing_and_finishes_next_time() {
         read(dir.path(), "schedules.json")["setups"][key(&setups[0])],
         schedule("Mon")
     );
+}
+
+fn split_farm() -> TempDir {
+    folder(&[
+        (
+            "accounts.json",
+            old_accounts(json!([{
+                "id": 1,
+                "name": "Farm",
+                "script": HUNT,
+                "members": [
+                    { "username": "main" },
+                    { "username": "alt", "assignment": { "script": BOSS } },
+                ],
+            }])),
+        ),
+        (
+            "schedules.json",
+            json!({ "setups": { "1": schedule("Mon") } }),
+        ),
+    ])
+}
+
+#[test]
+fn schedules_that_cannot_be_opened_stop_the_move_until_they_can() {
+    let dir = split_farm();
+    let files = ["accounts.json", "schedules.json"].map(|name| dir.path().join(name));
+    let before = files.each_ref().map(|path| fs::read(path).unwrap());
+    let schedules = &files[1];
+    fs::set_permissions(schedules, fs::Permissions::from_mode(0o000)).unwrap();
+    assert!(split_setups(dir.path()).is_err());
+    fs::set_permissions(schedules, fs::Permissions::from_mode(0o600)).unwrap();
+    assert!(!dir.path().join("setups.json").exists());
+    assert_eq!(files.each_ref().map(|path| fs::read(path).unwrap()), before);
+
+    let setups = migrated(dir.path());
+    let schedules = read(dir.path(), "schedules.json");
+    assert_eq!(keys(&schedules), setups.iter().map(key).collect());
+}
+
+#[test]
+fn a_move_interrupted_after_copying_the_schedules_leaves_no_extra_ones_when_it_is_retried() {
+    let dir = split_farm();
+    let old: OldAccounts = serde_json::from_value(read(dir.path(), "accounts.json")).unwrap();
+    let (_, ids) = converted(old.setups, old.next_setup_id);
+    rekey(&dir.path().join("schedules.json"), &ids, Keep::OldKeys).unwrap();
+    assert_eq!(keys(&read(dir.path(), "schedules.json")).len(), 3);
+
+    let setups = migrated(dir.path());
+    assert_eq!(setups.len(), 2);
+    let schedules = read(dir.path(), "schedules.json");
+    assert_eq!(keys(&schedules), setups.iter().map(key).collect());
+}
+
+#[test]
+fn old_schedules_are_cleared_even_when_accounts_json_cannot_be_rewritten() {
+    let dir = split_farm();
+    let blocked = data_file::block_replacement(dir.path().join("accounts.json"));
+    let setups = migrated(dir.path());
+    drop(blocked);
+    assert!(read(dir.path(), "accounts.json").get("setups").is_some());
+    let schedules = read(dir.path(), "schedules.json");
+    assert_eq!(keys(&schedules), setups.iter().map(key).collect());
 }
 
 #[gpui::test]

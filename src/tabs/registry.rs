@@ -1,5 +1,5 @@
 use super::{
-    access::PendingRuns,
+    access::{PendingRuns, Target},
     jobs::{BatchMode, JobRequest, Queue, ResolvedStep},
     launches::{self, Attention, Launch, Launches, LoginPacer},
     presence::{Home, Presence, PresenceChanged, ScriptState, Waits},
@@ -20,7 +20,13 @@ use gpui::{
     AnyWeakEntity, AnyWindowHandle, App, Context, Entity, EntityId, EventEmitter, Global, Render,
     SharedString, Subscription, Task, Window, WindowHandle, WindowId,
 };
-use std::{collections::HashMap, path::PathBuf, rc::Rc, sync::Arc, time::Instant};
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    rc::{Rc, Weak},
+    sync::Arc,
+    time::Instant,
+};
 
 pub(crate) struct TabsChanged;
 
@@ -128,6 +134,7 @@ pub(crate) struct TabRegistry {
     pace: LoginPacer,
     windows: Vec<GameWindow>,
     opening: Vec<(Home, Opening)>,
+    awaited: HashMap<SetupId, Weak<()>>,
     unopened: HashMap<AccountId, SharedString>,
     pub(super) workers: Workers,
     pub(super) folders: Folders,
@@ -201,6 +208,17 @@ impl TabRegistry {
             registry.windows.iter().any(|game| {
                 game.handle.window_id() == window && game.shown && game.client.is_upgradable()
             })
+        })
+    }
+
+    fn await_window(setup: SetupId, cx: &mut App) -> Rc<()> {
+        let awaited = &mut cx.global_mut::<Self>().awaited;
+        awaited.retain(|_, waiting| waiting.strong_count() > 0);
+        let waiting = awaited.get(&setup).and_then(Weak::upgrade);
+        waiting.unwrap_or_else(|| {
+            let waiting = Rc::new(());
+            awaited.insert(setup, Rc::downgrade(&waiting));
+            waiting
         })
     }
 
@@ -828,10 +846,10 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
     }
 
     fn act_on(
-        targets: Vec<Account>,
+        targets: Vec<Target>,
         home: Option<Home>,
         attention: Attention,
-        wanted: impl Fn(&App) -> bool + 'static,
+        admit: impl Fn(&AccountId, &App) -> bool + 'static,
         mut act: impl FnMut(&mut Self, &Account, &mut Window, &mut Context<Self>) + 'static,
         cx: &mut App,
     ) -> Task<DispatchOutcome> {
@@ -842,46 +860,97 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         }
         let mut outcome = DispatchOutcome::Reached;
         let mut waiting = Vec::new();
-        for account in targets {
-            let game =
-                Self::holding(&account.id(), cx).or_else(|| Self::home_window(home.as_ref()?, cx));
+        let mut earlier = Vec::new();
+        for target in targets {
+            let id = target.account.id();
+            if home.is_some()
+                && let Some(landing) = PendingRuns::landing(&id, cx)
+            {
+                earlier.push(landing);
+                waiting.push(target);
+                continue;
+            }
+            let game = Self::holding(&id, cx).or_else(|| Self::home_window(home.as_ref()?, cx));
             match game {
                 Some(game) => {
-                    if !Self::act_in(game, &account, attention, &mut act, cx) {
+                    if !Self::act_in(game, &target.account, attention, &mut act, cx) {
                         outcome = DispatchOutcome::Unreached;
                     }
                 }
-                None => waiting.push(account),
+                None => waiting.push(target),
             }
         }
         let Some(home) = home.filter(|_| !waiting.is_empty()) else {
             return Task::ready(outcome);
         };
-        let own = home.setup().is_some();
-        let opening = Self::open(home, false, attention, cx);
-        cx.spawn(async move |cx| {
-            let Some(opened) = opening.await else {
-                return DispatchOutcome::Unreached;
-            };
-            let _ = AccountsStore::flush(cx).await;
-            cx.update(|cx| {
-                if !wanted(cx) {
-                    if own {
+        let opening =
+            (waiting.len() > earlier.len()).then(|| Self::open(home.clone(), false, attention, cx));
+        let awaited = home.setup().map(|id| TabRegistry::await_window(id, cx));
+        let accounts: Vec<_> = waiting
+            .iter()
+            .filter(|target| target.run.is_some())
+            .map(|target| target.account.id())
+            .collect();
+        let landing = cx
+            .spawn(async move |cx| {
+                futures::future::join_all(earlier).await;
+                let mut opened = None;
+                if let Some(opening) = opening {
+                    opened = opening.await;
+                    if opened.is_none() {
+                        return DispatchOutcome::Unreached;
+                    }
+                }
+                let _ = AccountsStore::flush(cx).await;
+                let wanted = |target: &Target, cx: &App| {
+                    target.wanted(cx) && admit(&target.account.id(), cx)
+                };
+                let opening = cx.update(|cx| {
+                    waiting.retain(|target| wanted(target, cx));
+                    let homeless = opened.is_none()
+                        && waiting
+                            .iter()
+                            .any(|target| Self::holding(&target.account.id(), cx).is_none());
+                    homeless.then(|| Self::open(home.clone(), false, attention, cx))
+                });
+                if let Some(opening) = opening {
+                    opened = opening.await;
+                }
+                cx.update(|cx| {
+                    waiting.retain(|target| wanted(target, cx));
+                    if waiting.is_empty() && outcome == DispatchOutcome::Reached {
+                        outcome = DispatchOutcome::Withdrawn;
+                    }
+                    for target in waiting {
+                        let reached = Self::holding(&target.account.id(), cx)
+                            .or(opened)
+                            .is_some_and(|game| {
+                                Self::act_in(game, &target.account, attention, &mut act, cx)
+                            });
+                        if !reached {
+                            outcome = DispatchOutcome::Unreached;
+                        }
+                    }
+                    if let (Some(awaited), Some(opened)) = (awaited, opened)
+                        && Rc::strong_count(&awaited) == 1
+                        && opened.read(cx).is_ok_and(|client| {
+                            client.sessions().is_empty() && client.group().launches.queue.is_empty()
+                        })
+                    {
                         Self::apply(opened, WindowEffect::Close, cx);
                     }
-                    return match outcome {
-                        DispatchOutcome::Reached => DispatchOutcome::Withdrawn,
-                        _ => outcome,
-                    };
-                }
-                for account in waiting {
-                    let game = Self::holding(&account.id(), cx).unwrap_or(opened);
-                    if !Self::act_in(game, &account, attention, &mut act, cx) {
-                        outcome = DispatchOutcome::Unreached;
-                    }
-                }
-                outcome
+                    outcome
+                })
             })
+            .shared();
+        let runs = PendingRuns::edit(cx);
+        for account in &accounts {
+            runs.land_after(account, landing.clone());
+        }
+        cx.spawn(async move |cx| {
+            let outcome = landing.await;
+            cx.update(PendingRuns::settle);
+            outcome
         })
     }
 
@@ -908,19 +977,13 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
             targets,
             mode,
             steps,
-            pending,
         } = dispatch;
-        let accounts: Vec<_> = targets.iter().map(Account::id).collect();
         Self::act_on(
             targets,
             Some(home),
             attention,
-            move |cx| accounts.iter().any(|id| PendingRuns::pending(id, cx)),
+            |_, _| true,
             move |client, account, window, cx| {
-                let id = account.id();
-                if !pending[&id].wanted() || AccountsStore::read(cx).account(&id).is_none() {
-                    return;
-                }
                 client.run_batch(account, mode, &steps, attention, window, cx);
                 if grid
                     && (attention == Attention::Front

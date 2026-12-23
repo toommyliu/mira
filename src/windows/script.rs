@@ -2524,7 +2524,7 @@ export default function* () {
                 assert_eq!(reached.await, DispatchOutcome::Reached);
                 Ok(())
             }
-            Err(Unstarted::Conflicts(names)) => Err(names),
+            Err(Unstarted::Conflicts(busy)) => Err(busy.names()),
             Err(_) => panic!("the setup didn't start"),
         }
     }
@@ -2544,6 +2544,7 @@ export default function* () {
                 presences
                     .iter()
                     .map(|(id, presence)| (id.clone(), presence)),
+                cx,
             )
         })
     }

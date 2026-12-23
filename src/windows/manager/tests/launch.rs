@@ -800,12 +800,22 @@ fn listed_first(cx: &mut gpui::VisualTestContext) -> Vec<PathBuf> {
 #[gpui::test]
 fn a_start_asks_about_members_whose_window_is_still_opening(cx: &mut gpui::TestAppContext) {
     let (farm, _, cx, dir) = opening_farm("opening-busy", cx);
-    let again =
-        cx.update(|_, cx| dispatch(&farm, Vec::new(), Conflicts::Ask, Attention::Front, cx).err());
+    let again = cx.update(|_, cx| {
+        let accepted = PendingRuns::edit(cx).accept();
+        dispatch(
+            &farm,
+            Vec::new(),
+            Conflicts::Ask,
+            Attention::Front,
+            accepted,
+            cx,
+        )
+        .err()
+    });
     let Some(crate::tabs::setup::Unstarted::Conflicts(busy)) = again else {
         panic!("a second start should ask first");
     };
-    assert_eq!(busy.len(), 2);
+    assert_eq!(busy.names().len(), 2);
     assert_eq!(listed_first(cx), [dir.join("warlord.ts")]);
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -852,5 +862,244 @@ fn stopping_or_closing_while_the_window_opens_leaves_those_accounts_out(
     });
     assert_eq!(listed_first(cx), [dir.join("hunt.ts")]);
     assert!(!cx.read(|cx| dispatched("alt2", cx)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+fn open_two_windows<'a>(
+    name: &str,
+    cx: &'a mut gpui::TestAppContext,
+) -> (Setup, Setup, &'a mut gpui::VisualTestContext, PathBuf) {
+    let (_, cx, dir) = open_manager(name, None, cx);
+    init_client(&dir, cx);
+    let (own, shared) = cx.update(|_, cx| {
+        cx.default_global::<TabRegistry>().detached = true;
+        account_settings::init(dir.join("characters"), cx);
+        let own = setup_named("Warlord farm", cx);
+        let hunt = vec![Step::of(dir.join("hunt.ts"))];
+        let shared = Setup::new("Hunt".into(), own.members.clone(), hunt);
+        (own, shared)
+    });
+    (own, shared, cx, dir)
+}
+
+#[gpui::test]
+fn a_start_replaced_by_one_in_another_window_closes_the_window_it_opened(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (own, shared, cx, dir) = open_two_windows("replaced-elsewhere", cx);
+    let [first, second] = cx.update(|_, cx| {
+        [&own, &shared].map(|setup| start_now(setup, Conflicts::Replace, Attention::Background, cx))
+    });
+    let executor = cx.foreground_executor().clone();
+    assert_eq!(executor.block_test(first), DispatchOutcome::Withdrawn);
+    assert_eq!(executor.block_test(second), DispatchOutcome::Reached);
+    assert_eq!(listed_first(cx), [dir.join("hunt.ts")]);
+    assert!(
+        cx.update(|_, cx| Client::home_window(&farm_home(&dir), cx))
+            .is_none()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn stopping_the_only_account_a_window_opens_for_closes_it_and_leaves_open_accounts_running(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (own, mut shared, cx, dir) = open_two_windows("stopped-closed-member", cx);
+    shared.members.truncate(1);
+    cx.update(|_, cx| start_one(&shared, cx));
+    assert_eq!(listed_first(cx), [dir.join("hunt.ts")]);
+    let started = cx.update(|_, cx| {
+        let started = start_now(&own, Conflicts::Enqueue, Attention::Background, cx);
+        assert!(PendingRuns::pending_script(&id("main"), cx).is_none());
+        assert!(PendingRuns::pending_script(&id("alt2"), cx).is_some());
+        crate::tabs::access::stop_accounts(&[id("alt2")], cx);
+        started
+    });
+    let outcome = cx.foreground_executor().block_test(started);
+    assert_eq!(outcome, DispatchOutcome::Withdrawn);
+    assert_eq!(
+        listed_first(cx),
+        [dir.join("hunt.ts"), dir.join("warlord.ts")]
+    );
+    assert!(!cx.read(|cx| dispatched("alt2", cx)));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn accounts_deleted_while_the_window_opens_never_launch(cx: &mut gpui::TestAppContext) {
+    for (deleted, outcome) in [
+        (&["main"][..], DispatchOutcome::Reached),
+        (&["main", "alt2"], DispatchOutcome::Withdrawn),
+    ] {
+        let (own, _, cx, dir) = open_two_windows("deleted-member", cx);
+        let started = cx.update(|_, cx| {
+            let started = start_now(&own, Conflicts::Ask, Attention::Background, cx);
+            for account in deleted {
+                AccountsStore::remove_account(&id(account), cx).unwrap();
+            }
+            started
+        });
+        assert_eq!(cx.foreground_executor().block_test(started), outcome);
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert!(!dispatched("main", cx));
+            assert_eq!(dispatched("alt2", cx), !deleted.contains(&"alt2"));
+            assert_eq!(
+                Client::clients(cx).len(),
+                usize::from(outcome == DispatchOutcome::Reached)
+            );
+        });
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[test]
+fn an_account_gets_two_starts_in_the_order_they_were_made_whichever_window_opens_first() {
+    for first in [Conflicts::Replace, Conflicts::Enqueue] {
+        for open_already in [false, true] {
+            let mut app = gpui::TestAppContext::single();
+            let name = format!("ordered-{first:?}-{open_already}");
+            let (own, shared, cx, dir) = open_two_windows(&name, &mut app);
+            if open_already {
+                cx.update(|_, cx| {
+                    Client::open(Home::Shared, false, Attention::Background, cx).detach();
+                });
+                cx.run_until_parked();
+            }
+            cx.update(|_, cx| {
+                start_now(&own, first.clone(), Attention::Background, cx).detach();
+                start_now(&shared, Conflicts::Enqueue, Attention::Background, cx).detach();
+            });
+            cx.run_until_parked();
+            let holder = cx.update(|_, cx| Client::holding(&id("main"), cx)).unwrap();
+            let client = cx.update(|_, cx| holder.entity(cx).unwrap());
+            let listed: Vec<_> = listed_in(&client, cx)
+                .into_iter()
+                .map(|(script, _)| script)
+                .collect();
+            assert_eq!(
+                listed,
+                [dir.join("warlord.ts"), dir.join("hunt.ts")],
+                "{first:?} {open_already}"
+            );
+            app.quit();
+            std::fs::remove_dir_all(dir).unwrap();
+        }
+    }
+}
+
+#[test]
+fn asking_twice_for_the_same_start_queues_it_once() {
+    for conflicts in [Conflicts::Ask, Conflicts::Enqueue, Conflicts::Replace] {
+        let mut app = gpui::TestAppContext::single();
+        let name = format!("twice-{conflicts:?}");
+        let (manager, cx, dir) = open_manager(&name, None, &mut app);
+        init_client(&dir, cx);
+        manager.update(cx, |manager, cx| {
+            cx.default_global::<TabRegistry>().detached = true;
+            account_settings::init(dir.join("characters"), cx);
+            let farm = id_of("Warlord farm", cx);
+            for _ in 0..2 {
+                manager.start_setup(farm, conflicts.clone(), cx);
+            }
+        });
+        assert_eq!(listed_first(cx), [dir.join("warlord.ts")], "{conflicts:?}");
+        manager.read_with(cx, |manager, _| {
+            assert!(manager.confirm.is_none() && manager.notice.is_none());
+        });
+        app.quit();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+fn asked_to_stop(
+    manager: &gpui::Entity<Manager>,
+    cx: &mut gpui::VisualTestContext,
+) -> Option<(Vec<AccountId>, String)> {
+    manager.update(cx, |manager, cx| {
+        manager.stop_setup(cx);
+        match manager.confirm.as_ref().filter(|confirm| confirm.open) {
+            Some(super::super::Confirming {
+                ask:
+                    Ask::Stop {
+                        targets,
+                        description,
+                        ..
+                    },
+                ..
+            }) => Some((targets.clone(), description.clone())),
+            _ => None,
+        }
+    })
+}
+
+#[gpui::test]
+fn stopping_a_setup_reaches_every_member_whose_window_is_still_opening(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("stop-opening", Some("Warlord farm"), cx);
+    init_client(&dir, cx);
+    cx.update(|_, cx| {
+        let members = accounts(cx, &["main", "alt2"]);
+        manager.update(cx, |manager, cx| manager.launch(members, cx));
+    });
+    assert_eq!(
+        asked_to_stop(&manager, cx),
+        None,
+        "logging in runs no script"
+    );
+    cx.update(|_, cx| {
+        let farm = setup_named("Warlord farm", cx);
+        start_now(&farm, Conflicts::Replace, Attention::Background, cx).detach();
+        assert!(Client::clients(cx).is_empty());
+    });
+    let waiting = |cx: &mut gpui::VisualTestContext| {
+        let farm = cx.read(|cx| id_of("Warlord farm", cx));
+        manager.read_with(cx, |manager, cx| {
+            let fleet = manager.fleet.read(cx).snapshot();
+            fleet.setup(farm).unwrap().waiting
+        })
+    };
+    assert_eq!(waiting(cx), 2);
+    let (targets, description) = asked_to_stop(&manager, cx).unwrap();
+    assert_eq!(targets, [id("main"), id("alt2")]);
+    assert_eq!(description, "This stops 2 scripts waiting to start.");
+    cx.update(|window, cx| manager.update(cx, |manager, cx| manager.confirm(window, cx)));
+    cx.run_until_parked();
+    assert_eq!(asked_to_stop(&manager, cx), None);
+    assert_eq!(waiting(cx), 0);
+    assert!(
+        cx.update(|_, cx| Client::home_window(&farm_home(&dir), cx))
+            .is_none()
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn stopping_a_setup_counts_running_members_and_those_whose_window_is_still_opening(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("stop-partly-opening", Some("Warlord farm"), cx);
+    init_client(&dir, cx);
+    cx.update(|_, cx| {
+        let hunting = ended("hunt.ts", ScriptPhase::Running, Instant::now());
+        supply(
+            HashMap::from([(id("main"), online("main", "yulgar", "Enter", Some(hunting)))]),
+            cx,
+        );
+        let farm = setup_named("Warlord farm", cx);
+        start_now(&farm, Conflicts::Enqueue, Attention::Background, cx).detach();
+        assert!(Client::clients(cx).is_empty());
+    });
+    let (targets, description) = asked_to_stop(&manager, cx).unwrap();
+    assert_eq!(targets, [id("main"), id("alt2")]);
+    assert_eq!(
+        description,
+        "This stops 1 running script and 1 waiting to start. The accounts stay logged in."
+    );
+    cx.update(|window, cx| manager.update(cx, |manager, cx| manager.confirm(window, cx)));
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| dispatched("main", cx) || dispatched("alt2", cx)));
     std::fs::remove_dir_all(dir).unwrap();
 }

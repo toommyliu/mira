@@ -18,7 +18,7 @@ use crate::{
     schedules::{self, Days, NextRun, Planned, RunResult, ScheduleTrigger},
     tabs::{
         inspector,
-        setup::{Check, Definitions, Unstarted},
+        setup::{Check, Definitions, Unstarted, at_step},
     },
     windows::clock::Hours,
 };
@@ -170,8 +170,9 @@ fn result_word(result: RunResult) -> &'static str {
     match result {
         RunResult::Started => "Started",
         RunResult::NoSetup => "Setup not found",
-        RunResult::AccountsUnreadable => "Accounts unreadable",
+        RunResult::AccountsUnreadable => "Accounts or setups unreadable",
         RunResult::NoScript => "No script",
+        RunResult::NoMembers => "No accounts",
         RunResult::DotnetUnavailable => ".NET unavailable",
         RunResult::ScriptBroken => "Script broken",
         RunResult::NeedsInputs => "Needs inputs",
@@ -294,33 +295,41 @@ impl Manager {
         let setup = setup.clone();
         let checking = cx.spawn(async move |this, cx| {
             let mut definitions = Definitions::default();
-            while let Some(script) = definitions.next(&setup) {
-                let read = cx
-                    .update(|cx| inspector::read_static(script.clone(), cx))
-                    .await;
-                definitions.insert(script, read);
-            }
-            this.update(cx, |this, cx| {
-                if SetupsStore::read(cx).setup(setup.id()) != Some(&setup) {
-                    return this.refuse_schedule(
-                        Part::Setup,
-                        "The setup changed. Save the schedule again.".into(),
-                        cx,
-                    );
-                }
+            let scripts = definitions.unread(&setup);
+            definitions.read(scripts, inspector::read_static, cx).await;
+            let resolved = cx.update(|cx| {
                 let message = match definitions.resolve(&setup, Check::Schedule, cx) {
                     Err(
                         Unstarted::ScriptBroken(message)
                         | Unstarted::InputsUnreadable(message)
                         | Unstarted::NeedsInputs(message),
-                    ) => message.into(),
-                    Err(Unstarted::DotnetUnavailable(error)) => error.into_message().into(),
+                    ) => message,
+                    Err(Unstarted::DotnetUnavailable { failure, step }) => {
+                        at_step(step, &failure.into_message())
+                    }
                     Err(_) => NO_SCRIPT.into(),
-                    Ok(_) => return this.store_schedule(trigger, cx),
+                    Ok(_) => return Ok(()),
                 };
-                this.refuse_schedule(Part::Setup, message, cx)
-            })
-            .ok();
+                Err(SharedString::from(message))
+            });
+            let saved = match resolved {
+                Ok(()) => commands::set_schedule(&setup, trigger, cx).await,
+                Err(message) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.refuse_schedule(Part::Setup, message, cx)
+                    });
+                    return;
+                }
+            };
+            let _ = this.update(cx, |this, cx| match saved {
+                Err(error) if !error.retries() => {
+                    this.refuse_schedule(Part::Setup, error.to_string().into(), cx)
+                }
+                saved => {
+                    this.close_schedule(cx);
+                    this.report_schedule_change(saved);
+                }
+            });
         });
         if let Some(form) = &mut self.schedule {
             form.checking = Some(checking);
@@ -361,14 +370,6 @@ impl Manager {
         }
     }
 
-    fn store_schedule(&mut self, trigger: ScheduleTrigger, cx: &mut Context<Self>) {
-        let Some(setup) = self.schedule.as_ref().map(|form| form.setup) else {
-            return;
-        };
-        self.close_schedule(cx);
-        self.report_schedule_change(commands::set_schedule(setup, trigger, cx));
-    }
-
     pub(super) fn remove_schedule(&mut self, cx: &mut Context<Self>) {
         let Some(setup) = self
             .schedule
@@ -384,7 +385,7 @@ impl Manager {
 
     pub(super) fn report_schedule_change(&mut self, result: Result<(), schedules::ScheduleError>) {
         match result {
-            Err(error @ schedules::ScheduleError::Unsaved) => {
+            Err(error) if !error.retries() => {
                 self.warn(Topic::Edits, format!("couldn't save the schedule: {error}"))
             }
             _ => self.settle(Topic::Edits),

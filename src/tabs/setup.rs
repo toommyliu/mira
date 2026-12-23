@@ -1,6 +1,10 @@
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
-use gpui::{App, Task};
+use gpui::{App, AsyncApp, Task};
 
 use crate::{
     accounts::{
@@ -8,14 +12,14 @@ use crate::{
         setups::{Setup, Step},
     },
     packages::is_skua_script,
-    script_inputs::{self, Definition},
+    script_inputs::{self, Definition, ScriptInputs},
     scripting,
     tabs::{
-        access::{PendingRun, PendingRuns},
+        access::{Accepted, PendingRuns, Target},
         inspector::{InputError, InputRead},
-        jobs::{BatchMode, ResolvedStep},
+        jobs::{BatchMode, ResolvedStep, ScriptStatus},
         launches::Attention,
-        presence::{Home, Presence},
+        presence::{Home, Presence, ScriptState, Waits},
         registry::TabRegistry,
         script_catalog,
     },
@@ -33,12 +37,90 @@ pub(crate) enum Unstarted {
     Unreadable,
     Gone,
     NoScript,
+    NoMembers,
     PlayersFailed,
     ScriptBroken(String),
-    DotnetUnavailable(scripting::RuntimeFailure),
+    DotnetUnavailable {
+        failure: scripting::RuntimeFailure,
+        step: Option<String>,
+    },
     NeedsInputs(String),
     InputsUnreadable(String),
-    Conflicts(Vec<String>),
+    Conflicts(BusyMembers),
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct BusyMembers(Vec<BusyMember>);
+
+#[derive(Clone, Debug)]
+struct BusyMember {
+    account: AccountId,
+    name: String,
+    work: Work,
+}
+
+#[derive(Clone, Debug)]
+struct Work {
+    script: Option<Arc<ScriptStatus>>,
+    to_open: Option<ScriptState>,
+    pending: Option<Accepted>,
+}
+
+impl Work {
+    fn of(account: &AccountId, presence: &Presence, cx: &App) -> Option<Self> {
+        let pending = PendingRuns::pending_script(account, cx);
+        (presence.has_work() || pending.is_some()).then(|| Self {
+            script: presence.live().map(|summary| summary.script.clone()),
+            to_open: match presence {
+                Presence::Waiting(Waits::ToOpen(script)) => script.clone(),
+                _ => None,
+            },
+            pending,
+        })
+    }
+
+    fn same(&self, other: &Self) -> bool {
+        let script = match (&self.script, &other.script) {
+            (Some(one), Some(other)) => Arc::ptr_eq(one, other),
+            (None, None) => true,
+            _ => false,
+        };
+        script && self.to_open == other.to_open && self.pending == other.pending
+    }
+}
+
+#[cfg(test)]
+impl BusyMembers {
+    pub(crate) fn test(names: &[&str]) -> Self {
+        let member = |name: &&str| BusyMember {
+            account: AccountId::of(name),
+            name: (*name).to_owned(),
+            work: Work {
+                script: None,
+                to_open: None,
+                pending: None,
+            },
+        };
+        Self(names.iter().map(member).collect())
+    }
+}
+
+impl BusyMembers {
+    pub(crate) fn names(&self) -> Vec<String> {
+        self.0.iter().map(|busy| busy.name.clone()).collect()
+    }
+
+    fn covers(&self, now: &Self) -> bool {
+        now.0.iter().all(|busy| {
+            self.0
+                .iter()
+                .any(|seen| seen.account == busy.account && seen.work.same(&busy.work))
+        })
+    }
+}
+
+pub(crate) fn at_step(step: Option<String>, message: &str) -> String {
+    step.map_or_else(|| message.to_owned(), |step| format!("{step} — {message}"))
 }
 
 pub(crate) enum Check {
@@ -50,16 +132,32 @@ pub(crate) enum Check {
 pub(crate) struct Definitions(HashMap<PathBuf, Result<Option<Definition>, InputError>>);
 
 impl Definitions {
-    pub(crate) fn next(&self, setup: &Setup) -> Option<PathBuf> {
+    pub(crate) fn unread(&self, setup: &Setup) -> Vec<PathBuf> {
+        let mut seen = HashSet::new();
         setup
             .queue
             .iter()
             .map(|step| &step.script)
-            .find(|script| !self.0.contains_key(*script))
+            .filter(|script| !self.0.contains_key(*script) && seen.insert(*script))
             .cloned()
+            .collect()
     }
 
-    pub(crate) fn insert(&mut self, script: PathBuf, read: InputRead) {
+    pub(crate) async fn read(
+        &mut self,
+        scripts: Vec<PathBuf>,
+        read: fn(PathBuf, &App) -> Task<InputRead>,
+        cx: &AsyncApp,
+    ) {
+        let reads = cx.update(|cx| {
+            futures::future::join_all(scripts.iter().map(|script| read(script.clone(), cx)))
+        });
+        for (script, read) in scripts.into_iter().zip(reads.await) {
+            self.insert(script, read);
+        }
+    }
+
+    fn insert(&mut self, script: PathBuf, read: InputRead) {
         let definition = read.and_then(|read| read.inputs.map_err(InputError::invalid));
         self.0.insert(script, definition);
     }
@@ -73,35 +171,50 @@ impl Definitions {
         if setup.queue.is_empty() {
             return Err(Unstarted::NoScript);
         }
+        let mut inputs = HashMap::new();
         setup
             .queue
             .iter()
             .enumerate()
             .map(|(index, step)| {
-                let detail = |message: &str| {
+                let place = || {
                     let name = script_catalog::name(&step.script, cx);
                     if setup.queue.len() > 1 {
-                        format!("Step {} · {name} — {message}", index + 1)
+                        format!("Step {} · {name}", index + 1)
                     } else {
-                        format!("{name} — {message}")
+                        name.to_string()
                     }
                 };
-                self.resolve_step(step, &check, detail, cx)
+                self.resolve_step(step, &check, &mut inputs, place, cx)
+                    .map_err(|unstarted| match unstarted {
+                        Unstarted::DotnetUnavailable { failure, .. } => {
+                            Unstarted::DotnetUnavailable {
+                                failure,
+                                step: (setup.queue.len() > 1).then(place),
+                            }
+                        }
+                        other => other,
+                    })
             })
             .collect()
     }
 
-    fn resolve_step(
+    fn resolve_step<'a>(
         &self,
-        step: &Step,
+        step: &'a Step,
         check: &Check,
-        detail: impl Fn(&str) -> String,
-        cx: &App,
+        read: &mut HashMap<&'a Path, Option<&'a ScriptInputs>>,
+        place: impl Fn() -> String,
+        cx: &'a App,
     ) -> Result<ResolvedStep, Unstarted> {
+        let detail = |message: &str| at_step(Some(place()), message);
         let definition = match self.0.get(&step.script) {
             Some(Ok(definition)) => definition,
             Some(Err(InputError::DotnetUnavailable(failure))) => {
-                return Err(Unstarted::DotnetUnavailable(failure.clone()));
+                return Err(Unstarted::DotnetUnavailable {
+                    failure: failure.clone(),
+                    step: None,
+                });
             }
             Some(Err(InputError::Script(..))) | None => {
                 return Err(Unstarted::ScriptBroken(detail(
@@ -109,11 +222,14 @@ impl Definitions {
                 )));
             }
         };
-        let inputs = script_inputs::for_launch(&step.script, cx).ok_or_else(|| {
-            Unstarted::InputsUnreadable(detail(
-                "Saved inputs couldn’t be read. Open Scripts to recover them.",
-            ))
-        })?;
+        let inputs = read
+            .entry(&step.script)
+            .or_insert_with(|| script_inputs::for_launch(&step.script, cx))
+            .ok_or_else(|| {
+                Unstarted::InputsUnreadable(detail(
+                    "Saved inputs couldn’t be read. Open Scripts to recover them.",
+                ))
+            })?;
         let (label, values) = match step.preset {
             Some(id) => {
                 let preset = inputs.preset(id).ok_or_else(|| {
@@ -147,15 +263,15 @@ pub(crate) struct Dispatch {
     pub(crate) home: Home,
     pub(crate) grid: bool,
     pub(crate) attention: Attention,
-    pub(crate) targets: Vec<Account>,
+    pub(crate) targets: Vec<Target>,
     pub(crate) mode: BatchMode,
     pub(crate) steps: Vec<ResolvedStep>,
-    pub(crate) pending: HashMap<AccountId, PendingRun>,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) enum Conflicts {
     Ask,
+    Confirmed(BusyMembers),
     Replace,
     Enqueue,
     Skip,
@@ -177,48 +293,66 @@ pub(crate) fn dispatch(
     steps: Vec<ResolvedStep>,
     conflicts: Conflicts,
     attention: Attention,
+    accepted: Accepted,
     cx: &mut App,
 ) -> Result<Task<DispatchOutcome>, Unstarted> {
-    let members = AccountsStore::read(cx).named(&setup.members);
-    let presences = TabRegistry::presences(members.iter().map(Account::id), cx);
-    if !presences.is_empty() && presences.values().all(Presence::broken) {
+    let mut targets = AccountsStore::read(cx).named(&setup.members);
+    if targets.is_empty() {
+        return Err(Unstarted::NoMembers);
+    }
+    let presences = TabRegistry::presences(targets.iter().map(Account::id), cx);
+    targets.retain(|account| !presences[&account.id()].broken());
+    if targets.is_empty() {
         return Err(Unstarted::PlayersFailed);
     }
-    let mut targets = members;
-    targets.retain(|account| !presences[&account.id()].broken());
-    let busy = |account: &Account| {
+    let runs = PendingRuns::edit(cx);
+    targets.retain(|account| !runs.superseded(&account.id(), accepted));
+    if targets.is_empty() {
+        return Ok(Task::ready(DispatchOutcome::Withdrawn));
+    }
+    let work = |account: &Account| {
         let id = account.id();
-        presences[&id].has_work() || PendingRuns::pending(&id, cx)
+        Work::of(&id, &presences[&id], cx)
     };
     let mode = match conflicts {
-        Conflicts::Ask => {
-            let names: Vec<_> = targets
+        Conflicts::Ask | Conflicts::Confirmed(_) => {
+            let busy: Vec<_> = targets
                 .iter()
-                .filter(|account| busy(account))
-                .map(|account| account.name.clone())
+                .filter_map(|account| {
+                    Some(BusyMember {
+                        account: account.id(),
+                        name: account.name.clone(),
+                        work: work(account)?,
+                    })
+                })
                 .collect();
-            if !names.is_empty() {
-                return Err(Unstarted::Conflicts(names));
+            let busy = BusyMembers(busy);
+            match conflicts {
+                Conflicts::Confirmed(seen) if seen.covers(&busy) => BatchMode::Replace,
+                _ if busy.0.is_empty() => BatchMode::Enqueue,
+                _ => return Err(Unstarted::Conflicts(busy)),
             }
-            BatchMode::Enqueue
         }
         Conflicts::Skip => {
-            targets.retain(|account| !busy(account));
+            targets.retain(|account| work(account).is_none());
             BatchMode::Enqueue
         }
         Conflicts::Enqueue => BatchMode::Enqueue,
         Conflicts::Replace => BatchMode::Replace,
     };
     let runs = PendingRuns::edit(cx);
-    let pending = targets
-        .iter()
+    let targets = targets
+        .into_iter()
         .map(|account| {
             let id = account.id();
             let run = match mode {
-                BatchMode::Replace => runs.start(&id),
+                BatchMode::Replace => runs.start_accepted(&id, accepted),
                 BatchMode::Enqueue => runs.append(&id),
             };
-            (id, run)
+            Target {
+                account,
+                run: Some(run),
+            }
         })
         .collect();
     let dispatch = Dispatch {
@@ -228,7 +362,6 @@ pub(crate) fn dispatch(
         targets,
         mode,
         steps,
-        pending,
     };
     Ok(TabRegistry::dispatch_setup(dispatch, cx))
 }
@@ -249,14 +382,19 @@ impl StoppableMembers {
     }
 }
 
+pub(crate) fn waits(account: &AccountId, presence: &Presence, cx: &App) -> bool {
+    presence.queued().is_some() || PendingRuns::pending_script(account, cx).is_some()
+}
+
 pub(crate) fn stoppable<'a>(
     presences: impl IntoIterator<Item = (AccountId, &'a Presence)>,
+    cx: &App,
 ) -> StoppableMembers {
     let mut found = StoppableMembers::default();
     for (id, presence) in presences {
         if presence.running().is_some() {
             found.running.push(id);
-        } else if presence.queued().is_some() {
+        } else if waits(&id, presence, cx) {
             found.waiting.push(id);
         }
     }

@@ -121,6 +121,10 @@ impl Launches {
         self.waiting.len() != before
     }
 
+    pub(crate) fn is_empty(&self) -> bool {
+        self.waiting.is_empty()
+    }
+
     pub(crate) fn accounts(&self) -> impl Iterator<Item = &AccountId> {
         self.waiting.iter().map(|launch| &launch.account)
     }

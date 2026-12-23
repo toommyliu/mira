@@ -123,15 +123,15 @@ fn a_start_that_finds_a_busy_account_can_replace_wait_behind_or_leave_its_script
                 panic!("a start should ask about the account at work");
             };
             assert_eq!(
-                (name.as_str(), busy.as_slice()),
-                ("Warlord farm", &["main".to_owned()][..])
+                (name.as_str(), busy.names()),
+                ("Warlord farm", vec!["main".to_owned()])
             );
             assert!(Client::clients(cx).is_empty());
         });
         cx.update(|window, cx| {
-            manager.update(cx, |manager, cx| match conflicts {
+            manager.update(cx, |manager, cx| match &conflicts {
                 Conflicts::Replace => manager.confirm(window, cx),
-                _ => manager.start_beside(conflicts, cx),
+                _ => manager.start_beside(conflicts.clone(), cx),
             })
         });
         cx.run_until_parked();
@@ -141,6 +141,104 @@ fn a_start_that_finds_a_busy_account_can_replace_wait_behind_or_leave_its_script
         app.quit();
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+fn busy_in_prompt(
+    manager: &gpui::Entity<Manager>,
+    cx: &mut gpui::VisualTestContext,
+) -> Option<Vec<String>> {
+    manager.read_with(cx, |manager, _| {
+        match &manager.confirm.as_ref().filter(|confirm| confirm.open)?.ask {
+            Ask::Start { busy, .. } => Some(busy.names()),
+            Ask::Run { conflicts, .. } => {
+                Some(conflicts.iter().map(|found| found.name.clone()).collect())
+            }
+            _ => None,
+        }
+    })
+}
+
+#[test]
+fn a_confirmed_replacement_asks_again_once_another_account_gets_busy() {
+    for setup in [true, false] {
+        let mut app = gpui::TestAppContext::single();
+        let name = format!("confirmed-{setup}");
+        let (manager, cx, dir) = open_manager(&name, Some("Warlord farm"), &mut app);
+        init_client(&dir, cx);
+        let work = |username: &str, script: &str, cx: &mut gpui::App| {
+            let running = ended(script, ScriptPhase::Running, Instant::now());
+            let presence = online(username, "yulgar", "Enter", Some(running));
+            set_presence(id(username), presence, cx);
+        };
+        manager.update(cx, |manager, cx| {
+            cx.default_global::<TabRegistry>().detached = true;
+            account_settings::init(dir.join("characters"), cx);
+            supply(HashMap::new(), cx);
+            work("main", "hunt.ts", cx);
+            if setup {
+                manager.start_current(cx);
+            } else {
+                let members = accounts(cx, &["main", "alt2"]);
+                manager.run(members, dir.join("warlord.ts"), cx);
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(busy_in_prompt(&manager, cx).unwrap(), ["main"]);
+
+        cx.update(|window, cx| {
+            if setup {
+                manager.update(cx, |manager, cx| manager.confirm(window, cx));
+                work("alt2", "daily.ts", cx);
+            } else {
+                work("alt2", "daily.ts", cx);
+                manager.update(cx, |manager, cx| manager.confirm(window, cx));
+            }
+        });
+        cx.run_until_parked();
+        assert_eq!(busy_in_prompt(&manager, cx).unwrap(), ["main", "alt2"]);
+        assert!(!cx.read(|cx| dispatched("main", cx) || dispatched("alt2", cx)));
+
+        cx.update(|_, cx| work("main", "daily.ts", cx));
+        cx.update(|window, cx| manager.update(cx, |manager, cx| manager.confirm(window, cx)));
+        cx.run_until_parked();
+        assert_eq!(
+            busy_in_prompt(&manager, cx).unwrap(),
+            ["main", "alt2"],
+            "main started another script"
+        );
+
+        cx.update(|window, cx| manager.update(cx, |manager, cx| manager.confirm(window, cx)));
+        cx.run_until_parked();
+        assert_eq!(busy_in_prompt(&manager, cx), None);
+        assert!(cx.read(|cx| dispatched("main", cx) && dispatched("alt2", cx)));
+        app.quit();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+}
+
+#[gpui::test]
+fn a_start_that_finds_busy_accounts_can_be_cancelled(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("start-cancelled", Some("Warlord farm"), cx);
+    init_client(&dir, cx);
+    cx.simulate_accessibility_activation();
+    manager.update(cx, |manager, cx| {
+        let hunting = ended("hunt.ts", ScriptPhase::Running, Instant::now());
+        supply(
+            HashMap::from([(id("main"), online("main", "yulgar", "Enter", Some(hunting)))]),
+            cx,
+        );
+        manager.start_current(cx);
+    });
+    cx.run_until_parked();
+    assert!(busy_in_prompt(&manager, cx).is_some());
+    let screen = accessibility_tree(cx).to_string();
+    for action in ["Cancel", "Skip busy", "Add to queue", "Replace"] {
+        assert!(screen.contains(action), "{action}");
+    }
+    manager.update(cx, |manager, cx| manager.dismiss(cx));
+    cx.run_until_parked();
+    assert!(!cx.read(|cx| dispatched("main", cx) || dispatched("alt2", cx)));
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn dashboard_farm(name: &str, cx: &mut gpui::TestAppContext) -> Scheduled {
@@ -197,6 +295,27 @@ fn a_dashboard_stop_for_a_deleted_setup_leaves_its_namesake_queued(cx: &mut gpui
     let mut current = cx.update(|cx| crate::remote::stop_setup(replacement, "Warlord farm", cx));
     cx.run_until_parked();
     assert_eq!(current.reply(), Some(Ok(())));
+    assert_eq!(queued("alt3", cx), None);
+    std::fs::remove_dir_all(scheduled.dir).unwrap();
+}
+
+#[gpui::test]
+fn a_dashboard_stop_reaches_members_added_outside_mira(cx: &mut gpui::TestAppContext) {
+    let scheduled = dashboard_farm("dashboard-stop-outside", cx);
+    let alt3 = Setup::new(
+        "Alone".into(),
+        vec![id("alt3")],
+        vec![Step::of(&scheduled.warlord)],
+    );
+    cx.update(|cx| start_one(&alt3, cx));
+    cx.run_until_parked();
+    assert!(cx.read(|cx| dispatched("alt3", cx)));
+
+    let members = ["main", "alt2", "alt3"];
+    scheduled.save_setups(&[(scheduled.farm, "Warlord farm", &scheduled.warlord, &members)]);
+    let mut stop = cx.update(|cx| crate::remote::stop_setup(scheduled.farm, "Warlord farm", cx));
+    cx.run_until_parked();
+    assert_eq!(stop.reply(), Some(Ok(())));
     assert_eq!(queued("alt3", cx), None);
     std::fs::remove_dir_all(scheduled.dir).unwrap();
 }

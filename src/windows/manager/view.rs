@@ -43,7 +43,7 @@ use crate::{
     tabs::{
         presence::{MemberStatus, Presence},
         script_catalog,
-        setup::{Conflicts, stoppable},
+        setup::{Conflicts, stoppable, waits},
     },
     windows::{
         account_card::{About, Card, CardAction, CardJob, CardLine, Mood, card},
@@ -588,9 +588,9 @@ fn account_menu(
             )
             .disabled(presence.as_ref().is_some_and(Presence::broken)),
         );
-        let busy = presence
-            .as_ref()
-            .is_some_and(|presence| presence.running().is_some() || presence.queued().is_some());
+        let busy = presence.as_ref().is_some_and(|presence| {
+            presence.running().is_some() || waits(&account.id(), presence, cx)
+        });
         if busy {
             items.push(act("Stop", Manager::stop));
         }
@@ -1114,7 +1114,7 @@ impl Manager {
         let id = view.setup.id();
         let launch = view.setup.launch;
         let scheduled = view.planned.is_some();
-        let missing = if view.setup.members.is_empty() {
+        let missing = if view.members.is_empty() {
             Some("Edit the setup to choose its accounts")
         } else if view.setup.queue.is_empty() {
             Some("Edit the setup to choose a script")
@@ -1311,9 +1311,9 @@ impl Manager {
                         Button::new("done-editing", "Done")
                             .variant(Variant::Primary)
                             .size(Size::Small)
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.finish_edit(window, cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.finish_edit(window, cx);
+                            })),
                     ),
             )
             .children(error.map(|error| {
@@ -1694,6 +1694,7 @@ impl Manager {
             selected
                 .iter()
                 .filter_map(|account| Some((account.id(), presence(account)?))),
+            cx,
         )
         .is_empty();
         let closable = selected
@@ -2009,29 +2010,27 @@ impl Manager {
         };
         let beside = |id: &'static str, label: &'static str, conflicts: Conflicts| {
             Button::new(id, label)
-                .on_click(cx.listener(move |this, _, _, cx| this.start_beside(conflicts, cx)))
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.start_beside(conflicts.clone(), cx)),
+                )
                 .into_any_element()
         };
         let (title, description, actions): (String, String, Vec<AnyElement>) = match &confirm.ask {
             Ask::Start { name, busy, .. } => (
                 format!("Start {name}?"),
-                match busy.as_slice() {
-                    [one] => format!("{one} already has a script running or waiting."),
+                match busy.names().as_slice() {
+                    [one] => format!(
+                        "{one} already has a script running or waiting. Replace stops it and \
+                         clears the account's queue."
+                    ),
                     many => format!(
-                        "{} already have scripts running or waiting.",
+                        "{} already have scripts running or waiting. Replace stops them and \
+                         clears the accounts' queues.",
                         join_names(many)
                     ),
                 },
                 vec![
-                    beside(
-                        "confirm-leave",
-                        if busy.len() == 1 {
-                            "Leave it running"
-                        } else {
-                            "Leave them running"
-                        },
-                        Conflicts::Skip,
-                    ),
+                    beside("confirm-skip", "Skip busy", Conflicts::Skip),
                     beside("confirm-enqueue", "Add to queue", Conflicts::Enqueue),
                     confirmed("confirm-replace", "Replace", Variant::Primary),
                 ],
@@ -2043,13 +2042,13 @@ impl Manager {
                 (
                     format!("Run {}?", script_catalog::name(script, cx)),
                     match conflicts.as_slice() {
-                        [one] => format!("{} is already running {}.", one.account, one.running),
+                        [one] => format!("{} is already running {}.", one.name, one.running),
                         many => format!(
                             "{} are running different scripts or using different inputs.",
                             join_names(
                                 &many
                                     .iter()
-                                    .map(|conflict| conflict.account.clone())
+                                    .map(|conflict| conflict.name.clone())
                                     .collect::<Vec<_>>()
                             )
                         ),
@@ -2145,7 +2144,12 @@ impl Manager {
             .fold(
                 Dialog::new("confirm", confirm.open, title)
                     .alert()
-                    .description(description),
+                    .when(!description.is_empty(), |dialog| {
+                        dialog.description(description)
+                    })
+                    .when(matches!(confirm.ask, Ask::Start { .. }), |dialog| {
+                        dialog.footer_start_slot(cancel())
+                    }),
                 |dialog, action| dialog.action(action),
             )
             .on_close(move |window, cx| dismiss(&(), window, cx))
@@ -2157,13 +2161,7 @@ impl Render for Manager {
         let theme = cx.theme().clone();
         let layout = theme.layout;
         let hours: LazyCell<Hours> = LazyCell::new(Hours::of_this_mac);
-        if let View::Setup(id) = self.view
-            && self.setup(cx).is_none()
-        {
-            tracing::debug!(setup = ?id, "the shown setup is gone");
-            self.view = View::All;
-            self.editing = None;
-        }
+        self.leave_missing_setup(cx);
         let frame = self.frame(cx);
         let selected_setup = match self.view {
             View::All => None,
@@ -2237,7 +2235,9 @@ impl Render for Manager {
                     })
                     .collect();
                 let grid = if shown.is_empty() {
-                    let unfilled = setup.as_ref().filter(|setup| setup.members.is_empty());
+                    let unfilled = selected_setup
+                        .filter(|view| view.members.is_empty())
+                        .map(|view| &view.setup);
                     let empty = match (query.trim(), unfilled) {
                         ("", Some(_)) if editing => {
                             Empty::new("No accounts in this setup", "Choose accounts to add some.")

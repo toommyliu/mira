@@ -31,7 +31,7 @@ use crate::{
         presence::{Character, Home, Login, Place, Presence, ScriptState, Summary, Waits},
         registry::{TabRegistry, TabWindow},
         script::ScriptHost,
-        setup::{Conflicts, DispatchOutcome, dispatch, stoppable},
+        setup::{BusyMembers, Conflicts, DispatchOutcome, dispatch, stoppable},
     },
     windows::{Client, client},
 };
@@ -404,7 +404,8 @@ fn start_now(
         values: Default::default(),
         preset: step.preset,
     });
-    let Ok(started) = dispatch(setup, steps.collect(), conflicts, attention, cx) else {
+    let accepted = PendingRuns::edit(cx).accept();
+    let Ok(started) = dispatch(setup, steps.collect(), conflicts, attention, accepted, cx) else {
         panic!("the setup should start");
     };
     started
@@ -416,7 +417,7 @@ fn start_one(setup: &Setup, cx: &mut gpui::App) {
 
 fn dispatched(username: &str, cx: &gpui::App) -> bool {
     let account = id(username);
-    PendingRuns::pending(&account, cx) || Client::holding(&account, cx).is_some()
+    PendingRuns::pending_script(&account, cx).is_some() || Client::holding(&account, cx).is_some()
 }
 
 fn at_work(setup: &Setup, cx: &gpui::App) -> (usize, usize) {
@@ -425,6 +426,7 @@ fn at_work(setup: &Setup, cx: &gpui::App) -> (usize, usize) {
         presences
             .iter()
             .map(|(id, presence)| (id.clone(), presence)),
+        cx,
     );
     (found.running.len(), found.waiting.len())
 }

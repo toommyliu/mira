@@ -58,8 +58,10 @@ export const Row = Schema.Struct({
 });
 export type Row = typeof Row.Type;
 
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 export const Setup = Schema.Struct({
-  id: Schema.String.pipe(Schema.brand("SetupId")),
+  id: Schema.String.pipe(Schema.check(Schema.isPattern(UUID)), Schema.brand("SetupId")),
   name: Schema.String,
   script: Text,
   members: Schema.Int,
@@ -118,7 +120,10 @@ const decodeProblem = Schema.decodeUnknownExit(Problem);
 const SetupProblem = Schema.Union([
   Schema.Struct({ error: Schema.Literal("conflicts"), names: Schema.Array(Schema.String) }),
   Schema.Struct({
-    error: Schema.Union([ScriptProblem, Schema.Literals(["players", "window", "accounts"])]),
+    error: Schema.Union([
+      ScriptProblem,
+      Schema.Literals(["members", "players", "window", "accounts"]),
+    ]),
   }),
 ]);
 const decodeSetupProblem = Schema.decodeUnknownExit(SetupProblem);

@@ -528,6 +528,7 @@ fn dashboard_commands_and_refusals_match_the_web_contract() {
         "signedOut" => Revoked,
         "gone" => Gone,
         "script" => NoScript,
+        "members" => NoMembers,
         "players" => PlayersFailed,
         "conflicts" => Conflicts(vec!["Main".into(), "Alt".into()]),
         "broken" => Broken,

@@ -108,6 +108,29 @@ fn a_replacing_batch_stops_the_running_script_and_drops_what_waited() {
 }
 
 #[test]
+fn a_replacing_batch_changes_nothing_in_a_tab_that_is_closing_or_whose_player_stopped() {
+    let close = |tab: &mut Scene| tab.send(JobEvent::Close);
+    let disable = |tab: &mut Scene| drop(tab.jobs.disable());
+    for leave in [close, disable] {
+        let left = |batch: bool| {
+            let mut tab = Scene::online("main");
+            tab.queue(&["own.ts", "later.ts"]);
+            tab.send(JobEvent::Replace(launch("next.ts")));
+            leave(&mut tab);
+            if batch {
+                tab.replace_batch(&[("hunt.ts", 1)]);
+            }
+            tab.end(Outcome::Stopped);
+            let shown = tab
+                .shows()
+                .map(|(script, phase)| (script.to_owned(), phase));
+            (tab.rows(), shown, tab.done.len(), tab.launches.len())
+        };
+        assert_eq!(left(true), left(false));
+    }
+}
+
+#[test]
 fn a_replacing_batch_wins_over_a_replacement_that_has_not_started() {
     let mut tab = Scene::online("main");
     tab.run("own.ts");

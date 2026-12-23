@@ -26,6 +26,13 @@ pub(crate) fn read_json<T: DeserializeOwned>(path: &Path) -> io::Result<Option<T
     }
 }
 
+pub(crate) fn is_damaged(error: &io::Error) -> bool {
+    matches!(
+        error.kind(),
+        io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof | io::ErrorKind::IsADirectory
+    )
+}
+
 pub(crate) fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
     read_json(path)
         .unwrap_or_else(|error| {

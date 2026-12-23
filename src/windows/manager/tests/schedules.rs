@@ -139,6 +139,7 @@ fn unavailable_dotnet_blocks_scheduled_manager_and_remote_starts() {
     manager.update(&mut cx, |manager, cx| {
         manager.runtime_failed(
             crate::scripting::RuntimeFailure::Setup("Offline".into()),
+            None,
             cx,
         );
     });
@@ -468,6 +469,36 @@ fn player_failure_on_every_member_refuses_dashboard_and_scheduled_starts(
     assert_eq!(
         scheduled.saved(scheduled.farm, "last")["result"],
         "unavailable"
+    );
+    std::fs::remove_dir_all(scheduled.dir).unwrap();
+}
+
+#[gpui::test]
+fn a_setup_whose_accounts_are_all_gone_refuses_every_start(cx: &mut gpui::TestAppContext) {
+    let scheduled = open_with_due_schedules("missing-members", cx);
+    let gone = &["gone", "also gone"];
+    scheduled.save_setups(&[(scheduled.farm, "Warlord farm", &scheduled.warlord, gone)]);
+    cx.update(crate::accounts::reload);
+    let mut sent = cx.update(|cx| {
+        let phone = [("Phone", "https://phone.test", 0)];
+        crate::remote::fake(&scheduled.dir, &phone, None, None, cx);
+        crate::remote::start_setup(scheduled.farm, "Warlord farm", cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(sent.reply(), Some(Err("NoMembers".into())));
+    assert_eq!(
+        scheduled.saved(scheduled.farm, "last")["result"],
+        "noMembers"
+    );
+
+    let (manager, cx) = cx.add_window_view(|_, cx| Manager::new(cx));
+    manager.update(cx, |manager, cx| {
+        manager.start_setup(scheduled.farm, Conflicts::Ask, cx)
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        notice(&manager, cx).as_deref(),
+        Some("This setup has no accounts. Choose some, then start again.")
     );
     std::fs::remove_dir_all(scheduled.dir).unwrap();
 }
@@ -999,6 +1030,28 @@ fn with_script(
 }
 
 #[gpui::test]
+fn a_schedule_waits_for_its_setup_to_be_saved(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("schedule-unsaved-setup", None, cx);
+    let blocked = block_replacement(dir.join("setups.json"));
+    let hunt = dir.join("hunt.ts");
+    manager.update(cx, |manager, cx| {
+        let farm = id_of("Warlord farm", cx);
+        manager.set_script(farm, Some(hunt), cx);
+        manager.edit_schedule(farm, cx);
+    });
+    let (open, error) = save_shown(&manager, cx);
+    assert!(open);
+    let (part, message) = error.unwrap();
+    assert_eq!(part, Part::Setup);
+    assert!(!message.contains(dir.to_str().unwrap()), "{message}");
+    assert_eq!(schedules_file(&dir), None);
+    drop(blocked);
+    assert!(!save_shown(&manager, cx).0);
+    assert!(schedules_file(&dir).is_some());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn saving_refuses_a_setup_with_no_script(cx: &mut gpui::TestAppContext) {
     let shown = refused_saving(
         "schedule-no-script",
@@ -1029,7 +1082,7 @@ fn saving_a_skua_schedule_defers_the_runner_check_until_start(cx: &mut gpui::Tes
         manager.edit_schedule(farm, cx);
         farm
     });
-    assert_eq!(save_shown(&manager, cx), (false, None));
+    assert!(!save_shown(&manager, cx).0);
     assert!(cx.read(|cx| crate::schedules::planned(farm, cx).is_some()));
     manager.update(cx, |manager, cx| {
         manager.start_setup(farm, Conflicts::Ask, cx)
@@ -1080,7 +1133,7 @@ fn saving_a_skua_schedule_checks_presets_without_inspecting_options(cx: &mut gpu
         });
         manager.edit_schedule(farm, cx);
     });
-    assert_eq!(save_shown(&manager, cx), (false, None));
+    assert!(!save_shown(&manager, cx).0);
     assert!(cx.read(|cx| crate::schedules::planned(farm, cx).is_some()));
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1225,7 +1278,7 @@ fn setups_sharing_an_account_can_start_at_different_moments(cx: &mut gpui::TestA
         form.kind = Kind::Time;
         set_text(&form.time, "18:30", cx);
     });
-    assert_eq!(save_shown(&manager, cx), (false, None));
+    assert!(!save_shown(&manager, cx).0);
     assert!(cx.read(|cx| crate::schedules::planned(farm, cx)).is_some());
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1281,7 +1334,7 @@ fn manager_warns_until_an_edited_schedule_is_saved(app: &mut gpui::TestAppContex
         form.kind = Kind::Time;
         set_text(&form.time, "18:30", cx);
     });
-    assert_eq!(save_shown(&manager, cx), (false, None));
+    assert!(!save_shown(&manager, cx).0);
     assert!(schedule_warning(cx));
     assert_eq!(schedules_file(&dir).unwrap(), original);
     let planned = cx.read(|cx| crate::schedules::planned(daily, cx)).unwrap();

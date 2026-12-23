@@ -7,7 +7,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use uuid::Uuid;
 
 use super::{
-    AccountId,
+    AccountId, AccountsStore,
     store::{Document, Store, Write},
 };
 
@@ -18,6 +18,10 @@ pub(crate) struct SetupId(Uuid);
 impl SetupId {
     pub(crate) fn new() -> Self {
         Self(Uuid::new_v4())
+    }
+
+    pub(super) fn from_random(bytes: [u8; 16]) -> Self {
+        Self(uuid::Builder::from_random_bytes(bytes).into_uuid())
     }
 
     #[cfg(test)]
@@ -90,7 +94,6 @@ impl Setup {
         setup
     }
 
-    #[cfg(test)]
     pub(crate) fn with_id(self, id: SetupId) -> Self {
         Self { id, ..self }
     }
@@ -274,6 +277,15 @@ impl Setups {
     fn remove(&mut self, id: SetupId) {
         self.0.retain(|setup| setup.id != id);
     }
+
+    fn change_member(&mut self, account: &AccountId, change: impl Fn(&mut Setup)) -> bool {
+        let mut changed = false;
+        for setup in self.0.iter_mut().filter(|setup| setup.has(account)) {
+            change(setup);
+            changed = true;
+        }
+        changed
+    }
 }
 
 pub(crate) type SetupsStore = Store<Setups>;
@@ -336,29 +348,17 @@ impl SetupsStore {
         })
     }
 
-    pub(super) fn rename_member(old: &AccountId, new: &AccountId, cx: &mut App) {
-        Self::change_member(old, |setup| setup.rename_member(old, new), cx);
-    }
-
-    pub(super) fn forget_member(account: &AccountId, cx: &mut App) {
-        Self::change_member(account, |setup| setup.remove(account), cx);
-    }
-
-    fn change_member(account: &AccountId, change: impl Fn(&mut Setup), cx: &mut App) {
-        if !Self::read(cx)
-            .setups()
-            .iter()
-            .any(|setup| setup.has(account))
-        {
-            return;
-        }
-        let changed = Self::edit(cx, |setups| {
-            setups.0.iter_mut().for_each(change);
-            io::Result::Ok(())
+    pub(super) fn rename_member(old: AccountId, new: AccountId, cx: &mut App) {
+        Self::edit_or_replay(cx, move |setups, _| {
+            setups.change_member(&old, |setup| setup.rename_member(&old, &new))
         });
-        if let Err(error) = changed {
-            tracing::error!(%error, "couldn't update an account's setups");
-        }
+    }
+
+    pub(super) fn forget_member(account: AccountId, cx: &mut App) {
+        Self::edit_or_replay(cx, move |setups, cx| {
+            AccountsStore::read(cx).account(&account).is_none()
+                && setups.change_member(&account, |setup| setup.remove(&account))
+        });
     }
 }
 

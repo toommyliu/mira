@@ -11,7 +11,7 @@ use super::{
     schedule::{RunResult, ScheduleOutcome, ScheduleTrigger},
 };
 use crate::{
-    accounts::{SetupsStore, setups::SetupId},
+    accounts::{self, SetupsStore, setups::SetupId},
     data_file,
     test_support::scratch,
 };
@@ -594,5 +594,79 @@ fn editing_a_schedule_keeps_its_last_run(cx: &mut gpui::TestAppContext) {
         after["trigger"],
         serde_json::json!({ "kind": "reset", "days": ["Sat", "Sun"] })
     );
+    fs::remove_dir_all(folder).unwrap();
+}
+
+async fn started(_: &super::Due, _: &mut gpui::AsyncApp) -> Option<RunResult> {
+    Some(RunResult::Started)
+}
+
+const OLD_ACCOUNTS: &str = r#"{
+    "accounts": [],
+    "setups": [{ "id": 7, "name": "Farm", "members": [] }]
+}"#;
+const OLD_SCHEDULES: &str = r#"{ "setups": { "7": {
+    "trigger": { "kind": "reset" },
+    "through": "2026-12-09T06:00:00Z"
+}}}"#;
+
+#[gpui::test]
+async fn schedules_wait_for_a_move_that_accounts_json_holds_up_and_then_run(
+    cx: &mut gpui::TestAppContext,
+) {
+    let trigger = ScheduleTrigger::Reset {
+        days: Days::default(),
+    };
+    for synced in [false, true] {
+        let folder = scratch("schedules-deferred-move");
+        let (accounts, path) = (folder.join("accounts.json"), folder.join("schedules.json"));
+        fs::write(&accounts, "{ not json").unwrap();
+        fs::write(&path, OLD_SCHEDULES).unwrap();
+        cx.update(|cx| {
+            accounts::install_from(&folder, cx);
+            let now = "2026-12-10T09:00:00Z".parse().unwrap();
+            ScheduleDriver::open(path.clone(), move || now).start(started, cx);
+        });
+        cx.run_until_parked();
+        let refused = cx.update(|cx| super::save(id(1), trigger, cx));
+        assert!(matches!(refused, Err(super::ScheduleError::Unread)));
+        cx.executor().advance_clock(Duration::from_secs(120));
+        assert_eq!(fs::read_to_string(&path).unwrap(), OLD_SCHEDULES);
+
+        fs::write(&accounts, OLD_ACCOUNTS).unwrap();
+        if synced {
+            accounts::sync(&mut cx.to_async()).await.unwrap();
+        } else {
+            cx.update(accounts::reload);
+        }
+        cx.run_until_parked();
+        let farm = cx.read(|cx| SetupsStore::read(cx).setups()[0].id());
+        let planned = cx.read(|cx| super::planned(farm, cx)).unwrap();
+        assert_eq!(planned.trigger, trigger);
+        assert_eq!(planned.last.unwrap().result, RunResult::Started);
+        let kept = open(&folder).schedules;
+        assert_eq!(kept.keys().copied().collect::<Vec<_>>(), [farm]);
+        cx.update(|cx| super::save(id(1), trigger, cx)).unwrap();
+        assert_eq!(open(&folder).schedules.len(), 2);
+        fs::remove_dir_all(folder).unwrap();
+    }
+}
+
+#[gpui::test]
+fn a_file_mira_may_not_read_yet_is_left_alone_and_loads_once_it_can_be_read(
+    cx: &mut gpui::TestAppContext,
+) {
+    let folder = scratch("schedules-no-permission");
+    let path = folder.join("schedules.json");
+    fs::write(&path, WRITTEN).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    open_scheduler(&folder, "2026-12-01T09:00:00Z".parse().unwrap(), cx);
+    let refused = cx.update(|cx| super::forget(id(1), cx));
+    assert!(matches!(refused, Err(super::ScheduleError::Unread)));
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    assert_eq!(fs::read_to_string(&path).unwrap(), WRITTEN);
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert!(cx.read(|cx| super::planned(id(1), cx)).is_some());
     fs::remove_dir_all(folder).unwrap();
 }

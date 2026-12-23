@@ -839,6 +839,9 @@ impl<R> Jobs<R> {
     }
 
     pub(crate) fn replace_batch(&mut self, steps: &[ResolvedStep], tab: &Tab) -> Vec<Effect> {
+        if self.closing || matches!(self.current, Some(JobState::Disabled { .. })) {
+            return Vec::new();
+        }
         let skips = !self.status.can_run;
         if let Some(JobState::Stopping { why, .. }) = &mut self.current {
             *why = StopReason::Skipped;

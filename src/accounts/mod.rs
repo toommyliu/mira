@@ -125,6 +125,10 @@ pub(crate) enum SaveError {
     Invalid(#[from] Invalid),
     #[error("couldn't save the accounts: {0}")]
     Io(#[from] io::Error),
+    #[error(
+        "Mira can't open your setups, so it can't update the ones this account is in. Fix setups.json, then try again."
+    )]
+    SetupsUnreadable,
 }
 
 #[derive(Deserialize)]
@@ -279,28 +283,38 @@ impl AccountsStore {
         draft: Draft,
         cx: &mut App,
     ) -> Result<AccountId, SaveError> {
+        let setups_unreadable = SetupsStore::read(cx).open_error().is_some();
         let id = Self::edit(cx, |accounts| {
-            Ok::<_, SaveError>(accounts.save(editing, draft)?)
+            let id = accounts.save(editing, draft)?;
+            if setups_unreadable && editing.is_some_and(|old| *old != id) {
+                return Err(SaveError::SetupsUnreadable);
+            }
+            Ok(id)
         })?;
         if let Some(old) = editing.filter(|old| **old != id) {
             let (old, new) = (old.clone(), id.clone());
             Self::after_save(cx, move |cx| {
                 account_settings::rename(&old, &new, cx);
-                SetupsStore::rename_member(&old, &new, cx);
+                SetupsStore::rename_member(old, new, cx);
             });
         }
         Ok(id)
     }
 
-    pub(crate) fn remove_account(id: &AccountId, cx: &mut App) -> io::Result<()> {
+    pub(crate) fn remove_account(id: &AccountId, cx: &mut App) -> Result<(), SaveError> {
+        if SetupsStore::read(cx).open_error().is_some() {
+            return Err(SaveError::SetupsUnreadable);
+        }
         Self::edit(cx, |accounts| {
             accounts.remove(id);
             io::Result::Ok(())
         })?;
         let id = id.clone();
         Self::after_save(cx, move |cx| {
-            account_settings::forget(&id, cx);
-            SetupsStore::forget_member(&id, cx);
+            if Self::read(cx).account(&id).is_none() {
+                account_settings::forget(&id, cx);
+                SetupsStore::forget_member(id, cx);
+            }
         });
         Ok(())
     }

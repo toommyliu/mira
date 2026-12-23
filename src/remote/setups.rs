@@ -40,6 +40,7 @@ pub(super) enum Refusal {
     Revoked,
     Gone,
     NoScript,
+    NoMembers,
     PlayersFailed,
     Conflicts(Vec<String>),
     Broken,
@@ -57,10 +58,11 @@ impl From<Unstarted> for Refusal {
             Unstarted::Unreadable => Refusal::Unreadable,
             Unstarted::Gone => Refusal::Gone,
             Unstarted::NoScript => Refusal::NoScript,
+            Unstarted::NoMembers => Refusal::NoMembers,
             Unstarted::PlayersFailed => Refusal::PlayersFailed,
-            Unstarted::DotnetUnavailable(_) => Refusal::DotnetUnavailable,
+            Unstarted::DotnetUnavailable { .. } => Refusal::DotnetUnavailable,
             Unstarted::ScriptBroken(_) => Refusal::Broken,
-            Unstarted::Conflicts(names) => Refusal::Conflicts(names),
+            Unstarted::Conflicts(busy) => Refusal::Conflicts(busy.names()),
             Unstarted::NeedsInputs(_) => Refusal::Inputs,
             Unstarted::InputsUnreadable(_) => Refusal::InputsUnreadable,
         }
@@ -86,7 +88,10 @@ async fn commit(command: Command, cx: &mut AsyncApp) -> Result<(), Refusal> {
         name: &command.name,
     };
     let conflicts = match command.order {
-        Order::Stop => return cx.update(|cx| stop(&command.device, setup, cx)),
+        Order::Stop => {
+            let _ = crate::accounts::sync(cx).await;
+            return cx.update(|cx| stop(&command.device, setup, cx));
+        }
         Order::Start { conflicts } => conflicts,
     };
     let reached = commands::start_setup(

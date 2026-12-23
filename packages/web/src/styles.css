@@ -246,6 +246,11 @@ ol {
   padding: 4px 8px;
 }
 
+.setup .tab-meta {
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
 .setup-controls .actions {
   margin-top: 4px;
 }

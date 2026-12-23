@@ -582,6 +582,7 @@ async fn a_background_start_leaves_the_layout_of_a_window_the_user_has_seen(
     };
     let start = async |attention, cx: &mut gpui::TestAppContext| {
         use crate::tabs::{
+            access::PendingRuns,
             jobs::ResolvedStep,
             setup::{Conflicts, DispatchOutcome, dispatch},
         };
@@ -590,7 +591,10 @@ async fn a_background_start_leaves_the_layout_of_a_window_the_user_has_seen(
             values: Default::default(),
             preset: None,
         }];
-        let started = cx.update(|cx| dispatch(&setup, steps, Conflicts::Replace, attention, cx));
+        let started = cx.update(|cx| {
+            let accepted = PendingRuns::edit(cx).accept();
+            dispatch(&setup, steps, Conflicts::Replace, attention, accepted, cx)
+        });
         let Ok(started) = started else {
             panic!("the setup should start");
         };

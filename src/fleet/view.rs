@@ -10,10 +10,11 @@ use crate::{
     schedules::{self, Planned, ScheduleDriver},
     settings::{self, PreferencesStore, TabHeight, TabRows},
     tabs::{
-        access::{TabObserver, TabState, TabSummary},
+        access::{PendingRuns, TabObserver, TabState, TabSummary},
         presence::{self, MemberStatus, Presence},
         registry::TabRegistry,
         script_catalog::{self, ScriptCatalog},
+        setup,
     },
 };
 
@@ -58,7 +59,7 @@ impl SetupView {
             view.members.push(id.clone());
             if presence.running().is_some() {
                 view.running += 1;
-            } else if presence.queued().is_some() {
+            } else if setup::waits(id, presence, cx) {
                 view.waiting += 1;
             }
             view.done += usize::from(*status == MemberStatus::Done);
@@ -161,7 +162,7 @@ pub(crate) struct FleetView {
     snapshot: Arc<FleetSnapshot>,
     pending: bool,
     scan: Box<dyn FnMut(&mut App) -> TabState>,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 7],
 }
 
 pub(crate) type FleetViewLease = Entity<FleetView>;
@@ -195,6 +196,7 @@ impl FleetView {
             cx.observe_global::<ScheduleDriver>(Self::mark),
             cx.observe_global::<ScriptCatalog>(Self::mark),
             cx.observe_global::<TabRegistry>(Self::mark),
+            cx.observe_global::<PendingRuns>(Self::mark),
         ];
         let view = cx.new(|_| Self {
             snapshot,

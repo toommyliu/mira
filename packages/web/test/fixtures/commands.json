@@ -57,6 +57,7 @@
     "signedOut": { "status": 401 },
     "gone": { "status": 404 },
     "script": { "status": 409, "body": { "error": "script" } },
+    "members": { "status": 409, "body": { "error": "members" } },
     "players": { "status": 409, "body": { "error": "players" } },
     "conflicts": { "status": 409, "body": { "error": "conflicts", "names": ["Main", "Alt"] } },
     "broken": { "status": 422, "body": { "error": "broken" } },

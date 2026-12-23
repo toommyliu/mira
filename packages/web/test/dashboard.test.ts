@@ -35,6 +35,11 @@ function snapshot(payload: unknown = fixture): Snapshot {
   return decoded.value;
 }
 
+function withSetupId(id: string): string {
+  const [setup] = fixture.setups;
+  return JSON.stringify({ ...fixture, setups: [{ ...setup, id }] });
+}
+
 test("the dashboard decodes every snapshot field, phase and action", () => {
   assert.deepEqual(snapshot(empty), empty);
   const data = snapshot();
@@ -49,6 +54,20 @@ test("the dashboard decodes every snapshot field, phase and action", () => {
     new Set(Action.literals),
   );
 });
+
+for (const id of ["", "broken", "1"]) {
+  test(`a snapshot is refused when a setup's id is ${JSON.stringify(id)}`, () => {
+    assert.equal(decodeSnapshot(withSetupId(id))._tag, "Failure");
+  });
+}
+
+for (const id of ["6f9619ff-8b86-4d01-b42d-00cf4fc964ff", "6F9619FF-8B86-4D01-B42D-00CF4FC964FF"]) {
+  test(`a snapshot keeps the setup id ${id}`, () => {
+    const decoded = decodeSnapshot(withSetupId(id));
+    assert.equal(decoded._tag, "Success");
+    assert.equal(decoded.value.setups?.[0]?.id, id);
+  });
+}
 
 test("tab details and statuses reflect the snapshot", () => {
   const { tabs } = snapshot();

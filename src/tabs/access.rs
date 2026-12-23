@@ -5,6 +5,7 @@ use std::{
     sync::Arc,
 };
 
+use futures::future::Shared;
 use gpui::{App, Entity, EntityId, SharedString, Subscription, Task};
 
 use super::{
@@ -71,8 +72,25 @@ impl TabAccess {
     }
 }
 
+pub(super) type Landing = Shared<Task<DispatchOutcome>>;
+
 #[derive(Default)]
-pub(crate) struct PendingRuns(HashMap<AccountId, Rc<()>>);
+struct Pending {
+    script: Rc<()>,
+    login: Rc<()>,
+    latest: Accepted,
+    landing: Option<Landing>,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Accepted(u64);
+
+#[derive(Default)]
+pub(crate) struct PendingRuns {
+    accounts: HashMap<AccountId, Pending>,
+    accepted: u64,
+    superseded: HashMap<AccountId, Accepted>,
+}
 
 impl gpui::Global for PendingRuns {}
 
@@ -88,27 +106,97 @@ impl PendingRun {
 impl PendingRuns {
     pub(crate) fn edit(cx: &mut App) -> &mut Self {
         let runs = cx.default_global::<Self>();
-        runs.0.retain(|_, run| Rc::weak_count(run) > 0);
+        runs.accounts.retain(|_, pending| {
+            Rc::weak_count(&pending.script) > 0 || Rc::weak_count(&pending.login) > 0
+        });
         runs
     }
 
+    pub(crate) fn settle(cx: &mut App) {
+        Self::edit(cx);
+    }
+
+    pub(crate) fn accept(&mut self) -> Accepted {
+        self.accepted += 1;
+        Accepted(self.accepted)
+    }
+
+    pub(crate) fn superseded(&self, account: &AccountId, accepted: Accepted) -> bool {
+        self.superseded
+            .get(account)
+            .is_some_and(|by| *by > accepted)
+    }
+
     pub(crate) fn start(&mut self, account: &AccountId) -> PendingRun {
-        self.cancel(account);
+        let accepted = self.accept();
+        self.start_accepted(account, accepted)
+    }
+
+    pub(super) fn start_accepted(&mut self, account: &AccountId, by: Accepted) -> PendingRun {
+        self.supersede(account, by);
         self.append(account)
     }
 
     pub(crate) fn append(&mut self, account: &AccountId) -> PendingRun {
-        PendingRun(Rc::downgrade(self.0.entry(account.clone()).or_default()))
+        let latest = self.accept();
+        let pending = self.accounts.entry(account.clone()).or_default();
+        pending.latest = latest;
+        PendingRun(Rc::downgrade(&pending.script))
+    }
+
+    fn log_in(&mut self, account: &AccountId) -> PendingRun {
+        let pending = self.accounts.entry(account.clone()).or_default();
+        PendingRun(Rc::downgrade(&pending.login))
     }
 
     pub(crate) fn cancel(&mut self, account: &AccountId) {
-        self.0.remove(account);
+        let accepted = self.accept();
+        self.supersede(account, accepted);
     }
 
-    pub(crate) fn pending(account: &AccountId, cx: &App) -> bool {
-        cx.try_global::<Self>()
-            .and_then(|runs| runs.0.get(account))
-            .is_some_and(|run| Rc::weak_count(run) > 0)
+    fn supersede(&mut self, account: &AccountId, by: Accepted) {
+        self.accounts.remove(account);
+        let latest = self.superseded.entry(account.clone()).or_insert(by);
+        *latest = by.max(*latest);
+    }
+
+    pub(crate) fn pending_script(account: &AccountId, cx: &App) -> Option<Accepted> {
+        let pending = cx.try_global::<Self>()?.accounts.get(account)?;
+        (Rc::weak_count(&pending.script) > 0).then_some(pending.latest)
+    }
+
+    pub(super) fn landing(account: &AccountId, cx: &App) -> Option<Landing> {
+        let pending = cx.try_global::<Self>()?.accounts.get(account)?;
+        pending
+            .landing
+            .clone()
+            .filter(|landing| landing.peek().is_none())
+    }
+
+    pub(super) fn land_after(&mut self, account: &AccountId, landing: Landing) {
+        if let Some(pending) = self.accounts.get_mut(account) {
+            pending.landing = Some(landing);
+        }
+    }
+}
+
+pub(crate) struct Target {
+    pub(crate) account: Account,
+    pub(crate) run: Option<PendingRun>,
+}
+
+impl From<Account> for Target {
+    fn from(account: Account) -> Self {
+        Self { account, run: None }
+    }
+}
+
+impl Target {
+    pub(crate) fn wanted(&self, cx: &App) -> bool {
+        self.run.as_ref().is_none_or(PendingRun::wanted)
+            && AccountsStore::read(cx)
+                .account(&self.account.id())
+                .is_some()
     }
 }
 
@@ -129,33 +217,31 @@ fn dispatch_account<W: TabWindow>(
     cx: &mut App,
 ) -> Task<DispatchOutcome> {
     let home = (!matches!(command, AccountCommand::Close)).then_some(Home::Shared);
-    let pending = match &command {
+    let (run, joins_tab, require_idle) = match &command {
         AccountCommand::Launch => {
-            let id = account.id();
-            let wanted = PendingRuns::edit(cx).append(&id);
-            Some((id, wanted, false))
+            let run = PendingRuns::edit(cx).log_in(&account.id());
+            (Some(run), false, false)
         }
         AccountCommand::Run {
+            job,
             wanted,
             require_idle,
-            ..
-        } => Some((account.id(), wanted.clone(), *require_idle)),
-        AccountCommand::Close => None,
+        } => {
+            let joins_tab = !job.replace && !require_idle;
+            (Some(wanted.clone()), joins_tab, *require_idle)
+        }
+        AccountCommand::Close => (None, true, false),
     };
     W::act_on(
-        vec![account],
+        vec![Target { account, run }],
         home,
         attention,
-        move |cx| {
-            pending.as_ref().is_none_or(|(id, wanted, require_idle)| {
-                wanted.wanted()
-                    && AccountsStore::read(cx).account(id).is_some()
-                    && TabRegistry::account_tab(id, cx).is_none()
-                    && (!*require_idle
-                        || TabRegistry::presences([id.clone()], cx)[id]
-                            .queued()
-                            .is_none())
-            })
+        move |id, cx| {
+            (joins_tab || TabRegistry::account_tab(id, cx).is_none())
+                && (!require_idle
+                    || TabRegistry::presences([id.clone()], cx)[id]
+                        .queued()
+                        .is_none())
         },
         move |client, account, window, cx| match &command {
             AccountCommand::Launch => client.launch(account, attention, window, cx),
