@@ -90,6 +90,7 @@ afterEach(() => {
   unmount = undefined;
   vi.useRealTimers();
   vi.unstubAllGlobals();
+  localStorage.clear();
   document.body.replaceChildren();
 });
 
@@ -1090,6 +1091,93 @@ test("focus moves to the heading when a focused account leaves the sidebar", asy
   await update(fleet({ accounts: [account("ruby", unopened)] }));
   expect(sidebarNames()).toEqual(["Overview"]);
   expect(document.activeElement).toBe(find("h1"));
+});
+
+const sidebarEdge = () => find('[role="separator"]', "Resize sidebar");
+const sidebarWidth = () => {
+  const width = Number(sidebarEdge().ariaValueNow);
+  expect(document.querySelector(".sidebar") !== null).toBe(width > 0);
+  return width;
+};
+
+async function onEdge(key: string, held: KeyboardEventInit = {}) {
+  sidebarEdge().dispatchEvent(
+    new KeyboardEvent("keydown", { key, ...held, bubbles: true, cancelable: true }),
+  );
+  await settle();
+  return sidebarWidth();
+}
+
+async function dragEdge(from: number, to: readonly number[], end: "drop" | "escape" = "drop") {
+  const fire = (type: string, clientX: number) =>
+    sidebarEdge().dispatchEvent(
+      new PointerEvent(type, { clientX, pointerId: 1, isPrimary: true, bubbles: true }),
+    );
+  const seen: number[] = [];
+  fire("pointerdown", from);
+  for (const x of to) {
+    fire("pointermove", x);
+    await new Promise(requestAnimationFrame);
+    await settle();
+    seen.push(sidebarWidth());
+  }
+  if (end === "escape") {
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  }
+  fire("pointerup", to.at(-1) ?? from);
+  await settle();
+  return seen;
+}
+
+test("dragging the sidebar's edge resizes it, and past half its narrowest hides it", async () => {
+  await openDashboard("#/");
+  expect(await dragEdge(210, [302, 900, 122, 70, 252])).toEqual([300, 400, 160, 0, 250]);
+  expect(sidebarWidth()).toBe(250);
+
+  expect(await dragEdge(250, [320, 10], "escape")).toEqual([320, 0]);
+  expect(sidebarWidth()).toBe(250);
+});
+
+test("the sidebar comes back at the width it was hidden from, even on the next visit", async () => {
+  await openDashboard("#/");
+  await dragEdge(208, [300]);
+  await press("Hide sidebar");
+  expect(sidebarWidth()).toBe(0);
+  await press("Show sidebar");
+  expect(sidebarWidth()).toBe(300);
+
+  await dragEdge(300, [200, 10]);
+  unmount?.();
+  document.body.replaceChildren();
+  await openDashboard("#/");
+  expect(sidebarWidth()).toBe(0);
+  await press("Show sidebar");
+  expect(sidebarWidth()).toBe(300);
+});
+
+test("the sidebar's edge works from the keyboard", async () => {
+  await openDashboard("#/");
+  expect(await onEdge("ArrowRight")).toBe(216);
+  expect(await onEdge("ArrowLeft", { shiftKey: true })).toBe(176);
+  expect(await onEdge("Home")).toBe(160);
+  expect(await onEdge("ArrowLeft")).toBe(160);
+  expect(await onEdge("End")).toBe(400);
+  expect(await onEdge("Enter")).toBe(0);
+  expect(await onEdge("ArrowRight")).toBe(0);
+  expect(await onEdge("Enter")).toBe(400);
+  expect(await onEdge("ArrowLeft", { altKey: true })).toBe(400);
+  expect(await onEdge("ArrowLeft", { metaKey: true })).toBe(400);
+});
+
+test("a narrow window limits the sidebar without changing its saved width", async () => {
+  await openDashboard("#/");
+  await dragEdge(208, [380]);
+  vi.stubGlobal("innerWidth", 640);
+  await dragEdge(320, [500]);
+  expect(sidebarWidth()).toBe(380);
+  expect(await onEdge("ArrowRight")).toBe(380);
+  expect(await onEdge("ArrowLeft")).toBe(312);
+  expect(await onEdge("End")).toBe(320);
 });
 
 test("setups that don't fit on one row are in a menu", async () => {
