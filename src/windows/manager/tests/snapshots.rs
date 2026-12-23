@@ -530,12 +530,21 @@ fn snapshot_every_card_state() {
             Presence::Unopened("Couldn't read accounts.json".into()),
         ),
     ];
-    let dir = std::env::temp_dir().join(format!("mira-manager-states-{}", std::process::id()));
+    shoot_states("manager-states", size(px(1000.0), px(1160.0)), states);
+}
+
+fn shoot_states(name: &str, window_size: Size<gpui::Pixels>, states: Vec<(&str, Presence)>) {
+    let dir = std::env::temp_dir().join(format!("mira-manager-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let accounts: Vec<_> = states
         .iter()
         .map(|(name, _)| {
-            serde_json::json!({ "name": name, "username": name, "password": "x", "server": "Twig" })
+            serde_json::json!({
+                "name": name,
+                "username": name.replace(' ', ""),
+                "password": "x",
+                "server": "Twig",
+            })
         })
         .collect();
     std::fs::write(
@@ -545,17 +554,20 @@ fn snapshot_every_card_state() {
     .unwrap();
     let every_state = Setup::new(
         "Every state".into(),
-        states.iter().map(|(name, _)| id(name)).collect(),
+        states
+            .iter()
+            .map(|(name, _)| id(&name.replace(' ', "")))
+            .collect(),
         vec![Step::of(script("daily.ts"))],
     );
     crate::accounts::write_setups(&dir, vec![every_state]);
-    for written in mira_ui::snapshot("manager-states", size(px(1000.0), px(1160.0)), |_, cx| {
+    for written in mira_ui::snapshot(name, window_size, |_, cx| {
         crate::settings::init(dir.join("settings.json"), cx);
         crate::accounts::install_from(&dir, cx);
         init_schedules(&dir, fixed_now, cx);
         let presences = states
             .iter()
-            .map(|(name, presence)| (id(name), presence.clone()))
+            .map(|(name, presence)| (id(&name.replace(' ', "")), presence.clone()))
             .collect();
         cx.new(|cx| {
             supply(presences, cx);
@@ -567,6 +579,94 @@ fn snapshot_every_card_state() {
         assert!(written.exists());
     }
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn snapshot_cards_with_scripts_queued() {
+    use crate::windows::account_card::tests::with_queue;
+    let now = Instant::now();
+    let minutes = |count: u64| now - Duration::from_secs(count * 60);
+    let ended = |name: &str, phase, at| Some(ended(name, phase, minutes(at)));
+    let playing = |script| online("main", "battleon", "Enter", script);
+    let signed_out = |login, script| Presence::Open(Summary::test(login, script));
+    let long = "legion-revenant-fealty-and-exalted-crown-farm.ts";
+    let farming = Presence::Open(Summary {
+        activity: Some("18/50 Bone Dust".into()),
+        ..playing(ended("daily.ts", ScriptPhase::Running, 14))
+            .live()
+            .unwrap()
+            .clone()
+    });
+    let states = vec![
+        ("running", with_queue(farming, 2, true)),
+        (
+            "running, queue paused",
+            with_queue(playing(ended(long, ScriptPhase::Running, 95)), 12, false),
+        ),
+        ("paused, no script", with_queue(playing(None), 2, false)),
+        (
+            "paused after finishing",
+            with_queue(
+                playing(ended("daily.ts", ScriptPhase::Finished, 20)),
+                3,
+                false,
+            ),
+        ),
+        (
+            "waiting to open",
+            with_queue(
+                Presence::Waiting(Waits::to_open(waiting("daily.ts"))),
+                3,
+                true,
+            ),
+        ),
+        (
+            "queued",
+            with_queue(playing(ended(long, ScriptPhase::Queued, 0)), 4, true),
+        ),
+        (
+            "needs input",
+            with_queue(
+                playing(ended("daily.ts", ScriptPhase::NeedsInput, 8)),
+                2,
+                true,
+            ),
+        ),
+        (
+            "failed, queue paused",
+            with_queue(
+                playing(ended(
+                    long,
+                    ScriptPhase::Failed("couldn't join house-12345678, the room is full".into()),
+                    1,
+                )),
+                2,
+                false,
+            ),
+        ),
+        (
+            "loading",
+            with_queue(
+                signed_out(Login::Loading(Some(46)), Some(waiting("daily.ts"))),
+                3,
+                true,
+            ),
+        ),
+        (
+            "disconnected",
+            with_queue(
+                signed_out(Login::Disconnected, ended("daily.ts", ScriptPhase::Held, 2)),
+                2,
+                true,
+            ),
+        ),
+    ];
+    shoot_states(
+        "manager-queues-min",
+        size(px(720.0), px(680.0)),
+        states.clone(),
+    );
+    shoot_states("manager-queues", opening(), states);
 }
 
 #[test]
@@ -714,7 +814,8 @@ fn snapshot_stress() {
     }
     crate::accounts::write_setups(&dir, setups);
     type Act = fn(&mut Manager, &mut Window, &mut Context<Manager>);
-    let cases: [(&str, (f32, f32), Option<&str>, Act); 8] = [
+    type Case = (&'static str, (f32, f32), Option<&'static str>, Act);
+    let cases: [Case; 8] = [
         (
             "stress-manager-not-started",
             (1000.0, 600.0),
@@ -1019,8 +1120,117 @@ fn snapshot_a_setup_with_several_scripts() {
         Some("Daily"),
         |manager, window, cx| {
             edit_steps(manager, window, cx);
-            manager.change_script(SetupId::numbered(1), 0, script("hunt.ts"), cx);
+            let id = SetupId::numbered(1);
+            manager.change_script(&step_at(id, 0, cx), script("hunt.ts"), cx);
             assert!(manager.confirm.as_ref().is_some_and(|confirm| confirm.open));
         },
+    );
+}
+
+#[test]
+fn snapshot_a_long_queue_being_edited() {
+    const LONG_SCRIPT: &str = "legion-revenant-fealty-and-exalted-crown-farm-for-every-alt.ts";
+    fn edit_long_queue(manager: &mut Manager, window: &mut Window, cx: &mut Context<Manager>) {
+        let id = SetupId::numbered(1);
+        for (name, preset) in [
+            (LONG_SCRIPT, "Exalted Crown for the last alts"),
+            ("daily.ts", "Weekly restock for daily quests"),
+        ] {
+            crate::script_inputs::edit(&script(name), cx, |inputs| {
+                if inputs.presets.is_empty() {
+                    inputs.create(preset, kills(500));
+                }
+            });
+        }
+        let step = |name: &str, cx: &gpui::App| Step {
+            preset: crate::script_inputs::inputs(&script(name), cx)
+                .and_then(|inputs| inputs.selected_preset_id),
+            script: script(name),
+        };
+        let queue = vec![
+            step("daily.ts", cx),
+            step(LONG_SCRIPT, cx),
+            Step {
+                preset: Some(uuid::Uuid::from_u128(7)),
+                script: script("hunt.ts"),
+            },
+            Step::of(script(LONG_SCRIPT)),
+            Step::of(script("daily.ts")),
+            Step::of(script("warlord.ts")),
+            step("daily.ts", cx),
+            Step {
+                preset: Some(uuid::Uuid::from_u128(8)),
+                script: script(LONG_SCRIPT),
+            },
+        ];
+        manager.change_setup(id, cx, |setup| setup.queue = queue);
+        manager.edit_setup(id, window, cx);
+    }
+
+    let minimum = size(px(720.0), px(420.0));
+    for (name, window_size) in [
+        ("manager-edit-long-queue", opening()),
+        ("manager-edit-long-queue-min", minimum),
+    ] {
+        shoot(
+            name,
+            window_size,
+            Scene::NotStarted,
+            Some("Daily"),
+            edit_long_queue,
+        );
+    }
+    shoot_with(
+        "manager-edit-long-queue-end-min",
+        minimum,
+        Scene::NotStarted,
+        Some("Daily"),
+        |cx, owner| {
+            cx.run_until_parked();
+            cx.update_window(owner, |_, window, cx| {
+                window.dispatch_event(
+                    gpui::PlatformInput::Scroll(gpui::ScrollEvent {
+                        position: gpui::point(px(400.0), px(200.0)),
+                        delta: gpui::ScrollDelta::Pixels(gpui::point(px(0.0), px(-500.0))),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+            cx.run_until_parked();
+        },
+        edit_long_queue,
+    );
+    shoot_with(
+        "manager-edit-long-queue-dragging-min",
+        minimum,
+        Scene::NotStarted,
+        Some("Daily"),
+        |cx, owner| {
+            let left = gpui::MouseButton::Left;
+            let slide = |y| {
+                gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
+                    position: gpui::point(px(226.0), px(y)),
+                    pressed_button: Some(left),
+                    ..Default::default()
+                })
+            };
+            let press = gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
+                position: gpui::point(px(226.0), px(156.0)),
+                button: left,
+                click_count: 1,
+                ..Default::default()
+            });
+            cx.run_until_parked();
+            assert!(!cx.update(|cx| cx.has_active_drag()));
+            for event in [press, slide(161.0), slide(196.0)] {
+                cx.update_window(owner, |_, window, cx| window.dispatch_event(event, cx))
+                    .unwrap();
+                cx.run_until_parked();
+            }
+            assert!(cx.update(|cx| cx.has_active_drag()));
+        },
+        edit_long_queue,
     );
 }

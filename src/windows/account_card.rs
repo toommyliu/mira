@@ -10,7 +10,7 @@ use crate::{
     accounts::Account,
     tabs::{
         jobs::{ScriptPhase, ScriptSummary},
-        presence::{Login, MemberStatus, Presence, Summary, open_status, status},
+        presence::{Login, MemberStatus, Presence, Summary, Waits, open_status, status},
     },
 };
 
@@ -104,6 +104,7 @@ pub(super) struct Card {
     pub(super) state: SharedString,
     pub(super) job: CardJob,
     pub(super) held: Option<CardLine>,
+    pub(super) queue: Option<SharedString>,
     pub(super) place: CardLine,
     pub(super) who: Option<SharedString>,
     pub(super) actions: Vec<CardAction>,
@@ -142,6 +143,7 @@ impl Card {
             self.who.as_deref().unwrap_or_default(),
             job,
             held.unwrap_or_default(),
+            self.queue.as_deref().unwrap_or_default(),
         ]
         .iter()
         .any(|text| text.to_lowercase().contains(&query))
@@ -156,20 +158,35 @@ pub(super) fn card(account: &Account, presence: &Presence, now: Instant) -> Card
         state: state.to_owned().into(),
         job,
         held: None,
+        queue: None,
         place: saved.clone(),
         who: None,
         actions: action.into_iter().collect(),
     };
     match presence {
         Presence::Open(summary) => open(summary, status, saved, now),
-        Presence::Waiting(waits) => closed(
-            "Queued",
-            CardJob::Line(match waits.queued() {
-                Some((name, entry)) => CardLine::new(name.clone(), Mood::Quiet).path(entry),
-                None => CardLine::new("", Mood::Quiet),
-            }),
-            None,
-        ),
+        Presence::Waiting(waits) => {
+            let queued = waits.queued();
+            let named = queued.map(|_| &ScriptPhase::Queued);
+            Card {
+                queue: match waits {
+                    Waits::ToOpen(launch) => launch
+                        .as_ref()
+                        .and_then(|launch| queue_label(launch.waiting, true, named)),
+                    Waits::ToLogIn(summary) => {
+                        queue_label(summary.script.waiting, summary.script.playing, named)
+                    }
+                },
+                ..closed(
+                    "Queued",
+                    CardJob::Line(match queued {
+                        Some((name, entry)) => CardLine::new(name.clone(), Mood::Quiet).path(entry),
+                        None => CardLine::new("", Mood::Quiet),
+                    }),
+                    None,
+                )
+            }
+        }
         Presence::Unopened(error) => closed(
             "Couldn't open",
             CardJob::Line(CardLine::error(
@@ -215,15 +232,50 @@ fn open(summary: &Summary, status: MemberStatus, saved: CardLine, now: Instant) 
     });
     let (state, job) = job(summary, now);
     let held = held(summary);
+    let script = &summary.script;
+    let named = script.shown.as_ref().map(|shown| &shown.phase);
+    let named = named.filter(|_| summary.login == Login::Online || held.is_some());
     Card {
         status,
         state: state.into(),
         job,
         actions: actions(summary, held.is_some()),
+        queue: queue_label(script.waiting, script.playing, named),
         held,
         place,
         who,
     }
+}
+
+fn queue_label(waiting: usize, playing: bool, named: Option<&ScriptPhase>) -> Option<SharedString> {
+    let (count, follows) = match named {
+        Some(ScriptPhase::Queued) => (waiting.saturating_sub(1), true),
+        Some(
+            ScriptPhase::Held
+            | ScriptPhase::Asking
+            | ScriptPhase::Starting
+            | ScriptPhase::Running
+            | ScriptPhase::NeedsInput
+            | ScriptPhase::Stopping,
+        ) => (waiting, true),
+        Some(
+            ScriptPhase::Loaded
+            | ScriptPhase::Finished
+            | ScriptPhase::Exited
+            | ScriptPhase::Stopped
+            | ScriptPhase::Failed(_)
+            | ScriptPhase::Killed(_),
+        )
+        | None => (waiting, false),
+    };
+    let label = match (follows, playing) {
+        _ if count == 0 => return None,
+        (true, true) => format!("+{count} queued"),
+        (true, false) => format!("+{count} paused"),
+        (false, true) => format!("{count} queued"),
+        (false, false) => format!("{count} queued · paused"),
+    };
+    Some(label.into())
 }
 
 fn held(summary: &Summary) -> Option<CardLine> {
@@ -366,13 +418,20 @@ fn job(summary: &Summary, now: Instant) -> (String, CardJob) {
                     }
                 }
             }
-            None => (
-                "Online".into(),
-                CardJob::Line(CardLine {
-                    about: About::Script,
-                    ..CardLine::new("No script", Mood::Quiet)
-                }),
-            ),
+            None => {
+                let text = if summary.script.waiting == 0 {
+                    "No script"
+                } else {
+                    ""
+                };
+                (
+                    "Online".into(),
+                    CardJob::Line(CardLine {
+                        about: About::Script,
+                        ..CardLine::new(text, Mood::Quiet)
+                    }),
+                )
+            }
         },
     }
 }
@@ -559,6 +618,149 @@ pub(super) mod tests {
             ScriptPhase::Failed("Bank is full".into()),
             ScriptPhase::Killed(Limit::Turn),
         ]
+    }
+
+    pub(in super::super) fn with_queue(
+        presence: Presence,
+        waiting: usize,
+        playing: bool,
+    ) -> Presence {
+        let fill = |summary: Summary| Summary {
+            script: Arc::new(ScriptStatus {
+                waiting,
+                playing,
+                ..(*summary.script).clone()
+            }),
+            ..summary
+        };
+        match presence {
+            Presence::Open(summary) => Presence::Open(fill(summary)),
+            Presence::Waiting(Waits::ToLogIn(summary)) => {
+                Presence::Waiting(Waits::ToLogIn(fill(summary)))
+            }
+            Presence::Waiting(Waits::ToOpen(Some(mut launch))) => {
+                launch.waiting = waiting;
+                Presence::Waiting(Waits::ToOpen(Some(launch)))
+            }
+            other => other,
+        }
+    }
+
+    fn queue_on(presence: &Presence) -> (String, Option<String>) {
+        let account = Account {
+            name: "Main".into(),
+            username: "main".into(),
+            password: String::new(),
+            server: None,
+        };
+        let card = card(&account, presence, Instant::now());
+        let script = match &card.job {
+            CardJob::Line(line) => line.text.to_string(),
+            CardJob::Loading(_) => String::new(),
+        };
+        if let Some(queue) = &card.queue {
+            assert!(card.matches(&account, queue), "search finds {queue}");
+        }
+        (script, card.queue.map(|queue| queue.to_string()))
+    }
+
+    #[test]
+    fn a_card_counts_the_scripts_behind_the_one_it_names() {
+        let cases = [
+            (ScriptPhase::Starting, "daily.ts"),
+            (ScriptPhase::Running, "daily.ts"),
+            (ScriptPhase::Asking, "daily.ts is waiting for you"),
+            (ScriptPhase::NeedsInput, "daily.ts is waiting for you"),
+            (ScriptPhase::Stopping, "Stopping daily.ts"),
+            (ScriptPhase::Held, "Waiting to restart daily.ts"),
+        ];
+        for (phase, script) in cases {
+            let tab = |waiting, playing| {
+                queue_on(&with_queue(
+                    online("/s/daily.ts", phase.clone()),
+                    waiting,
+                    playing,
+                ))
+            };
+            let queue = |label: &str| (script.to_owned(), Some(label.to_owned()));
+            assert_eq!(tab(2, true), queue("+2 queued"), "{phase:?}");
+            assert_eq!(tab(2, false), queue("+2 paused"), "{phase:?}");
+            assert_eq!(tab(0, true), (script.to_owned(), None), "{phase:?}");
+        }
+    }
+
+    #[test]
+    fn a_queued_script_is_left_out_of_the_count_behind_it() {
+        let logging_in = |script| {
+            Presence::Waiting(Waits::ToLogIn(Summary::test(
+                Login::LoggingIn { attempt: 1, of: 3 },
+                script,
+            )))
+        };
+        let tabs = [
+            Presence::Waiting(Waits::to_open(queued("/s/daily.ts"))),
+            logging_in(Some(queued("/s/daily.ts"))),
+            online("/s/daily.ts", ScriptPhase::Queued),
+        ];
+        for tab in tabs {
+            let one = with_queue(tab.clone(), 1, true);
+            assert_eq!(queue_on(&one), ("daily.ts".into(), None), "{tab:?}");
+            let three = with_queue(tab.clone(), 3, true);
+            assert_eq!(
+                queue_on(&three),
+                ("daily.ts".into(), Some("+2 queued".into())),
+                "{tab:?}"
+            );
+        }
+        assert_eq!(
+            queue_on(&with_queue(logging_in(None), 2, false)),
+            (String::new(), Some("2 queued · paused".into()))
+        );
+    }
+
+    #[test]
+    fn a_paused_queue_takes_the_place_of_no_script() {
+        let idle = signing_in(Login::Online);
+        assert_eq!(queue_on(&idle), ("No script".into(), None));
+        assert_eq!(
+            queue_on(&with_queue(idle, 2, false)),
+            (String::new(), Some("2 queued · paused".into()))
+        );
+    }
+
+    #[test]
+    fn a_paused_queue_shows_beside_the_script_that_ended_or_was_loaded() {
+        let cases = [
+            (ScriptPhase::Loaded, "daily.ts"),
+            (ScriptPhase::Finished, "daily.ts finished"),
+            (ScriptPhase::Exited, "daily.ts finished"),
+            (ScriptPhase::Stopped, "daily.ts stopped"),
+            (ScriptPhase::Failed("bank is full".into()), "Bank is full"),
+        ];
+        for (phase, script) in cases {
+            let tab = with_queue(online("/s/daily.ts", phase.clone()), 3, false);
+            assert_eq!(
+                queue_on(&tab),
+                (script.to_owned(), Some("3 queued · paused".into())),
+                "{phase:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_signed_out_card_counts_every_script_it_does_not_name() {
+        let loading = Presence::Open(Summary::test(
+            Login::Loading(Some(40)),
+            Some(queued("/s/daily.ts")),
+        ));
+        let (_, queue) = queue_on(&with_queue(loading, 3, true));
+        assert_eq!(queue.as_deref(), Some("3 queued"));
+        let held = Presence::Open(Summary::test(
+            Login::Disconnected,
+            Some(ScriptState::test("/s/daily.ts", ScriptPhase::Held, None)),
+        ));
+        let (_, queue) = queue_on(&with_queue(held, 2, true));
+        assert_eq!(queue.as_deref(), Some("+2 queued"));
     }
 
     #[test]

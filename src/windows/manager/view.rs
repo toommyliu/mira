@@ -9,16 +9,18 @@ use std::{
 
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Toggled, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    IntoElement, KeyDownEvent, Modifiers, ParentElement as _, Render, Role, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Toggled, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     ActiveTheme as _, FOCUS_SCOPE, StyledExt as _, Theme, Tone,
     components::Empty,
     h_flex,
     primitives::{
-        Alert, Align, Button, ContextMenu, Dialog, DropdownMenu, Field, HoverCard, Icon, Marquee,
-        MenuItem, Placement, Scrollbar, SegmentedProgress, Side, Signal, Tab, Tabs,
+        Alert, Align, Button, ContextMenu, Dialog, DropdownMenu, Field, Flow, HoverCard, Icon,
+        Marquee, MenuItem, Placement, Pose, Scrollbar, SegmentedProgress, Side, Signal, Sortable,
+        Tab, Tabs, Tooltip,
         button::{Joined, Size, Variant},
         icon, small_icon, text_field,
     },
@@ -28,7 +30,8 @@ use mira_ui::{
 
 use super::{
     AddAccount, Ask, ClearSelection, Confirming, Form, Manager, NewSetup, Pick, PickServer,
-    Problem, ServerCheckStatus, ServerDirectory, StartSetup, View, join_names, plural,
+    Problem, ServerCheckStatus, ServerDirectory, StartSetup, StepFocus, StepRef, View, join_names,
+    plural,
     schedule::{CardRow, card_rows},
     server_note, shared,
 };
@@ -131,6 +134,7 @@ const START_MENU: gpui::Pixels = px(27.0);
 const START_KEYS: &str = "⌘⏎";
 const SCRIPT_NAME_ROOM: gpui::Pixels = px(64.0);
 const FILTER_MENU_WIDTH: gpui::Pixels = px(176.0);
+const STEPS_MAX_HEIGHT: gpui::Pixels = px(156.0);
 
 fn mood_color(theme: &Theme, mood: Mood) -> Hsla {
     match mood {
@@ -392,7 +396,7 @@ fn script_items(
     items
 }
 
-fn add_script_menu(this: WeakEntity<Manager>, id: SetupId, scripts: Vec<PathBuf>) -> DropdownMenu {
+fn add_script_menu(this: WeakEntity<Manager>, id: SetupId, scripts: Rc<[PathBuf]>) -> DropdownMenu {
     DropdownMenu::new("add-script")
         .width(SCRIPT_MENU_WIDTH)
         .max_height(px(360.0))
@@ -412,109 +416,312 @@ fn add_script_menu(this: WeakEntity<Manager>, id: SetupId, scripts: Vec<PathBuf>
         })
 }
 
-fn script_picker(
+struct StepRows {
     this: WeakEntity<Manager>,
-    id: SetupId,
-    index: usize,
-    step: &Step,
-    scripts: Vec<PathBuf>,
-    cx: &App,
-) -> DropdownMenu {
-    let current = step.script.clone();
-    DropdownMenu::new(("step-script", index))
-        .width(SCRIPT_PICKER_WIDTH)
-        .max_height(px(360.0))
-        .trigger(
-            Button::new(
-                ("step-script-trigger", index),
-                script_catalog::name(&current, cx),
-            )
-            .variant(Variant::Outline)
-            .size(Size::Small)
-            .min_w_0()
-            .max_w_full()
-            .tooltip(home_relative(&current))
-            .end_slot(small_icon(Icon::ChevronDown, cx.theme().muted_foreground)),
-        )
-        .items(move |window, cx| {
-            let pick: Pick = Rc::new(move |manager, script, window, cx| match script {
-                Some(script) => manager.change_script(id, index, script, cx),
-                None => manager.choose_script(window, cx, move |manager, script, cx| {
-                    manager.change_script(id, index, script, cx)
-                }),
-            });
-            script_items(
-                &this,
-                &scripts,
-                "Recent",
-                Recents::Checked(&current),
-                window,
-                cx,
-                pick,
-            )
-        })
+    setup: SetupId,
+    revision: u64,
+    queue: Rc<[Step]>,
+    focus: Vec<StepFocus>,
+    scripts: Rc<[PathBuf]>,
 }
 
-fn preset_picker(
-    this: WeakEntity<Manager>,
-    id: SetupId,
-    index: usize,
-    step: &Step,
-    cx: &App,
-) -> Option<DropdownMenu> {
-    let inputs = script_inputs::inputs(&step.script, cx);
-    if step.preset.is_none() && inputs.is_none_or(|inputs| inputs.presets.is_empty()) {
-        return None;
+impl StepRows {
+    fn step(&self, index: usize) -> StepRef {
+        StepRef {
+            setup: self.setup,
+            revision: self.revision,
+            row: Some(self.focus[index].id),
+            queue: self.queue.clone(),
+            index,
+        }
     }
-    let name: SharedString = match step.preset {
-        None => "Current inputs".into(),
-        Some(id) => inputs
-            .and_then(|inputs| inputs.preset(id))
-            .map_or("Missing preset".into(), |preset| preset.name.clone().into()),
-    };
-    let theme = cx.theme();
-    let step = step.clone();
-    Some(
-        DropdownMenu::new(("step-preset", index))
-            .trigger(
-                Button::new(("step-preset-trigger", index), name.clone())
-                    .tooltip(name)
-                    .min_w_0()
-                    .max_w_full()
-                    .size(Size::Small)
-                    .variant(Variant::Ghost)
-                    .start_slot(icon(Icon::Bookmark, theme.tone(Tone::Accent).0))
-                    .end_slot(small_icon(Icon::ChevronDown, theme.muted_foreground)),
-            )
-            .items(move |_, cx| {
-                let item = |label: String, preset| {
-                    let this = this.clone();
-                    let step = step.clone();
-                    let checked = step.preset == preset;
-                    MenuItem::action(label, move |_, cx| {
-                        let to = Step {
-                            preset,
-                            ..step.clone()
-                        };
-                        this.update(cx, |manager, cx| {
-                            manager.change_step(id, index, &step, to, cx)
-                        })
-                        .ok();
+
+    fn render(&self, index: usize, pose: Pose, cx: &App) -> AnyElement {
+        let theme = cx.theme();
+        let layout = theme.layout;
+        let typography = theme.typography;
+        let count = self.queue.len();
+        let row_id = self.focus[index].id;
+        let interactive = pose != Pose::Lifted;
+        let grip = (count > 1).then(|| {
+            let grip = icon(Icon::GripVertical, theme.muted_foreground).size(px(12.0));
+            div().flex_none().child(if pose == Pose::Rest {
+                Tooltip::new(("step-grip", row_id), "Reorder (⌥↑ or ⌥↓)", grip).into_any_element()
+            } else {
+                grip.into_any_element()
+            })
+        });
+        let number = div()
+            .flex_none()
+            .min_w(typography.secondary * 1.5)
+            .text_size(typography.secondary)
+            .font_features(tabular())
+            .text_color(theme.muted_foreground)
+            .child(format!("{}.", index + 1));
+        if !interactive {
+            return h_flex()
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .gap(layout.space(1.0))
+                .px(layout.space(1.0))
+                .py(px(2.0))
+                .children(grip)
+                .child(number)
+                .child(self.lifted_script(index, cx))
+                .children(self.lifted_preset(index, cx))
+                .child(
+                    h_flex()
+                        .flex_none()
+                        .w(layout.control_sm)
+                        .h(layout.control_sm)
+                        .items_center()
+                        .justify_center()
+                        .child(icon(Icon::X, theme.foreground).size(px(14.0))),
+                )
+                .into_any_element();
+        }
+        let (this, setup, focus) = (self.this.clone(), self.setup, self.focus[index].clone());
+        let keys = move |event: &KeyDownEvent, window: &mut Window, cx: &mut App| {
+            let keystroke = &event.keystroke;
+            let delta = match keystroke.key.as_str() {
+                "up" => -1,
+                "down" => 1,
+                _ => return,
+            };
+            if keystroke.modifiers != Modifiers::alt() || !focus.is_focused(window) {
+                return;
+            }
+            cx.stop_propagation();
+            this.update(cx, |manager, cx| {
+                manager.move_focused_step(setup, row_id, delta, cx)
+            })
+            .ok();
+        };
+        let (this, step) = (self.this.clone(), self.step(index));
+        h_flex()
+            .id(("step", row_id))
+            .debug_selector(move || format!("step-{index}"))
+            .role(Role::ListItem)
+            .aria_label(format!("Step {}", index + 1))
+            .aria_position_in_set(index + 1)
+            .aria_size_of_set(count)
+            .when(count > 1, |row| {
+                row.cursor_grab()
+                    .aria_keyshortcuts("Alt+ArrowUp Alt+ArrowDown")
+                    .capture_key_down(keys)
+            })
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap(layout.space(1.0))
+            .px(layout.space(1.0))
+            .py(px(2.0))
+            .children(grip)
+            .child(number)
+            .child(self.script_picker(index, cx))
+            .children(self.preset_picker(index, cx))
+            .child(
+                Button::icon(
+                    ("remove-step", row_id),
+                    Icon::X,
+                    format!("Remove step {}", index + 1),
+                )
+                .size(Size::Small)
+                .focus(self.focus[index].remove.clone())
+                .on_click(move |_, window, cx| {
+                    this.update(cx, |manager, cx| {
+                        manager.remove_step(&step, Some(window), cx)
                     })
-                    .checked(checked)
-                };
-                let mut items = vec![item("Current inputs".into(), None)];
-                if let Some(inputs) = script_inputs::inputs(&step.script, cx) {
-                    items.extend(
-                        inputs
-                            .presets
-                            .iter()
-                            .map(|preset| item(preset.name.clone(), Some(preset.id))),
-                    );
-                }
-                items
-            }),
-    )
+                    .ok();
+                }),
+            )
+            .into_any_element()
+    }
+
+    fn lifted_script(&self, index: usize, cx: &App) -> Div {
+        let theme = cx.theme();
+        let layout = theme.layout;
+        let typography = theme.typography;
+        let script = &self.queue[index].script;
+        h_flex()
+            .min_w_0()
+            .flex_shrink(1.0)
+            .h(layout.control_sm)
+            .pl(layout.space(2.0))
+            .pr(layout.space(1.5))
+            .gap(layout.space(1.5))
+            .items_center()
+            .rounded(theme.radius.control)
+            .bg(theme.outline_fill())
+            .border_1()
+            .border_color(theme.border)
+            .text_size(typography.body)
+            .line_height(typography.body_line)
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(theme.foreground)
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(script_catalog::name(script, cx)),
+            )
+            .child(small_icon(Icon::ChevronDown, theme.muted_foreground))
+    }
+
+    fn lifted_preset(&self, index: usize, cx: &App) -> Option<Div> {
+        let Step { script, preset } = &self.queue[index];
+        let inputs = script_inputs::inputs(script, cx);
+        if preset.is_none() && inputs.is_none_or(|inputs| inputs.presets.is_empty()) {
+            return None;
+        }
+        let theme = cx.theme();
+        let layout = theme.layout;
+        let typography = theme.typography;
+        let name = match *preset {
+            None => Some(SharedString::from("Current inputs")),
+            Some(id) => inputs
+                .and_then(|inputs| inputs.preset(id))
+                .map(|preset| SharedString::from(preset.name.clone())),
+        };
+        let saved_name = preset.is_some() && name.is_some();
+        let (glyph, label, color) = match name {
+            Some(name) => (
+                icon(Icon::Bookmark, theme.tone(Tone::Accent).0).size(px(14.0)),
+                name,
+                theme.foreground,
+            ),
+            None => (
+                icon(Icon::TriangleAlert, theme.warning).size(px(14.0)),
+                "Missing preset".into(),
+                theme.warning,
+            ),
+        };
+        Some(
+            h_flex()
+                .flex_none()
+                .when(saved_name, |pill| pill.min_w_0().flex_shrink(1.0))
+                .h(layout.control_sm)
+                .px(layout.space(1.5))
+                .gap(layout.space(1.5))
+                .items_center()
+                .text_size(typography.body)
+                .line_height(typography.body_line)
+                .font_weight(FontWeight::MEDIUM)
+                .text_color(color)
+                .child(glyph)
+                .child(div().min_w_0().truncate().child(label))
+                .child(small_icon(Icon::ChevronDown, theme.muted_foreground)),
+        )
+    }
+
+    fn script_picker(&self, index: usize, cx: &App) -> DropdownMenu {
+        let (this, step) = (self.this.clone(), self.step(index));
+        let row_id = self.focus[index].id;
+        let script = &self.queue[index].script;
+        let scripts = self.scripts.clone();
+        DropdownMenu::new(("step-script", row_id))
+            .width(SCRIPT_PICKER_WIDTH)
+            .max_height(px(360.0))
+            .trigger(
+                Button::new(
+                    ("step-script-trigger", row_id),
+                    script_catalog::name(script, cx),
+                )
+                .variant(Variant::Outline)
+                .size(Size::Small)
+                .focus(self.focus[index].script.clone())
+                .min_w_0()
+                .flex_shrink(1.0)
+                .tooltip(home_relative(script))
+                .end_slot(small_icon(Icon::ChevronDown, cx.theme().muted_foreground)),
+            )
+            .items(move |window, cx| {
+                let picked = step.clone();
+                let pick: Pick = Rc::new(move |manager, script, window, cx| match script {
+                    Some(script) => manager.change_script(&picked, script, cx),
+                    None => {
+                        let picked = picked.clone();
+                        manager.choose_script(window, cx, move |manager, script, cx| {
+                            manager.change_script(&picked, script, cx)
+                        })
+                    }
+                });
+                script_items(
+                    &this,
+                    &scripts,
+                    "Recent",
+                    Recents::Checked(&step.step().script),
+                    window,
+                    cx,
+                    pick,
+                )
+            })
+    }
+
+    fn preset_picker(&self, index: usize, cx: &App) -> Option<DropdownMenu> {
+        let Step { script, preset } = &self.queue[index];
+        let inputs = script_inputs::inputs(script, cx);
+        if preset.is_none() && inputs.is_none_or(|inputs| inputs.presets.is_empty()) {
+            return None;
+        }
+        let theme = cx.theme();
+        let row_id = self.focus[index].id;
+        let name = match *preset {
+            None => Some("Current inputs".into()),
+            Some(id) => inputs
+                .and_then(|inputs| inputs.preset(id))
+                .map(|preset| SharedString::from(preset.name.clone())),
+        };
+        let saved_name = preset.is_some() && name.is_some();
+        let trigger = match name {
+            Some(name) => Button::new(("step-preset-trigger", row_id), name.clone())
+                .tooltip(name)
+                .start_slot(icon(Icon::Bookmark, theme.tone(Tone::Accent).0)),
+            None => Button::new(("step-preset-trigger", row_id), "Missing preset")
+                .tooltip("Choose another preset")
+                .text_color(theme.warning)
+                .start_slot(icon(Icon::TriangleAlert, theme.warning)),
+        };
+        let (this, step) = (self.this.clone(), self.step(index));
+        Some(
+            DropdownMenu::new(("step-preset", row_id))
+                .trigger(
+                    trigger
+                        .variant(Variant::Ghost)
+                        .size(Size::Small)
+                        .focus(self.focus[index].preset.clone())
+                        .when(saved_name, |trigger| trigger.min_w_0().flex_shrink(1.0))
+                        .end_slot(small_icon(Icon::ChevronDown, theme.muted_foreground)),
+                )
+                .items(move |_, cx| {
+                    let item = |label: String, preset| {
+                        let this = this.clone();
+                        let step = step.clone();
+                        let checked = step.step().preset == preset;
+                        MenuItem::action(label, move |_, cx| {
+                            let to = Step {
+                                preset,
+                                ..step.step().clone()
+                            };
+                            this.update(cx, |manager, cx| manager.change_step(&step, to, cx))
+                                .ok();
+                        })
+                        .checked(checked)
+                    };
+                    let mut items = vec![item("Current inputs".into(), None)];
+                    if let Some(inputs) = script_inputs::inputs(&step.step().script, cx) {
+                        items.extend(
+                            inputs
+                                .presets
+                                .iter()
+                                .map(|preset| item(preset.name.clone(), Some(preset.id))),
+                        );
+                    }
+                    items
+                }),
+        )
+    }
 }
 
 fn targets_item(
@@ -1206,7 +1413,7 @@ impl Manager {
     }
 
     fn edit_header(
-        &self,
+        &mut self,
         theme: &Theme,
         setup: &Setup,
         scripts: &[PathBuf],
@@ -1214,6 +1421,8 @@ impl Manager {
     ) -> impl IntoElement + use<> {
         let layout = theme.layout;
         let typography = theme.typography;
+        let id = setup.id();
+        self.follow_queue(id, cx);
         let editing = self.editing.as_ref();
         let label = |text: &'static str| {
             div()
@@ -1221,44 +1430,52 @@ impl Manager {
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
-        let id = setup.id();
-        let steps =
-            setup.queue.iter().enumerate().map(|(index, step)| {
-                let removed = step.clone();
-                h_flex()
-                    .min_w_0()
-                    .gap(layout.space(1.0))
+        let scripts: Rc<[PathBuf]> = scripts.into();
+        let steps = editing
+            .filter(|editing| !editing.queue.is_empty())
+            .map(|editing| {
+                let rows = Rc::new(StepRows {
+                    this: cx.weak_entity(),
+                    setup: id,
+                    revision: editing.queue_revision,
+                    queue: editing.queue.clone(),
+                    focus: editing.step_focus.clone(),
+                    scripts: scripts.clone(),
+                });
+                let moved = rows.clone();
+                let list = v_flex()
+                    .id("setup-steps")
+                    .role(Role::List)
+                    .aria_label("Scripts")
+                    .max_h(STEPS_MAX_HEIGHT)
+                    .pr(Scrollbar::GUTTER);
+                div()
+                    .relative()
+                    .mx(-layout.space(1.0))
+                    .child(mira_ui::nav::pane_start(editing.steps_scroll.clone()))
                     .child(
-                        div()
-                            .flex_none()
-                            .min_w(typography.secondary * 1.5)
-                            .text_size(typography.secondary)
-                            .font_features(tabular())
-                            .text_color(theme.muted_foreground)
-                            .child(format!("{}.", index + 1)),
-                    )
-                    .child(script_picker(
-                        cx.weak_entity(),
-                        id,
-                        index,
-                        step,
-                        scripts.to_vec(),
-                        cx,
-                    ))
-                    .children(preset_picker(cx.weak_entity(), id, index, step, cx))
-                    .child(
-                        Button::icon(
-                            ("remove-step", index),
-                            Icon::X,
-                            format!("Remove step {}", index + 1),
+                        Sortable::new(
+                            list,
+                            Flow::Column,
+                            editing.step_focus.iter().map(|focus| &focus.script),
+                            move |(index, pose), _, cx| rows.render(index, pose, cx),
+                            move |from, to, _, cx| {
+                                let step = moved.step(from);
+                                moved
+                                    .this
+                                    .update(cx, |manager, cx| manager.move_step(&step, to, cx))
+                                    .ok();
+                            },
                         )
-                        .size(Size::Small)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.remove_step(id, index, &removed, cx)
-                        })),
+                        .pin_first(usize::from(editing.queue.len() == 1))
+                        .scrolls(&editing.steps_scroll),
                     )
+                    .child(mira_ui::nav::pane_end())
+                    .child(Scrollbar::new(
+                        "setup-steps-scrollbar",
+                        editing.steps_scroll.clone(),
+                    ))
             });
-        let steps: Vec<_> = steps.collect();
         let members_menu = {
             let this = cx.weak_entity();
             let all = AccountsStore::read(cx).accounts().to_vec();
@@ -1325,13 +1542,14 @@ impl Manager {
             }))
             .child(
                 v_flex()
-                    .items_start()
+                    .w_full()
+                    .min_w_0()
                     .gap(layout.space(1.0))
                     .px(layout.space(3.0))
                     .pb(layout.space(2.0))
                     .child(label("Scripts"))
                     .children(steps)
-                    .child(add_script_menu(cx.weak_entity(), id, scripts.to_vec())),
+                    .child(h_flex().child(add_script_menu(cx.weak_entity(), id, scripts))),
             )
     }
 
@@ -1426,7 +1644,7 @@ impl Manager {
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
-        let shown = |id: &'static str, line: &CardLine| {
+        let shown = |id: &'static str, line: &CardLine, queue: Option<SharedString>| {
             let id = SharedString::from(format!("{id}-{}", account.username));
             h_flex()
                 .gap(layout.space(2.0))
@@ -1458,6 +1676,15 @@ impl Manager {
                     row.child(div().flex_1())
                 })
                 .children(line.time.clone().map(aside))
+                .children(queue.map(aside))
+        };
+        let blank =
+            matches!(&card.job, CardJob::Line(line) if line.text.is_empty() && line.time.is_none());
+        let names_script = !blank && card.about() == About::Script;
+        let (job_queue, below_queue) = if names_script {
+            (card.queue.clone(), None)
+        } else {
+            (None, card.queue.clone())
         };
         let job = match &card.job {
             CardJob::Loading(Some(percent)) => h_flex()
@@ -1474,7 +1701,7 @@ impl Manager {
                 )
                 .child(aside(format!("{percent}%").into())),
             CardJob::Loading(None) => h_flex().child(aside("Loading".into())),
-            CardJob::Line(line) => shown("card-line", line),
+            CardJob::Line(line) => shown("card-line", line, job_queue),
         };
         let status = div()
             .flex_none()
@@ -1489,8 +1716,6 @@ impl Manager {
             })
             .child(card.status.label());
         let line = typography.secondary_line + px(2.0);
-        let blank =
-            matches!(&card.job, CardJob::Line(line) if line.text.is_empty() && line.time.is_none());
         let fact = |glyph: Icon, label: &'static str, body: Div| {
             h_flex()
                 .min_w_0()
@@ -1499,10 +1724,12 @@ impl Manager {
                 .child(fact_icon(theme, glyph, label))
                 .child(body)
         };
-        let held = card.held.as_ref().map(|held| {
-            let held = shown("card-held", held);
-            fact(Icon::FileCode, "Script", held.flex_1().min_w_0())
-        });
+        let below = match (&card.held, below_queue) {
+            (Some(held), queue) => Some(shown("card-held", held, queue).flex_1().min_w_0()),
+            (None, Some(queue)) => Some(h_flex().child(aside(queue))),
+            (None, None) => None,
+        }
+        .map(|script| fact(Icon::FileCode, "Script", script));
         let place = (!card.place.text.is_empty())
             .then(|| fact(Icon::MapPin, "Location", text(&card.place)));
         let who = card.who.clone().map(|who| {
@@ -1513,7 +1740,7 @@ impl Manager {
             )
         });
         let (place, last) = match who {
-            None if held.is_some() => (None, place),
+            None if below.is_some() => (None, place),
             who => (place, who),
         };
         let clicked = id.clone();
@@ -1537,7 +1764,10 @@ impl Manager {
             })
             .role(Role::CheckBox)
             .aria_label(account.name.clone())
-            .aria_description(card.state.clone())
+            .aria_description(match &card.queue {
+                Some(queue) => format!("{} · {queue}", card.state).into(),
+                None => card.state.clone(),
+            })
             .aria_toggled(if checked {
                 Toggled::True
             } else {
@@ -1576,7 +1806,7 @@ impl Manager {
                         };
                         facts.child(fact(glyph, label, job.flex_1().min_w_0()))
                     })
-                    .children(held)
+                    .children(below)
                     .children(place)
                     .when(last.is_some() || pinned.is_some(), |facts| {
                         facts.child(

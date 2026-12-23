@@ -57,6 +57,8 @@ pub fn snapshot_with<V: Render + 'static>(
             let image = cx.capture_screenshot(window).expect("render the window");
             let path = dir.join(format!("{name}-{appearance}.png"));
             image.save(&path).expect("write the snapshot");
+            cx.update_window(window, |_, window, cx| cx.stop_active_drag(window))
+                .expect("end the drag the snapshot left held");
             path
         })
         .collect()

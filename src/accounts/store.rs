@@ -1,5 +1,5 @@
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     fs, io, iter,
     path::{Path, PathBuf},
     sync::Arc,
@@ -8,7 +8,10 @@ use std::{
 use futures::{FutureExt as _, future::Shared};
 use gpui::{App, AppContext as _, AsyncApp, Global, SharedString, Task};
 
-use super::{Accounts, migration};
+use super::{
+    Accounts, migration,
+    setups::{Setup, SetupId},
+};
 use crate::data_file::{self, FileRevision};
 
 #[cfg(test)]
@@ -94,6 +97,7 @@ pub(crate) struct AccountsStore {
     path: PathBuf,
     loaded: Loaded,
     generation: u64,
+    queue_revisions: HashMap<SetupId, u64>,
     pending: VecDeque<Pending>,
     save_error: Option<SharedString>,
 }
@@ -106,6 +110,7 @@ impl AccountsStore {
             loaded: load(&path),
             path,
             generation: 0,
+            queue_revisions: HashMap::new(),
             pending: VecDeque::new(),
             save_error: None,
         }
@@ -126,6 +131,36 @@ impl AccountsStore {
 
     pub(crate) fn generation(&self) -> u64 {
         self.generation
+    }
+
+    pub(crate) fn queue_revision(&self, id: SetupId) -> u64 {
+        self.queue_revisions.get(&id).copied().unwrap_or(0)
+    }
+
+    fn note_queue_changes(&mut self, before: Option<&Accounts>) {
+        let after = self.loaded.accounts.as_deref().ok();
+        let mut ids = Vec::new();
+        if let Some(before) = before {
+            ids.extend(before.setups.list().iter().map(Setup::id));
+        }
+        if let Some(after) = after {
+            for id in after.setups.list().iter().map(Setup::id) {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        for id in ids {
+            let prev = before
+                .and_then(|accounts| accounts.setups.get(id))
+                .map(|setup| setup.queue.as_slice());
+            let next = after
+                .and_then(|accounts| accounts.setups.get(id))
+                .map(|setup| setup.queue.as_slice());
+            if prev != next {
+                *self.queue_revisions.entry(id).or_default() += 1;
+            }
+        }
     }
 
     pub(crate) fn path(&self) -> &Path {
@@ -181,6 +216,7 @@ impl AccountsStore {
         store.save_error = None;
         store.generation += 1;
         store.loaded.accounts = Ok(accounts);
+        store.note_queue_changes(Some(&before));
         store.pending.push_back(Pending {
             before,
             write: write.clone(),
@@ -238,8 +274,10 @@ impl AccountsStore {
         let message = SharedString::from(format!("couldn't save the accounts and setups: {error}"));
         tracing::error!("{message}");
         let store = cx.global_mut::<Self>();
+        let previous = store.loaded.accounts.as_ref().ok().cloned();
         store.generation += 1;
         store.loaded.accounts = Ok(failed.before);
+        store.note_queue_changes(previous.as_deref());
         store.save_error = Some(message.clone());
         let later = std::mem::take(&mut store.pending);
         for action in iter::once(failed.on_failure)
@@ -284,7 +322,9 @@ impl AccountsStore {
 
     fn replace(loaded: Loaded, cx: &mut App) {
         let store = cx.global_mut::<Self>();
+        let previous = store.loaded.accounts.as_ref().ok().cloned();
         store.loaded = loaded;
+        store.note_queue_changes(previous.as_deref());
         store.generation += 1;
     }
 
