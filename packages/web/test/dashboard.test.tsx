@@ -14,7 +14,7 @@ import { Overview } from "../src/overview.tsx";
 import { RunDialog } from "../src/run.tsx";
 import { SetupDialog } from "../src/setup.tsx";
 import { Dashboard } from "../src/shell.tsx";
-import { type Remote, RemoteContext } from "../src/ui.tsx";
+import { Act, type Remote, RemoteContext } from "../src/ui.tsx";
 import { DAILY, FARM, account, entry, fleet, live, only, setup, step, token } from "./fixtures.ts";
 
 const agent = createAgent();
@@ -426,6 +426,54 @@ test("a setup with nothing to stop, run or run on says what it needs", async () 
   await settle();
   await needs("Add at least one account to this setup first");
   expect(orders).toEqual([]);
+});
+
+async function hint() {
+  show(fleet(), () => (
+    <Act label="Inputs" onPress={() => {}}>
+      Icon
+    </Act>
+  ));
+  await settle();
+  const button = find("button", "Inputs");
+  const tip = () => find('[role="tooltip"]');
+  button.getBoundingClientRect = () => new DOMRect(0, 0, 28, 28);
+  tip().getBoundingClientRect = () => new DOMRect(0, 32, 120, 28);
+  const point = (type: string, x: number, target: Element = button) =>
+    target.dispatchEvent(
+      new PointerEvent(type, {
+        pointerType: "mouse",
+        clientX: x,
+        clientY: 14,
+        bubbles: type === "pointermove",
+      }),
+    );
+  return { button, tip, point };
+}
+
+test("a hovered tooltip closes as soon as the pointer leaves its button", async () => {
+  const { tip, point } = await hint();
+  point("pointerenter", 14);
+  await vi.waitFor(() => expect(tip().hasAttribute("data-open")).toBe(true));
+  point("pointerleave", 34);
+  point("pointermove", 34, document.body);
+  await settle();
+  expect(tip().hasAttribute("data-open")).toBe(false);
+});
+
+test("a focused tooltip stays open while the pointer passes over its button", async () => {
+  const { button, tip, point } = await hint();
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+  button.focus();
+  await vi.waitFor(() => expect(tip().hasAttribute("data-open")).toBe(true));
+  point("pointerenter", 14);
+  point("pointerleave", 34);
+  point("pointermove", 34, document.body);
+  await settle();
+  expect(tip().hasAttribute("data-open")).toBe(true);
+  button.blur();
+  await settle();
+  expect(tip().hasAttribute("data-open")).toBe(false);
 });
 
 test("setup actions are disabled without a tooltip while Mira is disconnected", async () => {

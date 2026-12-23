@@ -1863,6 +1863,24 @@ span.log-text[data-tone] {
   font-size: 12px;
   line-height: 1.35;
   pointer-events: none;
+  transform-origin: var(--transform-origin);
+  transition:
+    opacity 150ms ease,
+    scale 150ms ease;
+}
+
+.tip[data-starting-style] {
+  opacity: 0;
+  scale: 0.97;
+}
+
+.tip[data-ending-style] {
+  opacity: 0;
+  transition-duration: 100ms;
+}
+
+.tip:is([data-instant], [data-pressed]) {
+  transition: none;
 }
 
 .tip-keys {
