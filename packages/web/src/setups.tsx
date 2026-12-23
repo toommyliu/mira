@@ -6,11 +6,41 @@ import type { Setup } from "./api.ts";
 import { fitCount } from "./fit.ts";
 import type { Scope } from "./fleet.ts";
 import { recoverFocus } from "./focus.ts";
+import { usePhone } from "./phone.ts";
 import { hashOf } from "./route.ts";
 import { Act, Icon, useRemote } from "./ui.tsx";
 
 const setupHref = (setup: Setup) =>
   hashOf({ kind: "overview", scope: { kind: "setup", id: setup.id } });
+
+export function SchedulesPaused(props: { scope: Scope | null }) {
+  const remote = useRemote();
+  const phone = usePhone();
+  const setups = () => {
+    const { scope } = props;
+    const all = remote.fleet().setups;
+    return phone() && scope?.kind === "setup" ? all.filter((setup) => setup.id === scope.id) : all;
+  };
+  const some = (kind: "paused" | "overdue") =>
+    setups().some((setup) => setup.planned?.next?.kind === kind);
+  const missed = createMemo(() => some("overdue"));
+  const paused = createMemo(() => missed() || some("paused"));
+  return (
+    <Show when={paused()}>
+      <div class="banner" role="status">
+        <span>
+          Schedules are paused because Mira can't open your saved script inputs. Open Mira on your
+          Mac to fix this.
+          <Show when={missed()}>
+            {" "}
+            Once it's fixed, missed runs start right away and stop whatever their accounts are
+            running.
+          </Show>
+        </span>
+      </div>
+    </Show>
+  );
+}
 
 function SetupLines(props: { setup: Setup }) {
   return (

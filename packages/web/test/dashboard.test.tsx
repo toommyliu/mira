@@ -1049,6 +1049,25 @@ test("the sidebar lists accounts that are open, need you, or are on screen", asy
   expect(sidebarNames()).toEqual(["Overview", "ruby", "bo"]);
 });
 
+test("paused schedules are explained until they run again, with what missed runs will do", async () => {
+  const boss = (next: unknown) => setup({ id: BOSS, name: "Boss", planned: { ...evening, next } });
+  const planned = (next: unknown) => fleet({ setups: [setup(), boss(next)] });
+  const notice = () => document.querySelector(".banner")?.textContent ?? null;
+  const { update } = await openDashboard("#/", planned({ kind: "at", at: "2026-12-24T18:30Z" }));
+  expect(notice()).toBeNull();
+
+  await update(planned({ kind: "paused" }));
+  expect(notice()).toContain("Schedules are paused");
+  expect(notice()).not.toContain("missed runs");
+
+  await update(planned({ kind: "overdue" }));
+  expect(notice()).toContain("Schedules are paused");
+  expect(notice()).toContain("missed runs start right away");
+
+  await update(planned({ kind: "at", at: "2026-12-24T18:30Z" }));
+  expect(notice()).toBeNull();
+});
+
 test("a lost connection says how long the page has been offline, not when an account last changed", async () => {
   vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
   const { drop } = await openDashboard("#/");
@@ -1169,6 +1188,22 @@ test("on a phone, every page can switch between accounts and setups", async () =
   await follow(find(".crumb", "Weekly"), "Weekly");
   await follow(section("Accounts"), "All accounts");
   expect(current()).toEqual(["page", null]);
+});
+
+test("on a phone, a setup only explains paused schedules when its own is paused", async () => {
+  onPhone();
+  const paused = { ...evening, next: { kind: "paused" } };
+  await openDashboard(
+    "#/setups",
+    fleet({ setups: [setup(), setup({ id: WEEKLY, name: "Weekly", planned: paused })] }),
+  );
+  const notice = () => document.querySelector(".banner")?.textContent ?? "";
+  expect(notice()).toContain("Schedules are paused");
+  await follow(find(`.setup-list a[href='#/setup/${DAILY}']`), "Daily");
+  expect(notice()).toBe("");
+  await follow(section("Setups"), "Setups");
+  await follow(find(`.setup-list a[href='#/setup/${WEEKLY}']`), "Weekly");
+  expect(notice()).toContain("Schedules are paused");
 });
 
 test("on a phone, a setup opened from a link goes back to Setups", async () => {

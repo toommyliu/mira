@@ -35,7 +35,7 @@ import { Overview } from "./overview.tsx";
 import { RunDialog, type RunRequest } from "./run.tsx";
 import { SetupDialog } from "./setup.tsx";
 import { type Link, type Page, openStream } from "./stream.ts";
-import { Setups } from "./setups.tsx";
+import { SchedulesPaused, Setups } from "./setups.tsx";
 import { type View, hashOf, parseView } from "./route.ts";
 import { Act, Icon, Mark, type Remote, RemoteContext, Toned, problem, useRemote } from "./ui.tsx";
 
@@ -293,6 +293,9 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                     pane = element;
                   }}
                 >
+                  <Show when={opened() === null}>
+                    <SchedulesPaused scope={scope()} />
+                  </Show>
                   <Show when={scope()}>
                     {(scope) => (
                       <Overview

@@ -666,6 +666,10 @@ textarea.input {
   flex: 1;
 }
 
+.pane > .banner {
+  margin: 0 0 var(--space-12);
+}
+
 .sidebar {
   display: flex;
   flex-direction: column;
