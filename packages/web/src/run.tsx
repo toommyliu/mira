@@ -526,10 +526,10 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
             </div>
           </Show>
           <span class="why" id="run-why">
-            {reason() ?? why()}
+            {remote.blocked() ?? reason() ?? why()}
           </span>
           <Show when={(allBusy() || stuck().length > 0) && canQueue()}>
-            <Act onPress={enqueue} reason={reason()}>
+            <Act onPress={enqueue} describedBy="run-why" disabled={reason() !== null}>
               Add to queue
             </Act>
           </Show>
@@ -537,11 +537,11 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
             variant="primary"
             onPress={run}
             describedBy="run-why"
+            disabled={reason() !== null}
             reason={
-              reason() ??
-              (stuck().length > 0
+              reason() === null && stuck().length > 0
                 ? `${names(stuck().map((member) => member.name))} can only queue scripts right now`
-                : null)
+                : null
             }
           >
             {primary()}

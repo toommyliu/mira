@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { AccountView } from "../src/account.tsx";
 import type { Fleet } from "../src/api.ts";
+import { ServerPicker } from "../src/blocker.tsx";
 import type { Order, Sent } from "../src/commands.ts";
 import { type Member, members } from "../src/fleet.ts";
 import { emptyLog } from "../src/log.ts";
@@ -89,7 +90,11 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function show(start: Fleet, view: (list: () => Member[]) => JSX.Element) {
+function show(
+  start: Fleet,
+  view: (list: () => Member[]) => JSX.Element,
+  blocked: string | null = null,
+) {
   const [current, setCurrent] = createSignal(start);
   const orders: Order[] = [];
   const replies: Sent[] = [];
@@ -105,7 +110,7 @@ function show(start: Fleet, view: (list: () => Member[]) => JSX.Element) {
     fleet: current,
     members: list,
     now: () => 0,
-    blocked: () => null,
+    blocked: () => blocked,
     send,
     act: send,
     report: (sent) => {
@@ -418,6 +423,21 @@ test("a setup with nothing to stop, run or run on says what it needs", async () 
   expect(orders).toEqual([]);
 });
 
+test("setup actions are disabled without a tooltip while Mira is disconnected", async () => {
+  const current = daily();
+  const { orders } = show(current, overview(current), "Available once Mira reconnects");
+  await settle();
+  for (const name of ["Edit setup", "Stop", "Add to queue", "Start"]) {
+    const button = find("button", name);
+    button.focus();
+    await press(name);
+    expect(button.ariaDisabled).toBe("true");
+    expect(button.getAttribute("aria-describedby")).toBeNull();
+  }
+  expect(document.body.textContent).not.toContain("Available once Mira reconnects");
+  expect(orders).toEqual([]);
+});
+
 for (const [name, conflicts] of [
   ["Replace script", { conflicts: "replace", confirm: "c1" }],
   ["Add to queue", { conflicts: "enqueue" }],
@@ -498,6 +518,47 @@ test("a refused start that can't be confirmed is reported instead of asked about
 const editor = (id: Fleet["setups"][number]["id"] | null) => () => (
   <SetupDialog id={id} onClose={() => {}} onSaved={() => {}} onDeleted={() => {}} />
 );
+
+test("dialogs say why their actions are disabled while Mira is disconnected", async () => {
+  const reason = "Available once Mira reconnects";
+  const current = daily();
+  for (const view of [dialog, editor(only(current.setups).id)]) {
+    show(current, view, reason);
+    await settle();
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(reason);
+    unmount?.();
+    document.body.replaceChildren();
+  }
+});
+
+test("servers that can't be joined say why in their row", async () => {
+  const server = { players: 5, capacity: 10, online: true, members: false, pingMs: null };
+  vi.stubGlobal("fetch", () =>
+    Promise.resolve(
+      Response.json({
+        status: "done",
+        ageMs: 0,
+        ready: true,
+        stale: false,
+        servers: [
+          { ...server, name: "Artix" },
+          { ...server, name: "Safiria" },
+          { ...server, name: "Galanoth", players: 10 },
+          { ...server, name: "Yorumi", players: 0, online: false },
+        ],
+      }),
+    ),
+  );
+  show(fleet({ accounts: [account("ruby")] }), (list) => <ServerPicker member={only(list())} />);
+  await settle();
+  const rows = [...document.querySelectorAll<HTMLElement>("button.server")];
+  expect(rows.map((row) => [row.textContent, row.ariaDisabled])).toEqual([
+    ["Artix5/10Current", "true"],
+    ["Safiria5/10", null],
+    ["Galanoth10/10Full", "true"],
+    ["Yorumi0/10Offline", "true"],
+  ]);
+});
 
 const stepNames = () =>
   [...document.querySelectorAll(".step-row")].map(

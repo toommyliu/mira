@@ -242,10 +242,10 @@ function FleetActions(props: {
         <Icon name="plus" />
         New setup
       </Act>
-      <Act onPress={launch} reason={closed().length === 0 ? "Every account is open" : null}>
+      <Act onPress={launch} disabled={closed().length === 0}>
         Launch all
       </Act>
-      <Act onPress={confirmStop} reason={running().length === 0 ? "Nothing is running" : null}>
+      <Act onPress={confirmStop} disabled={running().length === 0}>
         Stop running
       </Act>
       <Act variant="primary" onPress={props.onRun}>

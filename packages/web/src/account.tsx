@@ -29,6 +29,7 @@ import { type Log, type LogItem, createLogScroll } from "./log.ts";
 import type { RunRequest } from "./run.tsx";
 import {
   Act,
+  Blocked,
   type Confirmation,
   ConfirmOrders,
   Icon,
@@ -193,6 +194,7 @@ function Actions(props: { member: Member; onRun: () => void }) {
             <DialogTitle class="dialog-title">Server for {props.member.name}</DialogTitle>
           </div>
           <div class="dialog-scroll">
+            <Blocked class="note" />
             <ServerPicker member={props.member} onPicked={() => setPicking(false)} />
           </div>
           <DialogClose class="btn icon dialog-close" data-variant="ghost" aria-label="Close">
@@ -337,7 +339,7 @@ function Queue(props: { member: Member }) {
                       class="icon"
                       label={`Move ${job().name} up`}
                       shortcut="alt+arrowup"
-                      reason={at() === 0 ? "Already first" : null}
+                      disabled={at() === 0}
                       onPress={() => move(job(), -1)}
                     >
                       <Icon name="up" />
@@ -347,7 +349,7 @@ function Queue(props: { member: Member }) {
                       class="icon"
                       label={`Move ${job().name} down`}
                       shortcut="alt+arrowdown"
-                      reason={at() === waiting().length - 1 ? "Already last" : null}
+                      disabled={at() === waiting().length - 1}
                       onPress={() => move(job(), 1)}
                     >
                       <Icon name="down" />
