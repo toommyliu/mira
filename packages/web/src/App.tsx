@@ -28,6 +28,25 @@ export function App() {
     setSession(null);
     setNotice("This browser was signed out.");
   };
+  const connect = async (grant: string) => {
+    const result = await pair(grant);
+    switch (result.kind) {
+      case "paired":
+        setGrant(null);
+        setSession(result.session);
+        return;
+      case "expired":
+        setGrant(null);
+        setNotice("That link expired. Pair again on your Mac.");
+        return;
+      case "refused":
+        setGrant(null);
+        setNotice("That link was already used or replaced by a newer one.");
+        return;
+      case "failed":
+        setNotice("Mira didn't answer. Check that it's open on your Mac.");
+    }
+  };
   const stored = (event: StorageEvent) => {
     if (event.key === SESSION) adopt();
   };
@@ -36,83 +55,84 @@ export function App() {
   return (
     <Switch>
       <Match when={grant()}>
-        {(grant) => (
-          <Pair
-            grant={grant()}
-            onPaired={(paired) => {
-              setGrant(null);
-              setSession(paired);
-            }}
-            onRefused={(why) => {
-              setGrant(null);
-              setNotice(why);
-            }}
-          />
-        )}
+        {(grant) => <Pair notice={notice()} onConnect={() => connect(grant())} />}
       </Match>
       <Match when={session()} keyed>
         {(current) => <Dashboard session={current} onSignedOut={signedOut} />}
       </Match>
       <Match when={true}>
-        <Unpaired notice={notice()} />
+        <Unpaired notice={notice()} onLink={connect} />
       </Match>
     </Switch>
   );
 }
 
-function Unpaired(props: { notice: string | null }) {
+const PAIRING_LINK = /^https?:\/\/[^/\s]+\/pair#\S+$/;
+
+function PasteLink(props: { onLink: (link: string) => void }) {
+  return (
+    <>
+      <p>
+        In Mira on your Mac, open Settings → Remote access, press Pair… and Copy link, then paste
+        the link here.
+      </p>
+      <input
+        class="input"
+        aria-label="Pairing link"
+        autofocus
+        placeholder="https://my-mac.example.ts.net/pair#…"
+        onInput={(event) => {
+          const link = event.currentTarget.value.trim();
+          if (!PAIRING_LINK.test(link)) return;
+          event.currentTarget.select();
+          props.onLink(link);
+        }}
+      />
+    </>
+  );
+}
+
+function Unpaired(props: { notice: string | null; onLink: (link: string) => void }) {
+  const steps = import.meta.env.DEV ? (
+    <PasteLink onLink={props.onLink} />
+  ) : (
+    <p>
+      In Mira on your Mac, open Settings → Remote access, press Pair… and open the link it shows.
+    </p>
+  );
   return (
     <main class="welcome">
       <div class="pair">
         <h1>This browser isn't paired</h1>
-        <Show when={props.notice}>
-          {(notice) => (
-            <p class="notice" role="alert">
-              {notice()}
-            </p>
-          )}
-        </Show>
-        <p>
-          In Mira on your Mac, open Settings → Remote access, press Pair… and open the link it
-          shows.
-        </p>
+        <Notice text={props.notice} />
+        {steps}
       </div>
     </main>
   );
 }
 
-function Pair(props: {
-  grant: string;
-  onPaired: (session: Session) => void;
-  onRefused: (why: string) => void;
-}) {
-  const [failed, setFailed] = createSignal(false);
-  const connect = async () => {
-    const result = await pair(props.grant);
-    switch (result.kind) {
-      case "paired":
-        return props.onPaired(result.session);
-      case "expired":
-        return props.onRefused("That link expired. Pair again on your Mac.");
-      case "refused":
-        return props.onRefused("That link was already used or replaced by a newer one.");
-      case "failed":
-        return setFailed(true);
-    }
-  };
+function Pair(props: { notice: string | null; onConnect: () => void }) {
   return (
     <main class="welcome">
       <div class="pair">
         <h1>Pair this browser</h1>
-        <Show when={failed()}>
-          <p class="notice" role="alert">
-            Mira didn't answer. Check that it's open on your Mac.
-          </p>
-        </Show>
-        <Button class="btn" data-variant="primary" onClick={connect}>
+        <Notice text={props.notice} />
+        <Button class="btn" data-variant="primary" onClick={() => props.onConnect()}>
           Connect
         </Button>
       </div>
     </main>
+  );
+}
+
+function Notice(props: { text: string | null }) {
+  return (
+    <Show when={props.text}>
+      {(text) => (
+        <p class="notice" role="alert">
+          {text()}
+        </p>
+      )}
+    </Show>
   );
 }
