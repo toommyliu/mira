@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "demo": "vite --config demo/vite.config.ts",
     "build": "vite build",
     "test": "node --test test/*.test.ts && vitest run",
     "typecheck": "effect-tsgo tsrs --noEmit",

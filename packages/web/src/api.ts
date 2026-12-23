@@ -290,7 +290,7 @@ const LogLine = Schema.Struct({
 });
 export type LogLine = typeof LogLine.Type;
 
-const LogEvent = Schema.Union([
+export const LogEvent = Schema.Union([
   Schema.Struct({ tabId: TabId, closed: Schema.Literal(true) }),
   Schema.Struct({
     tabId: TabId,
@@ -305,7 +305,7 @@ export type LogEvent = typeof LogEvent.Type;
 const Preset = Schema.Struct({ id: PresetId, name: Schema.String });
 export type Preset = typeof Preset.Type;
 
-const Library = Schema.Struct({
+export const Library = Schema.Struct({
   sources: Schema.Array(
     Schema.Struct({
       id: Schema.Int,
@@ -377,7 +377,7 @@ export type InputField = typeof InputField.Type;
 
 const Values = Schema.Record(Schema.String, Schema.Unknown);
 
-const ScriptInputs = Schema.Union([
+export const ScriptInputs = Schema.Union([
   Schema.Struct({
     kind: Schema.Literal("typescript"),
     fields: Schema.Array(InputField),
@@ -389,7 +389,7 @@ const ScriptInputs = Schema.Union([
 ]);
 export type ScriptInputs = typeof ScriptInputs.Type;
 
-const Servers = Schema.Struct({
+export const Servers = Schema.Struct({
   status: Schema.Literals(["idle", "running", "done", "failed"]),
   ageMs: Schema.NullOr(Millis),
   ready: Schema.Boolean,

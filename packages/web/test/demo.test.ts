@@ -1,0 +1,78 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { createMira } from "../demo/mira.ts";
+import { type Fleet, Status, decodeFleet } from "../src/api.ts";
+import type { Order } from "../src/commands.ts";
+
+function demo() {
+  const mira = createMira({ fleet() {}, log() {} });
+  const fleet = (): Fleet => {
+    const decoded = decodeFleet(JSON.stringify(mira.fleet()));
+    if (decoded._tag === "Failure") throw new Error(String(decoded.cause));
+    return decoded.value;
+  };
+  const row = (name: string) => {
+    const found = fleet().accounts.find((each) => each.name === name);
+    assert(found);
+    return found;
+  };
+  const setup = (name: string) => {
+    const found = fleet().setups.find((each) => each.name === name);
+    assert(found);
+    return found;
+  };
+  return { fleet, row, setup, send: (order: Order) => mira.send(order) };
+}
+
+test("the demo shows an account in every status", () => {
+  const shown = new Set(
+    demo()
+      .fleet()
+      .accounts.map((each) => each.status),
+  );
+  assert.deepEqual(
+    [...Status.literals].filter((status) => !shown.has(status)),
+    [],
+  );
+});
+
+test("stopping a demo script holds its queue until it's resumed", () => {
+  const { row, send } = demo();
+  const { tabId } = row("Ruby");
+  assert(tabId !== null);
+  const [next] = row("Ruby").queue.waiting;
+  send({ type: "stop", target: { tabId, revision: 1 } });
+  assert.equal(row("Ruby").status, "idle");
+  assert.equal(row("Ruby").queue.paused, true);
+  send({ type: "resume_queue", tabId, revision: 1 });
+  assert.equal(row("Ruby").script?.name, next?.name);
+});
+
+test("moving a demo job puts it where its new neighbor was", () => {
+  const { row, send } = demo();
+  const { tabId, queue } = row("Ruby");
+  const [first, second, third] = queue.waiting;
+  assert(tabId !== null && first && second && third);
+  send({ type: "move_queued", tabId, revision: 1, jobId: first.id, toIndex: second.index });
+  assert.deepEqual(
+    row("Ruby").queue.waiting.map((each) => each.id),
+    [second.id, first.id, third.id],
+  );
+});
+
+test("starting a demo setup asks about busy accounts, then queues behind them", () => {
+  const { row, setup, send } = demo();
+  const { id, name } = setup("Gold farm");
+  assert.deepEqual(send({ type: "start_setup", setupId: id, name }), {
+    status: 409,
+    body: { error: "Some accounts already have scripts.", names: ["Onyx"], confirm: "demo" },
+  });
+  assert.equal(send({ type: "start_setup", setupId: id, name, conflicts: "enqueue" }).status, 204);
+  assert.deepEqual(
+    row("Onyx").queue.waiting.map((each) => each.name),
+    ["Farm gold"],
+  );
+  assert.equal(row("Jade").status, "running");
+  assert.equal(row("Citrine").status, "starting");
+});
