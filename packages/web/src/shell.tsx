@@ -385,7 +385,6 @@ function Connection(props: { link: Link; offline: string | null }) {
     <span class="connection" role="status">
       <Switch>
         <Match when={props.link.kind === "live"}>
-          <Icon name="wifi" class="muted" />
           <span class="muted">Connected</span>
         </Match>
         <Match when={props.link.kind === "connecting"}>
@@ -403,7 +402,6 @@ function Connection(props: { link: Link; offline: string | null }) {
         </Match>
         <Match when={true}>
           <Toned tone="attention">
-            <Icon name="offline" />
             <span class="tnum">
               Offline
               <Show when={props.offline}>

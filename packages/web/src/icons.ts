@@ -10,8 +10,6 @@ import search from "lucide-static/icons/search.svg?raw";
 import skip from "lucide-static/icons/skip-forward.svg?raw";
 import trash from "lucide-static/icons/trash.svg?raw";
 import alert from "lucide-static/icons/triangle-alert.svg?raw";
-import offline from "lucide-static/icons/wifi-off.svg?raw";
-import wifi from "lucide-static/icons/wifi.svg?raw";
 import close from "lucide-static/icons/x.svg?raw";
 
 import sidebarOpen from "../../../crates/ui/assets/icons/sidebar-open.svg?raw";
@@ -28,7 +26,6 @@ export const ICONS = {
   down,
   failed,
   folder,
-  offline,
   plus,
   search,
   sidebar,
@@ -37,7 +34,6 @@ export const ICONS = {
   spinner: spinnerTrack + spinnerArc,
   trash,
   up,
-  wifi,
 } as const;
 
 export type IconName = keyof typeof ICONS;
