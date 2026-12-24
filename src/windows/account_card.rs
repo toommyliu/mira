@@ -237,7 +237,7 @@ fn open(summary: &Summary, standing: Standing, saved: CardLine, now: Instant) ->
     };
     Card {
         standing,
-        state: says(summary, standing, time(summary, now).as_deref(), now).into(),
+        state: says(summary, standing, time(summary, now).as_deref()).into(),
         job: job(summary, now),
         actions: actions(summary, held.is_some()),
         queue: queue_label(script.waiting, script.playing, named),
@@ -321,27 +321,22 @@ fn time(summary: &Summary, now: Instant) -> Option<String> {
     let elapsed = now.saturating_duration_since(script.since?);
     match script.phase {
         ScriptPhase::Running => Some(span(elapsed)),
-        ScriptPhase::Finished | ScriptPhase::Stopped => Some(ago(elapsed)),
+        ScriptPhase::Finished | ScriptPhase::Stopped | ScriptPhase::Failed(_) => Some(ago(elapsed)),
         _ => None,
     }
 }
 
-fn says(summary: &Summary, standing: Standing, time: Option<&str>, now: Instant) -> String {
-    let with = |text: &str, time: Option<&str>| match time {
+fn says(summary: &Summary, standing: Standing, time: Option<&str>) -> String {
+    let with_time = |text: &str| match time {
         Some(time) => format!("{text} {time}"),
         None => text.to_owned(),
     };
     if let Some(script) = summary.leading_script() {
         return match script.phase {
-            ScriptPhase::Failed(_) => {
-                let failed = script
-                    .since
-                    .map(|since| ago(now.saturating_duration_since(since)));
-                with("Script failed", failed.as_deref())
-            }
+            ScriptPhase::Failed(_) => with_time("Script failed"),
             ScriptPhase::NeedsInput => "Waiting for your answer".to_owned(),
             ScriptPhase::Held => "Waiting to restart".to_owned(),
-            _ => with(standing.label, time),
+            _ => with_time(standing.label),
         };
     }
     match summary.login {
@@ -464,6 +459,7 @@ pub(super) struct Glance {
     pub(super) time: Option<SharedString>,
     pub(super) says: SharedString,
     pub(super) script: Option<SharedString>,
+    pub(super) path: Option<SharedString>,
     pub(super) detail: Option<SharedString>,
     pub(super) queued: usize,
     pub(super) server: Option<SharedString>,
@@ -482,8 +478,10 @@ impl Glance {
 
     pub(super) fn label(&self) -> SharedString {
         match &self.time {
-            Some(time) => format!("{} {time}", self.standing.label).into(),
-            None => self.standing.label.into(),
+            Some(time) if !self.standing.needs_you() => {
+                format!("{} {time}", self.standing.label).into()
+            }
+            _ => self.standing.label.into(),
         }
     }
 
@@ -526,9 +524,14 @@ pub(super) fn glance(summary: &Summary, question: Option<&str>, now: Instant) ->
     };
     Glance {
         standing,
-        says: says(summary, standing, time.as_deref(), now).into(),
+        says: says(summary, standing, time.as_deref()).into(),
         time: time.map(Into::into),
         script: summary.name.clone(),
+        path: summary
+            .script
+            .shown
+            .as_ref()
+            .map(|script| home_relative(&script.entry)),
         detail,
         queued: summary.script.waiting,
         server: summary
@@ -1117,6 +1120,7 @@ pub(super) mod tests {
             let glance = glance(&held(login.clone()), None, now);
             assert_eq!(glance.says, state, "{login:?}");
             assert_eq!(glance.script.as_deref(), Some("daily.ts"), "{login:?}");
+            assert_eq!(glance.path.as_deref(), Some("/s/daily.ts"), "{login:?}");
 
             let card = card(&account, &Presence::Open(held(login.clone())), now);
             assert_eq!(card.state, state, "{login:?}");

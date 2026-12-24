@@ -123,12 +123,8 @@ impl TabRow {
             )
     }
 
-    fn end(&self, theme: &Theme, ink: &Ink) -> AnyElement {
-        match &self.hint {
-            Some(hint) => Kbd::new(hint.clone()).into_any_element(),
-            None => label(theme, self.glance.standing, self.glance.label(), ink.label)
-                .into_any_element(),
-        }
+    fn status(&self, theme: &Theme, ink: &Ink) -> Div {
+        label(theme, self.glance.standing, self.glance.label(), ink.label)
     }
 
     fn line(&self, theme: &Theme, ink: &Ink) -> Div {
@@ -185,28 +181,34 @@ impl TabRow {
             1 => Some("1 script waiting".into()),
             queued => Some(format!("{queued} scripts waiting").into()),
         };
+        let card = HoverCard::new(("tab-card", self.number), self.title.clone())
+            .placement(Placement::new(Side::Right, Align::Start))
+            .row("Status", glance.says.clone(), Tone::Neutral)
+            .when_some(glance.path.clone(), |card, path| {
+                card.path_row("Script", path)
+            });
         [
-            ("Status", Some(glance.says.clone())),
-            ("Script", glance.script.clone()),
             (detail, glance.detail.clone()),
             ("Queue", queue),
             ("Server", glance.server.clone()),
         ]
         .into_iter()
         .filter_map(|(fact, text)| Some((fact, text?)))
-        .fold(
-            HoverCard::new(("tab-card", self.number), self.title.clone())
-                .placement(Placement::new(Side::Right, Align::Start)),
-            |card, (fact, text)| card.row(fact, text, Tone::Neutral),
-        )
+        .fold(card, |card, (fact, text)| {
+            card.row(fact, text, Tone::Neutral)
+        })
     }
 
     pub(super) fn tab(&self, theme: &Theme) -> Tab {
         let ink = self.ink(theme);
+        let end: AnyElement = match &self.hint {
+            Some(hint) => Kbd::new(hint.clone()).into_any_element(),
+            None => self.status(theme, &ink).into_any_element(),
+        };
         Tab::new(self.title.clone())
             .description(self.glance.sentence())
             .child(self.name(theme, &ink))
-            .end_slot(self.end(theme, &ink))
+            .end_slot(end)
             .detail(self.line(theme, &ink))
             .hover_card(self.card())
     }
@@ -214,18 +216,28 @@ impl TabRow {
     pub(super) fn item(
         &self,
         theme: &Theme,
+        keys: Option<SharedString>,
         select: impl Fn(&mut Window, &mut gpui::App) + 'static,
     ) -> MenuItem {
         let ink = self.ink(theme);
-        MenuItem::action(self.title.clone(), select)
+        let item = MenuItem::action(self.title.clone(), select)
             .description(self.glance.sentence())
             .child(
                 h_flex()
                     .gap(theme.space(2.0))
                     .child(self.name(theme, &ink))
-                    .child(self.end(theme, &ink)),
+                    .child(self.status(theme, &ink)),
             )
-            .child(self.line(theme, &ink))
+            .child(
+                h_flex()
+                    .gap(theme.space(2.0))
+                    .child(self.line(theme, &ink).flex_1().min_w_0())
+                    .children(keys.clone().map(Kbd::hint)),
+            );
+        match keys {
+            Some(keys) => item.key(keys),
+            None => item,
+        }
     }
 }
 

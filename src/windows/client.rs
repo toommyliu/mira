@@ -1684,7 +1684,7 @@ fn tab_items(
             let close = on_client(client, move |client, window, cx| {
                 client.request_close(index, window, cx)
             });
-            row.item(theme, select)
+            row.item(theme, keys_for(&SelectSession(index), cx), select)
                 .checked(index == active)
                 .dismiss("Close tab", close)
         })
