@@ -18,10 +18,6 @@ export function login(row: Row): string {
       return row.attempt === undefined
         ? "Logging in"
         : `Logging in, try ${row.attempt[0]} of ${row.attempt[1]}`;
-    case "retrying":
-      return row.attempt === undefined
-        ? "Retrying login"
-        : `Retrying login, ${row.attempt[0]} of ${row.attempt[1]}`;
     case "chooseServer":
       return "Choosing a server";
     case "online":
@@ -72,7 +68,7 @@ export function tone(row: Row): Tone {
   }
   if (row.script?.phase === "failed") return "danger";
   if (row.script?.phase === "needsInput" || row.login === "reconnecting") return "warning";
-  if (row.login === "retrying" || row.login === "chooseServer") return "warning";
+  if (row.login === "chooseServer") return "warning";
   if (row.login === "online" && row.script?.phase === "running") return "good";
   return "neutral";
 }

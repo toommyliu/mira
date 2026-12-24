@@ -64,7 +64,7 @@ fn a_watchdog_fire_without_a_live_run_is_ignored() {
     starting.tab.safe = true;
     starting.run("hunt.ts");
     starting.watchdog(WatchdogAction::Restart);
-    assert_eq!(starting.shows(), Some(("hunt.ts", ScriptPhase::Starting)));
+    assert_eq!(starting.shows(), Some(("hunt.ts", ScriptPhase::Running)));
 
     let mut stopping = Scene::online("main");
     stopping.run("hunt.ts");

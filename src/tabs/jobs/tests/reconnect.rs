@@ -148,7 +148,7 @@ fn an_answer_to_a_retreat_from_before_a_lost_connection_does_not_launch_the_rest
     tab.lose_connection();
     assert!(tab.recalled(earlier));
     tab.come_online("main");
-    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Starting)));
+    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
 
     tab.answer(earlier);
     assert_eq!(tab.runs, 0, "the restart waits for its own retreat");

@@ -333,11 +333,7 @@ impl Render {
         } else {
             (layout.control_lg, theme.space(1.5))
         };
-        let hover_fill = if page {
-            theme.sidebar_accent.opacity(0.5)
-        } else {
-            theme.sidebar_accent
-        };
+        let hover_fill = theme.sidebar_accent.opacity(if page { 0.5 } else { 0.6 });
         let close = tab.on_close.filter(|_| pose == Pose::Rest).map(|close| {
             Button::icon(("close", index), Icon::X, "Close")
                 .size(Size::XSmall)
@@ -565,6 +561,10 @@ impl RenderOnce for Tabs {
         };
         let (selected, count) = (self.selected, self.count);
         let vertical = self.layout != TabLayout::Horizontal;
+        let row_gap = px(match self.layout {
+            TabLayout::Sidebar => 2.0,
+            TabLayout::PageSidebar | TabLayout::Horizontal => 1.0,
+        });
         let axis = if vertical {
             Axis::Vertical
         } else {
@@ -618,7 +618,7 @@ impl RenderOnce for Tabs {
             .map(|list| {
                 if vertical {
                     list.flex_col()
-                        .gap(px(1.0))
+                        .gap(row_gap)
                         .px(layout.space(2.0))
                         .py(layout.space(if self.small { 1.0 } else { 2.0 }))
                 } else {

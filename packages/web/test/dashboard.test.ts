@@ -84,7 +84,7 @@ test("tab details and statuses reflect the snapshot", () => {
       ["Login failed", "Hunt · failed", "danger"],
       ["Logging in, try 2 of 3", null, "neutral"],
       ["Loading 35%", null, "neutral"],
-      ["Retrying login, 3 of 5", "hunt.ts · queued", "warning"],
+      ["Logging in, try 3 of 5", "hunt.ts · queued", "neutral"],
       ["Choosing a server", null, "warning"],
       ["Reconnecting", null, "warning"],
       ["Disconnected", null, "danger"],

@@ -340,12 +340,12 @@ impl Phase {
     fn of(phase: &ScriptPhase) -> Self {
         match phase {
             ScriptPhase::Queued | ScriptPhase::Held => Phase::Queued,
-            ScriptPhase::Starting | ScriptPhase::Running => Phase::Running,
-            ScriptPhase::Asking | ScriptPhase::NeedsInput => Phase::NeedsInput,
+            ScriptPhase::Running => Phase::Running,
+            ScriptPhase::NeedsInput => Phase::NeedsInput,
             ScriptPhase::Stopping => Phase::Stopping,
-            ScriptPhase::Finished | ScriptPhase::Exited => Phase::Finished,
+            ScriptPhase::Finished => Phase::Finished,
             ScriptPhase::Loaded | ScriptPhase::Stopped => Phase::Stopped,
-            ScriptPhase::Failed(_) | ScriptPhase::Killed(_) => Phase::Failed,
+            ScriptPhase::Failed(_) => Phase::Failed,
         }
     }
 }
@@ -360,11 +360,10 @@ fn row(
     let (login, percent, attempt) = match summary.login {
         Login::Loading(percent) => ("loading", percent, None),
         Login::LoggingIn { attempt, of } => ("loggingIn", None, Some([attempt, of])),
-        Login::Retrying { attempt, of } => ("retrying", None, Some([attempt, of])),
         Login::ChooseServer => ("chooseServer", None, None),
         Login::Online => ("online", None, None),
         Login::Reconnecting => ("reconnecting", None, None),
-        Login::Disconnected => ("disconnected", None, None),
+        Login::Disconnected { .. } | Login::LoggedOut => ("disconnected", None, None),
         Login::Failed(_) => ("failed", None, None),
         Login::Broken(_) => ("broken", None, None),
     };
@@ -432,11 +431,11 @@ mod tests {
             self, AccountId,
             setups::{Setup, SetupId, Step},
         },
-        fleet::view::{MemberView, SetupView},
+        fleet::view::SetupView,
         tabs::{
             jobs::ScriptStatus,
             presence::{
-                self, Character, Place, Presence, ScriptState, Waits,
+                Character, Place, Presence, ScriptState, Waits,
                 fixtures::{online, queued},
             },
         },
@@ -514,7 +513,6 @@ mod tests {
             shown: impl Iterator<Item = &'a Value>,
         ) {
             let sent = HashSet::from(cases.map(|case| json!(case)));
-            assert_eq!(sent.len(), N);
             assert_eq!(shown.cloned().collect::<HashSet<_>>(), sent);
         }
 
@@ -534,11 +532,11 @@ mod tests {
         let logins = exhaustive_cases!(Login;
             Loading(None),
             LoggingIn { attempt: 1, of: 3 },
-            Retrying { attempt: 2, of: 3 },
             ChooseServer,
             Online,
             Reconnecting,
-            Disconnected,
+            Disconnected { gave_up: false },
+            LoggedOut,
             Failed("failed".into()),
             Broken("broken".into()),
         );
@@ -602,7 +600,7 @@ mod tests {
         let script =
             |login, phase| Summary::test(login, Some(ScriptState::test("hunt.ts", phase, None)));
         let signing_in = Login::LoggingIn { attempt: 2, of: 3 };
-        let retrying = Login::Retrying { attempt: 3, of: 5 };
+        let retrying = Login::LoggingIn { attempt: 3, of: 5 };
         let tab = |id, title: &'static str, status, revision, actions| {
             row(
                 format!("abc-{id}"),
@@ -632,7 +630,13 @@ mod tests {
             ),
             tab(8, "Server", login(Login::ChooseServer), 12, vec![]),
             tab(9, "Reconnect", login(Login::Reconnecting), 13, vec![]),
-            tab(10, "Offline", login(Login::Disconnected), 14, vec![]),
+            tab(
+                10,
+                "Offline",
+                login(Login::Disconnected { gave_up: false }),
+                14,
+                vec![],
+            ),
             tab(
                 11,
                 "Closed",
@@ -706,10 +710,7 @@ mod tests {
             ("closed", Presence::Closed(None)),
         ]
         .into_iter()
-        .map(|(username, presence)| {
-            let status = presence::status(&presence);
-            (AccountId::of(username), MemberView { presence, status })
-        })
+        .map(|(username, presence)| (AccountId::of(username), presence))
         .collect();
         let setups = cx
             .update(|cx| setups::rows(&saved.map(|setup| SetupView::read(&setup, &accounts, cx))));

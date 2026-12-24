@@ -1186,7 +1186,7 @@ impl World {
         }
         let waits = matches!(
             status.shown.as_ref().map(|shown| &shown.phase),
-            Some(ScriptPhase::Asking | ScriptPhase::NeedsInput)
+            Some(ScriptPhase::NeedsInput)
         );
         if status.asks != waits {
             self.fail("the status and the phase differ on whether the script asks");

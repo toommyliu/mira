@@ -935,25 +935,23 @@ fn rows(
                         (_, None, Some(_), _) => Role::MenuItemCheckBox,
                         (_, None, None, _) => Role::MenuItem,
                     };
-                    let body = v_flex()
-                        .flex_1()
-                        .min_w_0()
-                        .map(|body| {
-                            if children.is_empty() {
-                                body.child(div().truncate().child(label.clone()))
-                            } else {
-                                body.children(children)
-                            }
-                        })
-                        .when_some(description.clone(), |body, description| {
-                            body.child(
-                                div()
-                                    .truncate()
-                                    .text_caption(typography)
-                                    .text_color(if lit { fg } else { theme.muted_foreground })
-                                    .child(description),
-                            )
-                        });
+                    let body = v_flex().flex_1().min_w_0().map(|body| {
+                        if !children.is_empty() {
+                            return body.children(children);
+                        }
+                        body.child(div().truncate().child(label.clone())).when_some(
+                            description.clone(),
+                            |body, description| {
+                                body.child(
+                                    div()
+                                        .truncate()
+                                        .text_caption(typography)
+                                        .text_color(if lit { fg } else { theme.muted_foreground })
+                                        .child(description),
+                                )
+                            },
+                        )
+                    });
                     let trailing = |content: AnyElement| {
                         h_flex()
                             .flex_none()

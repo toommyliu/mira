@@ -36,7 +36,7 @@
     {
       "id": "abc-7",
       "title": "Retry",
-      "login": "retrying",
+      "login": "loggingIn",
       "attempt": [3, 5],
       "script": { "name": "hunt.ts", "phase": "queued" },
       "revision": 11

@@ -207,7 +207,9 @@ fn review_player_failure(cx: &mut gpui::TestAppContext) {
         assert!(summary.place.is_none() && summary.character.is_none());
         assert!(!tab.online() && !tab.can_run() && !tab.signed_out());
         assert!(!summary.script.can_run && !summary.script.can_stop);
-        assert_eq!(tab.glance(Instant::now(), cx).status, MemberStatus::Failed);
+        let glance = tab.glance(Instant::now(), cx);
+        assert!(glance.standing.needs_you());
+        assert_eq!(glance.detail.as_deref(), Some("Renderer failed"));
         assert_eq!(tab.account_id(), Some(account("main").id()));
         assert!(tab.seat.viewer().get("main").is_none());
         assert!(tab.seat.viewer().get("alt").is_none());
