@@ -117,6 +117,7 @@ impl PlayerView {
         if let SignInStatus::Online { player, .. } = &status {
             self.identified(Some(player.clone()), cx);
         }
+        self.dropped = matches!(status, SignInStatus::Offline) && (self.dropped || self.online());
         self.status = Ok(Some(status));
         self.connection_changed(cx);
         self.changed(cx);
@@ -184,15 +185,9 @@ impl PlayerView {
     }
 
     pub(super) fn glance(&self, now: Instant, cx: &App) -> Glance {
-        let at_login = match self.login_status() {
-            Ok(None) => matches!(self.loading, Loading::Done),
-            Ok(Some(SignInStatus::Offline | SignInStatus::LoggedOut)) => true,
-            _ => false,
-        };
-        if at_login && self.account.is_none() {
-            return Glance::quiet("Not logged in");
-        }
-        account_card::glance(&self.summary(cx), now)
+        let asking = self.dialog_queue().read(cx).active();
+        let question = asking.as_ref().map(|dialog| dialog.request.message());
+        account_card::glance(&self.summary(cx), question, now)
     }
 
     pub(super) fn character(&self) -> Option<&str> {
@@ -219,16 +214,17 @@ impl TabPlayer for PlayerView {
         let status = self.login_status();
         let login = match status {
             Err(error) => Login::Broken(error.to_owned().into()),
-            Ok(None) => Login::Loading(match self.loading {
-                Loading::Percent(percent) => Some(percent),
-                Loading::Started | Loading::Done => None,
-            }),
+            Ok(None) => match self.loading {
+                Loading::Percent(percent) => Login::Loading(Some(percent)),
+                Loading::Done if self.account.is_none() => Login::LoggedOut,
+                Loading::Started | Loading::Done => Login::Loading(None),
+            },
             Ok(Some(SignInStatus::LoggingIn { attempt, of })) => Login::LoggingIn {
                 attempt: *attempt,
                 of: *of,
             },
-            Ok(Some(SignInStatus::Retrying { attempt, of })) => Login::Retrying {
-                attempt: *attempt,
+            Ok(Some(SignInStatus::Retrying { attempt, of })) => Login::LoggingIn {
+                attempt: attempt + 1,
                 of: *of,
             },
             Ok(Some(SignInStatus::ChooseServer)) => Login::ChooseServer,
@@ -238,7 +234,13 @@ impl TabPlayer for PlayerView {
             {
                 Login::Reconnecting
             }
-            Ok(Some(SignInStatus::Offline | SignInStatus::LoggedOut)) => Login::Disconnected,
+            Ok(Some(SignInStatus::LoggedOut)) => Login::LoggedOut,
+            Ok(Some(SignInStatus::Offline)) if self.account.is_none() && !self.dropped => {
+                Login::LoggedOut
+            }
+            Ok(Some(SignInStatus::Offline)) => Login::Disconnected {
+                gave_up: matches!(self.auto_relogin, ReloginPhase::Failed(_)),
+            },
             Ok(Some(SignInStatus::Failed(error))) => Login::Failed(error.clone().into()),
         };
         let online = login == Login::Online;
@@ -400,7 +402,7 @@ mod tests {
             tab.automation
                 .update_scripts(|scripts| scripts.restart_after_reconnect = true);
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
-            assert_eq!(phase(tab, cx), Some(ScriptPhase::Starting));
+            assert_eq!(phase(tab, cx), Some(ScriptPhase::Running));
             tab.signed_in(SignInStatus::Offline, cx);
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Held));
             tab.signed_in(online_as("alt"), cx);
@@ -422,7 +424,7 @@ mod tests {
             tab.signed_in(SignInStatus::Offline, cx);
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Held));
             tab.signed_in(online_as("main"), cx);
-            assert_eq!(phase(tab, cx), Some(ScriptPhase::Starting));
+            assert_eq!(phase(tab, cx), Some(ScriptPhase::Running));
         });
     }
 
@@ -458,7 +460,28 @@ mod tests {
             tab.signed_in(SignInStatus::Offline, cx);
             tab.edit_queue(cx, |queue| queue.play());
             tab.signed_in(online_as("alt"), cx);
-            assert_eq!(phase(tab, cx), Some(ScriptPhase::Starting));
+            assert_eq!(phase(tab, cx), Some(ScriptPhase::Running));
+        });
+    }
+
+    #[gpui::test]
+    fn a_tab_with_no_saved_account_needs_you_only_after_its_connection_drops(
+        cx: &mut TestAppContext,
+    ) {
+        let (tab, cx) = tab(cx);
+        tab.update(cx, |tab, cx| {
+            tab.signed_in(SignInStatus::Offline, cx);
+            assert_eq!(tab.summary(cx).login, Login::LoggedOut);
+            tab.signed_in(online_as("main"), cx);
+            tab.identified(None, cx);
+            tab.signed_in(SignInStatus::Offline, cx);
+            assert_eq!(
+                tab.summary(cx).login,
+                Login::Disconnected { gave_up: false }
+            );
+            tab.signed_in(online_as("main"), cx);
+            tab.signed_in(SignInStatus::LoggedOut, cx);
+            assert_eq!(tab.summary(cx).login, Login::LoggedOut);
         });
     }
 

@@ -526,36 +526,30 @@ pub(crate) enum ScriptPhase {
     Loaded,
     Queued,
     Held,
-    Asking,
-    Starting,
     Running,
     NeedsInput,
     Stopping,
     Finished,
-    Exited,
     Stopped,
     Failed(Arc<str>),
-    Killed(Limit),
 }
 
 impl ScriptPhase {
     pub(crate) fn ended(outcome: &Outcome) -> Self {
         match outcome {
-            Outcome::Completed => ScriptPhase::Finished,
-            Outcome::Exited { .. } => ScriptPhase::Exited,
+            Outcome::Completed | Outcome::Exited { .. } => ScriptPhase::Finished,
             Outcome::Stopped => ScriptPhase::Stopped,
             Outcome::Failed { message, .. } => ScriptPhase::Failed(message.as_str().into()),
-            Outcome::Killed(limit) => ScriptPhase::Killed(*limit),
+            Outcome::Killed(Limit::Turn) => {
+                ScriptPhase::Failed("ran too long without waiting".into())
+            }
+            Outcome::Killed(Limit::Memory) => ScriptPhase::Failed("used too much memory".into()),
         }
     }
 
     pub(crate) fn failure(&self) -> Option<&str> {
         match self {
             ScriptPhase::Failed(message) => Some(message),
-            ScriptPhase::Killed(Limit::Turn) => {
-                Some("Stopped for running too long without waiting")
-            }
-            ScriptPhase::Killed(Limit::Memory) => Some("Stopped for using too much memory"),
             _ => None,
         }
     }
@@ -618,20 +612,19 @@ impl ScriptStatus {
         phase: ScriptPhase,
         since: Option<Instant>,
     ) -> Self {
-        let starting = matches!(phase, ScriptPhase::Asking | ScriptPhase::Starting);
         let run = matches!(phase, ScriptPhase::Running | ScriptPhase::NeedsInput);
         let stopping = phase == ScriptPhase::Stopping;
         let waits = matches!(phase, ScriptPhase::Queued | ScriptPhase::Held);
-        let busy = starting || run || stopping || phase == ScriptPhase::Held;
+        let busy = run || stopping || phase == ScriptPhase::Held;
         Self {
-            running: starting || run || stopping,
-            engaged: starting || run,
-            keeps: starting || run || phase == ScriptPhase::Held,
+            running: run || stopping,
+            engaged: run,
+            keeps: run || phase == ScriptPhase::Held,
             live: run || stopping,
-            asks: matches!(phase, ScriptPhase::Asking | ScriptPhase::NeedsInput),
+            asks: phase == ScriptPhase::NeedsInput,
             can_run: !busy,
             can_retry: phase.failure().is_some(),
-            can_stop: starting || run || waits,
+            can_stop: run || waits,
             shown: Some(ScriptSummary {
                 entry: entry.into(),
                 phase,
@@ -903,15 +896,15 @@ impl<R> Jobs<R> {
                 job, step, since, ..
             }) => match step {
                 StartStep::Checking { after } => (
-                    Some(at(job, ScriptPhase::Starting, since)),
+                    Some(at(job, ScriptPhase::Running, since)),
                     after.as_ref().map(Ending::shown),
                 ),
                 StartStep::Asking { after } => (
-                    Some(at(job, ScriptPhase::Asking, since)),
+                    Some(at(job, ScriptPhase::NeedsInput, since)),
                     after.as_ref().map(Ending::shown),
                 ),
                 StartStep::Retreating { .. } | StartStep::Launching { .. } => (
-                    Some(at(job, ScriptPhase::Starting, since)),
+                    Some(at(job, ScriptPhase::Running, since)),
                     Some(stopped(job, None)),
                 ),
             },

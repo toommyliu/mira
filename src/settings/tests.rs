@@ -59,10 +59,6 @@ fn settings_default_to_the_system_appearance_and_arrow_cursors_and_survive_resta
         quit_shortcut: QuitShortcut::DoublePress,
         skip_close_confirmation: true,
         hide_sidebar: true,
-        tab_rows: TabRows::default()
-            .moved(TabFact::Time, TabLine::Name, 0)
-            .moved(TabFact::Server, TabLine::Third, 0),
-        tab_height: TabHeight::Same,
         appearance: Appearance::Dark,
         pointer_cursors: true,
         font_smoothing: true,
@@ -146,78 +142,6 @@ fn settings_default_to_the_system_appearance_and_arrow_cursors_and_survive_resta
         }
     );
     fs::remove_file(path).unwrap();
-}
-
-#[test]
-fn a_tab_layout_keeps_every_fact_once_in_the_order_it_was_dropped() {
-    use TabFact::{Activity, Queue, Script, Server, Status, Time};
-    use TabLine::{Hidden, Name, Second, Third};
-    let on = |rows: TabRows, line| rows.on(line).collect::<Vec<_>>();
-    let rows = TabRows::default();
-    assert_eq!(on(rows, Name), [Status]);
-    assert_eq!(on(rows, Second), [Script, Time]);
-    assert_eq!(on(rows, Hidden), [Server, Queue]);
-    assert_eq!(on(rows, Third), [Activity]);
-    assert_eq!(rows.below_name().collect::<Vec<_>>(), [Second, Third]);
-
-    let moved = rows.moved(Server, Second, 1).moved(Status, Third, 0);
-    assert_eq!(on(moved, Name), []);
-    assert_eq!(on(moved, Second), [Script, Server, Time]);
-    assert_eq!(on(moved, Third), [Status, Activity]);
-    assert_eq!(moved.below_name().collect::<Vec<_>>(), [Second, Third]);
-    assert_eq!(
-        on(moved.moved(Time, Second, 0), Second),
-        [Time, Script, Server]
-    );
-    assert_eq!(
-        moved.moved(Script, Name, 0),
-        moved,
-        "the name line has no room"
-    );
-    assert_eq!(
-        rows.moved(Status, Third, 0).moved(Status, Name, 0),
-        rows,
-        "a fact put back leaves the layout it started from"
-    );
-
-    let saved = serde_json::to_string(&moved).unwrap();
-    assert_eq!(serde_json::from_str::<TabRows>(&saved).unwrap(), moved);
-    let partial: TabRows =
-        serde_json::from_str(r#"[["time","name"],["script","name"],["time","third"]]"#).unwrap();
-    assert_eq!(on(partial, Name), [Time, Status]);
-    assert_eq!(on(partial, Second), [Script]);
-    assert_eq!(on(partial, Hidden), [Activity, Server, Queue]);
-    assert_eq!(on(partial, Third), []);
-    assert_eq!(
-        rows.without_activity().below_name().collect::<Vec<_>>(),
-        [Second]
-    );
-    assert_eq!(
-        moved.without_activity().below_name().collect::<Vec<_>>(),
-        [Second, Third]
-    );
-}
-
-#[test]
-fn older_tab_layouts_load_without_writing_new_facts_to_the_old_key() {
-    use TabFact::{Queue, Script, Server, Status, Time};
-    use TabLine::{Hidden, Name, Second};
-    let previous = vec![
-        (Status, Name),
-        (Script, Second),
-        (Time, Second),
-        (Server, Hidden),
-        (Queue, Hidden),
-    ];
-    let saved = serde_json::json!({"tabRows": previous, "hideSidebar": true});
-    let settings: Settings = serde_json::from_value(saved).unwrap();
-    assert_eq!(settings.tab_rows, TabRows::default());
-    let saved = serde_json::to_value(settings).unwrap();
-    assert!(
-        saved.get("tabRows").is_none(),
-        "older clients reject the new fact"
-    );
-    assert_eq!(saved["hideSidebar"], true);
 }
 
 #[test]
@@ -440,8 +364,6 @@ fn edits_only_refresh_their_consumers(cx: &mut gpui::TestAppContext) {
         local_edits(cx);
         set_appearance(Appearance::System, cx);
         set_shortcuts(Overrides::new(), cx);
-        set_tab_rows(TabRows::default(), cx);
-        reset_tab_layout(cx);
         reset_appearance(cx);
     });
     cx.run_until_parked();
@@ -470,7 +392,6 @@ fn edits_only_refresh_their_consumers(cx: &mut gpui::TestAppContext) {
     let mode = ChangeImpact::APPEARANCE;
     let smoothing = ChangeImpact::SMOOTHING;
     let shortcuts = ChangeImpact::SHORTCUTS;
-    let clients = ChangeImpact::CLIENTS;
     let settings_only = ChangeImpact::SETTINGS_WINDOW;
 
     check(
@@ -517,12 +438,5 @@ fn edits_only_refresh_their_consumers(cx: &mut gpui::TestAppContext) {
         shortcuts,
         true,
     );
-    check(
-        |cx| set_tab_rows(TabRows::default().without_activity(), cx),
-        clients,
-        false,
-    );
-    check(|cx| set_tab_height(TabHeight::Same, cx), clients, false);
-    check(reset_tab_layout, clients, false);
     fs::remove_dir_all(dir).unwrap();
 }

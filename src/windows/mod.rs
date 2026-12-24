@@ -97,7 +97,7 @@ use ruffle_core::backend::ui::MouseCursor;
 
 use client::{
     Client, CloseSession, ToggleGrid, ToggleSidebar, bar_title, drag_area, open_launch_window,
-    refresh_clients, window_bar,
+    window_bar,
 };
 pub(crate) use client::{
     OpenClient, bind_keys, open_initial_window, register as register_client, show as show_client,
@@ -172,6 +172,7 @@ pub struct PlayerView {
     extras: Rc<ExtrasStore>,
     auto_relogin: auto_relogin::ReloginPhase,
     login_captured: bool,
+    dropped: bool,
     servers: Vec<String>,
     bar: game_bar::BarState,
     bar_layout: client::BarLayout,
@@ -360,6 +361,7 @@ impl PlayerView {
                 extras,
                 auto_relogin: auto_relogin::ReloginPhase::Off,
                 login_captured: false,
+                dropped: false,
                 servers: Vec::new(),
                 bar: game_bar::BarState::new(window, cx),
                 bar_layout: client::BarLayout::default(),
@@ -700,6 +702,7 @@ impl PlayerView {
             extras: Rc::new(ExtrasStore::new(Default::default())),
             auto_relogin: auto_relogin::ReloginPhase::Off,
             login_captured: false,
+            dropped: false,
             servers: Vec::new(),
             bar: game_bar::BarState::new(window, cx),
             bar_layout: client::BarLayout::default(),
@@ -1207,11 +1210,11 @@ fn minimal_rendering(
                     .w_full()
                     .px(theme.space(2.0))
                     .justify_center()
-                    .child(client::tab_state(theme, glance, false)),
+                    .child(client::tab_state(theme, glance.standing)),
             )
         })
         .when_some(
-            glance.activity.as_ref().filter(|_| {
+            glance.first_detail_line().filter(|_| {
                 let reserved = if shows_button {
                     button_height
                 } else {
@@ -1219,7 +1222,7 @@ fn minimal_rendering(
                 };
                 lines + reserved + typography.secondary_line <= area.height
             }),
-            |panel, activity| {
+            |panel, detail| {
                 panel.child(
                     div()
                         .w_full()
@@ -1228,7 +1231,7 @@ fn minimal_rendering(
                         .truncate()
                         .text_caption(typography)
                         .text_color(theme.muted_foreground)
-                        .child(activity.clone()),
+                        .child(detail),
                 )
             },
         )
@@ -1426,7 +1429,15 @@ fn capitalized(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tabs::{
+        jobs::ScriptPhase,
+        presence::{Login, ScriptState, Summary},
+    };
     use gpui::{MouseButton, PlatformInput, point, size};
+
+    fn online() -> Glance {
+        account_card::glance(&Summary::test(Login::Online, None), None, Instant::now())
+    }
 
     #[derive(Default)]
     struct Grid {
@@ -1462,7 +1473,7 @@ mod tests {
                         let panel = minimal.then(|| {
                             minimal_rendering(
                                 "Artix".into(),
-                                &Glance::quiet("Online"),
+                                &online(),
                                 size(px(420.0), px(240.0)),
                                 window,
                                 cx.theme(),
@@ -1489,15 +1500,16 @@ mod tests {
     impl Render for MinimalTiles {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
             let theme = cx.theme().clone();
-            let running = Glance {
-                status: crate::tabs::presence::MemberStatus::Running,
-                activity: Some("18/50 Bone Dust".into()),
-                ..Glance::quiet("Running")
+            let summary = |phase: ScriptPhase| {
+                let script = ScriptState::test("/s/daily.ts", phase, None);
+                Summary {
+                    activity: Some("18/50 Bone Dust".into()),
+                    ..Summary::test(Login::Online, Some(script))
+                }
             };
-            let waiting = Glance {
-                status: crate::tabs::presence::MemberStatus::NeedsYou,
-                ..Glance::quiet("Needs input")
-            };
+            let glance = |phase| account_card::glance(&summary(phase), None, Instant::now());
+            let running = glance(ScriptPhase::Running);
+            let waiting = glance(ScriptPhase::NeedsInput);
             let tiles = [
                 (376.0, 275.0),
                 (188.0, 137.0),
@@ -1599,7 +1611,7 @@ mod tests {
                     .h(self.0.height)
                     .child(minimal_rendering(
                         "Artix".into(),
-                        &Glance::quiet("Online"),
+                        &online(),
                         self.0,
                         window,
                         cx.theme(),

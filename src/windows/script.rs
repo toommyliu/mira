@@ -217,6 +217,8 @@ impl PlayerView {
             |this, view, _: &DialogQueueChanged, cx| {
                 if this.script.jobs.ask(view.read(cx).waiting()) {
                     this.changed(cx);
+                } else {
+                    cx.emit(crate::tabs::presence::TabSummaryChanged::Activity);
                 }
             },
         );
@@ -274,7 +276,7 @@ mod tests {
             access::PendingRuns,
             jobs::{JobRequest, Queue, ScriptStatus},
             launches::Attention,
-            presence::{self, Home, MemberStatus, Presence},
+            presence::{Home, Presence},
             queue::{QueueState, QueuedJob},
             registry::{TabPlayer, TabRegistry, TabWindow},
             script::UNLAUNCHABLE,
@@ -737,7 +739,7 @@ export default function* () { yield* Player.getMap(); }"#,
             let walk = walks(&player).pop().unwrap();
             assert_eq!(
                 shown(tab, cx),
-                Some(("hunt.ts".into(), ScriptPhase::Starting))
+                Some(("hunt.ts".into(), ScriptPhase::Running))
             );
             tab.player_failed("Renderer failed".into(), cx);
             assert!(walk.try_send(Ok(true)).is_err());
@@ -1057,7 +1059,7 @@ export default function* () { yield* Player.getMap(); }"#,
             tab.signed_in(online_as("main"), cx);
             assert_eq!(
                 shown(tab, cx),
-                Some(("hunt.ts".into(), ScriptPhase::Starting))
+                Some(("hunt.ts".into(), ScriptPhase::Running))
             );
         });
     }
@@ -1076,7 +1078,7 @@ export default function* () { yield* Player.getMap(); }"#,
             tab.signed_in(online_as("main"), cx);
             assert_eq!(
                 shown(tab, cx),
-                Some(("hunt.ts".into(), ScriptPhase::Exited))
+                Some(("hunt.ts".into(), ScriptPhase::Finished))
             );
         });
     }
@@ -1152,7 +1154,7 @@ export default function* () { yield* Player.getMap(); }"#,
         tab.update(cx, |tab, cx| {
             assert_eq!(
                 shown(tab, cx),
-                Some(("hunt.ts".into(), ScriptPhase::Starting))
+                Some(("hunt.ts".into(), ScriptPhase::Running))
             );
         });
     }
@@ -1259,7 +1261,7 @@ export default function* () {
             assert_eq!(shown.dashboard["script"]["phase"], "running");
             assert_eq!(shown.dashboard["revision"], revision);
             assert_eq!(shown.roster.as_deref(), Some("hunt.ts"));
-            assert_eq!(shown.sidebar, "Running · hunt.ts · 18/50 Bone Dust");
+            assert_eq!(shown.sidebar, "Running <1m · hunt.ts · 18/50 Bone Dust");
             tab.script.jobs.ask(true);
             let waiting = crate::remote::sent(tab, cx);
             assert!(waiting["script"]["activity"].is_null());
@@ -1372,7 +1374,7 @@ export default function* () {
             assert!(tab.asking_inputs(cx));
             assert_eq!(
                 shown(tab, cx),
-                Some(("hunt.ts".into(), ScriptPhase::Asking))
+                Some(("hunt.ts".into(), ScriptPhase::NeedsInput))
             );
         });
     }
@@ -1401,7 +1403,7 @@ export default function* () {
         tab.update(cx, |tab, cx| {
             assert_eq!(
                 shown(tab, cx),
-                Some(("hunt.ts".into(), ScriptPhase::Starting))
+                Some(("hunt.ts".into(), ScriptPhase::Running))
             );
         });
     }
@@ -1561,7 +1563,7 @@ export default function* () {
                         let readers = readers(tab, cx);
                         let held = readers.held.is_some();
                         assert_eq!(held, !online && phase == ScriptPhase::Held, "{phase:?}");
-                        let shows = online || held;
+                        let shows = online || held || phase == ScriptPhase::NeedsInput;
                         let card = readers.card.2.contains(&CardAction::Stop);
                         assert_eq!(card, can_stop && shows, "the card, {phase:?} {online}");
                         let bar = readers.bar.starts_with("Stop ");
@@ -2102,7 +2104,7 @@ export default function* () {
         cx.update(crate::remote::attach);
         cx.run_until_parked();
         let first = cx.read(crate::remote::published);
-        assert_eq!(first["tabs"][0]["login"], "disconnected");
+        assert_eq!(first["tabs"][0]["login"], "loggedOut");
 
         let advance = |ms, cx: &mut gpui::TestAppContext| {
             cx.run_until_parked();
@@ -2734,7 +2736,7 @@ export default function* () {
         idle(&tab, cx);
         tab.read_with(cx, |tab, cx| {
             assert_eq!(started(tab, cx), ["daily.ts", "boss.ts", "daily.ts"]);
-            assert_eq!(presence::open_status(&tab.summary(cx)), MemberStatus::Done);
+            assert!(tab.summary(cx).standing().done);
         });
         std::fs::remove_dir_all(folder).unwrap();
     }
@@ -3450,9 +3452,9 @@ export default function* () {
             let readers = readers(tab, cx);
             assert_eq!(
                 readers.sidebar,
-                "Disconnected · Waiting to restart forever.ts"
+                "Auto relogin is off · forever.ts · Disconnected"
             );
-            assert_eq!(readers.card.0, "Disconnected");
+            assert_eq!(readers.card.0, "Auto relogin is off");
             assert_eq!(readers.card.1, "Disconnected, auto relogin is off");
             assert_eq!(
                 readers.held.as_deref(),
@@ -3484,7 +3486,10 @@ export default function* () {
         tab.update(cx, |tab, cx| {
             let readers = readers(tab, cx);
             assert_eq!(readers.roster, None);
-            assert_eq!(readers.sidebar, "Needs input · kills.ts");
+            assert_eq!(
+                readers.sidebar,
+                "Waiting for your answer · kills.ts · Missing input"
+            );
             assert_eq!(
                 readers.header,
                 Some((
@@ -3493,7 +3498,7 @@ export default function* () {
                 ))
             );
             assert_eq!(readers.bar, "Stop kills.ts");
-            assert_eq!(readers.dashboard["script"]["phase"], "asking");
+            assert_eq!(readers.dashboard["script"]["phase"], "needsInput");
             assert_eq!(readers.dashboard["blocker"]["label"], "Missing input");
         });
     }

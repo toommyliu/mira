@@ -154,89 +154,6 @@ async fn cmd_shift_t_skips_an_account_launching_in_another_window(cx: &mut gpui:
 }
 
 #[gpui::test]
-async fn tab_layout_changes_refresh_client_windows_without_notifying_observers_or_other_windows(
-    cx: &mut gpui::TestAppContext,
-) {
-    struct Unrelated(Rc<std::cell::Cell<usize>>);
-    impl Render for Unrelated {
-        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            self.0.set(self.0.get() + 1);
-            div()
-        }
-    }
-
-    let folder = crate::test_support::scratch("client-tab-layout-refresh");
-    cx.update(|cx| {
-        mira_ui::init(cx);
-        bind_keys(cx);
-        settings::load(
-            folder.join("settings.json"),
-            crate::windows::settings::apply_changes,
-            cx,
-        );
-        init(
-            folder.clone(),
-            reqwest::header::HeaderValue::from_static("test"),
-            Armies::new(folder.join("armies")),
-            cx,
-        );
-    });
-    let first = cx
-        .update(|cx| Client::open(Home::Shared, false, Attention::Front, cx))
-        .await
-        .unwrap();
-    let second = cx
-        .update(|cx| Client::open(daily(), false, Attention::Front, cx))
-        .await
-        .unwrap();
-    let unrelated_renders = Rc::new(std::cell::Cell::new(0));
-    cx.add_window(|_, _| Unrelated(unrelated_renders.clone()));
-    let notifications = Rc::new(std::cell::Cell::new(0));
-    let _subscriptions: Vec<_> = cx.update(|cx| {
-        Client::clients(cx)
-            .into_iter()
-            .map(|client| {
-                let notified = notifications.clone();
-                cx.observe(&client, move |_, _| notified.set(notified.get() + 1))
-            })
-            .collect()
-    });
-    let renders = |cx: &mut gpui::TestAppContext| {
-        [first, second].map(|window| cx.update(|cx| window.root(cx).unwrap().read(cx).renders))
-    };
-    cx.run_until_parked();
-    let unrelated_before = unrelated_renders.get();
-    let before = renders(cx);
-
-    cx.update(|cx| {
-        settings::set_tab_rows(TabRows::default().without_activity(), cx);
-    });
-    cx.run_until_parked();
-    let after_rows = renders(cx);
-    assert_eq!(notifications.get(), 0);
-    assert_eq!(unrelated_renders.get(), unrelated_before);
-    assert!(after_rows[0] > before[0] && after_rows[1] > before[1]);
-
-    cx.update(|cx| {
-        settings::set_tab_height(TabHeight::Same, cx);
-    });
-    cx.run_until_parked();
-    let after_height = renders(cx);
-    assert_eq!(notifications.get(), 0);
-    assert_eq!(unrelated_renders.get(), unrelated_before);
-    assert!(after_height[0] > after_rows[0] && after_height[1] > after_rows[1]);
-
-    cx.update(settings::reset_tab_layout);
-    cx.run_until_parked();
-    let after_reset = renders(cx);
-    assert_eq!(notifications.get(), 0);
-    assert_eq!(unrelated_renders.get(), unrelated_before);
-    assert!(after_reset[0] > after_height[0] && after_reset[1] > after_height[1]);
-
-    std::fs::remove_dir_all(folder).unwrap();
-}
-
-#[gpui::test]
 async fn a_setup_renamed_while_its_window_opens_names_that_window(cx: &mut gpui::TestAppContext) {
     let folder = std::env::temp_dir().join(format!("mira-rename-open-{}", std::process::id()));
     std::fs::create_dir_all(&folder).unwrap();
@@ -291,10 +208,7 @@ async fn the_sidebar_shortcut_works_after_it_hides_the_open_tab_menu(
     let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
-    let trigger = point(
-        TRAFFIC_LIGHTS_WIDTH + CONTROL_SM * 1.5 + px(2.0),
-        cx.update(|_, cx| cx.theme().layout.chrome) / 2.0,
-    );
+    let trigger = cx.debug_bounds("tab-menu").unwrap().center();
     cx.simulate_click(trigger, Modifiers::none());
     assert!(cx.debug_bounds("menu-panel").is_some());
     let sidebar = |cx: &mut gpui::VisualTestContext| {
@@ -521,40 +435,29 @@ fn the_sidebar_offers_an_update_found_after_it_rendered(cx: &mut gpui::TestAppCo
 }
 
 #[test]
-fn the_hidden_sidebar_reports_the_tab_that_most_needs_a_look() {
-    let says =
-        |tabs: &[(MemberStatus, bool)]| Unsettled::among(tabs.iter().copied()).map(Unsettled::says);
-    assert_eq!(
-        says(&[(MemberStatus::Running, false), (MemberStatus::Idle, false)]),
-        None
+fn the_hidden_sidebar_counts_what_needs_you_then_what_finished_then_the_tabs() {
+    use crate::tabs::presence::{
+        Login, Presence,
+        fixtures::{online, signing_in},
+    };
+    let (running, finished) = (
+        online("/s/daily.ts", ScriptPhase::Running),
+        online("/s/daily.ts", ScriptPhase::Finished),
     );
-    assert_eq!(
-        says(&[(MemberStatus::Done, false)]),
-        None,
-        "a finished run already seen"
+    let (failed, choosing) = (
+        online("/s/daily.ts", ScriptPhase::Failed("bank is full".into())),
+        signing_in(Login::ChooseServer),
     );
-    assert_eq!(
-        says(&[(MemberStatus::Done, true)]).as_deref(),
-        Some("1 finished")
-    );
-    assert_eq!(
-        says(&[
-            (MemberStatus::Done, true),
-            (MemberStatus::NeedsYou, false),
-            (MemberStatus::NeedsYou, false)
-        ])
-        .as_deref(),
-        Some("2 need you")
-    );
-    assert_eq!(
-        says(&[
-            (MemberStatus::NeedsYou, false),
-            (MemberStatus::Failed, false),
-            (MemberStatus::Done, true)
-        ])
-        .as_deref(),
-        Some("1 failed")
-    );
+    let says = |tabs: &[(&Presence, bool)]| {
+        let tabs = tabs.iter().map(|(tab, unseen)| (tab.standing(), *unseen));
+        Tally::of(tabs).says().to_string()
+    };
+    assert_eq!(says(&[]), "No tabs");
+    assert_eq!(says(&[(&running, false)]), "1 tab");
+    assert_eq!(says(&[(&running, true), (&finished, false)]), "2 tabs");
+    assert_eq!(says(&[(&running, false), (&finished, true)]), "1 finished");
+    assert_eq!(says(&[(&finished, true), (&failed, false)]), "1 needs you");
+    assert_eq!(says(&[(&choosing, false), (&failed, false)]), "2 need you");
 }
 
 #[test]

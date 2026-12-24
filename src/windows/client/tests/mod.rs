@@ -9,7 +9,7 @@ use super::*;
 use crate::{
     accounts::setups::{self, Setup, SetupId, Step},
     script_inputs::{self, Values},
-    tabs::jobs::{JobRequest, ScriptPhase},
+    tabs::jobs::{JobRequest, ScriptPhase, ScriptStatus},
 };
 use std::path::Path;
 
