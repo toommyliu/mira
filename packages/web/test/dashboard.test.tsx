@@ -1497,6 +1497,27 @@ test("on a phone, every page can switch between accounts and setups", async () =
   expect(current()).toEqual(["page", null]);
 });
 
+test("on a phone, both lists open search", async () => {
+  onPhone();
+  await openDashboard("#/", fleet({ accounts: [account("ruby")] }));
+  await press("Search");
+  expect(results()).toContain("ruby");
+  await key(searchField(), { key: "Escape" });
+  await follow(section("Setups"), "Setups");
+  await press("Search");
+  expect(results()).toContain("ruby");
+});
+
+test("on a phone, picking an account from search moves focus to its page", async () => {
+  onPhone();
+  await openDashboard("#/", fleet({ accounts: [account("ruby")] }));
+  await press("Search");
+  await key(searchField(), { key: "Enter" });
+  await settle();
+  expect(find("h1").textContent).toBe("ruby");
+  expect(document.activeElement).toBe(find("h1"));
+});
+
 test("on a phone, a setup only explains paused schedules when its own is paused", async () => {
   onPhone();
   const paused = { ...evening, next: { kind: "paused" } };

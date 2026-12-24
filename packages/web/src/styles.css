@@ -2136,6 +2136,16 @@ span.log-text[data-tone] {
     font-size: 13.5px;
   }
 
+  .search-open {
+    justify-content: flex-start;
+    gap: var(--space-8);
+    width: 100%;
+    margin-bottom: var(--space-12);
+    color: var(--muted-foreground);
+    font-size: 15px;
+    font-weight: 400;
+  }
+
   .btn.icon {
     width: 36px;
   }

@@ -301,6 +301,17 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                     pane = element;
                   }}
                 >
+                  <Show when={phone() && parent() === null}>
+                    <Button
+                      class="btn search-open"
+                      data-variant="secondary"
+                      ref={recoverFocus()}
+                      onClick={search}
+                    >
+                      <Icon name="search" />
+                      Search
+                    </Button>
+                  </Show>
                   <Show when={opened() === null}>
                     <SchedulesPaused scope={scope()} />
                   </Show>
