@@ -20,7 +20,7 @@ const ended = (phase: string) => ({
 
 function shown(over: Record<string, unknown>) {
   const row = only(fleet({ accounts: [account("ana", over)] }).accounts);
-  const { script, detail } = sidebarLine(row);
+  const { script, detail } = sidebarLine(row, NOW);
   return [sidebarLabel(row, NOW), script, detail];
 }
 
@@ -63,6 +63,15 @@ test("a row that needs you gives the reason instead of a time", () => {
     shown({ ...needs, login: "chooseServer", script: null, blocker: chooseServer }),
     ["Needs you", null, "Choose server"],
   );
+});
+
+test("a closed row says how its last script ended", () => {
+  const closed = { presence: "closed", status: null, statusLabel: "Not open", login: "offline" };
+  const line = (over: object) => shown({ ...closed, ...over });
+  assert.deepEqual(line(ended("finished")), ["Not open", null, "Hunt finished 1h ago"]);
+  assert.deepEqual(line(ended("stopped")), ["Not open", null, "Hunt stopped 1h ago"]);
+  assert.deepEqual(line(ended("failed")), ["Not open", null, "Hunt failed 1h ago"]);
+  assert.deepEqual(line({ script: null }), ["Not open", null, null]);
 });
 
 test("a logged-out row leaves out how long ago its script finished", () => {

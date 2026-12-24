@@ -6,28 +6,21 @@ import { recoverFocus } from "./focus.ts";
 import { hashOf } from "./route.ts";
 import { StatusDot, useRemote } from "./ui.tsx";
 
-export function TabRowLink(props: {
-  member: Member;
-  current?: "page" | undefined;
-  next?: (gone: HTMLElement) => HTMLElement | null;
-}) {
+export function TabRowLink(props: { member: Member }) {
   const remote = useRemote();
   const row = () => props.member.row;
-  const line = () => sidebarLine(row());
+  const line = () => sidebarLine(row(), remote.now());
   return (
     <a
       class="nav tab-row"
       data-status={row().status ?? undefined}
-      ref={recoverFocus((gone) => props.next?.(gone))}
+      ref={recoverFocus()}
       href={hashOf({ kind: "member", key: props.member.key })}
-      aria-current={props.current}
     >
       <StatusDot row={row()} />
-      <span class="tab-line">
-        <span class="nav-name">{props.member.name}</span>
-        <span class="tab-label tnum">{sidebarLabel(row(), remote.now())}</span>
-      </span>
-      <span class="tab-line tab-about tnum">
+      <span class="nav-name">{props.member.name}</span>
+      <span class="tab-label tnum">{sidebarLabel(row(), remote.now())}</span>
+      <span class="tab-about tnum">
         <Show when={line().script}>{(script) => <span class="tab-script">{script()}</span>}</Show>
         <Show when={line().script !== null && line().detail !== null}>
           <span class="sep" aria-hidden="true">

@@ -1,14 +1,10 @@
-import { Button } from "@ui-sdk/solid/button";
-import { Menu, MenuContent, MenuItem, MenuTrigger } from "@ui-sdk/solid/menu";
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+import { For, Show, createMemo } from "solid-js";
 
 import type { Setup } from "./api.ts";
-import { fitCount } from "./fit.ts";
 import type { Scope } from "./fleet.ts";
 import { recoverFocus } from "./focus.ts";
 import { usePhone } from "./phone.ts";
 import { hashOf } from "./route.ts";
-import { Scroller } from "./scroller.tsx";
 import { Act, Icon, useRemote } from "./ui.tsx";
 
 const setupHref = (setup: Setup) =>
@@ -52,114 +48,39 @@ function SetupLines(props: { setup: Setup }) {
   );
 }
 
-export function ScopePills(props: { scope: Scope; onNewSetup: () => void }) {
+export function SidebarSetups(props: {
+  scope: Scope | null;
+  at: "page" | "true";
+  onNew: () => void;
+}) {
   const remote = useRemote();
   const setups = () => remote.fleet().setups;
-  const current = createMemo(() => (props.scope.kind === "setup" ? props.scope.id : null));
-  const [fits, setFits] = createSignal(Number.POSITIVE_INFINITY);
-  const hidden = createMemo(() => setups().slice(fits()));
-  let row: HTMLElement | undefined;
-  let more: HTMLElement | undefined;
-  const measure = () => {
-    const nav = row;
-    if (nav === undefined || more === undefined) return;
-    const width = (element: Element) => element.getBoundingClientRect().width;
-    const widths = (selector: string) => [...nav.querySelectorAll(selector)].map(width);
-    const gap = Number.parseFloat(getComputedStyle(nav).columnGap) || 0;
-    setFits(
-      fitCount({
-        room: width(nav),
-        gap,
-        fixed: widths("[data-fixed]")
-          .filter((each) => each > 0)
-          .reduce((used, each) => used + gap + each, -gap),
-        more: width(more),
-        widths: widths("[data-setup]"),
-      }),
-    );
-  };
-  const contents = createMemo(() =>
-    setups()
-      .map((setup) => `${setup.id} ${setup.name}`)
-      .join("\n"),
-  );
-  createEffect(contents, measure);
-  const resized = new ResizeObserver(measure);
-  onCleanup(() => resized.disconnect());
+  const open = (setup: Setup) => props.scope?.kind === "setup" && props.scope.id === setup.id;
   return (
-    <nav
-      class="scope-pills"
-      aria-label="Scope"
-      ref={(element) => {
-        row = element;
-        resized.observe(element);
-      }}
-    >
-      <a
-        class="pill scope-all"
-        data-fixed
-        href={hashOf({ kind: "overview", scope: { kind: "all" } })}
-        aria-current={current() === null ? "page" : undefined}
+    <>
+      <div class="section">
+        <h2>Setups</h2>
+        <Act variant="ghost" class="icon" offline label="New setup" onPress={props.onNew}>
+          <Icon name="plus" />
+        </Act>
+      </div>
+      <For
+        each={setups()}
+        keyed={(setup: Setup) => setup.id}
+        fallback={<p class="section-note">A setup runs scripts on a group of accounts.</p>}
       >
-        All accounts
-      </a>
-      <For each={setups()} keyed={(setup: Setup) => setup.id}>
-        {(setup, at) => (
+        {(setup) => (
           <a
-            class="pill"
-            data-setup
-            data-overflow={at() >= fits() ? "" : undefined}
+            class="nav setup-nav"
             ref={recoverFocus()}
             href={setupHref(setup())}
-            aria-current={current() === setup().id ? "page" : undefined}
+            aria-current={open(setup()) ? props.at : undefined}
           >
-            <span class="pill-name">{setup().name}</span>
+            <SetupLines setup={setup()} />
           </a>
         )}
       </For>
-      <Menu>
-        <MenuTrigger
-          class="pill scope-more"
-          ref={(element: HTMLElement) => {
-            more = element;
-            resized.observe(element);
-          }}
-          data-overflow={hidden().length === 0 ? "" : undefined}
-          aria-current={hidden().some((setup) => setup.id === current()) ? "true" : undefined}
-        >
-          {hidden().length} more
-          <Icon name="down" class="small" />
-        </MenuTrigger>
-        <MenuContent class="select-list scope-menu" align="end" sideOffset={4}>
-          <Scroller class="select-options" tabindex={-1}>
-            <For each={hidden()} keyed={(setup: Setup) => setup.id}>
-              {(setup) => (
-                <MenuItem
-                  class="select-item"
-                  label={setup().name}
-                  render={(item) => (
-                    <a
-                      {...item}
-                      href={setupHref(setup())}
-                      aria-current={current() === setup().id ? "page" : undefined}
-                    />
-                  )}
-                >
-                  <SetupLines setup={setup()} />
-                  <Show when={current() === setup().id}>
-                    <Icon name="check" class="small" />
-                  </Show>
-                </MenuItem>
-              )}
-            </For>
-          </Scroller>
-        </MenuContent>
-      </Menu>
-      <Button class="pill" data-fixed onClick={() => props.onNewSetup()}>
-        <Icon name="plus" />
-        New setup
-      </Button>
-    </nav>
+    </>
   );
 }
 

@@ -2,29 +2,17 @@ import { Button } from "@ui-sdk/solid/button";
 import { useShortcut, useShortcutHint } from "@ui-sdk/solid/shortcuts";
 import { Toast, ToastClose, ToastRegion, ToastTitle, createToaster } from "@ui-sdk/solid/toast";
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/solid/tooltip";
-import {
-  For,
-  Match,
-  Show,
-  Switch,
-  createEffect,
-  createMemo,
-  createSignal,
-  onCleanup,
-} from "solid-js";
+import { Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
 import type { Fleet, Session, SetupId, Token } from "./api.ts";
 import { type Order, type Sent, blocked, send } from "./commands.ts";
 import { needYou, span } from "./facts.ts";
 import {
-  type Member,
   type MemberKey,
   type Scope,
   find,
   inScope,
-  isOpen,
-  keyText,
   blocked as memberBlocked,
   members,
   sameKey,
@@ -34,17 +22,16 @@ import { recoverFocus } from "./focus.ts";
 import { usePhone } from "./phone.ts";
 import { type Log, applyLog, emptyLog } from "./log.ts";
 import { AccountView } from "./account.tsx";
-import { Overview } from "./overview.tsx";
+import { type Bucket, Overview } from "./overview.tsx";
 import { RunDialog, type RunRequest } from "./run.tsx";
 import { Scroller } from "./scroller.tsx";
 import { SEARCH_KEYS, SearchDialog } from "./search.tsx";
 import { SetupDialog } from "./setup.tsx";
 import { SidebarHandle, createSidebarWidth } from "./sidebar.tsx";
 import { type Link, type Page, openStream } from "./stream.ts";
-import { SchedulesPaused, Setups } from "./setups.tsx";
+import { SchedulesPaused, Setups, SidebarSetups } from "./setups.tsx";
 import { ThemeMenu } from "./theme-menu.tsx";
 import { type View, hashOf, parseView } from "./route.ts";
-import { TabRowLink } from "./tab-row.tsx";
 import {
   Act,
   Icon,
@@ -118,15 +105,18 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
 
   const routed = () => {
     const previous = shown();
+    const next = parseView(location.hash);
+    const returned: Entry | null = history.state ?? null;
     scrolled.set(entry.key, pane?.scrollTop ?? 0);
-    entry = history.state ?? {
+    entry = returned ?? {
       key: Math.random(),
       from: hashOf(previous),
       back: previous.kind === "overview" ? previous.scope : back(),
     };
     history.replaceState(entry, "");
     setBack(entry.back);
-    setView(parseView(location.hash));
+    setView(next);
+    if (returned === null && next.kind !== "member") setFilter(null);
   };
   window.addEventListener("hashchange", routed);
   onCleanup(() => window.removeEventListener("hashchange", routed));
@@ -182,6 +172,11 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   const scope = createMemo(() => {
     const current = shown();
     return current.kind === "overview" ? current.scope : null;
+  });
+  const listPage = createMemo(() => hashOf({ kind: "overview", scope: scope() ?? back() }));
+  const [filter, setFilter] = createSignal<Bucket | null>(() => {
+    listPage();
+    return null;
   });
   const opened = createMemo(() => {
     const current = shown();
@@ -248,9 +243,8 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   const parent = createMemo((): View | null => {
     const current = shown();
     if (current.kind === "member") return { kind: "overview", scope: back() };
-    return current.kind === "overview" && current.scope.kind === "setup"
-      ? { kind: "setups" }
-      : null;
+    if (current.kind !== "overview" || current.scope.kind === "all") return null;
+    return phone() ? { kind: "setups" } : { kind: "overview", scope: { kind: "all" } };
   });
   const section = (): Section => {
     const root = opened() === null ? shown() : parent();
@@ -322,7 +316,14 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                   </span>
                 </div>
                 <Show when={sidebar.open()}>
-                  <Sidebar view={shown()} width={sidebar.css()} onSearch={search}>
+                  <Sidebar
+                    scope={opened() === null ? scope() : back()}
+                    at={scope() === null ? "true" : "page"}
+                    width={sidebar.css()}
+                    onAgain={() => setFilter(null)}
+                    onSearch={search}
+                    onNewSetup={() => setDialog({ kind: "setup", id: null })}
+                  >
                     {status()}
                   </Sidebar>
                 </Show>
@@ -334,7 +335,10 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                     <Sections
                       current={section()}
                       at={parent() === null ? "page" : "true"}
-                      onAgain={toTop}
+                      onAgain={() => {
+                        setFilter(null);
+                        toTop();
+                      }}
                     />
                   </Show>
                   <Show when={phone() || !sidebar.open()}>{status()}</Show>
@@ -370,6 +374,8 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                     {(scope) => (
                       <Overview
                         scope={scope()}
+                        filter={filter()}
+                        onFilter={setFilter}
                         onBack={leave}
                         onRun={(request) => setDialog({ kind: "run", request })}
                         onEditSetup={(id) => setDialog({ kind: "setup", id })}
@@ -535,28 +541,20 @@ function Offline(props: { time: string | null; onReconnect: () => Promise<unknow
 }
 
 function Sidebar(props: {
-  view: View;
+  scope: Scope | null;
+  at: "page" | "true";
   width: string;
+  onAgain: () => void;
   onSearch: () => void;
+  onNewSetup: () => void;
   children: JSX.Element;
 }) {
   const remote = useRemote();
   const keys = useShortcutHint(SEARCH_KEYS);
-  const onScreen = (member: Member) =>
-    props.view.kind === "member" && sameKey(member.key, props.view.key);
-  const listed = createMemo(() =>
-    remote
-      .members()
-      .filter((member) => isOpen(member.row) || memberBlocked(member.row) || onScreen(member)),
-  );
   const waiting = () => remote.members().filter((member) => memberBlocked(member.row)).length;
-  const overview = () => {
-    if (props.view.kind === "member") return undefined;
-    return props.view.kind === "overview" && props.view.scope.kind === "all" ? "page" : "true";
-  };
   let nav: HTMLElement | undefined;
   createEffect(
-    () => hashOf(props.view),
+    () => (props.scope === null ? null : hashOf({ kind: "overview", scope: props.scope })),
     () => {
       nav?.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
     },
@@ -570,11 +568,16 @@ function Sidebar(props: {
         ref={(element) => {
           nav = element;
         }}
+        onClick={({ target }) => {
+          if (target instanceof Element && target.closest('[aria-current="page"]') !== null) {
+            props.onAgain();
+          }
+        }}
       >
         <a
           class="nav"
           href={hashOf({ kind: "overview", scope: { kind: "all" } })}
-          aria-current={overview()}
+          aria-current={props.scope?.kind === "all" ? props.at : undefined}
         >
           <Icon name="overview" />
           <span class="nav-name">Overview</span>
@@ -589,14 +592,7 @@ function Sidebar(props: {
             {keys.text()}
           </span>
         </Button>
-        <Show when={listed().length > 0}>
-          <h2 class="section">Accounts</h2>
-        </Show>
-        <For each={listed()} keyed={(member: Member) => keyText(member.key)}>
-          {(member) => (
-            <TabRowLink member={member()} current={onScreen(member()) ? "page" : undefined} />
-          )}
-        </For>
+        <SidebarSetups scope={props.scope} at={props.at} onNew={props.onNewSetup} />
       </Scroller>
       <footer class="sidebar-foot">
         {props.children}
