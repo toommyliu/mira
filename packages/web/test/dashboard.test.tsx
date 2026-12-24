@@ -292,6 +292,15 @@ test("removing queued scripts keeps focus on the next Remove, then the heading",
   expect(document.activeElement?.id).toBe("pane-title");
 });
 
+test("a queued script's button is named after the script, and its tooltip after the action", async () => {
+  show(queued("#1", "#2"), page);
+  await settle();
+  expect(agent.snapshot().map((each) => each.label)).toContain("Remove #2 from the queue");
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+  find("button", "Remove #2 from the queue").focus();
+  await vi.waitFor(() => expect(find('[role="tooltip"][data-open]').textContent).toBe("Remove"));
+});
+
 test("stopping says that a playing queue pauses", async () => {
   show(queued("#1"), page);
   await settle();

@@ -396,6 +396,7 @@ function Queue(props: { member: Member }) {
                       variant="ghost"
                       class="icon"
                       label={`Move ${job().name} up`}
+                      tip="Move up"
                       shortcut="alt+arrowup"
                       disabled={at() === 0}
                       onPress={() => move(job(), -1)}
@@ -406,6 +407,7 @@ function Queue(props: { member: Member }) {
                       variant="ghost"
                       class="icon"
                       label={`Move ${job().name} down`}
+                      tip="Move down"
                       shortcut="alt+arrowdown"
                       disabled={at() === waiting().length - 1}
                       onPress={() => move(job(), 1)}
@@ -418,6 +420,7 @@ function Queue(props: { member: Member }) {
                       variant="ghost"
                       class="icon queue-remove"
                       label={`Remove ${job().name} from the queue`}
+                      tip="Remove"
                       onPress={() => remove(job())}
                       next={() => removeAt(at())}
                     >
