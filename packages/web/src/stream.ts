@@ -13,6 +13,7 @@ import {
 } from "./api.ts";
 
 export const PAUSE_AFTER_MS = 10_000;
+export const ANSWER_MS = 15_000;
 export const SILENCE_MS = 45_000;
 export const FOLLOW_TIMEOUT_MS = 10_000;
 const RETRY_MS = [1_000, 2_000, 4_000, 8_000, 15_000] as const;
@@ -38,6 +39,7 @@ export interface Page {
 
 export interface Stream {
   readonly follow: (tab: TabId | null) => void;
+  readonly reconnect: () => Promise<void>;
   readonly close: () => void;
 }
 
@@ -61,9 +63,11 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
   let followed: TabId | null | undefined;
   let syncing: StreamId | null = null;
   let closed = false;
+  let finishReconnect = () => {};
 
   const set = (next: Link) => {
     link = next;
+    finishReconnect();
     listener.link(next);
   };
   const settled = () => closed || link.kind === "outdated" || link.kind === "signedOut";
@@ -77,6 +81,7 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
     retry = undefined;
     clearTimeout(refollow);
     refollow = undefined;
+    finishReconnect();
     if (next !== null && !settled()) set(next);
   }
 
@@ -100,13 +105,23 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
     });
   }
 
+  async function reconnect() {
+    if (settled() || liveStream() !== null) return;
+    stop(null);
+    failures = 0;
+    connect();
+    await new Promise<void>((resolve) => {
+      finishReconnect = resolve;
+    });
+  }
+
   async function read(controller: AbortController): Promise<End> {
     let watchdog: Timer | undefined;
-    const quiet = () => {
+    const expect = (within: number) => {
       clearTimeout(watchdog);
-      watchdog = setTimeout(() => controller.abort(), SILENCE_MS);
+      watchdog = setTimeout(() => controller.abort(), within);
     };
-    quiet();
+    expect(ANSWER_MS);
     try {
       const response = await fetch("/api/v1/events", {
         headers: { Authorization: `Bearer ${token}` },
@@ -119,8 +134,8 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
       let buffer = "";
       for (;;) {
         const chunk = await reader.read();
-        if (chunk.done) return "lost";
-        quiet();
+        if (chunk.done || controller.signal.aborted) return "lost";
+        expect(SILENCE_MS);
         buffer += chunk.value;
         for (let end = buffer.indexOf("\n\n"); end >= 0; end = buffer.indexOf("\n\n")) {
           const frame = buffer.slice(0, end);
@@ -229,18 +244,19 @@ export function openStream(options: { token: Token; page: Page; listener: Listen
     }
     clearTimeout(pause);
     pause = undefined;
-    if (link.kind === "paused" || link.kind === "retrying") connect();
+    void reconnect();
   };
   const unwatch = page.onChange(visibility);
 
   connect();
-  visibility();
+  if (page.hidden()) visibility();
 
   return {
     follow(tab) {
       wanted = tab;
       void sync();
     },
+    reconnect,
     close() {
       stop(null);
       closed = true;
