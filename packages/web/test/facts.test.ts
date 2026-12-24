@@ -12,7 +12,14 @@ function project(tabRows: unknown, tabHeight: "fit" | "same", over: Record<strin
     display: { tabRows, tabHeight },
     accounts: [
       account("ana", {
-        script: { id: "hunt", name: "Hunt", phase: "running", activity: null, since: START },
+        script: {
+          id: "hunt",
+          name: "Hunt",
+          path: "scripts/hunt.ts",
+          phase: "running",
+          activity: null,
+          since: START,
+        },
         ...over,
       }),
     ],
@@ -71,7 +78,14 @@ test("same height drops the activity line until an open account has activity", (
     ["activity", "third"],
   ];
   const lines = (tabHeight: "fit" | "same", activity: string | null) => {
-    const script = { id: "hunt", name: "Hunt", phase: "running", activity, since: START };
+    const script = {
+      id: "hunt",
+      name: "Hunt",
+      path: "scripts/hunt.ts",
+      phase: "running",
+      activity,
+      since: START,
+    };
     const current = fleet({
       display: { tabRows: rows, tabHeight },
       accounts: [account("ana", { script })],
@@ -94,7 +108,14 @@ test("hides the script and its time until the account is online", () => {
 
 test("shows how long ago a finished script ended", () => {
   const layout = project([["time", "second"]], "fit", {
-    script: { id: "hunt", name: "Hunt", phase: "finished", activity: null, since: START },
+    script: {
+      id: "hunt",
+      name: "Hunt",
+      path: "scripts/hunt.ts",
+      phase: "finished",
+      activity: null,
+      since: START,
+    },
   });
   assert.deepEqual(layout.lines, [{ start: ["1h ago"], end: null }]);
 });

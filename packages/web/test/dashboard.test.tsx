@@ -315,6 +315,60 @@ test("a moved queued script keeps focus, even once it can't move further", async
   ]);
 });
 
+test("an account's facts are labeled, and unknown ones are left out", async () => {
+  const facts = () =>
+    [...document.querySelectorAll("dt")].map((label) => [
+      label.textContent,
+      ...[...(label.nextElementSibling?.children ?? [])].map((part) => part.textContent),
+    ]);
+  const { update } = show(fleet({ accounts: [account("ruby")] }), page);
+  await settle();
+  expect(facts()).toEqual([
+    ["Server", "Artix"],
+    ["Map", "battleon", "Enter"],
+    ["Class", "Rogue", "level 80"],
+    ["Script", "Hunt", "<1m · Killing"],
+  ]);
+
+  const script = {
+    id: "hunt",
+    name: "Hunt",
+    path: "scripts/hunt.ts",
+    phase: "needsInput",
+    activity: null,
+    since: 0,
+  };
+  const place = { server: "Artix", area: null, cell: null };
+  const character = { class: null, level: 80 };
+  update(fleet({ accounts: [account("ruby", { place, character, script })] }));
+  await settle();
+  expect(facts()).toEqual([
+    ["Server", "Artix"],
+    ["Script", "Hunt"],
+  ]);
+
+  update(fleet({ accounts: [account("ruby", { place: null, character: null, script: null })] }));
+  await settle();
+  expect(facts()).toEqual([]);
+});
+
+test("a script's name opens its full name and path", async () => {
+  show(fleet({ accounts: [account("ruby")] }), page);
+  await settle();
+  const name = find("button", "Hunt");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+
+  name.click();
+  await settle();
+  const panel = find('[role="dialog"]');
+  expect(panel.textContent).toBe("Huntscripts/hunt.ts");
+
+  panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await settle();
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(document.activeElement).toBe(name);
+});
+
 test("an action that goes away leaves focus on the heading", async () => {
   const { update } = show(fleet({ accounts: [account("ruby")] }), page);
   await settle();

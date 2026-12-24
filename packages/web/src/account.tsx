@@ -8,12 +8,19 @@ import {
   DialogTitle,
 } from "@ui-sdk/solid/dialog";
 import { Input, InputClear, InputGroup } from "@ui-sdk/solid/input";
+import {
+  Popover,
+  PopoverContent,
+  PopoverDescription,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@ui-sdk/solid/popover";
 import { useShortcut } from "@ui-sdk/solid/shortcuts";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
 import type { LogLine, QueuedJob } from "./api.ts";
 import { BlockerCard, REPAIR_LABEL, ServerPicker } from "./blocker.tsx";
-import { character, clock, count, place, scriptTime } from "./facts.ts";
+import { clock, count, scriptTime } from "./facts.ts";
 import {
   type Member,
   type MemberKey,
@@ -86,13 +93,12 @@ export function AccountView(props: {
 function Header(props: { member: Member }) {
   const remote = useRemote();
   const row = () => props.member.row;
-  const meta = () => [place(row()), character(row())].filter((part) => part !== null).join(" · ");
-  const script = () => {
-    const name = row().script?.name;
-    if (name === null || name === undefined) return null;
-    const time = scriptTime(row(), remote.now());
-    return time === null ? name : `${name} · ${time}`;
+  const level = () => {
+    const known = row().character?.level;
+    return known ? `level ${known}` : null;
   };
+  const progress = () =>
+    [scriptTime(row(), remote.now()), row().script?.activity].filter(Boolean).join(" · ");
   return (
     <header class="account-head">
       <div class="account-title">
@@ -101,19 +107,53 @@ function Header(props: { member: Member }) {
         </h1>
         <StatusWord row={row()} />
       </div>
-      <Show when={meta()}>{(text) => <p class="meta">{text()}</p>}</Show>
-      <Show when={script() !== null || row().script?.activity}>
-        <p class="meta">
-          <Show when={script()}>{(text) => <span class="tnum">{text()}</span>}</Show>
-          <Show when={script() !== null && row().script?.activity}>
-            <span class="sep" aria-hidden="true">
-              ·
-            </span>
-          </Show>
-          <Show when={row().script?.activity}>{(text) => <span class="muted">{text()}</span>}</Show>
-        </p>
-      </Show>
+      <dl class="facts">
+        <Fact label="Server" value={row().place?.server} />
+        <Fact label="Map" value={row().place?.area} note={row().place?.cell} />
+        <Fact label="Class" value={row().character?.class} note={level()} />
+        <Fact
+          label="Script"
+          value={row().script?.name}
+          note={progress()}
+          path={row().script?.path}
+        />
+      </dl>
     </header>
+  );
+}
+
+type Text = string | null | undefined;
+
+function Fact(props: { label: string; value: Text; note?: Text; path?: Text }) {
+  return (
+    <Show when={props.value}>
+      {(value) => (
+        <>
+          <dt>{props.label}</dt>
+          <dd>
+            <Show when={props.path} fallback={<span class="fact-value">{value()}</span>}>
+              {(path) => (
+                <Popover>
+                  <PopoverTrigger class="fact-value reveal" ref={recoverFocus()}>
+                    {value()}
+                  </PopoverTrigger>
+                  <PopoverContent
+                    class="popover script-popover"
+                    side="bottom"
+                    align="start"
+                    sideOffset={4}
+                  >
+                    <PopoverTitle>{value()}</PopoverTitle>
+                    <PopoverDescription>{path()}</PopoverDescription>
+                  </PopoverContent>
+                </Popover>
+              )}
+            </Show>
+            <Show when={props.note}>{(note) => <span class="fact-note muted">{note()}</span>}</Show>
+          </dd>
+        </>
+      )}
+    </Show>
   );
 }
 
@@ -159,35 +199,44 @@ function Actions(props: { member: Member; onRun: () => void }) {
   return (
     <div class="actions account-actions">
       <Show when={shows("launch")}>
-        <Act
-          variant={row().blocker === null ? "primary" : "secondary"}
-          onPress={() => simple("launch")}
-        >
+        <Act variant="outline" onPress={() => simple("launch")}>
+          <Icon name="launch" />
           {REPAIR_LABEL.launch}
         </Act>
       </Show>
       <Show when={shows("login")}>
-        <Act onPress={() => simple("login")}>{REPAIR_LABEL.login}</Act>
+        <Act variant="outline" onPress={() => simple("login")}>
+          <Icon name="login" />
+          {REPAIR_LABEL.login}
+        </Act>
       </Show>
       <Show when={runnable()}>
-        <Act
-          variant={row().blocker === null && !can(row(), "launch") ? "primary" : "secondary"}
-          onPress={props.onRun}
-        >
+        <Act variant="outline" onPress={props.onRun}>
+          <Icon name="play" />
           Run…
         </Act>
       </Show>
       <Show when={shows("stop")}>
-        <Act onPress={() => confirm("stop")}>Stop</Act>
+        <Act variant="outline" onPress={() => confirm("stop")}>
+          <Icon name="stop" />
+          Stop
+        </Act>
       </Show>
       <Show when={shows("restart")}>
-        <Act onPress={() => simple("restart")}>{REPAIR_LABEL.restart}</Act>
+        <Act variant="outline" onPress={() => simple("restart")}>
+          <Icon name="restart" />
+          {REPAIR_LABEL.restart}
+        </Act>
       </Show>
       <Show when={shows("select_server")}>
-        <Act onPress={() => setPicking(true)}>Server…</Act>
+        <Act variant="outline" onPress={() => setPicking(true)}>
+          <Icon name="server" />
+          Server…
+        </Act>
       </Show>
       <Show when={shows("close")}>
-        <Act variant="ghost" onPress={() => confirm("close")}>
+        <Act variant="outline" onPress={() => confirm("close")}>
+          <Icon name="close" />
           Close
         </Act>
       </Show>

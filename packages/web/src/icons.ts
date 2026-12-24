@@ -1,3 +1,4 @@
+import launch from "lucide-static/icons/app-window.svg?raw";
 import check from "lucide-static/icons/check.svg?raw";
 import down from "lucide-static/icons/chevron-down.svg?raw";
 import back from "lucide-static/icons/chevron-left.svg?raw";
@@ -8,11 +9,16 @@ import copy from "lucide-static/icons/copy.svg?raw";
 import download from "lucide-static/icons/download.svg?raw";
 import folder from "lucide-static/icons/folder.svg?raw";
 import overview from "lucide-static/icons/house.svg?raw";
+import login from "lucide-static/icons/log-in.svg?raw";
 import system from "lucide-static/icons/monitor.svg?raw";
 import dark from "lucide-static/icons/moon.svg?raw";
+import play from "lucide-static/icons/play.svg?raw";
 import plus from "lucide-static/icons/plus.svg?raw";
+import restart from "lucide-static/icons/rotate-ccw.svg?raw";
 import search from "lucide-static/icons/search.svg?raw";
+import server from "lucide-static/icons/server.svg?raw";
 import skip from "lucide-static/icons/skip-forward.svg?raw";
+import stop from "lucide-static/icons/square.svg?raw";
 import light from "lucide-static/icons/sun.svg?raw";
 import trash from "lucide-static/icons/trash.svg?raw";
 import alert from "lucide-static/icons/triangle-alert.svg?raw";
@@ -35,14 +41,20 @@ export const ICONS = {
   download,
   failed,
   folder,
+  launch,
   light,
+  login,
   overview,
+  play,
   plus,
+  restart,
   search,
+  server,
   sidebar,
   sidebarOpen,
   skip,
   spinner: spinnerTrack + spinnerArc,
+  stop,
   system,
   trash,
   up,

@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -437,6 +437,7 @@ impl Projection<'_> {
             json!({
                 "id": self.id(&shown.entry),
                 "name": name,
+                "path": short_path(&shown.entry),
                 "phase": phase(&shown.phase),
                 "activity": live.and_then(|s|s.activity.as_ref()),
                 "since": shown.since.map(|at|self.clock.unix_ms(at)),
@@ -544,6 +545,12 @@ impl Projection<'_> {
             "planned": planned,
         })
     }
+}
+
+fn short_path(script: &Path) -> String {
+    let folder = script.parent().and_then(Path::file_name);
+    let short: PathBuf = folder.into_iter().chain(script.file_name()).collect();
+    short.display().to_string()
 }
 
 fn phase(phase: &ScriptPhase) -> &'static str {
@@ -758,6 +765,17 @@ mod tests {
             cx.read(|cx| ScriptCatalog::resolve_id(id.as_str().unwrap(), cx).map(|(path, _)| path));
         assert_eq!(known, Some(hunt));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_row_shows_only_its_scripts_folder_and_file_name() {
+        let presence = online("/opt/mira/Bosses/hunt.ts", ScriptPhase::Running);
+        let projection = Projection {
+            clock: &Clock::now(),
+            library: None,
+        };
+        let row = projection.row(&presence, presence::status(&presence), None);
+        assert_eq!(row["script"]["path"], "Bosses/hunt.ts");
     }
 
     #[gpui::test]

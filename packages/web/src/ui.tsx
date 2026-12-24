@@ -125,7 +125,7 @@ export function createHoverTip() {
   };
 }
 
-export type Variant = "primary" | "secondary" | "ghost" | "danger";
+export type Variant = "primary" | "secondary" | "outline" | "ghost" | "danger";
 
 export function Act(props: {
   children: JSX.Element;
