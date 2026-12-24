@@ -655,11 +655,54 @@ textarea.input {
   white-space: nowrap;
 }
 
+.topbar > .connection {
+  margin-left: auto;
+}
+
+.connection > .btn {
+  margin-inline: calc(-1 * var(--space-10) - 1px);
+  font-size: 12px;
+}
+
+.connection > .btn[data-pending] {
+  animation: pulse 500ms ease-in-out infinite alternate;
+}
+
+@keyframes pulse {
+  to {
+    opacity: 0.3;
+  }
+}
+
+:is(.pane, .sidebar-list, .sections) {
+  transition:
+    filter 240ms ease,
+    opacity 240ms ease;
+}
+
+[data-stale] :is(.pane, .sidebar-list, .sections) {
+  filter: grayscale(1);
+}
+
+[data-stale] :is(.pane, .sidebar-list) {
+  opacity: 0.65;
+}
+
+[data-stale] :is(.pane, .sidebar-list) .spinner > svg {
+  animation-play-state: paused;
+}
+
+@media (prefers-contrast: more) {
+  [data-stale] :is(.pane, .sidebar-list) {
+    opacity: 1;
+  }
+}
+
 .banner {
   display: flex;
   align-items: center;
   gap: var(--space-12);
-  margin: 0 var(--space-12) var(--space-8);
+  margin-bottom: var(--space-12);
   padding: var(--space-6) var(--space-6) var(--space-6) var(--space-12);
   border-radius: var(--radius-control);
   background: var(--warning-fill);
@@ -670,19 +713,32 @@ textarea.input {
   flex: 1;
 }
 
-.pane > .banner {
-  margin: 0 0 var(--space-12);
-}
-
 .sidebar {
   display: flex;
   flex-direction: column;
-  gap: 1px;
   flex: none;
   margin-top: calc(max(var(--layout-chrome), var(--control)) + env(safe-area-inset-top));
+}
+
+.sidebar-list {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 1px;
+  min-height: 0;
   padding: var(--space-2) var(--space-8) var(--space-12);
   overflow-y: auto;
+  mask-image: linear-gradient(#000 calc(100% - var(--space-12)), transparent);
   scroll-padding-block: var(--space-12);
+}
+
+.sidebar-foot {
+  display: flex;
+  flex: none;
+  align-items: center;
+  height: 36px;
+  padding: 0 var(--space-16) env(safe-area-inset-bottom);
+  box-sizing: content-box;
 }
 
 .sidebar-handle {
@@ -2009,6 +2065,10 @@ span.log-text[data-tone] {
   max-width: min(420px, calc(100% - 24px));
 }
 
+.sidebar ~ .toasts {
+  bottom: calc(max(12px, env(safe-area-inset-bottom)) + 36px);
+}
+
 .toast {
   display: flex;
   align-items: center;
@@ -2231,12 +2291,6 @@ span.log-text[data-tone] {
   }
 }
 
-@media (max-width: 359px) {
-  .offline-time {
-    display: none;
-  }
-}
-
 @media (prefers-reduced-motion: reduce) {
   *,
   *::before,
@@ -2246,5 +2300,9 @@ span.log-text[data-tone] {
 
   .spinner > svg:last-child {
     animation-duration: 2.4s;
+  }
+
+  .connection > .btn[data-pending] {
+    animation: none;
   }
 }

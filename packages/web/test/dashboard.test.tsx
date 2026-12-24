@@ -88,6 +88,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   unmount?.();
   unmount = undefined;
+  if (vi.isFakeTimers()) vi.runAllTimers();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   localStorage.clear();
@@ -759,17 +760,18 @@ async function openDashboard(
   libraries: readonly unknown[] = [LIBRARY],
 ) {
   const commands: { body: unknown; answer: (response: Response) => Promise<void> }[] = [];
-  const events = new TransformStream<string, string>();
-  const writer = events.writable.getWriter();
+  let events = new TransformStream<string, string>();
+  let writer = events.writable.getWriter();
   const emit = (event: string, data: unknown) =>
     writer.write(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
   let libraryIndex = 0;
-  vi.stubGlobal("fetch", (path: string, init?: RequestInit) => {
+  const serve = (path: string, init?: RequestInit) => {
     if (path === "/api/v1/events") {
+      const opened = writer;
       init?.signal?.addEventListener(
         "abort",
         () => {
-          void writer.abort();
+          void opened.abort();
         },
         { once: true },
       );
@@ -790,11 +792,13 @@ async function openDashboard(
         },
       });
     });
-  });
+  };
+  vi.stubGlobal("fetch", serve);
   location.hash = hash;
   const root = document.body.appendChild(document.createElement("div"));
   unmount = render(() => <Dashboard session={{ token }} onSignedOut={() => {}} />, root);
-  void emit("hello", { api: 4, instance: start.instance, streamId: live.streamId });
+  const hello = () => emit("hello", { api: 4, instance: start.instance, streamId: live.streamId });
+  void hello();
   const update = async (next: Fleet) => {
     void emit("fleet", next);
     await settle();
@@ -806,7 +810,13 @@ async function openDashboard(
     await writer.close();
     await settle();
   };
-  return { commands, update, emit, drop };
+  const restore = () => {
+    events = new TransformStream<string, string>();
+    writer = events.writable.getWriter();
+    vi.stubGlobal("fetch", serve);
+    void hello();
+  };
+  return { commands, update, emit, drop, restore };
 }
 
 const heading = () => find("h1").textContent;
@@ -1118,18 +1128,129 @@ test("paused schedules are explained until they run again, with what missed runs
 });
 
 test("a lost connection says how long the page has been offline, not when an account last changed", async () => {
-  vi.useFakeTimers({ toFake: ["Date", "setInterval", "clearInterval"] });
+  fakeTime();
   const { drop } = await openDashboard("#/");
-  const connection = () => find(".connection").textContent?.trim();
-  vi.advanceTimersByTime(10 * 60_000);
-  await settle();
-  expect(connection()).toBe("Connected");
+  vi.setSystemTime(Date.now() + 10 * 60_000);
+  await pass(10_000);
+  expect(status()).toBe("Connected");
 
   await drop();
-  await vi.waitFor(() => expect(connection()).toBe("Offline"));
-  vi.advanceTimersByTime(3 * 60_000 + 10_000);
+  await pass(2_000);
+  expect(status()).toBe("Offline");
+  vi.setSystemTime(Date.now() + 3 * 60_000);
+  await pass(10_000);
+  expect(status()).toBe("Offline for 3m");
+});
+
+const status = () => document.querySelector(".connection")?.textContent?.trim() ?? null;
+const faded = () => document.querySelector(".app[data-stale]") !== null;
+const fakeTime = () =>
+  vi.useFakeTimers({
+    toFake: ["Date", "setInterval", "clearInterval", "setTimeout", "clearTimeout"],
+    shouldAdvanceTime: true,
+  });
+const pass = async (ms: number) => {
+  vi.advanceTimersByTime(ms);
   await settle();
-  expect(connection()).toBe("Offline for 3m");
+};
+
+test("a lost connection fades the page until Mira is back, even with the sidebar hidden", async () => {
+  fakeTime();
+  const { drop, restore } = await openDashboard("#/");
+  expect(status()).toBe("Connected");
+  expect(faded()).toBe(false);
+  await drop();
+  await pass(2_000);
+  expect(status()).toBe("Offline");
+  expect(faded()).toBe(true);
+
+  await press("Hide sidebar");
+  expect(status()).toBe("Offline");
+  find("header button", "Offline");
+  expect(faded()).toBe(true);
+
+  restore();
+  await pass(4_000);
+  expect(status()).toBe("Connected");
+  expect(faded()).toBe(false);
+});
+
+test("pressing the offline status reconnects and shows that it is trying until Mira answers and then gives focus to the page", async () => {
+  fakeTime();
+  const { drop, restore } = await openDashboard("#/");
+  await drop();
+  await pass(2_000);
+  const silent = vi.fn(
+    (_path: string, init?: RequestInit) =>
+      new Promise<Response>((_answer, reject) => {
+        init?.signal?.addEventListener("abort", () => reject(new TypeError("aborted")));
+      }),
+  );
+  vi.stubGlobal("fetch", silent);
+  const button = find("button", "Offline");
+  button.focus();
+  button.click();
+  await pass(1_000);
+  expect(silent).toHaveBeenCalledOnce();
+  expect(button.ariaBusy).toBe("true");
+  expect(document.activeElement).toBe(button);
+  expect(status()).toBe("Offline");
+
+  await pass(15_000);
+  expect(button.ariaBusy).not.toBe("true");
+  restore();
+  button.click();
+  await vi.waitFor(() => expect(status()).toBe("Connected"));
+  await vi.waitFor(() => expect(document.activeElement).toBe(find("h1")));
+});
+
+test("a connection that comes right back never fades the page", async () => {
+  fakeTime();
+  const { drop, restore } = await openDashboard("#/");
+  await drop();
+  expect(status()).toBe("Offline");
+  expect(faded()).toBe(false);
+
+  restore();
+  await pass(1_000);
+  expect(status()).toBe("Connected");
+  await pass(5_000);
+  expect(faded()).toBe(false);
+});
+
+test("the reconnect tooltip goes away with the offline status when Mira comes back by itself", async () => {
+  fakeTime();
+  const { drop, restore } = await openDashboard("#/");
+  await drop();
+  await pass(2_000);
+  document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
+  find("button", "Offline").focus();
+  const tips = () => [...document.querySelectorAll("[role=tooltip][data-open]")];
+  await vi.waitFor(() => expect(tips().map((tip) => tip.textContent)).toEqual(["Reconnect"]));
+  expect(status()).toBe("Offline");
+
+  restore();
+  await pass(4_000);
+  expect(status()).toBe("Connected");
+  expect(tips()).toEqual([]);
+});
+
+test("on a phone, the header says when Mira is offline", async () => {
+  onPhone();
+  fakeTime();
+  const { drop } = await openDashboard("#/");
+  expect(status()).toBe("Connected");
+  await drop();
+  await pass(2_000);
+  find("header button", "Offline");
+});
+
+test("an updated Mira fades the page and asks for a reload right away", async () => {
+  const { emit } = await openDashboard("#/");
+  void emit("hello", { api: 5, instance: "instance", streamId: live.streamId });
+  await vi.waitFor(() => find("button", "Reload to update"));
+  expect(faded()).toBe(true);
+  expect(status()).toBe("Reload to update");
 });
 
 test("focus moves to the heading when a focused account leaves the sidebar", async () => {
