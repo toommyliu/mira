@@ -8,7 +8,6 @@ use crate::{
         setups::{Setup, SetupId},
     },
     schedules::{self, Planned, ScheduleDriver},
-    settings::{self, PreferencesStore, TabHeight, TabRows},
     tabs::{
         access::{PendingRuns, TabObserver, TabState, TabSummary},
         presence::{self, MemberStatus, Presence},
@@ -80,15 +79,8 @@ fn summary(setup: &Setup, cx: &App) -> Option<SharedString> {
     })
 }
 
-#[derive(Default, PartialEq)]
-pub(crate) struct TabDisplaySettings {
-    pub(crate) tab_rows: TabRows,
-    pub(crate) tab_height: TabHeight,
-}
-
 #[derive(PartialEq)]
 pub(crate) struct FleetSnapshot {
-    pub(crate) display: TabDisplaySettings,
     pub(crate) accounts_revision: u64,
     pub(crate) accounts: HashMap<AccountId, MemberView>,
     pub(crate) tabs: Vec<TabSummary>,
@@ -123,14 +115,6 @@ impl FleetSnapshot {
             .map(|setup| SetupView::read(setup, &accounts, cx))
             .collect();
         Self {
-            display: if cx.has_global::<PreferencesStore>() {
-                TabDisplaySettings {
-                    tab_rows: settings::tab_rows(cx),
-                    tab_height: settings::tab_height(cx),
-                }
-            } else {
-                TabDisplaySettings::default()
-            },
             accounts_revision: store.generation(),
             accounts,
             tabs: state.tabs,
@@ -160,7 +144,7 @@ pub(crate) struct FleetView {
     snapshot: Arc<FleetSnapshot>,
     pending: bool,
     scan: Box<dyn FnMut(&mut App) -> TabState>,
-    _subscriptions: [Subscription; 6],
+    _subscriptions: [Subscription; 5],
 }
 
 pub(crate) type FleetViewLease = Entity<FleetView>;
@@ -188,7 +172,6 @@ impl FleetView {
         let mut scan = source(cx);
         let snapshot = Arc::new(FleetSnapshot::build(scan(cx), cx));
         let subscriptions = [
-            cx.observe_global::<PreferencesStore>(Self::mark),
             cx.observe_global::<AccountsStore>(Self::mark),
             cx.observe_global::<ScheduleDriver>(Self::mark),
             cx.observe_global::<ScriptCatalog>(Self::mark),
@@ -237,6 +220,7 @@ mod tests {
     use crate::{
         accounts::{self, setups::Step},
         schedules::{NextRun, ScheduleTrigger},
+        settings,
         tabs::{
             jobs::ScriptPhase,
             presence::{
@@ -248,7 +232,7 @@ mod tests {
     use std::{cell::Cell, rc::Rc};
 
     #[gpui::test]
-    fn leased_view_tracks_settings_and_reloads(cx: &mut gpui::TestAppContext) {
+    fn leased_view_tracks_reloads(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let view = cx.update(|cx| {
             settings::init(dir.path().join("settings.json"), cx);
@@ -256,15 +240,6 @@ mod tests {
             FleetView::lease(cx)
         });
         let before = view.read_with(cx, |view, _| view.snapshot().clone());
-        let rows = before.display.tab_rows.without_activity();
-        cx.update(|cx| {
-            settings::set_tab_rows(rows, cx);
-            settings::set_tab_height(TabHeight::Same, cx);
-        });
-        view.read_with(cx, |view, _| {
-            assert_eq!(view.snapshot().display.tab_rows, rows);
-            assert_eq!(view.snapshot().display.tab_height, TabHeight::Same);
-        });
         cx.update(AccountsStore::reload);
         view.read_with(cx, |view, _| {
             assert!(view.snapshot().accounts_revision > before.accounts_revision);

@@ -328,9 +328,6 @@ pub(crate) fn apply_changes(impact: settings::ChangeImpact, cx: &mut App) {
     if impact.shortcuts {
         crate::windows::shortcuts::apply(cx);
     }
-    if impact.clients {
-        super::refresh_clients(cx);
-    }
     if impact.settings_window {
         notify(cx);
     }

@@ -97,7 +97,7 @@ use ruffle_core::backend::ui::MouseCursor;
 
 use client::{
     Client, CloseSession, ToggleGrid, ToggleSidebar, bar_title, drag_area, open_launch_window,
-    refresh_clients, window_bar,
+    window_bar,
 };
 pub(crate) use client::{
     OpenClient, bind_keys, open_initial_window, register as register_client, show as show_client,

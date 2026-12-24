@@ -13,10 +13,7 @@ use gpui::{App, Global, Hsla, Window};
 use mira_ui::ColorToken;
 
 use crate::data_file;
-pub(crate) use schema::{
-    Channel, CollapsedSources, Extras, Player, QuitShortcut, Settings, Start, TabFact, TabHeight,
-    TabLine, TabRows,
-};
+pub(crate) use schema::{Channel, CollapsedSources, Extras, Player, QuitShortcut, Settings, Start};
 pub(crate) use shortcuts::{Overrides, Shortcut, Taken, assign as assign_shortcut};
 use theme::{Appearance, MonoSize, TextSize, Variant};
 
@@ -37,7 +34,6 @@ pub(crate) struct ChangeImpact {
     pub(crate) font_smoothing: bool,
     pub(crate) appearance: bool,
     pub(crate) shortcuts: bool,
-    pub(crate) clients: bool,
     pub(crate) settings_window: bool,
 }
 
@@ -47,7 +43,6 @@ impl ChangeImpact {
         font_smoothing: false,
         appearance: false,
         shortcuts: false,
-        clients: false,
         settings_window: false,
     };
     const THEME: Self = Self {
@@ -66,10 +61,6 @@ impl ChangeImpact {
         shortcuts: true,
         ..Self::NONE
     };
-    const CLIENTS: Self = Self {
-        clients: true,
-        ..Self::NONE
-    };
     const SETTINGS_WINDOW: Self = Self {
         settings_window: true,
         ..Self::NONE
@@ -80,7 +71,6 @@ impl ChangeImpact {
             || self.font_smoothing
             || self.appearance
             || self.shortcuts
-            || self.clients
             || self.settings_window
     }
 
@@ -396,33 +386,6 @@ pub(crate) fn sidebar(cx: &App) -> bool {
 
 pub(crate) fn set_sidebar(open: bool, cx: &mut App) {
     persist(cx, |s| replace(&mut s.hide_sidebar, !open));
-}
-
-pub(crate) fn tab_rows(cx: &App) -> TabRows {
-    get(cx).tab_rows
-}
-
-pub(crate) fn set_tab_rows(rows: TabRows, cx: &mut App) {
-    change(cx, ChangeImpact::CLIENTS, |s| {
-        replace(&mut s.tab_rows, rows)
-    });
-}
-
-pub(crate) fn tab_height(cx: &App) -> TabHeight {
-    get(cx).tab_height
-}
-
-pub(crate) fn set_tab_height(height: TabHeight, cx: &mut App) {
-    change(cx, ChangeImpact::CLIENTS, |s| {
-        replace(&mut s.tab_height, height)
-    });
-}
-
-pub(crate) fn reset_tab_layout(cx: &mut App) {
-    change(cx, ChangeImpact::CLIENTS, |s| {
-        replace(&mut s.tab_rows, TabRows::default())
-            | replace(&mut s.tab_height, TabHeight::default())
-    });
 }
 
 pub(crate) fn start_replacements(cx: &App) -> bool {
