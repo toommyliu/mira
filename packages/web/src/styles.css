@@ -1282,6 +1282,20 @@ textarea.input {
 
 /* Account view */
 
+.account {
+  display: flex;
+  flex-direction: column;
+  min-height: 100%;
+}
+
+.pane:has(> .account) {
+  padding-bottom: 0;
+}
+
+.account > .crumb {
+  align-self: flex-start;
+}
+
 .account-title {
   display: flex;
   flex-wrap: wrap;
@@ -1497,43 +1511,75 @@ textarea.input {
   height: 24px;
 }
 
-.log-list {
-  height: min(52dvh, 420px);
-  padding: var(--space-8) var(--space-12) var(--space-10);
-  overflow-y: auto;
+.log {
+  display: flex;
+  flex: 1 0 240px;
+  flex-direction: column;
+  min-height: 0;
+  margin: var(--space-16) calc(-1 * var(--space-16)) 0;
   border-top: 1px solid var(--border);
+}
+
+.log > .panel-head {
+  padding-inline: var(--space-16) var(--space-10);
+}
+
+.log-list {
+  flex: 1;
+  min-height: 0;
+  padding: var(--space-4) var(--space-16) max(var(--space-24), env(safe-area-inset-bottom));
+  overflow-y: auto;
   font: 11.5px / 1.6 var(--mono);
+  mask-image: linear-gradient(transparent, #000 var(--space-4));
+}
+
+.log-list[data-clicked] {
+  outline: none;
+}
+
+.log-list:focus-visible:not([data-clicked]) {
+  outline-offset: -2px;
+  mask-image: none;
 }
 
 .log-line {
-  display: grid;
-  grid-template-columns: auto 14px minmax(0, 1fr);
-  gap: var(--space-8);
-  align-items: start;
+  --hang: calc(var(--time) + 2ch);
+  padding-left: var(--hang);
+  text-indent: calc(-1 * var(--hang));
+}
+
+.log-line > * {
+  text-indent: 0;
+}
+
+.log-time {
+  display: inline-block;
+  min-width: var(--time);
+  margin-right: 1ch;
 }
 
 .log-line[data-run] .log-text {
   font-weight: 600;
 }
 
-.log-icon {
-  display: inline-flex;
-  padding-top: 3px;
+.log-icon[data-tone] {
+  display: inline;
 }
 
 .log-icon .icon {
   width: 12px;
   height: 12px;
+  margin-right: var(--space-6);
+  vertical-align: -2px;
 }
 
 .log-text {
-  display: block;
   white-space: pre-wrap;
   word-break: break-word;
 }
 
 span.log-text[data-tone] {
-  display: block;
+  display: inline;
 }
 
 .log-detail {

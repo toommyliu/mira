@@ -7,7 +7,7 @@ import {
   DialogContent,
   DialogTitle,
 } from "@ui-sdk/solid/dialog";
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
 import type { LogLine, QueuedJob } from "./api.ts";
 import { BlockerCard, REPAIR_LABEL, ServerPicker } from "./blocker.tsx";
@@ -381,31 +381,47 @@ function Queue(props: { member: Member }) {
 
 const itemKey = (item: LogItem) => (item.kind === "line" ? `line-${item.line.id}` : item.key);
 
+const TIME_WIDTH = `${clock(0).length}ch`;
+
+function selectingIn(element: HTMLElement) {
+  const selection = getSelection();
+  return selection !== null && !selection.isCollapsed && selection.containsNode(element, true);
+}
+
 function LogPanel(props: { log: Log; open: boolean }) {
   const scroll = createLogScroll();
+  const [clicked, setClicked] = createSignal(false);
   let list: HTMLDivElement | undefined;
-  createEffect(
-    () => props.log.items,
-    () => {
-      if (list !== undefined) scroll.follow(props.log.tab, list);
-    },
-  );
+  const follow = () => {
+    if (list !== undefined && !selectingIn(list)) scroll.follow(props.log, list);
+  };
+  createEffect(() => props.log.items, follow);
+  const resized = new ResizeObserver(follow);
+  onCleanup(() => resized.disconnect());
   return (
-    <section class="panel log" aria-labelledby="log-title">
+    <section class="log" aria-labelledby="log-title">
       <div class="panel-head">
         <h2 id="log-title">Log</h2>
       </div>
       <div
         class="log-list"
+        style={{ "--time": TIME_WIDTH }}
         ref={[
           (element) => {
             list = element;
+            resized.observe(element);
           },
           recoverFocus(),
         ]}
         tabindex={0}
         role="log"
         aria-labelledby="log-title"
+        data-clicked={clicked() ? "" : undefined}
+        onPointerDown={() => setClicked(true)}
+        onBlur={(event) => {
+          const windowLostFocus = document.activeElement === event.currentTarget;
+          if (!windowLostFocus) setClicked(false);
+        }}
         onScroll={(event) => scroll.onScroll(props.log.tab, event.currentTarget)}
       >
         <Show
@@ -442,16 +458,14 @@ function LogRow(props: { item: LogItem }) {
           data-level={current().level}
           data-run={current().run === true ? "" : undefined}
         >
-          <time class="log-time tnum muted">{clock(current().at)}</time>
-          <span class="log-icon">
-            <Show when={alarm(current().level)}>
-              {(level) => (
-                <Toned tone={LEVEL_TONE[level()]}>
-                  <Icon name={LEVEL_ICON[level()]} />
-                </Toned>
-              )}
-            </Show>
-          </span>
+          <time class="log-time tnum muted">{clock(current().at)}</time>{" "}
+          <Show when={alarm(current().level)}>
+            {(level) => (
+              <Toned class="log-icon" tone={LEVEL_TONE[level()]}>
+                <Icon name={LEVEL_ICON[level()]} />
+              </Toned>
+            )}
+          </Show>
           <span class="log-text" data-tone={LEVEL_TONE[current().level]}>
             {current().text}
             <Show when={(current().repeats ?? 1) > 1}>

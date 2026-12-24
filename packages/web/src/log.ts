@@ -38,8 +38,8 @@ export function createLogScroll() {
       const remaining = target.scrollHeight - target.scrollTop - target.clientHeight;
       paused = remaining < 24 ? undefined : tab;
     },
-    follow(tab: TabId | null, target: Viewport) {
-      if (paused === tab) return;
+    follow({ tab, closed }: Log, target: Viewport) {
+      if (paused !== undefined && (paused === tab || closed)) return;
       paused = undefined;
       target.scrollTop = target.scrollHeight;
     },

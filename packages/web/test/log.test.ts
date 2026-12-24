@@ -88,18 +88,24 @@ test("keeps the newest lines", () => {
   assert.deepEqual(texts(log).at(0), "line 20");
 });
 
-test("follows new output until the reader scrolls up, and again on another tab", () => {
+test("follows new output until the reader scrolls up, and again on another account", () => {
   const scroll = createLogScroll();
+  const open = emptyLog(tab(1));
   const view = { scrollHeight: 1_000, scrollTop: 600, clientHeight: 400 };
-  scroll.follow(tab(1), view);
+  scroll.follow(open, view);
   assert.equal(view.scrollTop, 1_000);
 
   view.scrollTop = 200;
   scroll.onScroll(tab(1), view);
   view.scrollHeight = 1_200;
-  scroll.follow(tab(1), view);
+  scroll.follow(open, view);
   assert.equal(view.scrollTop, 200);
 
-  scroll.follow(tab(2), view);
+  scroll.follow({ ...open, tab: null, closed: true }, view);
+  assert.equal(view.scrollTop, 200);
+
+  scroll.follow(emptyLog(null), view);
+  view.scrollTop = 0;
+  scroll.follow(open, view);
   assert.equal(view.scrollTop, 1_200);
 });
