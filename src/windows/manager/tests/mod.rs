@@ -16,8 +16,7 @@ use reqwest::header::HeaderValue;
 
 use super::{
     Ask, INPUTS_UNREADABLE, Manager, QUEUE_CHANGED, ScheduleForm, StepRef, Topic, UNAVAILABLE,
-    View, games,
-    schedule::{self, Kind},
+    View, games, schedule,
 };
 use crate::{
     accounts::{
@@ -528,9 +527,9 @@ fn schedule_key(setup: SetupId) -> String {
     key.as_str().unwrap().to_owned()
 }
 
-fn after_reset() -> serde_json::Value {
+fn saved_nightly() -> serde_json::Value {
     serde_json::json!({
-        "trigger": { "kind": "reset" },
+        "trigger": crate::schedules::nightly(),
         "through": "2026-12-09T06:00:00Z",
     })
 }

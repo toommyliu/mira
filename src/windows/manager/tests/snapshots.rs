@@ -922,7 +922,7 @@ fn shoot_scheduled(
                 "last": { "at": "2026-12-09T11:00:00Z", "result": "dotnetUnavailable" },
             },
             (schedule_key(SetupId::numbered(1))): {
-                "trigger": { "kind": "reset", "days": ["Sat", "Sun"] },
+                "trigger": { "kind": "daily", "at": "18:30:00", "days": ["Sat", "Sun"] },
                 "through": NOW,
             },
         }})
@@ -956,15 +956,18 @@ fn edit_long_schedule(
 #[test]
 fn snapshot_scheduling_a_setup() {
     shoot_scheduled(
-        "manager-schedule-reset",
+        "manager-schedule-new",
         |_, _| {},
-        edit_long_schedule(|form, _| form.kind = Kind::Reset),
+        |manager, _, cx| {
+            let farm = id_of(LONG_SETUP, cx);
+            crate::schedules::forget(farm, cx).unwrap();
+            manager.edit_schedule(farm, cx);
+        },
     );
     shoot_scheduled(
         "manager-schedule-time",
         |_, _| {},
         edit_long_schedule(|form, cx| {
-            form.kind = Kind::Time;
             form.days = [
                 chrono::Weekday::Mon,
                 chrono::Weekday::Wed,
@@ -981,7 +984,6 @@ fn snapshot_scheduling_a_setup() {
         |manager, _, cx| {
             manager.edit_schedule(id_of(LONG_SETUP, cx), cx);
             let form = manager.schedule.as_mut().unwrap();
-            form.kind = Kind::Time;
             let time = form.time.clone();
             set_text(&time, "25:00", cx);
             let this = cx.weak_entity();
@@ -1011,8 +1013,9 @@ fn snapshot_scheduling_a_setup() {
         |manager, _, cx| {
             manager.edit_schedule(id_of(LONG_SETUP, cx), cx);
             let form = manager.schedule.as_mut().unwrap();
-            form.kind = Kind::Reset;
             form.days = [chrono::Weekday::Sat].into_iter().collect();
+            let time = form.time.clone();
+            set_text(&time, "18:30", cx);
             let this = cx.weak_entity();
             cx.defer(move |cx| {
                 this.update(cx, |manager, cx| manager.save_schedule(cx))
@@ -1049,7 +1052,7 @@ fn snapshot_paused_schedules() {
     std::fs::write(dir.join("script-inputs.json"), "{").unwrap();
     std::fs::write(
         dir.join("schedules.json"),
-        serde_json::json!({ "setups": { (schedule_key(SetupId::numbered(2))): after_reset() } })
+        serde_json::json!({ "setups": { (schedule_key(SetupId::numbered(2))): saved_nightly() } })
             .to_string(),
     )
     .unwrap();

@@ -404,7 +404,7 @@ impl Projection<'_> {
             },
             "clock": {
                 "zone": snapshot.zone,
-                "reset": snapshot.reset.format("%H:%M").to_string(),
+                "dailies": snapshot.dailies,
             },
         });
         body["accounts"] = Value::Array(accounts);
@@ -792,7 +792,7 @@ mod tests {
         std::fs::write(
             folder.join("schedules.json"),
             json!({ "setups": { "00000000-0000-4000-8000-000000000001": {
-                "trigger": { "kind": "reset" },
+                "trigger": schedules::nightly(),
                 "through": "2026-12-09T09:00:00Z",
                 "last": { "at": "2026-12-09T05:01:00Z", "result": "noMembers" },
             } } })
@@ -825,7 +825,7 @@ mod tests {
                 inputs.create("Bones", Default::default());
             });
             let preset = script_inputs::inputs(&hunt, cx).unwrap().presets[0].id;
-            cx.set_global(crate::schedules::ScheduleDriver::open(
+            cx.set_global(schedules::ScheduleDriver::open(
                 folder.join("schedules.json"),
                 || "2026-12-09T09:00:00Z".parse().unwrap(),
             ));
@@ -858,8 +858,15 @@ mod tests {
                 loaded: vec![],
                 timed: false,
                 setups: setups.into(),
-                zone: Some("America/Los_Angeles"),
-                reset: chrono::NaiveTime::from_hms_opt(21, 0, 0).unwrap(),
+                zone: Some("Asia/Manila"),
+                dailies: schedules::Dailies {
+                    refresh: chrono::NaiveTime::from_hms_opt(12, 0, 0).unwrap(),
+                    start: chrono::NaiveTime::from_hms_opt(13, 5, 0).unwrap(),
+                    moves: Some(schedules::Move {
+                        on: chrono::NaiveDate::from_ymd_opt(2026, 11, 2).unwrap(),
+                        to: chrono::NaiveTime::from_hms_opt(13, 0, 0).unwrap(),
+                    }),
+                },
             };
             let library = ScriptCatalog::latest(cx);
             let projection = Projection {
@@ -869,7 +876,14 @@ mod tests {
             let mut fleet = projection.fleet(&snapshot, "abc", 1, cx);
             assert_eq!(
                 fleet["clock"],
-                json!({ "zone": "America/Los_Angeles", "reset": "21:00" })
+                json!({
+                    "zone": "Asia/Manila",
+                    "dailies": {
+                        "refresh": "12:00:00",
+                        "start": "13:05:00",
+                        "moves": { "on": "2026-11-02", "to": "13:00:00" },
+                    },
+                })
             );
             let rows = fleet["setups"].take();
             (script, preset, rows)
@@ -894,7 +908,8 @@ mod tests {
                 "stoppable": true,
                 "planned": {
                     "trigger": {
-                        "kind": "reset",
+                        "kind": "daily",
+                        "at": schedules::nightly().at,
                         "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
                     },
                     "last": { "at": "2026-12-09T05:01:00Z", "result": "noMembers" },

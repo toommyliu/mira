@@ -1,6 +1,5 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
-use chrono::NaiveTime;
 use gpui::{App, AppContext as _, Entity, Global, SharedString, Subscription, WeakEntity};
 
 use crate::{
@@ -8,7 +7,7 @@ use crate::{
         AccountId, AccountsStore,
         setups::{Setup, SetupId},
     },
-    schedules::{self, Planned, ScheduleDriver},
+    schedules::{self, Dailies, Planned, ScheduleDriver},
     settings::{self, PreferencesStore, TabHeight, TabRows},
     tabs::{
         access::{PendingRuns, TabObserver, TabState, TabSummary},
@@ -97,7 +96,7 @@ pub(crate) struct FleetSnapshot {
     pub(crate) timed: bool,
     pub(crate) setups: Arc<[SetupView]>,
     pub(crate) zone: Option<&'static str>,
-    pub(crate) reset: NaiveTime,
+    pub(crate) dailies: Dailies,
 }
 
 impl FleetSnapshot {
@@ -141,10 +140,10 @@ impl FleetSnapshot {
             timed,
             setups,
             zone: schedules::zone(),
-            reset: if cx.has_global::<ScheduleDriver>() {
-                schedules::reset_time(cx)
+            dailies: if cx.has_global::<ScheduleDriver>() {
+                schedules::dailies(cx)
             } else {
-                NaiveTime::default()
+                Dailies::default()
             },
         }
     }
@@ -262,7 +261,7 @@ mod tests {
     use super::*;
     use crate::{
         accounts::{self, setups::Step},
-        schedules::{NextRun, ScheduleTrigger},
+        schedules::NextRun,
         tabs::{
             jobs::ScriptPhase,
             presence::{
@@ -438,14 +437,7 @@ mod tests {
 
         *shown.borrow_mut() = presences;
         cx.update(|cx| {
-            schedules::save(
-                id,
-                ScheduleTrigger::Reset {
-                    days: Default::default(),
-                },
-                cx,
-            )
-            .unwrap();
+            schedules::save(id, schedules::nightly(), cx).unwrap();
         });
         let during = read(cx);
         let setup = during.setup(id).unwrap();

@@ -75,7 +75,10 @@ export function fleet(over: Record<string, unknown> = {}): Fleet {
       revision: 1,
       accountsRevision: 3,
       display: { tabRows: [], tabHeight: "fit" },
-      clock: { zone: "America/Los_Angeles", reset: "21:00" },
+      clock: {
+        zone: "America/Los_Angeles",
+        dailies: { refresh: "21:00:00", start: "21:05:00", moves: null },
+      },
       accounts: [],
       tabs: [],
       setups: [],

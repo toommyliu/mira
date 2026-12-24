@@ -6,6 +6,7 @@ import {
   knownZone,
   lastRun,
   nextRun,
+  refreshMove,
   refreshTime,
   scheduleText,
   serverMidnight,
@@ -131,7 +132,7 @@ test("shows how long ago a finished script ended", () => {
 });
 
 test("says a scheduled run had no accounts to start", () => {
-  const trigger = { kind: "reset", days: ["Mon"] };
+  const trigger = { at: "21:05:00", days: ["Mon"] };
   const last = { at: "2026-12-21T09:00:00Z", result: "noMembers" };
   const { planned } = only(
     fleet({ setups: [setup({ planned: { trigger, last, next: null } })] }).setups,
@@ -145,8 +146,7 @@ test("says a scheduled run had no accounts to start", () => {
 const days = (list: string) => list.split(" ") as Day[];
 
 test("names a schedule's days in a few words", () => {
-  const words = (list: string) =>
-    scheduleText({ kind: "daily", at: "18:30:00", days: days(list) }, "21:00");
+  const words = (list: string) => scheduleText({ at: "18:30:00", days: days(list) });
   assert.equal(words("Mon Tue Wed Thu Fri Sat Sun"), "Daily at 6:30 PM");
   assert.equal(words("Mon Tue Wed Thu Fri"), "Weekdays at 6:30 PM");
   assert.equal(words("Sat Sun"), "Weekends at 6:30 PM");
@@ -156,14 +156,10 @@ test("names a schedule's days in a few words", () => {
   assert.equal(words("Mon Wed Fri"), "Mon, Wed, Fri at 6:30 PM");
 });
 
-test("a schedule that follows the reset shows the time the game resets", () => {
-  assert.equal(scheduleText({ kind: "reset", days: days("Fri") }, "21:00"), "Fridays at 9:00 PM");
-});
-
 test("names the next run's day on the Mac's calendar, wherever the page is open", () => {
   const evening = Date.parse("2026-12-24T04:00:00Z");
   const next = (at: string, zone: string) => {
-    const trigger = { kind: "reset", days: ["Mon"] };
+    const trigger = { at: "21:05:00", days: ["Mon"] };
     const { planned } = only(
       fleet({ setups: [setup({ planned: { trigger, last: null, next: { kind: "at", at } } })] })
         .setups,
@@ -183,10 +179,15 @@ test("names the next run's day on the Mac's calendar, wherever the page is open"
 test("names the zone dailies refresh in, summer and winter", () => {
   const winter = Date.parse("2026-12-24T04:00:00Z");
   const summer = Date.parse("2026-07-24T04:00:00Z");
-  assert.equal(refreshTime("21:00", winter, "America/Los_Angeles"), "9:00 PM PST");
-  assert.equal(refreshTime("12:00", summer, "Asia/Manila"), "12:00 PM GMT+8");
+  const dailies = (refresh: string) => ({ refresh, start: refresh, moves: null });
+  assert.equal(refreshTime(dailies("21:00:00"), winter, "America/Los_Angeles"), "9:00 PM PST");
+  assert.equal(refreshTime(dailies("12:00:00"), summer, "Asia/Manila"), "12:00 PM GMT+8");
   assert.equal(serverMidnight(winter), "12:00 AM server time (EST)");
   assert.equal(serverMidnight(summer), "12:00 AM server time (EDT)");
+});
+
+test("says when the refresh moves, on that date wherever the page is open", () => {
+  assert.equal(refreshMove({ on: "2026-11-02", to: "13:00:00" }), "Moves to 1:00 PM on Nov 2");
 });
 
 test("a time zone the browser doesn't know falls back to the browser's own", () => {

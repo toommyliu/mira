@@ -1140,7 +1140,7 @@ textarea.input {
 }
 
 .refresh,
-.hint > h2 {
+.hint > :is(h2, p) {
   color: var(--muted-foreground);
   font-size: 11.5px;
   line-height: var(--line-secondary);

@@ -1017,7 +1017,7 @@ export default function* () {}"#;
             "type": "set_schedule",
             "setupId": setup,
             "accountsRevision": revision,
-            "trigger": {"kind":"reset"},
+            "trigger": {"at":"21:05:00","days":["Mon"]},
         });
         run(serde_json::from_value(action).unwrap(), cx).await
     }

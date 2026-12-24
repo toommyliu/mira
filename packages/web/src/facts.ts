@@ -1,4 +1,14 @@
-import type { Day, Display, Planned, Row, RunResult, Status, TabFact, Trigger } from "./api.ts";
+import type {
+  Dailies,
+  Day,
+  Display,
+  Planned,
+  Row,
+  RunResult,
+  Status,
+  TabFact,
+  Trigger,
+} from "./api.ts";
 
 export type Tone = "default" | "muted" | "attention" | "danger";
 
@@ -165,13 +175,8 @@ function timeOfDay(at: string): string {
   });
 }
 
-export type Start = { kind: "reset" } | { kind: "daily"; at: string };
-
-export const startOf = (start: Start, reset: string) =>
-  start.kind === "daily" ? start.at.slice(0, 5) : reset;
-
-export const scheduleText = (trigger: Trigger, reset: string) =>
-  `${daysText(trigger.days)} at ${timeOfDay(startOf(trigger, reset))}`;
+export const scheduleText = (trigger: Trigger) =>
+  `${daysText(trigger.days)} at ${timeOfDay(trigger.at)}`;
 
 export function knownZone(name: string | null): string | undefined {
   if (name === null) return undefined;
@@ -187,8 +192,17 @@ function zoneName(at: number, timeZone: string | undefined, locale?: string): st
   return parts.formatToParts(at).find(({ type }) => type === "timeZoneName")?.value ?? "";
 }
 
-export const refreshTime = (reset: string, now: number, timeZone: string | undefined) =>
-  `${timeOfDay(reset)} ${zoneName(now, timeZone)}`;
+export const refreshTime = (dailies: Dailies, now: number, timeZone: string | undefined) =>
+  `${timeOfDay(dailies.refresh)} ${zoneName(now, timeZone)}`;
+
+export function refreshMove({ on, to }: NonNullable<Dailies["moves"]>): string {
+  const date = new Date(on).toLocaleDateString([], {
+    month: "short",
+    day: "numeric",
+    timeZone: "UTC",
+  });
+  return `Moves to ${timeOfDay(to)} on ${date}`;
+}
 
 export const serverMidnight = (now: number) =>
   `${timeOfDay("00:00")} server time (${zoneName(now, "America/New_York", "en-US")})`;

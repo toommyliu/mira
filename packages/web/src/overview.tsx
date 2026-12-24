@@ -1,5 +1,11 @@
 import { Button } from "@ui-sdk/solid/button";
-import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@ui-sdk/solid/popover";
+import {
+  Popover,
+  PopoverContent,
+  PopoverDescription,
+  PopoverTitle,
+  PopoverTrigger,
+} from "@ui-sdk/solid/popover";
 import { TimeInput } from "@ui-sdk/solid/time-input";
 import { Toggle, ToggleGroup } from "@ui-sdk/solid/toggle";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
@@ -10,7 +16,6 @@ import type { StartConflicts } from "./commands.ts";
 import {
   DAYS,
   HOUR_CYCLE,
-  type Start,
   type Tone,
   character,
   count,
@@ -19,11 +24,11 @@ import {
   names,
   nextRun,
   place,
+  refreshMove,
   refreshTime,
   scheduleText,
   scriptTime,
   serverMidnight,
-  startOf,
   statusTone,
 } from "./facts.ts";
 import {
@@ -352,12 +357,7 @@ function ConflictDialog(props: {
   );
 }
 
-type Form = { days: readonly Day[]; start: Start | null };
-
-function formOf(setup: Setup): Form {
-  const { days, ...start } = setup.planned?.trigger ?? { kind: "reset", days: DAYS };
-  return { days, start };
-}
+type Form = { days: readonly Day[]; start: string | null };
 
 type ScheduleTarget = {
   setupId: SetupId;
@@ -369,7 +369,7 @@ function Schedule(props: { setup: Setup }) {
   const remote = useRemote();
   const setupId = createMemo(() => props.setup.id);
   const instance = createMemo(() => remote.fleet().instance);
-  const reset = createMemo(() => remote.fleet().clock.reset);
+  const dailies = createMemo(() => remote.fleet().clock.dailies);
   const zone = createMemo(() => knownZone(remote.fleet().clock.zone));
   const [target, setTarget] = createSignal<ScheduleTarget | null>(() => {
     setupId();
@@ -387,11 +387,7 @@ function Schedule(props: { setup: Setup }) {
     const current = planned();
     return current === null ? null : lastRun(current, remote.now(), zone());
   };
-  const at = () => {
-    const { start } = form();
-    return start === null ? null : startOf(start, reset());
-  };
-  const refresh = () => refreshTime(reset(), remote.now(), zone());
+  const refresh = () => refreshTime(dailies(), remote.now(), zone());
   const removing = () => form().days.length === 0 && planned() !== null;
   const reason = () => {
     if (removing()) return null;
@@ -402,12 +398,9 @@ function Schedule(props: { setup: Setup }) {
     setError(null);
     setForm((current) => ({ ...current, ...change }));
   };
-  const editStart = (at: string | null) => {
-    if (at === null) edit({ start: null });
-    else edit({ start: at === reset() ? { kind: "reset" } : { kind: "daily", at: `${at}:00` } });
-  };
   const open = () => {
-    setForm(formOf(props.setup));
+    const { days, at } = planned()?.trigger ?? { days: DAYS, at: dailies().start };
+    setForm({ days, start: at.slice(0, 5) });
     setError(null);
     setTarget({
       setupId: setupId(),
@@ -430,7 +423,7 @@ function Schedule(props: { setup: Setup }) {
     const { days, start } = form();
     return start === null
       ? undefined
-      : change({ type: "set_schedule", trigger: { ...start, days } });
+      : change({ type: "set_schedule", trigger: { at: `${start}:00`, days } });
   };
   const clear = () => change({ type: "clear_schedule" });
   return (
@@ -444,9 +437,7 @@ function Schedule(props: { setup: Setup }) {
       <PopoverTrigger class="schedule-trigger tnum" ref={recoverFocus()}>
         <Icon name="clock" />
         <Show when={planned()} fallback="Add schedule">
-          {(current) => (
-            <span class="schedule-when">{scheduleText(current().trigger, reset())}</span>
-          )}
+          {(current) => <span class="schedule-when">{scheduleText(current().trigger)}</span>}
         </Show>
         <Show when={next()}>
           {(line) => (
@@ -501,7 +492,10 @@ function Schedule(props: { setup: Setup }) {
                 <Show when={planned() === null}>
                   <p class="refresh">
                     Dailies refresh at{" "}
-                    <Show when={reset() !== "00:00"} fallback={refresh()}>
+                    <Show
+                      when={dailies().moves !== null || dailies().refresh !== "00:00:00"}
+                      fallback={refresh()}
+                    >
                       <Popover>
                         <PopoverTrigger class="reveal">{refresh()}</PopoverTrigger>
                         <PopoverContent
@@ -511,6 +505,11 @@ function Schedule(props: { setup: Setup }) {
                           sideOffset={4}
                         >
                           <PopoverTitle>{serverMidnight(remote.now())}</PopoverTitle>
+                          <Show when={dailies().moves}>
+                            {(moves) => (
+                              <PopoverDescription>{refreshMove(moves())}</PopoverDescription>
+                            )}
+                          </Show>
                         </PopoverContent>
                       </Popover>
                     </Show>
@@ -521,8 +520,8 @@ function Schedule(props: { setup: Setup }) {
                 class="input start-time"
                 aria-label="Starts at"
                 hourCycle={HOUR_CYCLE}
-                value={at()}
-                onValueChange={editStart}
+                value={form().start}
+                onValueChange={(start) => edit({ start })}
               />
             </div>
             <Show when={last()}>

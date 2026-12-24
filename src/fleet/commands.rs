@@ -954,7 +954,7 @@ mod tests {
     use crate::{
         accounts,
         data_file::block_replacement,
-        schedules::{ScheduleDriver, ScheduleTrigger},
+        schedules::ScheduleDriver,
         tabs::{
             access::PendingRun,
             jobs::BatchMode,
@@ -1061,12 +1061,6 @@ mod tests {
 
     fn setup(id: SetupId, cx: &App) -> &Setup {
         AccountsStore::read(cx).setup(id).unwrap()
-    }
-
-    fn reset() -> ScheduleTrigger {
-        ScheduleTrigger::Reset {
-            days: Default::default(),
-        }
     }
 
     #[gpui::test]
@@ -1339,10 +1333,12 @@ mod tests {
             AccountsStore::read(cx).generation()
         });
         let created = cx.read(|cx| setup(id, cx).clone());
-        set_schedule(&created, reset(), &mut app).await.unwrap();
+        set_schedule(&created, schedules::nightly(), &mut app)
+            .await
+            .unwrap();
         let unsaved = Setup::new("Unsaved".into(), vec![], vec![]);
         assert!(matches!(
-            set_schedule(&unsaved, reset(), &mut app).await,
+            set_schedule(&unsaved, schedules::nightly(), &mut app).await,
             Err(ScheduleError::Unsaved)
         ));
         cx.update(|cx| {
@@ -1483,7 +1479,7 @@ mod tests {
     async fn deleting_forgets_the_schedule_only_once_it_is_saved(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let id = library(dir.path(), cx);
-        cx.update(|cx| schedules::save(id, reset(), cx).unwrap());
+        cx.update(|cx| schedules::save(id, schedules::nightly(), cx).unwrap());
 
         let (failed, error) = tokio::sync::oneshot::channel();
         let blocked = block_replacement(dir.path().join("accounts.json"));
@@ -1865,7 +1861,7 @@ mod tests {
         let blocked = block_replacement(dir.path().join("accounts.json"));
         let unsaved = edited("/s/unsaved.ts", cx);
         assert!(matches!(
-            set_schedule(&unsaved, reset(), &mut app).await,
+            set_schedule(&unsaved, schedules::nightly(), &mut app).await,
             Err(ScheduleError::SetupUnsaved(_))
         ));
         assert!(!planned(cx));
@@ -1875,13 +1871,15 @@ mod tests {
         AccountsStore::flush(&mut app).await.unwrap();
         write_setup(dir.path(), vec![Step::of("/s/elsewhere.ts")]);
         assert!(matches!(
-            set_schedule(&checked, reset(), &mut app).await,
+            set_schedule(&checked, schedules::nightly(), &mut app).await,
             Err(ScheduleError::SetupChanged)
         ));
         assert!(!planned(cx));
 
         let current = cx.read(|cx| setup(id, cx).clone());
-        set_schedule(&current, reset(), &mut app).await.unwrap();
+        set_schedule(&current, schedules::nightly(), &mut app)
+            .await
+            .unwrap();
         assert!(planned(cx));
     }
 
@@ -1909,7 +1907,7 @@ mod tests {
         let other_schedule = serde_json::json!({
             "setups": {
                 other_key.as_str().unwrap(): {
-                    "trigger": { "kind": "reset" },
+                    "trigger": schedules::nightly(),
                     "through": "2026-12-09T09:00:00Z"
                 }
             }
@@ -1934,7 +1932,7 @@ mod tests {
         armed.set(true);
         let mut app = cx.to_async();
         assert!(matches!(
-            set_schedule(&checked, reset(), &mut app).await,
+            set_schedule(&checked, schedules::nightly(), &mut app).await,
             Err(ScheduleError::Overlap(message)) if message.contains("Farm")
         ));
         assert!(injected.get());

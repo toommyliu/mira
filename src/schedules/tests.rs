@@ -43,7 +43,8 @@ const WRITTEN: &str = r#"{
   "setups": {
     "00000000-0000-4000-8000-000000000001": {
       "trigger": {
-        "kind": "reset",
+        "kind": "daily",
+        "at": "21:05:00",
         "days": [
           "Mon",
           "Tue",
@@ -74,7 +75,8 @@ const WRITTEN: &str = r#"{
     },
     "00000000-0000-4000-8000-000000000003": {
       "trigger": {
-        "kind": "reset",
+        "kind": "daily",
+        "at": "21:05:00",
         "days": [
           "Sat",
           "Sun"
@@ -105,7 +107,8 @@ fn a_written_file_loads_and_saves_back_unchanged() {
     );
     assert_eq!(
         store.schedules[&id(3)].trigger,
-        ScheduleTrigger::Reset {
+        ScheduleTrigger {
+            at: chrono::NaiveTime::from_hms_opt(21, 5, 0).unwrap(),
             days: Days::of(
                 [chrono::Weekday::Sat, chrono::Weekday::Sun]
                     .into_iter()
@@ -205,7 +208,7 @@ fn an_entry_whose_last_run_cannot_be_read_loads_with_none() {
 }
 
 #[test]
-fn a_file_with_on_switches_and_late_limits_keeps_its_daily_and_reset_schedules() {
+fn a_file_with_on_switches_and_late_limits_keeps_its_schedules() {
     let folder = scratch("schedules-earlier-shape");
     let path = folder.join("schedules.json");
     fs::write(
@@ -217,10 +220,7 @@ fn a_file_with_on_switches_and_late_limits_keeps_its_daily_and_reset_schedules()
     let daily = &store.schedules[&id(1)];
     assert_eq!(
         daily.trigger,
-        ScheduleTrigger::Daily {
-            at: chrono::NaiveTime::from_hms_opt(3, 0, 0).unwrap(),
-            days: Days::default(),
-        }
+        ScheduleTrigger::every_day(chrono::NaiveTime::from_hms_opt(3, 0, 0).unwrap())
     );
     assert_eq!(daily.last, None);
 
@@ -230,10 +230,8 @@ fn a_file_with_on_switches_and_late_limits_keeps_its_daily_and_reset_schedules()
     )
     .unwrap();
     assert_eq!(
-        open(&folder).schedules[&id(2)].trigger,
-        ScheduleTrigger::Reset {
-            days: Days::default()
-        }
+        open(&folder).schedules[&id(2)].trigger.days,
+        Days::default()
     );
     fs::remove_dir_all(folder).unwrap();
 }
@@ -253,15 +251,18 @@ fn a_schedule_goes_when_its_setup_is_deleted(cx: &mut gpui::TestAppContext) {
     fs::remove_dir_all(folder).unwrap();
 }
 
-const AFTER_RESET: &str = r#"{ "setups": { "00000000-0000-4000-8000-000000000007": {
-    "trigger": { "kind": "reset" },
-    "through": "2026-12-09T06:00:00Z"
-}}}"#;
+fn saved_nightly(key: &str) -> String {
+    serde_json::json!({ "setups": { key: {
+        "trigger": super::nightly(),
+        "through": "2026-12-09T06:00:00Z",
+    }}})
+    .to_string()
+}
 
 #[gpui::test]
 fn removing_the_last_schedule_retries_even_with_nothing_left_to_run(cx: &mut gpui::TestAppContext) {
     let folder = scratch("schedules-remove-last");
-    fs::write(folder.join("schedules.json"), AFTER_RESET).unwrap();
+    fs::write(folder.join("schedules.json"), saved_nightly(&key(7))).unwrap();
     open_scheduler(&folder, "2026-12-10T05:01:59Z".parse().unwrap(), cx);
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
     let removed = cx.update(|cx| super::forget(id(7), cx));
@@ -285,7 +286,7 @@ fn restarting_before_a_failed_removal_is_saved_loads_the_previous_schedule(
     cx: &mut gpui::TestAppContext,
 ) {
     let folder = scratch("schedules-restart-unsaved");
-    let mut saved: serde_json::Value = serde_json::from_str(AFTER_RESET).unwrap();
+    let mut saved: serde_json::Value = serde_json::from_str(&saved_nightly(&key(7))).unwrap();
     saved["setups"][key(8)] = serde_json::json!({ "trigger": "unknown" });
     fs::write(folder.join("schedules.json"), saved.to_string()).unwrap();
     let now = "2026-12-09T09:00:00Z".parse().unwrap();
@@ -310,9 +311,7 @@ fn a_new_schedule_retries_at_most_a_minute_apart_and_stops_after_recovery(
 ) {
     let folder = scratch("schedules-retry");
     let path = open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
-    let trigger = ScheduleTrigger::Reset {
-        days: Days::default(),
-    };
+    let trigger = super::nightly();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
     let saved = cx.update(|cx| super::save(id(7), trigger, cx));
     cx.run_until_parked();
@@ -340,7 +339,7 @@ fn a_new_schedule_retries_at_most_a_minute_apart_and_stops_after_recovery(
 fn a_due_schedule_still_starts_when_the_file_cannot_be_saved(cx: &mut gpui::TestAppContext) {
     let folder = scratch("schedules-unwritable");
     let path = folder.join("schedules.json");
-    fs::write(&path, AFTER_RESET).unwrap();
+    fs::write(&path, saved_nightly(&key(7))).unwrap();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
     let now: DateTime<Utc> = "2026-12-10T05:03:00Z".parse().unwrap();
     cx.update(|cx| {
@@ -368,7 +367,7 @@ fn a_schedule_taken_through_centuries_ahead_asks_for_a_wait_the_system_timer_can
     let folder = scratch("schedules-far-future");
     let path = folder.join("schedules.json");
     let far = serde_json::json!({ "setups": { key(7): {
-        "trigger": { "kind": "reset" },
+        "trigger": super::nightly(),
         "through": "2400-01-01T00:00:00Z",
     }}});
     fs::write(&path, far.to_string()).unwrap();
@@ -388,7 +387,7 @@ fn waking_or_a_clock_change_fires_what_came_due_while_the_timer_was_stopped(
 ) {
     let folder = scratch("schedules-system-changes");
     let path = folder.join("schedules.json");
-    fs::write(&path, AFTER_RESET).unwrap();
+    fs::write(&path, saved_nightly(&key(7))).unwrap();
     let opened: DateTime<Utc> = "2026-12-10T04:32:00Z".parse().unwrap();
     let asleep = Rc::new(Cell::new(TimeDelta::zero()));
     cx.update(|cx| {
@@ -440,7 +439,7 @@ fn a_start_still_pending_when_a_later_occurrence_comes_due_leaves_the_later_resu
 ) {
     let folder = scratch("schedules-pending-overtaken");
     let path = folder.join("schedules.json");
-    fs::write(&path, AFTER_RESET).unwrap();
+    fs::write(&path, saved_nightly(&key(7))).unwrap();
     let now = Rc::new(Cell::new(
         "2026-12-10T05:03:00Z".parse::<DateTime<Utc>>().unwrap(),
     ));
@@ -519,10 +518,7 @@ fn last(path: &std::path::Path) -> serde_json::Value {
 }
 
 fn daily_at(local: chrono::NaiveTime) -> ScheduleTrigger {
-    ScheduleTrigger::Daily {
-        at: local,
-        days: Days::default(),
-    }
+    ScheduleTrigger::every_day(local)
 }
 
 fn minute_of(at: DateTime<Utc>) -> chrono::NaiveDateTime {
@@ -565,15 +561,39 @@ fn a_daily_schedule_saved_after_todays_time_waits_for_tomorrow(cx: &mut gpui::Te
 }
 
 #[gpui::test]
-fn the_reset_time_is_new_york_midnight_on_this_macs_clock(cx: &mut gpui::TestAppContext) {
-    let folder = scratch("schedules-reset-time");
+fn dailies_refresh_at_new_york_midnight_on_this_macs_clock(cx: &mut gpui::TestAppContext) {
+    let folder = scratch("schedules-dailies");
     open_scheduler(&folder, "2026-12-10T12:00:00Z".parse().unwrap(), cx);
     let midnight = "2026-12-11T05:00:00Z".parse().unwrap();
     assert_eq!(
-        cx.update(|cx| super::reset_time(cx)),
+        cx.update(|cx| super::dailies(cx)).refresh,
         super::local(midnight).time()
     );
-    std::fs::remove_dir_all(folder).unwrap();
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+fn a_saved_reset_becomes_a_fixed_time_once(cx: &mut gpui::TestAppContext) {
+    let folder = scratch("schedules-converted");
+    let path = folder.join("schedules.json");
+    let followed = serde_json::json!({ "setups": { key(2): {
+        "trigger": { "kind": "reset", "days": ["Sat", "Sun"] },
+        "through": "2026-12-06T05:02:00Z",
+        "last": { "at": "2026-12-06T05:02:00Z", "result": "started" },
+    }}});
+    fs::write(&path, followed.to_string()).unwrap();
+    open_scheduler(&folder, "2026-12-06T08:00:00Z".parse().unwrap(), cx);
+
+    let start = cx.update(|cx| super::dailies(cx)).start;
+    let converted = saved(&path);
+    assert_eq!(converted["trigger"]["kind"], "daily");
+    assert_eq!(converted["trigger"]["at"], start.to_string());
+    assert_eq!(converted["last"], followed["setups"][key(2)]["last"]);
+
+    let written = fs::read_to_string(&path).unwrap();
+    open_scheduler(&folder, "2026-12-06T08:00:00Z".parse().unwrap(), cx);
+    assert_eq!(fs::read_to_string(&path).unwrap(), written);
+    fs::remove_dir_all(folder).unwrap();
 }
 
 #[gpui::test]
@@ -586,7 +606,8 @@ fn editing_a_schedule_keeps_its_last_run(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         super::save(
             id(2),
-            ScheduleTrigger::Reset {
+            ScheduleTrigger {
+                at: chrono::NaiveTime::from_hms_opt(18, 30, 0).unwrap(),
                 days: Days::of(
                     [chrono::Weekday::Sat, chrono::Weekday::Sun]
                         .into_iter()
@@ -604,7 +625,7 @@ fn editing_a_schedule_keeps_its_last_run(cx: &mut gpui::TestAppContext) {
     assert_eq!(after["last"]["result"], "started");
     assert_eq!(
         after["trigger"],
-        serde_json::json!({ "kind": "reset", "days": ["Sat", "Sun"] })
+        serde_json::json!({ "kind": "daily", "at": "18:30:00", "days": ["Sat", "Sun"] })
     );
     fs::remove_dir_all(folder).unwrap();
 }
@@ -617,23 +638,21 @@ const OLD_ACCOUNTS: &str = r#"{
     "accounts": [],
     "setups": [{ "id": 7, "name": "Farm", "members": [] }]
 }"#;
-const OLD_SCHEDULES: &str = r#"{ "setups": { "7": {
-    "trigger": { "kind": "reset" },
-    "through": "2026-12-09T06:00:00Z"
-}}}"#;
+
+fn old_schedules() -> String {
+    saved_nightly("7")
+}
 
 #[gpui::test]
 async fn schedules_wait_for_a_move_that_accounts_json_holds_up_and_then_run(
     cx: &mut gpui::TestAppContext,
 ) {
-    let trigger = ScheduleTrigger::Reset {
-        days: Days::default(),
-    };
+    let trigger = super::nightly();
     for synced in [false, true] {
         let folder = scratch("schedules-deferred-move");
         let (accounts, path) = (folder.join("accounts.json"), folder.join("schedules.json"));
         fs::write(&accounts, "{ not json").unwrap();
-        fs::write(&path, OLD_SCHEDULES).unwrap();
+        fs::write(&path, old_schedules()).unwrap();
         cx.update(|cx| {
             accounts::install_from(&folder, cx);
             let now = "2026-12-10T09:00:00Z".parse().unwrap();
@@ -643,7 +662,7 @@ async fn schedules_wait_for_a_move_that_accounts_json_holds_up_and_then_run(
         let refused = cx.update(|cx| super::save(id(1), trigger, cx));
         assert!(matches!(refused, Err(super::ScheduleError::Unread)));
         cx.executor().advance_clock(Duration::from_secs(120));
-        assert_eq!(fs::read_to_string(&path).unwrap(), OLD_SCHEDULES);
+        assert_eq!(fs::read_to_string(&path).unwrap(), old_schedules());
 
         fs::write(&accounts, OLD_ACCOUNTS).unwrap();
         if synced {
@@ -687,9 +706,7 @@ fn a_file_mira_may_not_read_yet_is_left_alone_and_loads_once_it_can_be_read(
 async fn schedules_restored_with_old_accounts_while_mira_runs_load_and_outlive_the_next_save(
     cx: &mut gpui::TestAppContext,
 ) {
-    let trigger = ScheduleTrigger::Reset {
-        days: Days::default(),
-    };
+    let trigger = super::nightly();
     for saved_before in [false, true] {
         let folder = scratch("schedules-restored-while-running");
         let (accounts, path) = (folder.join("accounts.json"), folder.join("schedules.json"));
@@ -704,7 +721,7 @@ async fn schedules_restored_with_old_accounts_while_mira_runs_load_and_outlive_t
         }
 
         fs::write(&accounts, OLD_ACCOUNTS).unwrap();
-        fs::write(&path, OLD_SCHEDULES).unwrap();
+        fs::write(&path, old_schedules()).unwrap();
         AccountsStore::sync(&mut cx.to_async()).await.unwrap();
         cx.run_until_parked();
         let farm = cx.read(|cx| AccountsStore::read(cx).setups()[0].id());
@@ -725,9 +742,7 @@ async fn schedules_restored_with_old_accounts_while_mira_runs_load_and_outlive_t
 async fn schedules_stay_as_they_are_while_restored_accounts_cannot_be_moved(
     cx: &mut gpui::TestAppContext,
 ) {
-    let trigger = ScheduleTrigger::Reset {
-        days: Days::default(),
-    };
+    let trigger = super::nightly();
     let folder = scratch("schedules-restored-unmovable");
     let (accounts, path) = (folder.join("accounts.json"), folder.join("schedules.json"));
     cx.update(|cx| {
@@ -737,11 +752,11 @@ async fn schedules_stay_as_they_are_while_restored_accounts_cannot_be_moved(
     });
     cx.run_until_parked();
     fs::write(&accounts, "{ not json").unwrap();
-    fs::write(&path, OLD_SCHEDULES).unwrap();
+    fs::write(&path, old_schedules()).unwrap();
     AccountsStore::sync(&mut cx.to_async()).await.unwrap();
     let refused = cx.update(|cx| super::save(id(1), trigger, cx));
     assert!(matches!(refused, Err(super::ScheduleError::Unread)));
-    assert_eq!(fs::read_to_string(&path).unwrap(), OLD_SCHEDULES);
+    assert_eq!(fs::read_to_string(&path).unwrap(), old_schedules());
 
     fs::write(&accounts, OLD_ACCOUNTS).unwrap();
     AccountsStore::sync(&mut cx.to_async()).await.unwrap();
@@ -758,13 +773,13 @@ async fn a_save_retried_after_old_files_are_restored_does_not_replace_their_sche
         let folder = scratch("schedules-retry-after-restore");
         let path = open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
-        let refused = cx.update(|cx| super::save(id(1), every_reset(), cx));
+        let refused = cx.update(|cx| super::save(id(1), super::nightly(), cx));
         cx.run_until_parked();
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(matches!(refused, Err(super::ScheduleError::Write(_))));
         assert!(cx.read(super::unsaved).is_some());
 
-        restore_old_files(&folder, OLD_SCHEDULES);
+        restore_old_files(&folder, &old_schedules());
         if moved_before_the_retry {
             move_on_another_thread(&folder);
         }
@@ -783,7 +798,7 @@ async fn a_save_retried_after_old_files_are_restored_does_not_replace_their_sche
         assert_eq!(cx.read(super::unsaved), None);
 
         AccountsStore::sync(&mut cx.to_async()).await.unwrap();
-        cx.update(|cx| super::save(id(2), every_reset(), cx))
+        cx.update(|cx| super::save(id(2), super::nightly(), cx))
             .unwrap();
         cx.read(|cx| assert_eq!(AccountsStore::read(cx).setups()[0].id(), farm));
         assert_eq!(open(&folder).schedules.len(), 2);
@@ -797,14 +812,14 @@ fn a_run_that_starts_as_old_schedules_are_moved_does_not_replace_them(
 ) {
     let folder = scratch("schedules-started-during-move");
     let path = folder.join("schedules.json");
-    fs::write(&path, AFTER_RESET).unwrap();
+    fs::write(&path, saved_nightly(&key(7))).unwrap();
     let now = "2026-12-10T05:03:00Z".parse().unwrap();
     cx.update(|cx| {
         accounts::install_from(&folder, cx);
         ScheduleDriver::open(path.clone(), move || now).start(started_late, cx);
     });
     cx.run_until_parked();
-    restore_old_files(&folder, OLD_SCHEDULES);
+    restore_old_files(&folder, &old_schedules());
     let farm = move_on_another_thread(&folder);
     cx.executor().advance_clock(Duration::from_secs(5));
     cx.run_until_parked();
@@ -816,12 +831,6 @@ fn a_run_that_starts_as_old_schedules_are_moved_does_not_replace_them(
 async fn started_late(_: &super::Due, cx: &mut gpui::AsyncApp) -> Option<RunResult> {
     cx.background_executor().timer(Duration::from_secs(5)).await;
     Some(RunResult::Started)
-}
-
-fn every_reset() -> ScheduleTrigger {
-    ScheduleTrigger::Reset {
-        days: Days::default(),
-    }
 }
 
 fn restore_old_files(folder: &std::path::Path, schedules: &str) {
@@ -840,13 +849,13 @@ fn a_schedule_saved_as_old_files_are_restored_joins_theirs(cx: &mut gpui::TestAp
     for moved_before_the_write in [true, false] {
         let folder = scratch("schedules-save-during-restore");
         open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
-        cx.update(|cx| super::save(id(1), every_reset(), cx))
+        cx.update(|cx| super::save(id(1), super::nightly(), cx))
             .unwrap();
         let seen = std::cell::RefCell::new(Vec::new());
         let nothing_overlaps = |cx: &gpui::App| {
-            let shared = super::sharing_a_start(id(2), every_reset(), cx);
+            let shared = super::sharing_a_start(id(2), super::nightly(), cx);
             if seen.borrow().is_empty() {
-                restore_old_files(&folder, OLD_SCHEDULES);
+                restore_old_files(&folder, &old_schedules());
                 if moved_before_the_write {
                     move_on_another_thread(&folder);
                 }
@@ -854,7 +863,7 @@ fn a_schedule_saved_as_old_files_are_restored_joins_theirs(cx: &mut gpui::TestAp
             seen.borrow_mut().push(shared);
             None
         };
-        cx.update(|cx| super::save_checked(id(2), every_reset(), nothing_overlaps, cx))
+        cx.update(|cx| super::save_checked(id(2), super::nightly(), nothing_overlaps, cx))
             .unwrap();
 
         let farm = move_on_another_thread(&folder);
@@ -874,13 +883,13 @@ fn an_overlap_with_a_schedule_restored_during_the_save_is_refused(cx: &mut gpui:
     open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
     let restored = Cell::new(false);
     let overlap = |cx: &gpui::App| {
-        let shared = super::sharing_a_start(id(2), every_reset(), cx);
+        let shared = super::sharing_a_start(id(2), super::nightly(), cx);
         if !restored.replace(true) {
-            restore_old_files(&folder, OLD_SCHEDULES);
+            restore_old_files(&folder, &old_schedules());
         }
         (!shared.is_empty()).then(|| "it overlaps".to_owned())
     };
-    let refused = cx.update(|cx| super::save_checked(id(2), every_reset(), overlap, cx));
+    let refused = cx.update(|cx| super::save_checked(id(2), super::nightly(), overlap, cx));
     assert!(matches!(refused, Err(super::ScheduleError::Overlap(_))));
     let farm = move_on_another_thread(&folder);
     let kept: Vec<_> = open(&folder).schedules.into_keys().collect();
@@ -893,7 +902,7 @@ fn a_removal_survives_a_change_made_outside_mira(cx: &mut gpui::TestAppContext) 
     let folder = scratch("schedules-removed-after-outside-change");
     let path = open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
     for setup in [1, 2] {
-        cx.update(|cx| super::save(id(setup), every_reset(), cx))
+        cx.update(|cx| super::save(id(setup), super::nightly(), cx))
             .unwrap();
     }
     let edited = fs::read_to_string(&path).unwrap().replace(&key(2), &key(3));
@@ -910,7 +919,7 @@ fn a_removal_survives_a_change_made_outside_mira(cx: &mut gpui::TestAppContext) 
 fn unsaved_changes_outlive_a_change_to_the_files_permissions(cx: &mut gpui::TestAppContext) {
     let folder = scratch("schedules-unsaved-permissions");
     let path = open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
-    cx.update(|cx| super::save(id(1), every_reset(), cx))
+    cx.update(|cx| super::save(id(1), super::nightly(), cx))
         .unwrap();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
     let removed = cx.update(|cx| super::forget(id(1), cx));
@@ -928,7 +937,7 @@ fn a_run_that_comes_due_as_old_schedules_are_moved_starts_from_the_moved_ones(
 ) {
     let folder = scratch("schedules-due-during-move");
     let path = folder.join("schedules.json");
-    fs::write(&path, AFTER_RESET).unwrap();
+    fs::write(&path, saved_nightly(&key(7))).unwrap();
     let launched = Rc::new(std::cell::RefCell::new(Vec::new()));
     struct Launched(Rc<std::cell::RefCell<Vec<SetupId>>>);
     impl gpui::Global for Launched {}
@@ -943,7 +952,7 @@ fn a_run_that_comes_due_as_old_schedules_are_moved_starts_from_the_moved_ones(
         let (farm, folder) = (farm.clone(), folder.clone());
         let now = move || {
             if farm.get().is_none() {
-                restore_old_files(&folder, OLD_SCHEDULES);
+                restore_old_files(&folder, &old_schedules());
                 farm.set(Some(move_on_another_thread(&folder)));
             }
             "2026-12-10T05:03:00Z".parse().unwrap()
@@ -965,7 +974,7 @@ fn retries_that_keep_failing_leave_one_copy_of_the_schedules_mira_left_out(
 ) {
     let folder = scratch("schedules-one-backup");
     let path = folder.join("schedules.json");
-    let mut saved: serde_json::Value = serde_json::from_str(AFTER_RESET).unwrap();
+    let mut saved: serde_json::Value = serde_json::from_str(&saved_nightly(&key(7))).unwrap();
     saved["setups"][key(8)] = serde_json::json!({ "trigger": "unknown" });
     let text = saved.to_string();
     fs::write(&path, &text).unwrap();
@@ -999,12 +1008,12 @@ fn a_damaged_schedule_file_that_cannot_be_moved_aside_stays_unread_until_writabl
     fs::write(&path, "{").unwrap();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
     open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
-    let refused = cx.update(|cx| super::save(id(1), every_reset(), cx));
+    let refused = cx.update(|cx| super::save(id(1), super::nightly(), cx));
     assert!(matches!(refused, Err(super::ScheduleError::Unread)));
     assert_eq!(fs::read_to_string(&path).unwrap(), "{");
 
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
-    cx.update(|cx| super::save(id(1), every_reset(), cx))
+    cx.update(|cx| super::save(id(1), super::nightly(), cx))
         .unwrap();
     assert!(data_file::backed_up(&folder, "{"));
     assert_eq!(open(&folder).schedules.len(), 1);
@@ -1019,7 +1028,7 @@ async fn temporary_unreadable_accounts_keep_unsaved_schedule_changes_and_retry(
     let accounts_path = folder.join("accounts.json");
     fs::write(&accounts_path, r#"{"version":2,"accounts":[],"setups":[]}"#).unwrap();
     let schedules_path = open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
-    cx.update(|cx| super::save(id(7), every_reset(), cx))
+    cx.update(|cx| super::save(id(7), super::nightly(), cx))
         .unwrap();
 
     let blocked = data_file::block_replacement(&schedules_path);
@@ -1053,7 +1062,7 @@ fn recovering_accounts_before_schedules_arms_the_retry_timer(cx: &mut gpui::Test
     let accounts_path = folder.join("accounts.json");
     let schedules_path = folder.join("schedules.json");
     fs::write(&accounts_path, r#"{"version":2,"accounts":[],"setups":[]}"#).unwrap();
-    fs::write(&schedules_path, AFTER_RESET).unwrap();
+    fs::write(&schedules_path, saved_nightly(&key(7))).unwrap();
     fs::set_permissions(&accounts_path, fs::Permissions::from_mode(0o000)).unwrap();
     fs::set_permissions(&schedules_path, fs::Permissions::from_mode(0o000)).unwrap();
     open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
