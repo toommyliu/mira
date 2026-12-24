@@ -466,12 +466,22 @@ async fn game_menu_reports_each_skua_discovery_once(cx: &mut gpui::TestAppContex
         script_inputs::init(temp.join("inputs.json"), cx);
     });
     let app = cx.clone();
-    let (tab, cx) = cx.add_window_view(PlayerView::detached);
+    let window = cx.update(|cx| {
+        let client = scripts_client(&temp, cx);
+        cx.open_window(Default::default(), |window, cx| {
+            let tab = cx.new(|cx| PlayerView::detached(window, cx));
+            client.update(cx, |client, cx| client.hold(tab, window, cx));
+            client
+        })
+    });
+    let window = window.await.unwrap();
+    let client = window.root(cx).unwrap();
+    let tab = client.read_with(cx, |client, _| client.views().remove(0));
+    let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     cx.simulate_accessibility_activation();
     let slow = skua.join("slow.cs");
     fs::write(&slow, "").unwrap();
     tab.update(cx, |tab, cx| {
-        tab.selected = true;
         tab.load_script(slow, false, cx);
     });
     let started = Instant::now();

@@ -84,31 +84,6 @@ fn snapshot_close_running_scripts() {
 }
 
 #[test]
-fn snapshot_replace_running_script() {
-    let folder = std::env::temp_dir().join("mira-replace-script-snapshot");
-    std::fs::create_dir_all(&folder).unwrap();
-    for path in mira_ui::snapshot(
-        "client-replace-running-script",
-        gpui::size(px(720.0), px(420.0)),
-        move |_, cx| {
-            crate::settings::init(folder.join("settings.json"), cx);
-            let client = Client::empty_for_tests(&folder, cx);
-            client.update(cx, |client, cx| {
-                client.replacing = Some(Replacing {
-                    open: true,
-                    view: cx.entity_id(),
-                    running: Some("hunt.ts".into()),
-                    queue: true,
-                });
-            });
-            cx.new(|_| Shown(client))
-        },
-    ) {
-        assert!(path.exists(), "{} was not written", path.display());
-    }
-}
-
-#[test]
 fn snapshot_bar_updates() {
     use crate::updates::UpdateState;
     use semver::Version;

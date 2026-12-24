@@ -24,6 +24,7 @@ mod packets;
 mod profile_form;
 mod profiles;
 pub(crate) mod quit;
+mod replace_dialog;
 mod script;
 mod script_dialog;
 mod script_form;
@@ -155,6 +156,7 @@ pub struct PlayerView {
     stats_placement: stats::Placement,
     player_bounds: Bounds<Pixels>,
     game_size: Size<Pixels>,
+    dialog_area: Option<script::DialogArea>,
     display: Display,
     picture: Option<Surface>,
     covering_minimal: bool,
@@ -344,6 +346,7 @@ impl PlayerView {
                 stats_placement: stats::Placement::default(),
                 player_bounds: Bounds::default(),
                 game_size: Size::default(),
+                dialog_area: None,
                 display: Display::Hidden,
                 picture: None,
                 covering_minimal: false,
@@ -685,6 +688,7 @@ impl PlayerView {
             stats_placement: stats::Placement::default(),
             player_bounds: Bounds::default(),
             game_size: Size::default(),
+            dialog_area: None,
             display: Display::Hidden,
             picture: None,
             covering_minimal: false,
@@ -1401,20 +1405,14 @@ impl Render for PlayerView {
             .size_full()
             .when(!self.tiled, |root| root.child(self.bar(cx)))
             .child(player)
-            .when_some(
-                self.script_ui.inputs().filter(|_| self.selected),
-                |root, inputs| root.child(inputs),
-            )
-            .when_some(
-                self.script_ui.dialogs().filter(|_| self.selected),
-                |root, dialogs| root.child(dialogs),
-            )
     }
 }
 
 impl Focusable for PlayerView {
-    fn focus_handle(&self, _cx: &App) -> FocusHandle {
-        self.focus.clone()
+    fn focus_handle(&self, cx: &App) -> FocusHandle {
+        self.open_dialog(cx)
+            .and_then(|dialog| dialog.last())
+            .unwrap_or_else(|| self.focus.clone())
     }
 }
 

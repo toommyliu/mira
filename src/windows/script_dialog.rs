@@ -1,17 +1,19 @@
 use std::{rc::Rc, sync::Arc};
 
 use gpui::{
-    App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable as _,
+    App, AppContext as _, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, NoAction, ParentElement as _,
-    Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Pixels, Render, ScrollHandle, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
+    size,
 };
 use mira_ui::{
     ActiveTheme as _, StyledExt as _,
-    primitives::{Button, Dialog, Input, Scrollbar, button::Variant},
+    primitives::{Button, Dialog, DialogFocus, Input, Scrollbar, button::Variant},
     v_flex,
 };
 
+use super::script::QUESTION_ROOM;
 use crate::{
     scripting::{DialogId, DialogRequest},
     tabs::{
@@ -38,6 +40,8 @@ pub(super) struct ScriptDialogs {
     focused: Option<DialogId>,
     scroll: ScrollHandle,
     armed: bool,
+    pub(super) over: Option<Bounds<Pixels>>,
+    pub(super) dialog_focus: DialogFocus,
     stop: Rc<dyn Fn(&mut App)>,
     _changes: Subscription,
 }
@@ -46,6 +50,7 @@ const MAX_LABEL: usize = 24;
 const MAX_TITLE: usize = 60;
 const WIDTH: Pixels = px(420.0);
 const STOP_INSET: Pixels = px(8.0);
+const CHOICE_ROW: Pixels = px(36.0);
 
 #[derive(Debug, PartialEq)]
 struct Content {
@@ -168,9 +173,22 @@ impl ScriptDialogs {
             focused: None,
             scroll: ScrollHandle::new(),
             armed: true,
+            over: None,
+            dialog_focus: DialogFocus::new(cx),
             stop: Rc::new(stop),
             _changes: changes,
         }
+    }
+
+    pub(super) fn room(&self) -> Size<Pixels> {
+        let choices = match self.last.as_ref().map(|front| &front.request) {
+            Some(DialogRequest::Choose { choices, .. }) => choices.len(),
+            _ => 0,
+        };
+        size(
+            QUESTION_ROOM.width,
+            QUESTION_ROOM.height + CHOICE_ROW * choices.saturating_sub(2),
+        )
     }
 
     fn answer(&mut self, id: DialogId, response: Response, by: By, cx: &mut Context<Self>) {
@@ -391,6 +409,8 @@ impl Render for ScriptDialogs {
             Dialog::new("script-dialog", waiting, title)
                 .alert()
                 .width(WIDTH)
+                .when_some(self.over, Dialog::over)
+                .focus(self.dialog_focus.clone())
                 .body(body)
                 .footer_start_slot(stop),
             Dialog::action,
