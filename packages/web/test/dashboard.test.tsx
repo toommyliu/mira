@@ -1422,6 +1422,24 @@ test("the sidebar lists accounts that are open, need you, or are on screen", asy
   expect(sidebarNames()).toEqual(["Overview", "ruby", "bo"]);
 });
 
+test("the account page says which script is waiting and sends it the choice", async () => {
+  const request = { op: "choose", title: null, message: "Which reward?", choices: ["Axe", "Cape"] };
+  const asking = account("ruby", {
+    status: "needsYou",
+    statusLabel: "Needs you",
+    blocker: { kind: "dialog", label: "Script prompt", dialogId: 9, request },
+    actions: ["reply_dialog"],
+  });
+  const { orders } = show(fleet({ accounts: [asking] }), page);
+  const section = find(".blocker");
+  expect(section.querySelector("h2")?.textContent).toBe("Hunt is waiting for you");
+  expect(section.textContent).toContain("Which reward?");
+  await press("Cape");
+  expect(orders).toEqual([
+    { type: "reply_dialog", tabId: 1, dialogId: 9, reply: { kind: "pick", index: 1 } },
+  ]);
+});
+
 test("paused schedules are explained until they run again, with what missed runs will do", async () => {
   const boss = (next: unknown) => setup({ id: BOSS, name: "Boss", planned: { ...evening, next } });
   const planned = (next: unknown) => fleet({ setups: [setup(), boss(next)] });
