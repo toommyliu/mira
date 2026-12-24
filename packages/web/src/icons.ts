@@ -6,9 +6,12 @@ import failed from "lucide-static/icons/circle-alert.svg?raw";
 import clock from "lucide-static/icons/clock.svg?raw";
 import folder from "lucide-static/icons/folder.svg?raw";
 import overview from "lucide-static/icons/house.svg?raw";
+import system from "lucide-static/icons/monitor.svg?raw";
+import dark from "lucide-static/icons/moon.svg?raw";
 import plus from "lucide-static/icons/plus.svg?raw";
 import search from "lucide-static/icons/search.svg?raw";
 import skip from "lucide-static/icons/skip-forward.svg?raw";
+import light from "lucide-static/icons/sun.svg?raw";
 import trash from "lucide-static/icons/trash.svg?raw";
 import alert from "lucide-static/icons/triangle-alert.svg?raw";
 import close from "lucide-static/icons/x.svg?raw";
@@ -24,9 +27,11 @@ export const ICONS = {
   check,
   clock,
   close,
+  dark,
   down,
   failed,
   folder,
+  light,
   overview,
   plus,
   search,
@@ -34,6 +39,7 @@ export const ICONS = {
   sidebarOpen,
   skip,
   spinner: spinnerTrack + spinnerArc,
+  system,
   trash,
   up,
 } as const;

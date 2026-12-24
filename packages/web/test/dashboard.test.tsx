@@ -1520,6 +1520,21 @@ test("a narrow window limits the sidebar without changing its saved width", asyn
   expect(await onEdge("End")).toBe(320);
 });
 
+test("the theme button is at the bottom of the sidebar, or in the top bar without one", async () => {
+  const theme = () => find<HTMLElement>("button", "Theme: System");
+  await openDashboard("#/");
+  expect(theme().closest(".sidebar-foot")).not.toBeNull();
+  await press("Hide sidebar");
+  expect(theme().closest(".topbar")).not.toBeNull();
+
+  unmount?.();
+  document.body.replaceChildren();
+  localStorage.clear();
+  onPhone();
+  await openDashboard("#/");
+  expect(theme().closest(".topbar")).not.toBeNull();
+});
+
 test("setups that don't fit on one row are in a menu", async () => {
   const wide = vi.spyOn(Element.prototype, "getBoundingClientRect");
   wide.mockImplementation(function (this: Element) {

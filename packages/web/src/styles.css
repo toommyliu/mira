@@ -637,6 +637,19 @@ textarea.input {
   margin: 0 calc(-1 * var(--space-4)) 0 calc((14px - var(--control)) / 2);
 }
 
+.theme-trigger {
+  margin-right: calc(-1 * var(--space-8));
+}
+
+.sidebar-foot > .theme-trigger {
+  margin-left: auto;
+}
+
+.theme-menu {
+  min-width: 144px;
+  outline: none;
+}
+
 .brand {
   font-size: 12.5px;
   font-weight: 600;
@@ -736,7 +749,7 @@ textarea.input {
   display: flex;
   flex: none;
   align-items: center;
-  height: 36px;
+  height: max(36px, var(--control));
   padding: 0 var(--space-16) env(safe-area-inset-bottom);
   box-sizing: content-box;
 }
@@ -2066,7 +2079,7 @@ span.log-text[data-tone] {
 }
 
 .sidebar ~ .toasts {
-  bottom: calc(max(12px, env(safe-area-inset-bottom)) + 36px);
+  bottom: calc(env(safe-area-inset-bottom) + 48px);
 }
 
 .toast {
@@ -2100,6 +2113,17 @@ span.log-text[data-tone] {
   .topbar {
     gap: 0;
     height: 50px;
+  }
+
+  .theme-trigger {
+    margin-left: var(--space-4);
+  }
+
+  .connection > .btn {
+    line-height: 1.25;
+    text-align: end;
+    text-wrap: balance;
+    white-space: normal;
   }
 
   .sections {

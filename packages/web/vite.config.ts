@@ -1,8 +1,17 @@
 import solid from "@solidjs/vite-plugin";
-import { defineConfig } from "vite";
+import { type Plugin, defineConfig } from "vite";
+
+const applyThemeBeforePaint: Plugin = {
+  name: "apply-theme-before-paint",
+  apply: "build",
+  transformIndexHtml: {
+    order: "post",
+    handler: (html) => html.replace("<script ", '<script blocking="render" '),
+  },
+};
 
 export default defineConfig({
-  plugins: [solid()],
+  plugins: [solid(), applyThemeBeforePaint],
   optimizeDeps: { exclude: ["@ui-sdk/core"] },
   build: {
     target: "es2022",
