@@ -1275,12 +1275,22 @@ textarea.input {
   color: var(--warning);
 }
 
-.filter:is(:hover, [data-pressed]) {
+.filter[data-pressed] {
   text-decoration: underline;
 }
 
-.filter:is(:hover, [data-pressed]):not([data-status="needsYou"]) {
+.filter[data-pressed]:not([data-status="needsYou"]) {
   color: var(--foreground);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  .filter:hover {
+    text-decoration: underline;
+  }
+
+  .filter:hover:not([data-status="needsYou"]) {
+    color: var(--foreground);
+  }
 }
 
 .summary:has([data-pressed]) .filter:not([data-pressed], :hover) {
