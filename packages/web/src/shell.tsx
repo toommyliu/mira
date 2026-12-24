@@ -40,6 +40,7 @@ import { SetupDialog } from "./setup.tsx";
 import { SidebarHandle, createSidebarWidth } from "./sidebar.tsx";
 import { type Link, type Page, openStream } from "./stream.ts";
 import { SchedulesPaused, Setups } from "./setups.tsx";
+import { ThemeMenu } from "./theme-menu.tsx";
 import { type View, hashOf, parseView } from "./route.ts";
 import {
   Act,
@@ -318,7 +319,10 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                       onAgain={toTop}
                     />
                   </Show>
-                  <Show when={phone() || !sidebar.open()}>{status()}</Show>
+                  <Show when={phone() || !sidebar.open()}>
+                    {status()}
+                    <ThemeMenu />
+                  </Show>
                 </header>
                 <main
                   class="pane"
@@ -578,7 +582,10 @@ function Sidebar(props: {
           )}
         </For>
       </nav>
-      <footer class="sidebar-foot">{props.children}</footer>
+      <footer class="sidebar-foot">
+        {props.children}
+        <ThemeMenu />
+      </footer>
     </div>
   );
 }
