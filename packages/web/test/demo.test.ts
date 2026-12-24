@@ -49,6 +49,15 @@ test("stopping a demo script holds its queue until it's resumed", () => {
   assert.equal(row("Ruby").script?.name, next?.name);
 });
 
+test("a demo script can be skipped only while its queue is playing", () => {
+  const { row, send } = demo();
+  const { tabId } = row("Ruby");
+  assert(tabId !== null);
+  assert(row("Ruby").actions.includes("skip_current"));
+  send({ type: "pause_queue", tabId, revision: 1 });
+  assert(!row("Ruby").actions.includes("skip_current"));
+});
+
 test("moving a demo job puts it where its new neighbor was", () => {
   const { row, send } = demo();
   const { tabId, queue } = row("Ruby");

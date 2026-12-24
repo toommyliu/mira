@@ -118,7 +118,7 @@ function actionsOf(tab: Tab | null, owned: boolean): Action[] {
     [true, "enqueue"],
     [tab.dialog !== null, "reply_dialog"],
     [owned && (tab.login === "online" || tab.login === "chooseServer"), "select_server"],
-    [busy && waiting > 0, "skip_current"],
+    [busy && !tab.paused && waiting > 0, "skip_current"],
     [tab.paused, "resume_queue"],
     [!tab.paused && waiting > 0, "pause_queue"],
     [waiting > 1, "move_queued"],
