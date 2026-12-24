@@ -164,7 +164,7 @@ export function Setups(props: { onNew: () => void }) {
   const remote = useRemote();
   const setups = () => remote.fleet().setups;
   return (
-    <section class="setups" aria-labelledby="pane-title">
+    <section class="setups" aria-labelledby="pane-title" ref={recoverFocus()}>
       <header class="pane-head">
         <div class="pane-title">
           <h1 id="pane-title" tabindex={-1}>

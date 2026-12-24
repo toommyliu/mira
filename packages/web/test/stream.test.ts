@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, mock, test } from "node:test";
 import * as Schema from "effect/Schema";
 
-import { TabId } from "../src/api.ts";
+import { API, TabId } from "../src/api.ts";
 import {
   ANSWER_MS,
   FOLLOW_TIMEOUT_MS,
@@ -92,7 +92,7 @@ const settle = async () => {
   for (let turn = 0; turn < 20; turn += 1) await new Promise((resolve) => setImmediate(resolve));
 };
 
-const hello = (streamId: string, api = 4) => ({ api, instance: "instance", streamId });
+const hello = (streamId: string, api = API) => ({ api, instance: "instance", streamId });
 
 let server = fakeServer();
 const realFetch = globalThis.fetch;
@@ -481,7 +481,7 @@ test("keeps the stream when the page shows again within 10 s", async () => {
 
 test("stops for good when Mira speaks a newer API", async () => {
   const { stream, links } = open(fakePage().page);
-  await server.connections[0]?.send("hello", hello("first", 5));
+  await server.connections[0]?.send("hello", hello("first", API + 1));
   await settle();
   mock.timers.tick(60_000);
   await settle();
