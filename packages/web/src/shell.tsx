@@ -1,6 +1,7 @@
 import { Button } from "@ui-sdk/solid/button";
 import { useShortcut, useShortcutHint } from "@ui-sdk/solid/shortcuts";
 import { Toast, ToastClose, ToastRegion, ToastTitle, createToaster } from "@ui-sdk/solid/toast";
+import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/solid/tooltip";
 import {
   For,
   Match,
@@ -11,6 +12,7 @@ import {
   createSignal,
   onCleanup,
 } from "solid-js";
+import type { JSX } from "@solidjs/web";
 
 import { type Display, type Fleet, type Session, type SetupId, type Token } from "./api.ts";
 import { type Order, type Sent, blocked, send } from "./commands.ts";
@@ -39,10 +41,22 @@ import { SidebarHandle, createSidebarWidth } from "./sidebar.tsx";
 import { type Link, type Page, openStream } from "./stream.ts";
 import { SchedulesPaused, Setups } from "./setups.tsx";
 import { type View, hashOf, parseView } from "./route.ts";
-import { Act, Icon, Mark, type Remote, RemoteContext, Toned, problem, useRemote } from "./ui.tsx";
+import {
+  Act,
+  Icon,
+  Mark,
+  type Remote,
+  RemoteContext,
+  Toned,
+  createHoverTip,
+  problem,
+  useRemote,
+} from "./ui.tsx";
 
 const TICK_MS = 10_000;
 const MINUTE_MS = 60_000;
+const RECONNECT_GRACE_MS = 1_500;
+const RECONNECTING_MS = 500;
 const SIDEBAR_ID = "sidebar";
 const SIDEBAR_KEYS = /Mac|iPhone|iPad/.test(navigator.platform) ? "control+meta+s" : "control+b";
 
@@ -75,6 +89,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   const [back, setBack] = createSignal(entry.back);
   const [dialog, setDialog] = createSignal<Dialog | null>(null);
   const [visible, setVisible] = createSignal(!page.hidden());
+  const [overdue, setOverdue] = createSignal(false);
   const [now, setNow] = createSignal(Date.now());
   const sidebar = createSidebarWidth();
   const phone = usePhone();
@@ -124,6 +139,26 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     const at = lostAt();
     return at === null || now() - at < MINUTE_MS ? null : span(now() - at);
   });
+
+  const connected = createMemo(() => link().kind === "live");
+  createEffect(
+    () => ({ connected: connected(), visible: visible() }),
+    ({ connected, visible }) => {
+      if (connected) setOverdue(false);
+      if (connected || !visible) return;
+      const timer = setTimeout(() => setOverdue(true), RECONNECT_GRACE_MS);
+      return () => clearTimeout(timer);
+    },
+  );
+  const reconnect = () =>
+    Promise.all([
+      stream.reconnect(),
+      new Promise((resolve) => setTimeout(resolve, RECONNECTING_MS)),
+    ]);
+
+  const status = () => (
+    <Connection link={link()} lost={overdue()} offline={offline()} onReconnect={reconnect} />
+  );
 
   const all = createMemo(() => {
     const current = fleet();
@@ -230,14 +265,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   };
 
   return (
-    <Show
-      when={fleet()}
-      fallback={
-        <main class="welcome">
-          <Connection link={link()} offline={offline()} />
-        </main>
-      }
-    >
+    <Show when={fleet()} fallback={<main class="welcome">{status()}</main>}>
       {(current) => {
         const report = (sent: Sent) => {
           const text = problem(sent);
@@ -262,7 +290,11 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
         };
         return (
           <RemoteContext value={remote}>
-            <div class="app" data-detail={parent() === null ? undefined : ""}>
+            <div
+              class="app"
+              data-detail={parent() === null ? undefined : ""}
+              data-stale={overdue() || link().kind === "outdated" ? "" : undefined}
+            >
               <Show when={!phone()}>
                 <div class="topbar lead">
                   <SidebarToggle open={sidebar.open()} onToggle={sidebar.toggle} />
@@ -271,7 +303,9 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                   </span>
                 </div>
                 <Show when={sidebar.open()}>
-                  <Sidebar view={shown()} width={sidebar.css()} onSearch={search} />
+                  <Sidebar view={shown()} width={sidebar.css()} onSearch={search}>
+                    {status()}
+                  </Sidebar>
                 </Show>
                 <SidebarHandle sidebar={sidebar} controls={SIDEBAR_ID} />
               </Show>
@@ -284,17 +318,8 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                       onAgain={toTop}
                     />
                   </Show>
-                  <span class="grow" />
-                  <Connection link={link()} offline={offline()} />
+                  <Show when={phone() || !sidebar.open()}>{status()}</Show>
                 </header>
-                <Show when={link().kind === "outdated"}>
-                  <div class="banner" role="status">
-                    <span>Mira was updated. Reload the page to keep going.</span>
-                    <Button class="btn" data-variant="primary" onClick={() => location.reload()}>
-                      Reload page
-                    </Button>
-                  </div>
-                </Show>
                 <main
                   class="pane"
                   ref={(element) => {
@@ -408,47 +433,87 @@ function SidebarToggle(props: { open: boolean; onToggle: () => void }) {
   );
 }
 
-function Connection(props: { link: Link; offline: string | null }) {
+function Connection(props: {
+  link: Link;
+  lost: boolean;
+  offline: string | null;
+  onReconnect: () => Promise<unknown>;
+}) {
   return (
     <span class="connection" role="status">
       <Switch>
         <Match when={props.link.kind === "live"}>
           <span class="muted">Connected</span>
         </Match>
-        <Match when={props.link.kind === "connecting"}>
+        <Match when={props.link.kind === "connecting" && !props.lost}>
           <Icon name="spinner" class="muted" />
           <span class="muted">Connecting…</span>
         </Match>
         <Match when={props.link.kind === "outdated"}>
-          <Toned tone="attention">
-            <Icon name="alert" />
-            Mira was updated
-          </Toned>
+          <Button class="btn" data-variant="ghost" onClick={() => location.reload()}>
+            Reload to update
+          </Button>
         </Match>
         <Match when={props.link.kind === "signedOut"}>
           <Toned tone="attention">Signed out</Toned>
         </Match>
         <Match when={true}>
-          <Toned tone="attention">
-            <span class="tnum">
-              Offline
-              <Show when={props.offline}>
-                {(time) => (
-                  <span class="offline-time" aria-live="off">
-                    {" "}
-                    for {time()}
-                  </span>
-                )}
-              </Show>
-            </span>
-          </Toned>
+          <Offline time={props.offline} onReconnect={props.onReconnect} />
         </Match>
       </Switch>
     </span>
   );
 }
 
-function Sidebar(props: { view: View; width: string; onSearch: () => void }) {
+function Offline(props: { time: string | null; onReconnect: () => Promise<unknown> }) {
+  const recover = recoverFocus();
+  const hover = createHoverTip();
+  return (
+    <Tooltip
+      type="description"
+      controller={hover.controller}
+      onOpenChange={(_, details) => hover.changed(details.reason)}
+    >
+      <TooltipTrigger
+        onPointerLeave={hover.leave}
+        render={(trigger) => (
+          <Button
+            {...trigger}
+            ref={[trigger.ref, recover]}
+            class="btn"
+            data-variant="ghost"
+            pendingAnnouncement="Reconnecting"
+            onClick={(event: MouseEvent) => {
+              const dismiss: unknown = trigger.onClick;
+              if (typeof dismiss === "function") dismiss(event);
+              return props.onReconnect();
+            }}
+          />
+        )}
+      >
+        <span class="tnum">
+          Offline
+          <Show when={props.time}>{(time) => <span aria-live="off"> for {time()}</span>}</Show>
+        </span>
+      </TooltipTrigger>
+      <TooltipContent
+        class="tip"
+        side="top"
+        container={document.body}
+        data-pressed={hover.pressed()}
+      >
+        Reconnect
+      </TooltipContent>
+    </Tooltip>
+  );
+}
+
+function Sidebar(props: {
+  view: View;
+  width: string;
+  onSearch: () => void;
+  children: JSX.Element;
+}) {
   const remote = useRemote();
   const keys = useShortcutHint(SEARCH_KEYS);
   const onScreen = (member: Member) =>
@@ -476,44 +541,45 @@ function Sidebar(props: { view: View; width: string; onSearch: () => void }) {
     },
   );
   return (
-    <nav
-      id={SIDEBAR_ID}
-      class="sidebar"
-      style={{ width: props.width }}
-      aria-label="Mira Web"
-      ref={(element) => {
-        nav = element;
-      }}
-    >
-      <a
-        class="nav"
-        href={hashOf({ kind: "overview", scope: { kind: "all" } })}
-        aria-current={overview()}
+    <div id={SIDEBAR_ID} class="sidebar" style={{ width: props.width }}>
+      <nav
+        class="sidebar-list"
+        aria-label="Mira Web"
+        ref={(element) => {
+          nav = element;
+        }}
       >
-        <Icon name="overview" />
-        <span class="nav-name">Overview</span>
-        <Trouble />
-      </a>
-      <Button class="nav" aria-keyshortcuts={keys.ariaKeyshortcuts()} onClick={props.onSearch}>
-        <Icon name="search" />
-        <span class="nav-name">Search</span>
-        <span class="nav-keys" aria-hidden="true">
-          {keys.text()}
-        </span>
-      </Button>
-      <Show when={listed().length > 0}>
-        <h2 class="section">Accounts</h2>
-      </Show>
-      <For each={listed()} keyed={(member: Member) => keyText(member.key)}>
-        {(member) => (
-          <TabRowLink
-            member={member()}
-            display={display()}
-            current={onScreen(member()) ? "page" : undefined}
-          />
-        )}
-      </For>
-    </nav>
+        <a
+          class="nav"
+          href={hashOf({ kind: "overview", scope: { kind: "all" } })}
+          aria-current={overview()}
+        >
+          <Icon name="overview" />
+          <span class="nav-name">Overview</span>
+          <Trouble />
+        </a>
+        <Button class="nav" aria-keyshortcuts={keys.ariaKeyshortcuts()} onClick={props.onSearch}>
+          <Icon name="search" />
+          <span class="nav-name">Search</span>
+          <span class="nav-keys" aria-hidden="true">
+            {keys.text()}
+          </span>
+        </Button>
+        <Show when={listed().length > 0}>
+          <h2 class="section">Accounts</h2>
+        </Show>
+        <For each={listed()} keyed={(member: Member) => keyText(member.key)}>
+          {(member) => (
+            <TabRowLink
+              member={member()}
+              display={display()}
+              current={onScreen(member()) ? "page" : undefined}
+            />
+          )}
+        </For>
+      </nav>
+      <footer class="sidebar-foot">{props.children}</footer>
+    </div>
   );
 }
 

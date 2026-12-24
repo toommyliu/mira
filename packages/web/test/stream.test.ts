@@ -4,6 +4,7 @@ import * as Schema from "effect/Schema";
 
 import { TabId } from "../src/api.ts";
 import {
+  ANSWER_MS,
   FOLLOW_TIMEOUT_MS,
   type Link,
   PAUSE_AFTER_MS,
@@ -14,6 +15,8 @@ import { token } from "./fixtures.ts";
 
 const tab = Schema.decodeSync(TabId);
 const encoder = new TextEncoder();
+const frame = (event: string, data: unknown) =>
+  encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`);
 
 type Connection = {
   send: (event: string, data: unknown) => Promise<void>;
@@ -44,8 +47,7 @@ function fakeServer() {
       void writer.abort(new DOMException("Aborted", "AbortError")).catch(() => undefined);
     });
     connections.push({
-      send: (event, data) =>
-        writer.write(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(data)}\n\n`)),
+      send: (event, data) => writer.write(frame(event, data)),
       end: () => writer.close(),
       aborted: () => aborted,
     });
@@ -290,6 +292,146 @@ test("delivers log pages only for the followed tab", async () => {
   await server.connections[0]?.send("log", { tabId: 3, lines: [] });
   await settle();
   assert.deepEqual(logs, [3]);
+  stream.close();
+});
+
+test("gives up on an attempt Mira never answers and tries again", async () => {
+  const { stream, links } = open(fakePage().page);
+  await settle();
+  mock.timers.tick(ANSWER_MS - 1);
+  await settle();
+  assert.equal(server.connections[0]?.aborted(), false);
+
+  mock.timers.tick(1);
+  await settle();
+  assert.equal(server.connections[0]?.aborted(), true);
+  assert.deepEqual(links, ["connecting", "retrying"]);
+
+  mock.timers.tick(1_000);
+  await settle();
+  await server.connections[1]?.send("hello", hello("second"));
+  await settle();
+  mock.timers.tick(ANSWER_MS);
+  await settle();
+  assert.equal(server.connections[1]?.aborted(), false);
+  assert.equal(links.at(-1), "live");
+  stream.close();
+});
+
+test("reconnecting by hand replaces an attempt that is still waiting for Mira", async () => {
+  const { stream, links } = open(fakePage().page);
+  await server.connections[0]?.send("hello", hello("first"));
+  await server.connections[0]?.end();
+  await settle();
+  mock.timers.tick(1_000);
+  await settle();
+  assert.equal(server.connections.length, 2);
+
+  const reconnected = stream.reconnect();
+  await settle();
+  assert.equal(server.connections[1]?.aborted(), true);
+  assert.equal(server.connections.length, 3);
+  await server.connections[2]?.send("hello", hello("third"));
+  await reconnected;
+  assert.deepEqual(links, ["connecting", "live", "retrying", "live"]);
+
+  await stream.reconnect();
+  mock.timers.tick(ANSWER_MS);
+  await settle();
+  assert.equal(server.connections.length, 3);
+  assert.equal(server.connections[2]?.aborted(), false);
+  stream.close();
+});
+
+test("a failed reconnect by hand ends and goes back to trying every second", async () => {
+  const { stream, links } = open(fakePage().page);
+  server.refuse(503);
+  await server.connections[0]?.end();
+  await settle();
+  for (const wait of [1_000, 2_000, 4_000]) {
+    mock.timers.tick(wait);
+    await settle();
+  }
+
+  await stream.reconnect();
+  assert.equal(links.at(-1), "retrying");
+  server.refuse(200);
+  mock.timers.tick(1_000);
+  await settle();
+  assert.equal(server.connections.length, 2);
+  stream.close();
+});
+
+test("showing the page again replaces an attempt that is still waiting for Mira", async () => {
+  const visibility = fakePage();
+  const { stream, links } = open(visibility.page);
+  await settle();
+  visibility.set(true);
+  visibility.set(false);
+  await settle();
+  assert.equal(server.connections[0]?.aborted(), true);
+  assert.equal(server.connections.length, 2);
+
+  await server.connections[1]?.end();
+  await settle();
+  mock.timers.tick(1_000);
+  await settle();
+  assert.equal(links.at(-1), "retrying");
+  assert.equal(server.connections.length, 3);
+  visibility.set(true);
+  visibility.set(false);
+  await settle();
+  assert.equal(server.connections[2]?.aborted(), true);
+  assert.equal(server.connections.length, 4);
+  stream.close();
+});
+
+test("ignores what a replaced attempt still delivers", async () => {
+  const late = new TransformStream<Uint8Array, Uint8Array>();
+  globalThis.fetch = () => Promise.resolve(new Response(late.readable));
+  const { stream, links } = open(fakePage().page);
+  await settle();
+  globalThis.fetch = server.fetch;
+  void stream.reconnect();
+  await late.writable.getWriter().write(frame("hello", hello("replaced")));
+  await settle();
+  assert.equal(links.includes("live"), false);
+
+  await server.connections[0]?.send("hello", hello("second"));
+  await settle();
+  assert.equal(links.at(-1), "live");
+  stream.close();
+});
+
+test("a reconnect by hand ends when showing the page again replaces it", async () => {
+  const visibility = fakePage();
+  const { stream } = open(visibility.page);
+  await server.connections[0]?.end();
+  await settle();
+  const replaced = stream.reconnect();
+  visibility.set(true);
+  visibility.set(false);
+  await replaced;
+  stream.close();
+});
+
+test("reconnecting by hand works while the first attempt after a hidden page hangs", async () => {
+  const visibility = fakePage();
+  const { stream, links } = open(visibility.page);
+  await server.connections[0]?.send("hello", hello("first"));
+  await settle();
+  visibility.set(true);
+  mock.timers.tick(PAUSE_AFTER_MS);
+  visibility.set(false);
+  await settle();
+  assert.equal(links.at(-1), "connecting");
+
+  void stream.reconnect();
+  await settle();
+  assert.equal(server.connections[1]?.aborted(), true);
+  await server.connections[2]?.send("hello", hello("third"));
+  await settle();
+  assert.equal(links.at(-1), "live");
   stream.close();
 });
 
