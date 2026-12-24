@@ -1162,6 +1162,54 @@ fn a_dialog_leaves_focus_where_its_response_moved_it(cx: &mut TestAppContext) {
     press(cx, "tab");
     press(cx, "enter");
     assert!(cx.update(|window, _| next.is_focused(window)));
+    cx.update(|window, cx| window.focus(&closing, cx));
+    open(cx);
+    press(cx, "enter");
+    assert!(cx.update(|window, _| closing.is_focused(window)));
+}
+
+struct OverOnePane {
+    pane: gpui::Bounds<gpui::Pixels>,
+    clicked: Rc<Cell<bool>>,
+}
+
+impl Render for OverOnePane {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let clicked = self.clicked.clone();
+        div()
+            .id("behind")
+            .size_full()
+            .on_click(move |_, _, _| clicked.set(true))
+            .child(
+                Dialog::new("pane", true, "Pane")
+                    .alert()
+                    .over(self.pane)
+                    .body(div().debug_selector(|| "body".into()).child("Body"))
+                    .action(Button::new("ok", "OK")),
+            )
+    }
+}
+
+#[gpui::test]
+fn a_dialog_over_a_pane_leaves_the_rest_of_the_window_clickable(cx: &mut TestAppContext) {
+    use gpui::{Bounds, Modifiers, point, px, size};
+    cx.update(mira_ui::init);
+    let clicked = Rc::new(Cell::new(false));
+    let pane = Bounds::new(point(px(200.5), px(40.0)), size(px(400.0), px(300.0)));
+    let (_, cx) = cx.add_window_view(|_, _| OverOnePane {
+        pane,
+        clicked: clicked.clone(),
+    });
+    cx.simulate_resize(size(px(900.0), px(540.0)));
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("dialog-backdrop"), Some(pane));
+    let body = cx.debug_bounds("body").unwrap();
+    assert_eq!(body.intersect(&pane), body);
+    cx.simulate_click(pane.origin + point(px(4.0), px(4.0)), Modifiers::none());
+    cx.simulate_click(body.center(), Modifiers::none());
+    assert!(!clicked.get());
+    cx.simulate_click(point(px(100.0), px(100.0)), Modifiers::none());
+    assert!(clicked.get());
 }
 
 struct SaveChanges {
