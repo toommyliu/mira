@@ -1529,11 +1529,10 @@ dd:has(> .fact-note) > .fact-value {
   font-size: 12px;
 }
 
-.panel {
-  margin-top: var(--space-16);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-panel);
-  background: var(--card);
+.queue,
+.log {
+  margin: var(--space-16) calc(-1 * var(--space-16)) 0;
+  border-top: 1px solid var(--border);
 }
 
 .panel-head {
@@ -1541,7 +1540,7 @@ dd:has(> .fact-note) > .fact-value {
   align-items: center;
   gap: var(--space-8);
   min-height: 36px;
-  padding: var(--space-4) var(--space-6) var(--space-4) var(--space-12);
+  padding: var(--space-4) var(--space-10) var(--space-4) var(--space-16);
 }
 
 .panel-head h2 {
@@ -1559,16 +1558,22 @@ dd:has(> .fact-note) > .fact-value {
   width: 24px;
 }
 
+.queue-actions {
+  display: flex;
+  gap: var(--space-4);
+  margin-left: auto;
+}
+
 .queue-list {
-  padding: 0 var(--space-6) var(--space-6);
+  padding-inline: var(--space-6);
 }
 
 .queue-row {
   display: flex;
   align-items: center;
   gap: var(--space-8);
-  min-height: var(--row);
-  padding-left: var(--space-6);
+  min-height: max(var(--row), var(--layout-control-lg));
+  padding-inline: var(--space-10) var(--space-4);
   border-radius: var(--radius-small);
   font-size: 12.5px;
 }
@@ -1578,6 +1583,7 @@ dd:has(> .fact-note) > .fact-value {
 }
 
 .queue-index {
+  flex: none;
   width: 14px;
   font-size: 11.5px;
 }
@@ -1591,7 +1597,12 @@ dd:has(> .fact-note) > .fact-value {
 
 .queue-tools {
   display: flex;
+  gap: var(--space-4);
   margin-left: auto;
+}
+
+.queue-row:not(:hover, :focus-within) .btn {
+  color: var(--muted-foreground);
 }
 
 .queue-tools .btn {
@@ -1604,12 +1615,6 @@ dd:has(> .fact-note) > .fact-value {
   flex: 1 0 240px;
   flex-direction: column;
   min-height: 0;
-  margin: var(--space-16) calc(-1 * var(--space-16)) 0;
-  border-top: 1px solid var(--border);
-}
-
-.log > .panel-head {
-  padding-inline: var(--space-16) var(--space-10);
 }
 
 .log .search {
@@ -2401,7 +2406,17 @@ span.log-text[data-tone] {
   }
 
   .queue-row {
-    min-height: 40px;
+    min-height: 44px;
+  }
+
+  .queue :is(.queue-actions, .queue-tools) .btn {
+    width: 36px;
+    height: 36px;
+  }
+
+  :is(.queue-actions, .queue-tools) {
+    gap: 0;
+    margin-right: calc(-1 * var(--space-6));
   }
 
   .run-body {

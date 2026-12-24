@@ -134,6 +134,7 @@ export function Act(props: {
   disabled?: boolean;
   reason?: string | null;
   label?: string;
+  tip?: string;
   shortcut?: string;
   class?: string;
   offline?: boolean;
@@ -147,7 +148,7 @@ export function Act(props: {
     props.disabled === true ||
     reason() !== null ||
     (props.offline !== true && remote.blocked() !== null);
-  const tip = () => reason() ?? props.label ?? null;
+  const tip = () => reason() ?? props.tip ?? props.label ?? null;
   const recover = recoverFocus(() => props.next?.());
   const hover = createHoverTip();
   return (
@@ -156,7 +157,7 @@ export function Act(props: {
       onOpenChange={(_, details) => hover.changed(details.reason)}
       disabled={tip() === null}
       shortcut={props.shortcut ?? ""}
-      type={reason() === null && props.label !== undefined ? "label" : "description"}
+      type="description"
     >
       <TooltipTrigger
         onPointerLeave={hover.leave}
