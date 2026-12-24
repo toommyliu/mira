@@ -96,6 +96,7 @@ export interface Remote {
   readonly send: (order: Order, instance?: Instance) => Promise<Sent>;
   readonly act: (order: Order, instance?: Instance) => Promise<Sent>;
   readonly report: (sent: Sent) => void;
+  readonly fail: (problem: string) => void;
   readonly go: (view: View) => void;
   readonly signOut: () => void;
 }

@@ -1,4 +1,5 @@
 import type { LogEvent, LogLine, TabId } from "./api.ts";
+import { exactClock } from "./facts.ts";
 
 export const KEEP_LINES = 500;
 
@@ -27,6 +28,22 @@ export function applyLog(log: Log, event: LogEvent): Log {
     items: items.length > KEEP_LINES ? items.slice(-KEEP_LINES) : items,
     closed: false,
   };
+}
+
+export const TRIMMED = "Older lines were trimmed.";
+
+const LEVEL_TAG = { debug: "DEBUG ", info: "", warn: "WARN ", error: "ERROR " } as const;
+
+export function logText(items: readonly LogItem[]): string {
+  return items
+    .map((item) => {
+      if (item.kind === "gap") return TRIMMED;
+      const { at, level, text, repeats = 1, detail } = item.line;
+      const times = repeats > 1 ? ` (×${repeats})` : "";
+      const more = detail === undefined ? "" : `\n${detail}`;
+      return `${exactClock(at)} ${LEVEL_TAG[level]}${text}${times}${more}`;
+    })
+    .join("\n");
 }
 
 type Viewport = Pick<HTMLElement, "scrollHeight" | "scrollTop" | "clientHeight">;

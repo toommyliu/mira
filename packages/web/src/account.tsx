@@ -25,9 +25,10 @@ import {
   tabTarget,
 } from "./fleet.ts";
 import { keepFocusInOrder, recoverFocus } from "./focus.ts";
-import { type Log, type LogItem, createLogScroll } from "./log.ts";
+import { type Log, type LogItem, TRIMMED, createLogScroll, logText } from "./log.ts";
 import { usePhone } from "./phone.ts";
 import type { RunRequest } from "./run.tsx";
+import { saveText } from "./save.ts";
 import {
   Act,
   Blocked,
@@ -72,7 +73,7 @@ export function AccountView(props: {
             />
             <BlockerCard member={current()} />
             <Queue member={current()} />
-            <LogPanel log={props.log} open={current().row.tabId !== null} />
+            <LogPanel name={current().name} log={props.log} open={current().row.tabId !== null} />
           </>
         )}
       </Show>
@@ -381,6 +382,7 @@ function Queue(props: { member: Member }) {
 
 const itemKey = (item: LogItem) => (item.kind === "line" ? `line-${item.line.id}` : item.key);
 
+const COPIED_MS = 1_500;
 const TIME_WIDTH = `${clock(0).length}ch`;
 
 function selectingIn(element: HTMLElement) {
@@ -388,7 +390,53 @@ function selectingIn(element: HTMLElement) {
   return selection !== null && !selection.isCollapsed && selection.containsNode(element, true);
 }
 
-function LogPanel(props: { log: Log; open: boolean }) {
+function LogActions(props: { name: string; items: readonly LogItem[] }) {
+  const remote = useRemote();
+  const [copied, setCopied] = createSignal(false);
+  createEffect(copied, (on) => {
+    if (!on) return;
+    const timer = setTimeout(() => setCopied(false), COPIED_MS);
+    return () => clearTimeout(timer);
+  });
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(logText(props.items));
+    } catch {
+      remote.fail("Couldn't copy the log. Allow clipboard access for this page and try again.");
+      return;
+    }
+    setCopied(true);
+    announce("Log copied");
+  };
+  const save = async () => {
+    const day = new Date().toLocaleDateString("en-CA");
+    try {
+      await saveText(`${props.name} log ${day}.txt`, logText(props.items));
+    } catch {
+      remote.fail("Couldn't save the log. Try again in a different folder.");
+    }
+  };
+  const empty = () => props.items.length === 0;
+  return (
+    <>
+      <Act
+        variant="ghost"
+        class="icon"
+        offline
+        label={copied() ? "Copied" : "Copy"}
+        disabled={empty()}
+        onPress={copy}
+      >
+        <Icon name={copied() ? "check" : "copy"} />
+      </Act>
+      <Act variant="ghost" class="icon" offline label="Export" disabled={empty()} onPress={save}>
+        <Icon name="download" />
+      </Act>
+    </>
+  );
+}
+
+function LogPanel(props: { name: string; log: Log; open: boolean }) {
   const scroll = createLogScroll();
   const [clicked, setClicked] = createSignal(false);
   let list: HTMLDivElement | undefined;
@@ -402,6 +450,8 @@ function LogPanel(props: { log: Log; open: boolean }) {
     <section class="log" aria-labelledby="log-title">
       <div class="panel-head">
         <h2 id="log-title">Log</h2>
+        <span class="grow" />
+        <LogActions name={props.name} items={props.log.items} />
       </div>
       <div
         class="log-list"
@@ -451,7 +501,7 @@ const LEVEL_TONE = { debug: "muted", info: "default", warn: "attention", error: 
 function LogRow(props: { item: LogItem }) {
   const line = (): LogLine | null => (props.item.kind === "line" ? props.item.line : null);
   return (
-    <Show when={line()} fallback={<p class="log-gap muted">Older lines were trimmed.</p>}>
+    <Show when={line()} fallback={<p class="log-gap muted">{TRIMMED}</p>}>
       {(current) => (
         <div
           class="log-line"

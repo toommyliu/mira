@@ -271,7 +271,7 @@ h1[tabindex]:focus-visible {
 }
 
 .btn[data-pending] {
-  cursor: progress;
+  cursor: pointer;
   opacity: 0.7;
 }
 

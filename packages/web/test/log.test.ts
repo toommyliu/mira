@@ -3,7 +3,8 @@ import { test } from "node:test";
 import * as Schema from "effect/Schema";
 
 import { TabId, decodeLog } from "../src/api.ts";
-import { KEEP_LINES, type Log, applyLog, createLogScroll, emptyLog } from "../src/log.ts";
+import { exactClock } from "../src/facts.ts";
+import { KEEP_LINES, type Log, applyLog, createLogScroll, emptyLog, logText } from "../src/log.ts";
 
 const tab = Schema.decodeSync(TabId);
 
@@ -86,6 +87,42 @@ test("keeps the newest lines", () => {
   const log = apply(emptyLog(tab(1)), { tabId: 1, lines });
   assert.equal(log.items.length, KEEP_LINES);
   assert.deepEqual(texts(log).at(0), "line 20");
+});
+
+test("writes levels, repeats, details and trimmed lines as text", () => {
+  const log = apply(
+    emptyLog(tab(1)),
+    {
+      tabId: 1,
+      lines: [line(1, "Started Hunt", { run: true }), line(2, "Waiting", { repeats: 3 })],
+    },
+    {
+      tabId: 1,
+      gap: true,
+      lines: [
+        line(7, "Low on potions", { level: "warn" }),
+        line(8, "Hunt failed", { level: "error", detail: "No such monster\nat hunt.ts:4" }),
+      ],
+    },
+  );
+  assert.equal(
+    logText(log.items),
+    [
+      `${exactClock(1_000)} Started Hunt`,
+      `${exactClock(2_000)} Waiting (×3)`,
+      "Older lines were trimmed.",
+      `${exactClock(7_000)} WARN Low on potions`,
+      `${exactClock(8_000)} ERROR Hunt failed`,
+      "No such monster",
+      "at hunt.ts:4",
+    ].join("\n"),
+  );
+});
+
+test("writes times to the millisecond", () => {
+  const written = (at: number) =>
+    logText(apply(emptyLog(tab(1)), { tabId: 1, lines: [line(1, "Killed", { at })] }).items);
+  assert.notEqual(written(1_005), written(1_006));
 });
 
 test("follows new output until the reader scrolls up, and again on another account", () => {

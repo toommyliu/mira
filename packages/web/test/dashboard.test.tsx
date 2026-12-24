@@ -9,7 +9,7 @@ import type { Fleet } from "../src/api.ts";
 import { ServerPicker } from "../src/blocker.tsx";
 import type { Order, Sent } from "../src/commands.ts";
 import { type Member, members } from "../src/fleet.ts";
-import { emptyLog } from "../src/log.ts";
+import { type LogItem, emptyLog, logText } from "../src/log.ts";
 import { Overview } from "../src/overview.tsx";
 import { RunDialog } from "../src/run.tsx";
 import { SetupDialog } from "../src/setup.tsx";
@@ -104,6 +104,7 @@ function show(
   const orders: Order[] = [];
   const replies: Sent[] = [];
   const reported: Sent[] = [];
+  const failed: string[] = [];
   const list = () => members(current());
   const send = (order: Order) => {
     orders.push(order);
@@ -121,12 +122,15 @@ function show(
     report: (sent) => {
       reported.push(sent);
     },
+    fail: (problem) => {
+      failed.push(problem);
+    },
     go() {},
     signOut() {},
   };
   const root = document.body.appendChild(document.createElement("div"));
   unmount = render(() => <RemoteContext value={remote}>{view(list)}</RemoteContext>, root);
-  return { orders, replies, reported, update: setCurrent };
+  return { orders, replies, reported, failed, update: setCurrent };
 }
 
 function find<T extends HTMLElement>(selector: string, name?: string): T {
@@ -1038,6 +1042,105 @@ test("closing the selected account keeps its visible log until another account o
   expect(document.querySelector(".log-list")?.textContent).not.toContain(
     "Connection lost before exit",
   );
+});
+
+const logged = (...items: LogItem[]) =>
+  show(fleet({ accounts: [account("ruby")] }), (list) => (
+    <AccountView
+      memberKey={only(list()).key}
+      back={{ kind: "all" }}
+      log={{ ...emptyLog(null), items }}
+      onBack={() => {}}
+      onRun={() => {}}
+    />
+  ));
+const killed: LogItem = { kind: "line", line: { id: 1, at: 1_000, level: "info", text: "Killed" } };
+
+test("copying the log writes its lines to the clipboard", async () => {
+  const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  const { failed } = logged(killed);
+  await settle();
+  await press("Copy");
+  expect(writeText.mock.calls).toEqual([[logText([killed])]]);
+  expect(find("button", "Copied")).toBeDefined();
+  expect(failed).toEqual([]);
+});
+
+test("copying the log says so when the browser blocks the clipboard", async () => {
+  vi.stubGlobal("navigator", { ...navigator, clipboard: undefined });
+  const { failed } = logged(killed);
+  await settle();
+  await press("Copy");
+  expect(failed).toEqual([
+    "Couldn't copy the log. Allow clipboard access for this page and try again.",
+  ]);
+});
+
+const exporting = async (createWritable: () => Promise<unknown>) => {
+  const picker = vi.fn(async (_options: { suggestedName: string }) => ({ createWritable }));
+  vi.stubGlobal("showSaveFilePicker", picker);
+  const { failed } = logged(killed);
+  await settle();
+  await press("Export");
+  return { failed, name: picker.mock.calls[0]?.[0].suggestedName };
+};
+
+test("exporting the log writes its lines to the file the person chose", async () => {
+  const saved: string[] = [];
+  let closed = false;
+  const { failed, name } = await exporting(async () => ({
+    write: async (text: string) => saved.push(text),
+    close: async () => {
+      closed = true;
+    },
+  }));
+  expect(name).toMatch(/^ruby log \d{4}-\d{2}-\d{2}\.txt$/i);
+  expect(saved).toEqual([logText([killed])]);
+  expect(closed).toBe(true);
+  expect(failed).toEqual([]);
+});
+
+test("exporting the log says so when the file can't be written", async () => {
+  const { failed } = await exporting(() =>
+    Promise.reject(new DOMException("denied", "NotAllowedError")),
+  );
+  expect(failed).toEqual(["Couldn't save the log. Try again in a different folder."]);
+});
+
+test("cancelling an export says nothing", async () => {
+  const picker = vi.fn(() => Promise.reject(new DOMException("cancelled", "AbortError")));
+  vi.stubGlobal("showSaveFilePicker", picker);
+  const { failed } = logged(killed);
+  await settle();
+  await press("Export");
+  expect(picker).toHaveBeenCalledOnce();
+  expect(failed).toEqual([]);
+});
+
+test("exporting downloads the log in a browser without a save dialog", async () => {
+  const downloads: { name: string; blob: Blob | undefined }[] = [];
+  let blob: Blob | undefined;
+  vi.stubGlobal(
+    "URL",
+    Object.assign(class extends URL {}, {
+      createObjectURL: (made: Blob) => {
+        blob = made;
+        return "blob:log";
+      },
+      revokeObjectURL() {},
+    }),
+  );
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    downloads.push({ name: this.download, blob });
+  });
+  logged(killed);
+  await settle();
+  await press("Export");
+  expect(downloads.map(({ name }) => name)).toEqual([expect.stringMatching(/^ruby log .+\.txt$/i)]);
+  expect(await downloads[0]?.blob?.text()).toBe(logText([killed]));
 });
 
 test("a refused 422 setup save marks an edited script stale and fleet updates never revert it", async () => {
