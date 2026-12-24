@@ -531,6 +531,17 @@ impl Theme {
         self.warning_wash
             .opacity(if self.dark_mode { 0.2 } else { 0.16 })
     }
+    pub fn warning_dot(&self) -> Hsla {
+        if self.dark_mode {
+            self.warning
+        } else {
+            gpui::rgb(0xc46d00).into()
+        }
+    }
+    pub fn faint_foreground(&self) -> Hsla {
+        self.muted_foreground
+            .opacity(if self.dark_mode { 0.83 } else { 0.95 })
+    }
     pub fn warning_row(&self) -> Hsla {
         self.warning_wash.opacity(0.1)
     }
@@ -836,6 +847,22 @@ mod tests {
                         to_hex(surface),
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn a_quiet_row_stays_readable_and_its_dot_visible_in_the_sidebar() {
+        for theme in [Theme::dark(), Theme::light()] {
+            for surface in [theme.frame, theme.sidebar_accent, theme.popover] {
+                let text = contrast(surface.blend(theme.faint_foreground()), surface);
+                assert!(
+                    text >= 4.5,
+                    "faint text on {} is {text:.2}:1",
+                    to_hex(surface)
+                );
+                let dot = contrast(theme.warning_dot(), surface);
+                assert!(dot >= 3.0, "the dot on {} is {dot:.2}:1", to_hex(surface));
             }
         }
     }

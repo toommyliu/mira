@@ -208,10 +208,7 @@ async fn the_sidebar_shortcut_works_after_it_hides_the_open_tab_menu(
     let cx = &mut gpui::VisualTestContext::from_window(window.into(), cx);
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
-    let trigger = point(
-        TRAFFIC_LIGHTS_WIDTH + CONTROL_SM * 1.5 + px(2.0),
-        cx.update(|_, cx| cx.theme().layout.chrome) / 2.0,
-    );
+    let trigger = cx.debug_bounds("tab-menu").unwrap().center();
     cx.simulate_click(trigger, Modifiers::none());
     assert!(cx.debug_bounds("menu-panel").is_some());
     let sidebar = |cx: &mut gpui::VisualTestContext| {
@@ -438,40 +435,29 @@ fn the_sidebar_offers_an_update_found_after_it_rendered(cx: &mut gpui::TestAppCo
 }
 
 #[test]
-fn the_hidden_sidebar_reports_the_tab_that_most_needs_a_look() {
-    let says =
-        |tabs: &[(MemberStatus, bool)]| Unsettled::among(tabs.iter().copied()).map(Unsettled::says);
-    assert_eq!(
-        says(&[(MemberStatus::Running, false), (MemberStatus::Idle, false)]),
-        None
+fn the_hidden_sidebar_counts_what_needs_you_then_what_finished_then_the_tabs() {
+    use crate::tabs::presence::{
+        Login, Presence,
+        fixtures::{online, signing_in},
+    };
+    let (running, finished) = (
+        online("/s/daily.ts", ScriptPhase::Running),
+        online("/s/daily.ts", ScriptPhase::Finished),
     );
-    assert_eq!(
-        says(&[(MemberStatus::Done, false)]),
-        None,
-        "a finished run already seen"
+    let (failed, choosing) = (
+        online("/s/daily.ts", ScriptPhase::Failed("bank is full".into())),
+        signing_in(Login::ChooseServer),
     );
-    assert_eq!(
-        says(&[(MemberStatus::Done, true)]).as_deref(),
-        Some("1 finished")
-    );
-    assert_eq!(
-        says(&[
-            (MemberStatus::Done, true),
-            (MemberStatus::NeedsYou, false),
-            (MemberStatus::NeedsYou, false)
-        ])
-        .as_deref(),
-        Some("2 need you")
-    );
-    assert_eq!(
-        says(&[
-            (MemberStatus::NeedsYou, false),
-            (MemberStatus::Failed, false),
-            (MemberStatus::Done, true)
-        ])
-        .as_deref(),
-        Some("1 failed")
-    );
+    let says = |tabs: &[(&Presence, bool)]| {
+        let tabs = tabs.iter().map(|(tab, unseen)| (tab.standing(), *unseen));
+        Tally::of(tabs).says().to_string()
+    };
+    assert_eq!(says(&[]), "No tabs");
+    assert_eq!(says(&[(&running, false)]), "1 tab");
+    assert_eq!(says(&[(&running, true), (&finished, false)]), "2 tabs");
+    assert_eq!(says(&[(&running, false), (&finished, true)]), "1 finished");
+    assert_eq!(says(&[(&finished, true), (&failed, false)]), "1 needs you");
+    assert_eq!(says(&[(&choosing, false), (&failed, false)]), "2 need you");
 }
 
 #[test]

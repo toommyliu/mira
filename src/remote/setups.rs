@@ -354,12 +354,11 @@ mod tests {
             self, AccountId,
             setups::{Setup, Step},
         },
-        fleet::view::MemberView,
         remote,
         tabs::{
             access::{PendingRuns, Validation},
             jobs::{BatchMode, ScriptPhase},
-            presence::{MemberStatus, Presence, fixtures::online},
+            presence::{Presence, fixtures::online},
             registry::TabRegistry,
         },
     };
@@ -846,11 +845,7 @@ export default function* () {}"#;
             setup(2, "Farm", &["/s/hunt.ts", "/s/boss.ts", "/s/hunt.ts"]),
             setup(3, "Empty", &[]),
         ];
-        let closed = MemberView {
-            presence: Presence::Closed(None),
-            status: MemberStatus::NotOpen,
-        };
-        let accounts = [(AccountId::of("main"), closed)].into();
+        let accounts = [(AccountId::of("main"), Presence::Closed(None))].into();
         let rows =
             cx.update(|cx| rows(&setups.map(|setup| SetupView::read(&setup, &accounts, cx))));
         assert_eq!(

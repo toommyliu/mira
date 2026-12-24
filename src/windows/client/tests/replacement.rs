@@ -80,8 +80,8 @@ fn shown_by(
         let tab = tab.map(|tab| client.sessions[tab].view.read(cx));
         let sidebar = tab.map(|tab| {
             let glance = tab.glance(Instant::now(), cx);
-            let about = glance.about.map(|about| about.to_string());
-            about.unwrap_or_else(|| format!("{} queued", glance.queued))
+            let script = glance.script.map(|script| script.to_string());
+            script.unwrap_or_else(|| format!("{} queued", glance.queued))
         });
         let dashboard = tab.and_then(|tab| {
             let name = &crate::remote::sent(tab, cx)["script"]["name"];
@@ -119,7 +119,7 @@ fn a_tab_that_adopts_an_account_takes_the_scripts_its_launch_carries_at_once(
     let tab = opened_by_hand(&client, cx);
     drops_while_signing_in(&tab, "alt", cx);
     let listed_once = (false, 1);
-    let queued = [hunt_ts(), Some("1 queued".to_owned()), hunt_ts()];
+    let queued = [hunt_ts(), hunt_ts(), hunt_ts()];
     assert_eq!(places(&client, &alt, &hunt, cx), listed_once);
     assert_eq!(shown_by(&client, &alt, cx), queued);
     assert!(waits(&alt, cx), "the login still waits for its turn");

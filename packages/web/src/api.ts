@@ -3,7 +3,6 @@ import * as Schema from "effect/Schema";
 export const Login = Schema.Literals([
   "loading",
   "loggingIn",
-  "retrying",
   "chooseServer",
   "online",
   "reconnecting",

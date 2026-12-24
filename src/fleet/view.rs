@@ -10,18 +10,12 @@ use crate::{
     schedules::{self, Planned, ScheduleDriver},
     tabs::{
         access::{PendingRuns, TabObserver, TabState, TabSummary},
-        presence::{self, MemberStatus, Presence},
+        presence::Presence,
         registry::TabRegistry,
         script_catalog::{self, ScriptCatalog},
         setup,
     },
 };
-
-#[derive(PartialEq)]
-pub(crate) struct MemberView {
-    pub(crate) presence: Presence,
-    pub(crate) status: MemberStatus,
-}
 
 #[derive(PartialEq)]
 pub(crate) struct SetupView {
@@ -32,12 +26,11 @@ pub(crate) struct SetupView {
     pub(crate) waiting: usize,
     pub(crate) done: usize,
     pub(crate) needs_you: usize,
-    pub(crate) failed: bool,
     pub(crate) planned: Option<Planned>,
 }
 
 impl SetupView {
-    pub(crate) fn read(setup: &Setup, accounts: &HashMap<AccountId, MemberView>, cx: &App) -> Self {
+    pub(crate) fn read(setup: &Setup, accounts: &HashMap<AccountId, Presence>, cx: &App) -> Self {
         let mut view = Self {
             setup: setup.clone(),
             summary: summary(setup, cx),
@@ -46,13 +39,12 @@ impl SetupView {
             waiting: 0,
             done: 0,
             needs_you: 0,
-            failed: false,
             planned: cx
                 .try_global::<ScheduleDriver>()
                 .and_then(|_| schedules::planned(setup.id(), cx)),
         };
         for id in &setup.members {
-            let Some(MemberView { presence, status }) = accounts.get(id) else {
+            let Some(presence) = accounts.get(id) else {
                 continue;
             };
             view.members.push(id.clone());
@@ -61,9 +53,9 @@ impl SetupView {
             } else if setup::waits(id, presence, cx) {
                 view.waiting += 1;
             }
-            view.done += usize::from(*status == MemberStatus::Done);
-            view.needs_you += usize::from(status.needs_you());
-            view.failed |= *status == MemberStatus::Failed;
+            let standing = presence.standing();
+            view.done += usize::from(standing.done);
+            view.needs_you += usize::from(standing.needs_you());
         }
         view
     }
@@ -82,7 +74,7 @@ fn summary(setup: &Setup, cx: &App) -> Option<SharedString> {
 #[derive(PartialEq)]
 pub(crate) struct FleetSnapshot {
     pub(crate) accounts_revision: u64,
-    pub(crate) accounts: HashMap<AccountId, MemberView>,
+    pub(crate) accounts: HashMap<AccountId, Presence>,
     pub(crate) tabs: Vec<TabSummary>,
     pub(crate) loaded: Vec<PathBuf>,
     pub(crate) timed: bool,
@@ -91,16 +83,9 @@ pub(crate) struct FleetSnapshot {
 
 impl FleetSnapshot {
     fn build(state: TabState, cx: &App) -> Self {
-        let accounts: HashMap<_, _> = state
-            .presences
-            .into_iter()
-            .map(|(id, presence)| {
-                let status = presence::status(&presence);
-                (id, MemberView { presence, status })
-            })
-            .collect();
-        let timed = accounts.values().any(|member| {
-            match &member.presence {
+        let accounts = state.presences;
+        let timed = accounts.values().any(|presence| {
+            match presence {
                 Presence::Closed(last) => last.as_ref().map(|last| &last.shown),
                 other => other
                     .live()
@@ -129,7 +114,7 @@ impl FleetSnapshot {
     }
 
     pub(crate) fn presence(&self, id: &AccountId) -> Option<&Presence> {
-        self.accounts.get(id).map(|member| &member.presence)
+        self.accounts.get(id)
     }
 }
 
@@ -339,7 +324,7 @@ mod tests {
     #[gpui::test]
     fn setup_counts_and_next_run_follow_the_members_live_status(cx: &mut gpui::TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
-        let members: [(&str, Presence); 8] = [
+        let members: [(&str, Presence); 7] = [
             ("running", online("other.ts", ScriptPhase::Running)),
             (
                 "opening",
@@ -347,7 +332,6 @@ mod tests {
             ),
             ("queued", online("daily.ts", ScriptPhase::Queued)),
             ("finished", online("daily.ts", ScriptPhase::Finished)),
-            ("exited", online("daily.ts", ScriptPhase::Exited)),
             ("stopped", online("daily.ts", ScriptPhase::Stopped)),
             ("asking", online("daily.ts", ScriptPhase::NeedsInput)),
             ("closed", Presence::Closed(None)),
@@ -378,12 +362,12 @@ mod tests {
             })
         });
         let read = |cx: &gpui::TestAppContext| lease.read_with(cx, |v, _| v.snapshot().clone());
-        let counts = |view: &SetupView| (view.running, view.waiting, view.done, view.needs_you);
+        let counts = |view: &SetupView| (view.running, view.waiting, view.needs_you);
         let before = read(cx);
         let setup = before.setup(id).unwrap();
         assert_eq!(setup.members, usernames.map(AccountId::of));
-        assert_eq!(counts(setup), (0, 0, 0, 0));
-        assert!(setup.planned.is_none() && !setup.failed);
+        assert_eq!(counts(setup), (0, 0, 0));
+        assert!(setup.planned.is_none());
 
         *shown.borrow_mut() = presences;
         cx.update(|cx| {
@@ -398,8 +382,7 @@ mod tests {
         });
         let during = read(cx);
         let setup = during.setup(id).unwrap();
-        assert_eq!(counts(setup), (2, 2, 2, 1));
-        assert!(!setup.failed);
+        assert_eq!(counts(setup), (2, 2, 1));
         assert_eq!(
             setup.planned.unwrap().next,
             Some(NextRun::At("2026-12-11T05:02:00Z".parse().unwrap()))
@@ -414,8 +397,7 @@ mod tests {
         });
         let after = read(cx);
         let setup = after.setup(id).unwrap();
-        assert_eq!(counts(setup), (2, 2, 2, 2));
-        assert!(setup.failed);
+        assert_eq!(counts(setup), (2, 2, 2));
     }
 
     #[gpui::test]

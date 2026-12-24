@@ -7,33 +7,37 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AppContext as _, BorrowAppContext as _, Bounds, Context, Entity, EntityId,
-    FocusHandle, Focusable, InteractiveElement as _, IntoElement, Modifiers, ModifiersChangedEvent,
-    MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, Role, ScrollHandle,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
+    AnyElement, App, AppContext as _, BorrowAppContext as _, Bounds, ClickEvent, Context, Entity,
+    EntityId, FocusHandle, Focusable, InteractiveElement as _, IntoElement, Modifiers,
+    ModifiersChangedEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, Role,
+    ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     TitlebarOptions, WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, actions, div,
     point, prelude::FluentBuilder as _, px, size,
 };
 
+mod edge_pills;
+mod tab_row;
+
+pub(super) use self::tab_row::state as tab_state;
+use self::{
+    edge_pills::EdgePills,
+    tab_row::{TabRow, Tally},
+};
 use super::{
-    PlayerView, TabRequest, Tool, ToolTarget,
-    account_card::Glance,
-    clock,
+    PlayerView, TabRequest, Tool, ToolTarget, clock,
     file_panel::{self, Pick},
     shortcuts::keys_for,
 };
 use mira_ui::{
-    ActiveTheme as _, Theme, Tone,
+    ActiveTheme as _, Theme,
     components::Empty,
     h_flex,
     primitives::{
-        Align, Button, Checkbox, CheckedState, Dialog, DropdownMenu, HoverCard, Icon, Kbd,
-        MenuItem, Placement, Side, Tab as TabItem, Tabs,
+        Align, Button, Checkbox, CheckedState, Dialog, DropdownMenu, Icon, MenuItem, Placement,
+        Side, Tabs,
         button::{Size, Variant},
-        icon,
     },
-    theme::{CONTROL_SM, tabular},
-    v_flex,
+    theme::CONTROL_SM,
 };
 
 use crate::{
@@ -46,7 +50,7 @@ use crate::{
         access::PendingRuns,
         jobs::Queue,
         launches::{self, Attention},
-        presence::{Home, MemberStatus, PlayerIdentified, TabSummaryChanged},
+        presence::{Home, PlayerIdentified, Standing, TabSummaryChanged},
         registry::{
             GameTab, TabPlayer, TabRegistry, TabResources, TabWindow, TabsChanged, WindowEffect,
             WindowTabs,
@@ -81,7 +85,6 @@ const EXPANSION_TIMEOUT: Duration = Duration::from_millis(80);
 const STATUS_LINGER: Duration = Duration::from_millis(1500);
 const STATUS_PADDING: Pixels = px(16.0);
 const TAB_MENU_WIDTH: Pixels = px(304.0);
-const TAB_LINE_GAP: Pixels = px(2.0);
 
 pub(crate) fn bind_keys(cx: &mut App) {
     super::script_dialog::bind_keys(cx);
@@ -175,160 +178,6 @@ struct Status {
     _hide: Task<()>,
 }
 
-struct TabPresentation {
-    number: usize,
-    view: EntityId,
-    title: SharedString,
-    glance: Glance,
-    unseen: bool,
-    hint: Option<SharedString>,
-}
-
-impl TabPresentation {
-    fn row(&self, theme: &Theme, active: bool) -> TabItem {
-        let glance = &self.glance;
-        let end = match &self.hint {
-            Some(hint) => Kbd::new(hint.clone()).into_any_element(),
-            None => tab_state(theme, glance, self.unseen).into_any_element(),
-        };
-        let tab = TabItem::new(self.title.clone())
-            .description(glance.sentence())
-            .child(tab_title(theme, &self.title, active))
-            .end_slot(end);
-        let typography = theme.typography;
-        let line = || {
-            h_flex()
-                .h(typography.secondary_line)
-                .text_caption(typography)
-                .font_weight(gpui::FontWeight::NORMAL)
-        };
-        let text = |text: &SharedString, ink| {
-            div()
-                .flex_1()
-                .min_w_0()
-                .truncate()
-                .text_color(ink)
-                .child(text.clone())
-        };
-        let script = glance.about.as_ref().map(|about| {
-            line()
-                .gap(theme.space(2.0))
-                .child(text(about, voice(theme, glance, self.unseen).about))
-                .children(glance.time.clone().map(|time| tab_figure(theme, time)))
-        });
-        let activity = glance
-            .activity
-            .as_ref()
-            .map(|activity| line().child(text(activity, theme.foreground)));
-        if script.is_none() && activity.is_none() {
-            return tab;
-        }
-        tab.detail(
-            v_flex()
-                .mt(theme.space(1.0))
-                .gap(TAB_LINE_GAP)
-                .children(script)
-                .children(activity),
-        )
-    }
-
-    fn tab(&self, theme: &Theme, active: bool) -> TabItem {
-        let tab = self.row(theme, active);
-        let Glance {
-            status,
-            note,
-            activity,
-            server,
-            script,
-            queued,
-            error,
-            ..
-        } = &self.glance;
-        if note.is_none()
-            && server.is_none()
-            && script.is_none()
-            && activity.is_none()
-            && error.is_none()
-        {
-            return tab;
-        }
-        let mut card = HoverCard::new(("tab-card", self.number), self.title.clone())
-            .placement(Placement::new(Side::Right, Align::Start));
-        if let Some(note) = note {
-            let tone = match status {
-                MemberStatus::NeedsYou => Tone::Attention,
-                _ => Tone::Neutral,
-            };
-            card = card.row("Status", note.clone(), tone);
-        }
-        if let Some(server) = server {
-            card = card.row("Server", server.clone(), Tone::Neutral);
-        }
-        if let Some(script) = script {
-            card = card.path_row("Script", script.clone());
-        }
-        if let Some(activity) = activity {
-            card = card.row("Activity", activity.clone(), Tone::Neutral);
-        }
-        match queued {
-            0 => {}
-            1 => card = card.row("Queue", "1 script waiting", Tone::Neutral),
-            queued => card = card.row("Queue", format!("{queued} scripts waiting"), Tone::Neutral),
-        }
-        if let Some(error) = error {
-            card = card.row("Error", error.clone(), Tone::Danger);
-        }
-        tab.hover_card(card)
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-enum Notice {
-    Finished,
-    NeedsYou,
-    Failed,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct Unsettled {
-    worst: Notice,
-    tabs: usize,
-}
-
-impl Unsettled {
-    fn among(tabs: impl IntoIterator<Item = (MemberStatus, bool)>) -> Option<Self> {
-        let mut found: Option<Self> = None;
-        for (status, unseen) in tabs {
-            let notice = match status {
-                MemberStatus::Failed => Notice::Failed,
-                MemberStatus::NeedsYou => Notice::NeedsYou,
-                MemberStatus::Done if unseen => Notice::Finished,
-                _ => continue,
-            };
-            match &mut found {
-                Some(found) if found.worst == notice => found.tabs += 1,
-                Some(found) if found.worst > notice => {}
-                _ => {
-                    found = Some(Self {
-                        worst: notice,
-                        tabs: 1,
-                    })
-                }
-            }
-        }
-        found
-    }
-
-    fn says(self) -> String {
-        match (self.worst, self.tabs) {
-            (Notice::Failed, tabs) => format!("{tabs} failed"),
-            (Notice::NeedsYou, 1) => "1 needs you".to_owned(),
-            (Notice::NeedsYou, tabs) => format!("{tabs} need you"),
-            (Notice::Finished, tabs) => format!("{tabs} finished"),
-        }
-    }
-}
-
 fn tool_menu(client: &WeakEntity<Client>, view: EntityId, title: &SharedString) -> Vec<MenuItem> {
     let tools = [Tool::Environment, Tool::LoaderGrabber, Tool::Packets];
     std::iter::once(MenuItem::header(format!("Open for {title}")))
@@ -341,6 +190,39 @@ fn tool_menu(client: &WeakEntity<Client>, view: EntityId, title: &SharedString) 
             })
         }))
         .collect()
+}
+
+fn row_menu(
+    client: &WeakEntity<Client>,
+    view: EntityId,
+    title: &SharedString,
+    cx: &App,
+) -> Vec<MenuItem> {
+    let close = MenuItem::action(
+        "Close tab",
+        on_client(client, move |client, window, cx| {
+            let index = client
+                .sessions
+                .iter()
+                .position(|session| session.view.entity_id() == view);
+            if let Some(index) = index {
+                client.request_close(index, window, cx);
+            }
+        }),
+    );
+    let mut items = tool_menu(client, view, title);
+    items.extend([
+        MenuItem::separator(),
+        with_shortcut(close, &CloseSession, cx),
+    ]);
+    items
+}
+
+fn with_shortcut(item: MenuItem, action: &dyn gpui::Action, cx: &App) -> MenuItem {
+    match keys_for(action, cx) {
+        Some(keys) => item.shortcut(keys),
+        None => item,
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -844,7 +726,7 @@ impl Client {
         };
         let view = view?;
         let player = self.sidebar.game_area(window, cx);
-        let bar = bar_layout(window, self.sidebar, cx.theme());
+        let bar = bar_layout(window, self.sidebar, self.sessions.len(), cx.theme());
         view.update(cx, |view, _| {
             view.bar_layout = bar;
             view.seed_layout(player, window);
@@ -1489,33 +1371,57 @@ impl Client {
         }
     }
 
-    fn glances(&self, cx: &App) -> Vec<Glance> {
+    fn waits_to_log_in(&self, session: &GameTab<PlayerView>, cx: &App) -> bool {
+        let queue = &self.group.launches.queue;
+        !queue.is_empty()
+            && session
+                .account(cx)
+                .is_some_and(|account| queue.position(&account).is_some())
+            && !session.view.read(cx).summary(cx).asking()
+    }
+
+    fn standing(&self, session: &GameTab<PlayerView>, cx: &App) -> Standing {
+        if self.waits_to_log_in(session, cx) {
+            Standing::QUEUED
+        } else {
+            session.view.read(cx).summary(cx).standing()
+        }
+    }
+
+    fn rows(&self, cx: &App) -> Rc<[TabRow]> {
         let now = Instant::now();
         self.sessions
             .iter()
-            .map(|session| session.view.read(cx).glance(now, cx))
+            .enumerate()
+            .map(|(index, session)| {
+                let glance = session.view.read(cx).glance(now, cx);
+                TabRow {
+                    number: session.number,
+                    view: session.view.entity_id(),
+                    title: session.title(cx),
+                    glance: if self.waits_to_log_in(session, cx) {
+                        glance.waiting_to_log_in()
+                    } else {
+                        glance
+                    },
+                    unseen: session.unseen,
+                    hint: self
+                        .shortcut_hints
+                        .then(|| keys_for(&SelectSession(index), cx))
+                        .flatten(),
+                }
+            })
             .collect()
     }
 
-    fn sidebar(&self, glances: Vec<Glance>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn sidebar(&self, rows: Rc<[TabRow]>, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let theme = cx.theme().clone();
         let layout = theme.layout;
-        let rows: Rc<[TabPresentation]> = self
-            .sessions
+        let needy = rows
             .iter()
-            .zip(glances)
             .enumerate()
-            .map(|(index, (session, glance))| TabPresentation {
-                number: session.number,
-                view: session.view.entity_id(),
-                title: session.title(cx),
-                glance,
-                unseen: session.unseen,
-                hint: self
-                    .shortcut_hints
-                    .then(|| keys_for(&SelectSession(index), cx))
-                    .flatten(),
-            })
+            .filter(|(_, row)| row.glance.standing.needs_you())
+            .map(|(index, _)| index)
             .collect();
         let active = self.active;
         let client = cx.weak_entity();
@@ -1525,10 +1431,10 @@ impl Client {
         let face_theme = theme.clone();
         let tabs = Tabs::new("sessions", "Tabs", rows.len(), move |index| {
             let row = &rows[index];
-            let tab = row.tab(&face_theme, index == active).context_menu({
+            let tab = row.tab(&face_theme).context_menu({
                 let client = client.clone();
                 let (view, title) = (row.view, row.title.clone());
-                move |_, _| tool_menu(&client, view, &title)
+                move |_, cx| row_menu(&client, view, &title, cx)
             });
             if row.hint.is_some() {
                 return tab;
@@ -1558,6 +1464,16 @@ impl Client {
                 .update(cx, |client, cx| client.move_session(from, to, cx))
                 .ok();
         });
+        let list = EdgePills::over(
+            tabs,
+            &self.tab_scroll,
+            needy,
+            cx.listener(|client, event: &ClickEvent, window, cx| {
+                if !matches!(event, ClickEvent::Keyboard(_)) {
+                    client.focus_active(window, cx);
+                }
+            }),
+        );
         theme
             .sidebar_pane()
             .h_full()
@@ -1576,7 +1492,7 @@ impl Client {
                     )
                     .child(self.grid_toggle(cx)),
             )
-            .child(tabs)
+            .child(list)
             .child(drag_area().flex_1())
             .children(
                 crate::windows::updates::button(Placement::new(Side::Right, Align::End), cx).map(
@@ -1593,7 +1509,7 @@ impl Client {
 
     fn bar_start(
         &self,
-        unsettled: Option<Unsettled>,
+        tally: Option<Tally>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -1626,38 +1542,13 @@ impl Client {
             .gap(layout.space(0.5))
             .occlude()
             .child(div().relative().child(toggle).children(dot))
-            .when(self.sidebar == Sidebar::Hidden, |row| {
-                let theme = cx.theme();
-                let dot = unsettled.map(|unsettled| {
-                    div()
-                        .absolute()
-                        .top_0()
-                        .right(px(-1.0))
-                        .size(px(6.0))
-                        .rounded_full()
-                        .bg(match unsettled.worst {
-                            Notice::Failed => theme.destructive,
-                            Notice::NeedsYou => theme.warning,
-                            Notice::Finished => theme.foreground,
-                        })
-                });
-                row.child(
-                    div()
-                        .relative()
-                        .child(self.tab_menu(unsettled, cx))
-                        .children(dot),
-                )
-            })
+            .children(tally.map(|tally| self.tab_menu(tally, cx)))
     }
 
-    fn tab_menu(&self, unsettled: Option<Unsettled>, cx: &mut Context<Self>) -> DropdownMenu {
+    fn tab_menu(&self, tally: Tally, cx: &mut Context<Self>) -> DropdownMenu {
         let client = cx.weak_entity();
-        let mut trigger = bar_icon_button("tab-menu", Icon::GalleryVerticalEnd, "Tabs");
-        if let Some(unsettled) = unsettled {
-            trigger = trigger.tooltip(format!("Tabs · {}", unsettled.says()));
-        }
         DropdownMenu::new("tab-menu")
-            .trigger(trigger)
+            .trigger(tab_menu_button(tally, cx.theme()))
             .disabled(self.asking(cx))
             .width(TAB_MENU_WIDTH)
             .items(move |_, cx| {
@@ -1665,19 +1556,7 @@ impl Client {
                     return Vec::new();
                 };
                 let this = this.read(cx);
-                let tabs = this
-                    .sessions
-                    .iter()
-                    .zip(this.glances(cx))
-                    .enumerate()
-                    .map(|(index, (session, glance))| MenuTab {
-                        title: session.title(cx),
-                        glance: glance.sentence(),
-                        active: index == this.active,
-                        shortcut: keys_for(&SelectSession(index), cx),
-                    })
-                    .collect();
-                tab_items(&client, tabs, this.layout, cx)
+                tab_items(&client, &this.rows(cx), this.active, this.layout, cx)
             })
     }
 
@@ -1769,59 +1648,65 @@ impl Client {
     }
 }
 
-struct MenuTab {
-    title: SharedString,
-    glance: SharedString,
-    active: bool,
-    shortcut: Option<SharedString>,
+fn tab_menu_button(tally: Tally, theme: &Theme) -> Button {
+    let says = tally.says();
+    let mark = tally.dot(theme);
+    Button::new("tab-menu", format!("Tabs, {says}"))
+        .variant(Variant::Ghost)
+        .size(Size::Small)
+        .child(
+            h_flex()
+                .debug_selector(|| "tab-menu".into())
+                .gap(theme.space(1.5))
+                .when(mark.is_some(), |label| label.child(tab_row::dot(mark)))
+                .child(says)
+                .when(mark.is_none(), |label| {
+                    label.text_color(theme.muted_foreground)
+                }),
+        )
 }
 
 fn tab_items(
     client: &WeakEntity<Client>,
-    tabs: Vec<MenuTab>,
+    rows: &[TabRow],
+    active: usize,
     layout: Layout,
     cx: &App,
 ) -> Vec<MenuItem> {
-    let shortcut = |item: MenuItem, action: &dyn gpui::Action| match keys_for(action, cx) {
-        Some(keys) => item.shortcut(keys),
-        None => item,
-    };
-    let mut items: Vec<MenuItem> = tabs
-        .into_iter()
+    let theme = cx.theme();
+    let mut items: Vec<MenuItem> = rows
+        .iter()
         .enumerate()
-        .map(|(index, tab)| {
+        .map(|(index, row)| {
             let select = on_client(client, move |client, window, cx| {
                 client.select(index, window, cx)
             });
             let close = on_client(client, move |client, window, cx| {
                 client.request_close(index, window, cx)
             });
-            let mut item = MenuItem::action(tab.title, select)
-                .checked(tab.active)
-                .description(tab.glance)
-                .dismiss("Close tab", close);
-            if let Some(keys) = tab.shortcut {
-                item = item.shortcut(keys);
-            }
-            item
+            row.item(theme, select)
+                .checked(index == active)
+                .dismiss("Close tab", close)
         })
         .collect();
     if !items.is_empty() {
         items.push(MenuItem::separator().pinned());
     }
     let new_tab = on_client(client, Client::new_tab);
-    items.push(shortcut(
+    items.push(with_shortcut(
         MenuItem::action("New tab", new_tab).pinned(),
         &NewSession,
+        cx,
     ));
     let grid = match layout {
         Layout::Single => "Grid view",
         Layout::Grid => "Single view",
     };
     let toggle_grid = on_client(client, Client::toggle_grid);
-    items.push(shortcut(
+    items.push(with_shortcut(
         MenuItem::action(grid, toggle_grid).pinned(),
         &ToggleGrid,
+        cx,
     ));
     items
 }
@@ -1834,65 +1719,6 @@ fn on_client(
     move |window, cx| {
         client.update(cx, |client, cx| f(client, window, cx)).ok();
     }
-}
-
-fn tab_title(theme: &Theme, label: &SharedString, active: bool) -> impl IntoElement {
-    let typography = theme.typography;
-    div()
-        .h(typography.body_line)
-        .line_height(typography.body_line)
-        .truncate()
-        .when(active, |name| name.font_weight(gpui::FontWeight::MEDIUM))
-        .child(label.clone())
-}
-
-struct Voice {
-    mark: Option<Icon>,
-    state: gpui::Hsla,
-    about: gpui::Hsla,
-}
-
-fn voice(theme: &Theme, glance: &Glance, unseen: bool) -> Voice {
-    let quiet = theme.muted_foreground;
-    let (mark, state, about) = match glance.status {
-        MemberStatus::Failed => (
-            Some(Icon::CircleAlert),
-            theme.destructive,
-            theme.destructive,
-        ),
-        MemberStatus::NeedsYou => (Some(Icon::TriangleAlert), theme.warning, theme.warning),
-        MemberStatus::Done if unseen => (Some(Icon::CircleCheck), theme.foreground, quiet),
-        _ => (None, quiet, quiet),
-    };
-    Voice { mark, state, about }
-}
-
-pub(super) fn tab_state(theme: &Theme, glance: &Glance, unseen: bool) -> gpui::Div {
-    let voice = voice(theme, glance, unseen);
-    h_flex()
-        .flex_none()
-        .max_w_full()
-        .gap(theme.space(1.0))
-        .text_caption(theme.typography)
-        .font_weight(gpui::FontWeight::NORMAL)
-        .text_color(voice.state)
-        .children(
-            voice
-                .mark
-                .map(|mark| icon(mark, voice.state).size(px(12.0))),
-        )
-        .child(div().truncate().child(glance.state.clone()))
-}
-
-fn tab_figure(theme: &Theme, figure: SharedString) -> gpui::Div {
-    div()
-        .flex_none()
-        .text_caption(theme.typography)
-        .font_weight(gpui::FontWeight::NORMAL)
-        .font_features(tabular())
-        .text_color(theme.muted_foreground)
-        .truncate()
-        .child(figure)
 }
 
 pub(super) fn reveal_tab(scroll: &ScrollHandle, index: usize, count: usize) {
@@ -1925,11 +1751,13 @@ pub(super) struct BarLayout {
     pub(super) sidebar_hidden: bool,
 }
 
-fn bar_layout(window: &Window, sidebar: Sidebar, theme: &Theme) -> BarLayout {
+fn bar_layout(window: &Window, sidebar: Sidebar, tabs: usize, theme: &Theme) -> BarLayout {
     let lights = traffic_lights_inset(window);
     BarLayout {
         inset: match sidebar {
-            Sidebar::Hidden => lights + CONTROL_SM * 2.0 + theme.layout.space(0.5),
+            Sidebar::Hidden => {
+                lights + CONTROL_SM + Tally::widest(tabs, window, theme) + theme.space(6.0)
+            }
             Sidebar::Full => (lights + CONTROL_SM - theme.layout.sidebar).max(BAR_PADDING),
         },
         sidebar_hidden: sidebar == Sidebar::Hidden,
@@ -2004,7 +1832,7 @@ impl Render for Client {
         } else {
             self.prepare_players(window, cx);
         }
-        let bar = bar_layout(window, self.sidebar, cx.theme());
+        let bar = bar_layout(window, self.sidebar, self.sessions.len(), cx.theme());
         for session in &self.sessions {
             if session.view.read(cx).bar_layout != bar {
                 session.view.update(cx, |view, _| view.bar_layout = bar);
@@ -2056,18 +1884,21 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let glances = self.glances(cx);
         let shown = self.sidebar == Sidebar::Full;
-        let ticking =
-            shown && window.is_visible() && glances.iter().any(|glance| glance.time.is_some());
+        let rows = shown.then(|| self.rows(cx));
+        let ticking = window.is_visible()
+            && rows
+                .as_ref()
+                .is_some_and(|rows| rows.iter().any(|row| row.glance.time.is_some()));
         clock::keep(&mut self.clock, ticking, cx);
-        let unsettled = Unsettled::among(
-            glances
-                .iter()
-                .zip(&self.sessions)
-                .map(|(glance, session)| (glance.status, session.unseen)),
-        );
-        let sidebar = shown.then(|| self.sidebar(glances, cx));
+        let tally = (!shown).then(|| {
+            Tally::of(
+                self.sessions
+                    .iter()
+                    .map(|session| (self.standing(session, cx), session.unseen)),
+            )
+        });
+        let sidebar = rows.map(|rows| self.sidebar(rows, cx));
         div()
             .window_text(cx.theme())
             .id("client")
@@ -2123,7 +1954,7 @@ impl Client {
                     .child(body)
                     .children(status),
             )
-            .child(self.bar_start(unsettled, window, cx))
+            .child(self.bar_start(tally, window, cx))
             .children(
                 self.dotnet
                     .as_ref()

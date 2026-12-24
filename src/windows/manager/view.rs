@@ -44,7 +44,7 @@ use crate::{
     ruffle::net,
     schedules, script_inputs,
     tabs::{
-        presence::{MemberStatus, Presence},
+        presence::{MemberStatus, Presence, Standing},
         script_catalog,
         setup::{Conflicts, stoppable, waits},
     },
@@ -59,45 +59,33 @@ use crate::{
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Filter {
     Done,
-    Running,
-    Starting,
+    Working,
     Needs,
     Rest,
     NotOpen,
 }
 
-const RUN_FILTERS: [Filter; 5] = [
-    Filter::Done,
-    Filter::Running,
-    Filter::Starting,
-    Filter::Needs,
-    Filter::Rest,
-];
+const RUN_FILTERS: [Filter; 4] = [Filter::Done, Filter::Working, Filter::Needs, Filter::Rest];
 
-const ROSTER_FILTERS: [Filter; 4] = [
-    Filter::Running,
-    Filter::Starting,
-    Filter::Needs,
-    Filter::NotOpen,
-];
+const ROSTER_FILTERS: [Filter; 3] = [Filter::Working, Filter::Needs, Filter::NotOpen];
 
 impl Filter {
-    pub(super) fn admits(self, status: MemberStatus) -> bool {
+    pub(super) fn admits(self, standing: Standing) -> bool {
         match self {
-            Filter::Done => status == MemberStatus::Done,
-            Filter::Running => status == MemberStatus::Running,
-            Filter::Starting => status == MemberStatus::Starting,
-            Filter::Needs => status.needs_you(),
-            Filter::Rest => matches!(status, MemberStatus::Idle | MemberStatus::NotOpen),
-            Filter::NotOpen => status == MemberStatus::NotOpen,
+            Filter::Done => standing.done,
+            Filter::Working => standing.status == Some(MemberStatus::Working),
+            Filter::Needs => standing.needs_you(),
+            Filter::Rest => {
+                matches!(standing.status, Some(MemberStatus::Idle) | None) && !standing.done
+            }
+            Filter::NotOpen => standing.status.is_none(),
         }
     }
 
     fn name(self) -> &'static str {
         match self {
             Filter::Done => "Done",
-            Filter::Running => "Running",
-            Filter::Starting => "Starting",
+            Filter::Working => "Working",
             Filter::Needs => "Needs you",
             Filter::Rest => "Not started",
             Filter::NotOpen => "Not open",
@@ -105,15 +93,11 @@ impl Filter {
     }
 }
 
-fn count(statuses: &[MemberStatus], filter: Filter) -> usize {
-    statuses
+fn count(standings: &[Standing], filter: Filter) -> usize {
+    standings
         .iter()
-        .filter(|status| filter.admits(**status))
+        .filter(|standing| filter.admits(**standing))
         .count()
-}
-
-fn any_failed(statuses: &[MemberStatus]) -> bool {
-    statuses.contains(&MemberStatus::Failed)
 }
 
 const CARD_GROUP: &str = "account-card";
@@ -141,15 +125,6 @@ fn mood_color(theme: &Theme, mood: Mood) -> Hsla {
         Mood::Quiet => theme.muted_foreground,
         Mood::Plain => theme.foreground,
         Mood::Warning => theme.warning,
-        Mood::Danger => theme.destructive,
-    }
-}
-
-fn status_color(theme: &Theme, status: MemberStatus) -> Hsla {
-    match status {
-        MemberStatus::Failed => theme.destructive,
-        MemberStatus::NeedsYou => theme.warning,
-        _ => theme.muted_foreground,
     }
 }
 
@@ -171,25 +146,16 @@ fn card_height(theme: &Theme) -> gpui::Pixels {
         + (typography.secondary_line + px(2.0)) * 3.0
 }
 
-fn attention(theme: &Theme, failed: bool, needs_you: bool) -> Option<AnyElement> {
-    let (glyph, color, label) = if failed {
-        (Icon::CircleAlert, theme.destructive, "Something failed")
-    } else if needs_you {
-        (Icon::TriangleAlert, theme.warning, "Something needs you")
-    } else {
-        return None;
-    };
-    Some(
-        div()
-            .id(label)
-            .role(Role::Image)
-            .aria_label(label)
-            .flex_none()
-            .flex()
-            .items_center()
-            .child(icon(glyph, color).size(px(12.0)))
-            .into_any_element(),
-    )
+fn attention(theme: &Theme) -> impl IntoElement + use<> {
+    let label = "Something needs you";
+    div()
+        .id(label)
+        .role(Role::Image)
+        .aria_label(label)
+        .flex_none()
+        .flex()
+        .items_center()
+        .child(icon(Icon::TriangleAlert, theme.warning).size(px(12.0)))
 }
 
 fn server_items(
@@ -865,7 +831,6 @@ struct Frame {
 struct SetupRow {
     id: SetupId,
     name: SharedString,
-    failed: bool,
     needs_you: bool,
     script: Option<SharedString>,
     card: Vec<CardRow>,
@@ -925,20 +890,17 @@ impl Manager {
         let typography = theme.typography;
         let setups = &fleet.setups;
         let tertiary = theme.muted_foreground;
-        let failed = fleet
-            .accounts
-            .values()
-            .any(|member| member.status == MemberStatus::Failed);
         let needs_you = fleet
             .accounts
             .values()
-            .any(|member| member.status.needs_you());
+            .any(|presence| presence.standing().needs_you());
         let all_theme = theme.clone();
         let all = Tabs::new("all-accounts", "Accounts", 1, move |_| {
             let tab = Tab::new("All accounts");
-            match attention(&all_theme, failed, needs_you) {
-                Some(mark) => tab.end_slot(mark),
-                None => tab,
+            if needs_you {
+                tab.end_slot(attention(&all_theme))
+            } else {
+                tab
             }
         })
         .page_sidebar()
@@ -968,7 +930,6 @@ impl Manager {
                 SetupRow {
                     id: setup.id(),
                     name: setup.name.clone().into(),
-                    failed: view.failed,
                     needs_you: view.needs_you > 0,
                     script: view.summary.clone(),
                     card: planned
@@ -1004,7 +965,7 @@ impl Manager {
                     .items_center()
                     .child(icon(Icon::Clock, tertiary).size(px(12.0)))
             });
-            let mark = attention(theme, row.failed, row.needs_you);
+            let mark = row.needs_you.then(|| attention(theme));
             let tab = Tab::new(row.name.clone())
                 .description(description)
                 .child(div().truncate().child(row.name.clone()))
@@ -1096,12 +1057,12 @@ impl Manager {
             )
     }
 
-    fn shown_filters(&self, filters: &'static [Filter], statuses: &[MemberStatus]) -> ShownFilters {
-        std::iter::once((None, statuses.len()))
+    fn shown_filters(&self, filters: &'static [Filter], standings: &[Standing]) -> ShownFilters {
+        std::iter::once((None, standings.len()))
             .chain(
                 filters
                     .iter()
-                    .map(|filter| (Some(*filter), count(statuses, *filter)))
+                    .map(|filter| (Some(*filter), count(standings, *filter)))
                     .filter(|(filter, count)| *count > 0 || self.filter == *filter),
             )
             .collect()
@@ -1111,18 +1072,11 @@ impl Manager {
         &self,
         theme: &Theme,
         shown: ShownFilters,
-        statuses: &[MemberStatus],
+        standings: &[Standing],
         compact: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ink = status_color(
-            theme,
-            if any_failed(statuses) {
-                MemberStatus::Failed
-            } else {
-                MemberStatus::NeedsYou
-            },
-        );
+        let ink = theme.warning;
         let quiet = theme.muted_foreground;
         let selected = shown
             .iter()
@@ -1140,7 +1094,7 @@ impl Manager {
         };
         let this = cx.weak_entity();
         if compact {
-            let (current, total) = (shown[selected].0, statuses.len());
+            let (current, total) = (shown[selected].0, standings.len());
             let all = move |filter: Option<Filter>| filter.map_or("All accounts", Filter::name);
             return DropdownMenu::new("status-filter")
                 .width(FILTER_MENU_WIDTH)
@@ -1207,18 +1161,18 @@ impl Manager {
     fn roster_header(
         &self,
         theme: &Theme,
-        statuses: &[MemberStatus],
+        standings: &[Standing],
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let layout = theme.layout;
         let measure = Measure { window, theme };
-        let shown = self.shown_filters(&ROSTER_FILTERS, statuses);
+        let shown = self.shown_filters(&ROSTER_FILTERS, standings);
         let add = measure.button("Add account") + px(16.0);
         let compact =
             self.toolbar_room(window, theme) < measure.tabs(&shown) + layout.space(2.0) + add;
         self.header_row(theme)
-            .child(self.filter_slot(self.filters(theme, shown, statuses, compact, cx)))
+            .child(self.filter_slot(self.filters(theme, shown, standings, compact, cx)))
             .child(
                 div()
                     .flex_none()
@@ -1242,7 +1196,7 @@ impl Manager {
         &self,
         theme: &Theme,
         view: &SetupView,
-        statuses: &[MemberStatus],
+        standings: &[Standing],
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
@@ -1250,7 +1204,7 @@ impl Manager {
         let can_stop = view.running + view.waiting > 0;
         let layout = theme.layout;
         let measure = Measure { window, theme };
-        let shown = self.shown_filters(&RUN_FILTERS, statuses);
+        let shown = self.shown_filters(&RUN_FILTERS, standings);
         let gap = layout.space(2.0);
         let min_width =
             measure.label("Start") + layout.space(1.0) + measure.label(START_KEYS) + START_CHROME;
@@ -1263,8 +1217,8 @@ impl Manager {
             }
             + START_MENU;
         let room = self.toolbar_room(window, theme) - commands;
-        let compact = !statuses.is_empty() && room - measure.tabs(&shown) < min_width;
-        let filters = if statuses.is_empty() {
+        let compact = !standings.is_empty() && room - measure.tabs(&shown) < min_width;
+        let filters = if standings.is_empty() {
             px(0.0)
         } else if compact {
             measure.filter_button(&shown, self.filter)
@@ -1281,8 +1235,8 @@ impl Manager {
             min_width,
         };
         self.header_row(theme)
-            .when(!statuses.is_empty(), |row| {
-                row.child(self.filter_slot(self.filters(theme, shown, statuses, fit.compact, cx)))
+            .when(!standings.is_empty(), |row| {
+                row.child(self.filter_slot(self.filters(theme, shown, standings, fit.compact, cx)))
             })
             .child(
                 h_flex()
@@ -1610,7 +1564,7 @@ impl Manager {
                     .group_hover(CARD_GROUP, |slot| slot.visible())
             }
         };
-        let fix = card.status.needs_you();
+        let fix = card.standing.needs_you();
         let mut actions = card.actions.iter().enumerate().map(|(at, &action)| {
             let target = account.clone();
             Button::new(
@@ -1652,7 +1606,7 @@ impl Manager {
                     (Some((title, message)), path) => HoverCard::new(id, title.clone())
                         .placement(Placement::new(Side::Bottom, Align::Start))
                         .when_some(path.clone(), |card, path| card.path_row("Script", path))
-                        .row("Error", message.clone(), Tone::Danger)
+                        .row("Error", message.clone(), Tone::Attention)
                         .child({
                             let ink = mood_color(theme, line.mood);
                             text(line)
@@ -1706,7 +1660,11 @@ impl Manager {
         let status = div()
             .flex_none()
             .text_caption(typography)
-            .text_color(status_color(theme, card.status))
+            .text_color(if fix {
+                theme.warning
+            } else {
+                theme.muted_foreground
+            })
             .map(|status| {
                 if focused {
                     status.invisible()
@@ -1714,7 +1672,7 @@ impl Manager {
                     status.group_hover(CARD_GROUP, |status| status.invisible())
                 }
             })
-            .child(card.status.label());
+            .child(card.standing.label);
         let line = typography.secondary_line + px(2.0);
         let fact = |glyph: Icon, label: &'static str, body: Div| {
             h_flex()
@@ -2402,7 +2360,7 @@ impl Render for Manager {
                 .as_ref()
                 .is_some_and(|editing| editing.setup == setup.id())
         });
-        let statuses: Vec<MemberStatus> = frame.cards.iter().map(|(_, card)| card.status).collect();
+        let standings: Vec<Standing> = frame.cards.iter().map(|(_, card)| card.standing).collect();
         self.keep_clock(frame.fleet.timed, cx);
         self.columns = theme.account_columns(window.viewport_size().width - layout.sidebar);
         mira_ui::nav::set_scroll_root(&self.grid_scroll, window, cx);
@@ -2445,10 +2403,10 @@ impl Render for Manager {
                         .edit_header(&theme, &view.setup, &frame.scripts, cx)
                         .into_any_element(),
                     Some(view) => self
-                        .watch_header(&theme, view, &statuses, window, cx)
+                        .watch_header(&theme, view, &standings, window, cx)
                         .into_any_element(),
                     None => self
-                        .roster_header(&theme, &statuses, window, cx)
+                        .roster_header(&theme, &standings, window, cx)
                         .into_any_element(),
                 };
                 let query = self.search.read(cx).text().to_owned();
@@ -2456,7 +2414,8 @@ impl Render for Manager {
                     .cards
                     .iter()
                     .filter(|(account, card)| {
-                        self.filter.is_none_or(|filter| filter.admits(card.status))
+                        self.filter
+                            .is_none_or(|filter| filter.admits(card.standing))
                             && card.matches(account, &query)
                     })
                     .map(|(account, card)| {
@@ -2634,23 +2593,38 @@ impl Render for Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::tabs::{jobs::ScriptPhase, presence::fixtures::online};
 
     #[test]
-    fn filters_count_the_statuses_they_name() {
-        let statuses = [
-            MemberStatus::Done,
-            MemberStatus::Running,
-            MemberStatus::NeedsYou,
-            MemberStatus::Failed,
-            MemberStatus::Idle,
-            MemberStatus::NotOpen,
-        ];
-        let counts: Vec<_> = RUN_FILTERS
-            .iter()
-            .map(|filter| count(&statuses, *filter))
-            .collect();
-        assert_eq!(counts, [1, 1, 0, 2, 2]);
-        assert_eq!(count(&statuses, Filter::NotOpen), 1);
-        assert!(any_failed(&statuses));
+    fn filters_count_the_accounts_they_name() {
+        let standings = [
+            online("a.ts", ScriptPhase::Finished),
+            online("a.ts", ScriptPhase::Running),
+            online("a.ts", ScriptPhase::Queued),
+            online("a.ts", ScriptPhase::NeedsInput),
+            online("a.ts", ScriptPhase::Failed("Bank is full".into())),
+            online("a.ts", ScriptPhase::Loaded),
+            Presence::Closed(None),
+        ]
+        .map(|presence| presence.standing());
+        let counts = |filters: &[Filter]| -> Vec<_> {
+            filters
+                .iter()
+                .map(|filter| (filter.name(), count(&standings, *filter)))
+                .collect()
+        };
+        assert_eq!(
+            counts(&RUN_FILTERS),
+            [
+                ("Done", 1),
+                ("Working", 2),
+                ("Needs you", 2),
+                ("Not started", 2)
+            ]
+        );
+        assert_eq!(
+            counts(&ROSTER_FILTERS),
+            [("Working", 2), ("Needs you", 2), ("Not open", 1)]
+        );
     }
 }
