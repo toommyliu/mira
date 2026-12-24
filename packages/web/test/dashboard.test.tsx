@@ -1044,16 +1044,19 @@ test("closing the selected account keeps its visible log until another account o
   );
 });
 
-const logged = (...items: LogItem[]) =>
-  show(fleet({ accounts: [account("ruby")] }), (list) => (
+const logged = (...start: LogItem[]) => {
+  const [items, setItems] = createSignal<readonly LogItem[]>(start);
+  const shown = show(fleet({ accounts: [account("ruby")] }), (list) => (
     <AccountView
       memberKey={only(list()).key}
       back={{ kind: "all" }}
-      log={{ ...emptyLog(null), items }}
+      log={{ ...emptyLog(null), items: items() }}
       onBack={() => {}}
       onRun={() => {}}
     />
   ));
+  return { ...shown, add: (item: LogItem) => setItems((current) => [...current, item]) };
+};
 const killed: LogItem = { kind: "line", line: { id: 1, at: 1_000, level: "info", text: "Killed" } };
 
 test("copying the log says so when the browser blocks the clipboard", async () => {
@@ -1157,6 +1160,27 @@ test("searching shows and copies only the matching lines until it's cleared", as
 
   await press("Clear search");
   expect(rows()).toEqual(["Killed", "Waiting"]);
+});
+
+test("the log stays put while text in it is selected, then follows new lines again", async () => {
+  const { add } = logged(killed);
+  await settle();
+  const list = find(".log-list");
+  const rows = () => list.querySelectorAll(".log-text");
+  Object.defineProperty(list, "scrollHeight", { get: () => rows().length * 20 });
+  const scrolledAfterLine = async (id: number) => {
+    add({ kind: "line", line: { id, at: 1_000 * id, level: "info", text: "Waiting" } });
+    await settle();
+    return list.scrollTop;
+  };
+  expect(await scrolledAfterLine(2)).toBe(40);
+
+  const selection = getSelection();
+  selection?.setBaseAndExtent(find("#log-title"), 0, rows().item(0), 1);
+  expect(await scrolledAfterLine(3)).toBe(40);
+
+  selection?.removeAllRanges();
+  expect(await scrolledAfterLine(4)).toBe(80);
 });
 
 test("slash moves from the log to its search, and does nothing elsewhere", async () => {
