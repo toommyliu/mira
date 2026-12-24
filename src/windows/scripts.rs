@@ -59,7 +59,7 @@ use crate::{
     packages::{self, PackageStatus},
     script_inputs::{Declared, Supplied, Values},
     scripting::{
-        self, Launch, Limit, Outcome, SkuaDiscovery,
+        self, Launch, Outcome, SkuaDiscovery,
         catalog::{ScriptSource, SourceKind, file_name},
     },
     settings::{self, CollapsedSources},
@@ -3318,24 +3318,12 @@ pub(super) fn status_of(view: &PlayerView, cx: &App) -> Option<RunStatus> {
             format!("{name} restarts after reconnecting"),
             Activity::Waiting,
         ),
-        ScriptPhase::Asking | ScriptPhase::NeedsInput => {
-            (format!("{name} is waiting for you"), Activity::NeedsYou)
-        }
-        ScriptPhase::Starting => (format!("Starting {name}"), Activity::Running),
+        ScriptPhase::NeedsInput => (format!("{name} is waiting for you"), Activity::NeedsYou),
         ScriptPhase::Running => (format!("Running {name}"), Activity::Running),
         ScriptPhase::Stopping => (format!("Stopping {name}"), Activity::Waiting),
         ScriptPhase::Finished => (format!("{name} finished"), Activity::Idle),
-        ScriptPhase::Exited => (format!("{name} exited"), Activity::Idle),
         ScriptPhase::Stopped => (format!("{name} stopped"), Activity::Stopped),
         ScriptPhase::Failed(message) => (format!("{name} failed: {message}"), Activity::Failed),
-        ScriptPhase::Killed(Limit::Turn) => (
-            format!("{name} was stopped for running too long without waiting"),
-            Activity::Failed,
-        ),
-        ScriptPhase::Killed(Limit::Memory) => (
-            format!("{name} was stopped for using too much memory"),
-            Activity::Failed,
-        ),
     };
     let failure = shown.phase.failure().map(|message| Failure {
         title: format!("{name} failed").into(),
@@ -3355,17 +3343,15 @@ pub(super) fn progress(state: &QueueState) -> Option<SharedString> {
     match state {
         QueueState::Waiting => None,
         QueueState::Underway(phase) => match phase {
-            ScriptPhase::Starting | ScriptPhase::Running => Some("Running".into()),
-            ScriptPhase::Asking | ScriptPhase::NeedsInput => Some("Needs input".into()),
+            ScriptPhase::Running => Some("Running".into()),
+            ScriptPhase::NeedsInput => Some("Needs input".into()),
             ScriptPhase::Stopping => Some("Stopping".into()),
             ScriptPhase::Held => Some("Waiting to restart".into()),
             ScriptPhase::Loaded
             | ScriptPhase::Queued
             | ScriptPhase::Finished
-            | ScriptPhase::Exited
             | ScriptPhase::Stopped
-            | ScriptPhase::Failed(_)
-            | ScriptPhase::Killed(_) => None,
+            | ScriptPhase::Failed(_) => None,
         },
         QueueState::Ended { outcome, took } => {
             Some(format!("{} · {}", ended(outcome), duration(*took)).into())

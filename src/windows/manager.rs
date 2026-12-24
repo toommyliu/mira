@@ -1008,7 +1008,8 @@ impl Manager {
         let query = self.search.read(cx).text().to_owned();
         self.cards(self.fleet.read(cx).snapshot(), Instant::now(), cx)
             .filter(|(account, card)| {
-                self.filter.is_none_or(|filter| filter.admits(card.status))
+                self.filter
+                    .is_none_or(|filter| filter.admits(card.standing))
                     && card.matches(account, &query)
             })
             .map(|(account, _)| account)

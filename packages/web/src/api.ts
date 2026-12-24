@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-export const API = 4;
+export const API = 5;
 
 const Text = Schema.NullOr(Schema.String);
 const Millis = Schema.Finite;
@@ -28,15 +28,7 @@ export type StreamId = typeof StreamId.Type;
 const Instance = Schema.String.pipe(Schema.brand("Instance"));
 export type Instance = typeof Instance.Type;
 
-export const Status = Schema.Literals([
-  "notOpen",
-  "starting",
-  "running",
-  "idle",
-  "needsYou",
-  "failed",
-  "done",
-]);
+export const Status = Schema.Literals(["needsYou", "working", "idle"]);
 export type Status = typeof Status.Type;
 
 export const Presence = Schema.Literals([
@@ -51,11 +43,11 @@ export const Login = Schema.Literals([
   "offline",
   "loading",
   "loggingIn",
-  "retrying",
   "chooseServer",
   "online",
   "reconnecting",
   "disconnected",
+  "loggedOut",
   "failed",
   "broken",
 ]);
@@ -64,16 +56,12 @@ export const Phase = Schema.Literals([
   "loaded",
   "queued",
   "held",
-  "asking",
-  "starting",
   "running",
   "needsInput",
   "stopping",
   "finished",
-  "exited",
   "stopped",
   "failed",
-  "killed",
 ]);
 export type Phase = typeof Phase.Type;
 
@@ -96,17 +84,6 @@ export const Action = Schema.Literals([
   "clear_queue",
 ]);
 export type Action = typeof Action.Type;
-
-export const TabFact = Schema.Literals(["status", "script", "time", "server", "queue", "activity"]);
-export type TabFact = typeof TabFact.Type;
-export const TabLine = Schema.Literals(["name", "second", "third", "hidden"]);
-export type TabLine = typeof TabLine.Type;
-
-const Display = Schema.Struct({
-  tabRows: Schema.Array(Schema.Tuple([TabFact, TabLine])),
-  tabHeight: Schema.Literals(["fit", "same"]),
-});
-export type Display = typeof Display.Type;
 
 const DialogRequest = Schema.Union([
   Schema.Struct({ op: Schema.Literal("alert"), message: Schema.String, title: Text }),
@@ -143,7 +120,6 @@ const Blocker = Schema.Union([
   Schema.Struct({
     kind: Schema.Literals([
       "missingInput",
-      "prompt",
       "chooseServer",
       "loginFailed",
       "disconnected",
@@ -166,7 +142,7 @@ export type QueuedJob = typeof QueuedJob.Type;
 
 const rowFields = {
   presence: Presence,
-  status: Status,
+  status: Schema.NullOr(Status),
   statusLabel: Schema.String,
   login: Login,
   percent: Schema.NullOr(Schema.Finite),
@@ -256,9 +232,7 @@ const Setup = Schema.Struct({
   launch: Schema.Struct({ grid: Schema.Boolean, newWindow: Schema.Boolean }),
   running: Schema.Int,
   waiting: Schema.Int,
-  done: Schema.Int,
   needsYou: Schema.Int,
-  failed: Schema.Int,
   stoppable: Schema.Boolean,
   planned: Schema.NullOr(Planned),
 });
@@ -269,7 +243,6 @@ export const Fleet = Schema.Struct({
   instance: Instance,
   revision: Schema.Int,
   accountsRevision: Schema.Int,
-  display: Display,
   accounts: Schema.Array(Account),
   tabs: Schema.Array(Row),
   setups: Schema.Array(Setup),

@@ -82,6 +82,6 @@ test("starting a demo setup asks about busy accounts, then queues behind them", 
     row("Onyx").queue.waiting.map((each) => each.name),
     ["Farm gold"],
   );
-  assert.equal(row("Jade").status, "running");
-  assert.equal(row("Citrine").status, "starting");
+  assert.equal(row("Jade").statusLabel, "Running");
+  assert.equal(row("Citrine").statusLabel, "Loading");
 });

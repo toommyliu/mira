@@ -20,7 +20,6 @@ import {
   servers,
 } from "./api.ts";
 import type { Answer, Values } from "./commands.ts";
-import { statusTone } from "./facts.ts";
 import {
   type Fix,
   type Member,
@@ -178,15 +177,10 @@ export function BlockerCard(props: { member: Member }) {
   return (
     <Show when={blocker()}>
       {(current) => (
-        <section
-          class="blocker"
-          data-tone={statusTone[props.member.row.status]}
-          aria-labelledby="blocker-title"
-          ref={recoverFocus()}
-        >
+        <section class="blocker" aria-labelledby="blocker-title" ref={recoverFocus()}>
           <h2 id="blocker-title" class="blocker-title">
-            <Toned tone={statusTone[props.member.row.status]}>
-              <Icon name={props.member.row.status === "failed" ? "failed" : "alert"} />
+            <Toned tone="attention">
+              <Icon name="alert" />
               {current().label}
             </Toned>
           </h2>

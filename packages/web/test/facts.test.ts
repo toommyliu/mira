@@ -1,123 +1,73 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { lastRun, sidebarDisplay, tabRow } from "../src/facts.ts";
+import { lastRun, sidebarLabel, sidebarLine } from "../src/facts.ts";
 import { account, fleet, only, setup } from "./fixtures.ts";
 
 const START = 1_000_000;
 const NOW = START + 75 * 60_000;
 
-function project(tabRows: unknown, tabHeight: "fit" | "same", over: Record<string, unknown> = {}) {
-  const current = fleet({
-    display: { tabRows, tabHeight },
-    accounts: [
-      account("ana", {
-        script: {
-          id: "hunt",
-          name: "Hunt",
-          path: "scripts/hunt.ts",
-          phase: "running",
-          activity: null,
-          since: START,
-        },
-        ...over,
-      }),
-    ],
-  });
-  const layout = tabRow(current.display, only(current.accounts), NOW);
-  return {
-    name: layout.name.map((shown) => shown.text),
-    lines: layout.lines.map((line) => ({
-      start: line.start.map((shown) => shown.text),
-      end: line.end?.text ?? null,
-    })),
-  };
-}
-
-test("puts the last configured fact of a line at the end", () => {
-  const layout = project(
-    [
-      ["status", "name"],
-      ["script", "second"],
-      ["server", "second"],
-      ["time", "second"],
-      ["queue", "third"],
-    ],
-    "fit",
-    {
-      queue: {
-        paused: false,
-        waiting: [{ id: 1, index: 2, scriptId: "farm", name: "Farm" }],
-      },
-    },
-  );
-  assert.deepEqual(layout, {
-    name: ["Running"],
-    lines: [
-      { start: ["Hunt", "Artix"], end: "1h 15m" },
-      { start: ["1 queued"], end: null },
-    ],
-  });
+const ended = (phase: string) => ({
+  script: {
+    id: "hunt",
+    name: "Hunt",
+    path: "scripts/hunt.ts",
+    phase,
+    activity: null,
+    since: START,
+  },
 });
 
-test("fit drops a line with nothing to show and same keeps it blank", () => {
-  const rows = [
-    ["script", "second"],
-    ["queue", "third"],
-  ];
-  assert.deepEqual(project(rows, "fit").lines, [{ start: ["Hunt"], end: null }]);
-  assert.deepEqual(project(rows, "same").lines, [
-    { start: ["Hunt"], end: null },
-    { start: [], end: null },
+function shown(over: Record<string, unknown>) {
+  const row = only(fleet({ accounts: [account("ana", over)] }).accounts);
+  const { script, detail } = sidebarLine(row);
+  return [sidebarLabel(row, NOW), script, detail];
+}
+
+test("a sidebar row says its status, how long for, its script and what it's doing", () => {
+  const running = { ...ended("running").script, activity: "18/50 Bone Dust" };
+  assert.deepEqual(shown({ script: running }), ["Running 1h 15m", "Hunt", "18/50 Bone Dust"]);
+  assert.deepEqual(shown({ status: "idle", statusLabel: "Done", ...ended("finished") }), [
+    "Done 1h ago",
+    "Hunt",
+    null,
+  ]);
+  assert.deepEqual(shown({ status: "idle", statusLabel: "Online", script: null }), [
+    "Online",
+    "No script",
+    null,
   ]);
 });
 
-test("same height drops the activity line until an open account has activity", () => {
-  const rows = [
-    ["script", "second"],
-    ["activity", "third"],
-  ];
-  const lines = (tabHeight: "fit" | "same", activity: string | null) => {
-    const script = {
-      id: "hunt",
-      name: "Hunt",
-      path: "scripts/hunt.ts",
-      phase: "running",
-      activity,
-      since: START,
-    };
-    const current = fleet({
-      display: { tabRows: rows, tabHeight },
-      accounts: [account("ana", { script })],
-    });
-    const row = only(current.accounts);
-    return tabRow(sidebarDisplay(current.display, [row]), row, NOW).lines.length;
+test("a row that needs you gives the reason instead of a time", () => {
+  const needs = { status: "needsYou", statusLabel: "Needs you" };
+  const scriptError = { kind: "scriptError", label: "Script error" };
+  assert.deepEqual(shown({ ...needs, ...ended("failed"), blocker: scriptError }), [
+    "Needs you",
+    "Hunt",
+    "Script error",
+  ]);
+  const dialog = {
+    kind: "dialog",
+    label: "Script prompt",
+    dialogId: 1,
+    request: { op: "alert", message: "Buy ten?", title: null },
   };
-  assert.equal(lines("same", null), 1);
-  assert.equal(lines("same", "Killing"), 2);
-  assert.equal(lines("fit", "Killing"), 2);
+  assert.deepEqual(shown({ ...needs, ...ended("needsInput"), blocker: dialog }), [
+    "Needs you",
+    "Hunt",
+    "Buy ten?",
+  ]);
+  const chooseServer = { kind: "chooseServer", label: "Choose server" };
+  assert.deepEqual(
+    shown({ ...needs, login: "chooseServer", script: null, blocker: chooseServer }),
+    ["Needs you", null, "Choose server"],
+  );
 });
 
-test("hides the script and its time until the account is online", () => {
-  const rows = [
-    ["script", "second"],
-    ["time", "second"],
-  ];
-  assert.deepEqual(project(rows, "fit", { login: "loggingIn" }).lines, []);
-});
-
-test("shows how long ago a finished script ended", () => {
-  const layout = project([["time", "second"]], "fit", {
-    script: {
-      id: "hunt",
-      name: "Hunt",
-      path: "scripts/hunt.ts",
-      phase: "finished",
-      activity: null,
-      since: START,
-    },
-  });
-  assert.deepEqual(layout.lines, [{ start: ["1h ago"], end: null }]);
+test("a logged-out row leaves out how long ago its script finished", () => {
+  const loggedOut = { status: "idle", statusLabel: "Not logged in", login: "loggedOut" };
+  assert.deepEqual(shown({ ...loggedOut, ...ended("finished") }), ["Not logged in", "Hunt", null]);
 });
 
 test("says a scheduled run had no accounts to start", () => {

@@ -22,7 +22,7 @@ use crate::{
     tabs::{
         access::TabSummary,
         jobs::ScriptPhase,
-        presence::{self, Login, MemberStatus, Presence, Waits},
+        presence::{Login, Presence, Waits},
         registry::TabRegistry,
         script_catalog::{self, LibrarySnapshot, ScriptCatalog},
         script_log::ScriptLog,
@@ -372,8 +372,8 @@ impl Projection<'_> {
             .iter()
             .filter_map(|account| {
                 let id = account.id();
-                let member = snapshot.accounts.get(&id)?;
-                let mut row = self.row(&member.presence, member.status, linked.get(&id).copied());
+                let presence = snapshot.accounts.get(&id)?;
+                let mut row = self.row(presence, linked.get(&id).copied());
                 row["id"] = json!(id.as_str());
                 row["name"] = json!(account.name);
                 row["username"] = json!(account.username);
@@ -390,17 +390,13 @@ impl Projection<'_> {
         let setups = snapshot
             .setups
             .iter()
-            .map(|view| self.setup(view, snapshot, cx))
+            .map(|view| self.setup(view, cx))
             .collect::<Vec<_>>();
         let mut body = json!({
             "api": API,
             "instance": instance,
             "revision": revision,
             "accountsRevision": snapshot.accounts_revision,
-            "display": {
-                "tabRows": snapshot.display.tab_rows,
-                "tabHeight": snapshot.display.tab_height,
-            },
         });
         body["accounts"] = Value::Array(accounts);
         body["tabs"] = Value::Array(tabs);
@@ -409,14 +405,11 @@ impl Projection<'_> {
     }
 
     fn manual(&self, tab: &TabSummary) -> Value {
-        self.row(
-            &Presence::Open(tab.status.clone()),
-            presence::open_status(&tab.status),
-            Some(tab),
-        )
+        self.row(&Presence::Open(tab.status.clone()), Some(tab))
     }
 
-    fn row(&self, presence: &Presence, status: MemberStatus, tab: Option<&TabSummary>) -> Value {
+    fn row(&self, presence: &Presence, tab: Option<&TabSummary>) -> Value {
+        let standing = presence.standing();
         let live = presence.live();
         let (presence_name, last) = match presence {
             Presence::Open(_) => ("open", None),
@@ -446,11 +439,11 @@ impl Projection<'_> {
         let (login, percent, attempt) = match live.map(|s| &s.login) {
             Some(Login::Loading(p)) => ("loading", *p, None),
             Some(Login::LoggingIn { attempt, of }) => ("loggingIn", None, Some([*attempt, *of])),
-            Some(Login::Retrying { attempt, of }) => ("retrying", None, Some([*attempt, *of])),
             Some(Login::ChooseServer) => ("chooseServer", None, None),
             Some(Login::Online) => ("online", None, None),
             Some(Login::Reconnecting) => ("reconnecting", None, None),
-            Some(Login::Disconnected) => ("disconnected", None, None),
+            Some(Login::Disconnected { .. }) => ("disconnected", None, None),
+            Some(Login::LoggedOut) => ("loggedOut", None, None),
             Some(Login::Failed(_)) => ("failed", None, None),
             Some(Login::Broken(_)) => ("broken", None, None),
             None => ("offline", None, None),
@@ -473,8 +466,8 @@ impl Projection<'_> {
             .collect::<Vec<_>>();
         let mut row = json!({
             "presence": presence_name,
-            "status": status,
-            "statusLabel": status.label(),
+            "status": standing.status,
+            "statusLabel": standing.label,
             "login": login,
             "percent": percent,
             "attempt": attempt,
@@ -493,7 +486,7 @@ impl Projection<'_> {
         row
     }
 
-    fn setup(&self, view: &SetupView, snapshot: &FleetSnapshot, cx: &App) -> Value {
+    fn setup(&self, view: &SetupView, cx: &App) -> Value {
         use crate::schedules::NextRun;
         let setup = &view.setup;
         let steps = setup
@@ -515,12 +508,6 @@ impl Projection<'_> {
                 })
             })
             .collect::<Vec<_>>();
-        let failed = view
-            .members
-            .iter()
-            .filter_map(|id| snapshot.accounts.get(id))
-            .filter(|member| member.status == MemberStatus::Failed)
-            .count();
         let planned = view.planned.map(|plan| {
             let next = plan.next.map(|next| match next {
                 NextRun::Paused => json!({"kind":"paused"}),
@@ -538,9 +525,7 @@ impl Projection<'_> {
             "launch": {"grid":setup.launch.grid, "newWindow":setup.launch.new_window},
             "running": view.running,
             "waiting": view.waiting,
-            "done": view.done,
             "needsYou": view.needs_you,
-            "failed": failed,
             "stoppable": view.running > 0 || view.waiting > 0,
             "planned": planned,
         })
@@ -558,16 +543,12 @@ fn phase(phase: &ScriptPhase) -> &'static str {
         ScriptPhase::Loaded => "loaded",
         ScriptPhase::Queued => "queued",
         ScriptPhase::Held => "held",
-        ScriptPhase::Asking => "asking",
-        ScriptPhase::Starting => "starting",
         ScriptPhase::Running => "running",
         ScriptPhase::NeedsInput => "needsInput",
         ScriptPhase::Stopping => "stopping",
         ScriptPhase::Finished => "finished",
-        ScriptPhase::Exited => "exited",
         ScriptPhase::Stopped => "stopped",
         ScriptPhase::Failed(_) => "failed",
-        ScriptPhase::Killed(_) => "killed",
     }
 }
 
@@ -582,25 +563,23 @@ fn blocker(presence: &Presence, tab: Option<&TabSummary>) -> Value {
     }
     let (kind, label) = match presence {
         Presence::Unopened(_) => ("openFailed", "Couldn't open"),
-        _ => match presence.live().map(|s| &s.login) {
-            Some(Login::ChooseServer) => ("chooseServer", "Choose server"),
-            Some(Login::Failed(_)) => ("loginFailed", "Login failed"),
-            Some(Login::Disconnected) => ("disconnected", "Disconnected"),
-            Some(Login::Broken(_)) => ("gameFailed", "Couldn't start"),
-            Some(Login::Online) => match presence
-                .live()
-                .and_then(|s| s.script.shown.as_ref())
-                .map(|s| &s.phase)
-            {
-                Some(ScriptPhase::Asking) => ("missingInput", "Missing input"),
-                Some(ScriptPhase::NeedsInput) => ("prompt", "Script prompt"),
-                Some(ScriptPhase::Failed(_) | ScriptPhase::Killed(_)) => {
-                    ("scriptError", "Script error")
-                }
+        Presence::Open(summary) => match summary.login {
+            Login::ChooseServer => ("chooseServer", "Choose server"),
+            Login::Failed(_) => ("loginFailed", "Login failed"),
+            Login::Disconnected { .. } => ("disconnected", "Disconnected"),
+            Login::LoggedOut if summary.asking() => ("disconnected", "Not logged in"),
+            Login::Broken(_) => ("gameFailed", "Couldn't start"),
+            Login::Loading(_)
+            | Login::LoggingIn { .. }
+            | Login::Online
+            | Login::Reconnecting
+            | Login::LoggedOut => match summary.leading_script().map(|script| &script.phase) {
+                Some(ScriptPhase::NeedsInput) => ("missingInput", "Missing input"),
+                Some(ScriptPhase::Failed(_)) => ("scriptError", "Script error"),
                 _ => return Value::Null,
             },
-            _ => return Value::Null,
         },
+        Presence::Waiting(_) | Presence::Closed(_) => return Value::Null,
     };
     json!({"kind":kind,"label":label})
 }
@@ -667,7 +646,6 @@ mod tests {
             self, AccountId,
             setups::{Setup, SetupId, Step},
         },
-        fleet::view::{MemberView, TabDisplaySettings},
         tabs::presence::fixtures::online,
     };
     use tokio::sync::oneshot;
@@ -774,7 +752,7 @@ mod tests {
             clock: &Clock::now(),
             library: None,
         };
-        let row = projection.row(&presence, presence::status(&presence), None);
+        let row = projection.row(&presence, None);
         assert_eq!(row["script"]["path"], "Bosses/hunt.ts");
     }
 
@@ -808,10 +786,7 @@ mod tests {
         let names = members.each_ref().map(|(name, _)| *name);
         let accounts: HashMap<_, _> = members
             .into_iter()
-            .map(|(name, presence)| {
-                let status = presence::status(&presence);
-                (AccountId::of(name), MemberView { presence, status })
-            })
+            .map(|(name, presence)| (AccountId::of(name), presence))
             .collect();
         let (script, preset, rows) = cx.update(|cx| {
             accounts::install_from(&folder, cx);
@@ -846,7 +821,6 @@ mod tests {
             let idle = Setup::new("Idle".into(), vec![AccountId::of("closed")], vec![]);
             let setups = [daily, idle].map(|setup| SetupView::read(&setup, &accounts, cx));
             let snapshot = FleetSnapshot {
-                display: TabDisplaySettings::default(),
                 accounts_revision: 1,
                 accounts,
                 tabs: vec![],
@@ -876,9 +850,7 @@ mod tests {
                 "launch": { "grid": false, "newWindow": true },
                 "running": 2,
                 "waiting": 1,
-                "done": 1,
                 "needsYou": 2,
-                "failed": 1,
                 "stoppable": true,
                 "planned": {
                     "trigger": {

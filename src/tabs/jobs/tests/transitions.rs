@@ -29,7 +29,7 @@ fn stopping_a_start_that_asks_for_inputs_takes_the_question_away() {
     let mut tab = Scene::online("main");
     tab.send(load("hunt.ts", true));
     tab.answer_check(None);
-    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Asking)));
+    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::NeedsInput)));
     assert!(tab.can_stop());
 
     tab.send(JobEvent::Stop);
@@ -70,7 +70,7 @@ fn an_answer_to_an_earlier_check_does_not_start_the_file_loaded_since() {
         id: earlier,
         inputs: Some(given()),
     });
-    assert_eq!(tab.shows(), Some(("new.ts", ScriptPhase::Starting)));
+    assert_eq!(tab.shows(), Some(("new.ts", ScriptPhase::Running)));
     assert!(tab.can_stop());
     assert_eq!(tab.runs, 0);
 
@@ -89,7 +89,7 @@ fn starting_again_reruns_the_inputs_the_run_had_and_starting_reads_the_saved_one
     tab.end(Outcome::Completed);
 
     tab.send(JobEvent::Start { again: false });
-    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Starting)));
+    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
     assert_eq!(tab.runs, 2);
     tab.answer_check(Some(Supplied::StoreUnreadable));
     assert_eq!(tab.launches[2].inputs, Supplied::StoreUnreadable);
@@ -118,7 +118,7 @@ fn a_tab_set_to_start_and_stop_safely_retreats_around_a_run() {
     let mut tab = Scene::online("main");
     tab.tab.safe = true;
     tab.run("hunt.ts");
-    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Starting)));
+    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
     assert_eq!(tab.runs, 0);
 
     tab.arrive();
@@ -199,12 +199,12 @@ fn the_walk_after_a_run_goes_on_until_the_next_run_begins() {
 
     tab.send(load("farm.ts", true));
     tab.answer_check(None);
-    assert_eq!(tab.shows(), Some(("farm.ts", ScriptPhase::Asking)));
+    assert_eq!(tab.shows(), Some(("farm.ts", ScriptPhase::NeedsInput)));
     assert!(!tab.recalled(walk), "a question leaves the player walking");
 
     tab.run("farm.ts");
     assert!(tab.recalled(walk));
-    assert_eq!(tab.shows(), Some(("farm.ts", ScriptPhase::Starting)));
+    assert_eq!(tab.shows(), Some(("farm.ts", ScriptPhase::Running)));
 }
 
 fn no_thread() -> Outcome {
@@ -248,7 +248,7 @@ fn the_entry_behind_one_that_fails_to_launch_starts_after_a_walk_of_its_own() {
     tab.arrive();
 
     tab.end(Outcome::Completed);
-    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Starting)));
+    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
     assert_eq!((tab.walks(), tab.runs), (2, 1));
 
     tab.arrive();
@@ -322,7 +322,7 @@ fn a_start_that_has_not_begun_keeps_what_the_file_showed_before_it() {
 
     tab.send(JobEvent::Start { again: false });
     tab.answer_check(None);
-    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Asking)));
+    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::NeedsInput)));
     assert_eq!(tab.jobs.status.left, killed);
 
     tab.send(JobEvent::Stop);
@@ -375,7 +375,7 @@ fn a_file_loaded_to_start_keeps_the_result_it_showed_if_the_start_never_begins()
 
     tab.send(load("hunt.ts", true));
     tab.answer_check(None);
-    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Asking)));
+    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::NeedsInput)));
     tab.send(JobEvent::Unasked("hunt.ts".into()));
     assert_eq!(tab.jobs.status.shown, killed);
 
@@ -396,7 +396,7 @@ fn a_run_replaced_by_its_own_file_keeps_how_it_ended_if_the_start_never_begins()
     tab.send(load("hunt.ts", true));
     tab.end(Outcome::Completed);
     tab.answer_check(None);
-    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Asking)));
+    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::NeedsInput)));
 
     tab.send(JobEvent::Stop);
 

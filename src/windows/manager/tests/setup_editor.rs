@@ -944,7 +944,7 @@ fn a_name_mira_cannot_use_keeps_the_setup_being_edited_in_view(cx: &mut gpui::Te
 fn leaving_a_setup_deleted_outside_mira_drops_what_was_picked_in_it(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("deleted-view", Some("Daily"), cx);
     manager.update(cx, |manager, cx| {
-        manager.set_filter(Some(super::super::view::Filter::Running), cx);
+        manager.set_filter(Some(super::super::view::Filter::Working), cx);
         manager.checked.insert(id("main"));
         manager.cursor = Some(id("main"));
     });

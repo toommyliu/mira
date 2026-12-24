@@ -1,18 +1,19 @@
-import type {
-  Action,
-  DialogRequest,
-  Fleet,
-  LogEvent,
-  LogLine,
-  Login,
-  Phase,
-  Status,
+import {
+  API,
+  type Action,
+  type DialogRequest,
+  type Fleet,
+  type LogEvent,
+  type LogLine,
+  type Login,
+  type Phase,
 } from "../src/api.ts";
 import type { AccountTarget, Order, SetupDraft, TabTarget } from "../src/commands.ts";
 import { library } from "./library.ts";
 
 type Wire = typeof Fleet.Encoded;
 type Row = Wire["tabs"][number];
+type Status = Row["status"];
 type Setup = Wire["setups"][number];
 type LogSent = typeof LogEvent.Encoded;
 
@@ -46,42 +47,36 @@ const refused = (error: string, more: object = {}): Reply => ({
 const MINUTE = 60_000;
 const KEPT_LINES = 500;
 
-const STATUS_LABEL: Record<Status, string> = {
-  notOpen: "Not open",
-  starting: "Starting",
-  running: "Running",
-  idle: "Idle",
-  needsYou: "Needs you",
-  failed: "Failed",
-  done: "Done",
+type Standing = Pick<Row, "status" | "statusLabel">;
+
+const standing = (status: Status, statusLabel: string): Standing => ({
+  status,
+  statusLabel,
+});
+const NEEDS_YOU = standing("needsYou", "Needs you");
+
+const PHASE_STANDING: Record<Phase, Standing> = {
+  loaded: standing("idle", "Online"),
+  queued: standing("working", "Queued"),
+  held: standing("working", "Restarting"),
+  running: standing("working", "Running"),
+  needsInput: NEEDS_YOU,
+  stopping: standing("working", "Stopping"),
+  finished: standing("idle", "Done"),
+  stopped: standing("idle", "Stopped"),
+  failed: NEEDS_YOU,
 };
 
-const PHASE_STATUS: Record<Phase, Status> = {
-  loaded: "idle",
-  queued: "starting",
-  held: "starting",
-  asking: "needsYou",
-  starting: "running",
-  running: "running",
-  needsInput: "needsYou",
-  stopping: "running",
-  finished: "done",
-  exited: "done",
-  stopped: "idle",
-  failed: "failed",
-  killed: "failed",
-};
-
-const LOGIN_STATUS: Record<Exclude<typeof Login.Type, "online">, Status> = {
-  offline: "notOpen",
-  loading: "starting",
-  loggingIn: "starting",
-  retrying: "starting",
-  reconnecting: "starting",
-  chooseServer: "needsYou",
-  disconnected: "needsYou",
-  failed: "failed",
-  broken: "failed",
+const LOGIN_STANDING: Record<Exclude<typeof Login.Type, "online">, Standing> = {
+  offline: standing(null, "Not open"),
+  loading: standing("working", "Loading"),
+  loggingIn: standing("working", "Logging in"),
+  reconnecting: standing("working", "Logging in"),
+  chooseServer: NEEDS_YOU,
+  disconnected: NEEDS_YOU,
+  loggedOut: standing("idle", "Not logged in"),
+  failed: NEEDS_YOU,
+  broken: NEEDS_YOU,
 };
 
 const ACTIVITY = ["Joining battleon", "Killing a Staff of Inversion", "Waiting for the party"];
@@ -94,13 +89,12 @@ function scriptPath(id: string): string {
 }
 
 const active = (tab: Tab) =>
-  tab.run !== null &&
-  ["queued", "asking", "starting", "running", "needsInput", "stopping"].includes(tab.run.phase);
+  tab.run !== null && ["queued", "running", "needsInput", "stopping"].includes(tab.run.phase);
 
-function statusOf(tab: Tab | null): Status {
-  if (tab === null) return "notOpen";
-  if (tab.login !== "online") return LOGIN_STATUS[tab.login];
-  return tab.run === null ? "idle" : PHASE_STATUS[tab.run.phase];
+function standingOf(tab: Tab | null): Standing {
+  if (tab === null) return LOGIN_STANDING.offline;
+  if (tab.login !== "online") return LOGIN_STANDING[tab.login];
+  return PHASE_STANDING[tab.run?.phase ?? "loaded"];
 }
 
 function actionsOf(tab: Tab | null, owned: boolean): Action[] {
@@ -113,7 +107,7 @@ function actionsOf(tab: Tab | null, owned: boolean): Action[] {
     [!busy, "run"],
     [busy, "replace"],
     [busy, "stop"],
-    [tab.login === "disconnected" || tab.login === "failed", "login"],
+    [["disconnected", "loggedOut", "failed"].includes(tab.login), "login"],
     [tab.run !== null && !busy, "restart"],
     [true, "enqueue"],
     [tab.dialog !== null, "reply_dialog"],
@@ -147,10 +141,9 @@ function blockerOf(tab: Tab | null): Row["blocker"] {
       break;
   }
   switch (tab.run?.phase) {
-    case "asking":
+    case "needsInput":
       return { kind: "missingInput", label: "Missing input" };
     case "failed":
-    case "killed":
       return { kind: "scriptError", label: "Script error" };
     default:
       return null;
@@ -159,16 +152,14 @@ function blockerOf(tab: Tab | null): Row["blocker"] {
 
 function rowOf(account: Account, owned: boolean): Row {
   const { tab } = account;
-  const status = statusOf(tab);
   const online = tab?.login === "online";
   const before = tab?.run ? 1 : 0;
   return {
     presence: tab === null ? "closed" : "open",
-    status,
-    statusLabel: STATUS_LABEL[status],
+    ...standingOf(tab),
     login: tab?.login ?? "offline",
     percent: tab?.login === "loading" ? 60 : null,
-    attempt: tab?.login === "retrying" ? [2, 5] : null,
+    attempt: tab?.login === "loggingIn" ? [2, 5] : null,
     tabId: tab?.id ?? null,
     revision: tab === null ? null : 1,
     title: owned ? null : account.name,
@@ -285,11 +276,12 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
       ),
     ),
     account("Pearl", tab({ login: "chooseServer" })),
-    account("Coral", tab({ login: "retrying" })),
+    account("Coral", tab({ login: "loggingIn" })),
     account("Amber", tab({ login: "disconnected" })),
+    account("Jasper", tab({ login: "loggedOut" })),
     account("Garnet", tab({ login: "failed" })),
     account("Agate", tab({ run: run("dailies", "failed", 12) })),
-    account("Lapis", tab({ run: run("hunt", "asking", 1) })),
+    account("Lapis", tab({ run: run("hunt", "needsInput", 1) })),
     account("Zircon", tab({ run: run("dailies", "finished", 26), setup: "Daily bosses" })),
     account("The Longest Account Name In The Party"),
     account("Quartz"),
@@ -352,13 +344,9 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
   }
 
   function start(on: Tab, script: string) {
-    const started: NonNullable<Tab["run"]> = { script, phase: "starting", since: Date.now() };
-    on.run = started;
+    on.run = { script, phase: "running", since: Date.now() };
     on.dialog = null;
     write(on, `Starting ${scriptName(script)}`);
-    later(1_200, () => {
-      if (started.phase === "starting") started.phase = "running";
-    });
   }
 
   function signIn(on: Tab, login: "loading" | "loggingIn" | "reconnecting") {
@@ -554,10 +542,11 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
 
   function wireSetup(setup: Plan): Setup {
     const tabs = accounts.flatMap(({ tab }) => (tab?.setup === setup.name ? [tab] : []));
-    const count = (status: Status) => tabs.filter((each) => statusOf(each) === status).length;
+    const count = (status: Status) =>
+      tabs.filter((each) => standingOf(each).status === status).length;
     const [first, ...rest] = setup.steps.map((step) => scriptName(step.scriptId));
-    const running = count("running");
-    const waiting = count("starting");
+    const running = tabs.filter((each) => standingOf(each) === PHASE_STANDING.running).length;
+    const waiting = count("working") - running;
     return {
       ...setup,
       steps: setup.steps.map((step) => ({
@@ -571,9 +560,7 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
       summary: first === undefined ? null : [first, ...rest].join(", "),
       running,
       waiting,
-      done: count("done"),
       needsYou: count("needsYou"),
-      failed: count("failed"),
       stoppable: running + waiting > 0,
     };
   }
@@ -585,21 +572,10 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
 
   return {
     fleet: (): Wire => ({
-      api: 4,
+      api: API,
       instance: "demo",
       revision,
       accountsRevision: 1,
-      display: {
-        tabRows: [
-          ["status", "name"],
-          ["script", "second"],
-          ["time", "second"],
-          ["activity", "third"],
-          ["server", "hidden"],
-          ["queue", "hidden"],
-        ],
-        tabHeight: "fit",
-      },
       accounts: accounts.map((each) => ({
         ...rowOf(each, true),
         id: each.id,

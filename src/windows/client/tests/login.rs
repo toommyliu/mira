@@ -55,7 +55,7 @@ fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_ou
                 CardJob::Loading(_) => String::new(),
             };
             (
-                (card.status, card.state.to_string(), line, card.actions),
+                (card.standing, card.state.to_string(), line, card.actions),
                 presence.queued().map(Path::to_path_buf),
                 presence.busy_with().map(Path::to_path_buf),
                 presence.has_work(),
@@ -73,6 +73,24 @@ fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_ou
     assert_eq!(dashboard["script"]["name"], "hunt.ts");
     assert_eq!(dashboard["script"]["phase"], "queued");
     assert_eq!(sidebar.queued, 1);
+    let (row, tally) = client.read_with(cx, |client, cx| {
+        let row = client.rows(cx)[0].glance.standing;
+        (row, client.standing(&client.sessions[0], cx))
+    });
+    assert_eq!((row, tally), (in_a_launch.0.0, in_a_launch.0.0));
+
+    let asking = ScriptStatus::showing(&hunt, ScriptPhase::NeedsInput, None);
+    tab.update(cx, |tab, _| tab.script.jobs.publish_as(asking));
+    let card = read(&alt, cx).0.0;
+    let (row, tally) = client.read_with(cx, |client, cx| {
+        let row = client.rows(cx)[0].glance.standing;
+        (row, client.standing(&client.sessions[0], cx))
+    });
+    assert!(
+        [card, row, tally]
+            .iter()
+            .all(|standing| standing.needs_you())
+    );
     std::fs::remove_dir_all(folder).unwrap();
 }
 

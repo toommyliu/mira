@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { isSetupId } from "../src/api.ts";
-import { blocked, fixOf, inScope, matches, members, setupOf } from "../src/fleet.ts";
+import { fixOf, inScope, matches, members, setupOf } from "../src/fleet.ts";
 import { hashOf, parseView } from "../src/route.ts";
 import { DAILY, FARM, account, fleet, only, row, setup } from "./fixtures.ts";
 
@@ -23,12 +23,12 @@ test("lists saved accounts once, then manual tabs", () => {
 test("a setup scope lists its accounts in fleet order with the status Mira gave them", () => {
   const current = fleet({
     accounts: [
-      account("ana", { status: "done", statusLabel: "Done" }),
+      account("ana", { status: "idle", statusLabel: "Done" }),
       account("bo"),
-      account("cy", { status: "idle", statusLabel: "Idle" }),
+      account("cy", { status: "idle", statusLabel: "Online" }),
     ],
     tabs: [row({ tabId: 4, title: "Alt" })],
-    setups: [setup({ members: ["cy", "ana"], done: 1 })],
+    setups: [setup({ members: ["cy", "ana"] })],
   });
   const { id } = only(current.setups);
   assert.deepEqual(
@@ -38,7 +38,7 @@ test("a setup scope lists its accounts in fleet order with the status Mira gave 
     ]),
     [
       ["ana", "Done"],
-      ["cy", "Idle"],
+      ["cy", "Online"],
     ],
   );
   assert.deepEqual(
@@ -80,11 +80,6 @@ test("each blocker offers the fix the server allows", () => {
     action: "restart",
   });
   assert.equal(fix({ blocker: scriptError, actions: ["run"] }), "retry");
-  assert.equal(fix({ blocker: { kind: "prompt", label: "Script prompt" } }), "none");
-  const current = only(
-    fleet({ accounts: [account("ana", { status: "needsYou", blocker: null })] }).accounts,
-  );
-  assert.equal(blocked(current), true);
 });
 
 test("routes round-trip through the hash and reject junk", () => {

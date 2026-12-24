@@ -460,10 +460,8 @@ fn snapshot_every_card_state() {
             "logging-in-again",
             signing_in(Login::LoggingIn { attempt: 2, of: 3 }),
         ),
-        (
-            "retrying",
-            signing_in(Login::Retrying { attempt: 2, of: 3 }),
-        ),
+        ("logged-out", signing_in(Login::LoggedOut)),
+        ("gave-up", signing_in(Login::Disconnected { gave_up: true })),
         ("reconnecting", signing_in(Login::Reconnecting)),
         ("script-queued", playing(daily(ScriptPhase::Queued, now))),
         (
@@ -495,11 +493,14 @@ fn snapshot_every_card_state() {
             playing(daily(ScriptPhase::NeedsInput, minutes(8))),
         ),
         ("choose-server", signing_in(Login::ChooseServer)),
-        ("disconnected", signing_in(Login::Disconnected)),
+        (
+            "disconnected",
+            signing_in(Login::Disconnected { gave_up: false }),
+        ),
         (
             "disconnected-held",
             Presence::Open(Summary::test(
-                Login::Disconnected,
+                Login::Disconnected { gave_up: false },
                 daily(ScriptPhase::Held, minutes(2)),
             )),
         ),
@@ -655,7 +656,10 @@ fn snapshot_cards_with_scripts_queued() {
         (
             "disconnected",
             with_queue(
-                signed_out(Login::Disconnected, ended("daily.ts", ScriptPhase::Held, 2)),
+                signed_out(
+                    Login::Disconnected { gave_up: false },
+                    ended("daily.ts", ScriptPhase::Held, 2),
+                ),
                 2,
                 true,
             ),
@@ -782,7 +786,7 @@ fn snapshot_stress() {
             "stoppingone",
             playing("ArchPaladin", "battleon", state(ScriptPhase::Stopping, minutes(14))),
         ),
-        ("disconnected one", "disconnectedone", signing_in(Login::Disconnected)),
+        ("disconnected one", "disconnectedone", signing_in(Login::Disconnected { gave_up: false })),
         ("loading", "loadingone", signing_in(Login::Loading(Some(100)))),
     ];
     let dir = std::env::temp_dir().join(format!("mira-manager-stress-{}", std::process::id()));

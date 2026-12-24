@@ -1,6 +1,6 @@
 import * as Schema from "effect/Schema";
 
-import { type Entry, type Fleet, ScriptId, StreamId, Token, decodeFleet } from "../src/api.ts";
+import { API, type Entry, type Fleet, ScriptId, StreamId, Token, decodeFleet } from "../src/api.ts";
 
 export const token = Schema.decodeSync(Token)("token");
 export const live = {
@@ -11,7 +11,7 @@ export const live = {
 export function row(over: Record<string, unknown> = {}) {
   return {
     presence: "open",
-    status: "running",
+    status: "working",
     statusLabel: "Running",
     login: "online",
     percent: null,
@@ -58,9 +58,7 @@ export function setup(over: Record<string, unknown> = {}) {
     launch: { grid: false, newWindow: false },
     running: 0,
     waiting: 0,
-    done: 0,
     needsYou: 0,
-    failed: 0,
     stoppable: false,
     planned: null,
     ...over,
@@ -70,11 +68,10 @@ export function setup(over: Record<string, unknown> = {}) {
 export function fleet(over: Record<string, unknown> = {}): Fleet {
   const decoded = decodeFleet(
     JSON.stringify({
-      api: 4,
+      api: API,
       instance: "instance",
       revision: 1,
       accountsRevision: 3,
-      display: { tabRows: [], tabHeight: "fit" },
       accounts: [],
       tabs: [],
       setups: [],

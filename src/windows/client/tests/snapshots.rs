@@ -1,4 +1,8 @@
 use super::*;
+use crate::{
+    tabs::presence::{Login, Place, ScriptState, Summary},
+    windows::account_card,
+};
 
 #[test]
 fn snapshot_dotnet_download() {
@@ -77,315 +81,6 @@ fn snapshot_close_running_scripts() {
             assert!(path.exists(), "{} was not written", path.display());
         }
     }
-}
-
-fn send(
-    cx: &mut gpui::HeadlessAppContext,
-    owner: gpui::AnyWindowHandle,
-    events: impl IntoIterator<Item = gpui::PlatformInput>,
-) {
-    for event in events {
-        cx.update_window(owner, |_, window, cx| {
-            window.dispatch_event(event, cx);
-            window.refresh();
-        })
-        .unwrap();
-        cx.run_until_parked();
-    }
-}
-
-fn press(button: MouseButton, x: f32, y: f32) -> gpui::PlatformInput {
-    gpui::PlatformInput::MouseDown(MouseDownEvent {
-        button,
-        position: point(px(x), px(y)),
-        click_count: 1,
-        ..Default::default()
-    })
-}
-
-fn lift(button: MouseButton, x: f32, y: f32) -> gpui::PlatformInput {
-    gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-        button,
-        position: point(px(x), px(y)),
-        click_count: 1,
-        ..Default::default()
-    })
-}
-
-fn slide(held: Option<MouseButton>, x: f32, y: f32) -> gpui::PlatformInput {
-    gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-        position: point(px(x), px(y)),
-        pressed_button: held,
-        ..Default::default()
-    })
-}
-
-fn customizing(folder: &Path, cx: &mut App) -> Entity<Shown> {
-    crate::settings::init(folder.join("settings.json"), cx);
-    settings::set_tab_rows(TabRows::default(), cx);
-    settings::set_tab_height(TabHeight::default(), cx);
-    let client = Client::empty_for_tests(folder, cx);
-    client.update(cx, |client, _| {
-        client.sidebar = Sidebar::Full;
-        client.customizing = Some(Customizing {
-            open: true,
-            sample: 0,
-        });
-    });
-    cx.new(|_| Shown(client))
-}
-
-const TABS_DIALOG: gpui::Size<Pixels> = gpui::size(px(860.0), px(480.0));
-const SERVER_CHIP: (f32, f32) = (262.0, 240.0);
-const THIRD_LINE_START: (f32, f32) = (250.0, 198.0);
-const SECOND_LINE_START: (f32, f32) = (250.0, 156.0);
-const STATUS_CHIP: (f32, f32) = (250.0, 114.0);
-const HIDDEN_LINE_START: (f32, f32) = (250.0, 240.0);
-
-#[test]
-fn right_clicking_the_sidebar_space_leads_to_the_tab_layout() {
-    let folder = crate::test_support::scratch("client-customize-tabs");
-    mira_ui::snapshot_with(
-        "client-customize-tabs",
-        TABS_DIALOG,
-        |_, cx| {
-            crate::settings::init(folder.join("settings.json"), cx);
-            let client = Client::empty_for_tests(&folder, cx);
-            client.update(cx, |client, _| client.sidebar = Sidebar::Full);
-            cx.new(|_| Shown(client))
-        },
-        |cx, owner| {
-            let (right, left) = (MouseButton::Right, MouseButton::Left);
-            send(
-                cx,
-                owner,
-                [
-                    press(right, 100.0, 300.0),
-                    lift(right, 100.0, 300.0),
-                    press(left, 130.0, 322.0),
-                    lift(left, 130.0, 322.0),
-                ],
-            );
-            let open = cx
-                .update_window(owner, |shown, _, cx| {
-                    let shown = shown.downcast::<Shown>().unwrap();
-                    let client = shown.read(cx).0.read(cx);
-                    client
-                        .customizing
-                        .as_ref()
-                        .map(|customizing| customizing.open)
-                })
-                .unwrap();
-            assert_eq!(open, Some(true));
-        },
-    );
-}
-
-#[test]
-fn dropping_a_fact_on_a_line_moves_it_there_in_the_sidebar_and_the_preview() {
-    let folder = crate::test_support::scratch("client-customize-tabs-drop");
-    let left = Some(MouseButton::Left);
-    let (from, to) = (SERVER_CHIP, THIRD_LINE_START);
-    mira_ui::snapshot_with(
-        "client-customize-tabs-dragging",
-        TABS_DIALOG,
-        |_, cx| customizing(&folder, cx),
-        |cx, owner| {
-            send(
-                cx,
-                owner,
-                [
-                    press(MouseButton::Left, from.0, from.1),
-                    slide(left, from.0 + 5.0, from.1),
-                    slide(left, to.0, to.1),
-                ],
-            );
-        },
-    );
-    mira_ui::snapshot_with(
-        "client-customize-tabs-dropped",
-        TABS_DIALOG,
-        |_, cx| customizing(&folder, cx),
-        |cx, owner| {
-            send(
-                cx,
-                owner,
-                [
-                    press(MouseButton::Left, from.0, from.1),
-                    slide(left, from.0 + 5.0, from.1),
-                    slide(left, to.0, to.1),
-                    lift(MouseButton::Left, to.0, to.1),
-                ],
-            );
-            let rows = cx.update(|cx| settings::tab_rows(cx));
-            assert_eq!(
-                rows.on(TabLine::Third).collect::<Vec<_>>(),
-                [TabFact::Server, TabFact::Activity]
-            );
-            assert_eq!(
-                rows.on(TabLine::Hidden).collect::<Vec<_>>(),
-                [TabFact::Queue]
-            );
-        },
-    );
-}
-
-#[test]
-fn a_carried_fact_slides_the_others_aside_and_settles_where_it_lands() {
-    use mira_ui::{FRAME, motion::TRAVEL};
-    let left = Some(MouseButton::Left);
-    let carry = || {
-        [
-            press(MouseButton::Left, SERVER_CHIP.0, SERVER_CHIP.1),
-            slide(left, SERVER_CHIP.0 + 5.0, SERVER_CHIP.1),
-            slide(left, SECOND_LINE_START.0, SECOND_LINE_START.1),
-        ]
-    };
-    let at_rest = |folder: &Path, cx: &mut App| {
-        cx.set_reduce_motion(true);
-        customizing(folder, cx)
-    };
-    let animate = |cx: &mut gpui::HeadlessAppContext, owner: gpui::AnyWindowHandle| {
-        cx.update(|cx| cx.set_reduce_motion(false));
-        for wait in [Duration::ZERO, Duration::from_secs(1)] {
-            cx.advance_clock(wait);
-            cx.update_window(owner, |_, window, cx| window.simulate_next_frame(cx))
-                .unwrap();
-            cx.run_until_parked();
-        }
-    };
-    let eased = |name: &str, recording: &mira_ui::Recording| {
-        let moving = recording.frames.iter().filter(|f| f.changed > 0).count();
-        assert!(moving > 3, "{name} moved over {moving} frames");
-        assert!(
-            recording.settled_at() <= TRAVEL + FRAME,
-            "{name} settled at {:?}",
-            recording.settled_at()
-        );
-    };
-
-    let folder = crate::test_support::scratch("client-customize-tabs-make-room");
-    let making_room = mira_ui::record(
-        "client-customize-tabs-make-room",
-        TABS_DIALOG,
-        TRAVEL * 2,
-        |_, cx| at_rest(&folder, cx),
-        |cx, owner| {
-            animate(cx, owner);
-            send(cx, owner, carry());
-        },
-    );
-    eased("client-customize-tabs-make-room", &making_room);
-
-    let folder = crate::test_support::scratch("client-customize-tabs-settle");
-    let settling = mira_ui::record(
-        "client-customize-tabs-settle",
-        TABS_DIALOG,
-        TRAVEL * 2,
-        |_, cx| at_rest(&folder, cx),
-        |cx, owner| {
-            animate(cx, owner);
-            send(cx, owner, carry());
-            cx.advance_clock(TRAVEL);
-            let (x, y) = (SECOND_LINE_START.0 + 6.0, SECOND_LINE_START.1 + 8.0);
-            send(
-                cx,
-                owner,
-                [slide(left, x, y), lift(MouseButton::Left, x, y)],
-            );
-            let rows = cx.update(|cx| settings::tab_rows(cx));
-            assert_eq!(
-                rows.on(TabLine::Second).collect::<Vec<_>>(),
-                [TabFact::Server, TabFact::Script, TabFact::Time]
-            );
-        },
-    );
-    eased("client-customize-tabs-settle", &settling);
-}
-
-#[test]
-fn snapshot_a_lane_wrapping_the_facts_its_row_has_no_room_for() {
-    let folder = crate::test_support::scratch("client-customize-tabs-wrapped");
-    let crowded = |status: TabLine| {
-        TabFact::ALL
-            .into_iter()
-            .rev()
-            .fold(TabRows::default(), |rows, fact| {
-                let line = match fact {
-                    TabFact::Status => status,
-                    _ => TabLine::Hidden,
-                };
-                rows.moved(fact, line, 0)
-            })
-    };
-    let left = Some(MouseButton::Left);
-    for (name, status, carry) in [
-        ("client-customize-tabs-wrapped", TabLine::Hidden, None),
-        (
-            "client-customize-tabs-wrapping",
-            TabLine::Name,
-            Some((STATUS_CHIP, HIDDEN_LINE_START)),
-        ),
-    ] {
-        mira_ui::snapshot_with(
-            name,
-            TABS_DIALOG,
-            |_, cx| {
-                let shown = customizing(&folder, cx);
-                settings::set_tab_rows(crowded(status), cx);
-                shown
-            },
-            |cx, owner| {
-                let Some((from, to)) = carry else {
-                    return;
-                };
-                send(
-                    cx,
-                    owner,
-                    [
-                        press(MouseButton::Left, from.0, from.1),
-                        slide(left, from.0 + 5.0, from.1),
-                        slide(left, to.0, to.1),
-                        slide(left, to.0 + 1.0, to.1),
-                    ],
-                );
-            },
-        );
-    }
-}
-
-#[test]
-fn a_preview_row_answers_the_pointer_like_a_sidebar_row() {
-    let folder = crate::test_support::scratch("client-customize-tabs-hover");
-    mira_ui::snapshot_with(
-        "client-customize-tabs-hover",
-        TABS_DIALOG,
-        |_, cx| customizing(&folder, cx),
-        |cx, owner| {
-            let (x, y) = (600.0, 240.0);
-            send(
-                cx,
-                owner,
-                [
-                    slide(None, x, y),
-                    slide(None, x + 1.0, y),
-                    press(MouseButton::Left, x, y),
-                    lift(MouseButton::Left, x, y),
-                ],
-            );
-            let sample = cx
-                .update_window(owner, |shown, _, cx| {
-                    let shown = shown.downcast::<Shown>().unwrap();
-                    let client = shown.read(cx).0.read(cx);
-                    client
-                        .customizing
-                        .as_ref()
-                        .map(|customizing| customizing.sample)
-                })
-                .unwrap();
-            assert_eq!(sample, Some(2), "a click shows the row as the current tab");
-        },
-    );
 }
 
 #[test]
@@ -490,29 +185,55 @@ fn snapshot_sidebar_update_card() {
     }
 }
 
-fn glance(
-    status: MemberStatus,
-    state: &'static str,
-    about: Option<&'static str>,
-    time: Option<&'static str>,
-) -> Glance {
-    Glance {
-        status,
-        about: about.map(Into::into),
-        time: time.map(Into::into),
-        ..Glance::quiet(state)
+fn playing(script: &str, phase: ScriptPhase, minutes: u64) -> Summary {
+    let since = Instant::now() - Duration::from_secs(minutes * 60);
+    let place = Place {
+        server: Some("Twig".into()),
+        area: None,
+        cell: None,
+    };
+    Summary {
+        place: Some(place),
+        ..Summary::test(
+            Login::Online,
+            Some(ScriptState::test(script, phase, Some(since))),
+        )
     }
+}
+
+fn doing(activity: &str, summary: Summary) -> Summary {
+    Summary {
+        activity: Some(activity.to_owned().into()),
+        ..summary
+    }
+}
+
+fn failed(message: &str) -> ScriptPhase {
+    ScriptPhase::Failed(message.into())
+}
+
+fn tab_rows(
+    view: EntityId,
+    tabs: impl IntoIterator<Item = (&'static str, Summary)>,
+) -> Vec<TabRow> {
+    tabs.into_iter()
+        .enumerate()
+        .map(|(index, (title, summary))| TabRow {
+            number: index + 1,
+            view,
+            title: title.into(),
+            glance: account_card::glance(&summary, Some("Which quest first?"), Instant::now()),
+            unseen: false,
+            hint: None,
+        })
+        .collect()
 }
 
 #[expect(
     clippy::disallowed_methods,
     reason = "black stands in for the game beside the sidebar"
 )]
-fn rows_in_a_sidebar(
-    theme: &Theme,
-    rows: Vec<TabPresentation>,
-    current: usize,
-) -> impl IntoElement + use<> {
+fn rows_in_a_sidebar(theme: &Theme, rows: Vec<TabRow>, current: usize) -> impl IntoElement + use<> {
     let face = theme.clone();
     div()
         .size_full()
@@ -527,8 +248,8 @@ fn rows_in_a_sidebar(
                     Tabs::new("sessions", "Tabs", rows.len(), move |index| {
                         let row = &rows[index];
                         let (view, title) = (row.view, row.title.clone());
-                        let tab = row.tab(&face, index == current).context_menu(move |_, _| {
-                            row_menu(&WeakEntity::new_invalid(), view, &title)
+                        let tab = row.tab(&face).context_menu(move |_, cx| {
+                            row_menu(&WeakEntity::new_invalid(), view, &title, cx)
                         });
                         if row.hint.is_some() {
                             return tab;
@@ -542,255 +263,134 @@ fn rows_in_a_sidebar(
         )
 }
 
-struct SessionRow;
+struct Rows(fn(EntityId) -> Vec<TabRow>);
 
-impl Render for SessionRow {
+impl Render for Rows {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let row = TabPresentation {
-            view: cx.entity_id(),
-            number: 1,
-            title: "Artix".into(),
-            glance: Glance {
-                server: Some("Twig".into()),
-                script: Some("~/Mira/scripts/daily.ts".into()),
-                activity: Some("18/50 Bone Dust".into()),
-                ..glance(
-                    MemberStatus::Running,
-                    "Running",
-                    Some("daily.ts"),
-                    Some("14m"),
-                )
-            },
-            unseen: false,
-            rows: TabRows::default(),
-            height: TabHeight::Fit,
-            hint: None,
-        };
-        rows_in_a_sidebar(&theme, vec![row], 0)
+        rows_in_a_sidebar(cx.theme(), self.0(cx.entity_id()), 0)
     }
 }
 
-struct StressRows {
-    rows: TabRows,
-    height: TabHeight,
-    hints: bool,
+fn one_row(view: EntityId) -> Vec<TabRow> {
+    let artix = doing(
+        "18/50 Bone Dust",
+        playing("/s/daily.ts", ScriptPhase::Running, 14),
+    );
+    tab_rows(view, [("Artix", artix)])
 }
 
-impl Render for StressRows {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let view = cx.entity_id();
-        let script = "legion-revenant-fealty-and-exalted-crown-farm.ts";
-        let rows = [
-            ("The Legendary Hero Of Battleon And Beyond", glance(MemberStatus::Running, "Running", Some(script), Some("11h 59m")), Some("⌘1".into())),
-            ("xXx_SuperLongUsernameWithoutAnySpaces_xXx", glance(MemberStatus::NeedsYou, "Needs input", Some(script), None), Some("⌘2".into())),
-            ("a", glance(MemberStatus::Failed, "Failed", Some("Couldn't join house-12345678, the room is full"), Some("59m ago")), None),
-            ("Wwwwwwwwwwwwwwwwwwwwwwwwwwwwww", glance(MemberStatus::Starting, "Logging in 2/3", None, None), Some("⌘10".into())),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(index, (title, glance, hint))| TabPresentation {
-            view,
-            number: index + 1,
-            title: title.into(),
-            glance: Glance {
-                note: Some("legion-revenant-fealty-and-exalted-crown-farm.ts is waiting for you".into()),
-                server: Some("Swordhaven (EU)".into()),
-                script: Some("~/Mira/scripts/legion/daily-quests-and-weekly-bosses/legion-revenant-fealty-and-exalted-crown-farm.ts".into()),
-                queued: 12,
-                error: Some("Couldn't join house-12345678, the room is full and the fallback room house-12345679 is full too".into()),
-                ..glance
-            },
-            unseen: false,
-            rows: self.rows,
-            height: self.height,
-            hint: hint.filter(|_| self.hints),
-        })
-        .collect();
-        rows_in_a_sidebar(&theme, rows, 0)
-    }
-}
-
-fn three_lines() -> TabRows {
-    TabRows::default()
-        .moved(TabFact::Server, TabLine::Third, 0)
-        .moved(TabFact::Queue, TabLine::Second, 1)
-}
-
-fn one_line() -> TabRows {
-    TabRows::default()
-        .moved(TabFact::Script, TabLine::Hidden, 0)
-        .moved(TabFact::Time, TabLine::Hidden, 0)
-        .moved(TabFact::Activity, TabLine::Hidden, 0)
-}
-
-struct StatusRows {
-    rows: TabRows,
-    height: TabHeight,
-}
-
-impl Render for StatusRows {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let theme = cx.theme().clone();
-        let view = cx.entity_id();
-        let rows = [
+fn long_rows(view: EntityId) -> Vec<TabRow> {
+    const SCRIPT: &str = "/s/legion-revenant-fealty-and-exalted-crown-farm.ts";
+    let full = failed(
+        "couldn't join house-12345678, the room is full and the fallback room house-12345679 \
+         is full too\n  at farm (legion-revenant.ts:12)",
+    );
+    let mut rows = tab_rows(
+        view,
+        [
             (
-                "Artix",
-                glance(
-                    MemberStatus::Running,
-                    "Running",
-                    Some("daily.ts"),
-                    Some("14m"),
+                "The Legendary Hero Of Battleon And Beyond",
+                playing(SCRIPT, ScriptPhase::Running, 11 * 60 + 59),
+            ),
+            (
+                "xXx_SuperLongUsernameWithoutAnySpaces_xXx",
+                playing(SCRIPT, full.clone(), 59),
+            ),
+            ("a", playing("/s/a.ts", full, 59)),
+            (
+                "Alina",
+                doing(
+                    "2,146/10,000 Dark Spirit Orbs for the Blinding Light of Destiny",
+                    playing("/s/legion-revenant.ts", ScriptPhase::Running, 125),
                 ),
-                false,
+            ),
+            (
+                "Wwwwwwwwwwwwwwwwwwwwwwwwwwwwww",
+                Summary::test(Login::LoggedOut, None),
+            ),
+        ],
+    );
+    rows[1].glance.queued = 12;
+    rows
+}
+
+fn long_rows_with_shortcuts(view: EntityId) -> Vec<TabRow> {
+    let mut rows = long_rows(view);
+    for (row, keys) in rows.iter_mut().zip(["⌘1", "⌘2", "⌘3", "⌘4", "⌘10"]) {
+        row.hint = Some(keys.into());
+    }
+    rows
+}
+
+fn every_status(view: EntityId) -> Vec<TabRow> {
+    use ScriptPhase::{Finished, Held, NeedsInput, Queued, Running, Stopped, Stopping};
+    let signing_in =
+        |login: Login| Summary::test(login, Some(ScriptState::test("/s/larvae.ts", Queued, None)));
+    let mut rows = tab_rows(
+        view,
+        [
+            ("Drakath", playing("/s/void-aura.ts", NeedsInput, 2)),
+            (
+                "Nulgath",
+                playing("/s/larvae.ts", failed("bank is full"), 3),
+            ),
+            ("Beleen", signing_in(Login::Disconnected { gave_up: true })),
+            (
+                "Robina",
+                Summary::test(Login::Failed("wrong password".into()), None),
+            ),
+            ("Yulgar", Summary::test(Login::ChooseServer, None)),
+            ("Artix", playing("/s/daily.ts", Running, 14)),
+            (
+                "Zhoom",
+                doing("7/30 Void Aura", playing("/s/void-aura.ts", Running, 41)),
             ),
             (
                 "Alina",
-                glance(
-                    MemberStatus::Running,
-                    "Running",
-                    Some("legion-revenant.ts"),
-                    Some("2h 5m"),
+                doing(
+                    "2,146/10,000 Dark Spirit Orbs",
+                    playing("/s/legion-revenant.ts", Running, 125),
                 ),
-                false,
             ),
-            (
-                "Cysero",
-                glance(
-                    MemberStatus::NeedsYou,
-                    "Needs input",
-                    Some("daily.ts"),
-                    None,
-                ),
-                false,
-            ),
-            (
-                "Beleen",
-                glance(MemberStatus::NeedsYou, "Disconnected", None, None),
-                false,
-            ),
-            (
-                "Nythera",
-                glance(
-                    MemberStatus::Failed,
-                    "Failed",
-                    Some("Bank is full"),
-                    Some("3m ago"),
-                ),
-                false,
-            ),
-            (
-                "Zhoom",
-                glance(
-                    MemberStatus::Done,
-                    "Done",
-                    Some("daily.ts"),
-                    Some("20m ago"),
-                ),
-                true,
-            ),
-            (
-                "Warlic",
-                glance(MemberStatus::Done, "Done", Some("daily.ts"), Some("1h ago")),
-                false,
-            ),
-            (
-                "Galanoth",
-                glance(MemberStatus::Starting, "Reconnecting", None, None),
-                false,
-            ),
-            (
-                "Rolith",
-                glance(
-                    MemberStatus::Idle,
-                    "Stopped",
-                    Some("warlord.ts"),
-                    Some("2m ago"),
-                ),
-                false,
-            ),
-            (
-                "Twilly",
-                glance(MemberStatus::Idle, "Online", None, None),
-                false,
-            ),
-            (
-                "Robina",
-                glance(
-                    MemberStatus::NeedsYou,
-                    "Disconnected",
-                    Some("Waiting to restart daily.ts"),
-                    None,
-                ),
-                false,
-            ),
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(index, (title, glance, unseen))| TabPresentation {
-            view,
-            number: index + 1,
-            title: title.into(),
-            glance: Glance {
-                server: Some(if index % 2 == 0 { "Twig" } else { "Yorumi" }.into()),
-                queued: [2, 1].get(index).copied().unwrap_or(0),
-                activity: [
-                    "18/50 Bone Dust",
-                    "2,146/10,000 Dark Spirit Orbs for the Blinding Light of Destiny",
-                ]
-                .get(index)
-                .map(|msg| (*msg).into()),
-                ..glance
-            },
-            unseen,
-            rows: self.rows,
-            height: self.height,
-            hint: None,
-        })
-        .collect();
-        rows_in_a_sidebar(&theme, rows, 0)
-    }
+            ("Memet", playing("/s/hunt.ts", Queued, 0)),
+            ("Twilly", signing_in(Login::LoggingIn { attempt: 2, of: 4 })),
+            ("Nythera", Summary::test(Login::Loading(Some(46)), None)),
+            ("Aranx", playing("/s/hunt.ts", Held, 0)),
+            ("Lynaria", playing("/s/hunt.ts", Stopping, 1)),
+            ("Galanoth", playing("/s/dragon-slayer.ts", Finished, 20)),
+            ("Valencia", playing("/s/daily.ts", Finished, 60)),
+            ("Cysero", playing("/s/hunt.ts", Stopped, 125)),
+            ("Warlic", Summary::test(Login::Online, None)),
+            ("New tab", Summary::test(Login::LoggedOut, None)),
+        ],
+    );
+    let galanoth = rows.iter_mut().find(|row| row.title == "Galanoth").unwrap();
+    galanoth.unseen = true;
+    rows
 }
 
 #[test]
 fn snapshot_session_statuses() {
-    use TabHeight::{Fit, Same};
-    for (name, rows, height, tall) in [
-        ("session-statuses", TabRows::default(), Fit, 676.0),
-        (
-            "session-statuses-same-height",
-            TabRows::default(),
-            Same,
-            840.0,
-        ),
-        ("session-statuses-three-lines", three_lines(), Fit, 840.0),
-        ("session-statuses-one-line", one_line(), Fit, 380.0),
-    ] {
-        for path in mira_ui::snapshot(name, gpui::size(px(208.0), px(tall)), move |_, cx| {
-            cx.new(|_| StatusRows { rows, height })
-        }) {
-            assert!(path.exists(), "{} was not written", path.display());
-        }
+    for path in mira_ui::snapshot(
+        "session-statuses",
+        gpui::size(px(208.0), px(914.0)),
+        |_, cx| cx.new(|_| Rows(every_status)),
+    ) {
+        assert!(path.exists(), "{} was not written", path.display());
     }
 }
 
 #[test]
 fn a_row_shows_its_state_until_hover_swaps_it_for_close() {
     mira_ui::snapshot_with(
-        "session-statuses-one-line-hover",
+        "session-statuses-hover",
         gpui::size(px(208.0), px(350.0)),
-        |_, cx| {
-            cx.new(|_| StatusRows {
-                rows: one_line(),
-                height: TabHeight::Fit,
-            })
-        },
+        |_, cx| cx.new(|_| Rows(every_status)),
         |cx, owner| {
             fn tinted(width: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> usize {
                 let scale = width / 208;
                 (100 * scale..200 * scale)
-                    .flat_map(|x| (70 * scale..94 * scale).map(move |y| (x, y)))
+                    .flat_map(|x| (60 * scale..84 * scale).map(move |y| (x, y)))
                     .filter(|&(x, y)| {
                         let [r, _, b, _] = pixel(x, y);
                         r.saturating_sub(b) > 80
@@ -832,38 +432,15 @@ fn sized(size: f32) -> impl Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHan
 }
 
 #[test]
-fn snapshot_large_text_in_the_tab_layout() {
-    let folder = crate::test_support::scratch("client-customize-tabs-large-text");
-    mira_ui::snapshot_with(
-        "client-customize-tabs-large-text",
-        gpui::size(px(860.0), px(640.0)),
-        |_, cx| customizing(&folder, cx),
-        sized(16.0),
-    );
-}
-
-#[test]
-fn snapshot_every_fact_on_one_line() {
-    let crowded = TabFact::ALL
-        .into_iter()
-        .rev()
-        .fold(TabRows::default(), |rows, fact| {
-            rows.moved(fact, TabLine::Second, 0)
-        });
+fn snapshot_long_names_scripts_and_errors() {
     for (name, size) in [
-        ("stress-sessions-crowded", 13.0),
-        ("stress-sessions-crowded-large-text", 16.0),
+        ("stress-sessions-long", 13.0),
+        ("stress-sessions-long-large-text", 16.0),
     ] {
         mira_ui::snapshot_with(
             name,
-            gpui::size(px(230.0), px(280.0)),
-            move |_, cx| {
-                cx.new(|_| StressRows {
-                    rows: crowded,
-                    height: TabHeight::Fit,
-                    hints: false,
-                })
-            },
+            gpui::size(px(208.0), px(320.0)),
+            |_, cx| cx.new(|_| Rows(long_rows)),
             sized(size),
         );
     }
@@ -874,13 +451,7 @@ fn snapshot_stress_sessions() {
     mira_ui::snapshot_with(
         "stress-sessions",
         gpui::size(px(600.0), px(320.0)),
-        |_, cx| {
-            cx.new(|_| StressRows {
-                rows: TabRows::default(),
-                height: TabHeight::Fit,
-                hints: true,
-            })
-        },
+        |_, cx| cx.new(|_| Rows(long_rows_with_shortcuts)),
         |cx, owner| {
             for nudge in [0.0, 1.0] {
                 cx.update_window(owner, |_, window, cx| {
@@ -906,7 +477,7 @@ fn session_hover_card_opens_beside_the_whole_row() {
     mira_ui::snapshot_with(
         "session-hover-card",
         gpui::size(px(600.0), px(150.0)),
-        |_, cx| cx.new(|_| SessionRow),
+        |_, cx| cx.new(|_| Rows(one_row)),
         |cx, owner| {
             let before = cx.capture_screenshot(owner).unwrap();
             for nudge in [0.0, 1.0] {
@@ -962,7 +533,7 @@ fn hovered_close_button_stands_out_from_the_current_row() {
     mira_ui::snapshot_with(
         "session-close-hover",
         gpui::size(px(220.0), px(60.0)),
-        |_, cx| cx.new(|_| SessionRow),
+        |_, cx| cx.new(|_| Rows(one_row)),
         |cx, owner| {
             for nudge in [0.0, 1.0] {
                 cx.update_window(owner, |_, window, cx| {
@@ -992,10 +563,16 @@ fn hovered_close_button_stands_out_from_the_current_row() {
 
 #[test]
 fn snapshot_session_tool_menu() {
+    let folder = crate::test_support::scratch("session-tool-menu");
     mira_ui::snapshot_with(
         "session-tool-menu",
         size(px(260.0), px(196.0)),
-        |_, cx| cx.new(|_| SessionRow),
+        move |_, cx| {
+            crate::settings::init(folder.join("settings.json"), cx);
+            bind_keys(cx);
+            crate::windows::shortcuts::apply(cx);
+            cx.new(|_| Rows(one_row))
+        },
         |cx, owner| {
             cx.update_window(owner, |_, window, cx| {
                 window.dispatch_event(
@@ -1266,7 +843,7 @@ fn snapshot_grid_and_sidebar_restore_one_pixel_detail_without_a_new_game_frame()
     );
 }
 
-struct CollapsedBar(Entity<Client>, Option<Unsettled>);
+struct CollapsedBar(Entity<Client>, Tally, usize);
 
 impl Render for CollapsedBar {
     #[expect(
@@ -1274,10 +851,10 @@ impl Render for CollapsedBar {
         reason = "black stands in for the game under the bar"
     )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let unsettled = self.1;
+        let (tally, tabs) = (self.1, self.2);
         let (inset, start) = self.0.update(cx, |client, cx| {
-            let inset = bar_layout(window, client.sidebar, cx.theme()).inset;
-            (inset, client.bar_start(unsettled, window, cx))
+            let inset = bar_layout(window, client.sidebar, tabs, cx.theme()).inset;
+            (inset, client.bar_start(Some(tally), window, cx))
         });
         div()
             .window_text(cx.theme())
@@ -1348,21 +925,52 @@ fn an_update_settles_into_the_sidebar_once() {
     );
 }
 
+#[gpui::test]
+fn the_tab_menu_button_ends_before_the_bar_it_sits_beside(cx: &mut gpui::TestAppContext) {
+    let folder = crate::test_support::scratch("client-tab-menu-room");
+    cx.update(|cx| {
+        mira_ui::init(cx);
+        crate::settings::init(folder.join("settings.json"), cx);
+    });
+    for (tally, tabs) in [
+        (Tally::Open(1), 1),
+        (Tally::NeedYou(1), 1),
+        (Tally::NeedYou(1), 2),
+        (Tally::Finished(12), 12),
+        (Tally::NeedYou(120), 120),
+    ] {
+        let folder = folder.clone();
+        let (bar, cx) = cx.add_window_view(|_, cx| {
+            let client = Client::empty_for_tests(&folder, cx);
+            CollapsedBar(client, tally, tabs)
+        });
+        cx.run_until_parked();
+        let label = cx.debug_bounds("tab-menu").unwrap().right();
+        let (inset, padding) = cx.update(|window, cx| {
+            let theme = cx.theme();
+            let sidebar = bar.read(cx).0.read(cx).sidebar;
+            let inset = bar_layout(window, sidebar, tabs, theme).inset;
+            (inset, theme.space(2.0))
+        });
+        assert!(
+            label + padding <= inset,
+            "{tally:?} of {tabs} ends at {label:?} and the bar starts at {inset:?}"
+        );
+    }
+}
+
 #[test]
 fn snapshot_collapsed_bar() {
-    let needs_you = Unsettled {
-        worst: Notice::NeedsYou,
-        tabs: 2,
-    };
-    for (name, unsettled) in [
-        ("client-collapsed-bar", None),
-        ("client-collapsed-bar-needs-you", Some(needs_you)),
+    for (name, tally) in [
+        ("client-collapsed-bar", Tally::Open(12)),
+        ("client-collapsed-bar-finished", Tally::Finished(3)),
+        ("client-collapsed-bar-needs-you", Tally::NeedYou(12)),
     ] {
         let folder = crate::test_support::scratch(name);
         for path in mira_ui::snapshot(name, gpui::size(px(720.0), px(80.0)), move |_, cx| {
             crate::settings::init(folder.join("settings.json"), cx);
             let client = Client::empty_for_tests(&folder, cx);
-            cx.new(|_| CollapsedBar(client, unsettled))
+            cx.new(|_| CollapsedBar(client, tally, 12))
         }) {
             assert!(path.exists(), "{} was not written", path.display());
         }
@@ -1370,44 +978,26 @@ fn snapshot_collapsed_bar() {
 }
 
 struct TabMenu {
-    extra: usize,
+    rows: fn(EntityId) -> Vec<TabRow>,
     active: usize,
 }
 
 impl Render for TabMenu {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let (rows, view, active) = (self.rows, cx.entity_id(), self.active);
+        let tally = Tally::of(
+            rows(view)
+                .iter()
+                .map(|row| (row.glance.standing, row.unseen)),
+        );
         let menu = DropdownMenu::new("tab-menu")
-            .trigger(bar_icon_button(
-                "tab-menu",
-                Icon::GalleryVerticalEnd,
-                "Tabs",
-            ))
+            .trigger(tab_menu_button(tally, &theme))
             .width(TAB_MENU_WIDTH)
             .default_open(true)
-            .items({
-                let (extra, active) = (self.extra, self.active);
-                move |_, cx| {
-                    let tab = |title: &str, glance: &str, number: usize| MenuTab {
-                        title: title.to_owned().into(),
-                        glance: glance.to_owned().into(),
-                        active: number == active,
-                        shortcut: keys_for(&SelectSession(number - 1), cx),
-                    };
-                    let mut tabs = vec![
-                        tab("Artix", "Running · hunt.ts · 18/50 Bone Dust", 1),
-                        tab("Zorbak", "Logging in 2/3", 2),
-                        tab("Warlic", "Twig", 3),
-                    ];
-                    tabs.extend((4..4 + extra).map(|number| {
-                        tab(
-                            &format!("Farmer{number}"),
-                            "Running · daily.ts · 2h 5m",
-                            number,
-                        )
-                    }));
-                    tab_items(&WeakEntity::new_invalid(), tabs, Layout::Single, cx)
-                }
+            .items(move |_, cx| {
+                let client = WeakEntity::new_invalid();
+                tab_items(&client, &rows(view), active, Layout::Single, cx)
             });
         div()
             .window_text(&theme)
@@ -1431,14 +1021,14 @@ fn snapshot_tab_menu() {
     let folder = crate::test_support::scratch("client-tab-menu");
     mira_ui::snapshot_with(
         "client-tab-menu",
-        gpui::size(px(480.0), px(260.0)),
+        gpui::size(px(480.0), px(400.0)),
         move |_, cx| {
             crate::settings::init(folder.join("settings.json"), cx);
             bind_keys(cx);
             crate::windows::shortcuts::apply(cx);
             cx.new(|_| TabMenu {
-                extra: 0,
-                active: 1,
+                rows: long_rows,
+                active: 0,
             })
         },
         |cx, owner| {
@@ -1471,8 +1061,8 @@ fn snapshot_long_tab_menu() {
             bind_keys(cx);
             crate::windows::shortcuts::apply(cx);
             cx.new(|_| TabMenu {
-                extra: 9,
-                active: 11,
+                rows: every_status,
+                active: 5,
             })
         },
     ) {
@@ -1575,4 +1165,113 @@ fn record_leaving_grid(
             .all(|frame| frame.changed == 0)
     );
     assert_eq!(recording.settled_at(), mira_ui::FRAME * change_frame as u32);
+}
+
+struct ScrollingRows {
+    scroll: ScrollHandle,
+    clicks: usize,
+}
+
+impl Render for ScrollingRows {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let rows = every_status(cx.entity_id());
+        let needy = [0, 1, 2, 3, 4].into();
+        let face = theme.clone();
+        let tabs = Tabs::new("sessions", "Tabs", rows.len(), move |index| {
+            rows[index].tab(&face)
+        })
+        .vertical()
+        .selected(6)
+        .track_scroll(&self.scroll)
+        .on_reorder(|_, _, _, _| {});
+        div()
+            .window_text(&theme)
+            .flex()
+            .flex_col()
+            .size_full()
+            .bg(theme.frame)
+            .child(EdgePills::over(
+                tabs,
+                &self.scroll,
+                needy,
+                cx.listener(|this, _, _, cx| {
+                    this.clicks += 1;
+                    cx.notify();
+                }),
+            ))
+    }
+}
+
+fn scrolled_rows(down: f32) -> impl Fn(&mut Window, &mut App) -> Entity<ScrollingRows> {
+    move |_, cx| {
+        let scroll = ScrollHandle::new();
+        scroll.set_offset(point(px(0.0), px(-down)));
+        cx.new(|_| ScrollingRows { scroll, clicks: 0 })
+    }
+}
+
+#[test]
+fn snapshot_pills_for_tabs_out_of_view() {
+    for (name, down) in [("session-pill-below", 0.0), ("session-pill-above", 300.0)] {
+        mira_ui::snapshot_with(
+            name,
+            gpui::size(px(208.0), px(200.0)),
+            scrolled_rows(down),
+            |cx, _| {
+                cx.run_until_parked();
+                cx.advance_clock(Duration::from_secs(1));
+            },
+        );
+    }
+}
+
+#[gpui::test]
+fn a_pill_scrolls_to_the_nearest_tab_that_needs_you_and_goes_once_none_is_hidden(
+    cx: &mut gpui::TestAppContext,
+) {
+    cx.update(mira_ui::init);
+    let (rows, cx) = cx.add_window_view(|window, _| {
+        window.activate_window();
+        ScrollingRows {
+            scroll: ScrollHandle::new(),
+            clicks: 0,
+        }
+    });
+    cx.simulate_resize(gpui::size(px(208.0), px(200.0)));
+    rows.read_with(cx, |rows, _| {
+        rows.scroll.set_offset(point(px(0.0), px(-300.0)))
+    });
+    let settle = |cx: &mut gpui::VisualTestContext| {
+        for _ in 0..40 {
+            cx.executor().advance_clock(Duration::from_millis(16));
+            cx.update(|window, _| window.refresh());
+            cx.run_until_parked();
+        }
+    };
+    settle(cx);
+    let offset =
+        |cx: &mut gpui::VisualTestContext| rows.read_with(cx, |rows, _| rows.scroll.offset().y);
+    assert_eq!(offset(cx), px(-300.0));
+    assert!(cx.debug_bounds("need-you-below").is_none());
+    let above = cx
+        .debug_bounds("need-you-above")
+        .expect("five tabs sit above");
+    cx.simulate_click(above.center(), Modifiers::none());
+    settle(cx);
+    let row = rows.read_with(cx, |rows, _| {
+        rows.scroll.bounds_for_item(4).unwrap().center().y + rows.scroll.offset().y
+    });
+    assert!(
+        (row - px(100.0)).abs() <= px(1.0),
+        "row 4 is centered, at {row:?}"
+    );
+    assert_eq!(rows.read_with(cx, |rows, _| rows.clicks), 1);
+
+    rows.update(cx, |rows, cx| {
+        rows.scroll.set_offset(point(px(0.0), px(0.0)));
+        cx.notify();
+    });
+    settle(cx);
+    assert!(cx.debug_bounds("need-you-above").is_none());
 }

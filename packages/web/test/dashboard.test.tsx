@@ -5,7 +5,7 @@ import { Show, createSignal } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { AccountView } from "../src/account.tsx";
-import type { Fleet } from "../src/api.ts";
+import { API, type Fleet } from "../src/api.ts";
 import { ServerPicker } from "../src/blocker.tsx";
 import type { Order, Sent } from "../src/commands.ts";
 import { type Member, members } from "../src/fleet.ts";
@@ -270,7 +270,18 @@ test("a number stays as typed and doesn't carry over to another script", async (
   ]);
 });
 
-test("focus follows an account between the cards and the list that needs attention", async () => {
+const onPhone = () =>
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    matches: query === "(max-width: 600px)",
+    addEventListener() {},
+    removeEventListener() {},
+  }));
+
+test.each([
+  ["a wide page", () => {}],
+  ["a phone", onPhone],
+])("on %s, focus follows an account that starts to need you", async (_, resize) => {
+  resize();
   const link = () => document.querySelector(".overview [href='#/account/ruby']");
   const { update } = show(fleet({ accounts: [account("ruby")] }), () => (
     <Overview scope={{ kind: "all" }} onBack={() => {}} onRun={() => {}} onEditSetup={() => {}} />
@@ -923,7 +934,8 @@ async function openDashboard(
   location.hash = hash;
   const root = document.body.appendChild(document.createElement("div"));
   unmount = render(() => <Dashboard session={{ token }} onSignedOut={() => {}} />, root);
-  const hello = () => emit("hello", { api: 4, instance: start.instance, streamId: live.streamId });
+  const hello = () =>
+    emit("hello", { api: API, instance: start.instance, streamId: live.streamId });
   void hello();
   const update = async (next: Fleet) => {
     void emit("fleet", next);
@@ -1148,7 +1160,7 @@ test("closing the selected account keeps its visible log until another account o
   await update(
     fleet({
       accounts: [
-        account("ruby", { presence: "closed", status: "notOpen", tabId: null, revision: null }),
+        account("ruby", { presence: "closed", status: null, tabId: null, revision: null }),
         account("bo", { tabId: 2 }),
       ],
     }),
@@ -1374,12 +1386,10 @@ test("a refused 422 setup save marks an edited script stale and fleet updates ne
   });
 });
 
-const unopened = { presence: "unopened", status: "notOpen", statusLabel: "Not open", tabId: null };
+const unopened = { presence: "closed", status: null, statusLabel: "Not open", tabId: null };
 const sidebarNames = () =>
   [...document.querySelectorAll(".sidebar a .nav-name")].map((name) => name.textContent);
 const WEEKLY = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
-const marks = (link: HTMLElement) =>
-  [...link.querySelectorAll('[role="img"]')].map((mark) => mark.ariaLabel);
 
 test("the sidebar lists accounts that are open, need you, or are on screen", async () => {
   await openDashboard(
@@ -1391,8 +1401,9 @@ test("the sidebar lists accounts that are open, need you, or are on screen", asy
         account("opal", unopened),
         account("bo", {
           ...unopened,
-          status: "failed",
-          statusLabel: "Couldn't open",
+          presence: "unopened",
+          status: "needsYou",
+          statusLabel: "Needs you",
           blocker: { kind: "openFailed", label: "Couldn't open" },
         }),
       ],
@@ -1401,7 +1412,7 @@ test("the sidebar lists accounts that are open, need you, or are on screen", asy
   );
   expect(sidebarNames()).toEqual(["Overview", "ruby", "jade", "bo"]);
   expect(find(".sidebar [aria-current=page] .nav-name").textContent).toBe("jade");
-  expect(marks(find(".sidebar a[href='#/']"))).toEqual(["Something failed"]);
+  expect(find(".sidebar a[href='#/'] .need-you").textContent).toBe("1 needs you");
 
   find(".sidebar a[href='#/']").click();
   await vi.waitFor(() => expect(heading()).toBe("All accounts"));
@@ -1548,7 +1559,7 @@ test("on a phone, the header says when Mira is offline", async () => {
 
 test("an updated Mira fades the page and asks for a reload right away", async () => {
   const { emit } = await openDashboard("#/");
-  void emit("hello", { api: 5, instance: "instance", streamId: live.streamId });
+  void emit("hello", { api: API + 1, instance: "instance", streamId: live.streamId });
   await vi.waitFor(() => find("button", "Reload to update"));
   expect(faded()).toBe(true);
   expect(status()).toBe("Reload to update");
@@ -1873,13 +1884,6 @@ test("setups that don't fit on one row are in a menu", async () => {
   expect(find(".scope-more").ariaCurrent).toBe("true");
 });
 
-const onPhone = () =>
-  vi.stubGlobal("matchMedia", () => ({
-    matches: true,
-    addEventListener() {},
-    removeEventListener() {},
-  }));
-
 async function follow(link: HTMLElement | undefined, to: string) {
   link?.click();
   await vi.waitFor(() => expect(heading()).toBe(to));
@@ -1899,7 +1903,7 @@ test("on a phone, every page can switch between accounts and setups", async () =
   await openDashboard(
     "#/",
     fleet({
-      accounts: [account("ruby", { status: "failed", statusLabel: "Failed" })],
+      accounts: [account("ruby", { status: "needsYou", statusLabel: "Needs you" })],
       setups: [
         setup({ summary: "Hunt Ultra" }),
         setup({
@@ -1913,13 +1917,11 @@ test("on a phone, every page can switch between accounts and setups", async () =
   );
   expect(document.querySelector(".scope-pills")).toBeNull();
   expect(current()).toEqual(["page", null]);
-  expect(marks(section("Accounts"))).toEqual(["Something failed"]);
 
-  await follow(find(".cards a"), "ruby");
+  await follow(find(".needs-list a"), "ruby");
   expect(current()).toEqual(["true", null]);
   await follow(section("Setups"), "Setups");
   expect(current()).toEqual([null, "page"]);
-  expect(marks(section("Accounts"))).toEqual(["Something failed"]);
   const rows = [...document.querySelectorAll<HTMLElement>(".setup-list a")];
   expect(rows.map((row) => row.textContent?.trim())).toEqual([
     "DailyHunt Ultra",
@@ -1927,32 +1929,102 @@ test("on a phone, every page can switch between accounts and setups", async () =
   ]);
 
   await follow(rows[1], "Weekly");
-  await follow(find(".cards a"), "ruby");
+  await follow(find(".needs-list a"), "ruby");
   expect(current()).toEqual([null, "true"]);
   await follow(find(".crumb", "Weekly"), "Weekly");
   await follow(section("Accounts"), "All accounts");
   expect(current()).toEqual(["page", null]);
 });
 
-test("on a phone, both lists open search", async () => {
+test("on a phone, the header counts the accounts that need you and aren't on the page", async () => {
   onPhone();
-  await openDashboard("#/", fleet({ accounts: [account("ruby")] }));
-  await press("Search");
-  expect(results()).toContain("ruby");
-  await key(searchField(), { key: "Escape" });
+  const stuck = { status: "needsYou", statusLabel: "Needs you" };
+  const { drop } = await openDashboard(
+    "#/",
+    fleet({
+      accounts: [account("ruby", stuck), account("jade", stuck), account("opal")],
+      setups: [setup({ members: ["ruby"] })],
+    }),
+  );
+  const elsewhere = () => document.querySelector<HTMLElement>(".elsewhere")?.textContent ?? null;
+  expect(elsewhere()).toBeNull();
+
   await follow(section("Setups"), "Setups");
-  await press("Search");
-  expect(results()).toContain("ruby");
+  expect(elsewhere()).toBe("2 need you");
+  await follow(find(".setup-list a"), "Daily");
+  expect(elsewhere()).toBe("1 needs you");
+  await follow(find(".needs-list a"), "ruby");
+  expect(elsewhere()).toBe("1 needs you");
+  find(".elsewhere").focus();
+  await follow(find(".elsewhere"), "All accounts");
+  expect(elsewhere()).toBeNull();
+  expect(document.activeElement?.id).toBe("pane-title");
+
+  await follow(section("Setups"), "Setups");
+  await drop();
+  await vi.waitFor(() => expect(elsewhere()).toBeNull());
 });
 
-test("on a phone, picking an account from search moves focus to its page", async () => {
+test("on a phone, each account shows its status, script and activity", async () => {
   onPhone();
-  await openDashboard("#/", fleet({ accounts: [account("ruby")] }));
+  const hunt = {
+    id: "hunt",
+    name: "Hunt Ultra",
+    path: "scripts/hunt.ts",
+    phase: "running",
+    since: Date.now() - 47 * 60_000,
+    activity: "Joining battleon",
+  };
+  await openDashboard(
+    "#/",
+    fleet({
+      accounts: [
+        account("ruby", { status: "working", statusLabel: "Running", script: hunt }),
+        account("jade", { ...unopened, login: "offline", script: null }),
+      ],
+    }),
+  );
+  const lines = (link: Element) =>
+    [...link.querySelectorAll(".tab-line")].map((line) =>
+      [...line.children].map((part) => part.textContent.trim()),
+    );
+  expect([...document.querySelectorAll(".cards a")].map(lines)).toEqual([
+    [
+      ["ruby", "Running 47m"],
+      ["Hunt Ultra", "·", "Joining battleon"],
+    ],
+    [["jade", "Not open"], ["No script"]],
+  ]);
+});
+
+test("on a phone, picking from search on any page moves focus to the page it opens", async () => {
+  onPhone();
+  await openDashboard(
+    "#/",
+    fleet({ accounts: [account("ruby"), account("jade")], setups: [setup()] }),
+  );
+  const pick = async (query: string, to: string) => {
+    await press("Search");
+    await search(query);
+    await key(searchField(), { key: "Enter" });
+    await vi.waitFor(() => expect(heading()).toBe(to));
+    await settle();
+    expect(document.activeElement).toBe(find("h1"));
+  };
+  await pick("ruby", "ruby");
+  await pick("jade", "jade");
+  await pick("daily", "Daily");
+  await follow(section("Setups"), "Setups");
+  await pick("ruby", "ruby");
+});
+
+test("on a phone, closing search returns focus to its button", async () => {
+  onPhone();
+  await openDashboard("#/account/ruby", fleet({ accounts: [account("ruby")] }));
   await press("Search");
-  await key(searchField(), { key: "Enter" });
-  await settle();
-  expect(find("h1").textContent).toBe("ruby");
-  expect(document.activeElement).toBe(find("h1"));
+  await key(searchField(), { key: "Escape" });
+  expect(searchOpen()).toBe(false);
+  expect(document.activeElement).toBe(find("button", "Search"));
 });
 
 test("on a phone, a setup only explains paused schedules when its own is paused", async () => {
