@@ -1,4 +1,6 @@
 import type { LogEvent, LogLine, TabId } from "./api.ts";
+import { exactClock } from "./facts.ts";
+import { hasWords } from "./words.ts";
 
 export const KEEP_LINES = 500;
 
@@ -29,17 +31,43 @@ export function applyLog(log: Log, event: LogEvent): Log {
   };
 }
 
+export function searchLog(items: readonly LogItem[], query: string): readonly LogItem[] {
+  if (query.trim() === "") return items;
+  return items.filter(
+    (item) => item.kind === "line" && hasWords([item.line.text, item.line.detail ?? null], query),
+  );
+}
+
+export const TRIMMED = "Older lines were trimmed.";
+
+const LEVEL_TAG = { debug: "DEBUG ", info: "", warn: "WARN ", error: "ERROR " } as const;
+
+export function logText(items: readonly LogItem[]): string {
+  return items
+    .map((item) => {
+      if (item.kind === "gap") return TRIMMED;
+      const { at, level, text, repeats = 1, detail } = item.line;
+      const times = repeats > 1 ? ` (×${repeats})` : "";
+      const more = detail === undefined ? "" : `\n${detail}`;
+      return `${exactClock(at)} ${LEVEL_TAG[level]}${text}${times}${more}`;
+    })
+    .join("\n");
+}
+
 type Viewport = Pick<HTMLElement, "scrollHeight" | "scrollTop" | "clientHeight">;
 
 export function createLogScroll() {
   let paused: TabId | null | undefined;
   return {
+    resume() {
+      paused = undefined;
+    },
     onScroll(tab: TabId | null, target: Viewport) {
       const remaining = target.scrollHeight - target.scrollTop - target.clientHeight;
       paused = remaining < 24 ? undefined : tab;
     },
-    follow(tab: TabId | null, target: Viewport) {
-      if (paused === tab) return;
+    follow({ tab, closed }: Log, target: Viewport) {
+      if (paused !== undefined && (paused === tab || closed)) return;
       paused = undefined;
       target.scrollTop = target.scrollHeight;
     },

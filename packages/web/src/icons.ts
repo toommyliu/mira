@@ -5,6 +5,8 @@ import back from "lucide-static/icons/chevron-left.svg?raw";
 import up from "lucide-static/icons/chevron-up.svg?raw";
 import failed from "lucide-static/icons/circle-alert.svg?raw";
 import clock from "lucide-static/icons/clock.svg?raw";
+import copy from "lucide-static/icons/copy.svg?raw";
+import download from "lucide-static/icons/download.svg?raw";
 import folder from "lucide-static/icons/folder.svg?raw";
 import overview from "lucide-static/icons/house.svg?raw";
 import login from "lucide-static/icons/log-in.svg?raw";
@@ -33,8 +35,10 @@ export const ICONS = {
   check,
   clock,
   close,
+  copy,
   dark,
   down,
+  download,
   failed,
   folder,
   launch,

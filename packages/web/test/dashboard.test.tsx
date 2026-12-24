@@ -9,7 +9,7 @@ import type { Fleet } from "../src/api.ts";
 import { ServerPicker } from "../src/blocker.tsx";
 import type { Order, Sent } from "../src/commands.ts";
 import { type Member, members } from "../src/fleet.ts";
-import { emptyLog } from "../src/log.ts";
+import { type LogItem, emptyLog, logText } from "../src/log.ts";
 import { Overview } from "../src/overview.tsx";
 import { RunDialog } from "../src/run.tsx";
 import { SetupDialog } from "../src/setup.tsx";
@@ -104,6 +104,7 @@ function show(
   const orders: Order[] = [];
   const replies: Sent[] = [];
   const reported: Sent[] = [];
+  const failed: string[] = [];
   const list = () => members(current());
   const send = (order: Order) => {
     orders.push(order);
@@ -121,12 +122,15 @@ function show(
     report: (sent) => {
       reported.push(sent);
     },
+    fail: (problem) => {
+      failed.push(problem);
+    },
     go() {},
     signOut() {},
   };
   const root = document.body.appendChild(document.createElement("div"));
   unmount = render(() => <RemoteContext value={remote}>{view(list)}</RemoteContext>, root);
-  return { orders, replies, reported, update: setCurrent };
+  return { orders, replies, reported, failed, update: setCurrent };
 }
 
 function find<T extends HTMLElement>(selector: string, name?: string): T {
@@ -1092,6 +1096,181 @@ test("closing the selected account keeps its visible log until another account o
   expect(document.querySelector(".log-list")?.textContent).not.toContain(
     "Connection lost before exit",
   );
+});
+
+const logged = (...start: LogItem[]) => {
+  const [items, setItems] = createSignal<readonly LogItem[]>(start);
+  const shown = show(fleet({ accounts: [account("ruby")] }), (list) => (
+    <AccountView
+      memberKey={only(list()).key}
+      back={{ kind: "all" }}
+      log={{ ...emptyLog(null), items: items() }}
+      onBack={() => {}}
+      onRun={() => {}}
+    />
+  ));
+  return { ...shown, add: (item: LogItem) => setItems((current) => [...current, item]) };
+};
+const killed: LogItem = { kind: "line", line: { id: 1, at: 1_000, level: "info", text: "Killed" } };
+
+test("copying the log says so when the browser blocks the clipboard", async () => {
+  vi.stubGlobal("navigator", { ...navigator, clipboard: undefined });
+  const { failed } = logged(killed);
+  await settle();
+  await press("Copy");
+  expect(failed).toEqual([
+    "Couldn't copy the log. Allow clipboard access for this page and try again.",
+  ]);
+});
+
+const exporting = async (createWritable: () => Promise<unknown>) => {
+  const picker = vi.fn(async (_options: { suggestedName: string }) => ({ createWritable }));
+  vi.stubGlobal("showSaveFilePicker", picker);
+  const { failed } = logged(killed);
+  await settle();
+  await press("Export");
+  return { failed, name: picker.mock.calls[0]?.[0].suggestedName };
+};
+
+test("exporting the log writes its lines to the file the person chose", async () => {
+  const saved: string[] = [];
+  let closed = false;
+  const { failed, name } = await exporting(async () => ({
+    write: async (text: string) => saved.push(text),
+    close: async () => {
+      closed = true;
+    },
+  }));
+  expect(name).toMatch(/^ruby log \d{4}-\d{2}-\d{2}\.txt$/i);
+  expect(saved).toEqual([logText([killed])]);
+  expect(closed).toBe(true);
+  expect(failed).toEqual([]);
+});
+
+test("exporting the log says so when the file can't be written", async () => {
+  const { failed } = await exporting(() =>
+    Promise.reject(new DOMException("denied", "NotAllowedError")),
+  );
+  expect(failed).toEqual(["Couldn't save the log. Try again in a different folder."]);
+});
+
+test("cancelling an export says nothing", async () => {
+  const picker = vi.fn(() => Promise.reject(new DOMException("cancelled", "AbortError")));
+  vi.stubGlobal("showSaveFilePicker", picker);
+  const { failed } = logged(killed);
+  await settle();
+  await press("Export");
+  expect(picker).toHaveBeenCalledOnce();
+  expect(failed).toEqual([]);
+});
+
+test("exporting downloads the log in a browser without a save dialog", async () => {
+  const downloads: { name: string; blob: Blob | undefined }[] = [];
+  let blob: Blob | undefined;
+  vi.stubGlobal(
+    "URL",
+    Object.assign(class extends URL {}, {
+      createObjectURL: (made: Blob) => {
+        blob = made;
+        return "blob:log";
+      },
+      revokeObjectURL() {},
+    }),
+  );
+  vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(function (
+    this: HTMLAnchorElement,
+  ) {
+    downloads.push({ name: this.download, blob });
+  });
+  logged(killed);
+  await settle();
+  await press("Export");
+  expect(downloads.map(({ name }) => name)).toEqual([expect.stringMatching(/^ruby log .+\.txt$/i)]);
+  expect(await downloads[0]?.blob?.text()).toBe(logText([killed]));
+});
+
+test("searching shows and copies only the matching lines until it's cleared", async () => {
+  const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  const waiting: LogItem = {
+    kind: "line",
+    line: { id: 2, at: 2_000, level: "info", text: "Waiting" },
+  };
+  const { failed } = logged(killed, waiting);
+  const rows = () => [...document.querySelectorAll(".log-text")].map((row) => row.textContent);
+  await settle();
+  await act(["Search output", "setValue", "wait"]);
+  expect(rows()).toEqual(["Waiting"]);
+  await press("Copy");
+  expect(writeText.mock.calls).toEqual([[logText([waiting])]]);
+  expect(find("button", "Copied")).toBeDefined();
+  expect(failed).toEqual([]);
+
+  await act(["Search output", "setValue", "dragon"]);
+  expect(find(".log-list").textContent).toBe("No matching output.");
+  for (const name of ["Copied", "Export"]) {
+    expect(find("button", name).getAttribute("aria-disabled")).toBe("true");
+  }
+
+  await press("Clear search");
+  expect(rows()).toEqual(["Killed", "Waiting"]);
+});
+
+test("the log follows new lines and size changes, but not while text in it is selected", async () => {
+  const resizes = new Map<Element, () => void>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      run: () => void;
+      constructor(run: () => void) {
+        this.run = run;
+      }
+      observe(element: Element) {
+        resizes.set(element, this.run);
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
+  const { add } = logged(killed);
+  await settle();
+  const list = find(".log-list");
+  const rows = () => list.querySelectorAll(".log-text");
+  Object.defineProperty(list, "scrollHeight", { get: () => rows().length * 20 });
+  const scrolledAfterLine = async (id: number) => {
+    add({ kind: "line", line: { id, at: 1_000 * id, level: "info", text: "Waiting" } });
+    await settle();
+    return list.scrollTop;
+  };
+  const scrolledAfterResize = () => {
+    list.scrollTop = 0;
+    resizes.get(list)?.();
+    return list.scrollTop;
+  };
+  expect(await scrolledAfterLine(2)).toBe(40);
+
+  const selection = getSelection();
+  selection?.setBaseAndExtent(find("#log-title"), 0, rows().item(0), 1);
+  expect(await scrolledAfterLine(3)).toBe(40);
+  expect(scrolledAfterResize()).toBe(0);
+
+  selection?.removeAllRanges();
+  expect(scrolledAfterResize()).toBe(60);
+  expect(await scrolledAfterLine(4)).toBe(80);
+});
+
+test("slash moves from the log to its search, and does nothing elsewhere", async () => {
+  logged(killed);
+  await settle();
+  const slash = async (from: HTMLElement) => {
+    from.focus();
+    from.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));
+    await settle();
+    return document.activeElement;
+  };
+  const copy = find("button", "Copy");
+  expect(await slash(copy)).toBe(copy);
+  expect(await slash(find(".log-list"))).toBe(find("input", "Search output"));
 });
 
 test("a refused 422 setup save marks an edited script stale and fleet updates never revert it", async () => {

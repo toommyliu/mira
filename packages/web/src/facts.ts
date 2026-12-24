@@ -29,6 +29,14 @@ export function ago(ms: number): string {
 export const clock = (at: number) =>
   new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", second: "2-digit" });
 
+export const exactClock = (at: number) =>
+  new Date(at).toLocaleTimeString([], {
+    hour: "numeric",
+    minute: "numeric",
+    second: "numeric",
+    fractionalSecondDigits: 3,
+  });
+
 export function scriptTime(row: Row, now: number): string | null {
   const script = row.script;
   if (row.login !== "online" || script === null || script.since === null) return null;

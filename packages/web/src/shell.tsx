@@ -268,9 +268,12 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   return (
     <Show when={fleet()} fallback={<main class="welcome">{status()}</main>}>
       {(current) => {
+        const fail = (text: string) => {
+          toaster(text, { type: "error" });
+        };
         const report = (sent: Sent) => {
           const text = problem(sent);
-          if (text !== null) toaster(text, { type: "error" });
+          if (text !== null) fail(text);
         };
         const remote: Remote = {
           token,
@@ -286,6 +289,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
             return sent;
           },
           report,
+          fail,
           go,
           signOut: () => props.onSignedOut(token),
         };
