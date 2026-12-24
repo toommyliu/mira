@@ -1526,28 +1526,50 @@ dd:has(> .fact-note) > .fact-value {
 .blocker {
   display: flex;
   flex-direction: column;
-  gap: var(--space-8);
-  margin-top: var(--space-16);
-  padding: var(--space-12);
-  border: 1px solid var(--surface-edge);
-  border-radius: var(--radius-panel);
-  background: var(--warning-fill);
+  gap: var(--space-2);
+  margin: var(--space-16) calc(-1 * var(--space-16)) 0;
+  padding: var(--space-10) var(--space-16) 0;
+  border-top: 1px solid var(--border);
 }
 
 .blocker-title {
-  font-size: 12.5px;
-  font-weight: 600;
+  font-size: 12px;
+  font-weight: 500;
 }
 
 .reply {
   display: flex;
   flex-direction: column;
-  gap: var(--space-6);
+  gap: var(--space-2);
+}
+
+:is(.blocker-title, .reply-title, .reply-message) {
+  max-width: 65ch;
+  overflow-wrap: anywhere;
+}
+
+.reply-title {
+  font-weight: 600;
 }
 
 .reply-message {
-  font-size: 12.5px;
+  font-weight: 500;
   white-space: pre-wrap;
+}
+
+.reply-title + .reply-message {
+  color: var(--muted-foreground);
+  font-weight: 400;
+}
+
+.reply .btn {
+  height: auto;
+  min-height: var(--control);
+  padding-block: 5px;
+  line-height: var(--line-secondary);
+  overflow-wrap: anywhere;
+  text-align: start;
+  white-space: normal;
 }
 
 .blocker-actions,
@@ -1556,7 +1578,7 @@ dd:has(> .fact-note) > .fact-value {
   flex-wrap: wrap;
   align-items: center;
   gap: var(--space-6);
-  margin-top: var(--space-4);
+  margin-top: var(--space-6);
 }
 
 .blocker-actions .note {
@@ -1564,9 +1586,14 @@ dd:has(> .fact-note) > .fact-value {
 }
 
 .blocker-form .input {
-  flex: 1 1 200px;
+  flex: 1 1 160px;
   width: auto;
-  background: var(--background);
+}
+
+.blocker-form,
+.blocker-inputs,
+.blocker > .servers-panel {
+  max-width: 420px;
 }
 
 .blocker-inputs {
@@ -1575,17 +1602,8 @@ dd:has(> .fact-note) > .fact-value {
   gap: var(--space-8);
 }
 
-.choices {
-  display: flex;
-  flex-direction: column;
-  align-items: stretch;
-  gap: var(--space-4);
-}
-
-.choices .choice {
-  justify-content: flex-start;
-  background: var(--background);
-  box-shadow: 0 0 0 1px var(--border);
+.blocker > :is(.blocker-inputs, .servers-panel) {
+  margin-top: var(--space-6);
 }
 
 .load-note {
@@ -2490,6 +2508,26 @@ span.log-text[data-tone] {
   .account-actions > .btn {
     flex: 1 1 auto;
     padding-inline: var(--space-8);
+  }
+
+  .reply .btn {
+    min-height: 36px;
+    padding-block: var(--space-8);
+    line-height: 18px;
+  }
+
+  .reply-choices {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .reply-choices .btn {
+    justify-content: flex-start;
+    min-height: 44px;
+  }
+
+  .blocker-form .input {
+    height: 36px;
   }
 
   .setup-row {
