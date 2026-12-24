@@ -16,8 +16,7 @@ use reqwest::header::HeaderValue;
 
 use super::{
     Ask, INPUTS_UNREADABLE, Manager, QUEUE_CHANGED, ScheduleForm, StepRef, Topic, UNAVAILABLE,
-    View, games,
-    schedule::{self, Kind},
+    View, games, schedule,
 };
 use crate::{
     accounts::{
@@ -528,9 +527,14 @@ fn schedule_key(setup: SetupId) -> String {
     key.as_str().unwrap().to_owned()
 }
 
-fn after_reset() -> serde_json::Value {
+fn due_trigger() -> crate::schedules::ScheduleTrigger {
+    let due = "2026-12-10T05:02:00Z".parse().unwrap();
+    crate::schedules::ScheduleTrigger::every_day(crate::schedules::local(due).time())
+}
+
+fn due_schedule() -> serde_json::Value {
     serde_json::json!({
-        "trigger": { "kind": "reset" },
+        "trigger": due_trigger(),
         "through": "2026-12-09T06:00:00Z",
     })
 }

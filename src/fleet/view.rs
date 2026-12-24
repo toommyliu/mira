@@ -370,12 +370,11 @@ mod tests {
         assert!(setup.planned.is_none());
 
         *shown.borrow_mut() = presences;
+        let next = "2026-12-11T05:02:00Z".parse().unwrap();
         cx.update(|cx| {
             schedules::save(
                 id,
-                ScheduleTrigger::Reset {
-                    days: Default::default(),
-                },
+                ScheduleTrigger::every_day(schedules::local(next).time()),
                 cx,
             )
             .unwrap();
@@ -383,10 +382,7 @@ mod tests {
         let during = read(cx);
         let setup = during.setup(id).unwrap();
         assert_eq!(counts(setup), (2, 2, 1));
-        assert_eq!(
-            setup.planned.unwrap().next,
-            Some(NextRun::At("2026-12-11T05:02:00Z".parse().unwrap()))
-        );
+        assert_eq!(setup.planned.unwrap().next, Some(NextRun::At(next)));
 
         shown.borrow_mut().insert(
             AccountId::of("closed"),
