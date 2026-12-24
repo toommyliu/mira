@@ -1216,7 +1216,22 @@ test("searching shows and copies only the matching lines until it's cleared", as
   expect(rows()).toEqual(["Killed", "Waiting"]);
 });
 
-test("the log stays put while text in it is selected, then follows new lines again", async () => {
+test("the log follows new lines and size changes, but not while text in it is selected", async () => {
+  const resizes = new Map<Element, () => void>();
+  vi.stubGlobal(
+    "ResizeObserver",
+    class {
+      run: () => void;
+      constructor(run: () => void) {
+        this.run = run;
+      }
+      observe(element: Element) {
+        resizes.set(element, this.run);
+      }
+      unobserve() {}
+      disconnect() {}
+    },
+  );
   const { add } = logged(killed);
   await settle();
   const list = find(".log-list");
@@ -1227,13 +1242,20 @@ test("the log stays put while text in it is selected, then follows new lines aga
     await settle();
     return list.scrollTop;
   };
+  const scrolledAfterResize = () => {
+    list.scrollTop = 0;
+    resizes.get(list)?.();
+    return list.scrollTop;
+  };
   expect(await scrolledAfterLine(2)).toBe(40);
 
   const selection = getSelection();
   selection?.setBaseAndExtent(find("#log-title"), 0, rows().item(0), 1);
   expect(await scrolledAfterLine(3)).toBe(40);
+  expect(scrolledAfterResize()).toBe(0);
 
   selection?.removeAllRanges();
+  expect(scrolledAfterResize()).toBe(60);
   expect(await scrolledAfterLine(4)).toBe(80);
 });
 
