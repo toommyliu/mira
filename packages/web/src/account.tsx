@@ -253,7 +253,7 @@ function Actions(props: { member: Member; onRun: () => void }) {
         <DialogBackdrop class="backdrop" />
         <DialogContent class="dialog narrow">
           <div class="dialog-head">
-            <DialogTitle class="dialog-title">Server for {props.member.name}</DialogTitle>
+            <DialogTitle class="dialog-title">Choose server</DialogTitle>
           </div>
           <Scroller class="dialog-scroll">
             <Blocked class="note" />

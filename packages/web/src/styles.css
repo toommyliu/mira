@@ -8,6 +8,7 @@
   --scrim: light-dark(rgb(26 28 31 / 0.18), rgb(0 0 0 / 0.5));
   --shadow: light-dark(rgb(26 28 31 / 0.14), rgb(0 0 0 / 0.45));
   --secondary-hover: light-dark(#e8e8e8, #2e2e2e);
+  --members: light-dark(#8a6700, #ffcc33);
   --control: var(--layout-control);
   --row: 30px;
   --field-text: 12.5px;
@@ -1739,8 +1740,8 @@ dd:has(> .fact-note) > .fact-value {
 }
 
 .servers {
-  display: grid;
-  gap: var(--space-4);
+  margin-inline: calc(-1 * var(--space-10));
+  padding-top: var(--space-4);
 }
 
 .server.btn {
@@ -1748,25 +1749,67 @@ dd:has(> .fact-note) > .fact-value {
   gap: var(--space-10);
   width: 100%;
   height: 32px;
-  border-color: var(--border);
-  background: var(--card);
+  border: 0;
   font-weight: 400;
 }
 
-.server.btn:hover:not(:is(:disabled, [aria-disabled="true"], [data-disabled])) {
-  border-color: var(--ring);
-  background: var(--card);
+.server-name {
+  overflow: hidden;
+  font-weight: 500;
+  line-height: var(--line-body);
+  text-overflow: ellipsis;
 }
 
-.server-name {
-  flex: 1;
+.server-note,
+.server-count,
+.server-ping {
+  flex: none;
+  color: var(--muted-foreground);
+  font-size: 12px;
+}
+
+.server-note.members {
+  color: var(--members);
   font-weight: 500;
-  text-align: left;
 }
 
 .server-count {
+  margin-left: auto;
+}
+
+.server-ping {
+  min-width: 44px;
+  text-align: right;
+}
+
+.signal {
+  display: flex;
+  flex: none;
+  align-items: flex-end;
+  gap: 1.5px;
   color: var(--muted-foreground);
-  font-size: 12px;
+}
+
+.signal > i {
+  width: 3px;
+  height: 4px;
+  border-radius: 1px;
+  background: currentColor;
+  opacity: 0.25;
+}
+
+.signal > i:nth-child(2) {
+  height: 7px;
+}
+
+.signal > i:nth-child(3) {
+  height: 10px;
+}
+
+.signal[data-level="1"] > i:first-child,
+.signal[data-level="2"] > i:nth-child(-n + 2),
+.signal[data-level="3"] > i {
+  opacity: 1;
 }
 
 .queue,

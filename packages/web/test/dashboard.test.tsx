@@ -752,7 +752,7 @@ test("dialogs say why their actions are disabled while Mira is disconnected", as
   }
 });
 
-test("servers that can't be joined say why in their row", async () => {
+test("only the current server and offline servers can't be picked", async () => {
   const server = { players: 5, capacity: 10, online: true, members: false, pingMs: null };
   vi.stubGlobal("fetch", () =>
     Promise.resolve(
@@ -762,22 +762,36 @@ test("servers that can't be joined say why in their row", async () => {
         ready: true,
         stale: false,
         servers: [
-          { ...server, name: "Artix" },
-          { ...server, name: "Safiria" },
-          { ...server, name: "Galanoth", players: 10 },
+          { ...server, name: "Artix", pingMs: 42 },
+          { ...server, name: "Safiria", members: true, pingMs: 118 },
+          { ...server, name: "Galanoth", players: 10, pingMs: 236 },
+          { ...server, name: "Yokai" },
           { ...server, name: "Yorumi", players: 0, online: false },
         ],
       }),
     ),
   );
-  show(fleet({ accounts: [account("ruby")] }), (list) => <ServerPicker member={only(list())} />);
+  const { orders } = show(fleet({ accounts: [account("ruby")] }), (list) => (
+    <ServerPicker member={only(list())} />
+  ));
   await settle();
   const rows = [...document.querySelectorAll<HTMLElement>("button.server")];
   expect(rows.map((row) => [row.textContent, row.ariaDisabled])).toEqual([
-    ["Artix5/10Current", "true"],
-    ["Safiria5/10", null],
-    ["Galanoth10/10Full", "true"],
-    ["Yorumi0/10Offline", "true"],
+    ["ArtixCurrent542 ms", "true"],
+    ["SafiriaMembers5118 ms", null],
+    ["GalanothFull236 ms", null],
+    ["Yokai5", null],
+    ["YorumiOffline", "true"],
+  ]);
+  const bars = [...document.querySelectorAll<HTMLElement>(".signal")];
+  expect(bars.map((bar) => bar.dataset["level"])).toEqual(["3", "2", "1", "0", "0"]);
+
+  for (const row of rows) row.click();
+  await settle();
+  expect(orders.map((order) => order.type === "select_server" && order.server)).toEqual([
+    "Safiria",
+    "Galanoth",
+    "Yokai",
   ]);
 });
 

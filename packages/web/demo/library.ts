@@ -118,6 +118,7 @@ export const servers: typeof Servers.Encoded = {
     server("Galanoth", 2000, 45),
     server("Yorumi", 610, 118),
     server("Safiria", 320, 51, { members: true }),
+    server("Yokai", 1210, 236),
     server("Twilly", 0, null, { online: false }),
   ],
 };
