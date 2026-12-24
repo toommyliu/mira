@@ -69,7 +69,7 @@ use crate::{
         presence::{PresenceChanged, TabSummaryChanged},
         queue::{QueueState, QueuedJob, QueuedJobId},
         script::ScriptHost,
-        script_catalog::{self, LibraryEntry, LibrarySnapshot, ScriptCatalog, home_relative},
+        script_catalog::{self, LibraryEntry, LibrarySnapshot, ScriptCatalog},
         script_log::duration,
     },
 };
@@ -183,6 +183,16 @@ fn library_rows(
         }
     }
     rows
+}
+
+pub(super) fn home_relative(path: &Path) -> SharedString {
+    dirs::home_dir()
+        .and_then(|home| path.strip_prefix(home).ok())
+        .map_or_else(
+            || path.display().to_string(),
+            |rest| Path::new("~").join(rest).display().to_string(),
+        )
+        .into()
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]

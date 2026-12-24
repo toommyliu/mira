@@ -15,7 +15,7 @@ function project(tabRows: unknown, tabHeight: "fit" | "same", over: Record<strin
         script: {
           id: "hunt",
           name: "Hunt",
-          path: "~/Mira/scripts/hunt.ts",
+          path: "scripts/hunt.ts",
           phase: "running",
           activity: null,
           since: START,
@@ -81,7 +81,7 @@ test("same height drops the activity line until an open account has activity", (
     const script = {
       id: "hunt",
       name: "Hunt",
-      path: "~/Mira/scripts/hunt.ts",
+      path: "scripts/hunt.ts",
       phase: "running",
       activity,
       since: START,
@@ -111,7 +111,7 @@ test("shows how long ago a finished script ended", () => {
     script: {
       id: "hunt",
       name: "Hunt",
-      path: "~/Mira/scripts/hunt.ts",
+      path: "scripts/hunt.ts",
       phase: "finished",
       activity: null,
       since: START,

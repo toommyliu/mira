@@ -380,16 +380,6 @@ impl ScriptCatalog {
     }
 }
 
-pub(crate) fn home_relative(path: &Path) -> SharedString {
-    dirs::home_dir()
-        .and_then(|home| path.strip_prefix(home).ok())
-        .map_or_else(
-            || path.display().to_string(),
-            |rest| Path::new("~").join(rest).display().to_string(),
-        )
-        .into()
-}
-
 pub(crate) fn name(path: &Path, cx: &App) -> SharedString {
     if let Some(catalog) = cx.try_global::<ScriptCatalog>() {
         if let Some(cached) = catalog.names.borrow().get(path) {

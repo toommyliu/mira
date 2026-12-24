@@ -329,7 +329,7 @@ test("an account's facts are labeled, and unknown ones are left out", async () =
   const script = {
     id: "hunt",
     name: "Hunt",
-    path: "~/Mira/scripts/hunt.ts",
+    path: "scripts/hunt.ts",
     phase: "needsInput",
     activity: null,
     since: 0,
@@ -357,7 +357,7 @@ test("a script's name opens its full name and path", async () => {
   name.click();
   await settle();
   const panel = find('[role="dialog"]');
-  expect(panel.textContent).toBe("Hunt~/Mira/scripts/hunt.ts");
+  expect(panel.textContent).toBe("Huntscripts/hunt.ts");
 
   panel.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   await settle();

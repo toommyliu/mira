@@ -25,7 +25,7 @@ export function row(over: Record<string, unknown> = {}) {
     script: {
       id: "hunt",
       name: "Hunt",
-      path: "~/Mira/scripts/hunt.ts",
+      path: "scripts/hunt.ts",
       phase: "running",
       activity: "Killing",
       since: 0,

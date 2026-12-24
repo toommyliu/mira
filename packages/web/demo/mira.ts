@@ -90,8 +90,7 @@ const scriptName = (id: string) => library.entries.find((each) => each.id === id
 
 function scriptPath(id: string): string {
   const found = library.entries.find((each) => each.id === id);
-  const file = `${id}.${found?.kind === "skua" ? "cs" : "ts"}`;
-  return ["~/Mira/scripts", found?.folder, file].filter(Boolean).join("/");
+  return `${found?.folder ?? "scripts"}/${id}.${found?.kind === "skua" ? "cs" : "ts"}`;
 }
 
 const active = (tab: Tab) =>

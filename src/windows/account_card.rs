@@ -5,13 +5,12 @@ use std::{
 
 use gpui::SharedString;
 
-use super::capitalized;
+use super::{capitalized, scripts::home_relative};
 use crate::{
     accounts::Account,
     tabs::{
         jobs::{ScriptPhase, ScriptSummary},
         presence::{Login, MemberStatus, Presence, Summary, Waits, open_status, status},
-        script_catalog::home_relative,
     },
 };
 

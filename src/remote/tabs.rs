@@ -1,6 +1,6 @@
 use std::{
     collections::HashMap,
-    path::Path,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -437,7 +437,7 @@ impl Projection<'_> {
             json!({
                 "id": self.id(&shown.entry),
                 "name": name,
-                "path": script_catalog::home_relative(&shown.entry),
+                "path": short_path(&shown.entry),
                 "phase": phase(&shown.phase),
                 "activity": live.and_then(|s|s.activity.as_ref()),
                 "since": shown.since.map(|at|self.clock.unix_ms(at)),
@@ -545,6 +545,12 @@ impl Projection<'_> {
             "planned": planned,
         })
     }
+}
+
+fn short_path(script: &Path) -> String {
+    let folder = script.parent().and_then(Path::file_name);
+    let short: PathBuf = folder.into_iter().chain(script.file_name()).collect();
+    short.display().to_string()
 }
 
 fn phase(phase: &ScriptPhase) -> &'static str {
@@ -762,18 +768,14 @@ mod tests {
     }
 
     #[test]
-    fn a_row_shortens_its_scripts_path_to_the_home_folder() {
-        let path = |entry: &Path| {
-            let presence = online(entry.to_str().unwrap(), ScriptPhase::Running);
-            let projection = Projection {
-                clock: &Clock::now(),
-                library: None,
-            };
-            projection.row(&presence, presence::status(&presence), None)["script"]["path"].take()
+    fn a_row_shows_only_its_scripts_folder_and_file_name() {
+        let presence = online("/opt/mira/Bosses/hunt.ts", ScriptPhase::Running);
+        let projection = Projection {
+            clock: &Clock::now(),
+            library: None,
         };
-        let home = dirs::home_dir().unwrap();
-        assert_eq!(path(&home.join("Mira/hunt.ts")), "~/Mira/hunt.ts");
-        assert_eq!(path(Path::new("/opt/hunt.ts")), "/opt/hunt.ts");
+        let row = projection.row(&presence, presence::status(&presence), None);
+        assert_eq!(row["script"]["path"], "Bosses/hunt.ts");
     }
 
     #[gpui::test]
