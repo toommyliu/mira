@@ -284,7 +284,7 @@ const names = () =>
   [...document.querySelectorAll(".accounts .nav-name")].map((name) => name.textContent);
 
 test("an account that starts to need you moves to the top and keeps focus", async () => {
-  const link = () => document.querySelector<HTMLElement>(".accounts [href='#/account/ruby']");
+  const link = () => document.querySelector<HTMLElement>(".accounts [href='/account/ruby']");
   const { update } = show(fleet({ accounts: [account("jade"), account("ruby")] }), () => (
     <Overview
       scope={{ kind: "all" }}
@@ -566,7 +566,7 @@ test("a confirmation stays open when a phone is turned upright", async () => {
     addEventListener: media.addEventListener.bind(media),
     removeEventListener: media.removeEventListener.bind(media),
   }));
-  await openDashboard(`#/setup/${DAILY}`, daily());
+  await openDashboard(`/setup/${DAILY}`, daily());
   await press("Stop");
   upright = true;
   media.dispatchEvent(new Event("change"));
@@ -922,7 +922,7 @@ const accepted = () => new Response(null, { status: 204 });
 const refused = () => Response.json({ error: "Accounts changed." }, { status: 409 });
 
 async function openDashboard(
-  hash: string,
+  path: string,
   start = twoSetups(),
   libraries: readonly unknown[] = [LIBRARY],
 ) {
@@ -961,7 +961,7 @@ async function openDashboard(
     });
   };
   vi.stubGlobal("fetch", serve);
-  location.hash = hash;
+  history.replaceState(null, "", path);
   const root = document.body.appendChild(document.createElement("div"));
   unmount = render(() => <Dashboard session={{ token }} onSignedOut={() => {}} />, root);
   const hello = () =>
@@ -1014,7 +1014,7 @@ const startsAt = () =>
     .join("");
 
 test("a start at the game's reset follows it, and any other time stays fixed", async () => {
-  const { commands } = await openDashboard(`#/setup/${DAILY}`);
+  const { commands } = await openDashboard(`/setup/${DAILY}`);
   const saved = async () => {
     await press("Save");
     const { body, answer } = commands.at(-1) ?? only([]);
@@ -1036,7 +1036,7 @@ test("a start at the game's reset follows it, and any other time stays fixed", a
 });
 
 test("an open schedule keeps up with a reset that moves", async () => {
-  const { commands, update } = await openDashboard(`#/setup/${DAILY}`);
+  const { commands, update } = await openDashboard(`/setup/${DAILY}`);
   await openSchedule();
   await update(twoSetups({ clock: { zone: "Europe/London", reset: "04:00" } }));
   expect(startsAt()).toBe("04:00 AM");
@@ -1051,7 +1051,7 @@ test("an open schedule keeps up with a reset that moves", async () => {
 });
 
 test("adding a schedule says when dailies refresh, and pressing the time shows the server's", async () => {
-  const { commands, update } = await openDashboard(`#/setup/${DAILY}`);
+  const { commands, update } = await openDashboard(`/setup/${DAILY}`);
   await openSchedule();
   const refresh = () => schedule()?.querySelector(".refresh");
   expect(refresh()?.textContent).toMatch(/^Dailies refresh at 9:00 PM P[SD]T$/);
@@ -1071,7 +1071,7 @@ test("adding a schedule says when dailies refresh, and pressing the time shows t
 });
 
 test("clearing the days turns Save off until one is chosen", async () => {
-  const { commands } = await openDashboard(`#/setup/${DAILY}`);
+  const { commands } = await openDashboard(`/setup/${DAILY}`);
   await openSchedule();
   await press("Clear days");
   await press("Save");
@@ -1091,7 +1091,7 @@ test("clearing the days turns Save off until one is chosen", async () => {
 });
 
 test("choosing a day again after clearing a schedule saves it instead of removing it", async () => {
-  const { commands } = await openDashboard(`#/setup/${BOSS}`);
+  const { commands } = await openDashboard(`/setup/${BOSS}`);
   await openSchedule();
   await press("Clear days");
   find("button", "Remove schedule");
@@ -1106,14 +1106,14 @@ test("choosing a day again after clearing a schedule saves it instead of removin
 test("the schedule line says when it starts and that schedules are paused", async () => {
   const planned = { ...evening, next: { kind: "paused" } };
   await openDashboard(
-    `#/setup/${BOSS}`,
+    `/setup/${BOSS}`,
     twoSetups({ setups: [setup({ id: BOSS, name: "Boss", members: ["ruby"], planned })] }),
   );
   expect(find(".schedule-trigger").textContent?.trim()).toBe("Mondays at 6:30 PM·Paused");
 });
 
 test("going back to another setup closes the schedule without touching either one", async () => {
-  const { commands } = await openDashboard(`#/setup/${BOSS}`);
+  const { commands } = await openDashboard(`/setup/${BOSS}`);
   await goTo("Daily");
   await openSchedule();
   await act(["Mon", "setPressed", false]);
@@ -1143,7 +1143,7 @@ for (const [outcome, answer] of [
   ["refused", refused],
 ] as const) {
   test(`a schedule save ${outcome} after going to another setup leaves its open draft alone`, async () => {
-    const { commands } = await openDashboard(`#/setup/${BOSS}`);
+    const { commands } = await openDashboard(`/setup/${BOSS}`);
     await goTo("Daily");
     await openSchedule();
     await press("Save");
@@ -1162,7 +1162,7 @@ for (const [outcome, answer] of [
 }
 
 test("removing a schedule clears only the setup it was opened on", async () => {
-  const { commands } = await openDashboard(`#/setup/${BOSS}`);
+  const { commands } = await openDashboard(`/setup/${BOSS}`);
   await openSchedule();
   await press("Clear days");
   await press("Remove schedule");
@@ -1180,7 +1180,7 @@ test("removing a schedule clears only the setup it was opened on", async () => {
 });
 
 test("a schedule saves against the accounts it was opened with", async () => {
-  const { commands, update } = await openDashboard(`#/setup/${BOSS}`);
+  const { commands, update } = await openDashboard(`/setup/${BOSS}`);
   await openSchedule();
   await update(twoSetups({ accountsRevision: 4 }));
   await press("Save");
@@ -1191,7 +1191,7 @@ test("a schedule saves against the accounts it was opened with", async () => {
 });
 
 test("a restarted Mira closes the open schedule", async () => {
-  const { update } = await openDashboard(`#/setup/${BOSS}`);
+  const { update } = await openDashboard(`/setup/${BOSS}`);
   await openSchedule();
   await update(twoSetups({ instance: "restarted" }));
   expect(schedule()).toBeNull();
@@ -1208,7 +1208,7 @@ for (const [action, type, submit] of [
     ["refused", refused],
   ] as const) {
     test(`a dismissed setup ${action} ${outcome} late keeps the next editor and its draft`, async () => {
-      const { commands } = await openDashboard(`#/setup/${DAILY}`);
+      const { commands } = await openDashboard(`/setup/${DAILY}`);
       await press("Edit setup");
       await submit();
       const { body, answer: resolve } = only(commands);
@@ -1227,7 +1227,7 @@ for (const [action, type, submit] of [
 }
 
 test("saving a setup closes its editor and shows it", async () => {
-  const { commands } = await openDashboard(`#/setup/${DAILY}`);
+  const { commands } = await openDashboard(`/setup/${DAILY}`);
   await press("Edit setup");
   await press("Save");
   await only(commands).answer(accepted());
@@ -1236,7 +1236,7 @@ test("saving a setup closes its editor and shows it", async () => {
 });
 
 test("deleting a setup closes its editor and shows every account", async () => {
-  const { commands } = await openDashboard(`#/setup/${DAILY}`);
+  const { commands } = await openDashboard(`/setup/${DAILY}`);
   await press("Edit setup");
   await press("Delete");
   await press("Delete");
@@ -1246,7 +1246,7 @@ test("deleting a setup closes its editor and shows every account", async () => {
 });
 
 test("a dismissed run finishing late keeps the setup editor and its draft", async () => {
-  const { commands } = await openDashboard("#/");
+  const { commands } = await openDashboard("/");
   await press("Run…");
   await act(["Accounts", "setValue", ["account:ruby"]]);
   await press("Run on 1 account");
@@ -1270,7 +1270,7 @@ test("clearing a queue warns that completed queue history is cleared too", async
       }),
     ],
   });
-  await openDashboard("#/account/ruby", start);
+  await openDashboard("/account/ruby", start);
   await press("Clear");
   const body = document.querySelector(".dialog-body")?.textContent ?? "";
   expect(body).toContain("1 waiting script leaves the queue");
@@ -1281,7 +1281,7 @@ test("closing the selected account keeps its visible log until another account o
   const start = fleet({
     accounts: [account("ruby", { tabId: 1 }), account("bo", { tabId: 2 })],
   });
-  const { update, emit } = await openDashboard("#/account/ruby", start);
+  const { update, emit } = await openDashboard("/account/ruby", start);
   void emit("log", {
     tabId: 1,
     lines: [{ id: 1, at: 1000, level: "error", text: "Connection lost before exit" }],
@@ -1494,7 +1494,7 @@ test("a refused 422 setup save marks an edited script stale and fleet updates ne
     entries: [entry("hunt", { name: "Hunt Ultra" }), entry("farm-v2", { name: "Farm gold" })],
   };
   const start = twoSetups();
-  const { commands, update } = await openDashboard(`#/setup/${DAILY}`, start, [LIBRARY, refreshed]);
+  const { commands, update } = await openDashboard(`/setup/${DAILY}`, start, [LIBRARY, refreshed]);
   await press("Edit setup");
   await name("Daily renamed");
   await act(["Step 1 script", "setValue", "farm"]);
@@ -1526,7 +1526,7 @@ const WEEKLY = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
 
 test("the sidebar holds the same things on every page", async () => {
   await openDashboard(
-    "#/",
+    "/",
     fleet({ accounts: [account("ruby"), account("bo", failedLogin)], setups: [setup()] }),
   );
   const links = () =>
@@ -1542,7 +1542,7 @@ test("the sidebar holds the same things on every page", async () => {
     [daily, null],
   ]);
 
-  await follow(find(".accounts a[href='#/account/ruby']"), "ruby");
+  await follow(find(".accounts a[href='/account/ruby']"), "ruby");
   expect(links()).toEqual([
     [overview, "true"],
     [daily, null],
@@ -1567,7 +1567,7 @@ const counts = () => [...document.querySelectorAll(".filter")].map((each) => eac
 
 test("a count under the title shows only its accounts until it's pressed again", async () => {
   await openDashboard(
-    "#/",
+    "/",
     fleet({
       accounts: [
         account("ruby"),
@@ -1595,7 +1595,7 @@ const fixes = () =>
 test("showing the accounts that need you adds their fixes, and lasts until none are left", async () => {
   const fixed = account("bo");
   const { update } = await openDashboard(
-    "#/",
+    "/",
     fleet({
       accounts: [account("ruby"), account("bo", failedLogin), account("opal", failedLogin)],
     }),
@@ -1605,7 +1605,7 @@ test("showing the accounts that need you adds their fixes, and lasts until none 
   expect(names()).toEqual(["bo", "opal"]);
   expect(fixes()).toEqual(["Log in", "Log in"]);
 
-  await follow(find(".accounts [href='#/account/bo']"), "bo");
+  await follow(find(".accounts [href='/account/bo']"), "bo");
   await update(fleet({ accounts: [account("ruby"), fixed, account("opal", failedLogin)] }));
   await goBack("All accounts");
   expect(names()).toEqual(["opal"]);
@@ -1617,22 +1617,47 @@ test("showing the accounts that need you adds their fixes, and lasts until none 
 });
 
 test("following a link to Overview shows every account again", async () => {
-  await openDashboard("#/", fleet({ accounts: [account("ruby"), account("bo", failedLogin)] }));
+  await openDashboard("/", fleet({ accounts: [account("ruby"), account("bo", failedLogin)] }));
   await press("1 working");
-  await follow(find(".accounts [href='#/account/ruby']"), "ruby");
-  await follow(find(".sidebar a[href='#/']"), "All accounts");
+  await follow(find(".accounts [href='/account/ruby']"), "ruby");
+  await follow(find(".sidebar a[href='/']"), "All accounts");
   expect(names()).toEqual(["bo", "ruby"]);
 
   await press("1 working");
   expect(names()).toEqual(["ruby"]);
-  find(".sidebar a[href='#/']").click();
+  find(".sidebar a[href='/']").click();
   await settle();
   expect(names()).toEqual(["bo", "ruby"]);
 });
 
+test("the page opens its own links, and leaves a click with ⌘ held to the browser", async () => {
+  await openDashboard("/", fleet({ accounts: [account("ruby")] }));
+  const link = () => find(".accounts a");
+  const click = (held: MouseEventInit) => {
+    const event = new MouseEvent("click", { bubbles: true, cancelable: true, ...held });
+    let left = false;
+    const stop = (passed: Event) => {
+      left = !passed.defaultPrevented;
+      passed.preventDefault();
+    };
+    window.addEventListener("click", stop, { once: true });
+    link().dispatchEvent(event);
+    return left;
+  };
+  expect(click({ metaKey: true })).toBe(true);
+  await settle();
+  expect(heading()).toBe("All accounts");
+
+  expect(click({})).toBe(false);
+  await settle();
+  expect(heading()).toBe("ruby");
+  expect(location.pathname).toBe("/account/ruby");
+  await goBack("All accounts");
+});
+
 test("a count's filter doesn't carry over to a setup", async () => {
   await openDashboard(
-    "#/",
+    "/",
     fleet({
       accounts: [account("ruby"), account("jade", unopened)],
       setups: [setup({ members: ["ruby", "jade"] })],
@@ -1645,7 +1670,7 @@ test("a count's filter doesn't carry over to a setup", async () => {
 
 test("on a phone, accounts that need you always show their fixes", async () => {
   onPhone();
-  await openDashboard("#/", fleet({ accounts: [account("ruby"), account("bo", failedLogin)] }));
+  await openDashboard("/", fleet({ accounts: [account("ruby"), account("bo", failedLogin)] }));
   expect(names()).toEqual(["bo", "ruby"]);
   expect(fixes()).toEqual(["Log in"]);
 });
@@ -1672,7 +1697,7 @@ test("paused schedules are explained until they run again, with what missed runs
   const boss = (next: unknown) => setup({ id: BOSS, name: "Boss", planned: { ...evening, next } });
   const planned = (next: unknown) => fleet({ setups: [setup(), boss(next)] });
   const notice = () => document.querySelector(".banner")?.textContent ?? null;
-  const { update } = await openDashboard("#/", planned({ kind: "at", at: "2026-12-24T18:30Z" }));
+  const { update } = await openDashboard("/", planned({ kind: "at", at: "2026-12-24T18:30Z" }));
   expect(notice()).toBeNull();
 
   await update(planned({ kind: "paused" }));
@@ -1689,7 +1714,7 @@ test("paused schedules are explained until they run again, with what missed runs
 
 test("a lost connection says how long the page has been offline, not when an account last changed", async () => {
   fakeTime();
-  const { drop } = await openDashboard("#/");
+  const { drop } = await openDashboard("/");
   vi.setSystemTime(Date.now() + 10 * 60_000);
   await pass(10_000);
   expect(status()).toBe("Connected");
@@ -1716,7 +1741,7 @@ const pass = async (ms: number) => {
 
 test("a lost connection fades the page until Mira is back, even with the sidebar hidden", async () => {
   fakeTime();
-  const { drop, restore } = await openDashboard("#/");
+  const { drop, restore } = await openDashboard("/");
   expect(status()).toBe("Connected");
   expect(faded()).toBe(false);
   await drop();
@@ -1737,7 +1762,7 @@ test("a lost connection fades the page until Mira is back, even with the sidebar
 
 test("pressing the offline status reconnects and shows that it is trying until Mira answers and then gives focus to the page", async () => {
   fakeTime();
-  const { drop, restore } = await openDashboard("#/");
+  const { drop, restore } = await openDashboard("/");
   await drop();
   await pass(2_000);
   const silent = vi.fn(
@@ -1766,7 +1791,7 @@ test("pressing the offline status reconnects and shows that it is trying until M
 
 test("a connection that comes right back never fades the page", async () => {
   fakeTime();
-  const { drop, restore } = await openDashboard("#/");
+  const { drop, restore } = await openDashboard("/");
   await drop();
   expect(status()).toBe("Offline");
   expect(faded()).toBe(false);
@@ -1780,7 +1805,7 @@ test("a connection that comes right back never fades the page", async () => {
 
 test("the reconnect tooltip goes away with the offline status when Mira comes back by itself", async () => {
   fakeTime();
-  const { drop, restore } = await openDashboard("#/");
+  const { drop, restore } = await openDashboard("/");
   await drop();
   await pass(2_000);
   document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
@@ -1798,7 +1823,7 @@ test("the reconnect tooltip goes away with the offline status when Mira comes ba
 test("on a phone, the header says when Mira is offline", async () => {
   onPhone();
   fakeTime();
-  const { drop } = await openDashboard("#/");
+  const { drop } = await openDashboard("/");
   expect(status()).toBe("Connected");
   await drop();
   await pass(2_000);
@@ -1806,7 +1831,7 @@ test("on a phone, the header says when Mira is offline", async () => {
 });
 
 test("an updated Mira fades the page and asks for a reload right away", async () => {
-  const { emit } = await openDashboard("#/");
+  const { emit } = await openDashboard("/");
   void emit("hello", { api: API + 1, instance: "instance", streamId: live.streamId });
   await vi.waitFor(() => find("button", "Reload to update"));
   expect(faded()).toBe(true);
@@ -1814,7 +1839,7 @@ test("an updated Mira fades the page and asks for a reload right away", async ()
 });
 
 test("focus moves to the heading when a focused account is removed", async () => {
-  const { update } = await openDashboard("#/", fleet({ accounts: [account("ruby")] }));
+  const { update } = await openDashboard("/", fleet({ accounts: [account("ruby")] }));
   find(".accounts a").focus();
 
   await update(fleet({ accounts: [] }));
@@ -1857,7 +1882,7 @@ const emptyText = () => find('[role="dialog"] [role="status"]').textContent;
 
 test("search lists accounts, then setups, then actions, and Enter opens the highlighted one", async () => {
   await openDashboard(
-    "#/",
+    "/",
     fleet({
       accounts: [account("ruby"), account("jade"), account("rubicon", unopened)],
       setups: [setup()],
@@ -1888,7 +1913,7 @@ test("search lists accounts, then setups, then actions, and Enter opens the high
 test("search gathers the accounts that needed you when it opened, until you type", async () => {
   const setups = [setup()];
   const { update } = await openDashboard(
-    "#/",
+    "/",
     fleet({
       accounts: [account("ruby"), account("jade"), account("rubicon", failedLogin)],
       setups,
@@ -1931,7 +1956,7 @@ test("search gathers the accounts that needed you when it opened, until you type
 });
 
 test("clearing a search or changing its filter highlights the first result again", async () => {
-  await openDashboard("#/", fleet({ accounts: [account("ruby"), account("jade")] }));
+  await openDashboard("/", fleet({ accounts: [account("ruby"), account("jade")] }));
   await openSearch();
   await search("run…");
   expect(highlighted()).toBe("Run…");
@@ -1947,7 +1972,7 @@ test("clearing a search or changing its filter highlights the first result again
 });
 
 test("pointing at a result leaves the highlight where it was", async () => {
-  await openDashboard("#/", fleet({ accounts: [account("ruby"), account("jade")] }));
+  await openDashboard("/", fleet({ accounts: [account("ruby"), account("jade")] }));
   await openSearch();
   find(".search-name", "jade").dispatchEvent(
     new PointerEvent("pointermove", {
@@ -1962,7 +1987,7 @@ test("pointing at a result leaves the highlight where it was", async () => {
 });
 
 test("search filters narrow the results to one kind and count what matches", async () => {
-  await openDashboard("#/", fleet({ accounts: [account("ruby"), account("jade")] }));
+  await openDashboard("/", fleet({ accounts: [account("ruby"), account("jade")] }));
   await openSearch();
   expect(filters()).toEqual(["All 5", "Accounts 2", "Setups 0", "Actions 3"]);
 
@@ -1979,7 +2004,7 @@ test("search filters narrow the results to one kind and count what matches", asy
 });
 
 test("search opens setups and the dialogs its actions name", async () => {
-  await openDashboard("#/", fleet({ accounts: [account("ruby")], setups: [setup()] }));
+  await openDashboard("/", fleet({ accounts: [account("ruby")], setups: [setup()] }));
   const choose = async (query: string) => {
     await openSearch();
     await search(query);
@@ -2002,7 +2027,7 @@ test("search opens setups and the dialogs its actions name", async () => {
 test("Launch all in search launches only the accounts that can launch", async () => {
   const closed = { ...unopened, actions: ["launch"] };
   const { commands } = await openDashboard(
-    "#/",
+    "/",
     fleet({ accounts: [account("ruby"), account("jade", closed), account("opal", closed)] }),
   );
   await openSearch();
@@ -2015,7 +2040,7 @@ test("Launch all in search launches only the accounts that can launch", async ()
 });
 
 test("Escape clears a search, then closes it and returns focus to where it opened", async () => {
-  await openDashboard("#/");
+  await openDashboard("/");
   await openSearch();
   await search("rub");
   await key(searchField(), { key: "Escape" });
@@ -2026,7 +2051,7 @@ test("Escape clears a search, then closes it and returns focus to where it opene
 });
 
 test("the search shortcut works with the sidebar hidden, but not over another dialog", async () => {
-  await openDashboard("#/");
+  await openDashboard("/");
   await press("Hide sidebar");
   await press("Run…");
   await key(document.body, { key: "k", code: "KeyK", ctrlKey: true });
@@ -2075,7 +2100,7 @@ async function dragEdge(from: number, to: readonly number[], end: "drop" | "esca
 }
 
 test("dragging the sidebar's edge resizes it, and past half its narrowest hides it", async () => {
-  await openDashboard("#/");
+  await openDashboard("/");
   expect(await dragEdge(210, [302, 900, 122, 70, 252])).toEqual([300, 400, 160, 0, 250]);
   expect(sidebarWidth()).toBe(250);
 
@@ -2084,7 +2109,7 @@ test("dragging the sidebar's edge resizes it, and past half its narrowest hides 
 });
 
 test("the sidebar comes back at the width it was hidden from, even on the next visit", async () => {
-  await openDashboard("#/");
+  await openDashboard("/");
   await dragEdge(208, [300]);
   await press("Hide sidebar");
   expect(sidebarWidth()).toBe(0);
@@ -2094,14 +2119,14 @@ test("the sidebar comes back at the width it was hidden from, even on the next v
   await dragEdge(300, [200, 10]);
   unmount?.();
   document.body.replaceChildren();
-  await openDashboard("#/");
+  await openDashboard("/");
   expect(sidebarWidth()).toBe(0);
   await press("Show sidebar");
   expect(sidebarWidth()).toBe(300);
 });
 
 test("the sidebar's edge works from the keyboard", async () => {
-  await openDashboard("#/");
+  await openDashboard("/");
   expect(await onEdge("ArrowRight")).toBe(216);
   expect(await onEdge("ArrowLeft", { shiftKey: true })).toBe(176);
   expect(await onEdge("Home")).toBe(160);
@@ -2115,7 +2140,7 @@ test("the sidebar's edge works from the keyboard", async () => {
 });
 
 test("a narrow window limits the sidebar without changing its saved width", async () => {
-  await openDashboard("#/");
+  await openDashboard("/");
   await dragEdge(208, [380]);
   vi.stubGlobal("innerWidth", 640);
   await dragEdge(320, [500]);
@@ -2127,22 +2152,22 @@ test("a narrow window limits the sidebar without changing its saved width", asyn
 
 test("the theme button is at the bottom of the sidebar, or in the top bar on a phone", async () => {
   const theme = () => find<HTMLElement>("button", "Theme: System");
-  await openDashboard("#/");
+  await openDashboard("/");
   expect(theme().closest(".sidebar-foot")).not.toBeNull();
 
   unmount?.();
   document.body.replaceChildren();
   localStorage.clear();
   onPhone();
-  await openDashboard("#/");
+  await openDashboard("/");
   expect(theme().closest(".topbar")).not.toBeNull();
 });
 
-test.each(["#/", `#/setup/${BOSS}`, "#/setups", "#/account/ruby"])(
+test.each(["/", `/setup/${BOSS}`, "/setups", "/account/ruby"])(
   "%s has the connection status on the page while the sidebar is hidden",
-  async (hash) => {
+  async (path) => {
     const onPage = () => document.querySelector("main .connection") !== null;
-    await openDashboard(hash);
+    await openDashboard(path);
     expect(onPage()).toBe(false);
     await press("Hide sidebar");
     expect(onPage()).toBe(true);
@@ -2153,7 +2178,7 @@ test.each(["#/", `#/setup/${BOSS}`, "#/setups", "#/account/ruby"])(
 
 test("the sidebar lists every setup, marks the open one and starts a new one", async () => {
   await openDashboard(
-    "#/",
+    "/",
     fleet({
       setups: [
         setup({ summary: "Hunt Ultra" }),
@@ -2176,7 +2201,7 @@ test("the sidebar lists every setup, marks the open one and starts a new one", a
 });
 
 test("with the sidebar hidden, a setup still leads back to Overview", async () => {
-  await openDashboard(`#/setup/${DAILY}`);
+  await openDashboard(`/setup/${DAILY}`);
   await press("Hide sidebar");
   find(".crumb", "Overview").focus();
   await follow(find(".crumb", "Overview"), "All accounts");
@@ -2200,7 +2225,7 @@ const current = () => [section("Accounts").ariaCurrent, section("Setups").ariaCu
 test("on a phone, every page can switch between accounts and setups", async () => {
   onPhone();
   await openDashboard(
-    "#/",
+    "/",
     fleet({
       accounts: [account("ruby", { status: "needsYou", statusLabel: "Needs you" })],
       setups: [
@@ -2238,7 +2263,7 @@ test("on a phone, the header counts the accounts that need you and aren't on the
   onPhone();
   const stuck = { status: "needsYou", statusLabel: "Needs you" };
   const { drop } = await openDashboard(
-    "#/",
+    "/",
     fleet({
       accounts: [account("ruby", stuck), account("jade", stuck), account("opal")],
       setups: [setup({ members: ["ruby"] })],
@@ -2274,7 +2299,7 @@ test("on a phone, each account shows its status, script and activity", async () 
     activity: "Joining battleon",
   };
   await openDashboard(
-    "#/",
+    "/",
     fleet({
       accounts: [
         account("ruby", { status: "working", statusLabel: "Running", script: hunt }),
@@ -2295,7 +2320,7 @@ test("on a phone, each account shows its status, script and activity", async () 
 test("on a phone, picking from search on any page moves focus to the page it opens", async () => {
   onPhone();
   await openDashboard(
-    "#/",
+    "/",
     fleet({ accounts: [account("ruby"), account("jade")], setups: [setup()] }),
   );
   const pick = async (query: string, to: string) => {
@@ -2315,7 +2340,7 @@ test("on a phone, picking from search on any page moves focus to the page it ope
 
 test("on a phone, closing search returns focus to its button", async () => {
   onPhone();
-  await openDashboard("#/account/ruby", fleet({ accounts: [account("ruby")] }));
+  await openDashboard("/account/ruby", fleet({ accounts: [account("ruby")] }));
   await press("Search");
   await key(searchField(), { key: "Escape" });
   expect(searchOpen()).toBe(false);
@@ -2326,21 +2351,21 @@ test("on a phone, a setup only explains paused schedules when its own is paused"
   onPhone();
   const paused = { ...evening, next: { kind: "paused" } };
   await openDashboard(
-    "#/setups",
+    "/setups",
     fleet({ setups: [setup(), setup({ id: WEEKLY, name: "Weekly", planned: paused })] }),
   );
   const notice = () => document.querySelector(".banner")?.textContent ?? "";
   expect(notice()).toContain("Schedules are paused");
-  await follow(find(`.setup-list a[href='#/setup/${DAILY}']`), "Daily");
+  await follow(find(`.setup-list a[href='/setup/${DAILY}']`), "Daily");
   expect(notice()).toBe("");
   await follow(section("Setups"), "Setups");
-  await follow(find(`.setup-list a[href='#/setup/${WEEKLY}']`), "Weekly");
+  await follow(find(`.setup-list a[href='/setup/${WEEKLY}']`), "Weekly");
   expect(notice()).toContain("Schedules are paused");
 });
 
 test("on a phone, a setup opened from a link goes back to Setups", async () => {
   onPhone();
-  await openDashboard(`#/setup/${DAILY}`);
+  await openDashboard(`/setup/${DAILY}`);
   await follow(section("Setups"), "Setups");
   await goBack("Daily");
   await follow(find(".crumb", "Setups"), "Setups");
@@ -2349,7 +2374,7 @@ test("on a phone, a setup opened from a link goes back to Setups", async () => {
 test("an account goes back to where it was opened, even after leaving it for Accounts", async () => {
   onPhone();
   await openDashboard(
-    `#/setup/${DAILY}`,
+    `/setup/${DAILY}`,
     fleet({ accounts: [account("ruby")], setups: [setup({ members: ["ruby"] })] }),
   );
   await follow(find(".accounts a"), "ruby");
@@ -2361,7 +2386,7 @@ test("an account goes back to where it was opened, even after leaving it for Acc
 test("going back returns to where you were in the list", async () => {
   onPhone();
   await openDashboard(
-    "#/setups",
+    "/setups",
     fleet({ accounts: [account("ruby")], setups: [setup({ members: ["ruby"] })] }),
   );
   const pane = find(".pane");
@@ -2392,7 +2417,7 @@ test("going back returns to where you were in the list", async () => {
 });
 
 test("choosing a status shows its accounts from the top", async () => {
-  await openDashboard("#/", fleet({ accounts: [account("ruby"), account("onyx")] }));
+  await openDashboard("/", fleet({ accounts: [account("ruby"), account("onyx")] }));
   const pane = find(".pane");
   pane.scrollTop = 300;
   find(".filter").click();

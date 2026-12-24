@@ -31,7 +31,7 @@ import { SidebarHandle, createSidebarWidth } from "./sidebar.tsx";
 import { type Link, type Page, openStream } from "./stream.ts";
 import { Setups, SidebarSetups } from "./setups.tsx";
 import { ThemeMenu } from "./theme-menu.tsx";
-import { type View, hashOf, parseView } from "./route.ts";
+import { type View, parseView, pathOf } from "./route.ts";
 import {
   Act,
   Icon,
@@ -74,9 +74,9 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   const [fleet, setFleet] = createSignal<Fleet | null>(null);
   const [lostAt, setLostAt] = createSignal<number | null>(null, { ownedWrite: true });
   const [log, setLog] = createSignal<Log>(emptyLog(null));
-  const [view, setView] = createSignal<View>(parseView(location.hash));
+  const [view, setView] = createSignal<View>(parseView(location.pathname));
   let entry: Entry = history.state ?? { key: Math.random(), from: null, back: { kind: "all" } };
-  history.replaceState(entry, "", hashOf(view()));
+  history.replaceState(entry, "", pathOf(view()));
   const [back, setBack] = createSignal(entry.back);
   const [dialog, setDialog] = createSignal<Dialog | null>(null);
   const [visible, setVisible] = createSignal(!page.hidden());
@@ -106,12 +106,12 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
 
   const routed = () => {
     const previous = shown();
-    const next = parseView(location.hash);
+    const next = parseView(location.pathname);
     const returned: Entry | null = history.state ?? null;
     scrolled.set(entry.key, pane?.scrollTop ?? 0);
     entry = returned ?? {
       key: Math.random(),
-      from: hashOf(previous),
+      from: pathOf(previous),
       back: previous.kind === "overview" ? previous.scope : back(),
     };
     history.replaceState(entry, "");
@@ -119,8 +119,8 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     setView(next);
     if (returned === null && next.kind !== "member") setFilter(null);
   };
-  window.addEventListener("hashchange", routed);
-  onCleanup(() => window.removeEventListener("hashchange", routed));
+  window.addEventListener("popstate", routed);
+  onCleanup(() => window.removeEventListener("popstate", routed));
 
   createEffect(visible, (on) => {
     if (!on) return;
@@ -174,7 +174,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     const current = shown();
     return current.kind === "overview" ? current.scope : null;
   });
-  const listPage = createMemo(() => hashOf({ kind: "overview", scope: scope() ?? back() }));
+  const listPage = createMemo(() => pathOf({ kind: "overview", scope: scope() ?? back() }));
   const [filter, setFilter] = createSignal<Bucket | null>(() => {
     listPage();
     return null;
@@ -239,7 +239,18 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   );
 
   const go = (next: View) => {
-    location.hash = hashOf(next);
+    const path = pathOf(next);
+    if (path === location.pathname) return;
+    history.pushState(null, "", path);
+    routed();
+  };
+  const follow = (event: MouseEvent) => {
+    const modified = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
+    if (modified || event.button !== 0 || !(event.target instanceof Element)) return;
+    const link = event.target.closest<HTMLAnchorElement>('a[href^="/"]');
+    if (link === null) return;
+    event.preventDefault();
+    go(parseView(link.pathname));
   };
   const parent = createMemo((): View | null => {
     const current = shown();
@@ -258,11 +269,11 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   const leave = () => {
     const to = parent();
     if (to === null) return;
-    if (entry.from === hashOf(to)) history.back();
+    if (entry.from === pathOf(to)) history.back();
     else go(to);
   };
   createEffect(
-    () => hashOf(shown()),
+    () => pathOf(shown()),
     () => {
       if (pane !== undefined) pane.scrollTop = scrolled.get(entry.key) ?? 0;
     },
@@ -306,6 +317,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
           <RemoteContext value={remote}>
             <div
               class="app"
+              onClick={follow}
               data-detail={parent() === null ? undefined : ""}
               data-stale={overdue() || link().kind === "outdated" ? "" : undefined}
             >
@@ -348,7 +360,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                       <a
                         class="elsewhere"
                         ref={recoverFocus()}
-                        href={hashOf({ kind: "overview", scope: { kind: "all" } })}
+                        href={pathOf({ kind: "overview", scope: { kind: "all" } })}
                       >
                         <NeedYou count={elsewhere()} />
                       </a>
@@ -557,7 +569,7 @@ function Sidebar(props: {
   const waiting = () => remote.members().filter((member) => memberBlocked(member.row)).length;
   let nav: HTMLElement | undefined;
   createEffect(
-    () => (props.scope === null ? null : hashOf({ kind: "overview", scope: props.scope })),
+    () => (props.scope === null ? null : pathOf({ kind: "overview", scope: props.scope })),
     () => {
       nav?.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
     },
@@ -579,7 +591,7 @@ function Sidebar(props: {
       >
         <a
           class="nav"
-          href={hashOf({ kind: "overview", scope: { kind: "all" } })}
+          href={pathOf({ kind: "overview", scope: { kind: "all" } })}
           aria-current={props.scope?.kind === "all" ? props.at : undefined}
         >
           <Icon name="overview" />
@@ -613,14 +625,14 @@ function Sections(props: { current: Section; at: "page" | "true"; onAgain: () =>
   return (
     <nav class="sections" aria-label="Mira Web">
       <a
-        href={hashOf({ kind: "overview", scope: { kind: "all" } })}
+        href={pathOf({ kind: "overview", scope: { kind: "all" } })}
         aria-current={at("accounts")}
         onClick={() => press("accounts")}
       >
         Accounts
       </a>
       <a
-        href={hashOf({ kind: "setups" })}
+        href={pathOf({ kind: "setups" })}
         aria-current={at("setups")}
         onClick={() => press("setups")}
       >

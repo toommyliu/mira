@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { isSetupId } from "../src/api.ts";
 import { fixOf, inScope, matches, members, setupOf } from "../src/fleet.ts";
-import { hashOf, parseView } from "../src/route.ts";
+import { pathOf, parseView } from "../src/route.ts";
 import { DAILY, FARM, account, fleet, only, row, setup } from "./fixtures.ts";
 
 test("lists saved accounts once, then manual tabs", () => {
@@ -82,16 +82,16 @@ test("each blocker offers the fix the server allows", () => {
   assert.equal(fix({ blocker: scriptError, actions: ["run"] }), "retry");
 });
 
-test("routes round-trip through the hash and reject junk", () => {
-  for (const hash of ["#/", "#/setups", `#/setup/${FARM}`, "#/account/ana%20b", "#/tab/0"]) {
-    assert.equal(hashOf(parseView(hash)), hash);
+test("routes round-trip through the path and reject junk", () => {
+  for (const path of ["/", "/setups", `/setup/${FARM}`, "/account/ana%20b", "/tab/0"]) {
+    assert.equal(pathOf(parseView(path)), path);
   }
-  assert.deepEqual(parseView(`#/setup/${FARM}`), {
+  assert.deepEqual(parseView(`/setup/${FARM}`), {
     kind: "overview",
     scope: { kind: "setup", id: FARM },
   });
-  for (const hash of ["#/account/%E0", "#/setup/x", "#/setup/2", `#/setup/${FARM}0`]) {
-    assert.deepEqual(parseView(hash), { kind: "overview", scope: { kind: "all" } }, hash);
+  for (const path of ["/account/%E0", "/setup/x", "/setup/2", `/setup/${FARM}0`]) {
+    assert.deepEqual(parseView(path), { kind: "overview", scope: { kind: "all" } }, path);
   }
 });
 
@@ -100,7 +100,7 @@ test("a setup link in uppercase opens that setup", () => {
     accounts: [account("ana"), account("bo")],
     setups: [setup({ members: ["bo"] })],
   });
-  const view = parseView(`#/setup/${DAILY.toUpperCase()}`);
+  const view = parseView(`/setup/${DAILY.toUpperCase()}`);
   assert.deepEqual(view, { kind: "overview", scope: { kind: "setup", id: DAILY } });
   assert.ok(view.kind === "overview" && view.scope.kind === "setup");
   assert.equal(setupOf(current, view.scope.id)?.name, "Daily");

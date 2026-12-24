@@ -14,9 +14,9 @@ function decoded(raw: string): string | null {
   }
 }
 
-export function parseView(hash: string): View {
-  if (hash === "#/setups") return { kind: "setups" };
-  const [, kind = "", raw = ""] = /^#\/(setup|account|tab)\/(.+)$/.exec(hash) ?? [];
+export function parseView(path: string): View {
+  if (path === "/setups") return { kind: "setups" };
+  const [, kind = "", raw = ""] = /^\/(setup|account|tab)\/(.+)$/.exec(path) ?? [];
   const id = decoded(raw);
   if (id === null) return { kind: "overview", scope: { kind: "all" } };
   const setupId = id.toLowerCase();
@@ -30,12 +30,12 @@ export function parseView(hash: string): View {
   return { kind: "overview", scope: { kind: "all" } };
 }
 
-export function hashOf(view: View): string {
-  if (view.kind === "setups") return "#/setups";
+export function pathOf(view: View): string {
+  if (view.kind === "setups") return "/setups";
   if (view.kind === "overview") {
-    return view.scope.kind === "all" ? "#/" : `#/setup/${view.scope.id}`;
+    return view.scope.kind === "all" ? "/" : `/setup/${view.scope.id}`;
   }
   return view.key.kind === "account"
-    ? `#/account/${encodeURIComponent(view.key.id)}`
-    : `#/tab/${view.key.tabId}`;
+    ? `/account/${encodeURIComponent(view.key.id)}`
+    : `/tab/${view.key.tabId}`;
 }

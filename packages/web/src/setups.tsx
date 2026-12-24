@@ -4,11 +4,11 @@ import type { Setup } from "./api.ts";
 import type { Scope } from "./fleet.ts";
 import { recoverFocus } from "./focus.ts";
 import { usePhone } from "./phone.ts";
-import { hashOf } from "./route.ts";
+import { pathOf } from "./route.ts";
 import { Act, Icon, PaneTop, useRemote } from "./ui.tsx";
 
 const setupHref = (setup: Setup) =>
-  hashOf({ kind: "overview", scope: { kind: "setup", id: setup.id } });
+  pathOf({ kind: "overview", scope: { kind: "setup", id: setup.id } });
 
 export function SchedulesPaused(props: { scope: Scope | null }) {
   const remote = useRemote();
