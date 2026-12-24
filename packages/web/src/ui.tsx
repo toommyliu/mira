@@ -40,6 +40,7 @@ import { recoverFocus } from "./focus.ts";
 import type { Member } from "./fleet.ts";
 import { ICONS, type IconName } from "./icons.ts";
 import type { View } from "./route.ts";
+import { Scroller } from "./scroller.tsx";
 import type { Link } from "./stream.ts";
 import type { Loaded } from "./values.ts";
 
@@ -53,18 +54,18 @@ export function Icon(props: { name: IconName; class?: string }) {
   );
 }
 
-const STATUS_ICON: Partial<Record<Row["status"], IconName>> = {
-  starting: "spinner",
-  needsYou: "alert",
-  failed: "failed",
-  done: "check",
-};
+export function StatusDot(props: { row: Row }) {
+  return (
+    <Show when={props.row.status === "needsYou"}>
+      <span class="dot" aria-hidden="true" />
+    </Show>
+  );
+}
 
 export function StatusWord(props: { row: Row }) {
-  const icon = () => STATUS_ICON[props.row.status];
   return (
-    <span class="status" data-tone={statusTone[props.row.status]}>
-      <Show when={icon()}>{(name) => <Icon name={name()} />}</Show>
+    <span class="status" data-tone={statusTone(props.row)}>
+      <StatusDot row={props.row} />
       <span>{props.row.statusLabel}</span>
     </span>
   );
@@ -74,14 +75,6 @@ export function Toned(props: { tone: Tone; children: JSX.Element; class?: string
   return (
     <span class={props.class} data-tone={props.tone}>
       {props.children}
-    </span>
-  );
-}
-
-export function Mark(props: { icon: IconName; tone: Tone; label: string }) {
-  return (
-    <span data-tone={props.tone} role="img" aria-label={props.label} title={props.label}>
-      <Icon name={props.icon} class="small" />
     </span>
   );
 }
@@ -96,6 +89,7 @@ export interface Remote {
   readonly send: (order: Order, instance?: Instance) => Promise<Sent>;
   readonly act: (order: Order, instance?: Instance) => Promise<Sent>;
   readonly report: (sent: Sent) => void;
+  readonly fail: (problem: string) => void;
   readonly go: (view: View) => void;
   readonly signOut: () => void;
 }
@@ -133,6 +127,7 @@ export function Act(props: {
   disabled?: boolean;
   reason?: string | null;
   label?: string;
+  tip?: string;
   shortcut?: string;
   class?: string;
   offline?: boolean;
@@ -146,7 +141,7 @@ export function Act(props: {
     props.disabled === true ||
     reason() !== null ||
     (props.offline !== true && remote.blocked() !== null);
-  const tip = () => reason() ?? props.label ?? null;
+  const tip = () => reason() ?? props.tip ?? props.label ?? null;
   const recover = recoverFocus(() => props.next?.());
   const hover = createHoverTip();
   return (
@@ -155,7 +150,7 @@ export function Act(props: {
       onOpenChange={(_, details) => hover.changed(details.reason)}
       disabled={tip() === null}
       shortcut={props.shortcut ?? ""}
-      type={reason() === null && props.label !== undefined ? "label" : "description"}
+      type="description"
     >
       <TooltipTrigger
         onPointerLeave={hover.leave}
@@ -221,7 +216,11 @@ export function Question(props: {
       <AlertDialogContent class={`dialog ${props.class ?? "narrow"}`} ref={props.ref}>
         <AlertDialogTitle class="dialog-title">{props.title}</AlertDialogTitle>
         <Show when={props.body}>
-          {(body) => <AlertDialogDescription class="dialog-body">{body()}</AlertDialogDescription>}
+          {(body) => (
+            <Scroller>
+              <AlertDialogDescription class="dialog-body">{body()}</AlertDialogDescription>
+            </Scroller>
+          )}
         </Show>
         <Blocked class="dialog-body" />
         <div class="dialog-foot">

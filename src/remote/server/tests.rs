@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 
 use super::*;
 
-const SNAPSHOT: &str = r#"{"api":4,"revision":1,"tabs":[]}"#;
+const SNAPSHOT: &str = r#"{"api":5,"revision":1,"tabs":[]}"#;
 
 struct Harness {
     port: u16,
@@ -366,7 +366,7 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
     assert_eq!(tabs.body, SNAPSHOT.as_bytes());
 
     let large = format!(
-        r#"{{"api":4,"revision":2,"tabs":[{}]}}"#,
+        r#"{{"api":5,"revision":2,"tabs":[{}]}}"#,
         vec![r#"{"id":"abc-1","title":"Artix","login":"online"}"#; 40].join(",")
     );
     harness
@@ -512,7 +512,7 @@ impl Stream {
                 .unwrap(),
         )
         .unwrap();
-        assert_eq!(hello["api"], 4);
+        assert_eq!(hello["api"], 5);
         assert_eq!(hello["instance"], "abc");
         hello["streamId"].clone()
     }
@@ -527,7 +527,7 @@ fn an_event_stream_sends_each_snapshot_small_and_ends_when_its_device_is_revoked
     stream.until(&format!("event: fleet\ndata: {SNAPSHOT}\n\n"));
 
     let rows = [r#"{"id":"abc-1","title":"Artix","login":"online","area":"battleon"}"#; 10];
-    let first = format!(r#"{{"api":4,"revision":2,"tabs":[{}]}}"#, rows.join(","));
+    let first = format!(r#"{{"api":5,"revision":2,"tabs":[{}]}}"#, rows.join(","));
     harness
         .snapshots
         .send_replace(Bytes::from(first.clone().into_bytes()));

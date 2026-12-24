@@ -14,8 +14,10 @@ import { For, Show, createMemo, createSignal } from "solid-js";
 
 import type { Row, Setup } from "./api.ts";
 import { type Member, can, keyText, matches, ordersFor } from "./fleet.ts";
-import { returnFocus } from "./focus.ts";
+import { pageTitle, returnFocus } from "./focus.ts";
+import type { View } from "./route.ts";
 import type { RunRequest } from "./run.tsx";
+import { Scroller } from "./scroller.tsx";
 import { Icon, StatusWord, useRemote } from "./ui.tsx";
 import { hasWords } from "./words.ts";
 
@@ -44,7 +46,7 @@ type Result = {
   note: string | null;
   row: Row | null;
   disabled: boolean;
-  choose: () => unknown;
+  choose: View | (() => unknown);
 };
 
 type Section = { kind: Kind; total: number; results: readonly Result[] };
@@ -58,7 +60,8 @@ export function SearchDialog(props: {
   const [query, setQuery] = createSignal("");
   const [only, setOnly] = createSignal<Kind | null>(null);
   const [picked, setPicked] = createSignal<string | null>(null);
-  const finalFocus = returnFocus();
+  const goBack = returnFocus();
+  let leaving = false;
   let field: HTMLElement | undefined;
   let typing = false;
   useShortcut(SEARCH_KEYS, () => props.onClose(), { layer: () => field ?? null });
@@ -69,7 +72,7 @@ export function SearchDialog(props: {
     note: member.row.script?.name ?? null,
     row: member.row,
     disabled: false,
-    choose: () => remote.go({ kind: "member", key: member.key }),
+    choose: { kind: "member", key: member.key },
   });
   const setupResult = (setup: Setup): Result => ({
     key: `setup:${setup.id}`,
@@ -77,7 +80,7 @@ export function SearchDialog(props: {
     note: setup.summary ?? "No script",
     row: null,
     disabled: false,
-    choose: () => remote.go({ kind: "overview", scope: { kind: "setup", id: setup.id } }),
+    choose: { kind: "overview", scope: { kind: "setup", id: setup.id } },
   });
   const actions = createMemo((): readonly Result[] => {
     const offline = remote.blocked();
@@ -169,7 +172,7 @@ export function SearchDialog(props: {
       <DialogContent
         class="dialog mid search-dialog"
         aria-label="Search"
-        finalFocus={finalFocus}
+        finalFocus={() => (leaving ? pageTitle() : goBack())}
         onMouseDown={() => {
           typing = document.activeElement === field;
         }}
@@ -200,7 +203,7 @@ export function SearchDialog(props: {
               aria-label="Search"
             />
           </div>
-          <div class="search-results" tabindex={-1}>
+          <Scroller class="search-results" tabindex={-1}>
             <CommandEmpty class="empty">{empty()}</CommandEmpty>
             <CommandList aria-label="Results">
               <For each={shown()} keyed={(section: Section) => section.kind}>
@@ -216,8 +219,11 @@ export function SearchDialog(props: {
                           value={result().key}
                           disabled={result().disabled}
                           onSelect={() => {
+                            const { choose } = result();
+                            leaving = typeof choose !== "function";
                             props.onClose();
-                            result().choose();
+                            if (typeof choose === "function") choose();
+                            else remote.go(choose);
                           }}
                         >
                           <span class="search-name">{result().name}</span>
@@ -232,7 +238,7 @@ export function SearchDialog(props: {
                 )}
               </For>
             </CommandList>
-          </div>
+          </Scroller>
         </Command>
         <ToggleGroup
           class="pills search-foot"

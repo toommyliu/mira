@@ -14,7 +14,7 @@ fn css_color(color: Hsla) -> String {
     }
 }
 
-fn roles(theme: &Theme) -> [(&'static str, Hsla); 29] {
+fn roles(theme: &Theme) -> [(&'static str, Hsla); 31] {
     let &Theme {
         dark_mode: _,
         font_family: _,
@@ -80,6 +80,8 @@ fn roles(theme: &Theme) -> [(&'static str, Hsla); 29] {
         ("input-fill", theme.input_fill()),
         ("ghost-hover", theme.ghost_hover()),
         ("warning-fill", theme.warning_fill()),
+        ("warning-dot", theme.warning_dot()),
+        ("faint-foreground", theme.faint_foreground()),
         ("surface-edge", theme.surface_edge()),
     ]
 }

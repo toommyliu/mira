@@ -36,6 +36,17 @@ pub(crate) enum Request {
     },
 }
 
+impl Request {
+    pub(crate) fn message(&self) -> &str {
+        match self {
+            Request::Alert { message, .. }
+            | Request::Confirm { message, .. }
+            | Request::Prompt { message, .. }
+            | Request::Choose { message, .. } => message,
+        }
+    }
+}
+
 pub(crate) enum ToDialogs {
     Open(Dialog),
     Close(CallId),

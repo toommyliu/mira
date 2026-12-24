@@ -91,7 +91,7 @@ export function inScope(all: readonly Member[], fleet: Fleet, scope: Scope): rea
   return all.filter((member) => member.key.kind === "account" && ids.has(member.key.id));
 }
 
-export const blocked = (row: Row) => row.status === "needsYou" || row.blocker !== null;
+export const blocked = (row: Row) => row.status === "needsYou";
 
 export const can = (row: Row, action: Action) => row.actions.includes(action);
 
@@ -154,8 +154,6 @@ export function fixOf(row: Row): Fix {
       return scriptId !== null && (can(row, "run") || can(row, "replace"))
         ? { kind: "retry", scriptId }
         : none;
-    case "prompt":
-      return none;
     case "loginFailed":
     case "disconnected":
     case "gameFailed":

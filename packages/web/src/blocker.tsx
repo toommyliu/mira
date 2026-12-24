@@ -11,6 +11,7 @@ import {
 } from "solid-js";
 
 import {
+  type Blocker,
   type DialogId,
   type DialogRequest,
   type ScriptId,
@@ -20,7 +21,6 @@ import {
   servers,
 } from "./api.ts";
 import type { Answer, Values } from "./commands.ts";
-import { statusTone } from "./facts.ts";
 import {
   type Fix,
   type Member,
@@ -32,7 +32,7 @@ import {
 } from "./fleet.ts";
 import { recoverFocus } from "./focus.ts";
 import { InputFields } from "./inputs.tsx";
-import { Act, Icon, LoadProblem, Toned, createLoad, useRemote } from "./ui.tsx";
+import { Act, Icon, LoadProblem, createLoad, useRemote } from "./ui.tsx";
 import { cleanValues, firstInvalid, missingForm } from "./values.ts";
 
 export const REPAIR_LABEL: Record<Repair, string> = {
@@ -175,20 +175,16 @@ export function BlockerCard(props: { member: Member }) {
     return current.kind === "inputs" ? current.scriptId : null;
   };
   const { repair: runRepair, retry: runRetry } = useFix(() => props.member);
+  const heading = (current: Blocker) =>
+    current.kind === "dialog"
+      ? `${props.member.row.script?.name ?? "The script"} is waiting for you`
+      : current.label;
   return (
     <Show when={blocker()}>
       {(current) => (
-        <section
-          class="blocker"
-          data-tone={statusTone[props.member.row.status]}
-          aria-labelledby="blocker-title"
-          ref={recoverFocus()}
-        >
-          <h2 id="blocker-title" class="blocker-title">
-            <Toned tone={statusTone[props.member.row.status]}>
-              <Icon name={props.member.row.status === "failed" ? "failed" : "alert"} />
-              {current().label}
-            </Toned>
+        <section class="blocker" aria-labelledby="blocker-title" ref={recoverFocus()}>
+          <h2 id="blocker-title" class="blocker-title" data-tone="attention">
+            {heading(current())}
           </h2>
           <Switch>
             <Match when={reply()}>{(fix) => <Reply fix={fix()} />}</Match>
@@ -248,11 +244,11 @@ function Reply(props: { fix: Extract<Fix, { kind: "reply" }> }) {
         <Match when={confirmOf(request())}>
           {(confirm) => (
             <div class="blocker-actions" role="group" aria-labelledby="reply-message">
-              <Act variant="ghost" onPress={() => send({ kind: "cancel" })}>
-                {confirm().cancel ?? "Cancel"}
-              </Act>
               <Act variant="primary" onPress={() => send({ kind: "accept" })}>
                 {confirm().confirm ?? "Confirm"}
+              </Act>
+              <Act variant="ghost" onPress={() => send({ kind: "cancel" })}>
+                {confirm().cancel ?? "Cancel"}
               </Act>
             </div>
           )}
@@ -262,12 +258,10 @@ function Reply(props: { fix: Extract<Fix, { kind: "reply" }> }) {
         </Match>
         <Match when={chooseOf(request())}>
           {(choose) => (
-            <div class="choices" role="group" aria-labelledby="reply-message">
+            <div class="blocker-actions reply-choices" role="group" aria-labelledby="reply-message">
               <For each={choose().choices}>
                 {(choice, index) => (
-                  <Act class="choice" onPress={() => send({ kind: "pick", index: index() })}>
-                    {choice}
-                  </Act>
+                  <Act onPress={() => send({ kind: "pick", index: index() })}>{choice}</Act>
                 )}
               </For>
               <Act variant="ghost" onPress={() => send({ kind: "cancel" })}>
@@ -302,11 +296,11 @@ function PromptReply(props: {
         placeholder={props.prompt.placeholder ?? ""}
         onValueChange={(value) => setText(value)}
       />
-      <Act variant="ghost" onPress={() => props.send({ kind: "cancel" })}>
-        Cancel
-      </Act>
       <Act variant="primary" submit onPress={() => props.send({ kind: "accept", text: text() })}>
         Send
+      </Act>
+      <Act variant="ghost" onPress={() => props.send({ kind: "cancel" })}>
+        Cancel
       </Act>
     </form>
   );
@@ -352,10 +346,10 @@ function MissingInputs(props: { member: Member; scriptId: ScriptId }) {
               onChange={(key, value) => setValues((all) => ({ ...all, [key]: value }))}
             />
             <div class="blocker-actions">
-              <span class="note">This run only. Saved inputs stay the same.</span>
               <Act variant="primary" onPress={run} reason={reason()}>
                 Run with these inputs
               </Act>
+              <span class="note">This run only. Saved inputs stay the same.</span>
             </div>
           </>
         )}

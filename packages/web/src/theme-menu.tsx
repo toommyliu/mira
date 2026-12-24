@@ -9,6 +9,7 @@ import {
 import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/solid/tooltip";
 import { For, createSignal } from "solid-js";
 
+import { Scroller } from "./scroller.tsx";
 import { THEMES, type Theme, chooseTheme, shownTheme } from "./theme.ts";
 import { Icon, createHoverTip } from "./ui.tsx";
 
@@ -52,26 +53,28 @@ export function ThemeMenu() {
         </TooltipContent>
       </Tooltip>
       <MenuContent class="select-list theme-menu" align="end" sideOffset={4}>
-        <MenuRadioGroup<Theme>
-          aria-label="Theme"
-          value={theme()}
-          onValueChange={(next) => {
-            setTheme(next);
-            chooseTheme(next);
-          }}
-        >
-          <For each={THEMES}>
-            {(choice) => (
-              <MenuRadioItem class="select-item" value={choice} closeOnSelect>
-                <Icon name={choice} class="muted" />
-                <span class="select-text">{LABELS[choice]}</span>
-                <MenuItemIndicator class="select-check">
-                  <Icon name="check" class="small" />
-                </MenuItemIndicator>
-              </MenuRadioItem>
-            )}
-          </For>
-        </MenuRadioGroup>
+        <Scroller class="select-options" tabindex={-1}>
+          <MenuRadioGroup<Theme>
+            aria-label="Theme"
+            value={theme()}
+            onValueChange={(next) => {
+              setTheme(next);
+              chooseTheme(next);
+            }}
+          >
+            <For each={THEMES}>
+              {(choice) => (
+                <MenuRadioItem class="select-item" value={choice} closeOnSelect>
+                  <Icon name={choice} class="muted" />
+                  <span class="select-text">{LABELS[choice]}</span>
+                  <MenuItemIndicator class="select-check">
+                    <Icon name="check" class="small" />
+                  </MenuItemIndicator>
+                </MenuRadioItem>
+              )}
+            </For>
+          </MenuRadioGroup>
+        </Scroller>
       </MenuContent>
     </Menu>
   );

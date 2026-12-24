@@ -49,11 +49,11 @@ pub(crate) struct PlayerIdentified(pub(crate) String);
 pub(crate) enum Login {
     Loading(Option<u8>),
     LoggingIn { attempt: u32, of: u32 },
-    Retrying { attempt: u32, of: u32 },
     ChooseServer,
     Online,
     Reconnecting,
-    Disconnected,
+    Disconnected { gave_up: bool },
+    LoggedOut,
     Failed(SharedString),
     Broken(SharedString),
 }
@@ -241,8 +241,12 @@ impl Presence {
     }
 
     pub(crate) fn signed_out(&self) -> bool {
-        self.live()
-            .is_some_and(|summary| matches!(summary.login, Login::Disconnected | Login::Failed(_)))
+        self.live().is_some_and(|summary| {
+            matches!(
+                summary.login,
+                Login::Disconnected { .. } | Login::LoggedOut | Login::Failed(_)
+            )
+        })
     }
 
     pub(crate) fn opened(&self) -> bool {
@@ -253,60 +257,106 @@ impl Presence {
 #[derive(Clone, Copy, PartialEq, Eq, Debug, serde::Serialize)]
 #[serde(rename_all = "camelCase")]
 pub(crate) enum MemberStatus {
-    NotOpen,
-    Starting,
-    Running,
-    Idle,
     NeedsYou,
-    Failed,
-    Done,
+    Working,
+    Idle,
 }
 
-impl MemberStatus {
-    pub(crate) fn label(self) -> &'static str {
-        match self {
-            MemberStatus::NotOpen => "Not open",
-            MemberStatus::Starting => "Starting",
-            MemberStatus::Running => "Running",
-            MemberStatus::Idle => "Idle",
-            MemberStatus::NeedsYou => "Needs you",
-            MemberStatus::Failed => "Failed",
-            MemberStatus::Done => "Done",
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(crate) struct Standing {
+    pub(crate) status: Option<MemberStatus>,
+    pub(crate) label: &'static str,
+    pub(crate) done: bool,
+}
+
+impl Standing {
+    const NEEDS_YOU: Self = Self::of(MemberStatus::NeedsYou, "Needs you");
+    pub(crate) const QUEUED: Self = Self::of(MemberStatus::Working, "Queued");
+
+    const fn of(status: MemberStatus, label: &'static str) -> Self {
+        Self {
+            status: Some(status),
+            label,
+            done: false,
         }
     }
 
+    const fn done(self) -> Self {
+        Self { done: true, ..self }
+    }
+
     pub(crate) fn needs_you(self) -> bool {
-        matches!(self, MemberStatus::NeedsYou | MemberStatus::Failed)
+        self.status == Some(MemberStatus::NeedsYou)
     }
 }
 
-pub(crate) fn status(presence: &Presence) -> MemberStatus {
-    match presence {
-        Presence::Waiting(_) => MemberStatus::Starting,
-        Presence::Unopened(_) => MemberStatus::Failed,
-        Presence::Closed(_) => MemberStatus::NotOpen,
-        Presence::Open(summary) => open_status(summary),
+impl Presence {
+    pub(crate) fn standing(&self) -> Standing {
+        match self {
+            Presence::Open(summary) => summary.standing(),
+            Presence::Waiting(_) => Standing::QUEUED,
+            Presence::Unopened(_) => Standing::NEEDS_YOU,
+            Presence::Closed(_) => Standing {
+                status: None,
+                label: "Not open",
+                done: false,
+            },
+        }
     }
 }
 
-pub(crate) fn open_status(summary: &Summary) -> MemberStatus {
-    match &summary.login {
-        Login::Loading(_)
-        | Login::LoggingIn { .. }
-        | Login::Retrying { .. }
-        | Login::Reconnecting => MemberStatus::Starting,
-        Login::ChooseServer | Login::Disconnected => MemberStatus::NeedsYou,
-        Login::Failed(_) | Login::Broken(_) => MemberStatus::Failed,
-        Login::Online => match summary.script.shown.as_ref().map(|script| &script.phase) {
-            Some(ScriptPhase::Starting | ScriptPhase::Running | ScriptPhase::Stopping) => {
-                MemberStatus::Running
+impl Summary {
+    pub(crate) fn asking(&self) -> bool {
+        self.script
+            .shown
+            .as_ref()
+            .is_some_and(|script| script.phase == ScriptPhase::NeedsInput)
+    }
+
+    pub(crate) fn leading_script(&self) -> Option<&ScriptSummary> {
+        let script = self.script.shown.as_ref()?;
+        let leads = match self.login {
+            _ if self.asking() => true,
+            Login::Online => true,
+            Login::LoggedOut => matches!(
+                script.phase,
+                ScriptPhase::Running | ScriptPhase::Stopping | ScriptPhase::Failed(_)
+            ),
+            _ => false,
+        };
+        leads.then_some(script)
+    }
+
+    pub(crate) fn standing(&self) -> Standing {
+        use MemberStatus::{Idle, Working};
+        if let Some(script) = self.leading_script() {
+            return match script.phase {
+                ScriptPhase::NeedsInput | ScriptPhase::Failed(_) => Standing::NEEDS_YOU,
+                ScriptPhase::Queued => Standing::QUEUED,
+                ScriptPhase::Held => Standing::of(Working, "Restarting"),
+                ScriptPhase::Running => Standing::of(Working, "Running"),
+                ScriptPhase::Stopping => Standing::of(Working, "Stopping"),
+                ScriptPhase::Finished => Standing::of(Idle, "Done").done(),
+                ScriptPhase::Stopped => Standing::of(Idle, "Stopped"),
+                ScriptPhase::Loaded => Standing::of(Idle, "Online"),
+            };
+        }
+        match self.login {
+            Login::Loading(_) => Standing::of(Working, "Loading"),
+            Login::LoggingIn { .. } | Login::Reconnecting => Standing::of(Working, "Logging in"),
+            Login::ChooseServer
+            | Login::Disconnected { .. }
+            | Login::Failed(_)
+            | Login::Broken(_) => Standing::NEEDS_YOU,
+            Login::Online => Standing::of(Idle, "Online"),
+            Login::LoggedOut => {
+                let standing = Standing::of(Idle, "Not logged in");
+                match &self.script.shown {
+                    Some(script) if script.phase == ScriptPhase::Finished => standing.done(),
+                    _ => standing,
+                }
             }
-            Some(ScriptPhase::Asking | ScriptPhase::NeedsInput) => MemberStatus::NeedsYou,
-            Some(ScriptPhase::Failed(_) | ScriptPhase::Killed(_)) => MemberStatus::Failed,
-            Some(ScriptPhase::Queued | ScriptPhase::Held) => MemberStatus::Starting,
-            Some(ScriptPhase::Finished | ScriptPhase::Exited) => MemberStatus::Done,
-            Some(ScriptPhase::Loaded | ScriptPhase::Stopped) | None => MemberStatus::Idle,
-        },
+        }
     }
 }
 

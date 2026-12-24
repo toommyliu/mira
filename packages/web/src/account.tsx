@@ -7,6 +7,7 @@ import {
   DialogContent,
   DialogTitle,
 } from "@ui-sdk/solid/dialog";
+import { Input, InputClear, InputGroup } from "@ui-sdk/solid/input";
 import {
   Popover,
   PopoverContent,
@@ -14,7 +15,8 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "@ui-sdk/solid/popover";
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { useShortcut } from "@ui-sdk/solid/shortcuts";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
 import type { LogLine, QueuedJob } from "./api.ts";
 import { BlockerCard, REPAIR_LABEL, ServerPicker } from "./blocker.tsx";
@@ -32,9 +34,11 @@ import {
   tabTarget,
 } from "./fleet.ts";
 import { keepFocusInOrder, recoverFocus } from "./focus.ts";
-import { type Log, type LogItem, createLogScroll } from "./log.ts";
+import { type Log, type LogItem, TRIMMED, createLogScroll, logText, searchLog } from "./log.ts";
 import { usePhone } from "./phone.ts";
 import type { RunRequest } from "./run.tsx";
+import { saveText } from "./save.ts";
+import { Scroller } from "./scroller.tsx";
 import {
   Act,
   Blocked,
@@ -79,7 +83,7 @@ export function AccountView(props: {
             />
             <BlockerCard member={current()} />
             <Queue member={current()} />
-            <LogPanel log={props.log} open={current().row.tabId !== null} />
+            <LogPanel name={current().name} log={props.log} open={current().row.tabId !== null} />
           </>
         )}
       </Show>
@@ -177,13 +181,17 @@ function Actions(props: { member: Member; onRun: () => void }) {
     if (order === null) return;
     const { name } = props.member;
     const script = row().script;
+    const { paused, waiting } = row().queue;
+    const holdsQueue = !paused && waiting.length > 0;
     setConfirming({
       instance: fleet.instance,
       orders: [order],
       ...(kind === "stop"
         ? {
             title: `Stop ${script?.name ?? "the script"}?`,
-            body: `${name} stays logged in.`,
+            body: holdsQueue
+              ? `${name} stays logged in and its queue pauses.`
+              : `${name} stays logged in.`,
             confirm: "Stop script",
           }
         : {
@@ -244,10 +252,10 @@ function Actions(props: { member: Member; onRun: () => void }) {
           <div class="dialog-head">
             <DialogTitle class="dialog-title">Server for {props.member.name}</DialogTitle>
           </div>
-          <div class="dialog-scroll">
+          <Scroller class="dialog-scroll">
             <Blocked class="note" />
             <ServerPicker member={props.member} onPicked={() => setPicking(false)} />
-          </div>
+          </Scroller>
           <DialogClose class="btn icon dialog-close" data-variant="ghost" aria-label="Close">
             <Icon name="close" />
           </DialogClose>
@@ -273,23 +281,21 @@ function Queue(props: { member: Member }) {
   const waiting = () => row().queue.waiting;
   keepFocusInOrder(".queue-list", () => waiting().map((job) => job.id));
   const tab = () => tabTarget(row());
-  const queue = (type: "pause_queue" | "resume_queue") => {
+  const toggle = () => (row().queue.paused ? "resume_queue" : "pause_queue");
+  const playOrPause = () => {
     const target = tab();
-    return target === null ? undefined : remote.act({ type, ...target });
+    return target === null ? undefined : remote.act({ type: toggle(), ...target });
   };
   const confirmSkip = () => {
     const target = tab();
-    if (target === null) return;
-    const name = row().script?.name ?? null;
-    const next = waiting()[0]?.name ?? "the next script";
-    const stops = name ?? "The current script";
+    const next = waiting()[0];
+    if (target === null || next === undefined) return;
+    const name = row().script?.name;
     setConfirming({
       instance: remote.fleet().instance,
       orders: [{ type: "skip_current", ...target }],
       title: `Skip ${name ?? "the current script"} on ${props.member.name}?`,
-      body: row().queue.paused
-        ? `${stops} stops. The queue stays paused.`
-        : `${stops} stops and ${next} starts.`,
+      body: `${name ?? "The current script"} stops and ${next.name} starts.`,
       confirm: "Skip script",
     });
   };
@@ -330,39 +336,41 @@ function Queue(props: { member: Member }) {
   };
   return (
     <Show when={waiting().length > 0}>
-      <section class="panel queue" aria-labelledby="queue-title">
+      <section class="queue" aria-labelledby="queue-title">
         <div class="panel-head">
           <h2 id="queue-title">Up next</h2>
-          <span class="muted tnum">{waiting().length}</span>
           <Show when={row().queue.paused}>
-            <span class="muted">· Paused</span>
+            <span class="status muted">Paused</span>
           </Show>
-          <span class="grow" />
-          <Show when={can(row(), "resume_queue")}>
-            <Act variant="ghost" onPress={() => queue("resume_queue")}>
-              Resume queue
-            </Act>
-          </Show>
-          <Show when={can(row(), "pause_queue")}>
-            <Act variant="ghost" onPress={() => queue("pause_queue")}>
-              Pause queue
-            </Act>
-          </Show>
-          <Show when={can(row(), "skip_current")}>
+          <div class="queue-actions">
             <Act
               variant="ghost"
               class="icon"
-              label="Stop the current script and start the next"
+              label="Skip"
+              disabled={!can(row(), "skip_current")}
               onPress={confirmSkip}
             >
               <Icon name="skip" />
             </Act>
-          </Show>
-          <Show when={can(row(), "clear_queue")}>
-            <Act variant="ghost" onPress={confirmClear}>
-              Clear
+            <Act
+              variant={row().queue.paused ? "secondary" : "ghost"}
+              class="icon"
+              label={row().queue.paused ? "Resume" : "Pause"}
+              disabled={!can(row(), toggle())}
+              onPress={playOrPause}
+            >
+              <Icon name={row().queue.paused ? "play" : "pause"} />
             </Act>
-          </Show>
+            <Act
+              variant="ghost"
+              class="icon"
+              label="Clear"
+              disabled={!can(row(), "clear_queue")}
+              onPress={confirmClear}
+            >
+              <Icon name="clear" />
+            </Act>
+          </div>
         </div>
         <ol class="queue-list">
           <For each={waiting()} keyed={(job: QueuedJob) => job.id}>
@@ -389,6 +397,7 @@ function Queue(props: { member: Member }) {
                       variant="ghost"
                       class="icon"
                       label={`Move ${job().name} up`}
+                      tip="Move up"
                       shortcut="alt+arrowup"
                       disabled={at() === 0}
                       onPress={() => move(job(), -1)}
@@ -399,6 +408,7 @@ function Queue(props: { member: Member }) {
                       variant="ghost"
                       class="icon"
                       label={`Move ${job().name} down`}
+                      tip="Move down"
                       shortcut="alt+arrowdown"
                       disabled={at() === waiting().length - 1}
                       onPress={() => move(job(), 1)}
@@ -411,6 +421,7 @@ function Queue(props: { member: Member }) {
                       variant="ghost"
                       class="icon queue-remove"
                       label={`Remove ${job().name} from the queue`}
+                      tip="Remove"
                       onPress={() => remove(job())}
                       next={() => removeAt(at())}
                     >
@@ -430,49 +441,142 @@ function Queue(props: { member: Member }) {
 
 const itemKey = (item: LogItem) => (item.kind === "line" ? `line-${item.line.id}` : item.key);
 
-function LogPanel(props: { log: Log; open: boolean }) {
-  const scroll = createLogScroll();
-  let list: HTMLDivElement | undefined;
-  createEffect(
-    () => props.log.items,
-    () => {
-      if (list !== undefined) scroll.follow(props.log.tab, list);
-    },
-  );
+const COPIED_MS = 1_500;
+const TIME_WIDTH = `${clock(0).length}ch`;
+
+function selectingIn(element: HTMLElement) {
+  const selection = getSelection();
+  return selection !== null && !selection.isCollapsed && selection.containsNode(element, true);
+}
+
+function LogActions(props: { name: string; items: readonly LogItem[] }) {
+  const remote = useRemote();
+  const [copied, setCopied] = createSignal(false);
+  createEffect(copied, (on) => {
+    if (!on) return;
+    const timer = setTimeout(() => setCopied(false), COPIED_MS);
+    return () => clearTimeout(timer);
+  });
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(logText(props.items));
+    } catch {
+      remote.fail("Couldn't copy the log. Allow clipboard access for this page and try again.");
+      return;
+    }
+    setCopied(true);
+    announce("Log copied");
+  };
+  const save = async () => {
+    const day = new Date().toLocaleDateString("en-CA");
+    try {
+      await saveText(`${props.name} log ${day}.txt`, logText(props.items));
+    } catch {
+      remote.fail("Couldn't save the log. Try again in a different folder.");
+    }
+  };
+  const empty = () => props.items.length === 0;
   return (
-    <section class="panel log" aria-labelledby="log-title">
+    <>
+      <Act
+        variant="ghost"
+        class="icon"
+        offline
+        label={copied() ? "Copied" : "Copy"}
+        disabled={empty()}
+        onPress={copy}
+      >
+        <Icon name={copied() ? "check" : "copy"} />
+      </Act>
+      <Act variant="ghost" class="icon" offline label="Export" disabled={empty()} onPress={save}>
+        <Icon name="download" />
+      </Act>
+    </>
+  );
+}
+
+function LogPanel(props: { name: string; log: Log; open: boolean }) {
+  const scroll = createLogScroll();
+  const [query, setQuery] = createSignal("");
+  const [clicked, setClicked] = createSignal(false);
+  const shown = createMemo(() => searchLog(props.log.items, query()));
+  let list: HTMLDivElement | undefined;
+  let search: HTMLInputElement | undefined;
+  useShortcut(
+    "/",
+    () => {
+      search?.focus();
+      search?.select();
+    },
+    { when: () => document.activeElement === list },
+  );
+  const follow = () => {
+    if (list !== undefined && !selectingIn(list)) scroll.follow(props.log, list);
+  };
+  createEffect(shown, follow);
+  createEffect(query, () => {
+    scroll.resume();
+    follow();
+  });
+  const resized = new ResizeObserver(follow);
+  onCleanup(() => resized.disconnect());
+  const empty = () => {
+    if (props.log.items.length > 0) return "No matching output.";
+    return props.open && !props.log.closed ? "No output yet." : "Open the game to see its log.";
+  };
+  return (
+    <section class="log" aria-labelledby="log-title">
       <div class="panel-head">
         <h2 id="log-title">Log</h2>
+        <span class="grow" />
+        <InputGroup class="search">
+          <Icon name="search" />
+          <Input
+            class="search-input"
+            type="search"
+            aria-label="Search output"
+            ref={(element) => {
+              search = element;
+            }}
+            value={query()}
+            onValueChange={(value) => setQuery(value)}
+          />
+          <InputClear class="search-clear" aria-label="Clear search">
+            <Icon name="close" />
+          </InputClear>
+        </InputGroup>
+        <LogActions name={props.name} items={shown()} />
       </div>
-      <div
+      <Scroller
         class="log-list"
+        style={{ "--time": TIME_WIDTH }}
         ref={[
           (element) => {
             list = element;
+            resized.observe(element);
           },
           recoverFocus(),
         ]}
         tabindex={0}
         role="log"
         aria-labelledby="log-title"
+        data-clicked={clicked() ? "" : undefined}
+        onPointerDown={() => setClicked(true)}
+        onBlur={(event) => {
+          const windowLostFocus = document.activeElement === event.currentTarget;
+          if (!windowLostFocus) setClicked(false);
+        }}
         onScroll={(event) => scroll.onScroll(props.log.tab, event.currentTarget)}
       >
-        <Show
-          when={props.log.items.length > 0}
-          fallback={
-            <p class="empty">
-              {props.open && !props.log.closed ? "No output yet." : "Open the game to see its log."}
-            </p>
-          }
-        >
-          <For each={props.log.items} keyed={itemKey}>
+        <Show when={shown().length > 0} fallback={<p class="empty">{empty()}</p>}>
+          <For each={shown()} keyed={itemKey}>
             {(item) => <LogRow item={item()} />}
           </For>
         </Show>
         <Show when={props.log.closed && props.log.items.length > 0}>
           <p class="log-note muted">This tab closed.</p>
         </Show>
-      </div>
+      </Scroller>
     </section>
   );
 }
@@ -484,23 +588,21 @@ const LEVEL_TONE = { debug: "muted", info: "default", warn: "attention", error: 
 function LogRow(props: { item: LogItem }) {
   const line = (): LogLine | null => (props.item.kind === "line" ? props.item.line : null);
   return (
-    <Show when={line()} fallback={<p class="log-gap muted">Older lines were trimmed.</p>}>
+    <Show when={line()} fallback={<p class="log-gap muted">{TRIMMED}</p>}>
       {(current) => (
         <div
           class="log-line"
           data-level={current().level}
           data-run={current().run === true ? "" : undefined}
         >
-          <time class="log-time tnum muted">{clock(current().at)}</time>
-          <span class="log-icon">
-            <Show when={alarm(current().level)}>
-              {(level) => (
-                <Toned tone={LEVEL_TONE[level()]}>
-                  <Icon name={LEVEL_ICON[level()]} />
-                </Toned>
-              )}
-            </Show>
-          </span>
+          <time class="log-time tnum muted">{clock(current().at)}</time>{" "}
+          <Show when={alarm(current().level)}>
+            {(level) => (
+              <Toned class="log-icon" tone={LEVEL_TONE[level()]}>
+                <Icon name={LEVEL_ICON[level()]} />
+              </Toned>
+            )}
+          </Show>
           <span class="log-text" data-tone={LEVEL_TONE[current().level]}>
             {current().text}
             <Show when={(current().repeats ?? 1) > 1}>

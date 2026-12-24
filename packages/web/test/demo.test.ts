@@ -49,6 +49,15 @@ test("stopping a demo script holds its queue until it's resumed", () => {
   assert.equal(row("Ruby").script?.name, next?.name);
 });
 
+test("a demo script can be skipped only while its queue is playing", () => {
+  const { row, send } = demo();
+  const { tabId } = row("Ruby");
+  assert(tabId !== null);
+  assert(row("Ruby").actions.includes("skip_current"));
+  send({ type: "pause_queue", tabId, revision: 1 });
+  assert(!row("Ruby").actions.includes("skip_current"));
+});
+
 test("moving a demo job puts it where its new neighbor was", () => {
   const { row, send } = demo();
   const { tabId, queue } = row("Ruby");
@@ -73,8 +82,8 @@ test("starting a demo setup asks about busy accounts, then queues behind them", 
     row("Onyx").queue.waiting.map((each) => each.name),
     ["Farm gold"],
   );
-  assert.equal(row("Jade").status, "running");
-  assert.equal(row("Citrine").status, "starting");
+  assert.equal(row("Jade").statusLabel, "Running");
+  assert.equal(row("Citrine").statusLabel, "Loading");
 });
 
 test("a demo schedule next runs on a chosen day at the time it starts", () => {

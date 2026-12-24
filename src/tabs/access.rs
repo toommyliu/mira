@@ -609,7 +609,6 @@ impl TabHandle {
                             Login::ChooseServer
                             | Login::Online
                             | Login::LoggingIn { .. }
-                            | Login::Retrying { .. }
                             | Login::Reconnecting => player
                                 .runtime()
                                 .sign_in(account.credentials(), Some(server)),

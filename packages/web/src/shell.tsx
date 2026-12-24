@@ -14,14 +14,15 @@ import {
 } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import { type Display, type Fleet, type Session, type SetupId, type Token } from "./api.ts";
+import type { Fleet, Session, SetupId, Token } from "./api.ts";
 import { type Order, type Sent, blocked, send } from "./commands.ts";
-import { sidebarDisplay, span, tabRow } from "./facts.ts";
+import { needYou, span } from "./facts.ts";
 import {
   type Member,
   type MemberKey,
   type Scope,
   find,
+  inScope,
   isOpen,
   keyText,
   blocked as memberBlocked,
@@ -35,6 +36,7 @@ import { type Log, applyLog, emptyLog } from "./log.ts";
 import { AccountView } from "./account.tsx";
 import { Overview } from "./overview.tsx";
 import { RunDialog, type RunRequest } from "./run.tsx";
+import { Scroller } from "./scroller.tsx";
 import { SEARCH_KEYS, SearchDialog } from "./search.tsx";
 import { SetupDialog } from "./setup.tsx";
 import { SidebarHandle, createSidebarWidth } from "./sidebar.tsx";
@@ -42,10 +44,10 @@ import { type Link, type Page, openStream } from "./stream.ts";
 import { SchedulesPaused, Setups } from "./setups.tsx";
 import { ThemeMenu } from "./theme-menu.tsx";
 import { type View, hashOf, parseView } from "./route.ts";
+import { TabRowLink } from "./tab-row.tsx";
 import {
   Act,
   Icon,
-  Mark,
   type Remote,
   RemoteContext,
   Toned,
@@ -185,6 +187,18 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     const current = shown();
     return current.kind === "member" ? current.key : null;
   });
+  const elsewhere = createMemo(() => {
+    const known = fleet();
+    const here = scope();
+    const key = opened();
+    const listed = known === null || here === null ? [] : inScope(all(), known, here);
+    return all().filter(
+      (member) =>
+        memberBlocked(member.row) &&
+        !listed.includes(member) &&
+        (key === null || !sameKey(member.key, key)),
+    ).length;
+  });
   const running = () => {
     const current = dialog();
     return current?.kind === "run" ? current : null;
@@ -268,9 +282,12 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   return (
     <Show when={fleet()} fallback={<main class="welcome">{status()}</main>}>
       {(current) => {
+        const fail = (text: string) => {
+          toaster(text, { type: "error" });
+        };
         const report = (sent: Sent) => {
           const text = problem(sent);
-          if (text !== null) toaster(text, { type: "error" });
+          if (text !== null) fail(text);
         };
         const remote: Remote = {
           token,
@@ -286,6 +303,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
             return sent;
           },
           report,
+          fail,
           go,
           signOut: () => props.onSignedOut(token),
         };
@@ -319,28 +337,32 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                       onAgain={toTop}
                     />
                   </Show>
+                  <Show when={phone() || !sidebar.open()}>{status()}</Show>
+                  <Show when={phone() && link().kind === "live" && elsewhere() > 0}>
+                    <a
+                      class="elsewhere"
+                      ref={recoverFocus()}
+                      href={hashOf({ kind: "overview", scope: { kind: "all" } })}
+                    >
+                      <NeedYou count={elsewhere()} />
+                    </a>
+                  </Show>
+                  <Show when={phone()}>
+                    <Act variant="ghost" class="icon" offline label="Search" onPress={search}>
+                      <Icon name="search" />
+                    </Act>
+                  </Show>
                   <Show when={phone() || !sidebar.open()}>
-                    {status()}
                     <ThemeMenu />
                   </Show>
                 </header>
-                <main
+                <Scroller
                   class="pane"
+                  render={(viewport) => <main {...viewport} />}
                   ref={(element) => {
                     pane = element;
                   }}
                 >
-                  <Show when={phone() && parent() === null}>
-                    <Button
-                      class="btn search-open"
-                      data-variant="secondary"
-                      ref={recoverFocus()}
-                      onClick={search}
-                    >
-                      <Icon name="search" />
-                      Search
-                    </Button>
-                  </Show>
                   <Show when={opened() === null}>
                     <SchedulesPaused scope={scope()} />
                   </Show>
@@ -368,7 +390,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                       />
                     )}
                   </Show>
-                </main>
+                </Scroller>
               </div>
               <Show when={running()} keyed>
                 {(run) => <RunDialog request={run.request} onClose={() => dismiss(run)} />}
@@ -444,7 +466,7 @@ function Connection(props: {
   onReconnect: () => Promise<unknown>;
 }) {
   return (
-    <span class="connection" role="status">
+    <span class="connection" role="status" data-link={props.link.kind}>
       <Switch>
         <Match when={props.link.kind === "live"}>
           <span class="muted">Connected</span>
@@ -527,12 +549,7 @@ function Sidebar(props: {
       .members()
       .filter((member) => isOpen(member.row) || memberBlocked(member.row) || onScreen(member)),
   );
-  const display = createMemo(() =>
-    sidebarDisplay(
-      remote.fleet().display,
-      listed().map((member) => member.row),
-    ),
-  );
+  const waiting = () => remote.members().filter((member) => memberBlocked(member.row)).length;
   const overview = () => {
     if (props.view.kind === "member") return undefined;
     return props.view.kind === "overview" && props.view.scope.kind === "all" ? "page" : "true";
@@ -546,8 +563,9 @@ function Sidebar(props: {
   );
   return (
     <div id={SIDEBAR_ID} class="sidebar" style={{ width: props.width }}>
-      <nav
+      <Scroller
         class="sidebar-list"
+        render={(viewport) => <nav {...viewport} />}
         aria-label="Mira Web"
         ref={(element) => {
           nav = element;
@@ -560,7 +578,9 @@ function Sidebar(props: {
         >
           <Icon name="overview" />
           <span class="nav-name">Overview</span>
-          <Trouble />
+          <Show when={waiting() > 0}>
+            <NeedYou count={waiting()} />
+          </Show>
         </a>
         <Button class="nav" aria-keyshortcuts={keys.ariaKeyshortcuts()} onClick={props.onSearch}>
           <Icon name="search" />
@@ -574,14 +594,10 @@ function Sidebar(props: {
         </Show>
         <For each={listed()} keyed={(member: Member) => keyText(member.key)}>
           {(member) => (
-            <TabRowLink
-              member={member()}
-              display={display()}
-              current={onScreen(member()) ? "page" : undefined}
-            />
+            <TabRowLink member={member()} current={onScreen(member()) ? "page" : undefined} />
           )}
         </For>
-      </nav>
+      </Scroller>
       <footer class="sidebar-foot">
         {props.children}
         <ThemeMenu />
@@ -603,7 +619,6 @@ function Sections(props: { current: Section; at: "page" | "true"; onAgain: () =>
         onClick={() => press("accounts")}
       >
         Accounts
-        <Trouble />
       </a>
       <a
         href={hashOf({ kind: "setups" })}
@@ -616,67 +631,10 @@ function Sections(props: { current: Section; at: "page" | "true"; onAgain: () =>
   );
 }
 
-function Trouble() {
-  const remote = useRemote();
+function NeedYou(props: { count: number }) {
   return (
-    <Switch>
-      <Match when={remote.members().some((member) => member.row.status === "failed")}>
-        <Mark icon="failed" tone="danger" label="Something failed" />
-      </Match>
-      <Match when={remote.members().some((member) => memberBlocked(member.row))}>
-        <Mark icon="alert" tone="attention" label="Something needs you" />
-      </Match>
-    </Switch>
-  );
-}
-
-function TabRowLink(props: { member: Member; display: Display; current: "page" | undefined }) {
-  const remote = useRemote();
-  const layout = () => tabRow(props.display, props.member.row, remote.now());
-  return (
-    <a
-      class="nav tab-row"
-      ref={recoverFocus()}
-      href={hashOf({ kind: "member", key: props.member.key })}
-      aria-current={props.current}
-    >
-      <span class="tab-line name-line">
-        <span class="nav-name">{props.member.name}</span>
-        <For each={layout().name}>
-          {(shown) => (
-            <Toned tone={shown.tone} class="nav-fact tnum">
-              {shown.text}
-            </Toned>
-          )}
-        </For>
-      </span>
-      <For each={layout().lines}>
-        {(line) => (
-          <span class="tab-line">
-            <For each={line.start}>
-              {(shown, at) => (
-                <>
-                  <Show when={at() > 0}>
-                    <span class="sep" aria-hidden="true">
-                      ·
-                    </span>
-                  </Show>
-                  <Toned tone={shown.tone} class="nav-fact">
-                    {shown.text}
-                  </Toned>
-                </>
-              )}
-            </For>
-            <Show when={line.end}>
-              {(end) => (
-                <Toned tone={end().tone} class="nav-fact fact-end">
-                  {end().text}
-                </Toned>
-              )}
-            </Show>
-          </span>
-        )}
-      </For>
-    </a>
+    <span class="need-you tnum" data-tone="attention">
+      {needYou(props.count)}
+    </span>
   );
 }

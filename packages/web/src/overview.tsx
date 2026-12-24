@@ -4,7 +4,7 @@ import { TimeInput } from "@ui-sdk/solid/time-input";
 import { Toggle, ToggleGroup } from "@ui-sdk/solid/toggle";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
-import type { Day, Instance, Setup, SetupId, Status, Trigger } from "./api.ts";
+import type { Day, Instance, Row, Setup, SetupId, Status, Trigger } from "./api.ts";
 import { QuickFix } from "./blocker.tsx";
 import type { StartConflicts } from "./commands.ts";
 import {
@@ -17,6 +17,7 @@ import {
   knownZone,
   lastRun,
   names,
+  needYou,
   nextRun,
   place,
   refreshTime,
@@ -24,7 +25,6 @@ import {
   scriptTime,
   serverMidnight,
   startOf,
-  statusTone,
 } from "./facts.ts";
 import {
   type Member,
@@ -41,6 +41,7 @@ import { usePhone } from "./phone.ts";
 import { hashOf } from "./route.ts";
 import type { RunRequest } from "./run.tsx";
 import { ScopePills } from "./setups.tsx";
+import { TabRowLink } from "./tab-row.tsx";
 import {
   Act,
   Answer,
@@ -54,23 +55,24 @@ import {
   useRemote,
 } from "./ui.tsx";
 
-const BUCKETS: readonly { statuses: readonly Status[]; tone: Tone; text: (n: number) => string }[] =
-  [
-    { statuses: ["running", "starting"], tone: "default", text: (n) => `${n} running` },
-    {
-      statuses: ["needsYou"],
-      tone: "attention",
-      text: (n) => `${n} ${n === 1 ? "needs" : "need"} you`,
-    },
-    { statuses: ["failed"], tone: "danger", text: (n) => `${n} failed` },
-    { statuses: ["idle"], tone: "muted", text: (n) => `${n} idle` },
-    { statuses: ["done"], tone: "muted", text: (n) => `${n} done` },
-    { statuses: ["notOpen"], tone: "muted", text: (n) => `${n} not open` },
-  ];
+type Bucket = Status | "done" | "notOpen";
+
+function bucketOf(row: Row): Bucket {
+  if (row.status === null) return "notOpen";
+  return row.status === "idle" && row.script?.phase === "finished" ? "done" : row.status;
+}
+
+const BUCKETS: readonly { of: Bucket; tone: Tone; text: (n: number) => string }[] = [
+  { of: "working", tone: "default", text: (n) => `${n} working` },
+  { of: "needsYou", tone: "attention", text: needYou },
+  { of: "idle", tone: "muted", text: (n) => `${n} idle` },
+  { of: "done", tone: "muted", text: (n) => `${n} done` },
+  { of: "notOpen", tone: "muted", text: (n) => `${n} not open` },
+];
 
 function summary(list: readonly Member[]): { text: string; tone: Tone }[] {
   return BUCKETS.flatMap((bucket) => {
-    const n = list.filter((member) => bucket.statuses.includes(member.row.status)).length;
+    const n = list.filter((member) => bucketOf(member.row) === bucket.of).length;
     return n === 0 ? [] : [{ text: bucket.text(n), tone: bucket.tone }];
   });
 }
@@ -173,7 +175,9 @@ export function Overview(props: {
           <For each={rest()} keyed={(member: Member) => keyText(member.key)}>
             {(member) => (
               <li>
-                <Card member={member()} />
+                <Show when={phone()} fallback={<Card member={member()} />}>
+                  <TabRowLink member={member()} next={sameAccount} />
+                </Show>
               </li>
             )}
           </For>
@@ -586,7 +590,7 @@ function NeedsRow(props: { member: Member }) {
         href={hashOf({ kind: "member", key: props.member.key })}
       >
         <strong class="needs-name">{props.member.name}</strong>
-        <Toned tone={statusTone[props.member.row.status]} class="needs-label">
+        <Toned tone="attention" class="needs-label">
           {label()}
         </Toned>
         <Show when={context()}>{(text) => <span class="needs-context muted">{text()}</span>}</Show>

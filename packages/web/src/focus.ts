@@ -5,12 +5,12 @@ type Next = (gone: HTMLElement) => HTMLElement | null | undefined;
 
 const DIALOG = '[role="dialog"], [role="alertdialog"]';
 
+export const pageTitle = () => document.getElementById("pane-title");
+
 const recovery = createFocusRecovery<{ next: Next | undefined }>({
   fallback: ({ el, props }) =>
     el.closest(DIALOG) === null
-      ? (props.next?.(el) ??
-        document.querySelector<HTMLElement>(DIALOG) ??
-        document.getElementById("pane-title"))
+      ? (props.next?.(el) ?? document.querySelector<HTMLElement>(DIALOG) ?? pageTitle())
       : null,
 });
 
@@ -27,7 +27,7 @@ export function returnFocus() {
   return () =>
     opener instanceof HTMLElement && opener !== document.body && opener.isConnected
       ? opener
-      : document.getElementById("pane-title");
+      : pageTitle();
 }
 
 export function keepFocusInOrder(list: string, keys: () => readonly (string | number)[]) {
