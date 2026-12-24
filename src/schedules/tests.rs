@@ -596,6 +596,26 @@ fn a_saved_reset_becomes_a_fixed_time_once(cx: &mut gpui::TestAppContext) {
     fs::remove_dir_all(folder).unwrap();
 }
 
+#[test]
+fn a_saved_reset_keeps_its_old_minute_when_another_schedule_starts_at_the_new_one() {
+    let folder = scratch("schedules-converted-clash");
+    let path = folder.join("schedules.json");
+    let through = "2026-12-06T08:00:00Z";
+    let mut file = serde_json::json!({ "setups": { key(1): {
+        "trigger": { "kind": "reset" },
+        "through": through,
+    }}});
+    let start = |file: &serde_json::Value, setup| {
+        fs::write(&path, file.to_string()).unwrap();
+        open(&folder).schedules[&id(setup)].trigger.at
+    };
+    let alone = start(&file, 1);
+    file["setups"][key(2)] = serde_json::json!({ "trigger": daily_at(alone), "through": through });
+    assert_eq!(start(&file, 2), alone);
+    assert_eq!(start(&file, 1), alone - TimeDelta::minutes(3));
+    fs::remove_dir_all(folder).unwrap();
+}
+
 #[gpui::test]
 fn editing_a_schedule_keeps_its_last_run(cx: &mut gpui::TestAppContext) {
     let opened: DateTime<Utc> = "2026-12-09T03:05:00Z".parse().unwrap();

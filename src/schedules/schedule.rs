@@ -51,10 +51,14 @@ impl SavedSchedule {
         matches!(self.trigger, SavedTrigger::Reset { .. })
     }
 
-    pub(super) fn at_a_fixed_time(self, local: &impl TimeZone) -> Option<Schedule> {
+    pub(super) fn at_a_fixed_time(
+        self,
+        taken: &[NaiveTime],
+        local: &impl TimeZone,
+    ) -> Option<Schedule> {
         let (trigger, through) = match self.trigger {
             SavedTrigger::Daily(trigger) => (trigger, self.through),
-            SavedTrigger::Reset { days } => after_each_refresh(days, self.through, local)?,
+            SavedTrigger::Reset { days } => after_each_refresh(days, self.through, taken, local)?,
         };
         Some(Schedule {
             trigger,
@@ -224,9 +228,13 @@ fn time_past_midnight(ahead: TimeDelta) -> NaiveTime {
 fn after_each_refresh(
     days: Days,
     through: DateTime<Utc>,
+    taken: &[NaiveTime],
     local: &impl TimeZone,
 ) -> Option<(ScheduleTrigger, DateTime<Utc>)> {
-    let at = Dailies::after(through, local)?.start;
+    let mut at = Dailies::after(through, local)?.start;
+    if taken.contains(&at) {
+        at = at - AFTER_REFRESH + RESET_DELAY;
+    }
     let start_after = |refresh| ScheduleTrigger::every_day(at).after(refresh, local);
     let weekday = |at: DateTime<Utc>| at.with_timezone(local).weekday();
     let covered = through.checked_sub_signed(RESET_DELAY)?;
@@ -544,7 +552,7 @@ mod tests {
         });
         let saved = SavedSchedule::deserialize(saved).unwrap();
         assert!(saved.follows_the_reset());
-        saved.at_a_fixed_time(zone).unwrap()
+        saved.at_a_fixed_time(&[], zone).unwrap()
     }
 
     #[test]
@@ -603,7 +611,7 @@ mod tests {
             "through": "2026-12-10T06:00:00Z",
         });
         let saved = SavedSchedule::deserialize(saved).unwrap();
-        let schedule = saved.at_a_fixed_time(&London).unwrap();
+        let schedule = saved.at_a_fixed_time(&[], &London).unwrap();
         assert_eq!(schedule.trigger, daily_at("05:05", &WEEK));
     }
 

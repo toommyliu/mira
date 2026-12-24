@@ -6,7 +6,7 @@ use std::{
 
 use anyhow::Context as _;
 use block2::RcBlock;
-use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, TimeDelta, Utc};
+use chrono::{DateTime, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, Utc};
 use chrono_tz::{America::New_York, Tz};
 use gpui::{App, AsyncApp, Global, SharedString, Task};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
@@ -104,8 +104,16 @@ impl ScheduleStore {
         match fs::read(&store.path) {
             Ok(bytes) => match serde_json::from_slice::<Saved>(&bytes) {
                 Ok(saved) => {
+                    let taken: Vec<_> = saved
+                        .setups
+                        .values()
+                        .filter_map(|entry| {
+                            ScheduleTrigger::deserialize(entry.get("trigger")?).ok()
+                        })
+                        .map(|trigger| trigger.at)
+                        .collect();
                     for (key, entry) in saved.setups {
-                        if let Err(error) = store.load(&key, entry) {
+                        if let Err(error) = store.load(&key, entry, &taken) {
                             tracing::warn!(%error, key, "left out a schedule that couldn't be read");
                             store.left_out = true;
                         }
@@ -135,7 +143,12 @@ impl ScheduleStore {
         store
     }
 
-    fn load(&mut self, key: &str, entry: serde_json::Value) -> anyhow::Result<()> {
+    fn load(
+        &mut self,
+        key: &str,
+        entry: serde_json::Value,
+        taken: &[NaiveTime],
+    ) -> anyhow::Result<()> {
         let setup = SetupId::deserialize(key.into_deserializer() as StrDeserializer<Error>)?;
         anyhow::ensure!(
             serde_json::to_value(setup)? == key,
@@ -148,8 +161,8 @@ impl ScheduleStore {
         let saved = SavedSchedule::deserialize(entry)?;
         let converted = saved.follows_the_reset();
         let schedule = match system_zone() {
-            Some(zone) => saved.at_a_fixed_time(&zone),
-            None => saved.at_a_fixed_time(&Local),
+            Some(zone) => saved.at_a_fixed_time(taken, &zone),
+            None => saved.at_a_fixed_time(taken, &Local),
         }
         .context("its next run is out of range")?;
         self.schedules.insert(setup, schedule);
