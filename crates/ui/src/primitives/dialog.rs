@@ -1,7 +1,7 @@
-use std::rc::Rc;
+use std::{cell::RefCell, rc::Rc};
 
 use gpui::{
-    AnyElement, App, Context, DefiniteLength, ElementId, FocusHandle, FontWeight,
+    AnyElement, App, Bounds, Context, DefiniteLength, ElementId, FocusHandle, FontWeight,
     InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, RenderOnce,
     Role, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Window,
     anchored, deferred, div, prelude::FluentBuilder as _, px,
@@ -14,14 +14,95 @@ use crate::{
 
 type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
+#[derive(Clone)]
+pub struct DialogFocus {
+    panel: FocusHandle,
+    returns_to: Option<FocusHandle>,
+    kept: Rc<RefCell<KeptFocus>>,
+}
+
+#[derive(Default)]
+struct KeptFocus {
+    last: Option<FocusHandle>,
+    within: Option<FocusHandle>,
+    slots: Vec<FocusHandle>,
+}
+
+const FOOTER_START: usize = 0;
+const FIRST_ACTION: usize = 1;
+
+impl DialogFocus {
+    pub fn new(cx: &App) -> Self {
+        Self {
+            panel: cx.focus_handle(),
+            returns_to: None,
+            kept: Rc::default(),
+        }
+    }
+
+    pub fn returning_to(mut self, handle: FocusHandle) -> Self {
+        self.returns_to = Some(handle);
+        self
+    }
+
+    pub fn last(&self) -> Option<FocusHandle> {
+        self.kept.borrow().last.clone()
+    }
+
+    fn slot(&self, index: usize, cx: &App) -> FocusHandle {
+        let slots = &mut self.kept.borrow_mut().slots;
+        while slots.len() <= index {
+            slots.push(cx.focus_handle());
+        }
+        slots[index].clone()
+    }
+
+    fn remember(&self, window: &Window, cx: &App) {
+        let focused = window.focused(cx);
+        if focused == self.last()
+            || !self.panel.contains_focused(window, cx)
+            || self.panel.is_focused(window)
+        {
+            return;
+        }
+        let mut kept = self.kept.borrow_mut();
+        kept.within = kept
+            .slots
+            .iter()
+            .find(|slot| slot.contains_focused(window, cx))
+            .cloned();
+        kept.last = focused;
+    }
+
+    fn forget(&self) {
+        self.kept.borrow_mut().last = None;
+    }
+
+    fn resume(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(last) = self.last() else {
+            return false;
+        };
+        let within = self.kept.borrow().within.clone();
+        window.focus(&last, cx);
+        if !self.panel.contains_focused(window, cx)
+            && let Some(within) = within
+        {
+            nav::focus_first(&within, window, cx);
+        }
+        if !self.panel.contains_focused(window, cx) {
+            window.focus(&self.panel, cx);
+        }
+        self.kept.borrow_mut().last = window.focused(cx);
+        true
+    }
+}
+
 pub(crate) struct DialogState {
     was_open: bool,
     closed_at: Option<std::time::Instant>,
     return_focus: Option<FocusHandle>,
-    focus: FocusHandle,
-    footer_start: FocusHandle,
+    focus: DialogFocus,
     actions: FocusHandle,
-    default_action: FocusHandle,
     scroll: ScrollHandle,
 }
 
@@ -31,10 +112,8 @@ impl DialogState {
             was_open: false,
             closed_at: None,
             return_focus: None,
-            focus: cx.focus_handle(),
-            footer_start: cx.focus_handle(),
+            focus: DialogFocus::new(cx),
             actions: cx.focus_handle(),
-            default_action: cx.focus_handle(),
             scroll: ScrollHandle::new(),
         }
     }
@@ -56,6 +135,8 @@ pub struct Dialog {
     default_action: Option<usize>,
     on_close: Option<CloseHandler>,
     scroll: Option<ScrollHandle>,
+    over: Option<Bounds<Pixels>>,
+    focus: Option<DialogFocus>,
 }
 
 impl Dialog {
@@ -75,6 +156,8 @@ impl Dialog {
             default_action: None,
             on_close: None,
             scroll: None,
+            over: None,
+            focus: None,
         }
     }
 
@@ -132,6 +215,16 @@ impl Dialog {
         self.scroll = Some(handle);
         self
     }
+
+    pub fn over(mut self, area: Bounds<Pixels>) -> Self {
+        self.over = Some(area);
+        self
+    }
+
+    pub fn focus(mut self, focus: DialogFocus) -> Self {
+        self.focus = Some(focus);
+        self
+    }
 }
 
 impl RenderOnce for Dialog {
@@ -141,28 +234,34 @@ impl RenderOnce for Dialog {
         let state = window.use_keyed_state((self.id.clone(), "dialog"), cx, |_, cx| {
             DialogState::new(cx)
         });
-        let (was_open, focus, footer_start, actions, default_action, scroll) = {
+        let (was_open, kept_focus, actions, scroll) = {
             let state = state.read(cx);
             (
                 state.was_open,
                 state.focus.clone(),
-                state.footer_start.clone(),
                 state.actions.clone(),
-                state.default_action.clone(),
                 state.scroll.clone(),
             )
         };
         let default_index = self.default_action;
         let scroll = self.scroll.clone().unwrap_or(scroll);
+        let kept_focus = self.focus.clone().unwrap_or(kept_focus);
+        let focus = kept_focus.panel.clone();
+        let footer_start = kept_focus.slot(FOOTER_START, cx);
+        if self.open {
+            kept_focus.remember(window, cx);
+        } else {
+            kept_focus.forget();
+        }
         if self.open != was_open {
             let opening = self.open;
-            let return_focus = opening.then(|| window.focused(cx)).flatten();
-            let held = window.focused(cx).is_none() || focus.contains_focused(window, cx);
+            let focused = window.focused(cx);
+            let held = focused.is_none() || focus.contains_focused(window, cx);
             let restore = state.update(cx, |state, cx| {
                 state.was_open = opening;
                 state.closed_at = (!opening).then(|| cx.background_executor().now());
                 if opening {
-                    state.return_focus = return_focus;
+                    state.return_focus = kept_focus.returns_to.clone().or(focused.clone());
                     None
                 } else {
                     state.return_focus.take().filter(|_| held)
@@ -170,16 +269,21 @@ impl RenderOnce for Dialog {
             });
             let focus = focus.clone();
             let (footer_start, actions) = (footer_start.clone(), actions.clone());
-            let default_action = default_index.map(|_| default_action.clone());
+            let default_action =
+                default_index.map(|index| kept_focus.slot(FIRST_ACTION + index, cx));
+            let kept_focus = kept_focus.clone();
             window.defer(cx, move |window, cx| {
                 if opening {
+                    if kept_focus.resume(window, cx) {
+                        return;
+                    }
                     nav::focus_first(&focus, window, cx);
                     if let Some(default_action) = &default_action {
                         nav::focus_first(default_action, window, cx);
                     } else if footer_start.contains_focused(window, cx) {
                         nav::focus_first(&actions, window, cx);
                     }
-                } else if let Some(handle) = restore {
+                } else if let Some(handle) = restore.filter(|_| window.focused(cx) == focused) {
                     window.focus(&handle, cx);
                 }
             });
@@ -204,7 +308,12 @@ impl RenderOnce for Dialog {
         let close_id = self.id.clone();
         let next_focus = focus.clone();
         let prev_focus = focus.clone();
-        let viewport = window.viewport_size();
+        let Bounds {
+            origin,
+            size: viewport,
+        } = self
+            .over
+            .unwrap_or_else(|| Bounds::new(gpui::Point::default(), window.viewport_size()));
         let inset = layout.space(4.0);
         let narrow = viewport.width < layout.compact_overlay;
         let stack_actions = narrow && !self.alert;
@@ -218,7 +327,11 @@ impl RenderOnce for Dialog {
                     (self.id.clone(), "backdrop"),
                     div()
                         .id((self.id.clone(), "backdrop"))
+                        .debug_selector(|| "dialog-backdrop".into())
                         .occlude()
+                        .absolute()
+                        .left(origin.x)
+                        .top(origin.y)
                         .w(viewport.width)
                         .h(viewport.height)
                         .flex()
@@ -409,27 +522,21 @@ impl RenderOnce for Dialog {
                                                                 .into_iter()
                                                                 .enumerate()
                                                                 .map(|(index, action)| {
-                                                                    let action = if Some(index)
-                                                                        == default_index
-                                                                    {
-                                                                        crate::v_flex()
-                                                                            .track_focus(
-                                                                                &default_action,
-                                                                            )
-                                                                            .child(action)
-                                                                            .into_any_element()
-                                                                    } else {
-                                                                        action
-                                                                    };
-                                                                    if equal_choices {
-                                                                        crate::v_flex()
-                                                                            .flex_1()
-                                                                            .min_w_0()
-                                                                            .child(action)
-                                                                            .into_any_element()
-                                                                    } else {
-                                                                        action
-                                                                    }
+                                                                    let slot = kept_focus.slot(
+                                                                        FIRST_ACTION + index,
+                                                                        cx,
+                                                                    );
+                                                                    crate::v_flex()
+                                                                        .track_focus(&slot)
+                                                                        .when(
+                                                                            equal_choices,
+                                                                            |action| {
+                                                                                action
+                                                                                    .flex_1()
+                                                                                    .min_w_0()
+                                                                            },
+                                                                        )
+                                                                        .child(action)
                                                                 }),
                                                         ),
                                                 ),

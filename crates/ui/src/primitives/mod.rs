@@ -53,7 +53,7 @@ pub use button::Button;
 pub use checkbox::{Checkbox, CheckedState};
 pub use color_picker::ColorPicker;
 pub use context_menu::ContextMenu;
-pub use dialog::Dialog;
+pub use dialog::{Dialog, DialogFocus};
 pub use dot::{Activity, Dot, StatusDot, StatusMark};
 pub use field::Field;
 pub use hover_card::HoverCard;
