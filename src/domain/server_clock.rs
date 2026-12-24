@@ -65,7 +65,7 @@ pub(crate) async fn watch(logins: Packets<LoginResponse>, clock: impl Fn() -> Da
             tracing::warn!(
                 %server,
                 %new_york,
-                "the server's clock disagrees with New York time, so reset schedules may run at the wrong time"
+                "the server's clock disagrees with New York time, so dailies may refresh at a different time than Mira shows"
             );
         }
     }
