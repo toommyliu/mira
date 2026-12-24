@@ -1760,6 +1760,51 @@ test("search lists accounts, then setups, then actions, and Enter opens the high
   expect(searchOpen()).toBe(false);
 });
 
+test("search gathers the accounts that needed you when it opened, until you type", async () => {
+  const setups = [setup()];
+  const { update } = await openDashboard(
+    "#/",
+    fleet({
+      accounts: [account("ruby"), account("jade"), account("rubicon", failedLogin)],
+      setups,
+    }),
+  );
+  const groups = () =>
+    [...document.querySelectorAll('[role="dialog"] [role="group"][aria-labelledby]')].map(
+      (group) => [
+        document.getElementById(group.getAttribute("aria-labelledby") ?? "")?.textContent.trim(),
+        ...[...group.querySelectorAll('[role="option"]')].map((option) => option.textContent),
+      ],
+    );
+  await openSearch();
+  await filter("Accounts");
+  expect(groups()).toEqual([
+    ["Needs you", "rubiconLogin failed"],
+    ["Accounts", "rubyHuntRunning", "jadeHuntRunning"],
+  ]);
+  expect(filters()).toEqual(["All 7", "Accounts 3", "Setups 1", "Actions 3"]);
+  expect(highlighted()).toBe("rubicon");
+
+  await update(
+    fleet({
+      accounts: [account("ruby"), account("jade", failedLogin), account("rubicon")],
+      setups,
+    }),
+  );
+  expect(groups()).toEqual([
+    ["Needs you", "rubiconHuntRunning"],
+    ["Accounts", "rubyHuntRunning", "jadeNeeds you"],
+  ]);
+
+  await search("rub");
+  expect(groups()).toEqual([["Accounts", "rubyHuntRunning", "rubiconHuntRunning"]]);
+
+  await key(searchField(), { key: "Escape" });
+  await key(searchField(), { key: "Escape" });
+  await openSearch();
+  expect(groups()[0]).toEqual(["Needs you", "jadeLogin failed"]);
+});
+
 test("clearing a search or changing its filter highlights the first result again", async () => {
   await openDashboard("#/", fleet({ accounts: [account("ruby"), account("jade")] }));
   await openSearch();

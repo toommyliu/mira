@@ -52,7 +52,7 @@ export function sidebarLabel(row: Row, now: number): string {
   return time === null ? row.statusLabel : `${row.statusLabel} ${time}`;
 }
 
-const blockerText = ({ blocker }: Row) =>
+export const blockerText = ({ blocker }: Row) =>
   blocker?.kind === "dialog" ? blocker.request.message : (blocker?.label ?? null);
 
 function ended(script: NonNullable<Row["script"]>, now: number): string {
