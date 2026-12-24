@@ -23,6 +23,7 @@ import {
   createContext,
   createEffect,
   createSignal,
+  onCleanup,
   useContext,
 } from "solid-js";
 
@@ -96,6 +97,29 @@ export interface Remote {
 
 export const RemoteContext = createContext<Remote>();
 export const useRemote = () => useContext(RemoteContext);
+
+export const PaneStatusContext = createContext<() => JSX.Element>(() => null);
+
+export function PaneTop(props: { children: JSX.Element }) {
+  const status = useContext(PaneStatusContext);
+  let top: HTMLDivElement;
+  const resized = new ResizeObserver(() => {
+    top.closest<HTMLElement>(".pane")?.style.setProperty("--pane-top", `${top.offsetHeight}px`);
+  });
+  onCleanup(() => resized.disconnect());
+  return (
+    <div
+      class="pane-top"
+      ref={(element) => {
+        top = element;
+        resized.observe(element);
+      }}
+    >
+      {props.children}
+      {status()}
+    </div>
+  );
+}
 
 export type Confirmation = Captured & {
   readonly title: string;

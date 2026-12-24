@@ -556,6 +556,25 @@ test("a setup starts, queues, or stops once confirmed", async () => {
   ]);
 });
 
+test("a confirmation stays open when a phone is turned upright", async () => {
+  const media = new EventTarget();
+  let upright = false;
+  vi.stubGlobal("matchMedia", (query: string) => ({
+    get matches() {
+      return upright && query === "(max-width: 600px)";
+    },
+    addEventListener: media.addEventListener.bind(media),
+    removeEventListener: media.removeEventListener.bind(media),
+  }));
+  await openDashboard(`#/setup/${DAILY}`, daily());
+  await press("Stop");
+  upright = true;
+  media.dispatchEvent(new Event("change"));
+  await settle();
+  find(".crumb", "Setups");
+  expect(asking()?.textContent).toContain("Stop Daily?");
+});
+
 test("a setup with nothing to stop, run or run on says what it needs", async () => {
   const current = daily({ steps: [], members: [], stoppable: false });
   const { orders, update } = show(current, overview(current));
@@ -1707,7 +1726,7 @@ test("a lost connection fades the page until Mira is back, even with the sidebar
 
   await press("Hide sidebar");
   expect(status()).toBe("Offline");
-  find("header button", "Offline");
+  find("main .connection button", "Offline");
   expect(faded()).toBe(true);
 
   restore();
@@ -2106,12 +2125,10 @@ test("a narrow window limits the sidebar without changing its saved width", asyn
   expect(await onEdge("End")).toBe(320);
 });
 
-test("the theme button is at the bottom of the sidebar, or in the top bar without one", async () => {
+test("the theme button is at the bottom of the sidebar, or in the top bar on a phone", async () => {
   const theme = () => find<HTMLElement>("button", "Theme: System");
   await openDashboard("#/");
   expect(theme().closest(".sidebar-foot")).not.toBeNull();
-  await press("Hide sidebar");
-  expect(theme().closest(".topbar")).not.toBeNull();
 
   unmount?.();
   document.body.replaceChildren();
@@ -2120,6 +2137,19 @@ test("the theme button is at the bottom of the sidebar, or in the top bar withou
   await openDashboard("#/");
   expect(theme().closest(".topbar")).not.toBeNull();
 });
+
+test.each(["#/", `#/setup/${BOSS}`, "#/setups", "#/account/ruby"])(
+  "%s has the connection status on the page while the sidebar is hidden",
+  async (hash) => {
+    const onPage = () => document.querySelector("main .connection") !== null;
+    await openDashboard(hash);
+    expect(onPage()).toBe(false);
+    await press("Hide sidebar");
+    expect(onPage()).toBe(true);
+    await press("Show sidebar");
+    expect(onPage()).toBe(false);
+  },
+);
 
 test("the sidebar lists every setup, marks the open one and starts a new one", async () => {
   await openDashboard(
@@ -2357,5 +2387,15 @@ test("going back returns to where you were in the list", async () => {
 
   pane.scrollTop = 250;
   section("Setups").click();
+  expect(pane.scrollTop).toBe(0);
+  await settle();
+});
+
+test("choosing a status shows its accounts from the top", async () => {
+  await openDashboard("#/", fleet({ accounts: [account("ruby"), account("onyx")] }));
+  const pane = find(".pane");
+  pane.scrollTop = 300;
+  find(".filter").click();
+  await settle();
   expect(pane.scrollTop).toBe(0);
 });

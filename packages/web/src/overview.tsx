@@ -35,6 +35,7 @@ import {
 import { keepFocusInOrder, recoverFocus } from "./focus.ts";
 import { usePhone } from "./phone.ts";
 import type { RunRequest } from "./run.tsx";
+import { SchedulesPaused } from "./setups.tsx";
 import { TabRowLink } from "./tab-row.tsx";
 import {
   Act,
@@ -42,6 +43,7 @@ import {
   type Confirmation,
   ConfirmOrders,
   Icon,
+  PaneTop,
   Question,
   Toned,
   problem,
@@ -103,63 +105,66 @@ export function Overview(props: {
   );
   return (
     <section class="overview" aria-labelledby="pane-title" ref={recoverFocus()}>
-      <Show when={setup() !== null}>
-        <Button class="crumb" ref={recoverFocus()} onClick={() => props.onBack()}>
-          <Icon name="back" />
-          <span>{phone() ? "Setups" : "Overview"}</span>
-        </Button>
-      </Show>
-      <header class="pane-head">
-        <div class="pane-title">
-          <h1 id="pane-title" tabindex={-1}>
-            {setup()?.name ?? "All accounts"}
-          </h1>
-          <Show when={setup()?.summary}>
-            {(scripts) => <p class="scripts muted">{scripts()}</p>}
-          </Show>
-          <ToggleGroup
-            class="summary"
-            aria-label="Filter by status"
-            value={props.filter === null ? [] : [props.filter]}
-            onValueChange={([picked]) =>
-              props.onFilter(BUCKETS.find(({ of }) => of === picked)?.of ?? null)
+      <PaneTop>
+        <Show when={setup() !== null}>
+          <Button class="crumb" ref={recoverFocus()} onClick={() => props.onBack()}>
+            <Icon name="back" />
+            <span>{phone() ? "Setups" : "Overview"}</span>
+          </Button>
+        </Show>
+        <header class="pane-head">
+          <div class="pane-title">
+            <h1 id="pane-title" tabindex={-1}>
+              {setup()?.name ?? "All accounts"}
+            </h1>
+            <Show when={setup()?.summary}>
+              {(scripts) => <p class="scripts muted">{scripts()}</p>}
+            </Show>
+            <ToggleGroup
+              class="summary"
+              aria-label="Filter by status"
+              value={props.filter === null ? [] : [props.filter]}
+              onValueChange={([picked]) =>
+                props.onFilter(BUCKETS.find(({ of }) => of === picked)?.of ?? null)
+              }
+            >
+              <For each={parts()} keyed={({ of }) => of}>
+                {(part, at) => (
+                  <span class="part">
+                    <Show when={at() > 0}>
+                      <span class="sep" aria-hidden="true">
+                        ·
+                      </span>
+                    </Show>
+                    <Toggle
+                      class="filter"
+                      value={part().of}
+                      data-status={part().of}
+                      ref={recoverFocus()}
+                    >
+                      {part().text}
+                    </Toggle>
+                  </span>
+                )}
+              </For>
+            </ToggleGroup>
+          </div>
+          <Show
+            when={setup()}
+            fallback={
+              <FleetActions
+                list={list()}
+                onRun={() => props.onRun({ kind: "scope", scope: props.scope })}
+              />
             }
           >
-            <For each={parts()} keyed={({ of }) => of}>
-              {(part, at) => (
-                <>
-                  <Show when={at() > 0}>
-                    <span class="sep" aria-hidden="true">
-                      ·
-                    </span>
-                  </Show>
-                  <Toggle
-                    class="filter"
-                    value={part().of}
-                    data-status={part().of}
-                    ref={recoverFocus()}
-                  >
-                    {part().text}
-                  </Toggle>
-                </>
-              )}
-            </For>
-          </ToggleGroup>
-        </div>
-        <Show
-          when={setup()}
-          fallback={
-            <FleetActions
-              list={list()}
-              onRun={() => props.onRun({ kind: "scope", scope: props.scope })}
-            />
-          }
-        >
-          {(current) => (
-            <SetupActions setup={current()} onEdit={() => props.onEditSetup(current().id)} />
-          )}
-        </Show>
-      </header>
+            {(current) => (
+              <SetupActions setup={current()} onEdit={() => props.onEditSetup(current().id)} />
+            )}
+          </Show>
+        </header>
+      </PaneTop>
+      <SchedulesPaused scope={props.scope} />
       <Show when={setup()}>{(current) => <Schedule setup={current()} />}</Show>
       <Show
         when={list().length > 0}

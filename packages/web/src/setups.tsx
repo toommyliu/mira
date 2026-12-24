@@ -5,7 +5,7 @@ import type { Scope } from "./fleet.ts";
 import { recoverFocus } from "./focus.ts";
 import { usePhone } from "./phone.ts";
 import { hashOf } from "./route.ts";
-import { Act, Icon, useRemote } from "./ui.tsx";
+import { Act, Icon, PaneTop, useRemote } from "./ui.tsx";
 
 const setupHref = (setup: Setup) =>
   hashOf({ kind: "overview", scope: { kind: "setup", id: setup.id } });
@@ -89,17 +89,20 @@ export function Setups(props: { onNew: () => void }) {
   const setups = () => remote.fleet().setups;
   return (
     <section class="setups" aria-labelledby="pane-title" ref={recoverFocus()}>
-      <header class="pane-head">
-        <div class="pane-title">
-          <h1 id="pane-title" tabindex={-1}>
-            Setups
-          </h1>
-        </div>
-        <Act offline onPress={props.onNew}>
-          <Icon name="plus" />
-          New setup
-        </Act>
-      </header>
+      <PaneTop>
+        <header class="pane-head">
+          <div class="pane-title">
+            <h1 id="pane-title" tabindex={-1}>
+              Setups
+            </h1>
+          </div>
+          <Act offline onPress={props.onNew}>
+            <Icon name="plus" />
+            New setup
+          </Act>
+        </header>
+      </PaneTop>
+      <SchedulesPaused scope={null} />
       <Show
         when={setups().length > 0}
         fallback={<p class="empty">A setup runs scripts on a group of accounts.</p>}
