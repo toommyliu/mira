@@ -45,14 +45,14 @@ use crate::{
     schedules, script_inputs,
     tabs::{
         presence::{MemberStatus, Presence},
-        script_catalog,
+        script_catalog::{self, home_relative},
         setup::{Conflicts, stoppable, waits},
     },
     windows::{
         account_card::{About, Card, CardAction, CardJob, CardLine, Mood, card},
         client::{CloseSession, bar_title, drag_area, window_bar},
         clock::Hours,
-        scripts::{fit_path_to, home_relative},
+        scripts::fit_path_to,
     },
 };
 
