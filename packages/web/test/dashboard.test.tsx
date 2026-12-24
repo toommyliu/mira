@@ -292,6 +292,13 @@ test("removing queued scripts keeps focus on the next Remove, then the heading",
   expect(document.activeElement?.id).toBe("pane-title");
 });
 
+test("stopping says that a playing queue pauses", async () => {
+  show(queued("#1"), page);
+  await settle();
+  await press("Stop");
+  expect(find('[role="alertdialog"]').textContent).toContain("its queue pauses");
+});
+
 test("a moved queued script keeps focus, even once it can't move further", async () => {
   const { orders, update } = show(queued("#1", "#2", "#3"), page);
   await settle();

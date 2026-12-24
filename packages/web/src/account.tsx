@@ -180,13 +180,17 @@ function Actions(props: { member: Member; onRun: () => void }) {
     if (order === null) return;
     const { name } = props.member;
     const script = row().script;
+    const { paused, waiting } = row().queue;
+    const holdsQueue = !paused && waiting.length > 0;
     setConfirming({
       instance: fleet.instance,
       orders: [order],
       ...(kind === "stop"
         ? {
             title: `Stop ${script?.name ?? "the script"}?`,
-            body: `${name} stays logged in.`,
+            body: holdsQueue
+              ? `${name} stays logged in and its queue pauses.`
+              : `${name} stays logged in.`,
             confirm: "Stop script",
           }
         : {
