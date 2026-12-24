@@ -364,10 +364,15 @@ const SERVER_POLL_MS = 1_500;
 const SERVER_POLLS = 8;
 const SERVER_RECHECK_MS = 5_000;
 
-function unavailable(server: Server, here: string | null): string | null {
-  if (!server.online) return "Offline";
-  if (server.name === here) return "Current";
-  return server.players >= server.capacity ? "Full" : null;
+function population({ online, players, capacity }: Server): string {
+  if (!online) return "Offline";
+  return players >= capacity ? "Full" : players.toLocaleString();
+}
+
+function signal(pingMs: number | null): 0 | 1 | 2 | 3 {
+  if (pingMs === null) return 0;
+  if (pingMs < 100) return 3;
+  return pingMs < 200 ? 2 : 1;
 }
 
 export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
@@ -454,19 +459,26 @@ export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
                     <li>
                       <Act
                         class="server"
+                        variant="ghost"
                         onPress={() => choose(server.name)}
-                        disabled={unavailable(server, here()) !== null}
+                        disabled={!server.online || server.name === here()}
                       >
                         <strong class="server-name">{server.name}</strong>
                         <Show when={server.members}>
-                          <span class="tag">Members</span>
+                          <span class="server-note members">Members</span>
                         </Show>
-                        <span class="server-count tnum">
-                          {server.players.toLocaleString()}/{server.capacity.toLocaleString()}
+                        <Show when={server.name === here()}>
+                          <span class="server-note">Current</span>
+                        </Show>
+                        <span class="server-count tnum">{population(server)}</span>
+                        <span class="server-ping tnum">
+                          {server.pingMs === null ? null : `${server.pingMs} ms`}
                         </span>
-                        <Show when={unavailable(server, here())}>
-                          {(label) => <span class="muted">{label()}</span>}
-                        </Show>
+                        <span class="signal" data-level={signal(server.pingMs)} aria-hidden="true">
+                          <i />
+                          <i />
+                          <i />
+                        </span>
                       </Act>
                     </li>
                   )}
