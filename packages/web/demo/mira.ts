@@ -18,18 +18,26 @@ type Setup = Wire["setups"][number];
 type LogSent = typeof LogEvent.Encoded;
 
 type Job = { id: number; script: string };
+type Run = { script: string; phase: Phase; since: number };
 type Tab = {
   id: number;
   login: typeof Login.Type;
   server: string;
-  run: { script: string; phase: Phase; since: number } | null;
+  run: Run | null;
   dialog: { id: number; request: DialogRequest } | null;
   queue: Job[];
   paused: boolean;
   setup: string | null;
   log: LogLine[];
 };
-type Account = { id: string; name: string; class: string; level: number; tab: Tab | null };
+type Account = {
+  id: string;
+  name: string;
+  class: string;
+  level: number;
+  tab: Tab | null;
+  last: Run | null;
+};
 type Plan = Pick<Setup, "id" | "name" | "launch"> & {
   planned: Setup["planned"];
   steps: { scriptId: string; presetId: string | null }[];
@@ -152,6 +160,7 @@ function blockerOf(tab: Tab | null): Row["blocker"] {
 
 function rowOf(account: Account, owned: boolean): Row {
   const { tab } = account;
+  const run = tab === null ? account.last : tab.run;
   const online = tab?.login === "online";
   const before = tab?.run ? 1 : 0;
   return {
@@ -166,15 +175,17 @@ function rowOf(account: Account, owned: boolean): Row {
     setup: tab?.setup ?? null,
     place: online ? { server: tab.server, area: "battleon", cell: "Enter" } : null,
     character: online ? { class: account.class, level: account.level } : null,
-    script: tab?.run
+    script: run
       ? {
-          id: tab.run.script,
-          name: scriptName(tab.run.script),
-          path: scriptPath(tab.run.script),
-          phase: tab.run.phase,
+          id: run.script,
+          name: scriptName(run.script),
+          path: scriptPath(run.script),
+          phase: run.phase,
           activity:
-            tab.run.phase === "running" ? (ACTIVITY[tab.id % ACTIVITY.length] ?? null) : null,
-          since: tab.run.since,
+            tab !== null && run.phase === "running"
+              ? (ACTIVITY[tab.id % ACTIVITY.length] ?? null)
+              : null,
+          since: run.since,
         }
       : null,
     blocker: blockerOf(tab),
@@ -221,12 +232,13 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
     run: run("hunt", "needsInput", 3),
     dialog: { id: nextId(), request },
   });
-  const account = (name: string, opened: Tab | null = null): Account => ({
+  const account = (name: string, opened: Tab | null = null, last: Run | null = null): Account => ({
     id: name.toLowerCase().replaceAll(" ", "-"),
     name,
     class: "Void Highlord",
     level: 100,
     tab: opened,
+    last,
   });
 
   const accounts = [
@@ -284,8 +296,8 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
     account("Lapis", tab({ run: run("hunt", "needsInput", 1) })),
     account("Zircon", tab({ run: run("dailies", "finished", 26), setup: "Daily bosses" })),
     account("The Longest Account Name In The Party"),
-    account("Quartz"),
-    account("Spinel"),
+    account("Quartz", null, run("dailies", "finished", 38)),
+    account("Spinel", null, run("hunt", "stopped", 64)),
     account("Citrine"),
   ];
   const manual = [account("Guest", tab({ run: run("bank", "running", 4) }))];
@@ -381,7 +393,11 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
   }
 
   function close(owner: Account) {
-    if (owner.tab !== null) listener.log({ tabId: owner.tab.id, closed: true });
+    if (owner.tab !== null) {
+      if (active(owner.tab)) stop(owner.tab);
+      listener.log({ tabId: owner.tab.id, closed: true });
+      owner.last = owner.tab.run;
+    }
     owner.tab = null;
     const at = manual.indexOf(owner);
     if (at >= 0) manual.splice(at, 1);

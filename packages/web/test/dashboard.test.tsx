@@ -279,21 +279,27 @@ const onPhone = () =>
     removeEventListener() {},
   }));
 
-test.each([
-  ["a wide page", () => {}],
-  ["a phone", onPhone],
-])("on %s, focus follows an account that starts to need you", async (_, resize) => {
-  resize();
-  const link = () => document.querySelector(".overview [href='#/account/ruby']");
-  const { update } = show(fleet({ accounts: [account("ruby")] }), () => (
-    <Overview scope={{ kind: "all" }} onBack={() => {}} onRun={() => {}} onEditSetup={() => {}} />
+const names = () =>
+  [...document.querySelectorAll(".accounts .nav-name")].map((name) => name.textContent);
+
+test("an account that starts to need you moves to the top and keeps focus", async () => {
+  const link = () => document.querySelector<HTMLElement>(".accounts [href='#/account/ruby']");
+  const { update } = show(fleet({ accounts: [account("jade"), account("ruby")] }), () => (
+    <Overview
+      scope={{ kind: "all" }}
+      filter={null}
+      onFilter={() => {}}
+      onBack={() => {}}
+      onRun={() => {}}
+      onEditSetup={() => {}}
+    />
   ));
   await settle();
-  const card = link();
-  if (card instanceof HTMLElement) card.focus();
-  update(fleet({ accounts: [account("ruby", { status: "needsYou" })] }));
+  expect(names()).toEqual(["jade", "ruby"]);
+  link()?.focus();
+  update(fleet({ accounts: [account("jade"), account("ruby", { status: "needsYou" })] }));
   await settle();
-  expect(link()).not.toBe(card);
+  expect(names()).toEqual(["ruby", "jade"]);
   expect(document.activeElement).toBe(link());
 });
 
@@ -506,6 +512,8 @@ const daily = (over: Record<string, unknown> = {}) =>
 const overview = (list: Fleet) => () => (
   <Overview
     scope={{ kind: "setup", id: only(list.setups).id }}
+    filter={null}
+    onFilter={() => {}}
     onBack={() => {}}
     onRun={() => {}}
     onEditSetup={() => {}}
@@ -962,7 +970,7 @@ async function openDashboard(
 const heading = () => find("h1").textContent;
 
 async function goTo(setupName: string) {
-  find("a.pill", setupName).click();
+  find(".sidebar .setup-name", setupName).click();
   await vi.waitFor(() => expect(heading()).toBe(setupName));
   await settle();
 }
@@ -1389,37 +1397,132 @@ test("a refused 422 setup save marks an edited script stale and fleet updates ne
 });
 
 const unopened = { presence: "closed", status: null, statusLabel: "Not open", tabId: null };
-const sidebarNames = () =>
-  [...document.querySelectorAll(".sidebar a .nav-name")].map((name) => name.textContent);
 const WEEKLY = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
 
-test("the sidebar lists accounts that are open, need you, or are on screen", async () => {
+test("the sidebar holds the same things on every page", async () => {
   await openDashboard(
-    "#/account/jade",
+    "#/",
+    fleet({ accounts: [account("ruby"), account("bo", failedLogin)], setups: [setup()] }),
+  );
+  const links = () =>
+    [...document.querySelectorAll(".sidebar a")].map((link) => [
+      link.textContent.trim(),
+      link.getAttribute("aria-current"),
+    ]);
+  const overview = "Overview1 needs you";
+  const daily = "DailyHunt Ultra";
+  expect(names()).toEqual(["bo", "ruby"]);
+  expect(links()).toEqual([
+    [overview, "page"],
+    [daily, null],
+  ]);
+
+  await follow(find(".accounts a[href='#/account/ruby']"), "ruby");
+  expect(links()).toEqual([
+    [overview, "true"],
+    [daily, null],
+  ]);
+
+  await goTo("Daily");
+  expect(links()).toEqual([
+    [overview, null],
+    [daily, "page"],
+  ]);
+});
+
+const failedLogin = {
+  status: "needsYou",
+  statusLabel: "Needs you",
+  login: "failed",
+  script: null,
+  blocker: { kind: "loginFailed", label: "Login failed" },
+  actions: ["close", "login"],
+};
+const counts = () => [...document.querySelectorAll(".filter")].map((each) => each.textContent);
+
+test("a count under the title shows only its accounts until it's pressed again", async () => {
+  await openDashboard(
+    "#/",
     fleet({
       accounts: [
         account("ruby"),
         account("jade", unopened),
-        account("opal", unopened),
-        account("bo", {
-          ...unopened,
-          presence: "unopened",
-          status: "needsYou",
-          statusLabel: "Needs you",
-          blocker: { kind: "openFailed", label: "Couldn't open" },
-        }),
+        account("bo", failedLogin),
+        account("opal", failedLogin),
       ],
-      setups: [setup()],
     }),
   );
-  expect(sidebarNames()).toEqual(["Overview", "ruby", "jade", "bo"]);
-  expect(find(".sidebar [aria-current=page] .nav-name").textContent).toBe("jade");
-  expect(find(".sidebar a[href='#/'] .need-you").textContent).toBe("1 needs you");
+  expect(counts()).toEqual(["2 need you", "1 working", "1 not open"]);
+  expect(names()).toEqual(["bo", "opal", "ruby", "jade"]);
 
+  await press("1 not open");
+  expect(names()).toEqual(["jade"]);
+  expect(find("button", "1 not open").ariaPressed).toBe("true");
+  await press("1 working");
+  expect(names()).toEqual(["ruby"]);
+  await press("1 working");
+  expect(names()).toEqual(["bo", "opal", "ruby", "jade"]);
+});
+
+const fixes = () =>
+  [...document.querySelectorAll(".accounts .btn")].map((button) => button.textContent);
+
+test("showing the accounts that need you adds their fixes, and lasts until none are left", async () => {
+  const fixed = account("bo");
+  const { update } = await openDashboard(
+    "#/",
+    fleet({
+      accounts: [account("ruby"), account("bo", failedLogin), account("opal", failedLogin)],
+    }),
+  );
+  expect(fixes()).toEqual([]);
+  await press("2 need you");
+  expect(names()).toEqual(["bo", "opal"]);
+  expect(fixes()).toEqual(["Log in", "Log in"]);
+
+  await follow(find(".accounts [href='#/account/bo']"), "bo");
+  await update(fleet({ accounts: [account("ruby"), fixed, account("opal", failedLogin)] }));
+  await goBack("All accounts");
+  expect(names()).toEqual(["opal"]);
+
+  await update(fleet({ accounts: [account("ruby"), fixed, account("opal")] }));
+  expect(names()).toEqual(["ruby", "bo", "opal"]);
+  await update(fleet({ accounts: [account("ruby"), fixed, account("opal", failedLogin)] }));
+  expect(names()).toEqual(["opal", "ruby", "bo"]);
+});
+
+test("following a link to Overview shows every account again", async () => {
+  await openDashboard("#/", fleet({ accounts: [account("ruby"), account("bo", failedLogin)] }));
+  await press("1 working");
+  await follow(find(".accounts [href='#/account/ruby']"), "ruby");
+  await follow(find(".sidebar a[href='#/']"), "All accounts");
+  expect(names()).toEqual(["bo", "ruby"]);
+
+  await press("1 working");
+  expect(names()).toEqual(["ruby"]);
   find(".sidebar a[href='#/']").click();
-  await vi.waitFor(() => expect(heading()).toBe("All accounts"));
   await settle();
-  expect(sidebarNames()).toEqual(["Overview", "ruby", "bo"]);
+  expect(names()).toEqual(["bo", "ruby"]);
+});
+
+test("a count's filter doesn't carry over to a setup", async () => {
+  await openDashboard(
+    "#/",
+    fleet({
+      accounts: [account("ruby"), account("jade", unopened)],
+      setups: [setup({ members: ["ruby", "jade"] })],
+    }),
+  );
+  await press("1 not open");
+  await goTo("Daily");
+  expect(names()).toEqual(["ruby", "jade"]);
+});
+
+test("on a phone, accounts that need you always show their fixes", async () => {
+  onPhone();
+  await openDashboard("#/", fleet({ accounts: [account("ruby"), account("bo", failedLogin)] }));
+  expect(names()).toEqual(["bo", "ruby"]);
+  expect(fixes()).toEqual(["Log in"]);
 });
 
 test("the account page says which script is waiting and sends it the choice", async () => {
@@ -1585,12 +1688,12 @@ test("an updated Mira fades the page and asks for a reload right away", async ()
   expect(status()).toBe("Reload to update");
 });
 
-test("focus moves to the heading when a focused account leaves the sidebar", async () => {
+test("focus moves to the heading when a focused account is removed", async () => {
   const { update } = await openDashboard("#/", fleet({ accounts: [account("ruby")] }));
-  find(".sidebar a[href='#/account/ruby']").focus();
+  find(".accounts a").focus();
 
-  await update(fleet({ accounts: [account("ruby", unopened)] }));
-  expect(sidebarNames()).toEqual(["Overview"]);
+  await update(fleet({ accounts: [] }));
+  expect(names()).toEqual([]);
   expect(document.activeElement).toBe(find("h1"));
 });
 
@@ -1867,41 +1970,36 @@ test("the theme button is at the bottom of the sidebar, or in the top bar withou
   expect(theme().closest(".topbar")).not.toBeNull();
 });
 
-test("setups that don't fit on one row are in a menu", async () => {
-  const wide = vi.spyOn(Element.prototype, "getBoundingClientRect");
-  wide.mockImplementation(function (this: Element) {
-    return new DOMRect(0, 0, this.matches(".scope-pills") ? 400 : 100, 26);
-  });
+test("the sidebar lists every setup, marks the open one and starts a new one", async () => {
   await openDashboard(
     "#/",
     fleet({
       setups: [
-        setup({ id: BOSS, name: "Boss" }),
         setup({ summary: "Hunt Ultra" }),
-        setup({
-          id: WEEKLY,
-          name: "Weekly",
-          steps: [],
-          summary: null,
-        }),
+        setup({ id: WEEKLY, name: "Weekly", steps: [], summary: null }),
       ],
     }),
   );
-  const more = find(".scope-more");
-  expect(more.textContent?.trim()).toBe("2 more");
-
-  more.click();
-  await settle();
-  const items = [...document.querySelectorAll<HTMLElement>('[role="menuitem"]')];
-  expect(items.map((item) => item.textContent?.trim())).toEqual([
-    "DailyHunt Ultra",
-    "WeeklyNo script",
+  const rows = [...document.querySelectorAll(".sidebar .setup-lines")];
+  expect(rows.map((row) => [...row.children].map((line) => line.textContent))).toEqual([
+    ["Daily", "Hunt Ultra"],
+    ["Weekly", "No script"],
   ]);
+  const marked = () => find(".sidebar [aria-current=page]").textContent.trim();
+  expect(marked()).toBe("Overview");
+  await goTo("Weekly");
+  expect(marked()).toBe("WeeklyNo script");
 
-  items[1]?.click();
-  await vi.waitFor(() => expect(heading()).toBe("Weekly"));
-  await settle();
-  expect(find(".scope-more").ariaCurrent).toBe("true");
+  await press("New setup");
+  expect(find('[role="dialog"] h2').textContent).toBe("New setup");
+});
+
+test("with the sidebar hidden, a setup still leads back to Overview", async () => {
+  await openDashboard(`#/setup/${DAILY}`);
+  await press("Hide sidebar");
+  find(".crumb", "Overview").focus();
+  await follow(find(".crumb", "Overview"), "All accounts");
+  expect(document.activeElement).toBe(find("h1"));
 });
 
 async function follow(link: HTMLElement | undefined, to: string) {
@@ -1935,10 +2033,9 @@ test("on a phone, every page can switch between accounts and setups", async () =
       ],
     }),
   );
-  expect(document.querySelector(".scope-pills")).toBeNull();
   expect(current()).toEqual(["page", null]);
 
-  await follow(find(".needs-list a"), "ruby");
+  await follow(find(".accounts a"), "ruby");
   expect(current()).toEqual(["true", null]);
   await follow(section("Setups"), "Setups");
   expect(current()).toEqual([null, "page"]);
@@ -1949,7 +2046,7 @@ test("on a phone, every page can switch between accounts and setups", async () =
   ]);
 
   await follow(rows[1], "Weekly");
-  await follow(find(".needs-list a"), "ruby");
+  await follow(find(".accounts a"), "ruby");
   expect(current()).toEqual([null, "true"]);
   await follow(find(".crumb", "Weekly"), "Weekly");
   await follow(section("Accounts"), "All accounts");
@@ -1973,7 +2070,7 @@ test("on a phone, the header counts the accounts that need you and aren't on the
   expect(elsewhere()).toBe("2 need you");
   await follow(find(".setup-list a"), "Daily");
   expect(elsewhere()).toBe("1 needs you");
-  await follow(find(".needs-list a"), "ruby");
+  await follow(find(".accounts a"), "ruby");
   expect(elsewhere()).toBe("1 needs you");
   find(".elsewhere").focus();
   await follow(find(".elsewhere"), "All accounts");
@@ -2004,16 +2101,13 @@ test("on a phone, each account shows its status, script and activity", async () 
       ],
     }),
   );
-  const lines = (link: Element) =>
-    [...link.querySelectorAll(".tab-line")].map((line) =>
-      [...line.children].map((part) => part.textContent.trim()),
+  const parts = (link: Element) =>
+    [...link.querySelectorAll(".nav-name, .tab-label, .tab-script, .tab-detail")].map(
+      (part) => part.textContent,
     );
-  expect([...document.querySelectorAll(".cards a")].map(lines)).toEqual([
-    [
-      ["ruby", "Running 47m"],
-      ["Hunt Ultra", "·", "Joining battleon"],
-    ],
-    [["jade", "Not open"], ["No script"]],
+  expect([...document.querySelectorAll(".accounts a")].map(parts)).toEqual([
+    ["ruby", "Running 47m", "Hunt Ultra", "Joining battleon"],
+    ["jade", "Not open"],
   ]);
 });
 
@@ -2077,7 +2171,7 @@ test("an account goes back to where it was opened, even after leaving it for Acc
     `#/setup/${DAILY}`,
     fleet({ accounts: [account("ruby")], setups: [setup({ members: ["ruby"] })] }),
   );
-  await follow(find(".cards a"), "ruby");
+  await follow(find(".accounts a"), "ruby");
   await follow(section("Accounts"), "All accounts");
   await goBack("ruby");
   await follow(find(".crumb", "Daily"), "Daily");
@@ -2095,7 +2189,7 @@ test("going back returns to where you were in the list", async () => {
   expect(pane.scrollTop).toBe(0);
 
   pane.scrollTop = 200;
-  await follow(find(".cards a"), "ruby");
+  await follow(find(".accounts a"), "ruby");
   expect(pane.scrollTop).toBe(0);
 
   await follow(find(".crumb"), "Daily");

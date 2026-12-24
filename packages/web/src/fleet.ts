@@ -95,9 +95,6 @@ export const blocked = (row: Row) => row.status === "needsYou";
 
 export const can = (row: Row, action: Action) => row.actions.includes(action);
 
-export const isOpen = (row: Row) =>
-  row.presence === "open" || row.presence === "waitingToLogIn" || row.presence === "waitingToOpen";
-
 export function target(member: Member, fleet: Fleet): Target | null {
   const { tabId, revision } = member.row;
   if (tabId !== null && revision !== null) return { tabId, revision };
