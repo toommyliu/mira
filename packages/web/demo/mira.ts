@@ -88,6 +88,11 @@ const ACTIVITY = ["Joining battleon", "Killing a Staff of Inversion", "Waiting f
 
 const scriptName = (id: string) => library.entries.find((each) => each.id === id)?.name ?? id;
 
+function scriptPath(id: string): string {
+  const found = library.entries.find((each) => each.id === id);
+  return `${found?.folder ?? "scripts"}/${id}.${found?.kind === "skua" ? "cs" : "ts"}`;
+}
+
 const active = (tab: Tab) =>
   tab.run !== null &&
   ["queued", "asking", "starting", "running", "needsInput", "stopping"].includes(tab.run.phase);
@@ -174,6 +179,7 @@ function rowOf(account: Account, owned: boolean): Row {
       ? {
           id: tab.run.script,
           name: scriptName(tab.run.script),
+          path: scriptPath(tab.run.script),
           phase: tab.run.phase,
           activity:
             tab.run.phase === "running" ? (ACTIVITY[tab.id % ACTIVITY.length] ?? null) : null,

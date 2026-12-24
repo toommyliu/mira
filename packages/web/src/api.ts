@@ -181,6 +181,7 @@ const rowFields = {
     Schema.Struct({
       id: Schema.NullOr(ScriptId),
       name: Text,
+      path: Schema.String,
       phase: Phase,
       activity: Text,
       since: Schema.NullOr(Millis),
