@@ -3,7 +3,7 @@ mod schedule;
 use std::{collections::BTreeMap, fs, future, io, path::PathBuf, ptr::NonNull, time::Duration};
 
 use block2::RcBlock;
-use chrono::{DateTime, Local, NaiveDateTime, TimeDelta, Utc};
+use chrono::{DateTime, Local, NaiveDateTime, NaiveTime, TimeDelta, Utc};
 use chrono_tz::Tz;
 use gpui::{App, AsyncApp, Global, SharedString, Task};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
@@ -19,8 +19,8 @@ use serde::{
     },
 };
 
-use self::schedule::Schedule;
 pub(crate) use self::schedule::{Days, Due, RunResult, ScheduleOutcome, ScheduleTrigger};
+use self::schedule::{RESET_MARGIN, Schedule};
 use crate::{
     accounts::{self, AccountsStore, setups::SetupId},
     data_file::{self, FileRevision},
@@ -523,6 +523,19 @@ pub(crate) fn sharing_a_start(setup: SetupId, trigger: ScheduleTrigger, cx: &App
         })
         .map(|(other, _)| *other)
         .collect()
+}
+
+pub(crate) fn reset_time(cx: &App) -> NaiveTime {
+    let every_day = ScheduleTrigger::Reset {
+        days: Days::default(),
+    };
+    next(every_day, cx)
+        .map(|at| local(at - RESET_MARGIN).time())
+        .unwrap_or_default()
+}
+
+pub(crate) fn zone() -> Option<&'static str> {
+    system_zone().map(|zone| zone.name())
 }
 
 pub(crate) fn now(cx: &App) -> DateTime<Utc> {

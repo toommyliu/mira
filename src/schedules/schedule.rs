@@ -45,7 +45,7 @@ pub(crate) enum ScheduleTrigger {
 }
 
 // A Mac clock a little ahead of the game server would otherwise start the run before the reset.
-const RESET_MARGIN: TimeDelta = TimeDelta::minutes(2);
+pub(super) const RESET_MARGIN: TimeDelta = TimeDelta::minutes(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(try_from = "Vec<Weekday>", into = "Vec<Weekday>")]

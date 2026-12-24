@@ -243,6 +243,7 @@ export const Fleet = Schema.Struct({
   instance: Instance,
   revision: Schema.Int,
   accountsRevision: Schema.Int,
+  clock: Schema.Struct({ zone: Text, reset: Schema.String }),
   accounts: Schema.Array(Account),
   tabs: Schema.Array(Row),
   setups: Schema.Array(Setup),

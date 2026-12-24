@@ -565,6 +565,18 @@ fn a_daily_schedule_saved_after_todays_time_waits_for_tomorrow(cx: &mut gpui::Te
 }
 
 #[gpui::test]
+fn the_reset_time_is_new_york_midnight_on_this_macs_clock(cx: &mut gpui::TestAppContext) {
+    let folder = scratch("schedules-reset-time");
+    open_scheduler(&folder, "2026-12-10T12:00:00Z".parse().unwrap(), cx);
+    let midnight = "2026-12-11T05:00:00Z".parse().unwrap();
+    assert_eq!(
+        cx.update(|cx| super::reset_time(cx)),
+        super::local(midnight).time()
+    );
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
 fn editing_a_schedule_keeps_its_last_run(cx: &mut gpui::TestAppContext) {
     let opened: DateTime<Utc> = "2026-12-09T03:05:00Z".parse().unwrap();
     let folder = scratch("schedules-edit-keeps-last");

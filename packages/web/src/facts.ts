@@ -100,10 +100,36 @@ export const count = (n: number, one: string, many: string) => `${n} ${n === 1 ?
 
 export const DAYS: readonly Day[] = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"];
 
+const PLURAL: Record<Day, string> = {
+  Mon: "Mondays",
+  Tue: "Tuesdays",
+  Wed: "Wednesdays",
+  Thu: "Thursdays",
+  Fri: "Fridays",
+  Sat: "Saturdays",
+  Sun: "Sundays",
+};
+
 function daysText(days: readonly Day[]): string {
-  if (DAYS.every((day) => days.includes(day))) return "Every day";
-  return DAYS.filter((day) => days.includes(day)).join(", ");
+  const on = DAYS.filter((day) => days.includes(day));
+  const first = on[0];
+  const last = on.at(-1);
+  if (first === undefined || last === undefined) return "";
+  if (on.length === 1) return PLURAL[first];
+  const list = on.join(", ");
+  if (list === "Sat, Sun") return "Weekends";
+  if (list === "Mon, Tue, Wed, Thu, Fri") return "Weekdays";
+  if (on.length === 7) return "Daily";
+  if (on.length > 2 && DAYS.indexOf(last) - DAYS.indexOf(first) === on.length - 1) {
+    return `${first} to ${last}`;
+  }
+  if (on.length === 6) return `Daily except ${DAYS.find((day) => !on.includes(day))}`;
+  return list;
 }
+
+export const HOUR_CYCLE = new Intl.DateTimeFormat([], { hour: "numeric" }).resolvedOptions().hour12
+  ? 12
+  : 24;
 
 function timeOfDay(at: string): string {
   const [hours = 0, minutes = 0] = at.split(":").map(Number);
@@ -113,27 +139,62 @@ function timeOfDay(at: string): string {
   });
 }
 
-export function scheduleText(trigger: Trigger): string {
-  const when = trigger.kind === "daily" ? `at ${timeOfDay(trigger.at)}` : "at daily reset";
-  return `${daysText(trigger.days)} ${when}`;
+export type Start = { kind: "reset" } | { kind: "daily"; at: string };
+
+export const startOf = (start: Start, reset: string) =>
+  start.kind === "daily" ? start.at.slice(0, 5) : reset;
+
+export const scheduleText = (trigger: Trigger, reset: string) =>
+  `${daysText(trigger.days)} at ${timeOfDay(startOf(trigger, reset))}`;
+
+export function knownZone(name: string | null): string | undefined {
+  if (name === null) return undefined;
+  try {
+    return new Intl.DateTimeFormat([], { timeZone: name }).resolvedOptions().timeZone;
+  } catch {
+    return undefined;
+  }
 }
 
-function moment(iso: string, now: number): string {
+function zoneName(at: number, timeZone: string | undefined, locale?: string): string {
+  const parts = new Intl.DateTimeFormat(locale, { timeZone, timeZoneName: "short" });
+  return parts.formatToParts(at).find(({ type }) => type === "timeZoneName")?.value ?? "";
+}
+
+export const refreshTime = (reset: string, now: number, timeZone: string | undefined) =>
+  `${timeOfDay(reset)} ${zoneName(now, timeZone)}`;
+
+export const serverMidnight = (now: number) =>
+  `${timeOfDay("00:00")} server time (${zoneName(now, "America/New_York", "en-US")})`;
+
+function daysAhead(at: Date, now: number, timeZone: string | undefined): number {
+  const date = new Intl.DateTimeFormat("en-CA", { timeZone });
+  return (Date.parse(date.format(at)) - Date.parse(date.format(now))) / 86_400_000;
+}
+
+function runDay(iso: string, now: number, timeZone: string | undefined): string {
   const at = new Date(iso);
-  const today = new Date(now);
-  const time = at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-  if (at.toDateString() === today.toDateString()) return `today at ${time}`;
-  const tomorrow = new Date(now + 86_400_000);
-  if (at.toDateString() === tomorrow.toDateString()) return `tomorrow at ${time}`;
-  return `${at.toLocaleDateString([], { weekday: "short", month: "short", day: "numeric" })} at ${time}`;
+  const ahead = daysAhead(at, now, timeZone);
+  if (ahead === 0) return "today";
+  if (ahead === 1) return "tomorrow";
+  return at.toLocaleDateString(
+    [],
+    ahead > 0 && ahead < 7
+      ? { weekday: "long", timeZone }
+      : { month: "short", day: "numeric", timeZone },
+  );
 }
 
-export function nextRun(planned: Planned, now: number): { text: string; tone: Tone } | null {
+export function nextRun(
+  planned: Planned,
+  now: number,
+  timeZone: string | undefined,
+): { text: string; tone: Tone } | null {
   const next = planned.next;
   if (next === null) return null;
   switch (next.kind) {
     case "at":
-      return { text: `Next ${moment(next.at, now)}`, tone: "muted" };
+      return { text: `Next run ${runDay(next.at, now, timeZone)}`, tone: "muted" };
     case "paused":
       return { text: "Paused", tone: "attention" };
     case "overdue":
@@ -154,11 +215,30 @@ const RESULT: Record<RunResult, string> = {
   unavailable: "Unavailable",
 };
 
-export function lastRun(planned: Planned, now: number): { text: string; tone: Tone } | null {
+function runMoment(iso: string, now: number, timeZone: string | undefined): string {
+  const at = new Date(iso);
+  const time = at.toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZone });
+  const day =
+    daysAhead(at, now, timeZone) === 0
+      ? "today"
+      : at.toLocaleDateString([], {
+          weekday: "short",
+          month: "short",
+          day: "numeric",
+          timeZone,
+        });
+  return `${day} at ${time}`;
+}
+
+export function lastRun(
+  planned: Planned,
+  now: number,
+  timeZone: string | undefined,
+): { text: string; tone: Tone } | null {
   const last = planned.last;
   if (last === null) return null;
   return {
-    text: `Last run: ${RESULT[last.result]} ${moment(last.at, now)}`,
+    text: `Last run: ${RESULT[last.result]} ${runMoment(last.at, now, timeZone)}`,
     tone: last.result === "started" ? "muted" : "danger",
   };
 }

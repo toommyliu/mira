@@ -6,7 +6,7 @@
     "demo": "vite --config demo/vite.config.ts",
     "live": "vite --config live/vite.config.ts",
     "build": "vite build",
-    "test": "node --test test/*.test.ts && vitest run",
+    "test": "export LC_ALL=en_US.UTF-8 && node --test test/*.test.ts && vitest run",
     "typecheck": "effect-tsgo tsrs --noEmit",
     "lint": "oxlint .",
     "fmt": "oxfmt .",

@@ -921,7 +921,6 @@ impl Manager {
             View::All => None,
             View::Setup(id) => setups.iter().position(|view| view.setup.id() == *id),
         };
-        let now = schedules::now(cx);
         let rows: Rc<[SetupRow]> = setups
             .iter()
             .map(|view| {
@@ -934,7 +933,7 @@ impl Manager {
                     script: view.summary.clone(),
                     card: planned
                         .as_ref()
-                        .map(|planned| card_rows(planned, now, **hours))
+                        .map(|planned| card_rows(planned, fleet.reset, **hours, cx))
                         .unwrap_or_default(),
                     scheduled: planned.is_some_and(|planned| planned.next.is_some()),
                 }

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { createMira } from "../demo/mira.ts";
-import { type Fleet, Status, decodeFleet } from "../src/api.ts";
+import { type Fleet, Status, type Trigger, decodeFleet } from "../src/api.ts";
 import type { Order } from "../src/commands.ts";
 
 function demo() {
@@ -84,4 +84,18 @@ test("starting a demo setup asks about busy accounts, then queues behind them", 
   );
   assert.equal(row("Jade").statusLabel, "Running");
   assert.equal(row("Citrine").statusLabel, "Loading");
+});
+
+test("a demo schedule next runs on a chosen day at the time it starts", () => {
+  const { setup, send } = demo();
+  const next = (trigger: Trigger) => {
+    send({ type: "set_schedule", setupId: setup("Gold farm").id, accountsRevision: 1, trigger });
+    const run = setup("Gold farm").planned?.next;
+    assert(run?.kind === "at");
+    const at = new Date(run.at);
+    assert(at.getTime() > Date.now());
+    return [at.getDay(), at.getHours(), at.getMinutes()];
+  };
+  assert.deepEqual(next({ kind: "reset", days: ["Fri"] }), [5, 21, 0]);
+  assert.deepEqual(next({ kind: "daily", at: "06:30:00", days: ["Mon"] }), [1, 6, 30]);
 });

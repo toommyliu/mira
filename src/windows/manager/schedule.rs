@@ -143,21 +143,38 @@ fn when(at: DateTime<Utc>, now: DateTime<Utc>, hours: Hours) -> String {
     format!("{day} at {}", hours.time(local.time()))
 }
 
-fn summary(trigger: ScheduleTrigger, hours: Hours) -> String {
-    let (days, when) = match trigger {
-        ScheduleTrigger::Daily { at, days } => (days, format!("at {}", hours.time(at))),
-        ScheduleTrigger::Reset { days } => (days, "at daily reset".to_owned()),
+fn summary(trigger: ScheduleTrigger, reset: NaiveTime, hours: Hours) -> String {
+    let (at, days) = match trigger {
+        ScheduleTrigger::Daily { at, days } => (at, days),
+        ScheduleTrigger::Reset { days } => (reset, days),
     };
-    let days = days.set();
-    let days = if days == WeekdaySet::ALL {
-        "Every day".to_owned()
-    } else {
-        days.iter(Weekday::Mon)
-            .map(|day| day.to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
+    format!("{} at {}", days_text(days.set()), hours.time(at))
+}
+
+pub(super) fn days_text(days: WeekdaySet) -> String {
+    use Weekday::{Fri, Mon, Sat, Sun, Thu, Tue, Wed};
+    let list = |days: WeekdaySet| {
+        let names: Vec<_> = days.iter(Mon).map(|day| day.to_string()).collect();
+        names.join(", ")
     };
-    format!("{days} {when}")
+    let on: Vec<_> = days.iter(Mon).collect();
+    match on[..] {
+        [Mon] => "Mondays".into(),
+        [Tue] => "Tuesdays".into(),
+        [Wed] => "Wednesdays".into(),
+        [Thu] => "Thursdays".into(),
+        [Fri] => "Fridays".into(),
+        [Sat] => "Saturdays".into(),
+        [Sun] => "Sundays".into(),
+        [Sat, Sun] => "Weekends".into(),
+        [Mon, Tue, Wed, Thu, Fri] => "Weekdays".into(),
+        [Mon, Tue, Wed, Thu, Fri, Sat, Sun] => "Daily".into(),
+        [first, _, .., last] if last.days_since(first) as usize + 1 == on.len() => {
+            format!("{first} to {last}")
+        }
+        [_, _, _, _, _, _] => format!("Daily except {}", list(WeekdaySet::ALL.difference(days))),
+        _ => list(days),
+    }
 }
 
 fn result_word(result: RunResult) -> &'static str {
@@ -177,8 +194,18 @@ fn result_word(result: RunResult) -> &'static str {
 
 pub(super) type CardRow = (&'static str, String, Tone);
 
-pub(super) fn card_rows(planned: &Planned, now: DateTime<Utc>, hours: Hours) -> Vec<CardRow> {
-    let mut rows = vec![("Schedule", summary(planned.trigger, hours), Tone::Neutral)];
+pub(super) fn card_rows(
+    planned: &Planned,
+    reset: NaiveTime,
+    hours: Hours,
+    cx: &App,
+) -> Vec<CardRow> {
+    let now = schedules::now(cx);
+    let mut rows = vec![(
+        "Schedule",
+        summary(planned.trigger, reset, hours),
+        Tone::Neutral,
+    )];
     if let Some(next) = planned.next {
         let (text, tone) = match next {
             NextRun::At(at) => (when(at, now, hours), Tone::Neutral),

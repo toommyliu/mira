@@ -1,5 +1,6 @@
 use std::{collections::HashMap, path::PathBuf, sync::Arc};
 
+use chrono::NaiveTime;
 use gpui::{App, AppContext as _, Entity, Global, SharedString, Subscription, WeakEntity};
 
 use crate::{
@@ -75,6 +76,8 @@ pub(crate) struct FleetSnapshot {
     pub(crate) loaded: Vec<PathBuf>,
     pub(crate) timed: bool,
     pub(crate) setups: Arc<[SetupView]>,
+    pub(crate) zone: Option<&'static str>,
+    pub(crate) reset: NaiveTime,
 }
 
 impl FleetSnapshot {
@@ -102,6 +105,12 @@ impl FleetSnapshot {
             loaded: state.loaded,
             timed,
             setups,
+            zone: schedules::zone(),
+            reset: if cx.has_global::<ScheduleDriver>() {
+                schedules::reset_time(cx)
+            } else {
+                NaiveTime::default()
+            },
         }
     }
 
