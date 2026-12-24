@@ -437,6 +437,7 @@ impl Projection<'_> {
             json!({
                 "id": self.id(&shown.entry),
                 "name": name,
+                "path": script_catalog::home_relative(&shown.entry),
                 "phase": phase(&shown.phase),
                 "activity": live.and_then(|s|s.activity.as_ref()),
                 "since": shown.since.map(|at|self.clock.unix_ms(at)),
@@ -758,6 +759,21 @@ mod tests {
             cx.read(|cx| ScriptCatalog::resolve_id(id.as_str().unwrap(), cx).map(|(path, _)| path));
         assert_eq!(known, Some(hunt));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn a_row_shortens_its_scripts_path_to_the_home_folder() {
+        let path = |entry: &Path| {
+            let presence = online(entry.to_str().unwrap(), ScriptPhase::Running);
+            let projection = Projection {
+                clock: &Clock::now(),
+                library: None,
+            };
+            projection.row(&presence, presence::status(&presence), None)["script"]["path"].take()
+        };
+        let home = dirs::home_dir().unwrap();
+        assert_eq!(path(&home.join("Mira/hunt.ts")), "~/Mira/hunt.ts");
+        assert_eq!(path(Path::new("/opt/hunt.ts")), "/opt/hunt.ts");
     }
 
     #[gpui::test]

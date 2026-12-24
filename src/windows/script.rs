@@ -2061,7 +2061,7 @@ export default function* () {
             json!({ "id": b.id, "index": 1, "scriptId": null, "name": "b.ts" })
         );
         assert_eq!(waiting[1]["id"], json!(c.id));
-        assert!(!web.to_string().contains(folder.to_str().unwrap()));
+        assert!(!web["queue"].to_string().contains(folder.to_str().unwrap()));
         cx.update(|cx| commands::pause_queue(number, cx).unwrap());
         add("d.ts", account(), cx).await;
         cx.update(|cx| {
