@@ -1220,6 +1220,21 @@ test("clearing a search or changing its filter highlights the first result again
   expect(highlighted()).toBe("ruby");
 });
 
+test("pointing at a result leaves the highlight where it was", async () => {
+  await openDashboard("#/", fleet({ accounts: [account("ruby"), account("jade")] }));
+  await openSearch();
+  find(".search-name", "jade").dispatchEvent(
+    new PointerEvent("pointermove", {
+      bubbles: true,
+      pointerType: "mouse",
+      clientX: 9,
+      clientY: 9,
+    }),
+  );
+  await settle();
+  expect(highlighted()).toBe("ruby");
+});
+
 test("search filters narrow the results to one kind and count what matches", async () => {
   await openDashboard("#/", fleet({ accounts: [account("ruby"), account("jade")] }));
   await openSearch();

@@ -1646,6 +1646,10 @@ span.log-text[data-tone] {
   cursor: pointer;
 }
 
+.search-item:hover:not([data-disabled], [data-highlighted]) {
+  background: color-mix(in srgb, var(--accent) 50%, transparent);
+}
+
 .search-item[data-highlighted] {
   background: var(--accent);
 }

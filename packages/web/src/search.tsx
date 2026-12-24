@@ -181,7 +181,7 @@ export function SearchDialog(props: {
           filter={false}
           value={highlighted()}
           onValueChange={(key, { reason, cancel }) => {
-            if (reason === "list-navigation" || reason === "item-hover") setPicked(key);
+            if (reason === "list-navigation") setPicked(key);
             else cancel();
           }}
           query={query()}
