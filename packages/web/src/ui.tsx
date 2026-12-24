@@ -111,6 +111,19 @@ export type Confirmation = Captured & {
 
 export const flag = (on: boolean) => (on ? "true" : "false");
 
+export function createHoverTip() {
+  const controller = createTooltipController();
+  const [cause, setCause] = createSignal<TooltipOpenChangeReason | null>(null);
+  return {
+    controller,
+    changed: (reason: TooltipOpenChangeReason) => setCause(reason),
+    leave: () => {
+      if (cause() === "trigger-hover") controller.close();
+    },
+    pressed: () => (cause() === "trigger-press" ? "" : undefined),
+  };
+}
+
 export type Variant = "primary" | "secondary" | "ghost" | "danger";
 
 export function Act(props: {
@@ -135,20 +148,17 @@ export function Act(props: {
     (props.offline !== true && remote.blocked() !== null);
   const tip = () => reason() ?? props.label ?? null;
   const recover = recoverFocus(() => props.next?.());
-  const tooltip = createTooltipController();
-  const [cause, setCause] = createSignal<TooltipOpenChangeReason | null>(null);
+  const hover = createHoverTip();
   return (
     <Tooltip
-      controller={tooltip}
-      onOpenChange={(_, details) => setCause(details.reason)}
+      controller={hover.controller}
+      onOpenChange={(_, details) => hover.changed(details.reason)}
       disabled={tip() === null}
       shortcut={props.shortcut ?? ""}
       type={reason() === null && props.label !== undefined ? "label" : "description"}
     >
       <TooltipTrigger
-        onPointerLeave={() => {
-          if (cause() === "trigger-hover") tooltip.close();
-        }}
+        onPointerLeave={hover.leave}
         render={(trigger) => (
           <Button
             {...trigger}
@@ -170,11 +180,7 @@ export function Act(props: {
       >
         {props.children}
       </TooltipTrigger>
-      <TooltipContent
-        class="tip"
-        side="top"
-        data-pressed={cause() === "trigger-press" ? "" : undefined}
-      >
+      <TooltipContent class="tip" side="top" data-pressed={hover.pressed()}>
         {tip()}
         <Show when={props.shortcut}>
           <TooltipShortcut class="tip-keys" />
