@@ -10,6 +10,7 @@
   --secondary-hover: light-dark(#e8e8e8, #2e2e2e);
   --control: var(--layout-control);
   --row: 30px;
+  --field-text: 12.5px;
 }
 
 :root[data-theme="light"] {
@@ -24,6 +25,8 @@
   :root {
     --control: 40px;
     --row: 44px;
+    /* Safari on iPhone zooms the page when a focused field's text is under 16px. */
+    --field-text: 16px;
   }
 }
 
@@ -358,7 +361,7 @@ h1[tabindex]:focus-visible,
   border-radius: var(--radius-control);
   background: var(--input-fill);
   color: var(--foreground);
-  font-size: 12.5px;
+  font-size: var(--field-text);
 }
 
 textarea.input {
@@ -2064,7 +2067,7 @@ span.log-text[data-tone] {
   border: 0;
   outline: none;
   background: transparent;
-  font-size: 14px;
+  font-size: max(14px, var(--field-text));
 }
 
 .search-results {
@@ -2211,7 +2214,7 @@ span.log-text[data-tone] {
   border: 1px solid var(--input);
   border-radius: var(--radius-control);
   background: var(--input-fill);
-  font-size: 12.5px;
+  font-size: var(--field-text);
 }
 
 .search-input:focus {
