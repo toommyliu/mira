@@ -160,7 +160,14 @@ const queued = (...names: string[]) =>
             name,
           })),
         },
-        actions: ["stop", "move_queued", "remove_queued"],
+        actions: [
+          "stop",
+          "skip_current",
+          "pause_queue",
+          "move_queued",
+          "remove_queued",
+          "clear_queue",
+        ],
       }),
     ],
   });
@@ -299,6 +306,51 @@ test("a queued script's button is named after the script, and its tooltip after 
   document.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true }));
   find("button", "Remove #2 from the queue").focus();
   await vi.waitFor(() => expect(find('[role="tooltip"][data-open]').textContent).toBe("Remove"));
+});
+
+test("skipping asks first", async () => {
+  const { orders } = show(queued("#1"), page);
+  await settle();
+  await press("Skip");
+  expect(orders).toEqual([]);
+  expect(find('[role="alertdialog"]').textContent).toContain("stops and #1 starts.");
+  await press("Skip script");
+  expect(orders).toMatchObject([{ type: "skip_current" }]);
+});
+
+test("the queue's buttons and focus stay put when it pauses and shrinks", async () => {
+  const { orders, update } = show(queued("#1", "#2"), page);
+  const bar = () =>
+    [...document.querySelectorAll<HTMLElement>(".queue-actions button")].map((each) => [
+      each.ariaLabel,
+      each.ariaDisabled === "true",
+    ]);
+  await settle();
+  expect(bar()).toEqual([
+    ["Skip", false],
+    ["Pause", false],
+    ["Clear", false],
+  ]);
+  await press("Pause");
+  update(
+    fleet({
+      accounts: [
+        account("ruby", {
+          queue: { paused: true, waiting: [{ id: 1, index: 0, scriptId: null, name: "#1" }] },
+          actions: ["stop", "resume_queue", "remove_queued", "clear_queue"],
+        }),
+      ],
+    }),
+  );
+  await settle();
+  expect(bar()).toEqual([
+    ["Skip", true],
+    ["Resume", false],
+    ["Clear", false],
+  ]);
+  expect(document.activeElement?.ariaLabel).toBe("Resume");
+  await press("Resume");
+  expect(orders).toMatchObject([{ type: "pause_queue" }, { type: "resume_queue" }]);
 });
 
 test("stopping says that a playing queue pauses", async () => {

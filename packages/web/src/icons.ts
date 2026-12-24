@@ -9,9 +9,11 @@ import copy from "lucide-static/icons/copy.svg?raw";
 import download from "lucide-static/icons/download.svg?raw";
 import folder from "lucide-static/icons/folder.svg?raw";
 import overview from "lucide-static/icons/house.svg?raw";
+import clear from "lucide-static/icons/list-x.svg?raw";
 import login from "lucide-static/icons/log-in.svg?raw";
 import system from "lucide-static/icons/monitor.svg?raw";
 import dark from "lucide-static/icons/moon.svg?raw";
+import pause from "lucide-static/icons/pause.svg?raw";
 import play from "lucide-static/icons/play.svg?raw";
 import plus from "lucide-static/icons/plus.svg?raw";
 import restart from "lucide-static/icons/rotate-ccw.svg?raw";
@@ -33,6 +35,7 @@ export const ICONS = {
   alert,
   back,
   check,
+  clear,
   clock,
   close,
   copy,
@@ -45,6 +48,7 @@ export const ICONS = {
   light,
   login,
   overview,
+  pause,
   play,
   plus,
   restart,

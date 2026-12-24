@@ -280,23 +280,21 @@ function Queue(props: { member: Member }) {
   const waiting = () => row().queue.waiting;
   keepFocusInOrder(".queue-list", () => waiting().map((job) => job.id));
   const tab = () => tabTarget(row());
-  const queue = (type: "pause_queue" | "resume_queue") => {
+  const toggle = () => (row().queue.paused ? "resume_queue" : "pause_queue");
+  const playOrPause = () => {
     const target = tab();
-    return target === null ? undefined : remote.act({ type, ...target });
+    return target === null ? undefined : remote.act({ type: toggle(), ...target });
   };
   const confirmSkip = () => {
     const target = tab();
-    if (target === null) return;
-    const name = row().script?.name ?? null;
-    const next = waiting()[0]?.name ?? "the next script";
-    const stops = name ?? "The current script";
+    const next = waiting()[0];
+    if (target === null || next === undefined) return;
+    const name = row().script?.name;
     setConfirming({
       instance: remote.fleet().instance,
       orders: [{ type: "skip_current", ...target }],
       title: `Skip ${name ?? "the current script"} on ${props.member.name}?`,
-      body: row().queue.paused
-        ? `${stops} stops. The queue stays paused.`
-        : `${stops} stops and ${next} starts.`,
+      body: `${name ?? "The current script"} stops and ${next.name} starts.`,
       confirm: "Skip script",
     });
   };
@@ -337,39 +335,41 @@ function Queue(props: { member: Member }) {
   };
   return (
     <Show when={waiting().length > 0}>
-      <section class="panel queue" aria-labelledby="queue-title">
+      <section class="queue" aria-labelledby="queue-title">
         <div class="panel-head">
           <h2 id="queue-title">Up next</h2>
-          <span class="muted tnum">{waiting().length}</span>
           <Show when={row().queue.paused}>
-            <span class="muted">· Paused</span>
+            <span class="status muted">Paused</span>
           </Show>
-          <span class="grow" />
-          <Show when={can(row(), "resume_queue")}>
-            <Act variant="ghost" onPress={() => queue("resume_queue")}>
-              Resume queue
-            </Act>
-          </Show>
-          <Show when={can(row(), "pause_queue")}>
-            <Act variant="ghost" onPress={() => queue("pause_queue")}>
-              Pause queue
-            </Act>
-          </Show>
-          <Show when={can(row(), "skip_current")}>
+          <div class="queue-actions">
             <Act
               variant="ghost"
               class="icon"
-              label="Stop the current script and start the next"
+              label="Skip"
+              disabled={!can(row(), "skip_current")}
               onPress={confirmSkip}
             >
               <Icon name="skip" />
             </Act>
-          </Show>
-          <Show when={can(row(), "clear_queue")}>
-            <Act variant="ghost" onPress={confirmClear}>
-              Clear
+            <Act
+              variant={row().queue.paused ? "secondary" : "ghost"}
+              class="icon"
+              label={row().queue.paused ? "Resume" : "Pause"}
+              disabled={!can(row(), toggle())}
+              onPress={playOrPause}
+            >
+              <Icon name={row().queue.paused ? "play" : "pause"} />
             </Act>
-          </Show>
+            <Act
+              variant="ghost"
+              class="icon"
+              label="Clear"
+              disabled={!can(row(), "clear_queue")}
+              onPress={confirmClear}
+            >
+              <Icon name="clear" />
+            </Act>
+          </div>
         </div>
         <ol class="queue-list">
           <For each={waiting()} keyed={(job: QueuedJob) => job.id}>
