@@ -3504,6 +3504,50 @@ export default function* () {
     }
 
     #[gpui::test]
+    fn a_browser_is_offered_the_login_before_the_inputs_it_cannot_set_yet(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let (tab, folder, cx) = running_tab(cx);
+        let kills = folder.join("kills.ts");
+        std::fs::write(&kills, KILLS).unwrap();
+        tab.update(cx, |tab, cx| tab.load_script(kills, true, cx));
+        settle(&tab, cx, |tab, cx| tab.asking_inputs(cx));
+        let failed = SignInStatus::Failed("wrong password".into());
+        let cases = [
+            (SignInStatus::Offline, "disconnected", "Disconnected", true),
+            (
+                SignInStatus::LoggedOut,
+                "disconnected",
+                "Not logged in",
+                true,
+            ),
+            (failed, "loginFailed", "Login failed", true),
+            (
+                SignInStatus::ChooseServer,
+                "chooseServer",
+                "Choose server",
+                false,
+            ),
+            (online_as("main"), "missingInput", "Missing input", false),
+        ];
+        for (status, kind, label, login) in cases {
+            tab.update(cx, |tab, cx| {
+                tab.signed_in(status, cx);
+                let dashboard = readers(tab, cx).dashboard;
+                assert_eq!(dashboard["script"]["phase"], "needsInput", "{label}");
+                assert_eq!(dashboard["status"], "needsYou", "{label}");
+                assert_eq!(
+                    dashboard["blocker"],
+                    json!({"kind": kind, "label": label}),
+                    "{label}"
+                );
+                assert_eq!(offers(&dashboard, "login"), login, "{label}");
+            });
+        }
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
     fn every_reader_names_a_file_that_is_loaded_and_not_started(cx: &mut gpui::TestAppContext) {
         let (tab, folder, cx) = running_tab(cx);
         let quick = folder.join("quick.ts");

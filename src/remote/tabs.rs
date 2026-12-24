@@ -563,20 +563,20 @@ fn blocker(presence: &Presence, tab: Option<&TabSummary>) -> Value {
     }
     let (kind, label) = match presence {
         Presence::Unopened(_) => ("openFailed", "Couldn't open"),
-        Presence::Open(summary) => match summary.leading_script().map(|script| &script.phase) {
-            Some(ScriptPhase::NeedsInput) => ("missingInput", "Missing input"),
-            Some(ScriptPhase::Failed(_)) => ("scriptError", "Script error"),
-            Some(_) => return Value::Null,
-            None => match summary.login {
-                Login::ChooseServer => ("chooseServer", "Choose server"),
-                Login::Failed(_) => ("loginFailed", "Login failed"),
-                Login::Disconnected { .. } => ("disconnected", "Disconnected"),
-                Login::Broken(_) => ("gameFailed", "Couldn't start"),
-                Login::Loading(_)
-                | Login::LoggingIn { .. }
-                | Login::Online
-                | Login::Reconnecting
-                | Login::LoggedOut => return Value::Null,
+        Presence::Open(summary) => match summary.login {
+            Login::ChooseServer => ("chooseServer", "Choose server"),
+            Login::Failed(_) => ("loginFailed", "Login failed"),
+            Login::Disconnected { .. } => ("disconnected", "Disconnected"),
+            Login::LoggedOut if summary.asking() => ("disconnected", "Not logged in"),
+            Login::Broken(_) => ("gameFailed", "Couldn't start"),
+            Login::Loading(_)
+            | Login::LoggingIn { .. }
+            | Login::Online
+            | Login::Reconnecting
+            | Login::LoggedOut => match summary.leading_script().map(|script| &script.phase) {
+                Some(ScriptPhase::NeedsInput) => ("missingInput", "Missing input"),
+                Some(ScriptPhase::Failed(_)) => ("scriptError", "Script error"),
+                _ => return Value::Null,
             },
         },
         Presence::Waiting(_) | Presence::Closed(_) => return Value::Null,
