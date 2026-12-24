@@ -517,46 +517,6 @@ textarea.input {
   text-align: start;
 }
 
-.segmented {
-  display: inline-flex;
-  align-self: flex-start;
-  gap: var(--space-2);
-  padding: var(--space-2);
-  border-radius: var(--radius-control);
-  background: var(--muted);
-}
-
-.segmented > button {
-  height: 22px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: var(--radius-small);
-  background: transparent;
-  color: var(--muted-foreground);
-  font-size: 12px;
-  font-weight: 500;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.segmented > button:hover {
-  color: var(--foreground);
-}
-
-.segmented
-  > button:is(
-    [aria-checked="true"],
-    [aria-pressed="true"],
-    [aria-selected="true"],
-    [data-selected]
-  ) {
-  background: var(--background);
-  color: var(--foreground);
-  box-shadow:
-    0 0 0 1px var(--border),
-    0 1px 2px var(--shadow);
-}
-
 .field {
   display: flex;
   flex-direction: column;
@@ -1098,6 +1058,11 @@ textarea.input {
   color: var(--foreground);
 }
 
+.schedule-when {
+  color: var(--foreground);
+  font-weight: 500;
+}
+
 .popover {
   width: 300px;
   max-width: calc(100vw - 24px);
@@ -1123,26 +1088,105 @@ textarea.input {
 }
 
 .days {
-  display: flex;
-  gap: var(--space-2);
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-4);
 }
 
-.day {
-  flex: 1;
-  height: 26px;
-  padding: 0;
-  border: 1px solid var(--border);
+.days-group {
+  display: contents;
+}
+
+:is(.day, .days-all) {
+  height: var(--control);
+  padding: 0 var(--space-6);
+  border: 1px solid transparent;
   border-radius: var(--radius-small);
   background: transparent;
   color: var(--muted-foreground);
-  font-size: 11.5px;
+  font-size: 12px;
   cursor: pointer;
 }
 
-.day:is([aria-pressed="true"], [data-pressed]) {
-  border-color: transparent;
+.day {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-4);
+  border-color: var(--border);
+}
+
+:is(.day, .days-all):hover {
+  background: var(--ghost-hover);
+  color: var(--foreground);
+}
+
+.day:not([data-pressed]) .icon {
+  display: none;
+}
+
+.day[data-pressed] {
+  border-color: var(--input);
+  background: var(--secondary);
+  color: var(--foreground);
+  font-weight: 500;
+}
+
+.start {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+
+.start-time {
+  display: flex;
+  align-items: center;
+  width: fit-content;
+  font-variant-numeric: tabular-nums;
+  cursor: text;
+}
+
+.start-time:focus-within {
+  border-color: var(--ring);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--ring) 35%, transparent);
+}
+
+.start-time [data-slot="time-input-segment"] {
+  padding: 1px 2px;
+  border: 0;
+  border-radius: var(--radius-tag);
+  outline: none;
+  background: transparent;
+  field-sizing: content;
+  text-align: center;
+  caret-color: transparent;
+  white-space: pre;
+}
+
+.start-time [data-slot="time-input-segment"]:is([data-type="hour"], [data-type="minute"]) {
+  min-width: calc(2ch + 4px);
+}
+
+.start-time [data-slot="time-input-segment"][data-type="dayPeriod"] {
+  min-width: calc(3ch + 2px);
+  margin-inline-start: -3px;
+}
+
+.start-time [data-slot="time-input-segment"]:is([data-type="literal"], [data-empty]) {
+  color: var(--muted-foreground);
+}
+
+.start-time [data-slot="time-input-segment"][data-type="literal"] {
+  padding-inline: 0;
+}
+
+.start-time [data-slot="time-input-segment"]:focus {
   background: var(--primary);
   color: var(--primary-foreground);
+}
+
+.start-time [data-slot="time-input-segment"]::selection {
+  background: transparent;
 }
 
 .needs {

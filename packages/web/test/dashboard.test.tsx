@@ -6,6 +6,7 @@ import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { AccountView } from "../src/account.tsx";
 import type { Fleet } from "../src/api.ts";
+import { DAYS } from "../src/facts.ts";
 import { ServerPicker } from "../src/blocker.tsx";
 import type { Order, Sent } from "../src/commands.ts";
 import { type Member, members } from "../src/fleet.ts";
@@ -894,6 +895,90 @@ const openSchedule = async () => {
   expect(schedule()).not.toBeNull();
 };
 
+const startsAt = () =>
+  [...find('[data-slot="time-input"]').querySelectorAll<HTMLElement>("[data-type]")]
+    .map((part) => (part instanceof HTMLInputElement ? part.value : part.textContent))
+    .join("");
+
+test("a start at the game's reset follows it, and any other time stays fixed", async () => {
+  const { commands } = await openDashboard(`#/setup/${DAILY}`);
+  const saved = async () => {
+    await press("Save");
+    const { body, answer } = commands.at(-1) ?? only([]);
+    await answer(accepted());
+    return (body as { trigger: unknown }).trigger;
+  };
+  await openSchedule();
+  expect(startsAt()).toBe("09:00 PM");
+  expect(await saved()).toEqual({ kind: "reset", days: DAYS });
+
+  await openSchedule();
+  await act(["Starts at", "setValue", "21:02"]);
+  expect(await saved()).toEqual({ kind: "daily", at: "21:02:00", days: DAYS });
+
+  await openSchedule();
+  await act(["Starts at", "setValue", "07:15"]);
+  await act(["Starts at", "setValue", "21:00"]);
+  expect(await saved()).toEqual({ kind: "reset", days: DAYS });
+});
+
+test("an open schedule keeps up with a reset that moves", async () => {
+  const { commands, update } = await openDashboard(`#/setup/${DAILY}`);
+  await openSchedule();
+  await update(twoSetups({ clock: { zone: "Europe/London", reset: "04:00" } }));
+  expect(startsAt()).toBe("04:00 AM");
+  await press("Save");
+  const { body, answer } = only(commands);
+  expect(body).toMatchObject({ trigger: { kind: "reset", days: DAYS } });
+  await answer(refused());
+
+  await act(["Starts at", "setValue", "21:00"]);
+  await press("Save");
+  expect(commands.at(-1)?.body).toMatchObject({ trigger: { kind: "daily", at: "21:00:00" } });
+});
+
+test("clearing the days turns Save off until one is chosen", async () => {
+  const { commands } = await openDashboard(`#/setup/${DAILY}`);
+  await openSchedule();
+  await press("Clear days");
+  await press("Save");
+  expect(commands).toEqual([]);
+  expect(described(find("button", "Save"))).toContain("Choose at least one day");
+
+  await act(["Fri", "setPressed", true]);
+  await press("Save");
+  const { body, answer } = only(commands);
+  expect(body).toMatchObject({ trigger: { kind: "reset", days: ["Fri"] } });
+  await answer(refused());
+
+  await press("Clear days");
+  await press("All days");
+  await press("Save");
+  expect(commands.at(-1)?.body).toMatchObject({ trigger: { kind: "reset", days: DAYS } });
+});
+
+test("choosing a day again after clearing a schedule saves it instead of removing it", async () => {
+  const { commands } = await openDashboard(`#/setup/${BOSS}`);
+  await openSchedule();
+  await press("Clear days");
+  find("button", "Remove schedule");
+  await act(["Tue", "setPressed", true]);
+  await press("Save");
+  expect(only(commands).body).toMatchObject({
+    type: "set_schedule",
+    trigger: { ...evening.trigger, days: ["Tue"] },
+  });
+});
+
+test("the schedule line says when it starts and that schedules are paused", async () => {
+  const planned = { ...evening, next: { kind: "paused" } };
+  await openDashboard(
+    `#/setup/${BOSS}`,
+    twoSetups({ setups: [setup({ id: BOSS, name: "Boss", members: ["ruby"], planned })] }),
+  );
+  expect(find(".schedule-trigger").textContent?.trim()).toBe("Mondays at 6:30 PM·Paused");
+});
+
 test("going back to another setup closes the schedule without touching either one", async () => {
   const { commands } = await openDashboard(`#/setup/${BOSS}`);
   await goTo("Daily");
@@ -905,7 +990,7 @@ test("going back to another setup closes the schedule without touching either on
   expect(commands).toEqual([]);
 
   await openSchedule();
-  expect(find<HTMLInputElement>("input[type=time]").value).toBe("18:30");
+  expect(startsAt()).toBe("06:30 PM");
   await press("Save");
   expect(commands.map(({ body }) => body)).toEqual([
     {
@@ -934,11 +1019,11 @@ for (const [outcome, answer] of [
 
     await goBack("Boss");
     await openSchedule();
-    await act(["Start time", "setValue", "07:15"]);
+    await act(["Starts at", "setValue", "07:15"]);
     await resolve(answer());
     expect(schedule()).not.toBeNull();
     expect(schedule()?.querySelector('[role="alert"]')).toBeNull();
-    expect(find<HTMLInputElement>("input[type=time]").value).toBe("07:15");
+    expect(startsAt()).toBe("07:15 AM");
     expect(commands).toHaveLength(1);
   });
 }
@@ -946,6 +1031,7 @@ for (const [outcome, answer] of [
 test("removing a schedule clears only the setup it was opened on", async () => {
   const { commands } = await openDashboard(`#/setup/${BOSS}`);
   await openSchedule();
+  await press("Clear days");
   await press("Remove schedule");
   await goTo("Daily");
   await openSchedule();

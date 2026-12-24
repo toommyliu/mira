@@ -1,7 +1,6 @@
 import { Button } from "@ui-sdk/solid/button";
-import { Input } from "@ui-sdk/solid/input";
 import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
-import { SegmentedControl, SegmentedControlItem } from "@ui-sdk/solid/segmented-control";
+import { TimeInput } from "@ui-sdk/solid/time-input";
 import { Toggle, ToggleGroup } from "@ui-sdk/solid/toggle";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
@@ -10,15 +9,19 @@ import { QuickFix } from "./blocker.tsx";
 import type { StartConflicts } from "./commands.ts";
 import {
   DAYS,
+  HOUR_CYCLE,
+  type Start,
   type Tone,
   character,
   count,
+  knownZone,
   lastRun,
   names,
   nextRun,
   place,
   scheduleText,
   scriptTime,
+  startOf,
   statusTone,
 } from "./facts.ts";
 import {
@@ -347,48 +350,61 @@ function ConflictDialog(props: {
   );
 }
 
-type Draft = { kind: "daily" | "reset"; at: string; days: readonly Day[] };
+type Form = { days: readonly Day[]; start: Start | null };
 
-function draftOf(setup: Setup): Draft {
-  const trigger = setup.planned?.trigger;
-  if (trigger === undefined) return { kind: "reset", at: "", days: DAYS };
-  return trigger.kind === "daily"
-    ? { kind: "daily", at: trigger.at.slice(0, 5), days: trigger.days }
-    : { kind: "reset", at: "", days: trigger.days };
+function formOf(setup: Setup): Form {
+  const { days, ...start } = setup.planned?.trigger ?? { kind: "reset", days: DAYS };
+  return { days, start };
 }
 
-type ScheduleTarget = { setupId: SetupId; instance: Instance; accountsRevision: number };
+type ScheduleTarget = {
+  setupId: SetupId;
+  instance: Instance;
+  accountsRevision: number;
+};
 
 function Schedule(props: { setup: Setup }) {
   const remote = useRemote();
   const setupId = createMemo(() => props.setup.id);
   const instance = createMemo(() => remote.fleet().instance);
+  const reset = createMemo(() => remote.fleet().clock.reset);
+  const zone = createMemo(() => knownZone(remote.fleet().clock.zone));
   const [target, setTarget] = createSignal<ScheduleTarget | null>(() => {
     setupId();
     instance();
     return null;
   });
-  const [draft, setDraft] = createSignal<Draft>(draftOf(props.setup));
+  const [form, setForm] = createSignal<Form>({ days: DAYS, start: null });
   const [error, setError] = createSignal<string | null>(null);
   const planned = () => props.setup.planned;
   const next = () => {
     const current = planned();
-    return current === null ? null : nextRun(current, remote.now());
+    return current === null ? null : nextRun(current, remote.now(), zone());
   };
   const last = () => {
     const current = planned();
-    return current === null ? null : lastRun(current, remote.now());
+    return current === null ? null : lastRun(current, remote.now(), zone());
   };
+  const at = () => {
+    const { start } = form();
+    return start === null ? null : startOf(start, reset());
+  };
+  const removing = () => form().days.length === 0 && planned() !== null;
   const reason = () => {
-    const current = draft();
-    if (current.days.length === 0) return "Choose at least one day";
-    if (current.kind === "daily" && !/^([01]\d|2[0-3]):[0-5]\d$/.test(current.at)) {
-      return "Enter a start time";
-    }
-    return null;
+    if (removing()) return null;
+    if (form().days.length === 0) return "Choose at least one day";
+    return form().start === null ? "Enter a start time" : null;
+  };
+  const edit = (change: Partial<Form>) => {
+    setError(null);
+    setForm((current) => ({ ...current, ...change }));
+  };
+  const editStart = (at: string | null) => {
+    if (at === null) edit({ start: null });
+    else edit({ start: at === reset() ? { kind: "reset" } : { kind: "daily", at: `${at}:00` } });
   };
   const open = () => {
-    setDraft(draftOf(props.setup));
+    setForm(formOf(props.setup));
     setError(null);
     setTarget({
       setupId: setupId(),
@@ -408,11 +424,10 @@ function Schedule(props: { setup: Setup }) {
     if (sent.kind === "ok") setTarget(null);
   };
   const save = () => {
-    const { kind, at, days } = draft();
-    return change({
-      type: "set_schedule",
-      trigger: kind === "daily" ? { kind, at: `${at}:00`, days } : { kind, days },
-    });
+    const { days, start } = form();
+    return start === null
+      ? undefined
+      : change({ type: "set_schedule", trigger: { ...start, days } });
   };
   const clear = () => change({ type: "clear_schedule" });
   return (
@@ -423,19 +438,19 @@ function Schedule(props: { setup: Setup }) {
         else setTarget(null);
       }}
     >
-      <PopoverTrigger class="schedule-trigger" ref={recoverFocus()}>
+      <PopoverTrigger class="schedule-trigger tnum" ref={recoverFocus()}>
         <Icon name="clock" />
-        <span class="tnum">
-          {(() => {
-            const current = planned();
-            return current === null ? "Add schedule" : scheduleText(current.trigger);
-          })()}
-        </span>
+        <Show when={planned()} fallback="Add schedule">
+          {(current) => (
+            <span class="schedule-when">{scheduleText(current().trigger, reset())}</span>
+          )}
+        </Show>
         <Show when={next()}>
           {(line) => (
-            <Toned tone={line().tone} class="tnum">
-              {line().text}
-            </Toned>
+            <>
+              <span aria-hidden="true">·</span>
+              <Toned tone={line().tone}>{line().text}</Toned>
+            </>
           )}
         </Show>
         <Icon name="down" class="small" />
@@ -447,61 +462,58 @@ function Schedule(props: { setup: Setup }) {
         sideOffset={4}
         aria-label="Schedule"
       >
-        <form onSubmit={(event) => event.preventDefault()}>
+        <form novalidate onSubmit={(event) => event.preventDefault()}>
           <div class="popover-body">
             <div class="field">
-              <span class="field-label">Starts</span>
-              <SegmentedControl
-                class="segmented"
-                value={draft().kind}
-                onValueChange={(value) => {
-                  if (value === "daily" || value === "reset") {
-                    setDraft((current) => ({ ...current, kind: value }));
-                  }
-                }}
-                aria-label="Starts"
-              >
-                <SegmentedControlItem value="reset">At daily reset</SegmentedControlItem>
-                <SegmentedControlItem value="daily">At a time</SegmentedControlItem>
-              </SegmentedControl>
-              <Show when={draft().kind === "daily"}>
-                <Input
-                  class="input tnum"
-                  type="time"
-                  aria-label="Start time"
-                  value={draft().at}
-                  onValueChange={(at) => setDraft((current) => ({ ...current, at }))}
-                />
-              </Show>
-            </div>
-            <div class="field">
               <span class="field-label">Days</span>
-              <ToggleGroup
-                class="days"
-                multiple
-                aria-label="Days"
-                value={[...draft().days]}
-                onValueChange={(days) =>
-                  setDraft((current) => ({
-                    ...current,
-                    days: DAYS.filter((day) => days.includes(day)),
-                  }))
-                }
-              >
-                <For each={DAYS}>
-                  {(day) => (
-                    <Toggle class="day" value={day}>
-                      {day}
-                    </Toggle>
-                  )}
-                </For>
-              </ToggleGroup>
+              <div class="days">
+                <ToggleGroup
+                  class="days-group"
+                  multiple
+                  aria-label="Days"
+                  value={[...form().days]}
+                  onValueChange={(days) => edit({ days: DAYS.filter((day) => days.includes(day)) })}
+                >
+                  <For each={DAYS}>
+                    {(day) => (
+                      <Toggle class="day" value={day}>
+                        <Icon name="check" class="small" />
+                        {day}
+                      </Toggle>
+                    )}
+                  </For>
+                </ToggleGroup>
+                <Button
+                  class="days-all"
+                  aria-label={form().days.length === 0 ? "All days" : "Clear days"}
+                  onClick={() => edit({ days: form().days.length === 0 ? DAYS : [] })}
+                >
+                  {form().days.length === 0 ? "All" : "Clear"}
+                </Button>
+              </div>
+            </div>
+            <div class="start">
+              <span class="field-label">Starts at</span>
+              <TimeInput
+                class="input start-time"
+                aria-label="Starts at"
+                hourCycle={HOUR_CYCLE}
+                value={at()}
+                onValueChange={editStart}
+              />
             </div>
             <Show when={last()}>
               {(line) => (
                 <Toned tone={line().tone} class="note">
                   {line().text}
                 </Toned>
+              )}
+            </Show>
+            <Show when={reason()}>
+              {(text) => (
+                <p class="error" id="schedule-reason" role="status">
+                  {text()}
+                </p>
               )}
             </Show>
             <Show when={error()}>
@@ -513,17 +525,18 @@ function Schedule(props: { setup: Setup }) {
             </Show>
           </div>
           <div class="popover-foot">
-            <Show when={planned() !== null}>
-              <Act variant="ghost" class="danger-text" onPress={clear}>
-                Remove schedule
-              </Act>
-            </Show>
             <span class="grow" />
             <Button class="btn" data-variant="ghost" onClick={() => setTarget(null)}>
               Cancel
             </Button>
-            <Act variant="primary" submit onPress={save} reason={reason()}>
-              Save
+            <Act
+              variant={removing() ? "danger" : "primary"}
+              submit={!removing()}
+              onPress={() => (removing() ? clear() : save())}
+              disabled={reason() !== null}
+              describedBy="schedule-reason"
+            >
+              {removing() ? "Remove schedule" : "Save"}
             </Act>
           </div>
         </form>

@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 
-import { lastRun, sidebarDisplay, tabRow } from "../src/facts.ts";
+import type { Day } from "../src/api.ts";
+import { knownZone, lastRun, nextRun, scheduleText, sidebarDisplay, tabRow } from "../src/facts.ts";
 import { account, fleet, only, setup } from "./fixtures.ts";
 
 const START = 1_000_000;
@@ -127,7 +128,50 @@ test("says a scheduled run had no accounts to start", () => {
     fleet({ setups: [setup({ planned: { trigger, last, next: null } })] }).setups,
   );
   if (planned === null) throw new Error("fixture has a schedule");
-  const shown = lastRun(planned, NOW);
+  const shown = lastRun(planned, NOW, undefined);
   assert.match(shown?.text ?? "", /^Last run: No accounts /);
   assert.equal(shown?.tone, "danger");
+});
+
+const days = (list: string) => list.split(" ") as Day[];
+
+test("names a schedule's days in a few words", () => {
+  const words = (list: string) =>
+    scheduleText({ kind: "daily", at: "18:30:00", days: days(list) }, "21:00");
+  assert.equal(words("Mon Tue Wed Thu Fri Sat Sun"), "Daily at 6:30 PM");
+  assert.equal(words("Mon Tue Wed Thu Fri"), "Weekdays at 6:30 PM");
+  assert.equal(words("Sat Sun"), "Weekends at 6:30 PM");
+  assert.equal(words("Fri"), "Fridays at 6:30 PM");
+  assert.equal(words("Tue Wed Thu"), "Tue to Thu at 6:30 PM");
+  assert.equal(words("Mon Tue Wed Fri Sat Sun"), "Daily except Thu at 6:30 PM");
+  assert.equal(words("Mon Wed Fri"), "Mon, Wed, Fri at 6:30 PM");
+});
+
+test("a schedule that follows the reset shows the time the game resets", () => {
+  assert.equal(scheduleText({ kind: "reset", days: days("Fri") }, "21:00"), "Fridays at 9:00 PM");
+});
+
+test("names the next run's day on the Mac's calendar, wherever the page is open", () => {
+  const evening = Date.parse("2026-12-24T04:00:00Z");
+  const next = (at: string, zone: string) => {
+    const trigger = { kind: "reset", days: ["Mon"] };
+    const { planned } = only(
+      fleet({ setups: [setup({ planned: { trigger, last: null, next: { kind: "at", at } } })] })
+        .setups,
+    );
+    if (planned === null) throw new Error("fixture has a schedule");
+    return nextRun(planned, evening, knownZone(zone))?.text;
+  };
+  const pacific = "America/Los_Angeles";
+  assert.equal(next("2026-12-24T05:02:00Z", pacific), "Next run today");
+  assert.equal(next("2026-12-24T05:02:00Z", "America/New_York"), "Next run tomorrow");
+  assert.equal(next("2026-12-25T05:02:00Z", pacific), "Next run tomorrow");
+  assert.equal(next("2026-12-29T05:02:00Z", pacific), "Next run Monday");
+  assert.equal(next("2026-12-31T05:02:00Z", pacific), "Next run Dec 30");
+  assert.equal(next("2026-12-22T05:02:00Z", pacific), "Next run Dec 21");
+});
+
+test("a time zone the browser doesn't know falls back to the browser's own", () => {
+  assert.equal(knownZone("Mars/Olympus_Mons"), undefined);
+  assert.equal(knownZone(null), undefined);
 });

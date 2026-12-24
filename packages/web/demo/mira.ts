@@ -7,8 +7,10 @@ import type {
   Login,
   Phase,
   Status,
+  Trigger,
 } from "../src/api.ts";
 import type { AccountTarget, Order, SetupDraft, TabTarget } from "../src/commands.ts";
+import { DAYS, startOf } from "../src/facts.ts";
 import { library } from "./library.ts";
 
 type Wire = typeof Fleet.Encoded;
@@ -45,6 +47,21 @@ const refused = (error: string, more: object = {}): Reply => ({
 
 const MINUTE = 60_000;
 const KEPT_LINES = 500;
+const RESET = "21:00";
+
+function scheduled(
+  trigger: Trigger,
+  last: NonNullable<Setup["planned"]>["last"],
+): Setup["planned"] {
+  const [hours = 0, minutes = 0] = startOf(trigger, RESET).split(":").map(Number);
+  const at = new Date();
+  at.setHours(hours, minutes, 0, 0);
+  const runs = () =>
+    at.getTime() > Date.now() &&
+    trigger.days.some((day) => DAYS.indexOf(day) === (at.getDay() + 6) % 7);
+  for (let ahead = 0; ahead < 7 && !runs(); ahead += 1) at.setDate(at.getDate() + 1);
+  return { trigger, last, next: { kind: "at", at: at.toISOString() } };
+}
 
 const STATUS_LABEL: Record<Status, string> = {
   notOpen: "Not open",
@@ -309,11 +326,10 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
       ],
       members: ["ruby", "zircon", "quartz"],
       launch: { grid: true, newWindow: false },
-      planned: {
-        trigger: { kind: "daily", at: "03:00:00", days: [] },
-        last: { at: new Date(ago(600)).toISOString(), result: "started" },
-        next: { kind: "at", at: new Date(ago(-840)).toISOString() },
-      },
+      planned: scheduled(
+        { kind: "daily", at: "03:00:00", days: DAYS },
+        { at: new Date(ago(600)).toISOString(), result: "started" },
+      ),
     },
     {
       id: "6f9619ff-8b86-4d01-b42d-00cf4fc964ff",
@@ -458,11 +474,7 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
         setups.splice(setups.indexOf(setup), 1);
         return OK;
       case "set_schedule":
-        setup.planned = {
-          trigger: order.trigger,
-          last: null,
-          next: { kind: "at", at: new Date(ago(-840)).toISOString() },
-        };
+        setup.planned = scheduled(order.trigger, null);
         return OK;
       case "clear_schedule":
         setup.planned = null;
@@ -600,6 +612,7 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
         ],
         tabHeight: "fit",
       },
+      clock: { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, reset: RESET },
       accounts: accounts.map((each) => ({
         ...rowOf(each, true),
         id: each.id,

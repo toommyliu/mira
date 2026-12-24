@@ -18,6 +18,7 @@ use crate::{
         servers::{ServerCheckStatus, ServerDirectory},
         view::{FleetSnapshot, FleetView, FleetViewLease, SetupView},
     },
+    schedules,
     script_inputs::{self, ScriptInputStore},
     tabs::{
         access::TabSummary,
@@ -401,6 +402,10 @@ impl Projection<'_> {
                 "tabRows": snapshot.display.tab_rows,
                 "tabHeight": snapshot.display.tab_height,
             },
+            "clock": {
+                "zone": snapshot.zone,
+                "reset": snapshot.reset.format("%H:%M").to_string(),
+            },
         });
         body["accounts"] = Value::Array(accounts);
         body["tabs"] = Value::Array(tabs);
@@ -494,7 +499,7 @@ impl Projection<'_> {
     }
 
     fn setup(&self, view: &SetupView, snapshot: &FleetSnapshot, cx: &App) -> Value {
-        use crate::schedules::NextRun;
+        use schedules::NextRun;
         let setup = &view.setup;
         let steps = setup
             .queue
@@ -853,13 +858,20 @@ mod tests {
                 loaded: vec![],
                 timed: false,
                 setups: setups.into(),
+                zone: Some("America/Los_Angeles"),
+                reset: chrono::NaiveTime::from_hms_opt(21, 0, 0).unwrap(),
             };
             let library = ScriptCatalog::latest(cx);
             let projection = Projection {
                 clock: &Clock::now(),
                 library: library.as_deref(),
             };
-            let rows = projection.fleet(&snapshot, "abc", 1, cx)["setups"].take();
+            let mut fleet = projection.fleet(&snapshot, "abc", 1, cx);
+            assert_eq!(
+                fleet["clock"],
+                json!({ "zone": "America/Los_Angeles", "reset": "21:00" })
+            );
+            let rows = fleet["setups"].take();
             (script, preset, rows)
         });
         assert_eq!(
