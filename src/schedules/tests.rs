@@ -597,22 +597,37 @@ fn a_saved_reset_becomes_a_fixed_time_once(cx: &mut gpui::TestAppContext) {
 }
 
 #[test]
-fn a_saved_reset_keeps_its_old_minute_when_another_schedule_starts_at_the_new_one() {
+fn a_saved_reset_still_starts_before_the_schedules_it_used_to_start_before() {
     let folder = scratch("schedules-converted-clash");
     let path = folder.join("schedules.json");
     let through = "2026-12-06T08:00:00Z";
-    let mut file = serde_json::json!({ "setups": { key(1): {
-        "trigger": { "kind": "reset" },
-        "through": through,
-    }}});
-    let start = |file: &serde_json::Value, setup| {
+    let start_beside = |others: &[chrono::NaiveTime]| {
+        let mut file = serde_json::json!({ "setups": { key(1): {
+            "trigger": { "kind": "reset" },
+            "through": through,
+        }}});
+        for (setup, at) in (2..).zip(others) {
+            file["setups"][key(setup)] =
+                serde_json::json!({ "trigger": daily_at(*at), "through": through });
+        }
         fs::write(&path, file.to_string()).unwrap();
-        open(&folder).schedules[&id(setup)].trigger.at
+        open(&folder).schedules[&id(1)].trigger.at
     };
-    let alone = start(&file, 1);
-    file["setups"][key(2)] = serde_json::json!({ "trigger": daily_at(alone), "through": through });
-    assert_eq!(start(&file, 2), alone);
-    assert_eq!(start(&file, 1), alone - TimeDelta::minutes(3));
+    let alone = start_beside(&[]);
+    let refresh = alone - TimeDelta::minutes(5);
+    for (others, expected) in [
+        (&[1][..], 5),
+        (&[2], 1),
+        (&[3], 2),
+        (&[4], 2),
+        (&[5], 2),
+        (&[6], 5),
+        (&[2, 5], 1),
+    ] {
+        let after_refresh = |minutes| refresh + TimeDelta::minutes(minutes);
+        let others: Vec<_> = others.iter().copied().map(after_refresh).collect();
+        assert_eq!(start_beside(&others), after_refresh(expected), "{others:?}");
+    }
     fs::remove_dir_all(folder).unwrap();
 }
 

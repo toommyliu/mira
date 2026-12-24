@@ -231,10 +231,13 @@ fn after_each_refresh(
     taken: &[NaiveTime],
     local: &impl TimeZone,
 ) -> Option<(ScheduleTrigger, DateTime<Utc>)> {
-    let mut at = Dailies::after(through, local)?.start;
-    if taken.contains(&at) {
-        at = at - AFTER_REFRESH + RESET_DELAY;
-    }
+    let start = Dailies::after(through, local)?.start;
+    let before = start - AFTER_REFRESH + RESET_DELAY;
+    let at = taken
+        .iter()
+        .filter(|other| (before..=start).contains(*other))
+        .min()
+        .map_or(start, |other| before.min(*other - TimeDelta::minutes(1)));
     let start_after = |refresh| ScheduleTrigger::every_day(at).after(refresh, local);
     let weekday = |at: DateTime<Utc>| at.with_timezone(local).weekday();
     let covered = through.checked_sub_signed(RESET_DELAY)?;
