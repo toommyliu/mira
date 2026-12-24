@@ -1,0 +1,271 @@
+import {
+  Command,
+  CommandEmpty,
+  CommandGroup,
+  CommandGroupLabel,
+  CommandInput,
+  CommandItem,
+  CommandList,
+} from "@ui-sdk/solid/command";
+import { Dialog, DialogBackdrop, DialogContent } from "@ui-sdk/solid/dialog";
+import { useShortcut } from "@ui-sdk/solid/shortcuts";
+import { Toggle, ToggleGroup } from "@ui-sdk/solid/toggle";
+import { For, Show, createMemo, createSignal } from "solid-js";
+
+import type { Row, Setup } from "./api.ts";
+import { type Member, can, keyText, matches, ordersFor } from "./fleet.ts";
+import { returnFocus } from "./focus.ts";
+import type { RunRequest } from "./run.tsx";
+import { Icon, StatusWord, useRemote } from "./ui.tsx";
+import { hasWords } from "./words.ts";
+
+export const SEARCH_KEYS = "mod+k";
+
+const KINDS = ["accounts", "setups", "actions"] as const;
+type Kind = (typeof KINDS)[number];
+
+const TEXT: Readonly<Record<Kind, { label: string; none: string | null; unmatched: string }>> = {
+  accounts: {
+    label: "Accounts",
+    none: "Add accounts in Manager on your Mac.",
+    unmatched: "No accounts match.",
+  },
+  setups: {
+    label: "Setups",
+    none: "A setup runs scripts on a group of accounts.",
+    unmatched: "No setups match.",
+  },
+  actions: { label: "Actions", none: null, unmatched: "No actions match." },
+};
+
+type Result = {
+  key: string;
+  name: string;
+  note: string | null;
+  row: Row | null;
+  disabled: boolean;
+  choose: () => unknown;
+};
+
+type Section = { kind: Kind; total: number; results: readonly Result[] };
+
+export function SearchDialog(props: {
+  onClose: () => void;
+  onRun: (request: RunRequest) => void;
+  onNewSetup: () => void;
+}) {
+  const remote = useRemote();
+  const [query, setQuery] = createSignal("");
+  const [only, setOnly] = createSignal<Kind | null>(null);
+  const [picked, setPicked] = createSignal<string | null>(null);
+  const finalFocus = returnFocus();
+  let field: HTMLElement | undefined;
+  let typing = false;
+  useShortcut(SEARCH_KEYS, () => props.onClose(), { layer: () => field ?? null });
+
+  const accountResult = (member: Member): Result => ({
+    key: keyText(member.key),
+    name: member.name,
+    note: member.row.script?.name ?? null,
+    row: member.row,
+    disabled: false,
+    choose: () => remote.go({ kind: "member", key: member.key }),
+  });
+  const setupResult = (setup: Setup): Result => ({
+    key: `setup:${setup.id}`,
+    name: setup.name,
+    note: setup.summary ?? "No script",
+    row: null,
+    disabled: false,
+    choose: () => remote.go({ kind: "overview", scope: { kind: "setup", id: setup.id } }),
+  });
+  const actions = createMemo((): readonly Result[] => {
+    const offline = remote.blocked();
+    return [
+      {
+        key: "new-setup",
+        name: "New setup",
+        note: null,
+        row: null,
+        disabled: false,
+        choose: props.onNewSetup,
+      },
+      {
+        key: "run",
+        name: "Run…",
+        note: offline,
+        row: null,
+        disabled: offline !== null,
+        choose: () => props.onRun({ kind: "scope", scope: { kind: "all" } }),
+      },
+      {
+        key: "launch-all",
+        name: "Launch all",
+        note: offline,
+        row: null,
+        disabled: offline !== null || !remote.members().some(({ row }) => can(row, "launch")),
+        choose: () =>
+          Promise.all(
+            ordersFor(remote.members(), remote.fleet(), "launch").map(({ order }) =>
+              remote.act(order),
+            ),
+          ),
+      },
+    ];
+  });
+
+  const sections = createMemo((): readonly Section[] => {
+    const words = query();
+    const members = remote.members();
+    const { setups } = remote.fleet();
+    return [
+      {
+        kind: "accounts",
+        total: members.length,
+        results: members.filter((member) => matches(member, words)).map(accountResult),
+      },
+      {
+        kind: "setups",
+        total: setups.length,
+        results: setups
+          .filter(({ name, steps }) => hasWords([name, ...steps.map((step) => step.name)], words))
+          .map(setupResult),
+      },
+      {
+        kind: "actions",
+        total: actions().length,
+        results: actions().filter(({ name }) => hasWords([name], words)),
+      },
+    ];
+  });
+  const shown = createMemo(() => {
+    const kind = only();
+    return sections().filter(
+      (section) => section.results.length > 0 && (kind === null || section.kind === kind),
+    );
+  });
+  const highlighted = createMemo(() => {
+    const enabled = shown().flatMap(({ results }) => results.filter(({ disabled }) => !disabled));
+    return (enabled.find(({ key }) => key === picked()) ?? enabled[0])?.key ?? null;
+  });
+  const empty = () => {
+    const section = sections().find(({ kind }) => kind === only());
+    if (section === undefined) return "Nothing matches.";
+    const { none, unmatched } = TEXT[section.kind];
+    return section.total === 0 ? (none ?? unmatched) : unmatched;
+  };
+  const sum = (count: (section: Section) => number) =>
+    sections().reduce((total, section) => total + count(section), 0);
+
+  return (
+    <Dialog
+      open
+      presentation="auto"
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+    >
+      <DialogBackdrop class="backdrop" />
+      <DialogContent
+        class="dialog mid search-dialog"
+        aria-label="Search"
+        finalFocus={finalFocus}
+        onMouseDown={() => {
+          typing = document.activeElement === field;
+        }}
+        onClick={(event) => {
+          if (typing && event.detail > 0) field?.focus();
+        }}
+      >
+        <Command
+          filter={false}
+          value={highlighted()}
+          onValueChange={(key, { reason, cancel }) => {
+            if (reason === "list-navigation") setPicked(key);
+            else cancel();
+          }}
+          query={query()}
+          onQueryChange={(next) => {
+            setQuery(next);
+            setPicked(null);
+          }}
+        >
+          <div class="search-head">
+            <Icon name="search" />
+            <CommandInput
+              class="search-query"
+              ref={(element: HTMLElement) => {
+                field = element;
+              }}
+              aria-label="Search"
+            />
+          </div>
+          <div class="search-results" tabindex={-1}>
+            <CommandEmpty class="empty">{empty()}</CommandEmpty>
+            <CommandList aria-label="Results">
+              <For each={shown()} keyed={(section: Section) => section.kind}>
+                {(section) => (
+                  <CommandGroup>
+                    <CommandGroupLabel class="search-label">
+                      {TEXT[section().kind].label}
+                    </CommandGroupLabel>
+                    <For each={section().results} keyed={(result: Result) => result.key}>
+                      {(result) => (
+                        <CommandItem
+                          class="search-item"
+                          value={result().key}
+                          disabled={result().disabled}
+                          onSelect={() => {
+                            props.onClose();
+                            result().choose();
+                          }}
+                        >
+                          <span class="search-name">{result().name}</span>
+                          <Show when={result().note}>
+                            {(note) => <span class="search-note muted">{note()}</span>}
+                          </Show>
+                          <Show when={result().row}>{(row) => <StatusWord row={row()} />}</Show>
+                        </CommandItem>
+                      )}
+                    </For>
+                  </CommandGroup>
+                )}
+              </For>
+            </CommandList>
+          </div>
+        </Command>
+        <ToggleGroup
+          class="pills search-foot"
+          aria-label="Show"
+          deselectable={false}
+          value={[only() ?? "all"]}
+          onValueChange={([key]) => {
+            setOnly(KINDS.find((kind) => kind === key) ?? null);
+            setPicked(null);
+          }}
+        >
+          <Toggle class="pill" value="all">
+            All{" "}
+            <Count of={sum(({ total }) => total)} found={sum(({ results }) => results.length)} />
+          </Toggle>
+          <For each={sections()} keyed={(section: Section) => section.kind}>
+            {(section) => (
+              <Toggle class="pill" value={section().kind}>
+                {TEXT[section().kind].label}{" "}
+                <Count of={section().total} found={section().results.length} />
+              </Toggle>
+            )}
+          </For>
+        </ToggleGroup>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+function Count(props: { of: number; found: number }) {
+  return (
+    <span class="pill-count tnum" style={{ "min-width": `${String(props.of).length}ch` }}>
+      {props.found}
+    </span>
+  );
+}

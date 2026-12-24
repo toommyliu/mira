@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import { isSetupId } from "../src/api.ts";
-import { blocked, fixOf, inScope, members, setupOf } from "../src/fleet.ts";
+import { blocked, fixOf, inScope, matches, members, setupOf } from "../src/fleet.ts";
 import { hashOf, parseView } from "../src/route.ts";
 import { DAILY, FARM, account, fleet, only, row, setup } from "./fixtures.ts";
 
@@ -120,4 +120,12 @@ test("a setup's ID is a UUID", () => {
   for (const id of [2, "2", "", "daily", FARM.slice(1), `${FARM} `, `{${FARM}}`]) {
     assert.equal(isSetupId(id), false, String(id));
   }
+});
+
+test("an account matches by name, username, status, script, place or class", () => {
+  const [ana] = members(fleet({ accounts: [{ ...account("ana"), username: "storage7" }] }));
+  assert.ok(ana);
+  for (const query of ["ANA", "storage7", "running", "hunt", "artix", "rogue", " ana  hunt "])
+    assert.equal(matches(ana, query), true, query);
+  for (const query of ["bo", "ana idle"]) assert.equal(matches(ana, query), false, query);
 });

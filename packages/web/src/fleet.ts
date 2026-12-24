@@ -12,6 +12,8 @@ import type {
   TabId,
 } from "./api.ts";
 import type { Order, RunInputs, Target } from "./commands.ts";
+import { character, place } from "./facts.ts";
+import { hasWords } from "./words.ts";
 
 export type MemberKey = { kind: "account"; id: AccountId } | { kind: "tab"; tabId: TabId };
 
@@ -57,6 +59,20 @@ export const keyText = (key: MemberKey) =>
 
 export function find(all: readonly Member[], key: MemberKey): Member | null {
   return all.find((member) => sameKey(member.key, key)) ?? null;
+}
+
+export function matches({ name, account, row }: Member, query: string): boolean {
+  return hasWords(
+    [
+      name,
+      account?.username ?? null,
+      row.statusLabel,
+      row.script?.name ?? null,
+      place(row),
+      character(row),
+    ],
+    query,
+  );
 }
 
 export function backLabel(fleet: Fleet, scope: Scope, home: string): string {
@@ -173,6 +189,13 @@ export function simpleOrder(member: Member, fleet: Fleet, action: Simple): Order
       return to === null ? null : { type: action, target: to };
     }
   }
+}
+
+export function ordersFor(all: readonly Member[], fleet: Fleet, action: Simple) {
+  return all.flatMap((member) => {
+    const order = can(member.row, action) ? simpleOrder(member, fleet, action) : null;
+    return order === null ? [] : [{ name: member.name, order }];
+  });
 }
 
 export function runOrder(

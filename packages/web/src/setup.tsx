@@ -20,7 +20,7 @@ import {
 
 import { type AccountId, type SetupId, library } from "./api.ts";
 import { setupOf } from "./fleet.ts";
-import { keepFocusInOrder } from "./focus.ts";
+import { keepFocusInOrder, returnFocus } from "./focus.ts";
 import { scriptOptions } from "./library.ts";
 import { Select } from "./select.tsx";
 import {
@@ -107,6 +107,7 @@ export function SetupDialog(props: {
     update((current) => toggled(current, accountId, on));
 
   const steps = () => draft().steps;
+  const finalFocus = returnFocus();
   keepFocusInOrder(".step-list", () => steps().map((step) => step.key));
   const move = (key: number, by: -1 | 1) => update((current) => moved(current, key, by));
   const pick = (key: number, change: (pick: Pick) => Pick) =>
@@ -169,7 +170,7 @@ export function SetupDialog(props: {
       }}
     >
       <DialogBackdrop class="backdrop" />
-      <DialogContent class="dialog mid setup-dialog">
+      <DialogContent class="dialog mid setup-dialog" finalFocus={finalFocus}>
         <div class="dialog-head">
           <DialogTitle class="dialog-title">
             {props.id === null ? "New setup" : "Edit setup"}

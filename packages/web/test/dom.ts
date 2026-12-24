@@ -5,6 +5,11 @@ Object.assign(globalThis, {
     unobserve() {}
     disconnect() {}
   },
+  IntersectionObserver: class {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  },
   matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {} }),
 });
 Object.assign(Element.prototype, {

@@ -1,5 +1,5 @@
 import { Button } from "@ui-sdk/solid/button";
-import { useShortcut } from "@ui-sdk/solid/shortcuts";
+import { useShortcut, useShortcutHint } from "@ui-sdk/solid/shortcuts";
 import { Toast, ToastClose, ToastRegion, ToastTitle, createToaster } from "@ui-sdk/solid/toast";
 import {
   For,
@@ -33,6 +33,7 @@ import { type Log, applyLog, emptyLog } from "./log.ts";
 import { AccountView } from "./account.tsx";
 import { Overview } from "./overview.tsx";
 import { RunDialog, type RunRequest } from "./run.tsx";
+import { SEARCH_KEYS, SearchDialog } from "./search.tsx";
 import { SetupDialog } from "./setup.tsx";
 import { SidebarHandle, createSidebarWidth } from "./sidebar.tsx";
 import { type Link, type Page, openStream } from "./stream.ts";
@@ -57,7 +58,10 @@ type Section = "accounts" | "setups";
 
 type Entry = { key: number; from: string | null; back: Scope };
 
-type Dialog = { kind: "run"; request: RunRequest } | { kind: "setup"; id: SetupId | null };
+type Dialog =
+  | { kind: "run"; request: RunRequest }
+  | { kind: "setup"; id: SetupId | null }
+  | { kind: "search" };
 
 export function Dashboard(props: { session: Session; onSignedOut: (token: Token) => void }) {
   const token = props.session.token;
@@ -153,6 +157,14 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     const current = dialog();
     return current?.kind === "setup" ? current : null;
   };
+  const searching = () => {
+    const current = dialog();
+    return current?.kind === "search" ? current : null;
+  };
+  const search = () => {
+    setDialog({ kind: "search" });
+  };
+  useShortcut(SEARCH_KEYS, search, { when: () => fleet() !== null });
   const dismiss = (closing: Dialog) => {
     if (dialog() !== closing) return false;
     setDialog(null);
@@ -259,7 +271,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                   </span>
                 </div>
                 <Show when={sidebar.open()}>
-                  <Sidebar view={shown()} width={sidebar.css()} />
+                  <Sidebar view={shown()} width={sidebar.css()} onSearch={search} />
                 </Show>
                 <SidebarHandle sidebar={sidebar} controls={SIDEBAR_ID} />
               </Show>
@@ -289,6 +301,17 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                     pane = element;
                   }}
                 >
+                  <Show when={phone() && parent() === null}>
+                    <Button
+                      class="btn search-open"
+                      data-variant="secondary"
+                      ref={recoverFocus()}
+                      onClick={search}
+                    >
+                      <Icon name="search" />
+                      Search
+                    </Button>
+                  </Show>
                   <Show when={opened() === null}>
                     <SchedulesPaused scope={scope()} />
                   </Show>
@@ -320,6 +343,15 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
               </div>
               <Show when={running()} keyed>
                 {(run) => <RunDialog request={run.request} onClose={() => dismiss(run)} />}
+              </Show>
+              <Show when={searching()} keyed>
+                {(search) => (
+                  <SearchDialog
+                    onClose={() => dismiss(search)}
+                    onRun={(request) => setDialog({ kind: "run", request })}
+                    onNewSetup={() => setDialog({ kind: "setup", id: null })}
+                  />
+                )}
               </Show>
               <Show when={editing()} keyed>
                 {(edit) => (
@@ -416,8 +448,9 @@ function Connection(props: { link: Link; offline: string | null }) {
   );
 }
 
-function Sidebar(props: { view: View; width: string }) {
+function Sidebar(props: { view: View; width: string; onSearch: () => void }) {
   const remote = useRemote();
+  const keys = useShortcutHint(SEARCH_KEYS);
   const onScreen = (member: Member) =>
     props.view.kind === "member" && sameKey(member.key, props.view.key);
   const listed = createMemo(() =>
@@ -457,9 +490,17 @@ function Sidebar(props: { view: View; width: string }) {
         href={hashOf({ kind: "overview", scope: { kind: "all" } })}
         aria-current={overview()}
       >
+        <Icon name="overview" />
         <span class="nav-name">Overview</span>
         <Trouble />
       </a>
+      <Button class="nav" aria-keyshortcuts={keys.ariaKeyshortcuts()} onClick={props.onSearch}>
+        <Icon name="search" />
+        <span class="nav-name">Search</span>
+        <span class="nav-keys" aria-hidden="true">
+          {keys.text()}
+        </span>
+      </Button>
       <Show when={listed().length > 0}>
         <h2 class="section">Accounts</h2>
       </Show>

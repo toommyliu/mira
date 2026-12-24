@@ -26,7 +26,7 @@ import {
   runOrder,
   target,
 } from "./fleet.ts";
-import { keepFocusInOrder, recoverFocus } from "./focus.ts";
+import { keepFocusInOrder, recoverFocus, returnFocus } from "./focus.ts";
 import { InputFields } from "./inputs.tsx";
 import { folders, matches, sourceName } from "./library.ts";
 import { Select } from "./select.tsx";
@@ -63,7 +63,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     const state = load.state();
     return state?.kind === "ok" ? state.value : null;
   };
-  const opener = document.activeElement;
+  const finalFocus = returnFocus();
   const [query, setQuery] = createSignal("");
   const [source, setSource] = createSignal<SourcePick>({ kind: "all" });
   const [chosen, setChosen] = createSignal<ScriptId | null>(null);
@@ -303,11 +303,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
       <DialogContent
         class="dialog wide run-dialog"
         initialFocus={matchMedia("(pointer: coarse)").matches ? "content" : "auto"}
-        finalFocus={() =>
-          opener instanceof HTMLElement && opener !== document.body && opener.isConnected
-            ? opener
-            : document.getElementById("pane-title")
-        }
+        finalFocus={finalFocus}
       >
         <div class="dialog-head">
           <DialogTitle class="dialog-title">{title()}</DialogTitle>

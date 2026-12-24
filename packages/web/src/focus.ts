@@ -22,6 +22,14 @@ export function recoverFocus(next?: Next) {
   };
 }
 
+export function returnFocus() {
+  const opener = document.activeElement;
+  return () =>
+    opener instanceof HTMLElement && opener !== document.body && opener.isConnected
+      ? opener
+      : document.getElementById("pane-title");
+}
+
 export function keepFocusInOrder(list: string, keys: () => readonly (string | number)[]) {
   const order = createMemo(() => keys().join());
   createEffect(
