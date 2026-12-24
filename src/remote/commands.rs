@@ -870,6 +870,30 @@ mod tests {
         assert!(!accepts("stop_setup", json!({"revision":"a-3"})));
     }
 
+    #[test]
+    fn set_schedule_takes_only_a_fixed_time_and_days() {
+        let accepts = |trigger: Value| {
+            serde_json::from_value::<Command>(json!({
+                "instance": "a", "type": "set_schedule", "setupId": SetupId::numbered(1),
+                "accountsRevision": 1, "trigger": trigger,
+            }))
+            .is_ok()
+        };
+        assert!(accepts(json!({"at":"21:00:00","days":["Fri"]})));
+        assert!(!accepts(json!(["21:00:00", ["Fri"]])));
+        assert!(!accepts(json!({"at":"21:00","days":["Fri"]})));
+        assert!(!accepts(json!({"at":" 9:00:00","days":["Fri"]})));
+        assert!(!accepts(json!({"at":"09: 1:00","days":["Fri"]})));
+        assert!(!accepts(json!({"at":"21:00:00.5","days":["Fri"]})));
+        assert!(!accepts(json!({"kind":"reset","days":["Fri"]})));
+        assert!(!accepts(
+            json!({"kind":"daily","at":"21:00:00","days":["Fri"]})
+        ));
+        assert!(!accepts(
+            json!({"at":"21:00:00","days":["Fri"],"extra":true})
+        ));
+    }
+
     const PLAIN: &str = "export default function* () {}";
     const NEEDS_KILLS: &str = r#"export const inputs = { kills: { type: "number", label: "Kills" } };
 export default function* () {}"#;
@@ -938,7 +962,7 @@ export default function* () {}"#;
         assert!(saved().launch.grid && !saved().launch.new_window);
 
         assert_eq!(edit(create).await, Err(Refusal::AccountsChanged));
-        let trigger = json!({"kind":"daily","at":"12:30:00","days":["Mon","Fri"]});
+        let trigger = json!({"at":"12:30:00","days":["Mon","Fri"]});
         for mut body in [
             json!({"type":"update_setup","setup":daily}),
             json!({"type":"delete_setup"}),
@@ -1017,7 +1041,7 @@ export default function* () {}"#;
             "type": "set_schedule",
             "setupId": setup,
             "accountsRevision": revision,
-            "trigger": {"kind":"reset"},
+            "trigger": {"at":"21:05:00","days":["Fri"]},
         });
         run(serde_json::from_value(action).unwrap(), cx).await
     }

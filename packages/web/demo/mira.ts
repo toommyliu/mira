@@ -10,7 +10,7 @@ import type {
   Trigger,
 } from "../src/api.ts";
 import type { AccountTarget, Order, SetupDraft, TabTarget } from "../src/commands.ts";
-import { DAYS, startOf } from "../src/facts.ts";
+import { DAYS } from "../src/facts.ts";
 import { library } from "./library.ts";
 
 type Wire = typeof Fleet.Encoded;
@@ -47,13 +47,12 @@ const refused = (error: string, more: object = {}): Reply => ({
 
 const MINUTE = 60_000;
 const KEPT_LINES = 500;
-const RESET = "21:00";
 
 function scheduled(
   trigger: Trigger,
   last: NonNullable<Setup["planned"]>["last"],
 ): Setup["planned"] {
-  const [hours = 0, minutes = 0] = startOf(trigger, RESET).split(":").map(Number);
+  const [hours = 0, minutes = 0] = trigger.at.split(":").map(Number);
   const at = new Date();
   at.setHours(hours, minutes, 0, 0);
   const runs = () =>
@@ -327,7 +326,7 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
       members: ["ruby", "zircon", "quartz"],
       launch: { grid: true, newWindow: false },
       planned: scheduled(
-        { kind: "daily", at: "03:00:00", days: DAYS },
+        { at: "03:00:00", days: DAYS },
         { at: new Date(ago(600)).toISOString(), result: "started" },
       ),
     },
@@ -612,7 +611,7 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
         ],
         tabHeight: "fit",
       },
-      clock: { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, reset: RESET },
+      clock: { zone: Intl.DateTimeFormat().resolvedOptions().timeZone, refresh: "21:00" },
       accounts: accounts.map((each) => ({
         ...rowOf(each, true),
         id: each.id,

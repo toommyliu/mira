@@ -917,12 +917,12 @@ fn shoot_scheduled(
         dir.join("schedules.json"),
         serde_json::json!({ "setups": {
             (schedule_key(SetupId::numbered(2))): {
-                "trigger": { "kind": "daily", "at": "03:00:00", "days": ["Mon", "Wed", "Fri"] },
+                "trigger": { "at": "03:00:00", "days": ["Mon", "Wed", "Fri"] },
                 "through": NOW,
                 "last": { "at": "2026-12-09T11:00:00Z", "result": "dotnetUnavailable" },
             },
             (schedule_key(SetupId::numbered(1))): {
-                "trigger": { "kind": "reset", "days": ["Sat", "Sun"] },
+                "trigger": { "at": "21:05:00", "days": ["Sat", "Sun"] },
                 "through": NOW,
             },
         }})
@@ -944,36 +944,19 @@ fn shoot_scheduled(
     );
 }
 
-fn edit_long_schedule(
-    edit: impl Fn(&mut super::ScheduleForm, &mut gpui::App) + 'static,
-) -> impl Fn(&mut Manager, &mut Window, &mut Context<Manager>) + 'static {
-    move |manager, _, cx| {
-        manager.edit_schedule(id_of(LONG_SETUP, cx), cx);
-        edit(manager.schedule.as_mut().unwrap(), cx);
-    }
-}
-
 #[test]
 fn snapshot_scheduling_a_setup() {
-    shoot_scheduled(
-        "manager-schedule-reset",
-        |_, _| {},
-        edit_long_schedule(|form, _| form.kind = Kind::Reset),
+    shoot(
+        "manager-schedule-new",
+        size(px(720.0), px(420.0)),
+        Scene::NotStarted,
+        Some("Daily"),
+        |manager, _, cx| manager.edit_schedule(id_of("Daily", cx), cx),
     );
     shoot_scheduled(
         "manager-schedule-time",
         |_, _| {},
-        edit_long_schedule(|form, cx| {
-            form.kind = Kind::Time;
-            form.days = [
-                chrono::Weekday::Mon,
-                chrono::Weekday::Wed,
-                chrono::Weekday::Fri,
-            ]
-            .into_iter()
-            .collect();
-            set_text(&form.time, "18:30", cx);
-        }),
+        |manager, _, cx| manager.edit_schedule(id_of(LONG_SETUP, cx), cx),
     );
     shoot_scheduled(
         "manager-schedule-error",
@@ -981,7 +964,6 @@ fn snapshot_scheduling_a_setup() {
         |manager, _, cx| {
             manager.edit_schedule(id_of(LONG_SETUP, cx), cx);
             let form = manager.schedule.as_mut().unwrap();
-            form.kind = Kind::Time;
             let time = form.time.clone();
             set_text(&time, "25:00", cx);
             let this = cx.weak_entity();
@@ -1011,7 +993,7 @@ fn snapshot_scheduling_a_setup() {
         |manager, _, cx| {
             manager.edit_schedule(id_of(LONG_SETUP, cx), cx);
             let form = manager.schedule.as_mut().unwrap();
-            form.kind = Kind::Reset;
+            set_text(&form.time, "21:05", cx);
             form.days = [chrono::Weekday::Sat].into_iter().collect();
             let this = cx.weak_entity();
             cx.defer(move |cx| {
@@ -1049,7 +1031,7 @@ fn snapshot_paused_schedules() {
     std::fs::write(dir.join("script-inputs.json"), "{").unwrap();
     std::fs::write(
         dir.join("schedules.json"),
-        serde_json::json!({ "setups": { (schedule_key(SetupId::numbered(2))): after_reset() } })
+        serde_json::json!({ "setups": { (schedule_key(SetupId::numbered(2))): due_schedule() } })
             .to_string(),
     )
     .unwrap();

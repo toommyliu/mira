@@ -3,6 +3,7 @@ import { test } from "node:test";
 
 import type { Day } from "../src/api.ts";
 import {
+  defaultStart,
   knownZone,
   lastRun,
   nextRun,
@@ -131,7 +132,7 @@ test("shows how long ago a finished script ended", () => {
 });
 
 test("says a scheduled run had no accounts to start", () => {
-  const trigger = { kind: "reset", days: ["Mon"] };
+  const trigger = { at: "21:02:00", days: ["Mon"] };
   const last = { at: "2026-12-21T09:00:00Z", result: "noMembers" };
   const { planned } = only(
     fleet({ setups: [setup({ planned: { trigger, last, next: null } })] }).setups,
@@ -145,8 +146,7 @@ test("says a scheduled run had no accounts to start", () => {
 const days = (list: string) => list.split(" ") as Day[];
 
 test("names a schedule's days in a few words", () => {
-  const words = (list: string) =>
-    scheduleText({ kind: "daily", at: "18:30:00", days: days(list) }, "21:00");
+  const words = (list: string) => scheduleText({ at: "18:30:00", days: days(list) });
   assert.equal(words("Mon Tue Wed Thu Fri Sat Sun"), "Daily at 6:30 PM");
   assert.equal(words("Mon Tue Wed Thu Fri"), "Weekdays at 6:30 PM");
   assert.equal(words("Sat Sun"), "Weekends at 6:30 PM");
@@ -156,14 +156,17 @@ test("names a schedule's days in a few words", () => {
   assert.equal(words("Mon Wed Fri"), "Mon, Wed, Fri at 6:30 PM");
 });
 
-test("a schedule that follows the reset shows the time the game resets", () => {
-  assert.equal(scheduleText({ kind: "reset", days: days("Fri") }, "21:00"), "Fridays at 9:00 PM");
+test("starts five minutes after the refresh, even across midnight", () => {
+  assert.equal(defaultStart("21:00"), "21:05");
+  assert.equal(defaultStart("00:00"), "00:05");
+  assert.equal(defaultStart("04:59"), "05:04");
+  assert.equal(defaultStart("23:58"), "00:03");
 });
 
 test("names the next run's day on the Mac's calendar, wherever the page is open", () => {
   const evening = Date.parse("2026-12-24T04:00:00Z");
   const next = (at: string, zone: string) => {
-    const trigger = { kind: "reset", days: ["Mon"] };
+    const trigger = { at: "21:02:00", days: ["Mon"] };
     const { planned } = only(
       fleet({ setups: [setup({ planned: { trigger, last: null, next: { kind: "at", at } } })] })
         .setups,

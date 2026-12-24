@@ -60,6 +60,7 @@ struct Projector {
     clock: Clock,
     fleet: FleetViewLease,
     flush: Option<(Instant, Task<()>)>,
+    _refresh: Option<Task<()>>,
     _catalog: Subscription,
     _inputs: Subscription,
     _changes: Subscription,
@@ -90,7 +91,10 @@ pub(super) fn handle(request: Request, cx: &mut App) {
                 .then(|| ScriptCatalog::ensure_fresh(cx));
                 cx.spawn(async move |cx| {
                     let _ = AccountsStore::sync(cx).await;
-                    cx.update(flush);
+                    cx.update(|cx| {
+                        FleetView::refresh_clock(cx);
+                        flush(cx);
+                    });
                     let _ = reply.send(());
                     if let Some(scan) = scan {
                         scan.await;
@@ -290,6 +294,21 @@ fn flush(cx: &mut App) {
 impl Projector {
     fn new(cx: &mut App) -> Self {
         let fleet = FleetView::lease(cx);
+        let refresh = cx.has_global::<schedules::ScheduleDriver>().then(|| {
+            cx.spawn(async move |cx| {
+                loop {
+                    let Some(wait) = cx.update(|cx| {
+                        cx.has_global::<schedules::ScheduleDriver>()
+                            .then(|| schedules::until_next_refresh(cx))
+                            .flatten()
+                    }) else {
+                        return;
+                    };
+                    cx.background_executor().timer(wait).await;
+                    cx.update(FleetView::refresh_clock);
+                }
+            })
+        });
         Self {
             last: None,
             catalog: None,
@@ -315,6 +334,7 @@ impl Projector {
             _catalog: cx.observe_global::<ScriptCatalog>(|cx| mark(FLUSH, cx)),
             fleet,
             flush: None,
+            _refresh: refresh,
         }
     }
 }
@@ -404,7 +424,7 @@ impl Projection<'_> {
             },
             "clock": {
                 "zone": snapshot.zone,
-                "reset": snapshot.reset.format("%H:%M").to_string(),
+                "refresh": snapshot.refresh.format("%H:%M").to_string(),
             },
         });
         body["accounts"] = Value::Array(accounts);
@@ -789,10 +809,11 @@ mod tests {
         let hunt = folder.join("hunt.ts");
         std::fs::write(&hunt, "export default function* () {}").unwrap();
         let id = SetupId::numbered(1);
+        let at = crate::schedules::local("2026-12-10T05:02:00Z".parse().unwrap()).time();
         std::fs::write(
             folder.join("schedules.json"),
             json!({ "setups": { "00000000-0000-4000-8000-000000000001": {
-                "trigger": { "kind": "reset" },
+                "trigger": crate::schedules::ScheduleTrigger::every_day(at),
                 "through": "2026-12-09T09:00:00Z",
                 "last": { "at": "2026-12-09T05:01:00Z", "result": "noMembers" },
             } } })
@@ -859,7 +880,7 @@ mod tests {
                 timed: false,
                 setups: setups.into(),
                 zone: Some("America/Los_Angeles"),
-                reset: chrono::NaiveTime::from_hms_opt(21, 0, 0).unwrap(),
+                refresh: chrono::NaiveTime::from_hms_opt(21, 0, 0).unwrap(),
             };
             let library = ScriptCatalog::latest(cx);
             let projection = Projection {
@@ -869,7 +890,7 @@ mod tests {
             let mut fleet = projection.fleet(&snapshot, "abc", 1, cx);
             assert_eq!(
                 fleet["clock"],
-                json!({ "zone": "America/Los_Angeles", "reset": "21:00" })
+                json!({ "zone": "America/Los_Angeles", "refresh": "21:00" })
             );
             let rows = fleet["setups"].take();
             (script, preset, rows)
@@ -894,7 +915,7 @@ mod tests {
                 "stoppable": true,
                 "planned": {
                     "trigger": {
-                        "kind": "reset",
+                        "at": at,
                         "days": ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
                     },
                     "last": { "at": "2026-12-09T05:01:00Z", "result": "noMembers" },
@@ -1026,5 +1047,81 @@ mod tests {
                 })
             );
         });
+    }
+
+    #[gpui::test]
+    fn an_idle_viewer_refreshes_the_published_clock_on_attach_and_at_new_york_midnight(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::{cell::Cell, rc::Rc};
+
+        let dir = tempfile::tempdir().unwrap();
+        let clock = Rc::new(Cell::new(
+            "2026-11-01T03:59:55Z"
+                .parse::<chrono::DateTime<chrono::Utc>>()
+                .unwrap(),
+        ));
+        let reads = Rc::new(Cell::new(0usize));
+        let lease = cx.update(|cx| {
+            crate::accounts::install_from(dir.path(), cx);
+            crate::settings::init(dir.path().join("settings.json"), cx);
+            let now = clock.clone();
+            let reads = reads.clone();
+            cx.set_global(schedules::ScheduleDriver::open(
+                dir.path().join("schedules.json"),
+                move || {
+                    reads.set(reads.get() + 1);
+                    now.get()
+                },
+            ));
+            let lease = FleetView::lease(cx);
+            FleetView::skew_refresh_for_test(chrono::TimeDelta::hours(3), cx);
+            crate::remote::watch(dir.path(), cx);
+            lease
+        });
+        cx.run_until_parked();
+        let expected = cx.read(schedules::refresh_time).format("%H:%M").to_string();
+        assert_eq!(
+            cx.read(crate::remote::published)["clock"]["refresh"],
+            expected
+        );
+
+        cx.update(|cx| {
+            FleetView::skew_refresh_for_test(chrono::TimeDelta::hours(3), cx);
+            flush(cx);
+        });
+        let stale = lease
+            .read_with(cx, |v, _| v.snapshot().refresh)
+            .format("%H:%M")
+            .to_string();
+        assert_ne!(stale, expected);
+        assert_eq!(cx.read(crate::remote::published)["clock"]["refresh"], stale);
+        let stale_revision = cx.read(crate::remote::published)["revision"]
+            .as_u64()
+            .unwrap();
+        let before_midnight = reads.get();
+
+        clock.set("2026-11-01T03:59:59Z".parse().unwrap());
+        cx.executor().advance_clock(Duration::from_secs(4));
+        assert_eq!(reads.get(), before_midnight);
+        assert_eq!(cx.read(crate::remote::published)["clock"]["refresh"], stale);
+
+        clock.set("2026-11-01T04:00:00Z".parse().unwrap());
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.executor().advance_clock(FLUSH);
+        let after_midnight = reads.get();
+        assert!(after_midnight > before_midnight);
+        let expected_after = cx.read(schedules::refresh_time).format("%H:%M").to_string();
+        let updated = cx.read(crate::remote::published);
+        assert_eq!(updated["clock"]["refresh"], expected_after);
+        assert!(updated["revision"].as_u64().unwrap() > stale_revision);
+
+        let after_assert = reads.get();
+        drop(lease);
+        cx.update(|cx| handle(Request::Detach, cx));
+        cx.run_until_parked();
+        clock.set("2026-11-02T05:00:00Z".parse().unwrap());
+        cx.executor().advance_clock(Duration::from_secs(25 * 3600));
+        assert_eq!(reads.get(), after_assert);
     }
 }
