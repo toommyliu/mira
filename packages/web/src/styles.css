@@ -1136,10 +1136,29 @@ textarea.input {
   display: flex;
   align-items: center;
   justify-content: space-between;
+  gap: var(--space-8);
+}
+
+.refresh,
+.hint > h2 {
+  color: var(--muted-foreground);
+  font-size: 11.5px;
+  line-height: var(--line-secondary);
+}
+
+.hint {
+  width: max-content;
+  padding: var(--space-6) var(--space-10);
+  outline: none;
+}
+
+.hint > h2 {
+  font-weight: 400;
 }
 
 .start-time {
   display: flex;
+  flex: none;
   align-items: center;
   width: fit-content;
   font-variant-numeric: tabular-nums;

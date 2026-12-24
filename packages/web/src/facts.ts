@@ -182,6 +182,17 @@ export function knownZone(name: string | null): string | undefined {
   }
 }
 
+function zoneName(at: number, timeZone: string | undefined, locale?: string): string {
+  const parts = new Intl.DateTimeFormat(locale, { timeZone, timeZoneName: "short" });
+  return parts.formatToParts(at).find(({ type }) => type === "timeZoneName")?.value ?? "";
+}
+
+export const refreshTime = (reset: string, now: number, timeZone: string | undefined) =>
+  `${timeOfDay(reset)} ${zoneName(now, timeZone)}`;
+
+export const serverMidnight = (now: number) =>
+  `${timeOfDay("00:00")} server time (${zoneName(now, "America/New_York", "en-US")})`;
+
 function daysAhead(at: Date, now: number, timeZone: string | undefined): number {
   const date = new Intl.DateTimeFormat("en-CA", { timeZone });
   return (Date.parse(date.format(at)) - Date.parse(date.format(now))) / 86_400_000;

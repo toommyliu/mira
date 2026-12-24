@@ -937,6 +937,26 @@ test("an open schedule keeps up with a reset that moves", async () => {
   expect(commands.at(-1)?.body).toMatchObject({ trigger: { kind: "daily", at: "21:00:00" } });
 });
 
+test("adding a schedule says when dailies refresh, and pressing the time shows the server's", async () => {
+  const { commands, update } = await openDashboard(`#/setup/${DAILY}`);
+  await openSchedule();
+  const refresh = () => schedule()?.querySelector(".refresh");
+  expect(refresh()?.textContent).toMatch(/^Dailies refresh at 9:00 PM P[SD]T$/);
+
+  refresh()?.querySelector("button")?.click();
+  await settle();
+  expect(find(".hint").textContent).toMatch(/^12:00 AM server time \(E[SD]T\)$/);
+  expect(commands).toEqual([]);
+
+  await update(twoSetups({ clock: { zone: "America/New_York", reset: "00:00" } }));
+  expect(refresh()?.textContent).toMatch(/^Dailies refresh at 12:00 AM E[SD]T$/);
+  expect(refresh()?.querySelector("button")).toBeNull();
+
+  await goTo("Boss");
+  await openSchedule();
+  expect(refresh()).toBeNull();
+});
+
 test("clearing the days turns Save off until one is chosen", async () => {
   const { commands } = await openDashboard(`#/setup/${DAILY}`);
   await openSchedule();

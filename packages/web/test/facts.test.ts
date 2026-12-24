@@ -2,7 +2,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 
 import type { Day } from "../src/api.ts";
-import { knownZone, lastRun, nextRun, scheduleText, sidebarDisplay, tabRow } from "../src/facts.ts";
+import {
+  knownZone,
+  lastRun,
+  nextRun,
+  refreshTime,
+  scheduleText,
+  serverMidnight,
+  sidebarDisplay,
+  tabRow,
+} from "../src/facts.ts";
 import { account, fleet, only, setup } from "./fixtures.ts";
 
 const START = 1_000_000;
@@ -169,6 +178,15 @@ test("names the next run's day on the Mac's calendar, wherever the page is open"
   assert.equal(next("2026-12-29T05:02:00Z", pacific), "Next run Monday");
   assert.equal(next("2026-12-31T05:02:00Z", pacific), "Next run Dec 30");
   assert.equal(next("2026-12-22T05:02:00Z", pacific), "Next run Dec 21");
+});
+
+test("names the zone dailies refresh in, summer and winter", () => {
+  const winter = Date.parse("2026-12-24T04:00:00Z");
+  const summer = Date.parse("2026-07-24T04:00:00Z");
+  assert.equal(refreshTime("21:00", winter, "America/Los_Angeles"), "9:00 PM PST");
+  assert.equal(refreshTime("12:00", summer, "Asia/Manila"), "12:00 PM GMT+8");
+  assert.equal(serverMidnight(winter), "12:00 AM server time (EST)");
+  assert.equal(serverMidnight(summer), "12:00 AM server time (EDT)");
 });
 
 test("a time zone the browser doesn't know falls back to the browser's own", () => {

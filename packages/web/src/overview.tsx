@@ -1,5 +1,5 @@
 import { Button } from "@ui-sdk/solid/button";
-import { Popover, PopoverContent, PopoverTrigger } from "@ui-sdk/solid/popover";
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { TimeInput } from "@ui-sdk/solid/time-input";
 import { Toggle, ToggleGroup } from "@ui-sdk/solid/toggle";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
@@ -19,8 +19,10 @@ import {
   names,
   nextRun,
   place,
+  refreshTime,
   scheduleText,
   scriptTime,
+  serverMidnight,
   startOf,
   statusTone,
 } from "./facts.ts";
@@ -389,6 +391,7 @@ function Schedule(props: { setup: Setup }) {
     const { start } = form();
     return start === null ? null : startOf(start, reset());
   };
+  const refresh = () => refreshTime(reset(), remote.now(), zone());
   const removing = () => form().days.length === 0 && planned() !== null;
   const reason = () => {
     if (removing()) return null;
@@ -493,7 +496,27 @@ function Schedule(props: { setup: Setup }) {
               </div>
             </div>
             <div class="start">
-              <span class="field-label">Starts at</span>
+              <div>
+                <span class="field-label">Starts at</span>
+                <Show when={planned() === null}>
+                  <p class="refresh">
+                    Dailies refresh at{" "}
+                    <Show when={reset() !== "00:00"} fallback={refresh()}>
+                      <Popover>
+                        <PopoverTrigger class="reveal">{refresh()}</PopoverTrigger>
+                        <PopoverContent
+                          class="popover hint"
+                          side="bottom"
+                          align="end"
+                          sideOffset={4}
+                        >
+                          <PopoverTitle>{serverMidnight(remote.now())}</PopoverTitle>
+                        </PopoverContent>
+                      </Popover>
+                    </Show>
+                  </p>
+                </Show>
+              </div>
               <TimeInput
                 class="input start-time"
                 aria-label="Starts at"
