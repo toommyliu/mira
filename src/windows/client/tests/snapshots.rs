@@ -79,315 +79,6 @@ fn snapshot_close_running_scripts() {
     }
 }
 
-fn send(
-    cx: &mut gpui::HeadlessAppContext,
-    owner: gpui::AnyWindowHandle,
-    events: impl IntoIterator<Item = gpui::PlatformInput>,
-) {
-    for event in events {
-        cx.update_window(owner, |_, window, cx| {
-            window.dispatch_event(event, cx);
-            window.refresh();
-        })
-        .unwrap();
-        cx.run_until_parked();
-    }
-}
-
-fn press(button: MouseButton, x: f32, y: f32) -> gpui::PlatformInput {
-    gpui::PlatformInput::MouseDown(MouseDownEvent {
-        button,
-        position: point(px(x), px(y)),
-        click_count: 1,
-        ..Default::default()
-    })
-}
-
-fn lift(button: MouseButton, x: f32, y: f32) -> gpui::PlatformInput {
-    gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-        button,
-        position: point(px(x), px(y)),
-        click_count: 1,
-        ..Default::default()
-    })
-}
-
-fn slide(held: Option<MouseButton>, x: f32, y: f32) -> gpui::PlatformInput {
-    gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-        position: point(px(x), px(y)),
-        pressed_button: held,
-        ..Default::default()
-    })
-}
-
-fn customizing(folder: &Path, cx: &mut App) -> Entity<Shown> {
-    crate::settings::init(folder.join("settings.json"), cx);
-    settings::set_tab_rows(TabRows::default(), cx);
-    settings::set_tab_height(TabHeight::default(), cx);
-    let client = Client::empty_for_tests(folder, cx);
-    client.update(cx, |client, _| {
-        client.sidebar = Sidebar::Full;
-        client.customizing = Some(Customizing {
-            open: true,
-            sample: 0,
-        });
-    });
-    cx.new(|_| Shown(client))
-}
-
-const TABS_DIALOG: gpui::Size<Pixels> = gpui::size(px(860.0), px(480.0));
-const SERVER_CHIP: (f32, f32) = (262.0, 240.0);
-const THIRD_LINE_START: (f32, f32) = (250.0, 198.0);
-const SECOND_LINE_START: (f32, f32) = (250.0, 156.0);
-const STATUS_CHIP: (f32, f32) = (250.0, 114.0);
-const HIDDEN_LINE_START: (f32, f32) = (250.0, 240.0);
-
-#[test]
-fn right_clicking_the_sidebar_space_leads_to_the_tab_layout() {
-    let folder = crate::test_support::scratch("client-customize-tabs");
-    mira_ui::snapshot_with(
-        "client-customize-tabs",
-        TABS_DIALOG,
-        |_, cx| {
-            crate::settings::init(folder.join("settings.json"), cx);
-            let client = Client::empty_for_tests(&folder, cx);
-            client.update(cx, |client, _| client.sidebar = Sidebar::Full);
-            cx.new(|_| Shown(client))
-        },
-        |cx, owner| {
-            let (right, left) = (MouseButton::Right, MouseButton::Left);
-            send(
-                cx,
-                owner,
-                [
-                    press(right, 100.0, 300.0),
-                    lift(right, 100.0, 300.0),
-                    press(left, 130.0, 322.0),
-                    lift(left, 130.0, 322.0),
-                ],
-            );
-            let open = cx
-                .update_window(owner, |shown, _, cx| {
-                    let shown = shown.downcast::<Shown>().unwrap();
-                    let client = shown.read(cx).0.read(cx);
-                    client
-                        .customizing
-                        .as_ref()
-                        .map(|customizing| customizing.open)
-                })
-                .unwrap();
-            assert_eq!(open, Some(true));
-        },
-    );
-}
-
-#[test]
-fn dropping_a_fact_on_a_line_moves_it_there_in_the_sidebar_and_the_preview() {
-    let folder = crate::test_support::scratch("client-customize-tabs-drop");
-    let left = Some(MouseButton::Left);
-    let (from, to) = (SERVER_CHIP, THIRD_LINE_START);
-    mira_ui::snapshot_with(
-        "client-customize-tabs-dragging",
-        TABS_DIALOG,
-        |_, cx| customizing(&folder, cx),
-        |cx, owner| {
-            send(
-                cx,
-                owner,
-                [
-                    press(MouseButton::Left, from.0, from.1),
-                    slide(left, from.0 + 5.0, from.1),
-                    slide(left, to.0, to.1),
-                ],
-            );
-        },
-    );
-    mira_ui::snapshot_with(
-        "client-customize-tabs-dropped",
-        TABS_DIALOG,
-        |_, cx| customizing(&folder, cx),
-        |cx, owner| {
-            send(
-                cx,
-                owner,
-                [
-                    press(MouseButton::Left, from.0, from.1),
-                    slide(left, from.0 + 5.0, from.1),
-                    slide(left, to.0, to.1),
-                    lift(MouseButton::Left, to.0, to.1),
-                ],
-            );
-            let rows = cx.update(|cx| settings::tab_rows(cx));
-            assert_eq!(
-                rows.on(TabLine::Third).collect::<Vec<_>>(),
-                [TabFact::Server, TabFact::Activity]
-            );
-            assert_eq!(
-                rows.on(TabLine::Hidden).collect::<Vec<_>>(),
-                [TabFact::Queue]
-            );
-        },
-    );
-}
-
-#[test]
-fn a_carried_fact_slides_the_others_aside_and_settles_where_it_lands() {
-    use mira_ui::{FRAME, motion::TRAVEL};
-    let left = Some(MouseButton::Left);
-    let carry = || {
-        [
-            press(MouseButton::Left, SERVER_CHIP.0, SERVER_CHIP.1),
-            slide(left, SERVER_CHIP.0 + 5.0, SERVER_CHIP.1),
-            slide(left, SECOND_LINE_START.0, SECOND_LINE_START.1),
-        ]
-    };
-    let at_rest = |folder: &Path, cx: &mut App| {
-        cx.set_reduce_motion(true);
-        customizing(folder, cx)
-    };
-    let animate = |cx: &mut gpui::HeadlessAppContext, owner: gpui::AnyWindowHandle| {
-        cx.update(|cx| cx.set_reduce_motion(false));
-        for wait in [Duration::ZERO, Duration::from_secs(1)] {
-            cx.advance_clock(wait);
-            cx.update_window(owner, |_, window, cx| window.simulate_next_frame(cx))
-                .unwrap();
-            cx.run_until_parked();
-        }
-    };
-    let eased = |name: &str, recording: &mira_ui::Recording| {
-        let moving = recording.frames.iter().filter(|f| f.changed > 0).count();
-        assert!(moving > 3, "{name} moved over {moving} frames");
-        assert!(
-            recording.settled_at() <= TRAVEL + FRAME,
-            "{name} settled at {:?}",
-            recording.settled_at()
-        );
-    };
-
-    let folder = crate::test_support::scratch("client-customize-tabs-make-room");
-    let making_room = mira_ui::record(
-        "client-customize-tabs-make-room",
-        TABS_DIALOG,
-        TRAVEL * 2,
-        |_, cx| at_rest(&folder, cx),
-        |cx, owner| {
-            animate(cx, owner);
-            send(cx, owner, carry());
-        },
-    );
-    eased("client-customize-tabs-make-room", &making_room);
-
-    let folder = crate::test_support::scratch("client-customize-tabs-settle");
-    let settling = mira_ui::record(
-        "client-customize-tabs-settle",
-        TABS_DIALOG,
-        TRAVEL * 2,
-        |_, cx| at_rest(&folder, cx),
-        |cx, owner| {
-            animate(cx, owner);
-            send(cx, owner, carry());
-            cx.advance_clock(TRAVEL);
-            let (x, y) = (SECOND_LINE_START.0 + 6.0, SECOND_LINE_START.1 + 8.0);
-            send(
-                cx,
-                owner,
-                [slide(left, x, y), lift(MouseButton::Left, x, y)],
-            );
-            let rows = cx.update(|cx| settings::tab_rows(cx));
-            assert_eq!(
-                rows.on(TabLine::Second).collect::<Vec<_>>(),
-                [TabFact::Server, TabFact::Script, TabFact::Time]
-            );
-        },
-    );
-    eased("client-customize-tabs-settle", &settling);
-}
-
-#[test]
-fn snapshot_a_lane_wrapping_the_facts_its_row_has_no_room_for() {
-    let folder = crate::test_support::scratch("client-customize-tabs-wrapped");
-    let crowded = |status: TabLine| {
-        TabFact::ALL
-            .into_iter()
-            .rev()
-            .fold(TabRows::default(), |rows, fact| {
-                let line = match fact {
-                    TabFact::Status => status,
-                    _ => TabLine::Hidden,
-                };
-                rows.moved(fact, line, 0)
-            })
-    };
-    let left = Some(MouseButton::Left);
-    for (name, status, carry) in [
-        ("client-customize-tabs-wrapped", TabLine::Hidden, None),
-        (
-            "client-customize-tabs-wrapping",
-            TabLine::Name,
-            Some((STATUS_CHIP, HIDDEN_LINE_START)),
-        ),
-    ] {
-        mira_ui::snapshot_with(
-            name,
-            TABS_DIALOG,
-            |_, cx| {
-                let shown = customizing(&folder, cx);
-                settings::set_tab_rows(crowded(status), cx);
-                shown
-            },
-            |cx, owner| {
-                let Some((from, to)) = carry else {
-                    return;
-                };
-                send(
-                    cx,
-                    owner,
-                    [
-                        press(MouseButton::Left, from.0, from.1),
-                        slide(left, from.0 + 5.0, from.1),
-                        slide(left, to.0, to.1),
-                        slide(left, to.0 + 1.0, to.1),
-                    ],
-                );
-            },
-        );
-    }
-}
-
-#[test]
-fn a_preview_row_answers_the_pointer_like_a_sidebar_row() {
-    let folder = crate::test_support::scratch("client-customize-tabs-hover");
-    mira_ui::snapshot_with(
-        "client-customize-tabs-hover",
-        TABS_DIALOG,
-        |_, cx| customizing(&folder, cx),
-        |cx, owner| {
-            let (x, y) = (600.0, 240.0);
-            send(
-                cx,
-                owner,
-                [
-                    slide(None, x, y),
-                    slide(None, x + 1.0, y),
-                    press(MouseButton::Left, x, y),
-                    lift(MouseButton::Left, x, y),
-                ],
-            );
-            let sample = cx
-                .update_window(owner, |shown, _, cx| {
-                    let shown = shown.downcast::<Shown>().unwrap();
-                    let client = shown.read(cx).0.read(cx);
-                    client
-                        .customizing
-                        .as_ref()
-                        .map(|customizing| customizing.sample)
-                })
-                .unwrap();
-            assert_eq!(sample, Some(2), "a click shows the row as the current tab");
-        },
-    );
-}
-
 #[test]
 fn snapshot_replace_running_script() {
     let folder = std::env::temp_dir().join("mira-replace-script-snapshot");
@@ -528,7 +219,7 @@ fn rows_in_a_sidebar(
                         let row = &rows[index];
                         let (view, title) = (row.view, row.title.clone());
                         let tab = row.tab(&face, index == current).context_menu(move |_, _| {
-                            row_menu(&WeakEntity::new_invalid(), view, &title)
+                            tool_menu(&WeakEntity::new_invalid(), view, &title)
                         });
                         if row.hint.is_some() {
                             return tab;
@@ -563,19 +254,13 @@ impl Render for SessionRow {
                 )
             },
             unseen: false,
-            rows: TabRows::default(),
-            height: TabHeight::Fit,
             hint: None,
         };
         rows_in_a_sidebar(&theme, vec![row], 0)
     }
 }
 
-struct StressRows {
-    rows: TabRows,
-    height: TabHeight,
-    hints: bool,
-}
+struct StressRows;
 
 impl Render for StressRows {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -603,32 +288,14 @@ impl Render for StressRows {
                 ..glance
             },
             unseen: false,
-            rows: self.rows,
-            height: self.height,
-            hint: hint.filter(|_| self.hints),
+            hint,
         })
         .collect();
         rows_in_a_sidebar(&theme, rows, 0)
     }
 }
 
-fn three_lines() -> TabRows {
-    TabRows::default()
-        .moved(TabFact::Server, TabLine::Third, 0)
-        .moved(TabFact::Queue, TabLine::Second, 1)
-}
-
-fn one_line() -> TabRows {
-    TabRows::default()
-        .moved(TabFact::Script, TabLine::Hidden, 0)
-        .moved(TabFact::Time, TabLine::Hidden, 0)
-        .moved(TabFact::Activity, TabLine::Hidden, 0)
-}
-
-struct StatusRows {
-    rows: TabRows,
-    height: TabHeight,
-}
+struct StatusRows;
 
 impl Render for StatusRows {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -744,8 +411,6 @@ impl Render for StatusRows {
                 ..glance
             },
             unseen,
-            rows: self.rows,
-            height: self.height,
             hint: None,
         })
         .collect();
@@ -755,42 +420,26 @@ impl Render for StatusRows {
 
 #[test]
 fn snapshot_session_statuses() {
-    use TabHeight::{Fit, Same};
-    for (name, rows, height, tall) in [
-        ("session-statuses", TabRows::default(), Fit, 676.0),
-        (
-            "session-statuses-same-height",
-            TabRows::default(),
-            Same,
-            840.0,
-        ),
-        ("session-statuses-three-lines", three_lines(), Fit, 840.0),
-        ("session-statuses-one-line", one_line(), Fit, 380.0),
-    ] {
-        for path in mira_ui::snapshot(name, gpui::size(px(208.0), px(tall)), move |_, cx| {
-            cx.new(|_| StatusRows { rows, height })
-        }) {
-            assert!(path.exists(), "{} was not written", path.display());
-        }
+    for path in mira_ui::snapshot(
+        "session-statuses",
+        gpui::size(px(208.0), px(676.0)),
+        |_, cx| cx.new(|_| StatusRows),
+    ) {
+        assert!(path.exists(), "{} was not written", path.display());
     }
 }
 
 #[test]
 fn a_row_shows_its_state_until_hover_swaps_it_for_close() {
     mira_ui::snapshot_with(
-        "session-statuses-one-line-hover",
+        "session-statuses-hover",
         gpui::size(px(208.0), px(350.0)),
-        |_, cx| {
-            cx.new(|_| StatusRows {
-                rows: one_line(),
-                height: TabHeight::Fit,
-            })
-        },
+        |_, cx| cx.new(|_| StatusRows),
         |cx, owner| {
             fn tinted(width: u32, pixel: impl Fn(u32, u32) -> [u8; 4]) -> usize {
                 let scale = width / 208;
                 (100 * scale..200 * scale)
-                    .flat_map(|x| (70 * scale..94 * scale).map(move |y| (x, y)))
+                    .flat_map(|x| (155 * scale..178 * scale).map(move |y| (x, y)))
                     .filter(|&(x, y)| {
                         let [r, _, b, _] = pixel(x, y);
                         r.saturating_sub(b) > 80
@@ -804,7 +453,7 @@ fn a_row_shows_its_state_until_hover_swaps_it_for_close() {
                 cx.update_window(owner, |_, window, cx| {
                     window.dispatch_event(
                         gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: point(px(60.0 + nudge), px(82.0)),
+                            position: point(px(60.0 + nudge), px(167.0)),
                             ..Default::default()
                         }),
                         cx,
@@ -821,66 +470,12 @@ fn a_row_shows_its_state_until_hover_swaps_it_for_close() {
     );
 }
 
-fn sized(size: f32) -> impl Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHandle) {
-    move |cx, _| {
-        cx.update(|cx| {
-            let mut theme = cx.theme().clone();
-            theme.typography = mira_ui::theme::Typography::sized(size);
-            cx.set_global(theme);
-        })
-    }
-}
-
-#[test]
-fn snapshot_large_text_in_the_tab_layout() {
-    let folder = crate::test_support::scratch("client-customize-tabs-large-text");
-    mira_ui::snapshot_with(
-        "client-customize-tabs-large-text",
-        gpui::size(px(860.0), px(640.0)),
-        |_, cx| customizing(&folder, cx),
-        sized(16.0),
-    );
-}
-
-#[test]
-fn snapshot_every_fact_on_one_line() {
-    let crowded = TabFact::ALL
-        .into_iter()
-        .rev()
-        .fold(TabRows::default(), |rows, fact| {
-            rows.moved(fact, TabLine::Second, 0)
-        });
-    for (name, size) in [
-        ("stress-sessions-crowded", 13.0),
-        ("stress-sessions-crowded-large-text", 16.0),
-    ] {
-        mira_ui::snapshot_with(
-            name,
-            gpui::size(px(230.0), px(280.0)),
-            move |_, cx| {
-                cx.new(|_| StressRows {
-                    rows: crowded,
-                    height: TabHeight::Fit,
-                    hints: false,
-                })
-            },
-            sized(size),
-        );
-    }
-}
-
 #[test]
 fn snapshot_stress_sessions() {
     mira_ui::snapshot_with(
         "stress-sessions",
         gpui::size(px(600.0), px(320.0)),
-        |_, cx| {
-            cx.new(|_| StressRows {
-                rows: TabRows::default(),
-                height: TabHeight::Fit,
-                hints: true,
-            })
-        },
+        |_, cx| cx.new(|_| StressRows),
         |cx, owner| {
             for nudge in [0.0, 1.0] {
                 cx.update_window(owner, |_, window, cx| {
