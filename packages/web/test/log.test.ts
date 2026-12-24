@@ -4,7 +4,15 @@ import * as Schema from "effect/Schema";
 
 import { TabId, decodeLog } from "../src/api.ts";
 import { exactClock } from "../src/facts.ts";
-import { KEEP_LINES, type Log, applyLog, createLogScroll, emptyLog, logText } from "../src/log.ts";
+import {
+  KEEP_LINES,
+  type Log,
+  applyLog,
+  createLogScroll,
+  emptyLog,
+  logText,
+  searchLog,
+} from "../src/log.ts";
 
 const tab = Schema.decodeSync(TabId);
 
@@ -123,6 +131,26 @@ test("writes times to the millisecond", () => {
   const written = (at: number) =>
     logText(apply(emptyLog(tab(1)), { tabId: 1, lines: [line(1, "Killed", { at })] }).items);
   assert.notEqual(written(1_005), written(1_006));
+});
+
+test("searches messages and details whatever their case, and leaves out gaps", () => {
+  const log = apply(
+    emptyLog(tab(1)),
+    { tabId: 1, lines: [line(1, "Joining Battleon")] },
+    {
+      tabId: 1,
+      gap: true,
+      lines: [
+        line(5, "Hunt failed", { level: "error", detail: "No path to battleon" }),
+        line(6, "Idle"),
+      ],
+    },
+  );
+  const found = (query: string) => texts({ ...log, items: searchLog(log.items, query) });
+  assert.deepEqual(found(" BATTLEON "), ["Joining Battleon", "Hunt failed"]);
+  assert.deepEqual(found("battleon failed"), ["Hunt failed"]);
+  assert.deepEqual(found("ultra"), []);
+  assert.deepEqual(found("  "), ["Joining Battleon", "gap", "Hunt failed", "Idle"]);
 });
 
 test("follows new output until the reader scrolls up, and again on another account", () => {

@@ -1056,17 +1056,6 @@ const logged = (...items: LogItem[]) =>
   ));
 const killed: LogItem = { kind: "line", line: { id: 1, at: 1_000, level: "info", text: "Killed" } };
 
-test("copying the log writes its lines to the clipboard", async () => {
-  const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
-  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
-  const { failed } = logged(killed);
-  await settle();
-  await press("Copy");
-  expect(writeText.mock.calls).toEqual([[logText([killed])]]);
-  expect(find("button", "Copied")).toBeDefined();
-  expect(failed).toEqual([]);
-});
-
 test("copying the log says so when the browser blocks the clipboard", async () => {
   vi.stubGlobal("navigator", { ...navigator, clipboard: undefined });
   const { failed } = logged(killed);
@@ -1141,6 +1130,47 @@ test("exporting downloads the log in a browser without a save dialog", async () 
   await press("Export");
   expect(downloads.map(({ name }) => name)).toEqual([expect.stringMatching(/^ruby log .+\.txt$/i)]);
   expect(await downloads[0]?.blob?.text()).toBe(logText([killed]));
+});
+
+test("searching shows and copies only the matching lines until it's cleared", async () => {
+  const writeText = vi.fn<(text: string) => Promise<void>>(() => Promise.resolve());
+  vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } });
+  const waiting: LogItem = {
+    kind: "line",
+    line: { id: 2, at: 2_000, level: "info", text: "Waiting" },
+  };
+  const { failed } = logged(killed, waiting);
+  const rows = () => [...document.querySelectorAll(".log-text")].map((row) => row.textContent);
+  await settle();
+  await act(["Search output", "setValue", "wait"]);
+  expect(rows()).toEqual(["Waiting"]);
+  await press("Copy");
+  expect(writeText.mock.calls).toEqual([[logText([waiting])]]);
+  expect(find("button", "Copied")).toBeDefined();
+  expect(failed).toEqual([]);
+
+  await act(["Search output", "setValue", "dragon"]);
+  expect(find(".log-list").textContent).toBe("No matching output.");
+  for (const name of ["Copied", "Export"]) {
+    expect(find("button", name).getAttribute("aria-disabled")).toBe("true");
+  }
+
+  await press("Clear search");
+  expect(rows()).toEqual(["Killed", "Waiting"]);
+});
+
+test("slash moves from the log to its search, and does nothing elsewhere", async () => {
+  logged(killed);
+  await settle();
+  const slash = async (from: HTMLElement) => {
+    from.focus();
+    from.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));
+    await settle();
+    return document.activeElement;
+  };
+  const copy = find("button", "Copy");
+  expect(await slash(copy)).toBe(copy);
+  expect(await slash(find(".log-list"))).toBe(find("input", "Search output"));
 });
 
 test("a refused 422 setup save marks an edited script stale and fleet updates never revert it", async () => {

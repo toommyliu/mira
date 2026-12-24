@@ -1524,6 +1524,11 @@ textarea.input {
   padding-inline: var(--space-16) var(--space-10);
 }
 
+.log .search {
+  flex: 0 1 220px;
+  min-width: 0;
+}
+
 .log-list {
   flex: 1;
   min-height: 0;

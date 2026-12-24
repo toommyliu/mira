@@ -7,6 +7,8 @@ import {
   DialogContent,
   DialogTitle,
 } from "@ui-sdk/solid/dialog";
+import { Input, InputClear, InputGroup } from "@ui-sdk/solid/input";
+import { useShortcut } from "@ui-sdk/solid/shortcuts";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
 import type { LogLine, QueuedJob } from "./api.ts";
@@ -25,7 +27,7 @@ import {
   tabTarget,
 } from "./fleet.ts";
 import { keepFocusInOrder, recoverFocus } from "./focus.ts";
-import { type Log, type LogItem, TRIMMED, createLogScroll, logText } from "./log.ts";
+import { type Log, type LogItem, TRIMMED, createLogScroll, logText, searchLog } from "./log.ts";
 import { usePhone } from "./phone.ts";
 import type { RunRequest } from "./run.tsx";
 import { saveText } from "./save.ts";
@@ -438,20 +440,55 @@ function LogActions(props: { name: string; items: readonly LogItem[] }) {
 
 function LogPanel(props: { name: string; log: Log; open: boolean }) {
   const scroll = createLogScroll();
+  const [query, setQuery] = createSignal("");
   const [clicked, setClicked] = createSignal(false);
+  const shown = createMemo(() => searchLog(props.log.items, query()));
   let list: HTMLDivElement | undefined;
+  let search: HTMLInputElement | undefined;
+  useShortcut(
+    "/",
+    () => {
+      search?.focus();
+      search?.select();
+    },
+    { when: () => document.activeElement === list },
+  );
   const follow = () => {
     if (list !== undefined && !selectingIn(list)) scroll.follow(props.log, list);
   };
-  createEffect(() => props.log.items, follow);
+  createEffect(shown, follow);
+  createEffect(query, () => {
+    scroll.resume();
+    follow();
+  });
   const resized = new ResizeObserver(follow);
   onCleanup(() => resized.disconnect());
+  const empty = () => {
+    if (props.log.items.length > 0) return "No matching output.";
+    return props.open && !props.log.closed ? "No output yet." : "Open the game to see its log.";
+  };
   return (
     <section class="log" aria-labelledby="log-title">
       <div class="panel-head">
         <h2 id="log-title">Log</h2>
         <span class="grow" />
-        <LogActions name={props.name} items={props.log.items} />
+        <InputGroup class="search">
+          <Icon name="search" />
+          <Input
+            class="search-input"
+            type="search"
+            aria-label="Search output"
+            ref={(element) => {
+              search = element;
+            }}
+            value={query()}
+            onValueChange={(value) => setQuery(value)}
+          />
+          <InputClear class="search-clear" aria-label="Clear search">
+            <Icon name="close" />
+          </InputClear>
+        </InputGroup>
+        <LogActions name={props.name} items={shown()} />
       </div>
       <div
         class="log-list"
@@ -474,15 +511,8 @@ function LogPanel(props: { name: string; log: Log; open: boolean }) {
         }}
         onScroll={(event) => scroll.onScroll(props.log.tab, event.currentTarget)}
       >
-        <Show
-          when={props.log.items.length > 0}
-          fallback={
-            <p class="empty">
-              {props.open && !props.log.closed ? "No output yet." : "Open the game to see its log."}
-            </p>
-          }
-        >
-          <For each={props.log.items} keyed={itemKey}>
+        <Show when={shown().length > 0} fallback={<p class="empty">{empty()}</p>}>
+          <For each={shown()} keyed={itemKey}>
             {(item) => <LogRow item={item()} />}
           </For>
         </Show>
