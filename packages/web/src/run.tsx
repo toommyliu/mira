@@ -29,6 +29,7 @@ import {
 import { keepFocusInOrder, recoverFocus, returnFocus } from "./focus.ts";
 import { InputFields } from "./inputs.tsx";
 import { folders, matches, sourceName } from "./library.ts";
+import { Scroller } from "./scroller.tsx";
 import { Select } from "./select.tsx";
 import { Act, Icon, LoadProblem, StatusWord, createLoad, problem, useRemote } from "./ui.tsx";
 import { cleanValues, firstInvalid, initialValues } from "./values.ts";
@@ -308,7 +309,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
         <div class="dialog-head">
           <DialogTitle class="dialog-title">{title()}</DialogTitle>
         </div>
-        <div class="run-body">
+        <Scroller class="run-body">
           <div class="library">
             <InputGroup class="search">
               <Icon name="search" />
@@ -349,7 +350,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
                 </For>
               </ToggleGroup>
             </Show>
-            <div class="library-list">
+            <Scroller class="library-list">
               <LoadProblem state={load.state()} onRetry={load.retry} loading="Loading scripts…" />
               <Show when={sections().length > 0}>
                 <Listbox
@@ -387,7 +388,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
                   <p class="empty">No scripts match.</p>
                 </Show>
               </div>
-            </div>
+            </Scroller>
           </div>
           <div class="detail">
             <Show when={entry()} fallback={<p class="empty">Choose a script.</p>}>
@@ -506,7 +507,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
               </div>
             </Show>
           </div>
-        </div>
+        </Scroller>
         <div class="dialog-foot">
           <Show when={failures().length > 0}>
             <div class="failures" role="alert">

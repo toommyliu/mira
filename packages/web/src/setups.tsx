@@ -8,6 +8,7 @@ import type { Scope } from "./fleet.ts";
 import { recoverFocus } from "./focus.ts";
 import { usePhone } from "./phone.ts";
 import { hashOf } from "./route.ts";
+import { Scroller } from "./scroller.tsx";
 import { Act, Icon, useRemote } from "./ui.tsx";
 
 const setupHref = (setup: Setup) =>
@@ -130,26 +131,28 @@ export function ScopePills(props: { scope: Scope; onNewSetup: () => void }) {
           <Icon name="down" class="small" />
         </MenuTrigger>
         <MenuContent class="select-list scope-menu" align="end" sideOffset={4}>
-          <For each={hidden()} keyed={(setup: Setup) => setup.id}>
-            {(setup) => (
-              <MenuItem
-                class="select-item"
-                label={setup().name}
-                render={(item) => (
-                  <a
-                    {...item}
-                    href={setupHref(setup())}
-                    aria-current={current() === setup().id ? "page" : undefined}
-                  />
-                )}
-              >
-                <SetupLines setup={setup()} />
-                <Show when={current() === setup().id}>
-                  <Icon name="check" class="small" />
-                </Show>
-              </MenuItem>
-            )}
-          </For>
+          <Scroller class="select-options" tabindex={-1}>
+            <For each={hidden()} keyed={(setup: Setup) => setup.id}>
+              {(setup) => (
+                <MenuItem
+                  class="select-item"
+                  label={setup().name}
+                  render={(item) => (
+                    <a
+                      {...item}
+                      href={setupHref(setup())}
+                      aria-current={current() === setup().id ? "page" : undefined}
+                    />
+                  )}
+                >
+                  <SetupLines setup={setup()} />
+                  <Show when={current() === setup().id}>
+                    <Icon name="check" class="small" />
+                  </Show>
+                </MenuItem>
+              )}
+            </For>
+          </Scroller>
         </MenuContent>
       </Menu>
       <Button class="pill" data-fixed onClick={() => props.onNewSetup()}>

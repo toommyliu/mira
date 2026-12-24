@@ -40,6 +40,7 @@ import { recoverFocus } from "./focus.ts";
 import type { Member } from "./fleet.ts";
 import { ICONS, type IconName } from "./icons.ts";
 import type { View } from "./route.ts";
+import { Scroller } from "./scroller.tsx";
 import type { Link } from "./stream.ts";
 import type { Loaded } from "./values.ts";
 
@@ -215,7 +216,11 @@ export function Question(props: {
       <AlertDialogContent class={`dialog ${props.class ?? "narrow"}`} ref={props.ref}>
         <AlertDialogTitle class="dialog-title">{props.title}</AlertDialogTitle>
         <Show when={props.body}>
-          {(body) => <AlertDialogDescription class="dialog-body">{body()}</AlertDialogDescription>}
+          {(body) => (
+            <Scroller>
+              <AlertDialogDescription class="dialog-body">{body()}</AlertDialogDescription>
+            </Scroller>
+          )}
         </Show>
         <Blocked class="dialog-body" />
         <div class="dialog-foot">

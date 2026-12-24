@@ -38,6 +38,7 @@ import { type Log, type LogItem, TRIMMED, createLogScroll, logText, searchLog } 
 import { usePhone } from "./phone.ts";
 import type { RunRequest } from "./run.tsx";
 import { saveText } from "./save.ts";
+import { Scroller } from "./scroller.tsx";
 import {
   Act,
   Blocked,
@@ -251,10 +252,10 @@ function Actions(props: { member: Member; onRun: () => void }) {
           <div class="dialog-head">
             <DialogTitle class="dialog-title">Server for {props.member.name}</DialogTitle>
           </div>
-          <div class="dialog-scroll">
+          <Scroller class="dialog-scroll">
             <Blocked class="note" />
             <ServerPicker member={props.member} onPicked={() => setPicking(false)} />
-          </div>
+          </Scroller>
           <DialogClose class="btn icon dialog-close" data-variant="ghost" aria-label="Close">
             <Icon name="close" />
           </DialogClose>
@@ -546,7 +547,7 @@ function LogPanel(props: { name: string; log: Log; open: boolean }) {
         </InputGroup>
         <LogActions name={props.name} items={shown()} />
       </div>
-      <div
+      <Scroller
         class="log-list"
         style={{ "--time": TIME_WIDTH }}
         ref={[
@@ -575,7 +576,7 @@ function LogPanel(props: { name: string; log: Log; open: boolean }) {
         <Show when={props.log.closed && props.log.items.length > 0}>
           <p class="log-note muted">This tab closed.</p>
         </Show>
-      </div>
+      </Scroller>
     </section>
   );
 }

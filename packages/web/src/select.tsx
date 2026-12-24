@@ -11,6 +11,7 @@ import {
 } from "@ui-sdk/solid/select";
 import { For, Show, createMemo } from "solid-js";
 
+import { Scroller } from "./scroller.tsx";
 import { Icon, flag } from "./ui.tsx";
 
 export type Option = { value: string; label: string };
@@ -57,18 +58,20 @@ export function Select(props: {
         <Icon name="down" class="small" />
       </SelectTrigger>
       <SelectContent class="select-list" sideOffset={4}>
-        <For each={options()}>
-          {(entry) =>
-            "items" in entry ? (
-              <SelectGroup>
-                <SelectGroupLabel class="select-group">{entry.label}</SelectGroupLabel>
-                <For each={entry.items}>{(option) => <Item option={option} />}</For>
-              </SelectGroup>
-            ) : (
-              <Item option={entry} />
-            )
-          }
-        </For>
+        <Scroller class="select-options" tabindex={-1}>
+          <For each={options()}>
+            {(entry) =>
+              "items" in entry ? (
+                <SelectGroup>
+                  <SelectGroupLabel class="select-group">{entry.label}</SelectGroupLabel>
+                  <For each={entry.items}>{(option) => <Item option={option} />}</For>
+                </SelectGroup>
+              ) : (
+                <Item option={entry} />
+              )
+            }
+          </For>
+        </Scroller>
       </SelectContent>
     </Root>
   );

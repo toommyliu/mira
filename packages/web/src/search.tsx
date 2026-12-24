@@ -17,6 +17,7 @@ import { type Member, can, keyText, matches, ordersFor } from "./fleet.ts";
 import { pageTitle, returnFocus } from "./focus.ts";
 import type { View } from "./route.ts";
 import type { RunRequest } from "./run.tsx";
+import { Scroller } from "./scroller.tsx";
 import { Icon, StatusWord, useRemote } from "./ui.tsx";
 import { hasWords } from "./words.ts";
 
@@ -202,7 +203,7 @@ export function SearchDialog(props: {
               aria-label="Search"
             />
           </div>
-          <div class="search-results" tabindex={-1}>
+          <Scroller class="search-results" tabindex={-1}>
             <CommandEmpty class="empty">{empty()}</CommandEmpty>
             <CommandList aria-label="Results">
               <For each={shown()} keyed={(section: Section) => section.kind}>
@@ -237,7 +238,7 @@ export function SearchDialog(props: {
                 )}
               </For>
             </CommandList>
-          </div>
+          </Scroller>
         </Command>
         <ToggleGroup
           class="pills search-foot"
