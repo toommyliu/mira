@@ -41,8 +41,6 @@ export const REPAIR_LABEL: Record<Repair, string> = {
   restart: "Restart",
 };
 
-const QUICK_CHOICES = 3;
-
 function useReply(tabId: () => TabId, dialogId: () => DialogId) {
   const remote = useRemote();
   return (reply: Answer) =>
@@ -62,7 +60,7 @@ function useFix(member: () => Member) {
   return { repair, retry };
 }
 
-export function QuickFix(props: { member: Member }) {
+export function QuickFix(props: { member: Member; choices: number }) {
   const remote = useRemote();
   const fix = createMemo(() => fixOf(props.member.row));
   const reply = () => {
@@ -80,9 +78,11 @@ export function QuickFix(props: { member: Member }) {
   const open = () => remote.go({ kind: "member", key: props.member.key });
   const { repair: runRepair, retry: runRetry } = useFix(() => props.member);
   return (
-    <div class="needs-fix">
+    <div class="quick-fix">
       <Switch>
-        <Match when={reply()}>{(current) => <QuickReply fix={current()} onOpen={open} />}</Match>
+        <Match when={reply()}>
+          {(current) => <QuickReply fix={current()} choices={props.choices} onOpen={open} />}
+        </Match>
         <Match when={repair()}>
           {(action) => <Act onPress={() => runRepair(action())}>{REPAIR_LABEL[action()]}</Act>}
         </Match>
@@ -96,7 +96,7 @@ export function QuickFix(props: { member: Member }) {
         </Match>
         <Match when={fix().kind === "server"}>
           <Act offline onPress={open}>
-            Choose server…
+            Choose…
           </Act>
         </Match>
       </Switch>
@@ -104,7 +104,11 @@ export function QuickFix(props: { member: Member }) {
   );
 }
 
-function QuickReply(props: { fix: Extract<Fix, { kind: "reply" }>; onOpen: () => void }) {
+function QuickReply(props: {
+  fix: Extract<Fix, { kind: "reply" }>;
+  choices: number;
+  onOpen: () => void;
+}) {
   const send = useReply(
     () => props.fix.tabId,
     () => props.fix.dialogId,
@@ -118,14 +122,12 @@ function QuickReply(props: { fix: Extract<Fix, { kind: "reply" }>; onOpen: () =>
       <Match when={confirmOf(request())}>
         {(confirm) => (
           <>
-            <Act variant="ghost" onPress={() => send({ kind: "cancel" })}>
-              {confirm().cancel ?? "Cancel"}
-            </Act>
+            <Act onPress={() => send({ kind: "cancel" })}>{confirm().cancel ?? "Cancel"}</Act>
             <Act onPress={() => send({ kind: "accept" })}>{confirm().confirm ?? "Confirm"}</Act>
           </>
         )}
       </Match>
-      <Match when={chooseOf(request(), QUICK_CHOICES)}>
+      <Match when={chooseOf(request(), props.choices)}>
         {(choose) => (
           <For each={choose().choices}>
             {(choice, index) => (

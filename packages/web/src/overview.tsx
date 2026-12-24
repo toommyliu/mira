@@ -11,18 +11,14 @@ import {
   DAYS,
   HOUR_CYCLE,
   type Start,
-  type Tone,
-  character,
   count,
   knownZone,
   lastRun,
   names,
   needYou,
   nextRun,
-  place,
   refreshTime,
   scheduleText,
-  scriptTime,
   serverMidnight,
   startOf,
 } from "./facts.ts";
@@ -38,9 +34,7 @@ import {
 } from "./fleet.ts";
 import { keepFocusInOrder, recoverFocus } from "./focus.ts";
 import { usePhone } from "./phone.ts";
-import { hashOf } from "./route.ts";
 import type { RunRequest } from "./run.tsx";
-import { ScopePills } from "./setups.tsx";
 import { TabRowLink } from "./tab-row.tsx";
 import {
   Act,
@@ -49,62 +43,71 @@ import {
   ConfirmOrders,
   Icon,
   Question,
-  StatusWord,
   Toned,
   problem,
   useRemote,
 } from "./ui.tsx";
 
-type Bucket = Status | "done" | "notOpen";
+export type Bucket = Status | "done" | "notOpen";
 
 function bucketOf(row: Row): Bucket {
   if (row.status === null) return "notOpen";
   return row.status === "idle" && row.script?.phase === "finished" ? "done" : row.status;
 }
 
-const BUCKETS: readonly { of: Bucket; tone: Tone; text: (n: number) => string }[] = [
-  { of: "working", tone: "default", text: (n) => `${n} working` },
-  { of: "needsYou", tone: "attention", text: needYou },
-  { of: "idle", tone: "muted", text: (n) => `${n} idle` },
-  { of: "done", tone: "muted", text: (n) => `${n} done` },
-  { of: "notOpen", tone: "muted", text: (n) => `${n} not open` },
+const BUCKETS: readonly { of: Bucket; text: (n: number) => string }[] = [
+  { of: "needsYou", text: needYou },
+  { of: "working", text: (n) => `${n} working` },
+  { of: "idle", text: (n) => `${n} idle` },
+  { of: "done", text: (n) => `${n} done` },
+  { of: "notOpen", text: (n) => `${n} not open` },
 ];
 
-function summary(list: readonly Member[]): { text: string; tone: Tone }[] {
-  return BUCKETS.flatMap((bucket) => {
-    const n = list.filter((member) => bucketOf(member.row) === bucket.of).length;
-    return n === 0 ? [] : [{ text: bucket.text(n), tone: bucket.tone }];
+function summary(list: readonly Member[]): { of: Bucket; text: string }[] {
+  return BUCKETS.flatMap(({ of, text }) => {
+    const n = list.filter((member) => bucketOf(member.row) === of).length;
+    return n === 0 ? [] : [{ of, text: text(n) }];
   });
 }
 
 export function Overview(props: {
   scope: Scope;
+  filter: Bucket | null;
+  onFilter: (filter: Bucket | null) => void;
   onBack: () => void;
   onRun: (request: RunRequest) => void;
-  onEditSetup: (id: SetupId | null) => void;
+  onEditSetup: (id: SetupId) => void;
 }) {
   const remote = useRemote();
   const phone = usePhone();
   const list = createMemo(() => inScope(remote.members(), remote.fleet(), props.scope));
-  const waiting = () => list().filter((member) => blocked(member.row));
-  const rest = () => list().filter((member) => !blocked(member.row));
-  keepFocusInOrder(".needs-list", () => waiting().map((member) => keyText(member.key)));
-  keepFocusInOrder(".cards", () => rest().map((member) => keyText(member.key)));
+  const rows = createMemo(() => {
+    const waiting = list().filter((member) => blocked(member.row));
+    const rest = list().filter((member) => !blocked(member.row));
+    return [...waiting, ...rest].filter(
+      (member) => props.filter === null || bucketOf(member.row) === props.filter,
+    );
+  });
+  keepFocusInOrder(".accounts", () => rows().map((member) => keyText(member.key)));
+  const fixable = (row: Row) => blocked(row) && (phone() || props.filter === "needsYou");
   const setup = () => {
     const scope = props.scope;
     return scope.kind === "setup" ? setupOf(remote.fleet(), scope.id) : null;
   };
   const parts = createMemo(() => summary(list()));
+  createEffect(
+    () => props.filter !== null && !parts().some(({ of }) => of === props.filter),
+    (emptied) => {
+      if (emptied) props.onFilter(null);
+    },
+  );
   return (
     <section class="overview" aria-labelledby="pane-title" ref={recoverFocus()}>
-      <Show when={phone() && setup() !== null}>
-        <Button class="crumb" onClick={() => props.onBack()}>
+      <Show when={setup() !== null}>
+        <Button class="crumb" ref={recoverFocus()} onClick={() => props.onBack()}>
           <Icon name="back" />
-          <span>Setups</span>
+          <span>{phone() ? "Setups" : "Overview"}</span>
         </Button>
-      </Show>
-      <Show when={!phone()}>
-        <ScopePills scope={props.scope} onNewSetup={() => props.onEditSetup(null)} />
       </Show>
       <header class="pane-head">
         <div class="pane-title">
@@ -114,8 +117,15 @@ export function Overview(props: {
           <Show when={setup()?.summary}>
             {(scripts) => <p class="scripts muted">{scripts()}</p>}
           </Show>
-          <p class="summary tnum">
-            <For each={parts()}>
+          <ToggleGroup
+            class="summary"
+            aria-label="Filter by status"
+            value={props.filter === null ? [] : [props.filter]}
+            onValueChange={([picked]) =>
+              props.onFilter(BUCKETS.find(({ of }) => of === picked)?.of ?? null)
+            }
+          >
+            <For each={parts()} keyed={({ of }) => of}>
               {(part, at) => (
                 <>
                   <Show when={at() > 0}>
@@ -123,11 +133,18 @@ export function Overview(props: {
                       ·
                     </span>
                   </Show>
-                  <Toned tone={part.tone}>{part.text}</Toned>
+                  <Toggle
+                    class="filter"
+                    value={part().of}
+                    data-status={part().of}
+                    ref={recoverFocus()}
+                  >
+                    {part().text}
+                  </Toggle>
                 </>
               )}
             </For>
-          </p>
+          </ToggleGroup>
         </div>
         <Show
           when={setup()}
@@ -144,39 +161,23 @@ export function Overview(props: {
         </Show>
       </header>
       <Show when={setup()}>{(current) => <Schedule setup={current()} />}</Show>
-      <Show when={waiting().length > 0}>
-        <section class="needs" aria-labelledby="needs-title">
-          <h2 id="needs-title" class="needs-title">
-            <Toned tone="attention">
-              <Icon name="alert" />
-              Needs you
-            </Toned>
-          </h2>
-          <ul class="needs-list">
-            <For each={waiting()} keyed={(member: Member) => keyText(member.key)}>
-              {(member) => <NeedsRow member={member()} />}
-            </For>
-          </ul>
-        </section>
-      </Show>
       <Show
-        when={rest().length > 0}
+        when={list().length > 0}
         fallback={
-          <Show when={list().length === 0}>
-            <p class="empty">
-              {setup() === null
-                ? "Add accounts in Manager on your Mac."
-                : "This setup has no accounts."}
-            </p>
-          </Show>
+          <p class="empty">
+            {setup() === null
+              ? "Add accounts in Manager on your Mac."
+              : "This setup has no accounts."}
+          </p>
         }
       >
-        <ul class="cards">
-          <For each={rest()} keyed={(member: Member) => keyText(member.key)}>
+        <ul class="accounts">
+          <For each={rows()} keyed={(member: Member) => keyText(member.key)}>
             {(member) => (
               <li>
-                <Show when={phone()} fallback={<Card member={member()} />}>
-                  <TabRowLink member={member()} next={sameAccount} />
+                <TabRowLink member={member()} />
+                <Show when={fixable(member().row)}>
+                  <QuickFix member={member()} choices={phone() ? 3 : 2} />
                 </Show>
               </li>
             )}
@@ -569,65 +570,5 @@ function Schedule(props: { setup: Setup }) {
         </form>
       </PopoverContent>
     </Popover>
-  );
-}
-
-const sameAccount = (gone: HTMLElement) =>
-  document.querySelector<HTMLElement>(`.overview [href="${gone.getAttribute("href")}"]`);
-
-function NeedsRow(props: { member: Member }) {
-  const context = () => {
-    const blocker = props.member.row.blocker;
-    if (blocker?.kind === "dialog") return blocker.request.message;
-    return props.member.row.script?.name ?? place(props.member.row);
-  };
-  const label = () => props.member.row.blocker?.label ?? props.member.row.statusLabel;
-  return (
-    <li class="needs-row">
-      <a
-        class="needs-open"
-        ref={recoverFocus(sameAccount)}
-        href={hashOf({ kind: "member", key: props.member.key })}
-      >
-        <strong class="needs-name">{props.member.name}</strong>
-        <Toned tone="attention" class="needs-label">
-          {label()}
-        </Toned>
-        <Show when={context()}>{(text) => <span class="needs-context muted">{text()}</span>}</Show>
-      </a>
-      <QuickFix member={props.member} />
-    </li>
-  );
-}
-
-function Card(props: { member: Member }) {
-  const remote = useRemote();
-  const row = () => props.member.row;
-  const script = () => {
-    const name = row().script?.name;
-    if (name === null || name === undefined) return null;
-    const time = scriptTime(row(), remote.now());
-    const waiting = row().queue.waiting.length;
-    return [name, time, waiting > 0 ? `${waiting} queued` : null]
-      .filter((part) => part !== null)
-      .join(" · ");
-  };
-  return (
-    <a
-      class="card"
-      ref={recoverFocus(sameAccount)}
-      href={hashOf({ kind: "member", key: props.member.key })}
-    >
-      <span class="card-head">
-        <strong>{props.member.name}</strong>
-        <StatusWord row={row()} />
-      </span>
-      <Show when={place(row())}>{(text) => <span class="line">{text()}</span>}</Show>
-      <Show when={character(row())}>{(text) => <span class="line muted">{text()}</span>}</Show>
-      <Show when={script()}>{(text) => <span class="line tnum">{text()}</span>}</Show>
-      <Show when={row().script?.activity}>
-        {(text) => <span class="line muted">{text()}</span>}
-      </Show>
-    </a>
   );
 }

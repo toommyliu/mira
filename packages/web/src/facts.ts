@@ -52,10 +52,22 @@ export function sidebarLabel(row: Row, now: number): string {
   return time === null ? row.statusLabel : `${row.statusLabel} ${time}`;
 }
 
-export function sidebarLine(row: Row): { script: string | null; detail: string | null } {
-  const { blocker } = row;
-  const reason = blocker?.kind === "dialog" ? blocker.request.message : (blocker?.label ?? null);
-  const detail = row.status === "needsYou" ? reason : (row.script?.activity ?? null);
+export const blockerText = ({ blocker }: Row) =>
+  blocker?.kind === "dialog" ? blocker.request.message : (blocker?.label ?? null);
+
+function ended(script: NonNullable<Row["script"]>, now: number): string {
+  const text = `${script.name} ${script.phase}`;
+  return script.since === null ? text : `${text} ${ago(now - script.since)}`;
+}
+
+export function sidebarLine(
+  row: Row,
+  now: number,
+): { script: string | null; detail: string | null } {
+  if (row.presence === "closed") {
+    return { script: null, detail: row.script === null ? null : ended(row.script, now) };
+  }
+  const detail = row.status === "needsYou" ? blockerText(row) : (row.script?.activity ?? null);
   return { script: row.script?.name ?? (detail === null ? "No script" : null), detail };
 }
 

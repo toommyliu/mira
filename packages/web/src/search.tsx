@@ -10,10 +10,11 @@ import {
 import { Dialog, DialogBackdrop, DialogContent } from "@ui-sdk/solid/dialog";
 import { useShortcut } from "@ui-sdk/solid/shortcuts";
 import { Toggle, ToggleGroup } from "@ui-sdk/solid/toggle";
-import { For, Show, createMemo, createSignal } from "solid-js";
+import { For, Show, createMemo, createSignal, untrack } from "solid-js";
 
 import type { Row, Setup } from "./api.ts";
-import { type Member, can, keyText, matches, ordersFor } from "./fleet.ts";
+import { blockerText } from "./facts.ts";
+import { type Member, blocked, can, keyText, matches, ordersFor } from "./fleet.ts";
 import { pageTitle, returnFocus } from "./focus.ts";
 import type { View } from "./route.ts";
 import type { RunRequest } from "./run.tsx";
@@ -49,7 +50,12 @@ type Result = {
   choose: View | (() => unknown);
 };
 
-type Section = { kind: Kind; total: number; results: readonly Result[] };
+type Section = {
+  id: Kind | "needsYou";
+  kind: Kind;
+  total: number;
+  results: readonly Result[];
+};
 
 export function SearchDialog(props: {
   onClose: () => void;
@@ -60,6 +66,11 @@ export function SearchDialog(props: {
   const [query, setQuery] = createSignal("");
   const [only, setOnly] = createSignal<Kind | null>(null);
   const [picked, setPicked] = createSignal<string | null>(null);
+  const blockedAtOpen = new Set(
+    untrack(() => remote.members())
+      .filter((member) => blocked(member.row))
+      .map((member) => keyText(member.key)),
+  );
   const goBack = returnFocus();
   let leaving = false;
   let field: HTMLElement | undefined;
@@ -74,6 +85,10 @@ export function SearchDialog(props: {
     disabled: false,
     choose: { kind: "member", key: member.key },
   });
+  const waitingResult = (member: Member): Result =>
+    blocked(member.row)
+      ? { ...accountResult(member), note: blockerText(member.row), row: null }
+      : accountResult(member);
   const setupResult = (setup: Setup): Result => ({
     key: `setup:${setup.id}`,
     name: setup.name,
@@ -121,13 +136,24 @@ export function SearchDialog(props: {
     const words = query();
     const members = remote.members();
     const { setups } = remote.fleet();
+    const first = (member: Member) => words.trim() === "" && blockedAtOpen.has(keyText(member.key));
+    const waiting = members.filter(first);
+    const others = members.filter((member) => !first(member));
     return [
       {
+        id: "needsYou",
         kind: "accounts",
-        total: members.length,
-        results: members.filter((member) => matches(member, words)).map(accountResult),
+        total: waiting.length,
+        results: waiting.map(waitingResult),
       },
       {
+        id: "accounts",
+        kind: "accounts",
+        total: others.length,
+        results: others.filter((member) => matches(member, words)).map(accountResult),
+      },
+      {
+        id: "setups",
         kind: "setups",
         total: setups.length,
         results: setups
@@ -135,6 +161,7 @@ export function SearchDialog(props: {
           .map(setupResult),
       },
       {
+        id: "actions",
         kind: "actions",
         total: actions().length,
         results: actions().filter(({ name }) => hasWords([name], words)),
@@ -151,14 +178,19 @@ export function SearchDialog(props: {
     const enabled = shown().flatMap(({ results }) => results.filter(({ disabled }) => !disabled));
     return (enabled.find(({ key }) => key === picked()) ?? enabled[0])?.key ?? null;
   });
-  const empty = () => {
-    const section = sections().find(({ kind }) => kind === only());
-    if (section === undefined) return "Nothing matches.";
-    const { none, unmatched } = TEXT[section.kind];
-    return section.total === 0 ? (none ?? unmatched) : unmatched;
+  const tally = (kind: Kind | null) => {
+    const counted = sections().filter((section) => kind === null || section.kind === kind);
+    return {
+      total: counted.reduce((sum, { total }) => sum + total, 0),
+      found: counted.reduce((sum, { results }) => sum + results.length, 0),
+    };
   };
-  const sum = (count: (section: Section) => number) =>
-    sections().reduce((total, section) => total + count(section), 0);
+  const empty = () => {
+    const kind = only();
+    if (kind === null) return "Nothing matches.";
+    const { none, unmatched } = TEXT[kind];
+    return tally(kind).total === 0 ? (none ?? unmatched) : unmatched;
+  };
 
   return (
     <Dialog
@@ -206,11 +238,14 @@ export function SearchDialog(props: {
           <Scroller class="search-results" tabindex={-1}>
             <CommandEmpty class="empty">{empty()}</CommandEmpty>
             <CommandList aria-label="Results">
-              <For each={shown()} keyed={(section: Section) => section.kind}>
+              <For each={shown()} keyed={(section: Section) => section.id}>
                 {(section) => (
                   <CommandGroup>
-                    <CommandGroupLabel class="search-label">
-                      {TEXT[section().kind].label}
+                    <CommandGroupLabel
+                      class="search-label"
+                      data-tone={section().id === "needsYou" ? "attention" : undefined}
+                    >
+                      {section().id === "needsYou" ? "Needs you" : TEXT[section().kind].label}
                     </CommandGroupLabel>
                     <For each={section().results} keyed={(result: Result) => result.key}>
                       {(result) => (
@@ -251,14 +286,12 @@ export function SearchDialog(props: {
           }}
         >
           <Toggle class="pill" value="all">
-            All{" "}
-            <Count of={sum(({ total }) => total)} found={sum(({ results }) => results.length)} />
+            All <Count {...tally(null)} />
           </Toggle>
-          <For each={sections()} keyed={(section: Section) => section.kind}>
-            {(section) => (
-              <Toggle class="pill" value={section().kind}>
-                {TEXT[section().kind].label}{" "}
-                <Count of={section().total} found={section().results.length} />
+          <For each={KINDS}>
+            {(kind) => (
+              <Toggle class="pill" value={kind}>
+                {TEXT[kind].label} <Count {...tally(kind)} />
               </Toggle>
             )}
           </For>
@@ -268,9 +301,9 @@ export function SearchDialog(props: {
   );
 }
 
-function Count(props: { of: number; found: number }) {
+function Count(props: { total: number; found: number }) {
   return (
-    <span class="pill-count tnum" style={{ "min-width": `${String(props.of).length}ch` }}>
+    <span class="pill-count tnum" style={{ "min-width": `${String(props.total).length}ch` }}>
       {props.found}
     </span>
   );
