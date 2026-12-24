@@ -36,6 +36,7 @@ import { type Log, applyLog, emptyLog } from "./log.ts";
 import { AccountView } from "./account.tsx";
 import { Overview } from "./overview.tsx";
 import { RunDialog, type RunRequest } from "./run.tsx";
+import { Scroller } from "./scroller.tsx";
 import { SEARCH_KEYS, SearchDialog } from "./search.tsx";
 import { SetupDialog } from "./setup.tsx";
 import { SidebarHandle, createSidebarWidth } from "./sidebar.tsx";
@@ -355,8 +356,9 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                     <ThemeMenu />
                   </Show>
                 </header>
-                <main
+                <Scroller
                   class="pane"
+                  render={(viewport) => <main {...viewport} />}
                   ref={(element) => {
                     pane = element;
                   }}
@@ -388,7 +390,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                       />
                     )}
                   </Show>
-                </main>
+                </Scroller>
               </div>
               <Show when={running()} keyed>
                 {(run) => <RunDialog request={run.request} onClose={() => dismiss(run)} />}
@@ -561,8 +563,9 @@ function Sidebar(props: {
   );
   return (
     <div id={SIDEBAR_ID} class="sidebar" style={{ width: props.width }}>
-      <nav
+      <Scroller
         class="sidebar-list"
+        render={(viewport) => <nav {...viewport} />}
         aria-label="Mira Web"
         ref={(element) => {
           nav = element;
@@ -594,7 +597,7 @@ function Sidebar(props: {
             <TabRowLink member={member()} current={onScreen(member()) ? "page" : undefined} />
           )}
         </For>
-      </nav>
+      </Scroller>
       <footer class="sidebar-foot">
         {props.children}
         <ThemeMenu />

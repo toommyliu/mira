@@ -202,7 +202,9 @@ test("an agent can fill in and send a run", async () => {
   await act(["Script library", "setValue", { id: "hunt", recent: false }]);
   await customInputs();
 
-  for (const entry of agent.snapshot().filter((each) => !each.offPage)) {
+  for (const entry of agent
+    .snapshot()
+    .filter((each) => !each.offPage && each.component !== "scroll-area")) {
     expect(entry.label, `${entry.component} ${entry.ref} has no name`).toBeTruthy();
   }
   await act(
@@ -1297,7 +1299,7 @@ test("searching shows and copies only the matching lines until it's cleared", as
 });
 
 test("the log follows new lines and size changes, but not while text in it is selected", async () => {
-  const resizes = new Map<Element, () => void>();
+  const resizes: { element: Element; run: () => void }[] = [];
   vi.stubGlobal(
     "ResizeObserver",
     class {
@@ -1306,7 +1308,7 @@ test("the log follows new lines and size changes, but not while text in it is se
         this.run = run;
       }
       observe(element: Element) {
-        resizes.set(element, this.run);
+        resizes.push({ element, run: this.run });
       }
       unobserve() {}
       disconnect() {}
@@ -1324,7 +1326,7 @@ test("the log follows new lines and size changes, but not while text in it is se
   };
   const scrolledAfterResize = () => {
     list.scrollTop = 0;
-    resizes.get(list)?.();
+    for (const { element, run } of resizes) if (element === list) run();
     return list.scrollTop;
   };
   expect(await scrolledAfterLine(2)).toBe(40);

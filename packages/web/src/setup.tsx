@@ -22,6 +22,7 @@ import { type AccountId, type SetupId, library } from "./api.ts";
 import { setupOf } from "./fleet.ts";
 import { keepFocusInOrder, returnFocus } from "./focus.ts";
 import { scriptOptions } from "./library.ts";
+import { Scroller } from "./scroller.tsx";
 import { Select } from "./select.tsx";
 import {
   type Draft,
@@ -179,182 +180,188 @@ export function SetupDialog(props: {
             <Icon name="close" />
           </DialogClose>
         </div>
-        <form
-          class="dialog-scroll form"
-          onSubmit={(event) => {
-            event.preventDefault();
-            if (reason() === null) void save();
-          }}
-        >
-          <label class="field">
-            <span class="field-label">Name</span>
-            <input
-              class="input"
-              value={draft().name}
-              placeholder="Daily quests"
-              onInput={(event) => {
-                const name = event.currentTarget.value;
-                update((current) => ({ ...current, name }));
-              }}
-            />
-          </label>
-          <LoadProblem state={load.state()} onRetry={load.retry} loading="Loading scripts…" />
-          <fieldset class="field-group">
-            <legend class="field-label">Scripts</legend>
-            <Show when={steps().length > 0}>
-              <ol class="step-list">
-                <For each={steps()} keyed={(step: Step) => step.key}>
-                  {(step, at) => (
-                    <li
-                      class="step-row"
-                      // Captured, because the select's trigger opens its list on Alt+ArrowDown.
-                      ref={(li) =>
-                        li.addEventListener("keydown", (event) => reorder(event, step().key), true)
-                      }
-                    >
-                      <span class="step-index muted tnum">{at() + 1}</span>
-                      <Select
-                        label={`Step ${at() + 1} script`}
-                        hideLabel
-                        placeholder="Choose a script"
-                        invalid={isMissing(step().pick) && load.state()?.kind === "ok"}
-                        value={scriptOf(step().pick)}
-                        options={[...unlisted(step().pick, entries()), ...scripts()]}
-                        onChange={(value) =>
-                          pick(step().key, (current) => withScript(current, entries(), value))
+        <Scroller class="dialog-scroll">
+          <form
+            class="form"
+            onSubmit={(event) => {
+              event.preventDefault();
+              if (reason() === null) void save();
+            }}
+          >
+            <label class="field">
+              <span class="field-label">Name</span>
+              <input
+                class="input"
+                value={draft().name}
+                placeholder="Daily quests"
+                onInput={(event) => {
+                  const name = event.currentTarget.value;
+                  update((current) => ({ ...current, name }));
+                }}
+              />
+            </label>
+            <LoadProblem state={load.state()} onRetry={load.retry} loading="Loading scripts…" />
+            <fieldset class="field-group">
+              <legend class="field-label">Scripts</legend>
+              <Show when={steps().length > 0}>
+                <ol class="step-list">
+                  <For each={steps()} keyed={(step: Step) => step.key}>
+                    {(step, at) => (
+                      <li
+                        class="step-row"
+                        // Captured, because the select's trigger opens its list on Alt+ArrowDown.
+                        ref={(li) =>
+                          li.addEventListener(
+                            "keydown",
+                            (event) => reorder(event, step().key),
+                            true,
+                          )
                         }
-                      />
-                      <div class="step-inputs">
+                      >
+                        <span class="step-index muted tnum">{at() + 1}</span>
                         <Select
-                          label={`Step ${at() + 1} inputs`}
+                          label={`Step ${at() + 1} script`}
                           hideLabel
-                          disabled={step().pick.kind !== "script"}
-                          value={presetOf(step().pick)}
-                          options={presetOptions(step().pick, entries())}
+                          placeholder="Choose a script"
+                          invalid={isMissing(step().pick) && load.state()?.kind === "ok"}
+                          value={scriptOf(step().pick)}
+                          options={[...unlisted(step().pick, entries()), ...scripts()]}
                           onChange={(value) =>
-                            pick(step().key, (current) => withPreset(current, entries(), value))
+                            pick(step().key, (current) => withScript(current, entries(), value))
                           }
                         />
-                      </div>
-                      <span class="step-tools">
-                        <Show when={steps().length > 1}>
+                        <div class="step-inputs">
+                          <Select
+                            label={`Step ${at() + 1} inputs`}
+                            hideLabel
+                            disabled={step().pick.kind !== "script"}
+                            value={presetOf(step().pick)}
+                            options={presetOptions(step().pick, entries())}
+                            onChange={(value) =>
+                              pick(step().key, (current) => withPreset(current, entries(), value))
+                            }
+                          />
+                        </div>
+                        <span class="step-tools">
+                          <Show when={steps().length > 1}>
+                            <Act
+                              variant="ghost"
+                              class="icon"
+                              offline
+                              label={`Move step ${at() + 1} up`}
+                              shortcut="alt+arrowup"
+                              disabled={at() === 0}
+                              onPress={() => move(step().key, -1)}
+                            >
+                              <Icon name="up" />
+                            </Act>
+                            <Act
+                              variant="ghost"
+                              class="icon"
+                              offline
+                              label={`Move step ${at() + 1} down`}
+                              shortcut="alt+arrowdown"
+                              disabled={at() === steps().length - 1}
+                              onPress={() => move(step().key, 1)}
+                            >
+                              <Icon name="down" />
+                            </Act>
+                          </Show>
                           <Act
                             variant="ghost"
-                            class="icon"
+                            class="icon step-remove"
                             offline
-                            label={`Move step ${at() + 1} up`}
-                            shortcut="alt+arrowup"
-                            disabled={at() === 0}
-                            onPress={() => move(step().key, -1)}
+                            label={`Remove step ${at() + 1}`}
+                            onPress={() => update((current) => removed(current, step().key))}
+                            next={() => removeAt(at())}
                           >
-                            <Icon name="up" />
+                            <Icon name="trash" />
                           </Act>
-                          <Act
-                            variant="ghost"
-                            class="icon"
-                            offline
-                            label={`Move step ${at() + 1} down`}
-                            shortcut="alt+arrowdown"
-                            disabled={at() === steps().length - 1}
-                            onPress={() => move(step().key, 1)}
-                          >
-                            <Icon name="down" />
-                          </Act>
-                        </Show>
-                        <Act
-                          variant="ghost"
-                          class="icon step-remove"
-                          offline
-                          label={`Remove step ${at() + 1}`}
-                          onPress={() => update((current) => removed(current, step().key))}
-                          next={() => removeAt(at())}
+                        </span>
+                      </li>
+                    )}
+                  </For>
+                </ol>
+              </Show>
+              <Act class="step-add" offline onPress={add}>
+                <Icon name="plus" />
+                Add script
+              </Act>
+            </fieldset>
+            <fieldset class="field-group">
+              <legend class="field-label">Window</legend>
+              <label class="check">
+                <Checkbox
+                  class="checkbox"
+                  checked={draft().launch.newWindow}
+                  onCheckedChange={(checked) =>
+                    update((current) => ({
+                      ...current,
+                      launch: { ...current.launch, newWindow: checked === true },
+                    }))
+                  }
+                >
+                  <CheckboxIndicator class="checkbox-mark">
+                    <Icon name="check" />
+                  </CheckboxIndicator>
+                </Checkbox>
+                <span>Open in a new window</span>
+              </label>
+              <label class="check">
+                <Checkbox
+                  class="checkbox"
+                  checked={draft().launch.grid}
+                  onCheckedChange={(checked) =>
+                    update((current) => ({
+                      ...current,
+                      launch: { ...current.launch, grid: checked === true },
+                    }))
+                  }
+                >
+                  <CheckboxIndicator class="checkbox-mark">
+                    <Icon name="check" />
+                  </CheckboxIndicator>
+                </Checkbox>
+                <span>Show in grid view</span>
+              </label>
+            </fieldset>
+            <fieldset class="field-group">
+              <legend class="field-label">
+                Accounts{" "}
+                <span class="muted tnum">
+                  · {included().length} of {draft().rows.length}
+                </span>
+              </legend>
+              <ul class="member-list">
+                <For each={draft().rows} keyed={(row: Row) => row.accountId}>
+                  {(row) => (
+                    <li data-off={row().on ? undefined : ""}>
+                      <label class="check member-name">
+                        <Checkbox
+                          class="checkbox"
+                          checked={row().on}
+                          onCheckedChange={(checked) => toggle(row().accountId, checked === true)}
                         >
-                          <Icon name="trash" />
-                        </Act>
-                      </span>
+                          <CheckboxIndicator class="checkbox-mark">
+                            <Icon name="check" />
+                          </CheckboxIndicator>
+                        </Checkbox>
+                        <span>{row().name}</span>
+                      </label>
                     </li>
                   )}
                 </For>
-              </ol>
+              </ul>
+            </fieldset>
+            <Show when={error()}>
+              {(text) => (
+                <p class="error" role="alert">
+                  {text()}
+                </p>
+              )}
             </Show>
-            <Act class="step-add" offline onPress={add}>
-              <Icon name="plus" />
-              Add script
-            </Act>
-          </fieldset>
-          <fieldset class="field-group">
-            <legend class="field-label">Window</legend>
-            <label class="check">
-              <Checkbox
-                class="checkbox"
-                checked={draft().launch.newWindow}
-                onCheckedChange={(checked) =>
-                  update((current) => ({
-                    ...current,
-                    launch: { ...current.launch, newWindow: checked === true },
-                  }))
-                }
-              >
-                <CheckboxIndicator class="checkbox-mark">
-                  <Icon name="check" />
-                </CheckboxIndicator>
-              </Checkbox>
-              <span>Open in a new window</span>
-            </label>
-            <label class="check">
-              <Checkbox
-                class="checkbox"
-                checked={draft().launch.grid}
-                onCheckedChange={(checked) =>
-                  update((current) => ({
-                    ...current,
-                    launch: { ...current.launch, grid: checked === true },
-                  }))
-                }
-              >
-                <CheckboxIndicator class="checkbox-mark">
-                  <Icon name="check" />
-                </CheckboxIndicator>
-              </Checkbox>
-              <span>Show in grid view</span>
-            </label>
-          </fieldset>
-          <fieldset class="field-group">
-            <legend class="field-label">
-              Accounts{" "}
-              <span class="muted tnum">
-                · {included().length} of {draft().rows.length}
-              </span>
-            </legend>
-            <ul class="member-list">
-              <For each={draft().rows} keyed={(row: Row) => row.accountId}>
-                {(row) => (
-                  <li data-off={row().on ? undefined : ""}>
-                    <label class="check member-name">
-                      <Checkbox
-                        class="checkbox"
-                        checked={row().on}
-                        onCheckedChange={(checked) => toggle(row().accountId, checked === true)}
-                      >
-                        <CheckboxIndicator class="checkbox-mark">
-                          <Icon name="check" />
-                        </CheckboxIndicator>
-                      </Checkbox>
-                      <span>{row().name}</span>
-                    </label>
-                  </li>
-                )}
-              </For>
-            </ul>
-          </fieldset>
-          <Show when={error()}>
-            {(text) => (
-              <p class="error" role="alert">
-                {text()}
-              </p>
-            )}
-          </Show>
-        </form>
+          </form>
+        </Scroller>
         <div class="dialog-foot">
           <Show when={existing()}>
             {(setup) => (
