@@ -29,12 +29,13 @@ import { SEARCH_KEYS, SearchDialog } from "./search.tsx";
 import { SetupDialog } from "./setup.tsx";
 import { SidebarHandle, createSidebarWidth } from "./sidebar.tsx";
 import { type Link, type Page, openStream } from "./stream.ts";
-import { SchedulesPaused, Setups, SidebarSetups } from "./setups.tsx";
+import { Setups, SidebarSetups } from "./setups.tsx";
 import { ThemeMenu } from "./theme-menu.tsx";
 import { type View, hashOf, parseView } from "./route.ts";
 import {
   Act,
   Icon,
+  PaneStatusContext,
   type Remote,
   RemoteContext,
   Toned,
@@ -309,11 +310,13 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
               data-stale={overdue() || link().kind === "outdated" ? "" : undefined}
             >
               <Show when={!phone()}>
-                <div class="topbar lead">
+                <div class="lead">
                   <SidebarToggle open={sidebar.open()} onToggle={sidebar.toggle} />
-                  <span class="brand">
-                    Mira<span class="brand-web"> Web</span>
-                  </span>
+                  <Show when={sidebar.open()}>
+                    <span class="brand">
+                      Mira<span class="brand-web"> Web</span>
+                    </span>
+                  </Show>
                 </div>
                 <Show when={sidebar.open()}>
                   <Sidebar
@@ -330,8 +333,8 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                 <SidebarHandle sidebar={sidebar} controls={SIDEBAR_ID} />
               </Show>
               <div class="stage">
-                <header class="topbar">
-                  <Show when={phone()}>
+                <Show when={phone()}>
+                  <header class="topbar">
                     <Sections
                       current={section()}
                       at={parent() === null ? "page" : "true"}
@@ -340,63 +343,63 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                         toTop();
                       }}
                     />
-                  </Show>
-                  <Show when={phone() || !sidebar.open()}>{status()}</Show>
-                  <Show when={phone() && link().kind === "live" && elsewhere() > 0}>
-                    <a
-                      class="elsewhere"
-                      ref={recoverFocus()}
-                      href={hashOf({ kind: "overview", scope: { kind: "all" } })}
-                    >
-                      <NeedYou count={elsewhere()} />
-                    </a>
-                  </Show>
-                  <Show when={phone()}>
+                    {status()}
+                    <Show when={link().kind === "live" && elsewhere() > 0}>
+                      <a
+                        class="elsewhere"
+                        ref={recoverFocus()}
+                        href={hashOf({ kind: "overview", scope: { kind: "all" } })}
+                      >
+                        <NeedYou count={elsewhere()} />
+                      </a>
+                    </Show>
                     <Act variant="ghost" class="icon" offline label="Search" onPress={search}>
                       <Icon name="search" />
                     </Act>
-                  </Show>
-                  <Show when={phone() || !sidebar.open()}>
                     <ThemeMenu />
-                  </Show>
-                </header>
-                <Scroller
-                  class="pane"
-                  render={(viewport) => <main {...viewport} />}
-                  ref={(element) => {
-                    pane = element;
-                  }}
+                  </header>
+                </Show>
+                <PaneStatusContext
+                  value={() => <Show when={!phone() && !sidebar.open()}>{status()}</Show>}
                 >
-                  <Show when={opened() === null}>
-                    <SchedulesPaused scope={scope()} />
-                  </Show>
-                  <Show when={scope()}>
-                    {(scope) => (
-                      <Overview
-                        scope={scope()}
-                        filter={filter()}
-                        onFilter={setFilter}
-                        onBack={leave}
-                        onRun={(request) => setDialog({ kind: "run", request })}
-                        onEditSetup={(id) => setDialog({ kind: "setup", id })}
-                      />
-                    )}
-                  </Show>
-                  <Show when={shown().kind === "setups"}>
-                    <Setups onNew={() => setDialog({ kind: "setup", id: null })} />
-                  </Show>
-                  <Show when={opened()}>
-                    {(key) => (
-                      <AccountView
-                        memberKey={key()}
-                        back={back()}
-                        log={log()}
-                        onBack={leave}
-                        onRun={(request) => setDialog({ kind: "run", request })}
-                      />
-                    )}
-                  </Show>
-                </Scroller>
+                  <Scroller
+                    class="pane"
+                    render={(viewport) => <main {...viewport} />}
+                    ref={(element) => {
+                      pane = element;
+                    }}
+                  >
+                    <Show when={scope()}>
+                      {(scope) => (
+                        <Overview
+                          scope={scope()}
+                          filter={filter()}
+                          onFilter={(next) => {
+                            setFilter(next);
+                            toTop();
+                          }}
+                          onBack={leave}
+                          onRun={(request) => setDialog({ kind: "run", request })}
+                          onEditSetup={(id) => setDialog({ kind: "setup", id })}
+                        />
+                      )}
+                    </Show>
+                    <Show when={shown().kind === "setups"}>
+                      <Setups onNew={() => setDialog({ kind: "setup", id: null })} />
+                    </Show>
+                    <Show when={opened()}>
+                      {(key) => (
+                        <AccountView
+                          memberKey={key()}
+                          back={back()}
+                          log={log()}
+                          onBack={leave}
+                          onRun={(request) => setDialog({ kind: "run", request })}
+                        />
+                      )}
+                    </Show>
+                  </Scroller>
+                </PaneStatusContext>
               </div>
               <Show when={running()} keyed>
                 {(run) => <RunDialog request={run.request} onClose={() => dismiss(run)} />}
@@ -454,7 +457,7 @@ function SidebarToggle(props: { open: boolean; onToggle: () => void }) {
   return (
     <Act
       variant="ghost"
-      class="icon sidebar-toggle"
+      class="icon"
       offline
       label={props.open ? "Hide sidebar" : "Show sidebar"}
       shortcut={SIDEBAR_KEYS}

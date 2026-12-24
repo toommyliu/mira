@@ -45,6 +45,7 @@ import {
   type Confirmation,
   ConfirmOrders,
   Icon,
+  PaneTop,
   StatusWord,
   Toned,
   useRemote,
@@ -62,10 +63,12 @@ export function AccountView(props: {
   const member = createMemo(() => find(remote.members(), props.memberKey));
   return (
     <section class="account" aria-labelledby="pane-title" ref={recoverFocus()}>
-      <Button class="crumb" onClick={() => props.onBack()}>
-        <Icon name="back" />
-        <span>{backLabel(remote.fleet(), props.back, phone() ? "Accounts" : "Overview")}</span>
-      </Button>
+      <PaneTop>
+        <Button class="crumb" onClick={() => props.onBack()}>
+          <Icon name="back" />
+          <span>{backLabel(remote.fleet(), props.back, phone() ? "Accounts" : "Overview")}</span>
+        </Button>
+      </PaneTop>
       <Show
         when={member()}
         fallback={
