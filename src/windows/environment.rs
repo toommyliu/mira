@@ -886,11 +886,13 @@ impl Environment {
             let edited = quests.clone();
             Chips::new("quests", "Quests", quests.iter().map(quest_label))
                 .scrollable(split)
-                .disabled(!on || checking)
-                .on_edit(move |index, text, _, cx| {
-                    let _ = editing.update(cx, |this, cx| {
-                        this.edit_quest(edited[index].quest_id, text, cx)
-                    });
+                .disabled(!on)
+                .when(!checking, |chips| {
+                    chips.on_edit(move |index, text, _, cx| {
+                        let _ = editing.update(cx, |this, cx| {
+                            this.edit_quest(edited[index].quest_id, text, cx)
+                        });
+                    })
                 })
                 .on_remove(move |index, window, cx| {
                     let left = removing.update_quests(|state| {
@@ -898,7 +900,7 @@ impl Environment {
                     });
                     refocus(left.quests.is_empty(), window, cx);
                 })
-                .end_slot(self.clear_button(List::Quests, cx).disabled(checking))
+                .end_slot(self.clear_button(List::Quests, cx))
                 .into_any_element()
         });
         let message = match &self.unreadable {
@@ -908,7 +910,7 @@ impl Environment {
                 .child(unreadable.reason.clone()),
             None => note(List::Quests.note(), on, theme),
         };
-        let field = self.list_field(List::Quests, on && !checking, message, chips.is_some(), cx);
+        let field = self.list_field(List::Quests, on, message, chips.is_some(), cx);
         [
             section(
                 "Quests",
@@ -1648,6 +1650,31 @@ mod tests {
                 assert!(matches!(env.offer(result), Fetch::Said(_, Tone::Warning)));
             }
         });
+    }
+
+    #[gpui::test]
+    fn a_drop_check_keeps_the_quest_field_ready_for_the_next_id(cx: &mut TestAppContext) {
+        let (environment, automation, cx) = open(cx);
+        focus(&environment, List::Quests, cx);
+        environment.update(cx, |env, cx| {
+            env.pickup = Pickup::Checking {
+                _reply: Task::ready(()),
+                change: QuestChange::Take(Taken::Rewards),
+            };
+            cx.notify();
+        });
+        cx.run_until_parked();
+        typed(cx, "6552");
+        press(cx, "enter");
+        assert!(automation.quests().quests.is_empty());
+        assert_eq!(field(&environment, List::Quests, cx), "6552");
+        environment.update(cx, |env, cx| {
+            env.pickup = Pickup::Idle;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        press(cx, "enter");
+        assert_eq!(automation.quests().quests[0].quest_id, 6552);
     }
 
     #[gpui::test]
