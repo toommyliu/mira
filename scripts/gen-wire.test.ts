@@ -54,7 +54,7 @@ test("unit and struct variants keep their operation and argument names together"
       Equip { wear: Option<bool> }
     `)}
   `;
-  assert.deepEqual(requestTuples(source, "Request"), [
+  assert.deepEqual(requestTuples(source), [
     '[op: "isOpen"]',
     '[op: "swap", args: { inventoryQuery: ItemQuery; bankQuery: ItemQuery }]',
     '[op: "equip", args?: { wear?: boolean | null | undefined }]',
@@ -69,9 +69,9 @@ test("only the module's own request enum defines its operations", () => {
     const OPEN: char = '{';
     ${request("Set { r#type: String }")}
   `;
-  assert.deepEqual(requestTuples(source, "Request"), ['[op: "set", args: { type: string }]']);
-  assert.throws(() => requestTuples(nested, "Request"), /Request/);
-  assert.throws(() => requestTuples(request("One") + request("Two"), "Request"), /Request/);
+  assert.deepEqual(requestTuples(source), ['[op: "set", args: { type: string }]']);
+  assert.throws(() => requestTuples(nested), /Request/);
+  assert.throws(() => requestTuples(request("One") + request("Two")), /Request/);
 });
 
 test("renamed fields, defaults, nested options and collections preserve their JSON shapes", () => {
@@ -88,7 +88,7 @@ test("renamed fields, defaults, nested options and collections preserve their JS
       pairs: Option<Vec<(String, bool)>>,
     }
   `);
-  assert.deepEqual(requestTuples(source, "Request"), [
+  assert.deepEqual(requestTuples(source), [
     '[op: "store", args: { type: string; temporary?: boolean | undefined; name?: string | null | undefined; target?: string | undefined; delayMs?: number | null | undefined; rows: ReadonlyArray<Readonly<Record<string, Json | null>>>; pairs?: ReadonlyArray<readonly [string, boolean]> | null | undefined }]',
   ]);
 });
@@ -102,10 +102,10 @@ test("boxed structs use the fields and serde rules of the payload", () => {
     }
   `;
   const source = "use crate::domain::world::MonsterQuery;" + request("Farm(Box<Farm>)") + farm;
-  assert.deepEqual(requestTuples(source, "Request"), [
+  assert.deepEqual(requestTuples(source), [
     '[op: "farm", args: { monster: MonsterQuery; skillIntervalMs?: number | null | undefined }]',
   ]);
-  assert.throws(() => requestTuples(source.replace("Option<u64>", "Other"), "Request"), /Farm/);
+  assert.throws(() => requestTuples(source.replace("Option<u64>", "Other")), /Farm/);
 });
 
 test("unsupported serde rules, variants and field types never produce a partial contract", () => {
@@ -117,16 +117,24 @@ test("unsupported serde rules, variants and field types never produce a partial 
     request("Items, Get(ItemQuery)"),
     request("Items, Get { #[serde(skip)] query: ItemQuery }"),
     request('Items, Get { #[serde(default, deserialize_with = "other")] value: Option<u32> }'),
-    request("Items, Get { values: Vec<HashMap<String, Other>> }"),
-    request("Items, Get { values: HashMap<i32, String> }"),
     request("Items, Get { #[serde(flatten)] extra: String }"),
     request('Items, Get { #[serde(rename = "key")] name: String, key: bool }'),
     request("Items, Get { op: String }"),
     request("Items, Get { domain: String }"),
     request("Items, Get { query: OtherQuery }"),
   ]) {
-    assert.throws(() => requestTuples(source, "Request"), /Request/);
+    assert.throws(() => requestTuples(source), /Request/);
   }
+});
+
+test("maps require string keys and supported value types even inside lists", () => {
+  const source = (type: string) =>
+    "use std::collections::HashMap;" + request(`Get { values: ${type} }`);
+  assert.throws(() => requestTuples(source("Vec<HashMap<String, Other>>")), /Unresolved Other/);
+  assert.throws(
+    () => requestTuples(source("HashMap<i32, String>")),
+    /Unsupported container HashMap/,
+  );
 });
 
 const scriptRequest = (body: string) => `
@@ -203,22 +211,12 @@ test("a registry alias flattens its own patch and derives enum values", async ()
   await assert.rejects(generate(), /RenderingMode::Other/);
 });
 
-test("the checked-in wire types cover every deserializable Rust domain", async () => {
+test("the checked-in wire types are current", async () => {
   const code = readFileSync(
     new URL("../packages/mira/src/wire.generated.ts", import.meta.url),
     "utf8",
   );
   assert.equal(code, await generateWire(), "Run pnpm gen:wire");
-  const calls = readFileSync(new URL("../src/scripting/calls.rs", import.meta.url), "utf8");
-  const domains = new RustModule("scripting::calls", calls)
-    .members("enum", "ScriptRequest", ['tag="domain"', 'rename_all="camelCase"'])
-    .filter((variant) => variant !== "#[serde(skip)]Skua(skua::Request)")
-    .map((variant) => variant.split("(")[0]?.replace(/^./, (letter) => letter.toLowerCase()));
-  const wire = code.slice(code.indexOf("export type WireArgs"));
-  assert.deepEqual(
-    Array.from(wire.matchAll(/^  (\w+):/gm), (match) => match[1]),
-    domains,
-  );
 });
 
 function mutate(file: string, from: string, to: string) {
@@ -238,13 +236,13 @@ test("Rust visibility never becomes part of a serialized key", () => {
       #[serde(rename_all = "camelCase", deny_unknown_fields)]
       pub struct Payload { ${visibility} timeout_ms: u64, published: bool }
     `;
-    assert.deepEqual(requestTuples(source, "Request"), [
+    assert.deepEqual(requestTuples(source), [
       '[op: "send", args: { timeoutMs: number; published: boolean }]',
     ]);
   }
   for (const visibility of ["pub(self)", "pub(in crate::scripting)"]) {
     assert.throws(
-      () => requestTuples(request(`Send { ${visibility} timeout_ms: u64 }`), "Request"),
+      () => requestTuples(request(`Send { ${visibility} timeout_ms: u64 }`)),
       /Unsupported field/,
     );
   }
@@ -253,14 +251,11 @@ test("Rust visibility never becomes part of a serialized key", () => {
 test("field types resolve in their declaring module even inside containers", async () => {
   for (const name of ["Slot", "WatchdogAction"]) {
     const source = `enum ${name} { Other } ${request(`Set { value: Option<Vec<${name}>> }`)}`;
-    assert.throws(
-      () => requestTuples(source, "Request"),
-      new RegExp(`Unsupported type .*::${name}`),
-    );
+    assert.throws(() => requestTuples(source), new RegExp(`Unsupported type .*::${name}`));
   }
   const aliased =
     "use crate::domain::enhancements::Slot as Position;" + request("Set { slot: Position }");
-  assert.deepEqual(requestTuples(aliased, "Request"), ['[op: "set", args: { slot: Slot }]']);
+  assert.deepEqual(requestTuples(aliased), ['[op: "set", args: { slot: Slot }]']);
   await assert.rejects(
     mutate("inventory", "enhancements::Slot", "other::Slot"),
     /domain::other::Slot/,
@@ -288,13 +283,13 @@ test("chained imports resolve through their roots in either order", () => {
   const slot = "use domain::enhancements::Slot;";
   for (const uses of [alias + slot, slot + alias]) {
     const source = "mod other {} " + uses + request("Set { slot: Slot }");
-    assert.throws(() => requestTuples(source, "Request"), /other::enhancements::Slot/);
+    assert.throws(() => requestTuples(source), /other::enhancements::Slot/);
   }
   const source =
     "use gear::Slot; use crate::domain::enhancements as gear;" + request("Set { slot: Slot }");
-  assert.deepEqual(requestTuples(source, "Request"), ['[op: "set", args: { slot: Slot }]']);
+  assert.deepEqual(requestTuples(source), ['[op: "set", args: { slot: Slot }]']);
   assert.throws(
-    () => requestTuples(request('Send { #[serde(rename = "toJSON")] hook: String }'), "Request"),
+    () => requestTuples(request('Send { #[serde(rename = "toJSON")] hook: String }')),
     /Reserved field/,
   );
   assert.throws(

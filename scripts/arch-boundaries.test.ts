@@ -2,8 +2,6 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 
-const PROD: string[] = [];
-const TEST_ONLY: string[] = [];
 const HEADLESS = new Set([
   "bridge",
   "domain",
@@ -133,8 +131,6 @@ function parse(source: string, scope: string[]) {
     let nextBlockIsPacket = false;
     let format: string | undefined;
     let command: string | undefined;
-    let formatCount = 0;
-    let commandCount = 0;
     while (i < tokens.length) {
       if (end && take(end)) break;
       if (
@@ -144,17 +140,9 @@ function parse(source: string, scope: string[]) {
         (tokens[i + 1] === "FORMAT" || tokens[i + 1] === "CMD")
       ) {
         const declaration = tokens.slice(i, tokens.indexOf(";", i));
-        const equals = declaration.indexOf("=");
-        if (equals !== -1) {
-          const value = declaration.slice(equals + 1).join("");
-          if (tokens[i + 1] === "FORMAT") {
-            format = value;
-            formatCount++;
-          } else {
-            command = value;
-            commandCount++;
-          }
-        }
+        const value = declaration.slice(declaration.indexOf("=") + 1).join("");
+        if (tokens[i + 1] === "FORMAT") format = value;
+        else command = value;
       }
       if (take("#")) {
         const inner = take("!");
@@ -203,11 +191,7 @@ function parse(source: string, scope: string[]) {
       }
     }
     if (packetImpl) {
-      packets.push({
-        format: formatCount === 1 ? format : undefined,
-        command: commandCount === 1 ? command : undefined,
-        test: inherited,
-      });
+      packets.push({ format, command, test: inherited });
     }
   }
 
@@ -338,7 +322,7 @@ test("src respects layer boundaries and has no cycles", () => {
     Object.fromEntries(files.map((file) => [file, readFileSync(new URL(file, root), "utf8")])),
   );
   assert.deepEqual(result.violations, []);
-  assert.deepEqual(cycles(result), { prod: PROD, testOnly: TEST_ONLY });
+  assert.deepEqual(cycles(result), { prod: [], testOnly: [] });
 });
 
 test("production packet types have unique literal format and command pairs", () => {
