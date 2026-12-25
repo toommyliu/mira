@@ -83,6 +83,16 @@ test("rust bindings pass declared defaults when an argument is omitted", () => {
   assert.match(renderRust(parseBridge([source])), /pad\.unwrap_or\("Spawn"\)/);
 });
 
+test("an escaped backslash at the end of a default keeps the next parameter separate", () => {
+  const source = world(String.raw`
+    [BridgeExport]
+    public static function jump(cell:String = "A,\\", pad:String = 'Spawn'):void {}
+`);
+  const rust = renderRust(parseBridge([source]));
+  assert.ok(rust.includes(String.raw`cell.unwrap_or("A,\\")`));
+  assert.ok(rust.includes('pad.unwrap_or("Spawn")'));
+});
+
 test("rust lists every export name for calls by name", () => {
   const source = world(`
     [BridgeExport]
