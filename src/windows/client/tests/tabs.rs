@@ -296,7 +296,7 @@ async fn tools_open_for_an_open_client_and_never_open_one(cx: &mut gpui::TestApp
     std::fs::remove_dir_all(folder).unwrap();
 }
 
-fn init_tool_windows(cx: &mut gpui::TestAppContext) -> PathBuf {
+pub(super) fn init_tool_windows(cx: &mut gpui::TestAppContext) -> PathBuf {
     use crate::windows::init_tools;
     let folder = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir_all(&folder).unwrap();

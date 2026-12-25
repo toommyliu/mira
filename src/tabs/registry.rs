@@ -426,25 +426,15 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
                     .iter()
                     .position(|(pending, _)| pending.setup() == setup)
                     .map_or(home, |index| pending.remove(index).0);
-                let opened = window.and_then(|window| Ok((window, window.entity(cx)?.downgrade())));
-                match opened {
-                    Ok((handle, client)) => {
-                        let title = home.title();
+                let title = home.title();
+                let enrolled = window.and_then(|handle| {
+                    Self::enroll(home, handle, attention == Attention::Front, cx)?;
+                    Ok(handle)
+                });
+                match enrolled {
+                    Ok(handle) => {
                         if title != opened_as {
                             Self::apply(handle, WindowEffect::Title(title), cx);
-                        }
-                        let shown = attention == Attention::Front;
-                        let game = GameWindow {
-                            home,
-                            handle: handle.into(),
-                            client: client.into(),
-                            shown,
-                        };
-                        let windows = &mut cx.global_mut::<TabRegistry>().windows;
-                        if shown {
-                            windows.insert(0, game);
-                        } else {
-                            windows.push(game);
                         }
                         Some(handle.into())
                     }
@@ -456,6 +446,27 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
             })
         })
         .shared()
+    }
+
+    fn enroll(
+        home: Home,
+        handle: WindowHandle<Self>,
+        shown: bool,
+        cx: &mut App,
+    ) -> anyhow::Result<()> {
+        let game = GameWindow {
+            home,
+            handle: handle.into(),
+            client: handle.entity(cx)?.downgrade().into(),
+            shown,
+        };
+        let windows = &mut cx.global_mut::<TabRegistry>().windows;
+        if shown {
+            windows.insert(0, game);
+        } else {
+            windows.push(game);
+        }
+        Ok(())
     }
 
     #[cfg(test)]

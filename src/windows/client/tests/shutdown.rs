@@ -153,7 +153,7 @@ fn another_window_can_switch_tabs_while_a_player_is_stopping(cx: &mut gpui::Test
     std::fs::remove_dir_all(folder).unwrap();
 }
 
-fn player_channels(
+pub(super) fn player_channels(
     tab: &Entity<PlayerView>,
     cx: &mut gpui::VisualTestContext,
 ) -> (
@@ -164,17 +164,14 @@ fn player_channels(
     let (exit, exited) = tokio::sync::oneshot::channel();
     let (send, outputs) = async_channel::unbounded();
     let (sample, stats) = tokio::sync::watch::channel(None);
-    cx.update(|window, cx| {
-        tab.update(cx, |tab, cx| {
-            tab.outputs = Some(PlayerView::watch_player(
-                tab.session.exit.clone(),
-                exited,
-                outputs,
-                stats,
-                window,
-                cx,
-            ));
-        })
+    tab.update(cx, |tab, cx| {
+        tab.outputs = Some(PlayerView::watch_player(
+            tab.session.exit.clone(),
+            exited,
+            outputs,
+            stats,
+            cx,
+        ));
     });
     (exit, send, sample)
 }

@@ -23,6 +23,7 @@ mod tab_row;
 
 pub(super) use self::tab_row::state as tab_state;
 use self::{
+    carry::{Carrying, Peek, Visit, held_tabs},
     edge_pills::EdgePills,
     sidebar::{Resize, Sidebar},
     tab_row::{TabRow, Tally},
@@ -38,7 +39,7 @@ use mira_ui::{
     components::Empty,
     h_flex,
     primitives::{
-        Align, Button, Dialog, DropdownMenu, Icon, MenuItem, Placement, Side, Tabs,
+        Align, Button, Carry, Dialog, DropdownMenu, Icon, MenuItem, Placement, Side, Tabs,
         button::{Size, Variant},
     },
     theme::CONTROL_SM,
@@ -71,6 +72,7 @@ actions!(
         NewSession,
         ReopenSession,
         CloseSession,
+        MoveToNewWindow,
         NextSession,
         PreviousSession,
         ToggleSidebar,
@@ -123,6 +125,9 @@ pub struct Client {
     last_closed: Option<AccountId>,
     active: usize,
     picked: HashSet<EntityId>,
+    carrying: Option<Carrying>,
+    visit: Option<Visit>,
+    peek: Option<Peek>,
     layout: Layout,
     expanding: Option<Task<()>>,
     sidebar: Sidebar,
@@ -242,6 +247,7 @@ fn row_menu(
     } else {
         Vec::new()
     };
+    items.extend(carry::move_menu(client, &tabs, cx));
     let close = MenuItem::action(
         label,
         on_client(client, move |client, window, cx| {
@@ -457,18 +463,7 @@ impl TabWindow for Client {
         cx: &mut App,
     ) -> Task<anyhow::Result<WindowHandle<Self>>> {
         let options = window_options(home, attention, cx);
-        cx.open_window(options, move |window, cx| {
-            settings::follow_system(window);
-            let view =
-                Client::new(shared, blank_tab, window, cx).expect("create the AQW player view");
-            let weak = view.downgrade();
-            window.on_window_should_close(cx, move |window, cx| {
-                weak.update(cx, |client, cx| client.may_close_window(window, cx))
-                    .unwrap_or(true)
-            });
-            window.focus(&view.read(cx).focus_handle(cx), cx);
-            view
-        })
+        Self::create(options, blank_tab, shared, cx)
     }
 
     fn open_account(
@@ -485,6 +480,7 @@ impl TabWindow for Client {
     }
 
     fn shutdown(&mut self, cx: &mut App) {
+        self.abandon_drag(cx);
         if !self.group.closing {
             self.cancel_pending_runs(cx);
             self.group.close();
@@ -497,6 +493,26 @@ impl TabWindow for Client {
 }
 
 impl Client {
+    fn create(
+        options: WindowOptions,
+        blank_tab: bool,
+        shared: TabResources,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<WindowHandle<Self>>> {
+        cx.open_window(options, move |window, cx| {
+            settings::follow_system(window);
+            let view =
+                Client::new(shared, blank_tab, window, cx).expect("create the AQW player view");
+            let weak = view.downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                weak.update(cx, |client, cx| client.may_close_window(window, cx))
+                    .unwrap_or(true)
+            });
+            window.focus(&view.read(cx).focus_handle(cx), cx);
+            view
+        })
+    }
+
     fn new(
         shared: TabResources,
         blank_tab: bool,
@@ -529,6 +545,9 @@ impl Client {
                 last_closed: None,
                 active: 0,
                 picked: HashSet::new(),
+                carrying: None,
+                visit: None,
+                peek: None,
                 layout: Layout::Single,
                 expanding: None,
                 sidebar: Sidebar::saved(cx),
@@ -600,6 +619,9 @@ impl Client {
                 last_closed: None,
                 active: 0,
                 picked: HashSet::new(),
+                carrying: None,
+                visit: None,
+                peek: None,
                 layout: Layout::Single,
                 expanding: None,
                 sidebar: Sidebar {
@@ -641,8 +663,18 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let session = self.session(view, window, cx);
+        self.sessions.push(session);
+    }
+
+    fn session(
+        &mut self,
+        view: Entity<PlayerView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> GameTab<PlayerView> {
         self.numbered += 1;
-        self.sessions.push(GameTab {
+        GameTab {
             number: self.numbered,
             unseen: false,
             _subscriptions: [
@@ -680,7 +712,7 @@ impl Client {
                 }),
             ],
             view,
-        });
+        }
     }
 
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1321,28 +1353,29 @@ impl Client {
 
     fn rows(&self, cx: &App) -> Rc<[TabRow]> {
         let now = Instant::now();
-        self.sessions
-            .iter()
-            .enumerate()
-            .map(|(index, session)| {
-                let glance = session.view.read(cx).glance(now, cx);
-                TabRow {
-                    number: session.number,
-                    view: session.view.entity_id(),
-                    title: session.title(cx),
-                    glance: if self.waits_to_log_in(session, cx) {
-                        glance.waiting_to_log_in()
-                    } else {
-                        glance
-                    },
-                    unseen: session.unseen,
-                    hint: self
-                        .shortcut_hints
-                        .then(|| keys_for(&SelectSession(index), cx))
-                        .flatten(),
-                }
-            })
+        (0..self.sessions.len())
+            .map(|index| self.row(index, now, cx))
             .collect()
+    }
+
+    fn row(&self, index: usize, now: Instant, cx: &App) -> TabRow {
+        let session = &self.sessions[index];
+        let glance = session.view.read(cx).glance(now, cx);
+        TabRow {
+            number: session.number,
+            view: session.view.entity_id(),
+            title: session.title(cx),
+            glance: if self.waits_to_log_in(session, cx) {
+                glance.waiting_to_log_in()
+            } else {
+                glance
+            },
+            unseen: session.unseen,
+            hint: self
+                .shortcut_hints
+                .then(|| keys_for(&SelectSession(index), cx))
+                .flatten(),
+        }
     }
 
     fn sidebar(
@@ -1365,8 +1398,14 @@ impl Client {
         let opener = client.clone();
         let mover = client.clone();
         let picker = client.clone();
+        let carrier = client.clone();
+        let host = client.clone();
         let keys: Vec<_> = rows.iter().map(|row| ("session", row.number)).collect();
         let face_theme = theme.clone();
+        let held_rows = rows.clone();
+        let (moved_rows, carried_rows) = (rows.clone(), rows.clone());
+        let card_is_drawn = self.card_is_drawn();
+        let guests = self.visit.as_ref().map(|visit| visit.guests.clone());
         let tabs = Tabs::new("sessions", "Tabs", rows.len(), move |index| {
             let row = &rows[index];
             let tab = row.tab(&face_theme).context_menu({
@@ -1386,6 +1425,10 @@ impl Client {
         .keys(keys)
         .selected(active)
         .picked(self.picked_rows())
+        .hosts(guests, move |at, window, cx| {
+            host.update(cx, |client, cx| client.arrive(at, window, cx))
+                .ok();
+        })
         .track_scroll(&self.tab_scroll)
         .on_select(move |index, window, cx| {
             selector
@@ -1402,9 +1445,34 @@ impl Client {
         })
         .on_move(move |rows, to, _, cx| {
             mover
-                .update(cx, |client, cx| client.move_sessions(rows, to, cx))
+                .update(cx, |client, cx| {
+                    if client.lists(&moved_rows) {
+                        client.move_sessions(rows, to, cx);
+                    }
+                })
                 .ok();
-        });
+        })
+        .roams(
+            self.sidebar_bounds(window, cx),
+            move |carried, _, cx| {
+                let row = held_rows.get(carried.grabbed).filter(|_| !card_is_drawn)?;
+                let held = held_tabs(row, carried.rows.len(), cx.theme());
+                let size = carried.size();
+                Some(held.w(size.width).h(size.height).into_any_element())
+            },
+            move |carry, window, cx| {
+                carrier
+                    .update(cx, |client, cx| {
+                        let carry = if client.lists(&carried_rows) {
+                            carry
+                        } else {
+                            Carry::Ended
+                        };
+                        client.carry(carry, window, cx);
+                    })
+                    .ok();
+            },
+        );
         let list = EdgePills::over(
             tabs,
             &self.tab_scroll,
@@ -1417,7 +1485,7 @@ impl Client {
         );
         theme
             .sidebar_pane()
-            .w(self.sidebar.shown_width(window, cx.theme()))
+            .w(self.sidebar.full_width(window, cx.theme()))
             .h_full()
             .child(
                 div()
@@ -1805,7 +1873,12 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let shown = self.sidebar.open;
+        let peeked = self.peeked(window, cx);
+        let shown = self.sidebar.open || peeked.is_some();
+        if !shown && self.carrying.is_some() {
+            cx.stop_active_drag(window);
+            self.put_down(cx);
+        }
         let rows = shown.then(|| self.rows(cx));
         let ticking = window.is_visible()
             && rows
@@ -1821,8 +1894,25 @@ impl Client {
                     .map(|session| (self.standing(session, cx), session.unseen)),
             )
         };
-        let sidebar = rows.map(|rows| self.sidebar(rows, window, cx));
-        let edge = shown.then(|| self.sidebar_edge(window, cx));
+        let edge = self.sidebar.open.then(|| self.sidebar_edge(window, cx));
+        let sidebar = rows.map(|rows| self.sidebar(rows, window, cx).into_any_element());
+        let (beside, over) = match peeked {
+            Some(shown) => (None, sidebar.map(|sidebar| (sidebar, shown))),
+            None => (sidebar, None),
+        };
+        let over = over.map(|(sidebar, shown)| {
+            let theme = cx.theme();
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .w(self.sidebar.full_width(window, theme) * shown)
+                .overflow_hidden()
+                .occlude()
+                .shadow(theme.popup_shadow())
+                .child(sidebar)
+        });
         let dialogs = self
             .sessions
             .get(self.active)
@@ -1838,6 +1928,7 @@ impl Client {
             .flex()
             .size_full()
             .child(mira_ui::nav::pointer_probe())
+            .child(Self::missed_release())
             .child(crate::windows::quit::Overlay)
             .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_tab(window, cx)))
             .on_action(
@@ -1852,6 +1943,9 @@ impl Client {
                     }
                 }
             }))
+            .when(self.can_move_out(), |root| {
+                root.on_action(cx.listener(|this, _: &MoveToNewWindow, _, cx| this.move_out(cx)))
+            })
             .on_action(cx.listener(|this, _: &NextSession, window, cx| this.step(1, window, cx)))
             .on_action(
                 cx.listener(|this, _: &PreviousSession, window, cx| this.step(-1, window, cx)),
@@ -1875,7 +1969,7 @@ impl Client {
             .on_action(cx.listener(|this, action: &SelectSession, window, cx| {
                 this.select(action.0, window, cx)
             }))
-            .children(sidebar)
+            .children(beside)
             .child(
                 div()
                     .flex()
@@ -1885,9 +1979,15 @@ impl Client {
                     .min_w_0()
                     .h_full()
                     .child(body)
-                    .children(status),
+                    .children(status)
+                    .children(
+                        self.visit
+                            .is_some()
+                            .then(|| div().absolute().inset_0().occlude()),
+                    ),
             )
             .children(edge)
+            .children(over)
             .child(self.bar_start(tally, window, cx))
             .children(self.sidebar_drag(cx))
             .children(

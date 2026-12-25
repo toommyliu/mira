@@ -117,6 +117,8 @@ fn menus(cx: &App) -> Vec<Menu> {
         Menu::new("Window").items([
             MenuItem::action("Minimize", Minimize),
             MenuItem::action("Zoom", Zoom),
+            MenuItem::separator(),
+            MenuItem::action("Move Tab to New Window", super::MoveToNewWindow),
         ]),
     ]
 }

@@ -41,6 +41,7 @@ use crate::{
     bridge::packets::Sender,
     domain::packets::{self as packet, Delivery, PacketProblem, PacketTarget},
     ruffle::Command,
+    tabs::registry::TabWindow as _,
 };
 
 const WIDTH: f32 = 900.0;
@@ -244,8 +245,10 @@ impl Packets {
                 this.commit_delay(cx)
             }),
             cx.on_release(|this, cx| {
-                for view in this.client.read(cx).views() {
-                    view.read(cx).automation.set_capture(false);
+                for client in Client::clients(cx).iter().chain([&*this.client]) {
+                    for view in client.read(cx).views() {
+                        view.read(cx).automation.set_capture(false);
+                    }
                 }
             }),
         ];

@@ -161,6 +161,26 @@ pub(super) fn close<T: TabTool>(client: EntityId, cx: &mut App) {
     });
 }
 
+pub(super) fn follow<T: TabTool>(
+    from: EntityId,
+    to: Entity<Client>,
+    moved: Vec<EntityId>,
+    cx: &mut App,
+) {
+    single_window::when_open(cx, move |handle: WindowHandle<T>, cx| {
+        handle
+            .update(cx, |tool, _, cx| {
+                let TabBinding { client, shown, .. } = tool.binding();
+                let shows = |shown: &ShownTab| moved.contains(&shown.id);
+                if client.entity_id() == from && shown.as_ref().is_some_and(shows) {
+                    *client = Followed::new(to, cx);
+                    tool.show(cx);
+                }
+            })
+            .ok();
+    });
+}
+
 fn resolve(
     target: ToolTarget,
     tabs: &[EntityId],
