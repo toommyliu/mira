@@ -1,10 +1,10 @@
 use gpui::{
-    AccessibleAction, App, Context, InteractiveElement as _, IntoElement, KeyDownEvent,
-    MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, Orientation, ParentElement as _,
-    Pixels, Role, StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas, div,
+    AccessibleAction, App, Context, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, Orientation, ParentElement as _, Pixels, Role,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas, div,
     prelude::FluentBuilder as _, px,
 };
-use mira_ui::{ActiveTheme as _, FOCUS_SCOPE, Theme, nav};
+use mira_ui::{ActiveTheme as _, Theme};
 
 use super::Client;
 use crate::{
@@ -13,10 +13,8 @@ use crate::{
 };
 
 const STEP: Pixels = px(8.0);
-const LARGE_STEP: Pixels = px(40.0);
 const GRIP_INSIDE: Pixels = px(3.0);
 const GRIP: Pixels = px(8.0);
-const EDGE: Pixels = px(2.0);
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) struct Sidebar {
@@ -181,32 +179,13 @@ impl Client {
         self.save_sidebar(self.sidebar.resized(to, window, cx.theme()), window, cx);
     }
 
-    fn sidebar_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let modifiers = event.keystroke.modifiers;
-        if modifiers.alt || modifiers.control || modifiers.platform {
-            return;
-        }
-        let step = if modifiers.shift { LARGE_STEP } else { STEP };
-        match event.keystroke.key.as_str() {
-            "left" => self.step_sidebar(-step, window, cx),
-            "right" => self.step_sidebar(step, window, cx),
-            "home" => self.step_sidebar(-SidebarWidth::MAX, window, cx),
-            "end" => self.step_sidebar(SidebarWidth::MAX, window, cx),
-            "enter" => self.toggle_sidebar(window, cx),
-            _ => return,
-        }
-        cx.stop_propagation();
-    }
-
     pub(super) fn sidebar_edge(
         &self,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let focused = nav::keyboard_focused(&self.sidebar_edge, window, cx);
         let width = self.sidebar.shown_width(window, cx.theme());
         let theme = cx.theme();
-        let (ring, inset) = (theme.ring, theme.radius.control);
         div()
             .id("sidebar-edge")
             .debug_selector(|| "sidebar-edge".into())
@@ -233,9 +212,6 @@ impl Client {
                         .ok();
                 }
             })
-            .track_focus(&self.sidebar_edge)
-            .key_context(FOCUS_SCOPE)
-            .on_key_down(cx.listener(Self::sidebar_key))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::press_sidebar_edge))
             .absolute()
             .top_0()
@@ -244,18 +220,6 @@ impl Client {
             .w(GRIP)
             .block_mouse_except_scroll()
             .cursor_col_resize()
-            .when(focused, |edge| {
-                edge.child(
-                    div()
-                        .absolute()
-                        .top(inset)
-                        .bottom(inset)
-                        .left(GRIP_INSIDE - EDGE / 2.0)
-                        .w(EDGE)
-                        .rounded_full()
-                        .bg(ring),
-                )
-            })
     }
 
     pub(super) fn sidebar_drag(&self, cx: &mut Context<Self>) -> Option<impl IntoElement + use<>> {

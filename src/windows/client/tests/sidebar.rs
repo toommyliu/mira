@@ -134,38 +134,6 @@ fn double_clicking_the_sidebar_edge_restores_its_default_width(cx: &mut gpui::Te
 }
 
 #[gpui::test]
-fn the_sidebar_edge_works_from_the_keyboard(cx: &mut gpui::TestAppContext) {
-    let (client, cx) = with_sidebar(cx);
-    let tabs = super::grid::mounted_grid::<1>(&client, 0, cx);
-    let game = tabs[0].0.read_with(cx, |view, _| view.focus.clone());
-    let edge = client.read_with(cx, |client, _| client.sidebar_edge.clone());
-    cx.update(|window, cx| {
-        window.activate_window();
-        window.focus(&game, cx);
-        window.focus_prev(cx);
-    });
-    cx.run_until_parked();
-    cx.simulate_keystrokes("tab");
-    assert!(cx.update(|window, _| edge.is_focused(window)));
-    for (keys, width) in [
-        ("right", 216.0),
-        ("shift-left", 176.0),
-        ("right right", 192.0),
-        ("home", 176.0),
-        ("left", 176.0),
-        ("end", 400.0),
-        ("alt-left", 400.0),
-        ("cmd-left", 400.0),
-        ("enter", 0.0),
-    ] {
-        cx.simulate_keystrokes(keys);
-        cx.run_until_parked();
-        assert_eq!(shown(&client, cx), width, "{keys}");
-    }
-    assert_eq!(saved(cx), (false, 400.0));
-}
-
-#[gpui::test]
 fn a_narrow_window_limits_the_sidebar_without_changing_its_saved_width(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -301,41 +269,25 @@ fn a_window_saves_only_what_it_changed_about_the_sidebar(cx: &mut gpui::TestAppC
 
 #[test]
 fn snapshot_sidebar_widths() {
-    for (name, width, focused) in [
-        ("client-sidebar-narrowest", SidebarWidth::MIN, false),
-        ("client-sidebar-widest", SidebarWidth::MAX, false),
-        ("client-sidebar-edge-focused", px(240.0), true),
+    for (name, width) in [
+        ("client-sidebar-narrowest", SidebarWidth::MIN),
+        ("client-sidebar-widest", SidebarWidth::MAX),
     ] {
         let folder = crate::test_support::scratch(name);
-        mira_ui::snapshot_with(
-            name,
-            size(px(920.0), px(566.0)),
-            |window, cx| {
-                crate::settings::init(folder.join("settings.json"), cx);
-                let client = Client::empty_for_tests(&folder, cx);
-                client.update(cx, |client, cx| {
-                    client.sidebar = Sidebar {
-                        open: true,
-                        width: SidebarWidth::new(width),
-                    };
-                    for _ in 0..3 {
-                        hold_player(client, crate::ruffle::Runtime::observed().0, window, cx);
-                    }
-                    client.show(window, cx);
-                });
-                client
-            },
-            |cx, window| {
-                if focused {
-                    cx.update_window(window, |root, window, cx| {
-                        let client = root.downcast::<Client>().unwrap();
-                        window.focus(&client.read(cx).sidebar_edge.clone(), cx);
-                        window.dispatch_keystroke(gpui::Keystroke::parse("right").unwrap(), cx);
-                    })
-                    .unwrap();
-                    cx.run_until_parked();
+        mira_ui::snapshot(name, size(px(920.0), px(566.0)), |window, cx| {
+            crate::settings::init(folder.join("settings.json"), cx);
+            let client = Client::empty_for_tests(&folder, cx);
+            client.update(cx, |client, cx| {
+                client.sidebar = Sidebar {
+                    open: true,
+                    width: SidebarWidth::new(width),
+                };
+                for _ in 0..3 {
+                    hold_player(client, crate::ruffle::Runtime::observed().0, window, cx);
                 }
-            },
-        );
+                client.show(window, cx);
+            });
+            client
+        });
     }
 }
