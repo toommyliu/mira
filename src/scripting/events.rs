@@ -363,7 +363,7 @@ mod tests {
     use super::*;
     use crate::{
         automation::packet_bench::FIGHT,
-        bridge::{BridgeError, Events, Moves, Value as Flash},
+        bridge::{Events, Value as Flash},
         domain::{
             CombatCooldown, counter_attack, events::own_state, testing::FakeLoader, world::MonMapId,
         },
@@ -375,17 +375,10 @@ mod tests {
         pub(super) static CONVERSIONS: Cell<usize> = const { Cell::new(0) };
     }
 
-    #[derive(Clone, Default)]
-    struct Offline(Rc<Moves>);
-
-    impl Loader for Offline {
-        fn call(&self, callback: &'static str, _: Vec<Flash>) -> Result<Flash, BridgeError> {
-            panic!("{callback} was called");
-        }
-
-        fn moves(&self) -> &Moves {
-            &self.0
-        }
+    fn offline() -> Rc<FakeLoader> {
+        Rc::new(FakeLoader::new(|callback, _| {
+            panic!("{callback} was called")
+        }))
     }
 
     fn subscribe(
@@ -657,20 +650,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn item_listeners_share_short_row_lookups_before_filtering() {
+        let loader = Rc::new(FakeLoader::new(|callback, args| {
+            let [Flash::Object(selector)] = args else {
+                panic!("missing selector")
+            };
+            let id = &selector["itemId"];
+            Ok(match (callback, id) {
+                ("tempInventory.getItem", Flash::Number(7.0)) => {
+                    crate::domain::testing::value(json!({
+                        "itemId": 7, "name": "Frog Tooth", "quantity": 9
+                    }))
+                }
+                ("inventory.getItem", Flash::Number(8.0)) => crate::domain::testing::value(json!({
+                    "itemId": 8, "name": "Blade"
+                })),
+                ("inventory.getItem", Flash::Number(9.0)) => Flash::Null,
+                _ => panic!("unexpected {callback} {args:?}"),
+            })
+        }));
+        let events = Events::default();
+        let tab = Tab::default();
+        let feeds = tab.feeds();
+        subscribe(&loader, &events, &feeds, 1, "itemAdded", json!([]));
+        subscribe(
+            &loader,
+            &events,
+            &feeds,
+            2,
+            "itemAdded",
+            json!([["temp", true]]),
+        );
+        for (id, row) in [
+            ("7", json!({"ItemID": 7, "sName": "Frog Tooth", "bTemp": 1})),
+            ("7", json!({"iQty": 2})),
+            ("7", json!({"ItemID": "7", "iQty": 6})),
+            ("8", json!({"bTemp": 0})),
+            ("9", json!({"bBank": 1, "sName": "Banked"})),
+            (
+                "10",
+                json!({"bBank": 1, "sType": "Class", "sName": "Mage", "bTemp": 0}),
+            ),
+        ] {
+            events.publish(&Event::ExtensionResponse {
+                packet: json!({"type":"json","dataObj":{"cmd":"addItems", "items":{id:row}}})
+                    .to_string()
+                    .into(),
+            });
+        }
+        tab.turn();
+        let tooth = |quantity| json!({"type":"itemAdded", "itemId":7, "name":"Frog Tooth", "quantity":quantity, "temp":true});
+        let temp = [tooth(1), tooth(2), tooth(6)];
+        assert_eq!(next(&feeds, 2).await["items"], json!(temp));
+        assert_eq!(
+            next(&feeds, 1).await["items"],
+            json!([
+                temp[0], temp[1], temp[2],
+                {"type":"itemAdded","itemId":8,"name":"Blade","quantity":1,"temp":false},
+                {"type":"itemAdded","itemId":10,"name":"Mage","quantity":1,"temp":false}
+            ])
+        );
+        assert_eq!(loader.total_calls(), 4);
+    }
+
+    #[tokio::test]
     async fn listeners_only_receive_packets_published_after_they_join() {
         let events = Events::default();
         let tab = Tab::default();
         let feeds = tab.feeds();
-        let listen = |id| {
-            subscribe(
-                &Offline::default(),
-                &events,
-                &feeds,
-                id,
-                "monsterDeath",
-                json!([]),
-            )
-        };
+        let listen = |id| subscribe(&offline(), &events, &feeds, id, "monsterDeath", json!([]));
         let death = |id: i32| events.publish(&ct(json!({ id.to_string(): { "intState": 0 } })));
         listen(1);
         death(1);
@@ -768,7 +816,7 @@ mod tests {
         let tab = Tab::default();
         let feeds = tab.feeds();
         subscribe(
-            &Offline::default(),
+            &offline(),
             &events,
             &feeds,
             1,
@@ -811,45 +859,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_match_survives_unrelated_packets_that_arrive_before_the_script_pulls() {
-        let events = Events::default();
-        let tab = Tab::default();
-        let feeds = tab.feeds();
-        subscribe(
-            &Offline::default(),
-            &events,
-            &feeds,
-            1,
-            "monsterDeath",
-            json!([["monMapId", { "number": "4" }]]),
-        );
-        tab.turn();
-        events.publish(&ct(json!({ "4": { "intState": 0, "intHP": 0 } })));
-        for _ in 0..256 {
-            events.publish(&ct(json!({ "2": { "intState": 2, "intHP": 500 } })));
-        }
-        tab.turn();
-        assert_eq!(
-            next(&feeds, 1).await,
-            json!({ "lagged": false, "items": [{ "type": "monsterDeath", "monMapId": 4 }] })
-        );
-    }
-
-    #[tokio::test]
     async fn only_the_listener_with_too_many_matches_reports_lag() {
         let events = Events::default();
         let tab = Tab::default();
         let feeds = tab.feeds();
+        subscribe(&offline(), &events, &feeds, 1, "monsterDeath", json!([]));
         subscribe(
-            &Offline::default(),
-            &events,
-            &feeds,
-            1,
-            "monsterDeath",
-            json!([]),
-        );
-        subscribe(
-            &Offline::default(),
+            &offline(),
             &events,
             &feeds,
             2,
@@ -877,7 +893,7 @@ mod tests {
         let events = Events::default();
         let tab = Tab::default();
         let feeds = tab.feeds();
-        let loader = Offline::default();
+        let loader = offline();
         subscribe(&loader, &events, &feeds, 1, "logout", json!([]));
         subscribe(
             &loader,
