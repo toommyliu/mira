@@ -1,5 +1,7 @@
+using System.Globalization;
 using System.Text;
 using System.Text.Json.Nodes;
+using Mira.Skua.Bot;
 using Mira.Skua.Protocol;
 using Skua.Core.Options;
 using Skua.Core.ViewModels;
@@ -8,6 +10,26 @@ namespace Mira.Skua.Tests;
 
 public class ScriptOptionsAndDialogsTests
 {
+    [Fact]
+    public void Fractional_options_round_trip_in_regions_with_a_decimal_comma()
+    {
+        var previous = CultureInfo.CurrentCulture;
+        try
+        {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
+            var options = new ScriptOptions([]);
+            options.Options.Add(new Option<double>("Delay", "", "", 0.5));
+            options.SetDefaults();
+            Assert.Equal(0.5, options.Get<double>("Delay"));
+            options.Set("Delay", 0.25);
+            Assert.Equal(0.25, options.Get<double>("Delay"));
+        }
+        finally
+        {
+            CultureInfo.CurrentCulture = previous;
+        }
+    }
+
     [Fact]
     public void Saved_options_restore_mixed_defaults_and_case_sensitive_keys()
     {

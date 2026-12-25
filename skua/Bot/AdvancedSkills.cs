@@ -1,4 +1,5 @@
 using System.ComponentModel;
+using System.Globalization;
 using System.Text.Json;
 using Skua.Core.Interfaces;
 using Skua.Core.Models;
@@ -104,13 +105,13 @@ public sealed class AdvancedSkills(Func<string> path) : IAdvancedSkillContainer
             switch (rule.Type)
             {
                 case "Health":
-                    parts.Add($"H{compare}{rule.Value}{unit}");
+                    parts.Add(string.Create(CultureInfo.InvariantCulture, $"H{compare}{rule.Value}{unit}"));
                     break;
                 case "Mana":
-                    parts.Add($"M{compare}{rule.Value}{unit}");
+                    parts.Add(string.Create(CultureInfo.InvariantCulture, $"M{compare}{rule.Value}{unit}"));
                     break;
                 case "PartyHealth":
-                    parts.Add($"PH{compare}{rule.Value}{unit}");
+                    parts.Add(string.Create(CultureInfo.InvariantCulture, $"PH{compare}{rule.Value}{unit}"));
                     break;
                 case "Wait":
                     parts.Add($"WW{rule.Timeout}");
@@ -130,5 +131,6 @@ public sealed class AdvancedSkills(Func<string> path) : IAdvancedSkillContainer
         string.Join(" ", rules.Select((rule, index) => $"MA{Aura(rule)}{(index < rules.Count - 1 ? join : "")}"));
 
     private static string Aura(SkillRuleJson rule) =>
-        $"{(rule.Comparison == "greater" ? ">" : "<")}\"{rule.AuraName}\" {rule.Value}{(rule.AuraTarget == "target" ? " TARGET" : "")}";
+        string.Create(CultureInfo.InvariantCulture,
+            $"{(rule.Comparison == "greater" ? ">" : "<")}\"{rule.AuraName}\" {rule.Value}{(rule.AuraTarget == "target" ? " TARGET" : "")}");
 }
