@@ -973,7 +973,7 @@ fn concurrent_session_takes_pick_up_after_the_version_they_last_saw() {
     let finished = start(
         &Folder::new(&[(
             "main.ts",
-            r#"import { Effect, Fiber } from "effect";
+            r#"import { Effect, Fiber, Scheduler } from "effect";
 import { Script, Session } from "mira";
 
 export default function* () {
@@ -982,7 +982,10 @@ export default function* () {
   const leader = yield* Session.subscribe("Leader");
   const pending = yield* Effect.forkChild(leader.take(), { startImmediately: true });
   yield* Fiber.interrupt(pending);
-  const [current, changed] = yield* Effect.all([leader.take(), leader.take()], { concurrency: 2 });
+  const first = leader.take().pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 4));
+  const reading = yield* Effect.forkChild(first, { startImmediately: true });
+  const changed = yield* leader.take();
+  const current = yield* Fiber.join(reading);
   console.log(`${current?.username}`);
   const place = changed?.place;
   console.log(`${place?.map}-${place?.room} ${place?.cell}`);

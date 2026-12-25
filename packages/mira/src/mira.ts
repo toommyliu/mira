@@ -1864,7 +1864,7 @@ const subscribeSession = (username: string): Subscription<SessionStatus | null> 
       ? Deferred.await(closed)
       : Effect.raceFirst(watch, Deferred.await(closed)),
   );
-  const take = Effect.suspend(() => {
+  const take = Effect.uninterruptibleMask((restore) => {
     const turn = Deferred.makeUnsafe<void>();
     const release = () => {
       const active = readers.values().next().value === turn;
@@ -1872,13 +1872,11 @@ const subscribeSession = (username: string): Subscription<SessionStatus | null> 
       const waiting = active && readers.values().next().value;
       if (waiting) Deferred.doneUnsafe(waiting, Effect.yieldNow);
     };
-    const read = Effect.uninterruptibleMask((restore) => {
-      const ready = readers.size === 0 ? next : Effect.andThen(Deferred.await(turn), next);
-      readers.add(turn);
-      return Effect.catchCause(restore(ready), (cause) => {
-        release();
-        return Effect.failCause(cause);
-      });
+    const ready = readers.size === 0 ? next : Effect.andThen(Deferred.await(turn), next);
+    readers.add(turn);
+    const read = Effect.catchCause(restore(ready), (cause) => {
+      release();
+      return Effect.failCause(cause);
     });
     // A reader interrupted during delivery must leave the cursor for the next reader.
     return Effect.map(read, (change) => {
