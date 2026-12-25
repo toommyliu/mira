@@ -1,4 +1,4 @@
-use std::rc::Rc;
+use std::{ops::Deref, rc::Rc};
 
 use gpui::{
     App, Context, Div, Entity, EntityId, ParentElement as _, SharedString, Styled as _,
@@ -67,8 +67,30 @@ impl ShownTab {
     }
 }
 
+pub(super) struct Followed {
+    client: Entity<Client>,
+    _changes: Subscription,
+}
+
+impl Followed {
+    pub(super) fn new<T: TabTool>(client: Entity<Client>, cx: &mut Context<T>) -> Self {
+        Self {
+            _changes: cx.observe(&client, |tool, _, cx| tool.show(cx)),
+            client,
+        }
+    }
+}
+
+impl Deref for Followed {
+    type Target = Entity<Client>;
+
+    fn deref(&self) -> &Entity<Client> {
+        &self.client
+    }
+}
+
 pub(super) struct TabBinding<'a> {
-    pub(super) client: &'a Entity<Client>,
+    pub(super) client: &'a mut Followed,
     pub(super) target: &'a mut ToolTarget,
     pub(super) shown: &'a mut Option<ShownTab>,
 }
@@ -109,7 +131,7 @@ pub(super) fn open<T: TabTool>(
     if let Some(shown) = single_window::shown::<T>(cx) {
         shown
             .update(cx, |tool, window, _| {
-                if *tool.binding().client != client {
+                if **tool.binding().client != client {
                     window.remove_window();
                 }
             })

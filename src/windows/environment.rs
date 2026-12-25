@@ -23,7 +23,7 @@ use super::{
     Client,
     client::CloseSession,
     form::{choices_row, note, row, section},
-    shown_tab::{self, ShownTab, TabBinding, TabTool, ToolTarget, watch_changes},
+    shown_tab::{self, Followed, ShownTab, TabBinding, TabTool, ToolTarget, watch_changes},
     single_window::Spec,
 };
 use crate::{
@@ -207,7 +207,7 @@ enum Pickup {
 }
 
 pub(super) struct Environment {
-    client: Entity<Client>,
+    client: Followed,
     focus: FocusHandle,
     target: ToolTarget,
     shown: Option<ShownTab>,
@@ -225,7 +225,7 @@ pub(super) struct Environment {
 impl TabTool for Environment {
     fn binding(&mut self) -> TabBinding<'_> {
         TabBinding {
-            client: &self.client,
+            client: &mut self.client,
             target: &mut self.target,
             shown: &mut self.shown,
         }
@@ -264,7 +264,7 @@ impl Environment {
                     .max_length(MAX_LIST)
             })
         });
-        let mut subscriptions = vec![cx.observe(&client, |this, _, cx| this.show(cx))];
+        let mut subscriptions = Vec::new();
         for (list, input) in List::ALL.into_iter().zip(&inputs) {
             subscriptions.push(
                 cx.subscribe(input, move |this, input, event, cx| match event {
@@ -290,7 +290,7 @@ impl Environment {
             );
         }
         let mut environment = Self {
-            client,
+            client: Followed::new(client, cx),
             focus: cx.focus_handle(),
             target,
             shown: None,

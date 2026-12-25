@@ -27,7 +27,7 @@ use super::{
     client::CloseSession,
     file_panel,
     form::LABEL_WIDTH,
-    shown_tab::{self, ShownTab, TabBinding, TabTool, ToolTarget, watch_changes},
+    shown_tab::{self, Followed, ShownTab, TabBinding, TabTool, ToolTarget, watch_changes},
     single_window::Spec,
 };
 use crate::{
@@ -185,7 +185,7 @@ impl Listed {
 }
 
 pub(super) struct LoaderGrabber {
-    client: Entity<Client>,
+    client: Followed,
     focus: FocusHandle,
     tab: ToolTarget,
     shown: Option<ShownTab>,
@@ -208,7 +208,7 @@ pub(super) struct LoaderGrabber {
     status: Option<Outcome>,
     taking: Option<Task<()>>,
     shop_warning: Option<ShopWarning>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 2],
 }
 
 #[derive(PartialEq, Eq, Hash)]
@@ -227,7 +227,7 @@ struct SourceNavigation {
 impl TabTool for LoaderGrabber {
     fn binding(&mut self) -> TabBinding<'_> {
         TabBinding {
-            client: &self.client,
+            client: &mut self.client,
             target: &mut self.tab,
             shown: &mut self.shown,
         }
@@ -287,7 +287,6 @@ impl LoaderGrabber {
                     cx.notify();
                 }
             }),
-            cx.observe(&client, |this, _, cx| this.show(cx)),
             cx.observe_window_activation(window, |this, window, cx| {
                 if window.is_window_active() {
                     this.read(cx);
@@ -295,7 +294,7 @@ impl LoaderGrabber {
             }),
         ];
         let mut grabber = Self {
-            client,
+            client: Followed::new(client, cx),
             focus: cx.focus_handle(),
             tab,
             shown: None,

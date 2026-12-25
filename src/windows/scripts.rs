@@ -46,7 +46,7 @@ use super::{
     script::failure,
     script_form::{ROOM_NOTE, room_text, rows},
     shortcuts,
-    shown_tab::{self, ShownTab, TabBinding, TabTool, ToolTarget},
+    shown_tab::{self, Followed, ShownTab, TabBinding, TabTool, ToolTarget},
     single_window::{self, Spec},
 };
 use crate::{
@@ -359,7 +359,7 @@ pub(super) fn load(cx: &mut App) {
 }
 
 pub(super) struct ScriptsWindow {
-    client: Entity<Client>,
+    client: Followed,
     focus: FocusHandle,
     tab: ToolTarget,
     shown: Option<ShownTab>,
@@ -397,7 +397,7 @@ pub(super) struct ScriptsWindow {
     toasts: Entity<Toaster>,
     dotnet: Option<Entity<super::dotnet::Setup>>,
     _view_changes: Option<Vec<Subscription>>,
-    _subscriptions: [Subscription; 13],
+    _subscriptions: [Subscription; 12],
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -560,7 +560,7 @@ impl SkuaOptions {
 impl TabTool for ScriptsWindow {
     fn binding(&mut self) -> TabBinding<'_> {
         TabBinding {
-            client: &self.client,
+            client: &mut self.client,
             target: &mut self.tab,
             shown: &mut self.shown,
         }
@@ -614,7 +614,6 @@ impl ScriptsWindow {
                 }
                 this.rescan(cx);
             }),
-            cx.observe(&client, |this, _, cx| this.show(cx)),
             cx.subscribe(&search, |this, _, event: &InputEvent, cx| match event {
                 InputEvent::Changed => {
                     this.search_view = LibraryNavigation::default();
@@ -675,7 +674,7 @@ impl ScriptsWindow {
             cx.observe_global::<crate::script_inputs::ScriptInputStore>(|_, cx| cx.notify()),
         ];
         let mut scripts = Self {
-            client,
+            client: Followed::new(client, cx),
             focus: cx.focus_handle(),
             tab,
             shown: None,
