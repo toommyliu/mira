@@ -179,6 +179,36 @@ export default function* () {
 }
 
 #[test]
+fn exit_rejects_invalid_flags_before_aborting_or_logging_out() {
+    let folder = Folder::new(&[(
+        "main.js",
+        r#"import { Script } from "mira";
+
+export default function* () {
+  for (const options of [{ logout: "false" }, { logout: true, closeTab: 1 }, { closeTab: null }]) {
+    try {
+      yield* Script.exit(options);
+    } catch (error) {
+      console.log(error instanceof TypeError, Script.signal.aborted);
+    }
+  }
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let finished = start(
+        &folder,
+        "main.js",
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(null)))),
+    )
+    .finish();
+    assert_eq!(player.seen(), [Seen::Ended]);
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["true false"; 3]);
+}
+
+#[test]
 fn exiting_runs_cleanup_and_cannot_be_caught() {
     let finished = run(&[(
         "main.ts",

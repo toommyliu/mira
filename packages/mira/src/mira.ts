@@ -1262,6 +1262,8 @@ export const Script = {
   /** Stops the script from anywhere, running cleanup before any requested logout or tab close. */
   exit: ({ logout = false, closeTab = false }: ExitOptions = {}): Effect.Effect<never> =>
     Effect.withFiber((fiber) => {
+      if (typeof logout !== "boolean") throw new TypeError("logout must be a boolean");
+      if (typeof closeTab !== "boolean") throw new TypeError("closeTab must be a boolean");
       if (!stopping.signal.aborted) {
         exiting.request = { logout, closeTab };
         Deferred.doneUnsafe(exited, Effect.void);
