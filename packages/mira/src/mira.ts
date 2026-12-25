@@ -14,7 +14,7 @@ import { snapshotJsonObject } from "./json.ts";
 import { publishStatus } from "./native.ts";
 import { background, exited, exiting, failed, stopping } from "./run.ts";
 import { ask, callDomain, callPatch, finite, prepared } from "./call.ts";
-import type { WireArgs } from "./wire.generated.ts";
+import { eventFields, type WireArgs } from "./wire.generated.ts";
 
 export type { AbortEvent, AbortListener, AbortSignal } from "./abort.ts";
 
@@ -1638,34 +1638,30 @@ export type EventFilter<T extends EventType> = { readonly type: T } & Partial<
   Omit<EventOf<T>, "type">
 >;
 
-const eventFields: {
-  readonly [T in EventType]: Readonly<Record<keyof Omit<EventOf<T>, "type">, true>>;
-} = {
-  monsterDeath: { monMapId: true },
-  itemDrop: { itemId: true, name: true, quantity: true },
-  afk: { username: true, self: true, afk: true },
-  zone: { zone: true },
-  mapJoined: { map: true },
-  cellChanged: { username: true, self: true, cell: true, pad: true },
-  playerJoined: { username: true, self: true },
-  playerLeft: { username: true, self: true },
-  logout: {},
-  playerState: { username: true, self: true, state: true },
-  monsterRespawn: { monMapId: true },
-  counterAttackStart: { monMapId: true },
-  counterAttackStop: { monMapId: true },
-  auraAdded: {
-    name: true,
-    targetType: true,
-    targetId: true,
-    self: true,
-    duration: true,
-    icon: true,
-  },
-  auraRemoved: { name: true, targetType: true, targetId: true, self: true },
-  message: { text: true, monMapId: true },
-  itemAdded: { itemId: true, name: true, quantity: true, temp: true },
-  questCompleted: { questId: true, name: true },
+type EventScalar = "string" | "boolean" | "integer" | "number";
+type EventRule = EventScalar | `${EventScalar}?` | readonly string[];
+
+const checkEventField = (key: string, rule: EventRule, value: unknown) => {
+  if (typeof value === "number") finite(key, value);
+  if (typeof rule !== "string") {
+    if (typeof value === "string" && rule.includes(value)) return;
+    throw new RangeError(`${key} must be one of ${rule.join(", ")}`);
+  }
+  const nullable = rule.endsWith("?");
+  if (nullable && value === null) return;
+  const expected = nullable ? rule.slice(0, -1) : rule;
+  if (expected === "integer") {
+    if (
+      typeof value === "number" &&
+      Number.isInteger(value) &&
+      value >= -2147483648 &&
+      value <= 2147483647
+    )
+      return;
+    throw new RangeError(`${key} must be a 32-bit integer${nullable ? " or null" : ""}`);
+  }
+  if (typeof value !== expected)
+    throw new RangeError(`${key} must be a ${expected}${nullable ? " or null" : ""}`);
 };
 
 const wireEventFilter = (filter: {
@@ -1673,14 +1669,15 @@ const wireEventFilter = (filter: {
   [key: string]: string | number | boolean | null | undefined;
 }): WireArgs["events"][1]["filter"] => {
   const { type } = filter;
+  if (typeof type !== "string" || !Object.hasOwn(eventFields, type))
+    throw new RangeError("type must be a known event type");
+  const fields: Readonly<Record<string, EventRule>> = eventFields[type];
   const encoded = [];
-  for (const key of Object.keys(eventFields[type] ?? {})) {
+  for (const [key, rule] of Object.entries(fields)) {
     const value = filter[key];
-    if (value !== undefined)
-      encoded.push([
-        key,
-        typeof value === "number" ? { number: String(finite(key, value)) } : value,
-      ] as const);
+    if (value === undefined) continue;
+    checkEventField(key, rule, value);
+    encoded.push([key, typeof value === "number" ? { number: String(value) } : value] as const);
   }
   return { type, fields: encoded };
 };

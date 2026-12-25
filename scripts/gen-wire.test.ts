@@ -449,13 +449,20 @@ test("item amounts and equipment options reach the native host under their wire 
 test("SDK requests preserve nested filters, profiles, patches and untagged HTTP bodies", async () => {
   const requests = captureRequests();
   function* script() {
-    const listener = yield* Events.subscribe({
-      type: "auraAdded",
+    const filter = {
+      type: "auraAdded" as const,
       name: "Focus",
       targetId: 42,
       self: true,
-      duration: null,
-    });
+      duration: 3.9999999999999996,
+      icon: null,
+      get monMapId(): never {
+        throw new Error("monMapId belongs to another event");
+      },
+    };
+    const open = Events.subscribe(filter);
+    filter.duration = 4;
+    const listener = yield* open;
     yield* listener.close();
     yield* Combat.kill("Frogzard", {
       profile: { onCooldown: "skip", steps: [{ skill: 2, pauseAfter: "1 second" }] },
@@ -480,7 +487,8 @@ test("SDK requests preserve nested filters, profiles, patches and untagged HTTP 
             ["name", "Focus"],
             ["targetId", { number: "42" }],
             ["self", true],
-            ["duration", null],
+            ["duration", { number: "3.9999999999999996" }],
+            ["icon", null],
           ],
         },
       },
