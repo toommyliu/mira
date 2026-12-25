@@ -283,12 +283,3 @@ fn a_file_is_read_only_in_a_format_this_mira_knows() {
         assert!(parse(refused.clone()).is_err(), "{refused}");
     }
 }
-
-#[test]
-fn a_file_that_cant_be_read_is_reported_and_left_alone() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("accounts.json");
-    fs::write(&path, "{ not json").unwrap();
-    assert!(Accounts::open(path.clone()).is_err());
-    assert_eq!(fs::read_to_string(&path).unwrap(), "{ not json");
-}

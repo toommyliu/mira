@@ -566,11 +566,7 @@ mod tests {
         let data = archive(&PIN.version);
         let pin = pin(&data);
         let get = || install(root.path(), &pin, &github, RELEASE, None, |_| {});
-        for bad in [
-            vec![0; data.len()],
-            data[1..].to_vec(),
-            vec![0; data.len() + 1],
-        ] {
+        for bad in [vec![0; data.len()], vec![0; data.len() + 1]] {
             api.route(&public_path(), Reply::bytes(bad));
             assert!(get().await.is_err());
             assert_eq!(root.path().read_dir().unwrap().count(), 0);

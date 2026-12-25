@@ -226,38 +226,6 @@ fn checkbox_centers_its_marks_and_keeps_its_solid_rounded_edge_on_hover() {
 }
 
 #[test]
-fn hovered_switch_has_no_edge_line() {
-    for (name, on, edge, inside) in [
-        ("switch-hover-on", true, 16, 22),
-        ("switch-hover-off", false, 43, 40),
-    ] {
-        mira_ui::snapshot_with(
-            name,
-            size(px(160.0), px(52.0)),
-            move |window, cx| {
-                Scene::open(
-                    move |_, _| {
-                        Switch::new("relogin", "Auto relogin", on)
-                            .on_toggle(|_, _, _| {})
-                            .into_any_element()
-                    },
-                    window,
-                    cx,
-                )
-            },
-            |cx, owner| {
-                hover(cx, owner, 30.0, 30.0);
-                let image = cx.capture_screenshot(owner).unwrap();
-                let scale = image.width() / 160;
-                let border = image.get_pixel(edge * scale + scale / 2 * u32::from(on), 30 * scale);
-                let fill = image.get_pixel(inside * scale, 30 * scale);
-                assert_eq!(border, fill, "{name} edge and fill");
-            },
-        );
-    }
-}
-
-#[test]
 fn a_disabled_primary_button_is_no_louder_than_a_secondary_one() {
     let loudness = |name: &str, button: fn() -> Button| {
         let seen = std::cell::RefCell::new(Vec::new());

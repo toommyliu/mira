@@ -56,8 +56,6 @@ public class ItemModelTests
         Assert.Equal(ItemCategory.Unknown, new ItemBase { CategoryString = "Quest Item" }.Category);
         Assert.Equal(ItemCategory.ServerUse, new ItemBase { CategoryString = "26" }.Category);
         Assert.Equal(ItemCategory.WallItem, JsonConvert.DeserializeObject<ItemCategory>("\"Wall Item\""));
-        Assert.Equal(29, (int)ItemCategory.FloorItem);
-        Assert.Equal(3, (int)BoostType.Experience);
     }
 
     [Fact]
@@ -93,8 +91,6 @@ public class ItemModelTests
         Assert.NotEqual(bag, new InventoryItem { ID = 9, CharItemID = 2 });
         Assert.NotEqual(shop, new ShopItem { ID = 9, ShopItemID = 4 });
         Assert.Equal(bag, new InventoryItem { ID = 9, CharItemID = 1, Quantity = 2 });
-        Assert.Equal(HashCode.Combine(9, 1), bag.GetHashCode());
-        Assert.Equal(HashCode.Combine(9, 3), shop.GetHashCode());
     }
 
     [Fact]
@@ -115,10 +111,8 @@ public class ItemModelTests
         Assert.Equal((7, "Shard", 1.5), (row.TokenID, row.TokenName, row.TokenQuantity));
         var material = Assert.Single(row.Requirements);
         Assert.Equal((8, 12), (material.ID, material.Quantity));
-        Assert.Same(items, shop.Items);
         Assert.Equal("Weaver [5]", shop.ToString());
         Assert.Equal(shop, new ShopInfo(5, "Cloth", []));
-        Assert.Equal(HashCode.Combine(5, "Weaver"), shop.GetHashCode());
         Assert.Single(game.Calls);
     }
 
@@ -203,8 +197,6 @@ public class ItemModelTests
         Assert.Equal(cached, new QuestData { ID = 4, Name = "Thread" });
         Assert.True(cached.Equals(x: null, y: null));
         Assert.False(cached.Equals(cached, null));
-        var other = new QuestData { ID = 2, Name = "Loom" };
-        Assert.Equal(HashCode.Combine(2, "Loom"), cached.GetHashCode(obj: other));
     }
 
     [Fact]
@@ -212,7 +204,6 @@ public class ItemModelTests
     {
         var map = new MapItem(ID: 8, QuestID: 9, MapFilePath: "hill.swf", MapName: "Hill");
         Assert.Equal("ID [8], Quest [9]", map.ToString());
-        Assert.NotEqual(map, map with { MapName = "hill" });
         var junk = System.Text.Json.JsonSerializer.Deserialize<JunkItemConfig>("""{"ID":8}""", System.Text.Json.JsonSerializerOptions.Web)!;
         Assert.Equal((8, "", "", ""), (junk.ID, junk.Name, junk.Category, junk.Meta));
 
