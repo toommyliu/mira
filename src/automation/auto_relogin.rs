@@ -2182,6 +2182,35 @@ pub(super) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_drop_after_a_redirected_script_switch_times_out_still_reconnects() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 0,
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().loading = true;
+                running.world.game.borrow_mut().redirect = Some("Twilly".into());
+                let (_stop, stopped) = watch::channel(false);
+                assert_eq!(
+                    running.logins.switch("Yorumi", &stopped).await,
+                    Err(auth::SwitchError::Connect(ConnectError::PlayerUnready))
+                );
+                after(2).await;
+                assert!(!running.world.game.borrow().connected);
+                running.world.game.borrow_mut().loading = false;
+                running.world.connect();
+                after(2).await;
+                running.world.lose_connection();
+                after(2).await;
+                assert!(running.world.game.borrow().connected);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn disconnect_during_script_switch_restarts_auto_relogin() {
         LocalSet::new()
             .run_until(async {

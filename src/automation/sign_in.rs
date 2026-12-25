@@ -410,7 +410,7 @@ impl ConnectionController {
                                             .as_deref()
                                             .filter(|_| progress.get().active());
                                         if !self.join(&loader, target) {
-                                            if let Err(error) = self.logins.log_out_now(&loader) {
+                                            if let Err(error) = bridge::auth::logout(&loader) {
                                                 tracing::warn!(
                                                     %error,
                                                     "couldn't log out of a redirected server"
