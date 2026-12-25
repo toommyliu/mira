@@ -2739,6 +2739,137 @@ test("the sidebar lists every setup, marks the open one and starts a new one", a
   expect(find('[role="dialog"] h2').textContent).toBe("New setup");
 });
 
+const chooseFrom = async (name: string, item: string) => {
+  await press(`${name} actions`);
+  find('[role="menuitem"]', item).click();
+  await settle();
+};
+
+for (const [where, path] of [
+  ["sidebar", "/"],
+  ["phone's list", "/setups"],
+] as const) {
+  test(`a setup's menu in the ${where} edits it and gives focus back`, async () => {
+    if (path === "/setups") onPhone();
+    const { commands } = await openDashboard(path);
+    await chooseFrom("Boss", "Edit");
+    expect(setupName()).toBe("Boss");
+    await press("Cancel");
+    await vi.waitFor(() => expect(document.activeElement).toBe(find("button", "Boss actions")));
+    expect(commands).toEqual([]);
+  });
+
+  test(`a setup's menu in the ${where} asks before deleting it`, async () => {
+    if (path === "/setups") onPhone();
+    const { commands, update } = await openDashboard(path);
+    const page = heading();
+    await chooseFrom("Boss", "Delete…");
+    expect(find('[role="alertdialog"] h2').textContent).toBe("Delete Boss?");
+    await press("Cancel");
+    expect(commands).toEqual([]);
+
+    await chooseFrom("Boss", "Delete…");
+    await press("Delete setup");
+    const { body, answer } = only(commands);
+    expect(body).toEqual({
+      instance: "instance",
+      type: "delete_setup",
+      setupId: BOSS,
+      accountsRevision: 3,
+    });
+    await answer(accepted());
+    await vi.waitFor(() => expect(document.activeElement).toBe(find("button", "Boss actions")));
+    await update(twoSetups({ setups: [setup({ members: ["ruby"] })] }));
+    expect(document.querySelector('[aria-label="Boss actions"]')).toBeNull();
+    expect(heading()).toBe(page);
+    await vi.waitFor(() => expect(document.activeElement).toBe(find("h1")));
+  });
+}
+
+const COPY = "9c858901-8a57-4791-81fe-4c455b099bc9";
+const copied = () => Response.json({ setupId: COPY });
+const withCopy = () =>
+  twoSetups({
+    setups: [setup({ id: BOSS, name: "Boss" }), setup(), setup({ id: COPY, name: "Boss copy" })],
+  });
+
+test("duplicating a setup from its menu shows the copy once it's listed", async () => {
+  const { commands, update } = await openDashboard(`/setup/${DAILY}`);
+  await chooseFrom("Boss", "Duplicate");
+  const { body, answer } = only(commands);
+  expect(body).toEqual({
+    instance: "instance",
+    type: "duplicate_setup",
+    setupId: BOSS,
+    accountsRevision: 3,
+  });
+  await answer(copied());
+  expect(document.querySelector('[role="menu"]')).toBeNull();
+  expect(heading()).toBe("Daily");
+  await update(withCopy());
+  await vi.waitFor(() => expect(heading()).toBe("Boss copy"));
+  await goBack("Daily");
+});
+
+test("going somewhere else before a copy arrives stays there", async () => {
+  const { commands, update } = await openDashboard("/");
+  await chooseFrom("Boss", "Duplicate");
+  await only(commands).answer(copied());
+  await goTo("Daily");
+  await update(withCopy());
+  expect(heading()).toBe("Daily");
+});
+
+test("choosing the page already open before a copy arrives stays there", async () => {
+  const { commands, update } = await openDashboard("/");
+  await chooseFrom("Boss", "Duplicate");
+  await only(commands).answer(copied());
+  find(".sidebar a", "Overview").click();
+  await settle();
+  await update(withCopy());
+  expect(heading()).toBe("All accounts");
+});
+
+test("a setup duplicated after its menu was closed leaves the page alone", async () => {
+  const { commands, update } = await openDashboard("/");
+  await chooseFrom("Boss", "Duplicate");
+  await press("Boss actions");
+  await goTo("Daily");
+  await press("Boss actions");
+  expect(document.querySelector('[role="menu"]')).not.toBeNull();
+  await update(withCopy());
+  await only(commands).answer(copied());
+  expect(heading()).toBe("Daily");
+});
+
+test("a setup duplicated after leaving the phone's list leaves the page alone", async () => {
+  onPhone();
+  const { commands, update } = await openDashboard("/");
+  find("a", "Setups").click();
+  await vi.waitFor(() => expect(heading()).toBe("Setups"));
+  await chooseFrom("Boss", "Duplicate");
+  await goBack("All accounts");
+  await update(withCopy());
+  await only(commands).answer(copied());
+  expect(heading()).toBe("All accounts");
+});
+
+test("a setup that can't be duplicated says why and stays put", async () => {
+  const { commands } = await openDashboard("/");
+  await chooseFrom("Boss", "Duplicate");
+  await only(commands).answer(refused());
+  expect(find(".toast-title").textContent).toBe("Accounts changed.");
+  expect(heading()).toBe("All accounts");
+});
+
+test("a setup's menu can't open while Mira is unreachable", async () => {
+  const { drop } = await openDashboard("/");
+  await drop();
+  await press("Boss actions");
+  expect(find("button", "Boss actions").ariaDisabled).toBe("true");
+  expect(document.querySelector('[role="menu"]')).toBeNull();
+});
+
 test("with the sidebar hidden, a setup still leads back to Overview", async () => {
   await openDashboard(`/setup/${DAILY}`);
   await press("Hide sidebar");

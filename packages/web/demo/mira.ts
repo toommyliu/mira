@@ -437,6 +437,13 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
     };
   }
 
+  function copyName(name: string): string {
+    const taken = new Set(setups.map((each) => each.name.toLowerCase()));
+    let copy = `${name} copy`;
+    for (let n = 2; taken.has(copy.toLowerCase()); n += 1) copy = `${name} copy ${n}`;
+    return copy;
+  }
+
   function startSetup(order: Extract<Order, { type: "start_setup" }>, setup: Plan): Reply {
     const [first, ...rest] = setup.steps;
     if (first === undefined) return refused("Choose a script for this setup.");
@@ -476,6 +483,11 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
       case "update_setup":
         setups[setups.indexOf(setup)] = saved(setup.id, order.setup, setup.planned);
         return OK;
+      case "duplicate_setup": {
+        const id = crypto.randomUUID();
+        setups.push({ ...structuredClone(setup), id, name: copyName(setup.name), planned: null });
+        return { status: 200, body: { setupId: id } };
+      }
       case "delete_setup":
         setups.splice(setups.indexOf(setup), 1);
         return OK;

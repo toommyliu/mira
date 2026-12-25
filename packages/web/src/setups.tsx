@@ -1,16 +1,14 @@
-import { For, Show, createMemo } from "solid-js";
+import { Menu, MenuContent, MenuItem, MenuSeparator, MenuTrigger } from "@ui-sdk/solid/menu";
+import { For, Show, createMemo, createSignal, onCleanup } from "solid-js";
 
-import type { Setup } from "./api.ts";
+import type { Setup, SetupId } from "./api.ts";
 import type { Scope } from "./fleet.ts";
 import { recoverFocus } from "./focus.ts";
 import { usePhone } from "./phone.ts";
 import type { View } from "./route.ts";
-import { Act, Icon, PaneTop, useRemote } from "./ui.tsx";
+import { Act, ConfirmOrders, type Confirmation, Icon, PaneTop, useRemote } from "./ui.tsx";
 
-const setupView = (setup: Setup): View => ({
-  kind: "overview",
-  scope: { kind: "setup", id: setup.id },
-});
+const setupView = (id: SetupId): View => ({ kind: "overview", scope: { kind: "setup", id } });
 
 export function SchedulesPaused(props: { scope: Scope | null }) {
   const remote = useRemote();
@@ -50,12 +48,108 @@ function SetupLines(props: { setup: Setup }) {
   );
 }
 
+function SetupMenu(props: { setup: Setup; onEdit: () => void; onDelete: () => void }) {
+  const remote = useRemote();
+  const recover = recoverFocus();
+  let trigger: HTMLElement | undefined;
+  let opening = 0;
+  const moveOn = () => {
+    opening += 1;
+  };
+  onCleanup(moveOn);
+  const leaveTo = (dialog: () => void) => {
+    trigger?.focus();
+    dialog();
+  };
+  const duplicate = async () => {
+    const asked = opening;
+    const { accountsRevision } = remote.fleet();
+    const sent = await remote.act({
+      type: "duplicate_setup",
+      setupId: props.setup.id,
+      accountsRevision,
+    });
+    if (asked === opening && sent.kind === "ok" && sent.setupId !== null) {
+      remote.go(setupView(sent.setupId));
+    }
+  };
+  return (
+    <Menu onOpenChange={moveOn}>
+      <MenuTrigger
+        class="btn icon setup-more"
+        data-variant="ghost"
+        aria-label={`${props.setup.name} actions`}
+        disabled={remote.blocked() !== null}
+        focusableWhenDisabled
+        ref={(element: HTMLElement) => {
+          trigger = element;
+          recover(element);
+        }}
+      >
+        <Icon name="more" />
+      </MenuTrigger>
+      <MenuContent class="select-list menu" align="end" sideOffset={4}>
+        <MenuItem class="select-item" onSelect={() => leaveTo(props.onEdit)}>
+          Edit
+        </MenuItem>
+        <MenuItem class="select-item" onSelect={duplicate}>
+          Duplicate
+        </MenuItem>
+        <MenuSeparator class="menu-separator" />
+        <MenuItem class="select-item" destructive onSelect={() => leaveTo(props.onDelete)}>
+          Delete…
+        </MenuItem>
+      </MenuContent>
+    </Menu>
+  );
+}
+
+function SetupItem(props: {
+  class: string;
+  setup: Setup;
+  current?: "page" | "true" | undefined;
+  onEdit: (id: SetupId) => void;
+  onDelete: (asked: Confirmation) => void;
+}) {
+  const remote = useRemote();
+  const askDelete = () => {
+    const { id, name } = props.setup;
+    const { accountsRevision, instance } = remote.fleet();
+    props.onDelete({
+      instance,
+      orders: [{ type: "delete_setup", setupId: id, accountsRevision }],
+      title: `Delete ${name}?`,
+      body: `The accounts in ${name} stay in Mira. Only the setup is deleted.`,
+      confirm: "Delete setup",
+    });
+  };
+  return (
+    <div class="setup-item">
+      <a
+        class={props.class}
+        ref={recoverFocus()}
+        href={remote.path(setupView(props.setup.id))}
+        aria-current={props.current}
+      >
+        <SetupLines setup={props.setup} />
+      </a>
+      <SetupMenu
+        setup={props.setup}
+        onEdit={() => props.onEdit(props.setup.id)}
+        onDelete={askDelete}
+      />
+    </div>
+  );
+}
+
 export function SidebarSetups(props: {
   scope: Scope | null;
   at: "page" | "true";
   onNew: () => void;
+  onEdit: (id: SetupId) => void;
 }) {
   const remote = useRemote();
+  const [deleting, setDeleting] = createSignal<Confirmation | null>(null);
   const setups = () => remote.fleet().setups;
   const open = (setup: Setup) => props.scope?.kind === "setup" && props.scope.id === setup.id;
   return (
@@ -72,22 +166,23 @@ export function SidebarSetups(props: {
         fallback={<p class="section-note">A setup runs scripts on a group of accounts.</p>}
       >
         {(setup) => (
-          <a
+          <SetupItem
             class="nav setup-nav"
-            ref={recoverFocus()}
-            href={remote.path(setupView(setup()))}
-            aria-current={open(setup()) ? props.at : undefined}
-          >
-            <SetupLines setup={setup()} />
-          </a>
+            setup={setup()}
+            current={open(setup()) ? props.at : undefined}
+            onEdit={props.onEdit}
+            onDelete={setDeleting}
+          />
         )}
       </For>
+      <ConfirmOrders confirmation={deleting()} onClose={() => setDeleting(null)} />
     </>
   );
 }
 
-export function Setups(props: { onNew: () => void }) {
+export function Setups(props: { onNew: () => void; onEdit: (id: SetupId) => void }) {
   const remote = useRemote();
+  const [deleting, setDeleting] = createSignal<Confirmation | null>(null);
   const setups = () => remote.fleet().setups;
   return (
     <section class="setups" aria-labelledby="pane-title" ref={recoverFocus()}>
@@ -113,14 +208,18 @@ export function Setups(props: { onNew: () => void }) {
           <For each={setups()} keyed={(setup: Setup) => setup.id}>
             {(setup) => (
               <li>
-                <a class="setup-row" ref={recoverFocus()} href={remote.path(setupView(setup()))}>
-                  <SetupLines setup={setup()} />
-                </a>
+                <SetupItem
+                  class="setup-row"
+                  setup={setup()}
+                  onEdit={props.onEdit}
+                  onDelete={setDeleting}
+                />
               </li>
             )}
           </For>
         </ul>
       </Show>
+      <ConfirmOrders confirmation={deleting()} onClose={() => setDeleting(null)} />
     </section>
   );
 }

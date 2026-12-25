@@ -226,6 +226,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     setEntryKey(entry.key);
     setBack(entry.back);
     setView(next);
+    setAwaited(null);
     if (returned === null && next.kind !== "member" && next.kind !== "alias") setFilter(null);
   };
   window.addEventListener("popstate", routed);
@@ -385,12 +386,31 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     },
   );
 
+  const [awaited, setAwaited] = createSignal<SetupId | null>(null);
+  const lists = (id: SetupId) => {
+    const known = fleet();
+    return known !== null && setupOf(known, id) !== null;
+  };
   const go = (next: View) => {
+    if (next.kind === "overview" && next.scope.kind === "setup" && !lists(next.scope.id)) {
+      setAwaited(next.scope.id);
+      return;
+    }
+    setAwaited(null);
     const nextPath = path(next);
     if (nextPath === location.pathname && sameView(shown(), next)) return;
     history.pushState(null, "", nextPath);
     routed();
   };
+  createEffect(
+    () => {
+      const id = awaited();
+      return id !== null && lists(id) ? id : null;
+    },
+    (id) => {
+      if (id !== null) go({ kind: "overview", scope: { kind: "setup", id } });
+    },
+  );
   const follow = (event: MouseEvent) => {
     const modified = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
     if (modified || event.button !== 0 || !(event.target instanceof Element)) return;
@@ -510,6 +530,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                     onAgain={() => setFilter(null)}
                     onSearch={search}
                     onNewSetup={() => setDialog({ kind: "setup", id: null })}
+                    onEditSetup={(id) => setDialog({ kind: "setup", id })}
                   >
                     {status()}
                     <RedactToggle on={redacting()} onChange={redact} />
@@ -571,7 +592,10 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                       )}
                     </Show>
                     <Show when={shown().kind === "setups"}>
-                      <Setups onNew={() => setDialog({ kind: "setup", id: null })} />
+                      <Setups
+                        onNew={() => setDialog({ kind: "setup", id: null })}
+                        onEdit={(id) => setDialog({ kind: "setup", id })}
+                      />
                     </Show>
                     <Show when={opened()}>
                       {(key) => (
@@ -736,6 +760,7 @@ function Sidebar(props: {
   onAgain: () => void;
   onSearch: () => void;
   onNewSetup: () => void;
+  onEditSetup: (id: SetupId) => void;
   children: JSX.Element;
 }) {
   const remote = useRemote();
@@ -781,7 +806,12 @@ function Sidebar(props: {
             {keys.text()}
           </span>
         </Button>
-        <SidebarSetups scope={props.scope} at={props.at} onNew={props.onNewSetup} />
+        <SidebarSetups
+          scope={props.scope}
+          at={props.at}
+          onNew={props.onNewSetup}
+          onEdit={props.onEditSetup}
+        />
       </Scroller>
       <footer class="sidebar-foot">
         {props.children}
