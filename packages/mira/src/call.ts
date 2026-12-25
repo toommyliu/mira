@@ -1,7 +1,16 @@
 import * as Effect from "effect/Effect";
 
 import { send, type Channel } from "./native.ts";
-import { wireFields, type WireArgs, type WireFields, type WireShape } from "./wire.generated.ts";
+import {
+  wireFields,
+  type DialogReply,
+  type DialogRequest,
+  type Settled,
+  type WireArgs,
+  type WireReply,
+  type WireFields,
+  type WireShape,
+} from "./wire.generated.ts";
 
 const failure = (cause: unknown, stack: string | undefined): Error => {
   const message = cause instanceof Error ? cause.message : String(cause);
@@ -9,17 +18,37 @@ const failure = (cause: unknown, stack: string | undefined): Error => {
   return Object.assign(error, { stack });
 };
 
+type Domain = Exclude<keyof WireArgs, "http">;
+type Result<D extends Domain, Op> = WireReply[D][Op & keyof WireReply[D]];
+
+type Requests = {
+  call: { domain: Domain; op: string } | WireArgs["http"];
+  ask: DialogRequest;
+};
+type Reply<R> = R extends { domain: infer D extends Domain; op: infer Op }
+  ? Result<D, Op>
+  : R extends WireArgs["http"]
+    ? WireReply["http"]
+    : R extends DialogRequest
+      ? DialogReply[R["op"]]
+      : never;
+
+const parse = JSON.parse;
+const hasOwn = Object.hasOwn;
+const succeeded = <A>(settled: Settled<A>): settled is { readonly ok: A } => hasOwn(settled, "ok");
+
 const over =
-  (channel: Channel) =>
-  <A>(request: object | (() => object)): Effect.Effect<A> => {
+  <C extends Channel>(channel: C) =>
+  <R extends Requests[C]>(request: R | (() => R)): Effect.Effect<Reply<R>> => {
     const { stack } = new Error();
-    return Effect.callback<A>((resume) => {
+    return Effect.callback<Reply<R>>((resume) => {
       try {
         const payload = typeof request === "function" ? request() : request;
-        const cancel = send(channel, payload, (settled) => {
+        const cancel = send(channel, payload, (reply) => {
+          const settled: Settled<Reply<R>> = parse(reply);
           resume(
-            "ok" in settled
-              ? Effect.succeed(settled.ok as A)
+            succeeded(settled)
+              ? Effect.succeed(settled.ok)
               : Effect.die(failure(settled.error, stack)),
           );
         });
@@ -75,23 +104,26 @@ const pickFields = (fields: WireFields, source: object) => {
   return picked;
 };
 
-type Domain = Exclude<keyof WireArgs, "http">;
-
 export type Args<D extends Domain, Op extends WireArgs[D][0]> = NonNullable<
   Extract<WireArgs[D], [Op, ...unknown[]]>[1]
 >;
 
-const wire = (domain: Domain, op: string, args?: object) => {
+const wire = <D extends Domain, Op extends WireArgs[D][0]>(domain: D, op: Op, args?: object) => {
   const fields = wireFields[domain][op];
   return fields && args ? { domain, op, ...pickFields(fields, args) } : { domain, op };
 };
 
-export const callDomain =
-  <D extends Domain>(
-    domain: D,
-  ): (<A>(...request: WireArgs[D] | [prepare: () => WireArgs[D]]) => Effect.Effect<A>) =>
-  <A>(request: WireArgs[D][0] | (() => WireArgs[D]), given?: WireArgs[D][1]) =>
-    call<A>(
+type Request<D extends Domain, Op> = WireArgs[D] & { 0: Op };
+
+export function callDomain<D extends Domain>(domain: D) {
+  function invoke<Op extends WireArgs[D][0]>(
+    prepare: () => Request<D, Op>,
+  ): Effect.Effect<Result<D, Op>>;
+  function invoke<Op extends WireArgs[D][0]>(
+    ...request: Request<D, Op>
+  ): Effect.Effect<Result<D, Op>>;
+  function invoke(request: WireArgs[D][0] | (() => WireArgs[D]), given?: WireArgs[D][1]) {
+    return call(
       typeof request === "function"
         ? () => {
             const [op, args] = request();
@@ -99,12 +131,17 @@ export const callDomain =
           }
         : prepared(() => wire(domain, request, given)),
     );
+  }
+  return invoke;
+}
 
 export const callPatch =
   <D extends Domain, Op extends WireArgs[D][0]>(domain: D, op: Op) =>
-  <A>(patch: Omit<Args<D, Op>, "temporary">, options?: { readonly temporary?: boolean }) =>
-    call<A>(prepared(() => ({ ...wire(domain, op, patch), temporary: options?.temporary })));
+  (patch: Omit<Args<D, Op>, "temporary">, options?: { readonly temporary?: boolean }) =>
+    call(prepared(() => ({ ...wire(domain, op, patch), temporary: options?.temporary })));
 
-export const callHttp: <A>(request: WireArgs["http"]) => Effect.Effect<A> = call;
+export const callHttp: (request: WireArgs["http"]) => Effect.Effect<WireReply["http"]> = call;
 
-export const ask = over("ask");
+export const ask: <Op extends DialogRequest["op"]>(
+  request: DialogRequest & { op: Op },
+) => Effect.Effect<DialogReply[Op]> = over("ask");

@@ -967,6 +967,66 @@ export default function* () {
 }
 
 #[test]
+fn an_inherited_ok_cannot_turn_a_failed_call_into_a_success() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Player } from "mira";
+
+export default function* () {
+  Object.defineProperty(Object.prototype, "ok", { value: 10, writable: true });
+  yield* Player.getHp();
+}
+"#,
+    )]);
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(|_, _| Some(Err(OperationError::Refused("disconnected")))),
+    )
+    .finish();
+    assert!(failure(&finished.outcome).0.contains("disconnected"));
+}
+
+#[test]
+fn quest_replies_distinguish_a_missing_choice_from_a_void_action() {
+    use crate::automation::settings::Automation;
+
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Quests } from "mira";
+
+export default function* () {
+  yield* Quests.register([7, { questId: 8, rewardItemId: 50 }]);
+  const [first, second] = yield* Quests.getRegistered();
+  console.log(first.questId, first.rewardItemId === null, second.rewardItemId);
+  console.log((yield* Quests.unregister([7])) === undefined);
+  console.log((yield* Quests.unregisterAll()) === undefined);
+}
+"#,
+    )]);
+    let tab = Automation::default();
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(move |request, _| {
+            let Request::QuestRegistry(request) = request else {
+                panic!("unexpected request {request:?}");
+            };
+            Some(scripting::environment::serve_quests(
+                &tab,
+                RunId(1),
+                request.clone(),
+            ))
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["7 true 50", "true", "true"]);
+}
+
+#[test]
 fn script_edits_take_one_call_each_and_only_temporary_changes_end_with_the_run() {
     use crate::automation::settings::Automation;
 

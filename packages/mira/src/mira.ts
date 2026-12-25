@@ -14,11 +14,13 @@ import { snapshotJsonObject } from "./json.ts";
 import { publishStatus } from "./native.ts";
 import { background, exited, exiting, failed, stopping } from "./run.ts";
 import { ask, callDomain, callPatch, finite, prepared } from "./call.ts";
-import type { WireArgs } from "./wire.generated.ts";
+import type { WireArgs, WireReply } from "./wire.generated.ts";
 
 export type { AbortEvent, AbortListener, AbortSignal } from "./abort.ts";
 
 declare const console: { readonly warn: (message: string) => void };
+
+const asVoid: (call: Effect.Effect<null>) => Effect.Effect<void> = Effect.asVoid;
 
 const army = callDomain("army");
 const auth = callDomain("auth");
@@ -102,15 +104,15 @@ export type ConnectResult =
     };
 
 export const Auth = {
-  isLoggedIn: () => auth<boolean>("loggedIn"),
-  getUsername: () => auth<string | null>("username"),
-  getServer: () => auth<string | null>("server"),
-  getServers: () => auth<readonly Server[]>("servers"),
+  isLoggedIn: () => auth("loggedIn"),
+  getUsername: () => auth("username"),
+  getServer: () => auth("server"),
+  getServers: () => auth("servers"),
   /** Logs into the account, waiting out any temporary kick. */
-  login: () => auth<boolean>("login"),
+  login: () => auth("login"),
   /** Connects to a server by name (case-insensitive). */
-  connect: (server: string) => auth<ConnectResult>("connect", { server }),
-  logout: () => auth<void>("logout"),
+  connect: (server: string) => auth("connect", { server }),
+  logout: () => auth("logout").pipe(asVoid),
 };
 
 export type AutoReloginSettings = {
@@ -128,10 +130,9 @@ export type AutoReloginSettings = {
 };
 
 export const AutoRelogin = {
-  get: () => autoRelogin<AutoReloginSettings>("get"),
+  get: () => autoRelogin("get"),
   /** Updates this tab's auto-relogin settings, persisting after the script ends. */
-  update: (patch: Partial<AutoReloginSettings>) =>
-    autoRelogin<AutoReloginSettings>("update", patch),
+  update: (patch: Partial<AutoReloginSettings>) => autoRelogin("update", patch),
 };
 
 export type State = "dead" | "idle" | "combat";
@@ -178,41 +179,38 @@ export type Aura = {
   readonly expiresAt: number | null;
 };
 
-const getFactionRank = (query: FactionQuery) => player<number>("factionRank", { query });
+const getFactionRank = (query: FactionQuery) => player("factionRank", { query });
 
 export const Player = {
   /** @returns `true` once the world, character, and inventory are loaded. */
-  isReady: () => player<boolean>("ready"),
-  getMap: () => player<string | null>("map"),
-  getCell: () => player<string | null>("cell"),
-  getPad: () => player<string | null>("pad"),
-  getPosition: () => player<Position | null>("position"),
-  getHp: () => player<number>("hp"),
-  getMaxHp: () => player<number>("maxHp"),
-  getMp: () => player<number>("mp"),
-  getMaxMp: () => player<number>("maxMp"),
-  getState: () => player<State | null>("state"),
-  isAlive: () => player<boolean>("alive"),
-  getLevel: () => player<number>("level"),
-  getGold: () => player<number>("gold"),
-  getAcs: () => player<number>("acs"),
-  getClassName: () => player<string | null>("className"),
-  getUserId: () => player<number>("userId"),
-  getCharId: () => player<number>("charId"),
-  isMember: () => player<boolean>("member"),
-  isAfk: () => player<boolean>("afk"),
-  getAuras: () => player<readonly Aura[]>("auras"),
-  getAura: (name: string) => player<Aura | null>("aura", { name }),
-  hasAura: (name: string) => player<boolean>("hasAura", { name }),
-  joinMap: (map: string, { cell, pad }: CellOptions = {}) =>
-    player<boolean>("joinMap", { map, cell, pad }),
-  jumpToCell: (cell: string, { pad }: PadOptions = {}) =>
-    player<boolean>("jumpToCell", { cell, pad }),
-  walkTo: (x: number, y: number, { speed }: WalkOptions = {}) =>
-    player<boolean>("walkTo", { x, y, speed }),
-  rest: ({ untilFull }: RestOptions = {}) => player<boolean>("rest", { untilFull }),
+  isReady: () => player("ready"),
+  getMap: () => player("map"),
+  getCell: () => player("cell"),
+  getPad: () => player("pad"),
+  getPosition: () => player("position"),
+  getHp: () => player("hp"),
+  getMaxHp: () => player("maxHp"),
+  getMp: () => player("mp"),
+  getMaxMp: () => player("maxMp"),
+  getState: () => player("state"),
+  isAlive: () => player("alive"),
+  getLevel: () => player("level"),
+  getGold: () => player("gold"),
+  getAcs: () => player("acs"),
+  getClassName: () => player("className"),
+  getUserId: () => player("userId"),
+  getCharId: () => player("charId"),
+  isMember: () => player("member"),
+  isAfk: () => player("afk"),
+  getAuras: () => player("auras"),
+  getAura: (name: string) => player("aura", { name }),
+  hasAura: (name: string) => player("hasAura", { name }),
+  joinMap: (map: string, { cell, pad }: CellOptions = {}) => player("joinMap", { map, cell, pad }),
+  jumpToCell: (cell: string, { pad }: PadOptions = {}) => player("jumpToCell", { cell, pad }),
+  walkTo: (x: number, y: number, { speed }: WalkOptions = {}) => player("walkTo", { x, y, speed }),
+  rest: ({ untilFull }: RestOptions = {}) => player("rest", { untilFull }),
   /** Travels to a player on your server, including private rooms held by another Mira tab. */
-  goToPlayer: (username: string) => player<boolean>("goToPlayer", { username }),
+  goToPlayer: (username: string) => player("goToPlayer", { username }),
   /**
    * Follows a player in the background until stopped, including across servers if they are in
    * another Mira tab.
@@ -233,43 +231,44 @@ export const Player = {
   follow: (username: string): Effect.Effect<Following> => followPlayer(username),
   /** Automatic boost management. */
   boosts: {
-    isActive: (kind: Boost) => player<boolean>("hasBoost", { kind }),
+    isActive: (kind: Boost) => player("hasBoost", { kind }),
     /**
      * Registers boost items to use from your inventory in registration order whenever that boost
      * type is inactive.
      */
     register: (items: readonly ItemQuery[], options?: TemporaryOptions) =>
-      boostRegistry<null>("register", {
+      boostRegistry("register", {
         items,
         temporary: options?.temporary,
-      }).pipe(Effect.asVoid),
-    unregister: (items: readonly ItemQuery[]) => boostRegistry<void>("unregister", { items }),
-    unregisterAll: () => boostRegistry<void>("unregisterAll"),
-    getRegistered: () => boostRegistry<readonly ItemQuery[]>("registered"),
-    getConfig: () => boostRegistry<BoostConfig>("config"),
+      }).pipe(asVoid),
+    unregister: (items: readonly ItemQuery[]) =>
+      boostRegistry("unregister", { items }).pipe(asVoid),
+    unregisterAll: () => boostRegistry("unregisterAll").pipe(asVoid),
+    getRegistered: () => boostRegistry("registered"),
+    getConfig: () => boostRegistry("config"),
     /** Updates boost settings for the session, or for this run with `{ temporary: true }`. */
     configure: (changes: Partial<BoostConfig>, options?: TemporaryOptions) =>
-      configureBoosts<BoostConfig>(changes, options),
+      configureBoosts(changes, options),
   },
   factions: {
-    getAll: () => player<readonly Faction[]>("factions"),
-    get: (query: FactionQuery) => player<Faction | null>("faction", { query }),
+    getAll: () => player("factions"),
+    get: (query: FactionQuery) => player("faction", { query }),
     /** @returns The faction rank, or `0` if unlisted. */
     getRank: getFactionRank,
     /** @returns Total reputation across ranks, or `0` if unlisted. */
-    getRep: (query: FactionQuery) => player<number>("factionRep", { query }),
+    getRep: (query: FactionQuery) => player("factionRep", { query }),
     /** Checks whether your rank in the faction is at least `rank` (defaults to `1`). */
     hasRank: (query: FactionQuery, rank = 1) =>
       Effect.map(getFactionRank(query), (current) => current > 0 && current >= rank),
   },
   outfits: {
-    getNames: () => player<readonly string[]>("outfits"),
+    getNames: () => player("outfits"),
     /** Equips an outfit, withdrawing banked pieces first and aborting if any withdrawal fails. */
     equip: (name: string, { keepColors }: OutfitOptions = {}) =>
-      player<boolean>("equipOutfit", { name, keepColors }),
+      player("equipOutfit", { name, keepColors }),
     /** Applies an outfit's appearance without changing equipped stats. */
     wear: (name: string, { keepColors }: OutfitOptions = {}) =>
-      player<boolean>("wearOutfit", { name, keepColors }),
+      player("wearOutfit", { name, keepColors }),
   },
 };
 
@@ -301,22 +300,20 @@ export type Drop = {
 export type MonsterOptions = { readonly cell?: string };
 
 export const World = {
-  getAreaId: () => world<number>("areaId"),
-  getRoomNumber: () => world<number | null>("roomNumber"),
-  getCells: () => world<readonly string[]>("cells"),
-  getCellPads: () => world<readonly string[]>("cellPads"),
-  getMonsters: ({ cell }: MonsterOptions = {}) => world<readonly Monster[]>("monsters", { cell }),
+  getAreaId: () => world("areaId"),
+  getRoomNumber: () => world("roomNumber"),
+  getCells: () => world("cells"),
+  getCellPads: () => world("cellPads"),
+  getMonsters: ({ cell }: MonsterOptions = {}) => world("monsters", { cell }),
   /** Finds a monster by query, preferring one in your current cell. */
-  getMonster: (query: MonsterQuery) => world<Monster | null>("monster", { query }),
-  isMonsterAvailable: (query: MonsterQuery) => world<boolean>("monsterAvailable", { query }),
+  getMonster: (query: MonsterQuery) => world("monster", { query }),
+  isMonsterAvailable: (query: MonsterQuery) => world("monsterAvailable", { query }),
   /** Lists drop data for a monster in your current cell. */
-  getMonsterDrops: (query: MonsterQuery) =>
-    world<readonly Drop[] | null>("monsterDrops", { query }),
-  setSpawnPoint: ({ cell, pad }: CellOptions = {}) =>
-    world<boolean>("setSpawnPoint", { cell, pad }),
-  getMapItem: (itemId: number) => world<boolean>("mapItem", { itemId }),
-  loadSwf: (swf: string) => world<boolean>("loadSwf", { swf }),
-  reload: () => world<boolean>("reload"),
+  getMonsterDrops: (query: MonsterQuery) => world("monsterDrops", { query }),
+  setSpawnPoint: ({ cell, pad }: CellOptions = {}) => world("setSpawnPoint", { cell, pad }),
+  getMapItem: (itemId: number) => world("mapItem", { itemId }),
+  loadSwf: (swf: string) => world("loadSwf", { swf }),
+  reload: () => world("reload"),
 };
 
 /** Slot 0 is auto attack, 1–4 are class skills, and 5 is the equipped consumable. */
@@ -449,38 +446,38 @@ export type FarmOptions = KillOptions &
 
 /** Look up players in your room. */
 export const Players = {
-  getAll: () => players<readonly RoomPlayer[]>("all"),
-  get: (username: string) => players<RoomPlayer | null>("get", { username }),
+  getAll: () => players("all"),
+  get: (username: string) => players("get", { username }),
 };
 
 export const Combat = {
-  getTarget: () => combat<Target | null>("target"),
+  getTarget: () => combat("target"),
   /** @returns `true` if a living enemy (including a hostile PvP player) is targeted. */
-  hasTarget: () => combat<boolean>("hasTarget"),
-  attack: (query: MonsterQuery) => combat<boolean>("attack", { query }),
+  hasTarget: () => combat("hasTarget"),
+  attack: (query: MonsterQuery) => combat("attack", { query }),
   useSkill: (skill: Skill, { target, force, waitUntilReady }: SkillOptions = {}) =>
-    combat<boolean>("useSkill", {
+    combat("useSkill", {
       skill,
       target,
       force,
       waitUntilReady,
     }),
-  canUseSkill: (skill: Skill) => combat<boolean>("canUseSkill", { skill }),
+  canUseSkill: (skill: Skill) => combat("canUseSkill", { skill }),
   /** @returns Remaining cooldown in milliseconds, including the global cooldown. */
-  getSkillCooldown: (skill: Skill) => combat<number>("skillCooldown", { skill }),
-  cancelTarget: () => combat<void>("cancelTarget"),
-  cancelAutoAttack: () => combat<void>("cancelAutoAttack"),
+  getSkillCooldown: (skill: Skill) => combat("skillCooldown", { skill }),
+  cancelTarget: () => combat("cancelTarget").pipe(asVoid),
+  cancelAutoAttack: () => combat("cancelAutoAttack").pipe(asVoid),
   /**
    * Leaves combat, changing cells if needed.
    * @returns `false` if still in combat after 10 seconds.
    */
-  exit: () => combat<boolean>("exit"),
+  exit: () => combat("exit"),
   /**
    * Fights a matching monster in your current cell, waiting for respawns if needed.
    * @returns `false` if interrupted or no matching monster exists in the cell.
    */
   kill: (query: MonsterQuery, options: KillOptions = {}) =>
-    combat<boolean>(() => ["kill", { query, ...wireKillOptions(options) }]),
+    combat(() => ["kill", { query, ...wireKillOptions(options) }]),
   /**
    * Moves to a matching monster on this map without attacking, waiting if all matches are dead.
    * @returns The matching monster, or `null` if none exists or can't be reached.
@@ -496,7 +493,7 @@ export const Combat = {
    * ```
    */
   hunt: (query: MonsterQuery, { preferMostMatches }: HuntOptions = {}) =>
-    combat<Monster | null>("hunt", { query, preferMostMatches }),
+    combat("hunt", { query, preferMostMatches }),
   /**
    * Withdraws banked copies of `item` and farms the remaining quantity across the map.
    * @returns `true` once you hold the requested quantity.
@@ -515,7 +512,7 @@ export const Combat = {
     const { query, quantity = 1 } = itemAmount(item);
     const { stayInCell, preferMostMatches } = options;
     return Effect.map(
-      combat<"held" | "gone" | "noRoom" | "capped" | "interrupted">(() => [
+      combat(() => [
         "farm",
         {
           monster,
@@ -713,18 +710,18 @@ export type EquipEnhancementSelector =
   | (Exclude<EnhancementSelector, { readonly special?: never }> & { readonly slot?: never });
 
 export const Inventory = {
-  getItems: () => inventory<readonly Item[]>("items"),
-  getItem: (query: ItemQuery) => inventory<Item | null>("item", { query }),
-  getQuantity: (query: ItemQuery) => inventory<number>("quantity", { query }),
+  getItems: () => inventory("items"),
+  getItem: (query: ItemQuery) => inventory("item", { query }),
+  getQuantity: (query: ItemQuery) => inventory("quantity", { query }),
   contains: (item: ItemAmount, quantity?: number) =>
-    inventory<boolean>("contains", itemAmount(item, quantity)),
-  isEquipped: (query: ItemQuery) => inventory<boolean>("equipped", { query }),
+    inventory("contains", itemAmount(item, quantity)),
+  isEquipped: (query: ItemQuery) => inventory("equipped", { query }),
   /** Capacity of each inventory pool. */
-  getSlots: () => inventory<number>("slots"),
-  getUsedSlots: (pool: InventoryPool = "bag") => inventory<number>("usedSlots", { pool }),
-  getAvailableSlots: (pool: InventoryPool = "bag") => inventory<number>("availableSlots", { pool }),
+  getSlots: () => inventory("slots"),
+  getUsedSlots: (pool: InventoryPool = "bag") => inventory("usedSlots", { pool }),
+  getAvailableSlots: (pool: InventoryPool = "bag") => inventory("availableSlots", { pool }),
   equip: (query: ItemQuery, options: EquipOptions = {}) =>
-    inventory<boolean>("equip", { query, wear: options.wear }),
+    inventory("equip", { query, wear: options.wear }),
   /**
    * Equips the highest-level matching item in your inventory.
    *
@@ -739,81 +736,84 @@ export const Inventory = {
    * ```
    */
   equipByEnhancement: (selector: EquipEnhancementSelector, options: EquipOptions = {}) =>
-    inventory<boolean>("equipByEnhancement", {
+    inventory("equipByEnhancement", {
       enhancement: selector.enhancement,
       special: selector.special,
       slot: selector.slot,
       wear: options.wear,
     }),
-  unequip: (query: ItemQuery) => inventory<boolean>("unequip", { query }),
-  wear: (query: ItemQuery) => inventory<boolean>("wear", { query }),
-  use: (query: ItemQuery) => inventory<boolean>("use", { query }),
+  unequip: (query: ItemQuery) => inventory("unequip", { query }),
+  wear: (query: ItemQuery) => inventory("wear", { query }),
+  use: (query: ItemQuery) => inventory("use", { query }),
 };
 
 export const TempInventory = {
-  getItems: () => tempInventory<readonly TempItem[]>("items"),
-  getItem: (query: ItemQuery) => tempInventory<TempItem | null>("item", { query }),
-  getQuantity: (query: ItemQuery) => tempInventory<number>("quantity", { query }),
+  getItems: () => tempInventory("items"),
+  getItem: (query: ItemQuery) => tempInventory("item", { query }),
+  getQuantity: (query: ItemQuery) => tempInventory("quantity", { query }),
   contains: (item: ItemAmount, quantity?: number) =>
-    tempInventory<boolean>("contains", itemAmount(item, quantity)),
+    tempInventory("contains", itemAmount(item, quantity)),
 };
 
-const moveEach = (op: "deposit" | "withdraw", queries: readonly ItemQuery[]) =>
+const deposit = (query: ItemQuery) => bank("deposit", { query });
+const withdraw = (query: ItemQuery) => bank("withdraw", { query });
+
+const moveEach = (
+  move: (query: ItemQuery) => Effect.Effect<boolean>,
+  queries: readonly ItemQuery[],
+) =>
   Effect.forEach(queries, (query, index) => {
-    const moved = bank<boolean>(op, { query });
+    const moved = move(query);
     return index === 0 ? moved : Effect.andThen(Effect.sleep("150 millis"), moved);
   });
 
 export const Bank = {
   /** @deprecated Since 0.6.0. Use {@link Bank.open} before removal in 0.7.0. */
-  load: () => bank<boolean>("load"),
-  getItems: () => bank<readonly Item[]>("items"),
-  getItem: (query: ItemQuery) => bank<Item | null>("item", { query }),
-  getQuantity: (query: ItemQuery) => bank<number>("quantity", { query }),
-  contains: (item: ItemAmount, quantity?: number) =>
-    bank<boolean>("contains", itemAmount(item, quantity)),
+  load: () => bank("load"),
+  getItems: () => bank("items"),
+  getItem: (query: ItemQuery) => bank("item", { query }),
+  getQuantity: (query: ItemQuery) => bank("quantity", { query }),
+  contains: (item: ItemAmount, quantity?: number) => bank("contains", itemAmount(item, quantity)),
   /** Bank slot capacity (AC items don't count toward it). */
-  getSlots: () => bank<number>("slots"),
-  getUsedSlots: () => bank<number>("usedSlots"),
-  getAvailableSlots: () => bank<number>("availableSlots"),
-  isOpen: () => bank<boolean>("isOpen"),
-  open: () => bank<boolean>("open"),
-  deposit: (query: ItemQuery) => bank<boolean>("deposit", { query }),
-  withdraw: (query: ItemQuery) => bank<boolean>("withdraw", { query }),
+  getSlots: () => bank("slots"),
+  getUsedSlots: () => bank("usedSlots"),
+  getAvailableSlots: () => bank("availableSlots"),
+  isOpen: () => bank("isOpen"),
+  open: () => bank("open"),
+  deposit,
+  withdraw,
   /** @returns One boolean per query in order, continuing past individual failures. */
-  depositBatch: (queries: readonly ItemQuery[]) => moveEach("deposit", queries),
+  depositBatch: (queries: readonly ItemQuery[]) => moveEach(deposit, queries),
   /** @returns One boolean per query in order, continuing past individual failures. */
-  withdrawBatch: (queries: readonly ItemQuery[]) => moveEach("withdraw", queries),
+  withdrawBatch: (queries: readonly ItemQuery[]) => moveEach(withdraw, queries),
   swap: (inventoryQuery: ItemQuery, bankQuery: ItemQuery) =>
-    bank<boolean>("swap", {
+    bank("swap", {
       inventoryQuery,
       bankQuery,
     }),
 };
 
 export const House = {
-  getItems: () => house<readonly Item[]>("items"),
-  getItem: (query: ItemQuery) => house<Item | null>("item", { query }),
-  getQuantity: (query: ItemQuery) => house<number>("quantity", { query }),
-  contains: (item: ItemAmount, quantity?: number) =>
-    house<boolean>("contains", itemAmount(item, quantity)),
-  getSlots: () => house<number>("slots"),
-  getUsedSlots: () => house<number>("usedSlots"),
-  getAvailableSlots: () => house<number>("availableSlots"),
+  getItems: () => house("items"),
+  getItem: (query: ItemQuery) => house("item", { query }),
+  getQuantity: (query: ItemQuery) => house("quantity", { query }),
+  contains: (item: ItemAmount, quantity?: number) => house("contains", itemAmount(item, quantity)),
+  getSlots: () => house("slots"),
+  getUsedSlots: () => house("usedSlots"),
+  getAvailableSlots: () => house("availableSlots"),
 };
 
 /** Checks across inventory, temporary inventory, house inventory, and bank. */
 export const Items = {
   /** @returns `true` if any storage holds a stack of at least the requested quantity. */
-  contains: (item: ItemAmount, quantity?: number) =>
-    items<boolean>("contains", itemAmount(item, quantity)),
+  contains: (item: ItemAmount, quantity?: number) => items("contains", itemAmount(item, quantity)),
   /**
    * Withdraws the item from the bank if needed to meet the requested quantity.
    * @returns `true` once you hold enough in your inventory.
    */
   ensure: (item: ItemAmount, quantity?: number) => {
     const amount = itemAmount(item, quantity);
-    return Effect.map(items<"held" | "missing" | "stuck">("ensure", amount), (outcome) => {
+    return Effect.map(items("ensure", amount), (outcome) => {
       if (outcome === "stuck") {
         console.warn(
           `${itemName(amount.query)} is in the bank, but it couldn't be withdrawn. Check that there's room for it.`,
@@ -868,30 +868,28 @@ export type QuestConfig = {
   readonly acceptRequirements: boolean;
 };
 
-type QuestHistory = { readonly completed: boolean; readonly onCooldown: boolean };
-
 const questHistory = (questId: number, options: QuestLoadOptions) =>
-  quests<QuestHistory | null>("history", { questId, silent: options.silent });
+  quests("history", { questId, silent: options.silent });
 
 export const Quests = {
   get: (questId: number, options: QuestLoadOptions = {}) =>
-    quests<Quest | null>("get", { questId, silent: options.silent }),
+    quests("get", { questId, silent: options.silent }),
   /** @returns One boolean per quest ID, in order. */
   loadBatch: (questIds: readonly number[], options: QuestLoadOptions = {}) =>
-    quests<readonly boolean[]>("loadBatch", { questIds, silent: options.silent }),
-  getAccepted: () => quests<readonly Quest[]>("accepted"),
-  isInProgress: (questId: number) => quests<boolean>("inProgress", { questId }),
+    quests("loadBatch", { questIds, silent: options.silent }),
+  getAccepted: () => quests("accepted"),
+  isInProgress: (questId: number) => quests("inProgress", { questId }),
   /** @returns `false` if the quest isn't available or hasn't been loaded with {@link Quests.get}. */
-  isAvailable: (questId: number) => quests<boolean>("available", { questId }),
-  canComplete: (questId: number) => quests<boolean>("canComplete", { questId }),
+  isAvailable: (questId: number) => quests("available", { questId }),
+  canComplete: (questId: number) => quests("canComplete", { questId }),
   /** @deprecated Since 0.6.0. Use {@link Quests.canComplete} before removal in 0.7.0. */
-  getMaxTurnIns: (questId: number) => quests<number>("maxTurnIns", { questId }),
+  getMaxTurnIns: (questId: number) => quests("maxTurnIns", { questId }),
   /** @returns `true` if accepted or already in progress. */
   accept: (questId: number, options: QuestLoadOptions = {}) =>
-    quests<boolean>("accept", { questId, silent: options.silent }),
+    quests("accept", { questId, silent: options.silent }),
   /** @returns One boolean per quest ID, in order. */
   acceptBatch: (questIds: readonly number[], options: QuestLoadOptions = {}) =>
-    quests<readonly boolean[]>("acceptBatch", { questIds, silent: options.silent }),
+    quests("acceptBatch", { questIds, silent: options.silent }),
   /**
    * Turns in the quest as many times as your items allow, or `options.turnIns` times when set.
    * Dropped item rewards may still need {@link Drops.accept}.
@@ -908,12 +906,12 @@ export const Quests = {
    * ```
    */
   complete: (questId: number, options: CompleteOptions = {}) =>
-    quests<boolean>("complete", {
+    quests("complete", {
       questId,
       turnIns: options.turnIns,
       rewardItemId: options.rewardItemId,
     }),
-  abandon: (questId: number) => quests<boolean>("abandon", { questId }),
+  abandon: (questId: number) => quests("abandon", { questId }),
   /** @returns `true` if the quest is marked complete, or `false` for quests without a `slot`. */
   hasCompleted: (questId: number, options: QuestLoadOptions = {}) =>
     Effect.map(questHistory(questId, options), (history) => history?.completed ?? false),
@@ -922,24 +920,25 @@ export const Quests = {
     Effect.map(questHistory(questId, options), (history) => history?.onCooldown ?? false),
   /** Marks a slotted quest complete locally without contacting the server. */
   fakeComplete: (questId: number, options: QuestLoadOptions = {}) =>
-    quests<boolean>("fakeComplete", { questId, silent: options.silent }),
+    quests("fakeComplete", { questId, silent: options.silent }),
   /**
    * Automatically accepts registered quests when available and turns them in when ready.
    * Quests with `choice` rewards need a `rewardItemId`; re-registering a quest updates or clears
    * that choice.
    */
   register: (quests: readonly QuestRegistration[], options?: TemporaryOptions) =>
-    questRegistry<null>("register", {
+    questRegistry("register", {
       quests: quests.map(wireQuestRegistration),
       temporary: options?.temporary,
-    }).pipe(Effect.asVoid),
-  unregister: (questIds: readonly number[]) => questRegistry<void>("unregister", { questIds }),
-  unregisterAll: () => questRegistry<void>("unregisterAll"),
-  getRegistered: () => questRegistry<readonly RegisteredQuest[]>("registered"),
-  getConfig: () => questRegistry<QuestConfig>("config"),
+    }).pipe(asVoid),
+  unregister: (questIds: readonly number[]) =>
+    questRegistry("unregister", { questIds }).pipe(asVoid),
+  unregisterAll: () => questRegistry("unregisterAll").pipe(asVoid),
+  getRegistered: () => questRegistry("registered"),
+  getConfig: () => questRegistry("config"),
   /** Updates quest automation settings for the session, or for this run with `{ temporary: true }`. */
   configure: (changes: Partial<QuestConfig>, options?: TemporaryOptions) =>
-    configureQuests<QuestConfig>(changes, options),
+    configureQuests(changes, options),
 };
 
 // Dailies installed with Mira 0.4.0 still call Quests.load after an app update.
@@ -961,26 +960,25 @@ export type DropConfig = {
 };
 
 export const Drops = {
-  getItems: () => drops<readonly Item[]>("items"),
-  getItem: (query: ItemQuery) => drops<Item | null>("item", { query }),
-  contains: (item: ItemAmount, quantity?: number) =>
-    drops<boolean>("contains", itemAmount(item, quantity)),
+  getItems: () => drops("items"),
+  getItem: (query: ItemQuery) => drops("item", { query }),
+  contains: (item: ItemAmount, quantity?: number) => drops("contains", itemAmount(item, quantity)),
   /** Picks up a drop, including hidden drops the client has already seen. */
-  accept: (query: ItemQuery) => drops<boolean>("accept", { query }),
-  reject: (query: ItemQuery) => drops<boolean>("reject", { query }),
+  accept: (query: ItemQuery) => drops("accept", { query }),
+  reject: (query: ItemQuery) => drops("reject", { query }),
   /** Automatically picks up the given items whenever they drop. */
   register: (items: readonly ItemQuery[], options?: TemporaryOptions) =>
-    dropRegistry<null>("register", {
+    dropRegistry("register", {
       items,
       temporary: options?.temporary,
-    }).pipe(Effect.asVoid),
-  unregister: (items: readonly ItemQuery[]) => dropRegistry<void>("unregister", { items }),
-  unregisterAll: () => dropRegistry<void>("unregisterAll"),
-  getRegistered: () => dropRegistry<readonly ItemQuery[]>("registered"),
-  getConfig: () => dropRegistry<DropConfig>("config"),
+    }).pipe(asVoid),
+  unregister: (items: readonly ItemQuery[]) => dropRegistry("unregister", { items }).pipe(asVoid),
+  unregisterAll: () => dropRegistry("unregisterAll").pipe(asVoid),
+  getRegistered: () => dropRegistry("registered"),
+  getConfig: () => dropRegistry("config"),
   /** Updates drop settings for the session, or for this run with `{ temporary: true }`. */
   configure: (changes: Partial<DropConfig>, options?: TemporaryOptions) =>
-    configureDrops<DropConfig>(changes, options),
+    configureDrops(changes, options),
 };
 
 /** Item query or `{ shopItemId }` to distinguish listings that share an `itemId`. */
@@ -1023,23 +1021,22 @@ const wireShopItemQuery = (query: ShopItemQuery): ShopItemQuery => {
 };
 
 export const Shops = {
-  load: (shopId: number) => shops<boolean>("load", { shopId }),
-  getCurrent: () => shops<Shop | null>("current"),
-  getItems: () => shops<readonly ShopItem[]>("items"),
-  getItem: (query: ShopItemQuery) =>
-    shops<ShopItem | null>("item", { query: wireShopItemQuery(query) }),
-  isOpen: (shopId?: number) => shops<boolean>("isOpen", { shopId }),
-  close: (shopId?: number) => shops<boolean>("close", { shopId }),
+  load: (shopId: number) => shops("load", { shopId }),
+  getCurrent: () => shops("current"),
+  getItems: () => shops("items"),
+  getItem: (query: ShopItemQuery) => shops("item", { query: wireShopItemQuery(query) }),
+  isOpen: (shopId?: number) => shops("isOpen", { shopId }),
+  close: (shopId?: number) => shops("close", { shopId }),
   canBuy: (query: ShopItemQuery, options: QuantityOptions = {}) =>
-    shops<boolean>("canBuy", { query: wireShopItemQuery(query), quantity: options.quantity }),
+    shops("canBuy", { query: wireShopItemQuery(query), quantity: options.quantity }),
   getMaxBuyQuantity: (query: ShopItemQuery) =>
-    shops<number>("maxBuyQuantity", { query: wireShopItemQuery(query) }),
+    shops("maxBuyQuantity", { query: wireShopItemQuery(query) }),
   /** Buys one item by default, or `options.quantity` items when set. */
   buy: (query: ShopItemQuery, options: QuantityOptions = {}) =>
-    shops<boolean>("buy", { query: wireShopItemQuery(query), quantity: options.quantity }),
+    shops("buy", { query: wireShopItemQuery(query), quantity: options.quantity }),
   /** Sells the entire stack unless `options.quantity` is set. */
   sell: (query: ItemQuery, options: QuantityOptions = {}) =>
-    shops<boolean>("sell", { query, quantity: options.quantity }),
+    shops("sell", { query, quantity: options.quantity }),
   /**
    * Applies the highest enhancement level you can buy, traveling to `/forge` or `/museum` if needed.
    * @returns `true` if enhanced or already at the highest available level.
@@ -1054,7 +1051,7 @@ export const Shops = {
    * ```
    */
   enhanceItem: (query: ItemQuery, selector: EnhancementSelector) =>
-    shops<boolean>("enhanceItem", {
+    shops("enhanceItem", {
       query,
       enhancement: selector.enhancement,
       special: selector.special,
@@ -1097,10 +1094,9 @@ export type GameSettings = {
 export type SettingsPatch = Partial<GameSettings>;
 
 export const Settings = {
-  get: () => settings<GameSettings>("get"),
+  get: () => settings("get"),
   /** Updates game settings, persisting after the script ends unless `{ temporary: true }` is passed. */
-  update: (patch: SettingsPatch, options?: TemporaryOptions) =>
-    updateSettings<GameSettings>(patch, options),
+  update: (patch: SettingsPatch, options?: TemporaryOptions) => updateSettings(patch, options),
 };
 
 export type ExitOptions = { readonly logout?: boolean; readonly closeTab?: boolean };
@@ -1216,25 +1212,25 @@ export type ScriptOptionsPatch = {
 
 export const Script = {
   options: {
-    get: () => scriptOptions<ScriptOptions>("get"),
+    get: () => scriptOptions("get"),
     /** Saves script options for the logged-in character. */
-    update: (patch: ScriptOptionsPatch) => scriptOptions<ScriptOptions>("update", patch),
+    update: (patch: ScriptOptionsPatch) => scriptOptions("update", patch),
   },
   alert: (message: string, { title }: DialogOptions = {}) =>
-    ask<null>({ op: "alert", message, title }).pipe(Effect.asVoid),
+    ask({ op: "alert", message, title }).pipe(asVoid),
   confirm: (message: string, { title, confirm, cancel }: ConfirmOptions = {}) =>
-    ask<boolean>({ op: "confirm", message, title, confirm, cancel }),
+    ask({ op: "confirm", message, title, confirm, cancel }),
   /** @returns The entered text (including `""` if submitted empty), or `null` if canceled. */
   prompt: (message: string, { title, default: initial, placeholder }: PromptOptions = {}) =>
-    ask<string | null>({ op: "prompt", message, title, default: initial, placeholder }),
+    ask({ op: "prompt", message, title, default: initial, placeholder }),
   /** Sets the live status shown in Mira and on paired dashboards, or clears it when `null`. */
   status: (message: string | null) => Effect.sync(() => publishStatus(message)),
   beep: (times = 1) =>
-    script<null>(() => {
+    script(() => {
       if (!Number.isSafeInteger(times) || times < 1)
         throw new RangeError("Script.beep() expects a positive safe integer");
       return ["beep", { times: Math.min(times, 16) }];
-    }).pipe(Effect.asVoid),
+    }).pipe(asVoid),
   /**
    * Reads the script's validated input values. Pass the exported `inputs` object to infer their
    * types.
@@ -1345,7 +1341,7 @@ const openFeed = <I extends object, A>(
     let pulling: Deferred.Deferred<void> | undefined;
     const release = Effect.suspend(() => {
       if (pulling !== undefined) Deferred.doneUnsafe(pulling, Effect.void);
-      return feeds<void>("close", { id });
+      return feeds("close", { id }).pipe(asVoid);
     });
     const scope = yield* Effect.uninterruptibleMask((restore) =>
       Effect.gen(function* () {
@@ -1360,7 +1356,7 @@ const openFeed = <I extends object, A>(
     );
     const closed = () => scope.state._tag === "Closed";
     const buffer: (A | Lost)[] = [];
-    const pull = feeds<Batch<I>>("next", { id }).pipe(
+    const pull = (feeds("next", { id }) as Effect.Effect<Batch<I>>).pipe(
       Effect.map(({ items, lagged }) => {
         if (lagged) console.warn("A subscription fell behind and dropped what it was holding.");
         for (const item of items) {
@@ -1550,10 +1546,10 @@ export const Packets = {
     handler: Handler<PacketFor<F>>,
   ): Effect.Effect<Listener> => listen(Packets.subscribe(filter), handler),
   /** Sends a raw `%xt%zm%cmd%room%...%` packet to the server. */
-  sendToServer: (packet: `%xt%zm%${string}%`) => packets<boolean>("sendToServer", { packet }),
+  sendToServer: (packet: `%xt%zm%${string}%`) => packets("sendToServer", { packet }),
   /** Injects a JSON packet into the client as if it came from the server. */
   sendToClient: (data: { readonly cmd: string; readonly [key: string]: unknown }) =>
-    packets<boolean>(() => ["sendToClient", { data: snapshotJsonObject(data) }]),
+    packets(() => ["sendToClient", { data: snapshotJsonObject(data) }]),
 };
 
 /** @group Events */
@@ -1847,12 +1843,10 @@ export type SessionStatus = {
   readonly script: string | null;
 };
 
-type Watched = { readonly version: number; readonly status: SessionStatus | null };
-
 const watchSession = (username: string): Effect.Effect<SessionStatus | null> => {
   let after: number | null = null;
   return Effect.suspend(() =>
-    Effect.map(session<Watched>("watch", { username, after }), ({ version, status }) => {
+    Effect.map(session("watch", { username, after }), ({ version, status }) => {
       after = version;
       return status;
     }),
@@ -1875,8 +1869,8 @@ const subscribeSession = (username: string): Subscription<SessionStatus | null> 
 
 export const Session = {
   /** Lists every open tab, including the current one. */
-  getAll: () => session<readonly SessionStatus[]>("all"),
-  get: (username: string) => session<SessionStatus | null>("get", { username }),
+  getAll: () => session("all"),
+  get: (username: string) => session("get", { username }),
   /**
    * Watches a character's tab status. The first `take()` yields the current status, and later
    * calls yield the latest state (`null` when no tab is open for that character).
@@ -1928,13 +1922,13 @@ export const Flash = {
    * (check with {@link Flash.isNull} first if a path may not exist).
    * @returns The value at `path`, or `null` for a missing final key on a dynamic object or array.
    */
-  get: <A = Json>(path: string) => flash<A | null>("get", { path }),
-  getStatic: <A = Json>(path: string) => flash<A | null>("getStatic", { path }),
+  get: <A = Json>(path: string) => flash("get", { path }) as Effect.Effect<A | null>,
+  getStatic: <A = Json>(path: string) => flash("getStatic", { path }) as Effect.Effect<A | null>,
   /** @returns `true` if any segment along `path` is null or missing. */
-  isNull: (path: string) => flash<boolean>("isNull", { path }),
-  set: (path: string, value: Json) => flash<void>("set", { path, value }),
+  isNull: (path: string) => flash("isNull", { path }),
+  set: (path: string, value: Json) => flash("set", { path, value }).pipe(asVoid),
   call: <A = Json>(path: string, ...args: readonly Json[]) =>
-    flash<A | null>("call", { path, args }),
+    flash("call", { path, args }) as Effect.Effect<A | null>,
 };
 
 export type Json =
@@ -2012,10 +2006,6 @@ const GEAR = [
   "pet",
 ] as const;
 
-type Gear = { readonly [Field in (typeof GEAR)[number] | "scroll"]: string | null } & {
-  readonly pots: readonly string[] | null;
-};
-
 let joined: ArmyInfo | undefined;
 
 const armyTimeoutMs = (timeout: Duration | undefined) =>
@@ -2030,7 +2020,7 @@ function start(
   name: string,
   { timeout }: { readonly timeout?: Duration } = {},
 ): Effect.Effect<ArmyInfo | null> {
-  return army<ArmyInfo | null>(() => ["start", { name, timeoutMs: armyTimeoutMs(timeout) }]).pipe(
+  return army(() => ["start", { name, timeoutMs: armyTimeoutMs(timeout) }]).pipe(
     Effect.map((info) => {
       if (info !== null) joined = info;
       return info;
@@ -2039,14 +2029,16 @@ function start(
 }
 
 const sync = (label: string, { timeout }: ArmyStepOptions = {}): Effect.Effect<void> =>
-  Effect.asVoid(army<null>(() => ["sync", { label, timeoutMs: armyTimeoutMs(timeout) }]));
+  asVoid(army(() => ["sync", { label, timeoutMs: armyTimeoutMs(timeout) }]));
 
 const gather = <A extends Json>(
   label: string,
   value: A,
   { timeout }: ArmyStepOptions = {},
 ): Effect.Effect<readonly A[]> =>
-  army<readonly A[]>(() => ["gather", { label, value, timeoutMs: armyTimeoutMs(timeout) }]);
+  army(() => ["gather", { label, value, timeoutMs: armyTimeoutMs(timeout) }]) as Effect.Effect<
+    readonly A[]
+  >;
 
 const until = <RunScope extends Scope.Scope = never>(
   label: string,
@@ -2057,15 +2049,15 @@ const until = <RunScope extends Scope.Scope = never>(
     const timeoutMs = armyTimeoutMs(timeout);
     const intervalMs = waitMillis("interval", interval);
     let last = yield* perform(done);
-    if (yield* army<boolean>("until", { label, done: last })) return;
+    if (yield* army("until", { label, done: last })) return;
     const round = Effect.gen(function* () {
       yield* Effect.all([perform(work), Effect.sleep(intervalMs)], { concurrency: 2 });
       const now = yield* perform(done);
       if (now === last) return;
       last = now;
-      yield* army<boolean>("report", { done: now });
+      yield* army("report", { done: now });
     });
-    yield* Effect.raceFirst(army<null>("settle", { timeoutMs }), Effect.forever(round));
+    yield* Effect.raceFirst(army("settle", { timeoutMs }), Effect.forever(round));
   });
 
 const joinMap = (map: string, options: ArmyMapOptions = {}): Effect.Effect<boolean> =>
@@ -2102,7 +2094,7 @@ const drink = (pot: string): Effect.Effect<boolean> =>
 const equipSet = (name: string, { timeout }: ArmyStepOptions = {}): Effect.Effect<boolean> =>
   Effect.gen(function* () {
     const timeoutMs = armyTimeoutMs(timeout);
-    const gear = yield* army<Gear>("gear", { name });
+    const gear = yield* army("gear", { name });
     let equipped = true;
     for (const field of GEAR) {
       const item = gear[field];
@@ -2110,7 +2102,7 @@ const equipSet = (name: string, { timeout }: ArmyStepOptions = {}): Effect.Effec
     }
     for (const pot of gear.pots ?? []) equipped = (yield* drink(pot)) && equipped;
     if (gear.scroll !== null) equipped = (yield* Inventory.equip(gear.scroll)) && equipped;
-    const results = yield* army<readonly boolean[]>("gather", {
+    const results = yield* army("gather", {
       label: `equipSet ${name}`,
       value: equipped,
       timeoutMs,
@@ -2136,24 +2128,20 @@ const takeTurns = <RunScope extends Scope.Scope = never>(
 ): Effect.Effect<Rotation, never, RunScope> =>
   Effect.gen(function* () {
     yield* requireBackground;
-    if (!(yield* army<boolean>("rotate", { label, players }))) return { stop: () => Effect.void };
+    if (!(yield* army("rotate", { label, players }))) return { stop: () => Effect.void };
     const taking = Effect.gen(function* () {
       let acted: boolean | null = null;
       while (true) {
-        yield* army<null>("turn", { label, acted });
+        yield* army("turn", { label, acted });
         acted = (yield* run(turn())) ?? false;
       }
     });
-    return yield* inBackground(Effect.ensuring(taking, army<null>("leave", { label })));
+    return yield* inBackground(Effect.ensuring(taking, army("leave", { label })));
   });
-
-type TauntTurn = { readonly lease: number; readonly assignment: number };
 
 export type Following = { readonly stop: () => Effect.Effect<void> };
 
-type Unreachable =
-  | { readonly reason: "notFound" | "lockedZone" | "roomFull" | "ignoringGoto" | "room" | "cell" }
-  | { readonly reason: "server"; readonly server: string; readonly message: string };
+type Unreachable = NonNullable<WireReply["follow"]["next"]>;
 
 const unreachable = (leader: string, why: Unreachable): string => {
   switch (why.reason) {
@@ -2177,12 +2165,12 @@ const unreachable = (leader: string, why: Unreachable): string => {
 const followPlayer = (username: string): Effect.Effect<Following> =>
   Effect.gen(function* () {
     yield* requireBackground;
-    yield* follow<null>("start", { username });
+    yield* follow("start", { username });
     const leader = username.trim();
     let stopped = false;
     const following = Effect.gen(function* () {
       while (true) {
-        const why = yield* follow<Unreachable | null>("next");
+        const why = yield* follow("next");
         if (stopped || why === null) return;
         console.warn(unreachable(leader, why));
       }
@@ -2193,7 +2181,7 @@ const followPlayer = (username: string): Effect.Effect<Following> =>
         // Cancelling next mid-switch can strand the tab between logout and login.
         yield* Effect.onInterrupt(Fiber.join(fiber), () => {
           stopped = true;
-          return Effect.andThen(follow<null>("stop"), Fiber.join(fiber));
+          return Effect.andThen(follow("stop"), Fiber.join(fiber));
         });
       }),
     );
@@ -2206,7 +2194,7 @@ const loopTaunt = <RunScope extends Scope.Scope = never>(
   Effect.gen(function* () {
     yield* requireBackground;
     const targets = plan.flat();
-    yield* army<null>("loopTaunt", {
+    yield* army("loopTaunt", {
       plan: plan.map((group) =>
         group.map(({ target, players, on, skipWhen }) => ({
           target,
@@ -2220,7 +2208,7 @@ const loopTaunt = <RunScope extends Scope.Scope = never>(
     const taunting = Effect.gen(function* () {
       let answered: { readonly lease: number; readonly cast: boolean } | null = null;
       while (true) {
-        const turn: TauntTurn | null = yield* army<TauntTurn | null>("tauntTurn", { answered });
+        const turn: WireReply["army"]["tauntTurn"] = yield* army("tauntTurn", { answered });
         if (turn === null) return;
         const skipWhen: Body<boolean, RunScope> | undefined = targets[turn.assignment]?.skipWhen;
         const skip: boolean =
@@ -2232,7 +2220,7 @@ const loopTaunt = <RunScope extends Scope.Scope = never>(
         answered = { lease: turn.lease, cast: !skip };
       }
     });
-    return yield* inBackground(Effect.ensuring(taunting, army<null>("tauntLeave")));
+    return yield* inBackground(Effect.ensuring(taunting, army("tauntLeave")));
   });
 
 /** Coordinates multiple accounts running the same script; every member must reach shared steps in the same order. */

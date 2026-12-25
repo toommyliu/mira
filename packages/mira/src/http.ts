@@ -53,14 +53,6 @@ export class ResponseError extends Data.TaggedError("ResponseError")<{
   readonly cause?: unknown;
 }> {}
 
-type Reply =
-  | ({ readonly ok: true } & Omit<Response, "ok">)
-  | {
-      readonly ok: false;
-      readonly reason: RequestError["reason"];
-      readonly message: string;
-    };
-
 const send = (url: string, options: Options): WireArgs["http"] => {
   const { method, timeout } = options;
   const timeoutMs = timeout === Infinity ? Number.MAX_SAFE_INTEGER : millis("timeout", timeout);
@@ -106,7 +98,7 @@ export const request = (
         message: `couldn't send the request: ${cause instanceof Error ? cause.message : String(cause)}`,
       }),
   }).pipe(
-    Effect.flatMap((wire) => callHttp<Reply>(wire)),
+    Effect.flatMap(callHttp),
     Effect.flatMap((reply) => {
       if (!reply.ok) return Effect.fail(new RequestError({ ...reply, url }));
       const { ok: _, ...response } = reply;

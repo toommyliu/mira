@@ -102,7 +102,7 @@ export function start(exported: unknown, settle: Settle): () => void {
           return result;
         }
         if (!request.logout) return Effect.void;
-        const logout = callDomain("auth")<void>("logout");
+        const logout = callDomain("auth")("logout").pipe(Effect.asVoid);
         return request.closeTab ? Effect.andThen(logout, Effect.sleep("1 second")) : logout;
       }),
     ),
