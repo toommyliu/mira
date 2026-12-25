@@ -492,12 +492,10 @@ impl Input {
     }
 
     fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.typing = false;
         self.move_to(self.previous_word(self.cursor()), cx);
     }
 
     fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.typing = false;
         self.move_to(self.next_word(self.cursor()), cx);
     }
 
@@ -509,23 +507,29 @@ impl Input {
         self.select_to(self.next_word(self.cursor()), cx);
     }
 
+    fn delete_to(
+        &mut self,
+        offset: impl FnOnce(&Self) -> usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected.is_empty() {
+            self.select_to(offset(self), cx);
+        }
+        self.replace_text_in_range(None, "", window, cx);
+    }
+
     fn delete_word_left(
         &mut self,
         _: &DeleteWordLeft,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.selected.is_empty() {
-            self.select_to(self.previous_word(self.cursor()), cx);
-        }
-        self.replace_text_in_range(None, "", window, cx);
+        self.delete_to(|field| field.previous_word(field.cursor()), window, cx);
     }
 
     fn delete_to_start(&mut self, _: &DeleteToStart, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected.is_empty() {
-            self.select_to(0, cx);
-        }
-        self.replace_text_in_range(None, "", window, cx);
+        self.delete_to(|_| 0, window, cx);
     }
 
     fn fit<'a>(&self, range: &Range<usize>, text: &'a str) -> &'a str {
@@ -645,17 +649,11 @@ impl Input {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected.is_empty() {
-            self.select_to(self.previous_boundary(self.cursor()), cx);
-        }
-        self.replace_text_in_range(None, "", window, cx);
+        self.delete_to(|field| field.previous_boundary(field.cursor()), window, cx);
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected.is_empty() {
-            self.select_to(self.next_boundary(self.cursor()), cx);
-        }
-        self.replace_text_in_range(None, "", window, cx);
+        self.delete_to(|field| field.next_boundary(field.cursor()), window, cx);
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
@@ -725,8 +723,7 @@ impl Input {
         if event.modifiers.shift {
             self.select_to(index, cx);
         } else if event.click_count >= 2 {
-            self.move_to(0, cx);
-            self.select_to(self.content.len(), cx);
+            self.select_all(cx);
         } else {
             self.move_to(index, cx);
         }
@@ -1253,7 +1250,6 @@ impl gpui::Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Prepainted {
-        let theme = cx.theme().clone();
         let field = self.field.read(cx);
         let line = shape(field, window, cx);
         let bounds = if field.pill {
@@ -1318,7 +1314,7 @@ impl gpui::Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    theme.ring.opacity(0.35),
+                    cx.theme().ring.opacity(0.35),
                 )),
                 None,
             )
