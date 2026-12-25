@@ -62,12 +62,14 @@ export function AccountView(props: {
   const member = createMemo(() => find(remote.members(), props.memberKey));
   return (
     <section class="account" aria-labelledby="pane-title" ref={recoverFocus()}>
-      <PaneTop>
-        <Button class="crumb" onClick={() => props.onBack()}>
-          <Icon name="back" />
-          <span>{backLabel(remote.fleet(), props.back, phone() ? "Accounts" : "Overview")}</span>
-        </Button>
-      </PaneTop>
+      <PaneTop
+        lead={
+          <Button class="crumb" onClick={() => props.onBack()}>
+            <Icon name="back" />
+            <span>{backLabel(remote.fleet(), props.back, phone() ? "Accounts" : "Overview")}</span>
+          </Button>
+        }
+      />
       <Show
         when={member()}
         fallback={

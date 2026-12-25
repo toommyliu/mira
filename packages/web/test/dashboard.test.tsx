@@ -2639,7 +2639,7 @@ test("deleting a setup closes its editor and shows every account", async () => {
   await press("Delete setup");
   await only(commands).answer(accepted());
   expect(document.querySelector(".setup-dialog")).toBeNull();
-  await vi.waitFor(() => expect(heading()).toBe("All accounts"));
+  await vi.waitFor(() => expect(heading()).toBe("Overview"));
 });
 
 test("a dismissed run finishing late keeps the setup editor and its draft", async () => {
@@ -3000,7 +3000,7 @@ test("showing the accounts that need you adds their fixes, and lasts until none 
 
   await follow(find(".accounts [href='/account/bo']"), "bo");
   await update(fleet({ accounts: [account("ruby"), fixed, account("opal", failedLogin)] }));
-  await goBack("All accounts");
+  await goBack("Overview");
   expect(names()).toEqual(["opal"]);
 
   await update(fleet({ accounts: [account("ruby"), fixed, account("opal")] }));
@@ -3013,7 +3013,7 @@ test("following a link to Overview shows every account again", async () => {
   await openDashboard("/", fleet({ accounts: [account("ruby"), account("bo", failedLogin)] }));
   await press("1 running");
   await follow(find(".accounts [href='/account/ruby']"), "ruby");
-  await follow(find(".sidebar a[href='/']"), "All accounts");
+  await follow(find(".sidebar a[href='/']"), "Overview");
   expect(names()).toEqual(["bo", "ruby"]);
 
   await press("1 running");
@@ -3039,13 +3039,13 @@ test("the page opens its own links, and leaves a click with ⌘ held to the brow
   };
   expect(click({ metaKey: true })).toBe(true);
   await settle();
-  expect(heading()).toBe("All accounts");
+  expect(heading()).toBe("Overview");
 
   expect(click({})).toBe(false);
   await settle();
   expect(heading()).toBe("ruby");
   expect(location.pathname).toBe("/account/ruby");
-  await goBack("All accounts");
+  await goBack("Overview");
 });
 
 test("a count's filter doesn't carry over to a setup", async () => {
@@ -3273,7 +3273,7 @@ const filter = async (name: string) => {
 const highlighted = () => find('[role="option"][data-highlighted] .search-name').textContent;
 const emptyText = () => find('[role="dialog"] [role="status"]').textContent;
 
-test("search lists accounts, then setups, then actions, and Enter opens the highlighted one", async () => {
+test("search lists setups, then accounts, then actions, and Enter opens the highlighted one", async () => {
   await openDashboard(
     "/",
     fleet({
@@ -3284,7 +3284,7 @@ test("search lists accounts, then setups, then actions, and Enter opens the high
   await openSearch();
   expect(document.activeElement).toBe(searchField());
   const actions = ["New setup", "Run…", "Launch all"];
-  expect(results()).toEqual(["ruby", "jade", "rubicon", "Daily", ...actions]);
+  expect(results()).toEqual(["Daily", "ruby", "jade", "rubicon", ...actions]);
 
   await search("opal");
   expect(results()).toEqual([]);
@@ -3325,7 +3325,7 @@ test("search gathers the accounts that needed you when it opened, until you type
     ["Needs you", "rubiconLogin failed"],
     ["Accounts", "rubyHuntRunning", "jadeHuntRunning"],
   ]);
-  expect(filters()).toEqual(["All 7", "Accounts 3", "Setups 1", "Actions 3"]);
+  expect(filters()).toEqual(["All 7", "Setups 1", "Accounts 3", "Actions 3"]);
   expect(highlighted()).toBe("rubicon");
 
   await update(
@@ -3382,10 +3382,10 @@ test("pointing at a result leaves the highlight where it was", async () => {
 test("search filters narrow the results to one kind and count what matches", async () => {
   await openDashboard("/", fleet({ accounts: [account("ruby"), account("jade")] }));
   await openSearch();
-  expect(filters()).toEqual(["All 5", "Accounts 2", "Setups 0", "Actions 3"]);
+  expect(filters()).toEqual(["All 5", "Setups 0", "Accounts 2", "Actions 3"]);
 
   await search("ruby");
-  expect(filters()).toEqual(["All 1", "Accounts 1", "Setups 0", "Actions 0"]);
+  expect(filters()).toEqual(["All 1", "Setups 0", "Accounts 1", "Actions 0"]);
   await filter("Actions");
   expect(document.activeElement).toBe(searchField());
   expect(results()).toEqual([]);
@@ -3441,6 +3441,36 @@ test("Escape clears a search, then closes it and returns focus to where it opene
   await key(searchField(), { key: "Escape" });
   expect(searchOpen()).toBe(false);
   expect(document.activeElement).toBe(find("button.nav"));
+});
+
+test("with the sidebar hidden, every page has a Search button that opens search and gets focus back", async () => {
+  await openDashboard("/");
+  const bars = () => document.querySelectorAll("main .search-bar").length;
+  const open = async () => {
+    const bar = find("main .search-bar");
+    expect(bar.textContent).toContain("Search");
+    bar.focus();
+    bar.click();
+    await settle();
+    expect(searchOpen()).toBe(true);
+    return bar;
+  };
+  expect(bars()).toBe(0);
+  await press("Hide sidebar");
+  for (const name of ["Daily", "ruby"]) {
+    const bar = await open();
+    await key(searchField(), { key: "Escape" });
+    await vi.waitFor(() => expect(searchOpen()).toBe(false));
+    expect(document.activeElement).toBe(bar);
+
+    await open();
+    await search(name);
+    await key(searchField(), { key: "Enter" });
+    await vi.waitFor(() => expect(heading()).toBe(name));
+  }
+  expect(bars()).toBe(1);
+  await press("Show sidebar");
+  expect(bars()).toBe(0);
 });
 
 test("the search shortcut works with the sidebar hidden, but not over another dialog", async () => {
@@ -3543,31 +3573,47 @@ test("a narrow window limits the sidebar without changing its saved width", asyn
   expect(await onEdge("End")).toBe(320);
 });
 
-test("the theme button is at the bottom of the sidebar, or in the top bar on a phone", async () => {
-  const theme = () => find<HTMLElement>("button", "Theme: System");
-  await openDashboard("/");
-  expect(theme().closest(".sidebar-foot")).not.toBeNull();
+const toolsIn = (place: string) => ({
+  status: document.querySelector(`${place} .connection`)?.textContent?.trim() ?? null,
+  buttons: [...document.querySelectorAll(`${place} :is(.redact-trigger, .theme-trigger)`)].map(
+    (each) => each.ariaLabel,
+  ),
+});
+const noTools = { status: null, buttons: [] };
+const allTools = { status: "Connected", buttons: ["Redact", "Theme: System"] };
 
-  unmount?.();
-  document.body.replaceChildren();
-  localStorage.clear();
+test("the connection status, Redact and theme are in the top bar on a phone", async () => {
   onPhone();
   await openDashboard("/");
-  expect(theme().closest(".topbar")).not.toBeNull();
+  expect(toolsIn(".topbar")).toEqual(allTools);
+  expect(toolsIn("main")).toEqual(noTools);
 });
 
 test.each(["/", `/setup/${BOSS}`, "/setups", "/account/ruby"])(
-  "%s has the connection status on the page while the sidebar is hidden",
+  "%s has the connection status, Redact and theme on the page while the sidebar is hidden",
   async (path) => {
-    const onPage = () => document.querySelector("main .connection") !== null;
     await openDashboard(path);
-    expect(onPage()).toBe(false);
+    expect(toolsIn(".sidebar")).toEqual(allTools);
+    expect(toolsIn("main")).toEqual(noTools);
     await press("Hide sidebar");
-    expect(onPage()).toBe(true);
+    expect(toolsIn("main")).toEqual(allTools);
     await press("Show sidebar");
-    expect(onPage()).toBe(false);
+    expect(toolsIn(".sidebar")).toEqual(allTools);
+    expect(toolsIn("main")).toEqual(noTools);
   },
 );
+
+test("Redact works from the page and keeps focus while the sidebar is hidden", async () => {
+  await openDashboard("/setup/" + BOSS);
+  await press("Hide sidebar");
+  const redact = find("main button", "Redact");
+  redact.focus();
+  redact.click();
+  await settle();
+  expect(heading()).not.toBe("Boss");
+  expect(document.activeElement).toBe(find("main button", "Redact"));
+  expect(find("main button", "Redact").ariaPressed).toBe("true");
+});
 
 test("the sidebar lists every setup, marks the open one and starts a new one", async () => {
   await openDashboard(
@@ -3681,7 +3727,7 @@ test("choosing the page already open before a copy arrives stays there", async (
   find(".sidebar a", "Overview").click();
   await settle();
   await update(withCopy());
-  expect(heading()).toBe("All accounts");
+  expect(heading()).toBe("Overview");
 });
 
 test("a setup duplicated after its menu was closed leaves the page alone", async () => {
@@ -3702,10 +3748,10 @@ test("a setup duplicated after leaving the phone's list leaves the page alone", 
   find("a", "Setups").click();
   await vi.waitFor(() => expect(heading()).toBe("Setups"));
   await chooseFrom("Boss", "Duplicate");
-  await goBack("All accounts");
+  await goBack("Accounts");
   await update(withCopy());
   await only(commands).answer(copied());
-  expect(heading()).toBe("All accounts");
+  expect(heading()).toBe("Accounts");
 });
 
 test("a setup that can't be duplicated says why and stays put", async () => {
@@ -3713,7 +3759,7 @@ test("a setup that can't be duplicated says why and stays put", async () => {
   await chooseFrom("Boss", "Duplicate");
   await only(commands).answer(refused());
   expect(find(".toast-title").textContent).toBe("Accounts changed.");
-  expect(heading()).toBe("All accounts");
+  expect(heading()).toBe("Overview");
 });
 
 test("a setup's menu can't open while Mira is unreachable", async () => {
@@ -3728,7 +3774,7 @@ test("with the sidebar hidden, a setup still leads back to Overview", async () =
   await openDashboard(`/setup/${DAILY}`);
   await press("Hide sidebar");
   find(".crumb", "Overview").focus();
-  await follow(find(".crumb", "Overview"), "All accounts");
+  await follow(find(".crumb", "Overview"), "Overview");
   expect(document.activeElement).toBe(find("h1"));
 });
 
@@ -3779,7 +3825,7 @@ test("on a phone, every page can switch between accounts and setups", async () =
   await follow(find(".accounts a"), "ruby");
   expect(current()).toEqual([null, "true"]);
   await follow(find(".crumb", "Weekly"), "Weekly");
-  await follow(section("Accounts"), "All accounts");
+  await follow(section("Accounts"), "Accounts");
   expect(current()).toEqual(["page", null]);
 });
 
@@ -3803,7 +3849,7 @@ test("on a phone, the header counts the accounts that need you and aren't on the
   await follow(find(".accounts a"), "ruby");
   expect(elsewhere()).toBe("1 needs you");
   find(".elsewhere").focus();
-  await follow(find(".elsewhere"), "All accounts");
+  await follow(find(".elsewhere"), "Accounts");
   expect(elsewhere()).toBeNull();
   expect(document.activeElement?.id).toBe("pane-title");
 
@@ -3902,7 +3948,7 @@ test("an account goes back to where it was opened, even after leaving it for Acc
     fleet({ accounts: [account("ruby")], setups: [setup({ members: ["ruby"] })] }),
   );
   await follow(find(".accounts a"), "ruby");
-  await follow(section("Accounts"), "All accounts");
+  await follow(section("Accounts"), "Accounts");
   await goBack("ruby");
   await follow(find(".crumb", "Daily"), "Daily");
 });
@@ -3927,10 +3973,10 @@ test("going back returns to where you were in the list", async () => {
   await follow(find(".crumb"), "Setups");
   expect(pane.scrollTop).toBe(300);
 
-  await follow(section("Accounts"), "All accounts");
+  await follow(section("Accounts"), "Accounts");
   pane.scrollTop = 400;
   await follow(section("Setups"), "Setups");
-  await goBack("All accounts");
+  await goBack("Accounts");
   expect(pane.scrollTop).toBe(400);
   await follow(section("Setups"), "Setups");
 
@@ -4183,7 +4229,7 @@ test("opening an alias URL without a saved alias map returns to Overview instead
   document.body.replaceChildren();
   history.replaceState(null, "", "/account/2");
   await openDashboard("/account/2", trimmed);
-  expect(heading()).toBe("All accounts");
+  expect(heading()).toBe("Overview");
   expect(location.pathname).toBe("/");
 });
 
@@ -4268,14 +4314,14 @@ test("Back across a Redact toggle keeps resolving the previous account, and miss
   const first = [...document.querySelectorAll<HTMLElement>(".accounts a")][0];
   await follow(first, "Account 1");
   expect(location.pathname).toBe("/account/1");
-  await follow(find('.sidebar a[href="/"]'), "All accounts");
+  await follow(find('.sidebar a[href="/"]'), "Overview");
   const second = [...document.querySelectorAll<HTMLElement>(".accounts a")][1];
   await follow(second, "Account 2");
   expect(location.pathname).toBe("/account/2");
 
   await press("Redact");
   expect(location.pathname).toBe("/account/other");
-  await goBack("All accounts");
+  await goBack("Overview");
   await goBack("canary");
   expect(location.pathname).toBe("/account/canary");
 
@@ -4286,6 +4332,6 @@ test("Back across a Redact toggle keeps resolving the previous account, and miss
   await settle();
   expect(document.body.textContent).toContain("This tab closed.");
   expect(location.pathname).toBe("/");
-  await follow(find('.sidebar a[href="/"]'), "All accounts");
-  expect(heading()).toBe("All accounts");
+  await follow(find('.sidebar a[href="/"]'), "Overview");
+  expect(heading()).toBe("Overview");
 });

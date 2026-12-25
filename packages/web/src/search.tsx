@@ -24,7 +24,7 @@ import { hasWords } from "./words.ts";
 
 export const SEARCH_KEYS = "mod+k";
 
-const KINDS = ["accounts", "setups", "actions"] as const;
+const KINDS = ["setups", "accounts", "actions"] as const;
 type Kind = (typeof KINDS)[number];
 
 const TEXT: Readonly<Record<Kind, { label: string; none: string | null; unmatched: string }>> = {
@@ -147,18 +147,18 @@ export function SearchDialog(props: {
         results: waiting.map(waitingResult),
       },
       {
-        id: "accounts",
-        kind: "accounts",
-        total: others.length,
-        results: others.filter((member) => matches(member, words)).map(accountResult),
-      },
-      {
         id: "setups",
         kind: "setups",
         total: setups.length,
         results: setups
           .filter(({ name, steps }) => hasWords([name, ...steps.map((step) => step.name)], words))
           .map(setupResult),
+      },
+      {
+        id: "accounts",
+        kind: "accounts",
+        total: others.length,
+        results: others.filter((member) => matches(member, words)).map(accountResult),
       },
       {
         id: "actions",
