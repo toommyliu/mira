@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { mkdir, mkdtempDisposable, readFile, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -12,6 +13,7 @@ import {
   pruneCache,
   releaseFile,
   releaseSites,
+  releaseTags,
 } from "../build-versions.ts";
 
 test("commits since the newest release belong to the nightly that first shipped them", () => {
@@ -33,6 +35,26 @@ test("commits since the newest release belong to the nightly that first shipped 
     },
   ]);
   assert.deepEqual(nightlyBuilds(""), []);
+});
+
+test("a release on an unrelated branch stays out of the version list", async () => {
+  await using repo = await mkdtempDisposable(join(tmpdir(), "mira-docs-test-"));
+  const git = (...args: string[]) =>
+    execFileSync("git", args, { cwd: repo.path, encoding: "utf8" }).trim();
+  git("init", "--quiet", "-b", "main");
+  git("config", "user.name", "CI");
+  git("config", "user.email", "ci@example.org");
+  git("config", "core.hooksPath", "/dev/null");
+  git("commit", "--quiet", "--no-gpg-sign", "--allow-empty", "-m", "Release");
+  git("tag", "--no-sign", "v1.0.0");
+  git("switch", "--quiet", "--orphan", "other");
+  git("commit", "--quiet", "--no-gpg-sign", "--allow-empty", "-m", "Unrelated");
+  git("tag", "--no-sign", "v2.0.0");
+  git("switch", "--quiet", "main");
+
+  assert.deepEqual(await releaseTags(repo.path), [
+    { tag: "v1.0.0", ref: git("rev-parse", "HEAD") },
+  ]);
 });
 
 test("the newest release is served at the root and older ones under their tag", () => {

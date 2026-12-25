@@ -3,7 +3,6 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { extname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
-import mdx from "@astrojs/mdx";
 import { satteri } from "@astrojs/markdown-satteri";
 import { defineConfig } from "astro/config";
 
@@ -23,7 +22,6 @@ const contentTypes: Readonly<Record<string, string>> = {
   ".xml": "application/xml",
   ".png": "image/png",
   ".svg": "image/svg+xml",
-  ".woff2": "font/woff2",
 };
 
 export default defineConfig({
@@ -35,7 +33,6 @@ export default defineConfig({
     syntaxHighlight: false,
     processor: satteri({ hastPlugins: [highlightPlugin, linksPlugin], features }),
   },
-  integrations: [mdx()],
   vite: {
     plugins: [
       {

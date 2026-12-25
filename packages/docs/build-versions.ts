@@ -76,21 +76,31 @@ async function git(...args: string[]): Promise<string> {
   return stdout.trim();
 }
 
+export async function releaseTags(cwd: string): Promise<Release[]> {
+  const list = await git(
+    "-C",
+    cwd,
+    "tag",
+    "--merged",
+    "HEAD",
+    "--list",
+    "v*",
+    "--format=%(objectname) %(refname:strip=2)",
+  );
+  return list.split("\n").flatMap((line) => {
+    const [ref, tag] = line.split(" ");
+    return tag && ref && stableTag.test(tag) ? [{ tag, ref }] : [];
+  });
+}
+
 async function releases(): Promise<Release[]> {
-  const tags = async () => {
-    const list = await git("tag", "--list", "v*", "--format=%(objectname) %(refname:strip=2)");
-    return list.split("\n").flatMap((line) => {
-      const [ref, tag] = line.split(" ");
-      return tag && ref && stableTag.test(tag) ? [{ tag, ref }] : [];
-    });
-  };
   if ((await git("rev-parse", "--is-shallow-repository")) === "true") {
     await git("fetch", "--quiet", "--unshallow", "--tags", "origin");
   }
-  let found = await tags();
+  let found = await releaseTags(root);
   if (found.length === 0) {
     await git("fetch", "--quiet", "--tags", "origin");
-    found = await tags();
+    found = await releaseTags(root);
   }
   const current = manifestVersion(await readFile(join(root, "Cargo.toml"), "utf8"));
   const tag = `v${formatVersion(current)}`;
@@ -147,7 +157,6 @@ function rendererFiles() {
   paths.push(
     "assets/icon.png",
     "scripts/release.ts",
-    "scripts/nightly.ts",
     "packages/mira/src/modules.ts",
     `packages/docs/${changelog}`,
   );
@@ -292,7 +301,6 @@ export async function releaseFile(sites: readonly ReturnType<typeof cachedSite>[
   }
 
   const site = sites.find(({ base }) => base !== "/" && route.startsWith(base)) ?? sites[0];
-  if (!site) return;
   await site.ensure();
   const requested = join(site.dir, path.slice(site.base.length));
   const stat = statSync(requested, { throwIfNoEntry: false });
@@ -325,7 +333,6 @@ async function main(): Promise<void> {
   const targets = plan(await releases());
   const [live, ...released] = targets;
   const latest = released[0];
-  if (latest === undefined) throw new Error("Missing the newest release");
   const versions = targets.map(({ label, base }) => ({ label, base }));
   const shared = { versions, unreleased: await unreleased(latest) };
   if (mode === "cache-key") {

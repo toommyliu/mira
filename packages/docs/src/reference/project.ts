@@ -20,6 +20,8 @@ export async function convert(
     entryPoints,
     tsconfig,
     readme: "none",
+    disableGit: true,
+    sourceLinkTemplate: "{path}#L{line}",
     excludeExternals: true,
     excludePrivate: true,
     excludeInternal: true,

@@ -4,9 +4,9 @@ import { ArrowRight, ChevronDown, Download } from "lucide-static";
 import Cat from "../components/Cat.astro";
 import ThemeMenu from "../components/ThemeMenu.astro";
 import Layout from "../layouts/Layout.astro";
-import { home } from "../nav.ts";
+import { docsHome } from "../nav.ts";
 
-const docsHome = await home("docs");
+const docsHref = await docsHome();
 const download = "https://github.com/toommyliu/mira/releases/latest/download/Mira.dmg";
 
 const questions = [
@@ -40,7 +40,7 @@ const questions = [
             <Fragment set:html={Download} />
             Download
           </a>
-          <a class="landing-secondary" href={docsHome}>
+          <a class="landing-secondary" href={docsHref}>
             Read the docs
             <Fragment set:html={ArrowRight} />
           </a>
