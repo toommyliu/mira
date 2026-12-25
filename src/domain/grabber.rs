@@ -7,7 +7,7 @@ use super::{
     auras::Aura,
     bank, enhancements,
     inventory::{self, Item, ItemCount, ItemQuery, TempItem},
-    player,
+    player, positive_id,
     quests::{self, Cadence, Quest, QuestStatus, RewardKind},
     ready,
     shops::{self, Shop, ShopItem, ShopItemQuery},
@@ -206,7 +206,7 @@ impl LoadKind {
     pub(crate) fn parse(self, text: &str) -> Result<Load, LoadProblem> {
         let single = || match text.trim() {
             "" => Err(LoadProblem::Empty),
-            id => positive(id).ok_or(LoadProblem::NotAnId),
+            id => positive_id(id).ok_or(LoadProblem::NotAnId),
         };
         Ok(match self {
             LoadKind::Shop => Load::Shop(single()?),
@@ -215,10 +215,6 @@ impl LoadKind {
             LoadKind::ArmorCustomizer => Load::ArmorCustomizer,
         })
     }
-}
-
-fn positive(text: &str) -> Option<i32> {
-    text.trim().parse().ok().filter(|id| *id > 0)
 }
 
 fn quest_ids(text: &str) -> Result<Vec<i32>, LoadProblem> {
@@ -231,7 +227,7 @@ fn quest_ids(text: &str) -> Result<Vec<i32>, LoadProblem> {
             Some((first, last)) => (first, last),
             None => (part, part),
         };
-        let (Some(first), Some(last)) = (positive(first), positive(last)) else {
+        let (Some(first), Some(last)) = (positive_id(first), positive_id(last)) else {
             return Err(LoadProblem::NotAnId);
         };
         let (first, last) = (first.min(last), first.max(last));

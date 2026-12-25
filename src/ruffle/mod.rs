@@ -113,7 +113,7 @@ pub(crate) enum Command {
     OpenBank,
     ReloadMap,
     SetSpawnPoint,
-    FetchBoosts(async_channel::Sender<Result<Vec<boosts::Owned>, BridgeError>>),
+    FetchBoosts(async_channel::Sender<Result<boosts::Fetched, BridgeError>>),
     TakeBoosts {
         picked: Vec<boosts::Owned>,
         missed: async_channel::Sender<Result<Vec<String>, BridgeError>>,

@@ -46,17 +46,23 @@ pub(crate) struct Taken {
     pub(crate) missed: Vec<String>,
 }
 
-pub(crate) async fn fetch(loader: &impl Loader) -> Result<Vec<Owned>, BridgeError> {
+#[derive(Debug, PartialEq)]
+pub(crate) enum Fetched {
+    NotReady,
+    InventoryOnly(Vec<Owned>),
+    All(Vec<Owned>),
+}
+
+pub(crate) async fn fetch(loader: &impl Loader) -> Result<Fetched, BridgeError> {
     if !domain::ready(loader)? {
-        return Ok(Vec::new());
+        return Ok(Fetched::NotReady);
     }
     let carried = inventory::boost_items(loader)?
         .into_iter()
         .map(|item| (item, false));
-    let banked = bank::boost_items(loader)
-        .await?
-        .into_iter()
-        .map(|item| (item, true));
+    let bank = bank::boost_items(loader).await?;
+    let bank_loaded = bank.is_some();
+    let banked = bank.into_iter().flatten().map(|item| (item, true));
     let mut owned: Vec<Owned> = Vec::new();
     for (item, banked) in carried.chain(banked) {
         if owned.iter().any(|known| same_name(&known.name, &item.name)) {
@@ -70,7 +76,11 @@ pub(crate) async fn fetch(loader: &impl Loader) -> Result<Vec<Owned>, BridgeErro
         });
     }
     owned.sort_by_cached_key(|boost| (boost.kind, boost.name.to_lowercase()));
-    Ok(owned)
+    Ok(if bank_loaded {
+        Fetched::All(owned)
+    } else {
+        Fetched::InventoryOnly(owned)
+    })
 }
 
 pub(crate) async fn take(
@@ -166,7 +176,7 @@ mod tests {
     use crate::{
         automation::register_items,
         bridge::{Events, Value},
-        domain::testing::{FakeLoader, readiness, value},
+        domain::testing::{FakeLoader, readiness, selects, value},
     };
 
     const ITEMS: [(f64, &str, &str, &str); 4] = [
@@ -196,13 +206,9 @@ mod tests {
             let mut avatar = state.borrow_mut();
             avatar.calls += 1;
             let find = || {
-                let [Value::Object(selector)] = args else {
-                    panic!("{callback} needs a selector: {args:?}");
-                };
-                ITEMS.iter().find(|(id, name, ..)| match selector.get("itemId") {
-                    Some(Value::Number(wanted)) => id == wanted,
-                    _ => matches!(selector.get("name"), Some(Value::String(wanted)) if wanted.eq_ignore_ascii_case(name)),
-                })
+                ITEMS
+                    .iter()
+                    .find(|(id, name, ..)| selects(&args[0], *id, name))
             };
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, !avatar.loading),
@@ -275,32 +281,28 @@ mod tests {
         });
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn an_inactive_boost_is_renewed_with_the_first_registered_item_of_its_kind() {
-        LocalSet::new()
-            .run_until(async {
-                let (avatar, state) = start(&["gold"]);
-                register(
-                    &state,
-                    &[
-                        "Potion",
-                        "Long XP Boost",
-                        "Short XP Boost",
-                        "Gold Boost",
-                        "Missing",
-                    ],
-                );
-                sleep(CHECK_EVERY * 3).await;
-                assert_eq!(avatar.borrow().used, ["Long XP Boost"]);
+        let (avatar, state) = start(&["gold"]);
+        register(
+            &state,
+            &[
+                "Potion",
+                "Long XP Boost",
+                "Short XP Boost",
+                "Gold Boost",
+                "Missing",
+            ],
+        );
+        sleep(CHECK_EVERY * 3).await;
+        assert_eq!(avatar.borrow().used, ["Long XP Boost"]);
 
-                avatar.borrow_mut().active.clear();
-                sleep(CHECK_EVERY + Duration::from_millis(50)).await;
-                assert_eq!(
-                    avatar.borrow().used,
-                    ["Long XP Boost", "Long XP Boost", "Gold Boost"]
-                );
-            })
-            .await;
+        avatar.borrow_mut().active.clear();
+        sleep(CHECK_EVERY + Duration::from_millis(50)).await;
+        assert_eq!(
+            avatar.borrow().used,
+            ["Long XP Boost", "Long XP Boost", "Gold Boost"]
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -327,25 +329,21 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn losing_readiness_during_a_use_stops_the_scan_until_the_next_tick() {
-        LocalSet::new()
-            .run_until(async {
-                let (avatar, state) = start(&[]);
-                avatar.borrow_mut().reply_delay = Duration::from_millis(100);
-                register(&state, &["Long XP Boost", "Gold Boost"]);
-                sleep(Duration::from_millis(10)).await;
-                avatar.borrow_mut().loading = true;
-                let calls = avatar.borrow().calls;
-                assert_eq!(calls, 4);
-                sleep(Duration::from_secs(1)).await;
-                assert_eq!(avatar.borrow().used, ["Long XP Boost"]);
-                assert_eq!(avatar.borrow().calls - calls, 1);
-                avatar.borrow_mut().loading = false;
-                sleep(CHECK_EVERY).await;
-                assert_eq!(avatar.borrow().used, ["Long XP Boost", "Gold Boost"]);
-            })
-            .await;
+        let (avatar, state) = start(&[]);
+        avatar.borrow_mut().reply_delay = Duration::from_millis(100);
+        register(&state, &["Long XP Boost", "Gold Boost"]);
+        sleep(Duration::from_millis(10)).await;
+        avatar.borrow_mut().loading = true;
+        let calls = avatar.borrow().calls;
+        assert_eq!(calls, 4);
+        sleep(Duration::from_secs(1)).await;
+        assert_eq!(avatar.borrow().used, ["Long XP Boost"]);
+        assert_eq!(avatar.borrow().calls - calls, 1);
+        avatar.borrow_mut().loading = false;
+        sleep(CHECK_EVERY).await;
+        assert_eq!(avatar.borrow().used, ["Long XP Boost", "Gold Boost"]);
     }
 
     fn item_row(id: f64, name: &str, link: &str, quantity: f64) -> Value {
@@ -386,12 +384,12 @@ mod tests {
         });
         assert_eq!(
             fetch(&loader).await,
-            Ok(vec![
+            Ok(Fetched::All(vec![
                 owned_boost("Gold Boost", player::Boost::Gold, 1, false),
                 owned_boost("Long XP Boost", player::Boost::Xp, 7, true),
                 owned_boost("Short XP Boost", player::Boost::Xp, 3, false),
                 owned_boost("Class Boost", player::Boost::ClassPoints, 2, true),
-            ])
+            ]))
         );
         assert_eq!(loader.count("inventory.getBoostCandidates"), 1);
         assert_eq!(loader.count("bank.getBoostCandidates"), 1);
@@ -419,10 +417,10 @@ mod tests {
         });
         assert_eq!(
             fetch(&loader).await,
-            Ok(vec![
+            Ok(Fetched::All(vec![
                 owned_boost("Rep", player::Boost::Rep, 0, true),
                 owned_boost("No duration", player::Boost::ClassPoints, 4, false),
-            ])
+            ]))
         );
     }
 
@@ -432,7 +430,7 @@ mod tests {
             assert_eq!(callback, "player.getReadiness");
             Ok(readiness(true, true, false))
         });
-        assert_eq!(fetch(&loader).await, Ok(vec![]));
+        assert_eq!(fetch(&loader).await, Ok(Fetched::NotReady));
         assert_eq!(loader.total_calls(), 1);
     }
 
@@ -453,7 +451,12 @@ mod tests {
         let started = tokio::time::Instant::now();
         assert_eq!(
             fetch(&loader).await,
-            Ok(vec![owned_boost("XP", player::Boost::Xp, 3, false)])
+            Ok(Fetched::InventoryOnly(vec![owned_boost(
+                "XP",
+                player::Boost::Xp,
+                3,
+                false
+            )]))
         );
         assert_eq!(started.elapsed(), Duration::from_secs(10));
         assert_eq!(loader.count("bank.loadItems"), 1);
@@ -467,15 +470,7 @@ mod tests {
         let publisher = events.clone();
         let bank = [(2.0, "Long XP Boost"), (5.0, "Class Boost")];
         let loader = FakeLoader::new(move |callback, args| {
-            let find = || {
-                let [Value::Object(selector)] = args else {
-                    panic!("{callback} needs a selector: {args:?}");
-                };
-                bank.iter().find(|(id, name)| match selector.get("itemId") {
-                    Some(Value::Number(wanted)) => id == wanted,
-                    _ => matches!(selector.get("name"), Some(Value::String(wanted)) if wanted == name),
-                })
-            };
+            let find = || bank.iter().find(|(id, name)| selects(&args[0], *id, name));
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, true),
                 "bank.isLoaded" => Value::Bool(true),

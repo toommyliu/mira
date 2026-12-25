@@ -48,6 +48,18 @@ impl FakeLoader {
 
 pub(crate) use crate::bridge::from_json as value;
 
+pub(crate) fn selects(selector: &Value, id: f64, name: &str) -> bool {
+    let Value::Object(selector) = selector else {
+        panic!("expected an item selector, got {selector:?}");
+    };
+    match selector.get("itemId") {
+        Some(Value::Number(wanted)) => id == *wanted,
+        _ => {
+            matches!(selector.get("name"), Some(Value::String(wanted)) if wanted.eq_ignore_ascii_case(name))
+        }
+    }
+}
+
 impl<L: Loader> Loader for std::rc::Rc<L> {
     fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {
         (**self).call(callback, args)

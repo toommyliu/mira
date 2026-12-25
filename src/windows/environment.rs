@@ -28,14 +28,14 @@ use super::{
 };
 use crate::{
     automation::{
-        boosts::Owned,
+        boosts::{Fetched, Owned},
         drops::{self, Waiting},
         quests::{self, Registered},
         register_items,
         settings::Automation,
     },
     bridge::BridgeError,
-    domain::{inventory::ItemQuery, player::Boost},
+    domain::{inventory::ItemQuery, player::Boost, positive_id},
     ruffle::Command,
 };
 
@@ -135,6 +135,7 @@ enum Fetch {
     },
     Picking {
         found: Vec<Owned>,
+        bank_loaded: bool,
         picked: Vec<bool>,
     },
     Adding {
@@ -179,14 +180,14 @@ impl QuestChange {
             QuestChange::Take(taken) => *taken.flag(&mut state.config) = true,
             QuestChange::Add(quests) => state.register(quests.iter().copied()),
             QuestChange::Edit(id, quest) => {
-                if *id != quest.quest_id && state.quests.iter().any(|entry| entry.quest_id == *id) {
+                if !state.quests.iter().any(|entry| entry.quest_id == *id) {
+                    return;
+                }
+                if *id != quest.quest_id {
                     state.unregister(&[quest.quest_id]);
-                    if let Some(entry) = state.quests.iter_mut().find(|entry| entry.quest_id == *id)
-                    {
-                        *entry = *quest;
-                    }
-                } else {
-                    state.register([*quest]);
+                }
+                if let Some(entry) = state.quests.iter_mut().find(|entry| entry.quest_id == *id) {
+                    *entry = *quest;
                 }
             }
         }
@@ -395,23 +396,36 @@ impl Environment {
         cx.notify();
     }
 
-    fn offer(&self, found: Vec<Owned>) -> Fetch {
+    fn offer(&self, result: Fetched) -> Fetch {
+        let (found, bank_loaded) = match result {
+            Fetched::NotReady => return Fetch::Said("Game not ready".into(), Tone::Warning),
+            Fetched::InventoryOnly(found) => (found, false),
+            Fetched::All(found) => (found, true),
+        };
         let listed = self
             .automation()
             .map(|automation| automation.boosts().items)
             .unwrap_or_default();
-        if found.is_empty() {
-            Fetch::Said("No boosts found".into(), Tone::Neutral)
-        } else if found.iter().all(|owned| is_listed(&listed, owned)) {
-            Fetch::Said("Every boost you own is listed".into(), Tone::Neutral)
+        if found.iter().all(|owned| is_listed(&listed, owned)) {
+            if !bank_loaded {
+                Fetch::Said("Bank didn't load".into(), Tone::Warning)
+            } else if found.is_empty() {
+                Fetch::Said("No boosts found".into(), Tone::Neutral)
+            } else {
+                Fetch::Said("Every boost you own is listed".into(), Tone::Neutral)
+            }
         } else {
             let picked = vec![false; found.len()];
-            Fetch::Picking { found, picked }
+            Fetch::Picking {
+                found,
+                bank_loaded,
+                picked,
+            }
         }
     }
 
     fn add_picked(&mut self, cx: &mut Context<Self>) {
-        let Fetch::Picking { found, picked } = std::mem::replace(&mut self.fetch, Fetch::Idle)
+        let Fetch::Picking { found, picked, .. } = std::mem::replace(&mut self.fetch, Fetch::Idle)
         else {
             return;
         };
@@ -548,6 +562,15 @@ impl Environment {
         }
     }
 
+    fn copy_targets(&self, cx: &App) -> Vec<Entity<super::PlayerView>> {
+        let Some(shown) = self.shown.as_ref().filter(|shown| shown.available()) else {
+            return Vec::new();
+        };
+        let mut targets = self.client.read(cx).views();
+        targets.retain(|view| view.entity_id() != shown.id && view.read(cx).player_running());
+        targets
+    }
+
     fn confirmed(&mut self, cx: &mut Context<Self>) {
         let (Some(confirm), Some(shown)) = (
             self.confirm.take(),
@@ -563,12 +586,10 @@ impl Environment {
                 }
             }
             Confirm::CopyToAll => {
-                for view in self.client.read(cx).views() {
-                    if view.entity_id() != shown.id && view.read(cx).player_running() {
-                        view.read(cx)
-                            .automation
-                            .copy_environment_from(&shown.automation);
-                    }
+                for view in self.copy_targets(cx) {
+                    view.read(cx)
+                        .automation
+                        .copy_environment_from(&shown.automation);
                 }
             }
         }
@@ -676,12 +697,15 @@ impl Environment {
     }
 
     fn edit_quest(&mut self, id: i32, text: String, cx: &mut Context<Self>) {
-        match read_quest(text.trim()) {
+        let quest = if matches!(self.pickup, Pickup::Idle) {
+            read_quest(text.trim())
+        } else {
+            Err("Couldn’t edit the quest while checking drops. Try again.".into())
+        };
+        match quest {
             Ok(quest) => {
                 self.unreadable = None;
-                if matches!(self.pickup, Pickup::Idle) {
-                    self.change_quests(QuestChange::Edit(id, quest), cx);
-                }
+                self.change_quests(QuestChange::Edit(id, quest), cx);
             }
             Err(reason) => {
                 self.unreadable = Some(Unreadable {
@@ -759,23 +783,18 @@ impl Environment {
                 .end_slot(self.clear_button(List::Drops, cx))
                 .into_any_element()
         });
-        let from_quests: Vec<String> = automation
+        let from_quests: Vec<_> = automation
             .quest_items()
             .into_iter()
-            .filter(|name| {
-                let query = ItemQuery::Name(name.as_str().into());
-                !state.items.iter().any(|listed| listed.same(&query))
-            })
+            .map(|name| ItemQuery::Name(name.into()))
+            .filter(|query| !state.items.iter().any(|listed| listed.same(query)))
             .collect();
         let derived = (!from_quests.is_empty()).then(|| {
             let marking = automation.clone();
-            let names = from_quests.clone();
             Chips::new(
                 "quest-drops",
                 "From your quests",
-                from_quests
-                    .iter()
-                    .map(|name| SharedString::from(name.clone())),
+                from_quests.iter().map(item_label),
             )
             .scrollable(split)
             .disabled(!on)
@@ -783,16 +802,10 @@ impl Environment {
                 Icon::Bell,
                 Icon::BellRing,
                 "Beep",
-                from_quests
-                    .iter()
-                    .map(|name| state.rings(&ItemQuery::Name(name.as_str().into()))),
+                from_quests.iter().map(|query| state.rings(query)),
             )
             .on_mark(move |index, on, _, _| {
-                if let Some(name) = names.get(index) {
-                    marking.update_drops(|state| {
-                        state.set_sound(&ItemQuery::Name(name.as_str().into()), on)
-                    });
-                }
+                marking.update_drops(|state| state.set_sound(&from_quests[index], on));
             })
             .into_any_element()
         });
@@ -861,6 +874,7 @@ impl Environment {
         let typography = theme.typography;
         let state = automation.quests();
         let on = state.config.enabled;
+        let checking = !matches!(self.pickup, Pickup::Idle);
         let switching = automation.clone();
         let switch = Switch::new("quests-enabled", "Quests", on).on_toggle(move |on, _, _| {
             switching.update_quests(|state| state.config.enabled = on);
@@ -873,10 +887,12 @@ impl Environment {
             Chips::new("quests", "Quests", quests.iter().map(quest_label))
                 .scrollable(split)
                 .disabled(!on)
-                .on_edit(move |index, text, _, cx| {
-                    let _ = editing.update(cx, |this, cx| {
-                        this.edit_quest(edited[index].quest_id, text, cx)
-                    });
+                .when(!checking, |chips| {
+                    chips.on_edit(move |index, text, _, cx| {
+                        let _ = editing.update(cx, |this, cx| {
+                            this.edit_quest(edited[index].quest_id, text, cx)
+                        });
+                    })
                 })
                 .on_remove(move |index, window, cx| {
                     let left = removing.update_quests(|state| {
@@ -1058,9 +1074,13 @@ impl Environment {
     fn fetch_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> Dialog {
         let layout = theme.layout;
         let typography = theme.typography;
-        let (found, picked) = match &self.fetch {
-            Fetch::Picking { found, picked } => (found.as_slice(), picked.as_slice()),
-            _ => (&[][..], &[][..]),
+        let (found, picked, bank_loaded) = match &self.fetch {
+            Fetch::Picking {
+                found,
+                picked,
+                bank_loaded,
+            } => (found.as_slice(), picked.as_slice(), *bank_loaded),
+            _ => (&[][..], &[][..], true),
         };
         let listed = self
             .automation()
@@ -1111,7 +1131,11 @@ impl Environment {
         )
         .alert()
         .width(px(420.0))
-        .description("Adding one from your bank moves it to your inventory.")
+        .description(if bank_loaded {
+            "Adding one from your bank moves it to your inventory."
+        } else {
+            "Your bank didn't load. Only boosts in your inventory are shown."
+        })
         .body(pick_list("found-boosts-list", rows))
         .action(
             Button::new("found-cancel", "Cancel").on_click(cx.listener(|this, _, _, cx| {
@@ -1221,14 +1245,15 @@ impl Environment {
             })
     }
 
-    fn confirm_dialog(&self, tabs: usize, cx: &mut Context<Self>) -> Dialog {
+    fn confirm_dialog(&self, targets: usize, cx: &mut Context<Self>) -> Dialog {
         let (title, body, action) = match self.confirm {
             Some(Confirm::CopyToAll) => (
-                format!(
-                    "Copy this environment to {} other tabs?",
-                    tabs.saturating_sub(1)
-                ),
-                "Their lists and rules are replaced with this tab's. Each tab keeps its own on and off switches.",
+                match targets {
+                    0 => "No other tabs are running".to_owned(),
+                    1 => "Copy this environment to 1 other tab?".to_owned(),
+                    count => format!("Copy this environment to {count} other tabs?"),
+                },
+                "This replaces lists and rules. Each tab keeps its own switches.",
                 "Copy",
             ),
             Some(Confirm::Clear(list)) => (
@@ -1257,6 +1282,7 @@ impl Environment {
             )
             .action(
                 Button::new("confirm-accept", action)
+                    .disabled(self.confirm == Some(Confirm::CopyToAll) && targets == 0)
                     .variant(if self.confirm == Some(Confirm::CopyToAll) {
                         Variant::Primary
                     } else {
@@ -1416,10 +1442,6 @@ fn replace_items(
     (old, added)
 }
 
-fn positive_id(text: &str) -> Option<i32> {
-    text.trim().parse().ok().filter(|id| *id > 0)
-}
-
 fn items(text: &str) -> Vec<ItemQuery> {
     text.split(',')
         .map(str::trim)
@@ -1509,7 +1531,7 @@ impl Render for Environment {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         mira_ui::nav::set_scroll_root(&self.scroll, window, cx);
         let theme = cx.theme().clone();
-        let tabs = self.client.read(cx).views().len();
+        let targets = self.copy_targets(cx).len();
         let header = self.header("Environment", window, cx);
         let automation = self.automation().cloned();
         let clearable = automation.as_ref().is_some_and(|automation| {
@@ -1535,12 +1557,7 @@ impl Render for Environment {
             .on_action(cx.listener(|_, _: &CloseSession, window, _| window.remove_window()))
             .child(mira_ui::nav::pointer_probe())
             .child(crate::windows::quit::Overlay)
-            .child(header.child(self.bulk_actions(
-                automation.is_some() && tabs >= 2,
-                clearable,
-                window,
-                cx,
-            )))
+            .child(header.child(self.bulk_actions(targets > 0, clearable, window, cx)))
             .child(
                 div()
                     .relative()
@@ -1563,7 +1580,7 @@ impl Render for Environment {
             )
             .child(self.fetch_dialog(&theme, cx))
             .child(self.pickup_dialog(&theme, cx))
-            .child(self.confirm_dialog(tabs, cx))
+            .child(self.confirm_dialog(targets, cx))
     }
 }
 
@@ -1574,20 +1591,118 @@ mod tests {
     use super::*;
 
     fn open(cx: &mut TestAppContext) -> (Entity<Environment>, Automation, &mut VisualTestContext) {
-        let folder = std::env::temp_dir().join(format!("mira-environment-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
         cx.update(mira_ui::init);
         let automation = Automation::default();
         let shown = automation.clone();
         let (environment, cx) = cx.add_window_view(|window, cx| {
             window.activate_window();
-            let client = Client::empty_for_tests(&folder, cx);
+            let client = Client::empty_for_tests(&std::env::temp_dir(), cx);
             let mut environment = Environment::new(client, ToolTarget::Selected, window, cx);
             environment.shown = Some(ShownTab::fake("Alt 1", shown));
             environment
         });
         cx.run_until_parked();
         (environment, automation, cx)
+    }
+
+    #[gpui::test]
+    fn copy_only_counts_and_updates_other_running_tabs(cx: &mut TestAppContext) {
+        use crate::windows::PlayerView;
+        let (environment, _, cx) = open(cx);
+        cx.simulate_accessibility_activation();
+        let (running, stopped) = cx.update(|window, cx| {
+            let [source, running, stopped] =
+                [(); 3].map(|_| cx.new(|cx| PlayerView::detached(window, cx)));
+            source.read(cx).automation.update_quests(|state| {
+                state.register([Registered {
+                    quest_id: 6552,
+                    reward_item_id: None,
+                }])
+            });
+            environment.update(cx, |env, cx| {
+                env.client.update(cx, |client, cx| {
+                    for tab in [&source, &running, &stopped] {
+                        client.hold(tab.clone(), window, cx);
+                    }
+                });
+                env.retarget(ToolTarget::Pinned(source.entity_id()), cx);
+                env.confirm = Some(Confirm::CopyToAll);
+                cx.notify();
+            });
+            (running, stopped)
+        });
+        let dialog = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, _| window.debug_a11y_tree_json().unwrap())
+        };
+        assert!(dialog(cx).contains("Copy this environment to 2 other tabs?"));
+        stopped.update(cx, |view, cx| {
+            view.player_failed("Player stopped".into(), cx)
+        });
+        assert!(dialog(cx).contains("Copy this environment to 1 other tab?"));
+        environment.update(cx, |env, cx| env.confirmed(cx));
+        cx.update(|_, cx| {
+            assert_eq!(
+                running.read(cx).automation.quests().quests[0].quest_id,
+                6552
+            );
+            assert!(stopped.read(cx).automation.quests().quests.is_empty());
+        });
+    }
+
+    #[gpui::test]
+    fn a_boost_search_can_only_report_no_matches_after_both_lists_load(cx: &mut TestAppContext) {
+        let (environment, _, cx) = open(cx);
+        environment.read_with(cx, |env, _| {
+            assert!(matches!(
+                env.offer(Fetched::All(vec![])),
+                Fetch::Said(_, Tone::Neutral)
+            ));
+            for result in [Fetched::NotReady, Fetched::InventoryOnly(vec![])] {
+                assert!(matches!(env.offer(result), Fetch::Said(_, Tone::Warning)));
+            }
+        });
+    }
+
+    #[gpui::test]
+    fn a_drop_check_keeps_the_quest_field_ready_for_the_next_id(cx: &mut TestAppContext) {
+        let (environment, automation, cx) = open(cx);
+        focus(&environment, List::Quests, cx);
+        environment.update(cx, |env, cx| {
+            env.pickup = Pickup::Checking {
+                _reply: Task::ready(()),
+                change: QuestChange::Take(Taken::Rewards),
+            };
+            cx.notify();
+        });
+        cx.run_until_parked();
+        typed(cx, "6552");
+        press(cx, "enter");
+        assert!(automation.quests().quests.is_empty());
+        assert_eq!(field(&environment, List::Quests, cx), "6552");
+        environment.update(cx, |env, cx| {
+            env.pickup = Pickup::Idle;
+            cx.notify();
+        });
+        cx.run_until_parked();
+        press(cx, "enter");
+        assert_eq!(automation.quests().quests[0].quest_id, 6552);
+    }
+
+    #[gpui::test]
+    fn an_edit_finishing_during_a_drop_check_warns_without_replacing_the_check(
+        cx: &mut TestAppContext,
+    ) {
+        let (environment, _, cx) = open(cx);
+        environment.update(cx, |env, cx| {
+            env.pickup = Pickup::Checking {
+                _reply: Task::ready(()),
+                change: QuestChange::Take(Taken::Rewards),
+            };
+            env.edit_quest(6552, "6552:45230".into(), cx);
+            assert!(matches!(env.pickup, Pickup::Checking { .. }));
+        });
+        assert!(reason(&environment, cx).is_some());
     }
 
     #[gpui::test]
@@ -1951,6 +2066,11 @@ mod tests {
         QuestChange::Edit(3, quest(1, Some(9))).apply(&mut state);
         assert_eq!(state.quests, [quest(2, None), quest(1, Some(9))]);
 
+        let pending = QuestChange::Edit(2, quest(4, None));
+        state.unregister(&[2]);
+        pending.apply(&mut state);
+        assert_eq!(state.quests, [quest(1, Some(9))]);
+
         let mut drops = vec![
             ItemQuery::Name("Gem".into()),
             ItemQuery::Name("Ore".into()),
@@ -1972,69 +2092,60 @@ mod tests {
         );
     }
     fn snapshot_boosts(name: &str, width: f32, height: f32) {
-        let folder = std::env::temp_dir().join(format!("mira-environment-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let size = gpui::size(px(width), px(height));
-        for written in mira_ui::snapshot(name, size, move |window, cx| {
-            window.defer(cx, |window, cx| {
-                window.dispatch_keystroke(gpui::Keystroke::parse("f19").unwrap(), cx);
-            });
-            cx.new(|cx| {
-                let client = Client::empty_for_tests(&folder, cx);
-                let mut environment = Environment::new(client, ToolTarget::Selected, window, cx);
-                environment.shown = Some(ShownTab::fake("Alt 1", Automation::default()));
-                let found: Vec<Owned> = [
-                    ("Class Experience Boost! (20 min)", Boost::ClassPoints, true),
-                    (
-                        "Class Experience Boost! (60 min)",
-                        Boost::ClassPoints,
-                        false,
-                    ),
-                    ("Gold Boost! (20 min)", Boost::Gold, false),
-                    ("Gold Boost! (1 hr)", Boost::Gold, true),
-                    ("Reputation Boost! (20 min)", Boost::Rep, false),
-                    ("Reputation Boost! (1 hr)", Boost::Rep, true),
-                    ("Experience Boost! (20 min)", Boost::Xp, false),
-                    ("Experience Boost! (1 hr)", Boost::Xp, false),
-                ]
-                .into_iter()
-                .map(|(name, kind, banked)| Owned {
-                    name: name.into(),
-                    kind,
-                    quantity: 3,
-                    banked,
-                })
-                .collect();
-                environment.fetch = Fetch::Picking {
-                    picked: vec![false; found.len()],
-                    found,
-                };
-                environment
+        snapshot_form(name, width, height, &["f19"], |environment| {
+            environment.shown = Some(ShownTab::fake("Alt 1", Automation::default()));
+            let found: Vec<Owned> = [
+                ("Class Experience Boost! (20 min)", Boost::ClassPoints, true),
+                (
+                    "Class Experience Boost! (60 min)",
+                    Boost::ClassPoints,
+                    false,
+                ),
+                ("Gold Boost! (20 min)", Boost::Gold, false),
+                ("Gold Boost! (1 hr)", Boost::Gold, true),
+                ("Reputation Boost! (20 min)", Boost::Rep, false),
+                ("Reputation Boost! (1 hr)", Boost::Rep, true),
+                ("Experience Boost! (20 min)", Boost::Xp, false),
+                ("Experience Boost! (1 hr)", Boost::Xp, false),
+            ]
+            .into_iter()
+            .map(|(name, kind, banked)| Owned {
+                name: name.into(),
+                kind,
+                quantity: 3,
+                banked,
             })
-        }) {
-            assert!(written.exists(), "{} was not written", written.display());
-        }
+            .collect();
+            environment.fetch = Fetch::Picking {
+                bank_loaded: true,
+                picked: vec![false; found.len()],
+                found,
+            };
+        });
     }
 
-    fn snapshot_form(name: &str, width: f32, height: f32, configure: impl Fn(&mut Environment)) {
-        let folder = std::env::temp_dir().join(format!("mira-environment-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+    fn snapshot_form(
+        name: &str,
+        width: f32,
+        height: f32,
+        keys: &[&'static str],
+        configure: impl Fn(&mut Environment),
+    ) {
+        let folder = tempfile::tempdir().unwrap();
         let size = size(px(width), px(height));
-        for written in mira_ui::snapshot(name, size, move |window, cx| {
+        mira_ui::snapshot_after(name, size, keys, |window, cx| {
             cx.new(|cx| {
-                let client = Client::empty_for_tests(&folder, cx);
+                let client = Client::empty_for_tests(folder.path(), cx);
                 let mut environment = Environment::new(client, ToolTarget::Selected, window, cx);
                 configure(&mut environment);
                 environment
             })
-        }) {
-            assert!(written.exists(), "{} was not written", written.display());
-        }
+        });
     }
 
     #[test]
     fn snapshot_no_tabs() {
-        snapshot_form("environment-no-tabs", WIDTH, 360.0, |_| {});
+        snapshot_form("environment-no-tabs", WIDTH, 360.0, &[], |_| {});
     }
 
     #[test]
@@ -2061,7 +2172,7 @@ mod tests {
             ("environment-drops-split", 560.0, HEIGHT, few),
             ("environment-drops-min", MIN_WIDTH, MIN_HEIGHT, few),
         ] {
-            snapshot_form(name, width, height, |environment| {
+            snapshot_form(name, width, height, &[], |environment| {
                 let automation = Automation::default();
                 let used = !listed.is_empty();
                 automation.update_drops(|state| {
