@@ -11,7 +11,9 @@ use super::{
     inventory::{self, ItemQuery, Row},
     players, poll,
     rooms::{self, Rooms},
-    same_name, wait_for_action, wait_until_ready, world,
+    same_name,
+    wait::{self, Waited},
+    wait_for_action, wait_until_ready, world,
 };
 use crate::bridge::{
     self, BridgeError, Event, Format, GameAction, Interruption, Loader, Packet, Packets,
@@ -78,29 +80,20 @@ pub(crate) async fn wait_for_combat_exit(
     subscribe: impl FnOnce(fn(&Event) -> bool) -> Subscription,
     timeout: Option<Duration>,
 ) -> Result<bool, BridgeError> {
-    let events = subscribe(|event| GameEventKind::PlayerState.wants(event));
-    let deadline = timeout.and_then(|duration| Instant::now().checked_add(duration));
-    while state(loader)? == Some(State::Combat) {
-        let now = Instant::now();
-        if deadline.is_some_and(|end| now >= end) {
-            return Ok(false);
-        }
-        // Local state can change without a packet, even during an unbounded wait.
-        let fallback = now + Duration::from_secs(1);
-        let wake = deadline.map_or(fallback, |end| end.min(fallback));
-        while let Ok(Ok(event)) = timeout_at(wake, events.next()).await {
-            if disconnected(&event) {
-                return Ok(true);
-            }
-            if matches!(
-                own_state(&event, &LoaderIdentity(loader)),
+    let waited = wait::until(
+        subscribe(|event| GameEventKind::PlayerState.wants(event)),
+        timeout,
+        wait::RECHECK,
+        |event| {
+            matches!(
+                own_state(event, &LoaderIdentity(loader)),
                 Some(State::Idle | State::Dead)
-            ) {
-                break;
-            }
-        }
-    }
-    Ok(true)
+            )
+        },
+        || Ok((state(loader)? != Some(State::Combat)).then_some(())),
+    )
+    .await?;
+    Ok(waited != Waited::TimedOut)
 }
 
 pub(crate) fn alive(loader: &impl Loader) -> Result<bool, BridgeError> {
@@ -786,27 +779,23 @@ pub(crate) async fn equip_outfit(
     if !bridge::outfits::equip(loader, name, keep_colors)? {
         return Ok(false);
     }
-    let deadline = Instant::now() + OUTFIT_TIMEOUT;
     let ids = Value::List(
         items
             .into_iter()
             .map(|id| Value::Number(f64::from(id)))
             .collect(),
     );
-    while !bridge::outfits::is_equipped(loader, ids.clone())? {
-        let now = Instant::now();
-        if now >= deadline {
-            return Ok(false);
-        }
-        // Some slots can settle locally without another equipItem packet.
-        let wake = deadline.min(now + Duration::from_secs(1));
-        if let Ok(batch) = timeout_at(wake, changes.drain()).await
-            && batch.events.iter().any(disconnected)
-        {
-            return Ok(false);
-        }
+    let equipped = wait::until(
+        changes,
+        Some(OUTFIT_TIMEOUT),
+        wait::RECHECK,
+        |_| true,
+        || Ok(bridge::outfits::is_equipped(loader, ids.clone())?.then_some(())),
+    )
+    .await?;
+    if equipped != Waited::Ready(()) {
+        return Ok(false);
     }
-    drop(changes);
     wear_outfit(loader, Packets::subscribe(&subscribe), name, keep_colors).await
 }
 

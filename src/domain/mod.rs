@@ -26,6 +26,7 @@ pub(crate) mod shops;
 pub(crate) mod taunt;
 #[cfg(test)]
 pub(crate) mod testing;
+pub(crate) mod wait;
 pub(crate) mod world;
 
 use std::{cell::Cell, rc::Rc, time::Duration};

@@ -3,7 +3,7 @@ use std::{collections::HashMap, time::Duration};
 use serde::{Deserialize, Serialize};
 use tokio::{
     pin, select,
-    time::{Instant, sleep, timeout, timeout_at},
+    time::{Instant, sleep, timeout},
 };
 
 use super::{
@@ -21,6 +21,7 @@ use super::{
     poll,
     rotation::Fighter,
     taunt::{Acknowledged, Applied},
+    wait::{self, Waited},
     world::{
         self, MonMapId, Monster, MonsterQuery, MonsterStateLine, MonsterStatePacket, RespawnMonLine,
     },
@@ -225,6 +226,9 @@ async fn wait_for_target(
     search: TargetSearch,
 ) -> Result<Sought, BridgeError> {
     let mut calm = loader.moves().calm().await;
+    if changes.saw_disconnect() {
+        return Ok(Sought::OutOfGame);
+    }
     changes.clear();
     if !auth::in_game(loader)? {
         return Ok(Sought::OutOfGame);
@@ -267,34 +271,33 @@ async fn wait_for_target(
                     && matches!(monster.state, Some(State::Idle | State::Combat))
             })
             .then(|| Instant::now() + TICK);
-        loop {
-            let drained = async {
-                match rescan {
-                    Some(deadline) => timeout_at(deadline, changes.drain()).await.ok(),
-                    None => Some(changes.drain().await),
-                }
-            };
-            let batch = select! {
-                biased;
-                () = calm.breaks() => return Ok(Sought::Moved),
-                batch = drained => batch,
-            };
-            let Some(batch) = batch else {
-                break;
-            };
+        enum TargetChange {
+            Moved,
+            Rescan,
+        }
+        let update = wait::next(&changes, rescan, |batch| {
             let mut recheck = batch.lagged;
             for event in batch.events {
                 if world::moves(&event) {
                     if world::left_cell(loader, event, &here) {
-                        return Ok(Sought::Moved);
+                        return Some(TargetChange::Moved);
                     }
                 } else if !recheck {
                     recheck = monster_returned(&event, &matches);
                 }
             }
-            if recheck {
-                break;
-            }
+            recheck.then_some(TargetChange::Rescan)
+        });
+        let change = select! {
+            biased;
+            () = calm.breaks() => Waited::Ready(TargetChange::Moved),
+            outcome = update => outcome,
+        };
+        if changes.saw_disconnect() {
+            return Ok(Sought::OutOfGame);
+        }
+        if matches!(change, Waited::Ready(TargetChange::Moved)) {
+            return Ok(Sought::Moved);
         }
         if !auth::in_game(loader)? {
             return Ok(Sought::OutOfGame);
@@ -1543,6 +1546,7 @@ mod tests {
             events.publish(&struck(3.0, 1));
         }
         assert!(fight.borrow().attacked.is_empty());
+        assert_eq!(loader.count("world.getMonsters"), 4);
 
         fight.borrow_mut().unloaded_clip = None;
         let mut killed = None;
@@ -2242,6 +2246,38 @@ mod tests {
     const ROAM: TargetSearch = TargetSearch::Map {
         most_matches: false,
     };
+
+    #[tokio::test(start_paused = true)]
+    async fn a_farm_waiting_for_a_target_does_not_follow_a_reconnect() {
+        for moving in [false, true] {
+            let (loader, _, events) = fighting(Fight {
+                cell: "r2",
+                monsters: vec![Monster {
+                    id: 1.0,
+                    name: "Frogzard",
+                    hp: 0,
+                }],
+                ..Fight::default()
+            });
+            let farm = farm_teeth(&loader, &events, 1, ROAM);
+            pin!(farm);
+            assert!(timeout(TICK, &mut farm).await.is_err());
+            let scans = loader.count("world.getMonsters");
+            if moving {
+                drop(loader.moves().begin());
+            }
+            for status in ["OnConnectionLost", "OnConnection"] {
+                events.publish(&Event::Connection {
+                    status: status.into(),
+                });
+            }
+            assert_eq!(
+                timeout(TICK, &mut farm).await.unwrap(),
+                Ok(Farmed::Interrupted)
+            );
+            assert_eq!(loader.count("world.getMonsters"), scans);
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn farming_counts_the_item_only_when_one_arrives() {

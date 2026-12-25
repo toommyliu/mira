@@ -1,7 +1,6 @@
 use std::time::Duration;
 
 use serde::Deserialize;
-use tokio::time::{Instant, timeout_at};
 
 use crate::{
     bridge::{
@@ -10,6 +9,7 @@ use crate::{
     domain::{
         drops::{DropItemPacket, GetDropPacket},
         quests::{AcceptQuestPacket, CompleteQuestPacket},
+        wait::{self, Waited},
     },
 };
 
@@ -109,29 +109,25 @@ impl Condition {
         events: UnboundedSubscription,
         timeout_ms: Option<u64>,
     ) -> Result<bool, BridgeError> {
-        let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms));
-        while !self.ready(loader)? {
-            let now = Instant::now();
-            if deadline.is_some_and(|end| now >= end) {
-                return Ok(false);
-            }
-            // Local target changes, quest abandonment and drop rejection can happen without a packet.
-            let fallback = now + Duration::from_secs(1);
-            let wake = deadline.map_or(fallback, |end| end.min(fallback));
-            if let Ok(batch) = timeout_at(wake, events.drain()).await
-                && batch.iter().any(disconnected)
-            {
-                return Ok(true);
-            }
-        }
-        Ok(true)
+        let waited = wait::until(
+            events.into(),
+            timeout_ms.map(Duration::from_millis),
+            wait::RECHECK,
+            |_| true,
+            || Ok(self.ready(loader)?.then_some(())),
+        )
+        .await?;
+        Ok(waited != Waited::TimedOut)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use tokio::{pin, time::timeout};
+    use tokio::{
+        pin,
+        time::{Instant, timeout},
+    };
 
     use super::*;
     use crate::{bridge::Events, domain::testing::FakeLoader};
@@ -319,7 +315,7 @@ mod tests {
             status: "OnConnectionLost".into(),
         });
         assert_eq!(condition.wait(&loader, subscription, None).await, Ok(true));
-        assert_eq!(loader.total_calls(), 1);
+        assert_eq!(loader.total_calls(), 0);
     }
 
     #[test]

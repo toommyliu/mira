@@ -356,7 +356,9 @@ mod tests {
         assert_eq!(loader.count("flash.getGameObjectS"), 2);
         assert!(futures::poll!(&mut wait).is_pending());
         assert_eq!(loader.total_calls(), 3);
-        events.publish(&update("hero", 1));
+        for _ in 0..100 {
+            events.publish(&update("hero", 1));
+        }
         assert!(futures::poll!(&mut wait).is_pending());
         assert_eq!(loader.count("player.getAvatarState"), 2);
         state.set(0);
