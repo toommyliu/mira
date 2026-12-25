@@ -95,6 +95,23 @@ fn console_replaces_lone_surrogates_and_keeps_pairs() {
 }
 
 #[test]
+fn effect_streams_decode_split_utf8_and_flush_incomplete_characters() {
+    let finished = run(&[(
+        "main.ts",
+        r#"import { Stream } from "effect";
+
+export default function* () {
+  const chunks = Stream.make(Uint8Array.of(0xe2, 0x82), Uint8Array.of(0xac, 0xf0, 0x9f));
+  const text = yield* chunks.pipe(Stream.decodeText, Stream.runCollect);
+  console.log(text.join(""));
+}
+"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["€�"]);
+}
+
+#[test]
 fn an_import_used_only_for_its_side_effect_still_runs() {
     let finished = run(&[
         (

@@ -60,12 +60,24 @@ declare var TextEncoder: {
   new (): TextEncoder;
 };
 
+interface TextDecoderOptions {
+  fatal?: boolean;
+  ignoreBOM?: boolean;
+}
+
+interface TextDecodeOptions {
+  stream?: boolean;
+}
+
 interface TextDecoder {
   readonly encoding: "utf-8";
-  decode(input?: ArrayBuffer | ArrayBufferView): string;
+  readonly fatal: boolean;
+  readonly ignoreBOM: boolean;
+  decode(input?: ArrayBufferLike | ArrayBufferView, options?: TextDecodeOptions): string;
 }
 
 declare var TextDecoder: {
   readonly prototype: TextDecoder;
-  new (): TextDecoder;
+  /** Only UTF-8 labels are supported. */
+  new (label?: string, options?: TextDecoderOptions): TextDecoder;
 };
