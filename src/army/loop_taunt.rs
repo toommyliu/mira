@@ -192,6 +192,9 @@ impl Orchestrator {
         for target in &mut self.targets {
             if target.mon_map_id == mon_map_id {
                 target.saw(player, seen, now);
+                if target.lives[player].over {
+                    target.reconcile_death(&self.here);
+                }
             }
         }
         self.tick(now);
@@ -276,6 +279,7 @@ impl Orchestrator {
     pub(crate) fn leave(&mut self, player: usize, now: Instant) {
         self.here[player] = false;
         for target in &mut self.targets {
+            target.reconcile_death(&self.here);
             if let Some((_, position)) = target.holding()
                 && target.players[position] == player
             {
@@ -384,6 +388,21 @@ impl TauntTarget {
                 Seen::FocusRemoved
             };
             self.trigger.focus(player, focus, now);
+        }
+    }
+
+    fn reconcile_death(&mut self, here: &[bool]) {
+        // A lagging client may be looking at the previous corpse. Once every
+        // remaining observer sees a corpse, the next respawn must clear focus.
+        if !self.life.over
+            && self
+                .lives
+                .iter()
+                .zip(here)
+                .all(|(life, present)| !present || life.over)
+        {
+            self.life.over = true;
+            self.lives.fill(self.life);
         }
     }
 
@@ -805,6 +824,35 @@ mod tests {
             assert_eq!(taunt.offer(0), Some(offer));
             taunt.saw(1, BOSS, Seen::FocusAdded(None), now);
             assert_eq!(offered(&taunt, 2), NOBODY);
+        }
+    }
+
+    #[test]
+    fn the_last_observer_can_restart_after_missing_a_life() {
+        let now = Instant::now();
+        for leave_first in [false, true] {
+            let mut taunt = focus(&[0, 1], 2, false, now);
+            taunt.saw(0, BOSS, Seen::Died, now);
+            taunt.saw(0, BOSS, Seen::Respawned, now);
+            taunt.saw(0, BOSS, Seen::FocusAdded(None), now);
+            if leave_first {
+                taunt.leave(0, now);
+            }
+            taunt.saw(
+                1,
+                BOSS,
+                Seen::Resighted(Sighting {
+                    alive: false,
+                    focus: false,
+                }),
+                now,
+            );
+            if !leave_first {
+                taunt.leave(0, now);
+            }
+            assert_eq!(offered(&taunt, 2), NOBODY);
+            taunt.saw(1, BOSS, Seen::Respawned, now);
+            assert_eq!(offered(&taunt, 2), [1]);
         }
     }
 
