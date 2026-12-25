@@ -437,6 +437,13 @@ impl TabWindow for Client {
         }
     }
 
+    fn show_account(&mut self, account: &AccountId, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(index) = self.session_of(account, cx) {
+            self.select(index, window, cx);
+            window.activate_window();
+        }
+    }
+
     fn show_grid(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.set_layout(Layout::Grid, window, cx);
     }
@@ -833,18 +840,6 @@ impl Client {
             .iter()
             .map(|session| session.view.clone())
             .collect()
-    }
-
-    pub(crate) fn show_account(
-        &mut self,
-        account: &AccountId,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(index) = self.session_of(account, cx) {
-            self.select(index, window, cx);
-            window.activate_window();
-        }
     }
 
     fn asking(&self) -> bool {

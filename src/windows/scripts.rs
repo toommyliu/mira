@@ -1655,11 +1655,12 @@ impl ScriptsWindow {
             Some(SourceState::UpdateFailed(message)) => Some(message.clone()),
             _ => None,
         };
-        let skua = self.library.as_ref().is_some_and(|library| {
-            library.sources.iter().any(|source| {
-                source.root == row.root && matches!(source.kind, SourceKind::Skua { .. })
-            })
-        });
+        let skua = row.root == self.skua
+            && self.library.as_ref().is_some_and(|library| {
+                library.sources.iter().any(|source| {
+                    source.root == row.root && matches!(source.kind, SourceKind::Skua { .. })
+                })
+            });
         let pages = skua.then(|| {
             let this = cx.weak_entity();
             let root = row.root.clone();
