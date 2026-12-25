@@ -3,7 +3,7 @@ use std::{collections::HashMap, time::Duration};
 use serde::{Deserialize, Serialize};
 use tokio::{
     pin, select,
-    time::{Instant, sleep, timeout, timeout_at},
+    time::{Instant, sleep, timeout_at},
 };
 
 use super::{
@@ -13,14 +13,15 @@ use super::{
     auth,
     counter_attack::CounterAttacks,
     drops::{self, DropItemPacket, GetDropPacket},
+    events::{LoaderIdentity, own_change, updates_players},
     has_avatar,
     inventory::{self, AddItemsPacket, ItemQuery, TurnInPacket},
     items::{self, Ensured},
     player,
-    players::{self, FightPlayer, RoomPlayer},
-    poll,
+    players::{self, RoomPlayer, Vitals},
     rotation::Fighter,
     taunt::{Acknowledged, Applied},
+    wait::{self, Waited},
     world::{
         self, MonMapId, Monster, MonsterQuery, MonsterStateLine, MonsterStatePacket, RespawnMonLine,
     },
@@ -219,6 +220,7 @@ fn target_changes(event: &Event) -> bool {
         || Packets::<MonsterStateLine>::wants(event)
         || Packets::<MonsterStatePacket>::wants(event)
         || Packets::<CtPacket>::wants(event)
+        || Packets::<CbPacket>::wants(event)
         || world::moves(event)
 }
 
@@ -229,6 +231,9 @@ async fn wait_for_target(
     search: TargetSearch,
 ) -> Result<Sought, BridgeError> {
     let mut calm = loader.moves().calm().await;
+    if changes.saw_disconnect() {
+        return Ok(Sought::OutOfGame);
+    }
     changes.clear();
     if !auth::in_game(loader)? {
         return Ok(Sought::OutOfGame);
@@ -271,34 +276,33 @@ async fn wait_for_target(
                     && matches!(monster.state, Some(State::Idle | State::Combat))
             })
             .then(|| Instant::now() + TICK);
-        loop {
-            let drained = async {
-                match rescan {
-                    Some(deadline) => timeout_at(deadline, changes.drain()).await.ok(),
-                    None => Some(changes.drain().await),
-                }
-            };
-            let batch = select! {
-                biased;
-                () = calm.breaks() => return Ok(Sought::Moved),
-                batch = drained => batch,
-            };
-            let Some(batch) = batch else {
-                break;
-            };
+        enum TargetChange {
+            Moved,
+            Rescan,
+        }
+        let update = wait::next(&changes, rescan, |batch| {
             let mut recheck = batch.lagged;
             for event in batch.events {
                 if world::moves(&event) {
                     if world::left_cell(loader, event, &here) {
-                        return Ok(Sought::Moved);
+                        return Some(TargetChange::Moved);
                     }
                 } else if !recheck {
                     recheck = monster_returned(&event, &matches);
                 }
             }
-            if recheck {
-                break;
-            }
+            recheck.then_some(TargetChange::Rescan)
+        });
+        let change = select! {
+            biased;
+            () = calm.breaks() => Waited::Ready(TargetChange::Moved),
+            outcome = update => outcome,
+        };
+        if changes.saw_disconnect() {
+            return Ok(Sought::OutOfGame);
+        }
+        if matches!(change, Waited::Ready(TargetChange::Moved)) {
+            return Ok(Sought::Moved);
         }
         if !auth::in_game(loader)? {
             return Ok(Sought::OutOfGame);
@@ -323,8 +327,8 @@ fn monster_returned(event: &Event, matches: &[Monster]) -> bool {
     if let Some(update) = packet.read::<MonsterStatePacket>() {
         return update.id.is_some_and(matching);
     }
-    packet.read::<CtPacket>().is_some_and(|packet| {
-        packet.monsters.iter().any(|(id, monster)| {
+    let returned = |monsters: &HashMap<String, MonsterState>| {
+        monsters.iter().any(|(id, monster)| {
             monster.state.is_some_and(|state| state > 0.0)
                 && id
                     .parse()
@@ -332,10 +336,19 @@ fn monster_returned(event: &Event, matches: &[Monster]) -> bool {
                     .and_then(MonMapId::from_number)
                     .is_some_and(matching)
         })
-    })
+    };
+    packet
+        .read::<CtPacket>()
+        .is_some_and(|packet| returned(&packet.monsters))
+        || packet
+            .read::<CbPacket>()
+            .is_some_and(|packet| returned(&packet.monsters))
 }
 
-pub(crate) async fn exit(loader: &impl Loader) -> Result<bool, BridgeError> {
+pub(crate) async fn exit(
+    loader: &impl Loader,
+    subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
+) -> Result<bool, BridgeError> {
     match player::state(loader)? {
         Some(State::Idle) => return Ok(true),
         Some(State::Combat) => {}
@@ -349,19 +362,25 @@ pub(crate) async fn exit(loader: &impl Loader) -> Result<bool, BridgeError> {
         &world::monsters(loader, None)?,
         &here,
     );
+    let changes = subscribe(updates_players);
+    let deadline = Instant::now() + EXIT_DEADLINE;
     let leave = async {
         for cell in cells.iter().cycle() {
+            if Instant::now() >= deadline {
+                return Ok(false);
+            }
             bridge::combat::cancel_auto_attack(loader)?;
             bridge::combat::cancel_target(loader)?;
             let pad = pad.as_deref().filter(|_| cell.eq_ignore_ascii_case(&here));
             player::jump(loader, cell, pad, false).await?;
-            if let Some(left) = settle(loader).await? {
+            let by = deadline.min(Instant::now() + EXIT_TIMEOUT);
+            if let Some(left) = settle(loader, &changes, by).await? {
                 return Ok(left);
             }
         }
         Ok(false)
     };
-    timeout(EXIT_DEADLINE, leave).await.unwrap_or(Ok(false))
+    timeout_at(deadline, leave).await.unwrap_or(Ok(false))
 }
 
 fn exit_cells(cells: Vec<String>, monsters: &[Monster], here: &str) -> Vec<String> {
@@ -381,20 +400,56 @@ fn exit_cells(cells: Vec<String>, monsters: &[Monster], here: &str) -> Vec<Strin
     cells
 }
 
-async fn settle(loader: &impl Loader) -> Result<Option<bool>, BridgeError> {
-    let mut idle_since = None;
-    poll(POLL, EXIT_TIMEOUT, || {
-        if !player::alive(loader)? {
+async fn settle(
+    loader: &impl Loader,
+    changes: &Subscription,
+    deadline: Instant,
+) -> Result<Option<bool>, BridgeError> {
+    let last_start = deadline - STAY_IDLE;
+    let mut idle_until = None;
+    loop {
+        if changes.saw_disconnect() || !player::alive(loader)? {
             return Ok(Some(false));
         }
-        if player::state(loader)? != Some(State::Idle) {
-            idle_since = None;
+        if player::state(loader)? == Some(State::Idle) {
+            let until = *idle_until.get_or_insert_with(|| Instant::now() + STAY_IDLE);
+            if Instant::now() >= until {
+                return Ok(Some(true));
+            }
+        } else {
+            idle_until = None;
+        }
+        let now = Instant::now();
+        if now >= deadline {
             return Ok(None);
         }
-        let since = *idle_since.get_or_insert_with(Instant::now);
-        Ok((since.elapsed() >= STAY_IDLE).then_some(true))
-    })
-    .await
+        // Check a poll early so a late timer or client read still leaves room for a full idle hold.
+        let wake = match idle_until {
+            Some(until) => until.min(deadline),
+            None if now < last_start - POLL => (now + wait::RECHECK).min(last_start - POLL),
+            None if now < last_start => last_start,
+            None => deadline,
+        };
+        let update = wait::next(changes, Some(wake), |batch| {
+            if batch.lagged {
+                idle_until = None;
+                return Some(());
+            }
+            let mut recheck = false;
+            for event in &batch.events {
+                match own_change(event, &LoaderIdentity(loader), Vitals::combat_state) {
+                    Some(State::Idle) => recheck |= idle_until.is_none(),
+                    Some(state) => recheck |= idle_until.take().is_some() || state == State::Dead,
+                    None => {}
+                }
+            }
+            recheck.then_some(())
+        })
+        .await;
+        if update == Waited::Disconnected {
+            return Ok(Some(false));
+        }
+    }
 }
 
 pub(crate) async fn use_skill(
@@ -473,11 +528,24 @@ pub(crate) struct CtPacket {
     #[serde(rename = "a", default, deserialize_with = "section")]
     pub(super) changes: Vec<Option<AuraChange>>,
     #[serde(rename = "p", default, deserialize_with = "section")]
-    pub(super) players: HashMap<String, Option<FightPlayer>>,
+    pub(super) players: HashMap<String, Option<Vitals>>,
     #[serde(default, deserialize_with = "section")]
     pub(super) sara: Vec<Option<Acknowledged>>,
     #[serde(default, deserialize_with = "section")]
     pub(super) sarsa: Vec<Option<Applied>>,
+}
+
+#[derive(Deserialize)]
+pub(super) struct CbPacket {
+    #[serde(rename = "m", default, deserialize_with = "section")]
+    monsters: HashMap<String, MonsterState>,
+    #[serde(rename = "p", default, deserialize_with = "section")]
+    pub(super) players: HashMap<String, Option<Vitals>>,
+}
+
+impl Packet for CbPacket {
+    const FORMAT: Format = Format::Json;
+    const CMD: &'static str = "cb";
 }
 
 #[derive(Deserialize)]
@@ -832,7 +900,7 @@ impl<L: Loader, S: Fn(fn(&Event) -> bool) -> Subscription> Farming<'_, L, S> {
     async fn recover(&self) -> Result<Option<Farmed>, BridgeError> {
         let loader = self.loader;
         loader.moves().calm().await;
-        if !auth::in_game(loader)? || !player::respawned(loader).await? {
+        if !auth::in_game(loader)? || !player::respawned(loader, self.subscribe).await? {
             return Ok(Some(Farmed::Interrupted));
         }
         let back = match self.goal.search {
@@ -933,7 +1001,10 @@ pub(crate) fn selector(key: &str, value: Value) -> Value {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
 
     use tokio::time::{Instant, advance, timeout};
 
@@ -1503,12 +1574,17 @@ mod tests {
         let calls = loader.total_calls();
         events.publish(&respawned(2));
         events.publish(&struck(2.0, 1));
+        events.publish(&json_packet(
+            serde_json::json!({"cmd":"cb","m":{"2":{"intState":1}}}),
+        ));
         assert!(timeout(Duration::from_secs(10), &mut kill).await.is_err());
         assert_eq!(loader.total_calls(), calls);
         assert!(fight.borrow().attacked.is_empty());
 
         fight.borrow_mut().monsters[0].hp = 1;
-        events.publish(&respawned(1));
+        events.publish(&json_packet(
+            serde_json::json!({"cmd":"cb","m":{"1":{"intState":1}}}),
+        ));
         assert!(timeout(TICK, &mut kill).await.is_err());
         assert!(fight.borrow().attacked.is_empty());
 
@@ -1547,6 +1623,7 @@ mod tests {
             events.publish(&struck(3.0, 1));
         }
         assert!(fight.borrow().attacked.is_empty());
+        assert_eq!(loader.count("world.getMonsters"), 4);
 
         fight.borrow_mut().unloaded_clip = None;
         let mut killed = None;
@@ -2068,11 +2145,13 @@ mod tests {
                     other => panic!("unexpected call {other} {args:?}"),
                 })
             });
+            let events = Events::default();
+            let subscribe = |wants| events.subscribe(wants);
             let expected: Vec<_> = jumps
                 .iter()
                 .map(|(cell, pad)| ((*cell).to_owned(), (*pad).to_owned()))
                 .collect();
-            assert_eq!(exit(&loader).await, Ok(left), "{expected:?}");
+            assert_eq!(exit(&loader, &subscribe).await, Ok(left), "{expected:?}");
             assert_eq!(*jumped.borrow(), expected);
         }
     }
@@ -2096,9 +2175,147 @@ mod tests {
                 other => panic!("unexpected call {other}"),
             })
         });
+        let events = Events::default();
         let started = Instant::now();
-        assert_eq!(exit(&loader).await, Ok(false));
+        assert_eq!(
+            exit(&loader, &|wants| events.subscribe(wants)).await,
+            Ok(false)
+        );
         assert_eq!(started.elapsed(), Duration::from_secs(10));
+        assert_eq!(loader.count("player.jump"), 4);
+    }
+
+    fn leaving(alive: &Rc<Cell<bool>>, state: &Rc<Cell<f64>>) -> FakeLoader {
+        let (alive, state) = (alive.clone(), state.clone());
+        FakeLoader::new(move |callback, _| {
+            Ok(match callback {
+                "player.getReadiness" => readiness(true, true, true),
+                "player.isAlive" => Value::Bool(alive.get()),
+                "player.getAvatarState" => number(state.get()),
+                "player.getCell" => Value::String("r2".into()),
+                "player.getPad" => Value::String("Left".into()),
+                "world.getCells" => Value::List(vec![Value::String("Enter".into())]),
+                "world.getMonsters" => Value::List(Vec::new()),
+                "combat.cancelAutoAttack" | "combat.cancelTarget" | "player.jump" => Value::Null,
+                "world.isCellReady" => Value::Bool(true),
+                "flash.getGameObjectS" => Value::String(r#""Hero""#.into()),
+                other => panic!("unexpected call {other}"),
+            })
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn exiting_combat_ends_once_the_player_has_stayed_idle() {
+        for (cmd, final_packet) in [("ct", true), ("cb", true), ("ct", false)] {
+            let state = Rc::new(Cell::new(2.0));
+            let loader = leaving(&Rc::new(Cell::new(true)), &state);
+            let events = Events::default();
+            let subscribe = |wants| events.subscribe(wants);
+            let started = Instant::now();
+            let (left, ()) = tokio::join!(exit(&loader, &subscribe), async {
+                for (after, name, now, send) in [
+                    (300, "Rival", 1.0, true),
+                    (300, "Hero", 2.0, true),
+                    (350, "Hero", 1.0, true),
+                    (250, "Hero", 2.0, true),
+                    (100, "Hero", 1.0, final_packet),
+                ] {
+                    sleep(Duration::from_millis(after)).await;
+                    if name == "Hero" {
+                        state.set(now);
+                    }
+                    if send {
+                        events.publish(&json_packet(serde_json::json!({
+                            "cmd": cmd, "p": { name: { "intState": now } }
+                        })));
+                    }
+                }
+            });
+            assert_eq!(left, Ok(true), "{cmd}");
+            assert_eq!(loader.count("player.jump"), 1);
+            if final_packet {
+                assert_eq!(started.elapsed(), Duration::from_millis(1_800), "{cmd}");
+            } else {
+                assert!(started.elapsed() <= EXIT_TIMEOUT);
+            }
+            assert_eq!(loader.count("player.isAlive"), 5, "{cmd}");
+            assert_eq!(loader.count("player.getAvatarState"), 6, "{cmd}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_fight_between_two_idle_updates_restarts_the_combat_exit_hold() {
+        for overflow in [false, true] {
+            let state = Rc::new(Cell::new(2.0));
+            let loader = leaving(&Rc::new(Cell::new(true)), &state);
+            let events = Events::default();
+            let subscribe = |wants| events.subscribe(wants);
+            let started = Instant::now();
+            let (left, ()) = tokio::join!(exit(&loader, &subscribe), async {
+                let update = |state| {
+                    json_packet(serde_json::json!({
+                        "cmd": "ct", "p": { "Hero": { "intState": state } }
+                    }))
+                };
+                sleep(Duration::from_millis(300)).await;
+                state.set(1.0);
+                events.publish(&update(1));
+                sleep(Duration::from_millis(200)).await;
+                events.publish(&update(2));
+                let idle = update(1);
+                for _ in 0..if overflow {
+                    bridge::MAILBOX_CAPACITY
+                } else {
+                    1
+                } {
+                    events.publish(&idle);
+                }
+            });
+            assert_eq!(left, Ok(true));
+            assert_eq!(started.elapsed(), Duration::from_millis(1_000));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn losing_all_hp_ends_a_combat_exit_without_a_state_change() {
+        for death in [
+            json_packet(serde_json::json!({ "cmd": "ct", "p": { "Hero": { "intHP": 0 } } })),
+            json_packet(serde_json::json!({ "cmd": "cb", "p": { "Hero": { "intHP": 0 } } })),
+            json_packet(serde_json::json!({ "cmd": "uotls", "unm": "Hero", "o": { "intHP": 0 } })),
+            Event::ExtensionResponse {
+                packet: r#"{"type":"str","dataObj":["uotls","-1","Hero","intHP:0"]}"#.into(),
+            },
+        ] {
+            let alive = Rc::new(Cell::new(true));
+            let loader = leaving(&alive, &Rc::new(Cell::new(2.0)));
+            let events = Events::default();
+            let subscribe = |wants| events.subscribe(wants);
+            let started = Instant::now();
+            let (left, ()) = tokio::join!(exit(&loader, &subscribe), async {
+                sleep(Duration::from_millis(300)).await;
+                alive.set(false);
+                events.publish(&death);
+            });
+            assert_eq!(left, Ok(false), "{death:?}");
+            assert_eq!(started.elapsed(), Duration::from_millis(300), "{death:?}");
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_disconnect_ends_a_combat_exit_without_another_jump() {
+        let loader = leaving(&Rc::new(Cell::new(true)), &Rc::new(Cell::new(2.0)));
+        let events = Events::default();
+        let subscribe = |wants| events.subscribe(wants);
+        let started = Instant::now();
+        let (left, ()) = tokio::join!(exit(&loader, &subscribe), async {
+            sleep(Duration::from_millis(300)).await;
+            events.publish(&Event::Connection {
+                status: "OnConnectionLost".into(),
+            });
+        });
+        assert_eq!(left, Ok(false));
+        assert_eq!(started.elapsed(), Duration::from_millis(300));
+        assert_eq!(loader.count("player.jump"), 1);
     }
 
     fn countering(ids: &[i32]) -> CounterAttacks {
@@ -2246,6 +2463,38 @@ mod tests {
     const ROAM: TargetSearch = TargetSearch::Map {
         most_matches: false,
     };
+
+    #[tokio::test(start_paused = true)]
+    async fn a_farm_waiting_for_a_target_does_not_follow_a_reconnect() {
+        for moving in [false, true] {
+            let (loader, _, events) = fighting(Fight {
+                cell: "r2",
+                monsters: vec![Monster {
+                    id: 1.0,
+                    name: "Frogzard",
+                    hp: 0,
+                }],
+                ..Fight::default()
+            });
+            let farm = farm_teeth(&loader, &events, 1, ROAM);
+            pin!(farm);
+            assert!(timeout(TICK, &mut farm).await.is_err());
+            let scans = loader.count("world.getMonsters");
+            if moving {
+                drop(loader.moves().begin());
+            }
+            for status in ["OnConnectionLost", "OnConnection"] {
+                events.publish(&Event::Connection {
+                    status: status.into(),
+                });
+            }
+            assert_eq!(
+                timeout(TICK, &mut farm).await.unwrap(),
+                Ok(Farmed::Interrupted)
+            );
+            assert_eq!(loader.count("world.getMonsters"), scans);
+        }
+    }
 
     #[tokio::test(start_paused = true)]
     async fn farming_counts_the_item_only_when_one_arrives() {
@@ -2672,7 +2921,7 @@ mod tests {
                             player::join(&loader, &subscribe, "yulgar", Rooms::Public, None, None)
                                 .await
                         } else {
-                            exit(&loader).await
+                            exit(&loader, &subscribe).await
                         };
                         (begun, left)
                     },
@@ -2708,7 +2957,7 @@ mod tests {
         let (counter_attacks, frogzard) = (CounterAttacks::default(), named("Frogzard"));
         let ((left, ended), killed) = tokio::join!(
             async {
-                let left = exit(&loader).await;
+                let left = exit(&loader, &|wants| events.subscribe(wants)).await;
                 (left, loader.total_calls())
             },
             async {

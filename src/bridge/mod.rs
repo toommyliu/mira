@@ -176,6 +176,7 @@ impl Events {
         let mailbox = Rc::new(Mailbox {
             wants: Box::new(wants),
             queue: Queue::new(capacity),
+            disconnected: Cell::new(false),
         });
         let mut mailboxes = self.0.borrow_mut();
         if mailboxes.len() == mailboxes.capacity() {
@@ -205,8 +206,9 @@ impl Events {
             mailboxes.retain(|mailbox| mailbox.strong_count() > 0);
             mailboxes.iter().filter_map(Weak::upgrade).collect()
         };
+        let disconnected = packets::disconnected(event);
         for mailbox in mailboxes {
-            mailbox.deliver(event);
+            mailbox.deliver(event, disconnected);
         }
     }
 }
@@ -297,10 +299,21 @@ impl Subscription {
 
     pub(crate) fn clear(&self) {
         self.0.queue.clear();
+        self.0.disconnected.set(false);
+    }
+
+    pub(crate) fn saw_disconnect(&self) -> bool {
+        self.0.disconnected.get()
     }
 }
 
 pub(crate) struct UnboundedSubscription(Rc<Mailbox>);
+
+impl From<UnboundedSubscription> for Subscription {
+    fn from(events: UnboundedSubscription) -> Self {
+        Self(events.0)
+    }
+}
 
 impl UnboundedSubscription {
     pub(crate) async fn next(&self) -> Event {
@@ -416,11 +429,16 @@ impl<T> Queue<T> {
 struct Mailbox {
     wants: Box<dyn Fn(&Event) -> bool>,
     queue: Queue<Event>,
+    // A bounded queue can lose the disconnect itself when it overflows.
+    disconnected: Cell<bool>,
 }
 
 impl Mailbox {
-    fn deliver(&self, event: &Event) {
+    fn deliver(&self, event: &Event, disconnected: bool) {
         if (self.wants)(event) {
+            if disconnected {
+                self.disconnected.set(true);
+            }
             self.queue.push(event.clone());
         }
     }

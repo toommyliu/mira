@@ -14,6 +14,38 @@ const HEADLESS = new Set([
   "redact",
 ]);
 
+const TIMER_OWNERS = new Set([
+  "automation/anti_afk.rs::clear_afk",
+  "automation/auto_attack.rs::run",
+  "automation/auto_relogin.rs::recover",
+  "automation/auto_relogin.rs::wait_for_stuck_dialog",
+  "automation/auto_zone.rs::follow_zones",
+  "automation/boosts.rs::run",
+  "automation/game_settings.rs::run",
+  "automation/quests.rs::run",
+  "automation/sign_in.rs::online",
+  "automation/spammer.rs::run",
+  "automation/watchdog.rs::watch_run",
+  "domain/auth.rs::connect_tracked",
+  "domain/auth.rs::space_out",
+  "domain/auth.rs::wait_out_kick",
+  "domain/combat.rs::fight",
+  "domain/combat.rs::ready",
+  "domain/counter_attack.rs::expire",
+  "domain/follow.rs::next",
+  "domain/mod.rs::poll",
+  "domain/mod.rs::retry_after_combat",
+  "domain/mod.rs::settle",
+  "domain/player.rs::landed",
+  "domain/player.rs::walk_and_arrive",
+  "domain/quests.rs::retry",
+  "domain/retreat.rs::retreat",
+  "scripting/loop_taunt.rs::turn",
+  "scripting/skua/compile.rs::finish",
+  "scripting/skua/worker.rs::abandon",
+  "scripting/skua/worker.rs::listen",
+]);
+
 function tokenize(source: string): string[] {
   const tokens: string[] = [];
   const lex =
@@ -66,6 +98,8 @@ function parse(source: string, scope: string[]) {
   const references: Reference[] = [];
   const packets: PacketImpl[] = [];
   const packetAliases: boolean[] = [];
+  const sleeps = new Set<string>();
+  const timers = new Set(["sleep", "sleep_until"]);
   let i = 0;
 
   function take(token: string) {
@@ -110,6 +144,7 @@ function parse(source: string, scope: string[]) {
       if (take("as")) {
         const alias = tokens[i++];
         if (alias && parts.at(-1) === "Packet") packetAliases.push(test);
+        if (alias && !test && timers.has(parts.at(-1)!)) timers.add(alias);
       }
     }
   }
@@ -128,7 +163,8 @@ function parse(source: string, scope: string[]) {
     return false;
   }
 
-  function scan(scope: string[], inherited: boolean, end?: string, packetImpl = false) {
+  function scan(scope: string[], inherited: boolean, end?: string, packetImpl = false, owner = "") {
+    let fn = owner;
     let test = inherited;
     let nextBlockIsPacket = false;
     let format: string | undefined;
@@ -156,6 +192,7 @@ function parse(source: string, scope: string[]) {
           }
         }
       }
+      if (tokens[i] === "fn" && /^\w+$/.test(tokens[i + 1] ?? "")) fn = tokens[i + 1]!;
       if (take("#")) {
         const inner = take("!");
         if (!take("[")) continue;
@@ -187,13 +224,16 @@ function parse(source: string, scope: string[]) {
       } else if (take("{")) {
         const isPacket = nextBlockIsPacket;
         nextBlockIsPacket = false;
-        scan(scope, test, "}", isPacket);
+        scan(scope, test, "}", isPacket, fn);
+        fn = owner;
         test = inherited;
       } else if (take("(")) {
-        scan(scope, test, ")");
+        if (!test && tokens[i - 3] !== "fn" && timers.has(tokens[i - 2]!)) sleeps.add(fn);
+        scan(scope, test, ")", false, fn);
       } else if (take("[")) {
-        scan(scope, test, "]");
+        scan(scope, test, "]", false, fn);
       } else if (take(";")) {
+        fn = owner;
         test = inherited;
         nextBlockIsPacket = false;
       } else if (tokens[i + 1] === "::" && /^\w+$/.test(tokens[i]!)) {
@@ -212,7 +252,7 @@ function parse(source: string, scope: string[]) {
   }
 
   scan(scope, false);
-  return { modules, references, packets, packetAliases };
+  return { modules, references, packets, packetAliases, sleeps };
 }
 
 type Graph = Map<string, Set<string>>;
@@ -225,7 +265,7 @@ function analyze(files: Record<string, string>) {
   const owners = new Map<string, string>();
   const parsed = Object.entries(files).map(([file, source]) => {
     const scope = file === "main.rs" ? [] : file.replace(/(\/mod)?\.rs$/, "").split("/");
-    const { modules, references, packets, packetAliases } = parse(source, scope);
+    const { modules, references, packets, packetAliases, sleeps } = parse(source, scope);
     for (const { path, test, visible } of modules) {
       if (path.length === 1) {
         production.set(path[0]!, new Set());
@@ -235,15 +275,22 @@ function analyze(files: Record<string, string>) {
       if (visible && path.join("/") === "bridge/generated")
         violations.push(file + " exposes bridge::generated");
     }
-    return { file, scope, references, packets, packetAliases };
+    return { file, scope, references, packets, packetAliases, sleeps };
   });
   production.set("main", new Set());
   inclusive.set("main", new Set());
-  for (const { file, scope, references, packets, packetAliases } of parsed) {
+  for (const { file, scope, references, packets, packetAliases, sleeps } of parsed) {
     const fileModule = scope[0] ?? "main";
     assert.ok(production.has(fileModule), "Undeclared top-level module for " + file);
     const testFile = scope.some((_, i) => testModules.has(scope.slice(0, i + 1).join("/")));
     if (!testFile) {
+      if (["domain", "automation", "scripting"].includes(fileModule)) {
+        for (const fn of sleeps) {
+          const site = file + "::" + fn;
+          if (!TIMER_OWNERS.has(site))
+            violations.push(site + " should use domain::wait or domain::poll");
+        }
+      }
       for (const test of packetAliases) {
         if (!test) violations.push("Aliased Packet import in " + file);
       }
@@ -366,6 +413,33 @@ test("production packet types have unique literal format and command pairs", () 
     "Aliased Packet import in b.rs",
     'Duplicate packet Json "mtls" in a.rs and b.rs',
     "Non-literal packet key in b.rs",
+  ]);
+});
+
+test("game waits use shared timers outside scheduled work and tests", () => {
+  const wait = "async fn wait() { loop { sleep(POLL).await; } }";
+  const result = analyze({
+    "main.rs": "mod domain; mod automation; mod scripting; mod ruffle;",
+    "domain/mod.rs": "mod player; #[cfg(test)] mod testing;" + wait,
+    "domain/player.rs": `
+      async fn landed() { sleep(JOIN_TIMEOUT).await; }
+      async fn walk() { tokio::select! { () = tokio::time::sleep(POLL) => {} } }
+      #[tokio::test] ${wait}
+      #[cfg(test)] mod tests { ${wait} }
+    `,
+    "domain/testing.rs": wait,
+    "automation/boosts.rs": "async fn run() { sleep(CHECK_EVERY).await; }" + wait,
+    "automation/drops.rs":
+      "use tokio::time::sleep as delay; async fn check() { delay(TICK).await; }",
+    "scripting/skua/wait.rs": "async fn ready() { sleep_until(deadline).await; }",
+    "ruffle/mod.rs": wait,
+  });
+  assert.deepEqual(result.violations, [
+    "domain/mod.rs::wait should use domain::wait or domain::poll",
+    "domain/player.rs::walk should use domain::wait or domain::poll",
+    "automation/boosts.rs::wait should use domain::wait or domain::poll",
+    "automation/drops.rs::check should use domain::wait or domain::poll",
+    "scripting/skua/wait.rs::ready should use domain::wait or domain::poll",
   ]);
 });
 

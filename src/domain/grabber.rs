@@ -388,7 +388,7 @@ pub(crate) async fn run(
             let _ = reply.try_send(drops(loader, &subscribe, mon_map_id).await);
         }
         GrabJob::Load { load, reply } => {
-            let _ = reply.try_send(run_load(loader, load).await);
+            let _ = reply.try_send(run_load(loader, subscribe, load).await);
         }
         GrabJob::Act { action, reply } => {
             let _ = reply.try_send(act(loader, subscribe, cooldown, action).await);
@@ -433,9 +433,13 @@ async fn watch(
     }
 }
 
-async fn run_load(loader: &impl Loader, load: Load) -> Result<bool, BridgeError> {
+async fn run_load(
+    loader: &impl Loader,
+    subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
+    load: Load,
+) -> Result<bool, BridgeError> {
     match load {
-        Load::Shop(shop_id) => shops::load(loader, shop_id).await,
+        Load::Shop(shop_id) => shops::load(loader, subscribe, shop_id).await,
         Load::Quests(quest_ids) => Ok(quests::load_batch(loader, &quest_ids, false)
             .await?
             .contains(&true)),
