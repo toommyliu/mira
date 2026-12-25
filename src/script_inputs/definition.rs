@@ -481,7 +481,7 @@ pub(crate) fn position(text: &str, offset: usize) -> (usize, usize) {
     let before = &text[..offset.min(text.len())];
     let row = before.matches('\n').count() + 1;
     let line = before.rsplit_once('\n').map_or(before, |(_, line)| line);
-    let column = line.chars().count() + 1;
+    let column = line.encode_utf16().count() + 1;
     (row, column)
 }
 
@@ -1173,8 +1173,8 @@ mod tests {
                 "inputs.kills.label can't be empty",
             ),
             (
-                "export const inputs = { kills: { type: \"number\", label: \"Карта\", defualt: 5 } };",
-                "hunt.ts:1:66: inputs.kills.defualt isn't a setting of a number input",
+                "export const inputs = { kills: { type: \"number\", label: \"Карта 🌙\", defualt: 5 } };",
+                "hunt.ts:1:69: inputs.kills.defualt isn't a setting of a number input",
             ),
             (
                 "export const inputs = { kills: { type: \"number\", label: \"Kills\", options: [] } };",
