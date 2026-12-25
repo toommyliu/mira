@@ -3,6 +3,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 
 import { format } from "oxfmt";
 
+import { Replies } from "./rust-replies.ts";
 import { RustModule, split, tokens } from "./rust-wire.ts";
 
 const output = new URL("../packages/mira/src/wire.generated.ts", import.meta.url);
@@ -165,7 +166,7 @@ function fieldType(
   throw new Error(`Unsupported serde rule in ${context}: ${rule} on ${type}`);
 }
 
-type Request = { operation: string; tuple: string; fields?: Fields };
+type Request = { operation: string; tuple: string; fields?: Fields; payload?: string };
 
 function printer(definitions: Map<string, Wire>) {
   const names = new Map<Shape, string>();
@@ -209,7 +210,10 @@ class WireTypes {
     const file = path.startsWith("scripting::")
       ? path.slice("scripting::".length)
       : "../" + path.replaceAll("::", "/");
-    const module = new RustModule(path, this.read(path === "army" ? "../army/mod" : file));
+    const module = new RustModule(
+      path,
+      this.read(path === "army" || path === "domain" ? file + "/mod" : file),
+    );
     this.modules.set(path, module);
     return module;
   }
@@ -495,7 +499,12 @@ class WireTypes {
       }
       const optional = fields.every((field) => field.optional);
       const { type, shape } = objectType(fields, context);
-      return { operation, tuple: `[${op}, args${optional ? "?" : ""}: ${type}]`, fields: shape };
+      return {
+        operation,
+        tuple: `[${op}, args${optional ? "?" : ""}: ${type}]`,
+        fields: shape,
+        payload: type,
+      };
     });
   }
 }
@@ -510,6 +519,8 @@ export async function generateWire(read = rust): Promise<string> {
   const types = new WireTypes(read);
   const calls = types.module("scripting::calls");
   const domains = new Map<string, string>();
+  const replies = new Replies((path) => types.module(path), rename);
+  const results = new Map<string, string>();
   const operations = new Map<string, Request[]>();
   for (const call of calls.members("enum", "ScriptRequest", [
     'tag="domain"',
@@ -528,12 +539,28 @@ export async function generateWire(read = rust): Promise<string> {
       const fields = types.fields(module, module.members("struct", path[3], structRules), domain);
       fields.unshift({ key: "domain", ...scalar('"http"'), optional: false });
       domains.set(domain, objectType(fields, domain).type);
+      results.set(domain, replies.operations(module, path[3], ["http"]));
     } else {
       const requests = types.requests(module, path[3]);
       operations.set(domain, requests);
+      results.set(
+        domain,
+        replies.operations(
+          module,
+          path[3],
+          requests.map(({ operation }) => operation),
+        ),
+      );
       domains.set(domain, requests.map(({ tuple }) => tuple).join(" | "));
     }
   }
+  const dialog = types.module("scripting::dialog");
+  const dialogs = types.requests(dialog, "Request");
+  const answers = replies.operations(
+    dialog,
+    "Request",
+    dialogs.map(({ operation }) => operation),
+  );
   const header = types.imports.size
     ? `import type { ${[...types.imports].sort().join(", ")} } from "./mira.ts";`
     : "";
@@ -551,7 +578,9 @@ export async function generateWire(read = rust): Promise<string> {
     );
     return `${domain}: { ${picked.join(", ")} },`;
   });
-  const source = `${header}
+  const source = `import type { Equals } from "effect/Types";
+import type * as Sdk from "./mira.ts";
+${header}
 
 ${definitions.join("\n")}
 
@@ -569,6 +598,15 @@ export const wireFields: {
   readonly [D in Exclude<keyof WireArgs, "http">]: { readonly [op: string]: WireFields };
 } = {
 ${table.join("\n")}
+};
+
+${replies.contracts()}
+
+export type DialogRequest = ${dialogs.map(({ operation, payload }) => `{op:"${operation}"}${payload ? " & " + payload : ""}`).join(" | ")};
+export type DialogReply = ${answers};
+
+export type WireReply = {
+${[...results].map(([name, type]) => `${name}: ${type};`).join("\n")}
 };
 
 export type WireArgs = {
