@@ -306,27 +306,21 @@ impl UnboundedSubscription {
 }
 
 #[derive(Debug, PartialEq)]
-pub(crate) struct Drained<T = Event> {
-    pub(crate) events: Vec<T>,
+pub(crate) struct Drained {
+    pub(crate) events: Vec<Event>,
     pub(crate) lagged: bool,
 }
 
-pub(crate) struct Queue<T>(RefCell<Queued<T>>);
+struct Queue(RefCell<Queued>);
 
-struct Queued<T> {
+struct Queued {
     capacity: usize,
-    items: VecDeque<T>,
+    items: VecDeque<Event>,
     lagged: bool,
     waker: Option<Waker>,
 }
 
-impl<T> Default for Queue<T> {
-    fn default() -> Self {
-        Self::new(MAILBOX_CAPACITY)
-    }
-}
-
-impl<T> Queue<T> {
+impl Queue {
     fn new(capacity: usize) -> Self {
         Self(RefCell::new(Queued {
             capacity,
@@ -340,7 +334,7 @@ impl<T> Queue<T> {
         self.0.borrow().items.len()
     }
 
-    pub(crate) fn push(&self, item: T) {
+    fn push(&self, item: Event) {
         let waker = {
             let mut state = self.0.borrow_mut();
             if state.items.len() == state.capacity {
@@ -356,7 +350,7 @@ impl<T> Queue<T> {
         }
     }
 
-    pub(crate) async fn next(&self) -> Result<T, Lagged> {
+    async fn next(&self) -> Result<Event, Lagged> {
         poll_fn(|cx| {
             let mut state = self.0.borrow_mut();
             if std::mem::take(&mut state.lagged) {
@@ -371,7 +365,7 @@ impl<T> Queue<T> {
         .await
     }
 
-    pub(crate) async fn drain(&self) -> Drained<T> {
+    async fn drain(&self) -> Drained {
         poll_fn(|cx| match self.try_drain() {
             Some(drained) => Poll::Ready(drained),
             None => {
@@ -382,7 +376,7 @@ impl<T> Queue<T> {
         .await
     }
 
-    pub(crate) fn try_drain(&self) -> Option<Drained<T>> {
+    fn try_drain(&self) -> Option<Drained> {
         let mut state = self.0.borrow_mut();
         let lagged = std::mem::take(&mut state.lagged);
         (lagged || !state.items.is_empty()).then(|| Drained {
@@ -391,7 +385,7 @@ impl<T> Queue<T> {
         })
     }
 
-    pub(crate) fn clear(&self) {
+    fn clear(&self) {
         let mut state = self.0.borrow_mut();
         state.items.clear();
         state.lagged = false;
@@ -400,7 +394,7 @@ impl<T> Queue<T> {
 
 struct Mailbox {
     wants: Box<dyn Fn(&Event) -> bool>,
-    queue: Queue<Event>,
+    queue: Queue,
 }
 
 impl Mailbox {

@@ -9,13 +9,14 @@ use std::sync::Arc;
 
 use serde::Deserialize;
 use serde_json::{Map, Value};
+use tokio::sync::Notify;
 
 use super::{
     calls::{CallResult, OperationError},
     events::Group,
 };
 use crate::{
-    bridge::{Drained, Event, Queue, UnboundedSubscription},
+    bridge::{Event, MAILBOX_CAPACITY, UnboundedSubscription},
     domain::events::GameEventKind,
     worker::LocalTasks,
 };
@@ -61,7 +62,62 @@ impl Feed {
     }
 }
 
-async fn drain(events: UnboundedSubscription, read: Read, matches: Rc<Queue<Value>>) {
+#[derive(Default)]
+struct Batch {
+    items: Vec<Value>,
+    lagged: bool,
+}
+
+pub(super) struct FeedQueue {
+    pending: RefCell<Option<Batch>>,
+    ready: Notify,
+}
+
+impl FeedQueue {
+    pub(super) fn new() -> Rc<Self> {
+        Rc::new(Self {
+            pending: RefCell::new(Some(Batch::default())),
+            ready: Notify::new(),
+        })
+    }
+
+    pub(super) fn push(&self, item: Value) {
+        let mut pending = self.pending.borrow_mut();
+        let Some(batch) = pending.as_mut() else {
+            return;
+        };
+        if batch.items.len() == MAILBOX_CAPACITY {
+            batch.lagged = true;
+            let lost = batch
+                .items
+                .drain(..)
+                .chain([item])
+                .find(|row| row["lost"] == true);
+            batch.items.extend(lost);
+            return;
+        }
+        batch.items.push(item);
+        if batch.items.len() == 1 {
+            drop(pending);
+            self.ready.notify_waiters();
+        }
+    }
+
+    async fn next(&self) -> Result<Batch, OperationError> {
+        loop {
+            {
+                let mut pending = self.pending.borrow_mut();
+                let batch = pending.as_mut().ok_or(OperationError::Closed)?;
+                if batch.lagged || !batch.items.is_empty() {
+                    return Ok(std::mem::take(batch));
+                }
+            }
+            self.ready.notified().await;
+        }
+    }
+}
+
+async fn drain(events: UnboundedSubscription, read: Read, matches: Rc<FeedQueue>) {
     let mut items = Vec::new();
     loop {
         for event in events.drain().await {
@@ -74,8 +130,15 @@ async fn drain(events: UnboundedSubscription, read: Read, matches: Rc<Queue<Valu
 }
 
 struct Open {
-    matches: Rc<Queue<Value>>,
+    matches: Rc<FeedQueue>,
     _source: Source,
+}
+
+impl Drop for Open {
+    fn drop(&mut self) {
+        self.matches.pending.take();
+        self.matches.ready.notify_waiters();
+    }
 }
 
 enum Source {
@@ -91,7 +154,7 @@ pub(super) enum Topic {
 
 pub(crate) struct Feeds {
     local: Rc<LocalTasks>,
-    open: RefCell<HashMap<FeedId, Rc<Open>>>,
+    open: RefCell<HashMap<FeedId, Open>>,
     groups: RefCell<HashMap<Topic, Weak<Group>>>,
 }
 
@@ -118,13 +181,13 @@ impl Feeds {
         })
     }
 
-    pub(super) fn open_events(&self, id: FeedId, group: Rc<Group>, matches: Rc<Queue<Value>>) {
+    pub(super) fn open_events(&self, id: FeedId, group: Rc<Group>, matches: Rc<FeedQueue>) {
         self.open.borrow_mut().insert(
             id,
-            Rc::new(Open {
+            Open {
                 matches,
                 _source: Source::Events { _group: group },
-            }),
+            },
         );
     }
 
@@ -134,17 +197,17 @@ impl Feeds {
             read,
             primed,
         } = feed;
-        let matches = Rc::new(Queue::default());
+        let matches = FeedQueue::new();
         for item in primed {
             matches.push(item);
         }
         let task = self.spawn(drain(events, read, matches.clone()));
         self.open.borrow_mut().insert(
             id,
-            Rc::new(Open {
+            Open {
                 matches,
                 _source: Source::Single { _task: task },
-            }),
+            },
         );
     }
 }
@@ -180,11 +243,16 @@ impl Tab {
 pub(super) async fn serve(feeds: &Feeds, request: Request) -> CallResult {
     match request {
         Request::Next { id } => {
-            let feed = feeds.open.borrow().get(&id).cloned();
-            let Drained { events, lagged } =
-                feed.ok_or(OperationError::Closed)?.matches.drain().await;
+            let matches = feeds
+                .open
+                .borrow()
+                .get(&id)
+                .ok_or(OperationError::Closed)?
+                .matches
+                .clone();
+            let Batch { items, lagged } = matches.next().await?;
             Ok(Value::Object(Map::from_iter([
-                ("items".into(), Value::Array(events)),
+                ("items".into(), Value::Array(items)),
                 ("lagged".into(), Value::Bool(lagged)),
             ])))
         }
