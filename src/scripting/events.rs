@@ -290,20 +290,20 @@ pub(super) fn serve(
             let mut rows = Vec::new();
             Group::packets(feeds, events, move |active, event| {
                 if kind.needs_connection() && disconnected(&event) {
-                    return deliver(active.iter(), || json!({ "lost": true }));
-                }
-                kind.read(&event, &LoaderIdentity(&loader), &mut rows);
-                #[cfg(test)]
-                tests::ROWS.set(tests::ROWS.get() + rows.len());
-                for row in rows.drain(..) {
-                    deliver_row(active, &row);
+                    deliver(active.iter(), || json!({ "lost": true }));
+                } else {
+                    kind.read(&event, &LoaderIdentity(&loader), &mut rows);
+                    #[cfg(test)]
+                    tests::ROWS.set(tests::ROWS.get() + rows.len());
+                    for row in rows.drain(..) {
+                        deliver_row(active, &row);
+                    }
                 }
             })
         }
     });
     let matches = group.listen(fields);
-    feeds.open_events(id, group, matches);
-    Ok(Value::Null)
+    Ok(reply!((), feeds.open_events(id, group, matches)))
 }
 
 pub(super) fn open_packets(

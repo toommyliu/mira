@@ -1,5 +1,4 @@
 use serde::Deserialize;
-use serde_json::json;
 
 use super::calls::CallResult;
 use crate::{
@@ -21,13 +20,18 @@ pub(crate) enum Request {
 
 pub(super) fn serve(loader: &impl Loader, request: Request) -> CallResult {
     Ok(match request {
-        Request::All => json!(players::all(loader)?),
-        Request::Get { username } => json!(players::get(loader, username.as_str())?),
+        Request::All => reply!(Vec<players::RoomPlayer>, players::all(loader)?),
+        Request::Get { username } => reply!(
+            Option<players::RoomPlayer>,
+            players::get(loader, username.as_str())?
+        ),
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::{bridge::Value, domain::testing::FakeLoader};
 

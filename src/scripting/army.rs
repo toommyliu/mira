@@ -1,14 +1,14 @@
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{
-    calls::CallResult,
+    calls::{CallResult, OperationError},
     loop_taunt::{self, Answered, Taunting},
 };
 use crate::{
-    army::{Armies, ArmyError, Member},
+    army::{Armies, ArmyError, ArmyInfo, Gear, Member, Offer},
     bridge::{Event, Loader, Subscription},
     domain::{
         arguments::{Millis, Name},
@@ -109,55 +109,48 @@ pub(super) async fn serve(
     membership: &Membership,
     request: Request,
 ) -> CallResult {
-    if let Request::Start { name, timeout_ms } = request {
-        return start(
-            armies,
-            loader,
-            run,
-            membership,
-            name.as_str(),
-            timeout_ms.map(Into::into),
-        )
-        .await;
-    }
-    let member = match &*membership.slot.borrow() {
-        Slot::Joined(member) => member.clone(),
-        Slot::Idle | Slot::Starting => {
-            return Err(refuse("Call Army.start before other army calls.").into());
-        }
+    let member = || match &*membership.slot.borrow() {
+        Slot::Joined(member) => Ok(member.clone()),
+        Slot::Idle | Slot::Starting => Err(refuse("Call Army.start before other army calls.")),
     };
     Ok(match request {
-        Request::Start { .. } => unreachable!("handled above"),
-        Request::Sync { label, timeout_ms } => {
-            member.sync(&label, timeout_ms.map(Into::into)).await?;
-            Value::Null
-        }
+        Request::Start { name, timeout_ms } => reply!(
+            Option<ArmyInfo>,
+            start(
+                armies,
+                loader,
+                run,
+                membership,
+                name.as_str(),
+                timeout_ms.map(Into::into)
+            )
+            .await?
+        ),
+        Request::Sync { label, timeout_ms } => reply!(
+            (),
+            member()?.sync(&label, timeout_ms.map(Into::into)).await?
+        ),
         Request::Gather {
             label,
             value,
             timeout_ms,
-        } => json!(
-            member
+        } => reply!(
+            Vec<Value>,
+            member()?
                 .gather(&label, value, timeout_ms.map(Into::into))
                 .await?
         ),
-        Request::Until { label, done } => json!(member.until(&label, done)?),
-        Request::Report { done } => json!(member.report(done)?),
+        Request::Until { label, done } => reply!(bool, member()?.until(&label, done)?),
+        Request::Report { done } => reply!(bool, member()?.report(done)?),
         Request::Settle { timeout_ms } => {
-            member.settle(timeout_ms.map(Into::into)).await?;
-            Value::Null
+            reply!((), member()?.settle(timeout_ms.map(Into::into)).await?)
         }
-        Request::Gear { name } => json!(member.gear(&name)?),
-        Request::Rotate { label, players } => json!(member.rotate(&label, &players)?),
-        Request::Turn { label, acted } => {
-            member.turn(&label, acted).await?;
-            Value::Null
-        }
-        Request::Leave { label } => {
-            member.leave_rotation(&label);
-            Value::Null
-        }
-        Request::LoopTaunt { plan, timeout_ms } => {
+        Request::Gear { name } => reply!(Gear, member()?.gear(&name)?),
+        Request::Rotate { label, players } => reply!(bool, member()?.rotate(&label, &players)?),
+        Request::Turn { label, acted } => reply!((), member()?.turn(&label, acted).await?),
+        Request::Leave { label } => reply!((), member()?.leave_rotation(&label)),
+        Request::LoopTaunt { plan, timeout_ms } => reply!((), {
+            let member = member()?;
             if membership.taunting.borrow().is_some() {
                 return Err(refuse("This player is already loop taunting.").into());
             }
@@ -170,24 +163,24 @@ pub(super) async fn serve(
             )
             .await?;
             *membership.taunting.borrow_mut() = Some(Rc::new(taunting));
-            Value::Null
-        }
-        Request::TauntTurn { answered } => {
-            let Some(taunting) = membership.taunting.borrow().clone() else {
-                return Ok(Value::Null);
-            };
-            match taunting.turn(loader, &subscribe, answered).await? {
-                Some(offer) => json!({ "lease": offer.lease, "assignment": offer.assignment }),
-                None => {
+        }),
+        Request::TauntTurn { answered } => reply!(Option<Offer>, {
+            member()?;
+            let taunting = membership.taunting.borrow().clone();
+            if let Some(taunting) = taunting {
+                let offer = taunting.turn(loader, &subscribe, answered).await?;
+                if offer.is_none() {
                     membership.taunting.borrow_mut().take();
-                    Value::Null
                 }
+                offer
+            } else {
+                None
             }
-        }
-        Request::TauntLeave => {
+        }),
+        Request::TauntLeave => reply!((), {
+            member()?;
             membership.taunting.borrow_mut().take();
-            Value::Null
-        }
+        }),
     })
 }
 
@@ -198,7 +191,7 @@ async fn start(
     membership: &Membership,
     name: &str,
     timeout: Option<Duration>,
-) -> CallResult {
+) -> Result<Option<ArmyInfo>, OperationError> {
     {
         let mut slot = membership.slot.borrow_mut();
         if !matches!(*slot, Slot::Idle) {
@@ -210,15 +203,17 @@ async fn start(
     let username =
         auth::username(loader)?.ok_or_else(|| refuse("Log in before starting an army."))?;
     let Some(member) = armies.start(name, run, &username, timeout).await? else {
-        return Ok(Value::Null);
+        return Ok(None);
     };
-    let info = json!(member.info());
+    let info = member.info();
     *starting.0.slot.borrow_mut() = Slot::Joined(Rc::new(member));
-    Ok(info)
+    Ok(Some(info))
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::{
         bridge::{Events, Value as LoaderValue},

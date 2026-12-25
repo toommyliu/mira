@@ -75,24 +75,26 @@ impl Dialog {
     }
 
     pub(crate) fn accept(self, entered: &str) {
-        let value = match self.request {
-            Request::Alert { .. } | Request::Choose { .. } => Json::Null,
-            Request::Confirm { .. } => Json::Bool(true),
-            Request::Prompt { .. } => Json::from(entered),
-        };
-        self.reply.send(Ok(value));
+        self.reply
+            .send(Ok(answer(self.request, Some(entered), None)));
     }
 
     pub(crate) fn cancel(self) {
-        let value = match self.request {
-            Request::Alert { .. } | Request::Prompt { .. } | Request::Choose { .. } => Json::Null,
-            Request::Confirm { .. } => Json::Bool(false),
-        };
-        self.reply.send(Ok(value));
+        self.reply.send(Ok(answer(self.request, None, None)));
     }
 
     pub(crate) fn pick(self, choice: usize) {
-        self.reply.send(Ok(Json::from(choice)));
+        self.reply
+            .send(Ok(answer(self.request, None, Some(choice))));
+    }
+}
+
+fn answer(request: Request, entered: Option<&str>, choice: Option<usize>) -> Json {
+    match request {
+        Request::Alert { .. } => reply!((), ()),
+        Request::Confirm { .. } => reply!(bool, entered.is_some()),
+        Request::Prompt { .. } => reply!(Option<&str>, entered),
+        Request::Choose { .. } => reply!(Option<usize>, choice),
     }
 }
 

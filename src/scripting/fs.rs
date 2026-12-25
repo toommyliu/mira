@@ -7,12 +7,13 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tokio::{
     runtime::{Builder, Handle, Runtime},
     sync::Semaphore,
 };
 
+use super::reply::Answer;
 use crate::data_file;
 
 const MAX_BYTES: usize = 8 * 1024 * 1024;
@@ -162,51 +163,67 @@ impl Entry {
 pub(super) async fn serve(queue: &Queue, request: Request) -> Value {
     match FILES.get() {
         Some(files) => serve_in(files.workers.handle(), files.root.clone(), queue, request).await,
-        None => reply(Err(Failure {
-            reason: Reason::Io,
-            message: "the data folder isn't set up".into(),
-        })),
+        None => unavailable("the data folder isn't set up".into()),
     }
 }
 
 async fn serve_in(workers: &Handle, root: PathBuf, queue: &Queue, request: Request) -> Value {
     let turn = queue.0.clone().acquire_owned().await;
-    let done = workers
+    workers
         .spawn_blocking(move || {
             let _turn = turn;
             perform(&root, request)
         })
-        .await;
-    reply(done.unwrap_or_else(|error| {
-        Err(Failure {
-            reason: Reason::Io,
-            message: format!("the file operation stopped: {error}"),
-        })
-    }))
+        .await
+        .unwrap_or_else(|error| unavailable(format!("the file operation stopped: {error}")))
 }
 
 #[cfg(test)]
 pub(super) fn serve_now(root: &Path, request: Request) -> Value {
-    reply(perform(root, request))
+    perform(root, request)
 }
 
-fn reply(result: Result<Value, Failure>) -> Value {
+#[derive(Serialize)]
+struct FileValue<T> {
+    value: T,
+}
+
+fn unavailable(message: String) -> Value {
+    reply!(Answer<(), Reason>, Answer::failure(Reason::Io, message))
+}
+
+fn answer<T>(result: Result<T, Failure>) -> Answer<FileValue<T>, Reason> {
     match result {
-        Ok(value) => json!({ "ok": true, "value": value }),
-        Err(Failure { reason, message }) => {
-            json!({ "ok": false, "reason": reason, "message": message })
-        }
+        Ok(value) => Answer::success(FileValue { value }),
+        Err(Failure { reason, message }) => Answer::failure(reason, message),
     }
 }
 
-fn perform(root: &Path, request: Request) -> Result<Value, Failure> {
+fn perform(root: &Path, request: Request) -> Value {
     match request {
-        Request::Read { path } => read(root, &path),
-        Request::Write { path, text } => write(root, &path, &text),
-        Request::Append { path, text } => append(root, &path, &text),
-        Request::List { path } => list(root, path.as_deref()),
-        Request::Stat { path } => stat(root, &path),
-        Request::Remove { path } => remove(root, &path),
+        Request::Read { path } => reply!(
+            Answer<FileValue<Option<String>>, Reason>,
+            answer(read(root, &path))
+        ),
+        Request::Write { path, text } => reply!(
+            Answer<FileValue<()>, Reason>,
+            answer(write(root, &path, &text))
+        ),
+        Request::Append { path, text } => reply!(
+            Answer<FileValue<()>, Reason>,
+            answer(append(root, &path, &text))
+        ),
+        Request::List { path } => reply!(
+            Answer<FileValue<Vec<Entry>>, Reason>,
+            answer(list(root, path.as_deref()))
+        ),
+        Request::Stat { path } => reply!(
+            Answer<FileValue<Option<Entry>>, Reason>,
+            answer(stat(root, &path))
+        ),
+        Request::Remove { path } => {
+            reply!(Answer<FileValue<()>, Reason>, answer(remove(root, &path)))
+        }
     }
 }
 
@@ -251,11 +268,11 @@ fn fits(verb: &str, path: &str, text: &str) -> Result<(), Failure> {
     Ok(())
 }
 
-fn read(root: &Path, path: &str) -> Result<Value, Failure> {
+fn read(root: &Path, path: &str) -> Result<Option<String>, Failure> {
     let failed = |error: io::Error| Failure::io("read", path, &error);
     let file = match File::open(locate(root, "read", path)?) {
         Ok(file) => file,
-        Err(error) if missing(&error) => return Ok(Value::Null),
+        Err(error) if missing(&error) => return Ok(None),
         Err(error) => return Err(failed(error)),
     };
     let mut bytes = Vec::new();
@@ -271,11 +288,11 @@ fn read(root: &Path, path: &str) -> Result<Value, Failure> {
         ));
     }
     String::from_utf8(bytes)
-        .map(Value::String)
+        .map(Some)
         .map_err(|_| Failure::new(Reason::InvalidUtf8, "read", path, "it isn't UTF-8 text"))
 }
 
-fn write(root: &Path, path: &str, text: &str) -> Result<Value, Failure> {
+fn write(root: &Path, path: &str, text: &str) -> Result<(), Failure> {
     fits("write", path, text)?;
     let target = locate(root, "write", path)?;
     let target = match fs::canonicalize(&target) {
@@ -308,12 +325,10 @@ fn write(root: &Path, path: &str, text: &str) -> Result<Value, Failure> {
             }),
         _ => data_file::write(&target, text.as_bytes()),
     };
-    written
-        .map(|()| Value::Null)
-        .map_err(|error| Failure::io("write", path, &error))
+    written.map_err(|error| Failure::io("write", path, &error))
 }
 
-fn append(root: &Path, path: &str, text: &str) -> Result<Value, Failure> {
+fn append(root: &Path, path: &str, text: &str) -> Result<(), Failure> {
     fits("append to", path, text)?;
     let target = locate(root, "append to", path)?;
     target
@@ -321,11 +336,10 @@ fn append(root: &Path, path: &str, text: &str) -> Result<Value, Failure> {
         .map_or(Ok(()), fs::create_dir_all)
         .and_then(|()| OpenOptions::new().append(true).create(true).open(&target))
         .and_then(|mut file| file.write_all(text.as_bytes()))
-        .map(|()| Value::Null)
         .map_err(|error| Failure::io("append to", path, &error))
 }
 
-fn list(root: &Path, path: Option<&str>) -> Result<Value, Failure> {
+fn list(root: &Path, path: Option<&str>) -> Result<Vec<Entry>, Failure> {
     let (shown, folder) = match path {
         Some(path) => (path, locate(root, "list", path)?),
         None => ("the data folder", root.to_owned()),
@@ -333,7 +347,7 @@ fn list(root: &Path, path: Option<&str>) -> Result<Value, Failure> {
     let failed = |error: io::Error| Failure::io("list", shown, &error);
     let items = match fs::read_dir(&folder) {
         Ok(items) => items,
-        Err(error) if missing(&error) => return Ok(json!([])),
+        Err(error) if missing(&error) => return Ok(Vec::new()),
         Err(error) => return Err(failed(error)),
     };
     let mut entries = Vec::new();
@@ -360,22 +374,22 @@ fn list(root: &Path, path: Option<&str>) -> Result<Value, Failure> {
         entries.push(entry);
     }
     entries.sort_by(|a, b| a.name.cmp(&b.name));
-    Ok(json!(entries))
+    Ok(entries)
 }
 
-fn stat(root: &Path, path: &str) -> Result<Value, Failure> {
+fn stat(root: &Path, path: &str) -> Result<Option<Entry>, Failure> {
     let target = locate(root, "check", path)?;
     match fs::metadata(&target) {
         Ok(metadata) => {
             let name = path.rsplit('/').next().unwrap_or(path);
-            Ok(json!(Entry::of(name, &metadata)))
+            Ok(Entry::of(name, &metadata))
         }
-        Err(error) if missing(&error) => Ok(Value::Null),
+        Err(error) if missing(&error) => Ok(None),
         Err(error) => Err(Failure::io("check", path, &error)),
     }
 }
 
-fn remove(root: &Path, path: &str) -> Result<Value, Failure> {
+fn remove(root: &Path, path: &str) -> Result<(), Failure> {
     let target = locate(root, "remove", path)?;
     let removed = fs::symlink_metadata(&target).and_then(|metadata| {
         if metadata.is_dir() {
@@ -385,8 +399,8 @@ fn remove(root: &Path, path: &str) -> Result<Value, Failure> {
         }
     });
     match removed {
-        Ok(()) => Ok(Value::Null),
-        Err(error) if missing(&error) => Ok(Value::Null),
+        Ok(()) => Ok(()),
+        Err(error) if missing(&error) => Ok(()),
         Err(error) => Err(Failure::io("remove", path, &error)),
     }
 }
@@ -423,6 +437,8 @@ mod tests {
         thread,
         time::{Duration, Instant, SystemTime},
     };
+
+    use serde_json::json;
 
     use super::*;
 

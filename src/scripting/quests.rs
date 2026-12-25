@@ -1,5 +1,4 @@
 use serde::Deserialize;
-use serde_json::json;
 
 use super::calls::CallResult;
 use crate::{
@@ -69,49 +68,63 @@ pub(super) async fn serve(
     request: Request,
 ) -> CallResult {
     Ok(match request {
-        Request::Get { quest_id, silent } => {
-            json!(quests::get(loader, quest_id, silent.unwrap_or(true)).await?)
-        }
-        Request::LoadBatch { quest_ids, silent } => {
-            json!(quests::load_batch(loader, &quest_ids, silent.unwrap_or(false)).await?)
-        }
-        Request::AcceptBatch { quest_ids, silent } => json!(
+        Request::Get { quest_id, silent } => reply!(
+            Option<quests::Quest>,
+            quests::get(loader, quest_id, silent.unwrap_or(true)).await?
+        ),
+        Request::LoadBatch { quest_ids, silent } => reply!(
+            Vec<bool>,
+            quests::load_batch(loader, &quest_ids, silent.unwrap_or(false)).await?
+        ),
+        Request::AcceptBatch { quest_ids, silent } => reply!(
+            Vec<bool>,
             quests::accept_batch(loader, subscribe, &quest_ids, silent.unwrap_or(false)).await?
         ),
-        Request::Accept { quest_id, silent } => {
-            json!(quests::accept(loader, subscribe, quest_id, silent.unwrap_or(false)).await?)
-        }
+        Request::Accept { quest_id, silent } => reply!(
+            bool,
+            quests::accept(loader, subscribe, quest_id, silent.unwrap_or(false)).await?
+        ),
         Request::Complete {
             quest_id,
             turn_ins,
             reward_item_id,
-        } => json!(
+        } => reply!(
+            bool,
             quests::complete(loader, subscribe, quest_id, turn_ins, reward_item_id).await?
                 == quests::Completion::Succeeded
         ),
-        Request::History { quest_id, silent } => {
-            json!(quests::history(loader, quest_id, silent.unwrap_or(true)).await?)
-        }
-        Request::FakeComplete { quest_id, silent } => {
-            json!(quests::fake_complete(loader, quest_id, silent.unwrap_or(false)).await?)
-        }
-        Request::Accepted => json!(quests::accepted(loader)?),
+        Request::History { quest_id, silent } => reply!(
+            Option<quests::History>,
+            quests::history(loader, quest_id, silent.unwrap_or(true)).await?
+        ),
+        Request::FakeComplete { quest_id, silent } => reply!(
+            bool,
+            quests::fake_complete(loader, quest_id, silent.unwrap_or(false)).await?
+        ),
+        Request::Accepted => reply!(Vec<quests::Quest>, quests::accepted(loader)?),
         Request::InProgress { quest_id } => {
-            json!(bridge::quests::is_in_progress(loader, quest_id)?)
+            reply!(bool, bridge::quests::is_in_progress(loader, quest_id)?)
         }
-        Request::Available { quest_id } => json!(bridge::quests::is_available(loader, quest_id)?),
-        Request::CanComplete { quest_id } => json!(bridge::quests::can_complete(loader, quest_id)?),
+        Request::Available { quest_id } => {
+            reply!(bool, bridge::quests::is_available(loader, quest_id)?)
+        }
+        Request::CanComplete { quest_id } => {
+            reply!(bool, bridge::quests::can_complete(loader, quest_id)?)
+        }
         Request::MaxTurnIns { quest_id } => {
-            json!(bridge::quests::get_max_turn_ins(loader, quest_id)?)
+            reply!(i32, bridge::quests::get_max_turn_ins(loader, quest_id)?)
         }
-        Request::Abandon { quest_id } => {
-            json!(domain::has_avatar(loader)? && bridge::quests::abandon(loader, quest_id)?)
-        }
+        Request::Abandon { quest_id } => reply!(
+            bool,
+            domain::has_avatar(loader)? && bridge::quests::abandon(loader, quest_id)?
+        ),
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::{
         bridge::{Events, Value},

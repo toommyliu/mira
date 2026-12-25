@@ -6,8 +6,7 @@ use std::{
 };
 
 use futures::FutureExt;
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 
 use super::{
     army, auth, automation, bank, combat, drops, environment, events,
@@ -368,17 +367,28 @@ async fn serve(session: &GameSession, state: &RunState, request: ScriptRequest) 
     }
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Settled<T> {
+    Success { ok: T },
+    Failure { error: String },
+}
+
 pub(super) fn encode(reply: CallResult) -> String {
-    match reply {
-        Ok(value) => json!({ "ok": value }),
-        Err(error) => json!({ "error": error.to_string() }),
-    }
-    .to_string()
+    let settled = match reply {
+        Ok(ok) => Settled::Success { ok },
+        Err(error) => Settled::Failure {
+            error: error.to_string(),
+        },
+    };
+    serde_json::to_string(&settled).expect("settled script calls contain JSON data")
 }
 
 #[cfg(test)]
 mod tests {
     use std::{cell::Cell, rc::Rc};
+
+    use serde_json::json;
 
     use super::*;
 

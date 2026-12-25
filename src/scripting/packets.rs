@@ -41,7 +41,7 @@ pub(super) fn serve(
     request: Request,
 ) -> CallResult {
     Ok(match request {
-        Request::Subscribe { id, from, cmds } => {
+        Request::Subscribe { id, from, cmds } => reply!((), {
             let unfiltered = from.is_none() && cmds.is_none();
             let events = || subscribe(Box::new(wants(from, cmds)));
             if unfiltered {
@@ -52,10 +52,9 @@ pub(super) fn serve(
                     Feed::new(events(), |event, items| items.extend(read(event))),
                 );
             }
-            Value::Null
-        }
-        Request::SendToServer { packet } => json!(packets::send_to_server(loader, &packet)?),
-        Request::SendToClient { data } => json!(packets::send_to_client(loader, &data)?),
+        }),
+        Request::SendToServer { packet } => reply!(bool, packets::send_to_server(loader, &packet)?),
+        Request::SendToClient { data } => reply!(bool, packets::send_to_client(loader, &data)?),
     })
 }
 

@@ -178,19 +178,18 @@ impl Tab {
 }
 
 pub(super) async fn serve(feeds: &Feeds, request: Request) -> CallResult {
-    match request {
-        Request::Next { id } => {
+    Ok(match request {
+        Request::Next { id } => reply!(serde_json::Value, {
             let feed = feeds.open.borrow().get(&id).cloned();
             let Drained { events, lagged } =
                 feed.ok_or(OperationError::Closed)?.matches.drain().await;
-            Ok(Value::Object(Map::from_iter([
+            Value::Object(Map::from_iter([
                 ("items".into(), Value::Array(events)),
                 ("lagged".into(), Value::Bool(lagged)),
-            ])))
-        }
-        Request::Close { id } => {
+            ]))
+        }),
+        Request::Close { id } => reply!((), {
             feeds.open.borrow_mut().remove(&id);
-            Ok(Value::Null)
-        }
-    }
+        }),
+    })
 }

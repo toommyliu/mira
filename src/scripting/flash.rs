@@ -20,38 +20,46 @@ pub(crate) enum Request {
 }
 
 pub(super) fn serve(loader: &impl Loader, request: Request) -> CallResult {
-    let (method, path, reply) = match request {
-        Request::Get { path } => {
-            let reply = bridge::flash::get_game_object(loader, &path).and_then(parse);
-            ("get", path, reply)
-        }
-        Request::GetStatic { path } => {
-            let reply = bridge::flash::get_game_object_s(loader, &path).and_then(parse);
-            ("getStatic", path, reply)
-        }
-        Request::IsNull { path } => {
-            let reply = bridge::flash::is_null(loader, &path).map(Json::Bool);
-            ("isNull", path, reply)
-        }
-        Request::Set { path, value } => {
-            let reply = bridge::flash::set_game_object(loader, &path, bridge::from_json(value))
-                .map(|()| Json::Null);
-            ("set", path, reply)
-        }
-        Request::Call { path, args } => {
+    Ok(match request {
+        Request::Get { path } => reply!(
+            serde_json::Value,
+            bridge::flash::get_game_object(loader, &path)
+                .and_then(parse)
+                .map_err(|error| failed("get", path, error))?
+        ),
+        Request::GetStatic { path } => reply!(
+            serde_json::Value,
+            bridge::flash::get_game_object_s(loader, &path)
+                .and_then(parse)
+                .map_err(|error| failed("getStatic", path, error))?
+        ),
+        Request::IsNull { path } => reply!(
+            bool,
+            bridge::flash::is_null(loader, &path).map_err(|error| failed("isNull", path, error))?
+        ),
+        Request::Set { path, value } => reply!(
+            (),
+            bridge::flash::set_game_object(loader, &path, bridge::from_json(value))
+                .map_err(|error| failed("set", path, error))?
+        ),
+        Request::Call { path, args } => reply!(serde_json::Value, {
             let args = args.into_iter().map(bridge::from_json).collect();
-            let reply = bridge::flash::call_game_function(loader, &path, args).and_then(parse);
-            ("call", path, reply)
-        }
-    };
-    reply.map_err(|error| match error {
+            bridge::flash::call_game_function(loader, &path, args)
+                .and_then(parse)
+                .map_err(|error| failed("call", path, error))?
+        }),
+    })
+}
+
+fn failed(method: &'static str, path: String, error: BridgeError) -> OperationError {
+    match error {
         BridgeError::Threw { message, .. } => OperationError::Flash {
             method,
             path,
             message,
         },
         other => other.into(),
-    })
+    }
 }
 
 fn parse(json: Option<String>) -> Result<Json, BridgeError> {

@@ -1,10 +1,11 @@
 use std::{cell::OnceCell, collections::BTreeMap, error::Error as _, fmt::Write, time::Duration};
 
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
-use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use url::Url;
 
+use super::reply::Answer;
 use crate::domain::arguments::Millis;
 
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
@@ -91,24 +92,42 @@ impl From<reqwest::Error> for Failure {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Reason {
+    InvalidRequest,
+    Timeout,
+    TooLarge,
+    Network,
+}
+
 impl Failure {
-    fn reason(&self) -> &'static str {
+    fn reason(&self) -> Reason {
         match self {
-            Self::Invalid(_) => "invalidRequest",
-            Self::Timeout => "timeout",
-            Self::TooLarge => "tooLarge",
-            Self::Network(_) => "network",
+            Self::Invalid(_) => Reason::InvalidRequest,
+            Self::Timeout => Reason::Timeout,
+            Self::TooLarge => Reason::TooLarge,
+            Self::Network(_) => Reason::Network,
         }
     }
 }
 
+#[derive(Serialize)]
+struct Response {
+    status: u16,
+    url: String,
+    headers: BTreeMap<String, String>,
+    text: String,
+}
+
 pub(super) async fn serve(client: &Client, request: Request) -> Value {
-    send(client, request).await.unwrap_or_else(|failure| {
-        json!({ "ok": false, "reason": failure.reason(), "message": failure.to_string() })
+    reply!(Answer<Response, Reason>, match send(client, request).await {
+        Ok(response) => Answer::success(response),
+        Err(failure) => Answer::failure(failure.reason(), failure.to_string()),
     })
 }
 
-async fn send(client: &Client, request: Request) -> Result<Value, Failure> {
+async fn send(client: &Client, request: Request) -> Result<Response, Failure> {
     let url = Url::parse(&request.url)
         .map_err(|error| Failure::Invalid(format!("{} isn't a URL: {error}", request.url)))?;
     if !matches!(url.scheme(), "http" | "https") {
@@ -147,26 +166,24 @@ async fn send(client: &Client, request: Request) -> Result<Value, Failure> {
         }
         body.extend_from_slice(&chunk);
     }
-    let mut headers = Map::new();
+    let mut headers = BTreeMap::<String, String>::new();
     for (name, value) in response.headers() {
         let value = String::from_utf8_lossy(value.as_bytes());
         headers
-            .entry(name.as_str())
+            .entry(name.as_str().to_owned())
             .and_modify(|joined| {
-                if let Value::String(joined) = joined {
-                    joined.push_str(", ");
-                    joined.push_str(&value);
-                }
+                joined.push_str(", ");
+                joined.push_str(&value);
             })
-            .or_insert_with(|| Value::from(value.as_ref()));
+            .or_insert_with(|| value.into_owned());
     }
-    Ok(json!({
-        "ok": true,
-        "status": response.status().as_u16(),
-        "url": response.url().as_str(),
-        "headers": headers,
-        "text": String::from_utf8_lossy(&body),
-    }))
+    Ok(Response {
+        status: response.status().as_u16(),
+        url: response.url().to_string(),
+        headers,
+        text: String::from_utf8(body)
+            .unwrap_or_else(|error| String::from_utf8_lossy(error.as_bytes()).into_owned()),
+    })
 }
 
 #[cfg(test)]
@@ -176,6 +193,8 @@ mod tests {
         net::{SocketAddr, TcpListener},
         thread,
     };
+
+    use serde_json::json;
 
     use super::*;
 
