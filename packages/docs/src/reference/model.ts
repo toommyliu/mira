@@ -203,10 +203,10 @@ function members(children: readonly J.DeclarationReflection[], prefix: string): 
           id: child.id,
           anchor,
           path: anchor,
-          comment: child.comment,
+          comment: mergeComments(child.comment, child.getSignature?.comment),
           body: {
             kind: "value",
-            type: child.type ?? { type: "intrinsic", name: "unknown" },
+            type: child.type ?? child.getSignature?.type ?? { type: "intrinsic", name: "unknown" },
             optional: child.flags.isOptional === true,
           },
         },
