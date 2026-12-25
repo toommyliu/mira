@@ -1,6 +1,7 @@
 use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
+use gpui::{Pixels, px};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use super::{
     Overrides, shortcuts,
@@ -59,6 +60,35 @@ pub(crate) struct Player {
     pub(crate) performance_stats: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(transparent)]
+pub(crate) struct SidebarWidth(Pixels);
+
+impl SidebarWidth {
+    pub(crate) const MIN: Pixels = px(176.0);
+    pub(crate) const MAX: Pixels = px(400.0);
+
+    pub(crate) fn new(width: Pixels) -> Self {
+        Self(width.round().clamp(Self::MIN, Self::MAX))
+    }
+
+    pub(crate) fn pixels(self) -> Pixels {
+        self.0
+    }
+}
+
+impl Default for SidebarWidth {
+    fn default() -> Self {
+        Self::new(mira_ui::theme::Layout::default().sidebar)
+    }
+}
+
+impl<'de> Deserialize<'de> for SidebarWidth {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Pixels::deserialize(deserializer).map(Self::new)
+    }
+}
+
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 #[cfg_attr(test, derive(Clone))]
 #[serde(default, rename_all = "camelCase")]
@@ -67,6 +97,7 @@ pub(crate) struct Settings {
     pub(crate) quit_shortcut: QuitShortcut,
     pub(crate) skip_close_confirmation: bool,
     pub(crate) hide_sidebar: bool,
+    pub(crate) sidebar_width: SidebarWidth,
     pub(crate) appearance: Appearance,
     pub(crate) pointer_cursors: bool,
     pub(crate) font_smoothing: bool,
