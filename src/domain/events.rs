@@ -6,7 +6,7 @@ use super::{
     auth,
     combat::{CtPacket, UserMessagePacket},
     drops::DropItemPacket,
-    inventory::AddItemsPacket,
+    inventory::{self, AddItemsPacket, AddedItem, ItemQuery},
     player::MoveToAreaPacket,
     players::{ExitAreaLine, PlayerUpdate, PlayerUpdateLine, PlayerUpdatePacket},
     quests::CompleteQuestPacket,
@@ -136,9 +136,16 @@ pub(crate) enum GameEvent {
     },
 }
 
-pub(crate) trait LocalPlayerIdentity {
+pub(crate) trait EventContext {
     fn username<'a>(&'a self, packet: &'a Response) -> Option<&'a str>;
     fn user_id(&self, packet: &Response) -> Option<i32>;
+
+    fn temp_item(&self, _query: &ItemQuery) -> Option<inventory::TempItem> {
+        None
+    }
+    fn item(&self, _query: &ItemQuery) -> Option<inventory::Item> {
+        None
+    }
 
     fn is_me(&self, packet: &Response, username: &str) -> bool {
         !username.is_empty()
@@ -150,7 +157,15 @@ pub(crate) trait LocalPlayerIdentity {
 
 pub(crate) struct LoaderIdentity<'a, L>(pub(crate) &'a L);
 
-impl<L: Loader> LocalPlayerIdentity for LoaderIdentity<'_, L> {
+impl<L: Loader> EventContext for LoaderIdentity<'_, L> {
+    fn temp_item(&self, query: &ItemQuery) -> Option<inventory::TempItem> {
+        inventory::temp_item(self.0, query).ok().flatten()
+    }
+
+    fn item(&self, query: &ItemQuery) -> Option<inventory::Item> {
+        inventory::item(self.0, query).ok().flatten()
+    }
+
     fn username<'a>(&'a self, packet: &'a Response) -> Option<&'a str> {
         packet.username(|| {
             auth::username(self.0).unwrap_or_else(|error| {
@@ -178,7 +193,7 @@ pub(crate) struct PlayerIdentity<'a> {
     pub(crate) user_id: Option<i32>,
 }
 
-impl LocalPlayerIdentity for PlayerIdentity<'_> {
+impl EventContext for PlayerIdentity<'_> {
     fn username<'a>(&'a self, _: &'a Response) -> Option<&'a str> {
         self.username
     }
@@ -224,12 +239,7 @@ impl GameEventKind {
         self != GameEventKind::Logout
     }
 
-    pub(crate) fn read(
-        self,
-        event: &Event,
-        me: &impl LocalPlayerIdentity,
-        events: &mut Vec<GameEvent>,
-    ) {
+    pub(crate) fn read(self, event: &Event, me: &impl EventContext, events: &mut Vec<GameEvent>) {
         let Event::ExtensionResponse { packet } = event else {
             if self == GameEventKind::Logout && disconnected(event) {
                 events.push(GameEvent::Logout);
@@ -408,14 +418,7 @@ impl GameEventKind {
             }
             GameEventKind::ItemAdded => {
                 if let Some(added) = packet.read::<AddItemsPacket>() {
-                    events.extend(added.items.iter().filter_map(|item| {
-                        Some(GameEvent::ItemAdded {
-                            item_id: item.item_id.filter(|id| *id > 0)?,
-                            name: item.name.clone(),
-                            quantity: item.quantity.unwrap_or(1),
-                            temp: item.temp,
-                        })
-                    }));
+                    events.extend(added.items.iter().filter_map(|item| added_item(item, me)));
                 }
             }
             GameEventKind::QuestCompleted => {
@@ -438,6 +441,42 @@ impl GameEventKind {
             }
         }
     }
+}
+
+fn added_item(item: &AddedItem, me: &impl EventContext) -> Option<GameEvent> {
+    let item_id = item.item_id.or(item.key_id).filter(|id| *id > 0)?;
+    let query = ItemQuery::ItemId { item_id };
+    let mut name = item.name.clone();
+    let mut temp = item.temp.unwrap_or(false);
+    // Repeat pickups may send just the quantity under the item's map key.
+    if (item.temp.is_none() && !item.banked || temp && name.is_empty())
+        && let Some(known) = me.temp_item(&query)
+    {
+        temp = true;
+        if name.is_empty() {
+            name = known.name;
+        }
+    }
+    if !temp {
+        let banked = item.banked && item.category != "Class";
+        if name.is_empty() || banked {
+            let known = me.item(&query);
+            if banked && known.as_ref().is_none_or(|held| held.category != "Class") {
+                return None;
+            }
+            if name.is_empty()
+                && let Some(held) = known
+            {
+                name = held.name().to_owned();
+            }
+        }
+    }
+    Some(GameEvent::ItemAdded {
+        item_id,
+        name,
+        quantity: item.quantity.unwrap_or(1),
+        temp,
+    })
 }
 
 impl CtPacket {
@@ -477,7 +516,7 @@ impl CtPacket {
     }
 }
 
-pub(crate) fn own_state(event: &Event, me: &impl LocalPlayerIdentity) -> Option<State> {
+pub(crate) fn own_state(event: &Event, me: &impl EventContext) -> Option<State> {
     let Event::ExtensionResponse { packet } = event else {
         return None;
     };

@@ -657,6 +657,70 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn item_listeners_share_short_row_lookups_before_filtering() {
+        let loader = Rc::new(FakeLoader::new(|callback, args| {
+            let [Flash::Object(selector)] = args else {
+                panic!("missing selector")
+            };
+            let id = &selector["itemId"];
+            Ok(match (callback, id) {
+                ("tempInventory.getItem", Flash::Number(7.0)) => {
+                    crate::domain::testing::value(json!({
+                        "itemId": 7, "name": "Frog Tooth", "quantity": 9
+                    }))
+                }
+                ("inventory.getItem", Flash::Number(8.0)) => crate::domain::testing::value(json!({
+                    "itemId": 8, "name": "Blade"
+                })),
+                ("inventory.getItem", Flash::Number(9.0)) => Flash::Null,
+                _ => panic!("unexpected {callback} {args:?}"),
+            })
+        }));
+        let events = Events::default();
+        let tab = Tab::default();
+        let feeds = tab.feeds();
+        subscribe(&loader, &events, &feeds, 1, "itemAdded", json!([]));
+        subscribe(
+            &loader,
+            &events,
+            &feeds,
+            2,
+            "itemAdded",
+            json!([["temp", true]]),
+        );
+        for (id, row) in [
+            ("7", json!({"ItemID": 7, "sName": "Frog Tooth", "bTemp": 1})),
+            ("7", json!({"iQty": 2})),
+            ("7", json!({"ItemID": "7", "iQty": 6})),
+            ("8", json!({"bTemp": 0})),
+            ("9", json!({"bBank": 1, "sName": "Banked"})),
+            (
+                "10",
+                json!({"bBank": 1, "sType": "Class", "sName": "Mage", "bTemp": 0}),
+            ),
+        ] {
+            events.publish(&Event::ExtensionResponse {
+                packet: json!({"type":"json","dataObj":{"cmd":"addItems", "items":{id:row}}})
+                    .to_string()
+                    .into(),
+            });
+        }
+        tab.turn();
+        let tooth = |quantity| json!({"type":"itemAdded", "itemId":7, "name":"Frog Tooth", "quantity":quantity, "temp":true});
+        let temp = [tooth(1), tooth(2), tooth(6)];
+        assert_eq!(next(&feeds, 2).await["items"], json!(temp));
+        assert_eq!(
+            next(&feeds, 1).await["items"],
+            json!([
+                temp[0], temp[1], temp[2],
+                {"type":"itemAdded","itemId":8,"name":"Blade","quantity":1,"temp":false},
+                {"type":"itemAdded","itemId":10,"name":"Mage","quantity":1,"temp":false}
+            ])
+        );
+        assert_eq!(loader.total_calls(), 4);
+    }
+
+    #[tokio::test]
     async fn listeners_only_receive_packets_published_after_they_join() {
         let events = Events::default();
         let tab = Tab::default();

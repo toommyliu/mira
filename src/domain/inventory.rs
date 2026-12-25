@@ -501,10 +501,18 @@ pub(crate) struct AddedItem {
     pub(crate) name: String,
     #[serde(rename = "iQty", default, deserialize_with = "wire::integer")]
     pub(crate) quantity: Option<i32>,
-    #[serde(rename = "bTemp", default, deserialize_with = "wire::flag")]
-    pub(crate) temp: bool,
+    #[serde(rename = "bTemp", default, deserialize_with = "temp_flag")]
+    pub(super) temp: Option<bool>,
+    #[serde(rename = "bBank", default, deserialize_with = "wire::flag")]
+    pub(super) banked: bool,
+    #[serde(rename = "sType", default, deserialize_with = "wire::text")]
+    pub(super) category: String,
     #[serde(skip)]
     pub(crate) key_id: Option<i32>,
+}
+
+fn temp_flag<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
+    wire::flag(input).map(Some)
 }
 
 #[derive(Deserialize)]
