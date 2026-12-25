@@ -1,4 +1,8 @@
-use std::{collections::HashMap, fs, io, path::PathBuf};
+use std::{
+    collections::{HashMap, hash_map::Entry},
+    fs, io,
+    path::PathBuf,
+};
 
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
@@ -89,17 +93,16 @@ impl AccountSettingsStore {
         edit: impl FnOnce(&mut AccountSettings),
     ) -> io::Result<()> {
         let path = self.folder(account_id)?.join(SETTINGS);
-        let previous = match self.settings.get(account_id) {
-            Some(saved) => saved,
-            None => &data_file::load_json(&path)?,
+        let previous = match self.settings.entry(account_id.clone()) {
+            Entry::Occupied(entry) => entry.into_mut(),
+            Entry::Vacant(entry) => entry.insert(data_file::load_json(&path)?),
         };
         let mut settings = previous.clone();
         edit(&mut settings);
-        if settings == *previous {
-            return Ok(());
+        if settings != *previous {
+            data_file::write_json(&path, &settings)?;
+            *previous = settings;
         }
-        data_file::write_json(&path, &settings)?;
-        self.settings.insert(account_id.clone(), settings);
         Ok(())
     }
 
@@ -282,6 +285,24 @@ mod tests {
             })
             .unwrap();
         assert!(!folder.exists());
+    }
+
+    #[test]
+    fn an_unchanged_edit_keeps_settings_recovered_after_startup() {
+        let folder = tempfile::tempdir().unwrap();
+        let alice = AccountId::of("alice");
+        let mut store = AccountSettingsStore::open(folder.path().to_owned());
+        let account = store.folder(&alice).unwrap();
+        fs::create_dir_all(&account).unwrap();
+        let path = account.join(SETTINGS);
+        let saved = r#"{"options":{"frameRate":30}}"#;
+        fs::write(&path, saved).unwrap();
+
+        store
+            .change(&alice, |settings| settings.options.frame_rate = Some(30))
+            .unwrap();
+        assert_eq!(store.get(&alice).options.frame_rate, Some(30));
+        assert_eq!(fs::read_to_string(path).unwrap(), saved);
     }
 
     #[test]
