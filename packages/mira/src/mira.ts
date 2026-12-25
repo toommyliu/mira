@@ -6,6 +6,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 
 import { drive, type Yielded } from "./drive.ts";
 import { millis, waitMillis } from "./duration.ts";
@@ -1849,24 +1850,22 @@ export type SessionStatus = {
 
 type Watched = { readonly version: number; readonly status: SessionStatus | null };
 
-const watchSession = (username: string): Effect.Effect<SessionStatus | null> => {
+const watchSession = (username: string, closed?: Deferred.Deferred<never>) => {
   let after: number | null = null;
-  return Effect.suspend(() =>
-    Effect.map(session<Watched>("watch", { username, after }), ({ version, status }) => {
+  return Effect.suspend(() => {
+    if (closed && Deferred.isDoneUnsafe(closed)) return Deferred.await(closed);
+    const watch = session<Watched>("watch", { username, after });
+    const next = closed ? Effect.raceFirst(watch, Deferred.await(closed)) : watch;
+    return Effect.map(next, ({ version, status }) => {
       after = version;
       return status;
-    }),
-  );
+    });
+  });
 };
 
 const subscribeSession = (username: string): Subscription<SessionStatus | null> => {
-  const changed = watchSession(username);
   const closed = Deferred.makeUnsafe<never>();
-  const take = Effect.suspend(() =>
-    Deferred.isDoneUnsafe(closed)
-      ? Deferred.await(closed)
-      : Effect.raceFirst(changed, Deferred.await(closed)),
-  );
+  const take = Semaphore.makeUnsafe(1).withPermit(watchSession(username, closed));
   return {
     take: () => take,
     close: () => Effect.asVoid(Deferred.die(closed, new Error(CLOSED))),
@@ -1879,7 +1878,8 @@ export const Session = {
   get: (username: string) => session<SessionStatus | null>("get", { username }),
   /**
    * Watches a character's tab status. The first `take()` yields the current status, and later
-   * calls yield the latest state (`null` when no tab is open for that character).
+   * calls yield the latest change (`null` when no tab is open for that character).
+   * Concurrent calls take turns in the order they start.
    *
    * @example
    * ```ts

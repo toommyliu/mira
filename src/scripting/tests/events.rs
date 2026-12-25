@@ -254,12 +254,17 @@ import { Packets, Session } from "mira";
 
 export default function* () {
   for (const subscription of [yield* Packets.subscribe(), yield* Session.subscribe("Leader")]) {
+    const pending = yield* Effect.forkChild(subscription.take(), { startImmediately: true });
     const closing = yield* Effect.forkChild(subscription.close());
-    for (const take of ["waiting", "later"]) {
+    for (const [label, take] of [
+      ["queued", subscription.take()],
+      ["waiting", Fiber.join(pending)],
+      ["later", subscription.take()],
+    ]) {
       try {
-        yield* subscription.take();
+        yield* take;
       } catch (error) {
-        console.log(`${take}: ${error}`);
+        console.log(`${label}: ${error}`);
       }
     }
     yield* Fiber.join(closing);
@@ -281,8 +286,10 @@ export default function* () {
     assert_eq!(
         finished.logs,
         [
+            "queued: Error: the subscription is closed",
             "waiting: Error: the subscription is closed",
             "later: Error: the subscription is closed",
+            "queued: Error: the subscription is closed",
             "waiting: Error: the subscription is closed",
             "later: Error: the subscription is closed",
         ]
@@ -942,7 +949,7 @@ export default function* () {
 }
 
 #[test]
-fn session_subscriptions_pick_up_after_the_version_they_last_saw() {
+fn concurrent_session_takes_pick_up_after_the_version_they_last_saw() {
     use scripting::session::Request as SE;
     let player = FakePlayer::default();
     let leader = json!({
@@ -953,14 +960,18 @@ fn session_subscriptions_pick_up_after_the_version_they_last_saw() {
     let finished = start(
         &Folder::new(&[(
             "main.ts",
-            r#"import { Script, Session } from "mira";
+            r#"import { Effect, Fiber } from "effect";
+import { Script, Session } from "mira";
 
 export default function* () {
   console.log((yield* Session.getAll()).map((tab) => tab.username).join(","));
   console.log(`${(yield* Session.get("leader"))?.place?.map}`);
   const leader = yield* Session.subscribe("Leader");
-  console.log(`${(yield* leader.take())?.username}`);
-  const place = (yield* leader.take())?.place;
+  const pending = yield* Effect.forkChild(leader.take(), { startImmediately: true });
+  yield* Fiber.interrupt(pending);
+  const [current, changed] = yield* Effect.all([leader.take(), leader.take()], { concurrency: 2 });
+  console.log(`${current?.username}`);
+  const place = changed?.place;
   console.log(`${place?.map}-${place?.room} ${place?.cell}`);
   yield* Session.on("Other", function* (status) {
     console.log(`on ${status?.username ?? "none"}`);
@@ -971,12 +982,13 @@ export default function* () {
         )]),
         "main.ts",
         Limits::default(),
-        player.answering(move |request, _| {
+        player.answering(move |request, held| {
             Some(Ok(match request {
                 Request::Session(SE::All) => json!([reply]),
                 Request::Session(SE::Get { .. }) => reply.clone(),
                 Request::Session(SE::Watch { username, after }) => match (username.as_str(), after)
                 {
+                    ("Leader", None) if held.is_empty() => return None,
                     ("Leader", None) => json!({ "version": 3, "status": null }),
                     ("Leader", Some(3)) => json!({ "version": 5, "status": reply }),
                     ("Other", None) => json!({ "version": 7, "status": null }),
@@ -1010,6 +1022,7 @@ export default function* () {
     assert_eq!(
         watches,
         [
+            ("Leader", None),
             ("Leader", None),
             ("Leader", Some(3)),
             ("Other", None),
