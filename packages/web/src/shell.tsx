@@ -50,7 +50,7 @@ import { type Route, type View, parseRoute, pathOf, viewOf } from "./route.ts";
 import {
   Act,
   Icon,
-  PaneStatusContext,
+  PaneToolsContext,
   type Remote,
   RemoteContext,
   Toned,
@@ -262,6 +262,13 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
 
   const status = () => (
     <Connection link={link()} lost={overdue()} offline={offline()} onReconnect={reconnect} />
+  );
+  const tools = () => (
+    <>
+      {status()}
+      <RedactToggle on={redacting()} onChange={redact} />
+      <ThemeMenu />
+    </>
   );
 
   const all = createMemo(() => {
@@ -532,8 +539,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                     onNewSetup={() => setDialog({ kind: "setup", id: null })}
                     onEditSetup={(id) => setDialog({ kind: "setup", id })}
                   >
-                    {status()}
-                    <RedactToggle on={redacting()} onChange={redact} />
+                    {tools()}
                   </Sidebar>
                 </Show>
                 <SidebarHandle sidebar={sidebar} controls={SIDEBAR_ID} />
@@ -566,8 +572,13 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                     <ThemeMenu />
                   </header>
                 </Show>
-                <PaneStatusContext
-                  value={() => <Show when={!phone() && !sidebar.open()}>{status()}</Show>}
+                <PaneToolsContext
+                  value={() => (
+                    <Show when={!phone() && !sidebar.open()}>
+                      <SearchBar onPress={search} />
+                      <div class="pane-tools">{tools()}</div>
+                    </Show>
+                  )}
                 >
                   <Scroller
                     class="pane"
@@ -609,7 +620,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                       )}
                     </Show>
                   </Scroller>
-                </PaneStatusContext>
+                </PaneToolsContext>
               </div>
               <Show when={running()} keyed>
                 {(run) => <RunDialog request={run.request} onClose={() => dismiss(run)} />}
@@ -813,11 +824,25 @@ function Sidebar(props: {
           onEdit={props.onEditSetup}
         />
       </Scroller>
-      <footer class="sidebar-foot">
-        {props.children}
-        <ThemeMenu />
-      </footer>
+      <footer class="sidebar-foot">{props.children}</footer>
     </div>
+  );
+}
+
+function SearchBar(props: { onPress: () => void }) {
+  const keys = useShortcutHint(SEARCH_KEYS);
+  return (
+    <Button
+      class="input search-bar"
+      aria-keyshortcuts={keys.ariaKeyshortcuts()}
+      onClick={props.onPress}
+    >
+      <Icon name="search" />
+      <span class="nav-name">Search</span>
+      <span class="nav-keys" aria-hidden="true">
+        {keys.text()}
+      </span>
+    </Button>
   );
 }
 

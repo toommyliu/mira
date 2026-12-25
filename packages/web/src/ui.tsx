@@ -105,10 +105,10 @@ export interface Remote {
 export const RemoteContext = createContext<Remote>();
 export const useRemote = () => useContext(RemoteContext);
 
-export const PaneStatusContext = createContext<() => JSX.Element>(() => null);
+export const PaneToolsContext = createContext<() => JSX.Element>(() => null);
 
-export function PaneTop(props: { children: JSX.Element }) {
-  const status = useContext(PaneStatusContext);
+export function PaneTop(props: { lead?: JSX.Element; children?: JSX.Element }) {
+  const tools = useContext(PaneToolsContext);
   let top: HTMLDivElement;
   const resized = new ResizeObserver(() => {
     top.closest<HTMLElement>(".pane")?.style.setProperty("--pane-top", `${top.offsetHeight}px`);
@@ -122,8 +122,9 @@ export function PaneTop(props: { children: JSX.Element }) {
         resized.observe(element);
       }}
     >
+      {props.lead}
+      {tools()}
       {props.children}
-      {status()}
     </div>
   );
 }

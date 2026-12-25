@@ -98,18 +98,32 @@ export function Overview(props: {
   );
   return (
     <section class="overview" aria-labelledby="pane-title" ref={recoverFocus()}>
-      <PaneTop>
-        <Show when={setup() !== null}>
-          <Button class="crumb" ref={recoverFocus()} onClick={() => props.onBack()}>
-            <Icon name="back" />
-            <span>{phone() ? "Setups" : "Overview"}</span>
-          </Button>
-        </Show>
+      <PaneTop
+        lead={
+          <Show
+            when={setup() !== null}
+            fallback={
+              <h1 id="pane-title" tabindex={-1}>
+                {phone() ? "Accounts" : "Overview"}
+              </h1>
+            }
+          >
+            <Button class="crumb" ref={recoverFocus()} onClick={() => props.onBack()}>
+              <Icon name="back" />
+              <span>{phone() ? "Setups" : "Overview"}</span>
+            </Button>
+          </Show>
+        }
+      >
         <header class="pane-head">
           <div class="pane-title">
-            <h1 id="pane-title" tabindex={-1}>
-              {setup()?.name ?? "All accounts"}
-            </h1>
+            <Show when={setup()}>
+              {(current) => (
+                <h1 id="pane-title" tabindex={-1}>
+                  {current().name}
+                </h1>
+              )}
+            </Show>
             <Show when={setup()?.summary}>
               {(scripts) => <p class="scripts muted">{scripts()}</p>}
             </Show>

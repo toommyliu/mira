@@ -747,7 +747,7 @@ textarea.input {
 .sections,
 .sidebar-list,
 .pane > .scroller-content > section > :not(.pane-top, [popover]),
-.pane-top > :not(.connection) {
+.pane-top > :not(.pane-tools) {
   filter: var(--stale-filter, none);
   opacity: var(--stale-opacity, 1);
   transition:
@@ -1103,7 +1103,7 @@ textarea.input {
     min-width: 0;
   }
 
-  .pane-top .pane-title h1 {
+  .pane-top h1 {
     margin-block: calc((var(--control) - var(--line-heading)) / 2);
   }
 
@@ -1120,18 +1120,44 @@ textarea.input {
     margin-block: calc((var(--control) - 24px) / 2);
   }
 
-  .lead + .sidebar-handle + .stage .pane-top > :first-child {
-    margin-left: calc(var(--control) - var(--space-2));
+  .lead + .sidebar-handle + .stage .pane-top {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) min(320px, 30%) minmax(0, 1fr);
+    row-gap: var(--space-6);
   }
 
-  .pane-top > .connection {
-    flex: none;
+  .lead + .sidebar-handle + .stage .pane-top > :is(.crumb, h1) {
+    --indent: calc(var(--control) - var(--space-2));
+    justify-self: start;
+    max-width: calc(100% - var(--indent));
+    margin-left: var(--indent);
+  }
+
+  .search-bar {
+    display: flex;
+    grid-column: 2;
+    align-items: center;
+    gap: var(--space-6);
+    color: var(--muted-foreground);
+    font-size: 12.5px;
+    text-align: start;
+    cursor: pointer;
+  }
+
+  .pane-tools {
+    display: flex;
+    grid-column: 3;
+    align-items: center;
+    justify-self: end;
+    gap: var(--space-4);
     height: var(--control);
-    margin-left: auto;
   }
 
-  .app:not([data-detail]) .overview h1,
-  .pane-top > .connection[data-link="live"] {
+  .pane-tools ~ .pane-head {
+    grid-column: 1 / -1;
+  }
+
+  .sidebar ~ .stage .pane-top > h1 {
     position: absolute;
     overflow: hidden;
     width: 1px;
@@ -1194,6 +1220,12 @@ textarea.input {
   cursor: pointer;
 }
 
+.crumb > span:not(.icon) {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .crumb:hover {
   background: var(--ghost-hover);
   color: var(--foreground);
@@ -1251,6 +1283,7 @@ textarea.input {
   min-width: 0;
 }
 
+.pane-top > h1,
 .pane-title h1,
 .account-title h1 {
   font-size: 15px;
@@ -3078,7 +3111,8 @@ span.log-text[data-tone] {
 
   .connection[data-link="live"],
   .crumb > span:not(.icon),
-  .app:not([data-detail]) .pane-title h1,
+  .pane-top > h1,
+  .setups h1,
   li:has(> .quick-fix:not(:empty)) .tab-label {
     position: absolute;
     overflow: hidden;
