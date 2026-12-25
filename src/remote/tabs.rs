@@ -772,6 +772,178 @@ mod tests {
         std::fs::remove_dir_all(folder).unwrap();
     }
 
+    const DAILY: SetupId = SetupId::numbered(1);
+
+    fn watch_library(name: &str, cx: &mut gpui::TestAppContext) -> PathBuf {
+        let folder = crate::test_support::scratch(name);
+        let scripts = folder.join("scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::write(scripts.join("hunt.ts"), "export default function* () {}").unwrap();
+        accounts::write_setups(
+            &folder,
+            vec![Setup::new("Daily".into(), vec![], vec![]).with_id(DAILY)],
+        );
+        cx.update(|cx| {
+            cx.set_global(ScriptCatalog::new(scripts));
+            crate::settings::init(folder.join("settings.json"), cx);
+            crate::packages::init_against(
+                String::new(),
+                folder.join("packages"),
+                folder.join("skua"),
+                cx,
+            );
+            script_inputs::init(folder.join("inputs.json"), cx);
+            crate::remote::watch(&folder, cx);
+        });
+        publish(cx);
+        folder
+    }
+
+    fn publish(cx: &mut gpui::TestAppContext) {
+        cx.run_until_parked();
+        cx.executor().advance_clock(FLUSH);
+        cx.run_until_parked();
+    }
+
+    fn revisions(cx: &gpui::TestAppContext) -> (u64, u64) {
+        let fleet = cx.read(crate::remote::published);
+        let read = |name: &str| {
+            fleet[name]
+                .as_u64()
+                .unwrap_or_else(|| panic!("the fleet has no {name}"))
+        };
+        (read("revision"), read("scriptsRevision"))
+    }
+
+    fn install_skua(folder: &Path) {
+        let scripts = folder.join("skua/Scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::write(
+            scripts.join(crate::packages::RECEIPT),
+            json!({
+                "repository": 1,
+                "owner": "auqw",
+                "repo": "Scripts",
+                "path": "",
+                "branch": "main",
+                "commit": "1".repeat(40),
+                "tree": "2".repeat(40),
+                "files": {},
+            })
+            .to_string(),
+        )
+        .unwrap();
+        std::fs::write(
+            scripts.join("scripts.json"),
+            json!([{ "name": "Boost", "path": "Boost.cs" }]).to_string(),
+        )
+        .unwrap();
+        std::fs::write(scripts.join("Boost.cs"), "class Boost {}").unwrap();
+    }
+
+    fn rescan(cx: &mut gpui::TestAppContext) {
+        cx.update(|cx| {
+            ScriptCatalog::invalidate(cx);
+            drop(ScriptCatalog::ensure_fresh(cx));
+        });
+    }
+
+    #[gpui::test]
+    fn installing_skua_scripts_bumps_the_scripts_revision_once_they_are_listed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder = watch_library("remote-scripts-revision-install", cx);
+        let (fleet, scripts) = revisions(cx);
+
+        install_skua(&folder);
+        cx.update(|cx| {
+            ScriptCatalog::invalidate(cx);
+            flush(cx);
+        });
+        let (unlisted, unchanged) = revisions(cx);
+        assert!(unlisted > fleet);
+        assert_eq!(unchanged, scripts);
+
+        rescan(cx);
+        publish(cx);
+        let listed = cx.read(|cx| ScriptCatalog::latest(cx).unwrap().entries.len());
+        assert_eq!(listed, 2);
+        assert!(revisions(cx).1 > scripts);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn the_scripts_revision_ignores_fleet_changes_and_rescans_that_find_the_same_scripts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder = watch_library("remote-scripts-revision-same", cx);
+        let (mut fleet, scripts) = revisions(cx);
+        for name in ["Farm", "Bosses"] {
+            cx.executor().advance_clock(Duration::from_secs(2));
+            cx.update(|cx| drop(ScriptCatalog::ensure_fresh(cx)));
+            cx.run_until_parked();
+            cx.update(|cx| AccountsStore::rename_setup(DAILY, name, cx))
+                .unwrap();
+            publish(cx);
+            let (renamed, unchanged) = revisions(cx);
+            assert!(renamed > fleet);
+            assert_eq!(unchanged, scripts);
+            fleet = renamed;
+        }
+        rescan(cx);
+        publish(cx);
+        assert_eq!(revisions(cx).1, scripts);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn a_new_preset_bumps_the_scripts_revision(cx: &mut gpui::TestAppContext) {
+        let folder = watch_library("remote-scripts-revision-preset", cx);
+        let (_, scripts) = revisions(cx);
+        cx.update(|cx| {
+            script_inputs::edit(&folder.join("scripts/hunt.ts"), cx, |inputs| {
+                inputs.create("Bones", Default::default());
+            });
+        });
+        publish(cx);
+        let (_, preset) = revisions(cx);
+        assert!(preset > scripts);
+        cx.update(|cx| AccountsStore::rename_setup(DAILY, "Farm", cx))
+            .unwrap();
+        publish(cx);
+        assert_eq!(revisions(cx).1, preset);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn scripts_and_presets_changed_with_no_viewer_bump_the_scripts_revision_for_the_next_one(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder = watch_library("remote-scripts-revision-reattach", cx);
+        let (_, first) = revisions(cx);
+
+        cx.update(|cx| handle(Request::Detach, cx));
+        install_skua(&folder);
+        rescan(cx);
+        publish(cx);
+        cx.update(crate::remote::attach);
+        publish(cx);
+        let (_, installed) = revisions(cx);
+        assert!(installed > first);
+
+        cx.update(|cx| {
+            handle(Request::Detach, cx);
+            script_inputs::edit(&folder.join("scripts/hunt.ts"), cx, |inputs| {
+                inputs.create("Bones", Default::default());
+            });
+        });
+        publish(cx);
+        cx.update(crate::remote::attach);
+        publish(cx);
+        assert!(revisions(cx).1 > installed);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
     #[test]
     fn a_row_shows_only_its_scripts_folder_and_file_name() {
         let presence = online("/opt/mira/Bosses/hunt.ts", ScriptPhase::Running);

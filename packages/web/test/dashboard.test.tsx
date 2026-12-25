@@ -942,10 +942,11 @@ test("an update that removes nothing leaves focus alone", async () => {
 
 const start = { type: "start_setup", setupId: DAILY, name: "Daily" };
 
-const daily = (over: Record<string, unknown> = {}) =>
+const daily = (over: Record<string, unknown> = {}, rest: Record<string, unknown> = {}) =>
   fleet({
     accounts: [account("ruby"), account("onyx"), account("jade")],
     setups: [setup({ members: ["ruby", "onyx"], stoppable: true, ...over })],
+    ...rest,
   });
 
 const overview = (list: Fleet) => () => (
@@ -1259,6 +1260,155 @@ test("a reply that cuts off counts as losing Mira, and an unreadable one doesn't
   expect((await library(token)).kind).toBe("refused");
 });
 
+const BOOST = {
+  id: "boost",
+  source: 0,
+  folder: "Dailies",
+  name: "Daily Boost",
+  description: null,
+  tags: [],
+  kind: "skua",
+  presets: [],
+};
+const WITH_SKUA = {
+  ...LIBRARY,
+  sources: [{ id: 0, name: "Skua", kind: "skua" }],
+  entries: [...LIBRARY.entries, BOOST],
+};
+const listedScripts = () =>
+  [...document.querySelectorAll(".library-list .script-name")].map((each) => each.textContent);
+
+test("scripts installed on the Mac join the open Run dialog without losing the search or edits", async () => {
+  const accounts = [account("ruby", FREE)];
+  const { update } = show(fleet({ accounts }), dialog);
+  await settle();
+  await inputsShown();
+  await act(["Kills", "setValue", "33"]);
+
+  const answer = fetch;
+  let finish = () => {};
+  vi.stubGlobal("fetch", (path: string) =>
+    path === "/api/v1/scripts"
+      ? new Promise((resolve) => {
+          finish = () => resolve(Response.json(WITH_SKUA));
+        })
+      : answer(path),
+  );
+  update(fleet({ accounts, scriptsRevision: 2 }));
+  await settle();
+  expect(listedScripts()).toEqual(["Hunt Ultra", "Farm gold"]);
+  expect(document.querySelector(".library .load-note")).toBeNull();
+  finish();
+  await vi.waitFor(() =>
+    expect(listedScripts()).toEqual(["Hunt Ultra", "Farm gold", "Daily Boost"]),
+  );
+  expect(scriptName()).toBe("Farm gold");
+  expect(fieldValue("Kills")).toBe("33");
+
+  await act(["Search scripts", "setValue", "ultra"]);
+  serve(() => INPUTS, {
+    ...WITH_SKUA,
+    entries: [...WITH_SKUA.entries, { ...BOOST, id: "nulgath", name: "Ultra Nulgath" }],
+  });
+  update(fleet({ accounts, scriptsRevision: 3 }));
+  await vi.waitFor(() => expect(listedScripts()).toEqual(["Hunt Ultra", "Ultra Nulgath"]));
+  expect(searchScripts().value).toBe("ultra");
+  expect(scriptName()).toBe("Hunt Ultra");
+});
+
+test("the first scripts installed on the Mac are picked in an open Run dialog", async () => {
+  const accounts = [account("ruby", FREE)];
+  serve(() => INPUTS, { sources: [], recents: [], entries: [] });
+  const { update } = show(fleet({ accounts }), dialog);
+  await settle();
+  expect(why()).toContain("Choose a script");
+
+  serve(() => INPUTS, { ...WITH_SKUA, recents: [], entries: [BOOST] });
+  update(fleet({ accounts, scriptsRevision: 2 }));
+  await vi.waitFor(() => expect(scriptName()).toBe("Daily Boost"));
+});
+
+test("removing the chosen script on the Mac leaves the choice to the person", async () => {
+  const accounts = [account("ruby", FREE)];
+  const { update } = show(fleet({ accounts }), dialog);
+  await settle();
+  expect(scriptName()).toBe("Farm gold");
+
+  const left = LIBRARY.entries.filter(({ id }) => id !== "farm");
+  serve(() => INPUTS, { ...LIBRARY, entries: left });
+  update(fleet({ accounts, scriptsRevision: 2 }));
+  await vi.waitFor(() => expect(why()).toContain("Choose a script"));
+
+  serve(() => INPUTS, { ...LIBRARY, entries: [...left, BOOST] });
+  update(fleet({ accounts, scriptsRevision: 3 }));
+  await vi.waitFor(() => expect(listedScripts()).toEqual(["Hunt Ultra", "Daily Boost"]));
+  expect(why()).toContain("Choose a script");
+});
+
+test("the Run dialog loads scripts again only when they change", async () => {
+  const start = fleet({ accounts: [account("ruby", FREE)] });
+  const answer = fetch;
+  let loads = 0;
+  vi.stubGlobal("fetch", (path: string) => {
+    if (path === "/api/v1/scripts") loads += 1;
+    return answer(path);
+  });
+  const { update } = show(start, dialog);
+  await settle();
+  for (const revision of [2, 3, 4]) {
+    update({ ...start, revision });
+    await settle();
+  }
+  expect(loads).toBe(1);
+  update(fleet({ scriptsRevision: 2 }));
+  await settle();
+  expect(loads).toBe(2);
+  update(fleet({ scriptsRevision: 2, instance: "restarted" }));
+  await settle();
+  expect(loads).toBe(3);
+});
+
+test("a script refresh that loses Mira keeps the list and finishes after reconnecting", async () => {
+  const accounts = [account("ruby", FREE)];
+  const { update, connect } = show(fleet({ accounts }), dialog);
+  await settle();
+  vi.stubGlobal("fetch", () => Promise.reject(new TypeError("offline")));
+  update(fleet({ accounts, scriptsRevision: 2 }));
+  await settle();
+  connect({ kind: "retrying" });
+  await settle();
+  expect(listedScripts()).toEqual(["Hunt Ultra", "Farm gold"]);
+  expect(document.querySelector(".library .load-note")).toBeNull();
+
+  serve(() => INPUTS, WITH_SKUA);
+  connect(live);
+  await vi.waitFor(() => expect(listedScripts()).toContain("Daily Boost"));
+});
+
+test("a script refresh that fails after Mira is already back runs again", async () => {
+  const accounts = [account("ruby", FREE)];
+  const { update, connect } = show(fleet({ accounts }), dialog);
+  await settle();
+  await inputsShown();
+  let lose: (error: Error) => void = () => {};
+  vi.stubGlobal(
+    "fetch",
+    () =>
+      new Promise((_, reject) => {
+        lose = reject;
+      }),
+  );
+  update(fleet({ accounts, scriptsRevision: 2 }));
+  await settle();
+  connect({ kind: "retrying" });
+  await settle();
+  connect({ ...live });
+  await settle();
+  serve(() => INPUTS, WITH_SKUA);
+  lose(new TypeError("offline"));
+  await vi.waitFor(() => expect(listedScripts()).toContain("Daily Boost"));
+});
+
 test("only the current server and offline servers can't be picked", async () => {
   const server = { players: 5, capacity: 10, online: true, members: false, pingMs: null };
   vi.stubGlobal("fetch", () =>
@@ -1398,6 +1548,48 @@ test("adding a script searches names and folders like the Run dialog", async () 
   await type(search, "void");
   expect(offered()).toEqual([]);
   expect(find(".script-list:not([hidden]) .empty").textContent).toBe("No scripts match.");
+});
+
+test("scripts installed on the Mac join an open setup picker without losing the search or draft", async () => {
+  const current = daily();
+  const { update } = show(current, editor(only(current.setups).id));
+  await settle();
+  await name("Dailies");
+  await press("Add script");
+  const search = () => find<HTMLInputElement>(".script-list:not([hidden]) input", "Search scripts");
+  await type(search(), "daily");
+  search().focus();
+  expect(offered()).toEqual([]);
+
+  serve(() => INPUTS, WITH_SKUA);
+  update(daily({}, { scriptsRevision: 2 }));
+  await vi.waitFor(() => expect(offered()).toEqual(["Daily Boost"]));
+  expect(find("button", "Add script").ariaExpanded).toBe("true");
+  expect(search().value).toBe("daily");
+  expect(document.activeElement).toBe(search());
+  expect(find<HTMLInputElement>("input", "Setup name").value).toBe("Dailies");
+
+  find(".script-list [role=option]", "Daily Boost").click();
+  await settle();
+  expect(stepNames()).toEqual(["Hunt Ultra", "Daily Boost"]);
+});
+
+test("a preset saved on the Mac joins the setup's step", async () => {
+  const current = daily();
+  const { update } = show(current, editor(only(current.setups).id));
+  await settle();
+  await pickFrom("Step 1 script", "Farm gold");
+  expect(document.querySelectorAll(".step-row .presets")).toHaveLength(0);
+  serve(() => INPUTS, {
+    ...LIBRARY,
+    entries: LIBRARY.entries.map((each) => ({
+      ...each,
+      presets: [{ id: "bones", name: "Bones" }],
+    })),
+  });
+  update(daily({}, { scriptsRevision: 2 }));
+  await vi.waitFor(() => find("button", "Step 1 presets: No preset"));
+  expect(stepNames()).toEqual(["Farm gold"]);
 });
 
 test("a step shows its presets only while its script has some", async () => {
