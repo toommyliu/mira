@@ -149,10 +149,22 @@ pub(crate) enum GitHubError {
     Network(String),
 }
 
+fn timed_out() -> GitHubError {
+    GitHubError::Network("GitHub took too long to answer".into())
+}
+
+async fn metadata<T>(
+    request: impl Future<Output = Result<T, GitHubError>>,
+) -> Result<T, GitHubError> {
+    tokio::time::timeout(Duration::from_secs(300), request)
+        .await
+        .map_err(|_| timed_out())?
+}
+
 impl From<reqwest::Error> for GitHubError {
     fn from(error: reqwest::Error) -> Self {
         if error.is_timeout() {
-            Self::Network("GitHub took too long to answer".into())
+            timed_out()
         } else {
             Self::Network(format!("couldn't reach GitHub: {}", error.without_url()))
         }
@@ -272,19 +284,16 @@ impl GitHub {
 
     fn build(account: &Account, requests: Requests) -> Result<Self, GitHubError> {
         let api = Url::parse(&account.api).map_err(|_| GitHubError::Unexpected)?;
-        let builder = reqwest::Client::builder()
+        let client = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .https_only(api.scheme() == "https")
-            .redirect(reqwest::redirect::Policy::none());
-        let client = match requests {
-            Requests::Api => builder
-                .connect_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(300)),
-            Requests::PublicAsset => builder
-                .connect_timeout(Duration::from_secs(15))
-                .read_timeout(Duration::from_secs(30)),
-        }
-        .build()?;
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(match requests {
+                Requests::Api => Duration::from_secs(10),
+                Requests::PublicAsset => Duration::from_secs(15),
+            })
+            .read_timeout(Duration::from_secs(30))
+            .build()?;
         let token = account.token().map(|secret| Token {
             secret,
             rejected: AtomicBool::new(false),
@@ -412,19 +421,22 @@ impl GitHub {
         path: &PackagePath,
         max: u64,
     ) -> Result<Vec<u8>, GitHubError> {
-        let mut segments = vec!["repos", owner, repo, "contents"];
-        segments.extend(path.segments());
-        let mut response = self
-            .send(&segments, Some(("ref", commit.as_str())), RAW)
-            .await?;
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            body.extend_from_slice(&chunk);
-            if body.len() as u64 > max {
-                return Err(GitHubError::TooLarge(max));
+        metadata(async {
+            let mut segments = vec!["repos", owner, repo, "contents"];
+            segments.extend(path.segments());
+            let mut response = self
+                .send(&segments, Some(("ref", commit.as_str())), RAW)
+                .await?;
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await? {
+                body.extend_from_slice(&chunk);
+                if body.len() as u64 > max {
+                    return Err(GitHubError::TooLarge(max));
+                }
             }
-        }
-        Ok(body)
+            Ok(body)
+        })
+        .await
     }
 
     pub(crate) async fn download(
@@ -558,9 +570,12 @@ impl GitHub {
         segments: &[&str],
         query: Option<(&str, &str)>,
     ) -> Result<T, GitHubError> {
-        let response = self.send(segments, query, JSON).await?;
-        let body = response.bytes().await?;
-        serde_json::from_slice(&body).map_err(|_| GitHubError::Unexpected)
+        metadata(async {
+            let response = self.send(segments, query, JSON).await?;
+            let body = response.bytes().await?;
+            serde_json::from_slice(&body).map_err(|_| GitHubError::Unexpected)
+        })
+        .await
     }
 
     async fn fetch(
@@ -954,6 +969,43 @@ mod tests {
             .await;
         assert!(matches!(small, Err(GitHubError::TooLarge(4))));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_download_can_keep_making_progress_for_more_than_five_minutes() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use tokio::time::{advance, pause, resume};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let github = GitHub::at(&url, None).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let target = folder.path().join("Mira.zip");
+        let received = std::sync::Arc::new(tokio::sync::Notify::new());
+        let next = received.clone();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 17\r\n\r\n.")
+                .await
+                .unwrap();
+            for _ in 0..16 {
+                next.notified().await;
+                pause();
+                advance(Duration::from_secs(20)).await;
+                resume();
+                socket.write_all(b".").await.unwrap();
+            }
+        });
+        github
+            .download_asset("o", "r", 1, &target, 17, |_| received.notify_one())
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(target).unwrap(), [b'.'; 17]);
     }
 
     fn tempfile() -> std::path::PathBuf {
