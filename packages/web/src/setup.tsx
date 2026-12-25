@@ -1,12 +1,6 @@
 import { Button } from "@ui-sdk/solid/button";
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/solid/checkbox";
-import {
-  Dialog,
-  DialogBackdrop,
-  DialogClose,
-  DialogContent,
-  DialogTitle,
-} from "@ui-sdk/solid/dialog";
+import { Dialog, DialogBackdrop, DialogClose, DialogContent } from "@ui-sdk/solid/dialog";
 import {
   For,
   Show,
@@ -18,40 +12,40 @@ import {
   untrack,
 } from "solid-js";
 
-import { type AccountId, type SetupId, library } from "./api.ts";
-import { setupOf } from "./fleet.ts";
-import { keepFocusInOrder, returnFocus } from "./focus.ts";
-import { scriptOptions } from "./library.ts";
-import { Scroller } from "./scroller.tsx";
-import { Select } from "./select.tsx";
+import { AccountPicker } from "./account-picker.tsx";
+import { type Entry, type SetupId, library } from "./api.ts";
+import { keyText, members, setupOf } from "./fleet.ts";
+import { recoverFocus, returnFocus, scrollToRow } from "./focus.ts";
+import { PresetMenu } from "./preset-menu.tsx";
+import { ScriptPicker, shelfOf } from "./script-picker.tsx";
+import { ColumnScroller, Scroller } from "./scroller.tsx";
 import {
   type Draft,
   type Pick,
-  type Row,
   type Step,
   added,
   draftOf,
   hasMissing,
   hydrated,
   isMissing,
-  moved,
+  ordered,
   picked,
-  presetOptions,
+  presetsFor,
   pruneMissing,
   reasonOf,
   removed,
-  toggled,
-  unlisted,
   wire,
   withPreset,
   withScript,
 } from "./setup-draft.ts";
+import { Sortable, SortableGrip, SortableItem } from "./sortable.ts";
+import type { Keys } from "./targets.ts";
 import { Act, Blocked, Icon, LoadProblem, createLoad, problem, useRemote } from "./ui.tsx";
 
-const scriptOf = (pick: Pick) =>
-  pick.kind === "script" ? pick.scriptId : isMissing(pick) ? "missing" : "";
-
-const presetOf = (pick: Pick) => (pick.kind === "script" ? (pick.preset?.id ?? "") : "");
+const LAUNCH = [
+  { key: "newWindow", label: "Open in a new window" },
+  { key: "grid", label: "Show in grid view" },
+] as const;
 
 export function SetupDialog(props: {
   id: SetupId | null;
@@ -64,24 +58,27 @@ export function SetupDialog(props: {
     () => true,
     () => library(remote.token),
   );
-  const entries = () => {
+  const lib = createMemo(() => {
     const state = load.state();
-    return state?.kind === "ok" ? state.value.entries : [];
-  };
+    return state?.kind === "ok" ? state.value : null;
+  });
+  const shelf = createMemo(() => {
+    const loaded = lib();
+    return loaded === null ? null : shelfOf(loaded);
+  });
   const opened = untrack(() => {
     const fleet = remote.fleet();
     const saved = props.id === null ? null : setupOf(remote.unredacted(), props.id);
     return {
       draft: { ...draftOf(fleet, props.id), name: saved?.name ?? "" },
+      pool: members(fleet).filter(({ key }) => key.kind === "account"),
       accountsRevision: fleet.accountsRevision,
       instance: fleet.instance,
     };
   });
   const [draft, setDraft] = createSignal<Draft>(opened.draft);
-  createEffect(load.state, (state) => {
-    if (state?.kind === "ok") {
-      setDraft((current) => pruneMissing(current, state.value.entries));
-    }
+  createEffect(lib, (loaded) => {
+    if (loaded !== null) setDraft((current) => pruneMissing(current, loaded.entries));
   });
   createEffect(remote.fleet, (fleet) => {
     const id = props.id;
@@ -98,38 +95,46 @@ export function SetupDialog(props: {
   const [error, setError] = createSignal<string | null>(null);
   const [deleting, setDeleting] = createSignal(false);
   const existing = createMemo(() => (props.id === null ? null : setupOf(remote.fleet(), props.id)));
+  const doomed = () => (deleting() ? existing() : null);
   const reason = () => reasonOf(draft());
-  const scripts = createMemo(() => scriptOptions(entries()));
 
   const update = (change: (current: Draft) => Draft) => {
     setError(null);
     setDraft(change);
   };
-  const toggle = (accountId: AccountId, on: boolean) =>
-    update((current) => toggled(current, accountId, on));
-
   const steps = () => draft().steps;
-  const finalFocus = returnFocus();
-  keepFocusInOrder(".step-list", () => steps().map((step) => step.key));
-  const move = (key: number, by: -1 | 1) => update((current) => moved(current, key, by));
-  const pick = (key: number, change: (pick: Pick) => Pick) =>
+  const pick = (key: string, change: (pick: Pick) => Pick) =>
     update((current) => picked(current, key, change));
-  const add = () => {
-    update(added);
+  const chosen = createMemo(
+    (): Keys => new Set(draft().members.map((id) => keyText({ kind: "account", id }))),
+  );
+  const choose = (keys: Keys) =>
+    update((current) => ({
+      ...current,
+      members: opened.pool.flatMap(({ key }) =>
+        key.kind === "account" && keys.has(keyText(key)) ? [key.id] : [],
+      ),
+    }));
+
+  let content: HTMLElement | undefined;
+  let saveButton: HTMLElement | undefined;
+  const inside = (selector: string) => content?.querySelector<HTMLElement>(selector);
+  const finalFocus = returnFocus();
+  const add = (entry: Entry) => {
+    update((current) => added(current, entry));
     flush();
-    document.querySelector<HTMLElement>(".step-row:last-child button")?.focus();
+    scrollToRow(inside(".step-add"));
   };
-  const reorder = (event: KeyboardEvent, key: number) => {
-    if (!event.altKey || steps().length < 2) return;
-    if (event.target instanceof Element && event.target.closest('[role="listbox"]') !== null)
-      return;
-    if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
-    event.preventDefault();
-    move(key, event.key === "ArrowUp" ? -1 : 1);
-  };
+  const each = (selector: string) => [...(content?.querySelectorAll<HTMLElement>(selector) ?? [])];
   const removeAt = (at: number) => {
-    const left = document.querySelectorAll<HTMLElement>(".step-remove");
-    return left[at] ?? left[left.length - 1] ?? document.querySelector<HTMLElement>(".step-add");
+    const left = each(".step-remove");
+    return left[at] ?? left.at(-1) ?? inside(".step-add");
+  };
+  const askToDelete = (asking: boolean) => {
+    setError(null);
+    setDeleting(asking);
+    flush();
+    inside(asking ? ".setup-keep" : ".setup-delete")?.focus();
   };
 
   let shown = true;
@@ -161,122 +166,130 @@ export function SetupDialog(props: {
     if (sent.kind === "ok") props.onDeleted();
   };
 
-  const included = () => draft().rows.filter((row) => row.on);
-
   return (
     <Dialog
       open
       presentation="auto"
-      onOpenChange={(open) => {
-        if (!open) props.onClose();
+      onOpenChange={(open, { reason }) => {
+        if (open) return;
+        if (reason === "escape-key" && doomed() !== null) askToDelete(false);
+        else props.onClose();
       }}
     >
       <DialogBackdrop class="backdrop" />
-      <DialogContent class="dialog mid setup-dialog" finalFocus={finalFocus}>
+      <DialogContent
+        ref={(element: HTMLElement) => {
+          content = element;
+        }}
+        class="dialog setup-dialog"
+        aria-label={props.id === null ? "New setup" : "Edit setup"}
+        initialFocus={
+          props.id === null && !matchMedia("(pointer: coarse)").matches ? "auto" : "content"
+        }
+        finalFocus={finalFocus}
+      >
         <div class="dialog-head">
-          <DialogTitle class="dialog-title">
-            {props.id === null ? "New setup" : "Edit setup"}
-          </DialogTitle>
-          <DialogClose class="btn icon" data-variant="ghost" aria-label="Close">
-            <Icon name="close" />
-          </DialogClose>
-        </div>
-        <Scroller class="dialog-scroll">
-          <form
-            class="form"
-            onSubmit={(event) => {
-              event.preventDefault();
-              if (reason() === null) void save();
-            }}
+          <Show
+            when={!remote.redacting() || props.id === null}
+            fallback={
+              <p class="setup-alias">
+                <span class="dialog-title">{existing()?.name}</span>
+                <span class="note">The real name is hidden while Redact is on</span>
+              </p>
+            }
           >
-            <Show
-              when={!remote.redacting() || props.id === null}
-              fallback={
-                <div class="field">
-                  <span class="field-label">Name</span>
-                  <span class="muted">Hidden while Redact is on</span>
-                </div>
-              }
+            <form
+              class="setup-title"
+              onSubmit={(event) => {
+                event.preventDefault();
+                saveButton?.click();
+              }}
             >
-              <label class="field">
-                <span class="field-label">Name</span>
+              <label>
                 <input
-                  class="input"
+                  class="dialog-title"
+                  aria-label="Setup name"
+                  placeholder="Setup name"
+                  autocomplete="off"
                   value={draft().name}
-                  placeholder="Daily quests"
                   onInput={(event) => {
                     const name = event.currentTarget.value;
                     update((current) => ({ ...current, name }));
                   }}
                 />
+                <Icon name="pencil" class="small" />
               </label>
-            </Show>
-            <LoadProblem state={load.state()} onRetry={load.retry} loading="Loading scripts…" />
-            <fieldset class="field-group">
-              <legend class="field-label">Scripts</legend>
-              <Show when={steps().length > 0}>
-                <ol class="step-list">
-                  <For each={steps()} keyed={(step: Step) => step.key}>
-                    {(step, at) => (
-                      <li
-                        class="step-row"
-                        // Captured, because the select's trigger opens its list on Alt+ArrowDown.
-                        ref={(li) =>
-                          li.addEventListener(
-                            "keydown",
-                            (event) => reorder(event, step().key),
-                            true,
-                          )
-                        }
-                      >
-                        <span class="step-index muted tnum">{at() + 1}</span>
-                        <Select
-                          label={`Step ${at() + 1} script`}
-                          hideLabel
-                          placeholder="Choose a script"
-                          invalid={isMissing(step().pick) && load.state()?.kind === "ok"}
-                          value={scriptOf(step().pick)}
-                          options={[...unlisted(step().pick, entries()), ...scripts()]}
-                          onChange={(value) =>
-                            pick(step().key, (current) => withScript(current, entries(), value))
-                          }
-                        />
-                        <div class="step-inputs">
-                          <Select
-                            label={`Step ${at() + 1} inputs`}
-                            hideLabel
-                            disabled={step().pick.kind !== "script"}
-                            value={presetOf(step().pick)}
-                            options={presetOptions(step().pick, entries())}
-                            onChange={(value) =>
-                              pick(step().key, (current) => withPreset(current, entries(), value))
+            </form>
+          </Show>
+        </div>
+        <Scroller class="columns">
+          <section class="steps" aria-labelledby="setup-scripts">
+            <div class="column-head">
+              <h3 class="field-label" id="setup-scripts">
+                Scripts
+              </h3>
+            </div>
+            <ColumnScroller class="step-list" tabindex={-1}>
+              <LoadProblem state={load.state()} onRetry={load.retry} loading="Loading scripts…" />
+              <Sortable
+                aria-labelledby="setup-scripts"
+                value={steps().map((step) => step.key)}
+                onValueChange={(keys) => update((current) => ordered(current, keys))}
+                itemLabel={(key) => steps().find((step) => step.key === key)?.pick.name ?? ""}
+              >
+                {(list) => (
+                  <For each={ordered(draft(), list.order).steps} keyed={(step: Step) => step.key}>
+                    {(step, at) => {
+                      const missing = () => isMissing(step().pick) && lib() !== null;
+                      const script = () => {
+                        const { pick } = step();
+                        return pick.kind === "script" ? pick : null;
+                      };
+                      const presets = () => presetsFor(step().pick, lib()?.entries ?? []);
+                      const preset = () => script()?.preset?.id ?? null;
+                      const hasPresets = () => presets().length > 0 || preset() !== null;
+                      return (
+                        <SortableItem class="step-row" value={step().key}>
+                          <span class="step-place">
+                            <span class="step-index tnum">{at() + 1}</span>
+                            <Show when={steps().length > 1}>
+                              <SortableGrip
+                                class="step-grip"
+                                aria-label={`Reorder step ${at() + 1}`}
+                              >
+                                <Icon name="grip" />
+                              </SortableGrip>
+                            </Show>
+                          </span>
+                          <ScriptPicker
+                            class="step-script"
+                            label={`Step ${at() + 1} script`}
+                            shelf={shelf()}
+                            value={script()?.scriptId ?? null}
+                            invalid={missing()}
+                            onPick={(entry) =>
+                              pick(step().key, (current) => withScript(current, entry))
                             }
-                          />
-                        </div>
-                        <span class="step-tools">
-                          <Show when={steps().length > 1}>
-                            <Act
-                              variant="ghost"
-                              class="icon"
-                              offline
-                              label={`Move step ${at() + 1} up`}
-                              shortcut="alt+arrowup"
-                              disabled={at() === 0}
-                              onPress={() => move(step().key, -1)}
-                            >
-                              <Icon name="up" />
-                            </Act>
-                            <Act
-                              variant="ghost"
-                              class="icon"
-                              offline
-                              label={`Move step ${at() + 1} down`}
-                              shortcut="alt+arrowdown"
-                              disabled={at() === steps().length - 1}
-                              onPress={() => move(step().key, 1)}
-                            >
-                              <Icon name="down" />
-                            </Act>
+                          >
+                            <span class="step-name">{step().pick.name}</span>
+                            <Show when={missing()}>
+                              <span class="error">Missing</span>
+                            </Show>
+                            <Icon name="down" class="small" />
+                          </ScriptPicker>
+                          <Show when={hasPresets()}>
+                            <PresetMenu
+                              label={`Step ${at() + 1} presets`}
+                              presets={presets()}
+                              value={preset()}
+                              edited={false}
+                              onChange={(id) => {
+                                const chosen = presets().find((preset) => preset.id === id);
+                                pick(step().key, (current) => withPreset(current, chosen ?? null));
+                                flush();
+                                if (!hasPresets()) each(".step-script")[at()]?.focus();
+                              }}
+                            />
                           </Show>
                           <Act
                             variant="ghost"
@@ -286,84 +299,70 @@ export function SetupDialog(props: {
                             onPress={() => update((current) => removed(current, step().key))}
                             next={() => removeAt(at())}
                           >
-                            <Icon name="trash" />
+                            <Icon name="close" />
                           </Act>
-                        </span>
-                      </li>
-                    )}
+                        </SortableItem>
+                      );
+                    }}
                   </For>
-                </ol>
-              </Show>
-              <Act class="step-add" offline onPress={add}>
-                <Icon name="plus" />
-                Add script
-              </Act>
-            </fieldset>
-            <fieldset class="field-group">
-              <legend class="field-label">Window</legend>
-              <label class="check">
-                <Checkbox
-                  class="checkbox"
-                  checked={draft().launch.newWindow}
-                  onCheckedChange={(checked) =>
-                    update((current) => ({
-                      ...current,
-                      launch: { ...current.launch, newWindow: checked === true },
-                    }))
-                  }
-                >
-                  <CheckboxIndicator class="checkbox-mark">
-                    <Icon name="check" />
-                  </CheckboxIndicator>
-                </Checkbox>
-                <span>Open in a new window</span>
-              </label>
-              <label class="check">
-                <Checkbox
-                  class="checkbox"
-                  checked={draft().launch.grid}
-                  onCheckedChange={(checked) =>
-                    update((current) => ({
-                      ...current,
-                      launch: { ...current.launch, grid: checked === true },
-                    }))
-                  }
-                >
-                  <CheckboxIndicator class="checkbox-mark">
-                    <Icon name="check" />
-                  </CheckboxIndicator>
-                </Checkbox>
-                <span>Show in grid view</span>
-              </label>
-            </fieldset>
-            <fieldset class="field-group">
-              <legend class="field-label">
-                Accounts{" "}
-                <span class="muted tnum">
-                  · {included().length} of {draft().rows.length}
+                )}
+              </Sortable>
+              <ScriptPicker
+                class="step-add"
+                label="Add script"
+                shelf={shelf()}
+                value={null}
+                onPick={add}
+              >
+                <span class="step-place">
+                  <Icon name="plus" />
                 </span>
-              </legend>
-              <ul class="member-list">
-                <For each={draft().rows} keyed={(row: Row) => row.accountId}>
-                  {(row) => (
-                    <li data-off={row().on ? undefined : ""}>
-                      <label class="check member-name">
-                        <Checkbox
-                          class="checkbox"
-                          checked={row().on}
-                          onCheckedChange={(checked) => toggle(row().accountId, checked === true)}
-                        >
-                          <CheckboxIndicator class="checkbox-mark">
-                            <Icon name="check" />
-                          </CheckboxIndicator>
-                        </Checkbox>
-                        <span>{row().name}</span>
-                      </label>
-                    </li>
-                  )}
-                </For>
-              </ul>
+                Add script
+              </ScriptPicker>
+            </ColumnScroller>
+            <fieldset class="launch">
+              <legend class="field-label">On your Mac</legend>
+              <For each={LAUNCH}>
+                {({ key, label }) => (
+                  <label class="check">
+                    <Checkbox
+                      class="checkbox"
+                      checked={draft().launch[key]}
+                      onCheckedChange={(checked) =>
+                        update((current) => ({
+                          ...current,
+                          launch: { ...current.launch, [key]: checked === true },
+                        }))
+                      }
+                    >
+                      <CheckboxIndicator class="checkbox-mark">
+                        <Icon name="check" />
+                      </CheckboxIndicator>
+                    </Checkbox>
+                    <span>{label}</span>
+                  </label>
+                )}
+              </For>
             </fieldset>
+          </section>
+          <AccountPicker
+            pool={opened.pool}
+            picked={chosen()}
+            onPick={choose}
+            empty="Add accounts in Manager on your Mac."
+          />
+        </Scroller>
+        <div class="dialog-foot">
+          <Show when={existing() !== null && !deleting()}>
+            <Button
+              class="btn danger-text setup-delete"
+              data-variant="ghost"
+              onClick={() => askToDelete(true)}
+            >
+              Delete
+            </Button>
+          </Show>
+          <div class="why" id="setup-why">
             <Show when={error()}>
               {(text) => (
                 <p class="error" role="alert">
@@ -371,42 +370,47 @@ export function SetupDialog(props: {
                 </p>
               )}
             </Show>
-          </form>
-        </Scroller>
-        <div class="dialog-foot">
-          <Show when={existing()}>
-            {(setup) => (
-              <Show
-                when={deleting()}
-                fallback={
-                  <Button
-                    class="btn danger-text"
-                    data-variant="ghost"
-                    onClick={() => setDeleting(true)}
-                  >
-                    Delete
-                  </Button>
-                }
+            <Show
+              when={doomed()}
+              fallback={<Show when={reason()}>{(text) => <p>{text()}</p>}</Show>}
+            >
+              {(setup) => <p>Delete {setup().name}? Its accounts stay in Mira.</p>}
+            </Show>
+            <Blocked class="" />
+          </div>
+          <Show
+            when={doomed()}
+            fallback={
+              <Act
+                variant="primary"
+                onPress={save}
+                describedBy="setup-why"
+                disabled={reason() !== null}
+                ref={(element) => {
+                  saveButton = element;
+                }}
               >
-                <span class="danger-confirm">Delete {setup().name}?</span>
-                <Act variant="danger" onPress={remove}>
-                  Delete
-                </Act>
-                <Button class="btn" data-variant="ghost" onClick={() => setDeleting(false)}>
-                  Keep
-                </Button>
-              </Show>
-            )}
+                {props.id === null ? "Create setup" : "Save"}
+              </Act>
+            }
+          >
+            <Button
+              class="btn setup-keep"
+              ref={recoverFocus()}
+              data-variant="ghost"
+              aria-describedby="setup-why"
+              onClick={() => askToDelete(false)}
+            >
+              Keep setup
+            </Button>
+            <Act variant="danger" onPress={remove} describedBy="setup-why">
+              Delete setup
+            </Act>
           </Show>
-          <span class="grow" />
-          <Blocked class="why" />
-          <DialogClose class="btn" data-variant="ghost">
-            Cancel
-          </DialogClose>
-          <Act variant="primary" onPress={save} reason={reason()}>
-            {props.id === null ? "Create setup" : "Save"}
-          </Act>
         </div>
+        <DialogClose class="btn icon dialog-close" data-variant="ghost" aria-label="Close">
+          <Icon name="close" />
+        </DialogClose>
       </DialogContent>
     </Dialog>
   );

@@ -14,7 +14,14 @@ import { For, Show, createEffect, onCleanup } from "solid-js";
 import { type Member, keyText } from "./fleet.ts";
 import { keepFocusInOrder, recoverFocus, scrollToFocused, scrollToRow } from "./focus.ts";
 import { ColumnScroller, Scroller } from "./scroller.tsx";
-import { type Keys, type QuickPick, type quickPicks, keysOf, rowNote, sweep } from "./targets.ts";
+import {
+  type Keys,
+  type QuickPick,
+  type RowNote,
+  type quickPicks,
+  keysOf,
+  sweep,
+} from "./targets.ts";
 import { Act, Icon, useRemote } from "./ui.tsx";
 
 const NONE: Keys = new Set();
@@ -23,12 +30,14 @@ const rowsOf = (list: HTMLElement | undefined) => [
   ...(list?.querySelectorAll<HTMLElement>("[data-account]") ?? []),
 ];
 
-export function RunAccounts(props: {
+export function AccountPicker(props: {
   pool: readonly Member[];
-  quick: ReturnType<typeof quickPicks>;
   picked: Keys;
-  errors: ReadonlyMap<string, string>;
   onPick: (keys: Keys) => void;
+  empty: string;
+  quick?: ReturnType<typeof quickPicks>;
+  errors?: ReadonlyMap<string, string> | undefined;
+  note?: (member: Member, picked: boolean) => RowNote | null;
 }) {
   const remote = useRemote();
   let list: HTMLElement | undefined;
@@ -46,7 +55,7 @@ export function RunAccounts(props: {
       scrollToRow(
         rowsOf(list).find(({ dataset }) => {
           const real = toReal(dataset.account);
-          return real !== undefined && errors.has(real);
+          return real !== undefined && errors?.has(real);
         }),
       ),
   );
@@ -95,8 +104,8 @@ export function RunAccounts(props: {
   };
 
   return (
-    <section class="targets" aria-labelledby="run-accounts">
-      <div class="targets-head">
+    <section class="targets" aria-labelledby="target-accounts">
+      <div class="column-head">
         <label class="targets-all">
           <Checkbox
             class="checkbox"
@@ -115,29 +124,33 @@ export function RunAccounts(props: {
             </CheckboxIndicator>
           </Checkbox>
           <h3 class="field-label">
-            <span id="run-accounts">Accounts</span>{" "}
+            <span id="target-accounts">Accounts</span>{" "}
             <span class="tnum">
               · {props.picked.size} of {props.pool.length}
             </span>
           </h3>
         </label>
-        <Menu>
-          <MenuTrigger class="btn" data-variant="ghost" disabled={props.pool.length === 0}>
-            Select
-            <Icon name="down" class="small" />
-          </MenuTrigger>
-          <MenuContent class="select-list" align="end" sideOffset={4}>
-            <Scroller class="select-options" tabindex={-1}>
-              <QuickPicks picks={props.quick.states} onPick={props.onPick} />
-              <Show when={props.quick.setups.length > 0}>
-                <MenuGroup>
-                  <MenuGroupLabel class="select-group">Setups</MenuGroupLabel>
-                  <QuickPicks picks={props.quick.setups} onPick={props.onPick} />
-                </MenuGroup>
-              </Show>
-            </Scroller>
-          </MenuContent>
-        </Menu>
+        <Show when={props.quick}>
+          {(quick) => (
+            <Menu>
+              <MenuTrigger class="btn" data-variant="ghost" disabled={props.pool.length === 0}>
+                Select
+                <Icon name="down" class="small" />
+              </MenuTrigger>
+              <MenuContent class="select-list" align="end" sideOffset={4}>
+                <Scroller class="select-options" tabindex={-1}>
+                  <QuickPicks picks={quick().states} onPick={props.onPick} />
+                  <Show when={quick().setups.length > 0}>
+                    <MenuGroup>
+                      <MenuGroupLabel class="select-group">Setups</MenuGroupLabel>
+                      <QuickPicks picks={quick().setups} onPick={props.onPick} />
+                    </MenuGroup>
+                  </Show>
+                </Scroller>
+              </MenuContent>
+            </Menu>
+          )}
+        </Show>
         <Act
           variant="ghost"
           offline
@@ -147,10 +160,7 @@ export function RunAccounts(props: {
           Clear
         </Act>
       </div>
-      <Show
-        when={props.pool.length > 0}
-        fallback={<p class="empty">No accounts here can run scripts.</p>}
-      >
+      <Show when={props.pool.length > 0} fallback={<p class="empty">{props.empty}</p>}>
         <ColumnScroller class="target-list" tabindex={-1}>
           <p class="note targets-hint">Drag down the list to pick several.</p>
           <Listbox
@@ -158,7 +168,7 @@ export function RunAccounts(props: {
             ref={(element: HTMLElement) => {
               list = element;
             }}
-            aria-labelledby="run-accounts"
+            aria-labelledby="target-accounts"
             value={props.pool.filter((member) => props.picked.has(keyText(member.key))).map(domKey)}
             onValueChange={(keys) => {
               const chosen = new Set(keys);
@@ -192,14 +202,14 @@ export function RunAccounts(props: {
                       </ListboxItemIndicator>
                     </span>
                     <span class="target-name">{member().name}</span>
-                    <Show when={rowNote(member(), picked())}>
+                    <Show when={props.note?.(member(), picked())}>
                       {(note) => (
                         <span class={`target-note ${note().change ? "" : "muted"}`}>
                           {note().text}
                         </span>
                       )}
                     </Show>
-                    <Show when={props.errors.get(key())}>
+                    <Show when={props.errors?.get(key())}>
                       {(error) => <span class="target-error error">{error()}</span>}
                     </Show>
                   </ListboxItem>
