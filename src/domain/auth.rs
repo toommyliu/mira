@@ -476,11 +476,12 @@ impl Logins {
         })
     }
 
-    async fn space_out(&self) {
+    async fn space_out(&self) -> bool {
         let wait = self.reserve_slot();
         if !wait.is_zero() {
             sleep(wait).await;
         }
+        !wait.is_zero()
     }
 
     #[cfg(test)]
@@ -541,13 +542,18 @@ impl Logins {
     }
 
     async fn restore(&self, loader: &impl Loader) -> Result<bool, BridgeError> {
-        self.space_out().await;
-        if bridge::auth::is_logged_in(loader)? || server_selection_shown(loader)? {
+        let ready = || -> Result<bool, BridgeError> {
+            Ok(bridge::auth::is_logged_in(loader)? || server_selection_shown(loader)?)
+        };
+        if ready()? {
             return Ok(true);
         }
         let Some(last) = self.last() else {
             return Ok(false);
         };
+        if self.space_out().await && ready()? {
+            return Ok(true);
+        }
         match login(loader, &last.credentials).await {
             Ok(_) => Ok(true),
             Err(LoginError::Call(error)) => Err(error),
@@ -574,7 +580,7 @@ impl Logins {
             tokio::select! {
                 biased;
                 _ = stop.changed() => return Ok(false),
-                () = self.space_out() => {}
+                _ = self.space_out() => {}
             }
             if connected {
                 self.log_out_now(loader)?;
@@ -686,6 +692,18 @@ mod tests {
         assert_eq!(waits, [Duration::ZERO, gap, gap * 2]);
         assert_eq!(gate.reserve(now + gap * 5, gap), Duration::ZERO);
         assert_eq!(gate.reserve(now + gap * 5, gap), gap);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_tab_already_signed_in_leaves_the_next_login_slot_free() {
+        static GATE: LoginGate = LoginGate::new();
+        let logins = Logins::gated(&GATE);
+        let loader = FakeLoader::new(|name, _| {
+            assert_eq!(name, "auth.isLoggedIn");
+            Ok(Value::Bool(true))
+        });
+        assert!(logins.restore(&loader).await.unwrap());
+        assert_eq!(logins.reserve_slot(), Duration::ZERO);
     }
 
     fn credentials() -> Credentials {
