@@ -362,6 +362,23 @@ pub(crate) fn locate<'a>(entry: &'a Path, scripts: &'a Path) -> (&'a Path, &'a P
     (root, entry.strip_prefix(root).unwrap_or(entry))
 }
 
+fn find(path: &Path) -> io::Result<PathBuf> {
+    let missing = match fs::canonicalize(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => error,
+        found => return found,
+    };
+    let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+        return Err(missing);
+    };
+    for child in fs::read_dir(find(parent)?)? {
+        let child = child?;
+        if child.file_name().eq_ignore_ascii_case(name) {
+            return fs::canonicalize(child.path());
+        }
+    }
+    Err(missing)
+}
+
 #[derive(PartialEq, Eq, serde::Serialize)]
 struct SourceStamp {
     target: PathBuf,
@@ -385,7 +402,7 @@ impl SourceStamp {
     }
 
     fn read(path: &Path) -> Result<Option<Self>, Halt> {
-        let target = match fs::canonicalize(path) {
+        let target = match find(path) {
             Ok(target) => target,
             Err(error)
                 if matches!(
@@ -1243,7 +1260,7 @@ JSON
         let helper =
             |count| format!("public static class Shared {{ public const int Count = {count}; }}");
         write("Scripts/UltrasLW/Shared.cs", &helper(1));
-        let probe = r#"//cs_include Scripts/UltrasLW/Shared.cs
+        let probe = r#"//cs_include Scripts/UltrasLW/shared.cs
 public class Probe {
     public List<IOption> Options = [new Option<int>("N", "N", "", Shared.Count)];
     public void ScriptMain(IScriptInterface bot) {}
@@ -1272,6 +1289,9 @@ public class Probe {
         fs::remove_dir_all(home.join("UltrasLW")).unwrap();
         write("UltrasLW", "");
         compiles(&entry, 1);
+        fs::remove_file(home.join("UltrasLW")).unwrap();
+        write("UltrasLW/Shared.cs", &helper(4));
+        compiles(&entry, 4);
     }
 
     fn assert_reaped(pid: u32) {
