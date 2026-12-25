@@ -19,7 +19,11 @@ export type Member = {
   readonly path: string;
   readonly comment: Comment | undefined;
   readonly body:
-    | { readonly kind: "call"; readonly signatures: readonly Signature[] }
+    | {
+        readonly kind: "call";
+        readonly signatures: readonly Signature[];
+        readonly declaration: J.DeclarationReflection;
+      }
     | { readonly kind: "value"; readonly type: TypeNode; readonly optional: boolean };
 };
 
@@ -191,7 +195,7 @@ function members(children: readonly J.DeclarationReflection[], prefix: string): 
             anchor,
             path: anchor,
             comment: mergeComments(child.comment, signatures[0]?.comment),
-            body: { kind: "call", signatures: signatures.map(signature) },
+            body: { kind: "call", signatures: signatures.map(signature), declaration: child },
           },
         ];
       }

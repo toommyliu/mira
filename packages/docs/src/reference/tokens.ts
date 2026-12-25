@@ -61,6 +61,7 @@ function needsParens(type: TypeNode): boolean {
     type.type === "union" ||
     type.type === "intersection" ||
     type.type === "conditional" ||
+    type.type === "inferred" ||
     (type.type === "reflection" &&
       type.declaration.children === undefined &&
       type.declaration.signatures?.length === 1)
@@ -142,17 +143,17 @@ function parameterList(
 }
 
 function propertyTokens(property: J.DeclarationReflection, links: Links): Token[] {
+  const key = /^[$A-Z_a-z][$\w]*$/.test(property.name)
+    ? name(property.name)
+    : literal(property.name);
   if (property.signatures !== undefined) {
     return join(
-      property.signatures.map((signature) => [
-        name(property.name),
-        ...functionTokens(signature, links, ": "),
-      ]),
+      property.signatures.map((signature) => [key, ...functionTokens(signature, links, ": ")]),
       [punctuation("; ")],
     );
   }
   return [
-    name(property.name),
+    key,
     punctuation(property.flags.isOptional ? "?: " : ": "),
     ...typeTokens(property.type ?? { type: "intrinsic", name: "unknown" }, links),
   ];
@@ -366,11 +367,14 @@ export function declarationTokens(declaration: Declaration, links: Links): Token
 
 export function previewTokens(declaration: Declaration, links: Links): Token[] {
   if (declaration.body.kind !== "shape") return declarationTokens(declaration, links);
-  const entries = typeMembers(declaration).flatMap((member) =>
-    member.body.kind === "value"
-      ? [valueTokens({ ...member, body: member.body }, links)]
-      : member.body.signatures.map((signature) => signatureTokens(member.path, signature, links)),
-  );
+  const entries = typeMembers(declaration).map((member) => {
+    if (member.body.kind === "value") return valueTokens({ ...member, body: member.body }, links);
+    const method = member.body.declaration;
+    return [
+      ...(method.flags.isReadonly ? [keyword("readonly ")] : []),
+      ...propertyTokens(method, links),
+    ];
+  });
   return [
     ...declarationTokens(declaration, links),
     punctuation(declaration.keyword === "type" ? " = " : " "),

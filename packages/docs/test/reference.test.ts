@@ -2,6 +2,8 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
+import ts from "typescript";
+
 import { referenceMarkdown } from "../src/mirror.ts";
 import {
   commentText,
@@ -13,7 +15,7 @@ import {
 } from "../src/reference/comment.ts";
 import { failure, reference, type Reference } from "../src/reference/model.ts";
 import { convert, load } from "../src/reference/project.ts";
-import { signatureTokens, typeTokens } from "../src/reference/tokens.ts";
+import { previewTokens, signatureTokens, typeTokens } from "../src/reference/tokens.ts";
 
 const fixture = (file: string) => fileURLToPath(new URL(`fixture/${file}`, import.meta.url));
 const modules = [
@@ -125,10 +127,38 @@ test("a member shows what yield* gives back and how it fails", () => {
   );
 });
 
-test("Markdown type previews show how to call a method and how it can fail", () => {
+test("type previews keep the declared return type and explain how to call the method", () => {
   const text = referenceMarkdown(page("combat"), links, new URL("https://example.org"));
-  assert.match(text, /yield\* refresh\(\): boolean/);
+  assert.match(text, /refresh\(\): Effect\.Effect<boolean, KillError>/);
+  assert.match(text, /Use `yield\*` with `refresh`\./);
   assert.match(text, /`refresh`: Refreshes the timer\. Fails with `KillError`\./);
+});
+
+test("runtime type previews parse as TypeScript declarations", async () => {
+  const { declarations, links } = await load();
+  for (const declaration of declarations.values()) {
+    const source = previewTokens(declaration, links)
+      .map((token) => token.text)
+      .join("");
+    const { diagnostics } = ts.transpileModule(source, { reportDiagnostics: true });
+    assert.deepEqual(
+      diagnostics?.map((diagnostic) => diagnostic.messageText),
+      [],
+      source,
+    );
+  }
+});
+
+test("subscription previews keep the readonly functions from the SDK", async () => {
+  const { pages, links } = await load();
+  const root = pages.find((page) => page.slug === "");
+  assert.ok(root);
+  const text = referenceMarkdown(root, links, new URL("https://example.org"));
+  assert.match(text, /Use `yield\*` with `take` and `close`\./);
+  assert.match(
+    text,
+    /type Subscription<A> = \{\s+readonly take: \(\) => Effect\.Effect<A>;\s+readonly close: \(\) => Effect\.Effect<void>;/,
+  );
 });
 
 test("a member separates summary, @returns, and @defaultValue tags cleanly", () => {
