@@ -36,7 +36,7 @@ const LIBRARY = {
 };
 const input = { group: null, description: null };
 const INPUTS = {
-  kind: "typescript",
+  unread: false,
   presets: [],
   current: {},
   defaults: {},
@@ -271,6 +271,33 @@ test("a number stays as typed and doesn't carry over to another script", async (
     { scriptId: "hunt", inputs: { values: { kills: 0.05 } } },
     { scriptId: "farm", inputs: { values: { kills: 12 } } },
   ]);
+});
+
+test("a Skua script's options can be set for one run", async () => {
+  const skua = {
+    ...LIBRARY,
+    entries: LIBRARY.entries.map((each) => ({ ...each, kind: "skua" })),
+  };
+  const signals: (AbortSignal | null | undefined)[] = [];
+  vi.stubGlobal("fetch", (path: string, init?: RequestInit) => {
+    if (!path.endsWith("/inputs")) return Promise.resolve(Response.json(skua));
+    signals.push(init?.signal);
+    return path.includes("/farm/")
+      ? new Promise(() => {})
+      : Promise.resolve(Response.json({ ...INPUTS, fields: [], unread: true }));
+  });
+  const { orders } = show(fleet({ accounts: [account("ruby")] }), dialog);
+  await settle();
+  await customInputs();
+  expect(signals.map((signal) => signal?.aborted)).toEqual([false]);
+
+  await act(["Script library", "setValue", { id: "hunt", recent: false }]);
+  expect(signals.map((signal) => signal?.aborted)).toEqual([true]);
+  await customInputs();
+  expect(signals.map((signal) => signal?.aborted)).toEqual([true, false]);
+  expect(document.body.textContent).toContain("Mira couldn't read this script's inputs");
+  await act(["Accounts", "setValue", ["account:ruby"]], ["Run on 1 account", "press"]);
+  expect(orders).toMatchObject([{ scriptId: "hunt", inputs: { kind: "overrides", values: {} } }]);
 });
 
 const onPhone = () =>

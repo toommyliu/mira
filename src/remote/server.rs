@@ -37,7 +37,10 @@ use super::{
     commands::{Command, Refusal},
     devices::{self, Devices, Refused, Signed, now},
 };
-use crate::{scripting::Level, tabs::script_log};
+use crate::{
+    scripting::{Level, SKUA_COMPILE_TIMEOUT},
+    tabs::script_log,
+};
 
 const HOST: &str = "127.0.0.1:47613";
 const MAX_CONNECTIONS: usize = 32;
@@ -208,7 +211,7 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
                     } else {
                         Request::Servers
                     };
-                    match ask(&state, query).await {
+                    match ask(&state, ASK_DEADLINE, query).await {
                         Some(body) => json_bytes(StatusCode::OK, body, accepted),
                         None => refused(Refusal::Busy, accepted),
                     }
@@ -226,8 +229,9 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
             else {
                 return status(StatusCode::NOT_FOUND);
             };
+            let inputs = SKUA_COMPILE_TIMEOUT + ASK_DEADLINE;
             result(
-                ask(&state, |reply| Request::Inputs {
+                ask(&state, inputs, |reply| Request::Inputs {
                     id: id.into(),
                     reply,
                 })
@@ -260,7 +264,7 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
                 Err(code) => return invalid(code, accepted),
             };
             result(
-                ask(&state, |reply| Request::Command {
+                ask(&state, ASK_DEADLINE, |reply| Request::Command {
                     device: signed.device,
                     command,
                     reply,
@@ -577,14 +581,19 @@ impl Drop for Unfollow {
     }
 }
 
-async fn ask<T>(state: &State, request: impl FnOnce(oneshot::Sender<T>) -> Request) -> Option<T> {
-    Some(subscribe(state, request, || ()).await?.0)
+async fn ask<T>(
+    state: &State,
+    deadline: Duration,
+    request: impl FnOnce(oneshot::Sender<T>) -> Request,
+) -> Option<T> {
+    Some(subscribe(state, deadline, request, || ()).await?.0)
 }
 
 // Acquire the drop guard only after queuing the matching request. Cancellation
 // while waiting for an ask permit must not detach another viewer.
 async fn subscribe<T, G>(
     state: &State,
+    deadline: Duration,
     request: impl FnOnce(oneshot::Sender<T>) -> Request,
     guard: impl FnOnce() -> G,
 ) -> Option<(T, G)> {
@@ -595,15 +604,12 @@ async fn subscribe<T, G>(
     let (reply, replied) = oneshot::channel();
     state.shared.requests.try_send(request(reply)).ok()?;
     let guard = guard();
-    Some((
-        time::timeout(ASK_DEADLINE, replied).await.ok()?.ok()?,
-        guard,
-    ))
+    Some((time::timeout(deadline, replied).await.ok()?.ok()?, guard))
 }
 
 async fn attach(state: &State) -> Option<Attached> {
     Some(
-        subscribe(state, Request::Attach, || {
+        subscribe(state, ASK_DEADLINE, Request::Attach, || {
             Attached(state.shared.requests.clone())
         })
         .await?
@@ -614,6 +620,7 @@ async fn attach(state: &State) -> Option<Attached> {
 async fn follow(state: &State, tab: u64) -> Option<Following> {
     let (tick, mut unfollow) = subscribe(
         state,
+        ASK_DEADLINE,
         |reply| Request::Follow { tab, reply },
         || Unfollow(Some(state.shared.requests.clone()), tab),
     )
@@ -766,7 +773,7 @@ async fn feed(
             () = std::future::ready(()), if following.as_ref().is_some_and(|follow| follow.pending) => {
                 let Some(follow) = following.as_mut() else {continue};
                 let (tab, after) = (follow.tab, follow.after);
-                let page = ask(state, |reply| Request::Read { tab, after, reply }).await.flatten();
+                let page = ask(state, ASK_DEADLINE, |reply| Request::Read { tab, after, reply }).await.flatten();
                 if target.has_changed().ok()? {continue;}
                 let Some(follow) = following.as_mut() else {continue};
                 if let Some(page) = page {

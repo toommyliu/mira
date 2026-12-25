@@ -312,12 +312,12 @@ function MissingInputs(props: { member: Member; scriptId: ScriptId }) {
   const remote = useRemote();
   const load = createLoad(
     () => props.scriptId,
-    (id) => inputs(remote.token, id),
+    (id, signal) => inputs(remote.token, id, signal),
   );
   const [values, setValues] = createSignal<Values>({});
   const form = createMemo(() => {
     const state = load.state();
-    if (state?.kind !== "ok" || state.value.kind !== "typescript") return null;
+    if (state?.kind !== "ok") return null;
     return missingForm(state.value.fields, state.value.current, state.value.defaults);
   });
   createEffect(form, (current) => {

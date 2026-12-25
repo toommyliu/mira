@@ -1,4 +1,4 @@
-use gpui::{App, AppContext as _, AsyncApp, Task};
+use gpui::{App, AppContext as _, AsyncApp, SharedString, Task};
 use serde::Serialize;
 use std::{
     collections::{HashMap, HashSet},
@@ -261,16 +261,15 @@ pub(crate) struct PresetSummary {
 }
 
 pub(crate) enum ScriptInputsSnapshot {
-    TypeScript {
+    Read {
         definition: Option<Definition>,
+        unread: Option<SharedString>,
         presets: Vec<PresetSummary>,
         current: Values,
         defaults: Values,
     },
-    Skua {
-        presets: Vec<PresetSummary>,
-    },
     Broken(String),
+    DotnetUnavailable,
     Unreadable,
 }
 
@@ -278,9 +277,12 @@ pub(crate) async fn inspect_script_inputs(
     path: PathBuf,
     cx: &mut AsyncApp,
 ) -> ScriptInputsSnapshot {
-    let read = cx
-        .update(|cx| inspector::read_static(path.clone(), cx))
+    let inspected = cx
+        .update(|cx| inspector::read_for_remote(path.clone(), cx))
         .await;
+    let Some((read, unread)) = inspected else {
+        return ScriptInputsSnapshot::Broken("The input check stopped.".into());
+    };
     let definition = match read {
         Ok(declared) => match declared.inputs {
             Ok(definition) => definition,
@@ -290,7 +292,7 @@ pub(crate) async fn inspect_script_inputs(
             return ScriptInputsSnapshot::Broken(message);
         }
         Err(inspector::InputError::DotnetUnavailable(_)) => {
-            return ScriptInputsSnapshot::Unreadable;
+            return ScriptInputsSnapshot::DotnetUnavailable;
         }
     };
     cx.update(|cx| {
@@ -305,9 +307,6 @@ pub(crate) async fn inspect_script_inputs(
                 name: preset.name.clone(),
             })
             .collect();
-        if crate::packages::is_skua_script(&path) {
-            return ScriptInputsSnapshot::Skua { presets };
-        }
         let defaults = definition
             .iter()
             .flat_map(Definition::fields)
@@ -316,8 +315,9 @@ pub(crate) async fn inspect_script_inputs(
                 Some((field.key.clone(), value))
             })
             .collect();
-        ScriptInputsSnapshot::TypeScript {
+        ScriptInputsSnapshot::Read {
             definition,
+            unread,
             presets,
             current: inputs.current.clone(),
             defaults,
@@ -395,9 +395,6 @@ async fn check_and_run(
     let mut checks = CatalogChecks::default();
     let (entry, number, revision, wanted) = cx.update(|cx| {
         let entry = checks.resolve(script, cx).ok_or(TabRefusal::Script)?;
-        if matches!(inputs, RunInputs::Overrides(_)) && crate::packages::is_skua_script(&entry) {
-            return Err(TabRefusal::Inputs);
-        }
         let number = target.tab(cx)?;
         let view = number.map(|n| mode.check(n, cx)).transpose()?;
         let account = match &target {
@@ -1097,11 +1094,12 @@ mod tests {
         });
         cx.run_until_parked();
         let mut app = cx.to_async();
-        let ScriptInputsSnapshot::TypeScript {
+        let ScriptInputsSnapshot::Read {
             definition: Some(definition),
             presets,
             current,
             defaults,
+            ..
         } = inspect_script_inputs(path.clone(), &mut app).await
         else {
             panic!()
@@ -1171,11 +1169,6 @@ mod tests {
             assert_eq!(last, &saved);
             assert_eq!(script_inputs::inputs(&path, cx).unwrap().current, saved);
         });
-        let skua = dir.path().join("quest.cs");
-        fs::write(&skua, "").unwrap();
-        assert!(
-            matches!(inspect_script_inputs(skua, &mut app).await, ScriptInputsSnapshot::Skua { presets } if presets.is_empty())
-        );
         fs::write(&path, "export default function* () {}").unwrap();
         assert_eq!(
             run(RunMode::Run, RunInputs::Preset(presets[0].id)).await,

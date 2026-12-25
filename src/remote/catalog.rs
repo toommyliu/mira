@@ -182,9 +182,12 @@ fn serialize(
     .into()
 }
 
-pub(super) fn inputs(id: String, reply: Reply, cx: &mut App) {
+pub(super) fn inputs(id: String, mut reply: Reply, cx: &mut App) {
     cx.spawn(async move |cx| {
-        let result = inspect(&id, cx).await;
+        let result = tokio::select! {
+            result = inspect(&id, cx) => result,
+            () = reply.closed() => return,
+        };
         if result == Err(Refusal::Script) {
             cx.update(|cx| ScriptCatalog::invalidate(cx));
         }
@@ -212,23 +215,29 @@ async fn inspect(id: &str, cx: &mut gpui::AsyncApp) -> Result<Value, Refusal> {
         return Err(Refusal::Script);
     }
     match inputs {
-        ScriptInputsSnapshot::TypeScript {
+        ScriptInputsSnapshot::Read {
             definition,
+            unread,
             presets,
             current,
             defaults,
-        } => Ok(json!({
-            "kind": "typescript",
-            "fields": definition.as_ref().map_or(&[][..],|d|d.fields()),
-            "presets": presets,
-            "current": current,
-            "defaults": defaults,
-        })),
-        ScriptInputsSnapshot::Skua { presets } => Ok(json!({"kind":"skua","presets":presets})),
+        } => {
+            if let Some(reason) = &unread {
+                tracing::warn!(%reason, "couldn't read the script's options");
+            }
+            Ok(json!({
+                "fields": definition.as_ref().map_or(&[][..], |d| d.fields()),
+                "unread": unread.is_some(),
+                "presets": presets,
+                "current": current,
+                "defaults": defaults,
+            }))
+        }
         ScriptInputsSnapshot::Broken(detail) => {
             tracing::warn!(%detail,"couldn't inspect the script");
             Err(Refusal::Broken)
         }
+        ScriptInputsSnapshot::DotnetUnavailable => Err(Refusal::DotnetUnavailable),
         ScriptInputsSnapshot::Unreadable => Err(Refusal::InputsUnreadable),
     }
 }
@@ -564,5 +573,169 @@ export default function* () {}"#,
         assert!(!inputs.to_string().contains(scripts.to_str().unwrap()));
         fs::write(&path, "export default function* () {}").unwrap();
         assert_eq!(inspect(id, &mut cx.to_async()).await, Err(Refusal::Script));
+    }
+
+    #[gpui::test]
+    async fn a_skua_scripts_options_reach_the_page_and_run_with_its_values(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::{env, process::Command, thread};
+
+        use crate::tabs::{
+            access::{TabCommand, TabControls, TabHandle},
+            registry::TabRegistry,
+            script_log::ScriptLog,
+            setup::DispatchOutcome,
+        };
+
+        // Skua's runtime and home are process-wide.
+        const CHILD: &str = "MIRA_TEST_REMOTE_SKUA";
+        if env::var_os(CHILD).is_none() {
+            let status = Command::new(env::current_exe().unwrap())
+                .args(["--exact", thread::current().name().unwrap()])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        struct Sent(gpui::Entity<ScriptLog>, Vec<TabCommand>);
+        impl gpui::Global for Sent {}
+
+        cx.executor().allow_parking();
+        let scripts = setup(cx, "remote-skua");
+        let root = scripts.parent().unwrap().to_owned();
+        let skua = root.join("skua");
+        fs::create_dir_all(&skua).unwrap();
+        crate::scripting::fake_skua_runner(
+            &root.join("Resources"),
+            r#"#!/bin/sh
+case "${7##*/}" in
+    Slow.cs)
+        : > "$MIRA_SKUA_DIR/started"
+        /bin/sleep 30
+        : > "$MIRA_SKUA_DIR/finished"
+        exit 1 ;;
+    Unread.cs)
+        printf '{"ok":{"assembly":"Unread.dll","class":"Unread","options":{"fields":[],"unread":"Not ready (at %s)"}}}\n' "$7" ;;
+    *)
+        echo '{"ok":{"assembly":"Hunt.dll","class":"Hunt","options":{"fields":[{"key":"Count","label":"Count","kind":"integer","default":1},{"key":"Mode","label":"Mode","kind":"select","default":"Solo","options":["Solo","Army"]}]}}}' ;;
+esac
+"#,
+        );
+        crate::scripting::init_skua_runner(
+            crate::packages::dotnet::init(
+                &root.join("Resources"),
+                root.join("private"),
+                Default::default(),
+                Default::default(),
+            ),
+            skua.clone(),
+            root.join("packages"),
+            root.join("cache"),
+        );
+        for name in ["Hunt", "Slow", "Unread"] {
+            fs::write(
+                scripts.join(name).with_extension("cs"),
+                "public void ScriptMain(IScriptInterface bot) {}",
+            )
+            .unwrap();
+        }
+        let hunt = scripts.join("Hunt.cs");
+        let saved = json!({"Count": 4}).as_object().unwrap().clone();
+        cx.update(|cx| {
+            script_inputs::init(root.join("inputs.json"), cx);
+            script_inputs::save(&hunt, saved, cx);
+        });
+        let rows = listed(&request(cx));
+        let id = |name: &str| {
+            let row = rows.iter().find(|row| row["name"] == name).unwrap();
+            row["id"].as_str().unwrap().to_owned()
+        };
+        let ask = |name: &str, cx: &mut gpui::TestAppContext| {
+            let (reply, result) = oneshot::channel();
+            cx.update(|cx| inputs(id(name), reply, cx));
+            result
+        };
+
+        let abandoned = ask("Slow.cs", cx);
+        let asked = std::time::Instant::now();
+        while !skua.join("started").exists() {
+            assert!(asked.elapsed() < Duration::from_secs(10));
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(5));
+        }
+        drop(abandoned);
+        let read = ask("Hunt.cs", cx);
+        let read = read.await.unwrap().unwrap();
+        assert!(!skua.join("finished").exists());
+        assert_eq!(read["fields"][0]["kind"], "number");
+        assert_eq!(read["fields"][1]["options"], json!(["Solo", "Army"]));
+        assert_eq!(read["unread"], false);
+        assert_eq!(read["current"], json!({"Count": 4}));
+        assert_eq!(read["defaults"], json!({"Count": 1, "Mode": "Solo"}));
+
+        let unread = ask("Unread.cs", cx);
+        let unread = unread.await.unwrap().unwrap();
+        assert_eq!(unread["unread"], true);
+        assert_eq!(unread["fields"], json!([]));
+        assert!(!unread.to_string().contains(scripts.to_str().unwrap()));
+
+        cx.update(|cx| {
+            let log = cx.new(ScriptLog::new);
+            cx.set_global(Sent(log, vec![]));
+            TabRegistry::bind_commands(
+                |_, _| Task::ready(DispatchOutcome::Reached),
+                |_, cx| {
+                    let controls = TabControls {
+                        revision: 1,
+                        run: true,
+                        replace: true,
+                        stop: true,
+                        login: true,
+                    };
+                    let log = cx.global::<Sent>().0.clone();
+                    Some(TabHandle::test(controls, log, |command, cx| {
+                        cx.global_mut::<Sent>().1.push(command);
+                        true
+                    }))
+                },
+                |_, _| {},
+                cx,
+            );
+        });
+        let run = |values: Value| {
+            let mut app = cx.to_async();
+            let script = commands::ScriptRef::CatalogId(id("Hunt.cs"));
+            let values = values.as_object().unwrap().clone();
+            async move {
+                commands::run_script(
+                    commands::ScriptTarget::Tab(1),
+                    commands::RunMode::Run,
+                    script,
+                    commands::RunInputs::Overrides(values),
+                    &mut app,
+                )
+                .await
+            }
+        };
+        assert_eq!(
+            run(json!({"Count": "two"})).await,
+            Err(commands::TabRefusal::Inputs)
+        );
+        assert_eq!(run(json!({"Count": 9})).await, Ok(()));
+        cx.update(|cx| {
+            let [TabCommand::Run(launch)] = cx.global::<Sent>().1.as_slice() else {
+                panic!()
+            };
+            assert_eq!(launch.entry, hunt);
+            let ran = json!({"Count": 9, "Mode": "Solo"});
+            assert_eq!(
+                launch.inputs,
+                script_inputs::Supplied::Values(ran.as_object().unwrap().clone())
+            );
+        });
+        fs::remove_dir_all(root).unwrap();
     }
 }

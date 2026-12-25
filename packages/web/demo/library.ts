@@ -51,9 +51,8 @@ const field = { group: null, description: null };
 export function inputs(id: string): typeof ScriptInputs.Encoded | null {
   const found = library.entries.find((each) => each.id === id);
   if (found === undefined) return null;
-  if (found.kind === "skua") return { kind: "skua", presets: found.presets };
   return {
-    kind: "typescript",
+    unread: false,
     presets: found.presets,
     current: id === "hunt" ? { boss: "Ultra Engineer", kills: 3 } : {},
     defaults: {},
