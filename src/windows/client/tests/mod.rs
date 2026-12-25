@@ -26,8 +26,7 @@ impl Render for Shown {
 }
 
 fn client_window(cx: &mut gpui::TestAppContext) -> (Entity<Client>, &mut gpui::VisualTestContext) {
-    let folder = std::env::temp_dir().join(format!("mira-client-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = crate::test_support::scratch("client");
     cx.update(mira_ui::init);
     let client = cx.update(|cx| {
         crate::settings::init(folder.join("settings.json"), cx);
