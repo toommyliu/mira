@@ -513,6 +513,11 @@ pub(crate) struct Staged {
 }
 
 impl Staged {
+    #[cfg(test)]
+    pub(super) fn abandon(mut self) {
+        self.kept = true;
+    }
+
     fn marked(dir: &Path, metadata: &fs::Metadata) -> bool {
         let marker = dir.join(MARKER);
         marker
@@ -1063,9 +1068,8 @@ pub(crate) mod tests {
             "new"
         );
         assert!(!staging_is_empty(&store));
-        let (mut abandoned, _) = stage_files(&store, &[("scripts/a.ts", "half")]);
-        abandoned.kept = true;
-        drop(abandoned);
+        let (abandoned, _) = stage_files(&store, &[("scripts/a.ts", "half")]);
+        abandoned.abandon();
         let (active, _) = stage_files(&store, &[("scripts/a.ts", "downloading")]);
 
         *bin.broken.lock().unwrap() = false;
