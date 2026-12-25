@@ -74,9 +74,9 @@ pub(super) fn dot(ink: Option<Hsla>) -> Div {
         .when_some(ink, |dot, ink| dot.bg(ink))
 }
 
-fn ring(ink: Hsla) -> Div {
+fn ring(glyph: Icon, ink: Hsla) -> Div {
     dot(None).relative().child(
-        icon(Icon::CircleDashed, ink)
+        icon(glyph, ink)
             .absolute()
             .inset((DOT - RING) / 2.0)
             .size(RING),
@@ -117,10 +117,12 @@ impl TabRow {
     }
 
     fn mark(&self, theme: &Theme, ink: &Ink) -> Div {
-        match ink.dot {
-            Some(loud) => dot(Some(loud)),
-            None if self.glance.standing.working() => ring(theme.foreground.opacity(0.6)),
-            None => dot(Some(theme.muted_foreground.opacity(0.35))),
+        let ring = |glyph| ring(glyph, theme.foreground.opacity(0.6));
+        match (ink.dot, self.glance.standing) {
+            (Some(loud), _) => dot(Some(loud)),
+            (None, Standing::Starting) => ring(Icon::CircleDashed),
+            (None, Standing::Running) => ring(Icon::CircleDot),
+            (None, _) => dot(Some(theme.muted_foreground.opacity(0.35))),
         }
     }
 
