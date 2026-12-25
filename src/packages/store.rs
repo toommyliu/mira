@@ -349,12 +349,26 @@ impl PackageStore {
         };
         for item in fs::read_dir(&path)? {
             let item = item?;
-            let metadata = item.metadata()?;
-            let dir = item.path();
-            if metadata.is_dir() && Staged::marked(&dir, &metadata) {
-                staging.check(&path)?;
-                (self.trash)(&dir)?;
+            if !item.file_type()?.is_dir() {
+                continue;
             }
+            let dir = item.path();
+            let candidate = match Directory::open(&dir) {
+                Ok(candidate) => candidate,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            if !Staged::marked(&dir, &candidate.0.metadata()?) {
+                continue;
+            }
+            match candidate.0.try_lock() {
+                Ok(()) => {}
+                Err(fs::TryLockError::WouldBlock) => continue,
+                Err(fs::TryLockError::Error(error)) => return Err(error),
+            }
+            staging.check(&path)?;
+            candidate.check(&dir)?;
+            (self.trash)(&dir)?;
         }
         Ok(())
     }
@@ -508,6 +522,8 @@ impl Staged {
     fn new(dir: PathBuf) -> io::Result<Self> {
         fs::create_dir(&dir)?;
         let container = Directory::open(&dir)?;
+        // A second copy of Mira can sweep the folder as soon as the marker is visible.
+        container.0.try_lock_shared()?;
         let mut marker = File::create_new(dir.join(MARKER))?;
         write!(marker, "{}", container.0.metadata()?.ino())?;
         fs::create_dir(dir.join(UNPACKED))?;
@@ -1033,12 +1049,19 @@ pub(crate) mod tests {
             "new"
         );
         assert!(!staging_is_empty(&store));
-        let (abandoned, _) = stage_files(&store, &[("scripts/a.ts", "half")]);
-        std::mem::forget(abandoned);
+        let (mut abandoned, _) = stage_files(&store, &[("scripts/a.ts", "half")]);
+        abandoned.kept = true;
+        drop(abandoned);
+        let (active, _) = stage_files(&store, &[("scripts/a.ts", "downloading")]);
 
         *bin.broken.lock().unwrap() = false;
         store.sweep().unwrap();
         store.sweep().unwrap();
+        assert_eq!(
+            fs::read(active.unpacked().join("scripts/a.ts")).unwrap(),
+            b"downloading"
+        );
+        drop(active);
         assert!(staging_is_empty(&store));
         assert_eq!(bin.contents(), [b"half".to_vec(), b"old".to_vec()]);
         assert_eq!(
