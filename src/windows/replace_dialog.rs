@@ -1,7 +1,9 @@
 use std::path::PathBuf;
 
-use gpui::{Bounds, Context, Pixels, Window, prelude::FluentBuilder as _};
-use mira_ui::primitives::{Button, Checkbox, CheckedState, Dialog, DialogFocus, button::Variant};
+use gpui::{Context, Window, prelude::FluentBuilder as _};
+use mira_ui::primitives::{
+    Button, Checkbox, CheckedState, Dialog, DialogBackdrop, DialogFocus, button::Variant,
+};
 
 use super::{PlayerView, client::choose_script};
 use crate::{
@@ -72,7 +74,7 @@ impl PlayerView {
 
     pub(super) fn replace_dialog(
         &self,
-        over: Option<Bounds<Pixels>>,
+        over: Option<DialogBackdrop>,
         cx: &mut Context<Self>,
     ) -> Option<Dialog> {
         let replacing = self.script_ui.replacing.as_ref()?;

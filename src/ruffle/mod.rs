@@ -32,7 +32,7 @@ use crate::{
         quests::{self, QuestRegistryState},
         register_items,
         settings::Automation,
-        sign_in::{self, SignInStatus},
+        sign_in::{self, ConnectionStatus},
         spammer, watchdog,
     },
     bridge::{self, Bridge, BridgeError, Event, Packets},
@@ -87,7 +87,7 @@ pub(crate) enum Output {
     Loading(u8),
     Loaded,
     Location(Option<world::Arrival>),
-    SignIn(SignInStatus),
+    Connection(ConnectionStatus),
     Stage(Option<view::StageFit>),
     Beep,
     Link(url::Url),
@@ -225,7 +225,7 @@ pub(crate) struct PlayerLaunch {
     pub(crate) captured: PacketOutbox,
     pub(crate) stats: tokio::sync::watch::Sender<Option<stats::Report>>,
     pub(crate) automation: Automation,
-    pub(crate) extras: tokio::sync::watch::Receiver<crate::settings::Extras>,
+    pub(crate) extras: tokio::sync::watch::Receiver<extras::Presentation>,
     pub(crate) profiles: tokio::sync::watch::Receiver<Arc<ProfileLibrary>>,
     pub(crate) armies: Armies,
     pub(crate) roster: Viewer,
@@ -424,7 +424,7 @@ struct PlayerLoop<'a> {
     captured: PacketOutbox,
     stats: tokio::sync::watch::Sender<Option<stats::Report>>,
     automation: Automation,
-    extras: tokio::sync::watch::Receiver<crate::settings::Extras>,
+    extras: tokio::sync::watch::Receiver<extras::Presentation>,
     profiles: tokio::sync::watch::Receiver<Arc<ProfileLibrary>>,
     armies: Armies,
     roster: Viewer,
@@ -593,6 +593,7 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
     let mut last_tick = Instant::now();
     let mut frame_clock_enabled = false;
     let mut stage = None;
+    let mut was_redacting = false;
     pacing.shown = frames.is_some();
     pacing.resized = pacing.shown;
     let mut retrying = false;
@@ -742,13 +743,18 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
             let _ = outputs.try_send(Output::FrameClock(frame_clock));
             frame_clock_enabled = frame_clock;
         }
+        let redacting = listeners.redacting();
+        if redacting && !was_redacting {
+            pacing.resized = true;
+        }
+        was_redacting = redacting;
         let force_full_render = pacing.resized;
         if let Some(stream) = &frames
             && !stream.is_closed()
             && output.has_capacity()
             && pacing.draw(
                 now,
-                player.needs_render(),
+                player.needs_render() || force_full_render,
                 interpolating,
                 frame_shown_at.is_some(),
             )
@@ -757,7 +763,7 @@ fn run(player_loop: PlayerLoop<'_>) -> anyhow::Result<Shutdown> {
             if fit != stage && outputs.try_send(Output::Stage(fit)).is_ok() {
                 stage = fit;
             }
-            if output.render(&mut player, stream, force_full_render) {
+            if output.render(&mut player, stream, force_full_render, redacting) {
                 retrying = false;
             } else if retrying {
                 frames = None;
@@ -823,9 +829,9 @@ fn install_background_tasks(
         profiles,
         ..
     } = session;
-    let phases = outputs.clone();
-    let report = move |phase| {
-        let _ = phases.try_send(Output::AutoRelogin(phase));
+    let reports = outputs.clone();
+    let report = move |report| {
+        let _ = reports.try_send(Output::AutoRelogin(report));
     };
     executor.spawn_local(
         cooldown
@@ -840,8 +846,8 @@ fn install_background_tasks(
         bridge.watch_connection_dialog(),
         automation.watch_auto_relogin(),
         move |status| {
-            online.set_online(matches!(status, SignInStatus::Online { .. }));
-            let _ = reported.try_send(Output::SignIn(status));
+            online.set_online(matches!(status, ConnectionStatus::Online { .. }));
+            let _ = reported.try_send(Output::Connection(status));
         },
         report,
     );
@@ -1206,6 +1212,7 @@ mod tests {
                     },
                     None,
                     &settings,
+                    auto_relogin::Countdown::starting(delay),
                     |_| {},
                 )
                 .await;

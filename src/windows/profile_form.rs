@@ -1,6 +1,5 @@
-use std::time::Duration;
-
 use crate::domain::{
+    arguments::Millis,
     combat::Skill,
     profiles::{
         Amount, Bound, Condition, Count, Holder, Measure, OnCooldown, PriorityStep, Profile, Step,
@@ -142,7 +141,7 @@ impl FormStep {
         )
     }
 
-    fn parse(&self) -> Result<(Vec<Condition>, Duration), String> {
+    fn parse(&self) -> Result<(Vec<Condition>, Millis), String> {
         let when = self
             .when
             .iter()
@@ -300,28 +299,28 @@ fn text(value: &str, missing: &str) -> Result<Text, String> {
     Text::try_from(value.to_owned()).map_err(|_| missing.to_owned())
 }
 
-fn millis(value: &str, what: &str) -> Result<Duration, String> {
+fn millis(value: &str, what: &str) -> Result<Millis, String> {
     let value = value.trim();
     if value.is_empty() {
-        return Ok(Duration::ZERO);
+        return Ok(Millis::default());
     }
     value
         .parse::<u64>()
-        .map(Duration::from_millis)
+        .map(Millis::from)
         .map_err(|_| format!("{what} needs a whole number of milliseconds."))
 }
 
-fn pause_text(pause: Duration) -> String {
+fn pause_text(pause: Millis) -> String {
     if pause.is_zero() {
         String::new()
     } else {
-        pause.as_millis().to_string()
+        u64::from(pause).to_string()
     }
 }
 
 impl Form {
     pub(super) fn of(profile: &Profile) -> Self {
-        let step = |skill, on_cooldown, pause: Duration, when: &[Condition]| FormStep {
+        let step = |skill, on_cooldown, pause: Millis, when: &[Condition]| FormStep {
             skill,
             on_cooldown,
             pause: pause_text(pause),

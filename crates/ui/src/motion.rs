@@ -170,6 +170,10 @@ pub fn travel_from(
     )
 }
 
+pub fn settle(id: impl Into<ElementId>, target: f32, window: &mut Window, cx: &mut App) -> f32 {
+    tween(id, Some(0.0), target, SETTLE, ease_out_quint, window, cx)
+}
+
 pub fn glide(
     id: impl Into<ElementId>,
     from: Option<f32>,

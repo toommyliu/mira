@@ -2,7 +2,10 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::calls::CallResult;
-use crate::{bridge::Loader, domain::players};
+use crate::{
+    bridge::Loader,
+    domain::{arguments::Name, players},
+};
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 #[serde(
@@ -13,13 +16,13 @@ use crate::{bridge::Loader, domain::players};
 )]
 pub(crate) enum Request {
     All,
-    Get { username: String },
+    Get { username: Name },
 }
 
 pub(super) fn serve(loader: &impl Loader, request: Request) -> CallResult {
     Ok(match request {
         Request::All => json!(players::all(loader)?),
-        Request::Get { username } => json!(players::get(loader, &username)?),
+        Request::Get { username } => json!(players::get(loader, username.as_str())?),
     })
 }
 

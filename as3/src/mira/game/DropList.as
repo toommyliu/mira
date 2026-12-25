@@ -12,7 +12,7 @@ package mira.game {
     private static function itemNamed(name:String):Object {
       var wanted:String = name.toLowerCase();
       for each (var item:Object in Main.Game.world.invTree) {
-        if (item && String(item.sName).toLowerCase() == wanted) {
+        if (item && Names.matches(item.sName, wanted)) {
           return item;
         }
       }

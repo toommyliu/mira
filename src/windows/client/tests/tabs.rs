@@ -296,7 +296,7 @@ async fn tools_open_for_an_open_client_and_never_open_one(cx: &mut gpui::TestApp
     std::fs::remove_dir_all(folder).unwrap();
 }
 
-fn init_tool_windows(cx: &mut gpui::TestAppContext) -> PathBuf {
+pub(super) fn init_tool_windows(cx: &mut gpui::TestAppContext) -> PathBuf {
     use crate::windows::init_tools;
     let folder = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
     std::fs::create_dir_all(&folder).unwrap();
@@ -413,7 +413,13 @@ async fn each_tool_window_opens_from_its_saved_shortcut_and_closes_with_its_clie
 
 #[gpui::test]
 fn only_a_window_opened_in_front_appears_and_takes_focus(cx: &mut gpui::TestAppContext) {
-    cx.update(mira_ui::init);
+    cx.update(|cx| {
+        mira_ui::init(cx);
+        crate::settings::init(
+            std::env::temp_dir().join("mira-front-window-settings.json"),
+            cx,
+        );
+    });
     let opened = |attention| {
         cx.update(|cx| {
             let options = window_options(&daily(), attention, cx);

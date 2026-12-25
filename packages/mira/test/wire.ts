@@ -1,13 +1,10 @@
-import { callDomain, callHttp } from "../src/call.ts";
+import { callDomain, callHttp, type Args } from "../src/call.ts";
 import type * as Sdk from "../src/mira.ts";
-import type { WireArgs } from "../src/wire.generated.ts";
 
-type Domain = Exclude<keyof WireArgs, "http">;
-type Args<D extends Domain, Op extends WireArgs[D][0]> = NonNullable<
-  Extract<WireArgs[D], [Op, ...unknown[]]>[1]
->;
 type Check<T extends never> = T;
-type Extra<Options, Args> = Options extends unknown ? Exclude<keyof Options, keyof Args> : never;
+type Extra<Options, Args, Tag extends keyof Options & keyof Args = never> = Options extends unknown
+  ? Exclude<keyof Options, keyof Extract<Args, Pick<Options, Tag>>>
+  : never;
 
 type Profile = Exclude<Args<"combat", "kill">["profile"], string | null | undefined>;
 type QuestLoad = "get" | "loadBatch" | "accept" | "acceptBatch" | "history" | "fakeComplete";
@@ -29,6 +26,7 @@ export type SpreadKeys = [
   Check<Exclude<Extra<Sdk.ArmyMapOptions, Args<"player", "joinMap">>, "timeout">>,
   Check<Extra<Sdk.PriorityStep, NonNullable<Profile["priority"]>[number]>>,
   Check<Extra<Sdk.Step, Profile["steps"][number]>>,
+  Check<Extra<Sdk.Condition, NonNullable<Profile["steps"][number]["when"]>[number], "type">>,
   Check<Extra<Sdk.QuestLoadOptions, Args<"quests", QuestLoad>>>,
   Check<Extra<Sdk.CompleteOptions, Args<"quests", "complete">>>,
   Check<
@@ -42,9 +40,12 @@ export type SpreadKeys = [
   Check<Extra<Sdk.BoostConfig, Args<"boostRegistry", "configure">>>,
   Check<Extra<Sdk.QuantityOptions, Args<"shops", "canBuy" | "buy" | "sell">>>,
   Check<Extra<Sdk.EnhancementSelector, Args<"shops", "enhanceItem">>>,
+  Check<Extra<Sdk.EquipEnhancementSelector, Args<"inventory", "equipByEnhancement">>>,
+  Check<Extra<Sdk.EquipOptions, Args<"inventory", "equip" | "equipByEnhancement">>>,
   Check<Extra<Sdk.SettingsPatch, Args<"settings", "update">>>,
   Check<Extra<Sdk.AutoReloginSettings, Args<"autoRelogin", "update">>>,
   Check<Extra<Sdk.ScriptOptionsPatch, Args<"scriptOptions", "update">>>,
+  Check<Extra<Sdk.Rooms, NonNullable<Args<"scriptOptions", "update">["rooms"]>, "kind">>,
   Check<Extra<Sdk.WatchdogRule, NonNullable<Args<"scriptOptions", "update">["stalled" | "every"]>>>,
 ];
 

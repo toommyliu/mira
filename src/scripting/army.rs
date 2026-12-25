@@ -10,7 +10,10 @@ use super::{
 use crate::{
     army::{Armies, ArmyError, Member},
     bridge::{Event, Loader, Subscription},
-    domain::auth,
+    domain::{
+        arguments::{Millis, Name},
+        auth,
+    },
     ids::RunId,
 };
 
@@ -23,17 +26,17 @@ use crate::{
 )]
 pub(crate) enum Request {
     Start {
-        name: String,
-        timeout_ms: Option<u64>,
+        name: Name,
+        timeout_ms: Option<Millis>,
     },
     Sync {
         label: String,
-        timeout_ms: Option<u64>,
+        timeout_ms: Option<Millis>,
     },
     Gather {
         label: String,
         value: Value,
-        timeout_ms: Option<u64>,
+        timeout_ms: Option<Millis>,
     },
     Until {
         label: String,
@@ -43,7 +46,7 @@ pub(crate) enum Request {
         done: bool,
     },
     Settle {
-        timeout_ms: Option<u64>,
+        timeout_ms: Option<Millis>,
     },
     Gear {
         name: String,
@@ -61,7 +64,7 @@ pub(crate) enum Request {
     },
     LoopTaunt {
         plan: Vec<Vec<loop_taunt::Target>>,
-        timeout_ms: Option<u64>,
+        timeout_ms: Option<Millis>,
     },
     TauntTurn {
         answered: Option<Answered>,
@@ -98,10 +101,6 @@ fn refuse(message: &str) -> ArmyError {
     ArmyError::from(message.to_owned())
 }
 
-fn timeout(timeout_ms: Option<u64>) -> Option<Duration> {
-    timeout_ms.map(Duration::from_millis)
-}
-
 pub(super) async fn serve(
     armies: &Armies,
     loader: &impl Loader,
@@ -111,7 +110,15 @@ pub(super) async fn serve(
     request: Request,
 ) -> CallResult {
     if let Request::Start { name, timeout_ms } = request {
-        return start(armies, loader, run, membership, &name, timeout(timeout_ms)).await;
+        return start(
+            armies,
+            loader,
+            run,
+            membership,
+            name.as_str(),
+            timeout_ms.map(Into::into),
+        )
+        .await;
     }
     let member = match &*membership.slot.borrow() {
         Slot::Joined(member) => member.clone(),
@@ -122,18 +129,22 @@ pub(super) async fn serve(
     Ok(match request {
         Request::Start { .. } => unreachable!("handled above"),
         Request::Sync { label, timeout_ms } => {
-            member.sync(&label, timeout(timeout_ms)).await?;
+            member.sync(&label, timeout_ms.map(Into::into)).await?;
             Value::Null
         }
         Request::Gather {
             label,
             value,
             timeout_ms,
-        } => json!(member.gather(&label, value, timeout(timeout_ms)).await?),
+        } => json!(
+            member
+                .gather(&label, value, timeout_ms.map(Into::into))
+                .await?
+        ),
         Request::Until { label, done } => json!(member.until(&label, done)?),
         Request::Report { done } => json!(member.report(done)?),
         Request::Settle { timeout_ms } => {
-            member.settle(timeout(timeout_ms)).await?;
+            member.settle(timeout_ms.map(Into::into)).await?;
             Value::Null
         }
         Request::Gear { name } => json!(member.gear(&name)?),
@@ -150,8 +161,14 @@ pub(super) async fn serve(
             if membership.taunting.borrow().is_some() {
                 return Err(refuse("This player is already loop taunting.").into());
             }
-            let taunting =
-                loop_taunt::join(&member, loader, &subscribe, plan, timeout(timeout_ms)).await?;
+            let taunting = loop_taunt::join(
+                &member,
+                loader,
+                &subscribe,
+                plan,
+                timeout_ms.map(Into::into),
+            )
+            .await?;
             *membership.taunting.borrow_mut() = Some(Rc::new(taunting));
             Value::Null
         }
@@ -231,7 +248,7 @@ mod tests {
         let membership = Membership::default();
         let events = Events::default();
         let start = || Request::Start {
-            name: "solo".into(),
+            name: " solo ".into(),
             timeout_ms: None,
         };
         let sync = Request::Sync {

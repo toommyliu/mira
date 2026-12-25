@@ -69,13 +69,7 @@ fn snapshot_close_running_scripts() {
                 client.closing = Some(if window {
                     Closing::window(12)
                 } else {
-                    Closing {
-                        open: true,
-                        target: CloseTarget::Tab {
-                            view: cx.entity_id(),
-                            title: "Close Player1?".into(),
-                        },
-                    }
+                    Closing::tab(cx.entity_id())
                 });
             });
             cx.new(|_| Shown(client))
@@ -235,7 +229,7 @@ fn rows_in_a_sidebar(theme: &Theme, rows: Vec<TabRow>, current: usize) -> impl I
                     })
                     .vertical()
                     .selected(current)
-                    .on_reorder(|_, _, _, _| {}),
+                    .on_move(|_, _, _, _| {}),
                 ),
         )
 }
@@ -311,7 +305,12 @@ fn every_status(view: EntityId) -> Vec<TabRow> {
                 "Nulgath",
                 playing("/s/larvae.ts", failed("bank is full"), 3),
             ),
-            ("Beleen", signing_in(Login::Disconnected { gave_up: true })),
+            (
+                "Beleen",
+                signing_in(Login::Disconnected(Relogin::GaveUp(
+                    "no server list".into(),
+                ))),
+            ),
             (
                 "Robina",
                 Summary::test(Login::Failed("wrong password".into()), None),
@@ -599,22 +598,23 @@ fn empty_client_fills_the_stage() {
                 );
 
                 let scale = width as f32 / f32::from(size.width);
-                let (stage_left, chrome_bottom) = cx.update(|cx| {
-                    let layout = cx.theme().layout;
-                    let sidebar = if sidebar_open {
-                        layout.sidebar
+                let (stage_left, chrome_bottom, corner) = cx.update(|cx| {
+                    let theme = cx.theme();
+                    let (sidebar, corner) = if sidebar_open {
+                        (theme.layout.sidebar, theme.radius.control)
                     } else {
-                        Pixels::ZERO
+                        (Pixels::ZERO, Pixels::ZERO)
                     };
                     (
                         (f32::from(sidebar) * scale).round() as u32,
-                        (f32::from(layout.chrome) * scale).round() as u32,
+                        (f32::from(theme.layout.chrome) * scale).round() as u32,
+                        (f32::from(corner) * scale).round() as u32,
                     )
                 });
                 let (left, right, top, bottom) = image
                     .enumerate_pixels()
                     .filter(|&(x, y, pixel)| {
-                        x >= stage_left && y >= chrome_bottom && pixel != background
+                        x >= stage_left + corner && y >= chrome_bottom && pixel != background
                     })
                     .map(|(x, y, _)| (x, x, y, y))
                     .reduce(|(left, right, top, bottom), (x, _, y, _)| {
@@ -668,6 +668,7 @@ fn snapshot_player_and_chrome_share_the_same_frame() {
             assert_eq!(image.get_pixel(w / 2, h / 2).0, player, "stage");
             assert_ne!(image.get_pixel(w / 12, h / 2).0, player, "sidebar");
             assert_ne!(image.get_pixel(w / 2, h / 32).0, player, "game bar");
+            assert_sidebar_color_outside_the_corner(cx, window);
         },
     );
 }
@@ -839,7 +840,11 @@ impl Render for CollapsedBar {
             .relative()
             .size_full()
             .bg(gpui::black())
-            .child(crate::windows::game_bar::preview(inset, cx))
+            .child(
+                div()
+                    .bg(cx.theme().background)
+                    .child(crate::windows::game_bar::preview(inset, cx)),
+            )
             .child(start)
     }
 }
@@ -1147,7 +1152,7 @@ impl Render for ScrollingRows {
         .vertical()
         .selected(6)
         .track_scroll(&self.scroll)
-        .on_reorder(|_, _, _, _| {});
+        .on_move(|_, _, _, _| {});
         div()
             .window_text(&theme)
             .flex()
@@ -1237,4 +1242,79 @@ fn a_pill_scrolls_to_the_nearest_tab_that_needs_you_and_goes_once_none_is_hidden
     });
     settle(cx);
     assert!(cx.debug_bounds("need-you-above").is_none());
+}
+
+#[test]
+fn snapshot_redacted_tabs() {
+    use crate::{
+        accounts::{Account, setups::SetupId},
+        automation::sign_in::ConnectionStatus,
+        domain::player::Identity,
+        tabs::{jobs::Queue, presence::Home},
+    };
+    let folder = crate::test_support::scratch("client-redacted");
+    let shown = std::cell::RefCell::new(None);
+    mira_ui::snapshot_with(
+        "client-redacted",
+        gpui::size(px(960.0), px(588.0)),
+        |window, cx| {
+            crate::settings::init(folder.join("settings.json"), cx);
+            crate::settings::set_redact(true, cx);
+            crate::accounts::account_settings::init(folder.join("characters"), cx);
+            let client = Client::empty_for_tests(&folder, cx);
+            client.update(cx, |client, cx| {
+                client.sidebar.open = true;
+                for (name, username) in [("Canary Main", "canarymain"), ("Canary Alt", "canaryalt")]
+                {
+                    let account = Account {
+                        name: name.into(),
+                        username: username.into(),
+                        password: "canary".into(),
+                        server: Some("Canary Server".into()),
+                    };
+                    let tab = cx.new(|cx| PlayerView::detached(window, cx));
+                    tab.update(cx, |tab, cx| {
+                        tab.adopt(&account, Queue::default(), cx);
+                        let player = Identity {
+                            name: username.into(),
+                            guild: Some("Canary Guild".into()),
+                            level: Some(100),
+                            class: None,
+                        };
+                        let server = Some("Canary Server".into());
+                        tab.signed_in(ConnectionStatus::Online { server, player }, cx);
+                    });
+                    client.hold(tab, window, cx);
+                }
+                let manual = cx.new(|cx| PlayerView::detached(window, cx));
+                manual.update(cx, |tab, cx| {
+                    tab.signed_in(online_as("Canary Stranger"), cx);
+                });
+                client.hold(manual, window, cx);
+                client.show(window, cx);
+            });
+            shown.replace(Some(client.clone()));
+            client
+        },
+        |cx, _| {
+            let client = shown.take().unwrap();
+            cx.update(|cx| {
+                let rows = client.read(cx).rows(cx);
+                let titles: Vec<_> = rows.iter().map(|row| row.title.to_string()).collect();
+                assert_eq!(titles[..2], ["Account 1", "Account 2"]);
+                let manual = titles[2].strip_prefix("Account ").map(str::parse::<usize>);
+                assert!(matches!(manual, Some(Ok(3 | 4))), "{titles:?}");
+                assert!(rows.iter().all(|row| row.glance.server.is_none()));
+                let setup = Home::Setup {
+                    id: SetupId::numbered(7),
+                    name: "Canary Setup".into(),
+                };
+                let options = window_options(&setup, Attention::Front, cx);
+                assert_eq!(
+                    options.titlebar.and_then(|bar| bar.title),
+                    Some("Setup 1".into())
+                );
+            });
+        },
+    );
 }

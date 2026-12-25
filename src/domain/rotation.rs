@@ -263,7 +263,7 @@ impl Rotation {
                 self.profile.steps[index].pause_after
             }
         };
-        self.paused_until = (!pause.is_zero()).then(|| now + pause);
+        self.paused_until = (!pause.is_zero()).then(|| now + Duration::from(pause));
     }
 }
 

@@ -1,6 +1,7 @@
 use serde::Serialize;
 
 use super::{
+    arguments::Wanted,
     bank,
     inventory::{ItemQuery, row},
 };
@@ -42,8 +43,8 @@ fn locate(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Stacks>, Bri
 }
 
 impl Stacks {
-    fn found(&self, wanted: i32) -> Option<Found> {
-        if self.temp.max(self.inventory).max(self.house) >= wanted {
+    fn found(&self, needed: i32) -> Option<Found> {
+        if self.temp.max(self.inventory).max(self.house) >= needed {
             return Some(Found::InReach);
         }
         if self.inventory > 0 || self.house > 0 {
@@ -59,13 +60,10 @@ impl Stacks {
     }
 }
 
-async fn find(loader: &impl Loader, query: &ItemQuery, wanted: i32) -> Result<Found, BridgeError> {
-    if wanted <= 0 {
-        return Ok(Found::InReach);
-    }
+async fn find(loader: &impl Loader, query: &ItemQuery, needed: i32) -> Result<Found, BridgeError> {
     let look = || -> Result<Option<Found>, BridgeError> {
         Ok(match locate(loader, query)? {
-            Some(stacks) => stacks.found(wanted),
+            Some(stacks) => stacks.found(needed),
             None => Some(Found::Missing),
         })
     };
@@ -97,11 +95,14 @@ pub(crate) fn held(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Hel
 pub(crate) async fn contains(
     loader: &impl Loader,
     query: &ItemQuery,
-    wanted: i32,
+    wanted: Wanted,
 ) -> Result<bool, BridgeError> {
-    Ok(match find(loader, query, wanted).await? {
+    let Some(needed) = wanted.needed() else {
+        return Ok(true);
+    };
+    Ok(match find(loader, query, needed).await? {
         Found::InReach => true,
-        Found::Banked(banked) => banked >= wanted,
+        Found::Banked(banked) => banked >= needed,
         Found::Missing => false,
     })
 }
@@ -110,9 +111,12 @@ pub(crate) async fn ensure(
     loader: &impl Loader,
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     query: &ItemQuery,
-    wanted: i32,
+    wanted: Wanted,
 ) -> Result<Ensured, BridgeError> {
-    let banked = match find(loader, query, wanted).await? {
+    let Some(needed) = wanted.needed() else {
+        return Ok(Ensured::Held);
+    };
+    let banked = match find(loader, query, needed).await? {
         Found::InReach => return Ok(Ensured::Held),
         Found::Missing => return Ok(Ensured::Missing),
         Found::Banked(banked) => banked,
@@ -120,7 +124,7 @@ pub(crate) async fn ensure(
     if !bank::withdraw(loader, subscribe, query).await? {
         return Ok(Ensured::Stuck);
     }
-    Ok(if banked >= wanted {
+    Ok(if banked >= needed {
         Ensured::Held
     } else {
         Ensured::Missing
@@ -236,9 +240,9 @@ mod tests {
             } else {
                 Ensured::Missing
             };
-            assert_eq!(contains(&loader, &gem(), wanted).await, Ok(held));
+            assert_eq!(contains(&loader, &gem(), wanted.into()).await, Ok(held));
             assert_eq!(
-                ensure(&loader, subscribe, &gem(), wanted).await,
+                ensure(&loader, subscribe, &gem(), wanted.into()).await,
                 Ok(expected)
             );
             assert_eq!(loader.count("items.locate"), 2);
@@ -252,13 +256,13 @@ mod tests {
             bank: 4,
             ..Account::default()
         });
-        assert_eq!(contains(&loader, &gem(), 4).await, Ok(true));
-        assert_eq!(contains(&loader, &gem(), 5).await, Ok(false));
+        assert_eq!(contains(&loader, &gem(), 4.into()).await, Ok(true));
+        assert_eq!(contains(&loader, &gem(), 5.into()).await, Ok(false));
         assert_eq!(loader.count("bank.loadItems"), 1);
         assert_eq!(loader.count("bank.withdraw"), 0);
 
         let before = loader.total_calls();
-        assert_eq!(contains(&loader, &gem(), 1).await, Ok(true));
+        assert_eq!(contains(&loader, &gem(), 1.into()).await, Ok(true));
         assert_eq!(loader.total_calls() - before, 1);
     }
 
@@ -272,7 +276,7 @@ mod tests {
             });
             let subscribe = |wants| events.subscribe(wants);
             assert_eq!(
-                ensure(&loader, subscribe, &gem(), wanted).await,
+                ensure(&loader, subscribe, &gem(), wanted.into()).await,
                 Ok(expected),
                 "{wanted}"
             );
@@ -290,7 +294,7 @@ mod tests {
         });
         let subscribe = |wants| events.subscribe(wants);
         assert_eq!(
-            ensure(&loader, subscribe, &gem(), 1).await,
+            ensure(&loader, subscribe, &gem(), 1.into()).await,
             Ok(Ensured::Stuck)
         );
         assert_eq!(account.borrow().bank, 4);

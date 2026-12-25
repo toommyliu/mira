@@ -487,8 +487,8 @@ impl RenderOnce for Chips {
                         .map(|item| ElementId::Name(item.clone()))
                         .collect::<Vec<_>>(),
                     move |(index, _), window, cx| chip.render(index, window, cx),
-                    move |from, to, window, cx| {
-                        reorder(from, to, window, cx);
+                    move |rows, to, window, cx| {
+                        reorder(rows[0], to, window, cx);
                         select(&selection, to, cx);
                     },
                 ))

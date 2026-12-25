@@ -73,6 +73,299 @@ type Field = string | boolean | { number: string } | null;
 type Filter = { type: GameEventKind; fields: ReadonlyArray<readonly [string, Field]> };
 type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
 
+export type WireFields = { readonly [key: string]: WireShape };
+export type WireShape =
+  | "scalar"
+  | "json"
+  | readonly [WireShape]
+  | readonly [tag: string, variants: { readonly [value: string]: WireFields }]
+  | WireFields;
+
+const monsterQuery = { monMapId: "scalar" } as const;
+const target = {
+  target: monsterQuery,
+  players: ["scalar"],
+  on: ["type", { focus: { type: "scalar" }, message: { type: "scalar", includes: "scalar" } }],
+  skips: "scalar",
+} as const;
+const answered = { lease: "scalar", cast: "scalar" } as const;
+const rooms = [
+  "kind",
+  { public: { kind: "scalar" }, private: { kind: "scalar", room: "scalar" } },
+] as const;
+const rulePatch = { action: "scalar", minutes: "scalar" } as const;
+const registered = { questId: "scalar", rewardItemId: "scalar" } as const;
+const itemQuery = { itemId: "scalar" } as const;
+const factionQuery = { factionId: "scalar" } as const;
+const trigger = { includes: "scalar", skill: "scalar" } as const;
+const condition = [
+  "type",
+  {
+    hp: { type: "scalar", of: "scalar", atMost: "scalar", atLeast: "scalar" },
+    mp: { type: "scalar", atMost: "scalar", atLeast: "scalar" },
+    aura: {
+      type: "scalar",
+      on: "scalar",
+      name: "scalar",
+      measure: "scalar",
+      atMost: "scalar",
+      atLeast: "scalar",
+    },
+  },
+] as const;
+const priorityStep = { skill: "scalar", when: [condition], pauseAfter: "scalar" } as const;
+const step = {
+  skill: "scalar",
+  when: [condition],
+  pauseAfter: "scalar",
+  onCooldown: "scalar",
+} as const;
+const profile = {
+  onCooldown: "scalar",
+  triggers: [trigger],
+  priority: [priorityStep],
+  steps: [step],
+} as const;
+const shopItemQuery = { shopItemId: "scalar", itemId: "scalar" } as const;
+const field = { number: "scalar" } as const;
+const filter = { type: "scalar", fields: [[field]] } as const;
+
+export const wireFields: {
+  readonly [D in Exclude<keyof WireArgs, "http">]: { readonly [op: string]: WireFields };
+} = {
+  army: {
+    start: { name: "scalar", timeoutMs: "scalar" },
+    sync: { label: "scalar", timeoutMs: "scalar" },
+    gather: { label: "scalar", value: "json", timeoutMs: "scalar" },
+    until: { label: "scalar", done: "scalar" },
+    report: { done: "scalar" },
+    settle: { timeoutMs: "scalar" },
+    gear: { name: "scalar" },
+    rotate: { label: "scalar", players: ["scalar"] },
+    turn: { label: "scalar", acted: "scalar" },
+    leave: { label: "scalar" },
+    loopTaunt: { plan: [[target]], timeoutMs: "scalar" },
+    tauntTurn: { answered: answered },
+  },
+  auth: { connect: { server: "scalar" } },
+  autoRelogin: {
+    update: {
+      enabled: "scalar",
+      server: "scalar",
+      delaySeconds: "scalar",
+      retries: "scalar",
+      backoffSeconds: "scalar",
+      backoffCapSeconds: "scalar",
+    },
+  },
+  settings: {
+    update: {
+      temporary: "scalar",
+      infiniteRange: "scalar",
+      provokeCell: "scalar",
+      enemyMagnet: "scalar",
+      skipCutscenes: "scalar",
+      hidePlayers: "scalar",
+      rendering: "scalar",
+      animations: "scalar",
+      collisions: "scalar",
+      ads: "scalar",
+      walkSpeed: "scalar",
+      frameRate: "scalar",
+      customName: "scalar",
+      customGuild: "scalar",
+      antiCounter: "scalar",
+      antiAfk: "scalar",
+      autoZone: "scalar",
+    },
+  },
+  scriptOptions: {
+    update: {
+      safeStartStop: "scalar",
+      restartAfterReconnect: "scalar",
+      rooms: rooms,
+      stalled: rulePatch,
+      every: rulePatch,
+    },
+  },
+  questRegistry: {
+    register: { quests: [registered], temporary: "scalar" },
+    unregister: { questIds: ["scalar"] },
+    configure: {
+      temporary: "scalar",
+      enabled: "scalar",
+      acceptRewards: "scalar",
+      acceptRequirements: "scalar",
+    },
+  },
+  dropRegistry: {
+    register: { items: [itemQuery], temporary: "scalar" },
+    unregister: { items: [itemQuery] },
+    configure: {
+      temporary: "scalar",
+      enabled: "scalar",
+      acceptAc: "scalar",
+      acceptAcMemberOnly: "scalar",
+      acceptNonAc: "scalar",
+      acceptNonAcMemberOnly: "scalar",
+      rejectOthers: "scalar",
+    },
+  },
+  boostRegistry: {
+    register: { items: [itemQuery], temporary: "scalar" },
+    unregister: { items: [itemQuery] },
+    configure: { temporary: "scalar", enabled: "scalar" },
+  },
+  player: {
+    waitForCombatExit: { timeoutMs: "scalar" },
+    faction: { query: factionQuery },
+    factionRank: { query: factionQuery },
+    factionRep: { query: factionQuery },
+    hasBoost: { kind: "scalar" },
+    joinMap: { map: "scalar", cell: "scalar", pad: "scalar", rooms: rooms },
+    jumpToCell: { cell: "scalar", pad: "scalar" },
+    goToPlayer: { username: "scalar" },
+    walkTo: { x: "scalar", y: "scalar", speed: "scalar" },
+    rest: { untilFull: "scalar" },
+    aura: { name: "scalar" },
+    hasAura: { name: "scalar" },
+    equipOutfit: { name: "scalar", keepColors: "scalar" },
+    wearOutfit: { name: "scalar", keepColors: "scalar" },
+  },
+  follow: { start: { username: "scalar" } },
+  players: { get: { username: "scalar" } },
+  world: {
+    monsters: { cell: "scalar" },
+    monster: { query: monsterQuery },
+    monsterAvailable: { query: monsterQuery },
+    monsterDrops: { query: monsterQuery },
+    setSpawnPoint: { cell: "scalar", pad: "scalar" },
+    mapItem: { itemId: "scalar" },
+    loadSwf: { swf: "scalar" },
+  },
+  combat: {
+    attack: { query: monsterQuery },
+    useSkill: { skill: "scalar", target: monsterQuery, force: "scalar", waitUntilReady: "scalar" },
+    canUseSkill: { skill: "scalar" },
+    skillCooldown: { skill: "scalar" },
+    kill: {
+      query: monsterQuery,
+      skills: ["scalar"],
+      skillIntervalMs: "scalar",
+      targetPriority: [monsterQuery],
+      profile: profile,
+    },
+    hunt: { query: monsterQuery, preferMostMatches: "scalar" },
+    farm: {
+      monster: monsterQuery,
+      item: itemQuery,
+      quantity: "scalar",
+      stayInCell: "scalar",
+      preferMostMatches: "scalar",
+      skills: ["scalar"],
+      skillIntervalMs: "scalar",
+      targetPriority: [monsterQuery],
+      profile: profile,
+    },
+  },
+  inventory: {
+    item: { query: itemQuery },
+    quantity: { query: itemQuery },
+    contains: { query: itemQuery, quantity: "scalar" },
+    equipped: { query: itemQuery },
+    usedSlots: { pool: "scalar" },
+    availableSlots: { pool: "scalar" },
+    equip: { query: itemQuery, wear: "scalar" },
+    equipByEnhancement: {
+      enhancement: "scalar",
+      special: "scalar",
+      slot: "scalar",
+      wear: "scalar",
+    },
+    unequip: { query: itemQuery },
+    wear: { query: itemQuery },
+    use: { query: itemQuery },
+  },
+  tempInventory: {
+    item: { query: itemQuery },
+    quantity: { query: itemQuery },
+    contains: { query: itemQuery, quantity: "scalar" },
+  },
+  bank: {
+    item: { query: itemQuery },
+    quantity: { query: itemQuery },
+    contains: { query: itemQuery, quantity: "scalar" },
+    deposit: { query: itemQuery },
+    withdraw: { query: itemQuery },
+    swap: { inventoryQuery: itemQuery, bankQuery: itemQuery },
+  },
+  house: {
+    item: { query: itemQuery },
+    quantity: { query: itemQuery },
+    contains: { query: itemQuery, quantity: "scalar" },
+  },
+  items: {
+    contains: { query: itemQuery, quantity: "scalar" },
+    ensure: { query: itemQuery, quantity: "scalar" },
+  },
+  quests: {
+    get: { questId: "scalar", silent: "scalar" },
+    loadBatch: { questIds: ["scalar"], silent: "scalar" },
+    inProgress: { questId: "scalar" },
+    available: { questId: "scalar" },
+    canComplete: { questId: "scalar" },
+    maxTurnIns: { questId: "scalar" },
+    accept: { questId: "scalar", silent: "scalar" },
+    acceptBatch: { questIds: ["scalar"], silent: "scalar" },
+    complete: { questId: "scalar", turnIns: "scalar", rewardItemId: "scalar" },
+    abandon: { questId: "scalar" },
+    history: { questId: "scalar", silent: "scalar" },
+    fakeComplete: { questId: "scalar", silent: "scalar" },
+  },
+  drops: {
+    item: { query: itemQuery },
+    contains: { query: itemQuery, quantity: "scalar" },
+    accept: { query: itemQuery },
+    reject: { query: itemQuery },
+  },
+  shops: {
+    load: { shopId: "scalar" },
+    loadHairShop: { shopId: "scalar" },
+    item: { query: shopItemQuery },
+    isOpen: { shopId: "scalar" },
+    close: { shopId: "scalar" },
+    canBuy: { query: shopItemQuery, quantity: "scalar" },
+    maxBuyQuantity: { query: shopItemQuery },
+    buy: { query: shopItemQuery, quantity: "scalar" },
+    sell: { query: itemQuery, quantity: "scalar" },
+    enhanceItem: { query: itemQuery, enhancement: "scalar", special: "scalar" },
+  },
+  packets: {
+    subscribe: { id: "scalar", from: "scalar", cmds: ["scalar"] },
+    sendToServer: { packet: "scalar" },
+    sendToClient: { data: "json" },
+  },
+  events: { subscribe: { id: "scalar", filter: filter } },
+  feeds: { next: { id: "scalar" }, close: { id: "scalar" } },
+  flash: {
+    get: { path: "scalar" },
+    getStatic: { path: "scalar" },
+    isNull: { path: "scalar" },
+    set: { path: "scalar", value: "json" },
+    call: { path: "scalar", args: ["json"] },
+  },
+  fs: {
+    read: { path: "scalar" },
+    write: { path: "scalar", text: "scalar" },
+    append: { path: "scalar", text: "scalar" },
+    list: { path: "scalar" },
+    stat: { path: "scalar" },
+    remove: { path: "scalar" },
+  },
+  script: { beep: { times: "scalar" } },
+  session: { get: { username: "scalar" }, watch: { username: "scalar", after: "scalar" } },
+};
+
 export type WireArgs = {
   army:
     | [op: "start", args: { name: string; timeoutMs?: number | null | undefined }]
@@ -262,7 +555,7 @@ export type WireArgs = {
         op: "useSkill",
         args: {
           skill: Skill;
-          target?: MonsterQuery | null | undefined;
+          target?: MonsterQuery | undefined;
           force?: boolean | null | undefined;
           waitUntilReady?: boolean | null | undefined;
         },

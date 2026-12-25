@@ -114,6 +114,18 @@ fn a_loaded_file_replaces_the_run_once_it_ends_and_starts_only_when_asked() {
 }
 
 #[test]
+fn loading_another_file_while_the_run_stops_replaces_the_status() {
+    let mut tab = Scene::online("main");
+    tab.run("old.ts");
+    tab.send(load("next.ts", true));
+    let stopping = tab.jobs.status().clone();
+    tab.send(load("other.ts", true));
+    assert_eq!(tab.shows(), Some(("old.ts", ScriptPhase::Stopping)));
+    assert_eq!(tab.jobs.upcoming(), Some(&PathBuf::from("other.ts")));
+    assert!(!Arc::ptr_eq(tab.jobs.status(), &stopping));
+}
+
+#[test]
 fn a_tab_set_to_start_and_stop_safely_retreats_around_a_run() {
     let mut tab = Scene::online("main");
     tab.tab.safe = true;

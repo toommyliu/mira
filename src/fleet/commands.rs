@@ -661,11 +661,28 @@ pub(crate) fn select_server(
     Ok(())
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct ScheduleOverlap {
+    pub(crate) account: AccountId,
+    pub(crate) account_name: String,
+    pub(crate) setup: SetupId,
+    pub(crate) setup_name: String,
+}
+
+impl ScheduleOverlap {
+    pub(crate) fn message(&self) -> String {
+        format!(
+            "{} is also in {}, which is scheduled to start at the same time.",
+            self.account_name, self.setup_name
+        )
+    }
+}
+
 pub(crate) fn schedule_overlap(
     setup: &Setup,
     trigger: schedules::ScheduleTrigger,
     cx: &App,
-) -> Option<String> {
+) -> Option<ScheduleOverlap> {
     let store = AccountsStore::read(cx);
     schedules::sharing_a_start(setup.id(), trigger, cx)
         .into_iter()
@@ -676,10 +693,12 @@ pub(crate) fn schedule_overlap(
                 .iter()
                 .filter(|member| other.has(member))
                 .find_map(|member| store.account(member))?;
-            Some(format!(
-                "{} is also in {}, which is scheduled to start at the same time.",
-                account.name, other.name
-            ))
+            Some(ScheduleOverlap {
+                account: account.id(),
+                account_name: account.name.clone(),
+                setup: other.id(),
+                setup_name: other.name.clone(),
+            })
         })
 }
 
@@ -706,7 +725,8 @@ pub(crate) async fn set_schedule(
                 Some(saved) if saved != checked => return Err(ScheduleError::SetupChanged),
                 Some(_) => {}
             }
-            let overlap = |cx: &App| schedule_overlap(checked, trigger, cx);
+            let overlap =
+                |cx: &App| schedule_overlap(checked, trigger, cx).map(|overlap| overlap.message());
             schedules::try_save_checked(checked.id(), trigger, overlap, cx)
         })?;
         if saved {

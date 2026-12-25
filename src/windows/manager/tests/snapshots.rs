@@ -461,7 +461,12 @@ fn snapshot_every_card_state() {
             signing_in(Login::LoggingIn { attempt: 2, of: 3 }),
         ),
         ("logged-out", signing_in(Login::LoggedOut)),
-        ("gave-up", signing_in(Login::Disconnected { gave_up: true })),
+        (
+            "gave-up",
+            signing_in(Login::Disconnected(Relogin::GaveUp(
+                "no server list".into(),
+            ))),
+        ),
         ("reconnecting", signing_in(Login::Reconnecting)),
         ("script-queued", playing(daily(ScriptPhase::Queued, now))),
         (
@@ -495,12 +500,16 @@ fn snapshot_every_card_state() {
         ("choose-server", signing_in(Login::ChooseServer)),
         (
             "disconnected",
-            signing_in(Login::Disconnected { gave_up: false }),
+            signing_in(Login::Disconnected(Relogin::Off)),
+        ),
+        (
+            "disconnected-relogin-on",
+            signing_in(Login::Disconnected(Relogin::On)),
         ),
         (
             "disconnected-held",
             Presence::Open(Summary::test(
-                Login::Disconnected { gave_up: false },
+                Login::Disconnected(Relogin::Off),
                 daily(ScriptPhase::Held, minutes(2)),
             )),
         ),
@@ -531,7 +540,7 @@ fn snapshot_every_card_state() {
             Presence::Unopened("Couldn't read accounts.json".into()),
         ),
     ];
-    shoot_states("manager-states", size(px(1000.0), px(1160.0)), states);
+    shoot_states("manager-states", size(px(1000.0), px(1272.0)), states);
 }
 
 fn shoot_states(name: &str, window_size: Size<gpui::Pixels>, states: Vec<(&str, Presence)>) {
@@ -576,6 +585,100 @@ fn shoot_states(name: &str, window_size: Size<gpui::Pixels>, states: Vec<(&str, 
             manager.view = View::Setup(id_of("Every state", cx));
             manager
         })
+    }) {
+        assert!(written.exists());
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn snapshot_redacted_accounts() {
+    let dir = std::env::temp_dir().join(format!("mira-manager-redacted-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let accounts = [("Canary Main", "canarymain"), ("Canary Alt", "canaryalt")];
+    std::fs::write(
+        dir.join("accounts.json"),
+        serde_json::json!({
+            "accounts": accounts.map(|(name, username)| serde_json::json!({
+                "name": name,
+                "username": username,
+                "password": "x",
+                "server": "Canary Server",
+            })),
+        })
+        .to_string(),
+    )
+    .unwrap();
+    crate::accounts::write_setups(
+        &dir,
+        vec![Setup::new(
+            "Canary Setup".into(),
+            accounts.map(|(_, username)| id(username)).to_vec(),
+            vec![Step::of(script("daily.ts"))],
+        )],
+    );
+    let online = Presence::Open(Summary {
+        place: Some(Place {
+            server: Some("Canary Server".into()),
+            area: Some("battleon-4242".into()),
+            cell: Some("Enter".into()),
+        }),
+        ..Summary::test(Login::Online, None)
+    });
+    for written in mira_ui::snapshot("manager-redacted", opening(), |_, cx| {
+        crate::settings::init(dir.join("settings.json"), cx);
+        crate::settings::set_redact(true, cx);
+        crate::accounts::install_from(&dir, cx);
+        init_schedules(&dir, fixed_now, cx);
+        let presences = accounts
+            .iter()
+            .map(|(_, username)| (id(username), online.clone()))
+            .collect();
+        let manager = cx.new(|cx| {
+            supply(presences, cx);
+            Manager::new(cx)
+        });
+        manager.update(cx, |manager, cx| {
+            let fleet = manager.fleet.read(cx).snapshot().clone();
+            let cards = manager.cards(&fleet, Instant::now(), cx);
+            let real_names: Vec<_> = cards
+                .iter()
+                .map(|(account, _)| account.name.as_str())
+                .collect();
+            assert_eq!(real_names, ["Canary Main", "Canary Alt"]);
+            assert!(
+                cards
+                    .iter()
+                    .all(|(account, _)| account.server.as_deref() == Some("Canary Server"))
+            );
+            let display_names: Vec<_> = cards
+                .iter()
+                .map(|(account, _)| {
+                    crate::windows::redacted::account_name(&account.id(), account.name.clone(), cx)
+                        .to_string()
+                })
+                .collect();
+            assert_eq!(display_names, ["Account 1", "Account 2"]);
+            let shown = format!(
+                "{:?}",
+                cards.iter().map(|(_, card)| card).collect::<Vec<_>>()
+            );
+            assert!(!shown.to_lowercase().contains("canary"), "{shown}");
+            assert!(!shown.contains("4242"), "{shown}");
+            assert!(shown.contains("Battleon"), "{shown}");
+            let found = |query: &str, cx: &mut Context<Manager>| {
+                set_text(&manager.search, query, cx);
+                manager
+                    .shown(cx)
+                    .iter()
+                    .map(Account::id)
+                    .collect::<Vec<_>>()
+            };
+            assert_eq!(found("canary", cx), []);
+            assert_eq!(found("Account 1", cx), [id("canarymain")]);
+            set_text(&manager.search, "", cx);
+        });
+        manager
     }) {
         assert!(written.exists());
     }
@@ -657,7 +760,7 @@ fn snapshot_cards_with_scripts_queued() {
             "disconnected",
             with_queue(
                 signed_out(
-                    Login::Disconnected { gave_up: false },
+                    Login::Disconnected(Relogin::Off),
                     ended("daily.ts", ScriptPhase::Held, 2),
                 ),
                 2,
@@ -786,7 +889,7 @@ fn snapshot_stress() {
             "stoppingone",
             playing("ArchPaladin", "battleon", state(ScriptPhase::Stopping, minutes(14))),
         ),
-        ("disconnected one", "disconnectedone", signing_in(Login::Disconnected { gave_up: false })),
+        ("disconnected one", "disconnectedone", signing_in(Login::Disconnected(Relogin::Off))),
         ("loading", "loadingone", signing_in(Login::Loading(Some(100)))),
     ];
     let dir = std::env::temp_dir().join(format!("mira-manager-stress-{}", std::process::id()));

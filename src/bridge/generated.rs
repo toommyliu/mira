@@ -164,6 +164,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "settings.setInfiniteRange",
     "settings.setOtherPlayersVisible",
     "settings.setPresenting",
+    "settings.setRedacted",
     "settings.setSkipCutscenes",
     "settings.setStageFrameRate",
     "settings.setWalkSpeed",
@@ -1569,6 +1570,12 @@ pub(crate) mod settings {
         let call_args = vec![Value::Bool(visible)];
         let reply = loader.call("settings.setPresenting", call_args)?;
         Ok(decode("settings.setPresenting", reply)?)
+    }
+
+    pub(crate) fn set_redacted(loader: &impl Loader, enabled: bool) -> Result<(), BridgeError> {
+        let call_args = vec![Value::Bool(enabled)];
+        let reply = loader.call("settings.setRedacted", call_args)?;
+        Ok(decode("settings.setRedacted", reply)?)
     }
 
     pub(crate) fn set_skip_cutscenes(

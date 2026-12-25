@@ -3,7 +3,7 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use tokio::{
     sync::watch,
-    time::{Instant, sleep},
+    time::{Instant, sleep, sleep_until},
 };
 
 use crate::bridge::{self, BridgeError, Loader};
@@ -71,9 +71,14 @@ impl Settings {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum ReloginPhase {
+pub(crate) enum Relogin {
     Off,
-    Armed,
+    On,
+    GaveUp(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Recovery {
     Waiting(Countdown),
     Attempt {
         attempt: u32,
@@ -84,7 +89,6 @@ pub(crate) enum ReloginPhase {
         of: u32,
         countdown: Countdown,
     },
-    Failed(String),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -94,7 +98,7 @@ pub(crate) struct Countdown {
 }
 
 impl Countdown {
-    fn starting(length: Duration) -> Self {
+    pub(crate) fn starting(length: Duration) -> Self {
         let from = Instant::now().into_std();
         Self {
             from,
@@ -112,7 +116,6 @@ impl Countdown {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Report {
-    Phase(ReloginPhase),
     Servers(Vec<String>),
     LoginCaptured,
 }
@@ -179,37 +182,36 @@ pub(crate) async fn recover(
     credentials: &Credentials,
     desired_server: Option<&str>,
     settings: &Settings,
-    phase: impl Fn(ReloginPhase),
+    mut countdown: Countdown,
+    progress: impl Fn(Recovery),
 ) -> Result<LoginOutcome, AttemptError> {
     let of = settings.retries + 1;
     let cap = Duration::from_secs(settings.backoff_cap_seconds.into());
     let mut backoff = Duration::from_secs(settings.backoff_seconds.into()).min(cap);
-    let mut wait = Duration::from_secs(settings.delay_seconds.into());
     let mut attempt = 1;
     loop {
         let waiting = |countdown| match attempt {
-            1 => ReloginPhase::Waiting(countdown),
-            _ => ReloginPhase::Backoff {
+            1 => Recovery::Waiting(countdown),
+            _ => Recovery::Backoff {
                 attempt: attempt - 1,
                 of,
                 countdown,
             },
         };
-        let countdown = Countdown::starting(wait);
-        phase(waiting(countdown));
-        sleep(wait).await;
+        progress(waiting(countdown));
+        sleep_until(countdown.until.into()).await;
         let queued = logins.reserve_slot();
         if !queued.is_zero() {
-            phase(waiting(countdown.extended(queued)));
+            progress(waiting(countdown.extended(queued)));
             sleep(queued).await;
         }
-        phase(ReloginPhase::Attempt { attempt, of });
+        progress(Recovery::Attempt { attempt, of });
         let result = attempt_once(loader, credentials, desired_server).await;
         match result {
             Ok(outcome) => return Ok(outcome),
             Err(error) if error.retryable() && attempt < of => {
                 tracing::warn!(%error, attempt, "auto relogin attempt failed");
-                wait = backoff;
+                countdown = Countdown::starting(backoff);
                 backoff = (backoff * 2).min(cap);
                 attempt += 1;
             }
@@ -272,7 +274,7 @@ pub(super) mod tests {
     use tokio::{task::LocalSet, time::Instant};
 
     use super::*;
-    use crate::automation::sign_in;
+    use crate::automation::sign_in::{self, ConnectionStatus};
     use crate::bridge::{Event, Events, Value};
     use crate::domain::testing::{FakeLoader, readiness};
 
@@ -285,9 +287,12 @@ pub(super) mod tests {
         pub(crate) failing_logins: u32,
         pub(crate) nameless: bool,
         missing_login: bool,
+        slow_login: bool,
+        listing: bool,
         loading: bool,
         deferred_connect: bool,
         drop_on_ready: bool,
+        unreadable: bool,
         failing_connects: u32,
         redirect: Option<String>,
         refusals: HashMap<String, Vec<(&'static str, &'static str)>>,
@@ -325,6 +330,12 @@ pub(super) mod tests {
                 };
                 Ok(match callback {
                     "auth.isLoggedIn" => Value::Bool(game.connected),
+                    "player.getReadiness" if game.connected && game.unreadable => {
+                        return Err(BridgeError::Threw {
+                            callback: "player.getReadiness",
+                            message: "the player isn't there".into(),
+                        });
+                    }
                     "player.getReadiness" => {
                         let in_world = !game.loading && game.dialog.is_none();
                         let reply = readiness(game.connected, in_world, in_world);
@@ -337,7 +348,11 @@ pub(super) mod tests {
                         reply
                     }
                     "auth.isTemporarilyKicked" => Value::Bool(false),
-                    "flash.isNull" => Value::Bool(!game.listed),
+                    "flash.isNull" => {
+                        let listed = game.listed;
+                        game.listed |= std::mem::take(&mut game.listing);
+                        Value::Bool(!listed)
+                    }
                     "flash.getConnMcText" => text(game.dialog.as_deref().unwrap_or("null")),
                     "auth.getServers" => Value::List(vec![
                         object(&[("sName", "Twilly")]),
@@ -360,7 +375,8 @@ pub(super) mod tests {
                         if game.failing_logins > 0 {
                             game.failing_logins -= 1;
                         } else {
-                            game.listed = true;
+                            game.listing = true;
+                            game.listed = !game.slow_login;
                         }
                         Value::Undefined
                     }
@@ -402,6 +418,7 @@ pub(super) mod tests {
                         game.logouts += 1;
                         let was_connected = std::mem::take(&mut game.connected);
                         game.listed = false;
+                        game.listing = false;
                         if game.dialog.take().is_some() {
                             dialog.send_replace(false);
                         }
@@ -462,12 +479,25 @@ pub(super) mod tests {
         world: World,
         loader: Rc<FakeLoader>,
         logins: Rc<Logins>,
-        statuses: Rc<RefCell<Vec<sign_in::SignInStatus>>>,
+        statuses: Rc<RefCell<Vec<ConnectionStatus>>>,
         settings: watch::Sender<Settings>,
         reports: Rc<RefCell<Vec<Report>>>,
     }
 
     impl Running {
+        fn connect_from_script(
+            &self,
+            server: &str,
+        ) -> tokio::sync::oneshot::Receiver<Result<(), ConnectError>> {
+            let (reply, result) = tokio::sync::oneshot::channel();
+            self.logins
+                .request(auth::Request::Script(auth::ScriptRequest::Connect {
+                    server: server.into(),
+                    reply,
+                }));
+            result
+        }
+
         fn switch(&self, server: &str) {
             self.logins.request(auth::Request::SignIn {
                 credentials: self.logins.last().unwrap().credentials,
@@ -517,12 +547,12 @@ pub(super) mod tests {
         let start = running.world.start.into_std();
         let mut ends: Vec<Duration> = Vec::new();
         let mut last: Option<Countdown> = None;
-        for report in running.reports.borrow().iter() {
-            let countdown = match report {
-                Report::Phase(
-                    ReloginPhase::Waiting(countdown) | ReloginPhase::Backoff { countdown, .. },
-                ) => *countdown,
-                _ => continue,
+        for status in running.statuses.borrow().iter() {
+            let ConnectionStatus::Reconnecting(
+                Recovery::Waiting(countdown) | Recovery::Backoff { countdown, .. },
+            ) = *status
+            else {
+                continue;
             };
             let end = countdown.until - start;
             if last.is_some_and(|last| last.from == countdown.from) {
@@ -535,16 +565,16 @@ pub(super) mod tests {
         ends
     }
 
-    fn last_phase(running: &Running) -> Option<ReloginPhase> {
-        running
-            .reports
-            .borrow()
-            .iter()
-            .rev()
-            .find_map(|report| match report {
-                Report::Phase(phase) => Some(phase.clone()),
-                Report::Servers(_) | Report::LoginCaptured => None,
-            })
+    fn last(running: &Running) -> Option<ConnectionStatus> {
+        running.statuses.borrow().last().cloned()
+    }
+
+    fn is_joining(running: &Running) -> bool {
+        matches!(last(running), Some(ConnectionStatus::Joining { .. }))
+    }
+
+    fn is_online(running: &Running) -> bool {
+        matches!(last(running), Some(ConnectionStatus::Online { .. }))
     }
 
     #[tokio::test(start_paused = true)]
@@ -564,27 +594,25 @@ pub(super) mod tests {
                     .refusals
                     .insert("Yorumi".into(), vec![("full", "Full")]);
                 running.statuses.borrow_mut().clear();
-                running.reports.borrow_mut().clear();
                 running.switch("Yorumi");
                 after(1).await;
                 running.world.connect();
                 after(1).await;
                 running.world.lose_connection();
                 after(5).await;
-                assert!(!running.reports.borrow().iter().any(|report| matches!(
-                    report,
-                    Report::Phase(
-                        ReloginPhase::Waiting(_)
-                            | ReloginPhase::Attempt { .. }
-                            | ReloginPhase::Backoff { .. }
-                    )
-                )));
+                assert!(
+                    !running
+                        .statuses
+                        .borrow()
+                        .iter()
+                        .any(|status| matches!(status, ConnectionStatus::Reconnecting(_)))
+                );
                 let online: Vec<_> = running
                     .statuses
                     .borrow()
                     .iter()
                     .filter_map(|status| match status {
-                        sign_in::SignInStatus::Online { server, .. } => server.clone(),
+                        ConnectionStatus::Online { server, .. } => server.clone(),
                         _ => None,
                     })
                     .collect();
@@ -612,15 +640,14 @@ pub(super) mod tests {
                 running.world.connect();
                 after(1).await;
                 running.statuses.borrow_mut().clear();
-                running.reports.borrow_mut().clear();
                 running.switch("Yorumi");
                 after(30).await;
                 assert_eq!(running.world.game.borrow().connects, ["Yorumi"]);
                 assert!(matches!(running.statuses.borrow().as_slice(), [
-                sign_in::SignInStatus::LoggingIn { .. },
-                sign_in::SignInStatus::Online { server: Some(server), .. }
+                ConnectionStatus::LoggingIn { .. },
+                ConnectionStatus::Joining { .. },
+                ConnectionStatus::Online { server: Some(server), .. }
             ] if server == "Yorumi"));
-                assert_eq!(last_phase(&running), None);
             })
             .await;
     }
@@ -635,12 +662,18 @@ pub(super) mod tests {
             running.world.game.borrow_mut().redirect = Some("Twilly".into());
             running.world.lose_connection();
             after(1).await;
-            assert!(matches!(last_phase(&running), Some(ReloginPhase::Backoff { .. })));
-            assert_eq!(*running.statuses.borrow(), [sign_in::SignInStatus::Offline]);
+            assert!(matches!(
+                running.statuses.borrow().as_slice(),
+                [
+                    ConnectionStatus::Reconnecting(Recovery::Waiting(_)),
+                    ConnectionStatus::Reconnecting(Recovery::Attempt { .. }),
+                    ConnectionStatus::Reconnecting(Recovery::Backoff { .. }),
+                ]
+            ));
             after(6).await;
             assert_eq!(running.world.game.borrow().connects, ["Yorumi", "Yorumi"]);
             assert!(matches!(running.statuses.borrow().last(),
-                Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Yorumi"
+                Some(ConnectionStatus::Online { server: Some(server), .. }) if server == "Yorumi"
             ));
         }).await;
     }
@@ -660,12 +693,12 @@ pub(super) mod tests {
                     running.world.lose_connection();
                     after(1).await;
                     assert!(matches!(
-                        last_phase(&running),
-                        Some(ReloginPhase::Waiting(_))
+                        last(&running),
+                        Some(ConnectionStatus::Reconnecting(Recovery::Waiting(_)))
                     ));
                     running.switch("Yorumi");
                     after(1).await;
-                    assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+                    assert!(is_online(&running));
                     assert_eq!(running.logins.last().unwrap().server, "Yorumi");
                     running.world.lose_connection();
                     after(9).await;
@@ -700,12 +733,12 @@ pub(super) mod tests {
                 running.world.lose_connection();
                 after(1).await;
                 assert!(matches!(
-                    last_phase(&running),
-                    Some(ReloginPhase::Backoff { .. })
+                    last(&running),
+                    Some(ConnectionStatus::Reconnecting(Recovery::Backoff { .. }))
                 ));
                 running.switch("Yorumi");
                 after(30).await;
-                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+                assert!(is_online(&running));
                 assert_eq!(running.world.game.borrow().connects, ["Twilly", "Yorumi"]);
                 assert_eq!(running.logins.last().unwrap().server, "Yorumi");
             })
@@ -759,7 +792,7 @@ pub(super) mod tests {
                 assert_eq!(game.connects, ["Twilly"]);
                 assert!(game.connected);
                 drop(game);
-                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+                assert!(is_online(&running));
             })
             .await;
     }
@@ -856,10 +889,10 @@ pub(super) mod tests {
                 after(600).await;
                 assert_eq!(running.world.game.borrow().logins.len(), 3);
                 assert_eq!(
-                    last_phase(&running),
-                    Some(ReloginPhase::Failed(
+                    last(&running),
+                    Some(ConnectionStatus::Disconnected(Relogin::GaveUp(
                         LoginError::NoServerSelection.to_string()
-                    ))
+                    )))
                 );
             })
             .await;
@@ -881,15 +914,15 @@ pub(super) mod tests {
                 after(600).await;
                 assert_eq!(running.world.game.borrow().connects.len(), 1);
                 assert_eq!(
-                    last_phase(&running),
-                    Some(ReloginPhase::Failed(
+                    last(&running),
+                    Some(ConnectionStatus::Disconnected(Relogin::GaveUp(
                         ConnectError::PlayerUnready.to_string()
-                    ))
+                    )))
                 );
                 running.world.game.borrow_mut().loading = false;
                 running.world.connect();
                 after(1).await;
-                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+                assert!(is_online(&running));
             })
             .await;
     }
@@ -906,8 +939,8 @@ pub(super) mod tests {
         running.world.lose_connection();
         after(30).await;
         assert!(matches!(
-            last_phase(&running),
-            Some(ReloginPhase::Failed(_))
+            last(&running),
+            Some(ConnectionStatus::Disconnected(Relogin::GaveUp(_)))
         ));
         running
     }
@@ -923,7 +956,7 @@ pub(super) mod tests {
                 let game = running.world.game.borrow();
                 assert_eq!(game.connects, ["Twilly"]);
                 assert!(game.connected);
-                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+                assert!(is_online(&running));
             })
             .await;
     }
@@ -944,7 +977,7 @@ pub(super) mod tests {
                 assert_eq!(game.logins.len(), 2);
                 assert_eq!(game.connects, ["Twilly"]);
                 assert!(game.connected);
-                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+                assert!(is_online(&running));
             })
             .await;
     }
@@ -1017,13 +1050,16 @@ pub(super) mod tests {
                 running.world.lose_connection();
                 after(60).await;
                 assert!(running.world.game.borrow().logins.is_empty());
-                assert_eq!(last_phase(&running), Some(ReloginPhase::Off));
+                assert_eq!(
+                    last(&running),
+                    Some(ConnectionStatus::Disconnected(Relogin::Off))
+                );
             })
             .await;
     }
 
     #[tokio::test(start_paused = true)]
-    async fn relogin_enabled_while_offline_stays_in_progress_until_the_player_is_identified() {
+    async fn relogin_enabled_while_offline_joins_until_the_player_is_identified() {
         LocalSet::new()
             .run_until(async {
                 let running = start(Settings::default());
@@ -1035,14 +1071,11 @@ pub(super) mod tests {
                 running.settings.send(enabled()).unwrap();
                 after(30).await;
                 assert_eq!(running.world.game.borrow().connects, ["Twilly"]);
-                assert!(matches!(
-                    last_phase(&running),
-                    Some(ReloginPhase::Attempt { .. })
-                ));
+                assert!(is_joining(&running));
                 let reads = running.loader.count("flash.getConnMcText");
                 running.world.game.borrow_mut().nameless = false;
                 after(1).await;
-                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+                assert!(is_online(&running));
                 assert_eq!(running.loader.count("flash.getConnMcText"), reads);
             })
             .await;
@@ -1064,7 +1097,7 @@ pub(super) mod tests {
                 running.world.game.borrow_mut().nameless = false;
                 after(10).await;
                 assert_eq!(running.world.game.borrow().connects, ["Twilly", "Twilly"]);
-                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+                assert!(is_online(&running));
             })
             .await;
     }
@@ -1136,12 +1169,484 @@ pub(super) mod tests {
         LocalSet::new()
             .run_until(async {
                 let running = start(enabled());
-                running.world.game.borrow_mut().connected = false;
+                running.world.game.borrow_mut().missing_login = true;
+                running.world.connect();
+                after(1).await;
                 running.world.lose_connection();
                 after(60).await;
                 assert!(running.world.game.borrow().logins.is_empty());
+                assert_eq!(
+                    last(&running),
+                    Some(ConnectionStatus::Disconnected(Relogin::On))
+                );
+                running.settings.send(Settings::default()).unwrap();
+                after(1).await;
+                assert_eq!(
+                    last(&running),
+                    Some(ConnectionStatus::Disconnected(Relogin::Off))
+                );
             })
             .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn turning_relogin_on_while_a_script_connects_reconnects_once_the_script_fails() {
+        for connecting_for in [0, 1] {
+            LocalSet::new()
+                .run_until(async {
+                    let running = start(Settings::default());
+                    running.world.connect();
+                    after(1).await;
+                    running.world.lose_connection();
+                    after(1).await;
+                    running.world.game.borrow_mut().deferred_connect = true;
+                    let connecting = running.connect_from_script("Twilly");
+                    if connecting_for > 0 {
+                        after(connecting_for).await;
+                    }
+                    running.settings.send(enabled()).unwrap();
+                    after(1).await;
+                    assert_eq!(
+                        last(&running),
+                        Some(ConnectionStatus::Disconnected(Relogin::On))
+                    );
+                    assert_eq!(connecting.await.unwrap(), Err(ConnectError::PlayerUnready));
+                    after(60).await;
+                    assert!(is_online(&running), "{:?}", last(&running));
+                })
+                .await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_script_connect_that_times_out_stays_on_a_server_it_cannot_read() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings::default());
+                running.world.game.borrow_mut().loading = true;
+                let connecting = running.connect_from_script("Twilly");
+                after(1).await;
+                assert!(is_joining(&running), "{:?}", last(&running));
+                running.world.game.borrow_mut().server = Some(String::new());
+                assert_eq!(connecting.await.unwrap(), Err(ConnectError::PlayerUnready));
+                after(1).await;
+                assert_eq!(running.world.game.borrow().logouts, 0);
+                assert!(is_joining(&running), "{:?}", last(&running));
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_script_redirected_while_connected_leaves_the_wrong_server() {
+        for settings in [Settings::default(), enabled()] {
+            LocalSet::new()
+                .run_until(async {
+                    let running = start(settings.clone());
+                    running.world.connect();
+                    after(1).await;
+                    running.world.game.borrow_mut().loading = true;
+                    running.world.game.borrow_mut().redirect = Some("Artix".into());
+                    let connecting = running.connect_from_script("Yorumi");
+                    after(5).await;
+                    assert!(running.world.game.borrow().connected);
+                    assert!(is_online(&running), "{:?}", last(&running));
+                    assert_eq!(connecting.await.unwrap(), Err(ConnectError::PlayerUnready));
+                    running.world.game.borrow_mut().loading = false;
+                    after(60).await;
+                    assert_eq!(running.world.game.borrow().logouts, 1);
+                    assert_eq!(running.logins.last().unwrap().server, "Twilly");
+                    if settings.enabled {
+                        assert_eq!(running.world.game.borrow().connects, ["Yorumi", "Twilly"]);
+                        assert!(is_online(&running), "{:?}", last(&running));
+                    } else {
+                        assert_eq!(
+                            last(&running),
+                            Some(ConnectionStatus::Disconnected(Relogin::Off))
+                        );
+                    }
+                })
+                .await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_login_that_fails_after_landing_waits_for_the_player() {
+        for (relogin, retries) in [(true, 0), (true, 1), (false, 0), (false, 1)] {
+            LocalSet::new()
+                .run_until(async {
+                    let running = start(Settings {
+                        enabled: relogin,
+                        delay_seconds: 0,
+                        retries,
+                        ..Settings::default()
+                    });
+                    running.world.connect();
+                    after(1).await;
+                    running.world.game.borrow_mut().unreadable = true;
+                    running.world.lose_connection();
+                    if !relogin {
+                        after(1).await;
+                        running.switch("Twilly");
+                    }
+                    after(60).await;
+                    assert_eq!(running.world.game.borrow().connects, ["Twilly"]);
+                    assert!(is_joining(&running), "{:?}", last(&running));
+                    running.world.game.borrow_mut().unreadable = false;
+                    after(1).await;
+                    assert!(is_online(&running), "{:?}", last(&running));
+                })
+                .await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_login_whose_connection_dies_silently_while_loading_reports_its_failure() {
+        for relogin in [true, false] {
+            LocalSet::new()
+                .run_until(async {
+                    let running = start(Settings {
+                        enabled: relogin,
+                        delay_seconds: 0,
+                        retries: 0,
+                        ..Settings::default()
+                    });
+                    running.world.connect();
+                    after(1).await;
+                    running.world.lose_connection();
+                    running.world.game.borrow_mut().loading = true;
+                    if !relogin {
+                        after(1).await;
+                        running.switch("Twilly");
+                    }
+                    after(5).await;
+                    assert!(is_joining(&running), "{:?}", last(&running));
+                    running.world.game.borrow_mut().connected = false;
+                    after(600).await;
+                    let error = ConnectError::PlayerUnready.to_string();
+                    assert_eq!(
+                        last(&running),
+                        Some(if relogin {
+                            ConnectionStatus::Disconnected(Relogin::GaveUp(error))
+                        } else {
+                            ConnectionStatus::Failed(error)
+                        })
+                    );
+                    assert_eq!(running.world.game.borrow().connects, ["Twilly"]);
+                })
+                .await;
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_settings_edit_logs_in_only_after_a_dropped_connection() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings::default());
+                running.world.connect();
+                after(1).await;
+                running.logins.script(auth::ScriptRequest::Logout).await;
+                running.settings.send(enabled()).unwrap();
+                after(60).await;
+                assert_eq!(last(&running), Some(ConnectionStatus::LoggedOut));
+                assert!(running.world.game.borrow().logins.is_empty());
+
+                running.logins.request(auth::Request::SignIn {
+                    credentials: running.logins.last().unwrap().credentials,
+                    server: None,
+                });
+                after(1).await;
+                for enabled in [false, true, false] {
+                    running
+                        .settings
+                        .send_modify(|settings| settings.enabled = enabled);
+                    after(60).await;
+                    assert_eq!(last(&running), Some(ConnectionStatus::ChooseServer));
+                }
+                assert_eq!(running.world.game.borrow().logins.len(), 1);
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_settings_edit_notices_a_connection_that_dropped_silently() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings::default());
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().connected = false;
+                running
+                    .settings
+                    .send_modify(|settings| settings.retries += 1);
+                after(1).await;
+                assert_eq!(
+                    last(&running),
+                    Some(ConnectionStatus::Disconnected(Relogin::Off))
+                );
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_game_joined_by_hand_reads_as_joining_until_its_player_is_identified() {
+        type Join = fn(&Running);
+        let ways: [(&str, Settings, Join); 3] = [
+            ("while relogin is off", Settings::default(), |running| {
+                running.world.connect()
+            }),
+            ("while relogin waits", enabled(), |running| {
+                running.world.connect()
+            }),
+            ("seen on a settings edit", enabled(), |running| {
+                running.world.game.borrow_mut().connected = true;
+                running
+                    .settings
+                    .send_modify(|settings| settings.retries += 1);
+            }),
+        ];
+        for (way, settings, join) in ways {
+            LocalSet::new()
+                .run_until(async {
+                    let running = start(settings);
+                    running.world.connect();
+                    after(1).await;
+                    running.world.lose_connection();
+                    after(1).await;
+                    running.world.game.borrow_mut().nameless = true;
+                    join(&running);
+                    after(30).await;
+                    assert!(is_joining(&running), "{way}: {:?}", last(&running));
+                    running.world.game.borrow_mut().nameless = false;
+                    after(1).await;
+                    assert!(is_online(&running), "{way}: {:?}", last(&running));
+                })
+                .await;
+        }
+    }
+
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, sides: u64) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut mixed = self.0;
+            mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            (mixed ^ (mixed >> 31)) % sides
+        }
+
+        fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+            from[self.roll(from.len() as u64) as usize]
+        }
+    }
+
+    enum Traced {
+        Did(&'static str),
+        Published {
+            status: ConnectionStatus,
+            socket_up: bool,
+            enabled: bool,
+        },
+    }
+
+    impl std::fmt::Display for Traced {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Did(did) => write!(f, "{did}"),
+                Self::Published {
+                    status,
+                    socket_up,
+                    enabled,
+                } => write!(
+                    f,
+                    "  {status:?}, socket up: {socket_up}, relogin on: {enabled}"
+                ),
+            }
+        }
+    }
+
+    fn fault(status: &ConnectionStatus, socket_up: bool, enabled: bool) -> Option<&'static str> {
+        match status {
+            ConnectionStatus::LoggedOut
+            | ConnectionStatus::ChooseServer
+            | ConnectionStatus::Disconnected(_)
+            | ConnectionStatus::Failed(_)
+                if socket_up =>
+            {
+                Some("reads as disconnected while the socket is up")
+            }
+            ConnectionStatus::Joining { .. } | ConnectionStatus::Online { .. } if !socket_up => {
+                Some("reads as connected while the socket is down")
+            }
+            ConnectionStatus::Disconnected(relogin) if enabled == (*relogin == Relogin::Off) => {
+                Some("names the wrong auto relogin setting")
+            }
+            _ => None,
+        }
+    }
+
+    fn first_fault(trace: &[Traced], now: Option<(bool, bool)>) -> Option<&'static str> {
+        let mut last = None;
+        for traced in trace {
+            let Traced::Published {
+                status,
+                socket_up,
+                enabled,
+            } = traced
+            else {
+                continue;
+            };
+            if last.replace(status) == Some(status) {
+                return Some("published the same status twice");
+            }
+            if let Some(fault) = fault(status, *socket_up, *enabled) {
+                return Some(fault);
+            }
+        }
+        let (socket_up, enabled) = now?;
+        fault(last?, socket_up, enabled)
+    }
+
+    async fn trace_random_connection(seed: u64) -> Vec<Traced> {
+        let mut dice = Dice(seed);
+        let (world, loader) = World::new();
+        world.game.borrow_mut().missing_login = seed.is_multiple_of(4);
+        world.game.borrow_mut().slow_login = true;
+        let logins = Rc::new(Logins::default());
+        let (settings, receiver) = watch::channel(Settings {
+            enabled: seed.is_multiple_of(2),
+            retries: 1,
+            ..Settings::default()
+        });
+        let trace: Rc<RefCell<Vec<Traced>>> = Rc::default();
+        let (published, game, setting) = (trace.clone(), world.game.clone(), receiver.clone());
+        let controller = sign_in::ConnectionController::new(
+            logins.clone(),
+            world.events.subscribe(sign_in::wants),
+            world.mounted.subscribe(),
+            receiver,
+            move |status| {
+                published.borrow_mut().push(Traced::Published {
+                    status,
+                    socket_up: game.borrow().connected,
+                    enabled: setting.borrow().enabled,
+                });
+            },
+            |_| {},
+        );
+        let running = tokio::task::spawn_local(controller.run(Rc::new(loader)));
+        let (_stop, stopped) = watch::channel(false);
+        let mut script = tokio::task::spawn_local(async {});
+        for _ in 0..40 {
+            let connected = world.game.borrow().connected;
+            let server = dice.pick(&["Twilly", "Yorumi"]);
+            let did = match dice.roll(13) {
+                0 | 1 if connected => "drop",
+                0..=2 if !connected => "log in by hand",
+                3 => "hold or release the name",
+                4 => "toggle auto relogin",
+                5 => "pin or unpin a server",
+                6 => "change the delay",
+                7 => "fail the next logins",
+                8 => "sign in",
+                9 => "redirect the next connect",
+                10 => "switch server from a script",
+                11 => "log out from a script",
+                12 => "hide or show the character",
+                _ => "wait",
+            };
+            trace.borrow_mut().push(Traced::Did(did));
+            match did {
+                "drop" => world.lose_connection(),
+                "log in by hand" => {
+                    world.game.borrow_mut().server = Some(server.into());
+                    world.connect();
+                }
+                "hold or release the name" => world.game.borrow_mut().nameless ^= true,
+                "hide or show the character" => world.game.borrow_mut().unreadable ^= true,
+                "toggle auto relogin" => {
+                    settings.send_modify(|settings| settings.enabled ^= true);
+                }
+                "pin or unpin a server" => settings.send_modify(|settings| {
+                    settings.server = match settings.server {
+                        Some(_) => None,
+                        None => Some(server.into()),
+                    };
+                }),
+                "change the delay" => {
+                    let delay = dice.pick(&[0, 3, 30]);
+                    settings.send_modify(|settings| settings.delay_seconds = delay);
+                }
+                "fail the next logins" => world.game.borrow_mut().failing_logins = 2,
+                "sign in" => logins.request(auth::Request::SignIn {
+                    credentials: Credentials {
+                        username: "player1".into(),
+                        password: "hunter2".into(),
+                    },
+                    server: dice.pick(&[Some(server), None]).map(str::to_owned),
+                }),
+                "redirect the next connect" => {
+                    world.game.borrow_mut().redirect = Some(server.into());
+                }
+                "switch server from a script" => {
+                    let (logins, stopped) = (logins.clone(), stopped.clone());
+                    script = tokio::task::spawn_local(async move {
+                        let _ = logins.switch(server, &stopped).await;
+                    });
+                }
+                "log out from a script" => {
+                    let logins = logins.clone();
+                    script = tokio::task::spawn_local(async move {
+                        logins.script(auth::ScriptRequest::Logout).await;
+                    });
+                }
+                _ => {}
+            }
+            sleep(Duration::from_millis(dice.pick(&[1, 700, 6_000, 45_000]))).await;
+            assert!(
+                !running.is_finished(),
+                "seed {seed}: the controller stopped"
+            );
+            let now = script
+                .is_finished()
+                .then(|| (world.game.borrow().connected, settings.borrow().enabled));
+            let fault = first_fault(&trace.borrow(), now);
+            if let Some(fault) = fault {
+                let trail: Vec<String> = trace.borrow().iter().map(Traced::to_string).collect();
+                panic!("seed {seed}: {fault}\n{}", trail.join("\n"));
+            }
+        }
+        running.abort();
+        trace.take()
+    }
+
+    fn kind(status: &ConnectionStatus) -> &'static str {
+        match status {
+            ConnectionStatus::LoggedOut => "logged out",
+            ConnectionStatus::LoggingIn { .. } => "logging in",
+            ConnectionStatus::ChooseServer => "choosing a server",
+            ConnectionStatus::Joining { .. } => "joining",
+            ConnectionStatus::Online { .. } => "online",
+            ConnectionStatus::Reconnecting(_) => "reconnecting",
+            ConnectionStatus::Disconnected(Relogin::Off) => "relogin off",
+            ConnectionStatus::Disconnected(Relogin::On) => "relogin on",
+            ConnectionStatus::Disconnected(Relogin::GaveUp(_)) => "gave up",
+            ConnectionStatus::Failed(_) => "failed",
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn random_drops_logins_and_settings_never_publish_a_status_the_game_contradicts() {
+        let mut reached = std::collections::BTreeSet::new();
+        for seed in 0..60 {
+            let tasks = LocalSet::new();
+            let trace = tasks.run_until(trace_random_connection(seed)).await;
+            reached.extend(trace.iter().filter_map(|traced| match traced {
+                Traced::Published { status, .. } => Some(kind(status)),
+                Traced::Did(_) => None,
+            }));
+        }
+        assert_eq!(reached.len(), 10, "only reached {reached:?}");
     }
 
     #[test]
@@ -1189,10 +1694,10 @@ pub(super) mod tests {
                 after(300).await;
                 assert_eq!(running.world.game.borrow().connects.len(), 1);
                 assert_eq!(
-                    last_phase(&running),
-                    Some(ReloginPhase::Failed(
+                    last(&running),
+                    Some(ConnectionStatus::Disconnected(Relogin::GaveUp(
                         "account is not authorized for member-only servers".into()
-                    ))
+                    )))
                 );
             })
             .await;
@@ -1267,12 +1772,15 @@ pub(super) mod tests {
                     matches!(
                         statuses.as_slice(),
                         [
-                            sign_in::SignInStatus::Online { .. },
-                            sign_in::SignInStatus::Offline,
-                            sign_in::SignInStatus::Online { .. },
+                            ConnectionStatus::Joining { .. },
+                            ConnectionStatus::Online { .. },
+                            ConnectionStatus::Reconnecting(Recovery::Waiting(_)),
+                            ConnectionStatus::Reconnecting(Recovery::Attempt { .. }),
+                            ConnectionStatus::Joining { .. },
+                            ConnectionStatus::Online { .. },
                         ]
                     ),
-                    "expected Online -> Offline -> Online, got {statuses:?}"
+                    "expected Online -> Reconnecting -> Online, got {statuses:?}"
                 );
             })
             .await;
@@ -1377,8 +1885,8 @@ pub(super) mod tests {
                 after(300).await;
                 assert_eq!(running.world.game.borrow().connects.len(), 2);
                 assert!(matches!(
-                    last_phase(&running),
-                    Some(ReloginPhase::Failed(_))
+                    last(&running),
+                    Some(ConnectionStatus::Disconnected(Relogin::GaveUp(_)))
                 ));
             })
             .await;
@@ -1465,17 +1973,17 @@ pub(super) mod tests {
                 running.world.lose_connection();
                 after(1).await;
                 assert!(matches!(
-                    last_phase(&running),
-                    Some(ReloginPhase::Waiting(_))
+                    last(&running),
+                    Some(ConnectionStatus::Reconnecting(Recovery::Waiting(_)))
                 ));
 
                 running.world.game.borrow_mut().server = Some("Yorumi".into());
                 running.world.connect();
                 after(1).await;
-                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+                assert!(is_online(&running));
                 assert!(matches!(
                     running.statuses.borrow().last(),
-                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Yorumi"
+                    Some(ConnectionStatus::Online { server: Some(server), .. }) if server == "Yorumi"
                 ));
                 assert_eq!(running.logins.last().unwrap().server, "Yorumi");
 
@@ -1512,7 +2020,7 @@ pub(super) mod tests {
                 after(1).await;
                 assert!(matches!(
                     running.statuses.borrow().last(),
-                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Twilly"
+                    Some(ConnectionStatus::Online { server: Some(server), .. }) if server == "Twilly"
                 ));
 
                 running.world.game.borrow_mut().redirect = Some("Twilly".into());
@@ -1526,7 +2034,7 @@ pub(super) mod tests {
                 after(1).await;
                 assert!(matches!(
                     running.statuses.borrow().last(),
-                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Twilly"
+                    Some(ConnectionStatus::Online { server: Some(server), .. }) if server == "Twilly"
                 ));
             })
             .await;
@@ -1554,7 +2062,7 @@ pub(super) mod tests {
                 after(1).await;
                 assert_eq!(
                     running.statuses.borrow().last(),
-                    Some(&sign_in::SignInStatus::Retrying { attempt: 1, of: 3 })
+                    Some(&ConnectionStatus::LoggingIn { attempt: 2, of: 3 })
                 );
 
                 let reply = running
@@ -1566,7 +2074,7 @@ pub(super) mod tests {
                 after(12).await;
                 assert!(matches!(
                     running.statuses.borrow().last(),
-                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Yorumi"
+                    Some(ConnectionStatus::Online { server: Some(server), .. }) if server == "Yorumi"
                 ));
             })
             .await;
@@ -1617,7 +2125,7 @@ pub(super) mod tests {
                 after(2).await;
                 assert_eq!(running.world.game.borrow().connects, ["Twilly", "Twilly"]);
                 assert!(running.world.game.borrow().connected);
-                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+                assert!(is_online(&running));
             })
             .await;
     }
@@ -1636,10 +2144,10 @@ pub(super) mod tests {
                 running.world.game.borrow_mut().server = Some("Yorumi".into());
                 running.world.connect();
                 after(1).await;
-                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+                assert!(is_online(&running));
                 assert!(matches!(
                     running.statuses.borrow().last(),
-                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Yorumi"
+                    Some(ConnectionStatus::Online { server: Some(server), .. }) if server == "Yorumi"
                 ));
                 after(35).await;
                 assert!(running.world.game.borrow().logins.is_empty());
@@ -1667,8 +2175,37 @@ pub(super) mod tests {
                 assert!(!running.world.game.borrow().connected);
                 assert!(!matches!(
                     running.statuses.borrow().last(),
-                    Some(sign_in::SignInStatus::Online { .. })
+                    Some(ConnectionStatus::Online { .. })
                 ));
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_drop_after_a_redirected_script_switch_times_out_still_reconnects() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 0,
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().loading = true;
+                running.world.game.borrow_mut().redirect = Some("Twilly".into());
+                let (_stop, stopped) = watch::channel(false);
+                assert_eq!(
+                    running.logins.switch("Yorumi", &stopped).await,
+                    Err(auth::SwitchError::Connect(ConnectError::PlayerUnready))
+                );
+                after(2).await;
+                assert!(!running.world.game.borrow().connected);
+                running.world.game.borrow_mut().loading = false;
+                running.world.connect();
+                after(2).await;
+                running.world.lose_connection();
+                after(2).await;
+                assert!(running.world.game.borrow().connected);
             })
             .await;
     }
@@ -1699,7 +2236,42 @@ pub(super) mod tests {
                 after(2).await;
                 assert!(running.world.game.borrow().connected);
                 assert_eq!(running.world.game.borrow().connects, ["Yorumi", "Yorumi"]);
-                assert_eq!(last_phase(&running), Some(ReloginPhase::Armed));
+                assert!(is_online(&running));
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_drop_during_a_switch_still_reconnects_when_the_next_script_connect_is_refused() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 0,
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().loading = true;
+                let logins = running.logins.clone();
+                let _switching = tokio::task::spawn_local(async move {
+                    let (_stop, stopped) = watch::channel(false);
+                    logins.switch("Yorumi", &stopped).await
+                });
+                after(2).await;
+                running.world.lose_connection();
+                running.world.game.borrow_mut().loading = false;
+                running
+                    .world
+                    .game
+                    .borrow_mut()
+                    .refusals
+                    .insert("Yorumi".into(), vec![("full", "Full")]);
+                assert!(matches!(
+                    running.connect_from_script("Yorumi").await.unwrap(),
+                    Err(ConnectError::Refused { .. })
+                ));
+                after(60).await;
+                assert!(is_online(&running), "{:?}", last(&running));
             })
             .await;
     }
@@ -1733,7 +2305,7 @@ pub(super) mod tests {
                 assert!(result.await.is_err());
                 assert!(matches!(
                     running.statuses.borrow().last(),
-                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Twilly"
+                    Some(ConnectionStatus::Online { server: Some(server), .. }) if server == "Twilly"
                 ));
             })
             .await;
@@ -1755,15 +2327,15 @@ pub(super) mod tests {
                 running.world.game.borrow_mut().server = Some("Twilly".into());
                 running.world.connect();
                 after(1).await;
-                assert_eq!(
-                    running.statuses.borrow().last(),
-                    Some(&sign_in::SignInStatus::Offline)
-                );
+                assert!(matches!(
+                    last(&running),
+                    Some(ConnectionStatus::Reconnecting(Recovery::Waiting(_)))
+                ));
                 running.settings.send(Settings::default()).unwrap();
                 after(1).await;
                 assert!(matches!(
                     running.statuses.borrow().last(),
-                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Twilly"
+                    Some(ConnectionStatus::Online { server: Some(server), .. }) if server == "Twilly"
                 ));
             })
             .await;
@@ -1809,7 +2381,7 @@ pub(super) mod tests {
                 assert_eq!(running.world.game.borrow().logouts, 0);
                 assert!(matches!(
                     running.statuses.borrow().last(),
-                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Twilly"
+                    Some(ConnectionStatus::Online { server: Some(server), .. }) if server == "Twilly"
                 ));
             })
             .await;
@@ -1844,7 +2416,7 @@ pub(super) mod tests {
                 assert_eq!(running.logins.last().unwrap().server, "Twilly");
                 assert!(matches!(
                     running.statuses.borrow().last(),
-                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Twilly"
+                    Some(ConnectionStatus::Online { server: Some(server), .. }) if server == "Twilly"
                 ));
             })
             .await;
@@ -1889,7 +2461,7 @@ pub(super) mod tests {
                 assert_eq!(running.logins.last().unwrap().server, "Twilly");
                 assert!(matches!(
                     running.statuses.borrow().last(),
-                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Twilly"
+                    Some(ConnectionStatus::Online { server: Some(server), .. }) if server == "Twilly"
                 ));
             })
             .await;
@@ -1920,7 +2492,7 @@ pub(super) mod tests {
                 after(31).await;
                 assert!(matches!(
                     running.statuses.borrow().last(),
-                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Twilly"
+                    Some(ConnectionStatus::Online { server: Some(server), .. }) if server == "Twilly"
                 ));
             })
             .await;
@@ -1969,7 +2541,7 @@ pub(super) mod tests {
                 assert!(!running.world.game.borrow().connected);
                 assert_eq!(
                     running.statuses.borrow().last(),
-                    Some(&sign_in::SignInStatus::LoggedOut)
+                    Some(&ConnectionStatus::LoggedOut)
                 );
             })
             .await;
@@ -1999,7 +2571,7 @@ pub(super) mod tests {
                 assert_eq!(running.logins.last().unwrap().server, "Twilly");
                 assert!(matches!(
                     running.statuses.borrow().last(),
-                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Twilly"
+                    Some(ConnectionStatus::Online { server: Some(server), .. }) if server == "Twilly"
                 ));
             })
             .await;
@@ -2024,7 +2596,7 @@ pub(super) mod tests {
                 assert!(!running.world.game.borrow().connected);
                 assert!(!matches!(
                     running.statuses.borrow().last(),
-                    Some(sign_in::SignInStatus::Online { .. })
+                    Some(ConnectionStatus::Online { .. })
                 ));
             })
             .await;
@@ -2056,7 +2628,7 @@ pub(super) mod tests {
                 assert!(running.world.game.borrow().connected);
                 assert!(matches!(
                     running.statuses.borrow().last(),
-                    Some(sign_in::SignInStatus::Online { server: Some(server), .. }) if server == "Twilly"
+                    Some(ConnectionStatus::Online { server: Some(server), .. }) if server == "Twilly"
                 ));
             })
             .await;

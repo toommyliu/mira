@@ -4,12 +4,14 @@ use serde::{Deserialize, Serialize, de::IgnoredAny};
 use tokio::time::{Instant, sleep, timeout_at};
 
 use super::{
-    POLL, Readiness, State, WarningLine, arrive, bank, combat,
+    POLL, Readiness, State, WarningLine,
+    arguments::Name,
+    arrive, bank, combat,
     events::{GameEventKind, LoaderIdentity, own_state},
     inventory::{self, ItemQuery, Row},
     players, poll,
     rooms::{self, Rooms},
-    wait_for_action, wait_until_ready, world,
+    same_name, wait_for_action, wait_until_ready, world,
 };
 use crate::bridge::{
     self, BridgeError, Event, Format, GameAction, Interruption, Loader, Packet, Packets,
@@ -39,7 +41,7 @@ pub(crate) enum Boost {
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum FactionQuery {
-    Name(String),
+    Name(Name),
     FactionId {
         #[serde(rename = "factionId")]
         faction_id: i32,
@@ -49,7 +51,7 @@ pub(crate) enum FactionQuery {
 impl FactionQuery {
     pub(crate) fn selector(self) -> Value {
         match self {
-            Self::Name(name) => Value::String(name.trim().to_lowercase()),
+            Self::Name(name) => Value::String(name.key()),
             Self::FactionId { faction_id } => Value::Number(f64::from(faction_id)),
         }
     }
@@ -649,7 +651,7 @@ fn known_cell<'a>(cells: &'a [String], cell: &str, ignore_case: bool) -> Option<
         .find(|known| *known == cell)
         .or_else(|| {
             ignore_case
-                .then(|| cells.iter().find(|known| known.eq_ignore_ascii_case(cell)))
+                .then(|| cells.iter().find(|known| same_name(known, cell)))
                 .flatten()
         })
         .map(String::as_str)
@@ -659,7 +661,7 @@ fn corrected_pad<'a>(pad: &str, pads: &'a [String]) -> Option<&'a str> {
     let named = |name: &str| {
         pads.iter()
             .map(String::as_str)
-            .find(|known| known.eq_ignore_ascii_case(name))
+            .find(|known| same_name(known, name))
     };
     named(pad).or_else(|| std::iter::once("Left").chain(world::PADS).find_map(named))
 }
@@ -1495,7 +1497,8 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn an_auto_corrected_jump_lands_on_a_cell_and_pad_the_map_has() {
-        let cases: [(&str, Option<&str>, bool, &[[&str; 2]]); 10] = [
+        let cases: [(&str, Option<&str>, bool, &[[&str; 2]]); 11] = [
+            ("\tENTER ", Some("Right"), true, &[["Enter", "Right"]]),
             ("enter", Some("Right"), true, &[["Enter", "Right"]]),
             (
                 "Room",

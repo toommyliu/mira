@@ -8,6 +8,7 @@ use super::{OperationError, calls::CallResult};
 use crate::{
     bridge::{self, Event, Loader, Subscription},
     domain::{
+        arguments::Name,
         auth::{self, Logins},
         follow::Follow,
         roster::Viewer,
@@ -22,7 +23,7 @@ use crate::{
     deny_unknown_fields
 )]
 pub(crate) enum Request {
-    Start { username: String },
+    Start { username: Name },
     Next,
     Stop,
 }
@@ -50,7 +51,7 @@ pub(super) async fn serve(
                     "This script is already following a player. Stop it first.",
                 ));
             }
-            let leader = username.trim();
+            let leader = username.as_str();
             if leader.is_empty() {
                 return Err(OperationError::Refused("Player.follow needs a username."));
             }
@@ -58,7 +59,7 @@ pub(super) async fn serve(
                 Some(me) if bridge::auth::is_logged_in(loader)? => me,
                 _ => return Err(OperationError::Refused("Log in before following a player.")),
             };
-            if me.eq_ignore_ascii_case(leader) {
+            if username.matches(&me) {
                 return Err(OperationError::Refused(
                     "Player.follow can't follow this tab's own character.",
                 ));

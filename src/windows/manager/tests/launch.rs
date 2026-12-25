@@ -61,10 +61,7 @@ fn running_a_script_logs_in_a_signed_out_tab_that_waits_to_restart_it(
         crate::script_inputs::init(damaged, cx);
         let hunt = script("hunt.ts");
         let held = ScriptState::test(hunt.to_str().unwrap(), ScriptPhase::Held, None);
-        let dropped = Presence::Open(Summary::test(
-            Login::Disconnected { gave_up: false },
-            Some(held),
-        ));
+        let dropped = Presence::Open(Summary::test(Login::Disconnected(Relogin::Off), Some(held)));
         set_presence(id("main"), dropped, cx);
         manager.run(accounts(cx, &["main"]), hunt, cx);
         assert!(manager.confirm.is_none());
@@ -1026,14 +1023,9 @@ fn asked_to_stop(
         manager.stop_setup(cx);
         match manager.confirm.as_ref().filter(|confirm| confirm.open) {
             Some(super::super::Confirming {
-                ask:
-                    Ask::Stop {
-                        targets,
-                        description,
-                        ..
-                    },
+                ask: Ask::Stop { targets, prompt },
                 ..
-            }) => Some((targets.clone(), description.clone())),
+            }) => Some((targets.clone(), prompt.text(cx).1)),
             _ => None,
         }
     })

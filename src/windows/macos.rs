@@ -1,4 +1,7 @@
-use std::time::{Duration, Instant};
+use std::{
+    rc::Rc,
+    time::{Duration, Instant},
+};
 
 use gpui::Window;
 use objc2::{
@@ -20,8 +23,14 @@ pub enum Error {
     NoAppKitView,
 }
 
+struct Signals {
+    on_frame: Rc<dyn Fn(Instant)>,
+    on_visible: Rc<dyn Fn(bool)>,
+}
+
 pub(super) struct NativeView {
     view: Retained<NSView>,
+    signals: Option<Signals>,
     frame_clock: Option<Retained<CADisplayLink>>,
     occlusion_observer: Option<Retained<Callback>>,
 }
@@ -52,19 +61,60 @@ fn is_visible(window: &NSWindow) -> bool {
         .contains(NSWindowOcclusionState::Visible)
 }
 
+pub(super) fn view_of(window: &Window) -> Result<Retained<NSView>, Error> {
+    let handle = HasWindowHandle::window_handle(window).map_err(|_| Error::NoAppKitView)?;
+    let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
+        return Err(Error::NoAppKitView);
+    };
+    unsafe { Retained::retain(handle.ns_view.cast::<NSView>().as_ptr()) }.ok_or(Error::NoAppKitView)
+}
+
 impl NativeView {
     pub(super) fn attach(window: &Window) -> Result<NativeView, Error> {
-        let handle = HasWindowHandle::window_handle(window).map_err(|_| Error::NoAppKitView)?;
-        let RawWindowHandle::AppKit(handle) = handle.as_raw() else {
-            return Err(Error::NoAppKitView);
-        };
-        let view = unsafe { Retained::retain(handle.ns_view.cast::<NSView>().as_ptr()) }
-            .ok_or(Error::NoAppKitView)?;
         Ok(NativeView {
-            view,
+            view: view_of(window)?,
+            signals: None,
             frame_clock: None,
             occlusion_observer: None,
         })
+    }
+
+    pub(super) fn connect(
+        &mut self,
+        on_frame: impl Fn(Instant) + 'static,
+        on_visible: impl Fn(bool) + 'static,
+    ) {
+        self.signals = Some(Signals {
+            on_frame: Rc::new(on_frame),
+            on_visible: Rc::new(on_visible),
+        });
+        self.listen();
+    }
+
+    pub(super) fn move_to(&mut self, window: &Window) -> Result<(), Error> {
+        let view = view_of(window)?;
+        let running = self
+            .frame_clock
+            .as_ref()
+            .is_some_and(|clock| !clock.isPaused());
+        self.detach();
+        self.view = view;
+        self.listen();
+        self.set_frame_clock(running);
+        Ok(())
+    }
+
+    fn listen(&mut self) {
+        let Some(Signals {
+            on_frame,
+            on_visible,
+        }) = &self.signals
+        else {
+            return;
+        };
+        let (on_frame, on_visible) = (on_frame.clone(), on_visible.clone());
+        self.connect_frames(move |shown_at| on_frame(shown_at));
+        self.connect_visibility(move |visible| on_visible(visible));
     }
 
     pub(super) fn detach(&mut self) {
@@ -76,7 +126,7 @@ impl NativeView {
         }
     }
 
-    pub(super) fn connect_frames(&mut self, on_frame: impl Fn(Instant) + 'static) {
+    fn connect_frames(&mut self, on_frame: impl Fn(Instant) + 'static) {
         let target = Callback::new(move |sender| {
             if let Some(clock) = sender.downcast_ref::<CADisplayLink>() {
                 let ahead = clock.targetTimestamp() - CACurrentMediaTime();
@@ -99,7 +149,7 @@ impl NativeView {
         self.frame_clock = Some(clock);
     }
 
-    pub(super) fn connect_visibility(&mut self, on_change: impl Fn(bool) + 'static) {
+    fn connect_visibility(&mut self, on_change: impl Fn(bool) + 'static) {
         let Some(window) = self.view.window() else {
             return;
         };
@@ -139,6 +189,7 @@ impl NativeView {
         let mtm = unsafe { MainThreadMarker::new_unchecked() };
         NativeView {
             view: NSView::initWithFrame(NSView::alloc(mtm), NSRect::ZERO),
+            signals: None,
             frame_clock: None,
             occlusion_observer: None,
         }

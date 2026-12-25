@@ -193,7 +193,7 @@ package mira.game
       for (var i:int = 0; i < source.numChildren; i++)
       {
         var row:* = source.getChildAt(i);
-        if (getServerName(row).toLowerCase() == normalizedServer)
+        if (Names.matches(getServerName(row), normalizedServer))
         {
           return row;
         }

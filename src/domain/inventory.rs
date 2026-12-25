@@ -4,10 +4,11 @@ use serde::{Deserialize, Serialize};
 
 use super::{
     CombatCooldown,
+    arguments::Name,
     combat::selector,
     enhancements::{self, EnhancementKind, Slot},
     player::Boost,
-    retry_after_combat, same_name, wait_for_action, wait_until_ready,
+    retry_after_combat, wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
     self, BridgeError, Event, Format, GameAction, Loader, Packet, Packets, Subscription, Value,
@@ -19,7 +20,7 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub(crate) enum ItemQuery {
-    Name(String),
+    Name(Name),
     ItemId {
         #[serde(rename = "itemId")]
         item_id: i32,
@@ -29,31 +30,29 @@ pub(crate) enum ItemQuery {
 impl ItemQuery {
     pub(super) fn selector(&self) -> Value {
         match self {
-            ItemQuery::Name(name) => selector("name", Value::String(name.trim().to_owned())),
+            ItemQuery::Name(name) => selector("name", Value::String(name.clone().into())),
             ItemQuery::ItemId { item_id } => by_id(*item_id),
         }
     }
 
     pub(crate) fn normalized(self) -> Option<Self> {
-        match self {
-            ItemQuery::Name(name) => {
-                let name = name.trim();
-                (!name.is_empty()).then(|| ItemQuery::Name(name.to_owned()))
-            }
-            ItemQuery::ItemId { item_id } => (item_id > 0).then_some(self),
-        }
+        let usable = match &self {
+            ItemQuery::Name(name) => !name.as_str().is_empty(),
+            ItemQuery::ItemId { item_id } => *item_id > 0,
+        };
+        usable.then_some(self)
     }
 
     pub(crate) fn picks(&self, item_id: Option<i32>, name: &str) -> bool {
         match self {
-            ItemQuery::Name(wanted) => same_name(wanted, name),
+            ItemQuery::Name(wanted) => wanted.matches(name),
             ItemQuery::ItemId { item_id: wanted } => item_id == Some(*wanted),
         }
     }
 
     pub(crate) fn same(&self, other: &ItemQuery) -> bool {
         match (self, other) {
-            (ItemQuery::Name(a), ItemQuery::Name(b)) => same_name(a, b),
+            (ItemQuery::Name(a), ItemQuery::Name(b)) => a.matches(b.as_str()),
             (ItemQuery::ItemId { item_id: a }, ItemQuery::ItemId { item_id: b }) => a == b,
             _ => false,
         }

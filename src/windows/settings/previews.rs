@@ -108,9 +108,6 @@ pub(super) fn client(theme: &Theme) -> Div {
                     .h(px(8.0))
                     .px(px(4.0))
                     .gap(px(2.0))
-                    .bg(theme.frame)
-                    .border_b_1()
-                    .border_color(theme.border)
                     .children([8.0, 11.0, 8.0].map(|width| {
                         div()
                             .w(px(width))

@@ -4,7 +4,7 @@ use serde_json::json;
 use super::calls::CallResult;
 use crate::{
     bridge::{self, Loader},
-    domain::{house, inventory::ItemQuery},
+    domain::{arguments::Wanted, house, inventory::ItemQuery},
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -24,7 +24,7 @@ pub(crate) enum Request {
     },
     Contains {
         query: ItemQuery,
-        quantity: Option<i32>,
+        quantity: Option<Wanted>,
     },
     Slots,
     UsedSlots,
@@ -39,8 +39,10 @@ pub(super) fn serve(loader: &impl Loader, request: Request) -> CallResult {
             json!(house::quantity(loader, &query)?)
         }
         Request::Contains { query, quantity } => {
-            let wanted = quantity.unwrap_or(1);
-            json!(wanted <= 0 || house::quantity(loader, &query)? >= wanted)
+            json!(match quantity.unwrap_or_default().needed() {
+                Some(needed) => house::quantity(loader, &query)? >= needed,
+                None => true,
+            })
         }
         Request::Slots => json!(bridge::house::get_slots(loader)?),
         Request::UsedSlots => json!(bridge::house::get_used_slots(loader)?),

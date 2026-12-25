@@ -1,6 +1,7 @@
 use serde::Deserialize;
 
 use super::{
+    arguments::Wanted,
     inventory::{Item, ItemQuery, item_from, reply, rows},
     wait_until_ready,
 };
@@ -22,15 +23,15 @@ pub(crate) fn item(loader: &impl Loader, query: &ItemQuery) -> Result<Option<Ite
 pub(crate) fn contains(
     loader: &impl Loader,
     query: Option<&ItemQuery>,
-    quantity: i32,
+    wanted: Wanted,
 ) -> Result<bool, BridgeError> {
-    if quantity <= 0 {
+    let Some(needed) = wanted.needed() else {
         return Ok(true);
-    }
+    };
     bridge::drops::contains(
         loader,
         query.map_or(bridge::Value::Null, ItemQuery::selector),
-        quantity,
+        needed,
     )
 }
 

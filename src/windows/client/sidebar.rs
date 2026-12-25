@@ -32,10 +32,14 @@ impl Sidebar {
 
     pub(super) fn shown_width(self, window: &Window, theme: &Theme) -> Pixels {
         if self.open {
-            self.width.pixels().min(widest(window, theme))
+            self.full_width(window, theme)
         } else {
             Pixels::ZERO
         }
+    }
+
+    pub(super) fn full_width(self, window: &Window, theme: &Theme) -> Pixels {
+        self.width.pixels().min(widest(window, theme))
     }
 
     fn hidden(self) -> Self {
@@ -85,6 +89,8 @@ impl Client {
         };
         self.sidebar = next;
         if next.open != before.open {
+            self.picked.clear();
+            self.peek = None;
             settings::set_sidebar(next.open, cx);
         }
         if next.width != before.width {

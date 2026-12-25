@@ -33,12 +33,15 @@ use ruffle_render_wgpu::{
 use super::view::Viewport;
 
 #[derive(Clone, Debug)]
-pub(crate) struct Surface(pub(crate) CFRetained<CVPixelBuffer>);
+pub(crate) struct Surface {
+    pub(crate) image: CFRetained<CVPixelBuffer>,
+    pub(crate) redacted: bool,
+}
 
 impl Surface {
     pub(crate) fn covers(&self, viewport: Viewport) -> bool {
-        objc2_core_video::CVPixelBufferGetWidth(&self.0) >= viewport.width() as usize
-            && objc2_core_video::CVPixelBufferGetHeight(&self.0) >= viewport.height() as usize
+        objc2_core_video::CVPixelBufferGetWidth(&self.image) >= viewport.width() as usize
+            && objc2_core_video::CVPixelBufferGetHeight(&self.image) >= viewport.height() as usize
     }
 }
 
@@ -93,15 +96,23 @@ fn buffer(pool: &CVPixelBufferPool) -> Result<Surface> {
         status == kCVReturnSuccess,
         "acquiring game buffer failed ({status})"
     );
-    Ok(Surface(unsafe {
-        CFRetained::from_raw(NonNull::new(image).context("missing game buffer")?)
-    }))
+    Ok(Surface {
+        image: unsafe { CFRetained::from_raw(NonNull::new(image).context("missing game buffer")?) },
+        redacted: false,
+    })
 }
 
 #[cfg(test)]
 impl Surface {
     pub(crate) fn new(viewport: Viewport) -> Self {
         buffer(&pool(viewport.width(), viewport.height()).unwrap()).unwrap()
+    }
+
+    pub(crate) fn redacted(self) -> Self {
+        Self {
+            redacted: true,
+            ..self
+        }
     }
 }
 
@@ -110,6 +121,7 @@ pub(super) type Frames = async_channel::Sender<Surface>;
 #[derive(Debug, Default)]
 pub(super) struct Output {
     frames: RefCell<Option<Frames>>,
+    redacted: Cell<bool>,
     failed: Cell<bool>,
     submitted: Cell<u64>,
     delivered: Arc<Mutex<u64>>,
@@ -124,10 +136,20 @@ impl Output {
             .is_ok_and(|last| self.submitted.get() - *last < 2)
     }
 
-    pub(super) fn render(&self, player: &mut Player, frames: &Frames, fresh: bool) -> bool {
+    pub(super) fn render(
+        &self,
+        player: &mut Player,
+        frames: &Frames,
+        fresh: bool,
+        redacted: bool,
+    ) -> bool {
         self.failed.set(false);
+        self.redacted.set(redacted);
         self.frames.replace(Some(frames.clone()));
         autoreleasepool(|_| {
+            if redacted {
+                player.mutate_with_update_context(|context| context.stage.set_invalidated(true));
+            }
             if fresh {
                 player.render()
             } else {
@@ -208,10 +230,13 @@ impl Target {
             Some(existing) => existing,
             None => self.pool.insert(pool(self.width, self.height)?),
         };
-        let image = buffer(pool)?;
+        let image = Surface {
+            redacted: self.output.redacted.get(),
+            ..buffer(pool)?
+        };
         let metal = gpui_platform_apple::bgra_texture(
             &self.metal,
-            &image.0,
+            &image.image,
             MTLTextureUsage::RenderTarget,
         )?;
         let size = wgpu::Extent3d {
@@ -335,7 +360,7 @@ impl Surface {
         let (send, receive) = async_channel::bounded(1);
         let mut player = player.lock().unwrap();
         player.set_background_color(Some(color));
-        assert!(output.render(&mut player, &send, true));
+        assert!(output.render(&mut player, &send, true, false));
         receive_frame(&receive)
     }
 
@@ -395,13 +420,13 @@ fn resizing_preserves_the_front_buffer_and_reuses_released_images() {
         // read its first pixel while its base address is locked.
         unsafe {
             assert_eq!(
-                CVPixelBufferLockBaseAddress(&image.0, flags),
+                CVPixelBufferLockBaseAddress(&image.image, flags),
                 kCVReturnSuccess
             );
-            let base = NonNull::new(CVPixelBufferGetBaseAddress(&image.0)).unwrap();
+            let base = NonNull::new(CVPixelBufferGetBaseAddress(&image.image)).unwrap();
             let pixel = base.cast::<[u8; 4]>().read();
             assert_eq!(
-                CVPixelBufferUnlockBaseAddress(&image.0, flags),
+                CVPixelBufferUnlockBaseAddress(&image.image, flags),
                 kCVReturnSuccess
             );
             pixel
@@ -422,10 +447,10 @@ fn resizing_preserves_the_front_buffer_and_reuses_released_images() {
             player.set_viewport_dimensions(size.dimensions());
         }
         player.set_background_color(Some(color));
-        assert!(output.render(&mut player, &send, true));
+        assert!(output.render(&mut player, &send, true, false));
         let image = receive_frame(&receive);
-        assert_eq!(CVPixelBufferGetWidth(&image.0), size.width() as usize);
-        assert_eq!(CVPixelBufferGetHeight(&image.0), size.height() as usize);
+        assert_eq!(CVPixelBufferGetWidth(&image.image), size.width() as usize);
+        assert_eq!(CVPixelBufferGetHeight(&image.image), size.height() as usize);
         image
     };
     let front = draw(full, Color::RED, false);
@@ -434,7 +459,7 @@ fn resizing_preserves_the_front_buffer_and_reuses_released_images() {
     for _ in 0..32 {
         let image = draw(full, Color::BLUE, false);
         assert_eq!(pixel(&image), [255, 0, 0, 255]);
-        let storage = objc2_core_video::CVPixelBufferGetIOSurface(Some(&image.0)).unwrap();
+        let storage = objc2_core_video::CVPixelBufferGetIOSurface(Some(&image.image)).unwrap();
         surfaces.insert(ptr::from_ref(&*storage));
     }
     assert!(
@@ -447,4 +472,24 @@ fn resizing_preserves_the_front_buffer_and_reuses_released_images() {
         assert_eq!(pixel(&draw(full, Color::BLUE, true)), [255, 0, 0, 255]);
     }
     assert_eq!(pixel(&front), [0, 0, 255, 255]);
+}
+
+#[cfg(test)]
+#[test]
+fn frames_carry_whether_redact_was_applied_when_they_were_drawn() {
+    let output = Rc::new(Output::default());
+    let viewport = Viewport::new(64., 64., 1.).unwrap();
+    let player = ruffle_core::PlayerBuilder::new()
+        .with_boxed_renderer(output.renderer(viewport).unwrap())
+        .with_viewport_dimensions(viewport.width(), viewport.height(), viewport.scale())
+        .build();
+    let mut player = player.lock().unwrap();
+    let (send, receive) = async_channel::bounded(1);
+    let mut draw = |redacted| {
+        assert!(output.render(&mut player, &send, true, redacted));
+        receive_frame(&receive).redacted
+    };
+    assert!(draw(true));
+    assert!(!draw(false));
+    assert!(draw(true));
 }

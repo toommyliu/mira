@@ -1,3 +1,5 @@
+use std::{cell::RefCell, rc::Rc};
+
 use gpui::{
     AppContext as _, Context, InteractiveElement as _, IntoElement, ParentElement as _, Render,
     Styled as _, Window, div, point, px, size,
@@ -1105,4 +1107,151 @@ fn a_hover_card_groups_its_notes_under_headings_and_scrolls_a_long_list() {
             );
         },
     );
+}
+
+fn open_tabs(picked: &'static [usize]) -> gpui::AnyElement {
+    let names = ["Artix", "Alt 1", "Alt 2", "Alt 3", "Alt 4"];
+    Tabs::new("tabs", "Tabs", names.len(), move |index| {
+        Tab::new(names[index]).description("Daily quests")
+    })
+    .vertical()
+    .selected(0)
+    .picked(picked.into())
+    .on_select(|_, _, _| {})
+    .on_move(|_, _, _, _| {})
+    .into_any_element()
+}
+
+#[test]
+fn picked_tabs_lift_together_and_the_rest_ease_aside() {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, PlatformInput};
+    use mira_ui::{FRAME, motion::TRAVEL};
+
+    let recording = mira_ui::record(
+        "tabs-lift-together",
+        size(px(208.0), px(320.0)),
+        TRAVEL * 2,
+        |window, cx| Scene::open(|_, _| open_tabs(&[0, 2]), window, cx),
+        |cx, owner| {
+            let mut send = |event: PlatformInput| {
+                cx.update_window(owner, |_, window, cx| {
+                    window.dispatch_event(event, cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            };
+            send(PlatformInput::MouseDown(MouseDownEvent {
+                button: MouseButton::Left,
+                position: point(px(60.0), px(30.0)),
+                click_count: 1,
+                ..Default::default()
+            }));
+            for y in [40.0, 90.0, 140.0] {
+                send(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(60.0), px(y)),
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::none(),
+                }));
+            }
+        },
+    );
+    let moving = recording.frames.iter().filter(|f| f.changed > 0).count();
+    assert!(moving > 4, "the rows jumped aside in {moving} frames");
+    assert!(recording.settled_at() <= TRAVEL + FRAME * 2);
+}
+
+#[derive(Default)]
+struct Landing {
+    names: Vec<&'static str>,
+    guests: Option<mira_ui::primitives::Guests>,
+}
+
+fn landing_tabs(landing: &Rc<RefCell<Landing>>) -> gpui::AnyElement {
+    let (names, guests) = {
+        let landing = landing.borrow();
+        (landing.names.clone(), landing.guests.clone())
+    };
+    let landing = landing.clone();
+    let tabs = Tabs::new("tabs", "Tabs", names.len(), move |index| {
+        Tab::new(names.get(index).copied().unwrap_or("Guest")).description("Daily quests")
+    })
+    .vertical()
+    .selected(0)
+    .on_select(|_, _, _| {})
+    .on_move(|_, _, _, _| {})
+    .hosts(guests, move |at, window, _| {
+        let mut landing = landing.borrow_mut();
+        landing.guests = None;
+        landing.names.splice(at..at, ["Guest 1", "Guest 2"]);
+        window.refresh();
+    });
+    div().w(px(192.0)).child(tabs).into_any_element()
+}
+
+#[test]
+fn a_gap_eases_open_for_guests_who_glide_into_it_once_released() {
+    use gpui::{Modifiers, MouseButton, MouseMoveEvent, MouseUpEvent, PlatformInput};
+    use mira_ui::{
+        FRAME,
+        motion::{SETTLE, TRAVEL},
+        primitives::Guests,
+    };
+
+    let hand = point(px(200.0), px(140.0));
+    for (name, released, lasts) in [
+        ("tabs-gap-opens", false, SETTLE.max(TRAVEL)),
+        ("tabs-guests-land", true, SETTLE),
+    ] {
+        let landing = Rc::new(RefCell::new(Landing {
+            names: vec!["Artix", "Alt 1", "Alt 2", "Alt 3"],
+            guests: None,
+        }));
+        let shown = landing.clone();
+        let recording = mira_ui::record(
+            name,
+            size(px(360.0), px(320.0)),
+            lasts * 2,
+            move |window, cx| Scene::open(move |_, _| landing_tabs(&shown), window, cx),
+            |cx, owner| {
+                cx.run_until_parked();
+                cx.update(|cx| cx.set_reduce_motion(released));
+                landing.borrow_mut().guests = Some(Guests {
+                    sizes: vec![size(px(192.0), px(46.0)); 2].into(),
+                    grabbed: 0,
+                    grab: point(px(60.0), px(23.0)),
+                });
+                let mut send = |event: PlatformInput| {
+                    cx.update_window(owner, |_, window, cx| {
+                        window.dispatch_event(event, cx);
+                        window.refresh();
+                    })
+                    .unwrap();
+                    cx.run_until_parked();
+                };
+                send(PlatformInput::MouseMove(MouseMoveEvent {
+                    position: hand,
+                    pressed_button: Some(MouseButton::Left),
+                    modifiers: Modifiers::none(),
+                }));
+                if !released {
+                    return;
+                }
+                cx.update(|cx| cx.set_reduce_motion(false));
+                cx.update_window(owner, |_, window, cx| {
+                    let event = MouseUpEvent {
+                        button: MouseButton::Left,
+                        position: hand,
+                        modifiers: Modifiers::none(),
+                        click_count: 1,
+                    };
+                    window.dispatch_event(PlatformInput::MouseUp(event), cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            },
+        );
+        let moving = recording.frames.iter().filter(|f| f.changed > 0).count();
+        assert!(moving > 4, "{name} jumped within {moving} frames");
+        assert!(recording.settled_at() <= lasts + FRAME * 2);
+    }
 }

@@ -34,12 +34,14 @@ use crate::{
         self, Channel, QuitShortcut, Settings, Shortcut, Start, Taken,
         theme::{Appearance, FontSize, MonoSize, TextSize, Variant},
     },
+    tabs::registry::TabRegistry,
 };
 
 actions!(
     settings,
     [
         OpenSettings,
+        ToggleRedact,
         UseSystemAppearance,
         UseLightAppearance,
         UseDarkAppearance
@@ -116,6 +118,9 @@ const SETTINGS_MIN_HEIGHT: f32 = 400.0;
 pub(crate) fn bind_actions(cx: &mut App) {
     cx.bind_keys([KeyBinding::new("cmd-,", OpenSettings, None)]);
     cx.on_action(|_: &OpenSettings, cx| cx.defer(open));
+    cx.on_action(|_: &ToggleRedact, cx| {
+        settings::set_redact(!settings::redact(cx), cx);
+    });
     cx.on_action(|_: &UseSystemAppearance, cx| settings::set_appearance(Appearance::System, cx));
     cx.on_action(|_: &UseLightAppearance, cx| settings::set_appearance(Appearance::Light, cx));
     cx.on_action(|_: &UseDarkAppearance, cx| settings::set_appearance(Appearance::Dark, cx));
@@ -328,6 +333,13 @@ pub(crate) fn apply_changes(impact: settings::ChangeImpact, cx: &mut App) {
     if impact.shortcuts {
         crate::windows::shortcuts::apply(cx);
     }
+    if impact.redact {
+        super::redacted::init(cx);
+        if let Some(resources) = TabRegistry::resources(cx) {
+            resources.extras.set_redact(settings::redact(cx));
+        }
+        super::client::retitle(cx);
+    }
     if impact.settings_window {
         notify(cx);
     }
@@ -444,7 +456,13 @@ fn remote_access_section(
     let reached: SharedString = match &reach {
         remote::Reach::Off => "Open the dashboard from other devices on your tailnet.".into(),
         remote::Reach::Checking => "Checking…".into(),
+        remote::Reach::Connected(_) if super::redacted::on(cx) => {
+            "Open your Tailscale address on your other devices.".into()
+        }
         remote::Reach::Connected(origin) => format!("Open {origin} on your other devices.").into(),
+        remote::Reach::Failed(_) if super::redacted::on(cx) => {
+            "Tailscale couldn't be reached. Turn off Redact to see details.".into()
+        }
         remote::Reach::Failed(problem) => problem.clone(),
     };
     let open_tailnet = match &reach {
@@ -824,6 +842,15 @@ impl SettingsWindow {
                     settings::set_separate_aqw_settings(on, cx);
                 }),
             )),
+            Section::titled("Privacy").row(Row::new(
+                "Redact",
+                Some("Hide names, gear, chat, gold, rooms and servers on screen."),
+                Switch::new("redact", "Redact", settings.redact)
+                    .hide_label()
+                    .on_toggle(|on, _, cx| {
+                        settings::set_redact(on, cx);
+                    }),
+            )),
             Section::titled("Updates")
                 .row(Row::new(
                     "Check automatically",
@@ -1193,31 +1220,38 @@ impl SettingsWindow {
             .map(|pairing| pairing.invite.link.clone())
             .unwrap_or_default();
         let code = pairing.and_then(|pairing| pairing.code.clone());
+        let redact = super::redacted::on(cx);
         let closing = cx.weak_entity();
         let theme = cx.theme();
-        let (title, description) = if code.is_some() {
-            (
+        let (title, description) = match (code.is_some(), redact) {
+            (true, false) => (
                 "Pair a device",
                 "Scan the code with your phone or copy the link.",
-            )
+            ),
+            (true, true) => (
+                "Pair a device",
+                "Copy the link and open it on your other device.",
+            ),
+            (false, _) => ("Pair a browser", "Open the link in a browser on this Mac."),
+        };
+        let body = if redact {
+            super::redacted::hidden(cx)
         } else {
-            ("Pair a browser", "Open the link in a browser on this Mac.")
+            v_flex()
+                .gap(theme.space(3.0))
+                .children(code.map(|code| h_flex().justify_center().child(code)))
+                .child(
+                    div()
+                        .w_full()
+                        .font_family(theme.mono_family.clone())
+                        .text_size(theme.typography.mono)
+                        .text_color(theme.muted_foreground)
+                        .child(link.clone()),
+                )
         };
         Dialog::new("pair-device", open, title)
             .description(description)
-            .body(
-                v_flex()
-                    .gap(theme.space(3.0))
-                    .children(code.map(|code| h_flex().justify_center().child(code)))
-                    .child(
-                        div()
-                            .w_full()
-                            .font_family(theme.mono_family.clone())
-                            .text_size(theme.typography.mono)
-                            .text_color(theme.muted_foreground)
-                            .child(link.clone()),
-                    ),
-            )
+            .body(body)
             .action(
                 Button::new("copy-pairing-link", "Copy link").on_click(move |_, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(link.to_string()));
