@@ -75,12 +75,16 @@ pub(crate) struct Origin {
 
 impl Receipt {
     pub(crate) fn origin(&self) -> Origin {
-        let mut url = format!("https://github.com/{}/{}", self.owner, self.repo);
-        if !self.path.is_root() {
-            url = format!("{url}/tree/{}/{}", self.branch, self.path);
-        }
+        let mut url = url::Url::parse("https://github.com").unwrap();
+        url.path_segments_mut()
+            .unwrap()
+            .push(&self.owner)
+            .push(&self.repo)
+            .push("tree")
+            .push(&self.branch)
+            .extend(self.path.segments());
         Origin {
-            url,
+            url: url.into(),
             commit: self.commit.short().to_owned(),
         }
     }

@@ -44,15 +44,23 @@ impl Locator {
         let unusable = || "Use a link like github.com/owner/repo.".to_owned();
         let link = link.trim();
         let link = link.split(['?', '#']).next().unwrap_or_default();
-        let link = link
-            .strip_prefix("https://")
-            .or_else(|| link.strip_prefix("http://"))
-            .unwrap_or(link);
-        let link = link.strip_prefix("www.").unwrap_or(link);
-        let rest = match link.split_once('/') {
-            Some(("github.com", rest)) => rest,
-            Some((host, _)) if host.contains('.') => return Err(unusable()),
-            _ => link,
+        let (host, path) = match link.split_once("://") {
+            Some((scheme, link))
+                if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
+            {
+                link.split_once('/').ok_or_else(unusable)?
+            }
+            Some(_) => return Err(unusable()),
+            None => link.split_once('/').ok_or_else(unusable)?,
+        };
+        let rest = if host.eq_ignore_ascii_case("github.com")
+            || host.eq_ignore_ascii_case("www.github.com")
+        {
+            path
+        } else if host.contains('.') || link.contains("://") {
+            return Err(unusable());
+        } else {
+            link
         };
         let mut segments = rest.trim_end_matches('/').split('/');
         let owner = segments
@@ -699,6 +707,8 @@ mod tests {
         for link in [
             "https://github.com/toommyliu/mira",
             "github.com/toommyliu/mira/",
+            "GitHub.com/toommyliu/mira",
+            "HTTPS://WWW.GitHub.com/toommyliu/mira",
             "https://www.github.com/toommyliu/mira.git",
             "toommyliu/mira",
             "https://github.com/toommyliu/mira?tab=readme#install",
@@ -754,6 +764,27 @@ mod tests {
         ] {
             assert_eq!(Locator::parse(link), Err(problem.into()), "{link}");
         }
+    }
+
+    #[test]
+    fn package_links_keep_the_installed_branch_and_encode_each_segment() {
+        let mut receipt = crate::packages::store::tests::receipt(Default::default());
+        receipt.branch = "feat/dev#1".into();
+        receipt.path = PackagePath::parse("c#-bots/quests?").unwrap();
+        let link = receipt.origin().url;
+        assert_eq!(
+            link,
+            "https://github.com/o/r/tree/feat%2Fdev%231/c%23-bots/quests%3F"
+        );
+        assert_eq!(
+            Locator::parse(&link),
+            Ok(located(
+                "o",
+                "r",
+                Some(&receipt.branch),
+                receipt.path.as_str()
+            ))
+        );
     }
 
     fn branch_reply() -> Reply {
