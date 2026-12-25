@@ -45,6 +45,7 @@ import {
   PaneTop,
   Question,
   Toned,
+  lastShown,
   problem,
   useRemote,
 } from "./ui.tsx";
@@ -89,6 +90,13 @@ export function Overview(props: {
     const scope = props.scope;
     return scope.kind === "setup" ? setupOf(remote.fleet(), scope.id) : null;
   };
+  const schedulable = () => {
+    const current = setup();
+    if (current === null) return null;
+    return current.planned !== null || startBlocked(current) === null ? current : null;
+  };
+  const fillable = () =>
+    remote.members().some(({ key }) => key.kind === "account") ? setup() : null;
   const parts = createMemo(() => summary(list()));
   createEffect(
     () => props.filter !== null && !parts().some(({ of }) => of === props.filter),
@@ -172,15 +180,18 @@ export function Overview(props: {
         </header>
       </PaneTop>
       <SchedulesPaused scope={props.scope} />
-      <Show when={setup()}>{(current) => <Schedule setup={current()} />}</Show>
+      <Show when={schedulable()}>{(current) => <Schedule setup={current()} />}</Show>
       <Show
         when={list().length > 0}
         fallback={
-          <p class="empty">
-            {setup() === null
-              ? "Add accounts in Manager on your Mac."
-              : "This setup has no accounts."}
-          </p>
+          <Show
+            when={fillable()}
+            fallback={<p class="empty">Add accounts in Manager on your Mac.</p>}
+          >
+            {(current) => (
+              <EmptySetup setup={current()} onEdit={() => props.onEditSetup(current().id)} />
+            )}
+          </Show>
         }
       >
         <ul class="accounts">
@@ -241,11 +252,25 @@ type Conflict = {
   confirm: string;
 };
 
-type Choice = NonNullable<StartConflicts["conflicts"]>;
+type Choice = "skip" | "replace";
 
 function startBlocked(setup: Setup): string | null {
   if (setup.steps.length === 0) return "Add a script to this setup first";
   return setup.members.length === 0 ? "Add at least one account to this setup first" : null;
+}
+
+function EmptySetup(props: { setup: Setup; onEdit: () => void }) {
+  const scriptless = () => props.setup.steps.length === 0;
+  return (
+    <div class="setup-empty">
+      <p>
+        {scriptless() ? "This setup has no scripts or accounts." : "This setup has no accounts."}
+      </p>
+      <Act variant="primary" onPress={props.onEdit}>
+        {scriptless() ? "Add scripts and accounts" : "Add accounts"}
+      </Act>
+    </div>
+  );
 }
 
 function SetupActions(props: { setup: Setup; onEdit: () => void }) {
@@ -283,13 +308,13 @@ function SetupActions(props: { setup: Setup; onEdit: () => void }) {
     remote.report(sent);
     return null;
   };
-  const begin = async (conflicts: StartConflicts) => {
+  const begin = async () => {
     const found = await start(
       {
         setup: { id: props.setup.id, name: savedName(props.setup) },
         instance: remote.fleet().instance,
       },
-      conflicts,
+      {},
     );
     if (found !== null) setConflict(found);
   };
@@ -311,19 +336,16 @@ function SetupActions(props: { setup: Setup; onEdit: () => void }) {
       confirm: "Stop setup",
     });
   };
-  const reason = () => startBlocked(props.setup);
   return (
     <div class="actions">
-      <Act variant="ghost" onPress={props.onEdit}>
-        Edit setup
+      <Act variant="ghost" class="setup-edit" onPress={props.onEdit}>
+        <Icon name="edit" />
+        Edit
       </Act>
       <Show when={props.setup.stoppable}>
         <Act onPress={confirmStop}>Stop</Act>
       </Show>
-      <Act onPress={() => begin({ conflicts: "enqueue" })} reason={reason()}>
-        Add to queue
-      </Act>
-      <Act variant="primary" onPress={() => begin({})} reason={reason()}>
+      <Act variant="primary" onPress={begin} reason={startBlocked(props.setup)}>
         Start
       </Act>
       <ConfirmOrders confirmation={stopping()} onClose={() => setStopping(null)} />
@@ -345,12 +367,18 @@ function ConflictDialog(props: {
     },
   );
   const remote = useRemote();
-  const busy = () => props.conflict?.names ?? [];
+  const shown = lastShown(() => props.conflict);
+  const busy = () => shown()?.names ?? [];
   const one = () => busy().length === 1;
   const who = () =>
     remote.redacting() ? count(busy().length, "account", "accounts") : names(busy());
+  const others = () => {
+    const conflict = shown();
+    const members = conflict === null ? [] : setupOf(remote.fleet(), conflict.setup.id)?.members;
+    return (members?.length ?? 0) > busy().length;
+  };
   const setupName = () => {
-    const current = props.conflict?.setup;
+    const current = shown()?.setup;
     if (current === undefined) return "";
     return (
       setupOf(remote.fleet(), current.id)?.name ?? (remote.redacting() ? "Setup" : current.name)
@@ -358,7 +386,6 @@ function ConflictDialog(props: {
   };
   return (
     <Question
-      class="choices"
       ref={(element) => {
         content = element;
       }}
@@ -374,12 +401,11 @@ function ConflictDialog(props: {
           : `${who()} are busy. Replace stops them and clears their waiting queues.`
       }
     >
-      <Answer variant="secondary" onPress={() => props.onResolve("skip")}>
-        Skip busy
-      </Answer>
-      <Answer variant="secondary" onPress={() => props.onResolve("enqueue")}>
-        Add to queue
-      </Answer>
+      <Show when={others()}>
+        <Answer variant="secondary" onPress={() => props.onResolve("skip")}>
+          Skip busy
+        </Answer>
+      </Show>
       <Answer variant="primary" onPress={() => props.onResolve("replace")}>
         {one() ? "Replace script" : "Replace scripts"}
       </Answer>

@@ -977,22 +977,21 @@ const busy = (confirm: string, ...names: string[]) => ({
 
 const asking = () => document.querySelector('[role="alertdialog"]');
 
-test("a setup starts, queues, or stops once confirmed", async () => {
+test("a setup starts right away and stops once confirmed", async () => {
   const current = daily();
   const { orders, reported } = show(current, overview(current));
   await settle();
   await press("Start");
-  await press("Add to queue");
   await press("Stop");
-  expect(asking()?.textContent).toContain("Stop Daily?");
-  expect(orders).toEqual([start, { ...start, conflicts: "enqueue" }]);
+  const dialog = asking();
+  expect(dialog?.textContent).toContain("Stop Daily?");
+  expect(orders).toEqual([start]);
   await press("Stop setup");
   expect(asking()).toBeNull();
-  expect(orders.slice(2)).toEqual([{ type: "stop_setup", setupId: DAILY, name: "Daily" }]);
-  expect(reported).toEqual([
-    { kind: "ok", setupId: null },
-    { kind: "ok", setupId: null },
-  ]);
+  expect(dialog?.textContent).toContain("Stop Daily?");
+  expect(dialog?.textContent).toContain("Stop setup");
+  expect(orders.slice(1)).toEqual([{ type: "stop_setup", setupId: DAILY, name: "Daily" }]);
+  expect(reported).toEqual([{ kind: "ok", setupId: null }]);
 });
 
 test("a confirmation stays open when a phone is turned upright", async () => {
@@ -1019,11 +1018,9 @@ test("a setup with nothing to stop, run or run on says what it needs", async () 
   const { orders, update } = show(current, overview(current));
   await settle();
   const needs = async (reason: string) => {
-    for (const name of ["Start", "Add to queue"]) {
-      await press(name);
-      expect(find("button", name).ariaDisabled).toBe("true");
-      expect(described(find("button", name))).toContain(reason);
-    }
+    await press("Start");
+    expect(find("button", "Start").ariaDisabled).toBe("true");
+    expect(described(find("button", "Start"))).toContain(reason);
   };
   expect([...document.querySelectorAll("button")].map((each) => each.textContent)).not.toContain(
     "Stop",
@@ -1033,6 +1030,47 @@ test("a setup with nothing to stop, run or run on says what it needs", async () 
   await settle();
   await needs("Add at least one account to this setup first");
   expect(orders).toEqual([]);
+});
+
+const buttons = () =>
+  [...document.querySelectorAll(".overview button")].map((each) => each.textContent.trim());
+
+for (const [missing, over, button] of [
+  ["scripts or accounts", { steps: [], summary: null }, "Add scripts and accounts"],
+  ["accounts", {}, "Add accounts"],
+] as const) {
+  test(`a setup with no ${missing} offers to add them in its editor`, async () => {
+    const { update } = await openDashboard(
+      `/setup/${DAILY}`,
+      twoSetups({ setups: [setup({ members: [], ...over })] }),
+    );
+    expect(find(".overview").textContent).toContain(`This setup has no ${missing}.`);
+    expect(buttons()).not.toContain("Add schedule");
+    await press(button);
+    expect(find(".setup-dialog").ariaLabel).toBe("Edit setup");
+    await press("Close");
+    expect(document.activeElement?.textContent).toBe(button);
+
+    await update(twoSetups({ setups: [setup({ members: ["ruby"] })] }));
+    expect(buttons()).not.toContain(button);
+    expect(buttons()).toContain("Add schedule");
+  });
+}
+
+test("a setup that lost its accounts keeps its schedule in reach", async () => {
+  const current = daily({ members: [], planned: evening });
+  show(current, overview(current));
+  await settle();
+  find(".schedule-trigger");
+  find("button", "Add accounts");
+});
+
+test("an empty setup sends you to your Mac when Mira has no accounts to add", async () => {
+  const current = daily({ members: [] }, { accounts: [] });
+  show(current, overview(current));
+  await settle();
+  expect(find(".overview").textContent).toContain("Add accounts in Manager on your Mac.");
+  expect(buttons()).not.toContain("Add accounts");
 });
 
 async function hint() {
@@ -1087,7 +1125,7 @@ test("setup actions are disabled without a tooltip while Mira is disconnected", 
   const current = daily();
   const { orders } = show(current, overview(current), { kind: "retrying" });
   await settle();
-  for (const name of ["Edit setup", "Stop", "Add to queue", "Start"]) {
+  for (const name of ["Edit", "Stop", "Start"]) {
     const button = find("button", name);
     button.focus();
     await press(name);
@@ -1100,7 +1138,6 @@ test("setup actions are disabled without a tooltip while Mira is disconnected", 
 
 for (const [name, conflicts] of [
   ["Replace script", { conflicts: "replace", confirm: "c1" }],
-  ["Add to queue", { conflicts: "enqueue" }],
   ["Skip busy", { conflicts: "skip" }],
 ] as const) {
   test(`a busy account can be answered with ${name}`, async () => {
@@ -1119,6 +1156,7 @@ for (const [name, conflicts] of [
     await settle();
     expect(orders).toEqual([start, { ...start, ...conflicts }]);
     expect(asking()).toBeNull();
+    expect(dialog?.textContent).toContain("Start Daily?Ruby is busy.");
     expect(document.activeElement).toBe(find("button", "Start"));
   });
 }
@@ -1137,6 +1175,10 @@ test("replacing asks again about newly busy accounts with the new confirmation",
   );
   expect(document.activeElement).toBe(dialog);
   expect(reported).toEqual([]);
+  expect([...(dialog?.querySelectorAll("button") ?? [])].map((each) => each.textContent)).toEqual([
+    "Cancel",
+    "Replace scripts",
+  ]);
 
   await press("Replace scripts");
   expect(orders).toEqual([
@@ -1176,7 +1218,7 @@ test("a refused start that can't be confirmed is reported instead of asked about
 });
 
 const editor = (id: Fleet["setups"][number]["id"] | null) => () => (
-  <SetupDialog id={id} onClose={() => {}} onSaved={() => {}} onDeleted={() => {}} />
+  <SetupDialog id={id} onClose={() => {}} onSaved={() => {}} />
 );
 
 test("the setup editor says why its actions are disabled while Mira is disconnected", async () => {
@@ -2202,43 +2244,6 @@ test("Enter in the name saves the setup once it can be saved", async () => {
   expect(orders).toMatchObject([{ type: "create_setup", setup: { name: "Farm" } }]);
 });
 
-test("backing out of deleting a setup keeps the editor open", async () => {
-  const current = daily();
-  const onClose = vi.fn();
-  const { orders } = show(current, () => (
-    <SetupDialog
-      id={only(current.setups).id}
-      onClose={onClose}
-      onSaved={() => {}}
-      onDeleted={() => {}}
-    />
-  ));
-  await settle();
-  await press("Delete");
-  const keep = find("button", "Keep setup");
-  expect(document.activeElement).toBe(keep);
-  expect(described(keep).join()).toContain("Delete Daily?");
-  await keys(keep, { key: "Escape" });
-  expect(document.activeElement).toBe(find("button", "Delete"));
-  expect(onClose).not.toHaveBeenCalled();
-
-  await press("Delete");
-  await press("Delete setup");
-  expect(orders).toMatchObject([{ type: "delete_setup", setupId: DAILY }]);
-});
-
-test("a setup deleted elsewhere takes its delete question with it", async () => {
-  const current = daily();
-  const { update } = show(current, editor(only(current.setups).id));
-  await settle();
-  await press("Delete");
-  update(fleet({ ...current, setups: [] }));
-  await settle();
-  const buttons = [...document.querySelectorAll(".setup-dialog .dialog-foot button")];
-  expect(buttons.map((button) => button.textContent)).toEqual(["Save"]);
-  expect(find("[role=dialog]").contains(document.activeElement)).toBe(true);
-});
-
 test("a script Mira hasn't found yet fills in without losing edits", async () => {
   const saved = (scriptId: string | null) =>
     daily({ steps: [step(scriptId, "Hunt Ultra"), step("farm", "Farm gold")] });
@@ -2596,49 +2601,43 @@ test("a restarted Mira closes the open schedule", async () => {
 
 const setupName = () => find<HTMLInputElement>("input", "Setup name").value;
 
-for (const [action, type, submit] of [
-  ["save", "update_setup", () => press("Save")],
-  ["delete", "delete_setup", () => press("Delete").then(() => press("Delete setup"))],
+for (const [outcome, answer] of [
+  ["accepted", accepted],
+  ["refused", refused],
 ] as const) {
-  for (const [outcome, answer] of [
-    ["accepted", accepted],
-    ["refused", refused],
-  ] as const) {
-    test(`a dismissed setup ${action} ${outcome} late keeps the next editor and its draft`, async () => {
-      const { commands } = await openDashboard(`/setup/${DAILY}`);
-      await press("Edit setup");
-      await submit();
-      const { body, answer: resolve } = only(commands);
-      expect(body).toMatchObject({ type, setupId: DAILY });
-      await press("Close");
+  test(`a dismissed setup save ${outcome} late keeps the next editor and its draft`, async () => {
+    const { commands } = await openDashboard(`/setup/${DAILY}`);
+    await press("Edit");
+    await press("Save");
+    const { body, answer: resolve } = only(commands);
+    expect(body).toMatchObject({ type: "update_setup", setupId: DAILY });
+    await press("Close");
 
-      await goTo("Boss");
-      await press("Edit setup");
-      await name("Boss rush");
-      await resolve(answer());
-      expect(setupName()).toBe("Boss rush");
-      expect(document.querySelector('.setup-dialog [role="alert"]')).toBeNull();
-      expect(heading()).toBe("Boss");
-    });
-  }
+    await goTo("Boss");
+    await press("Edit");
+    await name("Boss rush");
+    await resolve(answer());
+    expect(setupName()).toBe("Boss rush");
+    expect(document.querySelector('.setup-dialog [role="alert"]')).toBeNull();
+    expect(heading()).toBe("Boss");
+  });
 }
 
 test("saving a setup closes its editor and shows it", async () => {
   const { commands } = await openDashboard(`/setup/${DAILY}`);
-  await press("Edit setup");
+  await press("Edit");
   await press("Save");
   await only(commands).answer(accepted());
   expect(document.querySelector(".setup-dialog")).toBeNull();
   expect(heading()).toBe("Daily");
 });
 
-test("deleting a setup closes its editor and shows every account", async () => {
-  const { commands } = await openDashboard(`/setup/${DAILY}`);
-  await press("Edit setup");
-  await press("Delete");
+test("deleting the setup on the page from its menu shows every account", async () => {
+  const { commands, update } = await openDashboard(`/setup/${BOSS}`);
+  await chooseFrom("Boss", "Delete…");
   await press("Delete setup");
   await only(commands).answer(accepted());
-  expect(document.querySelector(".setup-dialog")).toBeNull();
+  await update(twoSetups({ setups: [setup({ members: ["ruby"] })] }));
   await vi.waitFor(() => expect(heading()).toBe("Overview"));
 });
 
@@ -2649,7 +2648,7 @@ test("a dismissed run finishing late keeps the setup editor and its draft", asyn
   await press("Run on 1 account");
   await press("Close");
   await goTo("Boss");
-  await press("Edit setup");
+  await press("Edit");
   await name("Boss rush");
   await only(commands).answer(accepted());
   expect(setupName()).toBe("Boss rush");
@@ -2888,7 +2887,7 @@ test("a refused 422 setup save marks an edited script stale and fleet updates ne
   };
   const start = twoSetups();
   const { commands, update } = await openDashboard(`/setup/${DAILY}`, start, [LIBRARY, refreshed]);
-  await press("Edit setup");
+  await press("Edit");
   await name("Daily renamed");
   await pickFrom("Step 1 script", "Farm gold");
   await press("Save");
@@ -4112,10 +4111,10 @@ test("with Redact on, a setup starts and saves under its real name", async () =>
   expect(asking()?.textContent).toContain("Start Setup 1?");
   expect(asking()?.textContent).toContain("1 account is busy.");
   expect(leaks()).toBe(false);
-  await press("Skip busy");
+  await press("Cancel");
   commands.length = 0;
 
-  await press("Edit setup");
+  await press("Edit");
   expect(find(".setup-dialog").textContent).toContain("The real name is hidden");
   expect(document.querySelector("input[aria-label='Setup name']")).toBeNull();
   expect(leaks()).toBe(false);
