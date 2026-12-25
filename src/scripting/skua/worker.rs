@@ -374,6 +374,14 @@ fn echo(
 impl Worker {
     #[cfg(test)]
     pub(super) fn connected(stream: UnixStream) -> Arc<Self> {
+        Self::connected_with_output(stream, String::new)
+    }
+
+    #[cfg(test)]
+    fn connected_with_output(
+        stream: UnixStream,
+        output: impl FnOnce() -> String + Send + 'static,
+    ) -> Arc<Self> {
         let worker = Arc::new(Self {
             runner: Runner {
                 bundle: std::path::Path::new(""),
@@ -386,7 +394,7 @@ impl Worker {
             state: Mutex::default(),
         });
         let listening = worker.clone();
-        thread::spawn(move || listening.listen(stream, String::new));
+        thread::spawn(move || listening.listen(stream, output));
         worker
     }
 
@@ -502,7 +510,9 @@ impl Worker {
             child.wait().ok()
         });
         let message = match (failure, status) {
-            (Some(error), _) => format!("Lost the Skua runner: {error}."),
+            (Some(error), _) => {
+                super::with_output(format!("Lost the Skua runner: {error}"), &output())
+            }
             (None, Some(status)) if !status.success() => super::quit(status, &output()),
             _ => "The Skua runner quit.".to_owned(),
         };
@@ -643,7 +653,7 @@ mod tests {
     #[test]
     fn an_oversized_frame_disconnects_the_runner_and_reports_the_limit() {
         let (socket, mut runner) = UnixStream::pair().unwrap();
-        let worker = Worker::connected(socket);
+        let worker = Worker::connected_with_output(socket, || "runner diagnostic".into());
         let (inbox, events) = mpsc::channel();
         assert!(worker.admit(RunId(1), &inbox));
         runner
@@ -655,6 +665,7 @@ mod tests {
             panic!("the worker should reject the oversized frame");
         };
         assert!(reason.contains("16 MiB"));
+        assert!(reason.contains("runner diagnostic"));
         assert!(!worker.admit(RunId(2), &inbox));
         runner
             .set_read_timeout(Some(Duration::from_secs(2)))
