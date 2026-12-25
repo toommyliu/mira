@@ -271,16 +271,18 @@ fn an_account_sent_to_two_opening_windows_runs_in_the_one_that_holds_it(
         for home in [Home::Shared, farm_home(&dir)] {
             let main = accounts(cx, &["main"]);
             let calls = calls.clone();
-            manager.act(
-                main,
+            let acted = Client::act_on(
+                main.into_iter().map(Into::into).collect(),
                 Some(home),
                 Attention::Front,
-                cx,
+                |_, _| true,
                 move |client, account, window, cx| {
                     calls.borrow_mut().push(window.window_handle().window_id());
                     client.launch(account, Attention::Front, window, cx);
                 },
+                cx,
             );
+            manager.report(acted, cx);
         }
     });
     cx.run_until_parked();
@@ -653,6 +655,42 @@ fn a_manual_start_shows_a_window_only_a_background_start_opened(cx: &mut gpui::T
         manager,
         "a window the user has seen stays where they left it"
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn a_foreground_launch_reveals_a_hidden_window_that_took_the_account_while_opening(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (manager, cx, dir) = open_manager("launch-while-opening", None, cx);
+    init_client(&dir, cx);
+    let opening = cx.update(|_, cx| {
+        cx.default_global::<TabRegistry>().detached = true;
+        Client::open(farm_home(&dir), false, Attention::Background, cx)
+    });
+    let farm = cx.foreground_executor().block_test(opening).unwrap();
+    manager.update(cx, |manager, cx| {
+        let main = accounts(cx, &["main"]);
+        manager.launch(main.clone(), cx);
+        farm.update(cx, |client, window, cx| {
+            client
+                .open_account(
+                    &main[0],
+                    Default::default(),
+                    Attention::Background,
+                    window,
+                    cx,
+                )
+                .unwrap();
+        })
+        .unwrap();
+        assert!(!TabRegistry::was_shown(farm.window_id(), cx));
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert_eq!(Client::holding(&id("main"), cx), Some(farm));
+        assert!(TabRegistry::was_shown(farm.window_id(), cx));
+    });
     std::fs::remove_dir_all(dir).unwrap();
 }
 
