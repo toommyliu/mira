@@ -1895,7 +1895,9 @@ fn jump_panel(
         .max_w_full()
         .track_focus(&focus)
         .on_key_down(move |event, window, cx| {
-            if keys(event, window, cx) {
+            if (event.is_held && matches!(event.keystroke.key.as_str(), "enter" | "space"))
+                || keys(event, window, cx)
+            {
                 cx.stop_propagation();
             }
         })
@@ -2108,6 +2110,13 @@ mod tests {
             }))
             .unwrap();
         cx.run_until_parked();
+        cx.simulate_event(KeyDownEvent {
+            keystroke: gpui::Keystroke::parse("enter").unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        cx.run_until_parked();
+        assert!(next().is_none());
         cx.simulate_keystrokes("down shift-enter");
         cx.run_until_parked();
         assert!(
