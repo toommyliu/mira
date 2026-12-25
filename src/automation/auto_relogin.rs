@@ -287,6 +287,8 @@ pub(super) mod tests {
         pub(crate) failing_logins: u32,
         pub(crate) nameless: bool,
         missing_login: bool,
+        slow_login: bool,
+        listing: bool,
         loading: bool,
         deferred_connect: bool,
         drop_on_ready: bool,
@@ -346,7 +348,11 @@ pub(super) mod tests {
                         reply
                     }
                     "auth.isTemporarilyKicked" => Value::Bool(false),
-                    "flash.isNull" => Value::Bool(!game.listed),
+                    "flash.isNull" => {
+                        let listed = game.listed;
+                        game.listed |= std::mem::take(&mut game.listing);
+                        Value::Bool(!listed)
+                    }
                     "flash.getConnMcText" => text(game.dialog.as_deref().unwrap_or("null")),
                     "auth.getServers" => Value::List(vec![
                         object(&[("sName", "Twilly")]),
@@ -369,7 +375,8 @@ pub(super) mod tests {
                         if game.failing_logins > 0 {
                             game.failing_logins -= 1;
                         } else {
-                            game.listed = true;
+                            game.listing = true;
+                            game.listed = !game.slow_login;
                         }
                         Value::Undefined
                     }
@@ -411,6 +418,7 @@ pub(super) mod tests {
                         game.logouts += 1;
                         let was_connected = std::mem::take(&mut game.connected);
                         game.listed = false;
+                        game.listing = false;
                         if game.dialog.take().is_some() {
                             dialog.send_replace(false);
                         }
@@ -1402,6 +1410,231 @@ pub(super) mod tests {
                 })
                 .await;
         }
+    }
+
+    struct Dice(u64);
+
+    impl Dice {
+        fn roll(&mut self, sides: u64) -> u64 {
+            self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
+            let mut mixed = self.0;
+            mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xBF58_476D_1CE4_E5B9);
+            mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94D0_49BB_1331_11EB);
+            (mixed ^ (mixed >> 31)) % sides
+        }
+
+        fn pick<T: Copy>(&mut self, from: &[T]) -> T {
+            from[self.roll(from.len() as u64) as usize]
+        }
+    }
+
+    enum Traced {
+        Did(&'static str),
+        Published {
+            status: ConnectionStatus,
+            socket_up: bool,
+            enabled: bool,
+        },
+    }
+
+    impl std::fmt::Display for Traced {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            match self {
+                Self::Did(did) => write!(f, "{did}"),
+                Self::Published {
+                    status,
+                    socket_up,
+                    enabled,
+                } => write!(
+                    f,
+                    "  {status:?}, socket up: {socket_up}, relogin on: {enabled}"
+                ),
+            }
+        }
+    }
+
+    fn fault(status: &ConnectionStatus, socket_up: bool, enabled: bool) -> Option<&'static str> {
+        match status {
+            ConnectionStatus::LoggedOut
+            | ConnectionStatus::ChooseServer
+            | ConnectionStatus::Disconnected(_)
+            | ConnectionStatus::Failed(_)
+                if socket_up =>
+            {
+                Some("reads as disconnected while the socket is up")
+            }
+            ConnectionStatus::Joining { .. } | ConnectionStatus::Online { .. } if !socket_up => {
+                Some("reads as connected while the socket is down")
+            }
+            ConnectionStatus::Disconnected(relogin) if enabled == (*relogin == Relogin::Off) => {
+                Some("names the wrong auto relogin setting")
+            }
+            _ => None,
+        }
+    }
+
+    fn first_fault(trace: &[Traced], now: Option<(bool, bool)>) -> Option<&'static str> {
+        let mut last = None;
+        for traced in trace {
+            let Traced::Published {
+                status,
+                socket_up,
+                enabled,
+            } = traced
+            else {
+                continue;
+            };
+            if last.replace(status) == Some(status) {
+                return Some("published the same status twice");
+            }
+            if let Some(fault) = fault(status, *socket_up, *enabled) {
+                return Some(fault);
+            }
+        }
+        let (socket_up, enabled) = now?;
+        fault(last?, socket_up, enabled)
+    }
+
+    async fn trace_random_connection(seed: u64) -> Vec<Traced> {
+        let mut dice = Dice(seed);
+        let (world, loader) = World::new();
+        world.game.borrow_mut().missing_login = seed.is_multiple_of(4);
+        world.game.borrow_mut().slow_login = true;
+        let logins = Rc::new(Logins::default());
+        let (settings, receiver) = watch::channel(Settings {
+            enabled: seed.is_multiple_of(2),
+            retries: 1,
+            ..Settings::default()
+        });
+        let trace: Rc<RefCell<Vec<Traced>>> = Rc::default();
+        let (published, game, setting) = (trace.clone(), world.game.clone(), receiver.clone());
+        let controller = sign_in::ConnectionController::new(
+            logins.clone(),
+            world.events.subscribe(sign_in::wants),
+            world.mounted.subscribe(),
+            receiver,
+            move |status| {
+                published.borrow_mut().push(Traced::Published {
+                    status,
+                    socket_up: game.borrow().connected,
+                    enabled: setting.borrow().enabled,
+                });
+            },
+            |_| {},
+        );
+        let running = tokio::task::spawn_local(controller.run(Rc::new(loader)));
+        let (_stop, stopped) = watch::channel(false);
+        let mut script = tokio::task::spawn_local(async {});
+        for _ in 0..40 {
+            let connected = world.game.borrow().connected;
+            let server = dice.pick(&["Twilly", "Yorumi"]);
+            let did = match dice.roll(13) {
+                0 | 1 if connected => "drop",
+                0..=2 if !connected => "log in by hand",
+                3 => "hold or release the name",
+                4 => "toggle auto relogin",
+                5 => "pin or unpin a server",
+                6 => "change the delay",
+                7 => "fail the next logins",
+                8 => "sign in",
+                9 => "redirect the next connect",
+                10 => "switch server from a script",
+                11 => "log out from a script",
+                12 => "hide or show the character",
+                _ => "wait",
+            };
+            trace.borrow_mut().push(Traced::Did(did));
+            match did {
+                "drop" => world.lose_connection(),
+                "log in by hand" => {
+                    world.game.borrow_mut().server = Some(server.into());
+                    world.connect();
+                }
+                "hold or release the name" => world.game.borrow_mut().nameless ^= true,
+                "hide or show the character" => world.game.borrow_mut().unreadable ^= true,
+                "toggle auto relogin" => {
+                    settings.send_modify(|settings| settings.enabled ^= true);
+                }
+                "pin or unpin a server" => settings.send_modify(|settings| {
+                    settings.server = match settings.server {
+                        Some(_) => None,
+                        None => Some(server.into()),
+                    };
+                }),
+                "change the delay" => {
+                    let delay = dice.pick(&[0, 3, 30]);
+                    settings.send_modify(|settings| settings.delay_seconds = delay);
+                }
+                "fail the next logins" => world.game.borrow_mut().failing_logins = 2,
+                "sign in" => logins.request(auth::Request::SignIn {
+                    credentials: Credentials {
+                        username: "player1".into(),
+                        password: "hunter2".into(),
+                    },
+                    server: dice.pick(&[Some(server), None]).map(str::to_owned),
+                }),
+                "redirect the next connect" => {
+                    world.game.borrow_mut().redirect = Some(server.into());
+                }
+                "switch server from a script" => {
+                    let (logins, stopped) = (logins.clone(), stopped.clone());
+                    script = tokio::task::spawn_local(async move {
+                        let _ = logins.switch(server, &stopped).await;
+                    });
+                }
+                "log out from a script" => {
+                    let logins = logins.clone();
+                    script = tokio::task::spawn_local(async move {
+                        logins.script(auth::ScriptRequest::Logout).await;
+                    });
+                }
+                _ => {}
+            }
+            sleep(Duration::from_millis(dice.pick(&[1, 700, 6_000, 45_000]))).await;
+            assert!(
+                !running.is_finished(),
+                "seed {seed}: the controller stopped"
+            );
+            let now = script
+                .is_finished()
+                .then(|| (world.game.borrow().connected, settings.borrow().enabled));
+            let fault = first_fault(&trace.borrow(), now);
+            if let Some(fault) = fault {
+                let trail: Vec<String> = trace.borrow().iter().map(Traced::to_string).collect();
+                panic!("seed {seed}: {fault}\n{}", trail.join("\n"));
+            }
+        }
+        running.abort();
+        trace.take()
+    }
+
+    fn kind(status: &ConnectionStatus) -> &'static str {
+        match status {
+            ConnectionStatus::LoggedOut => "logged out",
+            ConnectionStatus::LoggingIn { .. } => "logging in",
+            ConnectionStatus::ChooseServer => "choosing a server",
+            ConnectionStatus::Joining { .. } => "joining",
+            ConnectionStatus::Online { .. } => "online",
+            ConnectionStatus::Reconnecting(_) => "reconnecting",
+            ConnectionStatus::Disconnected(Relogin::Off) => "relogin off",
+            ConnectionStatus::Disconnected(Relogin::On) => "relogin on",
+            ConnectionStatus::Disconnected(Relogin::GaveUp(_)) => "gave up",
+            ConnectionStatus::Failed(_) => "failed",
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn random_drops_logins_and_settings_never_publish_a_status_the_game_contradicts() {
+        let mut reached = std::collections::BTreeSet::new();
+        for seed in 0..60 {
+            let tasks = LocalSet::new();
+            let trace = tasks.run_until(trace_random_connection(seed)).await;
+            reached.extend(trace.iter().filter_map(|traced| match traced {
+                Traced::Published { status, .. } => Some(kind(status)),
+                Traced::Did(_) => None,
+            }));
+        }
+        assert_eq!(reached.len(), 10, "only reached {reached:?}");
     }
 
     #[test]
