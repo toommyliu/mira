@@ -7,7 +7,7 @@ use super::{
     combat::Skill,
     counter_attack::CounterAttacks,
     events::{GameEvent, GameEventKind, LoaderIdentity},
-    inventory::{Row, row},
+    inventory::{Row, list, row},
     profiles::{Amount, Condition, Holder, Measure, OnCooldown, Profile, ProfileLibrary, Who},
     world::MonMapId,
 };
@@ -31,15 +31,10 @@ pub(crate) struct SkillState {
 }
 
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct Foe {
-    pub(crate) auras: Vec<Aura>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
 pub(crate) struct CombatSnapshot {
     pub(crate) me: Vitals,
     pub(crate) auras: Vec<Aura>,
-    pub(crate) target: Option<Foe>,
+    pub(crate) target_auras: Vec<Aura>,
     pub(crate) allies: Vec<Vitals>,
     pub(crate) skills: [Option<SkillState>; SLOTS],
 }
@@ -48,46 +43,38 @@ impl CombatSnapshot {
     fn from_value(value: Value) -> Option<Self> {
         let mut fields = row(value)?;
         let auras = auras::from_rows(fields.0.remove("auras").unwrap_or(Value::Null));
-        let target = fields
+        let target_auras = fields
             .0
             .remove("target")
             .and_then(row)
-            .map(|mut target| Foe {
-                auras: auras::from_rows(target.0.remove("auras").unwrap_or(Value::Null)),
-            });
-        let allies = match fields.0.remove("allies") {
-            Some(Value::List(allies)) => allies
-                .into_iter()
-                .filter_map(row)
-                .map(|ally| vitals(&ally))
-                .collect(),
-            _ => Vec::new(),
-        };
+            .and_then(|mut target| target.0.remove("auras"))
+            .map(auras::from_rows)
+            .unwrap_or_default();
+        let allies = list(&mut fields.0, "allies")
+            .into_iter()
+            .filter_map(row)
+            .map(|ally| vitals(&ally))
+            .collect();
         let mut skills = [None; SLOTS];
-        if let Some(Value::List(states)) = fields.0.remove("skills") {
-            for (slot, state) in skills.iter_mut().zip(states) {
-                *slot = row(state).map(|state| SkillState {
-                    cooldown: Duration::from_millis(
-                        state.number("cooldown").unwrap_or(0.0).max(0.0) as u64,
-                    ),
-                    castable: state.flag("castable"),
-                });
-            }
+        for (slot, state) in skills.iter_mut().zip(list(&mut fields.0, "skills")) {
+            *slot = row(state).map(|state| SkillState {
+                cooldown: Duration::from_millis(
+                    state.number("cooldown").unwrap_or(0.0).max(0.0) as u64
+                ),
+                castable: state.flag("castable"),
+            });
         }
         Some(CombatSnapshot {
             me: vitals(&fields),
             auras,
-            target,
+            target_auras,
             allies,
             skills,
         })
     }
 
     fn skill(&self, skill: Skill) -> Option<SkillState> {
-        self.skills
-            .get(usize::from(u8::from(skill)))
-            .copied()
-            .flatten()
+        self.skills[usize::from(u8::from(skill))]
     }
 
     fn ready(&self, skill: Skill) -> bool {
@@ -183,10 +170,6 @@ impl Rotation {
             cursor: 0,
             paused_until: None,
         }
-    }
-
-    pub(crate) fn replace(&mut self, profile: Profile) {
-        *self = Self::new(profile);
     }
 
     pub(crate) fn restart(&mut self) {
@@ -285,11 +268,8 @@ fn holds(when: &[Condition], snapshot: &CombatSnapshot) -> bool {
             bound,
         } => {
             let auras = match on {
-                Holder::Me => snapshot.auras.as_slice(),
-                Holder::Target => snapshot
-                    .target
-                    .as_ref()
-                    .map_or(&[][..], |target| &target.auras),
+                Holder::Me => &snapshot.auras,
+                Holder::Target => &snapshot.target_auras,
             };
             let measured = match auras.iter().find(|aura| aura.is_named(name.as_str())) {
                 None => Some(0.0),
@@ -336,9 +316,8 @@ impl Fighter {
     ) -> Option<Self> {
         let profile = library.borrow_and_update().get(&name)?;
         Some(Self {
-            rotation: Rotation::new(profile),
             follows: Some((name, library)),
-            messages: None,
+            ..Self::fixed(profile)
         })
     }
 
@@ -349,10 +328,15 @@ impl Fighter {
         let Some(name) = name else {
             return Self::fixed(Profile::generic());
         };
-        Self::named(name.to_owned(), library.clone()).unwrap_or_else(|| {
+        let mut library = library.clone();
+        let profile = library.borrow_and_update().get(name).unwrap_or_else(|| {
             tracing::warn!(profile = %name, "no combat profile has this name, so Generic is used");
-            Self::fixed(Profile::generic())
-        })
+            Profile::generic()
+        });
+        Self {
+            follows: Some((name.to_owned(), library)),
+            ..Self::fixed(profile)
+        }
     }
 
     pub(crate) fn prepare(&mut self, subscribe: impl FnOnce(fn(&Event) -> bool) -> Subscription) {
@@ -491,7 +475,7 @@ impl Fighter {
         };
         match library.borrow_and_update().get(name) {
             Some(profile) if profile != self.rotation.profile => {
-                self.rotation.replace(profile);
+                self.rotation = Rotation::new(profile);
                 self.messages = None;
             }
             Some(_) => {}
@@ -598,13 +582,7 @@ mod tests {
             }
         );
         assert_eq!(snapshot.auras[0].number(), Some(40.0));
-        assert_eq!(
-            snapshot
-                .target
-                .as_ref()
-                .map(|target| target.auras[0].stack()),
-            Some(3)
-        );
+        assert_eq!(snapshot.target_auras[0].stack(), 3);
         assert_eq!(
             snapshot.allies,
             [Vitals {
@@ -635,10 +613,11 @@ mod tests {
     fn the_rotation_skips_skills_that_are_cooling_or_unusable() {
         let mut fight = Fight {
             blocked: vec![3],
+            cooling: [0, 0, 600, 0, 0, 0],
             ..Fight::default()
         };
         let mut rotation = Rotation::new(Profile::generic());
-        assert_eq!(casts(&mut rotation, &mut fight, 6, 600), [1, 2, 4, 1, 2, 4]);
+        assert_eq!(casts(&mut rotation, &mut fight, 6, 600), [1, 4, 2, 1, 4, 2]);
     }
 
     #[test]

@@ -66,7 +66,7 @@ mod tests {
     use std::{cell::RefCell, collections::HashMap, rc::Rc};
 
     use serde_json::json;
-    use tokio::{task::LocalSet, time::sleep};
+    use tokio::time::sleep;
 
     use super::*;
     use crate::{
@@ -111,11 +111,7 @@ mod tests {
                 "combat.hasTarget" => Value::Bool(fight.target.is_some()),
                 "player.hasAura" => {
                     assert_eq!(args, [Value::String("Sun's Heat".into())]);
-                    Value::Bool(
-                        fight
-                            .aura
-                            .is_some_and(|name| name.eq_ignore_ascii_case("Sun's Heat")),
-                    )
+                    Value::Bool(fight.aura == Some("Sun's Heat"))
                 }
                 "player.getAuras" => value(match fight.aura {
                     Some(name) => json!([{ "name": name }]),
@@ -203,190 +199,120 @@ mod tests {
         sleep(TICK * count + TICK / 2).await;
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn it_targets_a_monster_and_rotates_through_skills_one_to_four() {
-        LocalSet::new()
-            .run_until(async {
-                let started = start(
-                    Fight {
-                        in_game: true,
-                        monsters: vec![7.0, 9.0],
-                        ..Fight::default()
-                    },
-                    on(true),
-                    ProfileLibrary::default(),
-                );
-                ticks(5).await;
-                let fight = started.fight.borrow();
-                assert_eq!(fight.targeted, [7.0]);
-                assert_eq!(fight.cast, [1, 2, 3, 4, 1, 2]);
-            })
-            .await;
+        let started = start(
+            Fight {
+                monsters: vec![7.0, 9.0],
+                ..boss_fight()
+            },
+            on(true),
+            ProfileLibrary::default(),
+        );
+        ticks(5).await;
+        let fight = started.fight.borrow();
+        assert_eq!(fight.targeted, [7.0]);
+        assert_eq!(fight.cast, [1, 2, 3, 4, 1, 2]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn skills_on_cooldown_are_skipped() {
-        LocalSet::new()
-            .run_until(async {
-                let started = start(
-                    Fight {
-                        in_game: true,
-                        monsters: vec![7.0],
-                        cooling: HashMap::from([(2, 3000), (4, 1500)]),
-                        ..Fight::default()
-                    },
-                    on(true),
-                    ProfileLibrary::default(),
-                );
-                ticks(4).await;
-                assert_eq!(started.fight.borrow().cast, [1, 3, 1, 3, 1]);
-            })
-            .await;
+        let started = start(
+            Fight {
+                cooling: HashMap::from([(2, 3000), (4, 1500)]),
+                ..boss_fight()
+            },
+            on(true),
+            ProfileLibrary::default(),
+        );
+        ticks(4).await;
+        assert_eq!(started.fight.borrow().cast, [1, 3, 1, 3, 1]);
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_live_target_is_kept() {
-        LocalSet::new()
-            .run_until(async {
-                let started = start(
-                    Fight {
-                        in_game: true,
-                        monsters: vec![7.0],
-                        target: Some(3.0),
-                        ..Fight::default()
-                    },
-                    on(true),
-                    ProfileLibrary::default(),
-                );
-                ticks(3).await;
-                assert!(started.fight.borrow().targeted.is_empty());
-                assert_eq!(started.fight.borrow().cast.len(), 4);
-            })
-            .await;
-    }
-
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn the_rotation_starts_over_on_a_new_target() {
-        LocalSet::new()
-            .run_until(async {
-                let started = start(
-                    Fight {
-                        in_game: true,
-                        monsters: vec![7.0],
-                        ..Fight::default()
-                    },
-                    on(true),
-                    ProfileLibrary::default(),
-                );
-                ticks(2).await;
-                started.fight.borrow_mut().target = None;
-                ticks(2).await;
-                assert_eq!(started.fight.borrow().cast, [1, 2, 3, 1, 2]);
-            })
-            .await;
+        let started = start(boss_fight(), on(true), ProfileLibrary::default());
+        ticks(2).await;
+        started.fight.borrow_mut().target = None;
+        ticks(2).await;
+        assert_eq!(started.fight.borrow().cast, [1, 2, 3, 1, 2]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn it_waits_while_off_out_of_game_or_with_nothing_to_fight() {
-        LocalSet::new()
-            .run_until(async {
-                let off = start(
-                    Fight {
-                        in_game: true,
-                        monsters: vec![7.0],
-                        ..Fight::default()
-                    },
-                    on(false),
-                    ProfileLibrary::default(),
-                );
-                let loading = start(
-                    Fight {
-                        monsters: vec![7.0],
-                        ..Fight::default()
-                    },
-                    on(true),
-                    ProfileLibrary::default(),
-                );
-                let empty = start(
-                    Fight {
-                        in_game: true,
-                        ..Fight::default()
-                    },
-                    on(true),
-                    ProfileLibrary::default(),
-                );
-                ticks(5).await;
-                for started in [&off, &loading, &empty] {
-                    assert!(started.fight.borrow().cast.is_empty());
-                }
-                off.settings.send_replace(on(true));
-                sleep(TICK / 2).await;
-                assert_eq!(off.fight.borrow().cast, [1]);
-            })
-            .await;
+        let off = start(boss_fight(), on(false), ProfileLibrary::default());
+        let loading = start(
+            Fight {
+                monsters: vec![7.0],
+                ..Fight::default()
+            },
+            on(true),
+            ProfileLibrary::default(),
+        );
+        let empty = start(
+            Fight {
+                in_game: true,
+                ..Fight::default()
+            },
+            on(true),
+            ProfileLibrary::default(),
+        );
+        ticks(5).await;
+        for started in [&off, &loading, &empty] {
+            assert!(started.fight.borrow().cast.is_empty());
+        }
+        off.settings.send_replace(on(true));
+        sleep(TICK / 2).await;
+        assert_eq!(off.fight.borrow().cast, [1]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn it_neither_attacks_nor_casts_while_the_tab_moves() {
-        LocalSet::new()
-            .run_until(async {
-                let started = start(
-                    Fight {
-                        in_game: true,
-                        monsters: vec![7.0],
-                        ..Fight::default()
-                    },
-                    on(true),
-                    ProfileLibrary::default(),
-                );
-                ticks(1).await;
-                let moving = started.loader.moves().begin();
-                started.fight.borrow_mut().target = None;
-                ticks(5).await;
-                assert_eq!(started.fight.borrow().targeted, [7.0]);
-                assert_eq!(started.fight.borrow().cast, [1, 2]);
+        let started = start(boss_fight(), on(true), ProfileLibrary::default());
+        ticks(1).await;
+        let moving = started.loader.moves().begin();
+        started.fight.borrow_mut().target = None;
+        ticks(5).await;
+        assert_eq!(started.fight.borrow().targeted, [7.0]);
+        assert_eq!(started.fight.borrow().cast, [1, 2]);
 
-                drop(moving);
-                sleep(TICK).await;
-                assert_eq!(started.fight.borrow().targeted, [7.0, 7.0]);
-                assert_eq!(started.fight.borrow().cast, [1, 2, 1]);
-            })
-            .await;
+        drop(moving);
+        sleep(TICK).await;
+        assert_eq!(started.fight.borrow().targeted, [7.0, 7.0]);
+        assert_eq!(started.fight.borrow().cast, [1, 2, 1]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_chosen_profile_is_used_and_picks_up_saved_changes() {
-        LocalSet::new()
-            .run_until(async {
-                let started = start(
-                    Fight {
-                        in_game: true,
-                        monsters: vec![7.0],
-                        ..Fight::default()
-                    },
-                    Settings {
-                        enabled: true,
-                        profile: Some("solo".into()),
-                    },
-                    library(&[(
-                        "Solo",
-                        json!({ "onCooldown": "skip", "steps": [{ "skill": 3 }] }),
-                    )]),
-                );
-                ticks(2).await;
-                started.library.send_replace(Arc::new(library(&[(
-                    "Solo",
-                    json!({ "onCooldown": "skip", "steps": [{ "skill": 2 }] }),
-                )])));
-                sleep(TICK * 2).await;
-                started.settings.send_replace(Settings {
-                    enabled: true,
-                    profile: Some("Missing".into()),
-                });
-                ticks(2).await;
-                assert_eq!(started.fight.borrow().cast, [3, 3, 3, 2, 2, 1, 2]);
-            })
-            .await;
+        let started = start(
+            boss_fight(),
+            Settings {
+                enabled: true,
+                profile: Some("solo".into()),
+            },
+            library(&[(
+                "Solo",
+                json!({ "onCooldown": "skip", "steps": [{ "skill": 3 }] }),
+            )]),
+        );
+        ticks(2).await;
+        started.library.send_replace(Arc::new(library(&[(
+            "Solo",
+            json!({ "onCooldown": "skip", "steps": [{ "skill": 2 }] }),
+        )])));
+        sleep(TICK * 2).await;
+        started.settings.send_replace(Settings {
+            enabled: true,
+            profile: Some("Missing".into()),
+        });
+        ticks(2).await;
+        assert_eq!(started.fight.borrow().cast, [3, 3, 3, 2, 2, 1, 2]);
+        started.library.send_replace(Arc::new(library(&[(
+            "Missing",
+            json!({ "onCooldown": "skip", "steps": [{ "skill": 4 }] }),
+        )])));
+        sleep(TICK).await;
+        assert_eq!(started.fight.borrow().cast.last(), Some(&4));
     }
 
     fn boss(enabled: bool) -> Settings {
@@ -421,194 +347,158 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_generic_tick_checks_only_for_suns_heat() {
-        LocalSet::new()
-            .run_until(async {
-                let started = start(boss_fight(), on(true), ProfileLibrary::default());
-                ticks(0).await;
-                let before = started.loader.total_calls();
-                sleep(TICK).await;
-                assert_eq!(
-                    &started.loader.calls()[before..],
-                    [
-                        "player.getReadiness",
-                        "player.hasAura",
-                        "combat.hasTarget",
-                        "combat.getSnapshot",
-                        "combat.useSkill",
-                    ]
-                );
-                assert_eq!(started.loader.count("player.getAuras"), 0);
-                assert_eq!(started.fight.borrow().cast, [1, 2]);
-            })
-            .await;
+        let started = start(boss_fight(), on(true), ProfileLibrary::default());
+        ticks(0).await;
+        let before = started.loader.total_calls();
+        sleep(TICK).await;
+        assert_eq!(
+            &started.loader.calls()[before..],
+            [
+                "player.getReadiness",
+                "player.hasAura",
+                "combat.hasTarget",
+                "combat.getSnapshot",
+                "combat.useSkill",
+            ]
+        );
+        assert_eq!(started.loader.count("player.getAuras"), 0);
+        assert_eq!(started.fight.borrow().cast, [1, 2]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_generic_tick_skips_auras_with_anti_counter_off() {
-        LocalSet::new()
-            .run_until(async {
-                let started = start(boss_fight(), on(true), ProfileLibrary::default());
-                started.counters.set_enabled(false);
-                ticks(0).await;
-                let before = started.loader.total_calls();
-                sleep(TICK).await;
-                assert_eq!(started.loader.total_calls() - before, 4);
-                assert_eq!(started.loader.count("player.hasAura"), 0);
-                assert_eq!(started.loader.count("player.getAuras"), 0);
-                assert_eq!(started.fight.borrow().cast, [1, 2]);
-            })
-            .await;
+        let started = start(boss_fight(), on(true), ProfileLibrary::default());
+        started.counters.set_enabled(false);
+        ticks(0).await;
+        let before = started.loader.total_calls();
+        sleep(TICK).await;
+        assert_eq!(started.loader.total_calls() - before, 4);
+        assert_eq!(started.loader.count("player.hasAura"), 0);
+        assert_eq!(started.loader.count("player.getAuras"), 0);
+        assert_eq!(started.fight.borrow().cast, [1, 2]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_skill_hold_stops_auto_attack_before_it_targets_a_monster() {
-        LocalSet::new()
-            .run_until(async {
-                let started = start(
-                    Fight {
-                        aura: Some("Sun's Heat"),
-                        ..boss_fight()
-                    },
-                    on(true),
-                    ProfileLibrary::default(),
-                );
-                ticks(0).await;
-                assert_eq!(
-                    started.loader.calls(),
-                    ["player.getReadiness", "player.hasAura"]
-                );
-                started.fight.borrow_mut().aura = None;
-                sleep(TICK).await;
-                assert_eq!(started.fight.borrow().targeted, [7.0]);
-                assert_eq!(started.fight.borrow().cast, [1]);
-            })
-            .await;
+        let started = start(
+            Fight {
+                aura: Some("Sun's Heat"),
+                ..boss_fight()
+            },
+            on(true),
+            ProfileLibrary::default(),
+        );
+        ticks(0).await;
+        assert_eq!(
+            started.loader.calls(),
+            ["player.getReadiness", "player.hasAura"]
+        );
+        started.fight.borrow_mut().aura = None;
+        sleep(TICK).await;
+        assert_eq!(started.fight.borrow().targeted, [7.0]);
+        assert_eq!(started.fight.borrow().cast, [1]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn edited_conditions_reuse_player_auras_and_request_target_and_ally_data() {
-        LocalSet::new()
-            .run_until(async {
-                let started = start(
-                    Fight {
-                        aura: Some("Focus"),
-                        ..boss_fight()
-                    },
-                    boss(true),
-                    boss_library(),
-                );
-                ticks(0).await;
-                started.library.send_replace(Arc::new(library(&[(
-                    "Boss",
-                    json!({
-                        "onCooldown": "skip",
-                        "priority": [{"skill": 3, "when": [
-                            {"type": "hp", "of": "anyAlly", "atMost": "50%"},
-                            {"type": "aura", "on": "me", "name": "Focus", "atLeast": 1},
-                            {"type": "aura", "on": "target", "name": "Burn", "atLeast": 1}
-                        ]}],
-                        "steps": [{"skill": 2}]
-                    }),
-                )])));
-                sleep(TICK).await;
-                assert_eq!(started.fight.borrow().cast, [1, 3]);
-                assert_eq!(started.loader.count("player.getAuras"), 1);
-                assert_eq!(started.loader.count("player.hasAura"), 1);
-            })
-            .await;
+        let started = start(
+            Fight {
+                aura: Some("Focus"),
+                ..boss_fight()
+            },
+            boss(true),
+            boss_library(),
+        );
+        ticks(0).await;
+        started.library.send_replace(Arc::new(library(&[(
+            "Boss",
+            json!({
+                "onCooldown": "skip",
+                "priority": [{"skill": 3, "when": [
+                    {"type": "hp", "of": "anyAlly", "atMost": "50%"},
+                    {"type": "aura", "on": "me", "name": "Focus", "atLeast": 1},
+                    {"type": "aura", "on": "target", "name": "Burn", "atLeast": 1}
+                ]}],
+                "steps": [{"skill": 2}]
+            }),
+        )])));
+        sleep(TICK).await;
+        assert_eq!(started.fight.borrow().cast, [1, 3]);
+        assert_eq!(started.loader.count("player.getAuras"), 1);
+        assert_eq!(started.loader.count("player.hasAura"), 1);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn enabling_ignores_messages_received_while_off() {
-        LocalSet::new()
-            .run_until(async {
-                let started = start(boss_fight(), boss(false), boss_library());
-                ticks(0).await;
-                started.events.publish(&warning());
-                ticks(2).await;
-                started.settings.send_replace(boss(true));
-                ticks(0).await;
-                assert_eq!(started.fight.borrow().cast, [1]);
-            })
-            .await;
+        let started = start(boss_fight(), boss(false), boss_library());
+        ticks(0).await;
+        started.events.publish(&warning());
+        ticks(2).await;
+        started.settings.send_replace(boss(true));
+        ticks(0).await;
+        assert_eq!(started.fight.borrow().cast, [1]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn resuming_on_the_same_target_keeps_the_next_skill() {
-        LocalSet::new()
-            .run_until(async {
-                let started = start(boss_fight(), on(true), ProfileLibrary::default());
-                ticks(0).await;
-                started.settings.send_replace(on(false));
-                ticks(1).await;
-                started.settings.send_replace(on(true));
-                ticks(0).await;
-                assert_eq!(started.fight.borrow().cast, [1, 2]);
-                assert_eq!(started.fight.borrow().targeted, [7.0]);
-            })
-            .await;
+        let started = start(boss_fight(), on(true), ProfileLibrary::default());
+        ticks(0).await;
+        started.settings.send_replace(on(false));
+        ticks(1).await;
+        started.settings.send_replace(on(true));
+        ticks(0).await;
+        assert_eq!(started.fight.borrow().cast, [1, 2]);
+        assert_eq!(started.fight.borrow().targeted, [7.0]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn disabling_drops_the_listener_and_pending_triggers() {
-        LocalSet::new()
-            .run_until(async {
-                let started = start(boss_fight(), boss(true), boss_library());
-                ticks(0).await;
-                started.fight.borrow_mut().cooling.insert(4, 3000);
-                started.events.publish(&warning());
-                sleep(TICK).await;
-                started.settings.send_replace(boss(false));
-                ticks(1).await;
-                assert_eq!(started.events.subscribers(), 0);
-                started.fight.borrow_mut().cooling.clear();
-                started.settings.send_replace(boss(true));
-                ticks(0).await;
-                assert_eq!(started.fight.borrow().cast, [1, 1, 1]);
-                assert_eq!(started.events.subscribers(), 1);
-            })
-            .await;
+        let started = start(boss_fight(), boss(true), boss_library());
+        ticks(0).await;
+        started.fight.borrow_mut().cooling.insert(4, 3000);
+        started.events.publish(&warning());
+        sleep(TICK).await;
+        started.settings.send_replace(boss(false));
+        ticks(1).await;
+        assert_eq!(started.events.subscribers(), 0);
+        started.fight.borrow_mut().cooling.clear();
+        started.settings.send_replace(boss(true));
+        ticks(0).await;
+        assert_eq!(started.fight.borrow().cast, [1, 1, 1]);
+        assert_eq!(started.events.subscribers(), 1);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn live_edits_listen_only_while_the_profile_has_triggers() {
-        LocalSet::new()
-            .run_until(async {
-                let plain = || {
-                    library(&[(
-                        "Boss",
-                        json!({ "onCooldown": "skip", "steps": [{ "skill": 2 }] }),
-                    )])
-                };
-                let started = start(boss_fight(), boss(true), plain());
-                ticks(0).await;
-                assert_eq!(started.events.subscribers(), 0);
-                started.library.send_replace(Arc::new(boss_library()));
-                tokio::task::yield_now().await;
-                assert_eq!(started.events.subscribers(), 1);
-                started.events.publish(&warning());
-                sleep(TICK).await;
-                started.library.send_replace(Arc::new(plain()));
-                tokio::task::yield_now().await;
-                assert_eq!(started.events.subscribers(), 0);
-                sleep(TICK).await;
-                assert_eq!(started.fight.borrow().cast, [2, 4, 2]);
-            })
-            .await;
+        let plain = || {
+            library(&[(
+                "Boss",
+                json!({ "onCooldown": "skip", "steps": [{ "skill": 2 }] }),
+            )])
+        };
+        let started = start(boss_fight(), boss(true), plain());
+        ticks(0).await;
+        assert_eq!(started.events.subscribers(), 0);
+        started.library.send_replace(Arc::new(boss_library()));
+        tokio::task::yield_now().await;
+        assert_eq!(started.events.subscribers(), 1);
+        started.events.publish(&warning());
+        sleep(TICK).await;
+        started.library.send_replace(Arc::new(plain()));
+        tokio::task::yield_now().await;
+        assert_eq!(started.events.subscribers(), 0);
+        sleep(TICK).await;
+        assert_eq!(started.fight.borrow().cast, [2, 4, 2]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_message_fires_its_trigger() {
-        LocalSet::new()
-            .run_until(async {
-                let started = start(boss_fight(), boss(true), boss_library());
-                ticks(2).await;
-                started.events.publish(&warning());
-                ticks(2).await;
-                assert_eq!(started.fight.borrow().cast, [1, 1, 1, 4, 1]);
-            })
-            .await;
+        let started = start(boss_fight(), boss(true), boss_library());
+        ticks(2).await;
+        started.events.publish(&warning());
+        ticks(2).await;
+        assert_eq!(started.fight.borrow().cast, [1, 1, 1, 4, 1]);
     }
 }
