@@ -923,6 +923,28 @@ fn recovery_rechecks_a_damaged_file_and_preserves_newer_schemas(cx: &mut gpui::T
 }
 
 #[gpui::test]
+fn the_next_edit_preserves_a_precise_decimal(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let legacy = dir.path().join("inputs.json");
+    let script = dir.path().join("hunt.ts");
+    cx.update(|cx| {
+        init(legacy.clone(), cx);
+        save(&script, values(json!({"rate": 0.9999999999999999})), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|cx| {
+        edit(&script, cx, |i| {
+            i.current.insert("day".into(), json!("Friday"));
+        })
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        open(&legacy).inputs(&script).unwrap().current,
+        values(json!({"rate": 0.9999999999999999, "day": "Friday"}))
+    );
+}
+
+#[gpui::test]
 fn a_stale_writer_keeps_local_edits_until_reload_then_saves_again(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let legacy = dir.path().join("inputs.json");
