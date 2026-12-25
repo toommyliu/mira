@@ -81,10 +81,7 @@ public sealed class Wait(Game game, MiraBot bot) : IScriptWait
 
     private int Limit(int requested, int configured) => OverrideTimeout ? configured : requested;
 
-    private bool WhilePlaying(Func<bool> done, int timeout, int delay = -1) =>
-        ForTrue(() => !bot.Player.Playing || done(), timeout, delay);
-
-    private bool Until(WaitCondition condition, int checks, int delay)
+    private bool Until(WaitCondition condition, int checks, int delay, bool finishOnReload = true)
     {
         bool Check(long? timeoutMs)
         {
@@ -92,7 +89,7 @@ public sealed class Wait(Game game, MiraBot bot) : IScriptWait
             {
                 return game.Send(Request.SkuaWait(condition, timeoutMs))!.GetValue<bool>();
             }
-            catch (MiraException)
+            catch (MiraException) when (finishOnReload)
             {
                 return true;
             }
@@ -124,20 +121,20 @@ public sealed class Wait(Game game, MiraBot bot) : IScriptWait
     }
 
     public bool ForFullyRested(int timeout = -1) =>
-        WhilePlaying(() => bot.Player.Health >= bot.Player.MaxHealth && bot.Player.Mana >= bot.Player.MaxMana, timeout);
+        Until(WaitCondition.FullyRested(), timeout, WAIT_SLEEP);
 
     public bool ForPlayerPosition(int x, int y, int timeout = 10) =>
-        WhilePlaying(() => bot.Player.X == x && bot.Player.Y == y, Limit(timeout, PlayerActionTimeout));
+        Until(WaitCondition.PlayerPosition(x, y, WAIT_SLEEP), Limit(timeout, PlayerActionTimeout), WAIT_SLEEP);
 
     public bool ForCellChange(string name) =>
-        WhilePlaying(() => string.Equals(bot.Player.Cell, name, StringComparison.OrdinalIgnoreCase), Limit(WAIT_SLEEP / 4, MapActionTimeout));
+        Until(WaitCondition.CellChange(name, WAIT_SLEEP), Limit(WAIT_SLEEP / 4, MapActionTimeout), WAIT_SLEEP);
 
     public bool ForMapLoad(string name, int timeout = 20)
     {
         var map = name.Split('-', 2)[0];
         var checks = Limit(timeout, MapActionTimeout);
-        return ForTrue(() => string.Equals(bot.Map.Name, map, StringComparison.OrdinalIgnoreCase), checks)
-            && WhilePlaying(() => bot.Map.Loaded, checks);
+        return Until(WaitCondition.MapName(map), checks, WAIT_SLEEP, finishOnReload: false)
+            && Until(WaitCondition.MapLoaded(WAIT_SLEEP), checks, WAIT_SLEEP, finishOnReload: false);
     }
 
     private static string ActionKey(GameActions action)
@@ -157,30 +154,27 @@ public sealed class Wait(Game game, MiraBot bot) : IScriptWait
     public bool ForActionCooldown(GameActions action, int timeout = 40) => ForActionCooldown(ActionKey(action), timeout);
 
     public bool ForActionCooldown(string action, int timeout = 40) =>
-        ForTrue(() => IsActionAvailable(action), Limit(timeout, GameActionTimeout));
+        Until(WaitCondition.ActionCooldown(action, WAIT_SLEEP), Limit(timeout, GameActionTimeout), WAIT_SLEEP, finishOnReload: false);
 
-    public bool ForSkillCooldown(int index, int timeout = 50) => ForTrue(() => bot.Skills.CanUseSkill(index), timeout);
+    public bool ForSkillCooldown(int index, int timeout = 50) =>
+        Until(WaitCondition.SkillCooldown(index, WAIT_SLEEP), timeout, WAIT_SLEEP, finishOnReload: false);
 
     public bool ForMonsterDeath(int timeout = -1) =>
         Until(WaitCondition.MonsterDeath(), timeout, WAIT_SLEEP / 5);
 
     public bool ForMonsterSpawn(string name, int timeout = 10) =>
-        WhilePlaying(() => bot.Monsters.Exists(name), Limit(timeout, MonsterActionTimeout));
+        Until(WaitCondition.MonsterSpawn(NameOrId.Name(name), WAIT_SLEEP), Limit(timeout, MonsterActionTimeout), WAIT_SLEEP);
 
     public bool ForMonsterSpawn(int id, int timeout = 10) =>
-        WhilePlaying(() => bot.Monsters.Exists(id), Limit(timeout, MonsterActionTimeout));
+        Until(WaitCondition.MonsterSpawn(NameOrId.Id(id), WAIT_SLEEP), Limit(timeout, MonsterActionTimeout), WAIT_SLEEP);
 
     public bool ForQuestLoad(int id, int timeout = 20) =>
-        WhilePlaying(() => bot.Quests.TryGetQuest(id, out var quest) && quest?.ID == id, timeout);
+        Until(WaitCondition.QuestLoad(id), timeout, WAIT_SLEEP);
 
     public bool ForQuestLoad(int startId, int endId, int timeout = 20)
     {
         var initial = bot.Quests.Tree.Count;
-        return WhilePlaying(() =>
-        {
-            var quests = bot.Quests.Tree;
-            return quests.Count > initial || quests.Exists(quest => quest.ID >= startId && quest.ID <= endId);
-        }, timeout);
+        return Until(WaitCondition.QuestRange(startId, endId, initial), timeout, WAIT_SLEEP);
     }
 
     public bool ForQuestAccept(int id, int timeout = 14) => Quest(id, true, timeout);
@@ -190,25 +184,23 @@ public sealed class Wait(Game game, MiraBot bot) : IScriptWait
         Until(WaitCondition.Quest(questId, inProgress), Limit(timeout, QuestActionTimeout), WAIT_SLEEP / 2);
 
     public bool ForItemEquip(string name, int timeout = 10) =>
-        WhilePlaying(() => bot.Inventory.GetItem(name) is null or { Equipped: true }, Limit(timeout, ItemActionTimeout));
+        Until(WaitCondition.ItemEquip(NameOrId.Name(name)), Limit(timeout, ItemActionTimeout), WAIT_SLEEP);
 
     public bool ForItemEquip(int id, int timeout = 10) =>
-        WhilePlaying(() => bot.Inventory.IsEquipped(id), Limit(timeout, ItemActionTimeout));
+        Until(WaitCondition.ItemEquip(NameOrId.Id(id)), Limit(timeout, ItemActionTimeout), WAIT_SLEEP);
 
-    private bool Transfer(Func<bool> done, int timeout) => WhilePlaying(done, Limit(timeout, ItemActionTimeout), WAIT_SLEEP / 2);
+    private bool Transfer(NameOrId query, bool house, bool present, int timeout) =>
+        Until(WaitCondition.Transfer(query, house, present), Limit(timeout, ItemActionTimeout),
+            house && !present ? WAIT_SLEEP : WAIT_SLEEP / 2);
 
-    public bool ForBankToInventory(string name, int timeout = 14) => Transfer(() => bot.Inventory.Contains(name), timeout);
-    public bool ForBankToInventory(int id, int timeout = 14) => Transfer(() => bot.Inventory.Contains(id), timeout);
-    public bool ForInventoryToBank(string name, int timeout = 14) => Transfer(() => !bot.Inventory.Contains(name), timeout);
-    public bool ForInventoryToBank(int id, int timeout = 14) => Transfer(() => !bot.Inventory.Contains(id), timeout);
-    public bool ForBankToHouseInventory(string name, int timeout = 14) => Transfer(() => bot.House.Contains(name), timeout);
-    public bool ForBankToHouseInventory(int id, int timeout = 14) => Transfer(() => bot.House.Contains(id), timeout);
-
-    public bool ForHouseInventoryToBank(string name, int timeout = 14) =>
-        WhilePlaying(() => !bot.House.Contains(name), Limit(timeout, ItemActionTimeout), WAIT_SLEEP);
-
-    public bool ForHouseInventoryToBank(int id, int timeout = 14) =>
-        WhilePlaying(() => !bot.House.Contains(id), Limit(timeout, ItemActionTimeout), WAIT_SLEEP);
+    public bool ForBankToInventory(string name, int timeout = 14) => Transfer(NameOrId.Name(name), false, true, timeout);
+    public bool ForBankToInventory(int id, int timeout = 14) => Transfer(NameOrId.Id(id), false, true, timeout);
+    public bool ForInventoryToBank(string name, int timeout = 14) => Transfer(NameOrId.Name(name), false, false, timeout);
+    public bool ForInventoryToBank(int id, int timeout = 14) => Transfer(NameOrId.Id(id), false, false, timeout);
+    public bool ForBankToHouseInventory(string name, int timeout = 14) => Transfer(NameOrId.Name(name), true, true, timeout);
+    public bool ForBankToHouseInventory(int id, int timeout = 14) => Transfer(NameOrId.Id(id), true, true, timeout);
+    public bool ForHouseInventoryToBank(string name, int timeout = 14) => Transfer(NameOrId.Name(name), true, false, timeout);
+    public bool ForHouseInventoryToBank(int id, int timeout = 14) => Transfer(NameOrId.Id(id), true, false, timeout);
 
     public bool ForDrop(string name, int timeout = 10) => Drop(DropQuery.Name(name), true, timeout);
     public bool ForDrop(int id, int timeout = 10) => Drop(DropQuery.ItemId(id), true, timeout);

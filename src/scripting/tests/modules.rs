@@ -31,6 +31,23 @@ export default function* () {
 }
 
 #[test]
+fn typescript_enums_keep_string_aliases_and_members_from_earlier_declarations() {
+    let finished = run(&[(
+        "main.ts",
+        r#"
+        enum Zone { Left = "r2", Start = Left }
+        enum Difficulty { Normal = 1 }
+        enum Difficulty { Default = Normal }
+        export default function* () {
+          console.log(Object.values(Zone).join(","), Difficulty.Default);
+        }
+        "#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["r2,r2 1"]);
+}
+
+#[test]
 fn plain_javascript_modules_run_as_written() {
     let finished = run(&[
         (
@@ -92,6 +109,23 @@ fn console_replaces_lone_surrogates_and_keeps_pairs() {
     )]);
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["�", "warn: � 😀"]);
+}
+
+#[test]
+fn effect_streams_decode_split_utf8_and_flush_incomplete_characters() {
+    let finished = run(&[(
+        "main.ts",
+        r#"import { Stream } from "effect";
+
+export default function* () {
+  const chunks = Stream.make(Uint8Array.of(0xe2, 0x82), Uint8Array.of(0xac, 0xf0, 0x9f));
+  const text = yield* chunks.pipe(Stream.decodeText, Stream.runCollect);
+  console.log(text.join(""));
+}
+"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["€�"]);
 }
 
 #[test]
@@ -414,20 +448,15 @@ fn scripts_import_installed_packages_by_name() {
     }
 }
 
-fn read_tree(
-    root: &std::path::Path,
-    dir: &std::path::Path,
-    into: &str,
-    files: &mut Vec<(String, String)>,
-) {
+fn read_tree(root: &std::path::Path, dir: &std::path::Path, files: &mut Vec<(String, String)>) {
     for item in fs::read_dir(dir).unwrap() {
         let path = item.unwrap().path();
         if path.is_dir() {
-            read_tree(root, &path, into, files);
+            read_tree(root, &path, files);
         } else {
             let relative = path.strip_prefix(root).unwrap().to_str().unwrap();
             files.push((
-                format!("{into}/{relative}"),
+                format!("packages/{relative}"),
                 fs::read_to_string(&path).unwrap(),
             ));
         }
@@ -437,7 +466,7 @@ fn read_tree(
 fn vendored_scripts() -> (Folder, Vec<String>) {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("script-packages");
     let mut files = Vec::new();
-    read_tree(&root, &root, "packages", &mut files);
+    read_tree(&root, &root, &mut files);
     let files: Vec<(&str, &str)> = files
         .iter()
         .map(|(path, text)| (path.as_str(), text.as_str()))

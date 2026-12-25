@@ -12,7 +12,6 @@
     "update:gpui": "node scripts/update-gpui.ts",
     "check:gpui": "node scripts/update-gpui.ts --check",
     "release": "node scripts/release.ts",
-    "icons": "node scripts/sync-icons.ts",
     "build:runtime": "node scripts/build-runtime.ts --outdir target/mira-runtime",
     "docs": "node packages/docs/build-versions.ts dev",
     "test": "node --test scripts/*.test.ts && pnpm -r test",
@@ -25,7 +24,6 @@
     "@effect/tsgo": "catalog:",
     "@types/node": "catalog:",
     "esbuild": "catalog:",
-    "lucide-static": "catalog:",
     "oxfmt": "catalog:",
     "oxlint": "catalog:"
   },

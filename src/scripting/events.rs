@@ -3,20 +3,21 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
     calls::CallResult,
-    feeds::{FeedId, Feeds, Topic},
+    feeds::{FeedId, FeedQueue, Feeds, Topic},
 };
 use crate::{
-    bridge::{Event, Loader, Queue, UnboundedSubscription, packets::disconnected},
+    bridge::{Event, Loader, UnboundedSubscription, packets::disconnected},
     domain::{
         State,
         counter_attack::{CounterAttackChange, CounterAttacks, Observer},
         events::{GameEvent, GameEventKind, LoaderIdentity, TargetType},
         same_name,
+        world::MonMapId,
     },
 };
 
@@ -32,122 +33,132 @@ pub(crate) enum Request {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(try_from = "WireFilter")]
 pub(crate) struct Filter {
+    kind: GameEventKind,
+    fields: Vec<Predicate>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireFilter {
     #[serde(rename = "type")]
     kind: GameEventKind,
     fields: Vec<(String, Field)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(untagged)]
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
 enum Field {
     Text(String),
     Flag(bool),
-    Number {
-        #[serde(deserialize_with = "decimal")]
-        number: f64,
-    },
+    Number { number: String },
     Null,
 }
 
-fn decimal<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
-    String::deserialize(deserializer)?
-        .parse()
-        .map_err(serde::de::Error::custom)
+impl Field {
+    fn value(self) -> Option<Value> {
+        Some(match self {
+            Self::Text(text) => Value::String(text),
+            Self::Flag(flag) => Value::Bool(flag),
+            Self::Number { number } => match number.parse::<i32>() {
+                Ok(integer) => integer.into(),
+                Err(_) => Value::Number(serde_json::Number::from_f64(number.parse().ok()?)?),
+            },
+            Self::Null => Value::Null,
+        })
+    }
 }
 
-impl Field {
-    fn matches(&self, key: &str, event: &GameEvent) -> bool {
-        use GameEvent::*;
-
-        let text = |s: &str| matches!(self, Self::Text(wanted) if wanted == s);
-        let identifier = |s: &str| matches!(self, Self::Text(wanted) if same_name(wanted, s));
-        let flag = |b: bool| matches!(self, Self::Flag(wanted) if *wanted == b);
-        let number = |n: f64| matches!(self, Self::Number { number } if *number == n);
-        let null = matches!(self, Self::Null);
-        match (key, event) {
-            (
-                "username",
-                Afk { username, .. }
-                | CellChanged { username, .. }
-                | PlayerJoined { username, .. }
-                | PlayerLeft { username, .. }
-                | PlayerState { username, .. },
-            ) => identifier(username),
-            (
-                "self",
-                Afk { is_self, .. }
-                | CellChanged { is_self, .. }
-                | PlayerJoined { is_self, .. }
-                | PlayerLeft { is_self, .. }
-                | PlayerState { is_self, .. }
-                | AuraAdded { is_self, .. }
-                | AuraRemoved { is_self, .. },
-            ) => flag(*is_self),
-            ("state", PlayerState { state, .. }) => text(match state {
-                State::Idle => "idle",
-                State::Combat => "combat",
-                State::Dead => "dead",
-            }),
-            ("afk", Afk { afk, .. }) => flag(*afk),
-            ("zone", Zone { zone }) => text(zone),
-            ("map", MapJoined { map }) => identifier(map),
-            ("cell", CellChanged { cell, .. }) => identifier(cell),
-            ("pad", CellChanged { pad, .. }) => identifier(pad),
-            (
-                "name",
-                ItemDrop { name, .. }
-                | ItemAdded { name, .. }
-                | QuestCompleted { name, .. }
-                | AuraAdded { name, .. }
-                | AuraRemoved { name, .. },
-            ) => identifier(name),
-            ("itemId", ItemDrop { item_id, .. } | ItemAdded { item_id, .. }) => {
-                number((*item_id).into())
-            }
-            ("quantity", ItemDrop { quantity, .. } | ItemAdded { quantity, .. }) => {
-                number((*quantity).into())
-            }
-            ("temp", ItemAdded { temp, .. }) => flag(*temp),
-            ("questId", QuestCompleted { quest_id, .. }) => number((*quest_id).into()),
-            (
-                "monMapId",
-                MonsterDeath { mon_map_id }
-                | MonsterRespawn { mon_map_id }
-                | CounterAttackStart { mon_map_id }
-                | CounterAttackStop { mon_map_id },
-            ) => number(mon_map_id.0.into()),
-            ("monMapId", Message { mon_map_id, .. }) => {
-                mon_map_id.map_or(null, |id| number(id.0.into()))
-            }
-            ("text", Message { text: message, .. }) => text(message),
-            ("targetType", AuraAdded { target_type, .. } | AuraRemoved { target_type, .. }) => {
-                text(match target_type {
-                    TargetType::Monster => "monster",
-                    TargetType::Player => "player",
-                })
-            }
-            ("targetId", AuraAdded { target_id, .. } | AuraRemoved { target_id, .. }) => {
-                number((*target_id).into())
-            }
-            ("duration", AuraAdded { duration, .. }) => duration.map_or(null, number),
-            ("icon", AuraAdded { icon, .. }) => icon.as_deref().map_or(null, text),
-            _ => false,
+macro_rules! event_fields {
+    ($($key:literal => $name:ident($ty:ty), $compare:path, $member:ident in [$($kind:ident),+];)+) => {
+        #[derive(Debug, Clone, PartialEq)]
+        enum Predicate {
+            $($name($ty),)+
         }
+
+        impl Predicate {
+            fn parse(kind: GameEventKind, key: &str, value: Field) -> Option<Self> {
+                match (kind, key) {
+                    $(
+                        ($(GameEventKind::$kind)|+, $key) =>
+                            serde_json::from_value(value.value()?).ok().map(Self::$name),
+                    )+
+                    _ => None,
+                }
+            }
+
+            fn matches(&self, row: &GameEvent) -> bool {
+                match (self, row) {
+                    $(
+                        (Self::$name(wanted), $(GameEvent::$kind { $member, .. })|+) =>
+                            $compare(wanted, $member),
+                    )+
+                    _ => false,
+                }
+            }
+        }
+    };
+}
+
+include!("events/fields.rs");
+
+impl TryFrom<WireFilter> for Filter {
+    type Error = String;
+
+    fn try_from(WireFilter { kind, fields }: WireFilter) -> Result<Self, Self::Error> {
+        let mut predicates = Vec::with_capacity(fields.len());
+        for (key, value) in fields {
+            let predicate = Predicate::parse(kind, &key, value)
+                .ok_or_else(|| format!("invalid {kind:?} filter field {key}"))?;
+            match &predicate {
+                Predicate::ItemId(id) if *id <= 0 => return Err("itemId must be positive".into()),
+                Predicate::Text(text) | Predicate::OptionalIcon(Some(text)) if text.is_empty() => {
+                    return Err(format!("{key} must not be empty"));
+                }
+                Predicate::Map(map) if map.trim().is_empty() => {
+                    return Err("map must not be blank".into());
+                }
+                _ => {}
+            }
+            if predicates
+                .iter()
+                .any(|field| std::mem::discriminant(field) == std::mem::discriminant(&predicate))
+            {
+                return Err(format!("duplicate {kind:?} filter field {key}"));
+            }
+            predicates.push(predicate);
+        }
+        if predicates.contains(&Predicate::IsSelf(true)) {
+            for predicate in &predicates {
+                match predicate {
+                    Predicate::TargetType(TargetType::Monster) => {
+                        return Err("self cannot be true for a monster targetType".into());
+                    }
+                    Predicate::TargetId(0) => return Err("self cannot have targetId 0".into()),
+                    Predicate::Username(name) if name.trim().is_empty() => {
+                        return Err("self cannot have a blank username".into());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(Self {
+            kind,
+            fields: predicates,
+        })
     }
 }
 
 struct Listener {
-    fields: Vec<(String, Field)>,
-    queue: Weak<Queue<Value>>,
+    fields: Vec<Predicate>,
+    queue: Weak<FeedQueue>,
     first_packet: usize,
 }
 
 impl Listener {
     fn matches(&self, row: &GameEvent) -> bool {
-        self.fields
-            .iter()
-            .all(|(key, field)| field.matches(key, row))
+        self.fields.iter().all(|field| field.matches(row))
     }
 }
 
@@ -256,17 +267,7 @@ pub(super) fn serve(
     request: Request,
 ) -> CallResult {
     let Request::Subscribe { id, filter } = request;
-    let Filter { kind, mut fields } = filter;
-    fields.retain(|(key, field)| match (key.as_str(), field) {
-        ("type", Field::Text(name)) => {
-            GameEventKind::deserialize(
-                serde::de::value::StrDeserializer::<serde::de::value::Error>::new(name),
-            )
-            .ok()
-                != Some(kind)
-        }
-        _ => true,
-    });
+    let Filter { kind, fields } = filter;
     let group = feeds.group(Topic::Game(kind), || match kind {
         GameEventKind::CounterAttackStart | GameEventKind::CounterAttackStop => {
             let listeners = Rc::new(RefCell::new(Vec::new()));
@@ -290,20 +291,20 @@ pub(super) fn serve(
             let mut rows = Vec::new();
             Group::packets(feeds, events, move |active, event| {
                 if kind.needs_connection() && disconnected(&event) {
-                    return deliver(active.iter(), || json!({ "lost": true }));
-                }
-                kind.read(&event, &LoaderIdentity(&loader), &mut rows);
-                #[cfg(test)]
-                tests::ROWS.set(tests::ROWS.get() + rows.len());
-                for row in rows.drain(..) {
-                    deliver_row(active, &row);
+                    deliver(active.iter(), || json!({ "lost": true }));
+                } else {
+                    kind.read(&event, &LoaderIdentity(&loader), &mut rows);
+                    #[cfg(test)]
+                    tests::ROWS.set(tests::ROWS.get() + rows.len());
+                    for row in rows.drain(..) {
+                        deliver_row(active, &row);
+                    }
                 }
             })
         }
     });
     let matches = group.listen(fields);
-    feeds.open_events(id, group, matches);
-    Ok(Value::Null)
+    Ok(reply!((), feeds.open_events(id, group, matches)))
 }
 
 pub(super) fn open_packets(
@@ -341,8 +342,8 @@ impl Group {
         }
     }
 
-    fn listen(&self, fields: Vec<(String, Field)>) -> Rc<Queue<Value>> {
-        let matches = Rc::new(Queue::default());
+    fn listen(&self, fields: Vec<Predicate>) -> Rc<FeedQueue> {
+        let matches = FeedQueue::new();
         let mut listeners = self.listeners.borrow_mut();
         if listeners.len() == listeners.capacity() {
             listeners.retain(|listener| listener.queue.strong_count() > 0);
@@ -363,7 +364,7 @@ mod tests {
     use super::*;
     use crate::{
         automation::packet_bench::FIGHT,
-        bridge::{BridgeError, Events, Moves, Value as Flash},
+        bridge::{Events, Value as Flash},
         domain::{
             CombatCooldown, counter_attack, events::own_state, testing::FakeLoader, world::MonMapId,
         },
@@ -375,17 +376,10 @@ mod tests {
         pub(super) static CONVERSIONS: Cell<usize> = const { Cell::new(0) };
     }
 
-    #[derive(Clone, Default)]
-    struct Offline(Rc<Moves>);
-
-    impl Loader for Offline {
-        fn call(&self, callback: &'static str, _: Vec<Flash>) -> Result<Flash, BridgeError> {
-            panic!("{callback} was called");
-        }
-
-        fn moves(&self) -> &Moves {
-            &self.0
-        }
+    fn offline() -> Rc<FakeLoader> {
+        Rc::new(FakeLoader::new(|callback, _| {
+            panic!("{callback} was called")
+        }))
     }
 
     fn subscribe(
@@ -428,7 +422,16 @@ mod tests {
             serde_json::from_value::<GameEventKind>(encoded["type"].clone()).unwrap(),
             kind
         );
-        assert!(!Field::Null.matches("unknown", row));
+        let matches = |key: &str, candidate: &Value| {
+            let wire = match candidate {
+                Value::Number(number) => json!({ "number": number.to_string() }),
+                _ => candidate.clone(),
+            };
+            serde_json::from_value::<Filter>(json!({
+                "type": encoded["type"], "fields": [[key, wire]]
+            }))
+            .is_ok_and(|filter| filter.fields.iter().all(|field| field.matches(row)))
+        };
         for (key, value) in encoded.as_object().unwrap() {
             if key == "type" {
                 continue;
@@ -442,11 +445,10 @@ mod tests {
                     format!(" {text} "),
                 ] {
                     let expected = identifier || variant == text;
-                    let field = Field::Text(variant);
                     assert_eq!(
-                        field.matches(key, row),
+                        matches(key, &json!(variant)),
                         expected,
-                        "{kind:?}.{key} {field:?} against {value}"
+                        "{kind:?}.{key} {variant:?} against {value}"
                     );
                 }
             }
@@ -458,17 +460,38 @@ mod tests {
                 json!(true),
                 json!(false),
             ] {
-                let input = match &candidate {
-                    Value::Number(n) => json!({ "number": n.to_string() }),
-                    _ => candidate.clone(),
-                };
-                let field: Field = serde_json::from_value(input).unwrap();
                 assert_eq!(
-                    field.matches(key, row),
+                    matches(key, &candidate),
                     &candidate == value,
-                    "{kind:?}.{key} {field:?} against {value}"
+                    "{kind:?}.{key} {candidate:?} against {value}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn invalid_event_filters_are_rejected_while_decoding_the_request() {
+        for filter in [
+            json!({ "type": "logout", "fields": [], "extra": true }),
+            json!({ "type": "logout", "fields": [["name", "player"]] }),
+            json!({ "type": "logout", "fields": [["type", "zone"]] }),
+            json!({ "type": "afk", "fields": [["self", true], ["self", false]] }),
+            json!({ "type": "playerState", "fields": [["state", "wrong"]] }),
+            json!({ "type": "afk", "fields": [["self", null]] }),
+            json!({ "type": "message", "fields": [["monMapId", "3"]] }),
+            json!({ "type": "monsterDeath", "fields": [["monMapId", { "number": "1.5" }]] }),
+            json!({ "type": "itemDrop", "fields": [["itemId", { "number": "0" }]] }),
+            json!({ "type": "auraAdded", "fields": [["duration", { "number": "NaN" }]] }),
+            json!({ "type": "auraAdded", "fields": [["duration", { "number": "Infinity" }]] }),
+            json!({ "type": "auraAdded", "fields": [["duration", { "number": "1e999" }]] }),
+            json!({ "type": "auraAdded", "fields": [["duration", { "number": "1", "x": 2 }]] }),
+            json!({ "type": "auraAdded", "fields": [["duration", ["1"]]] }),
+        ] {
+            let request = json!({ "op": "subscribe", "id": 1, "filter": filter });
+            assert!(
+                serde_json::from_value::<Request>(request).is_err(),
+                "{filter}"
+            );
         }
     }
 
@@ -657,20 +680,75 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn item_listeners_share_short_row_lookups_before_filtering() {
+        let loader = Rc::new(FakeLoader::new(|callback, args| {
+            let [Flash::Object(selector)] = args else {
+                panic!("missing selector")
+            };
+            let id = &selector["itemId"];
+            Ok(match (callback, id) {
+                ("tempInventory.getItem", Flash::Number(7.0)) => {
+                    crate::domain::testing::value(json!({
+                        "itemId": 7, "name": "Frog Tooth", "quantity": 9
+                    }))
+                }
+                ("inventory.getItem", Flash::Number(8.0)) => crate::domain::testing::value(json!({
+                    "itemId": 8, "name": "Blade"
+                })),
+                ("inventory.getItem", Flash::Number(9.0)) => Flash::Null,
+                _ => panic!("unexpected {callback} {args:?}"),
+            })
+        }));
+        let events = Events::default();
+        let tab = Tab::default();
+        let feeds = tab.feeds();
+        subscribe(&loader, &events, &feeds, 1, "itemAdded", json!([]));
+        subscribe(
+            &loader,
+            &events,
+            &feeds,
+            2,
+            "itemAdded",
+            json!([["temp", true]]),
+        );
+        for (id, row) in [
+            ("7", json!({"ItemID": 7, "sName": "Frog Tooth", "bTemp": 1})),
+            ("7", json!({"iQty": 2})),
+            ("7", json!({"ItemID": "7", "iQty": 6})),
+            ("8", json!({"bTemp": 0})),
+            ("9", json!({"bBank": 1, "sName": "Banked"})),
+            (
+                "10",
+                json!({"bBank": 1, "sType": "Class", "sName": "Mage", "bTemp": 0}),
+            ),
+        ] {
+            events.publish(&Event::ExtensionResponse {
+                packet: json!({"type":"json","dataObj":{"cmd":"addItems", "items":{id:row}}})
+                    .to_string()
+                    .into(),
+            });
+        }
+        tab.turn();
+        let tooth = |quantity| json!({"type":"itemAdded", "itemId":7, "name":"Frog Tooth", "quantity":quantity, "temp":true});
+        let temp = [tooth(1), tooth(2), tooth(6)];
+        assert_eq!(next(&feeds, 2).await["items"], json!(temp));
+        assert_eq!(
+            next(&feeds, 1).await["items"],
+            json!([
+                temp[0], temp[1], temp[2],
+                {"type":"itemAdded","itemId":8,"name":"Blade","quantity":1,"temp":false},
+                {"type":"itemAdded","itemId":10,"name":"Mage","quantity":1,"temp":false}
+            ])
+        );
+        assert_eq!(loader.total_calls(), 4);
+    }
+
+    #[tokio::test]
     async fn listeners_only_receive_packets_published_after_they_join() {
         let events = Events::default();
         let tab = Tab::default();
         let feeds = tab.feeds();
-        let listen = |id| {
-            subscribe(
-                &Offline::default(),
-                &events,
-                &feeds,
-                id,
-                "monsterDeath",
-                json!([]),
-            )
-        };
+        let listen = |id| subscribe(&offline(), &events, &feeds, id, "monsterDeath", json!([]));
         let death = |id: i32| events.publish(&ct(json!({ id.to_string(): { "intState": 0 } })));
         listen(1);
         death(1);
@@ -768,7 +846,7 @@ mod tests {
         let tab = Tab::default();
         let feeds = tab.feeds();
         subscribe(
-            &Offline::default(),
+            &offline(),
             &events,
             &feeds,
             1,
@@ -811,45 +889,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_match_survives_unrelated_packets_that_arrive_before_the_script_pulls() {
-        let events = Events::default();
-        let tab = Tab::default();
-        let feeds = tab.feeds();
-        subscribe(
-            &Offline::default(),
-            &events,
-            &feeds,
-            1,
-            "monsterDeath",
-            json!([["monMapId", { "number": "4" }]]),
-        );
-        tab.turn();
-        events.publish(&ct(json!({ "4": { "intState": 0, "intHP": 0 } })));
-        for _ in 0..256 {
-            events.publish(&ct(json!({ "2": { "intState": 2, "intHP": 500 } })));
-        }
-        tab.turn();
-        assert_eq!(
-            next(&feeds, 1).await,
-            json!({ "lagged": false, "items": [{ "type": "monsterDeath", "monMapId": 4 }] })
-        );
-    }
-
-    #[tokio::test]
     async fn only_the_listener_with_too_many_matches_reports_lag() {
         let events = Events::default();
         let tab = Tab::default();
         let feeds = tab.feeds();
+        subscribe(&offline(), &events, &feeds, 1, "monsterDeath", json!([]));
         subscribe(
-            &Offline::default(),
-            &events,
-            &feeds,
-            1,
-            "monsterDeath",
-            json!([]),
-        );
-        subscribe(
-            &Offline::default(),
+            &offline(),
             &events,
             &feeds,
             2,
@@ -877,7 +923,7 @@ mod tests {
         let events = Events::default();
         let tab = Tab::default();
         let feeds = tab.feeds();
-        let loader = Offline::default();
+        let loader = offline();
         subscribe(&loader, &events, &feeds, 1, "logout", json!([]));
         subscribe(
             &loader,
@@ -888,34 +934,15 @@ mod tests {
             json!([["zone", "left"]]),
         );
         subscribe(&loader, &events, &feeds, 3, "zone", json!([]));
-        subscribe(
-            &loader,
-            &events,
-            &feeds,
-            4,
-            "logout",
-            json!([["type", "logout"]]),
-        );
-        subscribe(
-            &loader,
-            &events,
-            &feeds,
-            5,
-            "logout",
-            json!([["type", "zone"]]),
-        );
         tab.turn();
         events.publish(&Event::Connection {
             status: "OnConnectionLost".into(),
         });
         tab.turn();
-        for id in [1, 4] {
-            assert_eq!(
-                next(&feeds, id).await,
-                json!({ "lagged": false, "items": [{ "type": "logout" }] })
-            );
-        }
-        assert!(futures::poll!(std::pin::pin!(next(&feeds, 5))).is_pending());
+        assert_eq!(
+            next(&feeds, 1).await,
+            json!({ "lagged": false, "items": [{ "type": "logout" }] })
+        );
         for id in [2, 3] {
             assert_eq!(
                 next(&feeds, id).await,

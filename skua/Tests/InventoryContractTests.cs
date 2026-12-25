@@ -218,10 +218,27 @@ public class InventoryContractTests
         Assert.Equal(["load", "buy", "load", "buy"], calls.Select(call => call["op"]?.ToString()));
         Assert.Equal(5, calls[0]["shopId"]?.GetValue<int>());
         Assert.Equal("Gem", calls[1]["query"]?.ToString());
-        Assert.Null(calls[1]["quantity"]);
+        Assert.False(calls[1].ContainsKey("quantity"));
         Assert.Equal(6, calls[2]["shopId"]?.GetValue<int>());
         Assert.Equal(8, calls[3]["query"]?["shopItemId"]?.GetValue<int>());
         Assert.Equal(4, calls[3]["quantity"]?.GetValue<int>());
+    }
+
+    [Fact]
+    public void Selling_a_stack_omits_quantity_and_selling_part_of_it_sends_the_count()
+    {
+        var game = new Offline(answers: new()
+        {
+            ["skua.findItemsById:world.myAvatar.items"] = """[{"ItemID":7,"sName":"Gem","iQty":4}]""",
+        });
+        var shop = game.Bot().Shops;
+        shop.SellItem(7);
+        shop.SellItem(7, 2);
+
+        var sales = game.Calls.Where(call => (string?)call["op"] == "sell").ToArray();
+        Assert.Equal(2, sales.Length);
+        Assert.False(sales[0].ContainsKey("quantity"));
+        Assert.Equal(2, (int?)sales[1]["quantity"]);
     }
 
     [Fact]

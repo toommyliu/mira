@@ -195,6 +195,7 @@ fn loader_callbacks() {
         game.check_added_items();
     });
     with_game(&root, loader, |game, _| {
+        game.check_house_item_stacks();
         game.check_padded_names();
     });
     with_game(&root, loader, |game, _| {
@@ -490,7 +491,15 @@ impl Callbacks<'_> {
         );
         self.set("world.myAvatar.tempitems", json!([{"ItemID":8,"iQty":4}]));
         self.set("world.myAvatar.houseitems", json!([{"ItemID":8,"iQty":2}]));
-        assert_eq!(self.call("inventory.getQuantity", class.clone()), 1200.0);
+        for (points, rank) in [(0.0, 1.0), (1200.0, 2.0)] {
+            self.set("world.myAvatar.items.0.iQty", json!(points));
+            assert_eq!(self.call("inventory.getQuantity", class.clone()), 1.0);
+            assert_eq!(self.call("items.locate", class.clone())["inventory"], 1.0);
+            let row = self.call("inventory.getItem", class.clone());
+            assert_eq!(row["quantity"], 1.0);
+            assert_eq!(row["classPoints"], points);
+            assert_eq!(row["classRank"], rank);
+        }
         assert_eq!(self.call("inventory.hasItem", class.clone()), true);
         assert_eq!(
             self.call("inventory.hasItem", json!([{"itemId":10}])),
@@ -728,6 +737,34 @@ impl Callbacks<'_> {
         assert_eq!(find(), json!({"bank":bank}));
         self.set("world.bankinfo", Json::Null);
         assert_eq!(find(), json!({"bank":[]}));
+    }
+
+    fn check_house_item_stacks(&self) {
+        let path = "world.myAvatar.houseitems";
+        let first = json!({"ItemID":"7","sName":"Chair","iQty":0,"sType":"House"});
+        let other = json!({"ItemID":9,"sName":"Chair Cover","iQty":3});
+        self.set(
+            path,
+            json!([
+                first,
+                {"ItemID":8,"sName":"\tCHAIR\u{a0}","iQty":"1","sType":"House"},
+                other,
+                {"sName":"Mage","iQty":0,"sType":" +014 "}
+            ]),
+        );
+        let stacks = |name: &str| self.json_text("skua.houseItemStacks", json!([name]));
+        assert_eq!(
+            stacks("chair"),
+            json!([{"iQty":0,"sType":"House"},{"iQty":"1","sType":"House"}])
+        );
+        assert_eq!(stacks(" chair "), json!([]));
+        assert_eq!(stacks("mage"), json!([{"iQty":0,"sType":" +014 "}]));
+        assert_eq!(
+            self.json_text("skua.findItemsByName", json!([path, "Chair"])),
+            json!([first, other])
+        );
+        self.set(path, Json::Null);
+        assert_eq!(stacks("chair"), json!([]));
     }
 
     fn check_padded_names(&self) {

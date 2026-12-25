@@ -1,5 +1,4 @@
 use serde::Deserialize;
-use serde_json::json;
 
 use super::calls::CallResult;
 use crate::{
@@ -54,33 +53,59 @@ pub(super) async fn serve(
     request: Request,
 ) -> CallResult {
     Ok(match request {
-        Request::MonsterDrops { query } => {
-            json!(world::monster_drops(loader, Packets::subscribe(&subscribe), &query).await?)
-        }
-        Request::SetSpawnPoint { cell, pad } => {
-            json!(world::set_spawn_point(loader, cell.as_deref(), pad.as_deref()).await?)
-        }
-        Request::MapItem { item_id } => json!(world::get_map_item(loader, item_id).await?),
-        Request::LoadSwf { swf } => json!(world::load_swf(loader, &swf).await?),
-        Request::Reload => json!(world::reload(loader).await?),
-        Request::Cells | Request::CellPads if !auth::in_game(loader)? => json!([]),
-        Request::Cells => json!(world::cells(loader)?),
-        Request::CellPads => json!(world::cell_pads(loader)?),
-        Request::AreaId => {
+        Request::MonsterDrops { query } => reply!(
+            Option<Vec<world::Drop>>,
+            world::monster_drops(loader, Packets::subscribe(&subscribe), &query).await?
+        ),
+        Request::SetSpawnPoint { cell, pad } => reply!(
+            bool,
+            world::set_spawn_point(loader, cell.as_deref(), pad.as_deref()).await?
+        ),
+        Request::MapItem { item_id } => reply!(bool, world::get_map_item(loader, item_id).await?),
+        Request::LoadSwf { swf } => reply!(bool, world::load_swf(loader, &swf).await?),
+        Request::Reload => reply!(bool, world::reload(loader).await?),
+        Request::Cells => reply!(
+            Vec<String>,
+            if auth::in_game(loader)? {
+                world::cells(loader)?
+            } else {
+                Vec::new()
+            }
+        ),
+        Request::CellPads => reply!(
+            Vec<String>,
+            if auth::in_game(loader)? {
+                world::cell_pads(loader)?
+            } else {
+                Vec::new()
+            }
+        ),
+        Request::AreaId => reply!(serde_json::Number, {
             let id = world::area_id(loader)?;
-            if id == 0.0 { json!(0) } else { json!(id) }
+            if id == 0.0 {
+                0.into()
+            } else {
+                serde_json::Number::from_f64(id).unwrap_or_else(|| 0.into())
+            }
+        }),
+        Request::RoomNumber => reply!(Option<u32>, world::room_number(loader)?),
+        Request::Monsters { cell } => reply!(
+            Vec<world::Monster>,
+            world::monsters(loader, cell.as_ref().map(Name::as_str))?
+        ),
+        Request::Monster { query } => {
+            reply!(Option<world::Monster>, world::monster(loader, &query)?)
         }
-        Request::RoomNumber => json!(world::room_number(loader)?),
-        Request::Monsters { cell } => {
-            json!(world::monsters(loader, cell.as_ref().map(Name::as_str))?)
+        Request::MonsterAvailable { query } => {
+            reply!(bool, world::monster_available(loader, &query)?)
         }
-        Request::Monster { query } => json!(world::monster(loader, &query)?),
-        Request::MonsterAvailable { query } => json!(world::monster_available(loader, &query)?),
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::{
         bridge::{Events, Value},
@@ -88,12 +113,25 @@ mod tests {
     };
 
     #[tokio::test]
+    async fn an_invalid_area_id_uses_the_out_of_game_value() {
+        let loader = FakeLoader::new(|_, _| Ok(Value::Number(f64::NAN)));
+        assert_eq!(
+            serve(&loader, |_| unreachable!(), Request::AreaId).await,
+            Ok(json!(0))
+        );
+    }
+
+    #[tokio::test]
     async fn out_of_game_reads_are_empty_and_actions_do_nothing() {
-        let loader = FakeLoader::new(|callback, _| match callback {
+        let loader = FakeLoader::new(|callback, args| match callback {
             "auth.isLoggedIn" => Ok(Value::Bool(false)),
             "world.getAreaId" => Ok(Value::Number(0.0)),
             "world.getAreaName" | "player.getCell" | "world.findMonster" => Ok(Value::Null),
-            "world.getMonsters" | "world.getAvailableMonstersHere" => Ok(Value::List(vec![])),
+            "world.getMonsters" => {
+                assert_eq!(args, [Value::String("R2".into())]);
+                Ok(Value::List(vec![]))
+            }
+            "world.getAvailableMonstersHere" => Ok(Value::List(vec![])),
             "player.getReadiness" => Ok(readiness(false, false, false)),
             other => panic!("{other} was called while out of game"),
         });
@@ -104,7 +142,12 @@ mod tests {
             (Request::RoomNumber, json!(null)),
             (Request::Cells, json!([])),
             (Request::CellPads, json!([])),
-            (Request::Monsters { cell: None }, json!([])),
+            (
+                Request::Monsters {
+                    cell: Some("R2".into()),
+                },
+                json!([]),
+            ),
             (Request::Monster { query: frogzard() }, json!(null)),
             (
                 Request::MonsterAvailable { query: frogzard() },

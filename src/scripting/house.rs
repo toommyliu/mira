@@ -1,10 +1,14 @@
 use serde::Deserialize;
-use serde_json::json;
 
 use super::calls::CallResult;
 use crate::{
+    automation::config::present,
     bridge::{self, Loader},
-    domain::{arguments::Wanted, house, inventory::ItemQuery},
+    domain::{
+        arguments::Wanted,
+        house,
+        inventory::{Item, ItemQuery},
+    },
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -24,6 +28,7 @@ pub(crate) enum Request {
     },
     Contains {
         query: ItemQuery,
+        #[serde(default, deserialize_with = "present")]
         quantity: Option<Wanted>,
     },
     Slots,
@@ -33,25 +38,26 @@ pub(crate) enum Request {
 
 pub(super) fn serve(loader: &impl Loader, request: Request) -> CallResult {
     Ok(match request {
-        Request::Items => json!(house::items(loader)?),
-        Request::Item { query } => json!(house::item(loader, &query)?),
-        Request::Quantity { query } => {
-            json!(house::quantity(loader, &query)?)
-        }
-        Request::Contains { query, quantity } => {
-            json!(match quantity.unwrap_or_default().needed() {
+        Request::Items => reply!(Vec<Item>, house::items(loader)?),
+        Request::Item { query } => reply!(Option<Item>, house::item(loader, &query)?),
+        Request::Quantity { query } => reply!(i32, house::quantity(loader, &query)?),
+        Request::Contains { query, quantity } => reply!(
+            bool,
+            match quantity.unwrap_or_default().needed() {
                 Some(needed) => house::quantity(loader, &query)? >= needed,
                 None => true,
-            })
-        }
-        Request::Slots => json!(bridge::house::get_slots(loader)?),
-        Request::UsedSlots => json!(bridge::house::get_used_slots(loader)?),
-        Request::AvailableSlots => json!(house::available_slots(loader)?),
+            }
+        ),
+        Request::Slots => reply!(i32, bridge::house::get_slots(loader)?),
+        Request::UsedSlots => reply!(i32, bridge::house::get_used_slots(loader)?),
+        Request::AvailableSlots => reply!(i32, house::available_slots(loader)?),
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::{bridge::Value, domain::testing::FakeLoader};
 

@@ -11,8 +11,7 @@ function setup() {
   const scroller = () => (own() ? main : document.documentElement);
   const viewTop = () => (own() ? main.getBoundingClientRect().top : 0);
 
-  const restore = () => {
-    const scroll = history.state?.scroll;
+  const restore = (/** @type {unknown} */ scroll) => {
     const target = location.hash
       ? document.getElementById(decodeURIComponent(location.hash.slice(1)))
       : null;
@@ -20,7 +19,7 @@ function setup() {
     else if (target !== null) target.scrollIntoView({ block: "start" });
     else scroller().scrollTop = 0;
   };
-  restore();
+  restore(history.state?.scroll);
   if (own() && document.activeElement === document.body) main.focus({ preventScroll: true });
 
   const path = (/** @type {string} */ pathname) =>
@@ -32,8 +31,13 @@ function setup() {
     else link.removeAttribute("aria-current");
   }
 
+  const page = location.pathname + location.search;
   let saving = 0;
-  const save = () => history.replaceState({ ...history.state, scroll: scroller().scrollTop }, "");
+  const save = () => {
+    // Back and Forward change the history entry before Astro replaces this page.
+    if (location.pathname + location.search !== page) return;
+    history.replaceState({ ...history.state, scroll: scroller().scrollTop }, "");
+  };
   const saveSoon = () => {
     window.clearTimeout(saving);
     saving = window.setTimeout(save, SAVE_DELAY);
@@ -41,13 +45,13 @@ function setup() {
   main.addEventListener("scroll", saveSoon, { passive: true, signal });
   window.addEventListener("scroll", saveSoon, { passive: true, signal });
   window.addEventListener("pagehide", save, { signal });
-  const page = location.pathname + location.search;
   window.addEventListener(
     "popstate",
-    () => {
+    (event) => {
       if (location.pathname + location.search !== page) return;
       window.clearTimeout(saving);
-      restore();
+      // Astro dispatches a stateless event for a fresh fragment navigation.
+      restore(event.state?.scroll);
     },
     { signal },
   );
@@ -74,11 +78,9 @@ function setup() {
   const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
   let current = -1;
   let frame = 0;
-  const linked = () =>
-    typeof history.state?.scroll === "number"
-      ? -1
-      : links.findIndex((link) => link.hash === location.hash);
-  let chosen = linked();
+  const linked = (/** @type {unknown} */ scroll) =>
+    typeof scroll === "number" ? -1 : links.findIndex((link) => link.hash === location.hash);
+  let chosen = linked(history.state?.scroll);
   /** @type {number | null} */
   let landed = null;
 
@@ -137,7 +139,7 @@ function setup() {
     jump.hidden = side === undefined;
     if (side === undefined) return;
     jump.dataset.side = side;
-    const text = row.textContent?.trim() ?? "";
+    const text = row.textContent.trim();
     if (jumpLabel) jumpLabel.textContent = text;
     jump.setAttribute("aria-label", `Show ${text} in the contents`);
     const stacked = rows
@@ -187,26 +189,13 @@ function setup() {
     window.addEventListener("scroll", onScroll, { passive: true, signal });
     window.addEventListener(
       "popstate",
-      () => {
-        chosen = linked();
+      (event) => {
+        chosen = linked(event.state?.scroll);
         landed = null;
         onScroll();
       },
       { signal },
     );
-    for (const list of lists) {
-      for (const [index, link] of list.entries()) {
-        link.addEventListener(
-          "click",
-          () => {
-            chosen = index;
-            landed = null;
-            onScroll();
-          },
-          { signal },
-        );
-      }
-    }
     update();
     cue();
   }

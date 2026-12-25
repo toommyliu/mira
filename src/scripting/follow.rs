@@ -1,16 +1,18 @@
 use std::{cell::RefCell, rc::Rc};
 
 use serde::Deserialize;
-use serde_json::{Value, json};
 use tokio::sync::{Mutex, watch};
 
-use super::{OperationError, calls::CallResult};
+use super::{
+    OperationError,
+    calls::{CallId, CallResult},
+};
 use crate::{
     bridge::{self, Event, Loader, Subscription},
     domain::{
         arguments::Name,
         auth::{self, Logins},
-        follow::Follow,
+        follow::{Follow, Lost},
         roster::Viewer,
     },
 };
@@ -32,8 +34,15 @@ pub(crate) enum Request {
 pub(crate) struct Following(RefCell<Option<Rc<Leading>>>);
 
 struct Leading {
+    owner: CallId,
     stop: watch::Sender<bool>,
     follow: Mutex<Follow>,
+}
+
+impl Following {
+    pub(super) fn cancel(&self, id: CallId) {
+        self.0.borrow_mut().take_if(|leading| leading.owner == id);
+    }
 }
 
 pub(super) async fn serve(
@@ -42,10 +51,11 @@ pub(super) async fn serve(
     roster: &Viewer,
     logins: &Logins,
     following: &Following,
+    id: CallId,
     request: Request,
 ) -> CallResult {
-    match request {
-        Request::Start { username } => {
+    Ok(match request {
+        Request::Start { username } => reply!((), {
             if following.0.borrow().is_some() {
                 return Err(OperationError::Refused(
                     "This script is already following a player. Stop it first.",
@@ -65,38 +75,40 @@ pub(super) async fn serve(
                 ));
             }
             *following.0.borrow_mut() = Some(Rc::new(Leading {
+                owner: id,
                 stop: watch::Sender::new(false),
                 follow: Mutex::new(Follow::new(leader, &me, &subscribe)),
             }));
-            Ok(Value::Null)
-        }
-        Request::Next => {
-            let Some(leading) = following.0.borrow().clone() else {
-                return Ok(Value::Null);
-            };
-            let mut stop = leading.stop.subscribe();
-            let mut follow = leading.follow.lock().await;
-            Ok(json!(
-                follow
+        }),
+        Request::Next => reply!(Option<Lost>, {
+            let leading = following.0.borrow().clone();
+            if let Some(leading) = leading {
+                let mut stop = leading.stop.subscribe();
+                leading
+                    .follow
+                    .lock()
+                    .await
                     .next(loader, &subscribe, roster, logins, &mut stop)
                     .await?
-            ))
-        }
-        Request::Stop => {
-            let Some(leading) = following.0.borrow_mut().take() else {
-                return Ok(Value::Null);
-            };
-            leading.stop.send_replace(true);
-            drop(leading.follow.lock().await);
-            Ok(Value::Null)
-        }
-    }
+            } else {
+                None
+            }
+        }),
+        Request::Stop => reply!((), {
+            let leading = following.0.borrow_mut().take();
+            if let Some(leading) = leading {
+                leading.stop.send_replace(true);
+                drop(leading.follow.lock().await);
+            }
+        }),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
+    use serde_json::Value;
     use tokio::{task::LocalSet, time::sleep};
 
     use super::*;
@@ -134,6 +146,7 @@ mod tests {
             &roster.seat().viewer(),
             &Logins::default(),
             &Following::default(),
+            CallId(1),
             start("Leader"),
         )
         .await;
@@ -195,6 +208,7 @@ mod tests {
                             &viewer,
                             &logins,
                             &following,
+                            CallId(1),
                             request,
                         )
                         .await

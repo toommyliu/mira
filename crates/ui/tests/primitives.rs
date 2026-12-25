@@ -238,19 +238,38 @@ impl Render for Sources {
                 DropdownMenu::new("sources")
                     .trigger(Button::new("sources", "Sources"))
                     .items(|_, _| {
-                        (0..30usize)
-                            .map(|index| {
-                                let item = MenuItem::submenu(
-                                    format!("~/scripts/folder-{index}"),
+                        let mut scripts = (0..30)
+                            .map(|i| MenuItem::action(format!("Script {i}"), |_, _| {}))
+                            .collect::<Vec<_>>();
+                        scripts.push(
+                            MenuItem::action("Browse", |_, _| {})
+                                .start_slot(div().debug_selector(|| "last-script".into())),
+                        );
+                        let mut folders = (0..30)
+                            .map(|i| {
+                                MenuItem::submenu(
+                                    format!("Folder {i}"),
                                     vec![MenuItem::action("Show in Finder", |_, _| {})],
-                                );
-                                if index == 29 {
-                                    item.start_slot(div().debug_selector(|| "last".into()))
-                                } else {
-                                    item
-                                }
+                                )
                             })
-                            .collect()
+                            .collect::<Vec<_>>();
+                        folders.insert(
+                            1,
+                            MenuItem::submenu(
+                                "Missing",
+                                vec![
+                                    MenuItem::action("Retry", |_, _| {})
+                                        .start_slot(div().debug_selector(|| "retry".into())),
+                                ],
+                            )
+                            .disabled(true)
+                            .start_slot(div().debug_selector(|| "disabled".into())),
+                        );
+                        folders.push(
+                            MenuItem::submenu("Recent", scripts)
+                                .start_slot(div().debug_selector(|| "last".into())),
+                        );
+                        folders
                     }),
             )
     }
@@ -268,16 +287,24 @@ fn a_long_menu_with_submenus_scrolls_inside_the_window(cx: &mut TestAppContext) 
     });
     cx.simulate_resize(size(px(600.0), px(360.0)));
     cx.run_until_parked();
-    for key in ["tab", "enter", "end"] {
-        press(cx, key);
-    }
-    cx.update(|window, _| window.refresh());
+    press(cx, "tab");
+    press(cx, "enter");
+    let disabled = cx.debug_bounds("disabled").unwrap().center();
+    cx.simulate_click(disabled, gpui::Modifiers::none());
     cx.run_until_parked();
-    let last = cx.debug_bounds("last").unwrap();
-    assert!(
-        last.top() >= px(0.0) && last.bottom() <= px(360.0),
-        "{last:?}"
-    );
+    assert!(cx.debug_bounds("retry").is_none());
+    for (keys, selector) in [("end", "last"), ("right end", "last-script")] {
+        for key in keys.split(' ') {
+            press(cx, key);
+        }
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let last = cx.debug_bounds(selector).unwrap();
+        assert!(
+            last.top() >= px(0.0) && last.bottom() <= px(360.0),
+            "{last:?}"
+        );
+    }
 }
 
 struct Presets {
@@ -1900,6 +1927,49 @@ fn input_undoes_typing_as_one_step_and_redoes_it(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn undo_treats_composition_and_commit_as_one_edit(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let (input, cx) = focused_input(|input| input, cx);
+    cx.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.set_text("Swordhaven", cx);
+            input.select_all(cx);
+            input.replace_and_mark_text_in_range(None, "t", None, window, cx);
+            input.replace_and_mark_text_in_range(None, "とう", None, window, cx);
+            input.replace_text_in_range(None, "塔", window, cx);
+        });
+    });
+    assert_eq!(text(&input, cx), "塔");
+    cx.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "k", None, window, cx);
+            input.replace_and_mark_text_in_range(None, "", None, window, cx);
+        });
+    });
+    press(cx, "cmd-z");
+    assert_eq!(text(&input, cx), "Swordhaven");
+    press(cx, "cmd-shift-z");
+    assert_eq!(text(&input, cx), "塔");
+}
+
+#[gpui::test]
+fn cancelling_composition_preserves_redo(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let (input, cx) = focused_input(|input| input, cx);
+    cx.simulate_input("Swordhaven");
+    press(cx, "cmd-z");
+    assert_eq!(text(&input, cx), "");
+    cx.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "k", None, window, cx);
+            input.replace_and_mark_text_in_range(None, "", None, window, cx);
+        });
+    });
+    press(cx, "cmd-shift-z");
+    assert_eq!(text(&input, cx), "Swordhaven");
+}
+
+#[gpui::test]
 fn numeric_input_takes_digits_and_steps_within_its_range(cx: &mut TestAppContext) {
     use mira_ui::primitives::Numeric;
     let (input, cx) = focused_input(
@@ -1912,6 +1982,30 @@ fn numeric_input_takes_digits_and_steps_within_its_range(cx: &mut TestAppContext
         },
         cx,
     );
+    cx.update(|window, cx| {
+        use gpui::EntityInputHandler as _;
+        input.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "´", None, window, cx);
+            input.replace_text_in_range(None, "é", window, cx);
+            assert_eq!(input.text(), "");
+            input.replace_and_mark_text_in_range(None, "10", None, window, cx);
+            input.replace_and_mark_text_in_range(None, "１０", None, window, cx);
+            input.replace_text_in_range(None, "１０", window, cx);
+            assert_eq!(input.marked_text_range(window, cx), None);
+            input.replace_text_in_range(None, "5", window, cx);
+            assert_eq!(input.text(), "105");
+            input.select_all(cx);
+            input.replace_and_mark_text_in_range(None, "029", None, window, cx);
+        });
+    });
+    press(cx, "up");
+    assert_eq!(text(&input, cx), "30");
+    cx.update(|window, cx| {
+        use gpui::EntityInputHandler as _;
+        input.update(cx, |input, cx| {
+            assert_eq!(input.marked_text_range(window, cx), None)
+        });
+    });
     cx.simulate_input("2a5");
     assert_eq!(text(&input, cx), "25");
     press(cx, "up");
@@ -3615,10 +3709,12 @@ fn menubar_ignores_a_return_held_from_before(cx: &mut TestAppContext) {
     bar.hold("enter");
     assert_eq!(bar.chosen(), Vec::<&str>::new());
     bar.keys("enter");
+    bar.hold("enter");
+    bar.hold("space");
     assert_eq!(
         bar.chosen(),
         Vec::<&str>::new(),
-        "a fresh Return only opens File"
+        "holding the key after File opens must not choose an item"
     );
     bar.keys("enter");
     assert_eq!(bar.chosen(), ["new"]);

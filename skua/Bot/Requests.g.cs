@@ -65,6 +65,15 @@ internal sealed class ShopItemQuery
     internal static ShopItemQuery Item(ItemQuery value) => new(value.Value);
 }
 
+internal sealed class NameOrId
+{
+    internal object Value { get; }
+    private NameOrId(object value) => Value = value;
+
+    internal static NameOrId Name(string value) => new(value);
+    internal static NameOrId Id(int value) => new(value);
+}
+
 internal sealed class DropQuery
 {
     internal object Value { get; }
@@ -79,9 +88,28 @@ internal sealed class WaitCondition
     internal object Value { get; }
     private WaitCondition(object value) => Value = value;
 
+    internal static WaitCondition FullyRested() => new(new { kind = "fullyRested" });
+    internal static WaitCondition PlayerPosition(int x, int y, int intervalMs) =>
+        new(new { kind = "playerPosition", x, y, intervalMs });
+    internal static WaitCondition CellChange(string name, int intervalMs) =>
+        new(new { kind = "cellChange", name, intervalMs });
+    internal static WaitCondition MapName(string map) => new(new { kind = "mapName", map });
+    internal static WaitCondition MapLoaded(int intervalMs) => new(new { kind = "mapLoaded", intervalMs });
+    internal static WaitCondition ActionCooldown(string action, int intervalMs) =>
+        new(new { kind = "actionCooldown", action, intervalMs });
+    internal static WaitCondition SkillCooldown(int skill, int intervalMs) =>
+        new(new { kind = "skillCooldown", skill, intervalMs });
     internal static WaitCondition MonsterDeath() => new(new { kind = "monsterDeath" });
+    internal static WaitCondition MonsterSpawn(NameOrId query, int intervalMs) =>
+        new(new { kind = "monsterSpawn", query = query.Value, intervalMs });
+    internal static WaitCondition QuestLoad(int questId) => new(new { kind = "questLoad", questId });
+    internal static WaitCondition QuestRange(int startId, int endId, long initial) =>
+        new(new { kind = "questRange", startId, endId, initial });
     internal static WaitCondition Quest(int questId, bool inProgress) =>
         new(new { kind = "quest", questId, inProgress });
+    internal static WaitCondition ItemEquip(NameOrId query) => new(new { kind = "itemEquip", query = query.Value });
+    internal static WaitCondition Transfer(NameOrId query, bool house, bool present) =>
+        new(new { kind = "transfer", query = query.Value, house, present });
     internal static WaitCondition Drop(bool present, DropQuery? query = null) =>
         new(new { kind = "drop", present, query = query?.Value });
 }

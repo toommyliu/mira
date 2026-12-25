@@ -17,8 +17,17 @@ package mira.game {
       return item && item.ItemID is Number && item.ItemID > 0 && int(item.ItemID) == item.ItemID;
     }
 
-    internal static function rawQuantity(item:Object):int {
-      return validItem(item) && item.iQty is Number && int(item.iQty) == item.iQty ? item.iQty : 0;
+    // For a class, iQty stores progress and even zero points means one owned class.
+    internal static function quantity(item:Object):* {
+      return item.sType == "Class" ? 1 : item.iQty;
+    }
+
+    internal static function checkedQuantity(item:Object):int {
+      if (!validItem(item)) {
+        return 0;
+      }
+      var count:* = quantity(item);
+      return count is Number && int(count) == count ? count : 0;
     }
 
     public static function find(items:Array, selector:Object):Object {

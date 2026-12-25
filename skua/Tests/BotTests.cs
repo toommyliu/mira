@@ -60,6 +60,19 @@ public class BotTests
     }
 
     [Fact]
+    public void Walking_at_the_default_speed_leaves_speed_unspecified()
+    {
+        var game = new Offline();
+        var player = game.Bot().Player;
+        player.WalkTo(1, 2);
+        player.WalkTo(3, 4, 12);
+
+        var walks = game.Calls.ToArray();
+        Assert.False(walks[0].ContainsKey("speed"));
+        Assert.Equal(12, (int?)walks[1]["speed"]);
+    }
+
+    [Fact]
     public void Going_to_a_player_uses_the_games_goto_without_leaving_combat()
     {
         var game = new Offline();
@@ -117,6 +130,7 @@ public class BotTests
 
         var requests = game.Calls.Where(call => (string?)call["op"] == "complete").ToList();
         Assert.Equal([1, 1], requests.Select(call => (int?)call["turnIns"]));
+        Assert.False(requests[0].ContainsKey("rewardItemId"));
         Assert.Equal(42, (int?)requests[1]["rewardItemId"]);
     }
 

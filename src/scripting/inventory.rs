@@ -1,14 +1,14 @@
 use serde::Deserialize;
-use serde_json::json;
 
 use super::calls::CallResult;
 use crate::{
+    automation::config::present,
     bridge::{self, Event, Loader, Subscription},
     domain::{
         CombatCooldown,
         arguments::Wanted,
         enhancements::Slot,
-        inventory::{self, ItemQuery, Pool},
+        inventory::{self, Item, ItemQuery, Pool, TempItem},
     },
 };
 
@@ -29,6 +29,7 @@ pub(crate) enum Request {
     },
     Contains {
         query: ItemQuery,
+        #[serde(default, deserialize_with = "present")]
         quantity: Option<Wanted>,
     },
     Equipped {
@@ -69,18 +70,17 @@ pub(super) async fn serve(
     request: Request,
 ) -> CallResult {
     Ok(match request {
-        Request::Equip { query, wear } => {
-            json!(
-                inventory::equip(loader, subscribe, cooldown, &query, wear.unwrap_or(false))
-                    .await?
-            )
-        }
+        Request::Equip { query, wear } => reply!(
+            bool,
+            inventory::equip(loader, subscribe, cooldown, &query, wear.unwrap_or(false)).await?
+        ),
         Request::EquipByEnhancement {
             enhancement,
             special,
             slot,
             wear,
-        } => json!(
+        } => reply!(
+            bool,
             inventory::equip_by_enhancement(
                 loader,
                 subscribe,
@@ -92,37 +92,37 @@ pub(super) async fn serve(
             )
             .await?
         ),
-        Request::Unequip { query } => {
-            json!(inventory::unequip(loader, subscribe, cooldown, &query).await?)
+        Request::Unequip { query } => reply!(
+            bool,
+            inventory::unequip(loader, subscribe, cooldown, &query).await?
+        ),
+        Request::Wear { query } => reply!(
+            bool,
+            inventory::wear(loader, subscribe, cooldown, &query).await?
+        ),
+        Request::Use { query } => {
+            reply!(bool, inventory::use_item(loader, subscribe, &query).await?)
         }
-        Request::Wear { query } => {
-            json!(inventory::wear(loader, subscribe, cooldown, &query).await?)
-        }
-        Request::Use { query } => json!(inventory::use_item(loader, subscribe, &query).await?),
-        Request::Items => json!(inventory::items(loader)?),
-        Request::Item { query } => json!(inventory::item(loader, &query)?),
-        Request::Quantity { query } => {
-            json!(inventory::quantity(loader, &query)?)
-        }
-        Request::Contains { query, quantity } => {
-            json!(match quantity.unwrap_or_default().needed() {
+        Request::Items => reply!(Vec<Item>, inventory::items(loader)?),
+        Request::Item { query } => reply!(Option<Item>, inventory::item(loader, &query)?),
+        Request::Quantity { query } => reply!(i32, inventory::quantity(loader, &query)?),
+        Request::Contains { query, quantity } => reply!(
+            bool,
+            match quantity.unwrap_or_default().needed() {
                 Some(needed) => inventory::quantity(loader, &query)? >= needed,
                 None => true,
-            })
-        }
-        Request::Equipped { query } => {
-            json!(inventory::is_equipped(loader, &query)?)
-        }
-        Request::Slots => json!(bridge::inventory::get_slots(loader)?),
-        Request::UsedSlots { pool } => {
-            json!(inventory::used_slots(loader, pool.unwrap_or_default())?)
-        }
-        Request::AvailableSlots { pool } => {
-            json!(inventory::available_slots(
-                loader,
-                pool.unwrap_or_default()
-            )?)
-        }
+            }
+        ),
+        Request::Equipped { query } => reply!(bool, inventory::is_equipped(loader, &query)?),
+        Request::Slots => reply!(i32, bridge::inventory::get_slots(loader)?),
+        Request::UsedSlots { pool } => reply!(
+            i32,
+            inventory::used_slots(loader, pool.unwrap_or_default())?
+        ),
+        Request::AvailableSlots { pool } => reply!(
+            i32,
+            inventory::available_slots(loader, pool.unwrap_or_default())?
+        ),
     })
 }
 
@@ -143,28 +143,32 @@ pub(crate) enum TempRequest {
     },
     Contains {
         query: ItemQuery,
+        #[serde(default, deserialize_with = "present")]
         quantity: Option<Wanted>,
     },
 }
 
 pub(super) fn serve_temp(loader: &impl Loader, request: TempRequest) -> CallResult {
     Ok(match request {
-        TempRequest::Items => json!(inventory::temp_items(loader)?),
-        TempRequest::Item { query } => json!(inventory::temp_item(loader, &query)?),
-        TempRequest::Quantity { query } => {
-            json!(inventory::temp_quantity(loader, &query)?)
+        TempRequest::Items => reply!(Vec<TempItem>, inventory::temp_items(loader)?),
+        TempRequest::Item { query } => {
+            reply!(Option<TempItem>, inventory::temp_item(loader, &query)?)
         }
-        TempRequest::Contains { query, quantity } => {
-            json!(match quantity.unwrap_or_default().needed() {
+        TempRequest::Quantity { query } => reply!(i32, inventory::temp_quantity(loader, &query)?),
+        TempRequest::Contains { query, quantity } => reply!(
+            bool,
+            match quantity.unwrap_or_default().needed() {
                 Some(needed) => inventory::temp_quantity(loader, &query)? >= needed,
                 None => true,
-            })
-        }
+            }
+        ),
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::{
         bridge::{Events, Value},

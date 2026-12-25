@@ -21,7 +21,7 @@ use tokio::sync::{oneshot, watch};
 use super::{
     calls::{self, Call, CallId, CallResult, Replier, ScriptRequest, ToPlayer},
     dialog::{self, Dialog, ToDialogs},
-    limits::{CappedAllocator, Clock, Limits, Tripped},
+    limits::{CappedAllocator, Clock, Deadlines, Limits, Tripped},
     modules::{BOOTSTRAP, ModuleLoader, ModuleResolver, Modules, PRELUDE},
     skua,
 };
@@ -261,7 +261,8 @@ fn execute(
         return failed("couldn't start the script runtime".into());
     };
     runtime.set_max_stack_size(limits.stack);
-    runtime.set_interrupt_handler(Some(clock.interrupt_handler(&limits)));
+    let clock = Deadlines::new(clock.clone(), limits);
+    runtime.set_interrupt_handler(Some(clock.interrupt_handler()));
     runtime.set_loader(
         ModuleResolver(modules.clone()),
         ModuleLoader(modules.clone()),
@@ -274,14 +275,13 @@ fn execute(
         entry,
         inputs,
     };
-    run(&context, &script, limits, clock, commands, log, channels)
+    run(&context, &script, &clock, commands, log, channels)
 }
 
 fn run(
     context: &Context,
     script: &PreparedScript,
-    limits: Limits,
-    clock: &Arc<Clock>,
+    clock: &Rc<Deadlines>,
     commands: &mpsc::Receiver<Command>,
     log: Log,
     channels: RunChannels,
@@ -377,11 +377,7 @@ fn run(
                 .and_then(|next: Function| clock.turn(|| next.call::<_, f64>(())).ok())
         });
         let mut wait = next_timer.and_then(|ms| Duration::try_from_secs_f64(ms / 1000.0).ok());
-        if stopping {
-            let left = clock.remaining(limits.stop_grace);
-            if left.is_zero() {
-                return Outcome::Stopped;
-            }
+        if let Some(left) = clock.remaining() {
             wait = Some(wait.map_or(left, |wait| wait.min(left)));
         }
         let command = match wait {
@@ -390,8 +386,11 @@ fn run(
                 .recv()
                 .map_err(|_| mpsc::RecvTimeoutError::Disconnected),
         };
+        if let Some(outcome) = clock_outcome(clock) {
+            return outcome;
+        }
         let delivered = match command {
-            Ok(Command::Stop) if !stopping => {
+            Ok(Command::Stop) if !stopping && !clock.exiting() => {
                 stopping = true;
                 match &phase {
                     Phase::Running(interrupt) => context.with(|ctx| {
@@ -404,7 +403,7 @@ fn run(
                 Ok(())
             }
             Ok(Command::Reply { id, reply }) => {
-                clock.replied(id);
+                clock.replied(id, stopping);
                 hooks.call(
                     context,
                     clock,
@@ -434,7 +433,7 @@ impl Hooks {
     fn call<A: for<'js> rquickjs::function::IntoArgs<'js>>(
         &self,
         context: &Context,
-        clock: &Clock,
+        clock: &Deadlines,
         modules: &Modules,
         hook: impl Fn(&Self) -> &Persistent<Function<'static>>,
         args: A,
@@ -471,7 +470,7 @@ fn setup<'js>(
     started: Instant,
     log: Rc<Log>,
     channels: RunChannels,
-    clock: &Arc<Clock>,
+    clock: &Rc<Deadlines>,
 ) -> Result<
     (
         Hooks,
@@ -487,6 +486,18 @@ fn setup<'js>(
     let install: Function = prelude.get("install").catch(ctx)?;
     let host = Object::new(ctx.clone()).catch(ctx)?;
     host.set("inputs", inputs).catch(ctx)?;
+    let exit = clock.clone();
+    host.set(
+        "beginExit",
+        Function::new(ctx.clone(), move || exit.begin_exit()),
+    )
+    .catch(ctx)?;
+    let logout = clock.clone();
+    host.set(
+        "beginLogout",
+        Function::new(ctx.clone(), move || logout.begin_logout()),
+    )
+    .catch(ctx)?;
     host.set(
         "now",
         Function::new(ctx.clone(), move || {
@@ -532,7 +543,7 @@ fn setup<'js>(
             ctx.clone(),
             move |ctx: Ctx<'js>, id: u64, request: String| -> rquickjs::Result<()> {
                 let request: ScriptRequest = serde_json::from_str(&request).map_err(|error| {
-                    Exception::throw_type(&ctx, &format!("Mira can't send {request}: {error}"))
+                    Exception::throw_type(&ctx, &format!("Mira can't send this request: {error}"))
                 })?;
                 let id = CallId(id);
                 if matches!(request, ScriptRequest::Follow(super::follow::Request::Stop)) {
@@ -634,21 +645,17 @@ fn settle_function<'js>(
                         close_tab: flag("closeTab"),
                     }
                 }
-                _ => {
-                    let message = detail
+                _ if let Some(error) = detail.0.as_ref().and_then(|value| value.as_exception()) => {
+                    describe(CaughtError::Exception(error.clone()), &modules)
+                }
+                _ => Outcome::Failed {
+                    message: detail
                         .0
                         .and_then(|detail| detail.into_string())
                         .and_then(|message| message.to_string().ok())
-                        .unwrap_or_default();
-                    if message == "out of memory" {
-                        Outcome::Killed(Limit::Memory)
-                    } else {
-                        Outcome::Failed {
-                            message,
-                            stack: stack.0.map(|stack| modules.rewrite_stack(&stack)),
-                        }
-                    }
-                }
+                        .unwrap_or_default(),
+                    stack: stack.0.map(|stack| modules.rewrite_stack(&stack)),
+                },
             };
             settled.borrow_mut().get_or_insert(outcome);
         },
@@ -658,12 +665,11 @@ fn settle_function<'js>(
 fn describe(error: CaughtError<'_>, modules: &Modules) -> Outcome {
     match error {
         CaughtError::Exception(exception) => {
-            let message = exception.message().unwrap_or_default();
-            if message == "out of memory" {
+            if unsafe { rquickjs::qjs::JS_IsOutOfMemoryError(exception.as_raw()) } {
                 return Outcome::Killed(Limit::Memory);
             }
             Outcome::Failed {
-                message,
+                message: exception.message().unwrap_or_default(),
                 stack: exception
                     .stack()
                     .filter(|stack| !stack.trim().is_empty())
@@ -677,10 +683,12 @@ fn describe(error: CaughtError<'_>, modules: &Modules) -> Outcome {
     }
 }
 
-fn clock_outcome(clock: &Clock) -> Option<Outcome> {
+fn clock_outcome(clock: &Deadlines) -> Option<Outcome> {
     clock.tripped().map(|tripped| match tripped {
         Tripped::Stop => Outcome::Stopped,
         Tripped::Turn => Outcome::Killed(Limit::Turn),
+        Tripped::Cleanup => failed("Script.exit cleanup timed out".into()),
+        Tripped::Logout => failed("Script.exit logout timed out".into()),
     })
 }
 

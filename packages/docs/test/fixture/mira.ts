@@ -8,6 +8,8 @@ export type Aura = {
   readonly name: string;
   /** @deprecated Since 1.2.0. Use {@link Aura.name} before removal in 2.0.0. */
   readonly label: string;
+  /** Refreshes the timer. */
+  refresh(): Effect.Effect<boolean, KillError>;
 };
 export type Target = { readonly name: string; readonly auras: readonly Aura[] };
 export type KillOptions = {

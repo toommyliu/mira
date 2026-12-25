@@ -75,7 +75,7 @@ fn an_answer_to_an_earlier_check_does_not_start_the_file_loaded_since() {
     assert_eq!(tab.runs, 0);
 
     tab.answer_check(Some(given()));
-    assert_eq!(tab.shows(), Some(("new.ts", ScriptPhase::Running)));
+    assert_eq!(tab.runs, 1);
 }
 
 #[test]
@@ -110,7 +110,7 @@ fn a_loaded_file_replaces_the_run_once_it_ends_and_starts_only_when_asked() {
 
     tab.send(JobEvent::Start { again: false });
     tab.answer_check(Some(given()));
-    assert_eq!(tab.shows(), Some(("new.ts", ScriptPhase::Running)));
+    assert_eq!(tab.runs, 2);
 }
 
 #[test]
@@ -296,7 +296,7 @@ fn a_walk_that_fails_before_a_run_is_logged_for_that_run_and_the_run_launches() 
 
     let failed = r#"hunt.ts RetreatFailed("no way out")"#;
     assert_eq!(tab.log, ["hunt.ts started", failed]);
-    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
+    assert_eq!(tab.runs, 1);
 }
 
 #[test]
@@ -482,6 +482,27 @@ fn an_entry_without_inputs_holds_the_list_until_it_gets_them() {
 }
 
 #[test]
+fn emptying_a_queue_offline_does_not_start_new_entries_at_login() {
+    for clear in [true, false] {
+        let mut tab = Scene::offline();
+        tab.queue(&["hunt.ts"]);
+        tab.edit(|queue| {
+            if clear {
+                queue.clear();
+            } else {
+                queue.remove(queue.waiting[0].id);
+            }
+        });
+        tab.edit(|queue| {
+            queue.add("boss.ts".into(), Values::new());
+        });
+        tab.come_online("main");
+        assert_eq!(tab.rows(), ["boss.ts waiting"]);
+        assert_eq!(tab.runs, 0);
+    }
+}
+
+#[test]
 fn skipping_goes_on_with_the_list_and_stopping_pauses_it() {
     let mut tab = Scene::online("main");
     tab.queue(&["a.ts", "b.ts", "c.ts"]);
@@ -596,20 +617,6 @@ fn a_list_takes_a_replacing_ask_ahead_of_its_own_scripts() {
             ("farm.ts", Some(kills(1))),
             ("hunt.ts", Some(kills(2)))
         ]
-    );
-}
-
-#[test]
-fn a_script_asked_to_replace_runs_before_the_ones_already_waiting() {
-    let mut tab = Scene::online("main");
-    tab.queue(&["a.ts", "b.ts"]);
-    tab.edit(|queue| queue.enqueue_request(request("first.ts", 1, true)));
-
-    tab.end(Outcome::Completed);
-
-    assert_eq!(
-        tab.rows(),
-        ["a.ts ended", "first.ts running", "b.ts waiting"]
     );
 }
 

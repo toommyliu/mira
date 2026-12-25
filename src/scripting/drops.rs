@@ -1,10 +1,15 @@
 use serde::Deserialize;
-use serde_json::json;
 
 use super::calls::CallResult;
 use crate::{
+    automation::config::present,
     bridge::{Event, Loader, Subscription},
-    domain::{self, arguments::Wanted, drops, inventory::ItemQuery},
+    domain::{
+        self,
+        arguments::Wanted,
+        drops,
+        inventory::{Item, ItemQuery},
+    },
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -21,6 +26,7 @@ pub(crate) enum Request {
     },
     Contains {
         query: Option<ItemQuery>,
+        #[serde(default, deserialize_with = "present")]
         quantity: Option<Wanted>,
     },
     Accept {
@@ -37,22 +43,24 @@ pub(super) async fn serve(
     request: Request,
 ) -> CallResult {
     Ok(match request {
-        Request::Accept { query } => json!(drops::accept(loader, subscribe, &query).await?),
-        Request::Contains { query, quantity } => json!(drops::contains(
-            loader,
-            query.as_ref(),
-            quantity.unwrap_or_default()
-        )?),
-        Request::Items => json!(drops::items(loader)?),
-        Request::Item { query } => json!(drops::item(loader, &query)?),
-        Request::Reject { query } => {
-            json!(domain::has_avatar(loader)? && drops::reject(loader, &query)?)
-        }
+        Request::Accept { query } => reply!(bool, drops::accept(loader, subscribe, &query).await?),
+        Request::Contains { query, quantity } => reply!(
+            bool,
+            drops::contains(loader, query.as_ref(), quantity.unwrap_or_default())?
+        ),
+        Request::Items => reply!(Vec<Item>, drops::items(loader)?),
+        Request::Item { query } => reply!(Option<Item>, drops::item(loader, &query)?),
+        Request::Reject { query } => reply!(
+            bool,
+            domain::has_avatar(loader)? && drops::reject(loader, &query)?
+        ),
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::{
         bridge::{Events, Value},

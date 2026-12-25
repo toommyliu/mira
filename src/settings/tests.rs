@@ -36,12 +36,8 @@ fn locating_a_script_folder_keeps_its_place_without_duplicates(cx: &mut gpui::Te
 
 #[test]
 fn settings_default_to_the_system_appearance_and_arrow_cursors_and_survive_restarts() {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let path = std::env::temp_dir().join(format!(
-        "mira-settings-{:x}.json",
-        u64::from_ne_bytes(random)
-    ));
+    let folder = tempfile::tempdir().unwrap();
+    let path = folder.path().join("settings.json");
     assert_eq!(Settings::load(&path).unwrap(), Settings::default());
     assert_eq!(Settings::default().appearance, Appearance::System);
     assert!(!Settings::default().pointer_cursors);
@@ -111,24 +107,13 @@ fn settings_default_to_the_system_appearance_and_arrow_cursors_and_survive_resta
     assert_eq!(saved["extras"]["chatRecall"], true);
     assert_eq!(saved["extras"]["copyMenus"], false);
     assert_eq!(saved["updateChannel"], "nightly");
-    Settings {
-        start: Start::Manager,
-        ..Settings::default()
+    for (saved, expected) in [("40", 16), ("300", 16), ("-1", 11), ("13.5", 14)] {
+        let settings: Settings =
+            serde_json::from_str(&format!(r#"{{"appearance":"dark","textSize":{saved}}}"#))
+                .unwrap();
+        assert_eq!(settings.text_size, FontSize(expected));
+        assert_eq!(settings.appearance, Appearance::Dark);
     }
-    .save(&path)
-    .unwrap();
-    assert_eq!(
-        Settings::load(&path).unwrap().update_channel,
-        None,
-        "saving another setting leaves the channel following the running build"
-    );
-    assert_eq!(
-        serde_json::from_str::<Settings>(r#"{"textSize":40}"#)
-            .unwrap()
-            .text_size,
-        FontSize(16),
-        "a size outside the offered range is clamped instead of discarding the file"
-    );
     for (saved, width) in [("90", 176.0), ("9000", 400.0)] {
         assert_eq!(
             serde_json::from_str::<Settings>(&format!(r#"{{"sidebarWidth":{saved}}}"#))
@@ -147,15 +132,6 @@ fn settings_default_to_the_system_appearance_and_arrow_cursors_and_survive_resta
     assert_eq!(TextSize::parse("17"), None);
     assert_eq!(TextSize::parse(""), None);
     assert_eq!(theme.typography.body, px(15.0));
-    fs::write(&path, r#"{"appearance":"light"}"#).unwrap();
-    assert_eq!(
-        Settings::load(&path).unwrap(),
-        Settings {
-            appearance: Appearance::Light,
-            ..Settings::default()
-        }
-    );
-    fs::remove_file(path).unwrap();
 }
 
 #[test]

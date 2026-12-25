@@ -3,6 +3,8 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 
 import { format } from "oxfmt";
 
+import { eventFields } from "./event-fields.ts";
+import { Replies } from "./rust-replies.ts";
 import {
   RustRequests,
   camelCase,
@@ -19,7 +21,7 @@ const output = new URL("../packages/mira/src/wire.generated.ts", import.meta.url
 const structs = new Map<string, readonly string[]>([
   ["scripting::automation::RulePatch", structRules],
   ["automation::quests::Registered", structRules],
-  ["scripting::events::Filter", []],
+  ["scripting::events::WireFilter", ["deny_unknown_fields"]],
   ["scripting::loop_taunt::Target", structRules],
   ["scripting::loop_taunt::Answered", ["deny_unknown_fields"]],
   ["domain::profiles::Profile", structRules],
@@ -66,7 +68,7 @@ function unionShape(shapes: Shape[], context: string): Shape {
   return merged;
 }
 
-type Request = { operation: string; tuple: string; fields?: Fields };
+type Request = { operation: string; tuple: string; fields?: Fields; payload?: string };
 
 function printer(definitions: Map<string, Wire>) {
   const names = new Map<Shape, string>();
@@ -211,7 +213,14 @@ class WireTypes extends RustRequests {
       switch (path) {
         case "scripting::loop_taunt::Trigger":
           return this.union(this.module(owner), name, ['tag="type"', ...structRules]);
+        case "scripting::events::Filter": {
+          const module = this.module(owner);
+          module.members("struct", name, ['try_from="WireFilter"']);
+          return this.named(module.resolve("WireFilter"), context);
+        }
         case "scripting::events::Field":
+          definition = this.union(this.module(owner), name, ["untagged", "deny_unknown_fields"]);
+          break;
         case "domain::inventory::ItemQuery":
         case "domain::player::FactionQuery":
         case "domain::shops::ShopItemQuery":
@@ -315,20 +324,27 @@ class WireTypes extends RustRequests {
       const fields = this.resolveFields(raw, context);
       const optional = fields.every((field) => field.optional);
       const { type, shape } = objectType(fields, context);
-      return { operation, tuple: `[${op}, args${optional ? "?" : ""}: ${type}]`, fields: shape };
+      return {
+        operation,
+        tuple: `[${op}, args${optional ? "?" : ""}: ${type}]`,
+        fields: shape,
+        payload: type,
+      };
     });
   }
 }
 
-export function requestTuples(source: string, name: string): string[] {
+export function requestTuples(source: string): string[] {
   return new WireTypes()
-    .requests(new RustModule(`scripting::${name}`, source), name)
+    .requests(new RustModule("scripting::Request", source), "Request")
     .map(({ tuple }) => tuple);
 }
 
 export async function generateWire(read = rust): Promise<string> {
   const types = new WireTypes(read);
   const domains = new Map<string, string>();
+  const replies = new Replies((path) => types.module(path), rename);
+  const results = new Map<string, string>();
   const operations = new Map<string, Request[]>();
   for (const { domain, origin, name, skua } of types.domains()) {
     if (skua) continue;
@@ -337,12 +353,28 @@ export async function generateWire(read = rust): Promise<string> {
       const fields = types.fields(module, module.members("struct", name, structRules), domain);
       fields.unshift({ key: "domain", ...scalar('"http"'), optional: false });
       domains.set(domain, objectType(fields, domain).type);
+      results.set(domain, replies.operations(module, name, ["http"]));
     } else {
       const requests = types.requests(module, name);
       operations.set(domain, requests);
+      results.set(
+        domain,
+        replies.operations(
+          module,
+          name,
+          requests.map(({ operation }) => operation),
+        ),
+      );
       domains.set(domain, requests.map(({ tuple }) => tuple).join(" | "));
     }
   }
+  const dialog = types.module("scripting::dialog");
+  const dialogs = types.requests(dialog, "Request");
+  const answers = replies.operations(
+    dialog,
+    "Request",
+    dialogs.map(({ operation }) => operation),
+  );
   const header = types.imports.size
     ? `import type { ${[...types.imports].sort().join(", ")} } from "./mira.ts";`
     : "";
@@ -360,9 +392,16 @@ export async function generateWire(read = rust): Promise<string> {
     );
     return `${domain}: { ${picked.join(", ")} },`;
   });
-  const source = `${header}
+  const filters = domains.has("events")
+    ? `export const eventFields = ${JSON.stringify(eventFields(read).schema)} as const;`
+    : "";
+  const source = `import type { Equals } from "effect/Types";
+import type * as Sdk from "./mira.ts";
+${header}
 
 ${definitions.join("\n")}
+
+${filters}
 
 export type WireFields = { readonly [key: string]: WireShape };
 export type WireShape =
@@ -380,6 +419,15 @@ export const wireFields: {
 ${table.join("\n")}
 };
 
+${replies.contracts()}
+
+export type DialogRequest = ${dialogs.map(({ operation, payload }) => `{op:"${operation}"}${payload ? " & " + payload : ""}`).join(" | ")};
+export type DialogReply = ${answers};
+
+export type WireReply = {
+${[...results].map(([name, type]) => `${name}: ${type};`).join("\n")}
+};
+
 export type WireArgs = {
 ${[...domains].map(([name, args]) => `${name}: ${args};`).join("\n")}
 };`;
@@ -390,13 +438,17 @@ ${[...domains].map(([name, args]) => `${name}: ${args};`).join("\n")}
 
 if (import.meta.main) {
   const { values } = parseArgs({ options: { check: { type: "boolean" } } });
-  const code = await generateWire();
-  if (!existsSync(output) || readFileSync(output, "utf8") !== code) {
+  const fields = new URL("../src/scripting/events/fields.rs", import.meta.url);
+  for (const [file, code] of [
+    [output, await generateWire()],
+    [fields, eventFields(rust).rust],
+  ] as const) {
+    if (existsSync(file) && readFileSync(file, "utf8") === code) continue;
     if (values.check) {
-      console.error("Wire types are out of date. Run pnpm gen:wire");
+      console.error(`${file.pathname} is out of date. Run pnpm gen:wire`);
       process.exitCode = 1;
     } else {
-      writeFileSync(output, code);
+      writeFileSync(file, code);
     }
   }
 }

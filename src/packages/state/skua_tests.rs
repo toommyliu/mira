@@ -442,7 +442,7 @@ fn script_staging_leaves_unowned_files_and_redirected_folders_in_place() {
     fs::write(staging.join("mine"), "personal").unwrap();
     let abandoned = store.stage().unwrap();
     fs::write(abandoned.unpacked().join("partial"), "download").unwrap();
-    std::mem::forget(abandoned);
+    abandoned.abandon();
     store.sweep().unwrap();
     assert_eq!(fs::read(foreign.join("unpacked/notes")).unwrap(), b"keep");
     assert_eq!(fs::read(staging.join("mine")).unwrap(), b"personal");

@@ -1,8 +1,8 @@
 use serde::Deserialize;
-use serde_json::json;
 
 use super::calls::CallResult;
 use crate::{
+    automation::config::present,
     bridge::{Event, Loader, Subscription},
     domain::{arguments::Wanted, inventory::ItemQuery, items},
 };
@@ -17,10 +17,12 @@ use crate::{
 pub(crate) enum Request {
     Contains {
         query: ItemQuery,
+        #[serde(default, deserialize_with = "present")]
         quantity: Option<Wanted>,
     },
     Ensure {
         query: ItemQuery,
+        #[serde(default, deserialize_with = "present")]
         quantity: Option<Wanted>,
     },
 }
@@ -31,11 +33,13 @@ pub(super) async fn serve(
     request: Request,
 ) -> CallResult {
     Ok(match request {
-        Request::Contains { query, quantity } => {
-            json!(items::contains(loader, &query, quantity.unwrap_or_default()).await?)
-        }
-        Request::Ensure { query, quantity } => {
-            json!(items::ensure(loader, subscribe, &query, quantity.unwrap_or_default()).await?)
-        }
+        Request::Contains { query, quantity } => reply!(
+            bool,
+            items::contains(loader, &query, quantity.unwrap_or_default()).await?
+        ),
+        Request::Ensure { query, quantity } => reply!(
+            items::Ensured,
+            items::ensure(loader, subscribe, &query, quantity.unwrap_or_default()).await?
+        ),
     })
 }

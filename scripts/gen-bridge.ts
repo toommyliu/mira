@@ -41,16 +41,10 @@ export type Bridge = { readonly exports: readonly Entry[]; readonly events: read
 
 type Metadata = { readonly name: string; readonly arg: string | null };
 
-type Method = {
-  readonly className: string;
-  readonly classFqn: string;
+type Method = Omit<Entry, "name"> & {
   readonly namespace: string | null;
-  readonly name: string;
-  readonly parameters: readonly Parameter[];
-  readonly returnType: string;
   readonly isStatic: boolean;
   readonly metadata: readonly Metadata[];
-  readonly location: string;
 };
 
 const RUST_KEYWORDS = new Set([
@@ -104,28 +98,8 @@ function parseMetadata(line: string): Metadata | null {
 }
 
 function splitTopLevel(text: string): string[] {
-  const parts: string[] = [];
-  let current = "";
-  let depth = 0;
-  let quote: string | null = null;
-  for (const [index, char] of [...text].entries()) {
-    if (quote) {
-      current += char;
-      if (char === quote && text[index - 1] !== "\\") quote = null;
-      continue;
-    }
-    if (char === '"' || char === "'") quote = char;
-    if ("([{".includes(char)) depth += 1;
-    if (")]}".includes(char)) depth -= 1;
-    if (char === "," && depth === 0) {
-      parts.push(current.trim());
-      current = "";
-      continue;
-    }
-    current += char;
-  }
-  if (current.trim()) parts.push(current.trim());
-  return parts;
+  const parts = text.match(/(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^"',])+/g) ?? [];
+  return parts.map((part) => part.trim()).filter(Boolean);
 }
 
 function parseFallback(raw: string, location: string): Fallback {
@@ -134,8 +108,10 @@ function parseFallback(raw: string, location: string): Fallback {
   if (value === "true" || value === "false") return { kind: "boolean", value: value === "true" };
   if (value === "NaN") return { kind: "number", value: Number.NaN };
   if (/^-?\d+(\.\d+)?$/.test(value)) return { kind: "number", value: Number(value) };
-  const quoted = value.match(/^"([^"\\]*)"$|^'([^'\\]*)'$/);
-  if (quoted) return { kind: "string", value: quoted[1] ?? quoted[2] ?? "" };
+  const quoted = value.match(/^"((?:\\["'\\]|[^"\\])*)"$|^'((?:\\["'\\]|[^'\\])*)'$/);
+  if (quoted) {
+    return { kind: "string", value: (quoted[1] ?? quoted[2] ?? "").replace(/\\(["'\\])/g, "$1") };
+  }
   throw new Error(`Unsupported default value ${value} in ${location}`);
 }
 
@@ -190,7 +166,7 @@ function parseMethods({ path, text }: Source): Method[] {
         className,
         classFqn: `${packageName}.${className}`,
         namespace,
-        name: methodMatch[2],
+        methodName: methodMatch[2],
         parameters: parseParameters(methodMatch[3] ?? "", location),
         returnType: methodMatch[4] ?? "void",
         isStatic: methodMatch[1] !== undefined,
@@ -235,23 +211,17 @@ export function parseBridge(sources: readonly Source[]): Bridge {
   const exports: Entry[] = [];
   const events: Entry[] = [];
   for (const method of sources.flatMap(parseMethods)) {
-    const find = (name: string) => method.metadata.find((entry) => entry.name === name);
+    const { metadata, namespace, isStatic, ...signature } = method;
+    const find = (name: string) => metadata.find((entry) => entry.name === name);
     const exported = find("BridgeExport");
     const ignored = find("BridgeIgnore");
     const event = find("BridgeEvent");
-    const entry = {
-      className: method.className,
-      classFqn: method.classFqn,
-      methodName: method.name,
-      parameters: withRustTypes(method),
-      returnType: method.returnType,
-      location: method.location,
-    };
+    const entry = { ...signature, parameters: withRustTypes(method) };
     if (event) {
       if (!event.arg) throw new Error(`BridgeEvent needs a name in ${method.location}`);
       events.push({ ...entry, name: event.arg.trim() });
     }
-    if (!method.isStatic || !method.namespace) {
+    if (!isStatic || !namespace) {
       if (exported || ignored) {
         throw new Error(
           `BridgeExport and BridgeIgnore need a static method in a BridgeNamespace class: ${method.location}`,
@@ -264,13 +234,13 @@ export function parseBridge(sources: readonly Source[]): Bridge {
     }
     if (!exported && !ignored) {
       throw new Error(
-        `Static method ${method.name} needs BridgeExport or BridgeIgnore: ${method.location}`,
+        `Static method ${method.methodName} needs BridgeExport or BridgeIgnore: ${method.location}`,
       );
     }
     if (exported) {
       exports.push({
         ...entry,
-        name: `${method.namespace}.${exported.arg?.trim() || method.name}`,
+        name: `${namespace}.${exported.arg?.trim() || method.methodName}`,
       });
     }
   }
@@ -337,22 +307,8 @@ function pascalCase(name: string): string {
 }
 
 function rustReturnType(type: string): string {
-  switch (type) {
-    case "void":
-      return "()";
-    case "Boolean":
-      return "bool";
-    case "int":
-      return "i32";
-    case "uint":
-      return "u32";
-    case "Number":
-      return "f64";
-    case "String":
-      return "Option<String>";
-    default:
-      return "Value";
-  }
+  if (type === "void") return "()";
+  return type === "String" ? "Option<String>" : scalar(type).type;
 }
 
 function rustEventFieldType(type: string): string {
@@ -378,7 +334,7 @@ function scalar(type: string): Scalar {
   }
 }
 
-function rustFallback(type: string, fallback: Fallback, location: string): string {
+function rustFallback(type: string, fallback: Exclude<Fallback, { kind: "null" }>): string {
   switch (fallback.kind) {
     case "string":
       return JSON.stringify(fallback.value);
@@ -389,8 +345,6 @@ function rustFallback(type: string, fallback: Fallback, location: string): strin
       return type === "Number" && Number.isInteger(fallback.value)
         ? `${fallback.value}.0`
         : String(fallback.value);
-    case "null":
-      throw new Error(`null default needs a nullable type in ${location}`);
   }
 }
 
@@ -417,12 +371,22 @@ function rustArgument(
         : `${name}.map_or(Value::Null, |value| ${encode("value")})`;
     return { signature: `${name}: Option<${type}>`, value };
   }
-  const fallback = rustFallback(parameter.type, parameter.fallback, location);
+  const fallback = rustFallback(parameter.type, parameter.fallback);
   return { signature: `${name}: Option<${type}>`, value: encode(`${name}.unwrap_or(${fallback})`) };
 }
 
-function renderRustExport(entry: Entry): string {
-  const name = snakeCase(entry.name.slice(entry.name.indexOf(".") + 1), entry.location);
+export function rustExports(bridge: Bridge) {
+  return bridge.exports.map((entry) => {
+    const dot = entry.name.indexOf(".");
+    return {
+      ...entry,
+      module: snakeCase(entry.name.slice(0, dot), entry.location),
+      rustName: snakeCase(entry.name.slice(dot + 1), entry.location),
+    };
+  });
+}
+
+function renderRustExport(entry: Entry & { rustName: string }): string {
   const rest = entry.parameters.find((parameter) => parameter.kind === "rest");
   const fixed = entry.parameters.filter((parameter) => parameter.kind !== "rest");
   const args = fixed.map((parameter) => rustArgument(parameter, entry.location));
@@ -439,7 +403,7 @@ function renderRustExport(entry: Entry): string {
     ? [`let mut call_args = ${values};`, `call_args.extend(${restArgument.value});`]
     : [`let call_args = ${values};`];
   return [
-    `pub(crate) fn ${name}(${signature.join(", ")}) -> Result<${rustReturnType(entry.returnType)}, BridgeError> {`,
+    `pub(crate) fn ${entry.rustName}(${signature.join(", ")}) -> Result<${rustReturnType(entry.returnType)}, BridgeError> {`,
     ...body,
     `let reply = loader.call(${JSON.stringify(entry.name)}, call_args)?;`,
     `Ok(decode(${JSON.stringify(entry.name)}, reply)?)`,
@@ -491,12 +455,10 @@ function renderRustEvents(events: readonly Entry[]): string {
 }
 
 export function renderRust(bridge: Bridge): string {
-  const namespaces = Map.groupBy(bridge.exports, (entry) =>
-    entry.name.slice(0, entry.name.indexOf(".")),
-  );
+  const namespaces = Map.groupBy(rustExports(bridge), (entry) => entry.module);
   const modules = [...namespaces].map(([namespace, entries]) =>
     [
-      `pub(crate) mod ${snakeCase(namespace, entries[0]?.location ?? namespace)} {`,
+      `pub(crate) mod ${namespace} {`,
       "use crate::bridge::{BridgeError, Loader, Value, decode};",
       "",
       entries.map(renderRustExport).join("\n\n"),

@@ -1,11 +1,12 @@
 use serde::Deserialize;
-use serde_json::json;
 
 use super::{automation::Change, calls::CallResult};
 use crate::{
     automation::{
+        boosts::BoostConfig,
         config::{BoostPatch, DropPatch, QuestPatch},
-        quests::Registered,
+        drops::DropConfig,
+        quests::{QuestConfig, Registered},
         register_items,
         settings::Automation,
         unregister_items,
@@ -67,50 +68,50 @@ pub(super) fn serve_quests(
     request: QuestRequest,
 ) -> CallResult {
     Ok(match request {
-        QuestRequest::Register { quests, temporary } => {
+        QuestRequest::Register { quests, temporary } => reply!((), {
             automation.edit_quests(temporary.then_some(run), |state| state.register(quests));
-            json!(null)
-        }
-        QuestRequest::Unregister { quest_ids } => {
+        }),
+        QuestRequest::Unregister { quest_ids } => reply!((), {
             automation.edit_quests(None, |state| state.unregister(&quest_ids));
-            json!(null)
-        }
-        QuestRequest::UnregisterAll => {
+        }),
+        QuestRequest::UnregisterAll => reply!((), {
             automation.edit_quests(None, |state| state.quests.clear());
-            json!(null)
-        }
-        QuestRequest::Registered => json!(automation.quests().quests),
-        QuestRequest::Config => json!(automation.quests().config),
+        }),
+        QuestRequest::Registered => reply!(Vec<Registered>, automation.quests().quests),
+        QuestRequest::Config => reply!(QuestConfig, automation.quests().config),
         QuestRequest::Configure(Change { patch, temporary }) => {
-            json!(automation.edit_quests(temporary.then_some(run), |state| {
-                patch.apply(&mut state.config)
-            }))
+            reply!(
+                QuestConfig,
+                automation.edit_quests(temporary.then_some(run), |state| {
+                    patch.apply(&mut state.config)
+                })
+            )
         }
     })
 }
 
 pub(super) fn serve_drops(automation: &Automation, run: RunId, request: DropRequest) -> CallResult {
     Ok(match request {
-        DropRequest::Register { items, temporary } => {
+        DropRequest::Register { items, temporary } => reply!((), {
             automation.edit_drops(temporary.then_some(run), |state| {
                 register_items(&mut state.items, items)
             });
-            json!(null)
-        }
-        DropRequest::Unregister { items } => {
+        }),
+        DropRequest::Unregister { items } => reply!((), {
             automation.edit_drops(None, |state| unregister_items(&mut state.items, &items));
-            json!(null)
-        }
-        DropRequest::UnregisterAll => {
+        }),
+        DropRequest::UnregisterAll => reply!((), {
             automation.edit_drops(None, |state| state.items.clear());
-            json!(null)
-        }
-        DropRequest::Registered => json!(automation.drops().items),
-        DropRequest::Config => json!(automation.drops().config),
+        }),
+        DropRequest::Registered => reply!(Vec<ItemQuery>, automation.drops().items),
+        DropRequest::Config => reply!(DropConfig, automation.drops().config),
         DropRequest::Configure(Change { patch, temporary }) => {
-            json!(automation.edit_drops(temporary.then_some(run), |state| {
-                patch.apply(&mut state.config)
-            }))
+            reply!(
+                DropConfig,
+                automation.edit_drops(temporary.then_some(run), |state| {
+                    patch.apply(&mut state.config)
+                })
+            )
         }
     })
 }
@@ -121,26 +122,26 @@ pub(super) fn serve_boosts(
     request: BoostRequest,
 ) -> CallResult {
     Ok(match request {
-        BoostRequest::Register { items, temporary } => {
+        BoostRequest::Register { items, temporary } => reply!((), {
             automation.edit_boosts(temporary.then_some(run), |state| {
                 register_items(&mut state.items, items)
             });
-            json!(null)
-        }
-        BoostRequest::Unregister { items } => {
+        }),
+        BoostRequest::Unregister { items } => reply!((), {
             automation.edit_boosts(None, |state| unregister_items(&mut state.items, &items));
-            json!(null)
-        }
-        BoostRequest::UnregisterAll => {
+        }),
+        BoostRequest::UnregisterAll => reply!((), {
             automation.edit_boosts(None, |state| state.items.clear());
-            json!(null)
-        }
-        BoostRequest::Registered => json!(automation.boosts().items),
-        BoostRequest::Config => json!(automation.boosts().config),
+        }),
+        BoostRequest::Registered => reply!(Vec<ItemQuery>, automation.boosts().items),
+        BoostRequest::Config => reply!(BoostConfig, automation.boosts().config),
         BoostRequest::Configure(Change { patch, temporary }) => {
-            json!(automation.edit_boosts(temporary.then_some(run), |state| {
-                patch.apply(&mut state.config)
-            }))
+            reply!(
+                BoostConfig,
+                automation.edit_boosts(temporary.then_some(run), |state| {
+                    patch.apply(&mut state.config)
+                })
+            )
         }
     })
 }
@@ -148,6 +149,7 @@ pub(super) fn serve_boosts(
 #[cfg(test)]
 mod tests {
     use serde::de::DeserializeOwned;
+    use serde_json::json;
 
     use super::*;
 

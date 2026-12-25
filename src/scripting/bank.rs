@@ -1,10 +1,14 @@
 use serde::Deserialize;
-use serde_json::json;
 
 use super::calls::CallResult;
 use crate::{
+    automation::config::present,
     bridge::{self, Event, Loader, Subscription},
-    domain::{arguments::Wanted, bank, inventory::ItemQuery},
+    domain::{
+        arguments::Wanted,
+        bank,
+        inventory::{Item, ItemQuery},
+    },
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -25,6 +29,7 @@ pub(crate) enum Request {
     },
     Contains {
         query: ItemQuery,
+        #[serde(default, deserialize_with = "present")]
         quantity: Option<Wanted>,
     },
     Slots,
@@ -50,40 +55,47 @@ pub(super) async fn serve(
     request: Request,
 ) -> CallResult {
     Ok(match request {
-        Request::Load => json!(bank::load(loader).await?),
-        Request::Items => json!(bank::items(loader).await?),
-        Request::Item { query } => json!(bank::item(loader, &query).await?),
-        Request::Quantity { query } => {
-            json!(
-                bank::item(loader, &query)
-                    .await?
-                    .map_or(0, |item| item.quantity)
-            )
-        }
-        Request::Contains { query, quantity } => {
-            json!(match quantity.unwrap_or_default().needed() {
+        Request::Load => reply!(bool, bank::load(loader).await?),
+        Request::Items => reply!(Vec<Item>, bank::items(loader).await?),
+        Request::Item { query } => reply!(Option<Item>, bank::item(loader, &query).await?),
+        Request::Quantity { query } => reply!(
+            i32,
+            bank::item(loader, &query)
+                .await?
+                .map_or(0, |item| item.quantity)
+        ),
+        Request::Contains { query, quantity } => reply!(
+            bool,
+            match quantity.unwrap_or_default().needed() {
                 Some(needed) => bank::item(loader, &query)
                     .await?
                     .is_some_and(|item| item.quantity >= needed),
                 None => true,
-            })
+            }
+        ),
+        Request::Open => reply!(bool, bank::open(loader).await?),
+        Request::Deposit { query } => reply!(bool, bank::deposit(loader, subscribe, &query).await?),
+        Request::Withdraw { query } => {
+            reply!(bool, bank::withdraw(loader, subscribe, &query).await?)
         }
-        Request::Open => json!(bank::open(loader).await?),
-        Request::Deposit { query } => json!(bank::deposit(loader, subscribe, &query).await?),
-        Request::Withdraw { query } => json!(bank::withdraw(loader, subscribe, &query).await?),
         Request::Swap {
             inventory_query,
             bank_query,
-        } => json!(bank::swap(loader, subscribe, &inventory_query, &bank_query).await?),
-        Request::IsOpen => json!(bridge::bank::is_open(loader)?),
-        Request::Slots => json!(bridge::bank::get_slots(loader)?),
-        Request::UsedSlots => json!(bridge::bank::get_used_slots(loader)?),
-        Request::AvailableSlots => json!(bank::available_slots(loader)?),
+        } => reply!(
+            bool,
+            bank::swap(loader, subscribe, &inventory_query, &bank_query).await?
+        ),
+        Request::IsOpen => reply!(bool, bridge::bank::is_open(loader)?),
+        Request::Slots => reply!(i32, bridge::bank::get_slots(loader)?),
+        Request::UsedSlots => reply!(i32, bridge::bank::get_used_slots(loader)?),
+        Request::AvailableSlots => reply!(i32, bank::available_slots(loader)?),
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::{
         bridge::{Events, Value},

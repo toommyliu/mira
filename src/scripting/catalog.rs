@@ -663,7 +663,7 @@ mod tests {
             assert!(matches!(
                 &library.sources[index].kind,
                 SourceKind::Package { origin: Some(origin), .. }
-                    if origin.url == "https://github.com/o/r"
+                    if origin.url == "https://github.com/o/r/tree/main"
             ));
         }
         assert_eq!(library.sources[2].kind, SourceKind::Folder);

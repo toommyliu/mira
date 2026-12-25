@@ -14,12 +14,12 @@ package mira.game {
 
     [BridgeIgnore]
     public static function row(item:Object):Object {
-      return {
+      var result:Object = {
         itemId: item.ItemID,
         charItemId: item.CharItemID,
         name: item.sName,
         description: item.sDesc,
-        quantity: item.iQty,
+        quantity: ItemLookup.quantity(item),
         maxStack: item.iStk,
         category: item.sType,
         slot: item.sES,
@@ -33,7 +33,7 @@ package mira.game {
         member: item.bUpg == 1,
         coins: item.bCoins == 1,
         pool: categories().poolOf(item),
-        classRank: item.sType == "Class" ? Main.Game.getRankFromPoints(item.iQty) : null,
+        classRank: null,
         enhId: item.EnhID,
         enhLevel: item.EnhLvl,
         enhPatternId: item.EnhPatternID,
@@ -42,6 +42,11 @@ package mira.game {
         enhRange: item.EnhRng,
         enhRarity: item.EnhRty
       };
+      if (item.sType == "Class") {
+        result.classPoints = int(item.iQty);
+        result.classRank = Main.Game.getRankFromPoints(result.classPoints);
+      }
+      return result;
     }
 
     [BridgeIgnore]
@@ -91,7 +96,7 @@ package mira.game {
 
     [BridgeExport]
     public static function getQuantity(selector:Object):int {
-      return ItemLookup.rawQuantity(Player.hasAvatar() ? find(selector) : null);
+      return ItemLookup.checkedQuantity(Player.hasAvatar() ? find(selector) : null);
     }
 
     [BridgeExport]

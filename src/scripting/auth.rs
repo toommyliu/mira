@@ -1,7 +1,9 @@
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 
-use super::calls::{CallResult, OperationError};
+use super::{
+    calls::{CallResult, OperationError},
+    reply::Answer,
+};
 use crate::{
     bridge::{self, Loader},
     domain::{
@@ -31,19 +33,27 @@ pub(super) async fn serve(loader: &impl Loader, logins: &Logins, request: Reques
     const SUPERSEDED: OperationError =
         OperationError::Refused("another connection request took precedence");
     Ok(match request {
-        Request::LoggedIn => json!(bridge::auth::is_logged_in(loader)?),
-        Request::Username => json!(auth::username(loader)?),
-        Request::Server if !bridge::auth::is_logged_in(loader)? => serde_json::Value::Null,
-        Request::Server => json!(auth::current_server(loader)?),
-        Request::Servers => json!(auth::servers(loader)?),
-        Request::Login => json!(
+        Request::LoggedIn => reply!(bool, bridge::auth::is_logged_in(loader)?),
+        Request::Username => reply!(Option<String>, auth::username(loader)?),
+        Request::Server => reply!(
+            Option<String>,
+            if bridge::auth::is_logged_in(loader)? {
+                auth::current_server(loader)?
+            } else {
+                None
+            }
+        ),
+        Request::Servers => reply!(Vec<auth::Server>, auth::servers(loader)?),
+        Request::Login => reply!(
+            bool,
             logins
                 .script(ScriptRequest::Login)
                 .await
                 .ok_or(SUPERSEDED)??
         ),
-        Request::Connect { server } => {
-            return connected(
+        Request::Connect { server } => reply!(
+            Answer<(), ConnectReason>,
+            connected(
                 logins
                     .script(|reply| ScriptRequest::Connect {
                         server: server.into(),
@@ -51,9 +61,10 @@ pub(super) async fn serve(loader: &impl Loader, logins: &Logins, request: Reques
                     })
                     .await
                     .ok_or(SUPERSEDED)?,
-            );
-        }
-        Request::Logout => json!(
+            )?
+        ),
+        Request::Logout => reply!(
+            (),
             logins
                 .script(ScriptRequest::Logout)
                 .await
@@ -62,21 +73,41 @@ pub(super) async fn serve(loader: &impl Loader, logins: &Logins, request: Reques
     })
 }
 
-fn connected(result: Result<(), ConnectError>) -> CallResult {
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum ConnectReason {
+    NotReady,
+    TimedOut,
+    #[serde(untagged)]
+    Refused(auth::Refusal),
+}
+
+fn connected(
+    result: Result<(), ConnectError>,
+) -> Result<Answer<(), ConnectReason>, OperationError> {
     let (reason, message) = match result {
-        Ok(()) => return Ok(json!({ "ok": true })),
+        Ok(()) => return Ok(Answer::success(())),
         Err(ConnectError::Call(error)) => return Err(error.into()),
-        Err(ConnectError::Refused { refusal, message }) => (json!(refusal), message),
-        Err(error @ ConnectError::SelectionNotReady) => (json!("notReady"), error.to_string()),
-        Err(error @ ConnectError::PlayerUnready) => (json!("timedOut"), error.to_string()),
-        Err(error @ ConnectError::WrongServer) => (json!("other"), error.to_string()),
+        Err(ConnectError::Refused { refusal, message }) => {
+            (ConnectReason::Refused(refusal), message)
+        }
+        Err(error @ ConnectError::SelectionNotReady) => {
+            (ConnectReason::NotReady, error.to_string())
+        }
+        Err(error @ ConnectError::PlayerUnready) => (ConnectReason::TimedOut, error.to_string()),
+        Err(error @ ConnectError::WrongServer) => (
+            ConnectReason::Refused(auth::Refusal::Other),
+            error.to_string(),
+        ),
     };
-    Ok(json!({ "ok": false, "reason": reason, "message": message }))
+    Ok(Answer::failure(reason, message))
 }
 
 #[cfg(test)]
 mod tests {
     use std::collections::BTreeMap;
+
+    use serde_json::json;
 
     use super::*;
     use crate::{bridge::Value, domain::testing::FakeLoader};
@@ -96,6 +127,15 @@ mod tests {
             assert_eq!(callback, "auth.connectTo");
             Ok(Value::Object(fields.clone()))
         })
+    }
+
+    #[test]
+    fn a_connected_session_has_no_failure_fields_or_payload() {
+        let success = connected(Ok(())).unwrap();
+        assert_eq!(
+            serde_json::to_value(success).unwrap(),
+            json!({ "ok": true })
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -125,6 +165,22 @@ mod tests {
                 "message": "server selection wasn't ready"
             }))
         );
+    }
+
+    #[tokio::test]
+    async fn invalid_population_counts_use_the_missing_count_default() {
+        let loader = FakeLoader::new(|_, _| {
+            Ok(Value::List(vec![Value::Object(BTreeMap::from([
+                ("sName".into(), Value::from("Safiria".to_owned())),
+                ("iCount".into(), Value::Number(f64::NAN)),
+                ("iMax".into(), Value::Number(f64::INFINITY)),
+            ]))]))
+        });
+        let servers = serve(&loader, &Logins::default(), Request::Servers)
+            .await
+            .unwrap();
+        assert_eq!(servers[0]["players"], 0.0);
+        assert_eq!(servers[0]["maxPlayers"], 0.0);
     }
 
     #[tokio::test]

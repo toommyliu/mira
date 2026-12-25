@@ -5,10 +5,17 @@ export const parseJson = (text: string): unknown =>
 
 type JsonObject = Record<string, Json>;
 
-const isRawJson = (JSON as { isRawJSON?: (value: unknown) => boolean }).isRawJSON;
+const { isRawJSON } = JSON as {
+  isRawJSON?: (value: unknown) => value is { readonly rawJSON: string };
+};
+
+export const finite = (key: string, value: number): number => {
+  if (!Number.isFinite(value)) throw new RangeError(`${key} must be a finite number, got ${value}`);
+  return value;
+};
 
 function invalid(path: string, reason: string): never {
-  throw new TypeError(`Invalid JSON packet at ${path}: ${reason}`);
+  throw new TypeError(`Invalid JSON at ${path}: ${reason}`);
 }
 
 function read(value: object, key: string | number, path: string): unknown {
@@ -19,17 +26,23 @@ function read(value: object, key: string | number, path: string): unknown {
   }
 }
 
-export function snapshotJsonObject(input: unknown): JsonObject {
-  const seen = new Map<object, JsonObject | Json[] | null>();
+export function snapshotJson(input: unknown, kind: "packet"): JsonObject;
+export function snapshotJson(input: readonly Json[], kind: "args"): Json[];
+export function snapshotJson(input: Json): Json;
+export function snapshotJson(input: unknown, kind: "packet" | "args" | "value" = "value") {
+  let seen: Map<object, JsonObject | Json[] | null> | undefined;
 
   function copy(value: unknown, path: string): JsonObject | Json[] | Exclude<Json, object> {
     if (value === null || typeof value === "string" || typeof value === "boolean") return value;
-    if (typeof value === "number") {
-      if (!Number.isFinite(value)) invalid(path, String(value));
+    if (typeof value === "number") return finite(path, value);
+    if (typeof value !== "object") return invalid(path, typeof value);
+    if (isRawJSON?.(value)) {
+      if (kind === "packet") invalid(path, "raw JSON");
+      const raw: unknown = JSON.parse(value.rawJSON);
+      if (typeof raw === "number") finite(path, raw);
       return value;
     }
-    if (typeof value !== "object") return invalid(path, typeof value);
-    if (isRawJson?.(value)) invalid(path, "raw JSON");
+    seen ??= new Map();
     const previous = seen.get(value);
     if (previous === null) return invalid(path, "cycle");
     if (previous !== undefined) return previous;
@@ -63,8 +76,8 @@ export function snapshotJsonObject(input: unknown): JsonObject {
     return result;
   }
 
-  const result = copy(input, "data");
-  if (result === null || typeof result !== "object" || Array.isArray(result))
+  const result = copy(input, kind === "packet" ? "data" : kind);
+  if (kind === "packet" && (result === null || typeof result !== "object" || Array.isArray(result)))
     invalid("data", "expected a JSON object");
   return result;
 }

@@ -171,6 +171,69 @@ export class RustModule {
     return matches[0]!;
   }
 
+  handler(request: string, name: RegExp) {
+    const context = `${this.path}::${request}`;
+    const bodies: string[][] = [];
+    let depth = 0;
+    for (const [i, token] of this.input.entries()) {
+      if (token === "{") depth++;
+      else if (token === "}") depth--;
+      else if (!depth && token === "fn" && name.test(this.input[i + 1] ?? "")) {
+        if (this.input[i + 2] !== "(") throw new Error(`Unsupported handler in ${context}`);
+        const params = this.body(i + 2, ")", context);
+        if (!`,${params.join("")},`.includes(`,request:${request},`)) continue;
+        const start = this.input.indexOf("{", i + 3 + params.length);
+        if (start < 0) throw new Error(`Missing handler body in ${context}`);
+        bodies.push(this.body(start, "}", context));
+      }
+    }
+    if (bodies.length !== 1) throw new Error(`Expected one reply handler for ${context}`);
+    return bodies[0]!;
+  }
+
+  serialized(name: string) {
+    const start = this.declarations.get(name);
+    const context = `${this.path}::${name}`;
+    if (start === undefined) throw new Error(`Missing top-level declaration ${context}`);
+    const input = this.input;
+    const previous = Math.max(input.lastIndexOf(";", start), input.lastIndexOf("}", start));
+    const header = input
+      .slice(previous + 1, start)
+      .join("")
+      .replace(/pub(?:\((?:crate|super)\))?$/, "");
+    const attrs = header.match(/^#\[derive\(([\w,:]*)\)\](?:#\[serde\(([^)]*)\)\])?$/);
+    if (
+      !attrs?.[1]
+        ?.split(",")
+        .some(
+          (derive) =>
+            derive === "serde::Serialize" ||
+            (derive === "Serialize" && this.resolve(derive) === "serde::Serialize"),
+        )
+    ) {
+      throw new Error(`Unsupported Serialize declaration for ${context}: ${header}`);
+    }
+    let open = start + 2;
+    const parameters: string[] = [];
+    if (input[open] === "<") {
+      const params = this.body(open, ">", context);
+      parameters.push(...split(params, context));
+      if (!parameters.every((p) => /^[A-Z]$/.test(p)))
+        throw new Error(`Unsupported generics for ${context}`);
+      open += params.length + 2;
+    }
+    const kind = input[start] === "struct" && input[open] === "(" ? "newtype" : input[start];
+    if (kind !== "newtype" && ((kind !== "enum" && kind !== "struct") || input[open] !== "{")) {
+      throw new Error(`Unsupported reply declaration for ${context}`);
+    }
+    return {
+      kind,
+      parameters,
+      rules: attrs[2] ? split(tokens(attrs[2]), context) : [],
+      members: split(this.body(open, kind === "newtype" ? ")" : "}", context), context),
+    };
+  }
+
   members(
     kind: "enum" | "struct" | "newtype",
     name: string,

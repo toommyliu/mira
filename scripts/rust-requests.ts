@@ -88,9 +88,6 @@ function fieldType(
         return method === "present" ? type.slice("Option<".length, -1) : "Option<f64>";
       break;
     }
-    case 'deserialize_with="decimal"':
-      if (module.path === "scripting::events" && type === "f64") return "String";
-      break;
     case 'default,skip_serializing_if="Millis::is_zero"':
       if (module.resolve(type) === "domain::arguments::Millis") return type;
       break;
@@ -150,7 +147,9 @@ export class RustRequests {
       : "../" + path.replaceAll("::", "/");
     const module = new RustModule(
       path,
-      this.read(path === "army" || path === "scripting::skua" ? file + "/mod" : file),
+      this.read(
+        path === "army" || path === "domain" || path === "scripting::skua" ? file + "/mod" : file,
+      ),
     );
     this.modules.set(path, module);
     return module;

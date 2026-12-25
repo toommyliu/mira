@@ -46,7 +46,7 @@ function open(link: HTMLElement, entrance: boolean) {
   window.clearTimeout(leaveTimer);
   anchor = link;
   card.replaceChildren(content.content.cloneNode(true));
-  card.setAttribute("aria-label", `Definition of ${link.textContent ?? "type"}`);
+  card.setAttribute("aria-label", `Definition of ${link.textContent}`);
   applyWrap(wrapping());
   card.hidden = false;
   card.classList.remove("entering");

@@ -1,14 +1,14 @@
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
 
 use serde::Deserialize;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 use super::{
-    calls::CallResult,
+    calls::{CallId, CallResult, OperationError},
     loop_taunt::{self, Answered, Taunting},
 };
 use crate::{
-    army::{Armies, ArmyError, Member},
+    army::{Armies, ArmyError, ArmyInfo, Gear, Member, Offer},
     bridge::{Event, Loader, Subscription},
     domain::{
         arguments::{Millis, Name},
@@ -75,7 +75,6 @@ pub(crate) enum Request {
 #[derive(Default)]
 pub(crate) struct Membership {
     slot: RefCell<Slot>,
-    taunting: RefCell<Option<Rc<Taunting>>>,
 }
 
 #[derive(Default)]
@@ -83,7 +82,38 @@ enum Slot {
     #[default]
     Idle,
     Starting,
-    Joined(Rc<Member>),
+    Joined(Rc<Joined>),
+}
+
+struct Joined {
+    owner: CallId,
+    member: Member,
+    rotations: RefCell<HashMap<String, CallId>>,
+    taunting: RefCell<Option<(CallId, Rc<Taunting>)>>,
+}
+
+impl Membership {
+    pub(super) fn cancel(&self, id: CallId) {
+        let mut slot = self.slot.borrow_mut();
+        let Slot::Joined(joined) = &*slot else { return };
+        if joined.owner == id {
+            // A parallel step may still hold the member while it waits for the group.
+            joined.member.leave();
+            *slot = Slot::Idle;
+            return;
+        }
+        joined
+            .taunting
+            .borrow_mut()
+            .take_if(|(owner, _)| *owner == id);
+        joined.rotations.borrow_mut().retain(|label, owner| {
+            if *owner != id {
+                return true;
+            }
+            joined.member.leave_rotation(label);
+            false
+        });
+    }
 }
 
 struct Starting<'a>(&'a Membership);
@@ -107,87 +137,96 @@ pub(super) async fn serve(
     subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
     run: RunId,
     membership: &Membership,
+    id: CallId,
     request: Request,
 ) -> CallResult {
-    if let Request::Start { name, timeout_ms } = request {
-        return start(
-            armies,
-            loader,
-            run,
-            membership,
-            name.as_str(),
-            timeout_ms.map(Into::into),
-        )
-        .await;
-    }
-    let member = match &*membership.slot.borrow() {
-        Slot::Joined(member) => member.clone(),
-        Slot::Idle | Slot::Starting => {
-            return Err(refuse("Call Army.start before other army calls.").into());
-        }
+    let joined = || match &*membership.slot.borrow() {
+        Slot::Joined(joined) => Ok(joined.clone()),
+        Slot::Idle | Slot::Starting => Err(refuse("Call Army.start before other army calls.")),
     };
     Ok(match request {
-        Request::Start { .. } => unreachable!("handled above"),
-        Request::Sync { label, timeout_ms } => {
-            member.sync(&label, timeout_ms.map(Into::into)).await?;
-            Value::Null
-        }
+        Request::Start { name, timeout_ms } => reply!(
+            Option<ArmyInfo>,
+            start(
+                armies,
+                loader,
+                run,
+                membership,
+                id,
+                name.as_str(),
+                timeout_ms.map(Into::into)
+            )
+            .await?
+        ),
+        Request::Sync { label, timeout_ms } => reply!(
+            (),
+            joined()?
+                .member
+                .sync(&label, timeout_ms.map(Into::into))
+                .await?
+        ),
         Request::Gather {
             label,
             value,
             timeout_ms,
-        } => json!(
-            member
+        } => reply!(
+            Vec<Value>,
+            joined()?
+                .member
                 .gather(&label, value, timeout_ms.map(Into::into))
                 .await?
         ),
-        Request::Until { label, done } => json!(member.until(&label, done)?),
-        Request::Report { done } => json!(member.report(done)?),
+        Request::Until { label, done } => reply!(bool, joined()?.member.until(&label, done)?),
+        Request::Report { done } => reply!(bool, joined()?.member.report(done)?),
         Request::Settle { timeout_ms } => {
-            member.settle(timeout_ms.map(Into::into)).await?;
-            Value::Null
+            reply!(
+                (),
+                joined()?.member.settle(timeout_ms.map(Into::into)).await?
+            )
         }
-        Request::Gear { name } => json!(member.gear(&name)?),
-        Request::Rotate { label, players } => json!(member.rotate(&label, &players)?),
-        Request::Turn { label, acted } => {
-            member.turn(&label, acted).await?;
-            Value::Null
-        }
-        Request::Leave { label } => {
-            member.leave_rotation(&label);
-            Value::Null
-        }
-        Request::LoopTaunt { plan, timeout_ms } => {
-            if membership.taunting.borrow().is_some() {
+        Request::Gear { name } => reply!(Gear, joined()?.member.gear(&name)?),
+        Request::Rotate { label, players } => reply!(bool, {
+            let joined = joined()?;
+            let active = joined.member.rotate(&label, &players)?;
+            if active {
+                joined.rotations.borrow_mut().insert(label, id);
+            }
+            active
+        }),
+        Request::Turn { label, acted } => reply!((), joined()?.member.turn(&label, acted).await?),
+        Request::Leave { label } => reply!((), {
+            let joined = joined()?;
+            if joined.rotations.borrow_mut().remove(&label).is_some() {
+                joined.member.leave_rotation(&label);
+            }
+        }),
+        Request::LoopTaunt { plan, timeout_ms } => reply!((), {
+            let joined = joined()?;
+            if joined.taunting.borrow().is_some() {
                 return Err(refuse("This player is already loop taunting.").into());
             }
             let taunting = loop_taunt::join(
-                &member,
+                &joined.member,
                 loader,
                 &subscribe,
                 plan,
                 timeout_ms.map(Into::into),
             )
             .await?;
-            *membership.taunting.borrow_mut() = Some(Rc::new(taunting));
-            Value::Null
-        }
-        Request::TauntTurn { answered } => {
-            let Some(taunting) = membership.taunting.borrow().clone() else {
-                return Ok(Value::Null);
-            };
-            match taunting.turn(loader, &subscribe, answered).await? {
-                Some(offer) => json!({ "lease": offer.lease, "assignment": offer.assignment }),
-                None => {
-                    membership.taunting.borrow_mut().take();
-                    Value::Null
-                }
+            *joined.taunting.borrow_mut() = Some((id, Rc::new(taunting)));
+        }),
+        Request::TauntTurn { answered } => reply!(Option<Offer>, {
+            let joined = joined()?;
+            let taunting = joined.taunting.borrow().clone();
+            if let Some((_, taunting)) = taunting {
+                taunting.turn(loader, &subscribe, answered).await?
+            } else {
+                None
             }
-        }
-        Request::TauntLeave => {
-            membership.taunting.borrow_mut().take();
-            Value::Null
-        }
+        }),
+        Request::TauntLeave => reply!((), {
+            joined()?.taunting.borrow_mut().take();
+        }),
     })
 }
 
@@ -196,9 +235,10 @@ async fn start(
     loader: &impl Loader,
     run: RunId,
     membership: &Membership,
+    id: CallId,
     name: &str,
     timeout: Option<Duration>,
-) -> CallResult {
+) -> Result<Option<ArmyInfo>, OperationError> {
     {
         let mut slot = membership.slot.borrow_mut();
         if !matches!(*slot, Slot::Idle) {
@@ -210,15 +250,22 @@ async fn start(
     let username =
         auth::username(loader)?.ok_or_else(|| refuse("Log in before starting an army."))?;
     let Some(member) = armies.start(name, run, &username, timeout).await? else {
-        return Ok(Value::Null);
+        return Ok(None);
     };
-    let info = json!(member.info());
-    *starting.0.slot.borrow_mut() = Slot::Joined(Rc::new(member));
-    Ok(info)
+    let info = member.info();
+    *starting.0.slot.borrow_mut() = Slot::Joined(Rc::new(Joined {
+        owner: id,
+        member,
+        rotations: RefCell::default(),
+        taunting: RefCell::default(),
+    }));
+    Ok(Some(info))
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::{
         bridge::{Events, Value as LoaderValue},
@@ -263,6 +310,7 @@ mod tests {
                 |wants| events.subscribe(wants),
                 RunId(1),
                 &membership,
+                CallId(1),
                 sync.clone()
             )
             .await,
@@ -275,6 +323,7 @@ mod tests {
                 |wants| events.subscribe(wants),
                 RunId(1),
                 &membership,
+                CallId(1),
                 start()
             )
             .await,
@@ -287,6 +336,7 @@ mod tests {
                 |wants| events.subscribe(wants),
                 RunId(1),
                 &membership,
+                CallId(1),
                 start()
             )
             .await,
@@ -305,6 +355,7 @@ mod tests {
                 |wants| events.subscribe(wants),
                 RunId(1),
                 &membership,
+                CallId(1),
                 start()
             )
             .await,
@@ -317,6 +368,7 @@ mod tests {
                 |wants| events.subscribe(wants),
                 RunId(1),
                 &membership,
+                CallId(1),
                 Request::Gather {
                     label: "count".into(),
                     value: json!(5),
@@ -341,6 +393,51 @@ mod tests {
         )
         .unwrap();
         (Armies::new(folder.clone()), folder)
+    }
+
+    #[tokio::test]
+    async fn a_cancelled_start_ends_the_group_even_if_a_parallel_step_holds_the_member() {
+        let (armies, folder) = armies("player1, player2");
+        let membership = Membership::default();
+        let events = Events::default();
+        let loader = logged_in("player1");
+        let ask = |id, request| {
+            serve(
+                &armies,
+                &loader,
+                |wants| events.subscribe(wants),
+                RunId(1),
+                &membership,
+                CallId(id),
+                request,
+            )
+        };
+        let start = Request::Start {
+            name: "army".into(),
+            timeout_ms: None,
+        };
+        let peer = || armies.start("army", RunId(2), "player2", None);
+        let (first, second) = tokio::join!(ask(1, start.clone()), peer());
+        first.unwrap();
+        let second = second.unwrap().unwrap();
+        let mut step = std::pin::pin!(ask(
+            2,
+            Request::Sync {
+                label: "ready".into(),
+                timeout_ms: None
+            }
+        ));
+        assert!(futures::poll!(&mut step).is_pending());
+        membership.cancel(CallId(1));
+        assert!(matches!(
+            futures::poll!(&mut step),
+            std::task::Poll::Ready(Err(_))
+        ));
+        assert!(second.sync("ready", None).await.is_err());
+        let (first, second) = tokio::join!(ask(3, start), peer());
+        first.unwrap();
+        second.unwrap().unwrap();
+        let _ = std::fs::remove_dir_all(folder);
     }
 
     fn facing_the_boss(username: &'static str) -> FakeLoader {
@@ -398,6 +495,7 @@ mod tests {
                 |wants| events.subscribe(wants),
                 RunId(1),
                 membership,
+                CallId(1),
                 request,
             )
         };
@@ -447,6 +545,7 @@ mod tests {
                 |wants| events.subscribe(wants),
                 RunId(1),
                 &membership,
+                CallId(1),
                 request,
             )
         };
@@ -502,6 +601,7 @@ mod tests {
                 |wants| events.subscribe(wants),
                 RunId(1),
                 membership,
+                CallId(1),
                 request,
             )
         };

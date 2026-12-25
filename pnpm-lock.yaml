@@ -41,9 +41,6 @@ importers:
       esbuild:
         specifier: 'catalog:'
         version: 0.28.2
-      lucide-static:
-        specifier: 'catalog:'
-        version: 1.59.0
       oxfmt:
         specifier: 'catalog:'
         version: 0.75.0(@astrojs/compiler-rs@0.5.3)

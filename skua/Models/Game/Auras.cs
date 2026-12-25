@@ -15,7 +15,7 @@ public class Aura
     [JsonProperty("nam")] public string Name { get; set; } = "";
     [JsonProperty("t")] public string Type { get; set; } = "";
     [JsonProperty("cLeaf")] public string cLeaf { get; set; } = "";
-    [JsonProperty("dur")] public int Duration { get; set; }
+    [JsonProperty("dur"), JsonConverter(typeof(DurationConverter))] public int Duration { get; set; }
     [JsonProperty("isNew")] public bool IsNew { get; set; } = true;
     [JsonProperty("ts")] public long UnixTimeStamp { get; set; }
     [JsonProperty("passive")] public bool Passive { get; set; }
@@ -25,6 +25,22 @@ public class Aura
     [JsonProperty("msgOn")] public string MsgOn { get; set; } = "";
     [JsonProperty("animOn")] public string AnimationOn { get; set; } = "";
     [JsonProperty("animOff")] public string AnimationOff { get; set; } = "";
+
+    private sealed class DurationConverter : JsonConverter<int>
+    {
+        public override int ReadJson(JsonReader reader, Type type, int current, bool hasCurrent, JsonSerializer serializer)
+        {
+            if (reader.TokenType != JsonToken.Float)
+                return serializer.Deserialize<int>(reader);
+
+            var seconds = Math.Truncate(serializer.Deserialize<double>(reader));
+            return seconds is >= int.MinValue and <= int.MaxValue
+                ? (int)seconds
+                : throw new JsonSerializationException("Aura duration is outside the range of whole seconds.");
+        }
+
+        public override void WriteJson(JsonWriter writer, int value, JsonSerializer serializer) => writer.WriteValue(value);
+    }
 
     [JsonIgnore]
     public DateTimeOffset TimeStamp => UnixTimeStamp <= 0

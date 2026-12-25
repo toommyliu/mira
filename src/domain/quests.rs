@@ -143,6 +143,10 @@ pub(crate) fn drop_names(
     include_rewards: bool,
     include_requirements: bool,
 ) -> Result<Vec<String>, BridgeError> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "collects names across the selected quests in one call"
+    )]
     let names = bridge::quests::get_drop_names(
         loader,
         id_list(quest_ids),
@@ -155,10 +159,15 @@ pub(crate) fn drop_names(
     }))
 }
 
+#[expect(clippy::disallowed_methods, reason = "lists every accepted quest")]
 pub(crate) fn accepted(loader: &impl Loader) -> Result<Vec<Quest>, BridgeError> {
     Ok(rows(bridge::quests::get_accepted(loader)?, quest_from))
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "the grabber lists all loaded quests"
+)]
 pub(crate) fn loaded_quests(loader: &impl Loader) -> Result<Vec<Quest>, BridgeError> {
     Ok(rows(bridge::quests::get_loaded(loader)?, quest_from))
 }
@@ -231,6 +240,10 @@ pub(crate) fn eligibility(
     if !super::ready(loader)? {
         return Ok(Vec::new());
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "checks the registered quests in one call"
+    )]
     let actions = bridge::quests::get_eligibility(loader, id_list(quest_ids))?;
     Ok(rows(actions, |value| {
         let row = row(value)?;
@@ -247,6 +260,10 @@ pub(crate) fn eligibility(
 }
 
 fn presence(loader: &impl Loader, quest_ids: &[i32]) -> Result<Vec<bool>, BridgeError> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "checks the whole batch before loading missing quests"
+    )]
     let flags = bridge::quests::get_presence(loader, id_list(quest_ids))?;
     let mut present = rows(flags, |flag| Some(flag == Value::Bool(true)));
     present.resize(quest_ids.len(), false);

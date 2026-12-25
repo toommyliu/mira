@@ -236,6 +236,7 @@ package mira.generated
       external.externalize("skua.hasInventoryCategories", SkuaItems.hasInventoryCategories);
       external.externalize("skua.hasItem", SkuaItems.hasItem);
       external.externalize("skua.hasTarget", Skua.hasTarget);
+      external.externalize("skua.houseItemStacks", SkuaItems.houseItemStacks);
       external.externalize("skua.inventoryBagUsedSlots", SkuaItems.inventoryBagUsedSlots);
       external.externalize("skua.inventoryHasSpaceFor", SkuaItems.inventoryHasSpaceFor);
       external.externalize("skua.inventoryMiscSlots", SkuaItems.inventoryMiscSlots);

@@ -27,7 +27,7 @@ impl Fight {
             anti_counter: false,
             ..Default::default()
         });
-        let (task, _) = anti_counter::run(Offline::default(), receiver, attacks.clone());
+        let (task, _) = anti_counter::run(offline(), receiver, attacks.clone());
         let task = feeds.spawn(task);
         tab.turn();
         Self {
@@ -48,7 +48,7 @@ impl Fight {
         }))
         .unwrap();
         serve(
-            &Offline::default(),
+            &offline(),
             |wants| self.events.subscribe_unbounded(wants),
             &self.attacks,
             &self.feeds,

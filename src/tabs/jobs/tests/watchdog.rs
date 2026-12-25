@@ -40,16 +40,10 @@ fn a_run_the_watchdog_is_stopping_can_still_be_stopped_for_good() {
 fn a_watchdog_fire_for_an_earlier_run_is_ignored() {
     let mut tab = Scene::online("main");
     tab.run("hunt.ts");
-    let fired = Fired {
-        run: tab.tab.now - Duration::from_secs(60),
-        trigger: WatchdogTrigger::Stalled,
-        action: WatchdogAction::Restart,
-        minutes: 15,
-    };
-    tab.send(JobEvent::Watchdog {
-        fired,
-        action: WatchdogAction::Restart,
-    });
+    tab.fire(
+        tab.tab.now - Duration::from_secs(60),
+        WatchdogAction::Restart,
+    );
 
     assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
 }
@@ -68,8 +62,9 @@ fn a_watchdog_fire_without_a_live_run_is_ignored() {
 
     let mut stopping = Scene::online("main");
     stopping.run("hunt.ts");
+    let run = stopping.jobs.status.watched.unwrap();
     stopping.send(JobEvent::Stop);
-    stopping.watchdog(WatchdogAction::Restart);
+    stopping.fire(run, WatchdogAction::Restart);
     stopping.end(Outcome::Stopped);
     assert_eq!(
         stopping.log,

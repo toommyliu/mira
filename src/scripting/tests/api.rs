@@ -263,7 +263,7 @@ export default function* () {
   const relogin = { enabled: true, server: null, label: "reconnect" };
   yield* AutoRelogin.update(relogin);
   yield* AutoRelogin.update({ retries: 0 });
-  const rooms = { kind: "private", room: 4242, timestamp: 1n } as const;
+  const rooms = { kind: "private", room: null, timestamp: 1n } as const;
   const stalled = { minutes: 15, enabled: true };
   const every = { action: null, enabled: false };
   const options = { rooms, stalled, every, label: "farm" };
@@ -276,7 +276,7 @@ export default function* () {
             { "domain": "settings", "op": "update", "customName": null, "hidePlayers": false },
             { "domain": "autoRelogin", "op": "update", "enabled": true, "server": null },
             { "domain": "autoRelogin", "op": "update", "retries": 0 },
-            { "domain": "scriptOptions", "op": "update", "rooms": { "kind": "private", "room": 4242 },
+            { "domain": "scriptOptions", "op": "update", "rooms": { "kind": "private", "room": null },
               "stalled": { "minutes": 15 }, "every": { "action": null } },
             { "domain": "scriptOptions", "op": "update", "rooms": { "kind": "public" } }
         ]),
@@ -778,6 +778,12 @@ export default function* () {
   const response = yield* Http.request("https://example.com/item", { method: "POST", json: { a: 1 }, timeout: "5 seconds" });
   const item = yield* Http.json(response);
   console.log(`${response.ok} ${response.headers["x-a"]} ${JSON.stringify(item)}`);
+  let reads = 0;
+  yield* Http.request("https://example.com/item", {
+    method: "POST",
+    headers: { "Content-Type": "application/merge-patch+json" },
+    get json() { return ++reads === 1 ? null : undefined; },
+  });
   for (const path of ["missing", "html"]) {
     try {
       yield* fetchJson(`https://example.com/${path}`);
@@ -794,13 +800,15 @@ export default function* () {
   }
   const cyclic: { self?: unknown } = {};
   cyclic.self = cyclic;
-  for (const options of [{ json: 1n }, { json: cyclic }, { timeout: NaN }]) {
+  const invalid = [1n, cyclic, () => 1, Symbol(), { toJSON: () => undefined }, undefined];
+  for (const options of [...invalid.map(json => ({ json })), { timeout: NaN }]) {
     try {
       yield* Http.request("https://example.com/invalid", options);
     } catch (error) {
-      if (!(error instanceof Http.RequestError)) throw error;
-      console.log(`${error._tag} ${error.reason}`);
+      if (error instanceof Http.RequestError && error.reason === "invalidRequest") continue;
+      throw error;
     }
+    throw new Error("sent an invalid request");
   }
 }
 "#,
@@ -842,9 +850,6 @@ export default function* () {
             "ResponseError status 404",
             "ResponseError invalidJson 200",
             "RequestError network https://example.com/down connection refused",
-            "RequestError invalidRequest",
-            "RequestError invalidRequest",
-            "RequestError invalidRequest",
         ]
     );
     let requests: Vec<Request> = player
@@ -870,6 +875,12 @@ export default function* () {
                 headers: [("content-type".into(), "application/json".into())].into(),
                 body: Some(r#"{"a":1}"#.into()),
                 timeout_ms: Some(5000.into()),
+                ..get("item")
+            },
+            HR {
+                method: HM::Post,
+                headers: [("Content-Type".into(), "application/merge-patch+json".into())].into(),
+                body: Some("null".into()),
                 ..get("item")
             },
             get("missing"),
@@ -964,6 +975,66 @@ export default function* () {
         fs::read_to_string(data.join("farm/save.json")).unwrap(),
         "{\n  \"runs\": 3\n}\n"
     );
+}
+
+#[test]
+fn an_inherited_ok_cannot_turn_a_failed_call_into_a_success() {
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Player } from "mira";
+
+export default function* () {
+  Object.defineProperty(Object.prototype, "ok", { value: 10, writable: true });
+  yield* Player.getHp();
+}
+"#,
+    )]);
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(|_, _| Some(Err(OperationError::Refused("disconnected")))),
+    )
+    .finish();
+    assert!(failure(&finished.outcome).0.contains("disconnected"));
+}
+
+#[test]
+fn quest_replies_distinguish_a_missing_choice_from_a_void_action() {
+    use crate::automation::settings::Automation;
+
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Quests } from "mira";
+
+export default function* () {
+  yield* Quests.register([7, { questId: 8, rewardItemId: 50 }]);
+  const [first, second] = yield* Quests.getRegistered();
+  console.log(first.questId, first.rewardItemId === null, second.rewardItemId);
+  console.log((yield* Quests.unregister([7])) === undefined);
+  console.log((yield* Quests.unregisterAll()) === undefined);
+}
+"#,
+    )]);
+    let tab = Automation::default();
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(move |request, _| {
+            let Request::QuestRegistry(request) = request else {
+                panic!("unexpected request {request:?}");
+            };
+            Some(scripting::environment::serve_quests(
+                &tab,
+                RunId(1),
+                request.clone(),
+            ))
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["7 true 50", "true", "true"]);
 }
 
 #[test]
@@ -1501,6 +1572,104 @@ export default function* () {{
         assert!(stack.contains("main.js:4"), "{call}: {stack}");
         assert_eq!(player.seen(), [Seen::Ended], "{call}");
     }
+}
+
+#[test]
+fn invalid_action_numbers_never_reach_the_player() {
+    assert_script_requests(
+        r#"import { Bank, Combat, Drops, House, Inventory, Items, Player, Quests, Shops, TempInventory } from "mira";
+
+export default function* () {
+  const quantities = [
+    null, NaN, Infinity, -Infinity, 1.5, 2 ** 31, -2147483649,
+    { toJSON: () => null }, { toJSON: () => undefined },
+  ];
+  const invalid = [
+    ...quantities.map(quantity => Shops.sell("Gem", { quantity })),
+    Shops.buy("Gem", { quantity: null }),
+    Shops.canBuy("Gem", { quantity: null }),
+    Shops.isOpen(null),
+    Shops.close(null),
+    Inventory.contains({ name: "Gem", quantity: 3 }, null),
+    TempInventory.contains("Gem", null),
+    Bank.contains("Gem", null),
+    House.contains("Gem", null),
+    Drops.contains("Gem", null),
+    Items.contains("Gem", null),
+    Items.ensure("Gem", null),
+    Combat.farm("*", { name: "Gem", quantity: null }),
+    Player.walkTo(42, 5, { speed: null }),
+    Quests.complete(7, { rewardItemId: null }),
+  ];
+  for (const [index, action] of invalid.entries()) {
+    try {
+      yield* action;
+    } catch (error) {
+      if (error instanceof Error && error.stack.includes("main.ts") && !error.message.includes("Gem")) continue;
+      throw error;
+    }
+    throw new Error(`accepted invalid action ${index}`);
+  }
+  yield* Shops.sell("Gem", { quantity: undefined });
+  Object.prototype.toJSON = () => ({ domain: "shops", op: "sell", query: "Gem" });
+  try {
+    yield* Shops.sell({ itemId: 7 }, { quantity: 2 });
+  } finally {
+    delete Object.prototype.toJSON;
+  }
+}
+"#,
+        json!([
+            { "domain": "shops", "op": "sell", "query": "Gem" },
+            { "domain": "shops", "op": "sell", "query": { "itemId": 7 }, "quantity": 2 }
+        ]),
+    );
+}
+
+#[test]
+fn invalid_json_values_never_reach_the_player() {
+    assert_script_requests(
+        r#"import { Army, Flash, Packets } from "mira";
+
+export default function* () {
+  let hooks = 0;
+  const hook = { toJSON() { hooks++; return NaN; } };
+  const invalid = [
+    NaN, Infinity, -Infinity, { nested: [NaN] }, hook, [hook],
+    undefined, [undefined], JSON.rawJSON("1e400"),
+  ];
+  for (const value of invalid) {
+    for (const action of [
+      Flash.set("world.data", value),
+      Flash.call("world.update", "name", value),
+      Army.gather("items", value),
+      Packets.sendToClient({ cmd: "items", rows: [value] }),
+    ]) {
+      try {
+        yield* action;
+      } catch (error) {
+        if (error instanceof Error && error.stack.includes("main.ts") &&
+            /value|args|data/.test(error.message)) continue;
+        throw error;
+      }
+      throw new Error("accepted an invalid JSON value");
+    }
+  }
+  if (hooks !== 0) throw new Error("ran a serialization hook");
+  yield* Flash.set("world.data", null);
+  let reads = 0;
+  const row = { get n() { return ++reads === 1 ? JSON.rawJSON("9007199254740993") : NaN; } };
+  yield* Flash.call("world.update", [false, 0], row, row);
+  yield* Army.gather("items", { values: [null, "ok"] });
+}
+"#,
+        json!([
+            { "domain": "flash", "op": "set", "path": "world.data", "value": null },
+            { "domain": "flash", "op": "call", "path": "world.update",
+              "args": [[false, 0], { "n": 9007199254740993_u64 }, { "n": 9007199254740993_u64 }] },
+            { "domain": "army", "op": "gather", "label": "items", "value": { "values": [null, "ok"] } }
+        ]),
+    );
 }
 
 #[test]
@@ -2243,12 +2412,12 @@ export default function* () {
 }
 
 #[tokio::test]
-async fn nonpositive_item_requirements_are_met_without_game_calls() {
+async fn nonpositive_item_quantities_never_call_the_game() {
     use crate::domain::{CombatCooldown, counter_attack::CounterAttacks, profiles::ProfileLibrary};
 
     let folder = Folder::new(&[(
         "main.ts",
-        r#"import { Bank, Combat, Drops, House, Inventory, Items, TempInventory } from "mira";
+        r#"import { Bank, Combat, Drops, House, Inventory, Items, Shops, TempInventory } from "mira";
 
 export default function* () {
   for (const quantity of [0, -1]) {
@@ -2262,6 +2431,7 @@ export default function* () {
       yield* Drops.contains(item),
       yield* Items.ensure("Gem", quantity),
       yield* Combat.farm("Frogzard", item),
+      yield* Shops.sell("Gem", { quantity }),
     );
   }
 }
@@ -2292,6 +2462,9 @@ export default function* () {
             Request::House(request) => scripting::house::serve(&loader, request),
             Request::Items(request) => scripting::items::serve(&loader, subscribe, request).await,
             Request::Drops(request) => scripting::drops::serve(&loader, subscribe, request).await,
+            Request::Shops(request) => {
+                scripting::shops::serve(&loader, subscribe, Rooms::default(), request).await
+            }
             Request::Combat(request) => {
                 scripting::combat::serve(&loader, subscribe, &counters, &profiles, request).await
             }
@@ -2303,7 +2476,7 @@ export default function* () {
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(
         finished.logs,
-        ["true true true true true true true true"; 2]
+        ["true true true true true true true true false"; 2]
     );
 }
 
@@ -2841,7 +3014,7 @@ fn join_map_joins_the_army_room_and_agrees_on_the_result() {
 export default function* () {
   yield* Army.start("ultras");
   const destination = { map: "other", cell: "Enter", timeout: "1 second", label: "boss" } as const;
-  console.log(yield* Army.joinMap("bossmap", destination));
+  console.log(yield* Army.joinMap("BossMap", destination));
 }
 "#,
         )]),
@@ -2881,7 +3054,7 @@ export default function* () {
                 timeout_ms: Some(1000.into())
             }),
             Request::Player(P::JoinMap {
-                map: "bossmap-4321".into(),
+                map: "BossMap-4321".into(),
                 cell: Some("Enter".into()),
                 pad: None,
                 rooms: None
@@ -3136,6 +3309,224 @@ export default function* () {
             },
         ]
     );
+}
+
+#[test]
+fn cancelling_before_or_during_delivery_identifies_the_original_acquisition() {
+    use scripting::army::Request as AY;
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Deferred, Effect, Fiber, Scheduler } from "effect";
+import { Army, Player } from "mira";
+
+export default function* () {
+  const start = Army.start("ultras");
+  const rotations = [
+    Army.takeTurns("heal", { players: [1], turn: function* () {} }),
+    Army.loopTaunt([[{ target: "Boss", players: [1], on: "focus" }]]),
+  ];
+  function* cancel(acquire) {
+    for (const duringDelivery of [false, true]) {
+      const delivering = yield* Deferred.make();
+      let pause = false;
+      const scheduler = new Scheduler.MixedScheduler();
+      scheduler.shouldYield = () => {
+        if (!pause) return false;
+        pause = false;
+        Deferred.doneUnsafe(delivering, Effect.void);
+        return true;
+      };
+      const pending = yield* Effect.forkChild(
+        Effect.provideService(acquire, Scheduler.Scheduler, scheduler),
+        { startImmediately: true },
+      );
+      if (duringDelivery) {
+        pause = true;
+        yield* Deferred.await(delivering);
+        if (acquire === start) {
+          for (const rotation of rotations) {
+            try {
+              yield* rotation;
+            } catch (error) {
+              console.log(error.message);
+            }
+          }
+        }
+      }
+      yield* Fiber.interrupt(pending);
+    }
+  }
+  yield* cancel(Player.follow("Leader"));
+  yield* cancel(start);
+  yield* start;
+  for (const rotation of rotations) yield* cancel(rotation);
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| {
+            Some(Ok(match request {
+                Request::Army(AY::Start { .. }) => army_info(),
+                Request::Army(AY::Rotate { .. }) => json!(true),
+                _ => json!(null),
+            }))
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        finished.logs,
+        ["Call Army.start before other army calls."; 2]
+    );
+    let mut seen = player.seen();
+    assert_eq!(seen.pop(), Some(Seen::Ended));
+    // The successful start separates the follow/start races from the rotation races.
+    assert!(matches!(
+        seen.remove(8),
+        Seen::Call(_, Request::Army(AY::Start { .. }))
+    ));
+    assert_eq!(seen.len(), 16, "{seen:?}");
+    for pair in seen.chunks(2) {
+        assert!(
+            matches!(pair, [Seen::Call(id, _), Seen::Cancel(cancelled)] if id == cancelled),
+            "{pair:?}"
+        );
+    }
+}
+
+#[test]
+fn each_rotation_callback_closes_its_subscriptions_before_the_next_turn_or_stop() {
+    use scripting::{army::Request as AY, feeds::Request as F, packets::Request as PK};
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Deferred, Effect } from "effect";
+import { Army, Packets } from "mira";
+
+export default function* () {
+  yield* Army.start("ultras");
+  for (const taunting of [false, true]) {
+    const ready = yield* Deferred.make();
+    let count = 0;
+    function* act() {
+      yield* Packets.subscribe();
+      count++;
+      if (taunting && count === 1) yield* Effect.never; // skipWhen times out.
+      if (count === 3) {
+        yield* Deferred.succeed(ready, undefined);
+        yield* Effect.never;
+      }
+      return false;
+    }
+    const rotation = taunting
+      ? yield* Army.loopTaunt([[{ target: "Boss", players: [1], on: "focus", skipWhen: act }]])
+      : yield* Army.takeTurns("heal", { players: [1], turn: act });
+    yield* Deferred.await(ready);
+    yield* rotation.stop();
+  }
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| {
+            Some(Ok(match request {
+                Request::Army(AY::Start { .. }) => army_info(),
+                Request::Army(AY::Rotate { .. }) => json!(true),
+                Request::Army(AY::TauntTurn { .. }) => json!({ "lease": 1, "assignment": 0 }),
+                _ => json!(null),
+            }))
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    let mut open = None;
+    let mut closed = 0;
+    for event in player.seen() {
+        match event {
+            Seen::Call(_, Request::Packets(PK::Subscribe { id, .. })) => {
+                assert!(open.replace(id).is_none());
+            }
+            Seen::Call(_, Request::Feeds(F::Close { id })) => {
+                assert_eq!(open.take(), Some(id));
+                closed += 1;
+            }
+            Seen::Call(_, Request::Army(_)) => assert_eq!(open, None),
+            _ => {}
+        }
+    }
+    assert_eq!(closed, 6);
+}
+
+#[test]
+fn a_background_acquisition_that_finishes_during_cleanup_is_released_once() {
+    use scripting::{army::Request as AY, follow::Request as FO};
+    for (acquire, release) in [
+        (r#"Player.follow("Leader")"#, Request::Follow(FO::Stop)),
+        (
+            r#"Army.takeTurns("heal", { players: [1], turn: function* () {} })"#,
+            Request::Army(AY::Leave {
+                label: "heal".into(),
+            }),
+        ),
+        (
+            r#"Army.loopTaunt([[{ target: "Boss", players: [1], on: "focus" }]])"#,
+            Request::Army(AY::TauntLeave),
+        ),
+    ] {
+        let player = FakePlayer::default();
+        let source = r#"import { Effect, Fiber } from "effect";
+import { Army, Player, Script } from "mira";
+
+export default function* () {
+  yield* Army.start("ultras");
+  const pending = yield* Effect.forkChild(Effect.uninterruptible(ACQUIRE), { startImmediately: true });
+  try {
+    yield* Script.exit();
+  } finally {
+    yield* Player.getHp();
+    console.log((yield* Fiber.await(pending))._tag);
+  }
+}
+"#.replace("ACQUIRE", acquire);
+        let finished = start(
+            &Folder::new(&[("main.ts", &source)]),
+            "main.ts",
+            Limits::default(),
+            player.answering(|request, held| match request {
+                Request::Army(AY::Start { .. }) => Some(Ok(army_info())),
+                Request::Follow(FO::Start { .. })
+                | Request::Army(AY::Rotate { .. } | AY::LoopTaunt { .. }) => None,
+                Request::Player(P::Hp) => {
+                    let call = held.pop().unwrap();
+                    let active = matches!(call.request, Request::Army(AY::Rotate { .. }));
+                    call.reply
+                        .send(Ok(if active { json!(true) } else { json!(null) }));
+                    Some(Ok(json!(100)))
+                }
+                _ => Some(Ok(json!(null))),
+            }),
+        )
+        .finish();
+        assert!(
+            matches!(finished.outcome, Outcome::Exited { .. }),
+            "{:?}",
+            finished.outcome
+        );
+        let seen = player.seen();
+        assert!(
+            matches!(seen.as_slice(), [
+            Seen::Call(_, Request::Army(AY::Start { .. })),
+            Seen::Call(_, _), Seen::Call(_, Request::Player(P::Hp)), Seen::Call(_, request), Seen::Ended
+        ] if *request == release),
+            "{acquire}: {seen:?}"
+        );
+        assert_eq!(finished.logs, ["Failure"]);
+    }
 }
 
 #[test]

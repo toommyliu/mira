@@ -83,7 +83,6 @@ const contents = headings.filter((heading) => heading.depth === 2 || heading.dep
     <link rel="icon" type="image/png" href={icon.src} />
     <link rel="icon" type="image/svg+xml" href={favicon.src} />
     <script is:inline>
-      document.documentElement.dataset.js = "";
       try {
         const theme = localStorage.getItem("theme");
         if (theme === "light" || theme === "dark") document.documentElement.dataset.theme = theme;
@@ -93,7 +92,7 @@ const contents = headings.filter((heading) => heading.depth === 2 || heading.dep
         }
       } catch {}
       document.addEventListener("astro:before-swap", (event) => {
-        for (const name of ["data-js", "data-theme", "data-wrap"]) {
+        for (const name of ["data-theme", "data-wrap"]) {
           const value = document.documentElement.getAttribute(name);
           if (value !== null) event.newDocument.documentElement.setAttribute(name, value);
         }
@@ -247,7 +246,7 @@ const contents = headings.filter((heading) => heading.depth === 2 || heading.dep
         <button type="button" data-filter="doc" aria-pressed="false">Docs</button>
       </div>
       <ul id="search-results" role="listbox" aria-label="Results"></ul>
-      <p class="search-empty" hidden>No results</p>
+      <p class="search-empty" role="status" hidden></p>
     </dialog>
     {
       !bare && (

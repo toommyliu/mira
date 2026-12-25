@@ -15,7 +15,9 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const manifestPath = join(root, "Cargo.toml");
 const changelogFile = "packages/docs/src/content/docs/changelog.md";
 const changelogPath = join(root, changelogFile);
-const rootChangelogPath = join(root, "CHANGELOG.md");
+const rootChangelogFile = "CHANGELOG.md";
+const rootChangelogPath = join(root, rootChangelogFile);
+export const releaseFiles = ["Cargo.toml", "Cargo.lock", changelogFile, rootChangelogFile];
 const userFacing = [
   "packages/docs/src/content/docs/docs",
   "packages/mira/src",
@@ -216,10 +218,6 @@ export function checkNotes(notes: string): string {
   }
   if (items === 0) throw new Error(`### ${sections[section]} is empty`);
   return out.join("\n");
-}
-
-export function releaseBody(notes: string, changes: readonly Change[]): string {
-  return [checkNotes(notes), "", changelog(changes)].join("\n");
 }
 
 export function changelog(changes: readonly Change[]): string {
@@ -447,7 +445,7 @@ async function prepare(versionText: string, notesPath: string) {
     );
   }
   const notes = checkNotes(await readFile(notesPath, "utf8"));
-  const body = releaseBody(notes, current.changes);
+  const body = [notes, "", changelog(current.changes)].join("\n");
   const action = step === "resume" ? "Resume" : "Release";
   const at = `${remote}/${branch} at ${tip.slice(0, 8)}`;
   console.log(`${action} ${name} to ${slug} (${at}), previous ${tag ?? "none"}\n`);
@@ -496,17 +494,7 @@ async function ci(versionText: string, notesPath: string): Promise<void> {
     run("pnpm", ["exec", "oxfmt", changelogPath]);
     await writeFile(rootChangelogPath, rootChangelog(await readFile(changelogPath, "utf8")));
     run("cargo", ["update", "--workspace", "--offline", "--quiet"]);
-    run("git", [
-      "commit",
-      "--quiet",
-      "-m",
-      releaseSubject(version),
-      "--",
-      "Cargo.toml",
-      "Cargo.lock",
-      changelogPath,
-      rootChangelogPath,
-    ]);
+    run("git", ["commit", "--quiet", "-m", releaseSubject(version), "--", ...releaseFiles]);
   }
   const sha = run("git", ["rev-parse", "HEAD"]).trim();
   await publishAssets(slug, sha, formatVersion(version), body, existing, {
@@ -583,15 +571,10 @@ async function packageApp(
         ) {
           throw new Error(`Expected Mira ${version} in ${app}`);
         }
-        const identity: unknown = JSON.parse(
+        const identity: { build: string } | null = JSON.parse(
           run("scripts/smoke-skua", [runner, join(out, runtime)]),
         );
-        if (
-          typeof identity !== "object" ||
-          !identity ||
-          !("build" in identity) ||
-          identity.build !== `${version}+${sha}`
-        ) {
+        if (identity?.build !== `${version}+${sha}`) {
           throw new Error(`Wrong Skua build in ${app}`);
         }
       }
@@ -628,8 +611,10 @@ export async function publishAssets(
 ): Promise<void> {
   const name = `v${version}`;
   const nightly = channel.kind === "nightly";
-  const pin: unknown = JSON.parse(await readFile(join(root, "skua/runtime.json"), "utf8"));
-  if (!pin || typeof pin !== "object" || !("version" in pin) || typeof pin.version !== "string") {
+  const pin: { version: unknown } | null = JSON.parse(
+    await readFile(join(root, "skua/runtime.json"), "utf8"),
+  );
+  if (typeof pin?.version !== "string") {
     throw new Error("Missing Skua runtime version");
   }
   const runtime = `dotnet-runtime-${formatVersion(parseVersion(pin.version))}-osx-arm64.tar.gz`;

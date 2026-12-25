@@ -6,8 +6,7 @@ use std::{
 };
 
 use futures::FutureExt;
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 
 use super::{
     army, auth, automation, bank, combat, drops, environment, events,
@@ -208,8 +207,12 @@ impl Calls {
                 runnable.schedule();
             }
             ToPlayer::Cancel { run, id } => {
-                if let Some(run) = self.runs.get(&run) {
-                    run.tasks.borrow_mut().remove(&id);
+                if let Some(run) = self.runs.get(&run)
+                    && run.tasks.borrow_mut().remove(&id).is_none()
+                {
+                    // The call can finish on the player before its reply reaches the script.
+                    run.state.following.cancel(id);
+                    run.state.army.cancel(id);
                 }
             }
             ToPlayer::Ended(run) => {
@@ -230,14 +233,21 @@ pub(crate) struct GameSession {
 }
 
 pub(crate) async fn answer(session: Rc<GameSession>, state: Rc<RunState>, call: Call) {
-    let Call { request, reply, .. } = call;
+    let Call {
+        id, request, reply, ..
+    } = call;
     if !matches!(request, ScriptRequest::Feeds(feeds::Request::Close { .. })) {
         session.bridge.ready().await;
     }
-    reply.send(serve(&session, &state, request).await);
+    reply.send(serve(&session, &state, id, request).await);
 }
 
-async fn serve(session: &GameSession, state: &RunState, request: ScriptRequest) -> CallResult {
+async fn serve(
+    session: &GameSession,
+    state: &RunState,
+    id: CallId,
+    request: ScriptRequest,
+) -> CallResult {
     let GameSession {
         bridge,
         logins,
@@ -258,6 +268,7 @@ async fn serve(session: &GameSession, state: &RunState, request: ScriptRequest) 
                 |wants| bridge.subscribe(wants),
                 run,
                 &state.army,
+                id,
                 request,
             )
             .await
@@ -321,6 +332,7 @@ async fn serve(session: &GameSession, state: &RunState, request: ScriptRequest) 
                 roster,
                 logins,
                 &state.following,
+                id,
                 request,
             )
             .await
@@ -368,17 +380,28 @@ async fn serve(session: &GameSession, state: &RunState, request: ScriptRequest) 
     }
 }
 
+#[derive(Serialize)]
+#[serde(untagged)]
+enum Settled<T> {
+    Success { ok: T },
+    Failure { error: String },
+}
+
 pub(super) fn encode(reply: CallResult) -> String {
-    match reply {
-        Ok(value) => json!({ "ok": value }),
-        Err(error) => json!({ "error": error.to_string() }),
-    }
-    .to_string()
+    let settled = match reply {
+        Ok(ok) => Settled::Success { ok },
+        Err(error) => Settled::Failure {
+            error: error.to_string(),
+        },
+    };
+    serde_json::to_string(&settled).expect("settled script calls contain JSON data")
 }
 
 #[cfg(test)]
 mod tests {
     use std::{cell::Cell, rc::Rc};
+
+    use serde_json::json;
 
     use super::*;
 
@@ -454,6 +477,123 @@ mod tests {
             assert_eq!(calls.runs[&RunId(1)].tasks.borrow().len(), queued.len());
         }
         assert!(ready.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn cancelling_an_acquisition_after_commit_releases_only_that_acquisition() {
+        use crate::{
+            bridge::{Events, Value},
+            domain::{roster::Roster, testing::FakeLoader},
+        };
+
+        let folder = tempfile::tempdir().unwrap();
+        std::fs::write(folder.path().join("solo.yaml"), "players: [me]\nroom: 7\n").unwrap();
+        let armies = Armies::new(folder.path().to_owned());
+        let loader = Rc::new(FakeLoader::new(|callback, _| {
+            Ok(match callback {
+                "flash.getGameObjectS" => Value::from("\"me\""),
+                "auth.isLoggedIn" => Value::Bool(true),
+                "world.findMonster" => crate::bridge::from_json(json!({
+                    "monMapId": 7, "name": "Boss", "cell": "r1", "hp": 100, "state": 1
+                })),
+                other => panic!("unexpected game call {other}"),
+            })
+        }));
+        let events = Rc::new(Events::default());
+        let (schedule, ready) = mpsc::channel();
+        let local = LocalTasks::new(move |task| schedule.send(task).unwrap());
+        let mut calls = Calls::new(local.clone(), Automation::default());
+        let run = RunId(1);
+        let cancel = |calls: &mut Calls, id| {
+            calls.handle(ToPlayer::Cancel { run, id }, |_, _| async {
+                unreachable!()
+            });
+        };
+        let mut last_id = 0;
+        let mut acquire = |calls: &mut Calls, request: &ScriptRequest| {
+            last_id += 1;
+            let id = CallId(last_id);
+            let (commands, replies) = mpsc::channel();
+            let call = Call {
+                run,
+                id,
+                request: request.clone(),
+                reply: Replier::new(id, commands),
+            };
+            let (armies, loader, events) = (armies.clone(), loader.clone(), events.clone());
+            calls.handle(ToPlayer::Call(call), |call, state| async move {
+                let subscribe = |wants: fn(&crate::bridge::Event) -> bool| events.subscribe(wants);
+                let result = match call.request {
+                    ScriptRequest::Army(request) => {
+                        army::serve(
+                            &armies,
+                            &loader,
+                            subscribe,
+                            run,
+                            &state.army,
+                            call.id,
+                            request,
+                        )
+                        .await
+                    }
+                    ScriptRequest::Follow(request) => {
+                        follow::serve(
+                            &loader,
+                            subscribe,
+                            &Roster::default().seat().viewer(),
+                            &Logins::default(),
+                            &state.following,
+                            call.id,
+                            request,
+                        )
+                        .await
+                    }
+                    _ => unreachable!(),
+                };
+                call.reply.send(result);
+            });
+            (id, replies)
+        };
+        let finish = |replies: mpsc::Receiver<Command>| {
+            while !local.is_empty() {
+                ready
+                    .recv_timeout(std::time::Duration::from_secs(5))
+                    .unwrap()
+                    .run();
+            }
+            let Command::Reply { reply, .. } = replies.try_recv().unwrap() else {
+                unreachable!()
+            };
+            reply
+        };
+        for request in [
+            json!({"domain":"follow", "op":"start", "username":"Leader"}),
+            json!({"domain":"army", "op":"start", "name":"solo"}),
+            json!({"domain":"army", "op":"rotate", "label":"heal", "players":[1]}),
+            json!({"domain":"army", "op":"loopTaunt", "plan":[[{
+                "target":"Boss", "players":[1], "on":{"type":"focus"}, "skips":false
+            }]]}),
+        ] {
+            let request: ScriptRequest = serde_json::from_value(request).unwrap();
+            let (aborted, reply) = acquire(&mut calls, &request);
+            cancel(&mut calls, aborted);
+            assert_eq!(finish(reply), Err(BridgeError::Stopped.into()));
+
+            let (id, reply) = acquire(&mut calls, &request);
+            let first = finish(reply).unwrap();
+            cancel(&mut calls, id);
+            let (_, retry) = acquire(&mut calls, &request);
+            assert_eq!(finish(retry), Ok(first), "{request:?}");
+
+            cancel(&mut calls, id);
+            let (_, duplicate) = acquire(&mut calls, &request);
+            assert!(finish(duplicate).is_err(), "{request:?}");
+        }
+        assert_eq!(loader.total_calls(), 8);
+        assert_eq!(events.subscribers(), 2);
+        calls.handle(ToPlayer::Ended(run), |_, _| async { unreachable!() });
+        assert_eq!(events.subscribers(), 0);
+        assert!(armies.start("solo", RunId(2), "me", None).await.is_ok());
     }
 
     #[test]

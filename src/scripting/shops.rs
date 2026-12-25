@@ -1,8 +1,8 @@
 use serde::Deserialize;
-use serde_json::json;
 
 use super::calls::CallResult;
 use crate::{
+    automation::config::present,
     bridge::{self, Event, Loader, Subscription},
     domain::{
         self,
@@ -32,13 +32,16 @@ pub(crate) enum Request {
         query: ShopItemQuery,
     },
     IsOpen {
+        #[serde(default, deserialize_with = "present")]
         shop_id: Option<i32>,
     },
     Close {
+        #[serde(default, deserialize_with = "present")]
         shop_id: Option<i32>,
     },
     CanBuy {
         query: ShopItemQuery,
+        #[serde(default, deserialize_with = "present")]
         quantity: Option<i32>,
     },
     MaxBuyQuantity {
@@ -46,10 +49,12 @@ pub(crate) enum Request {
     },
     Buy {
         query: ShopItemQuery,
+        #[serde(default, deserialize_with = "present")]
         quantity: Option<i32>,
     },
     Sell {
         query: ItemQuery,
+        #[serde(default, deserialize_with = "present")]
         quantity: Option<i32>,
     },
     EnhanceItem {
@@ -66,19 +71,24 @@ pub(super) async fn serve(
     request: Request,
 ) -> CallResult {
     Ok(match request {
-        Request::Load { shop_id } => json!(shops::load(loader, shop_id).await?),
-        Request::LoadHairShop { shop_id } => json!(shops::load_hair_shop(loader, shop_id).await?),
-        Request::Buy { query, quantity } => {
-            json!(shops::buy(loader, subscribe, &query, quantity.unwrap_or(1)).await?)
+        Request::Load { shop_id } => reply!(bool, shops::load(loader, subscribe, shop_id).await?),
+        Request::LoadHairShop { shop_id } => {
+            reply!(bool, shops::load_hair_shop(loader, shop_id).await?)
         }
-        Request::Sell { query, quantity } => {
-            json!(shops::sell(loader, subscribe, &query, quantity).await?)
-        }
+        Request::Buy { query, quantity } => reply!(
+            bool,
+            shops::buy(loader, subscribe, &query, quantity.unwrap_or(1)).await?
+        ),
+        Request::Sell { query, quantity } => reply!(
+            bool,
+            shops::sell(loader, subscribe, &query, quantity).await?
+        ),
         Request::EnhanceItem {
             query,
             enhancement,
             special,
-        } => json!(
+        } => reply!(
+            bool,
             shops::enhance_item(
                 loader,
                 subscribe,
@@ -89,22 +99,28 @@ pub(super) async fn serve(
             )
             .await?
         ),
-        Request::Current => json!(shops::current(loader)?),
-        Request::Items => json!(shops::current(loader)?.map_or_else(Vec::new, |shop| shop.items)),
-        Request::Item { query } => json!(shops::item(loader, &query)?),
-        Request::IsOpen { shop_id } => json!(bridge::shops::is_open(loader, shop_id)?),
-        Request::Close { shop_id } => {
-            json!(domain::has_avatar(loader)? && bridge::shops::close(loader, shop_id)?)
-        }
+        Request::Current => reply!(Option<shops::Shop>, shops::current(loader)?),
+        Request::Items => reply!(
+            Vec<shops::ShopItem>,
+            shops::current(loader)?.map_or_else(Vec::new, |shop| shop.items)
+        ),
+        Request::Item { query } => reply!(Option<shops::ShopItem>, shops::item(loader, &query)?),
+        Request::IsOpen { shop_id } => reply!(bool, bridge::shops::is_open(loader, shop_id)?),
+        Request::Close { shop_id } => reply!(
+            bool,
+            domain::has_avatar(loader)? && bridge::shops::close(loader, shop_id)?
+        ),
         Request::CanBuy { query, quantity } => {
-            json!(shops::can_buy(loader, &query, quantity.unwrap_or(1))?)
+            reply!(bool, shops::can_buy(loader, &query, quantity.unwrap_or(1))?)
         }
-        Request::MaxBuyQuantity { query } => json!(shops::max_buy_quantity(loader, &query)?),
+        Request::MaxBuyQuantity { query } => reply!(i32, shops::max_buy_quantity(loader, &query)?),
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::{
         bridge::{Events, Value},

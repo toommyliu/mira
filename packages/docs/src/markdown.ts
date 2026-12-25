@@ -1,6 +1,6 @@
 import { createSatteriMarkdownProcessor, satteriHighlightPlugin } from "@astrojs/markdown-satteri";
 import { codeToTokens, isSupportedLanguage } from "@pierre/highlights";
-import { codeActions as actions, icon, svgAttributes } from "./icons.ts";
+import { codeActions as actions, icon, type IconNode, svgAttributes } from "./icons.ts";
 import { rawAsText } from "./nightly.ts";
 import { url } from "./version.ts";
 
@@ -41,6 +41,20 @@ function tokens(code: string, lang: string): Content[] {
   );
 }
 
+function svg(nodes: readonly IconNode[], extra = {}): Content {
+  return {
+    type: "element",
+    tagName: "svg",
+    properties: { ...svgAttributes, ...extra },
+    children: nodes.map(({ tag, attributes }): Content => ({
+      type: "element",
+      tagName: tag,
+      properties: { ...attributes },
+      children: [],
+    })),
+  };
+}
+
 const codeActions: Content = {
   type: "element",
   tagName: "div",
@@ -55,17 +69,7 @@ const codeActions: Content = {
       ariaLabel: action.label,
       ...(action.kind === "wrap" ? { ariaPressed: "false" } : {}),
     },
-    children: action.icons.map((nodes): Content => ({
-      type: "element",
-      tagName: "svg",
-      properties: { ...svgAttributes },
-      children: nodes.map(({ tag, attributes }): Content => ({
-        type: "element",
-        tagName: tag,
-        properties: { ...attributes },
-        children: [],
-      })),
-    })),
+    children: action.icons.map((nodes) => svg(nodes)),
   })),
 };
 
@@ -88,17 +92,7 @@ export const highlight: Highlight = async (code, lang) => ({
 
 export const highlightPlugin = satteriHighlightPlugin(highlight, []);
 
-const externalIcon: Content = {
-  type: "element",
-  tagName: "svg",
-  properties: { ...svgAttributes, className: ["external"] },
-  children: icon("arrow-up-right").map(({ tag, attributes }): Content => ({
-    type: "element",
-    tagName: tag,
-    properties: { ...attributes },
-    children: [],
-  })),
-};
+const externalIcon = svg(icon("arrow-up-right"), { className: ["external"] });
 
 export const linksPlugin: HastPlugin = {
   name: "links",

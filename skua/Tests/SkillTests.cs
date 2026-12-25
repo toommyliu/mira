@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Globalization;
 using System.Text.Json.Nodes;
 using Mira.Skua.Bot;
 using Skua.Core.Models.Skills;
@@ -244,7 +245,7 @@ public class SkillTests
         var path = Path.Combine(Path.GetTempPath(), $"mira-skills-{Guid.NewGuid():N}.json");
         File.WriteAllText(path, """
             {"ArchMage":{"Base":{"skillUseMode":"WaitForCooldown","skillTimeout":100,"skills":[
-              {"skillId":1,"rules":[{"type":"Aura","value":0,"comparison":"less","auraName":"incinerate","auraTarget":"target"}]},
+              {"skillId":1,"rules":[{"type":"Aura","value":0.5,"comparison":"less","auraName":"incinerate","auraTarget":"target"}]},
               {"skillId":4,"rules":[{"type":"Health","value":70,"comparison":"greater","isPercentage":true},{"type":"Mana","value":70,"comparison":"less","isPercentage":true}]},
               {"skillId":2,"skipOnMatch":true,"rules":[{"type":"Wait","timeout":250}]},
               {"skillId":5,"isMultiAura":true,"multiAuraOperator":"OR","rules":[
@@ -252,17 +253,20 @@ public class SkillTests
                 {"type":"MultiAura","value":1,"comparison":"less","auraName":"Ice","auraTarget":"target"}]},
               {"skillId":3}]}}}
             """);
+        var previous = CultureInfo.CurrentCulture;
         try
         {
+            CultureInfo.CurrentCulture = CultureInfo.GetCultureInfo("de-DE");
             var skill = Assert.Single(new AdvancedSkills(path).LoadedSkills);
 
             Assert.Equal("ArchMage", skill.ClassName);
             Assert.Equal(ClassUseMode.Base, skill.ClassUseMode);
             Assert.Equal(SkillUseMode.WaitForCooldown, skill.SkillUseMode);
-            Assert.Equal("""1 A<"incinerate" 0 TARGET | 4 H>70% M<70% | 2 WW250S | 5 MA>"Fire" 3: MA<"Ice" 1 TARGET | 3""", skill.Skills);
+            Assert.Equal("""1 A<"incinerate" 0.5 TARGET | 4 H>70% M<70% | 2 WW250S | 5 MA>"Fire" 3: MA<"Ice" 1 TARGET | 3""", skill.Skills);
         }
         finally
         {
+            CultureInfo.CurrentCulture = previous;
             File.Delete(path);
         }
     }
