@@ -1,4 +1,3 @@
-import { Button } from "@ui-sdk/solid/button";
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/solid/checkbox";
 import { Dialog, DialogBackdrop, DialogClose, DialogContent } from "@ui-sdk/solid/dialog";
 import {
@@ -15,7 +14,7 @@ import {
 import { AccountPicker } from "./account-picker.tsx";
 import { type Entry, type SetupId } from "./api.ts";
 import { keyText, members, setupOf } from "./fleet.ts";
-import { recoverFocus, returnFocus, scrollToRow } from "./focus.ts";
+import { returnFocus, scrollToRow } from "./focus.ts";
 import { PresetMenu } from "./preset-menu.tsx";
 import { ScriptPicker, shelfOf } from "./script-picker.tsx";
 import { ColumnScroller, Scroller } from "./scroller.tsx";
@@ -51,7 +50,6 @@ export function SetupDialog(props: {
   id: SetupId | null;
   onClose: () => void;
   onSaved: (id: SetupId | null) => void;
-  onDeleted: () => void;
 }) {
   const remote = useRemote();
   const load = createLibrary();
@@ -92,9 +90,7 @@ export function SetupDialog(props: {
     synced = new Map([...before, ...scriptIds(fresh)]);
   });
   const [error, setError] = createSignal<string | null>(null);
-  const [deleting, setDeleting] = createSignal(false);
   const existing = createMemo(() => (props.id === null ? null : setupOf(remote.fleet(), props.id)));
-  const doomed = () => (deleting() ? existing() : null);
   const reason = () => reasonOf(draft());
 
   const update = (change: (current: Draft) => Draft) => {
@@ -129,13 +125,6 @@ export function SetupDialog(props: {
     const left = each(".step-remove");
     return left[at] ?? left.at(-1) ?? inside(".step-add");
   };
-  const askToDelete = (asking: boolean) => {
-    setError(null);
-    setDeleting(asking);
-    flush();
-    inside(asking ? ".setup-keep" : ".setup-delete")?.focus();
-  };
-
   let shown = true;
   onCleanup(() => {
     shown = false;
@@ -155,24 +144,12 @@ export function SetupDialog(props: {
     if (sent.kind === "refused" && sent.status === 422) load.retry();
     if (sent.kind === "ok") props.onSaved(setupId ?? sent.setupId);
   };
-  const remove = async () => {
-    const setupId = props.id;
-    if (setupId === null) return;
-    const { accountsRevision, instance } = opened;
-    const sent = await remote.send({ type: "delete_setup", setupId, accountsRevision }, instance);
-    if (!shown) return;
-    setError(problem(sent));
-    if (sent.kind === "ok") props.onDeleted();
-  };
-
   return (
     <Dialog
       open
       presentation="auto"
-      onOpenChange={(open, { reason }) => {
-        if (open) return;
-        if (reason === "escape-key" && doomed() !== null) askToDelete(false);
-        else props.onClose();
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
       }}
     >
       <DialogBackdrop class="backdrop" />
@@ -356,15 +333,6 @@ export function SetupDialog(props: {
           />
         </Scroller>
         <div class="dialog-foot">
-          <Show when={existing() !== null && !deleting()}>
-            <Button
-              class="btn danger-text setup-delete"
-              data-variant="ghost"
-              onClick={() => askToDelete(true)}
-            >
-              Delete
-            </Button>
-          </Show>
           <div class="why" id="setup-why">
             <Show when={error()}>
               {(text) => (
@@ -373,43 +341,20 @@ export function SetupDialog(props: {
                 </p>
               )}
             </Show>
-            <Show
-              when={doomed()}
-              fallback={<Show when={reason()}>{(text) => <p>{text()}</p>}</Show>}
-            >
-              {(setup) => <p>Delete {setup().name}? Its accounts stay in Mira.</p>}
-            </Show>
+            <Show when={reason()}>{(text) => <p>{text()}</p>}</Show>
             <Blocked class="" />
           </div>
-          <Show
-            when={doomed()}
-            fallback={
-              <Act
-                variant="primary"
-                onPress={save}
-                describedBy="setup-why"
-                disabled={reason() !== null}
-                ref={(element) => {
-                  saveButton = element;
-                }}
-              >
-                {props.id === null ? "Create setup" : "Save"}
-              </Act>
-            }
+          <Act
+            variant="primary"
+            onPress={save}
+            describedBy="setup-why"
+            disabled={reason() !== null}
+            ref={(element) => {
+              saveButton = element;
+            }}
           >
-            <Button
-              class="btn setup-keep"
-              ref={recoverFocus()}
-              data-variant="ghost"
-              aria-describedby="setup-why"
-              onClick={() => askToDelete(false)}
-            >
-              Keep setup
-            </Button>
-            <Act variant="danger" onPress={remove} describedBy="setup-why">
-              Delete setup
-            </Act>
-          </Show>
+            {props.id === null ? "Create setup" : "Save"}
+          </Act>
         </div>
         <DialogClose class="btn icon dialog-close" data-variant="ghost" aria-label="Close">
           <Icon name="close" />

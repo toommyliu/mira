@@ -643,14 +643,6 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                       if (dismiss(edit) && id !== null)
                         go({ kind: "overview", scope: { kind: "setup", id } });
                     }}
-                    onDeleted={() => {
-                      if (dismiss(edit))
-                        go(
-                          phone()
-                            ? { kind: "setups" }
-                            : { kind: "overview", scope: { kind: "all" } },
-                        );
-                    }}
                   />
                 )}
               </Show>

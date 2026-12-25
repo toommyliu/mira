@@ -26,6 +26,7 @@ import restart from "lucide-static/icons/rotate-ccw.svg?raw";
 import search from "lucide-static/icons/search.svg?raw";
 import server from "lucide-static/icons/server.svg?raw";
 import skip from "lucide-static/icons/skip-forward.svg?raw";
+import edit from "lucide-static/icons/square-pen.svg?raw";
 import stop from "lucide-static/icons/square.svg?raw";
 import light from "lucide-static/icons/sun.svg?raw";
 import trash from "lucide-static/icons/trash.svg?raw";
@@ -49,6 +50,7 @@ export const ICONS = {
   dark,
   down,
   download,
+  edit,
   failed,
   grip,
   launch,

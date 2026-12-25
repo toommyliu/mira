@@ -237,7 +237,6 @@ export function Question(props: {
   title: string;
   body: string | null;
   children: JSX.Element;
-  class?: string;
   ref?: (element: HTMLElement) => void;
 }) {
   return (
@@ -246,7 +245,7 @@ export function Question(props: {
       onOpenChange={(open, details) => props.onOpenChange(open, details)}
     >
       <AlertDialogBackdrop class="backdrop" />
-      <AlertDialogContent class={`dialog ${props.class ?? "narrow"}`} ref={props.ref}>
+      <AlertDialogContent class="dialog narrow" ref={props.ref}>
         <AlertDialogTitle class="dialog-title">{props.title}</AlertDialogTitle>
         <Show when={props.body}>
           {(body) => (
@@ -285,8 +284,12 @@ export function Answer(props: {
   );
 }
 
+export const lastShown = <T,>(value: () => T | null) =>
+  createMemo<T | null>((last) => value() ?? last ?? null);
+
 export function ConfirmOrders(props: { confirmation: Confirmation | null; onClose: () => void }) {
   const remote = useRemote();
+  const shown = lastShown(() => props.confirmation);
   const confirm = async () => {
     const current = props.confirmation;
     if (current === null) return;
@@ -298,11 +301,11 @@ export function ConfirmOrders(props: { confirmation: Confirmation | null; onClos
       onOpenChange={(open) => {
         if (!open) props.onClose();
       }}
-      title={props.confirmation?.title ?? ""}
-      body={props.confirmation?.body ?? null}
+      title={shown()?.title ?? ""}
+      body={shown()?.body ?? null}
     >
       <Answer variant="danger" onPress={confirm}>
-        {props.confirmation?.confirm}
+        {shown()?.confirm}
       </Answer>
     </Question>
   );
