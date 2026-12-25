@@ -779,11 +779,20 @@ mod tests {
             from: "1111111".into(),
             to: "3333333".into(),
         };
+        let packages = cx.update(|_, cx| packages::packages(cx));
+        let activity = Rc::new(RefCell::new(Vec::new()));
+        let observed = activity.clone();
+        let _subscription = cx.update(|_, cx| {
+            cx.observe(&packages, move |packages, cx| {
+                if let Some(action) = packages.read(cx).activity() {
+                    observed.borrow_mut().push(action.clone());
+                }
+            })
+        });
         dialogs.update(cx, |dialogs, cx| {
             dialogs.review_updates(vec![pending("first"), pending("second")], cx);
             dialogs.update_all(cx);
         });
-        let packages = cx.update(|_, cx| packages::packages(cx));
         packages.update(cx, |packages, cx| packages.check_when_idle(true, cx));
         cx.update(|window, _| window.remove_window());
         drop(dialogs);
@@ -801,6 +810,15 @@ mod tests {
                 );
             }
         });
+        activity.borrow_mut().dedup();
+        assert_eq!(
+            activity.borrow().as_slice(),
+            [
+                Activity::Updating(pending("first").root),
+                Activity::Updating(pending("second").root),
+                Activity::Checking,
+            ]
+        );
         assert_eq!(fake.requests().len(), 4);
     }
 
