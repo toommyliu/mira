@@ -859,8 +859,7 @@ fn an_update_settles_into_the_sidebar_once() {
         ("client-update-arrives", Sidebar::Full),
         ("client-update-dot-arrives", Sidebar::Hidden),
     ] {
-        let arriving = mira_ui::record(
-            name,
+        let arriving = mira_ui::observe(
             gpui::size(px(720.0), px(360.0)),
             Duration::from_millis(400),
             client_with(crate::test_support::scratch(name), sidebar),
@@ -875,8 +874,7 @@ fn an_update_settles_into_the_sidebar_once() {
         );
     }
 
-    let revealed = mira_ui::record(
-        "client-update-revealed",
+    let revealed = mira_ui::observe(
         gpui::size(px(720.0), px(360.0)),
         Duration::from_millis(400),
         client_with(

@@ -320,8 +320,7 @@ fn a_clicked_switch_animates_for_the_travel_time_then_rests_on() {
     use std::{cell::Cell, rc::Rc};
 
     let on = Rc::new(Cell::new(false));
-    let recording = mira_ui::record(
-        "switch-toggle",
+    let recording = mira_ui::observe(
         size(px(160.0), px(52.0)),
         TRAVEL * 2,
         |window, cx| {
@@ -357,12 +356,11 @@ fn a_clicked_switch_animates_for_the_travel_time_then_rests_on() {
     });
     let settled = recording.frames.last().unwrap();
     assert!(
-        std::fs::read(&settled.path).unwrap() == std::fs::read(&on[0]).unwrap(),
-        "{} should match the switch drawn on, {}",
-        settled.path.display(),
+        settled.image == image::open(&on[0]).unwrap().to_rgba8(),
+        "the last frame should match the switch drawn on, {}",
         on[0].display()
     );
-    let summary = std::fs::read_to_string(&recording.summary).unwrap();
+    let summary = recording.summary();
     let moving = recording
         .frames
         .iter()
@@ -414,8 +412,7 @@ fn a_progress_bar_glides_to_a_new_count_and_rests_on_it() {
 
     let done = Rc::new(Cell::new(20));
     let shown = done.clone();
-    let recording = mira_ui::record(
-        "progress-follow",
+    let recording = mira_ui::observe(
         size(px(200.0), px(36.0)),
         FOLLOW * 10,
         |window, cx| Scene::open(move |_, _| progress_bar(shown.get()), window, cx),
@@ -437,12 +434,11 @@ fn a_progress_bar_glides_to_a_new_count_and_rests_on_it() {
     );
     let settled = recording.frames.last().unwrap();
     assert!(
-        std::fs::read(&settled.path).unwrap() == std::fs::read(&sixty[0]).unwrap(),
-        "{} should match the bar drawn at 60, {}",
-        settled.path.display(),
+        settled.image == image::open(&sixty[0]).unwrap().to_rgba8(),
+        "the last frame should match the bar drawn at 60, {}",
         sixty[0].display()
     );
-    let summary = std::fs::read_to_string(&recording.summary).unwrap();
+    let summary = recording.summary();
     let moving = recording
         .frames
         .iter()
@@ -465,8 +461,7 @@ fn a_progress_bar_scrolled_out_of_view_requests_no_frames() {
 
     let done = Rc::new(Cell::new(20));
     let shown = done.clone();
-    let recording = mira_ui::record(
-        "progress-hidden",
+    let recording = mira_ui::observe(
         size(px(200.0), px(36.0)),
         mira_ui::motion::FOLLOW * 4,
         |window, cx| {
@@ -492,7 +487,7 @@ fn a_progress_bar_scrolled_out_of_view_requests_no_frames() {
     assert!(
         recording.frames.iter().all(|frame| frame.callbacks == 0),
         "{}",
-        std::fs::read_to_string(&recording.summary).unwrap()
+        recording.summary()
     );
 }
 
@@ -505,8 +500,7 @@ fn a_hovered_path_rewinds_to_its_start_reads_through_and_rests_on_its_end() {
     use std::time::Duration;
 
     let lead = INTENT + REWIND + HOLD;
-    let recording = mira_ui::record(
-        "marquee-hover",
+    let recording = mira_ui::observe(
         size(px(200.0), px(40.0)),
         lead + Duration::from_secs(4),
         |window, cx| {
@@ -526,7 +520,7 @@ fn a_hovered_path_rewinds_to_its_start_reads_through_and_rests_on_its_end() {
         },
         |cx, owner| hover(cx, owner, 60.0, 22.0),
     );
-    let summary = std::fs::read_to_string(&recording.summary).unwrap();
+    let summary = recording.summary();
     let changed = |from: Duration, to: Duration| {
         recording
             .frames
