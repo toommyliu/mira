@@ -465,13 +465,6 @@ impl Worker {
         self.settle(&mut lock(&self.state));
     }
 
-    pub(super) fn finished(&self, run: RunId) {
-        let mut state = lock(&self.state);
-        if state.stopping.remove(&run).is_some() {
-            self.settle(&mut state);
-        }
-    }
-
     fn settle(&self, state: &mut State) {
         if state.overdue() {
             state.retire();
@@ -542,8 +535,8 @@ impl Worker {
         }
         match frame {
             Inbound::Ended { .. } => {
-                drop(state);
-                self.finished(run);
+                state.stopping.remove(&run);
+                self.settle(&mut state);
             }
             Inbound::Call { id, .. } | Inbound::Ask { id, .. } => {
                 drop(state);
