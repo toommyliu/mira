@@ -2820,6 +2820,16 @@ test("going somewhere else before a copy arrives stays there", async () => {
   expect(heading()).toBe("Daily");
 });
 
+test("choosing the page already open before a copy arrives stays there", async () => {
+  const { commands, update } = await openDashboard("/");
+  await chooseFrom("Boss", "Duplicate");
+  await only(commands).answer(copied());
+  find(".sidebar a", "Overview").click();
+  await settle();
+  await update(withCopy());
+  expect(heading()).toBe("All accounts");
+});
+
 test("a setup duplicated after its menu was closed leaves the page alone", async () => {
   const { commands, update } = await openDashboard("/");
   await chooseFrom("Boss", "Duplicate");

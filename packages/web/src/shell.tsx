@@ -396,6 +396,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
       setAwaited(next.scope.id);
       return;
     }
+    setAwaited(null);
     const nextPath = path(next);
     if (nextPath === location.pathname && sameView(shown(), next)) return;
     history.pushState(null, "", nextPath);
