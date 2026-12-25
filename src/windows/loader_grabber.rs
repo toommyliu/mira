@@ -84,7 +84,6 @@ enum Drops {
     Unavailable,
 }
 
-#[derive(Clone)]
 struct Outcome {
     text: SharedString,
     failed: bool,
@@ -173,14 +172,13 @@ impl Listed {
     fn has(&self, act: &Act) -> bool {
         match act {
             Act::Register { quest_id } => self.quests.contains(quest_id),
-            Act::RegisterDrop { name } => self.has_drop(name),
+            Act::RegisterDrop { item_id, name } => self.has_drop(Some(*item_id), name),
             Act::Game(_) => false,
         }
     }
 
-    fn has_drop(&self, name: &str) -> bool {
-        let query = ItemQuery::Name(name.into());
-        self.drops.iter().any(|known| known.same(&query))
+    fn has_drop(&self, item_id: Option<i32>, name: &str) -> bool {
+        self.drops.iter().any(|known| known.picks(item_id, name))
     }
 }
 
@@ -629,9 +627,11 @@ impl LoaderGrabber {
                 cx.notify();
                 return;
             }
-            Act::RegisterDrop { name } => {
+            Act::RegisterDrop { item_id, name } => {
                 automation.update_drops(|state| {
-                    register_items(&mut state.items, vec![ItemQuery::Name(name.into())])
+                    if !state.items.contains(&ItemQuery::ItemId { item_id }) {
+                        register_items(&mut state.items, vec![ItemQuery::Name(name.into())]);
+                    }
                 });
                 cx.notify();
                 return;
@@ -1238,27 +1238,21 @@ impl LoaderGrabber {
             .join("\n")
             .into();
         v_flex().children(facts.iter().enumerate().map(|(index, (label, value))| {
-            let selector = format!("{scope}-fact-{index}");
             let this = cx.weak_entity();
             let copies = [
-                (copy_command(label), value.clone()),
-                ("Copy all facts".to_owned(), all.to_string()),
+                (copy_command(label), value.as_str().into()),
+                ("Copy all facts".to_owned(), all.clone()),
             ];
             ContextMenu::new((scope.clone(), index), *label)
                 .items(move |_, _| {
                     copies
                         .iter()
-                        .map(|(item, text)| {
-                            let (this, text) = (this.clone(), text.clone());
-                            MenuItem::action(item.clone(), move |_, cx| {
-                                let _ = this.update(cx, |this, cx| this.copy(text.clone(), cx));
-                            })
-                        })
+                        .map(|(item, text)| copy_item(&this, item.clone(), text.clone()))
                         .collect()
                 })
                 .child(
                     h_flex()
-                        .debug_selector(move || selector.clone())
+                        .debug_selector(|| format!("{scope}-fact-{index}"))
                         .items_start()
                         .gap(layout.space(3.0))
                         .py(px(2.0))
@@ -1291,17 +1285,8 @@ impl LoaderGrabber {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let layout = theme.layout;
-        let typography = theme.typography;
         let key = line.item_id.unwrap_or(id as i32);
         let open = self.opened.contains(&key);
-        let small = |text: String, color: Hsla| {
-            div()
-                .flex_none()
-                .text_caption(typography)
-                .font_features(tabular())
-                .text_color(color)
-                .child(text)
-        };
         let row = h_flex()
             .id(("grab-line-row", id))
             .debug_selector(move || format!("grab-line-{id}"))
@@ -1341,15 +1326,16 @@ impl LoaderGrabber {
                         } else {
                             format!("×{}", grouped(line.quantity))
                         };
-                        name.child(small(amount, theme.muted_foreground))
+                        name.child(small(theme, amount, theme.muted_foreground))
                     }),
             )
             .children(
                 line.item_id
-                    .map(|item_id| small(item_id.to_string(), theme.muted_foreground)),
+                    .map(|item_id| small(theme, item_id.to_string(), theme.muted_foreground)),
             )
             .child(
                 small(
+                    theme,
                     line.chance.map(percent).unwrap_or_default(),
                     theme.muted_foreground,
                 )
@@ -1386,17 +1372,18 @@ impl LoaderGrabber {
             line.item_id
                 .map(|item_id| ("Copy item ID", item_id.to_string())),
         );
-        let register = (line.item_id.is_some() && !registered).then(|| Act::RegisterDrop {
-            name: line.name.clone(),
-        });
+        let register = line
+            .item_id
+            .filter(|_| !registered)
+            .map(|item_id| Act::RegisterDrop {
+                item_id,
+                name: line.name.clone(),
+            });
         ContextMenu::new(("grab-line-menu", id), line.name.clone())
             .items(move |_, _| {
-                let copy = copies.iter().map(|(label, text)| {
-                    let (this, text) = (this.clone(), text.clone());
-                    MenuItem::action(*label, move |_, cx| {
-                        let _ = this.update(cx, |this, cx| this.copy(text.clone(), cx));
-                    })
-                });
+                let copy = copies
+                    .iter()
+                    .map(|(label, text)| copy_item(&this, *label, text.clone()));
                 let register = register.iter().flat_map(|act| {
                     let (this, act) = (this.clone(), act.clone());
                     [
@@ -1420,11 +1407,10 @@ impl LoaderGrabber {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let layout = theme.layout;
-        let typography = theme.typography;
         let rows = group.lines.iter().enumerate().map(|(line_index, line)| {
             let id = index * 1000 + line_index;
-            let registered = listed.has_drop(&line.name);
-            let register = line.item_id.map(|_| {
+            let registered = listed.has_drop(line.item_id, &line.name);
+            let register = line.item_id.map(|item_id| {
                 let slot = h_flex()
                     .flex_none()
                     .size(layout.control_xs)
@@ -1432,11 +1418,13 @@ impl LoaderGrabber {
                 if registered {
                     return slot
                         .id(("grab-line-registered", id))
+                        .role(gpui::Role::Image)
                         .aria_label(format!("{} is a registered drop", line.name))
                         .child(icon(Icon::Check, theme.muted_foreground).size(px(12.0)))
                         .into_any_element();
                 }
                 let act = Act::RegisterDrop {
+                    item_id,
                     name: line.name.clone(),
                 };
                 slot.child(
@@ -1464,24 +1452,8 @@ impl LoaderGrabber {
                 .gap(layout.space(2.0))
                 .h(layout.control)
                 .child(div().flex_1().min_w_0().truncate().child(line.name.clone()))
-                .children(detail(line).map(|text| {
-                    div()
-                        .flex_none()
-                        .text_caption(typography)
-                        .font_features(tabular())
-                        .text_color(theme.muted_foreground)
-                        .child(text)
-                }))
-                .child(
-                    div()
-                        .flex_none()
-                        .min_w(px(32.0))
-                        .text_right()
-                        .text_caption(typography)
-                        .font_features(tabular())
-                        .text_color(color)
-                        .child(amount),
-                )
+                .children(detail(line).map(|text| small(theme, text, theme.muted_foreground)))
+                .child(small(theme, amount, color).min_w(px(32.0)).text_right())
                 .children(register);
             self.line_menu(id, line, registered, row, cx)
                 .into_any_element()
@@ -1537,6 +1509,17 @@ fn line(entry: &Entry, theme: &Theme) -> ListItem {
     )
 }
 
+fn copy_item(
+    this: &WeakEntity<LoaderGrabber>,
+    label: impl Into<SharedString>,
+    text: impl AsRef<str> + 'static,
+) -> MenuItem {
+    let this = this.clone();
+    MenuItem::action(label, move |_, cx| {
+        let _ = this.update(cx, |this, cx| this.copy(text.as_ref().to_owned(), cx));
+    })
+}
+
 fn record_menu(
     this: &WeakEntity<LoaderGrabber>,
     entry: &Entry,
@@ -1545,18 +1528,13 @@ fn record_menu(
 ) -> Vec<MenuItem> {
     let copies = [
         ("Copy name".to_owned(), entry.name.clone()),
-        (copy_command(entry.id_label), entry.id.clone()),
+        (copy_command(source.columns()[1]), entry.id.clone()),
         ("Copy JSON".to_owned(), entry.json.clone()),
     ];
     let whole = source.name().to_lowercase();
     copies
         .into_iter()
-        .map(|(label, text)| {
-            let this = this.clone();
-            MenuItem::action(label, move |_, cx| {
-                let _ = this.update(cx, |this, cx| this.copy(text.clone(), cx));
-            })
-        })
+        .map(|(label, text)| copy_item(this, label, text))
         .chain([MenuItem::separator()])
         .chain(
             [
@@ -1611,6 +1589,15 @@ fn detail(line: &GrabLine) -> Option<String> {
         }
     }
     (!parts.is_empty()).then(|| parts.join(" · "))
+}
+
+fn small(theme: &Theme, text: String, color: Hsla) -> Div {
+    div()
+        .flex_none()
+        .text_caption(theme.typography)
+        .font_features(tabular())
+        .text_color(color)
+        .child(text)
 }
 
 fn caption(theme: &Theme, title: &'static str) -> Div {
@@ -1802,6 +1789,17 @@ mod tests {
         cx.run_until_parked();
     }
 
+    fn pick_from_menu(cx: &mut VisualTestContext, at: gpui::Point<Pixels>, item: usize) {
+        use gpui::{Modifiers, MouseButton};
+        cx.simulate_mouse_down(at, MouseButton::Right, Modifiers::none());
+        cx.simulate_mouse_up(at, MouseButton::Right, Modifiers::none());
+        cx.run_until_parked();
+        for _ in 0..=item {
+            press(cx, "down");
+        }
+        press(cx, "enter");
+    }
+
     fn typed(cx: &mut VisualTestContext, text: &str) {
         cx.simulate_input(text);
         cx.run_until_parked();
@@ -1859,7 +1857,6 @@ mod tests {
             entries: vec![Entry {
                 key,
                 name: name.into(),
-                id_label: "Item ID",
                 id: key.to_string(),
                 meta: String::new(),
                 badges: Vec::new(),
@@ -1946,15 +1943,8 @@ mod tests {
             assert_eq!(grabber.navigation().unwrap().inspector.offset(), offset)
         });
 
-        let location = |map: &str| Location {
-            map: map.into(),
-            room: None,
-            house: None,
-            cell: "Enter".into(),
-            pad: "Spawn".into(),
-        };
         grabber.update(cx, |grabber, cx| {
-            grabber.located = Some(location("forest"));
+            grabber.located = Some(located("forest"));
             grabber.open_source(GrabSource::Monsters, cx);
             grabber.take(
                 GrabSnapshot {
@@ -2104,7 +2094,6 @@ mod tests {
         let item = |key: i32, name: &str, price: &str, badges: Vec<&'static str>| Entry {
             key: i64::from(key),
             name: name.into(),
-            id_label: "Item ID",
             id: (8800 + key).to_string(),
             meta: price.into(),
             badges,
@@ -2159,7 +2148,6 @@ mod tests {
 
     #[gpui::test]
     fn a_record_copies_from_its_row_menu_and_its_facts(cx: &mut TestAppContext) {
-        use gpui::{Modifiers, MouseButton};
         let (grabber, cx) = open(cx);
         grabber.update(cx, |grabber, cx| {
             grabber.take(blacksmith(), cx);
@@ -2170,27 +2158,13 @@ mod tests {
             |cx: &mut VisualTestContext| cx.read_from_clipboard().and_then(|item| item.text());
 
         let third = cx.debug_bounds("row-2").unwrap().center();
-        cx.simulate_mouse_down(third, MouseButton::Right, Modifiers::none());
-        cx.simulate_mouse_up(third, MouseButton::Right, Modifiers::none());
-        cx.run_until_parked();
-        press(cx, "down");
-        press(cx, "down");
-        press(cx, "enter");
+        pick_from_menu(cx, third, 1);
         assert_eq!(clipboard(cx).as_deref(), Some("8803"));
 
         let fact = cx.debug_bounds("entry-fact-1").unwrap().center();
-        let copy_from_fact = |cx: &mut VisualTestContext, item: usize| {
-            cx.simulate_mouse_down(fact, MouseButton::Right, Modifiers::none());
-            cx.simulate_mouse_up(fact, MouseButton::Right, Modifiers::none());
-            cx.run_until_parked();
-            for _ in 0..=item {
-                press(cx, "down");
-            }
-            press(cx, "enter");
-        };
-        copy_from_fact(cx, 0);
+        pick_from_menu(cx, fact, 0);
         assert_eq!(clipboard(cx).as_deref(), Some("44102"));
-        copy_from_fact(cx, 1);
+        pick_from_menu(cx, fact, 1);
         assert_eq!(
             clipboard(cx).as_deref(),
             Some("Item ID: 8802\nShop item ID: 44102\nCategory: Sword\nPrice: 40 AC")
@@ -2229,13 +2203,6 @@ mod tests {
             held: Default::default(),
             varies: false,
             facts: Vec::new(),
-        }
-    }
-
-    fn record(key: i64, name: &str, id_label: &'static str) -> Entry {
-        Entry {
-            id_label,
-            ..results(key, name).entries.remove(0)
         }
     }
 
@@ -2280,7 +2247,7 @@ mod tests {
                 ("Cell", "Enter".into()),
                 ("Level", "25".into()),
             ],
-            ..record(3, "Frogzard", "MonMapID")
+            ..results(3, "Frogzard").entries.remove(0)
         }
     }
 
@@ -2305,9 +2272,17 @@ mod tests {
 
     #[gpui::test]
     fn a_drop_row_copies_and_registers_from_its_menu(cx: &mut TestAppContext) {
-        use gpui::{Modifiers, MouseButton};
         let (grabber, cx) = open(cx);
+        cx.simulate_accessibility_activation();
         grabber.update(cx, |grabber, cx| {
+            grabber
+                .shown
+                .as_ref()
+                .unwrap()
+                .automation
+                .update_drops(|state| {
+                    register_items(&mut state.items, vec![ItemQuery::ItemId { item_id: 12 }])
+                });
             grabber.source = GrabSource::Monsters;
             grabber.located = Some(located("battleontown"));
             grabber.take(
@@ -2323,23 +2298,17 @@ mod tests {
             cx.notify();
         });
         cx.run_until_parked();
+        let tree = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(tree.contains("Frog Hat is a registered drop"));
         let scale = cx.debug_bounds("grab-line-1").unwrap().center();
-        let pick = |cx: &mut VisualTestContext, item: usize| {
-            cx.simulate_mouse_down(scale, MouseButton::Right, Modifiers::none());
-            cx.simulate_mouse_up(scale, MouseButton::Right, Modifiers::none());
-            cx.run_until_parked();
-            for _ in 0..=item {
-                press(cx, "down");
-            }
-            press(cx, "enter");
-        };
-
-        pick(cx, 1);
+        pick_from_menu(cx, scale, 1);
         let copied = cx.read_from_clipboard().and_then(|item| item.text());
         assert_eq!(copied.as_deref(), Some("13"));
 
-        pick(cx, 2);
-        assert!(grabber.read_with(cx, |grabber, _| grabber.listed().has_drop("Frogzard Scale")));
+        pick_from_menu(cx, scale, 2);
+        assert!(grabber.read_with(cx, |grabber, _| {
+            grabber.listed().has_drop(Some(13), "Frogzard Scale")
+        }));
     }
 
     #[test]
@@ -2349,7 +2318,7 @@ mod tests {
         let tab = || {
             let automation = Automation::default();
             automation.update_drops(|state| {
-                register_items(&mut state.items, vec![ItemQuery::Name("Frog Hat".into())])
+                register_items(&mut state.items, vec![ItemQuery::ItemId { item_id: 12 }])
             });
             ShownTab::fake("Alt 1", automation)
         };
@@ -2401,7 +2370,7 @@ mod tests {
                 Act::Register { quest_id: 4570 }.into(),
                 Act::Game(GrabAction::FakeComplete { quest_id: 4570 }).into(),
             ],
-            ..record(4570, "Gather Bone Dust", "Quest ID")
+            ..results(4570, "Gather Bone Dust").entries.remove(0)
         };
         let (monster, drops) = (frogzard(), frogzard_drops());
         let size = gpui::size(px(WIDTH), px(HEIGHT));
@@ -2471,7 +2440,7 @@ mod tests {
                     grabber
                 })
             },
-            right_click_at(700.0, 359.0),
+            right_click_at(700.0, 273.0),
         )) {
             assert!(written.exists(), "{} was not written", written.display());
         }
@@ -2489,7 +2458,6 @@ mod tests {
                 grabber.shown = Some(ShownTab::fake("Alt 1", Automation::default()));
                 grabber.source = GrabSource::Quests;
                 let quest = |key: i64, name: &str, status: &str| Entry {
-                    id_label: "Quest ID",
                     meta: status.into(),
                     ..results(key, name).entries.remove(0)
                 };
