@@ -2,53 +2,53 @@ import { readFileSync, writeFileSync } from "node:fs";
 
 import { format } from "oxfmt";
 
-import { RustModule, rustField } from "./rust-wire.ts";
+import { RustModule, rustField, split, tokens } from "./rust-wire.ts";
 
-const output = new URL("../packages/web/test/wire.generated.ts", import.meta.url);
+const output = new URL("../packages/web/src/wire.generated.ts", import.meta.url);
 const rust = (path: string) => readFileSync(new URL(`../src/${path}.rs`, import.meta.url), "utf8");
+const camel = 'rename_all="camelCase"';
+const camelFields = 'rename_all_fields="camelCase"';
+const strict = "deny_unknown_fields";
+type Casing = "lowercase" | "camelCase" | "snake_case";
 
-const omissions = new Set([
-  'skip_serializing_if="Vec::is_empty"',
-  'skip_serializing_if="<[_]>::is_empty"',
-  'skip_serializing_if="is_false"',
-  'skip_serializing_if="std::ops::Not::not"',
-  'skip_serializing_if="is_one"',
-  'skip_serializing_if="is_zero"',
-]);
+function rename(variant: string, casing: Casing) {
+  switch (casing) {
+    case "lowercase":
+      return variant.toLowerCase();
+    case "camelCase":
+      return variant.charAt(0).toLowerCase() + variant.slice(1);
+    case "snake_case":
+      return variant.replace(/(?!^)[A-Z]/g, "_$&").toLowerCase();
+  }
+}
 
 export async function generateWeb(read = rust) {
-  const types = new Map<string, string>([
-    ["String", "string"],
-    ["gpui::SharedString", "string"],
-    ["bool", "boolean"],
-  ]);
-  const declarations: string[] = [];
-  const module = (path: string) =>
-    new RustModule(path.replace(/\/mod$/, "").replaceAll("/", "::"), read(path));
-  const tabs = module("remote/tabs");
-  const server = module("remote/server");
-  const catalog = module("remote/catalog");
-  const setups = module("accounts/setups");
-  const id = setups.members("newtype", "SetupId", ["transparent"]);
-  if (id.length !== 1 || id[0] !== "Uuid" || setups.resolve("Uuid") !== "uuid::Uuid")
-    throw new Error("Unsupported SetupId");
-  types.set(setups.resolve("SetupId"), "string");
-
-  function define(owner: RustModule, name: string, alias: string, value: string) {
-    types.set(owner.resolve(name), alias);
-    declarations.push(`export type ${alias} = ${value};`);
+  const modules = new Map<string, RustModule>();
+  function module(file: string) {
+    const path = file.replace(/\/mod$/, "").replaceAll("/", "::");
+    const cached = modules.get(path);
+    if (cached) return cached;
+    const owner = new RustModule(path, read(file));
+    modules.set(path, owner);
+    return owner;
   }
 
-  function literals(owner: RustModule, name: string, casing: "lowercase" | "camelCase") {
-    const values = owner.members("enum", name, [`rename_all="${casing}"`]).map((variant) => {
-      if (!/^[A-Z]\w*$/.test(variant)) throw new Error(`Unsupported ${name}::${variant}`);
-      return JSON.stringify(
-        casing === "lowercase"
-          ? variant.toLowerCase()
-          : variant.charAt(0).toLowerCase() + variant.slice(1),
-      );
-    });
-    define(owner, name, name, values.join(" | "));
+  const api = tokens(read("remote/mod"))
+    .join("")
+    .match(/constAPI:u32=(\d+);/)?.[1];
+  if (!api) throw new Error("Missing remote API version");
+  const declarations = [`export type API = ${api};`];
+  const types = new Map([
+    ["String", "string"],
+    ["gpui::SharedString", "string"],
+    ["uuid::Uuid", "string"],
+    ["chrono::NaiveTime", "string"],
+    ["bool", "boolean"],
+  ]);
+
+  function define(owner: RustModule, name: string, value: string) {
+    types.set(owner.resolve(name), name);
+    declarations.push(`export type ${name} = ${value};`);
   }
 
   function resolve(owner: RustModule, type: string, context: string): string {
@@ -61,65 +61,183 @@ export async function generateWeb(read = rust) {
       return container[1] === "Vec" ? `ReadonlyArray<${item}>` : `${item} | null`;
     }
     if (type === "[u32;2]") return "readonly [number, number]";
-    let path = owner.resolve(type.replace(/<'\w+>$/, ""), context);
-    if (/^[iu](?:8|16|32|64|size)$/.test(path)) return "number";
-    if (path === "remote::commands::Action") path = module("remote/commands").resolve("Action");
-    if (path === "scripting::Level") path = module("scripting/mod").resolve("Level");
+    const date = type.match(/^([\w:]+)<([\w:]+)>$/);
+    if (
+      date?.[1] &&
+      date[2] &&
+      owner.resolve(date[1]) === "chrono::DateTime" &&
+      owner.resolve(date[2]) === "chrono::Utc"
+    )
+      return "string";
+    let path = owner.resolve(type.replace(/^&'\w+ /, "").replace(/<'\w+>$/, ""), context);
+    if (/^(?:[iu](?:8|16|32|64|128|size)|f32|f64)$/.test(path)) return "number";
+    const exported = path.match(/^(scripting|schedules|script_inputs)::(\w+)$/);
+    if (exported?.[1] && exported[2]) path = module(exported[1] + "/mod").resolve(exported[2]);
     const known = types.get(path);
     if (!known) throw new Error(`Unsupported type ${path} in ${context}`);
     return known;
   }
 
-  function structure(
+  function fields(
     owner: RustModule,
     name: string,
-    {
-      alias = name,
-      rules = [],
-      request = false,
-    }: {
-      alias?: string;
-      rules?: string[];
-      request?: boolean;
-    } = {},
+    members: string[],
+    camelCase: boolean,
+    request: boolean,
   ) {
-    const fields = owner.members("struct", name, rules).map((field) => {
-      const { key, type, rule } = rustField(field, alias, rules.includes('rename_all="camelCase"'));
-      const context = `${alias}.${key}`;
+    const parts: string[] = [];
+    const flattened: string[] = [];
+    for (const member of members) {
+      const { key, type, rule } = rustField(member, name, camelCase);
+      const context = `${name}.${key}`;
+      if (rule === "flatten") {
+        flattened.push(resolve(owner, type, context));
+        continue;
+      }
       const option = type.match(/^Option<(.+)>$/)?.[1];
-      const skipNone = rule === 'skip_serializing_if="Option::is_none"';
-      if (
-        rule &&
-        (request ||
-          (skipNone ? !option || owner.resolve("Option") !== "Option" : !omissions.has(rule)))
-      )
-        throw new Error(`Unsupported serde rule in ${context}: ${rule}`);
-      const optional = rule !== undefined || (request && option !== undefined);
-      const value = resolve(owner, skipNone && option ? option : type, context);
-      return `readonly ${key}${optional ? "?" : ""}: ${value}`;
-    });
-    define(owner, name, alias, `{ ${fields.join("; ")} }`);
+      let optional = request && option !== undefined;
+      let value = resolve(owner, type, context);
+      if (request) {
+        if (rule === "default" || rule === 'default,skip_serializing_if="std::ops::Not::not"')
+          optional = true;
+        else if (rule === 'deserialize_with="Deserialize::deserialize"') optional = false;
+        else if (rule) throw new Error(`Unsupported serde rule in ${context}: ${rule}`);
+      } else if (rule) {
+        optional = true;
+        if (rule === 'skip_serializing_if="Option::is_none"' && option)
+          value = resolve(owner, option, context);
+        else if (rule === 'skip_serializing_if="is_false"' && type === "bool") value = "true";
+        else if (
+          !(rule === 'skip_serializing_if="is_one"' && type === "u32") &&
+          !(rule === 'skip_serializing_if="<[_]>::is_empty"' && type.startsWith("Vec<"))
+        )
+          throw new Error(`Unsupported serde rule in ${context}: ${rule}`);
+      }
+      parts.push(`readonly ${key}${optional ? "?" : ""}: ${value}`);
+    }
+    return [`{ ${parts.join("; ")} }`, ...flattened].join(" & ");
   }
 
-  literals(module("fleet/commands"), "TabAction", "lowercase");
-  literals(tabs, "Phase", "camelCase");
+  function structure(owner: RustModule, name: string, rules: string[] = [], request = false) {
+    const members = owner.members("struct", name, rules);
+    define(owner, name, fields(owner, name, members, rules.includes(camel), request));
+  }
+
+  function literals(owner: RustModule, name: string, casing: Casing) {
+    const variants = owner.members("enum", name, [`rename_all="${casing}"`]);
+    const values = variants.map((variant) => {
+      if (!/^[A-Z]\w*$/.test(variant)) throw new Error(`Unsupported ${name}::${variant}`);
+      return JSON.stringify(rename(variant, casing));
+    });
+    define(owner, name, values.join(" | "));
+  }
+
+  function variants(
+    owner: RustModule,
+    name: string,
+    tag: string | null,
+    rules: string[],
+    request = false,
+  ) {
+    const groups = new Map<string, string[]>();
+    const members = owner.members("enum", name, [tag ? `tag="${tag}"` : "untagged", ...rules]);
+    for (const member of members) {
+      const match = member.match(/^(?:#\[default\])?([A-Z]\w*)(?:\{(.+)\}|\((\w+)\))?$/);
+      if (!match?.[1]) throw new Error(`Unsupported ${name} variant: ${member}`);
+      const [, variant, body, payload] = match;
+      const context = `${name}::${variant}`;
+      const value = body
+        ? fields(owner, context, split(tokens(body), context), rules.includes(camelFields), request)
+        : payload
+          ? resolve(owner, payload, context)
+          : "";
+      const tags = groups.get(value) ?? [];
+      tags.push(
+        JSON.stringify(rename(variant, rules.includes(camel) ? "camelCase" : "snake_case")),
+      );
+      groups.set(value, tags);
+    }
+    const choices = Array.from(groups, ([value, tags]) =>
+      tag ? [`{readonly ${tag}: ${tags.join(" | ")}}`, value].filter(Boolean).join(" & ") : value,
+    );
+    define(owner, name, choices.join(" | "));
+  }
+
+  function newtype(owner: RustModule, name: string, rules: string[] = []) {
+    const members = owner.members("newtype", name, rules);
+    if (members.length !== 1 || !members[0]) throw new Error(`Unsupported ${name}`);
+    define(owner, name, resolve(owner, members[0].replace(/^pub\(crate\)/, ""), name));
+  }
+
+  const tabs = module("remote/tabs");
+  const commands = module("remote/commands");
+  const catalog = module("remote/catalog");
+  const server = module("remote/server");
+  const setups = module("accounts/setups");
+  const presence = module("tabs/presence");
+  const dialog = module("scripting/dialog");
+  const schedule = module("schedules/schedule");
+  const inputs = module("script_inputs/definition");
+  if (
+    !tokens(read("script_inputs/definition")).join("").includes("typeValues=Map<String,Json>;") ||
+    inputs.resolve("Map") !== "serde_json::Map" ||
+    inputs.resolve("Json") !== "serde_json::Value"
+  )
+    throw new Error("Unsupported script input values");
+  define(inputs, "Values", "Readonly<Record<string, unknown>>");
+  newtype(module("accounts/mod"), "AccountId", ['from="String"']);
+  newtype(setups, "SetupId", ["transparent"]);
+  newtype(module("tabs/queue"), "QueuedJobId");
+  newtype(dialog, "DialogId");
+  variants(dialog, "Request", "op", [camel, camelFields, strict]);
+  const days = schedule.members("newtype", "Days", [
+    'try_from="Vec<Weekday>"',
+    'into="Vec<Weekday>"',
+  ]);
+  if (days.join() !== "WeekdaySet" || schedule.resolve("Weekday") !== "chrono::Weekday")
+    throw new Error("Unsupported schedule days");
+  define(schedule, "Days", 'ReadonlyArray<"Mon" | "Tue" | "Wed" | "Thu" | "Fri" | "Sat" | "Sun">');
+  structure(schedule, "ScheduleTrigger");
+  literals(schedule, "RunResult", "camelCase");
+  structure(schedule, "ScheduleOutcome", [camel]);
+  literals(presence, "Standing", "camelCase");
+  structure(presence, "Place");
+  structure(presence, "Character");
+  for (const name of ["PresenceName", "LoginState", "Phase"]) literals(tabs, name, "camelCase");
+  literals(tabs, "TabAction", "snake_case");
+  variants(tabs, "Blocker", "kind", [camel, camelFields]);
+  variants(tabs, "Next", "kind", [camel]);
+  structure(tabs, "QueuedJob", [camel]);
+  for (const name of ["Queue", "TabScript", "FleetClock", "Plan"]) structure(tabs, name);
+  for (const name of ["Row", "AccountRow", "SetupStep", "LaunchOptions", "SetupRow", "Fleet"])
+    structure(tabs, name, [camel]);
+  literals(tabs, "ServerState", "lowercase");
+  structure(tabs, "Server", [camel]);
+  structure(tabs, "Servers", [camel]);
   literals(module("scripting/runtime"), "Level", "lowercase");
-  literals(server, "ConflictChoice", "lowercase");
-  structure(tabs, "Queue");
-  structure(tabs, "Script", { alias: "TabScript" });
-  structure(tabs, "Row", { rules: ['rename_all="camelCase"'] });
-  structure(module("remote/setups"), "Row", { alias: "Setup" });
-  structure(tabs, "Body", { alias: "Snapshot" });
-  structure(server, "LineJson", { alias: "Line" });
-  structure(server, "LogEvent");
-  structure(catalog, "Script");
-  structure(catalog, "Body", { alias: "Catalog" });
-  structure(server, "Pairing", { request: true });
-  structure(server, "Paired");
-  structure(server, "Expected", { request: true });
-  structure(server, "SetupOrder", { request: true, rules: ["deny_unknown_fields"] });
-  structure(server, "Problem");
-  structure(server, "Conflicting");
+  structure(server, "LineJson");
+  for (const name of ["Hello", "LogEvent", "Closed"]) structure(server, name, [camel]);
+  for (const name of ["Paired", "Problem", "Conflicting"]) structure(server, name);
+  structure(commands, "Created", [camel]);
+  structure(module("fleet/commands"), "PresetSummary");
+  literals(catalog, "SourceType", "lowercase");
+  literals(catalog, "ScriptKind", "lowercase");
+  variants(inputs, "InputKind", "kind", [camel]);
+  structure(inputs, "InputField");
+  structure(module("script_inputs/mod"), "Preset");
+  for (const name of ["Source", "Entry", "Library", "ScriptInputs"]) structure(catalog, name);
+
+  structure(server, "Pairing", [], true);
+  structure(server, "Follow", [camel, strict], true);
+  structure(setups, "Launch", [camel, strict], true);
+  literals(module("remote/setups"), "Conflicts", "lowercase");
+  variants(commands, "Target", null, [camelFields, strict], true);
+  variants(commands, "Inputs", "kind", [camel, strict], true);
+  variants(commands, "Answer", "kind", [camel, strict], true);
+  for (const name of ["Script", "StepDraft", "Draft"])
+    structure(commands, name, [camel, strict], true);
+  variants(commands, "Action", "type", ['rename_all="snake_case"', camelFields, strict], true);
+  structure(commands, "Command", [], true);
 
   const { code, errors } = await format(output.pathname, declarations.join("\n"));
   if (errors.length) throw new Error(errors.map((e) => e.message).join("\n"));

@@ -74,7 +74,7 @@ export function rustField(field: string, context: string, camel: boolean) {
   return { key, type, rule: rename ? undefined : rule };
 }
 
-const builtin = /^(?:String|bool|Option|Vec|Box|[iu](?:8|16|32|64|size)|f32|f64)$/;
+const builtin = /^(?:String|bool|Option|Vec|Box|[iu](?:8|16|32|64|128|size)|f32|f64)$/;
 
 function imports(tree: string, prefix: string, bind: (local: string, path: string) => void) {
   const group = tree.match(/^(?:(\w+(?:::\w+)*)::)?\{(.+)\}$/);
@@ -158,7 +158,7 @@ export class RustModule {
     if (!root) throw new Error(`Missing type in ${this.path}`);
     const path = this.bindings.get(root);
     if (path) return [path, ...rest].join("::");
-    if (builtin.test(type) || /^(?:std|serde_json)::/.test(type)) return type;
+    if (builtin.test(type) || /^(?:std|serde_json|chrono|uuid|gpui)::/.test(type)) return type;
     if (type.startsWith("crate::")) return type.slice(7);
     throw new Error(`Unresolved ${type} in ${context}`);
   }

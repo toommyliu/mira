@@ -2,26 +2,40 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-import type { Equals, Simplify } from "effect/Types";
+import type { Brand } from "effect/Brand";
+import type { Equals } from "effect/Types";
 
 import { generateWeb } from "../../../scripts/gen-web.ts";
 import {
+  API,
+  decodeFleet,
   decodeLog,
-  decodeSnapshot,
-  scripts,
-  type Listed,
+  library,
+  type Created,
+  type Fleet,
+  type Hello,
+  type Library,
   type LogEvent,
-  type Session,
-  type SetupOrder,
-  type Snapshot,
+  type Paired,
+  type Problem,
+  type ScriptInputs,
+  type Servers,
 } from "../src/api.ts";
-import type commands from "./fixtures/commands.json";
+import type {
+  Answer,
+  Order,
+  RunInputs,
+  SetupDraft,
+  StartConflicts,
+  Target,
+} from "../src/commands.ts";
+import type * as Wire from "../src/wire.generated.ts";
+import { fleet, token } from "./fixtures.ts";
 import lines from "./fixtures/log.json" with { type: "json" };
-import snapshot from "./fixtures/snapshot.json" with { type: "json" };
-import type * as Wire from "./wire.generated.ts";
+import row from "./fixtures/row.json" with { type: "json" };
 
-test("the web contract matches the Rust wire types", async () => {
-  const checked = readFileSync(new URL("./wire.generated.ts", import.meta.url), "utf8");
+test("the dashboard contract matches the Rust wire types", async () => {
+  const checked = readFileSync(new URL("../src/wire.generated.ts", import.meta.url), "utf8");
   assert.equal(
     checked,
     await generateWeb(),
@@ -29,59 +43,90 @@ test("the web contract matches the Rust wire types", async () => {
   );
 });
 
+test("fleet decoding keeps the projected script and blocker and rejects unknown states", () => {
+  const snapshot = fleet({ tabs: [row] });
+  assert.deepEqual(snapshot.tabs, [row]);
+  for (const change of [
+    { api: API + 1 },
+    { tabs: [{ ...row, login: "unknown" }] },
+    { tabs: [{ ...row, tabId: 1.5 }] },
+    { tabs: [{ ...row, script: { ...row.script, phase: "unknown" } }] },
+  ]) {
+    assert.equal(decodeFleet(JSON.stringify({ ...snapshot, ...change }))._tag, "Failure");
+  }
+});
+
 test("the dashboard keeps the entire log page and the separate close event", () => {
-  for (const body of [{ reset: 1, gap: true, lines }, { repeat: lines[0] }, { closed: true }]) {
+  for (const page of [{ reset: 1, gap: true, lines }, { repeat: lines[0] }, { closed: true }]) {
+    const body = { tabId: 3, ...page };
     const decoded = decodeLog(JSON.stringify(body));
     assert.equal(decoded._tag, "Success");
     assert.deepEqual(decoded.value, body);
   }
 });
 
-test("the dashboard refuses an unknown API version or login state", () => {
-  const [tab] = snapshot.tabs;
-  assert.ok(tab);
-  for (const change of [{ api: snapshot.api + 1 }, { tabs: [{ ...tab, login: "unknown" }] }]) {
-    assert.equal(decodeSnapshot(JSON.stringify({ ...snapshot, ...change }))._tag, "Failure");
+test("the dashboard reads all catalog fields and tolerates an omitted presets revision", async (t) => {
+  const entry = {
+    id: "hunt",
+    name: "hunt.ts",
+    source: 0,
+    folder: "quests",
+    description: null,
+    tags: ["daily"],
+    kind: "typescript",
+    presets: [{ id: "daily", name: "Daily" }],
+    presetsRevision: 3,
+  } satisfies Wire.Entry;
+  const { presetsRevision: _, ...older } = entry;
+  for (const item of [entry, older]) {
+    const listing = {
+      sources: [{ id: 0, name: "Scripts", kind: "folder" }],
+      entries: [item],
+      recents: ["hunt"],
+    };
+    t.mock.method(globalThis, "fetch", async () => Response.json(listing));
+    assert.deepEqual(await library(token), { kind: "ok", value: listing });
   }
-});
-
-test("the dashboard reads the script catalog with and without source details", async (t) => {
-  const catalog = {
-    scripts: [
-      { id: "hunt", name: "hunt.ts" },
-      { id: "daily", name: "daily.ts", folder: "quests", source: "added" },
-    ],
-  } satisfies Wire.Catalog;
-  t.mock.method(globalThis, "fetch", async () => Response.json(catalog));
-  assert.deepEqual(await scripts("token"), { kind: "listed", ...catalog });
 });
 
 type Expect<T extends true> = T;
-type Widen<T> = T extends string ? string : T extends number ? number : T;
-type Payload<T> = {
-  readonly [K in keyof T]: K extends "api" | "login" ? Widen<T[K]> : Payload<T[K]>;
+type Shape<T> =
+  T extends Brand<infer _>
+    ? Brand.Unbranded<T>
+    : T extends object
+      ? { readonly [K in keyof T]: Shape<T[K]> }
+      : T;
+type Same<A, B> = Equals<Shape<A>, Shape<B>>;
+type Keys<T> = T extends unknown ? keyof T : never;
+type Actions<T extends { type: string }> = { [A in T as A["type"]]: Keys<A> };
+type Kinds<T extends { kind: string }> = { [A in T as A["kind"]]: Keys<A> };
+
+type Entry = (typeof Library.Encoded)["entries"][number];
+type Catalog = Omit<typeof Library.Encoded, "entries"> & {
+  entries: ReadonlyArray<Entry & Required<Pick<Entry, "presetsRevision">>>;
 };
-
-type Request<Basic, Full> = Simplify<
-  Readonly<Basic> & {
-    readonly [K in Exclude<keyof Full, keyof Basic>]?: Full[K] | null;
-  }
->;
-
-type Catalog = Extract<Listed, { kind: "listed" }>;
-type Conflicts = NonNullable<Extract<SetupOrder, { action: "start" }>["conflicts"]>;
-type Tabs = typeof commands.tabs;
-type Setups = typeof commands.setups;
-type Replace = Omit<Setups["replace"]["body"], "conflicts"> & { conflicts: Conflicts };
+type CloseEvent = Extract<typeof LogEvent.Encoded, { closed: true }>;
 
 export type WebContract = [
-  Expect<Equals<Wire.Snapshot, Payload<typeof Snapshot.Encoded>>>,
-  Expect<Equals<Wire.LogEvent, Omit<typeof LogEvent.Encoded, "closed">>>,
-  Expect<Equals<Wire.Catalog, Readonly<Omit<Catalog, "kind">>>>,
-  Expect<Equals<Wire.Paired, Session>>,
-  Expect<Equals<Wire.Pairing, Readonly<typeof commands.pair.body>>>,
-  Expect<Equals<Wire.Expected, Request<Tabs["stop"]["body"], Tabs["run"]["body"]>>>,
-  Expect<Equals<Wire.SetupOrder, Request<Setups["start"]["body"], Replace>>>,
-  Expect<Equals<Wire.Problem, Payload<typeof commands.tabReplies.script.body>>>,
-  Expect<Equals<Wire.Conflicting, Payload<typeof commands.setupReplies.conflicts.body>>>,
+  Expect<Same<Wire.API, typeof API>>,
+  Expect<Same<Wire.API, (typeof Fleet.Encoded)["api"]>>,
+  Expect<Same<Wire.Fleet, Omit<typeof Fleet.Encoded, "api"> & { api: number }>>,
+  Expect<Same<Wire.Hello, typeof Hello.Encoded>>,
+  Expect<Same<Wire.LogEvent, Exclude<typeof LogEvent.Encoded, CloseEvent>>>,
+  Expect<Same<Wire.Closed, Omit<CloseEvent, "closed"> & { closed: boolean }>>,
+  Expect<Same<Wire.Library, Catalog>>,
+  Expect<Same<Wire.ScriptInputs, typeof ScriptInputs.Encoded>>,
+  Expect<Same<Wire.Servers, typeof Servers.Encoded>>,
+  Expect<Same<Wire.Paired, typeof Paired.Encoded>>,
+  Expect<Same<Wire.Created, typeof Created.Encoded>>,
+  Expect<Same<Wire.Problem & Partial<Wire.Conflicting>, typeof Problem.Encoded>>,
+  Expect<Same<Wire.Conflicting, Required<typeof Problem.Encoded>>>,
+  Expect<Same<Actions<Wire.Action>, Actions<Order>>>,
+  Expect<Same<Wire.Target, Target>>,
+  Expect<Same<Kinds<Wire.Inputs>, Kinds<RunInputs>>>,
+  Expect<Same<Kinds<Wire.Answer>, Kinds<Answer>>>,
+  Expect<Same<Wire.Conflicts, NonNullable<StartConflicts["conflicts"]>>>,
+  Expect<Same<keyof Wire.Draft, keyof SetupDraft>>,
+  Expect<Same<Required<Wire.StepDraft>, SetupDraft["steps"][number]>>,
+  Expect<Same<Required<Wire.Launch>, SetupDraft["launch"]>>,
 ];
