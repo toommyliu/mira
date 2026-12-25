@@ -217,9 +217,12 @@ impl<F: Fn(fn(&Event) -> bool) -> Subscription> DropSubscription<F> {
         let quests = quests.borrow_and_update();
         let mut events = self.events.borrow_mut();
         if state.applies_rules(&quests) || !state.sounds.is_empty() || !state.held.is_empty() {
-            events.get_or_insert_with(|| Rc::new((self.subscribe)(drop_event)));
-        } else if events.take().is_some() {
-            self.invalidated.set(true);
+            events.get_or_insert_with(|| {
+                self.invalidated.set(true);
+                Rc::new((self.subscribe)(drop_event))
+            });
+        } else {
+            *events = None;
         }
         let mut reloads = self.reloads.borrow_mut();
         if events.is_some() && quests.accepts_drops() {
@@ -793,12 +796,13 @@ mod tests {
     }
 
     #[tokio::test(flavor = "local", start_paused = true)]
-    async fn reconnecting_between_polls_invalidates_paused_quest_rewards() {
+    async fn resuming_after_a_reconnect_refreshes_paused_quest_rewards() {
         let (list, events, rules, quests) = start(vec![]);
         accept_rewards(&quests);
         settle().await;
         assert_eq!(list.borrow().quest_items, ["Prize"]);
         rules.send_modify(|state| state.config.enabled = false);
+        settle().await;
         events.publish(&Event::Connection {
             status: "OnConnection".into(),
         });

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use tokio::time::{Instant, sleep_until};
 
 use super::{
-    arrive, has_avatar,
+    Readiness, arrive, has_avatar,
     inventory::{ItemCount, item_count, list, reply, row, rows},
     wait_for_action, wait_until_ready,
 };
@@ -294,8 +294,8 @@ async fn load_valid_batch(
     for batch in missing.chunks(BATCH) {
         let list = load_list(batch);
         let sent = arrive(loader, LOAD_TIMEOUT, |state| {
-            if state != super::Readiness::Ready {
-                return Ok(Some(false));
+            if state < Readiness::InWorld {
+                return Ok(None);
             }
             if all_loaded(loader, batch)? {
                 return Ok(Some(true));
@@ -311,13 +311,13 @@ async fn load_valid_batch(
         .await?;
         let loaded = sent
             && arrive(loader, LOAD_TIMEOUT, |state| {
-                if state != super::Readiness::Ready {
-                    return Ok(Some(false));
+                if state < Readiness::InWorld {
+                    return Ok(None);
                 }
                 Ok(all_loaded(loader, batch)?.then_some(true))
             })
             .await?;
-        if !loaded && !super::ready(loader)? {
+        if !loaded && Readiness::read(loader)? < Readiness::InWorld {
             return Ok(vec![false; quest_ids.len()]);
         }
     }
@@ -752,6 +752,28 @@ mod tests {
             });
             assert_eq!(load(&loader, 7, true).await, Ok(false));
         }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_load_survives_a_map_change_and_an_avatar_reload() {
+        let sent = std::cell::Cell::new(false);
+        let joining = std::cell::Cell::new(true);
+        let loader = FakeLoader::new(move |callback, _| {
+            Ok(match callback {
+                "player.getReadiness" if sent.get() => {
+                    readiness(true, !joining.replace(false), false)
+                }
+                "player.getReadiness" => readiness(true, true, true),
+                "quests.getPresence" => Value::List(vec![Value::Bool(sent.get())]),
+                "quests.load" => {
+                    sent.set(true);
+                    Value::String("sent".into())
+                }
+                other => panic!("unexpected call {other}"),
+            })
+        });
+        assert_eq!(load(&loader, 7, true).await, Ok(true));
+        assert_eq!(loader.count("quests.load"), 1);
     }
 
     #[tokio::test(start_paused = true)]
