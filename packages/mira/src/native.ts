@@ -59,9 +59,12 @@ export const send = (
   pending.set(id, settle);
   if (channel === "ask") dialogs.add(id);
   return () => {
-    if (!pending.delete(id)) return;
-    dialogs.delete(id);
+    // Delivery removes the entry before the waiting fiber accepts the reply.
+    const waiting = pending.delete(id);
     if (channel === "call") host.cancel(id);
-    else host.dismiss(id);
+    else if (waiting) {
+      dialogs.delete(id);
+      host.dismiss(id);
+    }
   };
 };

@@ -2122,33 +2122,66 @@ const equipSet = (name: string, { timeout }: ArmyStepOptions = {}): Effect.Effec
     return results.every(Boolean);
   });
 
-const requireBackground = Effect.suspend(() =>
-  stopping.signal.aborted || background.state._tag === "Closed"
-    ? Effect.die(new Error("Cannot start background work during script cleanup."))
-    : Effect.void,
-);
+const checkBackground = () => {
+  if (stopping.signal.aborted || background.state._tag === "Closed")
+    throw new Error("Cannot start background work during script cleanup.");
+};
 
-const inBackground = <E, R>(work: Effect.Effect<void, E, R>) =>
-  Effect.map(
-    Effect.forkIn(failingTheScript(work), background, { startImmediately: true }),
-    (fiber) => ({ stop: () => Fiber.interrupt(fiber) }),
-  );
+const requireBackground = Effect.sync(checkBackground);
+
+const requireMembership = Effect.sync(() => {
+  // A rotation must not outlive a cancelled Army.start whose reply is still in flight.
+  if (joined === undefined) throw new Error("Call Army.start before other army calls.");
+});
+
+const inBackground = (
+  acquire: Effect.Effect<boolean | null>,
+  release: Effect.Effect<null>,
+  work: Effect.Effect<void, unknown>,
+) =>
+  Effect.withFiber(({ context }) => {
+    checkBackground();
+    let rollback = Effect.void;
+    return Effect.uninterruptibleMask((restore) => {
+      // A yield between accepting the reply and returning stop can strand the worker.
+      const start = Effect.map(restore(acquire), (active) => {
+        if (active === false) return { stop: () => Effect.void };
+        rollback = Effect.asVoid(release);
+        checkBackground();
+        // Each worker installs its cleanup before making its loop interruptible.
+        const fiber = Effect.runForkWith(context)(failingTheScript(work), {
+          uninterruptible: true,
+        });
+        Fiber.runIn(fiber, background);
+        return { stop: () => Fiber.interrupt(fiber) };
+      });
+      return Effect.catchCause(start, (cause) =>
+        Effect.ensuring(Effect.failCause(cause), rollback),
+      );
+    });
+  });
+
+const runTurn = <A>(body: Body<A>) => Effect.scoped(Effect.suspend(() => run(body())));
 
 const takeTurns = <RunScope extends Scope.Scope = never>(
   label: string,
   { players, turn }: ArmyTurns<RunScope>,
 ): Effect.Effect<Rotation, never, RunScope> =>
-  Effect.gen(function* () {
-    yield* requireBackground;
-    if (!(yield* army<boolean>("rotate", { label, players }))) return { stop: () => Effect.void };
+  Effect.suspend(() => {
+    const rotate = army<boolean>("rotate", { label, players });
+    const leave = army<null>("leave", { label });
     const taking = Effect.gen(function* () {
       let acted: boolean | null = null;
       while (true) {
         yield* army<null>("turn", { label, acted });
-        acted = (yield* run(turn())) ?? false;
+        acted = (yield* runTurn(turn)) ?? false;
       }
     });
-    return yield* inBackground(Effect.ensuring(taking, army<null>("leave", { label })));
+    return inBackground(
+      Effect.andThen(requireMembership, rotate),
+      leave,
+      Effect.ensuring(Effect.interruptible(taking), leave),
+    );
   });
 
 type TauntTurn = { readonly lease: number; readonly assignment: number };
@@ -2179,25 +2212,26 @@ const unreachable = (leader: string, why: Unreachable): string => {
 };
 
 const followPlayer = (username: string): Effect.Effect<Following> =>
-  Effect.gen(function* () {
-    yield* requireBackground;
-    yield* follow<null>("start", { username });
+  Effect.suspend(() => {
+    const stop = follow<null>("stop");
     const leader = username.trim();
     let stopped = false;
     const following = Effect.gen(function* () {
-      while (true) {
+      while (!stopped) {
         const why = yield* follow<Unreachable | null>("next");
         if (stopped || why === null) return;
         console.warn(unreachable(leader, why));
       }
     });
-    return yield* inBackground(
+    return inBackground(
+      follow<null>("start", { username }),
+      stop,
       Effect.gen(function* () {
         const fiber = yield* Effect.forkChild(following, { startImmediately: true });
         // Cancelling next mid-switch can strand the tab between logout and login.
-        yield* Effect.onInterrupt(Fiber.join(fiber), () => {
+        yield* Effect.onInterrupt(Effect.interruptible(Fiber.join(fiber)), () => {
           stopped = true;
-          return Effect.andThen(follow<null>("stop"), Fiber.join(fiber));
+          return Effect.andThen(stop, Fiber.join(fiber));
         });
       }),
     );
@@ -2207,10 +2241,9 @@ const loopTaunt = <RunScope extends Scope.Scope = never>(
   plan: LoopTauntPlan<RunScope>,
   { timeout }: ArmyStepOptions = {},
 ): Effect.Effect<Rotation, never, RunScope> =>
-  Effect.gen(function* () {
-    yield* requireBackground;
+  Effect.suspend(() => {
     const targets = plan.flat();
-    yield* army<null>("loopTaunt", {
+    const join = army<null>("loopTaunt", {
       plan: plan.map((group) =>
         group.map(({ target, players, on, skipWhen }) => ({
           target,
@@ -2230,13 +2263,18 @@ const loopTaunt = <RunScope extends Scope.Scope = never>(
         const skip: boolean =
           skipWhen !== undefined &&
           Option.getOrElse(
-            yield* failingTheScript(run(skipWhen())).pipe(Effect.timeoutOption("1 second")),
+            yield* failingTheScript(runTurn(skipWhen)).pipe(Effect.timeoutOption("1 second")),
             () => true,
           );
         answered = { lease: turn.lease, cast: !skip };
       }
     });
-    return yield* inBackground(Effect.ensuring(taunting, army<null>("tauntLeave")));
+    const leave = army<null>("tauntLeave");
+    return inBackground(
+      Effect.andThen(requireMembership, join),
+      leave,
+      Effect.ensuring(Effect.interruptible(taunting), leave),
+    );
   });
 
 /** Coordinates multiple accounts running the same script; every member must reach shared steps in the same order. */
