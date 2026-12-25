@@ -66,7 +66,6 @@ pub(super) struct Pending {
     pub(super) to: SharedString,
 }
 
-#[derive(Clone)]
 struct Draft {
     link: SharedString,
     error: SharedString,
@@ -733,22 +732,14 @@ mod tests {
                 Recommended {
                     name: "Dailies".into(),
                     description: Some("Daily quests, spins and boss runs.".into()),
-                    locator: crate::packages::Locator {
-                        owner: "toommyliu".into(),
-                        repo: "mira".into(),
-                        branch: Some("main".into()),
-                        path: PackagePath::parse("script-packages/dailies").unwrap(),
-                    },
+                    locator: Locator::parse("toommyliu/mira/tree/main/script-packages/dailies")
+                        .unwrap(),
                 },
                 Recommended {
                     name: "Consumables".into(),
                     description: None,
-                    locator: crate::packages::Locator {
-                        owner: "toommyliu".into(),
-                        repo: "mira".into(),
-                        branch: Some("main".into()),
-                        path: PackagePath::parse("script-packages/consumables").unwrap(),
-                    },
+                    locator: Locator::parse("toommyliu/mira/tree/main/script-packages/consumables")
+                        .unwrap(),
                 },
             ];
         });
