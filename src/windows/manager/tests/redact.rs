@@ -242,10 +242,6 @@ const SCENES: &[(&str, Act)] = &[
     ("edit-setup", |_, manager, window, cx| {
         manager.edit_setup(SetupId::numbered(1), window, cx)
     }),
-    ("delete-in-form", |_, manager, window, cx| {
-        manager.edit_setup(SetupId::numbered(1), window, cx);
-        manager.ask_delete_setup(true, window, cx)
-    }),
     ("edit-account", |cast, manager, _, cx| {
         let account = cast.account(1, cx);
         manager.edit(Some(&account), cx)

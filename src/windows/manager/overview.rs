@@ -13,7 +13,7 @@ use mira_ui::{
     primitives::{
         Align, Button, ContextMenu, DropdownMenu, Icon, MenuItem, Scrollbar,
         button::{Size, Variant},
-        small_icon,
+        icon, small_icon,
     },
     theme::tabular,
     v_flex,
@@ -149,7 +149,9 @@ impl Manager {
             Scope::Setup(id) => fleet.setup(id),
         };
         let header = self.overview_header(theme, setup, &rows, fleet, window, cx);
-        let schedule = setup.map(|view| {
+        let schedulable =
+            setup.filter(|view| view.planned.is_some() || start_blocked(view).is_none());
+        let schedule = schedulable.map(|view| {
             h_flex()
                 .flex_none()
                 .px(theme.space(4.0))
@@ -185,14 +187,8 @@ impl Manager {
             .zip(centered)
             .map(|(row, centered)| self.account_row(theme, row, centered, window, cx))
             .collect();
-        let list = if empty {
-            div()
-                .px(theme.space(4.0))
-                .pt(theme.space(2.0))
-                .text_size(small(theme))
-                .text_color(theme.muted_foreground)
-                .child("This setup has no accounts.")
-                .into_any_element()
+        let list = if let Some(view) = setup.filter(|_| empty) {
+            empty_setup(theme, view, cx).into_any_element()
         } else {
             div()
                 .relative()
@@ -270,7 +266,7 @@ impl Manager {
             .gap(theme.space(1.5))
             .debug_selector(|| "overview-actions".into())
             .map(|actions| match setup {
-                Some(view) => actions.children(self.setup_actions(view, cx)),
+                Some(view) => actions.children(self.setup_actions(theme, view, cx)),
                 None => actions.children(self.fleet_actions(rows, fleet, cx)),
             });
         let about = v_flex()
@@ -433,15 +429,14 @@ impl Manager {
         launch.into_iter().chain(stop).chain([run]).collect()
     }
 
-    fn setup_actions(&self, view: &SetupView, cx: &mut Context<Self>) -> Vec<Button> {
+    fn setup_actions(
+        &self,
+        theme: &Theme,
+        view: &SetupView,
+        cx: &mut Context<Self>,
+    ) -> Vec<Button> {
         let id = view.setup.id();
-        let missing = if view.setup.queue.is_empty() {
-            Some("Add a script to this setup first")
-        } else if view.members.is_empty() {
-            Some("Add at least one account to this setup first")
-        } else {
-            None
-        };
+        let missing = start_blocked(view);
         let stop = (view.running + view.waiting > 0).then(|| {
             Button::new("stop-setup", "Stop")
                 .on_click(cx.listener(|this, _, _, cx| this.stop_setup(cx)))
@@ -461,8 +456,10 @@ impl Manager {
         };
         [
             Some(
-                Button::new("edit-setup", "Edit setup")
+                Button::new("edit-setup", "Edit")
                     .variant(Variant::Ghost)
+                    .text_color(theme.muted_foreground)
+                    .start_slot(icon(Icon::SquarePen, theme.muted_foreground))
                     .on_click(
                         cx.listener(move |this, _, window, cx| this.edit_setup(id, window, cx)),
                     ),
@@ -932,6 +929,41 @@ impl Manager {
             .child(drag_area().h(theme.space(4.0)))
             .into_any_element()
     }
+}
+
+fn start_blocked(view: &SetupView) -> Option<&'static str> {
+    if view.setup.queue.is_empty() {
+        Some("Add a script to this setup first")
+    } else if view.members.is_empty() {
+        Some("Add at least one account to this setup first")
+    } else {
+        None
+    }
+}
+
+fn empty_setup(theme: &Theme, view: &SetupView, cx: &mut Context<Manager>) -> Div {
+    let (says, add) = if view.setup.queue.is_empty() {
+        (
+            "This setup has no scripts or accounts.",
+            "Add scripts and accounts",
+        )
+    } else {
+        ("This setup has no accounts.", "Add accounts")
+    };
+    let id = view.setup.id();
+    v_flex()
+        .flex_1()
+        .items_center()
+        .justify_center()
+        .gap(theme.space(3.0))
+        .py(theme.space(6.0))
+        .text_color(theme.muted_foreground)
+        .child(says)
+        .child(
+            Button::new("fill-setup", add)
+                .variant(Variant::Primary)
+                .on_click(cx.listener(move |this, _, window, cx| this.edit_setup(id, window, cx))),
+        )
 }
 
 pub(super) fn small(theme: &Theme) -> Pixels {

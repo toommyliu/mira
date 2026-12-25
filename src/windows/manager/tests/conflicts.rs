@@ -486,22 +486,31 @@ fn a_start_that_finds_busy_accounts_can_be_cancelled(cx: &mut gpui::TestAppConte
     let (manager, cx, dir) = open_manager("start-cancelled", Some("Warlord farm"), cx);
     init_client(&dir, cx);
     cx.simulate_accessibility_activation();
-    manager.update(cx, |manager, cx| {
+    let busy = |names: &[&str]| {
         let hunting = ended("hunt.ts", ScriptPhase::Running, Instant::now());
-        supply(
-            HashMap::from([(id("main"), online("main", "yulgar", "Enter", Some(hunting)))]),
-            cx,
-        );
-        manager.start_current(cx);
-    });
-    cx.run_until_parked();
-    assert!(busy_in_prompt(&manager, cx).is_some());
-    let screen = accessibility_tree(cx).to_string();
-    for action in ["Cancel", "Skip busy", "Add to queue", "Replace"] {
-        assert!(screen.contains(action), "{action}");
+        names
+            .iter()
+            .map(|name| {
+                let presence = online(name, "yulgar", "Enter", Some(hunting.clone()));
+                (id(name), presence)
+            })
+            .collect()
+    };
+    for (names, some_free) in [(&["main", "alt2"][..], false), (&["main"], true)] {
+        manager.update(cx, |manager, cx| {
+            supply(busy(names), cx);
+            manager.start_current(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(busy_in_prompt(&manager, cx).unwrap(), names);
+        let screen = accessibility_tree(cx).to_string();
+        for action in ["Cancel", "Add to queue", "Replace"] {
+            assert!(screen.contains(action), "{action}");
+        }
+        assert_eq!(screen.contains("Skip busy"), some_free);
+        manager.update(cx, |manager, cx| manager.dismiss(cx));
+        cx.run_until_parked();
     }
-    manager.update(cx, |manager, cx| manager.dismiss(cx));
-    cx.run_until_parked();
     assert!(!cx.read(|cx| dispatched("main", cx) || dispatched("alt2", cx)));
     std::fs::remove_dir_all(dir).unwrap();
 }

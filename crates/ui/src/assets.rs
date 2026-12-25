@@ -42,6 +42,9 @@ impl AssetSource for Assets {
             "icons/rotate-cw.svg" => include_str!("../assets/icons/lucide/rotate-cw.svg"),
             "icons/rotate-ccw.svg" => include_str!("../assets/icons/lucide/rotate-ccw.svg"),
             "icons/search.svg" => include_str!("../assets/icons/lucide/search.svg"),
+            "icons/square-pen.svg" => {
+                include_str!("../assets/icons/lucide/square-pen.svg")
+            }
             "icons/square.svg" => include_str!("../assets/icons/lucide/square.svg"),
             "icons/triangle-alert.svg" => {
                 include_str!("../assets/icons/lucide/triangle-alert.svg")

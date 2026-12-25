@@ -753,92 +753,6 @@ fn a_closed_editor_fades_out_whole_however_late_it_is_drawn(cx: &mut gpui::TestA
 }
 
 #[gpui::test]
-fn deleting_a_setup_takes_a_second_press_and_returns_to_the_overview(
-    cx: &mut gpui::TestAppContext,
-) {
-    let (manager, cx, dir) = open_editor("setup-delete", Some("Daily"), |_, _| {}, cx);
-    let before = saved(&dir);
-    let question = "Delete Daily? Its accounts stay in Mira.";
-    for back_out in ["enter", "escape"] {
-        press("Delete", cx);
-        assert!(says(question, cx));
-        assert_eq!(focused(cx), "Keep setup");
-        assert!(says(&format!("\"description\":\"{question}\""), cx));
-        save(&manager, cx);
-        keystroke(back_out, cx);
-        assert!(!says(question, cx));
-        assert_eq!(focused(cx), "Delete");
-        assert_eq!(saved(&dir), before);
-    }
-
-    keystroke("enter", cx);
-    press("Delete setup", cx);
-    assert_eq!(saved(&dir), before[1..]);
-    manager.read_with(cx, |manager, _| {
-        assert_eq!(manager.page, Page::Overview(Scope::All));
-        assert!(!manager.dialog_open());
-    });
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[gpui::test]
-fn a_refused_delete_keeps_the_editor_and_what_was_changed_in_it(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_editor("setup-delete-refused", Some("Daily"), |_, _| {}, cx);
-    type_name("Daily bosses", cx);
-    cx.update(|_, cx| rename(id_of("Warlord farm", cx), "Gold farm", cx));
-    cx.run_until_parked();
-    press("Delete", cx);
-    press("Delete setup", cx);
-    form(&manager, cx, |form, cx| {
-        assert!(form.open);
-        assert_eq!(form.name.read(cx).text(), "Daily bosses");
-        assert_eq!(
-            form.error.as_deref(),
-            Some("Accounts or setups changed. Close this and open it again.")
-        );
-    });
-    assert_eq!(focused(cx), "Delete");
-    assert_eq!(saved(&dir).len(), 2);
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[gpui::test]
-fn a_delete_that_could_not_be_written_brings_the_editor_back(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_editor("setup-delete-unwritten", Some("Daily"), |_, _| {}, cx);
-    type_name("Daily bosses", cx);
-    let page = manager.read_with(cx, |manager, _| manager.page.clone());
-    let locked = crate::data_file::block_replacement(dir.join("accounts.json"));
-    press("Delete", cx);
-    press("Delete setup", cx);
-    form(&manager, cx, |form, cx| {
-        assert!(form.open);
-        assert_eq!(form.name.read(cx).text(), "Daily bosses");
-        assert!(form.error.as_ref().unwrap().contains("couldn't save"));
-    });
-    assert!(manager.read_with(cx, |manager, _| manager.page == page));
-    drop(locked);
-    save(&manager, cx);
-    assert!(manager.read_with(cx, |manager, _| !manager.dialog_open()));
-    assert!(saved(&dir).iter().any(|setup| setup.name == "Daily bosses"));
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[gpui::test]
-fn a_setup_deleted_elsewhere_takes_its_delete_question_with_it(cx: &mut gpui::TestAppContext) {
-    let (manager, cx, dir) = open_editor("setup-deleted-elsewhere", Some("Daily"), |_, _| {}, cx);
-    press("Delete", cx);
-    cx.update(|_, cx| {
-        AccountsStore::remove_setup(id_of("Daily", cx), cx).unwrap();
-    });
-    cx.run_until_parked();
-    assert!(!says("Its accounts stay in Mira.", cx));
-    assert!(!says("\"Delete\"", cx));
-    keystroke("escape", cx);
-    assert!(manager.read_with(cx, |manager, _| !manager.dialog_open()));
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[gpui::test]
 fn accounts_are_picked_by_dragging_down_the_list_or_all_at_once(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_editor("setup-accounts", None, |_, _| {}, cx);
     let members = |cx: &mut gpui::VisualTestContext| {
@@ -971,18 +885,6 @@ fn snapshot_the_setup_editor() {
             Scene::MidRun,
             daily,
             edit(lose_a_script),
-        );
-        shoot(
-            &name("delete"),
-            size,
-            Scene::MidRun,
-            daily,
-            |manager, window, cx| {
-                edit(|setup| {
-                    setup.name = "Every boss that drops a Scroll of Enrage before reset".into()
-                })(manager, window, cx);
-                manager.ask_delete_setup(true, window, cx);
-            },
         );
     }
 }

@@ -763,17 +763,25 @@ impl Manager {
         };
         let (title, description, actions): (String, String, Vec<AnyElement>) = match &confirm.ask {
             Ask::Start { setup, name, busy } => {
-                let names = busy.members().map(|(id, name)| shown(id, name));
-                let (sentence, button) = replace(&names.collect::<Vec<_>>());
+                let names: Vec<_> = busy.members().map(|(id, name)| shown(id, name)).collect();
+                let (sentence, button) = replace(&names);
+                let some_free = AccountsStore::read(cx)
+                    .setup(*setup)
+                    .is_some_and(|setup| setup.members.len() > names.len());
+                let mut choices = vec![cancel()];
+                if some_free {
+                    choices.push(beside("confirm-skip", "Skip busy", Conflicts::Skip));
+                }
+                choices.push(beside(
+                    "confirm-enqueue",
+                    "Add to queue",
+                    Conflicts::Enqueue,
+                ));
+                choices.push(button);
                 (
                     format!("Start {}?", redacted::setup(*setup, name.clone(), cx)),
                     sentence,
-                    vec![
-                        cancel(),
-                        beside("confirm-skip", "Skip busy", Conflicts::Skip),
-                        beside("confirm-enqueue", "Add to queue", Conflicts::Enqueue),
-                        button,
-                    ],
+                    choices,
                 )
             }
             Ask::Run { script, agreed, .. } => {
@@ -870,6 +878,7 @@ impl Manager {
                 )
             }
         };
+        let four = actions.len() == 4;
         actions
             .into_iter()
             .fold(
@@ -878,9 +887,7 @@ impl Manager {
                     .when(!description.is_empty(), |dialog| {
                         dialog.description(description)
                     })
-                    .when(matches!(confirm.ask, Ask::Start { .. }), |dialog| {
-                        dialog.width(FOUR_CHOICES)
-                    }),
+                    .when(four, |dialog| dialog.width(FOUR_CHOICES)),
                 |dialog, action| dialog.action(action),
             )
             .on_close(move |window, cx| dismiss(&(), window, cx))

@@ -223,6 +223,18 @@ fn snapshot_the_overview_and_a_setup() {
         shoot(name, opening(), scene, Some("Daily"), |_, _, _| {});
     }
     shoot(
+        "manager-setup-empty",
+        opening(),
+        Scene::NotStarted,
+        Some("Daily"),
+        |_, _, cx| {
+            change_setup(id_of("Daily", cx), cx, |setup| {
+                setup.members.clear();
+                setup.queue.clear();
+            });
+        },
+    );
+    shoot(
         "manager-setup-min",
         size(px(720.0), px(420.0)),
         Scene::MidRun,
