@@ -4,7 +4,7 @@ use crate::scripting::Limit;
 #[test]
 fn a_turn_that_never_yields_is_killed_at_the_limit() {
     let limits = Limits {
-        turn: Duration::from_millis(300),
+        turn: Duration::from_millis(100),
         ..Limits::default()
     };
     for script in [

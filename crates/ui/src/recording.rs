@@ -1,9 +1,4 @@
-use std::{
-    fmt::Write as _,
-    path::{Path, PathBuf},
-    process::Command,
-    time::Duration,
-};
+use std::{fmt::Write as _, path::Path, process::Command, time::Duration};
 
 use gpui::{
     AnyWindowHandle, App, Bounds, Entity, HeadlessAppContext, Pixels, Render, Size, Window, point,
@@ -36,27 +31,101 @@ const DIGITS: [[u8; 5]; 10] = [
     [7, 5, 7, 1, 7],
 ];
 
-pub struct Recording {
+pub struct Motion {
     pub frames: Vec<Frame>,
-    pub sheet: PathBuf,
-    pub summary: PathBuf,
-    pub video: Option<PathBuf>,
+    changes: Vec<Option<Change>>,
+    scale: f32,
 }
 
 pub struct Frame {
-    pub path: PathBuf,
     pub at: Duration,
     pub changed: usize,
     pub bounds: Option<Bounds<Pixels>>,
     pub callbacks: usize,
+    pub image: RgbaImage,
 }
 
-impl Recording {
+impl Motion {
     pub fn settled_at(&self) -> Duration {
         self.frames
             .iter()
             .rfind(|frame| frame.changed > 0)
             .map_or(Duration::ZERO, |frame| frame.at)
+    }
+
+    pub fn summary(&self) -> String {
+        let mut out = String::new();
+        for (index, frame) in self.frames.iter().enumerate() {
+            let _ = write!(
+                out,
+                "{index:>4} {:>6.0} ms ",
+                frame.at.as_secs_f64() * 1000.0
+            );
+            let _ = match frame.bounds {
+                None if index == 0 => writeln!(out, "before"),
+                None => writeln!(out, "still"),
+                Some(bounds) => writeln!(
+                    out,
+                    "{:>7} px changed in {}",
+                    frame.changed,
+                    describe(bounds)
+                ),
+            };
+        }
+        out
+    }
+
+    fn save(&self, name: &str) {
+        assert!(
+            Path::new(name).file_name() == Some(name.as_ref()),
+            "{name:?} must be a single folder name"
+        );
+        let dir = snapshot_dir().join(name);
+        match std::fs::remove_dir_all(&dir) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                panic!("clear {}: {error}", dir.display())
+            }
+            _ => {}
+        }
+        std::fs::create_dir_all(&dir).expect("create the recording folder");
+        let Self {
+            frames,
+            changes,
+            scale,
+        } = self;
+        for (index, frame) in frames.iter().enumerate() {
+            frame
+                .image
+                .save(dir.join(format!("{index:03}.png")))
+                .expect("write a frame");
+        }
+
+        let last = changes.iter().rposition(Option::is_some).unwrap_or(0);
+        let shown = &frames[..=(last + 1).min(frames.len() - 1)];
+        let whole = &frames[0].image;
+        let crop = changes
+            .iter()
+            .flatten()
+            .copied()
+            .reduce(Change::union)
+            .map_or(Change::whole(whole), |change| {
+                change.padded((MARGIN * scale) as u32, whole)
+            });
+        let (sheet, stride) = contact_sheet(shown, crop, scale.round().max(1.0) as u32);
+        sheet
+            .save(dir.join("sheet.png"))
+            .expect("write the contact sheet");
+        let summary = format!(
+            "{name}: {} frames at {:.1} ms, bounds in points as x,y wxh\n\
+             sheet.png crops to {} and shows every {stride} frame(s) and the last, labelled in ms\n\
+             frame 0 is the window before the action, frame N renders N frames after it\n\n{}",
+            frames.len(),
+            FRAME.as_secs_f64() * 1000.0,
+            describe(crop.bounds(*scale)),
+            self.summary(),
+        );
+        std::fs::write(dir.join("frames.txt"), summary).expect("write the frame summary");
+        encode(&dir);
     }
 }
 
@@ -66,20 +135,18 @@ pub fn record<V: Render + 'static>(
     length: Duration,
     build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
     act: impl FnOnce(&mut HeadlessAppContext, AnyWindowHandle),
-) -> Recording {
-    assert!(
-        Path::new(name).file_name() == Some(name.as_ref()),
-        "{name:?} must be a single folder name"
-    );
-    let dir = snapshot_dir().join(name);
-    match std::fs::remove_dir_all(&dir) {
-        Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-            panic!("clear {}: {error}", dir.display())
-        }
-        _ => {}
-    }
-    std::fs::create_dir_all(&dir).expect("create the recording folder");
+) -> Motion {
+    let motion = observe(size, length, build, act);
+    motion.save(name);
+    motion
+}
 
+pub fn observe<V: Render + 'static>(
+    size: Size<Pixels>,
+    length: Duration,
+    build: impl FnOnce(&mut Window, &mut App) -> Entity<V>,
+    act: impl FnOnce(&mut HeadlessAppContext, AnyWindowHandle),
+) -> Motion {
     let mut cx = headless();
     let window = open(&mut cx, size, Theme::dark(), build);
     let mut images = vec![cx.capture_screenshot(window).expect("render the window")];
@@ -99,49 +166,27 @@ pub fn record<V: Render + 'static>(
     let changes: Vec<Option<Change>> = std::iter::once(None)
         .chain(images.windows(2).map(|pair| change(&pair[0], &pair[1])))
         .collect();
-    let frames: Vec<Frame> = changes
+    let frames = changes
         .iter()
         .zip(callbacks)
+        .zip(images)
         .enumerate()
-        .map(|(index, (change, callbacks))| Frame {
-            path: dir.join(format!("{index:03}.png")),
+        .map(|(index, ((change, callbacks), image))| Frame {
             at: FRAME * index as u32,
             changed: change.map_or(0, |change| change.pixels),
             bounds: change.map(|change| change.bounds(scale)),
             callbacks,
+            image,
         })
         .collect();
-    for (image, frame) in images.iter().zip(&frames) {
-        image.save(&frame.path).expect("write a frame");
-    }
-
-    let last = changes.iter().rposition(Option::is_some).unwrap_or(0);
-    let shown = &images[..=(last + 1).min(images.len() - 1)];
-    let crop = changes
-        .iter()
-        .flatten()
-        .copied()
-        .reduce(Change::union)
-        .map_or(Change::whole(&images[0]), |change| {
-            change.padded((MARGIN * scale) as u32, &images[0])
-        });
-    let (sheet, stride) = contact_sheet(shown, &frames, crop, scale.round().max(1.0) as u32);
-    let sheet_path = dir.join("sheet.png");
-    sheet.save(&sheet_path).expect("write the contact sheet");
-
-    let summary = summarize(name, &frames, stride, crop, scale);
-    let summary_path = dir.join("frames.txt");
-    std::fs::write(&summary_path, summary).expect("write the frame summary");
-
-    Recording {
+    Motion {
         frames,
-        sheet: sheet_path,
-        summary: summary_path,
-        video: encode(&dir),
+        changes,
+        scale,
     }
 }
 
-fn encode(dir: &Path) -> Option<PathBuf> {
+fn encode(dir: &Path) {
     let video = dir.join("video.mp4");
     let output = Command::new("ffmpeg")
         .current_dir(dir)
@@ -152,17 +197,13 @@ fn encode(dir: &Path) -> Option<PathBuf> {
         .arg(&video)
         .output();
     match output {
-        Ok(output) if output.status.success() => Some(video),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Ok(output) if output.status.success() => {}
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
         Ok(output) => {
             let error = String::from_utf8_lossy(&output.stderr);
             eprintln!("skipped {}: {}", video.display(), error.trim());
-            None
         }
-        Err(error) => {
-            eprintln!("skipped {}: {error}", video.display());
-            None
-        }
+        Err(error) => eprintln!("skipped {}: {error}", video.display()),
     }
 }
 
@@ -248,12 +289,7 @@ fn change(before: &RgbaImage, after: &RgbaImage) -> Option<Change> {
         .reduce(Change::union)
 }
 
-fn contact_sheet(
-    images: &[RgbaImage],
-    frames: &[Frame],
-    crop: Change,
-    scale: u32,
-) -> (RgbaImage, usize) {
+fn contact_sheet(frames: &[Frame], crop: Change, scale: u32) -> (RgbaImage, usize) {
     let dot = 2 * scale;
     let label = 7 * dot;
     let gap = 2 * scale;
@@ -266,12 +302,12 @@ fn contact_sheet(
     let shot = (crop.width() / shrink, crop.height() / shrink);
     let tile = (shot.0, label + shot.1);
     let fit = |edge: u32, length: u32| ((SHEET_EDGE + gap) / (length + gap)).clamp(1, edge);
-    let columns = fit(images.len() as u32, tile.0);
-    let rows = fit(images.len() as u32, tile.1);
-    let stride = images.len().div_ceil((columns * rows) as usize);
-    let mut picked: Vec<usize> = (0..images.len()).step_by(stride).collect();
+    let columns = fit(frames.len() as u32, tile.0);
+    let rows = fit(frames.len() as u32, tile.1);
+    let stride = frames.len().div_ceil((columns * rows) as usize);
+    let mut picked: Vec<usize> = (0..frames.len()).step_by(stride).collect();
     if let Some(last) = picked.last_mut() {
-        *last = images.len() - 1;
+        *last = frames.len() - 1;
     }
     let columns = columns.min(picked.len() as u32);
     let rows = (picked.len() as u32).div_ceil(columns);
@@ -307,7 +343,7 @@ fn contact_sheet(
             }
         }
         let cropped = imageops::crop_imm(
-            &images[index],
+            &frames[index].image,
             crop.min.0,
             crop.min.1,
             crop.width(),
@@ -324,37 +360,6 @@ fn contact_sheet(
         imageops::replace(&mut sheet, &shot, i64::from(x), i64::from(y + label));
     }
     (sheet, stride)
-}
-
-fn summarize(name: &str, frames: &[Frame], stride: usize, crop: Change, scale: f32) -> String {
-    let crop = crop.bounds(scale);
-    let mut out = format!(
-        "{name}: {} frames at {:.1} ms, bounds in points as x,y wxh\n\
-         sheet.png crops to {} and shows every {} frame(s) and the last, labelled in ms\n\
-         frame 0 is the window before the action, frame N renders N frames after it\n\n",
-        frames.len(),
-        FRAME.as_secs_f64() * 1000.0,
-        describe(crop),
-        stride,
-    );
-    for (index, frame) in frames.iter().enumerate() {
-        let _ = write!(
-            out,
-            "{index:>4} {:>6.0} ms ",
-            frame.at.as_secs_f64() * 1000.0
-        );
-        let _ = match frame.bounds {
-            None if index == 0 => writeln!(out, "before"),
-            None => writeln!(out, "still"),
-            Some(bounds) => writeln!(
-                out,
-                "{:>7} px changed in {}",
-                frame.changed,
-                describe(bounds)
-            ),
-        };
-    }
-    out
 }
 
 fn describe(bounds: Bounds<Pixels>) -> String {

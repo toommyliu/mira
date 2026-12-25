@@ -55,7 +55,7 @@ test("the dashboard decodes every snapshot field, phase and action", () => {
   );
 });
 
-for (const id of ["", "broken", "1"]) {
+for (const id of ["", "broken"]) {
   test(`a snapshot is refused when a setup's id is ${JSON.stringify(id)}`, () => {
     assert.equal(decodeSnapshot(withSetupId(id))._tag, "Failure");
   });

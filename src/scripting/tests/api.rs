@@ -113,7 +113,7 @@ export default function* () {
         assert!(Instant::now() < deadline, "the first deposit never arrived");
         std::thread::sleep(Duration::from_millis(10));
     }
-    std::thread::sleep(Duration::from_millis(300));
+    std::thread::sleep(Duration::from_millis(50));
     let first = player.held.lock().unwrap().pop().unwrap();
     let answered = Instant::now();
     first.reply.send(Ok(json!(true)));
@@ -3411,7 +3411,7 @@ export default function* () {
     assert!(
         started
             .outcome
-            .recv_timeout(Duration::from_secs(2))
+            .recv_timeout(Duration::from_millis(200))
             .is_err(),
         "the script ended while sleeping forever"
     );

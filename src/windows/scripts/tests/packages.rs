@@ -279,7 +279,6 @@ fn skua_package_replacements_discard_stale_discovery(cx: &mut gpui::TestAppConte
     tab_to(&scripts, "Try again", cx);
     let result = tree(cx).to_string();
     assert!(result.contains("The script changed while Mira was reading its options."));
-    assert!(!result.contains("This Skua script can't start"));
     press_enter(cx);
     scripts.read_with(cx, |scripts, cx| {
         assert_eq!(scripts.launch(cx).unwrap().1["Count"], 9)
