@@ -1,6 +1,12 @@
 mod schedule;
 
-use std::{collections::BTreeMap, future, io, iter, path::PathBuf, ptr::NonNull, time::Duration};
+use std::{
+    collections::BTreeMap,
+    future, io, iter,
+    path::{Path, PathBuf},
+    ptr::NonNull,
+    time::Duration,
+};
 
 use block2::RcBlock;
 use chrono::{
@@ -8,7 +14,7 @@ use chrono::{
     Timelike as _, Utc, WeekdaySet,
 };
 use chrono_tz::{America::New_York, Tz};
-use gpui::{App, AsyncApp, Global, SharedString, Task};
+use gpui::{App, AsyncApp, BorrowAppContext as _, Global, SharedString, Task};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSSystemClockDidChangeNotification,
@@ -25,7 +31,7 @@ use serde::{
 use self::schedule::Schedule;
 pub(crate) use self::schedule::{Days, Due, RunResult, ScheduleOutcome, ScheduleTrigger};
 use crate::{
-    accounts::{self, AccountsStore, setups::SetupId},
+    accounts::{self, AccountsStore, LoadedAccounts, setups::SetupId},
     data_file::{self, FileRevision},
     script_inputs,
 };
@@ -341,6 +347,33 @@ struct Retry {
     _task: Task<()>,
 }
 
+pub(crate) struct LoadedSchedules {
+    store: ScheduleStore,
+    unsaved: Option<ScheduleError>,
+}
+
+pub(crate) fn load_with_accounts(data: &Path) -> (LoadedAccounts, LoadedSchedules) {
+    loop {
+        let (accounts, schedules) =
+            AccountsStore::load_with_schedules(data, |path| ScheduleStore::open(path, Utc::now()));
+        let mut store =
+            schedules.unwrap_or_else(|| ScheduleStore::unread(data.join("schedules.json")));
+        let unsaved = if store.converted {
+            match store.save() {
+                Ok(SaveOutcome::ChangedOutside) => continue,
+                Ok(SaveOutcome::Saved) => None,
+                Err(error) => {
+                    store.converted = false;
+                    Some(error)
+                }
+            }
+        } else {
+            None
+        };
+        return (accounts, LoadedSchedules { store, unsaved });
+    }
+}
+
 pub(crate) struct ScheduleDriver {
     store: ScheduleStore,
     now: Box<dyn Fn() -> DateTime<Utc>>,
@@ -415,28 +448,7 @@ fn persist_once(cx: &mut App) -> Result<SaveOutcome, ScheduleError> {
         }
         Err(error) => error,
     };
-    let warning = format!("Schedule changes are active but unsaved. {error}. Mira will retry. Quitting now will discard the changes.").into();
-    if let Some(retry) = &mut scheduler.retry {
-        retry.warning = warning;
-    } else {
-        tracing::error!(%error, path = %scheduler.store.path.display(), "couldn't save the schedules");
-        let task = cx.spawn(async |cx| {
-            let mut wait = Duration::from_secs(1);
-            loop {
-                cx.background_executor().timer(wait).await;
-                let retried = cx
-                    .update(|cx| edit(cx, |cx| Ok(cx.global::<ScheduleDriver>().retry.is_some())));
-                if retried.is_ok() {
-                    return;
-                }
-                wait = (wait * 2).min(Duration::from_secs(60));
-            }
-        });
-        cx.global_mut::<ScheduleDriver>().retry = Some(Retry {
-            warning,
-            _task: task,
-        });
-    }
+    cx.update_global::<ScheduleDriver, _>(|driver, cx| driver.retry_save(&error, cx));
     Err(error)
 }
 
@@ -453,15 +465,53 @@ fn edit(
 }
 
 impl ScheduleDriver {
+    #[cfg(test)]
     pub(crate) fn open(path: PathBuf, now: impl Fn() -> DateTime<Utc> + 'static) -> Self {
+        Self::new(reopened(path, now()), now)
+    }
+
+    pub(crate) fn from_loaded(loaded: LoadedSchedules, cx: &App) -> Self {
+        let mut driver = Self::new(loaded.store, Utc::now);
+        if let Some(error) = loaded.unsaved {
+            driver.retry_save(&error, cx);
+        }
+        driver
+    }
+
+    fn new(store: ScheduleStore, now: impl Fn() -> DateTime<Utc> + 'static) -> Self {
         let (wake, woken) = async_channel::bounded(1);
         Self {
-            store: reopened(path, now()),
+            store,
             now: Box::new(now),
             wake,
             woken,
             retry: None,
         }
+    }
+
+    fn retry_save(&mut self, error: &ScheduleError, cx: &App) {
+        let warning = format!("Schedule changes are active but unsaved. {error}. Mira will retry. Quitting now will discard the changes.").into();
+        if let Some(retry) = &mut self.retry {
+            retry.warning = warning;
+            return;
+        }
+        tracing::error!(%error, path = %self.store.path.display(), "couldn't save the schedules");
+        let task = cx.spawn(async |cx| {
+            let mut wait = Duration::from_secs(1);
+            loop {
+                cx.background_executor().timer(wait).await;
+                let retried = cx
+                    .update(|cx| edit(cx, |cx| Ok(cx.global::<ScheduleDriver>().retry.is_some())));
+                if retried.is_ok() {
+                    return;
+                }
+                wait = (wait * 2).min(Duration::from_secs(60));
+            }
+        });
+        self.retry = Some(Retry {
+            warning,
+            _task: task,
+        });
     }
 
     pub(crate) fn start(

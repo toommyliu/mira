@@ -9,17 +9,13 @@ use objc2_app_kit::{NSAlertStyle, NSApplication};
 use reqwest::header::HeaderValue;
 
 use crate::{
-    accounts::{
-        AccountsStore, account_settings::AccountSettingsStore, combat_profiles::CombatProfileStore,
-    },
+    accounts::{account_settings::AccountSettingsStore, combat_profiles::CombatProfileStore},
     army::Armies,
     data_file,
     packages::{self, PackageManager, github::Account},
     remote::RemoteService,
     ruffle::net::load_device_id,
-    schedules::{self, ScheduleDriver},
-    script_inputs::{self, ScriptInputStore},
-    scripting, settings,
+    schedules, script_inputs, scripting, settings,
     tabs::{registry::TabRegistry, script_catalog::ScriptCatalog},
     updates::{self, UpdateController},
     windows::{self, app_menu, migrations, quit, shortcuts},
@@ -99,9 +95,9 @@ pub(crate) fn run() -> anyhow::Result<()> {
                     quit::init(cx);
                     windows::bind_keys(cx);
                     migrations::start(
-                        startup.data.join("script-inputs.json"),
+                        startup.data.clone(),
                         startup.files.join("inputs"),
-                        move |inputs, cx| start(startup, inputs, cx),
+                        move |stores, cx| start(startup, stores, cx),
                         cx,
                     );
                 });
@@ -111,13 +107,12 @@ pub(crate) fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
-fn start(startup: Startup, inputs: ScriptInputStore, cx: &mut App) -> Task<bool> {
+fn start(startup: Startup, stores: migrations::Stores, cx: &mut App) -> Task<bool> {
     let Startup {
         data,
         files,
         device,
     } = startup;
-    let accounts = AccountsStore::open(data.join("accounts.json"));
     let account_settings = AccountSettingsStore::open(data.join("characters"));
     let profiles = CombatProfileStore::open(data.join("combat-profiles.json"));
 
@@ -155,15 +150,14 @@ fn start(startup: Startup, inputs: ScriptInputStore, cx: &mut App) -> Task<bool>
         io.clone(),
         cx,
     );
-    let schedules = ScheduleDriver::open(data.join("schedules.json"), chrono::Utc::now);
     let remote = RemoteService::new(data.clone(), io.clone());
     let updates = UpdateController::new(io);
 
     cx.set_global(account_settings);
     cx.set_global(profiles);
-    script_inputs::install(inputs, cx);
+    script_inputs::install(stores.inputs, cx);
     cx.set_global(catalog);
-    accounts.install(cx);
+    stores.accounts.install(cx);
     windows::register_client(tabs, cx);
     scripting::init_files(files.join("data"));
     if let Some(runtime) = dotnet {
@@ -175,7 +169,9 @@ fn start(startup: Startup, inputs: ScriptInputStore, cx: &mut App) -> Task<bool>
     let types = data.join("types");
     let prepared = packages.start(cx);
     link_scripts(scripts.clone(), types.clone(), files.join("packages"), cx);
-    schedules.start(crate::fleet::commands::start_scheduled, cx);
+    stores
+        .schedules
+        .start(crate::fleet::commands::start_scheduled, cx);
     schedules::wake_on_system_changes(cx);
     remote.start(cx);
     updates.start(prepared, cx);

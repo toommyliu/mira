@@ -1,0 +1,6 @@
+{
+  "accounts": [{ "name": "Main", "username": "Main", "password": "example" }],
+  "setups": [
+    { "name": "Hunt", "script": "/mira-fixtures/hunt.ts", "members": [{ "username": "Main" }] }
+  ]
+}

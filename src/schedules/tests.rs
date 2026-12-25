@@ -1232,7 +1232,12 @@ fn a_versioned_schedule_file_prevents_rekeying_and_saving(cx: &mut gpui::TestApp
     fs::write(&accounts, OLD_ACCOUNTS).unwrap();
     fs::write(&schedules, &future).unwrap();
 
-    open_scheduler(dir.path(), "2026-12-10T09:00:00Z".parse().unwrap(), cx);
+    let (loaded_accounts, loaded_schedules) = super::load_with_accounts(dir.path());
+    cx.update(|cx| {
+        AccountsStore::from_loaded(loaded_accounts).install(cx);
+        ScheduleDriver::from_loaded(loaded_schedules, cx).start(missing, cx);
+    });
+    cx.run_until_parked();
     assert!(cx.read(|cx| AccountsStore::read(cx).unmigrated()));
     assert_eq!(fs::read_to_string(&accounts).unwrap(), OLD_ACCOUNTS);
     assert_eq!(fs::read_to_string(&schedules).unwrap(), future);
