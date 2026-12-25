@@ -615,42 +615,60 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn a_new_account_does_not_inherit_the_previous_accounts_frame_rate() {
+        use crate::automation::game_settings::tests::{drain, frame_rates, set, ticks};
+
+        let (sent, tab) = frame_rates(|| true);
+        tab.observe_frame_rate(48.0);
+        GameOptions::default().apply_to(&tab);
+        ticks(1).await;
+        assert!(drain(&sent).is_empty());
+
+        GameOptions {
+            frame_rate: Some(10),
+            ..Default::default()
+        }
+        .apply_to(&tab);
+        ticks(1).await;
+        assert_eq!(drain(&sent), [set(10.0)]);
+        GameOptions::default().apply_to(&tab);
+        ticks(2).await;
+        assert_eq!(drain(&sent), [set(24.0)]);
+        assert_eq!(tab.frame_rate(), Some(24));
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_saved_minimal_account_keeps_its_login_rate_until_the_world_is_ready() {
         use crate::automation::game_settings::tests::{drain, frame_rates, set, stage, ticks};
-        use tokio::task::LocalSet;
 
-        LocalSet::new()
-            .run_until(async {
-                for saved in [2, 15] {
-                    let (sent, automation) = frame_rates(|| true);
-                    automation.set_online(false);
-                    let options: GameOptions = from_value(json!({
-                        "game": { "rendering": "minimal" }, "frameRate": saved
-                    }))
-                    .unwrap();
-                    automation.observe_frame_rate(24.0);
-                    options.apply_to(&automation);
-                    ticks(24).await;
-                    assert!(drain(&sent).is_empty(), "a saved rate throttled sign-in");
-                    assert_eq!(automation.frame_rate(), Some(24));
-                    automation.set_online(true);
-                    tokio::task::yield_now().await;
-                    assert_eq!(
-                        drain(&sent),
-                        [if saved == 2 { set(2.0) } else { stage(2.0) }]
-                    );
-                    automation.set_online(false);
-                    ticks(1).await;
-                    assert_eq!(automation.frame_rate(), Some(saved));
-                    automation.set_online(true);
-                    ticks(1).await;
-                    assert_eq!(automation.frame_rate(), Some(2));
-                    automation.update_game_settings(|settings| settings.rendering.resume());
-                    ticks(1).await;
-                    assert_eq!(automation.frame_rate(), Some(saved));
-                }
-            })
-            .await;
+        for saved in [2, 15] {
+            let (sent, automation) = frame_rates(|| true);
+            automation.set_online(false);
+            let options: GameOptions = from_value(json!({
+                "game": { "rendering": "minimal" }, "frameRate": saved
+            }))
+            .unwrap();
+            automation.observe_frame_rate(24.0);
+            options.apply_to(&automation);
+            ticks(24).await;
+            assert!(drain(&sent).is_empty(), "a saved rate throttled sign-in");
+            assert_eq!(automation.frame_rate(), Some(24));
+            automation.set_online(true);
+            tokio::task::yield_now().await;
+            assert_eq!(
+                drain(&sent),
+                [if saved == 2 { set(2.0) } else { stage(2.0) }]
+            );
+            automation.set_online(false);
+            ticks(1).await;
+            assert_eq!(automation.frame_rate(), Some(saved));
+            automation.set_online(true);
+            ticks(1).await;
+            assert_eq!(automation.frame_rate(), Some(2));
+            automation.update_game_settings(|settings| settings.rendering.resume());
+            ticks(1).await;
+            assert_eq!(automation.frame_rate(), Some(saved));
+        }
     }
 }
