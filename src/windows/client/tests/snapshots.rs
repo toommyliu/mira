@@ -598,22 +598,23 @@ fn empty_client_fills_the_stage() {
                 );
 
                 let scale = width as f32 / f32::from(size.width);
-                let (stage_left, chrome_bottom) = cx.update(|cx| {
-                    let layout = cx.theme().layout;
-                    let sidebar = if sidebar_open {
-                        layout.sidebar
+                let (stage_left, chrome_bottom, corner) = cx.update(|cx| {
+                    let theme = cx.theme();
+                    let (sidebar, corner) = if sidebar_open {
+                        (theme.layout.sidebar, theme.radius.control)
                     } else {
-                        Pixels::ZERO
+                        (Pixels::ZERO, Pixels::ZERO)
                     };
                     (
                         (f32::from(sidebar) * scale).round() as u32,
-                        (f32::from(layout.chrome) * scale).round() as u32,
+                        (f32::from(theme.layout.chrome) * scale).round() as u32,
+                        (f32::from(corner) * scale).round() as u32,
                     )
                 });
                 let (left, right, top, bottom) = image
                     .enumerate_pixels()
                     .filter(|&(x, y, pixel)| {
-                        x >= stage_left && y >= chrome_bottom && pixel != background
+                        x >= stage_left + corner && y >= chrome_bottom && pixel != background
                     })
                     .map(|(x, y, _)| (x, x, y, y))
                     .reduce(|(left, right, top, bottom), (x, _, y, _)| {
@@ -667,6 +668,7 @@ fn snapshot_player_and_chrome_share_the_same_frame() {
             assert_eq!(image.get_pixel(w / 2, h / 2).0, player, "stage");
             assert_ne!(image.get_pixel(w / 12, h / 2).0, player, "sidebar");
             assert_ne!(image.get_pixel(w / 2, h / 32).0, player, "game bar");
+            assert_sidebar_color_outside_the_corner(cx, window);
         },
     );
 }
@@ -838,7 +840,11 @@ impl Render for CollapsedBar {
             .relative()
             .size_full()
             .bg(gpui::black())
-            .child(crate::windows::game_bar::preview(inset, cx))
+            .child(
+                div()
+                    .bg(cx.theme().background)
+                    .child(crate::windows::game_bar::preview(inset, cx)),
+            )
             .child(start)
     }
 }

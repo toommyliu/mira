@@ -9,7 +9,8 @@ use mira_ui::{
     FOCUS_SCOPE,
     components::ShortcutRefusal,
     primitives::{
-        Button, Checkbox, CheckedState, Dialog, DropdownMenu, Icon, MenuItem, Select, ToggleGroup,
+        Button, Checkbox, CheckedState, Dialog, DialogBackdrop, DropdownMenu, Icon, MenuItem,
+        Select, ToggleGroup,
     },
 };
 
@@ -1233,7 +1234,10 @@ impl Render for OverOnePane {
             .child(
                 Dialog::new("pane", true, "Pane")
                     .alert()
-                    .over(self.pane)
+                    .over(DialogBackdrop {
+                        bounds: self.pane,
+                        bottom_left_radius: gpui::px(0.0),
+                    })
                     .body(div().debug_selector(|| "body".into()).child("Body"))
                     .action(Button::new("ok", "OK")),
             )

@@ -9,7 +9,7 @@ use std::{
 
 use gpui::{
     AnyElement, App, AppContext as _, BorrowAppContext as _, Bounds, ClickEvent, Context, Entity,
-    EntityId, FocusHandle, Focusable, InteractiveElement as _, IntoElement, Modifiers,
+    EntityId, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, Modifiers,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, Role,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     TitlebarOptions, WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, actions, div,
@@ -1177,8 +1177,17 @@ impl Client {
         game_area(self.sidebar.shown_width(window, cx.theme()), window, cx)
     }
 
+    fn stage_radius(&self, theme: &Theme) -> Pixels {
+        if self.sidebar.open {
+            theme.radius.control
+        } else {
+            Pixels::ZERO
+        }
+    }
+
     fn prepare_players(&self, window: &Window, cx: &mut Context<Self>) {
         let area = self.games_area(window, cx);
+        let bottom_left_radius = self.stage_radius(cx.theme());
         let shape = grid_shape(self.sessions.len());
         let scale = window.scale_factor();
         for (index, session) in self.sessions.iter().enumerate() {
@@ -1188,7 +1197,11 @@ impl Client {
                 Layout::Grid => Tile::new(area, shape, index, scale).game_area(),
             };
             session.view.update(cx, |view, cx| {
-                view.dialog_area = Some(DialogArea { tile, games: area });
+                view.dialog_area = Some(DialogArea {
+                    tile,
+                    games: area,
+                    bottom_left_radius,
+                });
                 let bounds = view.layout(tile, window);
                 if self.resizing.is_some() {
                     return;
@@ -1513,6 +1526,7 @@ impl Client {
         );
         theme
             .sidebar_pane()
+            .when(self.sidebar.open, |sidebar| sidebar.border_r_0())
             .w(self.sidebar.full_width(window, cx.theme()))
             .h_full()
             .child(
@@ -1658,7 +1672,6 @@ impl Client {
             .w_full()
             .items_center()
             .justify_center()
-            .bg(cx.theme().background)
             .child(
                 drag_area()
                     .absolute()
@@ -1779,6 +1792,28 @@ fn bar_layout(window: &Window, sidebar: Sidebar, theme: &Theme) -> BarLayout {
         },
         sidebar_hidden: !sidebar.open,
     }
+}
+
+// GPUI clips children to rectangles, so the game would square off the stage's rounded corner.
+fn bottom_left_corner(radius: Pixels, outside: Hsla) -> gpui::Div {
+    let border = radius / 2.0;
+    div()
+        .absolute()
+        .left_0()
+        .bottom_0()
+        .size(radius)
+        .overflow_hidden()
+        .child(
+            div()
+                .absolute()
+                .left(-border)
+                .bottom(-border)
+                .size((radius + border) * 2.0)
+                .rounded_bl(radius + border)
+                .border_l(border)
+                .border_b(border)
+                .border_color(outside),
+        )
 }
 
 pub(crate) fn drag_area() -> gpui::Div {
@@ -1948,8 +1983,30 @@ impl Client {
             .into_iter()
             .flatten()
             .flatten();
+        let theme = cx.theme();
+        let radius = self.stage_radius(theme);
+        let stage = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .relative()
+            .min_w_0()
+            .h_full()
+            .bg(theme.background)
+            .rounded_l(radius)
+            .child(body)
+            .when(self.sidebar.open, |stage| {
+                stage.child(bottom_left_corner(radius, theme.frame))
+            })
+            .children(status)
+            .children(
+                self.visit
+                    .is_some()
+                    .then(|| div().absolute().inset_0().occlude()),
+            );
         div()
-            .window_text(cx.theme())
+            .window_text(theme)
+            .bg(theme.frame)
             .id("client")
             .role(Role::Group)
             .track_focus(&self.focus)
@@ -1998,22 +2055,7 @@ impl Client {
                 this.select(action.0, window, cx)
             }))
             .children(beside)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .relative()
-                    .min_w_0()
-                    .h_full()
-                    .child(body)
-                    .children(status)
-                    .children(
-                        self.visit
-                            .is_some()
-                            .then(|| div().absolute().inset_0().occlude()),
-                    ),
-            )
+            .child(stage)
             .children(edge)
             .children(over)
             .child(self.bar_start(tally, window, cx))

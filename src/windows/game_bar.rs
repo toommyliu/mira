@@ -1021,9 +1021,6 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
         .h(cx.theme().layout.chrome)
         .gap(layout.space(0.5))
         .pr(layout.space(1.5))
-        .bg(theme.frame)
-        .border_b_1()
-        .border_color(theme.border)
         .child(super::client::drag_area().flex_none().w(bar.inset))
         .menu(trigger("windows", "Windows", None, None, cx), |_, cx| {
             windows_menu(cx)
@@ -3095,9 +3092,11 @@ mod tests {
                 .font_family(theme.font_family.clone())
                 .text_body(typography)
                 .children((self.0)().into_iter().enumerate().map(|(index, bar)| {
-                    div()
-                        .id(("bar", index))
-                        .child(menubar(bar, self.1.clone(), cx))
+                    div().id(("bar", index)).bg(theme.background).child(menubar(
+                        bar,
+                        self.1.clone(),
+                        cx,
+                    ))
                 }))
         }
     }
