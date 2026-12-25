@@ -37,6 +37,7 @@ const BURST: Duration = Duration::from_millis(300);
 pub(super) struct Watching {
     snapshots: watch::Sender<Bytes>,
     revision: u64,
+    scripts_revision: Option<u64>,
     viewers: usize,
     projector: Option<Projector>,
     feeds: HashMap<u64, Feed>,
@@ -47,6 +48,7 @@ impl Watching {
         Self {
             snapshots,
             revision: 0,
+            scripts_revision: None,
             viewers: 0,
             projector: None,
             feeds: HashMap::new(),
@@ -60,6 +62,7 @@ struct Projector {
     clock: Clock,
     fleet: FleetViewLease,
     flush: Option<(Instant, Task<()>)>,
+    relist: Option<Task<()>>,
     _refresh: Option<Task<()>>,
     _catalog: Subscription,
     _inputs: Subscription,
@@ -85,10 +88,7 @@ pub(super) fn handle(request: Request, cx: &mut App) {
             })
             .is_some()
             {
-                let scan = (cx.has_global::<ScriptCatalog>()
-                    && cx.has_global::<crate::packages::PackageManager>()
-                    && cx.has_global::<crate::settings::PreferencesStore>())
-                .then(|| ScriptCatalog::ensure_fresh(cx));
+                let scan = scan(cx);
                 cx.spawn(async move |cx| {
                     let _ = AccountsStore::sync(cx).await;
                     cx.update(|cx| {
@@ -260,6 +260,13 @@ fn latest(cx: &App) -> Option<Arc<LibrarySnapshot>> {
     ScriptCatalog::latest(cx).filter(|snapshot| ScriptCatalog::is_current(snapshot, cx))
 }
 
+fn scan(cx: &mut App) -> Option<script_catalog::Scan> {
+    (cx.has_global::<ScriptCatalog>()
+        && cx.has_global::<crate::packages::PackageManager>()
+        && cx.has_global::<crate::settings::PreferencesStore>())
+    .then(|| ScriptCatalog::ensure_fresh(cx))
+}
+
 fn flush(cx: &mut App) {
     let instance = cx.global::<RemoteService>().instance.clone();
     with_watching(cx, |watching, cx| {
@@ -267,13 +274,28 @@ fn flush(cx: &mut App) {
             return;
         };
         projector.flush = None;
-        let snapshot = projector.fleet.read(cx).snapshot();
         let library = latest(cx);
+        let mut scripts_revision =
+            ScriptCatalog::listing_generation(cx) + ScriptInputStore::presets_generation(cx);
+        projector.relist = None;
+        if library.is_none()
+            && let Some(previous) = watching.scripts_revision
+            && previous != scripts_revision
+            && let Some(scan) = scan(cx)
+        {
+            scripts_revision = previous;
+            projector.relist = Some(cx.spawn(async move |cx| {
+                scan.await;
+                cx.update(|cx| mark(FLUSH, cx));
+            }));
+        }
+        let snapshot = projector.fleet.read(cx).snapshot();
         if projector
             .last
             .as_ref()
             .is_some_and(|last| Arc::ptr_eq(snapshot, last))
             && projector.catalog.as_ref().map(Arc::as_ptr) == library.as_ref().map(Arc::as_ptr)
+            && watching.scripts_revision == Some(scripts_revision)
         {
             return;
         }
@@ -282,9 +304,10 @@ fn flush(cx: &mut App) {
             clock: &projector.clock,
             library: library.as_deref(),
         };
-        let body = projection.fleet(snapshot, &instance, watching.revision, cx);
+        let body = projection.fleet(snapshot, &instance, watching.revision, scripts_revision, cx);
         projector.last = Some(snapshot.clone());
         projector.catalog = library;
+        watching.scripts_revision = Some(scripts_revision);
         watching
             .snapshots
             .send_replace(Bytes::from(serde_json::to_vec(&body).unwrap()));
@@ -323,17 +346,11 @@ impl Projector {
                     cx,
                 )
             }),
-            _inputs: cx.observe_global::<ScriptInputStore>(|cx| {
-                with_watching(cx, |watching, _| {
-                    if let Some(projector) = &mut watching.projector {
-                        projector.last = None;
-                    }
-                });
-                mark(FLUSH, cx);
-            }),
+            _inputs: cx.observe_global::<ScriptInputStore>(|cx| mark(FLUSH, cx)),
             _catalog: cx.observe_global::<ScriptCatalog>(|cx| mark(FLUSH, cx)),
             fleet,
             flush: None,
+            relist: None,
             _refresh: refresh,
         }
     }
@@ -382,7 +399,14 @@ impl Projection<'_> {
         self.library?.id_for(path)
     }
 
-    fn fleet(&self, snapshot: &FleetSnapshot, instance: &str, revision: u64, cx: &App) -> Value {
+    fn fleet(
+        &self,
+        snapshot: &FleetSnapshot,
+        instance: &str,
+        revision: u64,
+        scripts_revision: u64,
+        cx: &App,
+    ) -> Value {
         let linked: HashMap<_, _> = snapshot
             .tabs
             .iter()
@@ -418,6 +442,7 @@ impl Projection<'_> {
             "instance": instance,
             "revision": revision,
             "accountsRevision": snapshot.accounts_revision,
+            "scriptsRevision": scripts_revision,
             "clock": {
                 "zone": snapshot.zone,
                 "refresh": snapshot.refresh.format("%H:%M").to_string(),
@@ -776,27 +801,33 @@ mod tests {
 
     fn watch_library(name: &str, cx: &mut gpui::TestAppContext) -> PathBuf {
         let folder = crate::test_support::scratch(name);
-        let scripts = folder.join("scripts");
-        std::fs::create_dir_all(&scripts).unwrap();
-        std::fs::write(scripts.join("hunt.ts"), "export default function* () {}").unwrap();
-        accounts::write_setups(
-            &folder,
-            vec![Setup::new("Daily".into(), vec![], vec![]).with_id(DAILY)],
-        );
         cx.update(|cx| {
-            cx.set_global(ScriptCatalog::new(scripts));
-            crate::settings::init(folder.join("settings.json"), cx);
             crate::packages::init_against(
                 String::new(),
                 folder.join("packages"),
                 folder.join("skua"),
                 cx,
             );
+        });
+        watch_folder(&folder, cx);
+        folder
+    }
+
+    fn watch_folder(folder: &Path, cx: &mut gpui::TestAppContext) {
+        let scripts = folder.join("scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        std::fs::write(scripts.join("hunt.ts"), "export default function* () {}").unwrap();
+        accounts::write_setups(
+            folder,
+            vec![Setup::new("Daily".into(), vec![], vec![]).with_id(DAILY)],
+        );
+        cx.update(|cx| {
+            cx.set_global(ScriptCatalog::new(scripts));
+            crate::settings::init(folder.join("settings.json"), cx);
             script_inputs::init(folder.join("inputs.json"), cx);
-            crate::remote::watch(&folder, cx);
+            crate::remote::watch(folder, cx);
         });
         publish(cx);
-        folder
     }
 
     fn publish(cx: &mut gpui::TestAppContext) {
@@ -912,6 +943,220 @@ mod tests {
             .unwrap();
         publish(cx);
         assert_eq!(revisions(cx).1, preset);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn saving_a_scripts_inputs_sends_viewers_nothing_until_its_presets_change(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder = watch_library("remote-scripts-revision-save", cx);
+        let hunt = folder.join("scripts/hunt.ts");
+        let values = |kills: u32| [("kills".to_owned(), json!(kills))].into_iter().collect();
+        let before = revisions(cx);
+        cx.update(|cx| script_inputs::save(&hunt, values(5), cx));
+        publish(cx);
+        assert_eq!(revisions(cx), before);
+
+        let mut edit = |change: fn(&mut script_inputs::ScriptInputs)| {
+            cx.update(|cx| script_inputs::edit(&hunt, cx, change));
+            publish(cx);
+            revisions(cx).1
+        };
+        let created = edit(|inputs| inputs.create("Bones", Default::default()));
+        let renamed = edit(|inputs| inputs.rename(inputs.presets[0].id, "Aura"));
+        let deleted = edit(|inputs| inputs.delete(inputs.presets[0].id));
+        assert_eq!(
+            [created, renamed, deleted],
+            [before.1 + 1, before.1 + 2, before.1 + 3]
+        );
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    async fn a_skua_install_bumps_the_scripts_revision_only_when_its_scripts_are_listed(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let fixture = crate::packages::SkuaFixture::new();
+        fixture.scripts();
+        fixture.init(script_inputs::PACKAGE_HOOKS, cx);
+        watch_folder(&fixture.root, cx);
+        let (_, scripts) = revisions(cx);
+
+        let packages = cx.read(crate::packages::packages);
+        let locator = crate::packages::Locator::parse("auqw/Scripts").unwrap();
+        let install = packages.update(cx, |packages, cx| packages.install(locator, cx).1);
+        install.await.unwrap();
+        publish(cx);
+        assert_eq!(revisions(cx).1, scripts);
+
+        rescan(cx);
+        publish(cx);
+        assert!(cx.read(|cx| ScriptCatalog::latest(cx).unwrap().entries.len()) > 1);
+        assert_eq!(revisions(cx).1, scripts + 1);
+    }
+
+    #[gpui::test]
+    async fn presets_adopted_by_an_install_bump_the_scripts_revision_with_its_scripts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let fixture = crate::packages::SkuaFixture::new();
+        fixture.scripts();
+        fixture.init(script_inputs::PACKAGE_HOOKS, cx);
+        watch_folder(&fixture.root, cx);
+        let packages = cx.read(crate::packages::packages);
+        let example = packages
+            .read_with(cx, |packages, _| packages.skua_scripts())
+            .join("Example.cs");
+        cx.update(|cx| {
+            script_inputs::edit(&example, cx, |inputs| {
+                inputs.create("Bones", Default::default());
+            });
+        });
+        publish(cx);
+        let (_, scripts) = revisions(cx);
+        cx.update(|cx| {
+            cx.subscribe(&packages, |_, _: &crate::packages::PackagesChanged, cx| {
+                ScriptCatalog::invalidate(cx);
+                flush(cx);
+                drop(ScriptCatalog::ensure_fresh(cx));
+            })
+            .detach();
+        });
+
+        let locator = crate::packages::Locator::parse("auqw/Scripts").unwrap();
+        let install = packages.update(cx, |packages, cx| packages.install(locator, cx).1);
+        install.await.unwrap();
+        assert_eq!(revisions(cx).1, scripts);
+        publish(cx);
+        assert!(cx.read(|cx| ScriptCatalog::latest(cx).unwrap().entries.len()) > 1);
+        assert!(revisions(cx).1 > scripts);
+    }
+
+    #[gpui::test]
+    fn a_preset_changed_while_the_listing_is_stale_waits_for_a_rescan_that_finds_the_same_scripts(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder = watch_library("remote-scripts-revision-stale", cx);
+        let (fleet, scripts) = revisions(cx);
+        cx.update(|cx| {
+            ScriptCatalog::invalidate(cx);
+            script_inputs::edit(&folder.join("scripts/hunt.ts"), cx, |inputs| {
+                inputs.create("Bones", Default::default());
+            });
+            flush(cx);
+        });
+        let (held, unchanged) = revisions(cx);
+        assert!(held > fleet);
+        assert_eq!(unchanged, scripts);
+
+        publish(cx);
+        assert_eq!(revisions(cx).1, scripts + 1);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn reattaching_or_starting_while_a_scan_is_pending_holds_the_scripts_revision(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder = crate::test_support::scratch("remote-scripts-revision-hold-zero");
+        let scripts = folder.join("scripts");
+        std::fs::create_dir_all(&scripts).unwrap();
+        let hunt = scripts.join("hunt.ts");
+        std::fs::write(&hunt, "export default function* () {}").unwrap();
+        accounts::write_setups(
+            &folder,
+            vec![Setup::new("Daily".into(), vec![], vec![]).with_id(DAILY)],
+        );
+        cx.update(|cx| {
+            cx.set_global(ScriptCatalog::new(scripts));
+            crate::settings::init(folder.join("settings.json"), cx);
+            crate::packages::init_against(
+                String::new(),
+                folder.join("packages"),
+                folder.join("skua"),
+                cx,
+            );
+            script_inputs::init(folder.join("inputs.json"), cx);
+            crate::remote::fake(&folder, &[], Some(crate::remote::Reach::Checking), None, cx);
+            let (reply, _) = oneshot::channel();
+            handle(Request::Attach(reply), cx);
+            flush(cx);
+        });
+        assert_eq!(revisions(cx).1, 0);
+
+        cx.update(|cx| {
+            script_inputs::edit(&hunt, cx, |inputs| {
+                inputs.create("Bones", Default::default());
+            });
+            flush(cx);
+        });
+        assert_eq!(revisions(cx).1, 0);
+
+        publish(cx);
+        let settled = revisions(cx).1;
+        assert_eq!(settled, 2);
+
+        cx.update(|cx| {
+            handle(Request::Detach, cx);
+            ScriptCatalog::invalidate(cx);
+            script_inputs::edit(&hunt, cx, |inputs| {
+                inputs.create("Aura", Default::default());
+            });
+            let (reply, _) = oneshot::channel();
+            handle(Request::Attach(reply), cx);
+            flush(cx);
+        });
+        assert_eq!(revisions(cx).1, settled);
+
+        publish(cx);
+        assert_eq!(revisions(cx).1, settled + 1);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn the_scripts_revision_keeps_rising_while_remote_access_is_off(cx: &mut gpui::TestAppContext) {
+        let folder = watch_library("remote-scripts-revision-toggle", cx);
+        let hunt = folder.join("scripts/hunt.ts");
+        let turn_off = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                crate::remote::sync(cx);
+                assert!(watching(cx).is_none());
+            });
+            publish(cx);
+        };
+        let turn_on = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| crate::remote::watch(&folder, cx));
+            publish(cx);
+        };
+        let create = |name: &'static str, cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| {
+                script_inputs::edit(&hunt, cx, |inputs| {
+                    inputs.create(name, Default::default());
+                });
+            });
+            publish(cx);
+        };
+        create("Bones", cx);
+        let (_, first) = revisions(cx);
+
+        turn_off(cx);
+        create("Aura", cx);
+        turn_on(cx);
+        let (_, preset) = revisions(cx);
+        assert!(preset > first);
+
+        turn_off(cx);
+        install_skua(&folder);
+        rescan(cx);
+        publish(cx);
+        turn_on(cx);
+        let (_, installed) = revisions(cx);
+        assert!(installed > preset);
+
+        turn_off(cx);
+        turn_on(cx);
+        assert_eq!(revisions(cx).1, installed);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
@@ -1035,7 +1280,7 @@ mod tests {
                 clock: &Clock::now(),
                 library: library.as_deref(),
             };
-            let mut fleet = projection.fleet(&snapshot, "abc", 1, cx);
+            let mut fleet = projection.fleet(&snapshot, "abc", 1, 1, cx);
             assert_eq!(
                 fleet["clock"],
                 json!({ "zone": "America/Los_Angeles", "refresh": "21:00" })
