@@ -777,6 +777,7 @@ enum LaunchStep {
 
 fn validate_members(
     members: &[AccountId],
+    show_setup: Option<SetupId>,
     accepted: Accepted,
     validations: &mut HashMap<AccountId, Validation>,
     cx: &mut App,
@@ -790,7 +791,10 @@ fn validate_members(
     }
     let pending = PendingRuns::edit(cx);
     for id in added {
-        validations.insert(id.clone(), pending.validate(id, accepted));
+        validations.insert(
+            id.clone(),
+            pending.validate_for_setup(id, accepted, show_setup),
+        );
     }
 }
 
@@ -803,8 +807,9 @@ pub(crate) async fn start_setup(
     let accepted = cx.update(|cx| {
         let accepted = PendingRuns::edit(cx).accept();
         if let Some(setup) = request.setup.find(cx) {
+            let show = (request.attention == Attention::Front).then_some(setup.id());
             let members = setup.members.clone();
-            validate_members(&members, accepted, &mut validations, cx);
+            validate_members(&members, show, accepted, &mut validations, cx);
         }
         accepted
     });
@@ -834,7 +839,8 @@ async fn check_and_start(
                 return Err(Unstarted::Withdrawn);
             }
             let setup = setup.resolve(cx)?.clone();
-            validate_members(&setup.members, accepted, validations, cx);
+            let show = (attention == Attention::Front).then_some(setup.id());
+            validate_members(&setup.members, show, accepted, validations, cx);
             let unread = definitions.unread(&setup);
             if !unread.is_empty() {
                 return Ok(LaunchStep::Read(unread));
@@ -1728,6 +1734,41 @@ mod tests {
         save_queues(dir, queues);
         cx.update(AccountsStore::reload);
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    async fn a_schedule_shows_only_the_setup_still_requested_in_front(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let [daily, other] = [1, 2].map(SetupId::numbered);
+        let setups = [daily, other].map(|id| (id, &["main"][..], "daily.ts"));
+        squad_with(dir.path(), &setups, cx).await;
+        for (manual, stop, expected) in [
+            (daily, false, Attention::Front),
+            (daily, true, Attention::Background),
+            (other, false, Attention::Background),
+        ] {
+            let mut app = cx.to_async();
+            let mut checking = std::pin::pin!(start_setup(
+                request(manual, Conflicts::Replace),
+                |_| true,
+                &mut app
+            ));
+            assert!(checking.as_mut().now_or_never().is_none());
+            if stop {
+                cx.update(|cx| stop_accounts(&[AccountId::of("main")], cx));
+            }
+            let mut scheduled = request(daily, Conflicts::Replace);
+            scheduled.attention = Attention::Background;
+            let started = start_setup(scheduled, |_| true, &mut cx.to_async()).await;
+            assert_eq!(started.ok().unwrap().await, DispatchOutcome::Reached);
+            let sent = cx.update(|cx| cx.global_mut::<Client>().setup.take().unwrap());
+            assert_eq!(sent.attention, expected);
+            assert_eq!(
+                checking.await.ok().unwrap().await,
+                DispatchOutcome::Withdrawn
+            );
+            assert_eq!(sent_to(cx), None);
+        }
     }
 
     fn never_finishes(

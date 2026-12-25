@@ -303,7 +303,7 @@ pub(crate) fn dispatch(
     setup: &Setup,
     steps: Vec<ResolvedStep>,
     conflicts: Conflicts,
-    attention: Attention,
+    mut attention: Attention,
     accepted: Accepted,
     cx: &mut App,
 ) -> Result<Task<DispatchOutcome>, Unstarted> {
@@ -356,6 +356,15 @@ pub(crate) fn dispatch(
         targets.retain(|account| !runs.superseded_replace(&account.id(), accepted));
         if targets.is_empty() {
             return Ok(Task::ready(DispatchOutcome::Withdrawn));
+        }
+        // A schedule can finish checking the setup before an earlier manual start.
+        // Replace its jobs, but keep the request to show this setup's window.
+        if attention == Attention::Background
+            && targets
+                .iter()
+                .any(|account| runs.requested_in_front(&account.id(), setup.id(), accepted))
+        {
+            attention = Attention::Front;
         }
     }
     let targets = targets

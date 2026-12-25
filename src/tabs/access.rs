@@ -22,7 +22,7 @@ use super::{
     setup::{Dispatch, DispatchOutcome},
 };
 use crate::{
-    accounts::{Account, AccountId, AccountsStore},
+    accounts::{Account, AccountId, AccountsStore, setups::SetupId},
     ids::TabId,
     ruffle::PlayerExit,
     script_inputs::Values,
@@ -97,6 +97,7 @@ pub(crate) type Validated = Shared<oneshot::Receiver<()>>;
 
 struct Validating {
     accepted: Accepted,
+    show_setup: Option<SetupId>,
     gate: Weak<Gate>,
     done: Validated,
 }
@@ -173,12 +174,22 @@ impl PendingRuns {
     }
 
     pub(crate) fn validate(&mut self, account: &AccountId, accepted: Accepted) -> Validation {
+        self.validate_for_setup(account, accepted, None)
+    }
+
+    pub(crate) fn validate_for_setup(
+        &mut self,
+        account: &AccountId,
+        accepted: Accepted,
+        show_setup: Option<SetupId>,
+    ) -> Validation {
         let (open, done) = oneshot::channel();
         let gate = Rc::new(Cell::new(Some(open)));
         if !self.superseded(account, accepted) {
             let validating = self.validating.entry(account.clone()).or_default();
             validating.push(Validating {
                 accepted,
+                show_setup,
                 gate: Rc::downgrade(&gate),
                 done: done.shared(),
             });
@@ -187,6 +198,16 @@ impl PendingRuns {
             accepted,
             _gate: gate,
         }
+    }
+
+    pub(super) fn requested_in_front(
+        &self,
+        account: &AccountId,
+        setup: SetupId,
+        accepted: Accepted,
+    ) -> bool {
+        self.validating_before(accepted, account)
+            .any(|check| check.show_setup == Some(setup))
     }
 
     pub(crate) fn earlier_validations(
