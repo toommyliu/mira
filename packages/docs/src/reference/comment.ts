@@ -1,21 +1,8 @@
 import type { JSONOutput as J } from "typedoc";
 
-import type { Comment, Declaration } from "./model.ts";
+import type { Comment } from "./model.ts";
 
 type Links = ReadonlyMap<number, string>;
-
-export function yieldHint({ body }: Declaration): string {
-  if (body.kind !== "shape") return "";
-  const methods = body.methods.flatMap((method) =>
-    method.body.kind === "call" &&
-    method.body.signatures.every((sig) => sig.result.kind === "yields")
-      ? [`\`${method.path}\``]
-      : [],
-  );
-  return methods.length === 0
-    ? ""
-    : `Use \`yield*\` with ${new Intl.ListFormat("en").format(methods)}.`;
-}
 
 function text(parts: readonly J.CommentDisplayPart[], links?: Links): string {
   return parts

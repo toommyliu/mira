@@ -2,7 +2,7 @@
 import { WrapText } from "lucide-static";
 
 import { renderMarkdown } from "../markdown.ts";
-import { summaryMarkdown, yieldHint } from "../reference/comment.ts";
+import { summaryMarkdown } from "../reference/comment.ts";
 import { type Declaration, type Reference, targets } from "../reference/model.ts";
 import { previewTokens } from "../reference/tokens.ts";
 import Code from "./Code.astro";
@@ -23,9 +23,7 @@ for (let id = queue.pop(); id !== undefined; id = queue.pop()) {
 }
 const cards = await Promise.all(
   [...shown].map(async ([id, declaration]) => {
-    const summary = [summaryMarkdown(declaration.comment, reference.links), yieldHint(declaration)]
-      .filter(Boolean)
-      .join("\n\n");
+    const summary = summaryMarkdown(declaration.comment, reference.links);
     return { id, declaration, summary: summary === "" ? "" : await renderMarkdown(summary) };
   }),
 );

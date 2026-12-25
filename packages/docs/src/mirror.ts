@@ -5,7 +5,6 @@ import {
   examplesMarkdown,
   returnsMarkdown,
   summaryMarkdown,
-  yieldHint,
 } from "./reference/comment.ts";
 import {
   type Comment,
@@ -83,12 +82,10 @@ function declaration(entry: Declaration, links: ReadonlyMap<number, string>) {
       ]),
     ];
   }
-  const hint = yieldHint(entry);
   return [
     ...head,
     fence(text(previewTokens(entry, links))),
     ...comment(entry.comment, links),
-    ...(hint ? [hint] : []),
     ...fields(typeMembers(entry), links),
   ];
 }

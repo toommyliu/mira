@@ -127,20 +127,23 @@ test("a member shows what yield* gives back and how it fails", () => {
   );
 });
 
-test("type previews keep the declared return type and explain how to call the method", () => {
+test("the Markdown preview shows the call, the other fields and the failure", () => {
   const text = referenceMarkdown(page("combat"), links, new URL("https://example.org"));
-  assert.match(text, /refresh\(\): Effect\.Effect<boolean, KillError>/);
-  assert.match(text, /Use `yield\*` with `refresh`\./);
+  assert.match(text, /const value = yield\* aura\.refresh\(\); \/\/ boolean/);
+  assert.match(text, /name: string/);
   assert.match(text, /`refresh`: Refreshes the timer\. Fails with `KillError`\./);
+  assert.doesNotMatch(text, /Effect\.Effect/);
 });
 
-test("runtime type previews parse as TypeScript declarations", async () => {
+test("runtime previews parse as declarations or calls inside a script", async () => {
   const { declarations, links } = await load();
   for (const declaration of declarations.values()) {
     const source = previewTokens(declaration, links)
       .map((token) => token.text)
       .join("");
-    const { diagnostics } = ts.transpileModule(source, { reportDiagnostics: true });
+    const { diagnostics } = ts.transpileModule(`function* script() {\n${source}\n}`, {
+      reportDiagnostics: true,
+    });
     assert.deepEqual(
       diagnostics?.map((diagnostic) => diagnostic.messageText),
       [],
@@ -149,15 +152,19 @@ test("runtime type previews parse as TypeScript declarations", async () => {
   }
 });
 
-test("subscription previews keep the readonly functions from the SDK", async () => {
+test("a subscription shows how to read a value and close it", async () => {
   const { pages, links } = await load();
   const root = pages.find((page) => page.slug === "");
   assert.ok(root);
   const text = referenceMarkdown(root, links, new URL("https://example.org"));
-  assert.match(text, /Use `yield\*` with `take` and `close`\./);
-  assert.match(
-    text,
-    /type Subscription<A> = \{\s+readonly take: \(\) => Effect\.Effect<A>;\s+readonly close: \(\) => Effect\.Effect<void>;/,
+  assert.ok(
+    text.includes(
+      [
+        "// subscription: Subscription<A>",
+        "const value = yield* subscription.take(); // A",
+        "yield* subscription.close();",
+      ].join("\n"),
+    ),
   );
 });
 
