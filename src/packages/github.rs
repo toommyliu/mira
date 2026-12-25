@@ -708,7 +708,6 @@ mod tests {
             "https://github.com/toommyliu/mira",
             "github.com/toommyliu/mira/",
             "GitHub.com/toommyliu/mira",
-            "HTTPS://WWW.GitHub.com/toommyliu/mira",
             "https://www.github.com/toommyliu/mira.git",
             "toommyliu/mira",
             "https://github.com/toommyliu/mira?tab=readme#install",
@@ -720,12 +719,14 @@ mod tests {
             );
         }
         assert_eq!(
-            Locator::parse("https://github.com/toommyliu/mira/tree/main/script-packages/dailies"),
+            Locator::parse(
+                "HTTPS://WWW.GitHub.com/toommyliu/mira/tree/Main/script-packages/Dailies"
+            ),
             Ok(located(
                 "toommyliu",
                 "mira",
-                Some("main"),
-                "script-packages/dailies"
+                Some("Main"),
+                "script-packages/Dailies"
             ))
         );
         assert_eq!(
