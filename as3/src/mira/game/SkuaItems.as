@@ -166,6 +166,14 @@ package mira.game {
       return candidates.length ? JSON.stringify(candidates) : null;
     }
 
+    private static function named(item:Object, wanted:String):Boolean {
+      if (!item || typeof item != "object" || !(item.sName is String)) {
+        return false;
+      }
+      var label:String = item.sName.toLowerCase();
+      return label.indexOf(wanted) >= 0 && label.replace(PADDING, "") == wanted;
+    }
+
     [BridgeExport]
     public static function hasItem(name:String, quantity:int, temporary:Boolean):Boolean {
       var game:Object = Main.Game;
@@ -173,11 +181,7 @@ package mira.game {
       var bag:String = temporary ? "tempitems" : "items";
       var wanted:String = name.toLowerCase();
       for each (var item:Object in avatar ? avatar[bag] : null) {
-        if (!item || typeof item != "object" || !(item.sName is String)) {
-          continue;
-        }
-        var label:String = item.sName.toLowerCase();
-        if (label.indexOf(wanted) < 0 || label.replace(PADDING, "") != wanted) {
+        if (!named(item, wanted)) {
           continue;
         }
         if (int(item.iQty) >= quantity || String(item.sType).toLowerCase().replace(PADDING, "") == "class") {
@@ -185,6 +189,19 @@ package mira.game {
         }
       }
       return false;
+    }
+
+    [BridgeExport]
+    public static function houseItemStacks(name:String):String {
+      var avatar:Object = Player.avatar();
+      var wanted:String = name.toLowerCase();
+      var stacks:Array = [];
+      for each (var item:Object in avatar ? avatar.houseitems : null) {
+        if (named(item, wanted)) {
+          stacks.push({iQty: item.iQty, sType: item.sType});
+        }
+      }
+      return JSON.stringify(stacks);
     }
 
     [BridgeExport]

@@ -51,6 +51,7 @@ disallowed-methods = [
   { path = "mira::bridge::generated::skua::find_added_item", reason = "serializes every matching stack, use bridge::items::locate for counts by location" },
   { path = "mira::bridge::generated::skua::find_items_by_id", reason = "serializes every matching stack, use domain::inventory::item for one inventory ID" },
   { path = "mira::bridge::generated::skua::find_items_by_name", reason = "serializes every substring match, use domain::inventory::item for one exact inventory name" },
+  { path = "mira::bridge::generated::skua::house_item_stacks", reason = "reads quantity and category for every matching house stack, use domain::house::quantity when the first stack suffices" },
   { path = "mira::bridge::generated::skua::get_aura_snapshots", reason = "serializes every HUD aura, use bridge::skua::get_aura_stacks for one aura" },
   { path = "mira::bridge::generated::skua::get_monster_aura_by_id", reason = "serializes all monster auras, use bridge::skua::has_active_aura to check names on the current target" },
   { path = "mira::bridge::generated::skua::get_monster_aura_by_name", reason = "serializes all monster auras, use bridge::skua::has_active_aura to check names on the current target" },
