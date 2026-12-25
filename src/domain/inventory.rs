@@ -111,6 +111,7 @@ pub(crate) struct Item {
     coins: bool,
     pool: ItemPool,
     pub(super) class_rank: Option<i32>,
+    pub(super) class_points: Option<i32>,
     pub(super) enhancement: Option<Enhancement>,
 }
 
@@ -377,6 +378,7 @@ pub(super) fn item_from(value: Value) -> Option<Item> {
             _ => ItemPool::Bag,
         },
         class_rank: row.integer("classRank"),
+        class_points: row.integer("classPoints"),
         enhancement: row.positive("enhId").map(|id| Enhancement {
             id,
             level: row.integer("enhLevel").unwrap_or(0),
@@ -983,7 +985,8 @@ mod tests {
                     "description": "Restores health.", "quantity": 3, "maxStack": 1,
                     "category": "Item", "slot": "co", "link": "potion", "meta": "214", "boosts": [],
                     "file": "", "equipped": false, "wearable": false, "worn": false, "member": false,
-                    "coins": false, "pool": "misc", "classRank": null, "enhancement": null })
+                    "coins": false, "pool": "misc", "classRank": null, "classPoints": null,
+                    "enhancement": null })
         );
 
         let class = with(
@@ -992,6 +995,7 @@ mod tests {
                 ("slot", text("ar")),
                 ("pool", text("class")),
                 ("classRank", Value::Number(10.0)),
+                ("classPoints", Value::Number(302500.0)),
                 ("enhId", Value::Number(55.0)),
                 ("enhLevel", Value::Number(100.0)),
                 ("enhPatternId", Value::Number(0.0)),
@@ -1003,6 +1007,7 @@ mod tests {
         );
         let class = serde_json::to_value(item_from(Value::Object(class)).unwrap()).unwrap();
         assert_eq!(class["classRank"], json!(10));
+        assert_eq!(class["classPoints"], json!(302500));
         assert_eq!(
             class["enhancement"],
             json!({ "id": 55, "level": 100, "patternId": null, "procId": 3,

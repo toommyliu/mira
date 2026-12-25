@@ -31,7 +31,7 @@ package mira.game {
 
     [BridgeExport]
     public static function getQuantity(selector:Object):int {
-      return ItemLookup.rawQuantity(find(selector));
+      return ItemLookup.checkedQuantity(find(selector));
     }
 
     [BridgeExport]
