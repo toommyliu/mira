@@ -31,8 +31,8 @@ export default function* () {
         Limits::default(),
         player.answering(|request, _| match request {
             Request::Feeds(F::Next { .. }) => batch(json!([
-                server(json!({ "type": "json", "dataObj": { "cmd": "loadShops" } })),
                 server(json!({ "type": "json", "dataObj": { "cmd": "loadShop", "shopId": 5 } })),
+                server(json!({ "type": "json", "dataObj": { "cmd": "loadShop", "shopId": 6 } })),
             ])),
             Request::Packets(PK::SendToServer { .. }) => Some(Ok(json!(true))),
             _ => Some(Ok(json!(null))),
@@ -161,7 +161,11 @@ fn a_subscription_keeps_packets_that_arrive_after_a_wait_on_it_gives_up() {
 import { Packets } from "mira";
 
 export default function* () {
-  const subscription = yield* Packets.subscribe({ cmd: "ct" });
+  const cmd = ["ct", "respawnMon"];
+  const subscribe = Packets.subscribe({ cmd });
+  cmd.push("afk");
+  const subscription = yield* subscribe;
+  cmd.shift();
   console.log((yield* Effect.timeoutOption(subscription.take(), "30 millis"))._tag);
   console.log((yield* subscription.take()).cmd);
 }
@@ -184,17 +188,26 @@ export default function* () {
     }
     for held in player.held.lock().unwrap().drain(..) {
         held.reply.send(
-            batch(json!([server(
-                json!({ "type": "json", "dataObj": { "cmd": "ct" } })
-            )]))
+            batch(json!([
+                server(json!({ "type": "json", "dataObj": { "cmd": "ct" } })),
+                server(json!({ "type": "str", "dataObj": ["respawnMon", "-1", "4"] })),
+            ]))
             .unwrap(),
         );
     }
     let finished = started.finish();
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["None", "ct"]);
-    let nexts = player
-        .seen()
+    let seen = player.seen();
+    assert!(
+        matches!(
+            seen.first(),
+            Some(Seen::Call(_, Request::Packets(PK::Subscribe { cmds: Some(cmds), .. })))
+                if cmds == &["ct", "respawnMon"]
+        ),
+        "{seen:?}"
+    );
+    let nexts = seen
         .into_iter()
         .filter(|seen| matches!(seen, Seen::Call(_, Request::Feeds(F::Next { .. }))))
         .count();
@@ -254,12 +267,17 @@ import { Packets, Session } from "mira";
 
 export default function* () {
   for (const subscription of [yield* Packets.subscribe(), yield* Session.subscribe("Leader")]) {
+    const pending = yield* Effect.forkChild(subscription.take(), { startImmediately: true });
     const closing = yield* Effect.forkChild(subscription.close());
-    for (const take of ["waiting", "later"]) {
+    for (const [label, take] of [
+      ["queued", subscription.take()],
+      ["waiting", Fiber.join(pending)],
+      ["later", subscription.take()],
+    ]) {
       try {
-        yield* subscription.take();
+        yield* take;
       } catch (error) {
-        console.log(`${take}: ${error}`);
+        console.log(`${label}: ${error}`);
       }
     }
     yield* Fiber.join(closing);
@@ -281,8 +299,10 @@ export default function* () {
     assert_eq!(
         finished.logs,
         [
+            "queued: Error: the subscription is closed",
             "waiting: Error: the subscription is closed",
             "later: Error: the subscription is closed",
+            "queued: Error: the subscription is closed",
             "waiting: Error: the subscription is closed",
             "later: Error: the subscription is closed",
         ]
@@ -1003,7 +1023,7 @@ export default function* () {
 }
 
 #[test]
-fn session_subscriptions_pick_up_after_the_version_they_last_saw() {
+fn concurrent_session_takes_pick_up_after_the_version_they_last_saw() {
     use scripting::session::Request as SE;
     let player = FakePlayer::default();
     let leader = json!({
@@ -1014,14 +1034,21 @@ fn session_subscriptions_pick_up_after_the_version_they_last_saw() {
     let finished = start(
         &Folder::new(&[(
             "main.ts",
-            r#"import { Script, Session } from "mira";
+            r#"import { Effect, Fiber, Scheduler } from "effect";
+import { Script, Session } from "mira";
 
 export default function* () {
   console.log((yield* Session.getAll()).map((tab) => tab.username).join(","));
   console.log(`${(yield* Session.get("leader"))?.place?.map}`);
   const leader = yield* Session.subscribe("Leader");
-  console.log(`${(yield* leader.take())?.username}`);
-  const place = (yield* leader.take())?.place;
+  const pending = yield* Effect.forkChild(leader.take(), { startImmediately: true });
+  yield* Fiber.interrupt(pending);
+  const first = leader.take().pipe(Effect.provideService(Scheduler.MaxOpsBeforeYield, 4));
+  const reading = yield* Effect.forkChild(first, { startImmediately: true });
+  const changed = yield* leader.take();
+  const current = yield* Fiber.join(reading);
+  console.log(`${current?.username}`);
+  const place = changed?.place;
   console.log(`${place?.map}-${place?.room} ${place?.cell}`);
   yield* Session.on("Other", function* (status) {
     console.log(`on ${status?.username ?? "none"}`);
@@ -1032,12 +1059,13 @@ export default function* () {
         )]),
         "main.ts",
         Limits::default(),
-        player.answering(move |request, _| {
+        player.answering(move |request, held| {
             Some(Ok(match request {
                 Request::Session(SE::All) => json!([reply]),
                 Request::Session(SE::Get { .. }) => reply.clone(),
                 Request::Session(SE::Watch { username, after }) => match (username.as_str(), after)
                 {
+                    ("Leader", None) if held.is_empty() => return None,
                     ("Leader", None) => json!({ "version": 3, "status": null }),
                     ("Leader", Some(3)) => json!({ "version": 5, "status": reply }),
                     ("Other", None) => json!({ "version": 7, "status": null }),
@@ -1072,6 +1100,7 @@ export default function* () {
         watches,
         [
             ("Leader", None),
+            ("Leader", None),
             ("Leader", Some(3)),
             ("Other", None),
             ("Other", Some(7))
@@ -1081,6 +1110,54 @@ export default function* () {
             after
         })
     );
+}
+
+#[test]
+fn cancelling_a_session_take_during_delivery_keeps_the_last_observed_cursor() {
+    use scripting::session::Request as SE;
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Effect, Exit, Fiber, Scheduler } from "effect";
+import { Session } from "mira";
+
+export default function* () {
+  for (let budget = 1; budget <= 16; budget++) {
+    const leader = yield* Session.subscribe("Leader");
+    // Let the watch start, then interrupt at each scheduling point as its reply arrives.
+    let first;
+    let steps = 0;
+    const scheduler = new Scheduler.MixedScheduler();
+    scheduler.shouldYield = (fiber) => {
+      if (fiber !== first || ++steps !== budget) return false;
+      first.interruptUnsafe();
+      return true;
+    };
+    const take = leader.take().pipe(Effect.provideService(Scheduler.Scheduler, scheduler));
+    first = yield* Effect.forkChild(take, { startImmediately: true });
+    const second = yield* Effect.forkChild(leader.take(), { startImmediately: true });
+    const exit = yield* Fiber.await(first);
+    const status = yield* Fiber.join(second);
+    if (Exit.isSuccess(exit) !== (status !== null)) throw new Error(`lost cursor at step ${budget}`);
+    yield* leader.close();
+  }
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(|request, _| match request {
+            Request::Session(SE::Watch { after: None, .. }) => {
+                Some(Ok(json!({ "version": 5, "status": null })))
+            }
+            Request::Session(SE::Watch { after: Some(5), .. }) => {
+                Some(Ok(json!({ "version": 6, "status": { "username": "Leader" } })))
+            }
+            other => panic!("unexpected {other:?}"),
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
 }
 
 #[tokio::test]

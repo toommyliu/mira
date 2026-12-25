@@ -8,10 +8,10 @@ use serde_json::{Value, json};
 
 use super::{
     calls::CallResult,
-    feeds::{FeedId, Feeds, Topic},
+    feeds::{FeedId, FeedQueue, Feeds, Topic},
 };
 use crate::{
-    bridge::{Event, Loader, Queue, UnboundedSubscription, packets::disconnected},
+    bridge::{Event, Loader, UnboundedSubscription, packets::disconnected},
     domain::{
         State,
         counter_attack::{CounterAttackChange, CounterAttacks, Observer},
@@ -152,7 +152,7 @@ impl TryFrom<WireFilter> for Filter {
 
 struct Listener {
     fields: Vec<Predicate>,
-    queue: Weak<Queue<Value>>,
+    queue: Weak<FeedQueue>,
     first_packet: usize,
 }
 
@@ -342,8 +342,8 @@ impl Group {
         }
     }
 
-    fn listen(&self, fields: Vec<Predicate>) -> Rc<Queue<Value>> {
-        let matches = Rc::new(Queue::default());
+    fn listen(&self, fields: Vec<Predicate>) -> Rc<FeedQueue> {
+        let matches = FeedQueue::new();
         let mut listeners = self.listeners.borrow_mut();
         if listeners.len() == listeners.capacity() {
             listeners.retain(|listener| listener.queue.strong_count() > 0);

@@ -1481,12 +1481,8 @@ const waitFor = <A>(
 
 type RawPacket = { readonly from: "client" | "server"; readonly packet: string };
 
-const readPacket =
-  (cmds: readonly string[] | undefined): Read<RawPacket, Packet> =>
-  ({ from, packet }) => {
-    const read = from === "client" ? readClient(packet) : readServer(packet);
-    return read !== undefined && (cmds === undefined || cmds.includes(read.cmd)) ? read : undefined;
-  };
+const readPacket: Read<RawPacket, Packet> = ({ from, packet }) =>
+  from === "client" ? readClient(packet) : readServer(packet);
 
 const readClient = (packet: string): ClientPacket | undefined => {
   const start = packet.indexOf("%xt%");
@@ -1522,11 +1518,11 @@ const readServer = (packet: string): ServerPacket | undefined => {
   return undefined;
 };
 
-const openPackets = <F extends PacketFilter>(filter: F) => {
-  const cmds = typeof filter.cmd === "string" ? [filter.cmd] : filter.cmd;
+const openPackets = <F extends PacketFilter>({ from, cmd }: F) => {
+  const cmds = typeof cmd === "string" ? [cmd] : cmd?.slice();
   return openFeed(
-    (id) => packets("subscribe", { id, from: filter.from, cmds }),
-    readPacket(cmds) as Read<RawPacket, PacketFor<F>>,
+    (id) => packets("subscribe", { id, from, cmds }),
+    readPacket as Read<RawPacket, PacketFor<F>>,
   );
 };
 
@@ -1852,24 +1848,46 @@ export type SessionStatus = {
 
 type Watched = { readonly version: number; readonly status: SessionStatus | null };
 
-const watchSession = (username: string): Effect.Effect<SessionStatus | null> => {
+const watchSession = (username: string) => {
   let after: number | null = null;
-  return Effect.suspend(() =>
-    Effect.map(session<Watched>("watch", { username, after }), ({ version, status }) => {
-      after = version;
-      return status;
-    }),
-  );
+  const watch = session<Watched>(() => ["watch", { username, after }]);
+  const accept = ({ version, status }: Watched) => {
+    after = version;
+    return status;
+  };
+  return { watch, accept };
 };
 
 const subscribeSession = (username: string): Subscription<SessionStatus | null> => {
-  const changed = watchSession(username);
+  const { watch, accept } = watchSession(username);
   const closed = Deferred.makeUnsafe<never>();
-  const take = Effect.suspend(() =>
+  const readers = new Set<Deferred.Deferred<void>>();
+  const next = Effect.suspend(() =>
     Deferred.isDoneUnsafe(closed)
       ? Deferred.await(closed)
-      : Effect.raceFirst(changed, Deferred.await(closed)),
+      : Effect.raceFirst(watch, Deferred.await(closed)),
   );
+  const take = Effect.uninterruptibleMask((restore) => {
+    const turn = Deferred.makeUnsafe<void>();
+    const release = () => {
+      const active = readers.values().next().value === turn;
+      readers.delete(turn);
+      const waiting = active && readers.values().next().value;
+      if (waiting) Deferred.doneUnsafe(waiting, Effect.yieldNow);
+    };
+    const ready = readers.size === 0 ? next : Effect.andThen(Deferred.await(turn), next);
+    readers.add(turn);
+    const read = Effect.catchCause(restore(ready), (cause) => {
+      release();
+      return Effect.failCause(cause);
+    });
+    // A reader interrupted during delivery must leave the cursor for the next reader.
+    return Effect.map(read, (change) => {
+      const status = accept(change);
+      release();
+      return status;
+    });
+  });
   return {
     take: () => take,
     close: () => Effect.asVoid(Deferred.die(closed, new Error(CLOSED))),
@@ -1882,7 +1900,8 @@ export const Session = {
   get: (username: string) => session<SessionStatus | null>("get", { username }),
   /**
    * Watches a character's tab status. The first `take()` yields the current status, and later
-   * calls yield the latest state (`null` when no tab is open for that character).
+   * calls yield the latest change (`null` when no tab is open for that character).
+   * Concurrent calls take turns in the order they start.
    *
    * @example
    * ```ts
@@ -1904,7 +1923,8 @@ export const Session = {
   on: (username: string, handler: Handler<SessionStatus | null>): Effect.Effect<Listener> =>
     listen(
       Effect.sync(() => {
-        const take = watchSession(username);
+        const { watch, accept } = watchSession(username);
+        const take = Effect.map(watch, accept);
         return { take: () => take, close: () => Effect.void };
       }),
       handler,
