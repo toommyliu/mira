@@ -281,7 +281,7 @@ impl TabPlayer for PlayerView {
             .as_ref()
             .map(|shown| script_catalog::name(&shown.entry, cx));
         Summary {
-            login,
+            login: login.with_script(&script),
             place,
             character,
             script,
@@ -353,7 +353,12 @@ mod tests {
     use crate::{
         automation::auto_relogin::{Recovery, Relogin},
         script_inputs::Values,
-        tabs::{access::Accepted, jobs::ScriptPhase, presence::Presence, setup::Work},
+        tabs::{
+            access::Accepted,
+            jobs::ScriptPhase,
+            presence::{Presence, Standing},
+            setup::Work,
+        },
     };
 
     fn tab(cx: &mut TestAppContext) -> (Entity<PlayerView>, &mut VisualTestContext) {
@@ -497,6 +502,34 @@ mod tests {
             tab.edit_queue(cx, |queue| queue.play());
             tab.signed_in(online_as("alt"), cx);
             assert_eq!(phase(tab, cx), Some(ScriptPhase::Running));
+        });
+    }
+
+    #[gpui::test]
+    fn a_disconnected_tab_needs_you_only_while_its_script_is_unfinished_or_relogin_gave_up(
+        cx: &mut TestAppContext,
+    ) {
+        let (tab, cx) = tab(cx);
+        tab.update(cx, |tab, cx| {
+            tab.adopt(&account("main"), Queue::default(), cx);
+            tab.automation
+                .update_scripts(|scripts| scripts.restart_after_reconnect = true);
+            let mut standing_after = |status: ConnectionStatus, runs: bool| {
+                tab.signed_in(online_as("main"), cx);
+                if runs {
+                    tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
+                }
+                tab.signed_in(status, cx);
+                tab.summary(cx).standing()
+            };
+            let gave_up = || ConnectionStatus::Disconnected(Relogin::GaveUp("no server".into()));
+            for relogin in [Relogin::Off, Relogin::On] {
+                let status = ConnectionStatus::Disconnected(relogin);
+                assert_eq!(standing_after(status, false), Standing::Offline);
+            }
+            assert_eq!(standing_after(gave_up(), false), Standing::NeedsYou);
+            let off = ConnectionStatus::Disconnected(Relogin::Off);
+            assert_eq!(standing_after(off, true), Standing::NeedsYou);
         });
     }
 

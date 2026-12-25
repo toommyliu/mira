@@ -553,6 +553,20 @@ impl ScriptPhase {
             _ => None,
         }
     }
+
+    pub(crate) fn unfinished(&self) -> bool {
+        match self {
+            ScriptPhase::Queued
+            | ScriptPhase::Held
+            | ScriptPhase::Running
+            | ScriptPhase::NeedsInput
+            | ScriptPhase::Stopping => true,
+            ScriptPhase::Loaded
+            | ScriptPhase::Finished
+            | ScriptPhase::Stopped
+            | ScriptPhase::Failed(_) => false,
+        }
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]

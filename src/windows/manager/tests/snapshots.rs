@@ -499,12 +499,11 @@ fn snapshot_every_card_state() {
         ),
         ("choose-server", signing_in(Login::ChooseServer)),
         (
-            "disconnected",
-            signing_in(Login::Disconnected(Relogin::Off)),
-        ),
-        (
             "disconnected-relogin-on",
-            signing_in(Login::Disconnected(Relogin::On)),
+            Presence::Open(Summary::test(
+                Login::Disconnected(Relogin::On),
+                daily(ScriptPhase::Held, minutes(2)),
+            )),
         ),
         (
             "disconnected-held",
