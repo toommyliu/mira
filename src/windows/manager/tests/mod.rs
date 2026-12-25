@@ -639,6 +639,7 @@ fn tab_for(username: &str, presence: &Presence) -> TabSummary {
     TabSummary {
         account: Some(id(username)),
         active_dialog: None,
+        input_job: status.asking().then(QueuedJobId::next),
         queue: Arc::from([]),
         queue_paused: false,
         id: TabId::next(),

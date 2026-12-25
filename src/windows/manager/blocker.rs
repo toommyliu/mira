@@ -42,7 +42,6 @@ use crate::{
         jobs::ScriptPhase,
         presence::{Login, Presence},
         queue::QueuedJobId,
-        script::QueuedJobSummary,
     },
     windows::{
         capitalized, glance,
@@ -76,19 +75,16 @@ pub(super) enum Blocker {
 #[derive(Clone, PartialEq, Eq)]
 pub(super) struct Asking {
     tab: u64,
-    job: Option<QueuedJobId>,
+    job: QueuedJobId,
     script: PathBuf,
 }
 
 impl Asking {
     fn of(tab: &TabSummary) -> Option<Self> {
-        let script = tab.status.script.shown.as_ref()?;
-        let asks = script.phase == ScriptPhase::NeedsInput && tab.active_dialog.is_none();
-        let job = |job: &&QueuedJobSummary| job.phase == ScriptPhase::NeedsInput;
-        asks.then(|| Self {
+        Some(Self {
             tab: tab.id.number(),
-            job: tab.queue.iter().find(job).map(|job| job.id),
-            script: script.entry.clone(),
+            job: tab.input_job?,
+            script: tab.status.script.shown.as_ref()?.entry.clone(),
         })
     }
 }
@@ -858,7 +854,7 @@ impl Manager {
         cx.spawn(async move |this, cx| {
             let ran = commands::run_script(
                 ScriptTarget::Tab(asked.tab),
-                RunMode::Replace,
+                RunMode::AnswerInputs(asked.job),
                 ScriptRef::Path(asked.script.clone()),
                 RunInputs::Overrides(values),
                 cx,

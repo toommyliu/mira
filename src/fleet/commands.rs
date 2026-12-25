@@ -337,6 +337,7 @@ pub(crate) enum ScriptTarget {
 pub(crate) enum RunMode {
     Run,
     Replace,
+    AnswerInputs(QueuedJobId),
     Enqueue,
 }
 
@@ -356,6 +357,9 @@ impl ScriptTarget {
 
 impl RunMode {
     fn check_closed(self, id: &AccountId, cx: &App) -> Result<(), TabRefusal> {
+        if matches!(self, Self::AnswerInputs(_)) {
+            return Err(TabRefusal::NotNow);
+        }
         if self == Self::Run
             && TabRegistry::presences([id.clone()], cx)[id]
                 .queued()
@@ -370,7 +374,9 @@ impl RunMode {
         let tab = TabRegistry::find(number, cx).ok_or(TabRefusal::Gone)?;
         match self {
             Self::Run if !tab.controls.run => Err(TabRefusal::NotNow),
-            Self::Replace if !tab.controls.replace => Err(TabRefusal::NotNow),
+            Self::Replace | Self::AnswerInputs(_) if !tab.controls.replace => {
+                Err(TabRefusal::NotNow)
+            }
             _ => Ok(tab),
         }
     }
@@ -411,6 +417,9 @@ async fn check_and_run(
         };
         let wanted = account.map(|id| {
             let pending = PendingRuns::edit(cx);
+            if matches!(mode, RunMode::AnswerInputs(_)) {
+                return pending.track_script(id);
+            }
             let accepted = pending.accept();
             match mode {
                 RunMode::Enqueue => pending.append_accepted(id, accepted),
@@ -458,6 +467,7 @@ async fn check_and_run(
             let command = match mode {
                 RunMode::Run => TabCommand::Run(launch),
                 RunMode::Replace => TabCommand::ReplaceWith(launch),
+                RunMode::AnswerInputs(job) => TabCommand::AnswerInputs { job, launch },
                 RunMode::Enqueue => {
                     let Supplied::Values(values) = launch.inputs else {
                         return Err(TabRefusal::Inputs);

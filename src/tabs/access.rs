@@ -212,6 +212,10 @@ impl PendingRuns {
     pub(crate) fn append_accepted(&mut self, account: &AccountId, by: Accepted) -> PendingRun {
         let marks = self.watermarks.entry(account.clone()).or_default();
         marks.latest_script = marks.latest_script.max(by);
+        self.track_script(account)
+    }
+
+    pub(crate) fn track_script(&mut self, account: &AccountId) -> PendingRun {
         let latest = self.accept();
         let pending = self.accounts.entry(account.clone()).or_default();
         pending.latest = latest;
@@ -511,6 +515,7 @@ pub(crate) struct TabState {
 pub(crate) struct TabSummary {
     pub(crate) account: Option<AccountId>,
     pub(crate) active_dialog: Option<Arc<ActiveDialog>>,
+    pub(crate) input_job: Option<QueuedJobId>,
     pub(crate) queue: Arc<[QueuedJobSummary]>,
     pub(crate) queue_paused: bool,
     pub(crate) id: TabId,
@@ -526,6 +531,7 @@ impl TabSummary {
         Self {
             account: None,
             active_dialog: tab.dialog_queue().read(cx).active(),
+            input_job: tab.script().jobs.input_job(),
             queue: tab.script().queue_summary(cx),
             queue_paused: !status.playing && (status.waiting > 0 || status.can_stop_queue),
             id: tab.tab_id(),
@@ -541,6 +547,10 @@ pub(crate) enum TabCommand {
     ReplyDialog {
         reply_id: DialogId,
         reply: DialogReply,
+    },
+    AnswerInputs {
+        job: QueuedJobId,
+        launch: Launch,
     },
     Enqueue(PathBuf, Values),
     PauseQueue,
@@ -640,6 +650,18 @@ impl TabHandle {
                     TabCommand::ReplyDialog { reply_id, reply } => {
                         let queue = view.read(cx).dialog_queue().clone();
                         return queue.update(cx, |queue, cx| queue.reply(reply_id, reply, cx));
+                    }
+                    TabCommand::AnswerInputs { job, launch } => {
+                        let player = view.read(cx);
+                        if player.script().jobs.input_job() != Some(job)
+                            || player.script().entry() != Some(&launch.entry)
+                        {
+                            return false;
+                        }
+                        view.update(cx, |view, cx| {
+                            view.start_script(launch, cx);
+                            view.close_inputs(cx);
+                        });
                     }
                     TabCommand::Enqueue(entry, values) => {
                         view.update(cx, |view, cx| {

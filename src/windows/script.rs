@@ -2906,6 +2906,58 @@ export default function* () {
     }
 
     #[gpui::test]
+    async fn stale_inputs_leave_the_new_question_and_a_pending_setup_alone(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use crate::fleet::commands::{
+            self, RunInputs, RunMode, SavedSetup, ScriptRef, ScriptTarget, SetupLaunchRequest,
+        };
+        use futures::FutureExt as _;
+
+        let (game, folder) = live_client(cx).await;
+        save_accounts(&["main"], cx);
+        let hunt = folder.join("hunt.ts");
+        let farm = folder.join("farm.ts");
+        std::fs::write(&hunt, format!("{KILLS}\n{QUICK}")).unwrap();
+        std::fs::write(&farm, QUICK).unwrap();
+        let setup = save_setup(&["main"], &[&farm], cx);
+        let tab = held_tab(game, "main", online_as("main"), cx);
+        let ask = |cx: &mut gpui::TestAppContext| {
+            tab.update(cx, |tab, cx| tab.load_script(hunt.clone(), true, cx));
+            cx.run_until_parked();
+            tab.read_with(cx, |tab, _| tab.script.jobs.input_job().unwrap())
+        };
+        let previous = ask(cx);
+        let current = ask(cx);
+        let request = SetupLaunchRequest {
+            setup: SavedSetup::Id(setup),
+            conflicts: Conflicts::Replace,
+            attention: Attention::Background,
+        };
+        let mut app = cx.to_async();
+        let mut pending = std::pin::pin!(commands::start_setup(request, |_| true, &mut app));
+        assert!(pending.as_mut().now_or_never().is_none());
+        let number = tab.read_with(cx, |tab, _| tab.tab_id().number());
+        let answer = commands::run_script(
+            ScriptTarget::Tab(number),
+            RunMode::AnswerInputs(previous),
+            ScriptRef::Path(hunt),
+            RunInputs::Overrides(kills(5)),
+            &mut cx.to_async(),
+        )
+        .await;
+        assert_eq!(answer, Err(commands::TabRefusal::NotNow));
+        tab.read_with(cx, |tab, cx| {
+            assert!(tab.asking_inputs(cx));
+            assert_eq!(tab.script.jobs.input_job(), Some(current));
+        });
+        assert_eq!(pending.await.ok().unwrap().await, DispatchOutcome::Reached);
+        idle(&tab, cx);
+        assert_eq!(tab.read_with(cx, started), ["farm.ts"]);
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
     async fn a_start_with_no_script_loaded_leaves_a_setup_being_checked_alone(
         cx: &mut gpui::TestAppContext,
     ) {
