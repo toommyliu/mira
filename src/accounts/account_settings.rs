@@ -152,7 +152,7 @@ pub(crate) struct AccountSettingsStore {
     saved: Arc<Saved>,
     writer: Writer<Operation>,
     folders: Option<FolderChange>,
-    deferred_retry: Option<io::ErrorKind>,
+    deferred_retry: bool,
 }
 
 impl Global for AccountSettingsStore {}
@@ -208,7 +208,7 @@ impl Files {
             saved,
             writer,
             folders: None,
-            deferred_retry: None,
+            deferred_retry: false,
         });
     }
 
@@ -458,10 +458,9 @@ pub(crate) fn get(account: &AccountId, cx: &App) -> AccountSettings {
 
 pub(crate) fn save_state(cx: &App) -> SaveState {
     cx.try_global::<AccountSettingsStore>()
-        .map_or(SaveState::Saved, |store| {
-            store
-                .deferred_retry
-                .map_or_else(|| store.writer.state(), SaveState::Retrying)
+        .map_or(SaveState::Saved, |store| match store.writer.state() {
+            SaveState::Failed(error) if store.deferred_retry => SaveState::Retrying(error),
+            state => state,
         })
 }
 
@@ -504,8 +503,8 @@ pub(crate) fn move_failed(account: &AccountId, cx: &App) -> bool {
 }
 
 pub(crate) fn retry(cx: &mut App) {
-    if let SaveState::Failed(error) = save_state(cx) {
-        cx.global_mut::<AccountSettingsStore>().deferred_retry = Some(error);
+    if matches!(save_state(cx), SaveState::Failed(_)) {
+        cx.global_mut::<AccountSettingsStore>().deferred_retry = true;
         retry_after_account_saves(cx);
     }
 }
@@ -525,7 +524,7 @@ fn retry_after_account_saves(cx: &mut App) {
 }
 
 fn retry_files(current: Option<HashSet<AccountId>>, cx: &mut App) {
-    cx.global_mut::<AccountSettingsStore>().deferred_retry = None;
+    cx.global_mut::<AccountSettingsStore>().deferred_retry = false;
     change_folders(cx, move |store| store.retry(current.as_ref()));
 }
 

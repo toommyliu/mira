@@ -439,6 +439,51 @@ fn readd_alice(root: &std::path::Path, cx: &mut gpui::TestAppContext) {
 }
 
 #[gpui::test]
+fn a_successful_edit_clears_the_warning_while_retry_waits_for_an_account_save(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::settings::save::SaveProblemsChanged;
+
+    let dir = tempfile::tempdir().unwrap();
+    setup_of(&["alice"], dir.path(), cx);
+    let alice = AccountId::of("alice");
+    let file = dir.path().join("characters/alice/settings.json");
+    fs::write(&file, "{}").unwrap();
+    let locked = data_file::block_replacement(&file);
+    let warning = Rc::new(Cell::new(false));
+    let _watch = cx.update(|cx| {
+        let warning = warning.clone();
+        cx.observe_global::<SaveProblemsChanged>(move |cx| {
+            warning.set(account_settings::save_state(cx).problem().is_some());
+        })
+    });
+    cx.update(|cx| account_settings::change(&alice, cx, |s| s.options.frame_rate = Some(30)));
+    cx.run_until_parked();
+    assert!(warning.get());
+    drop(locked);
+
+    // Deliver the account save callbacks only after the character write finishes.
+    let callbacks = cx.update(|cx| {
+        AccountsStore::create_setup(vec![], vec![], cx).unwrap();
+        account_settings::retry(cx);
+        std::mem::take(&mut AccountsStore::latest(cx).on_save)
+    });
+    cx.update(|cx| account_settings::change(&alice, cx, |s| s.options.frame_rate = Some(60)));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        for callback in callbacks {
+            callback(cx);
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| account_settings::get(&alice, cx).options.frame_rate),
+        Some(60)
+    );
+    assert!(!warning.get());
+}
+
+#[gpui::test]
 fn retry_waits_for_pending_renames_to_move_restored_folders_and_unsaved_edits(
     cx: &mut gpui::TestAppContext,
 ) {
