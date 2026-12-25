@@ -562,6 +562,15 @@ impl Environment {
         }
     }
 
+    fn copy_targets(&self, cx: &App) -> Vec<Entity<super::PlayerView>> {
+        let Some(shown) = self.shown.as_ref().filter(|shown| shown.available()) else {
+            return Vec::new();
+        };
+        let mut targets = self.client.read(cx).views();
+        targets.retain(|view| view.entity_id() != shown.id && view.read(cx).player_running());
+        targets
+    }
+
     fn confirmed(&mut self, cx: &mut Context<Self>) {
         let (Some(confirm), Some(shown)) = (
             self.confirm.take(),
@@ -577,12 +586,10 @@ impl Environment {
                 }
             }
             Confirm::CopyToAll => {
-                for view in self.client.read(cx).views() {
-                    if view.entity_id() != shown.id && view.read(cx).player_running() {
-                        view.read(cx)
-                            .automation
-                            .copy_environment_from(&shown.automation);
-                    }
+                for view in self.copy_targets(cx) {
+                    view.read(cx)
+                        .automation
+                        .copy_environment_from(&shown.automation);
                 }
             }
         }
@@ -690,12 +697,15 @@ impl Environment {
     }
 
     fn edit_quest(&mut self, id: i32, text: String, cx: &mut Context<Self>) {
-        match read_quest(text.trim()) {
+        let quest = if matches!(self.pickup, Pickup::Idle) {
+            read_quest(text.trim())
+        } else {
+            Err("Couldn’t edit the quest while checking drops. Try again.".into())
+        };
+        match quest {
             Ok(quest) => {
                 self.unreadable = None;
-                if matches!(self.pickup, Pickup::Idle) {
-                    self.change_quests(QuestChange::Edit(id, quest), cx);
-                }
+                self.change_quests(QuestChange::Edit(id, quest), cx);
             }
             Err(reason) => {
                 self.unreadable = Some(Unreadable {
@@ -864,6 +874,7 @@ impl Environment {
         let typography = theme.typography;
         let state = automation.quests();
         let on = state.config.enabled;
+        let checking = !matches!(self.pickup, Pickup::Idle);
         let switching = automation.clone();
         let switch = Switch::new("quests-enabled", "Quests", on).on_toggle(move |on, _, _| {
             switching.update_quests(|state| state.config.enabled = on);
@@ -875,7 +886,7 @@ impl Environment {
             let edited = quests.clone();
             Chips::new("quests", "Quests", quests.iter().map(quest_label))
                 .scrollable(split)
-                .disabled(!on)
+                .disabled(!on || checking)
                 .on_edit(move |index, text, _, cx| {
                     let _ = editing.update(cx, |this, cx| {
                         this.edit_quest(edited[index].quest_id, text, cx)
@@ -887,7 +898,7 @@ impl Environment {
                     });
                     refocus(left.quests.is_empty(), window, cx);
                 })
-                .end_slot(self.clear_button(List::Quests, cx))
+                .end_slot(self.clear_button(List::Quests, cx).disabled(checking))
                 .into_any_element()
         });
         let message = match &self.unreadable {
@@ -897,7 +908,7 @@ impl Environment {
                 .child(unreadable.reason.clone()),
             None => note(List::Quests.note(), on, theme),
         };
-        let field = self.list_field(List::Quests, on, message, chips.is_some(), cx);
+        let field = self.list_field(List::Quests, on && !checking, message, chips.is_some(), cx);
         [
             section(
                 "Quests",
@@ -1232,14 +1243,15 @@ impl Environment {
             })
     }
 
-    fn confirm_dialog(&self, tabs: usize, cx: &mut Context<Self>) -> Dialog {
+    fn confirm_dialog(&self, targets: usize, cx: &mut Context<Self>) -> Dialog {
         let (title, body, action) = match self.confirm {
             Some(Confirm::CopyToAll) => (
-                format!(
-                    "Copy this environment to {} other tabs?",
-                    tabs.saturating_sub(1)
-                ),
-                "Their lists and rules are replaced with this tab's. Each tab keeps its own on and off switches.",
+                match targets {
+                    0 => "No other tabs are running".to_owned(),
+                    1 => "Copy this environment to 1 other tab?".to_owned(),
+                    count => format!("Copy this environment to {count} other tabs?"),
+                },
+                "This replaces lists and rules. Each tab keeps its own switches.",
                 "Copy",
             ),
             Some(Confirm::Clear(list)) => (
@@ -1268,6 +1280,7 @@ impl Environment {
             )
             .action(
                 Button::new("confirm-accept", action)
+                    .disabled(self.confirm == Some(Confirm::CopyToAll) && targets == 0)
                     .variant(if self.confirm == Some(Confirm::CopyToAll) {
                         Variant::Primary
                     } else {
@@ -1516,7 +1529,7 @@ impl Render for Environment {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         mira_ui::nav::set_scroll_root(&self.scroll, window, cx);
         let theme = cx.theme().clone();
-        let tabs = self.client.read(cx).views().len();
+        let targets = self.copy_targets(cx).len();
         let header = self.header("Environment", window, cx);
         let automation = self.automation().cloned();
         let clearable = automation.as_ref().is_some_and(|automation| {
@@ -1542,12 +1555,7 @@ impl Render for Environment {
             .on_action(cx.listener(|_, _: &CloseSession, window, _| window.remove_window()))
             .child(mira_ui::nav::pointer_probe())
             .child(crate::windows::quit::Overlay)
-            .child(header.child(self.bulk_actions(
-                automation.is_some() && tabs >= 2,
-                clearable,
-                window,
-                cx,
-            )))
+            .child(header.child(self.bulk_actions(targets > 0, clearable, window, cx)))
             .child(
                 div()
                     .relative()
@@ -1570,7 +1578,7 @@ impl Render for Environment {
             )
             .child(self.fetch_dialog(&theme, cx))
             .child(self.pickup_dialog(&theme, cx))
-            .child(self.confirm_dialog(tabs, cx))
+            .child(self.confirm_dialog(targets, cx))
     }
 }
 
@@ -1596,6 +1604,39 @@ mod tests {
     }
 
     #[gpui::test]
+    fn copy_only_counts_and_updates_other_running_tabs(cx: &mut TestAppContext) {
+        use crate::windows::PlayerView;
+        let (environment, _, cx) = open(cx);
+        cx.update(|window, cx| {
+            let [source, running, stopped] =
+                [(); 3].map(|_| cx.new(|cx| PlayerView::detached(window, cx)));
+            stopped.read(cx).session.exit.fail("Player stopped");
+            source.read(cx).automation.update_quests(|state| {
+                state.register([Registered {
+                    quest_id: 6552,
+                    reward_item_id: None,
+                }])
+            });
+            environment.update(cx, |env, cx| {
+                env.client.update(cx, |client, cx| {
+                    for tab in [&source, &running, &stopped] {
+                        client.hold(tab.clone(), window, cx);
+                    }
+                });
+                env.retarget(ToolTarget::Pinned(source.entity_id()), cx);
+                assert_eq!(env.copy_targets(cx), std::slice::from_ref(&running));
+                env.confirm = Some(Confirm::CopyToAll);
+                env.confirmed(cx);
+            });
+            assert_eq!(
+                running.read(cx).automation.quests().quests[0].quest_id,
+                6552
+            );
+            assert!(stopped.read(cx).automation.quests().quests.is_empty());
+        });
+    }
+
+    #[gpui::test]
     fn a_boost_search_can_only_report_no_matches_after_both_lists_load(cx: &mut TestAppContext) {
         let (environment, _, cx) = open(cx);
         environment.read_with(cx, |env, _| {
@@ -1607,6 +1648,22 @@ mod tests {
                 assert!(matches!(env.offer(result), Fetch::Said(_, Tone::Warning)));
             }
         });
+    }
+
+    #[gpui::test]
+    fn an_edit_finishing_during_a_drop_check_warns_without_replacing_the_check(
+        cx: &mut TestAppContext,
+    ) {
+        let (environment, _, cx) = open(cx);
+        environment.update(cx, |env, cx| {
+            env.pickup = Pickup::Checking {
+                _reply: Task::ready(()),
+                change: QuestChange::Take(Taken::Rewards),
+            };
+            env.edit_quest(6552, "6552:45230".into(), cx);
+            assert!(matches!(env.pickup, Pickup::Checking { .. }));
+        });
+        assert!(reason(&environment, cx).is_some());
     }
 
     #[gpui::test]
