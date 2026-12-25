@@ -18,7 +18,7 @@ const MIRA = fleet({
       statusLabel: "Starting",
     }),
     account("closed", { ...closed, status: "offline", statusLabel: "Offline" }),
-    account("held", { ...free, statusLabel: "Idle", actions: ["enqueue"] }),
+    account("held", { ...free, actions: ["enqueue"] }),
   ],
   setups: [
     setup({ name: "Daily", members: ["busy", "closed"] }),
