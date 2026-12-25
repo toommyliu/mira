@@ -15,10 +15,10 @@ const canary = () =>
           tabId: 2,
           title: "Canary Main",
           setup: "Canary Setup",
-          place: { server: "Canary Server", area: "battleon-4242", cell: "Enter" },
+          place: { server: "Artix", area: "battleon-4242", cell: "Enter" },
         }),
         name: "Canary Main",
-        preferredServer: "Canary Server",
+        preferredServer: "Artix",
       },
       { ...account("canaryalt", { tabId: null, place: null }), name: "Canary Alt" },
     ],
@@ -58,17 +58,17 @@ test("an alias stays with its account while others come, go and move", () => {
   assert.equal(learn(aliases, later), aliases);
 });
 
-test("only ids survive of who, and only the map of where", () => {
+test("only ids survive of who, and only the room number goes from where", () => {
   const current = canary();
   const shown = redacted(current, learn(NO_ALIASES, current));
   const text = JSON.stringify(shown, (key, value: unknown) =>
     key === "id" || key === "members" ? undefined : value,
   );
   assert.doesNotMatch(text, /canary/i);
-  assert.doesNotMatch(text, /4242|Twig/);
+  assert.doesNotMatch(text, /4242/);
   assert.deepEqual(
     members(shown).map((member) => place(member.row)),
-    ["Battleon · Enter", null, "Yulgar"],
+    ["Artix · Battleon · Enter", null, "Twig · Yulgar"],
   );
   assert.deepEqual(
     shown.accounts.map(({ id, tabId, revision, actions }) => ({ id, tabId, revision, actions })),
@@ -86,8 +86,8 @@ test("search finds an account by its alias and not by anything Redact hides", ()
   const found = (query: string) =>
     listed.filter((member) => matches(member, query)).map((member) => member.name);
   assert.deepEqual(found("account 1"), ["Account 1"]);
-  for (const query of ["canary", "canarymain", "Canary Server", "4242", "Twig"])
-    assert.deepEqual(found(query), [], query);
+  assert.deepEqual(found("artix"), ["Account 1"]);
+  for (const query of ["canary", "canarymain", "4242"]) assert.deepEqual(found(query), [], query);
 });
 
 test("map names drop the room number and start with a capital", () => {

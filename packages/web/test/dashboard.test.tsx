@@ -3265,7 +3265,7 @@ const exposed = () =>
       {
         ...account("canary", {
           tabId: 2,
-          place: { server: "Canary Server", area: "battleon-4242", cell: "Enter" },
+          place: { server: "Artix", area: "battleon-4242", cell: "Enter" },
         }),
         name: "Canary Main",
       },
@@ -3282,7 +3282,7 @@ async function revisit(path: string) {
   return openDashboard(path, exposed());
 }
 
-test("Redact swaps names for aliases and hides servers and room numbers, now and on the next visit", async () => {
+test("Redact swaps names for aliases and hides room numbers, now and on the next visit", async () => {
   await openDashboard("/", exposed());
   expect(leaks()).toBe(true);
   await press("Redact");
@@ -3309,6 +3309,44 @@ test("Redact swaps names for aliases and hides servers and room numbers, now and
   expect(localStorage.getItem("mira.redact")).toBeNull();
   expect(location.pathname).toBe("/account/canary");
   expect(heading()).toBe("Canary Main");
+});
+
+test("with Redact on, an account's server still shows and can be changed", async () => {
+  localStorage.setItem("mira.redact", "on");
+  const server = { players: 5, capacity: 10, online: true, members: false, pingMs: 42 };
+  const { commands } = await openDashboard(
+    "/account/canary",
+    fleet({
+      accounts: [
+        account("canary", {
+          tabId: 2,
+          status: "needsYou",
+          blocker: { kind: "chooseServer", label: "Choose server" },
+          actions: ["select_server"],
+        }),
+      ],
+    }),
+    [
+      {
+        status: "done",
+        ageMs: 0,
+        ready: true,
+        stale: false,
+        servers: [
+          { ...server, name: "Artix" },
+          { ...server, name: "Yokai" },
+        ],
+      },
+    ],
+  );
+  expect(heading()).toBe("Account 1");
+  expect(find(".facts").textContent).toContain("ServerArtix");
+  const rows = [...document.querySelectorAll<HTMLElement>("button.server")];
+  expect(rows.map((row) => row.textContent)).toEqual(["ArtixCurrent542 ms", "Yokai542 ms"]);
+
+  only(rows.slice(1)).click();
+  await settle();
+  expect(only(commands).body).toMatchObject({ type: "select_server", server: "Yokai" });
 });
 
 test("turning Redact on takes the username out of the address bar", async () => {
