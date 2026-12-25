@@ -13,7 +13,7 @@ use serde::Serialize;
 use serde_json::{Value, json};
 use tokio::{sync::watch, time::Instant};
 
-use crate::ids::RunId;
+use crate::{domain::name_key, ids::RunId};
 use config::ArmyConfig;
 pub(crate) use config::Gear;
 pub(crate) use loop_taunt::{
@@ -60,7 +60,7 @@ impl Armies {
         timeout: Option<Duration>,
     ) -> Result<Option<Member>, ArmyError> {
         config::check_name(name)?;
-        let key = name.to_lowercase();
+        let key = name_key(name);
         let seated = match self.seat(&key, run, username, None)? {
             Some(seated) => seated,
             None => {
@@ -240,7 +240,7 @@ impl Army {
         let Some(registry) = self.0.registry.upgrade() else {
             return;
         };
-        let key = self.0.name.to_lowercase();
+        let key = name_key(&self.0.name);
         let mut armies = registry.armies.lock().unwrap();
         if let Some(current) = armies.get(&key)
             && Arc::ptr_eq(&current.0, &self.0)

@@ -32,6 +32,9 @@ const newtypes = new Map<string, readonly [string, ...string[]]>([
   ["domain::world::MonMapId", ["i32", "transparent"]],
   ["domain::profiles::Count", ["f64", 'try_from="f64"']],
   ["domain::profiles::Text", ["String", 'try_from="String"', 'into="String"']],
+  ["domain::arguments::Name", ["String", 'from="String"', 'into="String"']],
+  ["domain::arguments::Wanted", ["i32", 'from="i32"']],
+  ["domain::arguments::Millis", ["u64", 'try_from="f64"', 'into="u64"']],
   ["domain::combat::Skill", ["u8", 'try_from="u8"', 'into="u8"']],
   ["domain::rooms::PrivateRoom", ["u32", 'try_from="u32"', 'into="u32"']],
 ]);
@@ -117,9 +120,8 @@ function fieldType(
     case 'deserialize_with="decimal"':
       if (module.path === "scripting::events" && type === "f64") return "String";
       break;
-    case 'default,with="millis",skip_serializing_if="Duration::is_zero"':
-      if (module.path === "domain::profiles" && module.resolve(type) === "std::time::Duration")
-        return "u64";
+    case 'default,skip_serializing_if="Millis::is_zero"':
+      if (module.resolve(type) === "domain::arguments::Millis") return type;
       break;
     case 'deserialize_with="MonMapId::deserialize_query",serialize_with="MonMapId::serialize_number"':
       if (module.resolve(type) === "domain::world::MonMapId") return type;
@@ -246,8 +248,8 @@ class WireTypes {
     }
     if (path === "domain::profiles::ProfileChoice") {
       const module = this.module(owner);
-      checkEnum(module, name, [], ["Named(String)", "Inline(Profile)"]);
-      return `${this.resolve(module, "String", context)} | ${this.resolve(module, "Profile", context)}`;
+      checkEnum(module, name, [], ["Named(Name)", "Inline(Profile)"]);
+      return `${this.resolve(module, "Name", context)} | ${this.resolve(module, "Profile", context)}`;
     }
     const casing = enums.get(path);
     const rules = structs.get(path);

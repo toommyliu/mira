@@ -866,7 +866,7 @@ export default function* () {
                 method: HM::Post,
                 headers: [("content-type".into(), "application/json".into())].into(),
                 body: Some(r#"{"a":1}"#.into()),
-                timeout_ms: Some(5000),
+                timeout_ms: Some(5000.into()),
                 ..get("item")
             },
             get("missing"),
@@ -1628,7 +1628,7 @@ export default function* () {
         C::Kill {
             query: MonsterQuery::Name("Boss".into()),
             skills: None,
-            skill_interval_ms: Some(1500),
+            skill_interval_ms: Some(1500.into()),
             target_priority: None,
             profile: None,
         },
@@ -1642,7 +1642,7 @@ export default function* () {
         C::Kill {
             query: MonsterQuery::Name("Boss".into()),
             skills: None,
-            skill_interval_ms: Some(MAX_SAFE_INTEGER),
+            skill_interval_ms: Some(MAX_SAFE_INTEGER.into()),
             target_priority: None,
             profile: Some(ProfileChoice::Inline(
                 serde_json::from_value(serde_json::json!({
@@ -1668,7 +1668,7 @@ export default function* () {
         C::Farm(Box::new(Farm {
             monster: MonsterQuery::Name("Frogzard".into()),
             item: ItemQuery::Name("Frogzard Tooth".into()),
-            quantity: Some(1),
+            quantity: Some(1.into()),
             stay_in_cell: None,
             prefer_most_matches: None,
             skills: None,
@@ -1679,7 +1679,7 @@ export default function* () {
         C::Farm(Box::new(Farm {
             monster: MonsterQuery::Name("Frogzard".into()),
             item: ItemQuery::Name("Frogzard Tooth".into()),
-            quantity: Some(5),
+            quantity: Some(5.into()),
             stay_in_cell: None,
             prefer_most_matches: Some(true),
             skills: None,
@@ -1690,7 +1690,7 @@ export default function* () {
         C::Farm(Box::new(Farm {
             monster: MonsterQuery::MonMapId { mon_map_id: MonMapId(3) },
             item: ItemQuery::ItemId { item_id: 12 },
-            quantity: Some(2),
+            quantity: Some(2.into()),
             stay_in_cell: Some(true),
             prefer_most_matches: None,
             skills: None,
@@ -1882,11 +1882,11 @@ export default function* () {
         },
         I::Contains {
             query: name("Potion"),
-            quantity: Some(5),
+            quantity: Some(5.into()),
         },
         I::Contains {
             query: id(3),
-            quantity: Some(50),
+            quantity: Some(50.into()),
         },
         I::Equipped {
             query: name("Helm"),
@@ -1933,7 +1933,7 @@ export default function* () {
             },
             T::Contains {
                 query: name("Scale"),
-                quantity: Some(10),
+                quantity: Some(10.into()),
             },
         ]
         .map(Request::TempInventory),
@@ -1946,7 +1946,7 @@ export default function* () {
             B::Quantity { query: id(3) },
             B::Contains {
                 query: id(3),
-                quantity: Some(2),
+                quantity: Some(2.into()),
             },
             B::Slots,
             B::UsedSlots,
@@ -1974,7 +1974,7 @@ export default function* () {
             H::Quantity { query: id(4) },
             H::Contains {
                 query: name("Chair"),
-                quantity: Some(2),
+                quantity: Some(2.into()),
             },
             H::Slots,
             H::UsedSlots,
@@ -1990,23 +1990,23 @@ export default function* () {
             },
             IT::Contains {
                 query: id(3),
-                quantity: Some(2),
+                quantity: Some(2.into()),
             },
             IT::Contains {
                 query: id(3),
-                quantity: Some(50),
+                quantity: Some(50.into()),
             },
             IT::Contains {
                 query: id(3),
-                quantity: Some(1),
+                quantity: Some(1.into()),
             },
             IT::Ensure {
                 query: id(3),
-                quantity: Some(50),
+                quantity: Some(50.into()),
             },
             IT::Ensure {
                 query: name("Scale"),
-                quantity: Some(10),
+                quantity: Some(10.into()),
             },
         ]
         .map(Request::Items),
@@ -2017,7 +2017,7 @@ export default function* () {
             D::Item { query: id(45230) },
             D::Contains {
                 query: Some(name("Gem")),
-                quantity: Some(2),
+                quantity: Some(2.into()),
             },
             D::Accept { query: name("Gem") },
             D::Reject { query: id(45230) },
@@ -2153,7 +2153,7 @@ export default function* () {
         Limits::default(),
         FakePlayer::default().answering(|request, _| match request {
             Request::Items(IT::Ensure { query, .. }) => Some(Ok(match query {
-                ItemQuery::Name(name) if name == "Ore" => json!("missing"),
+                ItemQuery::Name(name) if name.as_str() == "Ore" => json!("missing"),
                 ItemQuery::Name(_) => json!("held"),
                 ItemQuery::ItemId { .. } => json!("stuck"),
             })),
@@ -2388,7 +2388,7 @@ export default function* () {
         [
             AY::Start {
                 name: "ultras".into(),
-                timeout_ms: Some(2000)
+                timeout_ms: Some(2000.into())
             },
             AY::Sync {
                 label: "ready".into(),
@@ -2396,12 +2396,12 @@ export default function* () {
             },
             AY::Sync {
                 label: "later".into(),
-                timeout_ms: Some(MAX_SAFE_INTEGER)
+                timeout_ms: Some(MAX_SAFE_INTEGER.into())
             },
             AY::Gather {
                 label: "count".into(),
                 value: json!({ "kills": 2 }),
-                timeout_ms: Some(2)
+                timeout_ms: Some(2.into())
             },
         ]
     );
@@ -2492,7 +2492,7 @@ export default function* () {
                 done: false
             },
             AY::Settle {
-                timeout_ms: Some(60_000)
+                timeout_ms: Some(60_000.into())
             },
             AY::Report { done: true },
         ]
@@ -2594,7 +2594,7 @@ export default function* () {
         requests[1],
         AY::LoopTaunt {
             plan: serde_json::from_value(plan).unwrap(),
-            timeout_ms: Some(5000),
+            timeout_ms: Some(5000.into()),
         }
     );
     let answers: Vec<_> = requests
@@ -2703,7 +2703,7 @@ export default function* () {
             }),
             Request::Army(AY::Sync {
                 label: "joinMap bossmap".into(),
-                timeout_ms: Some(1000)
+                timeout_ms: Some(1000.into())
             }),
             Request::Player(P::JoinMap {
                 map: "bossmap-4321".into(),
@@ -2715,7 +2715,7 @@ export default function* () {
             Request::Army(AY::Gather {
                 label: "joinMap bossmap".into(),
                 value: json!(true),
-                timeout_ms: Some(1000)
+                timeout_ms: Some(1000.into())
             }),
         ]
     );
@@ -2744,7 +2744,9 @@ export default function* () {
             Some(Ok(match request {
                 Request::Army(AY::Start { .. }) => army_info(),
                 Request::Army(AY::Sync { .. }) => json!(null),
-                Request::Player(P::JoinMap { map, .. }) if map == "battleon-4321" => json!(true),
+                Request::Player(P::JoinMap { map, .. }) if map.as_str() == "battleon-4321" => {
+                    json!(true)
+                }
                 Request::World(W::RoomNumber) => json!(4321),
                 Request::Army(AY::Gather { value, .. }) => json!([value, value]),
                 other => panic!("unexpected {other:?}"),

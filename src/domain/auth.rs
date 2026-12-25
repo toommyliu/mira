@@ -9,7 +9,7 @@ use tokio::{
     time::{Instant, sleep},
 };
 
-use super::{Readiness, poll};
+use super::{Readiness, poll, same_name};
 use crate::bridge::{self, BridgeError, Loader, Value};
 
 const POLL: Duration = Duration::from_millis(500);
@@ -219,9 +219,7 @@ pub(crate) async fn login(
 }
 
 pub(crate) fn matches_server(desired: Option<&str>, actual: Option<&str>) -> bool {
-    desired.is_none_or(|server| {
-        actual.is_some_and(|here| here.trim().eq_ignore_ascii_case(server.trim()))
-    })
+    desired.is_none_or(|server| actual.is_some_and(|here| same_name(here, server)))
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]

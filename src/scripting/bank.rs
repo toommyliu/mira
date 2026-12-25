@@ -4,7 +4,7 @@ use serde_json::json;
 use super::calls::CallResult;
 use crate::{
     bridge::{self, Event, Loader, Subscription},
-    domain::{bank, inventory::ItemQuery},
+    domain::{arguments::Wanted, bank, inventory::ItemQuery},
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -25,7 +25,7 @@ pub(crate) enum Request {
     },
     Contains {
         query: ItemQuery,
-        quantity: Option<i32>,
+        quantity: Option<Wanted>,
     },
     Slots,
     UsedSlots,
@@ -61,13 +61,12 @@ pub(super) async fn serve(
             )
         }
         Request::Contains { query, quantity } => {
-            let wanted = quantity.unwrap_or(1);
-            json!(
-                wanted <= 0
-                    || bank::item(loader, &query)
-                        .await?
-                        .is_some_and(|item| item.quantity >= wanted)
-            )
+            json!(match quantity.unwrap_or_default().needed() {
+                Some(needed) => bank::item(loader, &query)
+                    .await?
+                    .is_some_and(|item| item.quantity >= needed),
+                None => true,
+            })
         }
         Request::Open => json!(bank::open(loader).await?),
         Request::Deposit { query } => json!(bank::deposit(loader, subscribe, &query).await?),

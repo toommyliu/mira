@@ -4,7 +4,10 @@ use serde_json::json;
 use super::calls::{CallResult, OperationError};
 use crate::{
     bridge::{self, Loader},
-    domain::auth::{self, ConnectError, Logins, ScriptRequest},
+    domain::{
+        arguments::Name,
+        auth::{self, ConnectError, Logins, ScriptRequest},
+    },
 };
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
@@ -20,7 +23,7 @@ pub(crate) enum Request {
     Server,
     Servers,
     Login,
-    Connect { server: String },
+    Connect { server: Name },
     Logout,
 }
 
@@ -42,7 +45,10 @@ pub(super) async fn serve(loader: &impl Loader, logins: &Logins, request: Reques
         Request::Connect { server } => {
             return connected(
                 logins
-                    .script(|reply| ScriptRequest::Connect { server, reply })
+                    .script(|reply| ScriptRequest::Connect {
+                        server: server.into(),
+                        reply,
+                    })
                     .await
                     .ok_or(SUPERSEDED)?,
             );

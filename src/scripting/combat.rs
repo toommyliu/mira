@@ -9,6 +9,7 @@ use crate::{
     bridge::{self, Event, Loader, Packets, Subscription},
     domain::{
         self,
+        arguments::{Millis, Wanted},
         combat::{self, Farmed, Goal, Skill, TargetSearch},
         counter_attack::CounterAttacks,
         inventory::ItemQuery,
@@ -49,7 +50,7 @@ pub(crate) enum Request {
     Kill {
         query: MonsterQuery,
         skills: Option<Vec<Skill>>,
-        skill_interval_ms: Option<u64>,
+        skill_interval_ms: Option<Millis>,
         target_priority: Option<Vec<MonsterQuery>>,
         profile: Option<ProfileChoice>,
     },
@@ -65,11 +66,11 @@ pub(crate) enum Request {
 pub(crate) struct Farm {
     pub(crate) monster: MonsterQuery,
     pub(crate) item: ItemQuery,
-    pub(crate) quantity: Option<i32>,
+    pub(crate) quantity: Option<Wanted>,
     pub(crate) stay_in_cell: Option<bool>,
     pub(crate) prefer_most_matches: Option<bool>,
     pub(crate) skills: Option<Vec<Skill>>,
-    pub(crate) skill_interval_ms: Option<u64>,
+    pub(crate) skill_interval_ms: Option<Millis>,
     pub(crate) target_priority: Option<Vec<MonsterQuery>>,
     pub(crate) profile: Option<ProfileChoice>,
 }
@@ -137,11 +138,6 @@ pub(super) async fn serve(
         Request::SkillCooldown { skill } => {
             json!(bridge::combat::get_skill_cooldown_remaining(loader, skill.index())?.max(0))
         }
-        Request::Farm(farm) if matches!(farm.quantity, Some(..=0)) => {
-            fighter(farm.skills, farm.profile, profiles)?;
-            json!(Farmed::Held)
-        }
-        Request::Farm(_) if !domain::has_avatar(loader)? => json!(Farmed::Interrupted),
         Request::CancelTarget | Request::CancelAutoAttack if !domain::has_avatar(loader)? => {
             serde_json::Value::Null
         }
@@ -158,6 +154,10 @@ pub(super) async fn serve(
                 target_priority,
                 profile,
             } = *farm;
+            let wanted = quantity.unwrap_or_default();
+            if wanted.needed().is_some() && !domain::has_avatar(loader)? {
+                return Ok(json!(Farmed::Interrupted));
+            }
             json!(
                 combat::farm(
                     loader,
@@ -166,7 +166,7 @@ pub(super) async fn serve(
                     Goal {
                         monster: &monster,
                         item: &item,
-                        quantity: quantity.unwrap_or(1),
+                        wanted,
                         search: if stay_in_cell.unwrap_or(false) {
                             TargetSearch::Cell
                         } else {
@@ -189,9 +189,9 @@ pub(super) async fn serve(
     })
 }
 
-fn skill_interval(ms: Option<u64>) -> Duration {
-    ms.map_or(combat::TICK, |ms| {
-        Duration::from_millis(ms).max(combat::MIN_SKILL_INTERVAL)
+fn skill_interval(interval: Option<Millis>) -> Duration {
+    interval.map_or(combat::TICK, |interval| {
+        Duration::from(interval).max(combat::MIN_SKILL_INTERVAL)
     })
 }
 
@@ -206,7 +206,8 @@ fn fighter(
         (None, None) => Fighter::fixed(Profile::generic()),
         (None, Some(ProfileChoice::Inline(profile))) => Fighter::fixed(profile),
         (None, Some(ProfileChoice::Named(name))) => {
-            Fighter::named(name.clone(), profiles.clone()).ok_or(ProfileError::Unknown(name))?
+            Fighter::named(name.clone().into(), profiles.clone())
+                .ok_or_else(|| ProfileError::Unknown(name.into()))?
         }
     })
 }
@@ -271,7 +272,7 @@ mod tests {
                 Request::Farm(Box::new(Farm {
                     monster: frogzard(),
                     item: ItemQuery::Name("Frogzard Tooth".into()),
-                    quantity: Some(2),
+                    quantity: Some(2.into()),
                     stay_in_cell: None,
                     prefer_most_matches: None,
                     skills: None,
