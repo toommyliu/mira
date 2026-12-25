@@ -1038,6 +1038,54 @@ export default function* () {
     );
 }
 
+#[test]
+fn cancelling_a_session_take_during_delivery_keeps_the_last_observed_cursor() {
+    use scripting::session::Request as SE;
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Effect, Exit, Fiber, Scheduler } from "effect";
+import { Session } from "mira";
+
+export default function* () {
+  for (let budget = 1; budget <= 16; budget++) {
+    const leader = yield* Session.subscribe("Leader");
+    // Let the watch start, then interrupt at each scheduling point as its reply arrives.
+    let first;
+    let steps = 0;
+    const scheduler = new Scheduler.MixedScheduler();
+    scheduler.shouldYield = (fiber) => {
+      if (fiber !== first || ++steps !== budget) return false;
+      first.interruptUnsafe();
+      return true;
+    };
+    const take = leader.take().pipe(Effect.provideService(Scheduler.Scheduler, scheduler));
+    first = yield* Effect.forkChild(take, { startImmediately: true });
+    const second = yield* Effect.forkChild(leader.take(), { startImmediately: true });
+    const exit = yield* Fiber.await(first);
+    const status = yield* Fiber.join(second);
+    if (Exit.isSuccess(exit) !== (status !== null)) throw new Error(`lost cursor at step ${budget}`);
+    yield* leader.close();
+  }
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(|request, _| match request {
+            Request::Session(SE::Watch { after: None, .. }) => {
+                Some(Ok(json!({ "version": 5, "status": null })))
+            }
+            Request::Session(SE::Watch { after: Some(5), .. }) => {
+                Some(Ok(json!({ "version": 6, "status": { "username": "Leader" } })))
+            }
+            other => panic!("unexpected {other:?}"),
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+}
+
 #[tokio::test]
 #[ignore = "manual packet benchmark"]
 async fn packet_pipeline_benchmark() {

@@ -6,7 +6,6 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
-import * as Semaphore from "effect/Semaphore";
 
 import { drive, type Yielded } from "./drive.ts";
 import { millis, waitMillis } from "./duration.ts";
@@ -1846,22 +1845,48 @@ export type SessionStatus = {
 
 type Watched = { readonly version: number; readonly status: SessionStatus | null };
 
-const watchSession = (username: string, closed?: Deferred.Deferred<never>) => {
+const watchSession = (username: string) => {
   let after: number | null = null;
-  return Effect.suspend(() => {
-    if (closed && Deferred.isDoneUnsafe(closed)) return Deferred.await(closed);
-    const watch = session<Watched>("watch", { username, after });
-    const next = closed ? Effect.raceFirst(watch, Deferred.await(closed)) : watch;
-    return Effect.map(next, ({ version, status }) => {
-      after = version;
-      return status;
-    });
-  });
+  const watch = session<Watched>(() => ["watch", { username, after }]);
+  const accept = ({ version, status }: Watched) => {
+    after = version;
+    return status;
+  };
+  return { watch, accept };
 };
 
 const subscribeSession = (username: string): Subscription<SessionStatus | null> => {
+  const { watch, accept } = watchSession(username);
   const closed = Deferred.makeUnsafe<never>();
-  const take = Semaphore.makeUnsafe(1).withPermit(watchSession(username, closed));
+  const readers = new Set<Deferred.Deferred<void>>();
+  const next = Effect.suspend(() =>
+    Deferred.isDoneUnsafe(closed)
+      ? Deferred.await(closed)
+      : Effect.raceFirst(watch, Deferred.await(closed)),
+  );
+  const take = Effect.suspend(() => {
+    const turn = Deferred.makeUnsafe<void>();
+    const release = () => {
+      const active = readers.values().next().value === turn;
+      readers.delete(turn);
+      const waiting = active && readers.values().next().value;
+      if (waiting) Deferred.doneUnsafe(waiting, Effect.yieldNow);
+    };
+    const read = Effect.uninterruptibleMask((restore) => {
+      const ready = readers.size === 0 ? next : Effect.andThen(Deferred.await(turn), next);
+      readers.add(turn);
+      return Effect.catchCause(restore(ready), (cause) => {
+        release();
+        return Effect.failCause(cause);
+      });
+    });
+    // A reader interrupted during delivery must leave the cursor for the next reader.
+    return Effect.map(read, (change) => {
+      const status = accept(change);
+      release();
+      return status;
+    });
+  });
   return {
     take: () => take,
     close: () => Effect.asVoid(Deferred.die(closed, new Error(CLOSED))),
@@ -1897,7 +1922,8 @@ export const Session = {
   on: (username: string, handler: Handler<SessionStatus | null>): Effect.Effect<Listener> =>
     listen(
       Effect.sync(() => {
-        const take = watchSession(username);
+        const { watch, accept } = watchSession(username);
+        const take = Effect.map(watch, accept);
         return { take: () => take, close: () => Effect.void };
       }),
       handler,
