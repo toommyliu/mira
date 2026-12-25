@@ -14,7 +14,7 @@ public sealed class Servers(Game game, Paths paths, Func<IScriptInterface> bot) 
 
     public List<Server> ServerList => paths.Get<List<Server>>("serialCmd.servers", null!);
     public List<Server> CachedServers => ServerList ?? [];
-    public bool IsConnected => game.Request("skua", "isConnected")?.GetValue<bool>() ?? false;
+    public bool IsConnected => game.Send(Request.SkuaIsConnected())?.GetValue<bool>() ?? false;
 
     public void SetLoginInfo(string username, string password)
     {
@@ -33,9 +33,9 @@ public sealed class Servers(Game game, Paths paths, Func<IScriptInterface> bot) 
 
     public ValueTask<List<Server>> GetServers(bool forceUpdate = false) => ValueTask.FromResult(CachedServers);
 
-    public void Login() => game.Request("auth", "login");
+    public void Login() => game.Send(Request.AuthLogin());
 
-    public void Logout() => game.Request("auth", "logout");
+    public void Logout() => game.Send(Request.AuthLogout());
 
     public bool Relogin(Server server = null!) => Relogin(server?.Name ?? Fallback());
 
@@ -78,9 +78,9 @@ public sealed class Servers(Game game, Paths paths, Func<IScriptInterface> bot) 
 
     private bool Join(string serverName)
     {
-        if (game.Request("auth", "login")?.GetValue<bool>() != true)
+        if (game.Send(Request.AuthLogin())?.GetValue<bool>() != true)
             return false;
-        var connected = game.Request("auth", "connect", new { server = serverName });
+        var connected = game.Send(Request.AuthConnect(serverName));
         if (connected?["ok"]?.GetValue<bool>() != true)
             return false;
         LastName = serverName;

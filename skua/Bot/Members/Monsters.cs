@@ -4,10 +4,10 @@ using Skua.Core.Models.Monsters;
 
 namespace Mira.Skua.Bot.Members;
 
-public sealed class Monsters(Game game, IFlashUtil flash, IScriptMap map) : IScriptMonster
+public sealed class Monsters(Game game, IScriptMap map) : IScriptMonster
 {
-    public List<Monster> MapMonsters => Read("getMonsters");
-    public List<Monster> CurrentAvailableMonsters => Read("availableMonsters");
+    public List<Monster> MapMonsters => Read(Request.CallbackGetMonsters());
+    public List<Monster> CurrentAvailableMonsters => Read(Request.CallbackAvailableMonsters());
 
     public List<Monster> CurrentMonsters
     {
@@ -15,7 +15,7 @@ public sealed class Monsters(Game game, IFlashUtil flash, IScriptMap map) : IScr
         {
             try
             {
-                var rows = game.Request("skua", "currentMonsters")?.GetValue<string>();
+                var rows = game.Send(Request.SkuaCurrentMonsters())?.GetValue<string>();
                 return rows is null ? [] : JsonConvert.DeserializeObject<List<Monster>>(rows) ?? [];
             }
             catch
@@ -58,11 +58,11 @@ public sealed class Monsters(Game game, IFlashUtil flash, IScriptMap map) : IScr
         FileName = monster.FileName,
     };
 
-    private List<Monster> Read(string function)
+    private List<Monster> Read(Request request)
     {
         try
         {
-            return flash.Call<List<Monster>>(function) ?? [];
+            return game.Send<List<Monster>>(request) ?? [];
         }
         catch
         {

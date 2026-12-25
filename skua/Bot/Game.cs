@@ -20,8 +20,6 @@ public sealed class Game
         Calls = stopping;
     }
 
-    public IConnection Connection => connection;
-
     public CancellationToken Stopping { get; }
 
     public CancellationToken Calls
@@ -121,17 +119,11 @@ public sealed class Game
         return wait?.Acquire() is { } token ? new(token, wait) : new(worker ?? scriptCalls, null);
     }
 
-    public JsonNode? Request(string domain, string op, object? fields = null) =>
-        Send(domain, op, fields, null);
-
-    public JsonNode? Request(string domain, string op, object? fields, CancellationToken cancel) =>
-        Send(domain, op, fields, cancel);
-
-    internal JsonNode? TryRead(string domain, string op)
+    internal JsonNode? TryRead(Request request)
     {
         try
         {
-            return Request(domain, op);
+            return Send(request);
         }
         catch (Exception error) when (error is MiraException or OperationCanceledException)
         {
@@ -139,14 +131,13 @@ public sealed class Game
         }
     }
 
-    private JsonNode? Send(string domain, string op, object? fields, CancellationToken? cancel)
+    internal T? Send<T>(Request request) => (T?)Json.Convert(Send(request), typeof(T));
+
+    internal JsonNode? Send(Request request, CancellationToken? cancel = null)
     {
         using var call = BeginCall(cancel);
         call.Token.ThrowIfCancellationRequested();
-        var request = fields is null ? new JsonObject() : JsonSerializer.SerializeToNode(fields, Json.Options)!.AsObject();
-        request["domain"] = domain;
-        request["op"] = op;
-        byte[] asked = Json.Bytes(request);
+        byte[] asked = request.Encode();
         if (calls.Value.Worker is not null)
             return Json.Parse(connection.Call(asked, call.Token));
 
@@ -176,8 +167,7 @@ public sealed class Game
         return Json.Parse(connection.Ask(Json.Bytes(dialog), call.Token));
     }
 
-    public JsonNode? Loader(string callback, IEnumerable<object?> args) =>
-        Request("skua", "call", new { function = callback, args = args.Select(Json.Node).ToArray() });
+    internal void Debug(string text) => connection.Log("debug", text);
 
     public void Log(string text) => connection.Log("info", text);
 

@@ -529,7 +529,7 @@ const outputs = {
   rust: join(root, "src", "bridge", "generated.rs"),
 };
 
-async function readSources(): Promise<Source[]> {
+export async function readSources(): Promise<Source[]> {
   const entries = await readdir(as3Root, { recursive: true, withFileTypes: true });
   const paths = entries
     .filter((entry) => entry.isFile() && entry.name.endsWith(".as"))

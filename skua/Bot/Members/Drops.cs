@@ -11,20 +11,20 @@ public sealed class Drops(Game game) : IScriptDrop
     private readonly HashSet<int> ids = [];
     private readonly HashSet<string> keptNames = new(StringComparer.OrdinalIgnoreCase);
     private readonly HashSet<int> keptIds = [];
-    private readonly HashSet<string> configured = [];
+    private Request.Patch? restore;
     private JsonNode? configBefore;
     private bool rejectElse;
     private bool rejectAll;
 
     public event PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
 
-    public IEnumerable<ItemBase> CurrentDropInfos => Items.Many<ItemBase>(game.Request("drops", "items"));
+    public IEnumerable<ItemBase> CurrentDropInfos => Items.Many<ItemBase>(game.Send(Request.DropsItems()));
     public IEnumerable<string> CurrentDrops => CurrentDropInfos.Select(item => item.Name.Trim()).ToList();
 
-    public bool Exists(int id) => Contains(new { itemId = id });
-    public bool Exists(string name) => name is not null && name == name.Trim() && Contains(name == "*" ? null : name);
+    public bool Exists(int id) => Contains(ItemQuery.ItemId(id));
+    public bool Exists(string name) => name is not null && name == name.Trim() && Contains(name == "*" ? null : ItemQuery.Name(name));
 
-    private bool Contains(object? query) => game.Request("drops", "contains", new { query })?.GetValue<bool>() == true;
+    private bool Contains(ItemQuery? query) => game.Send(Request.DropsContains(query))?.GetValue<bool>() == true;
 
     public bool Enabled { get; private set; }
     public int Interval { get; set; } = 1000;
@@ -37,27 +37,27 @@ public sealed class Drops(Game game) : IScriptDrop
         set
         {
             rejectElse = value;
-            Configure(new() { ["rejectOthers"] = rejectElse || rejectAll });
+            Configure(new() { RejectOthers = rejectElse || rejectAll });
         }
     }
 
     public void Add(params string[] added)
     {
         names.UnionWith(added.Select(name => name.Trim()));
-        game.Request("dropRegistry", "register", new { items = added });
+        game.Send(Request.DropRegistryRegister(added.Select(ItemQuery.Name)));
     }
 
     public void Add(params int[] added)
     {
         ids.UnionWith(added);
-        game.Request("dropRegistry", "register", new { items = added.Select(id => new { itemId = id }) });
+        game.Send(Request.DropRegistryRegister(added.Select(ItemQuery.ItemId)));
     }
 
     public void Remove(params string[] removed)
     {
         var owned = removed.Where(name => names.Contains(name.Trim()) && !keptNames.Contains(name.Trim())).ToArray();
         if (owned.Length > 0)
-            game.Request("dropRegistry", "unregister", new { items = owned });
+            game.Send(Request.DropRegistryUnregister(owned.Select(ItemQuery.Name)));
         names.ExceptWith(removed.Select(name => name.Trim()));
     }
 
@@ -65,7 +65,7 @@ public sealed class Drops(Game game) : IScriptDrop
     {
         var owned = removed.Where(id => ids.Contains(id) && !keptIds.Contains(id)).ToArray();
         if (owned.Length > 0)
-            game.Request("dropRegistry", "unregister", new { items = owned.Select(id => new { itemId = id }) });
+            game.Send(Request.DropRegistryUnregister(owned.Select(ItemQuery.ItemId)));
         ids.ExceptWith(removed);
     }
 
@@ -73,9 +73,12 @@ public sealed class Drops(Game game) : IScriptDrop
 
     private void Clear(CancellationToken token)
     {
-        object[] owned = [.. names.Where(name => !keptNames.Contains(name)), .. ids.Where(id => !keptIds.Contains(id)).Select(id => new { itemId = id })];
+        ItemQuery[] owned = [
+            .. names.Where(name => !keptNames.Contains(name)).Select(ItemQuery.Name),
+            .. ids.Where(id => !keptIds.Contains(id)).Select(ItemQuery.ItemId),
+        ];
         if (owned.Length > 0)
-            game.Request("dropRegistry", "unregister", new { items = owned }, token);
+            game.Send(Request.DropRegistryUnregister(owned), token);
         names.Clear();
         ids.Clear();
     }
@@ -83,13 +86,13 @@ public sealed class Drops(Game game) : IScriptDrop
     public void Start()
     {
         Enabled = true;
-        Configure(new() { ["enabled"] = true });
+        Configure(new() { Enabled = true });
     }
 
     public void Stop()
     {
         Enabled = false;
-        Configure(new() { ["enabled"] = false });
+        Configure(new() { Enabled = false });
     }
 
     internal void Accept(bool ac, bool nonAc)
@@ -97,11 +100,11 @@ public sealed class Drops(Game game) : IScriptDrop
         Enabled = true;
         Configure(new()
         {
-            ["enabled"] = true,
-            ["acceptAc"] = ac,
-            ["acceptAcMemberOnly"] = ac,
-            ["acceptNonAc"] = nonAc,
-            ["acceptNonAcMemberOnly"] = nonAc,
+            Enabled = true,
+            AcceptAc = ac,
+            AcceptAcMemberOnly = ac,
+            AcceptNonAc = nonAc,
+            AcceptNonAcMemberOnly = nonAc,
         });
     }
 
@@ -109,33 +112,33 @@ public sealed class Drops(Game game) : IScriptDrop
     {
         rejectAll = value;
         Enabled = true;
-        Configure(new() { ["enabled"] = true, ["rejectOthers"] = rejectElse || rejectAll });
+        Configure(new() { Enabled = true, RejectOthers = rejectElse || rejectAll });
     }
 
-    private void Configure(JsonObject changes)
+    private void Configure(Request.Patch.DropRegistryConfigure changes)
     {
-        configured.UnionWith(changes.Select(change => change.Key));
-        game.Request("dropRegistry", "configure", changes);
+        if (configBefore is not null)
+            restore = changes.Before(configBefore, restore);
+        game.Send(changes);
     }
 
     internal void Remember()
     {
-        foreach (var item in game.Request("dropRegistry", "registered")?.AsArray() ?? [])
+        foreach (var item in game.Send(Request.DropRegistryRegistered())?.AsArray() ?? [])
         {
             if (item is JsonValue value && value.TryGetValue(out string? name))
                 keptNames.Add(name.Trim());
             else if (item?["itemId"] is JsonValue id)
                 keptIds.Add(id.GetValue<int>());
         }
-        configBefore = game.Request("dropRegistry", "config");
+        configBefore = game.Send(Request.DropRegistryConfig());
     }
 
     internal void Restore(CancellationToken token)
     {
         Clear(token);
-        if (configured.Count > 0 && configBefore is not null)
-            game.Request("dropRegistry", "configure",
-                new JsonObject(configured.Select(field => KeyValuePair.Create(field, configBefore[field]?.DeepClone()))), token);
+        if (restore is not null)
+            game.Send(restore, token);
     }
 
     public ValueTask StopAsync()
@@ -144,9 +147,9 @@ public sealed class Drops(Game game) : IScriptDrop
         return ValueTask.CompletedTask;
     }
 
-    public void Pickup(string name) => game.Request("drops", "accept", new { query = name });
+    public void Pickup(string name) => game.Send(Request.DropsAccept(ItemQuery.Name(name)));
 
-    public void Pickup(int id) => game.Request("drops", "accept", new { query = new { itemId = id } });
+    public void Pickup(int id) => game.Send(Request.DropsAccept(ItemQuery.ItemId(id)));
 
     public void Pickup(params string[] picked)
     {
@@ -169,7 +172,7 @@ public sealed class Drops(Game game) : IScriptDrop
     private void Reject(Func<ItemBase, bool> keep)
     {
         foreach (var item in CurrentDropInfos.Where(item => !keep(item)))
-            game.Request("drops", "reject", new { query = new { itemId = item.ID } });
+            game.Send(Request.DropsReject(ItemQuery.ItemId(item.ID)));
     }
 
     public void PickupAll(bool skipWait = false)

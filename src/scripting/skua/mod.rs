@@ -13,7 +13,7 @@ use std::{
 use serde::Deserialize;
 use serde_json::{Map, Value as Json, json};
 
-use compile::{Compiled, compile};
+use compile::Compiled;
 pub(crate) use compile::{
     Described, Discovery, Halt, SourceScan, Sources, describe, drain_compiler, locate,
 };
@@ -29,7 +29,7 @@ use super::{
     limits::Clock,
     runtime::{Command, Launch, Level, Log, Outcome, RunChannels, finalize},
 };
-use crate::bridge::{self, EXPORTS, Event as LoaderEvent, Loader, UnboundedSubscription};
+use crate::bridge::{self, Event as LoaderEvent, Loader, UnboundedSubscription};
 use crate::packages::{
     SkuaScripts,
     dotnet::{self, DotnetError, DotnetProgress, HOST, REPAIR},
@@ -44,7 +44,69 @@ const REQUIRED: &[&str] = &[
     "Mira.Skua.deps.json",
     "Mira.Skua.runtimeconfig.json",
 ];
-const CALLABLE: [&str; 2] = ["skua.", "flash."];
+
+const CALLBACKS: &[&str] = &[
+    "flash.callGameFunction",
+    "flash.callGameFunction0",
+    "flash.getArrayObject",
+    "flash.getGameObject",
+    "flash.getGameObjectKey",
+    "flash.getGameObjectS",
+    "flash.isNull",
+    "flash.selectArrayObjects",
+    "flash.sendClientPacket",
+    "flash.setArrayObject",
+    "flash.setGameObject",
+    "flash.setGameObjectKey",
+    "skua.GetAuraRuleStacks",
+    "skua.GetAuraSnapshots",
+    "skua.GetAurasValue",
+    "skua.GetMonsterAuraByID",
+    "skua.GetMonsterAuraByName",
+    "skua.GetPlayerAura",
+    "skua.HasAnyActiveAura",
+    "skua.activeQuests",
+    "skua.attackPlayer",
+    "skua.availableMonsters",
+    "skua.canUseSkill",
+    "skua.cellPlayers",
+    "skua.completedQuests",
+    "skua.currentClassCandidates",
+    "skua.currentMonsters",
+    "skua.disableDeathAd",
+    "skua.dropReady",
+    "skua.findAddedItem",
+    "skua.findItemsById",
+    "skua.findItemsByName",
+    "skua.freeSlots",
+    "skua.getAuraStacks",
+    "skua.getMonsters",
+    "skua.getTargetMonster",
+    "skua.getUnmetPurchaseRequirements",
+    "skua.globalCooldownRemaining",
+    "skua.hasActiveAura",
+    "skua.hasInventoryCategories",
+    "skua.hasItem",
+    "skua.hasTarget",
+    "skua.inventoryBagUsedSlots",
+    "skua.inventoryHasSpaceFor",
+    "skua.inventoryMiscSlots",
+    "skua.inventoryMiscUsedSlots",
+    "skua.inventoryPool",
+    "skua.isFavoriteItem",
+    "skua.isKicked",
+    "skua.isLoggedIn",
+    "skua.isPlayerLoaded",
+    "skua.mapLoaded",
+    "skua.mapTitle",
+    "skua.monsterDeath",
+    "skua.questReady",
+    "skua.rejectExcept",
+    "skua.selfAuras",
+    "skua.skillTurn",
+    "skua.targetAuras",
+    "skua.untargetSelf",
+];
 
 struct Setup {
     runtime: Arc<DotnetProgress>,
@@ -165,6 +227,12 @@ pub(crate) enum Request {
         #[serde(default)]
         args: Vec<Json>,
     },
+    Jump {
+        cell: String,
+        pad: String,
+        auto_correct: bool,
+        client_only: bool,
+    },
     Events {
         id: FeedId,
     },
@@ -207,15 +275,28 @@ pub(super) async fn serve(
 
     match request {
         Request::Call { function, args } => {
-            let callback = EXPORTS
-                .iter()
-                .copied()
-                .find(|name| *name == function)
-                .filter(|name| CALLABLE.iter().any(|prefix| name.starts_with(prefix)))
-                .ok_or(OperationError::NotExposed(function))?;
+            let index = CALLBACKS
+                .binary_search(&function.as_str())
+                .map_err(|_| OperationError::NotExposed(function))?;
+            let callback = CALLBACKS[index];
             let value = loader.call(callback, args.into_iter().map(bridge::from_json).collect())?;
             Ok(bridge::to_json(value))
         }
+        Request::Jump {
+            cell,
+            pad,
+            auto_correct,
+            client_only,
+        } => Ok(json!(
+            crate::domain::player::jump_to_cell(
+                loader,
+                &cell,
+                Some(&pad),
+                auto_correct,
+                client_only
+            )
+            .await?
+        )),
         Request::Events { id } => {
             let events = subscribe(Box::new(|event| {
                 !matches!(
@@ -305,7 +386,7 @@ pub(super) fn execute(
             .activity
             .send_replace(Some("Setting up .NET…".into()));
     }
-    let result = compile(&launch.entry, Discovery::Explicit, startup.cancelled());
+    let result = compile::compile(&launch.entry, Discovery::Explicit, startup.cancelled());
     if preparing {
         channels.activity.send_replace(None);
     }

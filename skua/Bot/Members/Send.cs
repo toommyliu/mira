@@ -5,7 +5,7 @@ public sealed class Send(Game game, Paths paths, CancellationToken stopping) : g
     public void Packet(string packet, string type = "String")
     {
         if (type == "String")
-            game.Request("packets", "sendToServer", new { packet });
+            game.Send(Request.PacketsSendToServer(packet));
         else
             paths.Call($"sfc.send{type}", packet);
     }
@@ -14,7 +14,7 @@ public sealed class Send(Game game, Paths paths, CancellationToken stopping) : g
         Spam(() => Packet(packet, type), delay, token);
 
     public void ClientPacket(string packet, string type = "str") =>
-        game.Loader("flash.sendClientPacket", [packet, type]);
+        game.Send(Request.CallbackSendClientPacket(packet, type));
 
     public Task ClientPacketSpam(string packet, string type, int delay, CancellationToken token) =>
         Spam(() => ClientPacket(packet, type), delay, token);

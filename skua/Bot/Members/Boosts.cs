@@ -7,12 +7,12 @@ namespace Mira.Skua.Bot.Members;
 
 public sealed class Boosts(Game game, Func<IScriptInterface> bot) : IScriptBoost
 {
-    private static readonly Dictionary<BoostType, (string Kind, string Link)> Types = new()
+    private static readonly Dictionary<BoostType, (Boost Kind, string Link)> Types = new()
     {
-        [BoostType.Gold] = ("gold", "gboost"),
-        [BoostType.Class] = ("classPoints", "cpboost"),
-        [BoostType.Reputation] = ("rep", "repboost"),
-        [BoostType.Experience] = ("xp", "xpboost"),
+        [BoostType.Gold] = (Boost.Gold, "gboost"),
+        [BoostType.Class] = (Boost.ClassPoints, "cpboost"),
+        [BoostType.Reputation] = (Boost.Rep, "repboost"),
+        [BoostType.Experience] = (Boost.Xp, "xpboost"),
     };
 
     private readonly object gate = new();
@@ -44,9 +44,9 @@ public sealed class Boosts(Game game, Func<IScriptInterface> bot) : IScriptBoost
     public int ExperienceBoostID { get => Get(BoostType.Experience).Id; set => Set(BoostType.Experience, id: value); }
 
     public bool IsBoostActive(BoostType boost) =>
-        game.Request("player", "hasBoost", new { kind = Types[boost].Kind })?.GetValue<bool>() == true;
+        game.Send(Request.PlayerHasBoost(Types[boost].Kind))?.GetValue<bool>() == true;
 
-    public void UseBoost(int id) => game.Request("inventory", "use", new { query = new { itemId = id } });
+    public void UseBoost(int id) => game.Send(Request.InventoryUse(ItemQuery.ItemId(id)));
 
     public int GetBoostID(BoostType boostType, bool searchBank = true)
     {
@@ -71,7 +71,7 @@ public sealed class Boosts(Game game, Func<IScriptInterface> bot) : IScriptBoost
         lock (gate)
         {
             enabledChanged = true;
-            game.Request("boostRegistry", "configure", new { enabled = true });
+            game.Send(Request.BoostRegistryConfigure(enabled: true));
         }
         Run(true);
     }
@@ -112,12 +112,12 @@ public sealed class Boosts(Game game, Func<IScriptInterface> bot) : IScriptBoost
     {
         var wanted = started ? chosen.Values.Where(boost => boost.Use && boost.Id > 0 && !kept.Contains(boost.Id)).Select(boost => boost.Id).ToHashSet() : [];
         owned.UnionWith(wanted);
-        var dropped = registered.Except(wanted).Select(id => new { itemId = id }).ToArray();
-        var added = wanted.Except(registered).Select(id => new { itemId = id }).ToArray();
+        var dropped = registered.Except(wanted).Select(ItemQuery.ItemId).ToArray();
+        var added = wanted.Except(registered).Select(ItemQuery.ItemId).ToArray();
         if (dropped.Length > 0)
-            game.Request("boostRegistry", "unregister", new { items = dropped });
+            game.Send(Request.BoostRegistryUnregister(dropped));
         if (added.Length > 0)
-            game.Request("boostRegistry", "register", new { items = added });
+            game.Send(Request.BoostRegistryRegister(added));
         registered.Clear();
         registered.UnionWith(wanted);
     }
@@ -126,10 +126,10 @@ public sealed class Boosts(Game game, Func<IScriptInterface> bot) : IScriptBoost
     {
         lock (gate)
         {
-            foreach (var item in game.Request("boostRegistry", "registered")?.AsArray() ?? [])
+            foreach (var item in game.Send(Request.BoostRegistryRegistered())?.AsArray() ?? [])
                 if (item is JsonObject entry && entry["itemId"] is JsonValue id)
                     kept.Add(id.GetValue<int>());
-            configBefore = game.Request("boostRegistry", "config");
+            configBefore = game.Send(Request.BoostRegistryConfig());
         }
     }
 
@@ -138,11 +138,11 @@ public sealed class Boosts(Game game, Func<IScriptInterface> bot) : IScriptBoost
         lock (gate)
         {
             if (owned.Count > 0)
-                game.Request("boostRegistry", "unregister", new { items = owned.Select(id => new { itemId = id }).ToArray() }, token);
+                game.Send(Request.BoostRegistryUnregister(owned.Select(ItemQuery.ItemId)), token);
             owned.Clear();
             registered.Clear();
             if (enabledChanged && configBefore?["enabled"] is JsonValue enabled)
-                game.Request("boostRegistry", "configure", new { enabled = enabled.GetValue<bool>() }, token);
+                game.Send(Request.BoostRegistryConfigure(enabled: enabled.GetValue<bool>()), token);
         }
     }
 }

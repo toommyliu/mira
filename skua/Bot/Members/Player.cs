@@ -10,7 +10,7 @@ using Skua.Core.Models.Skills;
 
 namespace Mira.Skua.Bot.Members;
 
-public sealed class Player(Game game, Paths paths, IFlashUtil flash) : IScriptPlayer
+public sealed class Player(Game game, Paths paths) : IScriptPlayer
 {
     private IScriptPlayer Self => this;
 
@@ -32,7 +32,7 @@ public sealed class Player(Game game, Paths paths, IFlashUtil flash) : IScriptPl
         {
             try
             {
-                return game.Request("player", "state")?.GetValue<string>() switch
+                return game.Send(Request.PlayerState())?.GetValue<string>() switch
                 {
                     "idle" => 1,
                     "combat" => 2,
@@ -45,12 +45,12 @@ public sealed class Player(Game game, Paths paths, IFlashUtil flash) : IScriptPl
             }
         }
     }
-    public bool LoggedIn => game.Request("auth", "loggedIn")?.GetValue<bool>() ?? false;
+    public bool LoggedIn => game.Send(Request.AuthLoggedIn())?.GetValue<bool>() ?? false;
     public bool Playing => Self.Alive;
     public string Username => paths.Static<string>("loginInfo.strUsername", null!);
     public string Password => paths.Static<string>("loginInfo.strPassword", null!);
-    public bool Kicked => flash.Call<bool>("isKicked");
-    public bool IsMember => game.Request("player", "member")?.GetValue<bool>() ?? false;
+    public bool Kicked => game.Send<bool>(Request.CallbackIsKicked());
+    public bool IsMember => game.Send(Request.PlayerMember())?.GetValue<bool>() ?? false;
     public int Health => paths.Get<int>("world.myAvatar.dataLeaf.intHP");
     public int MaxHealth => paths.Get<int>("world.myAvatar.dataLeaf.intHPMax");
     public int Mana => paths.Get<int>("world.myAvatar.objData.intMP");
@@ -64,7 +64,7 @@ public sealed class Player(Game game, Paths paths, IFlashUtil flash) : IScriptPl
         {
             try
             {
-                return flash.Call<List<InventoryItem>>("currentClassCandidates")
+                return game.Send<List<InventoryItem>>(Request.CallbackCurrentClassCandidates())
                     ?.Find(item => item is { Equipped: true, Category: ItemCategory.Class });
             }
             catch (Exception error) when (error is MiraException or InvalidCastException)
@@ -74,15 +74,15 @@ public sealed class Player(Game game, Paths paths, IFlashUtil flash) : IScriptPl
         }
     }
     public int CurrentClassRank => paths.Get<int>("world.myAvatar.objData.iRank");
-    public Monster? Target => flash.Call<Monster>("getTargetMonster") ?? new();
-    public bool HasTarget => flash.Call<bool>("hasTarget");
+    public Monster? Target => game.Send<Monster>(Request.CallbackGetTargetMonster()) ?? new();
+    public bool HasTarget => game.Send<bool>(Request.CallbackHasTarget());
     public bool Loaded
     {
         get
         {
             try
             {
-                return flash.Call<bool>("isPlayerLoaded");
+                return game.Send<bool>(Request.CallbackIsPlayerLoaded());
             }
             catch (MiraException)
             {
@@ -99,7 +99,7 @@ public sealed class Player(Game game, Paths paths, IFlashUtil flash) : IScriptPl
     {
         get
         {
-            var point = game.TryRead("skua", "position") as JsonObject;
+            var point = game.TryRead(Request.SkuaPosition()) as JsonObject;
             return new(Coordinate(point?["x"]), Coordinate(point?["y"]));
         }
     }
@@ -129,9 +129,9 @@ public sealed class Player(Game game, Paths paths, IFlashUtil flash) : IScriptPl
 
     public void Goto(string name) => paths.Call("world.goto", name);
 
-    public void SetSpawnPoint(string cell, string pad) => game.Request("world", "setSpawnPoint", new { cell, pad });
+    public void SetSpawnPoint(string cell, string pad) => game.Send(Request.WorldSetSpawnPoint(cell, pad));
 
-    public void WalkTo(int x, int y, int speed = 8) => game.Request("player", "walkTo", new { x, y, speed = speed == 8 ? (int?)null : speed });
+    public void WalkTo(int x, int y, int speed = 8) => game.Send(Request.Walk(x, y, speed));
 
-    public void Rest(bool full = false) => game.Request("player", "rest", new { untilFull = full });
+    public void Rest(bool full = false) => game.Send(Request.PlayerRest(full));
 }

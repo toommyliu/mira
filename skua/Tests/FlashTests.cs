@@ -42,6 +42,37 @@ public class FlashTests
     }
 
     [Fact]
+    public void Dynamic_movement_uses_native_guards_once_and_keeps_the_void_result()
+    {
+        var game = new Offline((_, _) => true);
+        var flash = game.Bot().Flash;
+
+        Assert.Null(flash.Call("jumpCorrectRoom", "r2", "Left"));
+        Assert.Null(flash.Call("jumpCorrectRoom", "r3", "Right", false, true));
+        Assert.Null(flash.Call("walkTo", 11, 22, 8));
+        Assert.Null(flash.Call("walkTo", 33, 44, 12));
+
+        Assert.Equal([
+            """{"domain":"skua","op":"jump","cell":"r2","pad":"Left","autoCorrect":true,"clientOnly":false}""",
+            """{"domain":"skua","op":"jump","cell":"r3","pad":"Right","autoCorrect":false,"clientOnly":true}""",
+            """{"domain":"player","op":"walkTo","x":11,"y":22}""",
+            """{"domain":"player","op":"walkTo","x":33,"y":44,"speed":12}""",
+        ], game.Calls.Select(call => call.ToJsonString()));
+    }
+
+    [Fact]
+    public void Only_supported_callbacks_cross_the_dynamic_flash_boundary()
+    {
+        var game = new Offline((_, _) => "42");
+        var flash = game.Bot().Flash;
+
+        Assert.Throws<MiraException>(() => flash.Call("setServerPacketLines", true));
+        Assert.Throws<MiraException>(() => flash.Call("skua.jumpCorrectRoom", "r2", "Left"));
+        Assert.Equal(42, flash.Call<int>("getGameObject", "world.score"));
+        Check(Assert.Single(game.Calls), "getGameObject", ["world.score"]);
+    }
+
+    [Fact]
     public void Creating_a_handle_keeps_callbacks_on_the_scripts_flash_wrapper()
     {
         var game = new Offline((_, _) => 42);

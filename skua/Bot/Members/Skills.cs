@@ -64,10 +64,10 @@ internal sealed class Skills(MiraBot bot, IAdvancedSkillContainer rotations, Gam
         set => Update(() => timeout = new(value, true));
     }
 
-    public bool CanUseSkill(int index) => bot.Flash.Call<bool>("canUseSkill", index);
-    public int SkillCooldownRemaining(int index) => bot.Flash.Call<int>("skillCooldownRemaining", index);
-    public int GlobalCooldownRemaining() => bot.Flash.Call<int>("globalCooldownRemaining");
-    public bool UseSkill(int index) => bot.Flash.Call<bool>("useSkill", index);
+    public bool CanUseSkill(int index) => game.Send<bool>(Request.CombatCanUseSkill(index));
+    public int SkillCooldownRemaining(int index) => (int)(game.Send(Request.CombatSkillCooldown(index))?.GetValue<double>() ?? 0);
+    public int GlobalCooldownRemaining() => game.Send<int>(Request.CallbackGlobalCooldownRemaining());
+    public bool UseSkill(int index) => game.Send<bool>(Request.CombatUseSkill(index));
 
     private bool CallerRetired => game.WorkerCalls is { IsCancellationRequested: true };
 
@@ -329,7 +329,7 @@ internal sealed class Skills(MiraBot bot, IAdvancedSkillContainer rotations, Gam
         if (checkReset && provider.OnTargetReset())
             return TargetChanged;
 
-        var state = game.Loader("skua.skillTurn", [ignoreTarget])!;
+        var state = game.Send(Request.CallbackSkillTurn(ignoreTarget))!;
         if (!checkReset && !state["alive"]!.GetValue<bool>())
             provider.OnPlayerDeath();
         if (!state["ready"]!.GetValue<bool>())
@@ -352,7 +352,7 @@ internal sealed class Skills(MiraBot bot, IAdvancedSkillContainer rotations, Gam
     }
 
     private bool Ready(int skill, bool ignoreTarget) =>
-        ignoreTarget ? bot.Flash.Call<bool>("canUseSkill", skill, true) : CanUseSkill(skill);
+        ignoreTarget ? game.Send<bool>(Request.CallbackCanUseSkill(skill, true)) : CanUseSkill(skill);
 
     private bool CanContinue(CancellationToken cancel)
     {

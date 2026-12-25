@@ -5,12 +5,12 @@ namespace Mira.Skua.Bot.Members;
 
 public sealed class UltraBossHelper(Game game, Func<IScriptCombat> combat) : IUltraBossHelper
 {
-    public bool IsCounterAttackEnabled => game.Request("settings", "get")?["antiCounter"]?.GetValue<bool>() ?? false;
+    public bool IsCounterAttackEnabled => game.Send(Request.SettingsGet())?["antiCounter"]?.GetValue<bool>() ?? false;
     public bool IsCounterAttackActive => throw Unsupported.Member("UltraBossHelper.IsCounterAttackActive");
 
-    public void EnableCounterAttack() => game.Request("settings", "update", new { antiCounter = true });
+    public void EnableCounterAttack() => game.Send(new Request.Patch.SettingsUpdate { AntiCounter = true });
 
-    public void DisableCounterAttack() => game.Request("settings", "update", new { antiCounter = false });
+    public void DisableCounterAttack() => game.Send(new Request.Patch.SettingsUpdate { AntiCounter = false });
 
     public void SetAttacksStopped(bool shouldStop) => combat().StopAttacking = shouldStop;
 

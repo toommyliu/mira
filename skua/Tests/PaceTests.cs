@@ -158,7 +158,7 @@ public class PaceTests
         game.WorkerCalls = CancellationToken.None;
 
         for (var read = 0; read < Pace.Burst + Stalled * 2; read++)
-            game.Request("player", "state", null, TestContext.Current.CancellationToken);
+            game.Send(Request.PlayerState(), TestContext.Current.CancellationToken);
 
         Assert.Empty(connection.Logs);
     }

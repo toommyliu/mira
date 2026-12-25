@@ -204,7 +204,7 @@ public class SkillTests
 
         Assert.True(hunt.Wait(Patience));
         Assert.All(fight.Attacks, id => Assert.Equal(1, id));
-        Assert.DoesNotContain(game.Calls, call => (string?)call["function"] == "skua.jumpCorrectRoom");
+        Assert.DoesNotContain(game.Calls, call => (string?)call["op"] == "jump");
     }
 
     [Fact]

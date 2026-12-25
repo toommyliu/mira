@@ -5,9 +5,9 @@ using Skua.Core.Models.Items;
 
 namespace Mira.Skua.Bot.Members;
 
-public sealed class ItemList(IFlashUtil flash, string path)
+public sealed class ItemList(Game game, Paths paths, string path)
 {
-    public List<InventoryItem> All => flash.GetGameObject<List<InventoryItem>>(path, []) ?? [];
+    public List<InventoryItem> All => paths.Get<List<InventoryItem>>(path, []);
 
     public InventoryItem? Get(string name) => Named(name).FirstOrDefault();
 
@@ -28,22 +28,22 @@ public sealed class ItemList(IFlashUtil flash, string path)
     internal static bool Holds(ItemBase item, int quantity) => item.Quantity >= quantity || item.Category == ItemCategory.Class;
 
     private List<InventoryItem> Named(string name) =>
-        Find<InventoryItem>(flash, path, "findItemsByName", name).FindAll(item => item.Name == name);
+        Find<InventoryItem>(game, Request.CallbackFindItemsByName(path, name)).FindAll(item => item.Name == name);
 
-    private List<InventoryItem> WithId(int id) => WithId<InventoryItem>(flash, path, id);
+    private List<InventoryItem> WithId(int id) => WithId<InventoryItem>(game, path, id);
 
-    internal static List<T> WithId<T>(IFlashUtil flash, string path, int id) where T : ItemBase
+    internal static List<T> WithId<T>(Game game, string path, int id) where T : ItemBase
     {
-        var matches = Find<T>(flash, path, "findItemsById", id);
+        var matches = Find<T>(game, Request.CallbackFindItemsById(path, id));
         matches.RemoveAll(item => item.ID != id);
         return matches;
     }
 
-    private static List<T> Find<T>(IFlashUtil flash, string path, string function, object key) where T : ItemBase
+    private static List<T> Find<T>(Game game, Request request) where T : ItemBase
     {
         try
         {
-            return flash.Call(function, path, key) is { } found ? JsonConvert.DeserializeObject<List<T>>(found) ?? [] : [];
+            return game.Send<string>(request) is { } found ? JsonConvert.DeserializeObject<List<T>>(found) ?? [] : [];
         }
         catch (Exception error) when (error is MiraException or JsonException)
         {
@@ -53,9 +53,11 @@ public sealed class ItemList(IFlashUtil flash, string path)
 }
 
 // The default name lookups ignore case. Flash's findItemsByName would discard valid matches.
-internal abstract class AvatarItems<T>(IFlashUtil flash, string path) : ICheckInventory<T> where T : ItemBase
+internal abstract class AvatarItems<T>(Game game, Paths paths, string path) : ICheckInventory<T> where T : ItemBase
 {
-    public List<T> Items => flash.GetGameObject<List<T>>(path, []) ?? [];
+    protected Game Game => game;
+    protected Paths Paths => paths;
+    public List<T> Items => paths.Get<List<T>>(path, []);
 
     public T? GetItem(int id) => WithId(id).FirstOrDefault();
 
@@ -66,7 +68,7 @@ internal abstract class AvatarItems<T>(IFlashUtil flash, string path) : ICheckIn
     {
         try
         {
-            return ItemList.WithId<T>(flash, path, id);
+            return ItemList.WithId<T>(game, path, id);
         }
         catch (Exception error) when (error is OperationCanceledException or InvalidCastException)
         {
@@ -75,4 +77,4 @@ internal abstract class AvatarItems<T>(IFlashUtil flash, string path) : ICheckIn
     }
 }
 
-internal sealed class TempInventory(IFlashUtil flash) : AvatarItems<ItemBase>(flash, "world.myAvatar.tempitems"), IScriptTempInv;
+internal sealed class TempInventory(Game game, Paths paths) : AvatarItems<ItemBase>(game, paths, "world.myAvatar.tempitems"), IScriptTempInv;
