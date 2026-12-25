@@ -1256,7 +1256,7 @@ impl Client {
 
     fn standing(&self, session: &GameTab<PlayerView>, cx: &App) -> Standing {
         if self.waits_to_log_in(session, cx) {
-            Standing::QUEUED
+            Standing::Starting
         } else {
             session.view.read(cx).summary(cx).standing()
         }

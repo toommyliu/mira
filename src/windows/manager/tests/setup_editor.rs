@@ -7,7 +7,7 @@ fn setup_rows_switch_on_click_and_script_lines_preview_their_paths(cx: &mut gpui
     cx.update(|_, cx| cx.set_reduce_motion(true));
     cx.run_until_parked();
     let mods = gpui::Modifiers::none();
-    let account_script = gpui::point(px(262.0), px(122.0));
+    let account_script = gpui::point(px(262.0), px(134.0));
     cx.simulate_mouse_move(account_script, None, mods);
     cx.run_until_parked();
     assert!(cx.debug_bounds("card-line-main-card").is_none());

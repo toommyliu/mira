@@ -9,7 +9,7 @@ use mira_ui::{
 };
 
 use super::super::account_card::Glance;
-use crate::tabs::presence::{MemberStatus, Standing};
+use crate::tabs::presence::Standing;
 
 const DOT: Pixels = px(6.0);
 const RING: Pixels = px(12.0);
@@ -45,8 +45,8 @@ impl Ink {
                 detail: ink,
             };
         }
-        let news = unseen && standing.done;
-        if news || standing.status == Some(MemberStatus::Working) {
+        let news = unseen && standing == Standing::Done;
+        if news || standing.working() {
             return Self {
                 dot: news.then_some(ink),
                 name: ink,
@@ -104,7 +104,7 @@ pub(in crate::windows) fn state(theme: &Theme, standing: Standing) -> Div {
         .gap(theme.space(1.5))
         .when(ink.dot.is_some(), |state| state.child(dot(ink.dot)))
         .child(
-            label(theme, standing, standing.label.into(), ink.label)
+            label(theme, standing, standing.label().into(), ink.label)
                 .flex_initial()
                 .min_w_0()
                 .truncate(),
@@ -117,10 +117,10 @@ impl TabRow {
     }
 
     fn mark(&self, theme: &Theme, ink: &Ink) -> Div {
-        match (ink.dot, self.glance.standing.status) {
-            (Some(loud), _) => dot(Some(loud)),
-            (None, Some(MemberStatus::Working)) => ring(theme.foreground.opacity(0.6)),
-            (None, _) => dot(Some(theme.muted_foreground.opacity(0.35))),
+        match ink.dot {
+            Some(loud) => dot(Some(loud)),
+            None if self.glance.standing.working() => ring(theme.foreground.opacity(0.6)),
+            None => dot(Some(theme.muted_foreground.opacity(0.35))),
         }
     }
 
@@ -268,7 +268,7 @@ impl Tally {
         let (mut need_you, mut finished) = (0, 0);
         for (standing, unseen) in tabs {
             need_you += usize::from(standing.needs_you());
-            finished += usize::from(unseen && standing.done);
+            finished += usize::from(unseen && standing == Standing::Done);
         }
         match (need_you, finished) {
             (0, 0) => None,
