@@ -3,7 +3,7 @@ use std::{
     rc::{Rc, Weak},
 };
 
-use serde::{Deserialize, Deserializer};
+use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{
@@ -17,6 +17,7 @@ use crate::{
         counter_attack::{CounterAttackChange, CounterAttacks, Observer},
         events::{GameEvent, GameEventKind, LoaderIdentity, TargetType},
         same_name,
+        world::MonMapId,
     },
 };
 
@@ -32,122 +33,132 @@ pub(crate) enum Request {
 }
 
 #[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(try_from = "WireFilter")]
 pub(crate) struct Filter {
+    kind: GameEventKind,
+    fields: Vec<Predicate>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct WireFilter {
     #[serde(rename = "type")]
     kind: GameEventKind,
     fields: Vec<(String, Field)>,
 }
 
-#[derive(Debug, Clone, PartialEq, Deserialize)]
-#[serde(untagged)]
+#[derive(Deserialize)]
+#[serde(untagged, deny_unknown_fields)]
 enum Field {
     Text(String),
     Flag(bool),
-    Number {
-        #[serde(deserialize_with = "decimal")]
-        number: f64,
-    },
+    Number { number: String },
     Null,
 }
 
-fn decimal<'de, D: Deserializer<'de>>(deserializer: D) -> Result<f64, D::Error> {
-    String::deserialize(deserializer)?
-        .parse()
-        .map_err(serde::de::Error::custom)
+impl Field {
+    fn value(self) -> Option<Value> {
+        Some(match self {
+            Self::Text(text) => Value::String(text),
+            Self::Flag(flag) => Value::Bool(flag),
+            Self::Number { number } => match number.parse::<i32>() {
+                Ok(integer) => integer.into(),
+                Err(_) => Value::Number(serde_json::Number::from_f64(number.parse().ok()?)?),
+            },
+            Self::Null => Value::Null,
+        })
+    }
 }
 
-impl Field {
-    fn matches(&self, key: &str, event: &GameEvent) -> bool {
-        use GameEvent::*;
-
-        let text = |s: &str| matches!(self, Self::Text(wanted) if wanted == s);
-        let identifier = |s: &str| matches!(self, Self::Text(wanted) if same_name(wanted, s));
-        let flag = |b: bool| matches!(self, Self::Flag(wanted) if *wanted == b);
-        let number = |n: f64| matches!(self, Self::Number { number } if *number == n);
-        let null = matches!(self, Self::Null);
-        match (key, event) {
-            (
-                "username",
-                Afk { username, .. }
-                | CellChanged { username, .. }
-                | PlayerJoined { username, .. }
-                | PlayerLeft { username, .. }
-                | PlayerState { username, .. },
-            ) => identifier(username),
-            (
-                "self",
-                Afk { is_self, .. }
-                | CellChanged { is_self, .. }
-                | PlayerJoined { is_self, .. }
-                | PlayerLeft { is_self, .. }
-                | PlayerState { is_self, .. }
-                | AuraAdded { is_self, .. }
-                | AuraRemoved { is_self, .. },
-            ) => flag(*is_self),
-            ("state", PlayerState { state, .. }) => text(match state {
-                State::Idle => "idle",
-                State::Combat => "combat",
-                State::Dead => "dead",
-            }),
-            ("afk", Afk { afk, .. }) => flag(*afk),
-            ("zone", Zone { zone }) => text(zone),
-            ("map", MapJoined { map }) => identifier(map),
-            ("cell", CellChanged { cell, .. }) => identifier(cell),
-            ("pad", CellChanged { pad, .. }) => identifier(pad),
-            (
-                "name",
-                ItemDrop { name, .. }
-                | ItemAdded { name, .. }
-                | QuestCompleted { name, .. }
-                | AuraAdded { name, .. }
-                | AuraRemoved { name, .. },
-            ) => identifier(name),
-            ("itemId", ItemDrop { item_id, .. } | ItemAdded { item_id, .. }) => {
-                number((*item_id).into())
-            }
-            ("quantity", ItemDrop { quantity, .. } | ItemAdded { quantity, .. }) => {
-                number((*quantity).into())
-            }
-            ("temp", ItemAdded { temp, .. }) => flag(*temp),
-            ("questId", QuestCompleted { quest_id, .. }) => number((*quest_id).into()),
-            (
-                "monMapId",
-                MonsterDeath { mon_map_id }
-                | MonsterRespawn { mon_map_id }
-                | CounterAttackStart { mon_map_id }
-                | CounterAttackStop { mon_map_id },
-            ) => number(mon_map_id.0.into()),
-            ("monMapId", Message { mon_map_id, .. }) => {
-                mon_map_id.map_or(null, |id| number(id.0.into()))
-            }
-            ("text", Message { text: message, .. }) => text(message),
-            ("targetType", AuraAdded { target_type, .. } | AuraRemoved { target_type, .. }) => {
-                text(match target_type {
-                    TargetType::Monster => "monster",
-                    TargetType::Player => "player",
-                })
-            }
-            ("targetId", AuraAdded { target_id, .. } | AuraRemoved { target_id, .. }) => {
-                number((*target_id).into())
-            }
-            ("duration", AuraAdded { duration, .. }) => duration.map_or(null, number),
-            ("icon", AuraAdded { icon, .. }) => icon.as_deref().map_or(null, text),
-            _ => false,
+macro_rules! event_fields {
+    ($($key:literal => $name:ident($ty:ty), $compare:path, $member:ident in [$($kind:ident),+];)+) => {
+        #[derive(Debug, Clone, PartialEq)]
+        enum Predicate {
+            $($name($ty),)+
         }
+
+        impl Predicate {
+            fn parse(kind: GameEventKind, key: &str, value: Field) -> Option<Self> {
+                match (kind, key) {
+                    $(
+                        ($(GameEventKind::$kind)|+, $key) =>
+                            serde_json::from_value(value.value()?).ok().map(Self::$name),
+                    )+
+                    _ => None,
+                }
+            }
+
+            fn matches(&self, row: &GameEvent) -> bool {
+                match (self, row) {
+                    $(
+                        (Self::$name(wanted), $(GameEvent::$kind { $member, .. })|+) =>
+                            $compare(wanted, $member),
+                    )+
+                    _ => false,
+                }
+            }
+        }
+    };
+}
+
+include!("events/fields.rs");
+
+impl TryFrom<WireFilter> for Filter {
+    type Error = String;
+
+    fn try_from(WireFilter { kind, fields }: WireFilter) -> Result<Self, Self::Error> {
+        let mut predicates = Vec::with_capacity(fields.len());
+        for (key, value) in fields {
+            let predicate = Predicate::parse(kind, &key, value)
+                .ok_or_else(|| format!("invalid {kind:?} filter field {key}"))?;
+            match &predicate {
+                Predicate::ItemId(id) if *id <= 0 => return Err("itemId must be positive".into()),
+                Predicate::Text(text) | Predicate::OptionalIcon(Some(text)) if text.is_empty() => {
+                    return Err(format!("{key} must not be empty"));
+                }
+                Predicate::Map(map) if map.trim().is_empty() => {
+                    return Err("map must not be blank".into());
+                }
+                _ => {}
+            }
+            if predicates
+                .iter()
+                .any(|field| std::mem::discriminant(field) == std::mem::discriminant(&predicate))
+            {
+                return Err(format!("duplicate {kind:?} filter field {key}"));
+            }
+            predicates.push(predicate);
+        }
+        if predicates.contains(&Predicate::IsSelf(true)) {
+            for predicate in &predicates {
+                match predicate {
+                    Predicate::TargetType(TargetType::Monster) => {
+                        return Err("self cannot be true for a monster targetType".into());
+                    }
+                    Predicate::TargetId(0) => return Err("self cannot have targetId 0".into()),
+                    Predicate::Username(name) if name.trim().is_empty() => {
+                        return Err("self cannot have a blank username".into());
+                    }
+                    _ => {}
+                }
+            }
+        }
+        Ok(Self {
+            kind,
+            fields: predicates,
+        })
     }
 }
 
 struct Listener {
-    fields: Vec<(String, Field)>,
+    fields: Vec<Predicate>,
     queue: Weak<Queue<Value>>,
     first_packet: usize,
 }
 
 impl Listener {
     fn matches(&self, row: &GameEvent) -> bool {
-        self.fields
-            .iter()
-            .all(|(key, field)| field.matches(key, row))
+        self.fields.iter().all(|field| field.matches(row))
     }
 }
 
@@ -256,17 +267,7 @@ pub(super) fn serve(
     request: Request,
 ) -> CallResult {
     let Request::Subscribe { id, filter } = request;
-    let Filter { kind, mut fields } = filter;
-    fields.retain(|(key, field)| match (key.as_str(), field) {
-        ("type", Field::Text(name)) => {
-            GameEventKind::deserialize(
-                serde::de::value::StrDeserializer::<serde::de::value::Error>::new(name),
-            )
-            .ok()
-                != Some(kind)
-        }
-        _ => true,
-    });
+    let Filter { kind, fields } = filter;
     let group = feeds.group(Topic::Game(kind), || match kind {
         GameEventKind::CounterAttackStart | GameEventKind::CounterAttackStop => {
             let listeners = Rc::new(RefCell::new(Vec::new()));
@@ -341,7 +342,7 @@ impl Group {
         }
     }
 
-    fn listen(&self, fields: Vec<(String, Field)>) -> Rc<Queue<Value>> {
+    fn listen(&self, fields: Vec<Predicate>) -> Rc<Queue<Value>> {
         let matches = Rc::new(Queue::default());
         let mut listeners = self.listeners.borrow_mut();
         if listeners.len() == listeners.capacity() {
@@ -428,7 +429,16 @@ mod tests {
             serde_json::from_value::<GameEventKind>(encoded["type"].clone()).unwrap(),
             kind
         );
-        assert!(!Field::Null.matches("unknown", row));
+        let matches = |key: &str, candidate: &Value| {
+            let wire = match candidate {
+                Value::Number(number) => json!({ "number": number.to_string() }),
+                _ => candidate.clone(),
+            };
+            serde_json::from_value::<Filter>(json!({
+                "type": encoded["type"], "fields": [[key, wire]]
+            }))
+            .is_ok_and(|filter| filter.fields.iter().all(|field| field.matches(row)))
+        };
         for (key, value) in encoded.as_object().unwrap() {
             if key == "type" {
                 continue;
@@ -442,11 +452,10 @@ mod tests {
                     format!(" {text} "),
                 ] {
                     let expected = identifier || variant == text;
-                    let field = Field::Text(variant);
                     assert_eq!(
-                        field.matches(key, row),
+                        matches(key, &json!(variant)),
                         expected,
-                        "{kind:?}.{key} {field:?} against {value}"
+                        "{kind:?}.{key} {variant:?} against {value}"
                     );
                 }
             }
@@ -458,17 +467,38 @@ mod tests {
                 json!(true),
                 json!(false),
             ] {
-                let input = match &candidate {
-                    Value::Number(n) => json!({ "number": n.to_string() }),
-                    _ => candidate.clone(),
-                };
-                let field: Field = serde_json::from_value(input).unwrap();
                 assert_eq!(
-                    field.matches(key, row),
+                    matches(key, &candidate),
                     &candidate == value,
-                    "{kind:?}.{key} {field:?} against {value}"
+                    "{kind:?}.{key} {candidate:?} against {value}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn invalid_event_filters_are_rejected_while_decoding_the_request() {
+        for filter in [
+            json!({ "type": "logout", "fields": [], "extra": true }),
+            json!({ "type": "logout", "fields": [["name", "player"]] }),
+            json!({ "type": "logout", "fields": [["type", "zone"]] }),
+            json!({ "type": "afk", "fields": [["self", true], ["self", false]] }),
+            json!({ "type": "playerState", "fields": [["state", "wrong"]] }),
+            json!({ "type": "afk", "fields": [["self", null]] }),
+            json!({ "type": "message", "fields": [["monMapId", "3"]] }),
+            json!({ "type": "monsterDeath", "fields": [["monMapId", { "number": "1.5" }]] }),
+            json!({ "type": "itemDrop", "fields": [["itemId", { "number": "0" }]] }),
+            json!({ "type": "auraAdded", "fields": [["duration", { "number": "NaN" }]] }),
+            json!({ "type": "auraAdded", "fields": [["duration", { "number": "Infinity" }]] }),
+            json!({ "type": "auraAdded", "fields": [["duration", { "number": "1e999" }]] }),
+            json!({ "type": "auraAdded", "fields": [["duration", { "number": "1", "x": 2 }]] }),
+            json!({ "type": "auraAdded", "fields": [["duration", ["1"]]] }),
+        ] {
+            let request = json!({ "op": "subscribe", "id": 1, "filter": filter });
+            assert!(
+                serde_json::from_value::<Request>(request).is_err(),
+                "{filter}"
+            );
         }
     }
 
@@ -888,34 +918,15 @@ mod tests {
             json!([["zone", "left"]]),
         );
         subscribe(&loader, &events, &feeds, 3, "zone", json!([]));
-        subscribe(
-            &loader,
-            &events,
-            &feeds,
-            4,
-            "logout",
-            json!([["type", "logout"]]),
-        );
-        subscribe(
-            &loader,
-            &events,
-            &feeds,
-            5,
-            "logout",
-            json!([["type", "zone"]]),
-        );
         tab.turn();
         events.publish(&Event::Connection {
             status: "OnConnectionLost".into(),
         });
         tab.turn();
-        for id in [1, 4] {
-            assert_eq!(
-                next(&feeds, id).await,
-                json!({ "lagged": false, "items": [{ "type": "logout" }] })
-            );
-        }
-        assert!(futures::poll!(std::pin::pin!(next(&feeds, 5))).is_pending());
+        assert_eq!(
+            next(&feeds, 1).await,
+            json!({ "lagged": false, "items": [{ "type": "logout" }] })
+        );
         for id in [2, 3] {
             assert_eq!(
                 next(&feeds, id).await,
