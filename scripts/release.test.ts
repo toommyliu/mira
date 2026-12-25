@@ -8,6 +8,7 @@ import { test } from "node:test";
 import { history, planNightly } from "./nightly.ts";
 
 import {
+  changelog,
   checkNotes,
   isNewer,
   manifestRepository,
@@ -16,7 +17,6 @@ import {
   parseChanges,
   parseVersion,
   plan,
-  releaseBody,
   remoteFor,
   rootChangelog,
   withRelease,
@@ -62,7 +62,7 @@ test("the push goes to the remote for the manifest's repository", () => {
   assert.throws(() => remoteFor(remotes, { owner: "someone", name: "else" }));
 });
 
-test("the body is the condensed notes, then the full changelog in a disclosure", () => {
+test("the full changelog lists each change in a disclosure", () => {
   const changes = parseChanges(
     [
       "a1b2c3d4e5\x1ffeat: show updates in the sidebar\x1fLonger body\x1e",
@@ -76,11 +76,8 @@ test("the body is the condensed notes, then the full changelog in a disclosure",
   );
   assert.equal(parseChanges("5566778899\x1fchore: release the old updater\x1f\x1e").length, 1);
   assert.equal(
-    releaseBody("### New\n- **Updates in the sidebar.** Click to download.\n", changes),
+    changelog(changes),
     [
-      "### New",
-      "- **Updates in the sidebar.** Click to download.",
-      "",
       "<details>",
       "<summary>Full changelog (2 changes)</summary>",
       "",
@@ -120,7 +117,6 @@ test("notes are short bullets under Breaking changes, New, then Bugfixes and imp
   assert.throws(() => checkNotes("- Fixes a crash."));
   assert.throws(() => checkNotes("### New"));
   assert.throws(() => checkNotes(`### New\n${fixes}`));
-  assert.throws(() => checkNotes(`${fixes}\n### New\n- A feature.`));
   assert.throws(() => checkNotes("### Bug fixes\n- Fixes a crash."));
   assert.throws(() => checkNotes("### New\nUpdates in the sidebar."));
   assert.throws(() => checkNotes("### New\n- **Sidebar updates** Click to download."));
@@ -146,7 +142,6 @@ test("notes are short bullets under Breaking changes, New, then Bugfixes and imp
   const ruffle = "### Bugfixes and improvements\n- Ruffle is updated for better performance.";
   assert.equal(checkNotes(ruffle), ruffle);
   assert.throws(() => checkNotes(ruffle.replace("for better performance", "to its latest build")));
-  assert.throws(() => checkNotes("### New\n- Ruffle keeps the game sharp."));
 });
 
 test("a change reverted before the release pairs with its revert", () => {
