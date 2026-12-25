@@ -35,7 +35,7 @@ use crate::{
         settings::Automation,
     },
     bridge::BridgeError,
-    domain::{inventory::ItemQuery, player::Boost},
+    domain::{inventory::ItemQuery, player::Boost, positive_id},
     ruffle::Command,
 };
 
@@ -759,23 +759,18 @@ impl Environment {
                 .end_slot(self.clear_button(List::Drops, cx))
                 .into_any_element()
         });
-        let from_quests: Vec<String> = automation
+        let from_quests: Vec<_> = automation
             .quest_items()
             .into_iter()
-            .filter(|name| {
-                let query = ItemQuery::Name(name.as_str().into());
-                !state.items.iter().any(|listed| listed.same(&query))
-            })
+            .map(|name| ItemQuery::Name(name.into()))
+            .filter(|query| !state.items.iter().any(|listed| listed.same(query)))
             .collect();
         let derived = (!from_quests.is_empty()).then(|| {
             let marking = automation.clone();
-            let names = from_quests.clone();
             Chips::new(
                 "quest-drops",
                 "From your quests",
-                from_quests
-                    .iter()
-                    .map(|name| SharedString::from(name.clone())),
+                from_quests.iter().map(item_label),
             )
             .scrollable(split)
             .disabled(!on)
@@ -783,16 +778,10 @@ impl Environment {
                 Icon::Bell,
                 Icon::BellRing,
                 "Beep",
-                from_quests
-                    .iter()
-                    .map(|name| state.rings(&ItemQuery::Name(name.as_str().into()))),
+                from_quests.iter().map(|query| state.rings(query)),
             )
             .on_mark(move |index, on, _, _| {
-                if let Some(name) = names.get(index) {
-                    marking.update_drops(|state| {
-                        state.set_sound(&ItemQuery::Name(name.as_str().into()), on)
-                    });
-                }
+                marking.update_drops(|state| state.set_sound(&from_quests[index], on));
             })
             .into_any_element()
         });
@@ -1416,10 +1405,6 @@ fn replace_items(
     (old, added)
 }
 
-fn positive_id(text: &str) -> Option<i32> {
-    text.trim().parse().ok().filter(|id| *id > 0)
-}
-
 fn items(text: &str) -> Vec<ItemQuery> {
     text.split(',')
         .map(str::trim)
@@ -1574,14 +1559,12 @@ mod tests {
     use super::*;
 
     fn open(cx: &mut TestAppContext) -> (Entity<Environment>, Automation, &mut VisualTestContext) {
-        let folder = std::env::temp_dir().join(format!("mira-environment-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
         cx.update(mira_ui::init);
         let automation = Automation::default();
         let shown = automation.clone();
         let (environment, cx) = cx.add_window_view(|window, cx| {
             window.activate_window();
-            let client = Client::empty_for_tests(&folder, cx);
+            let client = Client::empty_for_tests(&std::env::temp_dir(), cx);
             let mut environment = Environment::new(client, ToolTarget::Selected, window, cx);
             environment.shown = Some(ShownTab::fake("Alt 1", shown));
             environment
@@ -1972,69 +1955,59 @@ mod tests {
         );
     }
     fn snapshot_boosts(name: &str, width: f32, height: f32) {
-        let folder = std::env::temp_dir().join(format!("mira-environment-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let size = gpui::size(px(width), px(height));
-        for written in mira_ui::snapshot(name, size, move |window, cx| {
-            window.defer(cx, |window, cx| {
-                window.dispatch_keystroke(gpui::Keystroke::parse("f19").unwrap(), cx);
-            });
-            cx.new(|cx| {
-                let client = Client::empty_for_tests(&folder, cx);
-                let mut environment = Environment::new(client, ToolTarget::Selected, window, cx);
-                environment.shown = Some(ShownTab::fake("Alt 1", Automation::default()));
-                let found: Vec<Owned> = [
-                    ("Class Experience Boost! (20 min)", Boost::ClassPoints, true),
-                    (
-                        "Class Experience Boost! (60 min)",
-                        Boost::ClassPoints,
-                        false,
-                    ),
-                    ("Gold Boost! (20 min)", Boost::Gold, false),
-                    ("Gold Boost! (1 hr)", Boost::Gold, true),
-                    ("Reputation Boost! (20 min)", Boost::Rep, false),
-                    ("Reputation Boost! (1 hr)", Boost::Rep, true),
-                    ("Experience Boost! (20 min)", Boost::Xp, false),
-                    ("Experience Boost! (1 hr)", Boost::Xp, false),
-                ]
-                .into_iter()
-                .map(|(name, kind, banked)| Owned {
-                    name: name.into(),
-                    kind,
-                    quantity: 3,
-                    banked,
-                })
-                .collect();
-                environment.fetch = Fetch::Picking {
-                    picked: vec![false; found.len()],
-                    found,
-                };
-                environment
+        snapshot_form(name, width, height, &["f19"], |environment| {
+            environment.shown = Some(ShownTab::fake("Alt 1", Automation::default()));
+            let found: Vec<Owned> = [
+                ("Class Experience Boost! (20 min)", Boost::ClassPoints, true),
+                (
+                    "Class Experience Boost! (60 min)",
+                    Boost::ClassPoints,
+                    false,
+                ),
+                ("Gold Boost! (20 min)", Boost::Gold, false),
+                ("Gold Boost! (1 hr)", Boost::Gold, true),
+                ("Reputation Boost! (20 min)", Boost::Rep, false),
+                ("Reputation Boost! (1 hr)", Boost::Rep, true),
+                ("Experience Boost! (20 min)", Boost::Xp, false),
+                ("Experience Boost! (1 hr)", Boost::Xp, false),
+            ]
+            .into_iter()
+            .map(|(name, kind, banked)| Owned {
+                name: name.into(),
+                kind,
+                quantity: 3,
+                banked,
             })
-        }) {
-            assert!(written.exists(), "{} was not written", written.display());
-        }
+            .collect();
+            environment.fetch = Fetch::Picking {
+                picked: vec![false; found.len()],
+                found,
+            };
+        });
     }
 
-    fn snapshot_form(name: &str, width: f32, height: f32, configure: impl Fn(&mut Environment)) {
-        let folder = std::env::temp_dir().join(format!("mira-environment-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+    fn snapshot_form(
+        name: &str,
+        width: f32,
+        height: f32,
+        keys: &[&'static str],
+        configure: impl Fn(&mut Environment),
+    ) {
+        let folder = tempfile::tempdir().unwrap();
         let size = size(px(width), px(height));
-        for written in mira_ui::snapshot(name, size, move |window, cx| {
+        mira_ui::snapshot_after(name, size, keys, |window, cx| {
             cx.new(|cx| {
-                let client = Client::empty_for_tests(&folder, cx);
+                let client = Client::empty_for_tests(folder.path(), cx);
                 let mut environment = Environment::new(client, ToolTarget::Selected, window, cx);
                 configure(&mut environment);
                 environment
             })
-        }) {
-            assert!(written.exists(), "{} was not written", written.display());
-        }
+        });
     }
 
     #[test]
     fn snapshot_no_tabs() {
-        snapshot_form("environment-no-tabs", WIDTH, 360.0, |_| {});
+        snapshot_form("environment-no-tabs", WIDTH, 360.0, &[], |_| {});
     }
 
     #[test]
@@ -2061,7 +2034,7 @@ mod tests {
             ("environment-drops-split", 560.0, HEIGHT, few),
             ("environment-drops-min", MIN_WIDTH, MIN_HEIGHT, few),
         ] {
-            snapshot_form(name, width, height, |environment| {
+            snapshot_form(name, width, height, &[], |environment| {
                 let automation = Automation::default();
                 let used = !listed.is_empty();
                 automation.update_drops(|state| {

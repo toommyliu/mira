@@ -46,6 +46,10 @@ const AFTER_COMBAT_RETRY: Duration = Duration::from_secs(1);
 const AFTER_COMBAT_LIMIT: Duration = Duration::from_secs(10);
 const AFTER_COMBAT: Duration = Duration::from_millis(1_500);
 
+pub(crate) fn positive_id(text: &str) -> Option<i32> {
+    text.trim().parse().ok().filter(|id| *id > 0)
+}
+
 pub(crate) fn same_name(a: &str, b: &str) -> bool {
     if a.is_ascii() && b.is_ascii() {
         a.trim().eq_ignore_ascii_case(b.trim())
