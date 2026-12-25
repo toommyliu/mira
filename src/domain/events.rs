@@ -136,7 +136,7 @@ pub(crate) enum GameEvent {
     },
 }
 
-pub(crate) trait EventContext {
+pub(crate) trait LocalPlayerIdentity {
     fn username<'a>(&'a self, packet: &'a Response) -> Option<&'a str>;
     fn user_id(&self, packet: &Response) -> Option<i32>;
 
@@ -157,7 +157,7 @@ pub(crate) trait EventContext {
 
 pub(crate) struct LoaderIdentity<'a, L>(pub(crate) &'a L);
 
-impl<L: Loader> EventContext for LoaderIdentity<'_, L> {
+impl<L: Loader> LocalPlayerIdentity for LoaderIdentity<'_, L> {
     fn temp_item(&self, query: &ItemQuery) -> Option<inventory::TempItem> {
         inventory::temp_item(self.0, query).ok().flatten()
     }
@@ -193,7 +193,7 @@ pub(crate) struct PlayerIdentity<'a> {
     pub(crate) user_id: Option<i32>,
 }
 
-impl EventContext for PlayerIdentity<'_> {
+impl LocalPlayerIdentity for PlayerIdentity<'_> {
     fn username<'a>(&'a self, _: &'a Response) -> Option<&'a str> {
         self.username
     }
@@ -239,7 +239,12 @@ impl GameEventKind {
         self != GameEventKind::Logout
     }
 
-    pub(crate) fn read(self, event: &Event, me: &impl EventContext, events: &mut Vec<GameEvent>) {
+    pub(crate) fn read(
+        self,
+        event: &Event,
+        me: &impl LocalPlayerIdentity,
+        events: &mut Vec<GameEvent>,
+    ) {
         let Event::ExtensionResponse { packet } = event else {
             if self == GameEventKind::Logout && disconnected(event) {
                 events.push(GameEvent::Logout);
@@ -441,7 +446,7 @@ impl GameEventKind {
     }
 }
 
-fn added_item(item: &AddedItem, me: &impl EventContext) -> Option<GameEvent> {
+fn added_item(item: &AddedItem, me: &impl LocalPlayerIdentity) -> Option<GameEvent> {
     let item_id = item.item_id.or(item.key_id).filter(|id| *id > 0)?;
     let query = ItemQuery::ItemId { item_id };
     let mut name = item.name.clone();
@@ -514,13 +519,18 @@ impl CtPacket {
     }
 }
 
-pub(crate) fn own_state(event: &Event, me: &impl EventContext) -> Option<State> {
+pub(crate) fn own_state(event: &Event, me: &impl LocalPlayerIdentity) -> Option<State> {
     let Event::ExtensionResponse { packet } = event else {
         return None;
     };
     if let Some(fight) = packet.read::<CtPacket>() {
-        return player_states(&fight)
-            .find_map(|(username, state)| me.is_me(packet, username).then_some(state));
+        let mut players = player_states(&fight)
+            .filter(|(username, _)| !username.is_empty())
+            .peekable();
+        players.peek()?;
+        let me = me.username(packet)?;
+        return players
+            .find_map(|(username, state)| username.eq_ignore_ascii_case(me).then_some(state));
     }
     let update = player_update(packet)?;
     let state = update.state?;

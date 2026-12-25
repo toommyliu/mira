@@ -14,7 +14,7 @@ use tokio::time::Instant;
 use super::{
     auras,
     combat::CtPacket,
-    events::{EventContext, GameEvent, GameEventKind, TargetType, targets},
+    events::{GameEvent, GameEventKind, LocalPlayerIdentity, TargetType, targets},
     world::MonMapId,
 };
 use crate::bridge::{BridgeError, Event, Loader, UnboundedSubscription, packets::disconnected};
@@ -70,7 +70,7 @@ pub(crate) fn wants(event: &Event) -> bool {
     }
 }
 
-pub(crate) fn signals(event: &Event, me: &impl EventContext) -> Vec<Signal> {
+pub(crate) fn signals(event: &Event, me: &impl LocalPlayerIdentity) -> Vec<Signal> {
     let Event::ExtensionResponse { packet } = event else {
         return match event {
             Event::Connection { .. } => vec![Signal::Reset],
