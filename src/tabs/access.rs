@@ -603,6 +603,7 @@ impl TabHandle {
                             Login::ChooseServer
                             | Login::Online
                             | Login::LoggingIn { .. }
+                            | Login::Joining
                             | Login::Reconnecting => player
                                 .runtime()
                                 .sign_in(account.credentials(), Some(server)),

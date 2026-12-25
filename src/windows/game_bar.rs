@@ -28,9 +28,10 @@ use crate::{
     accounts::combat_profiles,
     automation::{
         auto_attack,
-        auto_relogin::{self, Countdown, ReloginPhase},
+        auto_relogin::{self, Countdown, Recovery},
         game_settings::{FrameRate, RenderingMode, Settings as GameSettings},
         settings::Automation,
+        sign_in::ConnectionStatus,
     },
     domain::{
         player::Identity,
@@ -596,7 +597,7 @@ impl PlayerView {
     fn relogin(&self) -> Relogin {
         Relogin {
             automation: self.automation.clone(),
-            status: status(&self.auto_relogin),
+            status: self.login_status().ok().flatten().and_then(status),
             servers: self.servers.clone(),
             inputs: self.bar.inputs.clone(),
         }
@@ -809,29 +810,33 @@ fn relogin_value(view: &PlayerView) -> Option<Detail> {
     if !view.automation.auto_relogin().enabled {
         return None;
     }
-    match &view.auto_relogin {
-        ReloginPhase::Attempt { attempt, of } => {
+    match view.login_status().ok()?? {
+        ConnectionStatus::Reconnecting(Recovery::Attempt { attempt, of }) => {
             Some(Detail::Working(format!("Attempt {attempt} of {of}").into()))
         }
-        ReloginPhase::Waiting(countdown) | ReloginPhase::Backoff { countdown, .. } => {
-            Some(Detail::Counting("Waiting".into(), *countdown))
-        }
-        ReloginPhase::Failed(_) => Some(Detail::Stopped),
-        ReloginPhase::Off | ReloginPhase::Armed => None,
+        ConnectionStatus::Reconnecting(
+            Recovery::Waiting(countdown) | Recovery::Backoff { countdown, .. },
+        ) => Some(Detail::Counting("Waiting".into(), *countdown)),
+        ConnectionStatus::Disconnected(auto_relogin::Relogin::GaveUp(_)) => Some(Detail::Stopped),
+        _ => None,
     }
 }
 
-fn status(phase: &ReloginPhase) -> Option<String> {
-    match phase {
-        ReloginPhase::Off | ReloginPhase::Armed => None,
-        ReloginPhase::Waiting(_) => Some("Connection lost, waiting to log in".into()),
-        ReloginPhase::Attempt { attempt, of } => {
-            Some(format!("Logging in, attempt {attempt} of {of}"))
+fn status(connection: &ConnectionStatus) -> Option<String> {
+    match connection {
+        ConnectionStatus::Reconnecting(recovery) => Some(match recovery {
+            Recovery::Waiting(_) => "Connection lost, waiting to log in".into(),
+            Recovery::Attempt { attempt, of } => {
+                format!("Logging in, attempt {attempt} of {of}")
+            }
+            Recovery::Backoff { attempt, of, .. } => {
+                format!("Attempt {attempt} of {of} failed, waiting to retry")
+            }
+        }),
+        ConnectionStatus::Disconnected(auto_relogin::Relogin::GaveUp(reason)) => {
+            Some(format!("Stopped: {}", super::capitalized(reason)))
         }
-        ReloginPhase::Backoff { attempt, of, .. } => Some(format!(
-            "Attempt {attempt} of {of} failed, waiting to retry"
-        )),
-        ReloginPhase::Failed(reason) => Some(format!("Stopped: {}", super::capitalized(reason))),
+        _ => None,
     }
 }
 
@@ -2882,16 +2887,16 @@ mod tests {
     }
 
     fn relogin_scene(tuned: bool, servers: Vec<String>, inputs: GameBarInputs) -> Scene {
-        let phase = if tuned {
-            ReloginPhase::Armed
+        let connection = if tuned {
+            ConnectionStatus::Disconnected(auto_relogin::Relogin::On)
         } else {
-            ReloginPhase::Attempt { attempt: 2, of: 3 }
+            ConnectionStatus::Reconnecting(Recovery::Attempt { attempt: 2, of: 3 })
         };
-        relogin_scene_in(phase, tuned, servers, inputs)
+        relogin_scene_in(connection, tuned, servers, inputs)
     }
 
     fn relogin_scene_in(
-        phase: ReloginPhase,
+        connection: ConnectionStatus,
         tuned: bool,
         servers: Vec<String>,
         inputs: GameBarInputs,
@@ -2911,7 +2916,7 @@ mod tests {
             panel: Rc::new(move |_, window, cx| {
                 let relogin = Relogin {
                     automation: automation.clone(),
-                    status: status(&phase),
+                    status: status(&connection),
                     servers: servers.clone(),
                     inputs: inputs.clone(),
                 };
@@ -2930,8 +2935,10 @@ mod tests {
             relogin_fixture(true, Vec::new(), cx)
         });
         snapshot("game-relogin-stopped", 400.0, move |cx| {
-            let failed = ReloginPhase::Failed("login didn't reach server selection".into());
-            relogin_scene_in(failed, false, few(), GameBarInputs::new(cx))
+            let gave_up = ConnectionStatus::Disconnected(auto_relogin::Relogin::GaveUp(
+                "login didn't reach server selection".into(),
+            ));
+            relogin_scene_in(gave_up, false, few(), GameBarInputs::new(cx))
         });
         for (name, keys) in [
             ("game-relogin-focus-server", &["down", "down"][..]),

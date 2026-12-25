@@ -32,7 +32,7 @@ use crate::{
         quests::{self, QuestRegistryState},
         register_items,
         settings::Automation,
-        sign_in::{self, SignInStatus},
+        sign_in::{self, ConnectionStatus},
         spammer, watchdog,
     },
     bridge::{self, Bridge, BridgeError, Event, Packets},
@@ -87,7 +87,7 @@ pub(crate) enum Output {
     Loading(u8),
     Loaded,
     Location(Option<world::Arrival>),
-    SignIn(SignInStatus),
+    Connection(ConnectionStatus),
     Stage(Option<view::StageFit>),
     Beep,
     Link(url::Url),
@@ -823,9 +823,9 @@ fn install_background_tasks(
         profiles,
         ..
     } = session;
-    let phases = outputs.clone();
-    let report = move |phase| {
-        let _ = phases.try_send(Output::AutoRelogin(phase));
+    let reports = outputs.clone();
+    let report = move |report| {
+        let _ = reports.try_send(Output::AutoRelogin(report));
     };
     executor.spawn_local(
         cooldown
@@ -840,8 +840,8 @@ fn install_background_tasks(
         bridge.watch_connection_dialog(),
         automation.watch_auto_relogin(),
         move |status| {
-            online.set_online(matches!(status, SignInStatus::Online { .. }));
-            let _ = reported.try_send(Output::SignIn(status));
+            online.set_online(matches!(status, ConnectionStatus::Online { .. }));
+            let _ = reported.try_send(Output::Connection(status));
         },
         report,
     );
@@ -1206,6 +1206,7 @@ mod tests {
                     },
                     None,
                     &settings,
+                    auto_relogin::Countdown::starting(delay),
                     |_| {},
                 )
                 .await;

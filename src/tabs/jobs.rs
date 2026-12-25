@@ -718,6 +718,7 @@ impl<R> Jobs<R> {
             return Vec::new();
         }
         let close = matches!(event, JobEvent::Close);
+        let offline = matches!(event, JobEvent::Offline { .. });
         let named = matches!(event, JobEvent::Identified(_)).then_some(self.queue.playing);
         let mut walking = self.retreat();
         let mut effects = Vec::new();
@@ -778,7 +779,10 @@ impl<R> Jobs<R> {
         self.recall(walking, &mut effects);
         // The game names the character on every move packet. Skip publication when the run, its ownership and the queue are unchanged.
         if !effects.is_empty() || named != Some(self.queue.playing) || named_a_run {
-            self.publish();
+            let fresh = self.fresh();
+            if !offline || *self.status != fresh {
+                self.status = Arc::new(fresh);
+            }
         }
         effects
     }
