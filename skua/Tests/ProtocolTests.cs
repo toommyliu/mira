@@ -59,7 +59,7 @@ public class ProtocolTests
                         switch (bot.Config.Get<string>("Note"))
                         {
                             case "large log": bot.Log(new string('x', 16 << 20)); break;
-                            case "large error": throw new Exception(new string('x', 16 << 20));
+                            case "large error": throw new Exception("Missing item: " + new string('x', 16 << 20));
                         }
                         string map = "";
                         int quest = 0;
@@ -207,7 +207,10 @@ public class ProtocolTests
                         Send(Frame("subscribed", frame["id"]!.GetValue<long>()));
                 }
                 Assert.Equal("failed", frame["outcome"]!["kind"]!.ToString());
-                Assert.Contains("16 MiB", frame["outcome"]!["message"]!.ToString());
+                var message = frame["outcome"]!["message"]!.ToString();
+                Assert.Contains("16 MiB", message);
+                if (note == "large error")
+                    Assert.Contains("Missing item", message);
             }
         }
         finally

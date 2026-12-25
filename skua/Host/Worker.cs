@@ -122,10 +122,11 @@ static partial class Worker
             {
                 Finish(outcome);
             }
-            catch (MiraException error)
+            catch (MiraException)
             {
-                // The exception message or stack itself can exceed the frame limit.
-                Finish(new Outcome("failed", error.Message));
+                static string? Shorten(string? text) => text is { Length: > 4096 } ? text[..4096] + "…" : text;
+                var message = $"The script's error report exceeded 16 MiB. {Shorten(outcome.Message)}";
+                Finish(new Outcome("failed", message, Shorten(outcome.Stack)));
             }
 
             void Finish(Outcome result) => Send(json =>

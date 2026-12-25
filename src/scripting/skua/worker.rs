@@ -480,7 +480,10 @@ impl Worker {
     }
 
     fn listen(&self, mut reader: UnixStream, output: impl FnOnce() -> String) {
-        let failure = self.forward(&mut reader).err();
+        let failure = self
+            .forward(&mut reader)
+            .err()
+            .filter(|error| error.kind() != io::ErrorKind::UnexpectedEof);
         lock(&self.state).retire();
         let _ = reader.shutdown(Shutdown::Both);
         let child = lock(&self.child).take();
