@@ -1,10 +1,8 @@
 import { navigate } from "astro:transitions/client";
 
-import type { Entry, Group } from "../pages/search.json.ts";
+import type { Entry } from "../pages/search.json.ts";
 
 const LIMIT = 100;
-const groups: readonly string[] = ["namespace", "function", "type", "doc"] satisfies Group[];
-
 const dialog = document.querySelector<HTMLDialogElement>("dialog.search");
 const input = dialog?.querySelector<HTMLInputElement>("input");
 const list = dialog?.querySelector<HTMLUListElement>("[role='listbox']");
@@ -59,7 +57,7 @@ function typoLimit(word: string): number {
 function score(entry: Entry, query: string): { rank: number; snippet: string | undefined } {
   const title = entry.title.toLowerCase();
   const last = title.slice(title.lastIndexOf(".") + 1);
-  const words = query.split(/\s+/).filter((word) => word !== "");
+  const words = query.split(/\s+/);
   const found = (rank: number, at?: number) => ({
     rank,
     snippet: at === undefined ? undefined : snippet(entry.text, at),
@@ -87,7 +85,7 @@ function score(entry: Entry, query: string): { rank: number; snippet: string | u
   return found(Number.POSITIVE_INFINITY);
 }
 
-function render() {
+function render(failed = false) {
   if (!list || !input || !empty) return;
   list.replaceChildren(
     ...results.map(({ entry, snippet }, index) => {
@@ -124,7 +122,8 @@ function render() {
     }),
   );
   const query = input.value.trim();
-  empty.hidden = (query === "" && filter === "") || results.length > 0;
+  empty.textContent = failed ? "Search couldn’t load. Try again." : "No results";
+  empty.hidden = !failed && ((query === "" && filter === "") || results.length > 0);
   input.setAttribute("aria-expanded", String(results.length > 0));
   if (results.length > 0) input.setAttribute("aria-activedescendant", `search-${active}`);
   else input.removeAttribute("aria-activedescendant");
@@ -147,14 +146,27 @@ async function search() {
   if (searchIndex?.url !== url) {
     searchIndex = {
       url,
-      entries: fetch(url).then((response): Promise<Entry[]> => response.json()),
+      entries: fetch(url).then(async (response): Promise<Entry[]> => {
+        if (!response.ok) throw new Error(response.statusText);
+        const entries = await response.json();
+        if (!Array.isArray(entries)) throw new Error("Invalid search index");
+        return entries;
+      }),
     };
     results = [];
     render();
     if (empty) empty.hidden = true;
   }
   const current = searchIndex;
-  const all = await current.entries;
+  let all: Entry[];
+  try {
+    all = await current.entries;
+  } catch {
+    if (current !== searchIndex) return;
+    searchIndex = undefined;
+    render(true);
+    return;
+  }
   if (current !== searchIndex || input.value.trim().toLowerCase() !== query) return;
   const pool = filter === "" ? all : all.filter((entry) => entry.group === filter);
   results =
@@ -174,8 +186,7 @@ async function search() {
               Number(a.entry.deprecated) - Number(b.entry.deprecated) ||
               a.entry.title.length - b.entry.title.length,
           )
-          .slice(0, LIMIT)
-          .map(({ entry, snippet }) => ({ entry, snippet }));
+          .slice(0, LIMIT);
   active = 0;
   render();
 }
@@ -210,8 +221,7 @@ input?.addEventListener("input", () => void search());
 
 for (const button of filters) {
   button.addEventListener("click", () => {
-    const chosen = button.dataset.filter ?? "";
-    filter = groups.includes(chosen) ? chosen : "";
+    filter = button.dataset.filter ?? "";
     for (const other of filters) other.setAttribute("aria-pressed", String(other === button));
     input?.focus();
     void search();
