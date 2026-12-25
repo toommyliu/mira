@@ -56,6 +56,11 @@ public class ProtocolTests
 
                     public void ScriptMain(IScriptInterface bot)
                     {
+                        switch (bot.Config.Get<string>("Note"))
+                        {
+                            case "large log": bot.Log(new string('x', 16 << 20)); break;
+                            case "large error": throw new Exception(new string('x', 16 << 20));
+                        }
                         string map = "";
                         int quest = 0;
                         bot.Events.MapChanged += value => map = value;
@@ -190,6 +195,20 @@ public class ProtocolTests
             Assert.False(string.IsNullOrEmpty(failed["outcome"]?["stack"]?.GetValue<string>()));
             expected["outcome"]!["stack"] = failed["outcome"]!["stack"]!.DeepClone();
             Check(expected, failed);
+
+            foreach (var note in new[] { "large log", "large error" })
+            {
+                start["options"]!["Note"] = note;
+                Send(start);
+                JsonObject frame;
+                while ((frame = Read())["type"]!.ToString() != "ended")
+                {
+                    if (frame["type"]!.ToString() == "call" && frame["request"]!["op"]!.ToString() != "next")
+                        Send(Frame("subscribed", frame["id"]!.GetValue<long>()));
+                }
+                Assert.Equal("failed", frame["outcome"]!["kind"]!.ToString());
+                Assert.Contains("16 MiB", frame["outcome"]!["message"]!.ToString());
+            }
         }
         finally
         {

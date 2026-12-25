@@ -68,6 +68,8 @@ static partial class Worker
                 write(json);
                 json.WriteEndObject();
             }
+            if (body.WrittenCount > MaxFrame)
+                throw new MiraException("The script sent a message larger than 16 MiB.");
             Span<byte> length = stackalloc byte[4];
             BinaryPrimitives.WriteInt32BigEndian(length, body.WrittenCount);
             lock (writing)
@@ -116,14 +118,24 @@ static partial class Worker
         public void Ended(Session run, Outcome outcome)
         {
             runs.TryRemove(run.Id, out _);
-            Send(json =>
+            try
+            {
+                Finish(outcome);
+            }
+            catch (MiraException error)
+            {
+                // The exception message or stack itself can exceed the frame limit.
+                Finish(new Outcome("failed", error.Message));
+            }
+
+            void Finish(Outcome result) => Send(json =>
             {
                 json.WriteString("type", "ended");
                 json.WriteNumber("run", run.Id);
                 json.WriteStartObject("outcome");
-                json.WriteString("kind", outcome.Kind);
-                json.WriteString("message", outcome.Message);
-                json.WriteString("stack", outcome.Stack);
+                json.WriteString("kind", result.Kind);
+                json.WriteString("message", result.Message);
+                json.WriteString("stack", result.Stack);
                 json.WriteEndObject();
             });
         }
@@ -241,28 +253,28 @@ static partial class Worker
         {
             var id = host.NextCall();
             var call = new PendingCall();
-            lock (sending)
-            {
-                if (ended)
-                    throw new OperationCanceledException();
-                cancel.ThrowIfCancellationRequested();
-                pending[id] = call;
-                host.Send(json =>
-                {
-                    json.WriteString("type", type);
-                    json.WriteNumber("run", Id);
-                    json.WriteNumber("id", id);
-                    json.WritePropertyName("request");
-                    json.WriteRawValue(request, skipInputValidation: true);
-                });
-            }
             try
             {
+                lock (sending)
+                {
+                    if (ended)
+                        throw new OperationCanceledException();
+                    cancel.ThrowIfCancellationRequested();
+                    pending[id] = call;
+                    host.Send(json =>
+                    {
+                        json.WriteString("type", type);
+                        json.WriteNumber("run", Id);
+                        json.WriteNumber("id", id);
+                        json.WritePropertyName("request");
+                        json.WriteRawValue(request, skipInputValidation: true);
+                    });
+                }
                 call.Wait(cancel);
             }
-            catch (OperationCanceledException)
+            catch (Exception error)
             {
-                if (pending.TryRemove(id, out _))
+                if (pending.TryRemove(id, out _) && error is OperationCanceledException)
                     host.Send(json =>
                     {
                         json.WriteString("type", "cancel");
