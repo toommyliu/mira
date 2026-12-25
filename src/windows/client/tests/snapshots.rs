@@ -311,7 +311,12 @@ fn every_status(view: EntityId) -> Vec<TabRow> {
                 "Nulgath",
                 playing("/s/larvae.ts", failed("bank is full"), 3),
             ),
-            ("Beleen", signing_in(Login::Disconnected { gave_up: true })),
+            (
+                "Beleen",
+                signing_in(Login::Disconnected(Relogin::GaveUp(
+                    "no server list".into(),
+                ))),
+            ),
             (
                 "Robina",
                 Summary::test(Login::Failed("wrong password".into()), None),

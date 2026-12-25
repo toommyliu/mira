@@ -1169,10 +1169,22 @@ pub(super) mod tests {
         LocalSet::new()
             .run_until(async {
                 let running = start(enabled());
-                running.world.game.borrow_mut().connected = false;
+                running.world.game.borrow_mut().missing_login = true;
+                running.world.connect();
+                after(1).await;
                 running.world.lose_connection();
                 after(60).await;
                 assert!(running.world.game.borrow().logins.is_empty());
+                assert_eq!(
+                    last(&running),
+                    Some(ConnectionStatus::Disconnected(Relogin::On))
+                );
+                running.settings.send(Settings::default()).unwrap();
+                after(1).await;
+                assert_eq!(
+                    last(&running),
+                    Some(ConnectionStatus::Disconnected(Relogin::Off))
+                );
             })
             .await;
     }

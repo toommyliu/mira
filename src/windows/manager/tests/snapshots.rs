@@ -461,7 +461,12 @@ fn snapshot_every_card_state() {
             signing_in(Login::LoggingIn { attempt: 2, of: 3 }),
         ),
         ("logged-out", signing_in(Login::LoggedOut)),
-        ("gave-up", signing_in(Login::Disconnected { gave_up: true })),
+        (
+            "gave-up",
+            signing_in(Login::Disconnected(Relogin::GaveUp(
+                "no server list".into(),
+            ))),
+        ),
         ("reconnecting", signing_in(Login::Reconnecting)),
         ("script-queued", playing(daily(ScriptPhase::Queued, now))),
         (
@@ -495,12 +500,16 @@ fn snapshot_every_card_state() {
         ("choose-server", signing_in(Login::ChooseServer)),
         (
             "disconnected",
-            signing_in(Login::Disconnected { gave_up: false }),
+            signing_in(Login::Disconnected(Relogin::Off)),
+        ),
+        (
+            "disconnected-relogin-on",
+            signing_in(Login::Disconnected(Relogin::On)),
         ),
         (
             "disconnected-held",
             Presence::Open(Summary::test(
-                Login::Disconnected { gave_up: false },
+                Login::Disconnected(Relogin::Off),
                 daily(ScriptPhase::Held, minutes(2)),
             )),
         ),
@@ -531,7 +540,7 @@ fn snapshot_every_card_state() {
             Presence::Unopened("Couldn't read accounts.json".into()),
         ),
     ];
-    shoot_states("manager-states", size(px(1000.0), px(1160.0)), states);
+    shoot_states("manager-states", size(px(1000.0), px(1272.0)), states);
 }
 
 fn shoot_states(name: &str, window_size: Size<gpui::Pixels>, states: Vec<(&str, Presence)>) {
@@ -657,7 +666,7 @@ fn snapshot_cards_with_scripts_queued() {
             "disconnected",
             with_queue(
                 signed_out(
-                    Login::Disconnected { gave_up: false },
+                    Login::Disconnected(Relogin::Off),
                     ended("daily.ts", ScriptPhase::Held, 2),
                 ),
                 2,
@@ -786,7 +795,7 @@ fn snapshot_stress() {
             "stoppingone",
             playing("ArchPaladin", "battleon", state(ScriptPhase::Stopping, minutes(14))),
         ),
-        ("disconnected one", "disconnectedone", signing_in(Login::Disconnected { gave_up: false })),
+        ("disconnected one", "disconnectedone", signing_in(Login::Disconnected(Relogin::Off))),
         ("loading", "loadingone", signing_in(Login::Loading(Some(100)))),
     ];
     let dir = std::env::temp_dir().join(format!("mira-manager-stress-{}", std::process::id()));

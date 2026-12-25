@@ -61,10 +61,7 @@ fn running_a_script_logs_in_a_signed_out_tab_that_waits_to_restart_it(
         crate::script_inputs::init(damaged, cx);
         let hunt = script("hunt.ts");
         let held = ScriptState::test(hunt.to_str().unwrap(), ScriptPhase::Held, None);
-        let dropped = Presence::Open(Summary::test(
-            Login::Disconnected { gave_up: false },
-            Some(held),
-        ));
+        let dropped = Presence::Open(Summary::test(Login::Disconnected(Relogin::Off), Some(held)));
         set_presence(id("main"), dropped, cx);
         manager.run(accounts(cx, &["main"]), hunt, cx);
         assert!(manager.confirm.is_none());

@@ -364,7 +364,7 @@ fn row(
         Login::Joining => ("loggingIn", None, None),
         Login::Online => ("online", None, None),
         Login::Reconnecting => ("reconnecting", None, None),
-        Login::Disconnected { .. } | Login::LoggedOut => ("disconnected", None, None),
+        Login::Disconnected(_) | Login::LoggedOut => ("disconnected", None, None),
         Login::Failed(_) => ("failed", None, None),
         Login::Broken(_) => ("broken", None, None),
     };
@@ -432,6 +432,7 @@ mod tests {
             self, AccountId,
             setups::{Setup, SetupId, Step},
         },
+        automation::auto_relogin::Relogin,
         fleet::view::SetupView,
         tabs::{
             jobs::ScriptStatus,
@@ -537,7 +538,7 @@ mod tests {
             Joining,
             Online,
             Reconnecting,
-            Disconnected { gave_up: false },
+            Disconnected(Relogin::Off),
             LoggedOut,
             Failed("failed".into()),
             Broken("broken".into()),
@@ -635,7 +636,7 @@ mod tests {
             tab(
                 10,
                 "Offline",
-                login(Login::Disconnected { gave_up: false }),
+                login(Login::Disconnected(Relogin::Off)),
                 14,
                 vec![],
             ),

@@ -607,10 +607,7 @@ fn confirming_a_stop_reaches_an_account_that_opened_while_it_asked(cx: &mut gpui
 fn a_tab_waiting_to_log_in_keeps_its_place_when_it_signs_in_as_another_character(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::{
-        automation::{auto_relogin::Relogin, sign_in::ConnectionStatus},
-        domain::player::Identity,
-    };
+    use crate::{automation::sign_in::ConnectionStatus, domain::player::Identity};
 
     overlapping_setups("tab-login", cx, |[daily, _], _, cx| {
         cx.update(|_, cx| start_one(daily, cx));

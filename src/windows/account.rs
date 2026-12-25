@@ -8,7 +8,7 @@ use super::{
 };
 use crate::{
     accounts::{Account, AccountId},
-    automation::{auto_relogin::Relogin, sign_in::ConnectionStatus},
+    automation::sign_in::ConnectionStatus,
     domain::{
         player::Identity,
         roster::{PlayerPlace, PlayerPresence},
@@ -242,9 +242,7 @@ impl TabPlayer for PlayerView {
                 ConnectionStatus::Joining { .. } => Login::Joining,
                 ConnectionStatus::Online { .. } => Login::Online,
                 ConnectionStatus::Reconnecting(_) => Login::Reconnecting,
-                ConnectionStatus::Disconnected(relogin) => Login::Disconnected {
-                    gave_up: matches!(relogin, Relogin::GaveUp(_)),
-                },
+                ConnectionStatus::Disconnected(relogin) => Login::Disconnected(relogin.clone()),
                 ConnectionStatus::Failed(error) => Login::Failed(error.clone().into()),
             },
         };
@@ -349,7 +347,7 @@ mod tests {
 
     use super::*;
     use crate::{
-        automation::auto_relogin::Recovery,
+        automation::auto_relogin::{Recovery, Relogin},
         script_inputs::Values,
         tabs::{access::Accepted, jobs::ScriptPhase, presence::Presence, setup::Work},
     };

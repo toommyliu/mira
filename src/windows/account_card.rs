@@ -8,6 +8,7 @@ use gpui::SharedString;
 use super::{capitalized, scripts::home_relative};
 use crate::{
     accounts::Account,
+    automation::auto_relogin::Relogin,
     tabs::{
         jobs::{ScriptPhase, ScriptSummary},
         presence::{Login, Presence, Standing, Summary, Waits},
@@ -308,7 +309,7 @@ fn actions(summary: &Summary, names_held: bool) -> Vec<CardAction> {
             show.into_iter().chain(stop).collect()
         }
         Login::ChooseServer => signed_out(Some(CardAction::Show)),
-        Login::Disconnected { .. } | Login::LoggedOut => signed_out(Some(CardAction::LogIn)),
+        Login::Disconnected(_) | Login::LoggedOut => signed_out(Some(CardAction::LogIn)),
         Login::Failed(_) => signed_out(Some(CardAction::EditLogin)),
         Login::Loading(_)
         | Login::LoggingIn { .. }
@@ -356,8 +357,9 @@ fn says(summary: &Summary, time: Option<&str>) -> String {
         Login::ChooseServer => "Needs you".to_owned(),
         Login::Online => "Online".to_owned(),
         Login::Reconnecting => RECONNECTING.to_owned(),
-        Login::Disconnected { gave_up: true } => "Auto relogin gave up".to_owned(),
-        Login::Disconnected { gave_up: false } => "Auto relogin is off".to_owned(),
+        Login::Disconnected(Relogin::GaveUp(_)) => "Auto relogin gave up".to_owned(),
+        Login::Disconnected(Relogin::Off) => "Auto relogin is off".to_owned(),
+        Login::Disconnected(Relogin::On) => "Needs you".to_owned(),
         Login::LoggedOut => "Not logged in".to_owned(),
         Login::Failed(_) => "Login failed".to_owned(),
         Login::Broken(_) => "Couldn't start".to_owned(),
@@ -391,11 +393,13 @@ fn job(summary: &Summary, now: Instant) -> CardJob {
         Login::Joining => line("Logging in", Mood::Quiet),
         Login::Reconnecting => line(RECONNECTING, Mood::Quiet),
         Login::ChooseServer => line("Pick a server in the game", Mood::Warning),
-        Login::Disconnected { gave_up: true } => {
-            line("Disconnected, auto relogin gave up", Mood::Warning)
-        }
-        Login::Disconnected { gave_up: false } => {
-            line("Disconnected, auto relogin is off", Mood::Warning)
+        Login::Disconnected(relogin) => {
+            let text = match relogin {
+                Relogin::GaveUp(_) => "Disconnected, auto relogin gave up",
+                Relogin::Off => "Disconnected, auto relogin is off",
+                Relogin::On => "Disconnected",
+            };
+            line(text, Mood::Warning)
         }
         Login::Failed(error) => failed("Login failed", error),
         Login::Broken(error) => failed("Couldn't start", error),
@@ -532,7 +536,7 @@ pub(super) fn glance(summary: &Summary, question: Option<&str>, now: Instant) ->
         Some(_) => None,
         None => match &summary.login {
             Login::ChooseServer => Some("Choose a server".into()),
-            Login::Disconnected { .. } => Some("Disconnected".into()),
+            Login::Disconnected(_) => Some("Disconnected".into()),
             Login::Failed(error) | Login::Broken(error) => Some(capitalized(error).into()),
             _ => None,
         },
@@ -585,7 +589,7 @@ pub(super) mod tests {
         },
     };
 
-    const DISCONNECTED: Login = Login::Disconnected { gave_up: false };
+    const DISCONNECTED: Login = Login::Disconnected(Relogin::Off);
 
     pub(in super::super) fn phases() -> [ScriptPhase; 9] {
         [
@@ -865,8 +869,10 @@ pub(super) mod tests {
             (Login::Loading(Some(40)), None),
             (Login::LoggingIn { attempt: 2, of: 3 }, None),
             (Login::Reconnecting, None),
+            (Login::Joining, None),
             (Login::ChooseServer, Some(CardAction::Show)),
             (DISCONNECTED, Some(CardAction::LogIn)),
+            (Login::Disconnected(Relogin::On), Some(CardAction::LogIn)),
             (Login::Failed("x".into()), Some(CardAction::EditLogin)),
             (Login::Broken("x".into()), None),
         ];
@@ -943,6 +949,7 @@ pub(super) mod tests {
             (signing_in(Login::Reconnecting), Starting),
             (signing_in(Login::ChooseServer), NeedsYou),
             (signing_in(DISCONNECTED), NeedsYou),
+            (signing_in(Login::Disconnected(Relogin::On)), NeedsYou),
             (signing_in(Login::Failed("x".into())), NeedsYou),
             (signing_in(Login::Broken("x".into())), NeedsYou),
             (signing_in(Login::Online), Idle),
@@ -1053,10 +1060,12 @@ pub(super) mod tests {
         };
         let cases = [
             (DISCONNECTED, "Auto relogin is off"),
+            (Login::Disconnected(Relogin::On), "Needs you"),
             (
-                Login::Disconnected { gave_up: true },
+                Login::Disconnected(Relogin::GaveUp("no server".into())),
                 "Auto relogin gave up",
             ),
+            (Login::Joining, "Logging in"),
             (Login::Reconnecting, "Lost connection, logging back in"),
             (Login::LoggingIn { attempt: 1, of: 3 }, "Logging in"),
             (
@@ -1194,6 +1203,13 @@ pub(super) mod tests {
                 "Needs you",
                 "Auto relogin is off",
                 script,
+                Some("Disconnected"),
+            ),
+            (
+                tab(Login::Disconnected(Relogin::On), None),
+                "Needs you",
+                "Needs you",
+                None,
                 Some("Disconnected"),
             ),
             (

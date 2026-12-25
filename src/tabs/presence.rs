@@ -7,7 +7,7 @@ use super::{
     queue::QueuedJobId,
     script_catalog,
 };
-use crate::accounts::setups::SetupId;
+use crate::{accounts::setups::SetupId, automation::auto_relogin::Relogin};
 use gpui::{App, SharedString};
 
 #[derive(Clone)]
@@ -53,7 +53,7 @@ pub(crate) enum Login {
     Joining,
     Online,
     Reconnecting,
-    Disconnected { gave_up: bool },
+    Disconnected(Relogin),
     LoggedOut,
     Failed(SharedString),
     Broken(SharedString),
@@ -245,7 +245,7 @@ impl Presence {
         self.live().is_some_and(|summary| {
             matches!(
                 summary.login,
-                Login::Disconnected { .. } | Login::LoggedOut | Login::Failed(_)
+                Login::Disconnected(_) | Login::LoggedOut | Login::Failed(_)
             )
         })
     }
@@ -336,10 +336,9 @@ impl Summary {
             Login::Loading(_) | Login::LoggingIn { .. } | Login::Joining | Login::Reconnecting => {
                 Standing::Starting
             }
-            Login::ChooseServer
-            | Login::Disconnected { .. }
-            | Login::Failed(_)
-            | Login::Broken(_) => Standing::NeedsYou,
+            Login::ChooseServer | Login::Disconnected(_) | Login::Failed(_) | Login::Broken(_) => {
+                Standing::NeedsYou
+            }
             Login::Online => Standing::Idle,
             Login::LoggedOut => Standing::Offline,
         }
