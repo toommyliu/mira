@@ -338,8 +338,14 @@ impl Orchestrator {
 impl TauntTarget {
     fn saw(&mut self, player: usize, seen: Seen, now: Instant) {
         match seen {
-            Seen::Died | Seen::Resighted(Sighting { alive: false, .. }) => {
-                self.lives[player].over = true;
+            Seen::Died => self.lives[player].over = true,
+            Seen::Resighted(Sighting { alive: false, .. }) => {
+                // A late observer can still see the last corpse after someone else
+                // saw the respawn. Its next respawn should catch up, not start over.
+                let last_dead = self.life.number.saturating_sub(u32::from(!self.life.over));
+                let local = &mut self.lives[player];
+                local.number = local.number.max(last_dead);
+                local.over = true;
             }
             Seen::Respawned if self.lives[player].over => {
                 self.lives[player] = Life {
@@ -770,25 +776,36 @@ mod tests {
     }
 
     #[test]
-    fn resighting_a_dead_monster_cannot_end_a_newer_life() {
+    fn a_dead_sighting_catches_up_without_ending_a_newer_life() {
         let now = Instant::now();
-        let mut taunt = focus(&[0, 1], 2, false, now);
-        taunt.saw(0, BOSS, Seen::Died, now);
-        taunt.saw(0, BOSS, Seen::Respawned, now);
-        let offer = taunt.offer(0).unwrap();
-        taunt.saw(
-            1,
-            BOSS,
-            Seen::Resighted(Sighting {
-                alive: false,
-                focus: false,
-            }),
-            now,
-        );
-        assert_eq!(taunt.offer(0), Some(offer));
-        taunt.saw(1, BOSS, Seen::Respawned, now);
-        taunt.saw(1, BOSS, Seen::FocusAdded(None), now);
-        assert_eq!(offered(&taunt, 2), NOBODY);
+        for already_respawned in [true, false] {
+            let mut taunt = focus(&[0, 1], 2, false, now);
+            taunt.saw(0, BOSS, Seen::Died, now);
+            taunt.saw(0, BOSS, Seen::Respawned, now);
+            taunt.saw(0, BOSS, Seen::Died, now);
+            if already_respawned {
+                taunt.saw(0, BOSS, Seen::Respawned, now);
+            }
+            let before = taunt.offer(0);
+            taunt.saw(
+                1,
+                BOSS,
+                Seen::Resighted(Sighting {
+                    alive: false,
+                    focus: false,
+                }),
+                now,
+            );
+            assert_eq!(taunt.offer(0), before);
+            if !already_respawned {
+                taunt.saw(0, BOSS, Seen::Respawned, now);
+            }
+            let offer = taunt.offer(0).unwrap();
+            taunt.saw(1, BOSS, Seen::Respawned, now);
+            assert_eq!(taunt.offer(0), Some(offer));
+            taunt.saw(1, BOSS, Seen::FocusAdded(None), now);
+            assert_eq!(offered(&taunt, 2), NOBODY);
+        }
     }
 
     #[test]
