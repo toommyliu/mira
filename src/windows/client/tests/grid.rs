@@ -1,6 +1,59 @@
 use super::*;
 
 #[gpui::test]
+fn a_save_warning_leaves_the_bottom_of_the_game_clickable(cx: &mut gpui::TestAppContext) {
+    use crate::ruffle::{Msg, Runtime, Surface, view::ViewEvent};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let client = cx.update(|cx| {
+        mira_ui::init(cx);
+        settings::init(path.clone(), cx);
+        Client::empty_for_tests(dir.path(), cx)
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Shown(client.clone()));
+    cx.simulate_resize(size(px(640.), px(300.)));
+    let (runtime, messages) = Runtime::observed();
+    let active = cx.update(|window, cx| {
+        client.update(cx, |client, cx| {
+            let active = hold_player(client, runtime, window, cx);
+            client.show(window, cx);
+            active
+        })
+    });
+    cx.run_until_parked();
+    let (full, frames) = next_frame_request(&messages);
+    frames.try_send(Surface::new(full)).unwrap();
+    cx.run_until_parked();
+    let locked = crate::data_file::block_replacement(&path);
+    cx.update(|_, cx| settings::set_confirm_close(false, cx));
+    cx.run_until_parked();
+    let retry = cx.debug_bounds("retry-settings").unwrap();
+    let bounds = active.read_with(cx, |tab, _| tab.player_bounds);
+    assert!(bounds.bottom() <= retry.top());
+    let (smaller, frames) = next_frame_request(&messages);
+    assert!(smaller.height() < full.height());
+    frames.try_send(Surface::new(smaller)).unwrap();
+    cx.run_until_parked();
+    cx.simulate_click(
+        point(bounds.center().x, bounds.bottom() - px(2.)),
+        Modifiers::none(),
+    );
+    cx.run_until_parked();
+    assert!(
+        messages
+            .try_iter()
+            .any(|msg| matches!(msg, Msg::View(ViewEvent::MouseDown { .. })))
+    );
+
+    drop(locked);
+    cx.simulate_click(retry.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("retry-settings").is_none());
+    assert_eq!(next_frame_request(&messages).0, full);
+}
+
+#[gpui::test]
 fn a_stalled_tile_joins_without_blocking_the_grid(cx: &mut gpui::TestAppContext) {
     use crate::ruffle::{Runtime, Surface};
     let (client, cx) = client_window(cx);

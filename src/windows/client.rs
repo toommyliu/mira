@@ -130,6 +130,7 @@ pub struct Client {
     peek: Option<Peek>,
     layout: Layout,
     expanding: Option<Task<()>>,
+    warning_height: Pixels,
     sidebar: Sidebar,
     resizing: Option<Resize>,
     numbered: usize,
@@ -268,14 +269,14 @@ pub(crate) enum Layout {
     Grid,
 }
 
-fn game_area(left: Pixels, window: &Window, cx: &App) -> Bounds<Pixels> {
+fn game_area(left: Pixels, warning_height: Pixels, window: &Window, cx: &App) -> Bounds<Pixels> {
     let window_size = window.viewport_size();
     let top = cx.theme().layout.chrome;
     Bounds::new(
         point(left, top),
         gpui::size(
             (window_size.width - left).max(px(1.0)),
-            (window_size.height - top).max(px(1.0)),
+            (window_size.height - top - warning_height).max(px(1.0)),
         ),
     )
 }
@@ -562,6 +563,7 @@ impl Client {
                 peek: None,
                 layout: Layout::Single,
                 expanding: None,
+                warning_height: Pixels::ZERO,
                 sidebar: Sidebar::saved(cx),
                 resizing: None,
                 numbered: 0,
@@ -637,6 +639,7 @@ impl Client {
                 peek: None,
                 layout: Layout::Single,
                 expanding: None,
+                warning_height: Pixels::ZERO,
                 sidebar: Sidebar {
                     open: false,
                     width: Default::default(),
@@ -1139,12 +1142,12 @@ impl Client {
         };
         view.stage.is_some()
             && !view.minimal()
-            && super::input::viewport(Self::full_stage(view, window, cx), window.scale_factor())
+            && super::input::viewport(self.full_stage(view, window, cx), window.scale_factor())
                 .is_some_and(|full| !frame.covers(full))
     }
 
-    fn full_stage(view: &PlayerView, window: &Window, cx: &App) -> Bounds<Pixels> {
-        let area = game_area(Pixels::ZERO, window, cx);
+    fn full_stage(&self, view: &PlayerView, window: &Window, cx: &App) -> Bounds<Pixels> {
+        let area = game_area(Pixels::ZERO, self.warning_height, window, cx);
         super::input::stage_bounds(area, view.stage, window.scale_factor())
     }
 
@@ -1174,7 +1177,12 @@ impl Client {
     }
 
     fn games_area(&self, window: &Window, cx: &App) -> Bounds<Pixels> {
-        game_area(self.sidebar.shown_width(window, cx.theme()), window, cx)
+        game_area(
+            self.sidebar.shown_width(window, cx.theme()),
+            self.warning_height,
+            window,
+            cx,
+        )
     }
 
     fn stage_radius(&self, theme: &Theme) -> Pixels {
@@ -1209,7 +1217,7 @@ impl Client {
                 let full = self.layout == Layout::Single
                     || self.expanding.is_some() && index == self.active;
                 let target = if full && view.stage.is_some() {
-                    Self::full_stage(view, window, cx)
+                    self.full_stage(view, window, cx)
                 } else {
                     bounds
                 };
@@ -1874,6 +1882,36 @@ pub(crate) fn bar_separator(cx: &App) -> gpui::Div {
 
 impl Render for Client {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(warning) = super::settings::save_warning(cx) else {
+            self.warning_height = Pixels::ZERO;
+            return self.content(window, cx).into_any_element();
+        };
+        let client = cx.entity();
+        // Lay out the warning first so wrapping text leaves the same space for frames and input.
+        mira_ui::v_flex()
+            .size_full()
+            .window_surface(cx.theme())
+            .child(
+                gpui::container_query(move |size, window, cx| {
+                    client.update(cx, |client, cx| {
+                        client.warning_height = window.viewport_size().height - size.height;
+                        client.content(window, cx)
+                    })
+                })
+                .flex_1()
+                .min_h_0(),
+            )
+            .child(warning)
+            .into_any_element()
+    }
+}
+
+impl Client {
+    fn content(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
         #[cfg(test)]
         {
             self.renders += 1;
@@ -1926,9 +1964,7 @@ impl Render for Client {
         };
         self.frame(body, status, window, cx)
     }
-}
 
-impl Client {
     fn frame(
         &mut self,
         body: impl IntoElement,
@@ -1995,10 +2031,6 @@ impl Client {
             .bg(theme.background)
             .rounded_l(radius)
             .child(body)
-            .children(
-                super::settings::save_warning(cx)
-                    .map(|warning| warning.absolute().bottom_0().left_0().right_0().occlude()),
-            )
             .when(self.sidebar.open, |stage| {
                 stage.child(bottom_left_corner(radius, theme.frame))
             })

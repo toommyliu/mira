@@ -674,6 +674,87 @@ fn snapshot_player_and_chrome_share_the_same_frame() {
 }
 
 #[test]
+fn snapshot_save_warning_below_the_game() {
+    use crate::{
+        automation::game_settings::RenderingMode,
+        ruffle::{Msg, Runtime, Surface},
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, "{}").unwrap();
+    let _locked = crate::data_file::block_replacement(&path);
+    for (name, dimensions, count) in [
+        ("client-unsaved", size(px(960.), px(588.)), 1),
+        ("client-unsaved-grid", size(px(640.), px(300.)), 4),
+    ] {
+        let channels = std::cell::RefCell::new(Vec::new());
+        mira_ui::snapshot_with(
+            name,
+            dimensions,
+            |window, cx| {
+                settings::init(path.clone(), cx);
+                settings::set_confirm_close(false, cx);
+                let client = Client::empty_for_tests(dir.path(), cx);
+                client.update(cx, |client, cx| {
+                    client.sidebar.open = count == 1;
+                    if count > 1 {
+                        client.layout = Layout::Grid;
+                    }
+                    for index in 0..count {
+                        let (runtime, messages) = Runtime::observed();
+                        let tab = hold_player(client, runtime, window, cx);
+                        if index == 2 {
+                            tab.update(cx, |view, cx| {
+                                view.change_game_settings(
+                                    |s| s.rendering.set(RenderingMode::Minimal),
+                                    cx,
+                                );
+                            });
+                        } else {
+                            channels.borrow_mut().push(messages);
+                        }
+                    }
+                    client.select(count - 1, window, cx);
+                });
+                client
+            },
+            |cx, window| {
+                let color = ruffle_core::Color::from_rgb(0x268b87, 255);
+                for messages in channels.take() {
+                    let (viewport, frames) = messages
+                        .try_iter()
+                        .find_map(|message| match message {
+                            Msg::Resize(size, Some(reply)) if !reply.is_closed() => {
+                                Some((size, reply))
+                            }
+                            _ => None,
+                        })
+                        .expect("a frame sized to fit above the warning");
+                    frames.try_send(Surface::rendered(viewport, color)).unwrap();
+                    cx.update(|cx| cx.spawn(async move |_| frames.closed().await).detach());
+                }
+                cx.run_until_parked();
+                let tile = cx
+                    .update_window(window, |root, window, cx| {
+                        let client = root.downcast::<Client>().unwrap();
+                        let client = client.read(cx);
+                        let active = client.sessions[client.active].view.read(cx);
+                        assert!(active.pointer_ready());
+                        active.player_bounds.to_device_pixels(window.scale_factor())
+                    })
+                    .unwrap();
+                let image = cx.capture_screenshot(window).unwrap();
+                let x = u32::from(tile.center().x);
+                let y = u32::from(tile.bottom());
+                let player = [color.r, color.g, color.b, color.a];
+                assert_eq!(image.get_pixel(x, y - 1).0, player);
+                assert_ne!(image.get_pixel(x, y).0, player);
+            },
+        );
+    }
+}
+
+#[test]
 fn snapshot_focusing_a_grid_tile_keeps_thin_strokes_visible() {
     use crate::ruffle::{Runtime, Surface};
     let folder = crate::test_support::scratch("grid-focus");
