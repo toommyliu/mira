@@ -378,7 +378,7 @@ function signal(pingMs: number | null): 0 | 1 | 2 | 3 {
 export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
   const remote = useRemote();
   const load = createLoad(
-    () => true,
+    () => (remote.redacting() ? null : true),
     () => servers(remote.token),
   );
   const [polls, setPolls] = createSignal(0);
@@ -424,70 +424,76 @@ export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
     if (sent.kind === "ok") props.onPicked?.();
   };
   return (
-    <div class="servers-panel">
-      <Show when={list() === null}>
-        <LoadProblem state={load.state()} onRetry={load.retry} loading="Checking servers…" />
-      </Show>
-      <Show when={list()}>
-        {(current) => (
-          <>
-            <Show when={checking()}>
-              <p class="muted note">
-                <Icon name="spinner" />
-                Checking servers…
-              </p>
-            </Show>
-            <Show when={failed() || stalled()}>
-              <div class="blocker-actions">
-                <p class="note" data-tone={stalled() ? undefined : "danger"}>
-                  {stalled()
-                    ? "Servers are slow to answer. These counts may be old."
-                    : "Couldn't check servers. These counts may be old."}
+    <Show when={!remote.redacting()} fallback={<p class="muted">Hidden while Redact is on</p>}>
+      <div class="servers-panel">
+        <Show when={list() === null}>
+          <LoadProblem state={load.state()} onRetry={load.retry} loading="Checking servers…" />
+        </Show>
+        <Show when={list()}>
+          {(current) => (
+            <>
+              <Show when={checking()}>
+                <p class="muted note">
+                  <Icon name="spinner" />
+                  Checking servers…
                 </p>
-                <Act variant="ghost" onPress={checkAgain}>
-                  Check again
-                </Act>
-              </div>
-            </Show>
-            <Show
-              when={current().servers.length > 0}
-              fallback={<p class="empty">No servers found.</p>}
-            >
-              <ul class="servers">
-                <For each={current().servers}>
-                  {(server) => (
-                    <li>
-                      <Act
-                        class="server"
-                        variant="ghost"
-                        onPress={() => choose(server.name)}
-                        disabled={!server.online || server.name === here()}
-                      >
-                        <strong class="server-name">{server.name}</strong>
-                        <Show when={server.members}>
-                          <span class="server-note members">Members</span>
-                        </Show>
-                        <Show when={server.name === here()}>
-                          <span class="server-note">Current</span>
-                        </Show>
-                        <span class="server-count tnum">{population(server)}</span>
-                        <span class="server-ping tnum">
-                          {server.pingMs === null ? null : `${server.pingMs} ms`}
-                        </span>
-                        <span class="signal" data-level={signal(server.pingMs)} aria-hidden="true">
-                          <i />
-                          <i />
-                          <i />
-                        </span>
-                      </Act>
-                    </li>
-                  )}
-                </For>
-              </ul>
-            </Show>
-          </>
-        )}
-      </Show>
-    </div>
+              </Show>
+              <Show when={failed() || stalled()}>
+                <div class="blocker-actions">
+                  <p class="note" data-tone={stalled() ? undefined : "danger"}>
+                    {stalled()
+                      ? "Servers are slow to answer. These counts may be old."
+                      : "Couldn't check servers. These counts may be old."}
+                  </p>
+                  <Act variant="ghost" onPress={checkAgain}>
+                    Check again
+                  </Act>
+                </div>
+              </Show>
+              <Show
+                when={current().servers.length > 0}
+                fallback={<p class="empty">No servers found.</p>}
+              >
+                <ul class="servers">
+                  <For each={current().servers}>
+                    {(server) => (
+                      <li>
+                        <Act
+                          class="server"
+                          variant="ghost"
+                          onPress={() => choose(server.name)}
+                          disabled={!server.online || server.name === here()}
+                        >
+                          <strong class="server-name">{server.name}</strong>
+                          <Show when={server.members}>
+                            <span class="server-note members">Members</span>
+                          </Show>
+                          <Show when={server.name === here()}>
+                            <span class="server-note">Current</span>
+                          </Show>
+                          <span class="server-count tnum">{population(server)}</span>
+                          <span class="server-ping tnum">
+                            {server.pingMs === null ? null : `${server.pingMs} ms`}
+                          </span>
+                          <span
+                            class="signal"
+                            data-level={signal(server.pingMs)}
+                            aria-hidden="true"
+                          >
+                            <i />
+                            <i />
+                            <i />
+                          </span>
+                        </Act>
+                      </li>
+                    )}
+                  </For>
+                </ul>
+              </Show>
+            </>
+          )}
+        </Show>
+      </div>
+    </Show>
   );
 }

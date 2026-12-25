@@ -78,7 +78,7 @@ export function SearchDialog(props: {
   useShortcut(SEARCH_KEYS, () => props.onClose(), { layer: () => field ?? null });
 
   const accountResult = (member: Member): Result => ({
-    key: keyText(member.key),
+    key: remote.memberKey(member.key),
     name: member.name,
     note: member.row.script?.name ?? null,
     row: member.row,
