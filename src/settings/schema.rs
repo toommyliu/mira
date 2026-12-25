@@ -89,8 +89,7 @@ impl<'de> Deserialize<'de> for SidebarWidth {
     }
 }
 
-#[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
-#[cfg_attr(test, derive(Clone))]
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub(crate) struct Settings {
     pub(crate) start: Start,

@@ -266,6 +266,7 @@ fn quit_shortcut_select_applies_and_saves_the_chosen_mode(cx: &mut gpui::TestApp
         ("space home enter", QuitShortcut::Direct),
     ] {
         cx.simulate_keystrokes(choice);
+        cx.run_until_parked();
         assert_eq!(cx.update(|_, cx| quit_shortcut(cx)), expected);
         assert_eq!(Settings::load(&path).unwrap().quit_shortcut, expected);
     }
@@ -295,6 +296,7 @@ fn a_recorded_shortcut_is_saved_and_bound_and_a_taken_one_is_not(cx: &mut gpui::
             Some("cmd-r")
         );
     });
+    cx.run_until_parked();
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["shortcuts"]["bank"], "cmd-k");
     assert_eq!(saved["shortcuts"]["startStopScript"], "cmd-r");

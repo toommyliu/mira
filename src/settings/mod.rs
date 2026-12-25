@@ -1,3 +1,4 @@
+pub(crate) mod save;
 mod schema;
 mod shortcuts;
 #[cfg(test)]
@@ -13,6 +14,7 @@ use gpui::{App, Global, Hsla, Window};
 use mira_ui::ColorToken;
 
 use crate::data_file;
+use save::{Queue, SaveState, Writer};
 pub(crate) use schema::{
     Channel, CollapsedSources, Extras, Player, QuitShortcut, Settings, SidebarWidth, Start,
 };
@@ -97,48 +99,52 @@ impl ChangeImpact {
 }
 
 pub(crate) struct PreferencesStore {
-    path: PathBuf,
     settings: Settings,
-    pending: bool,
-    needs_backup: bool,
+    writer: Writer<Settings>,
     on_change: fn(ChangeImpact, &mut App),
 }
 
 impl Global for PreferencesStore {}
 
 impl PreferencesStore {
-    fn open(path: PathBuf, on_change: fn(ChangeImpact, &mut App)) -> Self {
+    fn open(path: PathBuf, on_change: fn(ChangeImpact, &mut App), cx: &App) -> Self {
         let settings = data_file::load_json(&path);
         let needs_backup = settings.is_err();
-        let mut store = Self {
-            path,
+        let store = Self {
             settings: settings.unwrap_or_default(),
-            pending: !needs_backup,
-            needs_backup,
+            writer: Self::writer(path, needs_backup, cx),
             on_change,
         };
-        store.save();
+        if !needs_backup {
+            store.save();
+        }
         store
     }
 
-    fn save(&mut self) {
-        if self.pending {
-            if let Err(error) = self.write() {
-                tracing::warn!(%error, path = %self.path.display(), "couldn't save settings");
-            } else {
-                self.pending = false;
-            }
-        }
+    fn save(&self) {
+        self.writer.submit(self.settings.clone());
     }
 
-    fn write(&mut self) -> io::Result<()> {
-        if self.needs_backup {
-            if self.path.try_exists()? {
-                data_file::move_aside(&self.path)?;
+    fn writer(path: PathBuf, mut needs_backup: bool, cx: &App) -> Writer<Settings> {
+        let save = move |value| {
+            Self::write(&path, &value, &mut needs_backup)
+                .err()
+                .map(|error| {
+                    tracing::warn!(%error, path = %path.display(), "couldn't save settings");
+                    error.kind()
+                })
+        };
+        Writer::new(Queue::Latest, save, cx)
+    }
+
+    fn write(path: &Path, settings: &Settings, needs_backup: &mut bool) -> io::Result<()> {
+        if *needs_backup {
+            if path.try_exists()? {
+                data_file::move_aside(path)?;
             }
-            self.needs_backup = false;
+            *needs_backup = false;
         }
-        data_file::write_json(&self.path, &self.settings)
+        data_file::write_json(path, settings)
     }
 }
 
@@ -150,16 +156,14 @@ pub(crate) fn init(path: PathBuf, cx: &mut App) {
 #[cfg(test)]
 pub(crate) fn preview(path: PathBuf, settings: Settings, cx: &mut App) {
     cx.set_global(PreferencesStore {
-        path,
         settings,
-        pending: false,
-        needs_backup: false,
+        writer: PreferencesStore::writer(path, false, cx),
         on_change: |_, _| {},
     });
 }
 
 pub(crate) fn load(path: PathBuf, on_change: fn(ChangeImpact, &mut App), cx: &mut App) {
-    cx.set_global(PreferencesStore::open(path, on_change));
+    cx.set_global(PreferencesStore::open(path, on_change, cx));
     ChangeImpact {
         font_smoothing: true,
         ..ChangeImpact::APPEARANCE
@@ -184,9 +188,21 @@ pub(crate) fn follow_system(window: &mut Window) {
 fn persist(cx: &mut App, edit: impl FnOnce(&mut Settings) -> bool) -> bool {
     let store = cx.global_mut::<PreferencesStore>();
     let changed = edit(&mut store.settings);
-    store.pending |= changed;
-    store.save();
+    if changed || matches!(store.writer.state(), SaveState::Failed(_)) {
+        store.save();
+    }
     changed
+}
+
+pub(crate) fn save_state(cx: &App) -> SaveState {
+    cx.try_global::<PreferencesStore>()
+        .map_or(SaveState::Saved, |store| store.writer.state())
+}
+
+pub(crate) fn retry(cx: &App) {
+    if matches!(save_state(cx), SaveState::Failed(_)) {
+        cx.global::<PreferencesStore>().save();
+    }
 }
 
 fn change(cx: &mut App, impact: ChangeImpact, edit: impl FnOnce(&mut Settings) -> bool) -> bool {
