@@ -619,13 +619,7 @@ pub(crate) fn select_server(
                 .account(&account)
                 .ok_or(ServerSelectionError::NoAccount)?;
             if saved.server != server {
-                AccountsStore::change_accounts(
-                    &HashSet::from([account]),
-                    crate::accounts::Change {
-                        server: Some(server),
-                    },
-                    cx,
-                )?;
+                AccountsStore::set_server(&HashSet::from([account]), server, cx)?;
             }
         }
         ServerSelection::Connect { tab, server } => {

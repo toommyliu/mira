@@ -27,19 +27,15 @@ struct OldAccounts {
     accounts: Vec<Account>,
     #[serde(default)]
     setups: Vec<OldSetup>,
-    #[serde(default)]
     next_setup_id: Option<u64>,
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct OldSetup {
-    #[serde(default)]
     id: Option<u64>,
     name: String,
-    #[serde(default)]
     script: Option<PathBuf>,
-    #[serde(default)]
     preset: Option<Uuid>,
     members: Vec<OldMember>,
     #[serde(default)]
@@ -50,7 +46,6 @@ struct OldSetup {
 #[serde(deny_unknown_fields)]
 struct OldMember {
     username: String,
-    #[serde(default)]
     assignment: Option<Step>,
 }
 
@@ -136,7 +131,7 @@ fn migrate(accounts: &Path, schedules: &Path) -> Result<bool, String> {
     Ok(copied.is_some())
 }
 
-type NewIds = HashMap<String, Vec<SetupId>>;
+type NewIds = HashMap<String, Vec<String>>;
 
 fn converted(old: Vec<OldSetup>, counter: Option<u64>) -> (Vec<Setup>, NewIds) {
     let old_ids = numbered(&old, counter);
@@ -145,7 +140,10 @@ fn converted(old: Vec<OldSetup>, counter: Option<u64>) -> (Vec<Setup>, NewIds) {
     let mut ids = NewIds::new();
     for (old, id) in old.into_iter().zip(old_ids) {
         let split = split(old, id, &mut names);
-        ids.insert(id.to_string(), split.iter().map(Setup::id).collect());
+        ids.insert(
+            id.to_string(),
+            split.iter().map(|setup| setup.id().key()).collect(),
+        );
         list.extend(split);
     }
     (list, ids)
@@ -320,28 +318,15 @@ fn rekey(path: &Path, ids: &NewIds, keep: Keep) -> io::Result<Option<Option<File
                     continue;
                 };
                 changed = true;
-                for id in new {
-                    if let Value::String(key) = serde_json::to_value(id)? {
-                        schedules.insert(key, schedule.clone());
-                    }
+                for key in new {
+                    schedules.insert(key.clone(), schedule.clone());
                 }
             }
             Keep::NewKeys(_) => {
                 let Some(schedule) = schedules.get(old) else {
                     continue;
                 };
-                let mut copied = true;
-                for id in new {
-                    let Value::String(key) = serde_json::to_value(id)? else {
-                        copied = false;
-                        break;
-                    };
-                    if schedules.get(&key) != Some(schedule) {
-                        copied = false;
-                        break;
-                    }
-                }
-                if copied {
+                if new.iter().all(|key| schedules.get(key) == Some(schedule)) {
                     schedules.remove(old);
                     changed = true;
                 }

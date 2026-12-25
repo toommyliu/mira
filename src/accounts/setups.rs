@@ -19,6 +19,10 @@ impl SetupId {
         Self(uuid::Builder::from_random_bytes(bytes).into_uuid())
     }
 
+    pub(super) fn key(self) -> String {
+        self.0.to_string()
+    }
+
     #[cfg(test)]
     pub(crate) const fn numbered(number: u128) -> Self {
         Self(Uuid::from_u128(0x4000_8000_0000_0000_0000 | number))

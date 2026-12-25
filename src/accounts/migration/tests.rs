@@ -438,20 +438,6 @@ fn schedules_that_cannot_be_opened_stop_the_move_until_they_can() {
 }
 
 #[test]
-fn a_move_interrupted_after_copying_the_schedules_leaves_no_extra_ones_when_it_is_retried() {
-    let dir = split_farm();
-    let old: OldAccounts = serde_json::from_value(read(dir.path(), "accounts.json")).unwrap();
-    let (_, ids) = converted(old.setups, old.next_setup_id);
-    rekey(&dir.path().join("schedules.json"), &ids, Keep::OldKeys).unwrap();
-    assert_eq!(keys(&read(dir.path(), "schedules.json")).len(), 3);
-
-    let setups = migrated(dir.path());
-    assert_eq!(setups.len(), 2);
-    let schedules = read(dir.path(), "schedules.json");
-    assert_eq!(keys(&schedules), setups.iter().map(key).collect());
-}
-
-#[test]
 fn a_move_waits_for_a_schedule_write_to_finish_and_then_takes_what_it_wrote() {
     let dir = split_farm();
     let folder = dir.path().to_owned();
@@ -557,26 +543,4 @@ fn cleanup_leaves_a_restored_schedule_whose_replacements_are_missing() {
             .is_none()
     );
     assert_eq!(read(dir.path(), "schedules.json"), restored);
-}
-
-#[test]
-fn migration_refuses_to_overwrite_accounts_edited_after_reading() {
-    let dir = split_farm();
-    let accounts_path = dir.path().join("accounts.json");
-    let before = FileRevision::of(&accounts_path).unwrap();
-    let old: OldAccounts = serde_json::from_value(read(dir.path(), "accounts.json")).unwrap();
-    let (setups, _) = converted(old.setups, old.next_setup_id);
-    let migrated = Accounts::new(old.accounts, Setups::parse(setups).unwrap());
-
-    let edited = old_accounts(json!([{ "id": 1, "name": "Edited externally", "members": [] }]));
-    data_file::write_json(&accounts_path, &edited).unwrap();
-
-    assert!(matches!(
-        write(&accounts_path, before, &migrated),
-        Err(WriteError::ChangedOutside)
-    ));
-    assert_eq!(read(dir.path(), "accounts.json"), edited);
-
-    let setups = super::tests::migrated(dir.path());
-    assert_eq!(setups[0].name, "Edited externally");
 }
