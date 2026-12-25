@@ -10,7 +10,7 @@ use uuid::Uuid;
 use super::servers::ServerDirectory;
 use crate::{
     accounts::{
-        AccountId, AccountsStore,
+        Account, AccountId, AccountsStore,
         setups::{self, Setup, SetupError, SetupId, Step},
     },
     packages::is_skua_script,
@@ -19,12 +19,13 @@ use crate::{
     scripting::{DialogId, Launch, RuntimeFailure},
     tabs::{
         access::{
-            Accepted, AccountCommand, PendingRuns, Rejected, TabCommand, TabControls, TabHandle,
-            Validated, Validation,
+            Accepted, AccountCommand, PendingRun, PendingRuns, Rejected, TabCommand, TabControls,
+            TabHandle, Target, Validated, Validation,
         },
         dialogs::DialogReply,
         inspector::{self, InputRead, StartBlocker, ready_to_run},
-        jobs::JobRequest,
+        jobs::{BatchMode, JobRequest, ResolvedStep},
+        presence::Presence,
         queue::QueuedJobId,
         registry::TabRegistry,
         script_catalog::{ScriptCatalog, ScriptIdentity, script_identity},
@@ -337,6 +338,7 @@ pub(crate) enum ScriptTarget {
 pub(crate) enum RunMode {
     Run,
     Replace,
+    AnswerInputs(QueuedJobId),
     Enqueue,
 }
 
@@ -356,6 +358,9 @@ impl ScriptTarget {
 
 impl RunMode {
     fn check_closed(self, id: &AccountId, cx: &App) -> Result<(), TabRefusal> {
+        if matches!(self, Self::AnswerInputs(_)) {
+            return Err(TabRefusal::NotNow);
+        }
         if self == Self::Run
             && TabRegistry::presences([id.clone()], cx)[id]
                 .queued()
@@ -370,9 +375,42 @@ impl RunMode {
         let tab = TabRegistry::find(number, cx).ok_or(TabRefusal::Gone)?;
         match self {
             Self::Run if !tab.controls.run => Err(TabRefusal::NotNow),
-            Self::Replace if !tab.controls.replace => Err(TabRefusal::NotNow),
+            Self::Replace | Self::AnswerInputs(_) if !tab.controls.replace => {
+                Err(TabRefusal::NotNow)
+            }
             _ => Ok(tab),
         }
+    }
+}
+
+struct RunTicket {
+    target: ScriptTarget,
+    mode: RunMode,
+    tab: Option<(u64, u64)>,
+    wanted: Option<PendingRun>,
+}
+
+impl RunTicket {
+    fn current(&self, checks: &CatalogChecks, cx: &App) -> Result<Option<TabHandle>, TabRefusal> {
+        if self.wanted.as_ref().is_some_and(|run| !run.wanted())
+            || self.target.tab(cx)? != self.tab.map(|(number, _)| number)
+        {
+            return Err(TabRefusal::Stale);
+        }
+        if !checks.current(cx) {
+            return Err(TabRefusal::Script);
+        }
+        let Some((number, revision)) = self.tab else {
+            if let ScriptTarget::Account(id, _) = &self.target {
+                self.mode.check_closed(id, cx)?;
+            }
+            return Ok(None);
+        };
+        let view = self.mode.check(number, cx)?;
+        if self.mode != RunMode::Enqueue && view.controls.revision != revision {
+            return Err(TabRefusal::Stale);
+        }
+        Ok(Some(view))
     }
 }
 
@@ -396,7 +434,7 @@ async fn check_and_run(
     cx: &mut AsyncApp,
 ) -> Result<(), TabRefusal> {
     let mut checks = CatalogChecks::default();
-    let (entry, number, revision, wanted) = cx.update(|cx| {
+    let (entry, ticket) = cx.update(|cx| {
         let entry = checks.resolve(script, cx).ok_or(TabRefusal::Script)?;
         let number = target.tab(cx)?;
         let view = number.map(|n| mode.check(n, cx)).transpose()?;
@@ -411,35 +449,30 @@ async fn check_and_run(
         };
         let wanted = account.map(|id| {
             let pending = PendingRuns::edit(cx);
+            if matches!(mode, RunMode::AnswerInputs(_)) {
+                return pending.track_script(id);
+            }
             let accepted = pending.accept();
             match mode {
                 RunMode::Enqueue => pending.append_accepted(id, accepted),
                 _ => pending.start_accepted(id, accepted),
             }
         });
-        let revision = view.map(|view| view.controls.revision);
-        Ok::<_, TabRefusal>((entry, number, revision, wanted))
+        let ticket = RunTicket {
+            target,
+            mode,
+            tab: number.zip(view.map(|tab| tab.controls.revision)),
+            wanted,
+        };
+        Ok::<_, TabRefusal>((entry, ticket))
     })?;
-    let current = |cx: &mut App| {
-        if wanted.as_ref().is_some_and(|run| !run.wanted()) || target.tab(cx)? != number {
-            return Err(TabRefusal::Stale);
-        }
-        if !checks.current(cx) {
-            return Err(TabRefusal::Script);
-        }
-        let view = number.map(|n| mode.check(n, cx)).transpose()?;
-        if mode != RunMode::Enqueue && view.as_ref().map(|tab| tab.controls.revision) != revision {
-            return Err(TabRefusal::Stale);
-        }
-        Ok(view)
-    };
     if !checks.verify(cx).await {
         return Err(TabRefusal::Script);
     }
     let read = cx
         .update(|cx| {
             use futures::FutureExt as _;
-            Ok::<_, TabRefusal>(match current(cx)? {
+            Ok::<_, TabRefusal>(match ticket.current(&checks, cx)? {
                 Some(view) => view.check_inputs(entry.clone(), cx).left_future(),
                 None => inspector::read_for_start(entry.clone(), cx)
                     .map(Some)
@@ -452,12 +485,13 @@ async fn check_and_run(
         return Err(TabRefusal::Script);
     }
     let dispatched = cx.update(|cx| {
-        let view = current(cx)?;
+        let view = ticket.current(&checks, cx)?;
         let launch = inputs.resolve(entry, &read, cx)?;
         if let Some(view) = view {
             let command = match mode {
                 RunMode::Run => TabCommand::Run(launch),
                 RunMode::Replace => TabCommand::ReplaceWith(launch),
+                RunMode::AnswerInputs(job) => TabCommand::AnswerInputs { job, launch },
                 RunMode::Enqueue => {
                     let Supplied::Values(values) = launch.inputs else {
                         return Err(TabRefusal::Inputs);
@@ -468,10 +502,11 @@ async fn check_and_run(
             view.dispatch(command, cx)?;
             return Ok(None);
         }
-        let (ScriptTarget::Account(id, attention), Some(pending)) = (&target, &wanted) else {
+        let (ScriptTarget::Account(id, attention), Some(pending)) =
+            (&ticket.target, &ticket.wanted)
+        else {
             return Err(TabRefusal::Gone);
         };
-        mode.check_closed(id, cx)?;
         let Supplied::Values(values) = launch.inputs else {
             return Err(TabRefusal::Inputs);
         };
@@ -481,22 +516,24 @@ async fn check_and_run(
             preset: None,
             replace: mode == RunMode::Replace,
         };
-        account_command(
-            id,
+        let target = Target {
+            account: account(id, cx)?,
+            run: Some(pending.clone()),
+        };
+        Ok(Some(TabRegistry::account_command(
+            vec![target],
             AccountCommand::Run {
                 job: request,
-                wanted: pending.clone(),
                 require_idle: mode == RunMode::Run,
             },
             *attention,
             cx,
-        )
-        .map(Some)
+        )))
     })?;
     if let Some(task) = dispatched
         && task.await != DispatchOutcome::Reached
     {
-        if let ScriptTarget::Account(id, _) = &target {
+        if let ScriptTarget::Account(id, _) = &ticket.target {
             cx.update(|cx| mode.check_closed(id, cx))?;
         }
         return Err(TabRefusal::Gone);
@@ -504,19 +541,34 @@ async fn check_and_run(
     Ok(())
 }
 
-fn account_command(
-    id: &AccountId,
-    command: AccountCommand,
+fn account(id: &AccountId, cx: &App) -> Result<Account, TabRefusal> {
+    AccountsStore::read(cx)
+        .account(id)
+        .cloned()
+        .ok_or(TabRefusal::Gone)
+}
+
+fn login_targets(
+    accounts: Vec<Account>,
+    pending: &mut PendingRuns,
+) -> impl Iterator<Item = Target> + '_ {
+    accounts.into_iter().map(move |account| Target {
+        run: Some(pending.log_in(&account.id())),
+        account,
+    })
+}
+
+pub(crate) fn launch_accounts(
+    accounts: Vec<Account>,
     attention: Attention,
     cx: &mut App,
-) -> Result<Task<DispatchOutcome>, TabRefusal> {
-    let account = AccountsStore::read(cx)
-        .account(id)
-        .ok_or(TabRefusal::Gone)?
-        .clone();
-    Ok(TabRegistry::account_command(
-        account, command, attention, cx,
-    ))
+) -> Task<DispatchOutcome> {
+    TabRegistry::account_command(
+        login_targets(accounts, PendingRuns::edit(cx)).collect(),
+        AccountCommand::Launch,
+        attention,
+        cx,
+    )
 }
 
 pub(crate) fn launch_account(
@@ -524,7 +576,57 @@ pub(crate) fn launch_account(
     attention: Attention,
     cx: &mut App,
 ) -> Result<Task<DispatchOutcome>, TabRefusal> {
-    account_command(id, AccountCommand::Launch, attention, cx)
+    Ok(launch_accounts(vec![account(id, cx)?], attention, cx))
+}
+
+pub(crate) fn run_accounts(
+    runs: Vec<Account>,
+    logins: Vec<Account>,
+    presences: &HashMap<AccountId, Presence>,
+    accepted: Accepted,
+    step: ResolvedStep,
+    cx: &mut App,
+) -> Task<DispatchOutcome> {
+    let pending = PendingRuns::edit(cx);
+    let mut modes = HashMap::with_capacity(runs.len());
+    let mut targets = Vec::with_capacity(runs.len() + logins.len());
+    for account in runs {
+        let id = account.id();
+        let mode = if presences[&id].opened() {
+            BatchMode::Replace
+        } else {
+            BatchMode::Enqueue
+        };
+        targets.push(Target {
+            run: Some(pending.start_accepted(&id, accepted)),
+            account,
+        });
+        modes.insert(id, mode);
+    }
+    targets.extend(login_targets(logins, pending));
+    TabRegistry::account_command(
+        targets,
+        AccountCommand::RunBatch { modes, step },
+        Attention::Front,
+        cx,
+    )
+}
+
+pub(crate) fn close_accounts(accounts: Vec<Account>, cx: &mut App) -> Task<DispatchOutcome> {
+    let pending = PendingRuns::edit(cx);
+    for account in &accounts {
+        pending.cancel(&account.id());
+    }
+    dispatch_close(accounts, cx)
+}
+
+fn dispatch_close(accounts: Vec<Account>, cx: &mut App) -> Task<DispatchOutcome> {
+    TabRegistry::account_command(
+        accounts.into_iter().map(Target::from).collect(),
+        AccountCommand::Close,
+        Attention::Background,
+        cx,
+    )
 }
 
 pub(crate) fn close_account(
@@ -536,7 +638,16 @@ pub(crate) fn close_account(
         return Ok(Task::ready(DispatchOutcome::Reached));
     }
     PendingRuns::edit(cx).cancel(id);
-    account_command(id, AccountCommand::Close, Attention::Background, cx)
+    Ok(dispatch_close(vec![account(id, cx)?], cx))
+}
+
+pub(crate) fn show_account(account: Account, cx: &mut App) -> Task<DispatchOutcome> {
+    TabRegistry::account_command(
+        vec![account.into()],
+        AccountCommand::Show,
+        Attention::Front,
+        cx,
+    )
 }
 
 pub(crate) fn restart_script(target: ScriptTarget, cx: &mut App) -> Result<(), TabRefusal> {
@@ -1071,7 +1182,6 @@ mod tests {
         data_file::block_replacement,
         schedules::{ScheduleDriver, ScheduleTrigger},
         tabs::{
-            access::PendingRun,
             jobs::BatchMode,
             jobs::ScriptPhase,
             presence::{Login, Presence, ScriptState, Summary, Waits},
@@ -1249,6 +1359,12 @@ mod tests {
         run(RunMode::Replace, RunInputs::Preset(presets[0].id))
             .await
             .unwrap();
+        for mode in [RunMode::Run, RunMode::Replace] {
+            let mut pending = std::pin::pin!(run(mode, RunInputs::Current));
+            assert!(pending.as_mut().now_or_never().is_none());
+            cx.update(|cx| cx.global_mut::<Client>().revision += 1);
+            assert_eq!(pending.await, Err(TabRefusal::Stale));
+        }
         let mut enqueue = std::pin::pin!(run(RunMode::Enqueue, RunInputs::Current));
         assert!(enqueue.as_mut().now_or_never().is_none());
         cx.update(|cx| cx.global_mut::<Client>().revision += 1);
@@ -1362,6 +1478,25 @@ mod tests {
             Err(TabRefusal::NotNow)
         );
         assert!(pending.wanted());
+    }
+
+    #[gpui::test]
+    async fn close_withdraws_a_login_even_if_removing_the_account_rolls_back(
+        cx: &mut TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        library(dir.path(), cx);
+        let id = AccountId::of("main");
+        let _blocked = block_replacement(dir.path().join("accounts.json"));
+        let login = cx.update(|cx| {
+            let login = PendingRuns::edit(cx).log_in(&id);
+            AccountsStore::remove_account(&id, cx).unwrap();
+            assert!(matches!(close_account(&id, cx), Err(TabRefusal::Gone)));
+            login
+        });
+        assert!(AccountsStore::flush(&mut cx.to_async()).await.is_err());
+        assert!(cx.read(|cx| AccountsStore::read(cx).account(&id).is_some()));
+        assert!(!login.wanted());
     }
 
     #[gpui::test]

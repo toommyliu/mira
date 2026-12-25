@@ -12,7 +12,7 @@ use gpui::{App, Entity, EntityId, SharedString, Subscription, Task};
 use super::{
     dialogs::{ActiveDialog, DialogQueueChanged, DialogReply},
     inspector::{self, InputRead},
-    jobs::{JobEvent, JobRequest, Queue},
+    jobs::{BatchMode, JobEvent, JobRequest, Queue, ResolvedStep},
     launches::Attention,
     presence::{Home, Login, Presence, PresenceChanged, Summary, TabSummaryChanged},
     queue::QueuedJobId,
@@ -33,7 +33,7 @@ type PresenceSource = Box<dyn Fn(&mut HashMap<AccountId, Presence>, &App)>;
 
 pub(super) struct TabAccess {
     stop_accounts: fn(&[AccountId], &mut App),
-    account_command: fn(Account, AccountCommand, Attention, &mut App) -> Task<DispatchOutcome>,
+    account_command: fn(Vec<Target>, AccountCommand, Attention, &mut App) -> Task<DispatchOutcome>,
     rename_setup: fn(crate::accounts::setups::SetupId, &str, &mut App),
     dispatch_setup: fn(Dispatch, &mut App) -> Task<DispatchOutcome>,
     pub(super) count: fn(&App) -> usize,
@@ -212,6 +212,10 @@ impl PendingRuns {
     pub(crate) fn append_accepted(&mut self, account: &AccountId, by: Accepted) -> PendingRun {
         let marks = self.watermarks.entry(account.clone()).or_default();
         marks.latest_script = marks.latest_script.max(by);
+        self.track_script(account)
+    }
+
+    pub(crate) fn track_script(&mut self, account: &AccountId) -> PendingRun {
         let latest = self.accept();
         let pending = self.accounts.entry(account.clone()).or_default();
         pending.latest = latest;
@@ -324,36 +328,36 @@ pub(crate) enum AccountCommand {
     Launch,
     Run {
         job: JobRequest,
-        wanted: PendingRun,
         require_idle: bool,
     },
+    RunBatch {
+        modes: HashMap<AccountId, BatchMode>,
+        step: ResolvedStep,
+    },
     Close,
+    Show,
 }
 
 fn dispatch_account<W: TabWindow>(
-    account: Account,
+    targets: Vec<Target>,
     command: AccountCommand,
     attention: Attention,
     cx: &mut App,
 ) -> Task<DispatchOutcome> {
-    let home = (!matches!(command, AccountCommand::Close)).then_some(Home::Shared);
-    let (run, joins_tab, require_idle) = match &command {
-        AccountCommand::Launch => {
-            let run = PendingRuns::edit(cx).log_in(&account.id());
-            (Some(run), false, false)
+    let home = match command {
+        AccountCommand::Close | AccountCommand::Show => None,
+        _ => Some(Home::Shared),
+    };
+    let (joins_tab, require_idle) = match &command {
+        // A foreground request still needs to reveal a window opened in the meantime.
+        AccountCommand::Launch => (attention == Attention::Front, false),
+        AccountCommand::Run { job, require_idle } => (!job.replace && !require_idle, *require_idle),
+        AccountCommand::RunBatch { .. } | AccountCommand::Close | AccountCommand::Show => {
+            (true, false)
         }
-        AccountCommand::Run {
-            job,
-            wanted,
-            require_idle,
-        } => {
-            let joins_tab = !job.replace && !require_idle;
-            (Some(wanted.clone()), joins_tab, *require_idle)
-        }
-        AccountCommand::Close => (None, true, false),
     };
     W::act_on(
-        vec![Target { account, run }],
+        targets,
         home,
         attention,
         move |id, cx| {
@@ -368,7 +372,19 @@ fn dispatch_account<W: TabWindow>(
             AccountCommand::Run { job, .. } => {
                 client.run_script(account, job.clone(), attention, window, cx)
             }
+            AccountCommand::RunBatch { modes, step } => match modes.get(&account.id()) {
+                Some(mode) => client.run_batch(
+                    account,
+                    *mode,
+                    std::slice::from_ref(step),
+                    attention,
+                    window,
+                    cx,
+                ),
+                None => client.launch(account, attention, window, cx),
+            },
             AccountCommand::Close => client.close_account(&account.id(), window, cx),
+            AccountCommand::Show => client.show_account(&account.id(), window, cx),
         },
         cx,
     )
@@ -390,7 +406,7 @@ impl TabRegistry {
     }
 
     pub(crate) fn account_command(
-        account: Account,
+        targets: Vec<Target>,
         command: AccountCommand,
         attention: Attention,
         cx: &mut App,
@@ -398,7 +414,7 @@ impl TabRegistry {
         let Some(access) = Self::access(cx) else {
             return Task::ready(DispatchOutcome::Unreached);
         };
-        (access.account_command)(account, command, attention, cx)
+        (access.account_command)(targets, command, attention, cx)
     }
 
     pub(super) fn dispatch_setup(dispatch: Dispatch, cx: &mut App) -> Task<DispatchOutcome> {
@@ -511,6 +527,7 @@ pub(crate) struct TabState {
 pub(crate) struct TabSummary {
     pub(crate) account: Option<AccountId>,
     pub(crate) active_dialog: Option<Arc<ActiveDialog>>,
+    pub(crate) input_job: Option<QueuedJobId>,
     pub(crate) queue: Arc<[QueuedJobSummary]>,
     pub(crate) queue_paused: bool,
     pub(crate) id: TabId,
@@ -526,6 +543,7 @@ impl TabSummary {
         Self {
             account: None,
             active_dialog: tab.dialog_queue().read(cx).active(),
+            input_job: tab.script().jobs.input_job(),
             queue: tab.script().queue_summary(cx),
             queue_paused: !status.playing && (status.waiting > 0 || status.can_stop_queue),
             id: tab.tab_id(),
@@ -541,6 +559,10 @@ pub(crate) enum TabCommand {
     ReplyDialog {
         reply_id: DialogId,
         reply: DialogReply,
+    },
+    AnswerInputs {
+        job: QueuedJobId,
+        launch: Launch,
     },
     Enqueue(PathBuf, Values),
     PauseQueue,
@@ -640,6 +662,18 @@ impl TabHandle {
                     TabCommand::ReplyDialog { reply_id, reply } => {
                         let queue = view.read(cx).dialog_queue().clone();
                         return queue.update(cx, |queue, cx| queue.reply(reply_id, reply, cx));
+                    }
+                    TabCommand::AnswerInputs { job, launch } => {
+                        let player = view.read(cx);
+                        if player.script().jobs.input_job() != Some(job)
+                            || player.script().entry() != Some(&launch.entry)
+                        {
+                            return false;
+                        }
+                        view.update(cx, |view, cx| {
+                            view.start_script(launch, cx);
+                            view.close_inputs(cx);
+                        });
                     }
                     TabCommand::Enqueue(entry, values) => {
                         view.update(cx, |view, cx| {

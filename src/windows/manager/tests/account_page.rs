@@ -752,6 +752,74 @@ fn skip_and_clear_ask_first_and_refuse_when_the_queue_changed_since(cx: &mut gpu
 }
 
 #[gpui::test]
+fn missing_inputs_keep_the_queue_playing_or_paused(cx: &mut gpui::TestAppContext) {
+    use crate::{automation::sign_in::ConnectionStatus, domain::player::Identity};
+
+    cx.executor().allow_parking();
+    let (manager, cx, dir) = open_page("account-input-queue", cx);
+    init_client(&dir, cx);
+    let hunt = dir.join("hunt.ts");
+    let next = dir.join("daily.ts");
+    std::fs::write(&hunt, NEEDS_KILLS).unwrap();
+    manager.update(cx, |manager, cx| {
+        crate::packages::init_against(String::new(), dir.clone(), dir.clone(), cx);
+        cx.global_mut::<TabRegistry>().detached = true;
+        manager.launch(accounts(cx, &["main"]), cx);
+    });
+    cx.run_until_parked();
+    let tab = cx.update(|window, cx| {
+        window.activate_window();
+        Client::clients(cx)[0].read(cx).views()[0].clone()
+    });
+    tab.update(cx, |tab, cx| {
+        let player = Identity {
+            name: "main".into(),
+            guild: None,
+            level: Some(100),
+            class: None,
+        };
+        tab.signed_in(
+            ConnectionStatus::Online {
+                server: None,
+                player,
+            },
+            cx,
+        );
+        tab.automation
+            .update_scripts(|scripts| scripts.safe_start_stop = false);
+    });
+    manager.update(cx, |manager, cx| show(manager, "main", cx));
+    for playing in [true, false] {
+        tab.update(cx, |tab, cx| {
+            tab.load_script(hunt.clone(), true, cx);
+            tab.edit_queue(cx, |queue| {
+                queue.clear();
+                queue.add(next.clone(), Default::default());
+                if playing {
+                    queue.play();
+                }
+            });
+        });
+        wait_for("Run with these inputs", cx);
+        assert!(tab_to("Kills", cx));
+        cx.simulate_input("5");
+        press("Run with these inputs", cx);
+        until(|| {
+            cx.run_until_parked();
+            tab.read_with(cx, |tab, _| tab.script.status().can_run)
+        });
+        tab.read_with(cx, |tab, cx| {
+            assert!(!tab.asking_inputs(cx));
+            let shown = tab.script.status().shown.as_ref().unwrap();
+            assert_eq!(shown.phase, ScriptPhase::Finished);
+            assert_eq!(&shown.entry, if playing { &next } else { &hunt });
+            assert_eq!(tab.script.status().waiting, usize::from(!playing));
+        });
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn missing_inputs_start_the_script_once_with_saved_and_typed_values(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_page("account-missing", cx);
     let script = dir.join("ultra.ts");
@@ -787,8 +855,8 @@ fn missing_inputs_start_the_script_once_with_saved_and_typed_values(cx: &mut gpu
         assert!(cx.executor().tick());
     }
     cx.run_until_parked();
-    let TabCommand::ReplaceWith(launch) = only(sent(cx)) else {
-        panic!("the script wasn't started again");
+    let TabCommand::AnswerInputs { launch, .. } = only(sent(cx)) else {
+        panic!("the waiting script didn't get its inputs");
     };
     assert_eq!(launch.entry, script);
     let expected = serde_json::json!({ "kills": 5, "room": 12, "solo": true });
@@ -840,8 +908,8 @@ fn missing_inputs_the_script_refuses_are_read_again(cx: &mut gpui::TestAppContex
     while cx.update(|_, cx| cx.global::<FakeTab>().commands.is_empty()) {
         assert!(cx.executor().tick());
     }
-    let TabCommand::ReplaceWith(launch) = only(sent(cx)) else {
-        panic!("the script wasn't started again");
+    let TabCommand::AnswerInputs { launch, .. } = only(sent(cx)) else {
+        panic!("the waiting script didn't get its inputs");
     };
     let crate::script_inputs::Supplied::Values(values) = &launch.inputs else {
         panic!("the script started without inputs");

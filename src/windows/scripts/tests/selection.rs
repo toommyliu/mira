@@ -234,6 +234,7 @@ fn only_selected_skua_scripts_load_automatically(cx: &mut gpui::TestAppContext) 
         let entries: Vec<_> = log
             .lines()
             .map(|line| line.split_once(" --entry ").unwrap().1)
+            .map(|entry| entry.split_once(" --packages ").unwrap().0)
             .collect();
         assert_eq!(entries, expected);
         log

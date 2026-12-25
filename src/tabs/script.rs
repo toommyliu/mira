@@ -445,7 +445,7 @@ pub(crate) trait ScriptHost:
                     Err(StartBlocker::Broken | StartBlocker::DotnetUnavailable) => Some(saved),
                 };
                 this.script_event(JobEvent::Checked { id, inputs }, cx);
-                if this.script().jobs.asking(id) {
+                if this.script().jobs.input_job() == Some(id) {
                     this.ask_inputs(entry, read, Purpose::Start, cx);
                 }
                 this.changed(cx);

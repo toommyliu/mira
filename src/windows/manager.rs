@@ -55,11 +55,11 @@ use crate::{
     scripting::RuntimeFailure,
     settings::PreferencesStore,
     tabs::{
-        access::{Accepted, PendingRuns, TabSummary, Target, Validation},
+        access::{Accepted, PendingRuns, TabSummary, Validation},
         inspector::{self, InputError},
-        jobs::{BatchMode, ResolvedStep},
+        jobs::ResolvedStep,
         launches::Attention,
-        presence::{Home, Presence, Standing},
+        presence::{Presence, Standing},
         registry::{TabRegistry, TabWindow},
         script_catalog::{self, ScriptCatalog},
         setup::{
@@ -480,17 +480,6 @@ impl RunPlan {
     }
 }
 
-fn logging_in(accounts: Vec<Account>, cx: &mut App) -> Vec<Target> {
-    let pending = PendingRuns::edit(cx);
-    accounts
-        .into_iter()
-        .map(|account| Target {
-            run: Some(pending.log_in(&account.id())),
-            account,
-        })
-        .collect()
-}
-
 fn busy(account: &AccountId, action: &str, cx: &App) -> Option<String> {
     let clients = games(cx);
     if clients
@@ -776,19 +765,6 @@ impl Manager {
             .collect()
     }
 
-    fn act(
-        &mut self,
-        targets: impl IntoIterator<Item = impl Into<Target>>,
-        home: Option<Home>,
-        attention: Attention,
-        cx: &mut Context<Self>,
-        act: impl Fn(&mut Client, &Account, &mut Window, &mut Context<Client>) + 'static,
-    ) {
-        let targets = targets.into_iter().map(Into::into).collect();
-        let acted = Client::act_on(targets, home, attention, |_, _| true, act, cx);
-        self.report(acted, cx);
-    }
-
     fn report(
         &mut self,
         acted: impl Future<Output = DispatchOutcome> + 'static,
@@ -835,13 +811,7 @@ impl Manager {
     }
 
     fn launch(&mut self, targets: Vec<Account>, cx: &mut Context<Self>) {
-        self.act(
-            logging_in(targets, cx),
-            Some(Home::Shared),
-            Attention::Front,
-            cx,
-            |client, account, window, cx| client.launch(account, Attention::Front, window, cx),
-        );
+        self.report(commands::launch_accounts(targets, Attention::Front, cx), cx);
     }
 
     fn run(&mut self, targets: Vec<Account>, script: PathBuf, cx: &mut Context<Self>) {
@@ -1013,38 +983,14 @@ impl Manager {
                 cx,
             );
         }
-        let pending = PendingRuns::edit(cx);
-        let runs: Vec<_> = runs
-            .into_iter()
-            .map(|account| Target {
-                run: Some(pending.start_accepted(&account.id(), accepted)),
-                account,
-            })
-            .collect();
-        let running: HashSet<_> = runs.iter().map(|target| target.account.id()).collect();
-        let logins = logging_in(logins, cx);
-        let steps = [ResolvedStep {
+        let step = ResolvedStep {
             script,
             values,
             preset: None,
-        }];
-        self.act(
-            runs.into_iter().chain(logins),
-            Some(Home::Shared),
-            Attention::Front,
+        };
+        self.report(
+            commands::run_accounts(runs, logins, &presences, accepted, step, cx),
             cx,
-            move |client, account, window, cx| {
-                let id = account.id();
-                if !running.contains(&id) {
-                    return client.launch(account, Attention::Front, window, cx);
-                }
-                let mode = if presences[&id].opened() {
-                    BatchMode::Replace
-                } else {
-                    BatchMode::Enqueue
-                };
-                client.run_batch(account, mode, &steps, Attention::Front, window, cx);
-            },
         );
     }
 
@@ -1153,27 +1099,11 @@ impl Manager {
     }
 
     fn close_now(&mut self, targets: Vec<Account>, cx: &mut Context<Self>) {
-        let pending = PendingRuns::edit(cx);
-        for account in &targets {
-            pending.cancel(&account.id());
-        }
-        self.act(
-            targets,
-            None,
-            Attention::Background,
-            cx,
-            |client, account, window, cx| client.close_account(&account.id(), window, cx),
-        );
+        self.report(commands::close_accounts(targets, cx), cx);
     }
 
     fn show_account(&mut self, account: Account, cx: &mut Context<Self>) {
-        self.act(
-            vec![account],
-            None,
-            Attention::Front,
-            cx,
-            |client, account, window, cx| client.show_account(&account.id(), window, cx),
-        );
+        self.report(commands::show_account(account, cx), cx);
     }
 
     fn restart(&mut self, account: &Account, cx: &mut Context<Self>) {
