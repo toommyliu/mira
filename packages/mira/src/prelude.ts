@@ -44,40 +44,102 @@ const encodeUtf8 = (text: string): Uint8Array => {
   return new Uint8Array(bytes);
 };
 
-const decodeUtf8 = (bytes: Uint8Array): string => {
-  let text = "";
-  let index = 0;
-  while (index < bytes.length) {
-    const lead = bytes[index++] ?? 0;
-    if (lead < 0x80) {
-      text += String.fromCharCode(lead);
-      continue;
+const utf8Label =
+  /^[\t\n\f\r ]*(?:utf-?8|unicode-1-1-utf-8|unicode11utf8|(?:x-)?unicode20utf8)[\t\n\f\r ]*$/i;
+const emptyBytes = new Uint8Array();
+
+function checkDecoderOptions(options: unknown) {
+  if (options != null && typeof options !== "object" && typeof options !== "function") {
+    throw new TypeError("Expected an options object");
+  }
+}
+
+class TextDecoder {
+  #fatal: boolean;
+  #ignoreBOM: boolean;
+  #bomSeen = false;
+  #pending: { code: number; remaining: number; lower: number; upper: number } | undefined;
+
+  constructor(label = "utf-8", options?: { fatal?: boolean; ignoreBOM?: boolean }) {
+    checkDecoderOptions(options);
+    if (!utf8Label.test(label)) throw new RangeError("Only UTF-8 is supported");
+    this.#fatal = Boolean(options?.fatal);
+    this.#ignoreBOM = Boolean(options?.ignoreBOM);
+  }
+
+  get encoding() {
+    return "utf-8";
+  }
+
+  get fatal() {
+    return this.#fatal;
+  }
+
+  get ignoreBOM() {
+    return this.#ignoreBOM;
+  }
+
+  #invalid() {
+    if (this.#fatal) {
+      this.#pending = undefined;
+      this.#bomSeen = false;
+      throw new TypeError("Invalid UTF-8");
     }
-    if (lead < 0xc2 || lead > 0xf4) {
-      text += "\ufffd";
-      continue;
+    return "\ufffd";
+  }
+
+  decode(input?: ArrayBufferLike | ArrayBufferView, options?: { stream?: boolean }) {
+    checkDecoderOptions(options);
+    let bytes: Uint8Array = emptyBytes;
+    if (ArrayBuffer.isView(input)) {
+      bytes = new Uint8Array(input.buffer, input.byteOffset, input.byteLength);
+    } else if (input instanceof ArrayBuffer || input instanceof SharedArrayBuffer) {
+      bytes = new Uint8Array(input);
+    } else if (input !== undefined) {
+      throw new TypeError("Expected an ArrayBuffer or view");
     }
 
-    let remaining = lead < 0xe0 ? 1 : lead < 0xf0 ? 2 : 3;
-    let code = lead & (0x3f >> remaining);
-    let lower = lead === 0xe0 ? 0xa0 : lead === 0xf0 ? 0x90 : 0x80;
-    let upper = lead === 0xed ? 0x9f : lead === 0xf4 ? 0x8f : 0xbf;
-    while (remaining > 0) {
-      const byte = bytes[index];
-      if (byte === undefined || byte < lower || byte > upper) {
-        code = 0xfffd;
-        break;
+    const stream = Boolean(options?.stream);
+    let code = this.#pending?.code ?? 0;
+    let remaining = this.#pending?.remaining ?? 0;
+    let lower = this.#pending?.lower ?? 0x80;
+    let upper = this.#pending?.upper ?? 0xbf;
+    let text = "";
+    let index = 0;
+    while (index < bytes.length) {
+      const byte = bytes[index] ?? 0;
+      if (remaining === 0) {
+        index++;
+        if (byte < 0x80) text += String.fromCharCode(byte);
+        else if (byte < 0xc2 || byte > 0xf4) text += this.#invalid();
+        else {
+          remaining = byte < 0xe0 ? 1 : byte < 0xf0 ? 2 : 3;
+          code = byte & (0x3f >> remaining);
+          lower = byte === 0xe0 ? 0xa0 : byte === 0xf0 ? 0x90 : 0x80;
+          upper = byte === 0xed ? 0x9f : byte === 0xf4 ? 0x8f : 0xbf;
+        }
+        continue;
       }
-      code = (code << 6) | (byte & 0x3f);
+
+      if (byte < lower || byte > upper) {
+        text += this.#invalid();
+        remaining = 0;
+        continue;
+      }
       index++;
-      remaining--;
+      code = (code << 6) | (byte & 0x3f);
       lower = 0x80;
       upper = 0xbf;
+      if (--remaining === 0) text += String.fromCodePoint(code);
     }
-    text += String.fromCodePoint(code);
+
+    if (!stream && remaining > 0) text += this.#invalid();
+    this.#pending = stream && remaining > 0 ? { code, remaining, lower, upper } : undefined;
+    const stripBOM = !this.#ignoreBOM && !this.#bomSeen && text.startsWith("\ufeff");
+    this.#bomSeen = stream && (this.#bomSeen || text.length > 0);
+    return stripBOM ? text.slice(1) : text;
   }
-  return text;
-};
+}
 
 const freeze = (value: unknown): unknown => {
   if (typeof value === "object" && value !== null) {
@@ -144,18 +206,7 @@ export function install(host: Host) {
         return encodeUtf8(String(text));
       }
     },
-    TextDecoder: class {
-      get encoding() {
-        return "utf-8";
-      }
-      decode(input?: ArrayBuffer | ArrayBufferView) {
-        if (input === undefined) return "";
-        const bytes = ArrayBuffer.isView(input)
-          ? new Uint8Array(input.buffer, input.byteOffset, input.byteLength)
-          : new Uint8Array(input);
-        return decodeUtf8(bytes);
-      }
-    },
+    TextDecoder,
   });
   return {
     deliver,
