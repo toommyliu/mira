@@ -364,6 +364,49 @@ impl ScriptCatalog {
         id
     }
 
+    #[cfg(test)]
+    pub(crate) fn keep_loading(cx: &mut App) {
+        let scan = cx
+            .background_executor()
+            .spawn(std::future::pending())
+            .shared();
+        cx.set_global(Self {
+            pending: RefCell::new(Some(scan)),
+            ..Self::default()
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn supply(sources: Vec<ScriptSource>, entries: Vec<CatalogEntry>, cx: &mut App) {
+        let names: Vec<_> = entries
+            .iter()
+            .map(|entry| (entry.path.clone(), entry.name.clone().into()))
+            .collect();
+        let empty = PathBuf::new;
+        let snapshot = Arc::new(LibrarySnapshot {
+            roots: Roots {
+                built_in: empty(),
+                added: vec![],
+                packages: empty(),
+                skua: empty(),
+            },
+            invalidation: cx.global::<Self>().invalidation.get(),
+            modified: vec![],
+            expires: cx.background_executor().now(),
+            sources,
+            entries: entries.into_iter().map(LibraryEntry::from).collect(),
+            importable: vec![],
+            by_id: HashMap::new(),
+        });
+        let catalog = cx.global_mut::<Self>();
+        catalog.latest.replace(Some(snapshot.clone()));
+        catalog
+            .pending
+            .replace(Some(Task::ready(snapshot).shared()));
+        let revision = catalog.next_revision();
+        publish_names(revision, names, cx);
+    }
+
     fn next_revision(&self) -> u64 {
         let next = self.revision.get() + 1;
         self.revision.set(next);

@@ -1,21 +1,17 @@
 use gpui::{
-    AnyElement, Div, EntityId, FontWeight, Hsla, IntoElement as _, ParentElement as _, Pixels,
-    SharedString, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, Div, EntityId, Hsla, IntoElement as _, ParentElement as _, Pixels, SharedString,
+    Styled as _, Window, div, prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     StyledExt as _, Theme, Tone, h_flex,
     primitives::{Align, HoverCard, Icon, Kbd, MenuItem, Placement, Side, Tab, icon},
-    theme::tabular,
     v_flex,
 };
 
-use super::super::account_card::Glance;
+use super::super::glance::{self, Glance, Ink, dot};
 use crate::tabs::presence::Standing;
 
-const DOT: Pixels = px(6.0);
 const RING: Pixels = px(12.0);
-const SCRIPT_FLOOR: Pixels = px(36.0);
-const SHORT_SCRIPT: usize = 8;
 
 pub(super) struct TabRow {
     pub(super) number: usize,
@@ -26,90 +22,13 @@ pub(super) struct TabRow {
     pub(super) hint: Option<SharedString>,
 }
 
-struct Ink {
-    dot: Option<Hsla>,
-    name: Hsla,
-    label: Hsla,
-    line: Hsla,
-    detail: Hsla,
-}
-
-impl Ink {
-    fn of(theme: &Theme, standing: Standing, unseen: bool) -> Self {
-        let (ink, quiet) = (theme.foreground, theme.muted_foreground);
-        if standing.needs_you() {
-            return Self {
-                dot: Some(theme.warning_dot()),
-                name: ink,
-                label: theme.warning,
-                line: quiet,
-                detail: ink,
-            };
-        }
-        let news = unseen && standing == Standing::Done;
-        if news || standing.working() {
-            return Self {
-                dot: news.then_some(ink),
-                name: ink,
-                label: quiet,
-                line: quiet,
-                detail: quiet,
-            };
-        }
-        let faint = theme.faint_foreground();
-        Self {
-            dot: None,
-            name: quiet,
-            label: faint,
-            line: faint,
-            detail: faint,
-        }
-    }
-}
-
-pub(super) fn dot(ink: Option<Hsla>) -> Div {
-    div()
-        .flex_none()
-        .size(DOT)
-        .rounded_full()
-        .when_some(ink, |dot, ink| dot.bg(ink))
-}
-
 fn ring(glyph: Icon, ink: Hsla) -> Div {
     dot(None).relative().child(
         icon(glyph, ink)
             .absolute()
-            .inset((DOT - RING) / 2.0)
+            .inset((glance::DOT - RING) / 2.0)
             .size(RING),
     )
-}
-
-fn label(theme: &Theme, standing: Standing, text: SharedString, ink: Hsla) -> Div {
-    div()
-        .flex_none()
-        .text_caption(theme.typography)
-        .font_features(tabular())
-        .font_weight(if standing.needs_you() {
-            FontWeight::MEDIUM
-        } else {
-            FontWeight::NORMAL
-        })
-        .text_color(ink)
-        .child(text)
-}
-
-pub(in crate::windows) fn state(theme: &Theme, standing: Standing) -> Div {
-    let ink = Ink::of(theme, standing, false);
-    h_flex()
-        .min_w_0()
-        .gap(theme.space(1.5))
-        .when(ink.dot.is_some(), |state| state.child(dot(ink.dot)))
-        .child(
-            label(theme, standing, standing.label().into(), ink.label)
-                .flex_initial()
-                .min_w_0()
-                .truncate(),
-        )
 }
 
 impl TabRow {
@@ -147,52 +66,9 @@ impl TabRow {
     }
 
     fn line_under_name(&self, theme: &Theme, ink: &Ink) -> Div {
-        self.line(theme, ink).pl(DOT + theme.space(2.0))
-    }
-
-    fn status(&self, theme: &Theme, ink: &Ink) -> Div {
-        label(theme, self.glance.standing, self.glance.label(), ink.label)
-    }
-
-    fn line(&self, theme: &Theme, ink: &Ink) -> Div {
-        let text = |text: SharedString, ink| {
-            div()
-                .flex_initial()
-                .min_w_0()
-                .truncate()
-                .text_color(ink)
-                .child(text)
-        };
-        let detail = self.glance.first_detail_line();
-        let script = match (&self.glance.script, &detail) {
-            (None, Some(_)) => None,
-            (Some(script), _) => Some(script.clone()),
-            (None, None) => Some("No script".into()),
-        };
-        let script = script.map(|script| {
-            let short = script.chars().count() <= SHORT_SCRIPT;
-            let mut drawn = text(script, ink.line);
-            match (&detail, short) {
-                (None, _) => drawn,
-                (Some(_), true) => drawn.flex_none(),
-                (Some(_), false) => {
-                    drawn.style().flex_shrink = Some(9999.0);
-                    drawn.min_w(SCRIPT_FLOOR)
-                }
-            }
-        });
-        let both = script.is_some() && detail.is_some();
-        h_flex()
-            .h(theme.typography.secondary_line)
-            .gap(px(3.0))
-            .text_caption(theme.typography)
-            .font_weight(FontWeight::NORMAL)
-            .font_features(tabular())
-            .children(script)
-            .when(both, |line| {
-                line.child(div().flex_none().text_color(ink.line).child("·"))
-            })
-            .children(detail.map(|detail| text(detail, ink.detail)))
+        self.glance
+            .line(theme, ink)
+            .pl(glance::DOT + theme.space(2.0))
     }
 
     fn card(&self) -> HoverCard {
@@ -204,8 +80,7 @@ impl TabRow {
         };
         let queue = match glance.queued {
             0 => None,
-            1 => Some("1 script waiting".into()),
-            queued => Some(format!("{queued} scripts waiting").into()),
+            queued => Some(format!("{queued} queued").into()),
         };
         let card = HoverCard::new(("tab-card", self.number), self.title.clone())
             .placement(Placement::new(Side::Right, Align::Start))
@@ -229,7 +104,7 @@ impl TabRow {
         let ink = self.ink(theme);
         let end: AnyElement = match &self.hint {
             Some(hint) => Kbd::new(hint.clone()).into_any_element(),
-            None => self.status(theme, &ink).into_any_element(),
+            None => self.glance.status(theme, &ink).into_any_element(),
         };
         Tab::new(self.title.clone())
             .description(self.glance.sentence())
@@ -249,7 +124,7 @@ impl TabRow {
                 h_flex()
                     .gap(theme.space(2.0))
                     .child(self.marked_name(theme, &ink))
-                    .child(self.status(theme, &ink)),
+                    .child(self.glance.status(theme, &ink)),
             )
             .child(self.line_under_name(theme, &ink))
     }
@@ -265,7 +140,7 @@ impl TabRow {
         let item = MenuItem::action(self.title.clone(), select)
             .description(self.glance.sentence())
             .child(self.name(theme, &ink))
-            .detail(self.line(theme, &ink))
+            .detail(self.glance.line(theme, &ink))
             .checked(active);
         let item = match (active, ink.dot) {
             (true, None) => item,
@@ -275,7 +150,7 @@ impl TabRow {
         match &self.hint {
             Some(hint) => item.shortcut(hint.clone()),
             None => item
-                .end_slot(self.status(theme, &ink))
+                .end_slot(self.glance.status(theme, &ink))
                 .dismiss("Close tab", close),
         }
     }
@@ -305,7 +180,7 @@ impl Tally {
         match self {
             Self::NeedYou(1) => "1 needs you".into(),
             Self::NeedYou(tabs) => format!("{tabs} need you").into(),
-            Self::Finished(tabs) => format!("{tabs} finished").into(),
+            Self::Finished(tabs) => format!("{tabs} done").into(),
         }
     }
 

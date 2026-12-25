@@ -126,7 +126,7 @@ fn startup_failure(status: ExitStatus, stderr: &str) -> Halt {
     // macOS preserves the low byte of .NET's missing host, CoreCLR and framework exit codes.
     if matches!(status.code(), Some(131 | 135 | 150)) {
         return Halt::Runtime(RuntimeFailure::Runner(format!(
-            "Mira couldn’t load .NET. Quit Mira, move ~/Library/Application Support/Mira/dotnet/{} to the Trash, then retry while online to download a fresh copy.",
+            "Mira couldn't load .NET. Quit Mira, move ~/Library/Application Support/Mira/dotnet/{} to the Trash, then retry while online to download a fresh copy.",
             dotnet::PIN.version
         )));
     }

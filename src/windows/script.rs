@@ -365,16 +365,16 @@ mod tests {
 
     use super::{
         super::{
-            Client,
-            account_card::{self, CardAction, CardJob},
-            client, game_bar, scripts,
+            Client, client, game_bar,
+            glance::{Glance, tests::phases},
+            scripts,
         },
         *,
     };
     use crate::{
         accounts::{
             Account, AccountId, AccountsStore, account_settings,
-            setups::{SetupId, Step},
+            setups::{Setup, SetupId, Step},
         },
         automation::{
             auto_relogin::{Recovery, Relogin},
@@ -1553,8 +1553,8 @@ export default function* () {
 
     struct Readers {
         sidebar: String,
-        card: (String, String, Vec<CardAction>),
-        held: Option<String>,
+        manager: String,
+        stops: bool,
         header: Option<(String, Option<String>)>,
         bar: String,
         queue: Vec<Option<String>>,
@@ -1565,19 +1565,14 @@ export default function* () {
     fn readers(tab: &PlayerView, cx: &App) -> Readers {
         let now = Instant::now();
         let presence = Presence::Open(tab.summary(cx));
-        let card = account_card::card(&account("main"), &presence, now);
-        let line = match &card.job {
-            CardJob::Line(line) => line.text.to_string(),
-            CardJob::Loading(_) => String::new(),
-        };
         let header = scripts::status_of(tab, cx)
             .map(|status| (status.text.to_string(), status.stop.map(String::from)));
         let listed = tab.seat.viewer().get("main");
         let row = |entry: &QueuedJob| scripts::progress(&entry.state).map(String::from);
         Readers {
             sidebar: tab.glance(now, cx).sentence().to_string(),
-            card: (card.state.to_string(), line, card.actions),
-            held: card.held.map(|held| held.text.to_string()),
+            manager: Glance::of(&presence, None, now).sentence().to_string(),
+            stops: !stoppable([(AccountId::of("main"), &presence)], cx).is_empty(),
             header,
             bar: game_bar::script_control(tab, cx).label(),
             queue: tab.script.entries().iter().map(row).collect(),
@@ -1616,9 +1611,8 @@ export default function* () {
             });
             let readers = readers(tab, cx);
             assert_eq!(readers.sidebar, "Queued · kills.ts");
-            assert_eq!(readers.card.0, "Queued");
-            assert_eq!(readers.card.1, "kills.ts");
-            assert_eq!(readers.card.2, [CardAction::Stop]);
+            assert_eq!(readers.manager, "Queued · kills.ts");
+            assert!(readers.stops);
             assert_eq!(
                 readers.header,
                 Some(("Queued kills.ts".into(), Some("kills.ts".into())))
@@ -1662,7 +1656,7 @@ export default function* () {
     #[gpui::test]
     fn a_run_is_offered_exactly_when_the_status_says_one_can_start(cx: &mut gpui::TestAppContext) {
         let (tab, _, cx) = running_tab(cx);
-        for phase in account_card::tests::phases() {
+        for phase in phases() {
             for can_run in [true, false] {
                 tab.update(cx, |tab, cx| {
                     tab.script.jobs.publish_as(ScriptStatus {
@@ -1694,19 +1688,17 @@ export default function* () {
                 };
                 tab.signed_in(status, cx);
             });
-            for phase in account_card::tests::phases() {
+            for phase in phases() {
                 for can_stop in [true, false] {
                     tab.update(cx, |tab, cx| {
+                        let shown = ScriptStatus::showing("/s/hunt.ts", phase.clone(), None);
                         tab.script.jobs.publish_as(ScriptStatus {
                             can_stop,
-                            ..ScriptStatus::showing("/s/hunt.ts", phase.clone(), None)
+                            engaged: shown.engaged && can_stop,
+                            ..shown
                         });
                         let readers = readers(tab, cx);
-                        let held = readers.held.is_some();
-                        assert_eq!(held, !online && phase == ScriptPhase::Held, "{phase:?}");
-                        let shows = online || held || phase == ScriptPhase::NeedsInput;
-                        let card = readers.card.2.contains(&CardAction::Stop);
-                        assert_eq!(card, can_stop && shows, "the card, {phase:?} {online}");
+                        assert_eq!(readers.stops, can_stop, "the manager, {phase:?} {online}");
                         let bar = readers.bar.starts_with("Stop ");
                         assert_eq!(bar, can_stop, "the game bar, {phase:?}");
                         if let Some((_, stop)) = &readers.header {
@@ -2632,7 +2624,7 @@ export default function* () {
                 };
                 tab.signed_in(status, cx);
             });
-            for phase in account_card::tests::phases() {
+            for phase in phases() {
                 for (can_run, can_stop) in
                     [(true, true), (true, false), (false, true), (false, false)]
                 {
@@ -2667,10 +2659,15 @@ export default function* () {
     }
 
     fn save_setup(members: &[&str], scripts: &[&Path], cx: &mut gpui::TestAppContext) -> SetupId {
-        let members = members.iter().map(|name| AccountId::of(name)).collect();
-        let queue = scripts.iter().copied().map(Step::of).collect();
-        cx.update(|cx| AccountsStore::create_setup(members, queue, cx))
-            .unwrap()
+        let fill = |setup: &mut Setup| {
+            setup.members = members.iter().map(|name| AccountId::of(name)).collect();
+            setup.queue = scripts.iter().copied().map(Step::of).collect();
+        };
+        cx.update(|cx| {
+            let name = format!("Setup {}", AccountsStore::read(cx).setups().len());
+            let (id, _) = AccountsStore::save_setup(None, &name, fill, cx).unwrap();
+            id
+        })
     }
 
     async fn start_setup(
@@ -3275,9 +3272,9 @@ export default function* () {
                 queue.set_values(id, None);
                 queue.play();
             });
-            let queued = readers(tab, cx).card;
-            assert_eq!(queued.0, "Queued");
-            assert_eq!(queued.2, [CardAction::Stop]);
+            let queued = readers(tab, cx);
+            assert_eq!(queued.manager, "Queued · kills.ts");
+            assert!(queued.stops);
             assert_eq!(stoppable(tab, cx), Some(kills));
             tab.stop_script(cx);
             assert_eq!(shown(tab, cx), None);
@@ -3286,12 +3283,12 @@ export default function* () {
             tab.edit_queue(cx, Queue::clear);
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
             tab.watchdog_fired(fired(tab, WatchdogAction::Restart), cx);
-            let restarting = readers(tab, cx).card;
-            assert_eq!(restarting.0, "Stopping");
-            assert_eq!(restarting.2, [CardAction::Stop]);
+            let restarting = readers(tab, cx);
+            assert!(restarting.manager.starts_with("Stopping"));
+            assert!(restarting.stops);
             assert_eq!(stoppable(tab, cx), Some("hunt.ts".into()));
             tab.stop_script(cx);
-            assert_eq!(readers(tab, cx).card.2, []);
+            assert!(!readers(tab, cx).stops);
             assert_eq!(stoppable(tab, cx), None);
             tab.script_ended(Outcome::Stopped, cx);
             let stopped = Some(("hunt.ts".into(), ScriptPhase::Stopped));
@@ -3374,7 +3371,7 @@ export default function* () {
     const BROKEN: &str = "export default function* () {\n  throw new Error(\"bank is full\");\n}\n";
 
     #[gpui::test]
-    fn a_card_offers_restart_only_after_a_failure_and_restarting_runs_the_script_again(
+    fn restart_is_offered_only_after_a_failure_and_runs_the_script_again(
         cx: &mut gpui::TestAppContext,
     ) {
         let (tab, folder, cx) = running_tab(cx);
@@ -3388,17 +3385,17 @@ export default function* () {
             let lines = logged(tab, cx);
             lines.iter().filter(|line| line.starts_with(event)).count()
         };
-        let show = [CardAction::Show];
+        let restarts = |tab: &PlayerView| tab.script.status().can_retry;
         tab.update(cx, |tab, cx| {
             tab.load_script(quick.clone(), false, cx);
-            assert_eq!(readers(tab, cx).card.2, show);
+            assert!(!restarts(tab));
             tab.start_script(with_no_inputs(quick), cx);
         });
         settle(&tab, cx, |tab, cx| {
             logged(tab, cx, "quick.ts finished") == 1
         });
         tab.update(cx, |tab, cx| {
-            assert_eq!(readers(tab, cx).card.2, show, "a finished script");
+            assert!(!restarts(tab), "a finished script");
             tab.retry_script(cx);
             assert_eq!(logged(tab, cx, "quick.ts started"), 1, "it ran again");
             tab.start_script(with_no_inputs(forever), cx);
@@ -3406,15 +3403,14 @@ export default function* () {
         settle(&tab, cx, |tab, _| tab.script.jobs.run().is_some());
         end_runs(&tab, cx);
         tab.update(cx, |tab, cx| {
-            assert_eq!(readers(tab, cx).card.2, show, "a stopped script");
+            assert!(!restarts(tab), "a stopped script");
             tab.retry_script(cx);
             assert_eq!(logged(tab, cx, "forever.ts started"), 1, "it ran again");
             tab.start_script(with_no_inputs(broken), cx);
         });
         settle(&tab, cx, |tab, cx| logged(tab, cx, "broken.ts failed") == 1);
         tab.update(cx, |tab, cx| {
-            let restart = [CardAction::Restart];
-            assert_eq!(readers(tab, cx).card.2, restart, "a failed script");
+            assert!(restarts(tab), "a failed script");
             tab.retry_script(cx);
         });
         settle(&tab, cx, |tab, cx| logged(tab, cx, "broken.ts failed") == 2);
@@ -3424,9 +3420,9 @@ export default function* () {
                 queue.set_values(id, None);
                 queue.play();
             });
-            let queued = readers(tab, cx).card;
-            assert_eq!(queued.1, "kills.ts");
-            assert_eq!(queued.2, [CardAction::Stop]);
+            let queued = readers(tab, cx);
+            assert_eq!(queued.manager, "Queued · kills.ts");
+            assert!(queued.stops && !restarts(tab));
             tab.retry_script(cx);
             assert_eq!(logged(tab, cx, "broken.ts started"), 2, "it ran again");
         });
@@ -3443,8 +3439,8 @@ export default function* () {
             tab.stop_script(cx);
             let readers = readers(tab, cx);
             assert_eq!(readers.sidebar, "Stopping · forever.ts");
-            assert_eq!(readers.card.0, "Stopping");
-            assert_eq!(readers.card.2, []);
+            assert_eq!(readers.manager, "Stopping · forever.ts");
+            assert!(!readers.stops);
             assert_eq!(readers.header, Some(("Stopping forever.ts".into(), None)));
             assert_eq!(readers.bar, "Stopping forever.ts");
             assert_eq!(readers.dashboard["script"]["phase"], "stopping");
@@ -3474,8 +3470,8 @@ export default function* () {
             let readers = readers(tab, cx);
             assert!(!walk.is_closed(), "the player has arrived");
             assert_eq!(readers.sidebar, "Stopping · forever.ts");
-            assert_eq!(readers.card.0, "Stopping");
-            assert_eq!(readers.card.2, [CardAction::Show]);
+            assert_eq!(readers.manager, "Stopping · forever.ts");
+            assert!(!readers.stops);
             assert_eq!(readers.header, Some(("Stopping forever.ts".into(), None)));
             assert_eq!(readers.dashboard["script"]["phase"], "stopping");
             let can_run = tab.script.status().can_run;
@@ -3531,13 +3527,8 @@ export default function* () {
                 readers.sidebar,
                 "Auto relogin is off · forever.ts · Disconnected"
             );
-            assert_eq!(readers.card.0, "Auto relogin is off");
-            assert_eq!(readers.card.1, "Disconnected, auto relogin is off");
-            assert_eq!(
-                readers.held.as_deref(),
-                Some("Waiting to restart forever.ts")
-            );
-            assert_eq!(readers.card.2, [CardAction::LogIn, CardAction::Stop]);
+            assert_eq!(readers.manager, readers.sidebar);
+            assert!(readers.stops);
             assert_eq!(readers.queue, [Some("Waiting to restart".to_owned())]);
             assert_eq!(
                 readers.header,
@@ -3563,10 +3554,7 @@ export default function* () {
         tab.update(cx, |tab, cx| {
             let readers = readers(tab, cx);
             assert_eq!(readers.roster, None);
-            assert_eq!(
-                readers.sidebar,
-                "Waiting for your answer · kills.ts · Missing input"
-            );
+            assert_eq!(readers.sidebar, "Needs you · kills.ts · Missing input");
             assert_eq!(
                 readers.header,
                 Some((
@@ -3588,11 +3576,9 @@ export default function* () {
             tab.load_script(quick, false, cx);
             let readers = readers(tab, cx);
             assert_eq!(readers.sidebar, "Online · quick.ts");
-            assert_eq!(
-                readers.card,
-                ("Online".into(), "quick.ts".into(), vec![CardAction::Show])
-            );
-            assert_eq!(readers.bar, "Start quick.ts");
+            assert_eq!(readers.manager, readers.sidebar);
+            assert!(!readers.stops);
+            assert_eq!(readers.bar, "Run quick.ts");
             assert_eq!(readers.header, None);
             assert_eq!(readers.dashboard["script"]["name"], "quick.ts");
             assert_eq!(readers.dashboard["script"]["phase"], "stopped");

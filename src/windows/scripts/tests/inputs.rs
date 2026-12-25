@@ -219,7 +219,11 @@ fn skua_retargeting_while_naming_a_preset_does_not_save_it(cx: &mut gpui::TestAp
 #[gpui::test]
 fn unreadable_skua_inputs_can_be_recovered_before_loading_options(cx: &mut gpui::TestAppContext) {
     let (temp, path, scripts, cx) = skua_fixture(cx, "{");
-    assert!(tree(cx).to_string().contains("Damaged inputs"));
+    assert!(
+        tree(cx)
+            .to_string()
+            .contains("Mira can't open your saved script inputs")
+    );
     scripts.read_with(cx, |scripts, cx| assert!(scripts.launch(cx).is_none()));
     tab_to(&scripts, "Start fresh", cx);
     press_enter(cx);
@@ -323,7 +327,7 @@ fn skua_drafts_survive_matching_options_but_follow_changed_includes(cx: &mut gpu
         cx.deactivate_window();
         cx.update(|window, _| window.activate_window());
         cx.run_until_parked();
-        assert!(tree(cx).to_string().contains("Loading options"));
+        assert!(tree(cx).to_string().contains("Loading inputs"));
         assert!(!tree(cx).to_string().contains("\"Count\""));
         count.update(cx, |input, cx| input.set_text("9", cx));
         cx.run_until_parked();
@@ -333,7 +337,7 @@ fn skua_drafts_survive_matching_options_but_follow_changed_includes(cx: &mut gpu
         });
         scripts.update(cx, |scripts, cx| scripts.set_page(Page::Queue, cx));
         cx.run_until_parked();
-        assert!(tree(cx).to_string().contains("Loading options"));
+        assert!(tree(cx).to_string().contains("Loading inputs"));
         let options = if changed {
             skua_field(&include, "Items", InputKind::Boolean { default: true })
         } else {

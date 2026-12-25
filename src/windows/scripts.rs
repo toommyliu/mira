@@ -1307,7 +1307,7 @@ impl ScriptsWindow {
     }
 
     fn open_file(&self, theme: &Theme, cx: &mut Context<Self>) -> Button {
-        let label = "Open file…";
+        let label = "Choose a file…";
         Button::new("open-file", label)
             .variant(Variant::Ghost)
             .w_full()
@@ -2353,7 +2353,7 @@ impl ScriptsWindow {
                 return body;
             }
         } else if !skua {
-            return vec![muted(theme, "Reading inputs…").into_any_element()];
+            return vec![muted(theme, "Loading inputs…").into_any_element()];
         }
         if form.is_none() && (button.is_none() || self.inspecting.is_none()) {
             if self
@@ -2367,7 +2367,7 @@ impl ScriptsWindow {
                 self.load_options(key.clone(), script.to_owned(), cx);
             }
             body.push(
-                inputs_form::status_text("loading-options", "Loading options…").into_any_element(),
+                inputs_form::status_text("loading-options", "Loading inputs…").into_any_element(),
             );
             return body;
         }
@@ -2519,7 +2519,7 @@ impl ScriptsWindow {
             let definition = form.and_then(InputsForm::definition);
             if values.is_empty() {
                 if !skua && definition.is_none() {
-                    return vec![inputs_form::no_inputs(None)];
+                    return vec![inputs_form::no_inputs(theme, None)];
                 }
                 return vec![
                     inputs_form::status_text("queue-defaults", "Defaults").into_any_element(),
@@ -2623,7 +2623,7 @@ impl ScriptsWindow {
                             if matches!(form.state, FormState::Broken { .. })
                                 && packages::is_skua_script(&queued.script) =>
                         {
-                            Some("Options unavailable".into())
+                            Some("Couldn't read inputs".into())
                         }
                         Some(form) if matches!(form.state, FormState::Broken { .. }) => {
                             Some("Can't start".into())
@@ -3354,7 +3354,7 @@ pub(super) fn progress(state: &QueueState) -> Option<SharedString> {
         QueueState::Waiting => None,
         QueueState::Underway(phase) => match phase {
             ScriptPhase::Running => Some("Running".into()),
-            ScriptPhase::NeedsInput => Some("Needs input".into()),
+            ScriptPhase::NeedsInput => Some("Waiting for you".into()),
             ScriptPhase::Stopping => Some("Stopping".into()),
             ScriptPhase::Held => Some("Waiting to restart".into()),
             ScriptPhase::Loaded

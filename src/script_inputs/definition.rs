@@ -317,7 +317,7 @@ pub(crate) fn resolve(
             .resolve(values)
             .map_err(|problems| describe(display, &problems)),
         Supplied::StoreUnreadable => Err(format!(
-            "{display} didn't start: saved script inputs couldn't be read. Open Scripts to recover them."
+            "{display} didn't start because Mira can't open your saved script inputs. Open Scripts to fix this."
         )),
     }
 }

@@ -126,7 +126,7 @@ pub(crate) enum Invalid {
 pub(crate) enum SaveError {
     #[error(transparent)]
     Invalid(#[from] Invalid),
-    #[error("couldn't save the accounts: {0}")]
+    #[error(transparent)]
     Io(#[from] io::Error),
 }
 
@@ -162,7 +162,15 @@ struct File<'a> {
     setups: &'a [Setup],
 }
 
-#[derive(Clone, Default)]
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+enum Unparsed {
+    #[error("its version is {0}, and this Mira reads version {VERSION}")]
+    OtherVersion(u32),
+    #[error("{0}")]
+    Damaged(String),
+}
+
+#[derive(Clone, Default, PartialEq, Eq)]
 pub(crate) struct Accounts {
     list: Vec<Account>,
     by_id: HashMap<AccountId, usize>,
@@ -178,19 +186,20 @@ impl Accounts {
         }
     }
 
-    fn parse(bytes: &[u8]) -> Result<Self, String> {
-        let invalid = |error: serde_json::Error| error.to_string();
+    fn parse(bytes: &[u8]) -> Result<Self, Unparsed> {
+        let invalid = |error: serde_json::Error| Unparsed::Damaged(error.to_string());
         let format: Format = serde_json::from_slice(bytes).map_err(invalid)?;
         if let Some(version) = format.version.filter(|version| *version != VERSION) {
-            return Err(format!(
-                "its version is {version}, and this Mira reads version {VERSION}"
-            ));
+            return Err(Unparsed::OtherVersion(version));
         }
         if format.is_old() {
-            return Err("it still has setups from an older Mira".into());
+            return Err(Unparsed::Damaged(
+                "it still has setups from an older Mira".into(),
+            ));
         }
         let saved: Saved = serde_json::from_slice(bytes).map_err(invalid)?;
-        Ok(Self::new(saved.accounts, Setups::parse(saved.setups)?))
+        let setups = Setups::parse(saved.setups).map_err(Unparsed::Damaged)?;
+        Ok(Self::new(saved.accounts, setups))
     }
 
     fn encode(&self) -> serde_json::Result<Vec<u8>> {

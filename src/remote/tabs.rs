@@ -478,7 +478,7 @@ mod tests {
             Some(json!([{ "id": id, "name": "Daily", "members": 1, "running": 0, "done": 0 }]))
         );
 
-        cx.update(|cx| AccountsStore::rename_setup(id, "Farm", cx))
+        cx.update(|cx| AccountsStore::save_setup(Some(id), "Farm", |_| {}, cx))
             .unwrap();
         cx.run_until_parked();
         cx.executor().advance_clock(FLUSH);

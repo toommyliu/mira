@@ -1,28 +1,42 @@
-use chrono::{DateTime, Datelike as _, NaiveTime, Utc, Weekday, WeekdaySet};
+use chrono::{DateTime, NaiveTime, Utc, Weekday, WeekdaySet};
 use gpui::{
-    App, Context, Entity, IntoElement, ParentElement as _, SharedString, Styled as _, Subscription,
-    Task, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Context, Div, Entity, FontWeight, InteractiveElement as _, IntoElement,
+    ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use mira_ui::{
-    Theme, Tone,
-    primitives::{Alert, Button, Dialog, Field, Input, InputEvent, ToggleGroup, button::Variant},
+    ActiveTheme as _, StyledExt as _, Theme, h_flex,
+    primitives::{
+        Align, Button, Icon, Input, InputEvent, Placement, Popover, Side, Spinner, ToggleGroup,
+        ToggleItem,
+        button::{Size, Variant},
+        icon,
+    },
     v_flex,
 };
 
-use super::{Manager, Topic, commands, input};
+use super::{Manager, NO_SCRIPT, Topic, commands, input, overview::small, with};
 use crate::{
-    accounts::{AccountsStore, setups::SetupId},
-    schedules::{self, Days, NextRun, Planned, RunResult, ScheduleError, ScheduleTrigger},
+    accounts::{
+        AccountsStore,
+        setups::{Setup, SetupId},
+    },
+    fleet::{commands::ScheduleOverlap, view::SetupView},
+    schedules::{
+        self, Days, NextRun, Planned, RunResult, ScheduleError, ScheduleOutcome, ScheduleTrigger,
+    },
     tabs::{
         inspector,
         setup::{Check, Definitions, Unstarted, at_step},
     },
-    windows::clock::Hours,
+    windows::{clock::Hours, redacted},
 };
 
-const TIME: &str = "Enter a time like 18:30 or 6:30 PM.";
-const DAYS: &str = "Choose at least one day.";
-const NO_SCRIPT: &str = "Choose a script for this setup before scheduling it.";
+const NO_TIME: &str = "Enter a start time";
+const TIME: &str = "Enter a time like 18:30 or 6:30 PM";
+const SAME_START: &str =
+    "Another setup with one of these accounts is scheduled to start at the same time.";
+const DAYS: &str = "Choose at least one day";
 const WEEK: [Weekday; 7] = [
     Weekday::Mon,
     Weekday::Tue,
@@ -36,70 +50,75 @@ const WEEK: [Weekday; 7] = [
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub(super) enum Part {
     Time,
-    Days,
     Setup,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ScheduleProblem {
-    Text(SharedString),
-    Overlap(commands::ScheduleOverlap),
-    GenericOverlap(SharedString),
+#[derive(Clone, Debug)]
+pub(super) enum Refusal {
+    Says(SharedString),
+    Overlap(ScheduleOverlap),
+}
+
+impl Refusal {
+    fn text(&self, cx: &App) -> SharedString {
+        match self {
+            Self::Says(text) => text.clone(),
+            Self::Overlap(overlap) => {
+                let account = overlap.account_name.clone();
+                let setup = overlap.setup_name.clone();
+                ScheduleOverlap {
+                    account_name: redacted::account_name(&overlap.account, account, cx).into(),
+                    setup_name: redacted::setup(overlap.setup, setup, cx).into(),
+                    ..overlap.clone()
+                }
+                .message()
+                .into()
+            }
+        }
+    }
 }
 
 pub(super) struct ScheduleForm {
-    pub(super) open: bool,
-    pub(super) setup: SetupId,
+    setup: Setup,
     existing: bool,
     saved_time: Option<(NaiveTime, String)>,
     pub(super) days: WeekdaySet,
     pub(super) time: Entity<Input>,
-    pub(super) error: Option<(Part, ScheduleProblem)>,
+    error: Option<(Part, Refusal)>,
     checking: Option<Task<()>>,
     _time: Subscription,
 }
 
 impl ScheduleForm {
-    fn trigger(&self, cx: &App) -> Result<ScheduleTrigger, (Part, &'static str)> {
-        let days = Days::of(self.days).ok_or((Part::Days, DAYS))?;
+    fn starts_at(&self, cx: &App) -> Option<NaiveTime> {
         let text = self.time.read(cx).text();
-        let at = match &self.saved_time {
-            Some((saved, shown)) if text == shown => *saved,
-            _ => parse_time(text).ok_or((Part::Time, TIME))?,
-        };
-        Ok(ScheduleTrigger { at, days })
+        match &self.saved_time {
+            Some((saved, shown)) if text == shown => Some(*saved),
+            _ => parse_time(text),
+        }
     }
 
-    #[cfg(test)]
-    pub(super) fn error_text(&self, cx: &App) -> Option<(Part, SharedString)> {
-        let (part, _) = self.error.as_ref()?;
-        Some((*part, self.error(*part, cx)?))
+    fn timeless(&self, cx: &App) -> bool {
+        self.time.read(cx).text().trim().is_empty()
     }
 
-    fn error(&self, part: Part, cx: &App) -> Option<SharedString> {
-        self.error
-            .as_ref()
-            .filter(|(wrong, _)| *wrong == part)
-            .map(|(_, problem)| match problem {
-                ScheduleProblem::Text(message) => message.clone(),
-                ScheduleProblem::Overlap(overlap) => format!(
-                    "{} is also in {}, which is scheduled to start at the same time.",
-                    super::super::redacted::account_name(
-                        &overlap.account,
-                        overlap.account_name.clone(),
-                        cx,
-                    ),
-                    super::super::redacted::setup(overlap.setup, overlap.setup_name.clone(), cx),
-                )
-                .into(),
-                ScheduleProblem::GenericOverlap(message) => {
-                    if super::super::redacted::on(cx) {
-                        "Another setup with one of these accounts is scheduled to start at the same time.".into()
-                    } else {
-                        message.clone()
-                    }
-                }
-            })
+    pub(super) fn error(&self, cx: &App) -> Option<(Part, SharedString)> {
+        let (part, refusal) = self.error.as_ref()?;
+        Some((*part, refusal.text(cx)))
+    }
+
+    pub(super) fn describe(&self, cx: &mut App) {
+        let error = self.error(cx);
+        self.time.update(cx, |time, cx| {
+            time.set_invalid(matches!(error, Some((Part::Time, _))), cx);
+            time.set_description(error.map(|(_, message)| message), cx);
+        });
+    }
+
+    fn set_error(&mut self, error: Option<(Part, Refusal)>, cx: &mut App) {
+        self.error = error;
+        self.checking = None;
+        self.describe(cx);
     }
 }
 
@@ -134,34 +153,68 @@ fn parse_time(text: &str) -> Option<NaiveTime> {
     NaiveTime::from_hms_opt(hour, minute, 0)
 }
 
-fn when(at: DateTime<Utc>, now: DateTime<Utc>, hours: Hours) -> String {
-    let local = schedules::local(at);
-    let day = if local.year() == schedules::local(now).year() {
-        local.format("%b %-d")
-    } else {
-        local.format("%b %-d, %Y")
-    };
-    format!("{day} at {}", hours.time(local.time()))
+fn days_text(days: WeekdaySet) -> String {
+    let on: Vec<Weekday> = days.iter(Weekday::Mon).collect();
+    let span = |first: Weekday, last: Weekday| last.days_since(first) as usize + 1;
+    match on.as_slice() {
+        [] => String::new(),
+        [day] => match day {
+            Weekday::Mon => "Mondays",
+            Weekday::Tue => "Tuesdays",
+            Weekday::Wed => "Wednesdays",
+            Weekday::Thu => "Thursdays",
+            Weekday::Fri => "Fridays",
+            Weekday::Sat => "Saturdays",
+            Weekday::Sun => "Sundays",
+        }
+        .to_owned(),
+        [Weekday::Sat, Weekday::Sun] => "Weekends".to_owned(),
+        [first, .., last] if on.len() > 2 && span(*first, *last) == on.len() => {
+            match (first, last) {
+                (Weekday::Mon, Weekday::Sun) => "Daily".to_owned(),
+                (Weekday::Mon, Weekday::Fri) => "Weekdays".to_owned(),
+                _ => format!("{first} to {last}"),
+            }
+        }
+        _ => match WEEK.iter().find(|day| !days.contains(**day)) {
+            Some(off) if on.len() == 6 => format!("Daily except {off}"),
+            _ => on
+                .iter()
+                .map(ToString::to_string)
+                .collect::<Vec<_>>()
+                .join(", "),
+        },
+    }
 }
 
-fn summary(trigger: ScheduleTrigger, hours: Hours) -> String {
-    let days = trigger.days.set();
-    let days = if days == WeekdaySet::ALL {
-        "Every day".to_owned()
-    } else {
-        days.iter(Weekday::Mon)
-            .map(|day| day.to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
-    };
-    format!("{days} at {}", hours.time(trigger.at))
+pub(super) fn schedule_text(trigger: ScheduleTrigger, hours: Hours) -> String {
+    format!(
+        "{} at {}",
+        days_text(trigger.days.set()),
+        hours.time(trigger.at)
+    )
 }
 
-fn result_word(result: RunResult) -> &'static str {
-    match result {
+pub(super) fn next_text(next: NextRun, now: DateTime<Utc>) -> String {
+    let at = match next {
+        NextRun::At(at) => schedules::local(at).date(),
+        NextRun::Paused => return "Paused".to_owned(),
+        NextRun::Overdue => return "Overdue".to_owned(),
+    };
+    let day = match (at - schedules::local(now).date()).num_days() {
+        0 => "today".to_owned(),
+        1 => "tomorrow".to_owned(),
+        2..7 => at.format("%A").to_string(),
+        _ => at.format("%b %-d").to_string(),
+    };
+    format!("Next run {day}")
+}
+
+pub(super) fn last_text(last: ScheduleOutcome, now: DateTime<Utc>, hours: Hours) -> String {
+    let result = match last.result {
         RunResult::Started => "Started",
         RunResult::NoSetup => "Setup not found",
-        RunResult::AccountsUnreadable => "Accounts or setups unreadable",
+        RunResult::AccountsUnreadable => "Accounts unreadable",
         RunResult::NoScript => "No script",
         RunResult::NoMembers => "No accounts",
         RunResult::DotnetUnavailable => ".NET unavailable",
@@ -169,43 +222,31 @@ fn result_word(result: RunResult) -> &'static str {
         RunResult::NeedsInputs => "Needs inputs",
         RunResult::InputsUnreadable => "Inputs unreadable",
         RunResult::Unavailable => "Unavailable",
-    }
+    };
+    let at = schedules::local(last.at);
+    let day = if at.date() == schedules::local(now).date() {
+        "today".to_owned()
+    } else {
+        at.format("%a, %b %-d").to_string()
+    };
+    format!("Last run: {result} {day} at {}", hours.time(at.time()))
 }
 
-pub(super) type CardRow = (&'static str, String, Tone);
-
-pub(super) fn card_rows(planned: &Planned, now: DateTime<Utc>, hours: Hours) -> Vec<CardRow> {
-    let mut rows = vec![("Schedule", summary(planned.trigger, hours), Tone::Neutral)];
-    if let Some(next) = planned.next {
-        let (text, tone) = match next {
-            NextRun::At(at) => (when(at, now, hours), Tone::Neutral),
-            NextRun::Paused => ("Paused".into(), Tone::Warning),
-            NextRun::Overdue => ("Overdue · After recovery".into(), Tone::Warning),
-        };
-        rows.push(("Next run", text, tone));
-    }
-    if let Some(last) = planned.last {
-        let tone = match last.result {
-            RunResult::Started => Tone::Neutral,
-            _ => Tone::Danger,
-        };
-        rows.push((
-            "Last run",
-            format!(
-                "{} · {}",
-                result_word(last.result),
-                when(last.at, now, hours)
-            ),
-            tone,
-        ));
-    }
-    rows
+pub(super) fn field_label(theme: &Theme, text: impl Into<SharedString>) -> Div {
+    div()
+        .text_caption(theme.typography)
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(theme.muted_foreground)
+        .child(text.into())
 }
 
 impl Manager {
-    pub(super) fn edit_schedule(&mut self, setup: SetupId, cx: &mut Context<Self>) {
+    pub(super) fn edit_schedule(&mut self, id: SetupId, cx: &mut Context<Self>) {
+        let Some(setup) = AccountsStore::read(cx).setup(id).cloned() else {
+            return;
+        };
         let hours = Hours::of_this_mac();
-        let planned = schedules::planned(setup, cx);
+        let planned = schedules::planned(id, cx);
         let existing = planned.is_some();
         let trigger = planned
             .map(|planned| planned.trigger)
@@ -220,7 +261,6 @@ impl Manager {
         );
         let subscription = cx.subscribe(&time, Self::schedule_input_event);
         self.schedule = Some(ScheduleForm {
-            open: true,
             setup,
             existing,
             saved_time,
@@ -244,42 +284,53 @@ impl Manager {
             InputEvent::Changed => {
                 if let Some(form) = &mut self.schedule {
                     form.saved_time = None;
-                    form.checking = None;
-                    if form.error.take().is_some() {
-                        cx.notify();
-                    }
+                    form.set_error(None, cx);
+                    cx.notify();
                 }
             }
         }
     }
 
-    pub(super) fn close_schedule(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn set_schedule_days(&mut self, days: WeekdaySet, cx: &mut Context<Self>) {
         if let Some(form) = &mut self.schedule {
-            form.open = false;
-            form.checking = None;
+            form.days = days;
+            form.set_error(None, cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn close_schedule(&mut self, cx: &mut Context<Self>) {
+        if self.schedule.take().is_some() {
             cx.notify();
         }
     }
 
     pub(super) fn save_schedule(&mut self, cx: &mut Context<Self>) {
-        let Some(form) = self.schedule.as_ref().filter(|form| form.open) else {
+        let Some(form) = self
+            .schedule
+            .as_ref()
+            .filter(|form| form.checking.is_none())
+        else {
             return;
         };
-        let Some(setup) = AccountsStore::read(cx).setup(form.setup) else {
+        let Some(setup) = AccountsStore::read(cx).setup(form.setup.id()) else {
             return self.close_schedule(cx);
         };
-        let checked = form.trigger(cx).and_then(|trigger| {
-            if setup.queue.is_empty() {
-                return Err((Part::Setup, NO_SCRIPT));
-            }
-            Ok(trigger)
-        });
-        let trigger = match checked {
-            Ok(checked) => checked,
-            Err((part, message)) => return self.refuse_schedule(part, message.into(), cx),
+        let Some(days) = Days::of(form.days) else {
+            return;
         };
+        if *setup != form.setup {
+            return self.finish_schedule(Err(ScheduleError::SetupChanged), cx);
+        }
+        let Some(at) = form.starts_at(cx) else {
+            return self.refuse_schedule(Part::Time, Refusal::Says(TIME.into()), cx);
+        };
+        if setup.queue.is_empty() {
+            return self.refuse_schedule(Part::Setup, Refusal::Says(NO_SCRIPT.into()), cx);
+        }
+        let trigger = ScheduleTrigger { at, days };
         if let Some(overlap) = commands::schedule_overlap(setup, trigger, cx) {
-            return self.refuse_schedule_with(Part::Time, ScheduleProblem::Overlap(overlap), cx);
+            return self.refuse_schedule(Part::Time, Refusal::Overlap(overlap), cx);
         }
         let setup = setup.clone();
         let checking = cx.spawn(async move |this, cx| {
@@ -305,169 +356,317 @@ impl Manager {
                 Ok(()) => commands::set_schedule(&setup, trigger, cx).await,
                 Err(message) => {
                     let _ = this.update(cx, |this, cx| {
-                        this.refuse_schedule(Part::Setup, message, cx)
+                        this.refuse_schedule(Part::Setup, Refusal::Says(message), cx)
                     });
                     return;
                 }
             };
-            let _ = this.update(cx, |this, cx| match saved {
-                Err(error) if !error.retries() => {
-                    let problem = match error {
-                        ScheduleError::Overlap(message) => {
-                            let overlap = AccountsStore::read(cx)
-                                .setup(setup.id())
-                                .and_then(|saved| commands::schedule_overlap(saved, trigger, cx));
-                            match overlap {
-                                Some(overlap) => (Part::Time, ScheduleProblem::Overlap(overlap)),
-                                None => {
-                                    (Part::Time, ScheduleProblem::GenericOverlap(message.into()))
-                                }
-                            }
-                        }
-                        other => (Part::Setup, ScheduleProblem::Text(other.to_string().into())),
-                    };
-                    this.refuse_schedule_with(problem.0, problem.1, cx)
-                }
-                saved => {
-                    this.close_schedule(cx);
-                    this.report_schedule_change(saved);
-                }
-            });
+            let _ = this.update(cx, |this, cx| this.finish_schedule(saved, cx));
         });
         if let Some(form) = &mut self.schedule {
             form.checking = Some(checking);
+            cx.notify();
         }
     }
 
-    fn refuse_schedule(&mut self, part: Part, message: SharedString, cx: &mut Context<Self>) {
-        self.refuse_schedule_with(part, ScheduleProblem::Text(message), cx);
-    }
-
-    fn refuse_schedule_with(
-        &mut self,
-        part: Part,
-        problem: ScheduleProblem,
-        cx: &mut Context<Self>,
-    ) {
+    pub(super) fn refuse_schedule(&mut self, part: Part, refusal: Refusal, cx: &mut Context<Self>) {
         if let Some(form) = &mut self.schedule {
-            form.checking = None;
-            form.error = Some((part, problem));
+            form.set_error(Some((part, refusal)), cx);
             cx.notify();
         }
     }
 
     pub(super) fn remove_schedule(&mut self, cx: &mut Context<Self>) {
-        let Some(setup) = self
-            .schedule
-            .as_ref()
-            .filter(|form| form.open)
-            .map(|form| form.setup)
-        else {
-            return;
-        };
-        self.close_schedule(cx);
-        self.report_schedule_change(commands::clear_schedule(setup, cx));
+        if let Some(setup) = self.schedule.as_ref().map(|form| form.setup.id()) {
+            let removed = commands::clear_schedule(setup, cx);
+            self.finish_schedule(removed, cx);
+        }
+    }
+
+    fn finish_schedule(&mut self, result: Result<(), ScheduleError>, cx: &mut Context<Self>) {
+        match result {
+            Err(error) if !error.retries() => {
+                let (part, refusal) = match error {
+                    ScheduleError::Overlap(_) => (Part::Time, self.overlap(cx)),
+                    _ => (Part::Setup, Refusal::Says(error.to_string().into())),
+                };
+                if let Some(form) = &mut self.schedule
+                    && let Some(setup) = AccountsStore::read(cx).setup(form.setup.id())
+                {
+                    form.setup = setup.clone();
+                }
+                self.refuse_schedule(part, refusal, cx)
+            }
+            _ => {
+                self.close_schedule(cx);
+                self.settle(Topic::Edits);
+            }
+        }
+    }
+
+    fn overlap(&self, cx: &App) -> Refusal {
+        let found = self.schedule.as_ref().and_then(|form| {
+            let days = Days::of(form.days)?;
+            let at = form.starts_at(cx)?;
+            let setup = AccountsStore::read(cx).setup(form.setup.id())?;
+            commands::schedule_overlap(setup, ScheduleTrigger { at, days }, cx)
+        });
+        found.map_or_else(|| Refusal::Says(SAME_START.into()), Refusal::Overlap)
     }
 
     pub(super) fn report_schedule_change(&mut self, result: Result<(), ScheduleError>) {
         match result {
-            Err(error) if !error.retries() => {
-                self.warn(Topic::Edits, format!("couldn't save the schedule: {error}"))
-            }
+            Err(error) if !error.retries() => self.warn(Topic::Edits, error.to_string()),
             _ => self.settle(Topic::Edits),
         }
     }
 
-    pub(super) fn schedule_dialog(
+    pub(super) fn schedule_control(
         &self,
         theme: &Theme,
-        form: &ScheduleForm,
-        hours: Hours,
+        view: &SetupView,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
-        let layout = theme.layout;
+        let id = view.setup.id();
+        let changed = with(cx, move |this, open, cx| {
+            if open {
+                this.edit_schedule(id, cx);
+            } else {
+                this.close_schedule(cx);
+            }
+        });
         let this = cx.weak_entity();
+        let popover = Popover::new(SharedString::from(format!("schedule-{id:?}")))
+            .trigger(schedule_trigger(theme, view.planned, schedules::now(cx)))
+            .content(move |_, _, cx| {
+                this.update(cx, |this, cx| this.schedule_panel(cx))
+                    .ok()
+                    .flatten()
+                    .unwrap_or_else(|| div().into_any_element())
+            })
+            .placement(Placement::new(Side::Bottom, Align::Start))
+            .width(px(300.0))
+            .inset(px(0.0))
+            .open(
+                self.schedule
+                    .as_ref()
+                    .is_some_and(|form| form.setup.id() == id),
+            )
+            .stays_open_in_background()
+            .on_open_change(changed);
+        div()
+            .debug_selector(|| "schedule-control".into())
+            .child(popover)
+    }
+
+    fn schedule_panel(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let form = self.schedule.as_ref()?;
+        let theme = &cx.theme().clone();
+        let planned = schedules::planned(form.setup.id(), cx);
+        let hours = Hours::of_this_mac();
+        let last = planned.and_then(|planned| planned.last).map(|last| {
+            let failed = last.result != RunResult::Started;
+            let text = last_text(last, schedules::now(cx), hours);
+            note(theme, "last-run", text).when(failed, |note| note.text_color(theme.destructive))
+        });
+        let wrong = match form.error(cx) {
+            Some((_, message)) => Some(message),
+            None if form.days.is_empty() && !form.existing => Some(DAYS.into()),
+            None if form.timeless(cx) => Some(NO_TIME.into()),
+            None => None,
+        };
+        Some(
+            v_flex()
+                .child(
+                    v_flex()
+                        .p(theme.space(3.0))
+                        .gap(theme.space(2.5))
+                        .child(self.schedule_days(theme, form.days, cx))
+                        .child(starts_at(theme, form, hours, cx))
+                        .children(last)
+                        .children(wrong.map(|wrong| problem(theme, "schedule-problem", wrong))),
+                )
+                .child(self.schedule_actions(theme, form, cx))
+                .into_any_element(),
+        )
+    }
+
+    fn schedule_days(&self, theme: &Theme, on: WeekdaySet, cx: &mut Context<Self>) -> Div {
+        let toggled = with(cx, move |this, (day, on_now): (Weekday, bool), cx| {
+            let mut days = on;
+            if on_now {
+                days.insert(day);
+            } else {
+                days.remove(day);
+            }
+            this.set_schedule_days(days, cx);
+        });
         let days = ToggleGroup::multiple(
             "schedule-days",
             "Days",
-            WEEK.map(|day| day.to_string()),
-            WEEK.map(|day| form.days.contains(day)),
-        )
-        .full_width()
-        .on_toggle(move |index, on, _, cx| {
-            let _ = this.update(cx, |manager, cx| {
-                if let Some(form) = &mut manager.schedule {
-                    if on {
-                        form.days.insert(WEEK[index]);
-                    } else {
-                        form.days.remove(WEEK[index]);
-                    }
-                    form.error = None;
-                    form.checking = None;
-                    cx.notify();
+            WEEK.map(|day| {
+                let item = ToggleItem::new(day.to_string());
+                if on.contains(day) {
+                    item.start_slot(icon(Icon::Check, theme.foreground).size(px(12.0)))
+                } else {
+                    item
                 }
-            });
-        });
-        let exists = form.existing;
-        let description: Option<SharedString> = if cx
-            .global::<crate::script_inputs::ScriptInputStore>()
-            .open_error()
-            .is_some()
-        {
-            Some("Schedules paused until saved inputs are available.".into())
-        } else if !exists {
-            Some(
-                format!(
-                    "Dailies refresh at {}",
-                    hours.time(schedules::refresh_time(cx))
-                )
-                .into(),
-            )
+            }),
+            WEEK.map(|day| on.contains(day)),
+        )
+        .columns(4)
+        .on_toggle(move |index, on, window, cx| toggled((WEEK[index], on), window, cx));
+        let (label, name, all) = if on.is_empty() {
+            ("All", "All days", WeekdaySet::ALL)
         } else {
-            None
+            ("Clear", "Clear days", WeekdaySet::EMPTY)
         };
-        let error = form.error(Part::Time, cx);
-        if form.open {
-            form.time.update(cx, |input, cx| {
-                input.set_description(error.as_ref().or(description.as_ref()).cloned(), cx);
-            });
-        }
-        let body = v_flex()
-            .gap(layout.space(4.0))
-            .child(Field::new("Days", days).error(form.error(Part::Days, cx)))
+        let everything = Button::new("schedule-all-days", name)
+            .variant(Variant::Ghost)
+            .w_full()
+            .rounded(theme.radius.small)
+            .font_weight(FontWeight::NORMAL)
+            .child(div().text_color(theme.muted_foreground).child(label))
+            .on_click(cx.listener(move |this, _, _, cx| this.set_schedule_days(all, cx)));
+        v_flex()
+            .gap(theme.space(1.0))
+            .child(field_label(theme, "Days"))
             .child(
-                Field::new("Starts at", div().w(px(120.0)).child(form.time.clone()))
-                    .inline()
-                    .when_some(description, Field::description)
-                    .error(error),
+                div().relative().child(days).child(
+                    div()
+                        .absolute()
+                        .right_0()
+                        .bottom_0()
+                        .w(relative(0.25))
+                        .pl(theme.space(0.75))
+                        .child(everything),
+                ),
             )
-            .children(
-                form.error(Part::Setup, cx)
-                    .map(|error| Alert::new("schedule-refused", Tone::Danger, error)),
-            );
-        let name = AccountsStore::read(cx)
-            .setup(form.setup)
-            .map(|setup| super::super::redacted::setup(setup.id(), setup.name.clone(), cx))
-            .unwrap_or_default();
-        let close = cx.listener(|this, _: &(), _, cx| this.close_schedule(cx));
-        Dialog::new("schedule-form", form.open, format!("Schedule {name}"))
-            .body(body)
-            .when(exists, |dialog| {
-                dialog.footer_start_slot(
-                    Button::new("schedule-remove", "Remove")
-                        .variant(Variant::Ghost)
-                        .on_click(cx.listener(|this, _, _, cx| this.remove_schedule(cx))),
-                )
-            })
-            .action(
+    }
+
+    fn schedule_actions(&self, theme: &Theme, form: &ScheduleForm, cx: &mut Context<Self>) -> Div {
+        let save = match (form.days.is_empty(), form.existing) {
+            (true, true) => Button::new("schedule-remove", "Remove schedule")
+                .variant(Variant::Danger)
+                .on_click(cx.listener(|this, _, _, cx| this.remove_schedule(cx))),
+            (no_days, _) => Button::new("schedule-save", "Save")
+                .variant(Variant::Primary)
+                .disabled(no_days || form.timeless(cx))
+                .busy(form.checking.is_some())
+                .on_click(cx.listener(|this, _, _, cx| this.save_schedule(cx))),
+        };
+        h_flex()
+            .justify_end()
+            .gap(theme.space(1.5))
+            .px(theme.space(3.0))
+            .py(theme.space(2.5))
+            .border_t_1()
+            .border_color(theme.border)
+            .child(
                 Button::new("schedule-cancel", "Cancel")
+                    .variant(Variant::Ghost)
                     .on_click(cx.listener(|this, _, _, cx| this.close_schedule(cx))),
             )
-            .action(
-                Button::new("schedule-save", "Save")
-                    .variant(Variant::Primary)
-                    .on_click(cx.listener(|this, _, _, cx| this.save_schedule(cx))),
-            )
-            .on_close(move |window, cx| close(&(), window, cx))
+            .child(save)
     }
+}
+
+fn schedule_trigger(theme: &Theme, planned: Option<Planned>, now: DateTime<Utc>) -> Button {
+    let muted = theme.muted_foreground;
+    let when = planned.map(|planned| schedule_text(planned.trigger, Hours::of_this_mac()));
+    let next = planned.and_then(|planned| planned.next);
+    let next = next.map(|next| {
+        let color = match next {
+            NextRun::At(_) => muted,
+            NextRun::Paused | NextRun::Overdue => theme.warning,
+        };
+        (next_text(next, now), color)
+    });
+    let label = match (&when, &next) {
+        (Some(when), Some((next, _))) => format!("{when} · {next}"),
+        (Some(when), None) => when.clone(),
+        (None, _) => "Add schedule".to_owned(),
+    };
+    Button::new("schedule", label)
+        .variant(Variant::Ghost)
+        .size(Size::Small)
+        .ml(-theme.space(1.5))
+        .px(theme.space(1.5))
+        .rounded(theme.radius.small)
+        .text_size(small(theme))
+        .font_weight(FontWeight::NORMAL)
+        .child(
+            h_flex()
+                .gap(theme.space(1.5))
+                .text_color(muted)
+                .child(icon(Icon::Clock, muted))
+                .child(match when {
+                    Some(when) => div()
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(theme.foreground)
+                        .child(when),
+                    None => div().child("Add schedule"),
+                })
+                .children(next.map(|(next, color)| {
+                    h_flex()
+                        .gap(theme.space(1.5))
+                        .child("·")
+                        .child(div().text_color(color).child(next))
+                }))
+                .child(icon(Icon::ChevronDown, muted).size(px(12.0))),
+        )
+}
+
+pub(super) fn note(
+    theme: &Theme,
+    id: &'static str,
+    text: impl Into<SharedString>,
+) -> Stateful<Div> {
+    let text = text.into();
+    div()
+        .id(id)
+        .role(Role::Status)
+        .aria_label(text.clone())
+        .text_caption(theme.typography)
+        .text_color(theme.muted_foreground)
+        .child(text)
+}
+
+pub(super) fn loading(theme: &Theme, id: &'static str, text: &'static str) -> Div {
+    h_flex()
+        .gap(theme.space(1.5))
+        .child(Spinner::new((id, 0_usize)).size(px(12.0)))
+        .child(note(theme, id, text).text_size(small(theme)))
+}
+
+pub(super) fn problem(
+    theme: &Theme,
+    id: &'static str,
+    text: impl Into<SharedString>,
+) -> Stateful<Div> {
+    note(theme, id, text)
+        .role(Role::Alert)
+        .text_color(theme.destructive)
+}
+
+fn starts_at(theme: &Theme, form: &ScheduleForm, hours: Hours, cx: &App) -> Div {
+    let refresh = (!form.existing).then(|| {
+        let refresh = hours.time(schedules::refresh_time(cx));
+        note(
+            theme,
+            "dailies-refresh",
+            format!("Dailies refresh at {refresh}"),
+        )
+    });
+    h_flex()
+        .justify_between()
+        .gap(theme.space(2.0))
+        .child(
+            v_flex()
+                .min_w_0()
+                .child(field_label(theme, "Starts at"))
+                .children(refresh),
+        )
+        .child(div().flex_none().w(px(96.0)).child(form.time.clone()))
 }

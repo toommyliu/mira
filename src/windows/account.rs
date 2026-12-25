@@ -2,10 +2,7 @@ use std::time::Instant;
 
 use gpui::{App, Context, EventEmitter, SharedString};
 
-use super::{
-    Loading, PlayerView,
-    account_card::{self, Glance},
-};
+use super::{Loading, PlayerView, glance::Glance};
 use crate::{
     accounts::{Account, AccountId},
     automation::sign_in::ConnectionStatus,
@@ -200,11 +197,8 @@ impl PlayerView {
     pub(super) fn glance(&self, now: Instant, cx: &App) -> Glance {
         let asking = self.dialog_queue().read(cx).active();
         let question = asking.as_ref().map(|dialog| dialog.request.message());
-        account_card::glance(
-            &super::redacted::summary(self.summary(cx), cx),
-            question,
-            now,
-        )
+        let summary = super::redacted::summary(self.summary(cx), cx);
+        Glance::open(&summary, question, now)
     }
 
     pub(super) fn character(&self) -> Option<&str> {

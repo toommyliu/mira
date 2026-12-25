@@ -1,0 +1,1064 @@
+use std::{path::PathBuf, time::Instant};
+
+use gpui::{
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle,
+    Focusable as _, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent,
+    ParentElement as _, Pixels, Role, ScrollHandle, SharedString, Stateful,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, div,
+    prelude::FluentBuilder as _, px,
+};
+use mira_ui::{
+    Theme, h_flex, nav,
+    primitives::{
+        Align, Button, Dialog, DropdownMenu, Icon, Input, Popover, Scrollbar,
+        button::{Size, Variant},
+        icon, small_icon,
+    },
+    theme::tabular,
+    v_flex,
+};
+
+use super::{
+    Ask, Manager, Scope,
+    blocker::{Answering, Blocker, MissingInputs, Quick, ServerList},
+    overview::{can_launch, edit_item, remove_item, small},
+    run::{RunRequest, quiet},
+    tab_of,
+    view::{back_link, title},
+};
+use crate::{
+    accounts::{Account, AccountId, AccountsStore},
+    fleet::{
+        commands::{self, TabRefusal},
+        view::FleetSnapshot,
+    },
+    scripting::DialogId,
+    tabs::{
+        access::TabSummary,
+        dialogs::DialogReply,
+        jobs::ScriptPhase,
+        presence::{Login, Presence, Standing, Waits},
+        queue::QueuedJobId,
+        registry::TabRegistry,
+        script::QueuedJobSummary,
+        setup::stoppable,
+    },
+    windows::{
+        capitalized,
+        glance::{Glance, ended, state},
+        log_page::{ExportFailed, LogPage, panel_head},
+        redacted,
+        scripts::home_relative,
+    },
+};
+
+const FACT_LINE: Pixels = px(20.0);
+const QUEUE_ROW: Pixels = px(32.0);
+const LOG_MIN: Pixels = px(240.0);
+const PICKER_WIDTH: Pixels = px(380.0);
+const PATH_WIDTHS: [Pixels; 2] = [px(200.0), px(420.0)];
+const EXPORT_FAILED: &str = "Couldn't save the log. Try again in a different folder.";
+
+pub(super) struct Detail {
+    account: AccountId,
+    log: Entity<LogPage>,
+    scroll: ScrollHandle,
+    answering: Option<Answering>,
+    missing: Option<MissingInputs>,
+    typed_in: Option<FocusHandle>,
+    choosing_server: bool,
+    picking: bool,
+    queue: FocusHandle,
+    cursor: Option<QueuedJobId>,
+    _export: Subscription,
+}
+
+impl Detail {
+    fn new(account: AccountId, cx: &mut Context<Manager>) -> Self {
+        let log = cx.new(LogPage::panel);
+        let export = cx.subscribe(&log, |this, _, _: &ExportFailed, cx| {
+            this.refuse(EXPORT_FAILED, cx)
+        });
+        Self {
+            account,
+            log,
+            scroll: ScrollHandle::new(),
+            answering: None,
+            missing: None,
+            typed_in: None,
+            choosing_server: false,
+            picking: false,
+            queue: cx.focus_handle(),
+            cursor: None,
+            _export: export,
+        }
+    }
+
+    pub(super) fn picking(&self) -> bool {
+        self.picking
+    }
+
+    fn next_prompt(&mut self) -> Option<(FocusHandle, Entity<Input>)> {
+        let shown = self.answering.as_ref().filter(|shown| !shown.sent)?;
+        self.typed_in.take().zip(shown.prompt.clone())
+    }
+}
+
+fn waiting(tab: &TabSummary) -> &[QueuedJobSummary] {
+    let first = tab.queue.len().saturating_sub(tab.status.script.waiting);
+    &tab.queue[first..]
+}
+
+fn can_switch(tab: &TabSummary) -> bool {
+    matches!(tab.status.login, Login::ChooseServer | Login::Online)
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub(super) enum Action {
+    Launch,
+    Show,
+    LogIn,
+    Run,
+    Stop,
+    Restart,
+    Server,
+    Close,
+}
+
+impl Action {
+    const ALL: [Self; 8] = [
+        Self::Launch,
+        Self::Show,
+        Self::LogIn,
+        Self::Run,
+        Self::Stop,
+        Self::Restart,
+        Self::Server,
+        Self::Close,
+    ];
+
+    pub(super) fn in_menu(id: &AccountId, fleet: &FleetSnapshot, cx: &App) -> Vec<Self> {
+        let presence = fleet.presence(id).unwrap_or(&Presence::Closed(None));
+        let tab = tab_of(fleet, id);
+        Self::ALL
+            .into_iter()
+            .filter(|action| *action != Self::Server && action.applies(id, presence, tab, cx))
+            .collect()
+    }
+
+    pub(super) fn label(self) -> &'static str {
+        match self {
+            Self::Launch => "Launch",
+            Self::Show => "Show tab",
+            Self::LogIn => "Log in",
+            Self::Run => "Run script…",
+            Self::Stop => "Stop",
+            Self::Restart => "Restart",
+            Self::Server => "Server…",
+            Self::Close => "Close tab",
+        }
+    }
+
+    fn icon(self) -> Icon {
+        match self {
+            Self::Launch | Self::Show => Icon::AppWindow,
+            Self::LogIn => Icon::LogIn,
+            Self::Run => Icon::Play,
+            Self::Stop => Icon::Square,
+            Self::Restart => Icon::RotateCcw,
+            Self::Server => Icon::Server,
+            Self::Close => Icon::X,
+        }
+    }
+
+    fn applies(
+        self,
+        id: &AccountId,
+        presence: &Presence,
+        tab: Option<&TabSummary>,
+        cx: &App,
+    ) -> bool {
+        match self {
+            Self::Launch => can_launch(Some(presence)),
+            Self::Show | Self::Close => presence.opened(),
+            Self::LogIn => tab.is_some_and(|tab| tab.controls.login),
+            Self::Run => !presence.broken(),
+            Self::Stop => !stoppable([(id.clone(), presence)], cx).is_empty(),
+            Self::Restart => tab.is_some_and(|tab| tab.status.script.can_retry),
+            Self::Server => tab.is_some_and(can_switch),
+        }
+    }
+
+    fn offered_by(self, blocker: &Blocker) -> bool {
+        match blocker.quick() {
+            Quick::LogIn { .. } => self == Self::LogIn,
+            Quick::Launch => self == Self::Launch,
+            Quick::Close => self == Self::Close,
+            Quick::Restart | Quick::RunAgain(_) => self == Self::Restart,
+            _ => self == Self::Server && matches!(blocker, Blocker::ChooseServer { .. }),
+        }
+    }
+
+    pub(super) fn run(
+        self,
+        manager: &mut Manager,
+        account: Account,
+        window: &mut Window,
+        cx: &mut Context<Manager>,
+    ) {
+        match self {
+            Self::Launch | Self::LogIn => manager.launch(vec![account], cx),
+            Self::Show => manager.show_account(account, cx),
+            Self::Run => manager.open_run(RunRequest::Account(account.id()), window, cx),
+            Self::Stop => manager.stop(vec![account], cx),
+            Self::Restart => manager.restart(&account, cx),
+            Self::Server => manager.pick_server(cx),
+            Self::Close => manager.close(vec![account], cx),
+        }
+    }
+}
+
+struct Fact {
+    label: &'static str,
+    value: SharedString,
+    note: Option<SharedString>,
+    path: Option<PathBuf>,
+}
+
+fn facts(presence: &Presence, glance: &Glance, now: Instant) -> Vec<Fact> {
+    let plain = |label, value: &Option<SharedString>, note: Option<SharedString>| {
+        Some(Fact {
+            label,
+            value: value.clone()?,
+            note,
+            path: None,
+        })
+    };
+    let script = |name: &SharedString, path: &std::path::Path, note| Fact {
+        label: "Script",
+        value: name.clone(),
+        note,
+        path: Some(path.to_owned()),
+    };
+    if let Some(summary) = presence.live() {
+        let place = summary.place.as_ref();
+        let character = summary.character.as_ref();
+        let level = character
+            .and_then(|character| character.level)
+            .map(|level| format!("level {level}").into());
+        let time = match summary.leading_script() {
+            Some(script) if script.phase == ScriptPhase::Stopped => Some(ended(script, now).into()),
+            _ => glance.time.clone(),
+        };
+        let progress = [time.as_ref(), summary.activity.as_ref()]
+            .into_iter()
+            .flatten()
+            .map(SharedString::as_ref)
+            .collect::<Vec<_>>()
+            .join(" · ");
+        let note = (!progress.is_empty()).then(|| progress.into());
+        return [
+            place.and_then(|place| plain("Server", &place.server, None)),
+            place.and_then(|place| plain("Map", &place.area, place.cell.clone())),
+            character.and_then(|character| plain("Class", &character.class, level)),
+            summary
+                .name
+                .as_ref()
+                .zip(summary.script.shown.as_ref())
+                .map(|(name, shown)| script(name, &shown.entry, note)),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+    }
+    let last = match presence {
+        Presence::Closed(last) => last.as_ref(),
+        Presence::Waiting(Waits::ToOpen(launch)) => launch.as_ref().map(|launch| &launch.script),
+        _ => None,
+    };
+    let last = last.map(|last| {
+        let failure = match &last.shown.phase {
+            ScriptPhase::Failed(error) => error.lines().next().map(capitalized),
+            _ => None,
+        };
+        let ended = matches!(presence, Presence::Closed(_)).then(|| ended(&last.shown, now));
+        let note: Vec<_> = ended.into_iter().chain(failure).collect();
+        let note = (!note.is_empty()).then(|| note.join(" · ").into());
+        script(&last.name, &last.shown.entry, note)
+    });
+    last.into_iter().collect()
+}
+
+fn script_name(theme: &Theme, name: SharedString, path: &std::path::Path) -> Popover {
+    let shown = home_relative(path);
+    let [least, most] = PATH_WIDTHS;
+    let width = theme.typography.mono * (shown.chars().count() as f32 * 0.62) + theme.space(6.0);
+    let (ink, quiet) = (theme.foreground, theme.foreground.opacity(0.5));
+    let trigger = Button::new("script-path-trigger", name.clone())
+        .variant(Variant::Ghost)
+        .description("Shows the script's file")
+        .flex_initial()
+        .min_w_0()
+        .h(FACT_LINE)
+        .px(px(0.0))
+        .text_size(small(theme))
+        .font_weight(FontWeight::NORMAL)
+        .child(
+            div()
+                .min_w_0()
+                .truncate()
+                .border_b_1()
+                .border_dashed()
+                .border_color(quiet)
+                .line_height(px(17.0))
+                .hover(move |name| name.border_color(ink))
+                .child(name.clone()),
+        );
+    Popover::new("script-path")
+        .align(Align::Start)
+        .width(width.clamp(least, most))
+        .trigger(trigger)
+        .content({
+            let theme = theme.clone();
+            move |_, _, _| {
+                v_flex()
+                    .gap(theme.space(1.0))
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(name.clone()))
+                    .child(
+                        div()
+                            .font_family(theme.mono_family.clone())
+                            .text_size(theme.typography.mono)
+                            .text_color(theme.muted_foreground)
+                            .child(shown.clone()),
+                    )
+                    .into_any_element()
+            }
+        })
+}
+
+impl Manager {
+    pub(super) fn sync_detail(&mut self, cx: &mut Context<Self>) {
+        let Some(id) = self.page.account().cloned() else {
+            self.detail = None;
+            return;
+        };
+        let mut detail = self
+            .detail
+            .take()
+            .filter(|detail| detail.account == id)
+            .unwrap_or_else(|| Detail::new(id.clone(), cx));
+        let fleet = self.fleet.read(cx).snapshot().clone();
+        let tab = tab_of(&fleet, &id);
+        let blocker = fleet
+            .presence(&id)
+            .and_then(|presence| Blocker::of(presence, tab));
+        let name = AccountsStore::read(cx)
+            .account(&id)
+            .map(|account| redacted::account(account, cx));
+        let log = tab
+            .and_then(|tab| TabRegistry::find(tab.id.number(), cx))
+            .map(|tab| tab.log);
+        detail.log.update(cx, |page, cx| {
+            page.export_as(name.unwrap_or_default());
+            page.show(log, cx);
+        });
+        detail.answering = Answering::follow(detail.answering, blocker.as_ref(), cx);
+        detail.missing = MissingInputs::follow(detail.missing, blocker.as_ref(), tab, cx);
+        let choosing = matches!(blocker, Some(Blocker::ChooseServer { .. }));
+        if choosing && !detail.choosing_server {
+            self.check_stale_servers(cx);
+        }
+        detail.choosing_server = choosing;
+        detail.picking &= !choosing && tab.is_some_and(can_switch);
+        self.detail = Some(detail);
+    }
+
+    pub(super) fn reply(
+        &mut self,
+        tab: u64,
+        dialog: DialogId,
+        reply: DialogReply,
+        cx: &mut Context<Self>,
+    ) {
+        let shown = self
+            .detail
+            .as_mut()
+            .and_then(|detail| detail.answering.as_mut())
+            .filter(|shown| shown.answers(tab, dialog));
+        if shown.as_ref().is_some_and(|shown| shown.sent) {
+            return;
+        }
+        let done = commands::reply_dialog(tab, dialog, reply, cx);
+        if let Some(shown) = shown {
+            shown.sent = done.is_ok();
+        }
+        self.command(done, cx);
+    }
+
+    pub(super) fn skip_now(&mut self, tab: u64, revision: u64, cx: &mut Context<Self>) {
+        let done =
+            commands::check_tab(tab, revision, cx).and_then(|_| commands::skip_current(tab, cx));
+        self.command(done, cx);
+    }
+
+    pub(super) fn clear_now(&mut self, tab: u64, revision: u64, cx: &mut Context<Self>) {
+        let done =
+            commands::check_tab(tab, revision, cx).and_then(|_| commands::clear_queue(tab, cx));
+        self.command(done, cx);
+    }
+
+    pub(super) fn answering(&self) -> Option<&Answering> {
+        self.detail.as_ref()?.answering.as_ref()
+    }
+
+    pub(super) fn typed_in(&mut self, prompt: FocusHandle) {
+        if let Some(detail) = &mut self.detail {
+            detail.typed_in = Some(prompt);
+        }
+    }
+
+    fn keep_typing(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((answered, prompt)) = self.detail.as_mut().and_then(Detail::next_prompt) else {
+            return;
+        };
+        if window
+            .focused(cx)
+            .is_none_or(|focus| focus == answered || focus == self.focus)
+        {
+            let prompt = prompt.focus_handle(cx);
+            window.defer(cx, move |window, cx| window.focus(&prompt, cx));
+        }
+    }
+
+    pub(super) fn log_search(&self, cx: &App) -> Option<Entity<Input>> {
+        let detail = self.detail.as_ref()?;
+        Some(detail.log.read(cx).search().clone())
+    }
+
+    pub(super) fn missing(&self) -> Option<&MissingInputs> {
+        self.detail.as_ref()?.missing.as_ref()
+    }
+
+    pub(super) fn missing_mut(&mut self) -> Option<&mut MissingInputs> {
+        self.detail.as_mut()?.missing.as_mut()
+    }
+
+    pub(super) fn read_missing_again(&mut self, cx: &mut Context<Self>) {
+        if let Some(detail) = &mut self.detail {
+            detail.missing = None;
+        }
+        self.sync_detail(cx);
+        cx.notify();
+    }
+
+    pub(super) fn pick_server(&mut self, cx: &mut Context<Self>) {
+        self.check_stale_servers(cx);
+        if let Some(detail) = &mut self.detail {
+            detail.picking = true;
+        }
+        cx.notify();
+    }
+
+    pub(super) fn stop_picking(&mut self, cx: &mut Context<Self>) {
+        if let Some(detail) = &mut self.detail {
+            detail.picking = false;
+        }
+        cx.notify();
+    }
+
+    fn with_queue(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&TabSummary, &mut Context<Self>) -> Option<Result<(), TabRefusal>>,
+    ) {
+        let Some(id) = self.page.account() else {
+            return;
+        };
+        let fleet = self.fleet.read(cx).snapshot().clone();
+        if let Some(done) = tab_of(&fleet, id).and_then(|tab| change(tab, cx)) {
+            self.command(done, cx);
+        }
+    }
+
+    fn move_job(&mut self, job: QueuedJobId, by: isize, cx: &mut Context<Self>) {
+        self.with_queue(cx, |tab, cx| {
+            let first = tab.queue.len() - waiting(tab).len();
+            let at = tab.queue.iter().position(|queued| queued.id == job)?;
+            let to = at.checked_add_signed(by)?;
+            if !(first..tab.queue.len()).contains(&to) {
+                return None;
+            }
+            let (number, revision) = (tab.id.number(), tab.controls.revision);
+            let checked = commands::check_tab(number, revision, cx);
+            Some(checked.and_then(|_| commands::move_queued(number, job, to, cx)))
+        });
+    }
+
+    fn remove_job(&mut self, job: QueuedJobId, window: &mut Window, cx: &mut Context<Self>) {
+        let mut next = None;
+        self.with_queue(cx, |tab, cx| {
+            let jobs = waiting(tab);
+            let at = jobs.iter().position(|queued| queued.id == job)?;
+            let beside = jobs.get(at + 1).or_else(|| jobs[..at].last());
+            next = beside.map(|beside| beside.id);
+            Some(commands::remove_queued(tab.id.number(), job, cx))
+        });
+        let focus = match &mut self.detail {
+            Some(detail) if next.is_some() => {
+                detail.cursor = next;
+                detail.queue.clone()
+            }
+            _ => self.focus.clone(),
+        };
+        window.focus(&focus, cx);
+    }
+
+    fn toggle_queue(&mut self, paused: bool, cx: &mut Context<Self>) {
+        self.with_queue(cx, |tab, cx| {
+            let number = tab.id.number();
+            Some(if paused {
+                commands::resume_queue(number, cx)
+            } else {
+                commands::pause_queue(number, cx)
+            })
+        });
+    }
+
+    fn queue_key(
+        &mut self,
+        event: &KeyDownEvent,
+        on: Option<QueuedJobId>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let by = match event.keystroke.key.as_str() {
+            "up" => -1,
+            "down" => 1,
+            _ => return,
+        };
+        let modifiers = event.keystroke.modifiers;
+        if modifiers.platform || modifiers.control || modifiers.shift || modifiers.function {
+            return;
+        }
+        cx.stop_propagation();
+        let Some(detail) = &mut self.detail else {
+            return;
+        };
+        let from = on.or(detail.cursor);
+        if modifiers.alt {
+            if let Some(job) = from {
+                self.move_job(job, by, cx);
+            }
+            return;
+        }
+        let fleet = self.fleet.read(cx).snapshot().clone();
+        let Some(jobs) = tab_of(&fleet, &detail.account).map(waiting) else {
+            return;
+        };
+        let last = jobs.len().saturating_sub(1);
+        let at = from.and_then(|from| jobs.iter().position(|job| job.id == from));
+        let to = match at {
+            Some(at) => at.saturating_add_signed(by).min(last),
+            None if by > 0 => 0,
+            None => last,
+        };
+        detail.cursor = jobs.get(to).map(|job| job.id);
+        window.focus(&detail.queue, cx);
+        cx.notify();
+    }
+
+    fn crumb(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let back = match self.setup(cx) {
+            Some(setup) if self.page.scope() != Scope::All => {
+                redacted::setup(setup.id(), setup.name.clone(), cx)
+            }
+            _ => "Overview".into(),
+        };
+        back_link(theme, back, cx.listener(|this, _, _, cx| this.back(cx))).h(theme.layout.control)
+    }
+
+    fn account_head(
+        &self,
+        theme: &Theme,
+        account: &Account,
+        glance: &Glance,
+        facts: Vec<Fact>,
+        cx: &App,
+    ) -> Div {
+        let step = glance.step.clone();
+        let step = step.filter(|_| glance.standing != Standing::Idle);
+        let fact = |fact: Fact| {
+            let value = match &fact.path {
+                Some(path) => script_name(theme, fact.value, path).into_any_element(),
+                None => div()
+                    .min_w_0()
+                    .truncate()
+                    .child(fact.value)
+                    .into_any_element(),
+            };
+            h_flex()
+                .h(FACT_LINE)
+                .min_w_0()
+                .gap(theme.space(2.0))
+                .child(value)
+                .children(fact.note.map(|note| {
+                    div()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.muted_foreground)
+                        .child(note)
+                }))
+        };
+        let column = || v_flex().gap(px(2.0));
+        let labels = column()
+            .flex_none()
+            .whitespace_nowrap()
+            .text_color(theme.muted_foreground)
+            .children(
+                facts
+                    .iter()
+                    .map(|fact| div().h(FACT_LINE).child(fact.label)),
+            );
+        let values = column()
+            .flex_1()
+            .min_w_0()
+            .children(facts.into_iter().map(fact));
+        v_flex()
+            .flex_none()
+            .px(theme.space(4.0))
+            .child(
+                h_flex()
+                    .min_w_0()
+                    .gap(theme.space(2.5))
+                    .child(
+                        title(theme, redacted::account(account, cx))
+                            .min_w_0()
+                            .truncate(),
+                    )
+                    .child(state(theme, glance.standing).flex_none())
+                    .children(step.map(|step| quiet(theme, step).min_w_0().truncate())),
+            )
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap(theme.space(3.0))
+                    .text_size(small(theme))
+                    .line_height(FACT_LINE)
+                    .font_features(tabular())
+                    .child(labels)
+                    .child(values),
+            )
+    }
+
+    fn account_actions(
+        &self,
+        theme: &Theme,
+        account: &Account,
+        presence: &Presence,
+        tab: Option<&TabSummary>,
+        blocker: Option<&Blocker>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let id = account.id();
+        let shown = Action::ALL.into_iter().filter(|action| {
+            action.applies(&id, presence, tab, cx)
+                && !blocker.is_some_and(|blocker| action.offered_by(blocker))
+        });
+        let shown: Vec<Action> = shown.collect();
+        let edits = !matches!(
+            blocker.map(Blocker::quick),
+            Some(Quick::LogIn { edit: true })
+        );
+        let (this, more) = (cx.weak_entity(), account.clone());
+        let more = DropdownMenu::new("account-more")
+            .trigger(
+                Button::new("account-more-trigger", "More")
+                    .variant(Variant::Outline)
+                    .end_slot(small_icon(Icon::ChevronDown, theme.muted_foreground)),
+            )
+            .items(move |_, cx| {
+                edits
+                    .then(|| edit_item(&this, &more))
+                    .into_iter()
+                    .chain([remove_item(&this, &more, cx)])
+                    .collect()
+            });
+        h_flex()
+            .flex_none()
+            .flex_wrap()
+            .gap(theme.space(1.5))
+            .px(theme.space(4.0))
+            .pt(theme.space(3.0))
+            .children(shown.into_iter().map(|action| {
+                let account = account.clone();
+                Button::new(action.label(), action.label())
+                    .variant(Variant::Outline)
+                    .start_slot(icon(action.icon(), theme.foreground).size(px(14.0)))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                        if event.click_count() == 1 {
+                            action.run(this, account.clone(), window, cx)
+                        }
+                    }))
+            }))
+            .child(more)
+    }
+
+    fn queue_section(
+        &self,
+        theme: &Theme,
+        account: &Account,
+        tab: &TabSummary,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let detail = self.detail.as_ref()?;
+        let jobs = waiting(tab);
+        let next = jobs.first()?;
+        let (number, revision) = (tab.id.number(), tab.controls.revision);
+        let paused = tab.queue_paused;
+        let tool = |id: &'static str, icon: Icon, label: &'static str| {
+            Button::icon(id, icon, label).size(Size::Small)
+        };
+        let skip = Ask::Skip {
+            tab: number,
+            revision,
+            account: account.clone(),
+            script: tab
+                .status
+                .name
+                .as_ref()
+                .map_or_else(|| "the current script".into(), ToString::to_string),
+            next: next.script_name.to_string(),
+        };
+        let clear = Ask::Clear {
+            tab: number,
+            revision,
+            account: account.clone(),
+            waiting: jobs.len(),
+        };
+        let (glyph, label) = if paused {
+            (Icon::Play, "Resume")
+        } else {
+            (Icon::Pause, "Pause")
+        };
+        let head =
+            panel_head(theme, "Up next")
+                .when(paused, |head| {
+                    head.child(
+                        div()
+                            .text_size(small(theme))
+                            .text_color(theme.muted_foreground)
+                            .child("Paused"),
+                    )
+                })
+                .child(div().flex_1())
+                .child(
+                    h_flex()
+                        .debug_selector(|| "queue-tools".into())
+                        .gap(theme.space(1.0))
+                        .child(
+                            tool("queue-skip", Icon::SkipForward, "Skip")
+                                .disabled(!tab.status.script.can_skip)
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.ask(skip.clone(), cx)),
+                                ),
+                        )
+                        .child(
+                            tool("queue-toggle", glyph, label)
+                                .when(paused, |toggle| toggle.variant(Variant::Secondary))
+                                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                                    if event.click_count() == 1 {
+                                        this.toggle_queue(paused, cx)
+                                    }
+                                })),
+                        )
+                        .child(tool("queue-clear", Icon::ListX, "Clear").on_click(
+                            cx.listener(move |this, _, _, cx| this.ask(clear.clone(), cx)),
+                        )),
+                );
+        let keyed = detail.queue.is_focused(window) && nav::keyboard_input(window, cx);
+        let last = jobs.len() - 1;
+        let rows = jobs.iter().enumerate().map(|(at, job)| {
+            let ringed = keyed && detail.cursor == Some(job.id);
+            self.queue_row(theme, job, at, last, ringed, cx)
+        });
+        let rows: Vec<_> = rows.collect();
+        let list = v_flex()
+            .id("queue-list")
+            .role(Role::List)
+            .aria_label("Up next")
+            .track_focus(&detail.queue.clone().tab_stop(true))
+            .px(theme.space(1.5))
+            .on_key_down(
+                cx.listener(|this, event, window, cx| this.queue_key(event, None, window, cx)),
+            )
+            .children(rows);
+        Some(
+            v_flex()
+                .flex_none()
+                .child(head)
+                .child(list)
+                .into_any_element(),
+        )
+    }
+
+    fn queue_row(
+        &self,
+        theme: &Theme,
+        job: &QueuedJobSummary,
+        at: usize,
+        last: usize,
+        ringed: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let id = job.id;
+        let name = &job.script_name;
+        let group = SharedString::from(format!("queued-{id:?}"));
+        let tool = |action: &str, icon: Icon, label: String, tip: &'static str| {
+            Button::icon(SharedString::from(format!("{action}-{id:?}")), icon, label)
+                .tooltip(tip)
+                .size(Size::Small)
+        };
+        let selector = name.clone();
+        h_flex()
+            .id(group.clone())
+            .debug_selector(move || format!("queued-{selector}"))
+            .role(Role::ListItem)
+            .aria_label(name.clone())
+            .aria_position_in_set(at + 1)
+            .aria_size_of_set(last + 1)
+            .relative()
+            .h(QUEUE_ROW)
+            .gap(theme.space(2.0))
+            .pl(theme.space(2.5))
+            .pr(theme.space(1.0))
+            .rounded(theme.radius.small)
+            .hover(|row| row.bg(theme.ghost_hover()))
+            .on_key_down(cx.listener(move |this, event, window, cx| {
+                this.queue_key(event, Some(id), window, cx)
+            }))
+            .child(
+                div()
+                    .flex_none()
+                    .min_w(px(14.0))
+                    .text_size(small(theme))
+                    .font_features(tabular())
+                    .text_color(theme.muted_foreground)
+                    .child((at + 1).to_string()),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(name.clone()))
+            .child(
+                h_flex()
+                    .flex_none()
+                    .gap(theme.space(1.0))
+                    .when(last > 0, |tools| {
+                        tools
+                            .child(
+                                tool("up", Icon::ChevronUp, format!("Move {name} up"), "Move up")
+                                    .shortcut("⌥↑")
+                                    .disabled(at == 0)
+                                    .on_click(
+                                        cx.listener(move |this, _, _, cx| {
+                                            this.move_job(id, -1, cx)
+                                        }),
+                                    ),
+                            )
+                            .child(
+                                tool(
+                                    "down",
+                                    Icon::ChevronDown,
+                                    format!("Move {name} down"),
+                                    "Move down",
+                                )
+                                .shortcut("⌥↓")
+                                .disabled(at == last)
+                                .on_click(
+                                    cx.listener(move |this, _, _, cx| this.move_job(id, 1, cx)),
+                                ),
+                            )
+                    })
+                    .child(
+                        tool(
+                            "remove",
+                            Icon::Trash,
+                            format!("Remove {name} from the queue"),
+                            "Remove",
+                        )
+                        .on_click(cx.listener(
+                            move |this, event: &ClickEvent, window, cx| {
+                                if event.click_count() == 1 {
+                                    this.remove_job(id, window, cx)
+                                }
+                            },
+                        )),
+                    ),
+            )
+            .when(ringed, |row| {
+                row.child(theme.ring_around(theme.ring, theme.radius.small, px(0.0)))
+            })
+    }
+
+    fn server_picker(&self, tab: &TabSummary, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let close = cx.listener(|this, _: &(), _, cx| this.stop_picking(cx));
+        Dialog::new(
+            "server-picker",
+            self.detail.as_ref().is_some_and(Detail::picking),
+            "Choose server",
+        )
+        .width(PICKER_WIDTH)
+        .body(ServerList::new("switch", tab, cx.weak_entity()))
+        .on_close(move |window, cx| close(&(), window, cx))
+    }
+
+    pub(super) fn account_page(
+        &mut self,
+        theme: &Theme,
+        id: &AccountId,
+        fleet: &FleetSnapshot,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        self.keep_typing(window, cx);
+        let page = v_flex().relative().flex_1().min_w_0().min_h_0();
+        let top = self
+            .pane_top(theme, window, cx)
+            .child(self.crumb(theme, cx));
+        let page = page.child(top).children(self.notices(theme, cx));
+        let Some(account) = AccountsStore::read(cx).account(id).cloned() else {
+            return page.into_any_element();
+        };
+        let closed = Presence::Closed(None);
+        let presence = fleet.presence(id).unwrap_or(&closed);
+        let tab = tab_of(fleet, id);
+        let blocker = Blocker::of(presence, tab);
+        let now = Instant::now();
+        let glance = Glance::of(presence, None, now);
+        let facts = facts(presence, &glance, now);
+        let head = self.account_head(theme, &account, &glance, facts, cx);
+        let actions = self.account_actions(theme, &account, presence, tab, blocker.as_ref(), cx);
+        let divided = || div().flex_none().border_t_1().border_color(theme.border);
+        let blocked = blocker.map(|blocker| {
+            divided().child(self.blocker_section(theme, &account, &blocker, tab, cx))
+        });
+        let queue = tab
+            .and_then(|tab| self.queue_section(theme, &account, tab, window, cx))
+            .map(|queue| divided().pb(theme.space(4.0)).child(queue));
+        let picker = tab
+            .filter(|tab| can_switch(tab))
+            .map(|tab| self.server_picker(tab, cx));
+        let Some(detail) = &self.detail else {
+            return page.child(head).child(actions).into_any_element();
+        };
+        nav::set_scroll_root(&detail.scroll, window, cx);
+        let log = divided()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_h(LOG_MIN)
+            .child(detail.log.clone());
+        page.child(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .flex_1()
+                .min_h_0()
+                .child(
+                    div()
+                        .id("account-scroll")
+                        .flex_1()
+                        .min_h_0()
+                        .overflow_y_scroll()
+                        .track_scroll(&detail.scroll)
+                        .child(
+                            v_flex()
+                                .min_h_full()
+                                .child(head)
+                                .child(actions.pb(theme.space(4.0)))
+                                .children(blocked)
+                                .children(queue)
+                                .child(log),
+                        ),
+                )
+                .child(Scrollbar::new("account-scrollbar", detail.scroll.clone())),
+        )
+        .children(picker)
+        .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::tabs::presence::{Place, ScriptState, Summary};
+
+    fn listed(presence: &Presence) -> Vec<(&'static str, String, Option<String>)> {
+        let now = Instant::now();
+        let glance = Glance::of(presence, None, now);
+        facts(presence, &glance, now)
+            .into_iter()
+            .map(|fact| {
+                let note = fact.note.map(|note| note.to_string());
+                (fact.label, fact.value.to_string(), note)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn the_server_shows_only_while_the_account_is_in_the_game() {
+        let logging_in = Summary::test(Login::LoggingIn { attempt: 1, of: 3 }, None);
+        let playing = Summary {
+            place: Some(Place {
+                server: Some("Artix".into()),
+                area: None,
+                cell: None,
+            }),
+            ..Summary::test(Login::Online, None)
+        };
+        assert_eq!(listed(&Presence::Closed(None)), []);
+        assert_eq!(listed(&Presence::Open(logging_in)), []);
+        assert_eq!(
+            listed(&Presence::Open(playing)),
+            [("Server", "Artix".to_owned(), None)]
+        );
+    }
+
+    #[test]
+    fn an_open_account_says_when_its_script_ended_and_names_only_a_stop() {
+        let at = Instant::now() - Duration::from_secs(20 * 60);
+        let failed = ScriptPhase::Failed("bank is full".into());
+        for (phase, note) in [
+            (ScriptPhase::Running, "20m"),
+            (ScriptPhase::Finished, "20m ago"),
+            (failed, "20m ago"),
+            (ScriptPhase::Stopped, "stopped 20m ago"),
+        ] {
+            let script = ScriptState::test("/s/daily.ts", phase, Some(at));
+            let open = Presence::Open(Summary::test(Login::Online, Some(script)));
+            let (.., shown) = listed(&open).pop().unwrap();
+            assert_eq!(shown.as_deref(), Some(note));
+        }
+    }
+
+    #[test]
+    fn a_closed_account_says_how_its_last_script_ended_and_why() {
+        let ended = Instant::now() - Duration::from_secs(20 * 60);
+        let cases = [
+            (ScriptPhase::Finished, "finished 20m ago"),
+            (
+                ScriptPhase::Failed("bank is full\n  at farm (daily.ts:3)".into()),
+                "failed 20m ago · Bank is full",
+            ),
+        ];
+        for (phase, note) in cases {
+            let last = ScriptState::test("/s/daily.ts", phase, Some(ended));
+            let facts = listed(&Presence::Closed(Some(last)));
+            assert_eq!(
+                facts,
+                [("Script", "daily.ts".to_owned(), Some(note.to_owned()))]
+            );
+        }
+    }
+}

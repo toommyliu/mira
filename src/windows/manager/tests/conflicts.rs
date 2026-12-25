@@ -1,4 +1,5 @@
 use super::*;
+use crate::windows::manager::{Noted, Same};
 
 #[gpui::test]
 fn a_manual_run_checks_live_work_after_reading_and_again_at_confirmation(
@@ -40,18 +41,73 @@ fn a_manual_run_checks_live_work_after_reading_and_again_at_confirmation(
         });
     };
     check_prompt(cx);
-    cx.update(|window, cx| {
+    cx.update(|_, cx| {
         crate::script_inputs::save(&hunt, kills(750), cx);
         running("warlord.ts", cx);
-        manager.update(cx, |m, cx| m.confirm(window, cx));
+        manager.update(cx, |m, cx| m.confirm(cx));
     });
     cx.run_until_parked();
     check_prompt(cx);
-    cx.update(|window, cx| manager.update(cx, |m, cx| m.confirm(window, cx)));
+    manager.update(cx, |m, cx| m.confirm(cx));
     cx.run_until_parked();
     let [client] = cx.update(|_, cx| Client::clients(cx)).try_into().unwrap();
     assert_eq!(listed_in(&client, cx), [(hunt, Some(kills(500)))]);
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_script_changed_while_replacing_is_asked_about_leaves_the_running_one_alone() {
+    let taking = |key: &str| {
+        format!(
+            r#"export const inputs = {{ {key}: {{type: "number", label: "Kills", default: 1}} }};"#
+        )
+    };
+    for (change, changed, refused) in [
+        (
+            "broken",
+            "export default function* ( {".to_owned(),
+            "Mira couldn't read the script. Check it in Scripts.",
+        ),
+        (
+            "renamed",
+            taking("count"),
+            "Check the script inputs or choose another preset.",
+        ),
+    ] {
+        let mut app = gpui::TestAppContext::single();
+        let name = format!("{change}-while-asking");
+        let (manager, cx, dir) = open_manager(&name, None, &mut app);
+        init_client(&dir, cx);
+        let hunt = dir.join("hunt.ts");
+        std::fs::write(&hunt, taking("kills")).unwrap();
+        manager.update(cx, |manager, cx| {
+            let noted = Noted {
+                same: Same::Restart,
+                values: None,
+                typed: true,
+            };
+            let targets = accounts(cx, &["main"]);
+            manager.run_with(targets, hunt.clone(), Some(kills(7)), Some(noted), cx);
+            let daily = ended("daily.ts", ScriptPhase::Running, Instant::now());
+            set_presence(
+                id("main"),
+                online("main", "yulgar", "Enter", Some(daily)),
+                cx,
+            );
+        });
+        cx.run_until_parked();
+        assert_eq!(busy_in_prompt(&manager, cx).unwrap(), ["main"], "{change}");
+        std::fs::write(&hunt, changed).unwrap();
+        manager.update(cx, |manager, cx| manager.confirm(cx));
+        cx.run_until_parked();
+        assert!(
+            cx.update(|_, cx| Client::clients(cx)).is_empty(),
+            "{change}"
+        );
+        assert_eq!(notice(&manager, cx).as_deref(), Some(refused));
+        app.quit();
+        std::fs::remove_dir_all(dir).unwrap();
+    }
 }
 
 #[gpui::test]
@@ -128,9 +184,9 @@ fn a_start_that_finds_a_busy_account_can_replace_wait_behind_or_leave_its_script
             );
             assert!(Client::clients(cx).is_empty());
         });
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             manager.update(cx, |manager, cx| match &conflicts {
-                Conflicts::Replace => manager.confirm(window, cx),
+                Conflicts::Replace => manager.confirm(cx),
                 _ => manager.start_beside(conflicts.clone(), cx),
             })
         });
@@ -150,8 +206,9 @@ fn busy_in_prompt(
     manager.read_with(cx, |manager, _| {
         match &manager.confirm.as_ref().filter(|confirm| confirm.open)?.ask {
             Ask::Start { busy, .. } => Some(busy.names()),
-            Ask::Run { conflicts, .. } => {
-                Some(conflicts.iter().map(|found| found.name.clone()).collect())
+            Ask::Run { agreed, .. } => {
+                let names = agreed.conflicts.iter().map(|found| found.name.clone());
+                Some(names.collect())
             }
             _ => None,
         }
@@ -185,13 +242,13 @@ fn a_confirmed_replacement_asks_again_once_another_account_gets_busy() {
         cx.run_until_parked();
         assert_eq!(busy_in_prompt(&manager, cx).unwrap(), ["main"]);
 
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             if setup {
-                manager.update(cx, |manager, cx| manager.confirm(window, cx));
+                manager.update(cx, |manager, cx| manager.confirm(cx));
                 work("alt2", "daily.ts", cx);
             } else {
                 work("alt2", "daily.ts", cx);
-                manager.update(cx, |manager, cx| manager.confirm(window, cx));
+                manager.update(cx, |manager, cx| manager.confirm(cx));
             }
         });
         cx.run_until_parked();
@@ -199,7 +256,7 @@ fn a_confirmed_replacement_asks_again_once_another_account_gets_busy() {
         assert!(!cx.read(|cx| dispatched("main", cx) || dispatched("alt2", cx)));
 
         cx.update(|_, cx| work("main", "daily.ts", cx));
-        cx.update(|window, cx| manager.update(cx, |manager, cx| manager.confirm(window, cx)));
+        manager.update(cx, |manager, cx| manager.confirm(cx));
         cx.run_until_parked();
         assert_eq!(
             busy_in_prompt(&manager, cx).unwrap(),
@@ -207,7 +264,7 @@ fn a_confirmed_replacement_asks_again_once_another_account_gets_busy() {
             "main started another script"
         );
 
-        cx.update(|window, cx| manager.update(cx, |manager, cx| manager.confirm(window, cx)));
+        manager.update(cx, |manager, cx| manager.confirm(cx));
         cx.run_until_parked();
         assert_eq!(busy_in_prompt(&manager, cx), None);
         assert!(cx.read(|cx| dispatched("main", cx) && dispatched("alt2", cx)));
@@ -262,7 +319,7 @@ fn a_confirmed_replacement_asks_again_once_more_scripts_queue_behind_a_closed_ac
                 start_now(&more, Conflicts::Enqueue, Attention::Background, cx).detach();
             });
             cx.run_until_parked();
-            cx.update(|window, cx| manager.update(cx, |m, cx| m.confirm(window, cx)));
+            manager.update(cx, |m, cx| m.confirm(cx));
             cx.run_until_parked();
             assert_eq!(busy_in_prompt(&manager, cx).unwrap(), ["alt2"]);
             assert_eq!(
@@ -270,7 +327,7 @@ fn a_confirmed_replacement_asks_again_once_more_scripts_queue_behind_a_closed_ac
                 Some((warlord, 2))
             );
         }
-        cx.update(|window, cx| manager.update(cx, |m, cx| m.confirm(window, cx)));
+        manager.update(cx, |m, cx| m.confirm(cx));
         cx.run_until_parked();
         assert_eq!(busy_in_prompt(&manager, cx), None);
         assert_eq!(
@@ -302,7 +359,7 @@ fn a_manual_run_asks_before_replacing_scripts_a_closed_account_waits_to_open_wit
     assert_eq!(busy_in_prompt(&manager, cx).unwrap(), ["alt2"]);
     let waiting = |cx: &gpui::App| waiting_to_open("alt2", cx);
     assert_eq!(cx.read(waiting), Some((warlord, 1)));
-    cx.update(|window, cx| manager.update(cx, |manager, cx| manager.confirm(window, cx)));
+    manager.update(cx, |manager, cx| manager.confirm(cx));
     cx.run_until_parked();
     assert_eq!(cx.read(waiting), Some((hunt.clone(), 1)));
 
@@ -328,38 +385,30 @@ fn a_manual_run_asks_before_replacing_scripts_a_closed_account_waits_to_open_wit
 fn confirming_a_manual_run_asks_about_a_setup_started_since(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("run-then-setup", None, cx);
     init_client(&dir, cx);
-    manager.update(cx, |manager, cx| {
+    let hunts = vec![Step::of(dir.join("hunt.ts"))];
+    cx.update(|_, cx| {
         cx.default_global::<TabRegistry>().detached = true;
         account_settings::init(dir.join("characters"), cx);
-        let hunting = ended("hunt.ts", ScriptPhase::Running, Instant::now());
-        supply(
-            HashMap::from([(id("main"), online("main", "yulgar", "Enter", Some(hunting)))]),
-            cx,
-        );
+        start_one(&Setup::new("Hunts".into(), vec![id("main")], hunts), cx);
+    });
+    cx.run_until_parked();
+    manager.update(cx, |manager, cx| {
         let targets = accounts(cx, &["main", "alt2"]);
         manager.run(targets, dir.join("daily.ts"), cx);
     });
     cx.run_until_parked();
     assert_eq!(busy_in_prompt(&manager, cx).unwrap(), ["main"]);
 
-    let started = cx.update(|window, cx| {
+    cx.update(|_, cx| {
         let mut farm = setup_named("Warlord farm", cx);
         farm.members = vec![id("alt2")];
-        let started = start_now(&farm, Conflicts::Ask, Attention::Background, cx);
-        manager.update(cx, |manager, cx| manager.confirm(window, cx));
-        started
+        start_one(&farm, cx);
+        manager.update(cx, |manager, cx| manager.confirm(cx));
     });
-    assert_eq!(busy_in_prompt(&manager, cx).unwrap(), ["main", "alt2"]);
-    assert_eq!(
-        cx.foreground_executor().block_test(started),
-        DispatchOutcome::Reached
-    );
     cx.run_until_parked();
-    let [client] = cx.update(|_, cx| Client::clients(cx)).try_into().unwrap();
-    assert_eq!(
-        listed_in(&client, cx),
-        [(dir.join("warlord.ts"), Some(Default::default()))]
-    );
+    assert_eq!(busy_in_prompt(&manager, cx).unwrap(), ["main", "alt2"]);
+    let waiting = cx.read(|cx| waiting_to_open("alt2", cx));
+    assert_eq!(waiting, Some((dir.join("warlord.ts"), 1)));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -406,6 +455,30 @@ fn a_manual_run_that_never_starts_leaves_a_setup_on_its_way_alone() {
         app.quit();
         std::fs::remove_dir_all(dir).unwrap();
     }
+}
+
+#[gpui::test]
+fn a_run_from_the_dialog_asks_about_a_setup_still_being_checked(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("run-beside-check", None, cx);
+    init_client(&dir, cx);
+    let _checking = manager.update(cx, |manager, cx| {
+        cx.default_global::<TabRegistry>().detached = true;
+        account_settings::init(dir.join("characters"), cx);
+        let pending = PendingRuns::edit(cx);
+        let accepted = pending.accept();
+        let checking = pending.validate(&id("alt2"), accepted);
+        let noted = Noted {
+            same: Same::Leave,
+            values: None,
+            typed: false,
+        };
+        let targets = accounts(cx, &["alt2"]);
+        manager.run_with(targets, dir.join("hunt.ts"), None, Some(noted), cx);
+        checking
+    });
+    cx.run_until_parked();
+    assert_eq!(busy_in_prompt(&manager, cx).unwrap(), ["alt2"]);
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[gpui::test]
@@ -594,10 +667,10 @@ fn confirming_a_stop_reaches_an_account_that_opened_while_it_asked(cx: &mut gpui
             manager.update(cx, |manager, cx| manager.stop_setup(cx));
         });
         cx.run_until_parked();
-        cx.update(|window, cx| {
+        cx.update(|_, cx| {
             let tab = open_main(cx);
             assert!(tab.read(cx).script.status().playing);
-            manager.update(cx, |manager, cx| manager.confirm(window, cx));
+            manager.update(cx, |manager, cx| manager.confirm(cx));
             assert!(!tab.read(cx).script.status().playing);
         });
     });

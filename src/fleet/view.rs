@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::PathBuf, sync::Arc};
+use std::{collections::HashMap, sync::Arc};
 
 use gpui::{App, AppContext as _, Entity, Global, SharedString, Subscription, WeakEntity};
 
@@ -17,7 +17,7 @@ use crate::{
     },
 };
 
-#[derive(PartialEq)]
+#[derive(Clone, PartialEq)]
 pub(crate) struct SetupView {
     pub(crate) setup: Setup,
     pub(crate) summary: Option<SharedString>,
@@ -76,7 +76,6 @@ pub(crate) struct FleetSnapshot {
     pub(crate) accounts_revision: u64,
     pub(crate) accounts: HashMap<AccountId, Presence>,
     pub(crate) tabs: Vec<TabSummary>,
-    pub(crate) loaded: Vec<PathBuf>,
     pub(crate) timed: bool,
     pub(crate) setups: Arc<[SetupView]>,
 }
@@ -103,7 +102,6 @@ impl FleetSnapshot {
             accounts_revision: store.generation(),
             accounts,
             tabs: state.tabs,
-            loaded: state.loaded,
             timed,
             setups,
         }

@@ -24,7 +24,6 @@ pub enum Icon {
     CircleDot,
     Clock,
     Copy,
-    FileCode,
     FilePlus2,
     GalleryVerticalEnd,
     Pencil,
@@ -43,7 +42,6 @@ pub enum Icon {
     LayoutGrid,
     ListX,
     LogIn,
-    MapPin,
     Pause,
     Minus,
     Pin,
@@ -60,7 +58,6 @@ pub enum Icon {
     Square,
     Trash,
     TriangleAlert,
-    User,
     X,
 }
 
@@ -95,7 +92,6 @@ impl Icon {
             Icon::CircleDot => "icons/circle-dot.svg",
             Icon::Clock => "icons/clock.svg",
             Icon::Copy => "icons/copy.svg",
-            Icon::FileCode => "icons/file-code.svg",
             Icon::FilePlus2 => "icons/file-plus-2.svg",
             Icon::GalleryVerticalEnd => "icons/gallery-vertical-end.svg",
             Icon::Pencil => "icons/pencil.svg",
@@ -114,7 +110,6 @@ impl Icon {
             Icon::LayoutGrid => "icons/layout-grid.svg",
             Icon::ListX => "icons/list-x.svg",
             Icon::LogIn => "icons/log-in.svg",
-            Icon::MapPin => "icons/map-pin.svg",
             Icon::Pause => "icons/pause.svg",
             Icon::Minus => "icons/minus.svg",
             Icon::Pin => "icons/pin.svg",
@@ -131,7 +126,6 @@ impl Icon {
             Icon::Square => "icons/square.svg",
             Icon::Trash => "icons/trash.svg",
             Icon::TriangleAlert => "icons/triangle-alert.svg",
-            Icon::User => "icons/user.svg",
             Icon::X => "icons/x.svg",
         }
     }

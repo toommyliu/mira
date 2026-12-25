@@ -1,4 +1,4 @@
-use gpui::{App, AppContext as _, AsyncApp, Task};
+use gpui::{App, AppContext as _, AsyncApp, SharedString, Task};
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{HashMap, HashSet},
@@ -13,16 +13,17 @@ use crate::{
         AccountId, AccountsStore,
         setups::{self, Setup, SetupError, SetupId, Step},
     },
+    packages::is_skua_script,
     schedules::{self, RunResult, ScheduleError},
     script_inputs::{self, Definition, Supplied, Values},
-    scripting::{DialogId, Launch},
+    scripting::{DialogId, Launch, RuntimeFailure},
     tabs::{
         access::{
             Accepted, AccountCommand, PendingRuns, Rejected, TabCommand, TabControls, TabHandle,
             Validated, Validation,
         },
         dialogs::DialogReply,
-        inspector::{self, StartBlocker, ready_to_run},
+        inspector::{self, InputRead, StartBlocker, ready_to_run},
         jobs::JobRequest,
         queue::QueuedJobId,
         registry::TabRegistry,
@@ -38,6 +39,7 @@ pub(crate) use crate::tabs::{
     setup::{Conflicts, Unstarted},
 };
 
+#[derive(Clone, PartialEq)]
 pub(crate) enum ScriptRef {
     CatalogId(String),
     Path(PathBuf),
@@ -82,6 +84,7 @@ impl CatalogChecks {
     }
 }
 
+#[derive(Clone, PartialEq)]
 pub(crate) struct SetupDraft {
     pub(crate) name: String,
     pub(crate) members: Vec<AccountId>,
@@ -91,13 +94,13 @@ pub(crate) struct SetupDraft {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum SetupUpdateError {
-    #[error("The saved setups changed. Reload the setup before saving.")]
+    #[error("Accounts or setups changed. Close this and open it again.")]
     Stale,
-    #[error("The setup no longer exists.")]
+    #[error("This setup was deleted.")]
     Gone,
-    #[error("The script is no longer in the catalog.")]
+    #[error("The script changed or moved. Choose it again from the library.")]
     Script,
-    #[error("Each member must be a distinct saved account.")]
+    #[error("Choose each saved account only once.")]
     Member,
     #[error(transparent)]
     Save(#[from] SetupError),
@@ -206,6 +209,7 @@ async fn save_setup(
     Ok(id)
 }
 
+#[derive(Clone, PartialEq)]
 pub(crate) enum RunInputs {
     Current,
     Preset(Uuid),
@@ -222,28 +226,35 @@ impl RunInputs {
         let inputs = match self {
             Self::Current => ready_to_run(read, &script_inputs::saved(&entry, cx))?,
             Self::Preset(id) => {
-                let definition = inspector::input_definition(read)?.ok_or(TabRefusal::Inputs)?;
+                let definition = inspector::input_definition(read)?;
+                if definition.is_none() && !is_skua_script(&entry) {
+                    return Err(TabRefusal::Inputs);
+                }
                 let preset = script_inputs::for_launch(&entry, cx)
                     .and_then(|inputs| inputs.preset(id))
                     .ok_or(TabRefusal::Inputs)?;
-                Supplied::Values(
-                    definition
-                        .resolve(&preset.values)
-                        .map_err(|_| TabRefusal::Inputs)?,
-                )
+                ready_to_run(read, &Supplied::Values(preset.values.clone()))?
             }
-            Self::Overrides(values) => {
-                let fields = inspector::input_definition(read)?.map_or(&[][..], Definition::fields);
-                if values
-                    .keys()
-                    .any(|key| !fields.iter().any(|field| field.key == *key))
-                {
-                    return Err(TabRefusal::Inputs);
-                }
-                ready_to_run(read, &Supplied::Values(values))?
-            }
+            Self::Overrides(values) => Supplied::Values(launch_values(read, values, true)?),
         };
         Ok(Launch { entry, inputs })
+    }
+}
+
+pub(crate) fn launch_values(
+    read: &InputRead,
+    values: Values,
+    typed: bool,
+) -> Result<Values, TabRefusal> {
+    let definition = inspector::input_definition(read)?;
+    let fields = definition.map_or(&[][..], Definition::fields);
+    let declared = |key: &String| fields.iter().any(|field| field.key == *key);
+    if typed && !values.keys().all(declared) {
+        return Err(TabRefusal::Inputs);
+    }
+    match definition {
+        Some(definition) => definition.resolve(&values).map_err(|_| TabRefusal::Inputs),
+        None => Ok(values),
     }
 }
 
@@ -253,16 +264,15 @@ pub(crate) struct PresetSummary {
 }
 
 pub(crate) enum ScriptInputsSnapshot {
-    TypeScript {
+    Read {
         definition: Option<Definition>,
+        unread: Option<SharedString>,
         presets: Vec<PresetSummary>,
         current: Values,
         defaults: Values,
     },
-    Skua {
-        presets: Vec<PresetSummary>,
-    },
     Broken(String),
+    DotnetUnavailable(RuntimeFailure),
     Unreadable,
 }
 
@@ -270,9 +280,12 @@ pub(crate) async fn inspect_script_inputs(
     path: PathBuf,
     cx: &mut AsyncApp,
 ) -> ScriptInputsSnapshot {
-    let read = cx
-        .update(|cx| inspector::read_static(path.clone(), cx))
+    let inspected = cx
+        .update(|cx| inspector::read_for_remote(path.clone(), cx))
         .await;
+    let Some((read, unread)) = inspected else {
+        return ScriptInputsSnapshot::Broken("The input check stopped.".into());
+    };
     let definition = match read {
         Ok(declared) => match declared.inputs {
             Ok(definition) => definition,
@@ -281,8 +294,8 @@ pub(crate) async fn inspect_script_inputs(
         Err(inspector::InputError::Script(_, message)) => {
             return ScriptInputsSnapshot::Broken(message);
         }
-        Err(inspector::InputError::DotnetUnavailable(_)) => {
-            return ScriptInputsSnapshot::Unreadable;
+        Err(inspector::InputError::DotnetUnavailable(failure)) => {
+            return ScriptInputsSnapshot::DotnetUnavailable(failure);
         }
     };
     cx.update(|cx| {
@@ -297,9 +310,6 @@ pub(crate) async fn inspect_script_inputs(
                 name: preset.name.clone(),
             })
             .collect();
-        if crate::packages::is_skua_script(&path) {
-            return ScriptInputsSnapshot::Skua { presets };
-        }
         let defaults = definition
             .iter()
             .flat_map(Definition::fields)
@@ -308,8 +318,9 @@ pub(crate) async fn inspect_script_inputs(
                 Some((field.key.clone(), value))
             })
             .collect();
-        ScriptInputsSnapshot::TypeScript {
+        ScriptInputsSnapshot::Read {
             definition,
+            unread,
             presets,
             current: inputs.current.clone(),
             defaults,
@@ -387,9 +398,6 @@ async fn check_and_run(
     let mut checks = CatalogChecks::default();
     let (entry, number, revision, wanted) = cx.update(|cx| {
         let entry = checks.resolve(script, cx).ok_or(TabRefusal::Script)?;
-        if matches!(inputs, RunInputs::Overrides(_)) && crate::packages::is_skua_script(&entry) {
-            return Err(TabRefusal::Inputs);
-        }
         let number = target.tab(cx)?;
         let view = number.map(|n| mode.check(n, cx)).transpose()?;
         let account = match &target {
@@ -540,6 +548,14 @@ fn dispatch(tab: u64, command: TabCommand, cx: &mut App) -> Result<(), TabRefusa
     Ok(TabRegistry::find(tab, cx)
         .ok_or(TabRefusal::Gone)?
         .dispatch(command, cx)?)
+}
+
+pub(crate) fn check_tab(tab: u64, revision: u64, cx: &App) -> Result<TabControls, TabRefusal> {
+    let controls = TabRegistry::find(tab, cx).ok_or(TabRefusal::Gone)?.controls;
+    if controls.revision != revision {
+        return Err(TabRefusal::Stale);
+    }
+    Ok(controls)
 }
 
 pub(crate) fn close_tab(tab: u64, cx: &mut App) -> Result<(), TabRefusal> {
@@ -1023,7 +1039,7 @@ where
         };
 
         // Reading Skua options can run the script's constructor.
-        if crate::packages::is_skua_script(&entry) && !unchanged(&cx).await {
+        if is_skua_script(&entry) && !unchanged(&cx).await {
             return Err(TabRefusal::Script);
         }
         let read = cx.update(|cx| -> Result<_, TabRefusal> {
@@ -1196,11 +1212,12 @@ mod tests {
         });
         cx.run_until_parked();
         let mut app = cx.to_async();
-        let ScriptInputsSnapshot::TypeScript {
+        let ScriptInputsSnapshot::Read {
             definition: Some(definition),
             presets,
             current,
             defaults,
+            ..
         } = inspect_script_inputs(path.clone(), &mut app).await
         else {
             panic!()
@@ -1270,11 +1287,6 @@ mod tests {
             assert_eq!(last, &saved);
             assert_eq!(script_inputs::inputs(&path, cx).unwrap().current, saved);
         });
-        let skua = dir.path().join("quest.cs");
-        fs::write(&skua, "").unwrap();
-        assert!(
-            matches!(inspect_script_inputs(skua, &mut app).await, ScriptInputsSnapshot::Skua { presets } if presets.is_empty())
-        );
         fs::write(&path, "export default function* () {}").unwrap();
         assert_eq!(
             run(RunMode::Run, RunInputs::Preset(presets[0].id)).await,
@@ -1367,7 +1379,7 @@ mod tests {
         assert!(saving.as_mut().now_or_never().is_none());
         cx.run_until_parked();
         let _blocked = block_replacement(dir.path().join("accounts.json"));
-        cx.update(|cx| AccountsStore::rename_setup(id, "Later", cx).unwrap());
+        cx.update(|cx| AccountsStore::save_setup(Some(id), "Later", |_| {}, cx).unwrap());
         saving.await.unwrap();
         assert!(AccountsStore::flush(&mut cx.to_async()).await.is_err());
         cx.read(|cx| assert_eq!(setup(id, cx).name, "Saved"));
@@ -1488,7 +1500,7 @@ mod tests {
             ));
             assert!(saving.as_mut().now_or_never().is_none());
             cx.update(|cx| {
-                AccountsStore::rename_setup(id, "Another edit", cx).unwrap();
+                AccountsStore::save_setup(Some(id), "Another edit", |_| {}, cx).unwrap();
             });
             assert!(matches!(saving.await, Err(SetupUpdateError::Stale)));
             assert_eq!(cx.read(|cx| setup(id, cx).name.clone()), "Another edit");
@@ -2060,7 +2072,7 @@ export default function* () {}"#,
         });
         assert!(matches!(
             start_setup(start(), |_| true, &mut app).await,
-            Err(Unstarted::NeedsInputs(message)) if message.starts_with("Step 2 · hunt.ts — ")
+            Err(Unstarted::NeedsInputs(message)) if message.starts_with("Step 2 · hunt.ts needs inputs: ")
         ));
         cx.update(|cx| AccountsStore::edit_setup(id, |setup| setup.queue.clear(), cx).unwrap());
         assert!(matches!(

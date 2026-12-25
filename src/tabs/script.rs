@@ -87,7 +87,7 @@ pub(crate) struct Script {
     close_timeout: Option<Task<()>>,
 }
 
-#[derive(PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct QueuedJobSummary {
     pub(crate) id: QueuedJobId,
     pub(crate) script: PathBuf,

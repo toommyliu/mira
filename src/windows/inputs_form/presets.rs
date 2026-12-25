@@ -66,7 +66,7 @@ impl InputsForm {
         });
         self.saved = Some(current.clone());
         self.touched = true;
-        show_drafts(definition, fields, texts, cx);
+        show_drafts(definition, fields, texts, &self.visits, cx);
         script_inputs::edit(script, cx, |inputs| {
             inputs.current = current;
             inputs.selected_preset_id = Some(id);
@@ -91,7 +91,7 @@ impl InputsForm {
         };
         *drafts = undo.drafts;
         self.saved = Some(undo.current.clone());
-        show_drafts(definition, drafts, texts, cx);
+        show_drafts(definition, drafts, texts, &self.visits, cx);
         script_inputs::edit(script, cx, |inputs| {
             inputs.current = undo.current;
             inputs.selected_preset_id = undo.selection.filter(|id| inputs.preset(*id).is_some());
@@ -170,7 +170,7 @@ impl InputsForm {
         let library = AccountsStore::read(cx);
         if library.open_error().is_some() {
             prompt.blocked = true;
-            prompt.message = Some("Mira couldn’t check which setups use this preset.".into());
+            prompt.message = Some("Mira couldn't check which setups use this preset.".into());
             cx.notify();
             return;
         }
@@ -187,14 +187,14 @@ impl InputsForm {
         }
         prompt.blocked = deleting && !names.is_empty();
         prompt.message = Some(match (deleting, names.is_empty()) {
-            (true, true) => {
-                format!("Delete “{name}”? Your current inputs will stay as they are.")
-            }
+            (true, true) => "Your saved inputs stay the same.".to_owned(),
             (true, false) => {
-                format!("Choose another preset in {names} before deleting “{name}”.")
+                format!("Choose another preset in {names} before deleting {name}.")
             }
-            (false, true) => format!("Replace “{name}” with the current inputs?"),
-            (false, false) => format!("Updating “{name}” changes future runs of {names}."),
+            (false, true) => "This replaces the preset with the saved inputs.".to_owned(),
+            (false, false) => format!(
+                "This replaces the preset with the saved inputs and changes future runs of {names}."
+            ),
         });
         cx.notify();
     }
@@ -215,7 +215,7 @@ impl InputsForm {
                         form.check_setups(id, true, cx);
                     } else if let Some(prompt) = &mut form.presets.prompt {
                         prompt.message =
-                            Some("Mira couldn’t check which setups use this preset.".into());
+                            Some("Mira couldn't check which setups use this preset.".into());
                         cx.notify();
                     }
                 });
@@ -280,11 +280,19 @@ impl InputsForm {
 fn dialog(form: &Entity<InputsForm>, cx: &App) -> Dialog {
     let inputs = form.read(cx);
     let prompt = inputs.presets.prompt.as_ref();
+    let about = |verb: &str, id: Uuid| {
+        let script = inputs.source.script();
+        let saved = script.and_then(|script| script_inputs::inputs(script, cx));
+        match saved.and_then(|saved| saved.preset(id)) {
+            Some(preset) => format!("{verb} {}?", preset.name).into(),
+            None => SharedString::from(format!("{verb} preset")),
+        }
+    };
     let (title, label, variant) = match prompt.map(|p| p.action) {
-        Some(PresetAction::Delete(_)) => ("Delete preset", "Delete", Variant::Danger),
-        Some(PresetAction::Update(_)) => ("Update preset", "Update", Variant::Primary),
-        Some(PresetAction::Rename(_)) => ("Rename preset", "Rename", Variant::Primary),
-        _ => ("Save as preset", "Save", Variant::Primary),
+        Some(PresetAction::Delete(id)) => (about("Delete", id), "Delete preset", Variant::Danger),
+        Some(PresetAction::Update(id)) => (about("Update", id), "Update preset", Variant::Primary),
+        Some(PresetAction::Rename(_)) => ("Rename preset".into(), "Rename", Variant::Primary),
+        _ => ("Save as preset".into(), "Save", Variant::Primary),
     };
     let valid = inputs.valid_name(cx);
     let this = form.downgrade();
@@ -302,7 +310,7 @@ fn dialog(form: &Entity<InputsForm>, cx: &App) -> Dialog {
             prompt.is_some_and(|p| p.action == PresetAction::Save),
             |d| {
                 d.description(
-                    "A preset saves this script’s current inputs so you can reuse them later.",
+                    "A preset keeps a copy of this script's saved inputs so you can use them again.",
                 )
             },
         )
@@ -317,7 +325,7 @@ fn dialog(form: &Entity<InputsForm>, cx: &App) -> Dialog {
                 )
                 .when(duplicate, |d| d.body("That preset name is taken."))
         })
-        .action(Button::new("cancel-preset", "Cancel").on_click(move |_, w, cx| cancel(w, cx)))
+        .action(Button::new("cancel-preset", "Cancel").variant(Variant::Ghost).on_click(move |_, w, cx| cancel(w, cx)))
         .action(
             Button::new("confirm-preset", label)
                 .variant(variant)

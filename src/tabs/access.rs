@@ -435,7 +435,27 @@ impl TabRegistry {
         });
         access.collect = |_, state, cx| {
             (Self::access(cx).unwrap().presences)(&mut state.presences, cx);
+            if let Some(tabs) = cx.try_global::<SuppliedTabs>() {
+                state.tabs = tabs.0.clone();
+            }
         };
+    }
+
+    #[cfg(test)]
+    pub(crate) fn supply_tabs(tabs: Vec<TabSummary>, cx: &mut App) {
+        cx.set_global(SuppliedTabs(tabs));
+        cx.global_mut::<Self>();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn supply_handles(
+        account_tab: fn(&AccountId, &App) -> Option<u64>,
+        find: fn(u64, &App) -> Option<TabHandle>,
+        cx: &mut App,
+    ) {
+        let access = cx.global_mut::<Self>().access.as_mut().unwrap();
+        access.account_tab = account_tab;
+        access.find = find;
     }
 
     pub(crate) fn presences(
@@ -453,6 +473,12 @@ impl TabRegistry {
         Some((Self::access(cx)?.observe)(mark, cx))
     }
 }
+
+#[cfg(test)]
+struct SuppliedTabs(Vec<TabSummary>);
+
+#[cfg(test)]
+impl gpui::Global for SuppliedTabs {}
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct TabControls {
@@ -479,11 +505,11 @@ impl TabControls {
 pub(crate) struct TabState {
     pub(crate) presences: HashMap<AccountId, Presence>,
     pub(crate) tabs: Vec<TabSummary>,
-    pub(crate) loaded: Vec<PathBuf>,
 }
 
 #[derive(Clone, PartialEq)]
 pub(crate) struct TabSummary {
+    pub(crate) account: Option<AccountId>,
     pub(crate) active_dialog: Option<Arc<ActiveDialog>>,
     pub(crate) queue: Arc<[QueuedJobSummary]>,
     pub(crate) queue_paused: bool,
@@ -498,6 +524,7 @@ impl TabSummary {
     pub(crate) fn read(tab: &impl TabPlayer, setup: Option<SharedString>, cx: &App) -> Self {
         let status = tab.script().status();
         Self {
+            account: None,
             active_dialog: tab.dialog_queue().read(cx).active(),
             queue: tab.script().queue_summary(cx),
             queue_paused: !status.playing && (status.waiting > 0 || status.can_stop_queue),
@@ -758,8 +785,8 @@ impl TabObserver {
                 |session, linked| {
                     let view = &session.view;
                     let player = view.read(cx);
-                    state.loaded.extend(player.script().entry().cloned());
-                    let tab = TabSummary::read(player, setup.clone(), cx);
+                    let mut tab = TabSummary::read(player, setup.clone(), cx);
+                    tab.account = linked.then(|| session.account(cx)).flatten();
                     let summary = linked.then(|| tab.status.clone());
                     state.tabs.push(tab);
                     subscriptions.push(view.clone());

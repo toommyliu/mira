@@ -63,8 +63,10 @@ pub(crate) enum ScheduleError {
         "Mira can't read schedules.json, so it can't change schedules. Check the file's permissions, then try again."
     )]
     Unread,
-    #[error("Couldn't back up unreadable schedules: {0}")]
-    Backup(io::Error),
+    #[error(
+        "Mira couldn't back up the schedules it can't read, so nothing was saved. Check disk space and permissions."
+    )]
+    Backup(#[source] io::Error),
     #[error("{0}")]
     Write(#[from] io::Error),
 }
@@ -318,7 +320,9 @@ impl ScheduleStore {
                 return Ok(SaveOutcome::ChangedOutside);
             }
             if self.left_out {
-                let backup = data_file::copy_aside(&self.path).map_err(ScheduleError::Backup)?;
+                let backup = data_file::copy_aside(&self.path)
+                    .inspect_err(|error| tracing::error!(%error, "couldn't back up the schedules"))
+                    .map_err(ScheduleError::Backup)?;
                 tracing::warn!(backup = %backup.display(), "kept a copy of the schedules that couldn't be read");
                 self.left_out = false;
             }
@@ -431,7 +435,7 @@ fn persist_once(cx: &mut App) -> Result<SaveOutcome, ScheduleError> {
         }
         Err(error) => error,
     };
-    let warning = format!("Schedule changes are active but unsaved. {error}. Mira will retry. Quitting now will discard the changes.").into();
+    let warning = "Mira couldn't save the schedules. Check disk space and permissions. Your changes are lost if you quit before Mira saves them.".into();
     if let Some(retry) = &mut scheduler.retry {
         retry.warning = warning;
     } else {
@@ -573,7 +577,8 @@ pub(crate) struct Planned {
     pub(crate) next: Option<NextRun>,
 }
 
-pub(crate) const RECOVERY_WARNING: &str = "Overdue runs may immediately replace active work.";
+const MISSED_RUNS: &str =
+    "Once it's fixed, missed runs start right away and stop whatever their accounts are running.";
 
 pub(crate) fn paused_by(cx: &App) -> Option<&script_inputs::RecoveryProblem> {
     let problem = cx
@@ -584,6 +589,16 @@ pub(crate) fn paused_by(cx: &App) -> Option<&script_inputs::RecoveryProblem> {
         .schedules
         .is_empty())
     .then_some(problem)
+}
+
+pub(crate) fn missed_runs(cx: &App) -> Option<&'static str> {
+    paused_by(cx)?;
+    let schedules = &cx.global::<ScheduleDriver>().store.schedules;
+    schedules
+        .keys()
+        .filter_map(|setup| planned(*setup, cx)?.next)
+        .any(|next| next == NextRun::Overdue)
+        .then_some(MISSED_RUNS)
 }
 
 pub(crate) fn planned(setup: SetupId, cx: &App) -> Option<Planned> {

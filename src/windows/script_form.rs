@@ -40,7 +40,7 @@ pub(super) fn drafts(definition: &Definition, saved: &Values) -> Vec<FieldDraft>
                 Ok(value) => FieldDraft::fresh(draft_of(field, &value)),
                 Err(reason) => FieldDraft {
                     draft: starting(field),
-                    stale: Some(format!("Saved value {value} {reason}").into()),
+                    stale: Some(format!("{}: saved value {value} {reason}", field.label).into()),
                 },
             },
         })
@@ -89,10 +89,12 @@ fn draft_of(field: &InputField, value: &Json) -> Draft {
 }
 
 pub(super) fn value(field: &InputField, draft: &Draft) -> Result<Json, SharedString> {
+    let label = &field.label;
+    let missing = || SharedString::from(format!("Enter {label}"));
     match (&field.kind, draft) {
         (InputKind::Text { required, .. }, Draft::Text(text)) => {
             if *required && text.trim().is_empty() {
-                Err("Required".into())
+                Err(missing())
             } else {
                 Ok(Json::from(text.as_ref()))
             }
@@ -103,20 +105,21 @@ pub(super) fn value(field: &InputField, draft: &Draft) -> Result<Json, SharedStr
             },
             Draft::Text(text),
         ) => {
-            let enter = if *integer {
-                "Enter a whole number"
-            } else {
-                "Enter a number"
-            };
-            let parsed = parse_number(text).ok_or(enter)?;
+            let parsed = parse_number(text).ok_or_else(|| {
+                SharedString::from(if *integer {
+                    format!("{label} needs a whole number")
+                } else {
+                    format!("Enter a number for {label}")
+                })
+            })?;
             check_number(parsed, *integer, *min, *max)
-                .map_err(|reason| SharedString::from(super::capitalized(&reason)))?;
+                .map_err(|reason| SharedString::from(format!("{label} {reason}")))?;
             Ok(number(parsed))
         }
         (InputKind::MultiText { required, .. }, Draft::Entries { entries, typing }) => {
             let entries = with_entries(entries.clone(), entries.len(), typing);
             if *required && entries.is_empty() {
-                Err("Required".into())
+                Err(missing())
             } else {
                 Ok(Json::from(
                     entries.iter().map(SharedString::as_ref).collect::<Vec<_>>(),
@@ -127,7 +130,7 @@ pub(super) fn value(field: &InputField, draft: &Draft) -> Result<Json, SharedStr
         (InputKind::Select { options, .. }, Draft::Choice(choice)) => choice
             .and_then(|index| options.get(index))
             .map(|option| Json::from(option.as_str()))
-            .ok_or_else(|| "Choose one".into()),
+            .ok_or_else(|| format!("Choose {label}").into()),
         (InputKind::MultiSelect { options, .. }, Draft::Choices(chosen)) => Ok(Json::from(
             options
                 .iter()
@@ -136,7 +139,7 @@ pub(super) fn value(field: &InputField, draft: &Draft) -> Result<Json, SharedStr
                 .map(|(option, _)| option.as_str())
                 .collect::<Vec<_>>(),
         )),
-        _ => Err("Enter a value".into()),
+        _ => Err(missing()),
     }
 }
 
@@ -152,13 +155,15 @@ pub(super) fn values(definition: &Definition, drafts: &[FieldDraft]) -> Option<V
         .fields()
         .iter()
         .zip(drafts)
-        .map(|(field, draft)| {
-            if draft.stale.is_some() {
-                return None;
-            }
-            Some((field.key.clone(), value(field, &draft.draft).ok()?))
-        })
+        .map(|(field, draft)| Some((field.key.clone(), usable(field, draft)?)))
         .collect()
+}
+
+pub(super) fn usable(field: &InputField, draft: &FieldDraft) -> Option<Json> {
+    match draft.stale {
+        Some(_) => None,
+        None => value(field, &draft.draft).ok(),
+    }
 }
 
 pub(super) fn with_entries(
@@ -303,10 +308,10 @@ mod tests {
             errors(&definition, &drafts),
             vec![
                 None,
-                Some("Enter a whole number".into()),
+                Some("Kills needs a whole number".into()),
                 None,
                 None,
-                Some("Choose one".into()),
+                Some("Choose Day".into()),
                 None
             ]
         );
@@ -333,11 +338,11 @@ mod tests {
             })))
         );
         for (text, expected) in [
-            ("1.5", "Must be a whole number"),
-            ("0", "Must be at least 1"),
-            ("1e3", "Enter a whole number"),
-            ("NaN", "Enter a whole number"),
-            ("five", "Enter a whole number"),
+            ("1.5", "Kills must be a whole number"),
+            ("0", "Kills must be at least 1"),
+            ("1e3", "Kills needs a whole number"),
+            ("NaN", "Kills needs a whole number"),
+            ("five", "Kills needs a whole number"),
         ] {
             drafts[1].draft = Draft::Text(text.into());
             assert_eq!(
@@ -349,7 +354,7 @@ mod tests {
         drafts[0].draft = Draft::Text("  ".into());
         assert_eq!(
             error(&definition.fields()[0], &drafts[0]),
-            Some("Required".into())
+            Some("Enter Monster".into())
         );
     }
 
@@ -370,10 +375,10 @@ mod tests {
             errors(&definition, &drafts),
             vec![
                 None,
-                Some("Saved value 0 must be at least 1".into()),
+                Some("Kills: saved value 0 must be at least 1".into()),
                 None,
                 None,
-                Some("Saved value \"Gold\" isn't one of the options".into()),
+                Some("Day: saved value \"Gold\" isn't one of the options".into()),
                 None
             ]
         );
@@ -403,7 +408,7 @@ mod tests {
         };
         let fresh = drafts(&definition, &Values::new());
         assert_eq!(fresh, vec![entries(&[], "")]);
-        assert_eq!(error(field, &fresh[0]), Some("Required".into()));
+        assert_eq!(error(field, &fresh[0]), Some("Enter Maps".into()));
         assert_eq!(
             values(
                 &definition,
@@ -418,7 +423,7 @@ mod tests {
         let stale = drafts(&definition, &saved(json!({ "maps": ["lair", "lair"] })));
         assert_eq!(
             error(field, &stale[0]),
-            Some("Saved value [\"lair\",\"lair\"] lists \"lair\" twice".into())
+            Some("Maps: saved value [\"lair\",\"lair\"] lists \"lair\" twice".into())
         );
         assert_eq!(
             rows(

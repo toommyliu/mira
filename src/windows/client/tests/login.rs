@@ -35,7 +35,7 @@ fn a_signed_out_tab_lists_a_script_as_soon_as_it_is_asked_for(cx: &mut gpui::Tes
 fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_out_tab(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::windows::account_card::{self, CardJob};
+    use crate::windows::glance::Glance;
 
     let (client, cx, folder) = launching("waiting-readers", cx);
     let (main, alt) = (account("main"), account("alt"));
@@ -49,13 +49,9 @@ fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_ou
         client.read_with(cx, |client, cx| {
             let states = Client::presences_across(&[client], [account.id()], cx);
             let presence = &states[&account.id()];
-            let card = account_card::card(&main, presence, Instant::now());
-            let line = match &card.job {
-                CardJob::Line(line) => line.text.to_string(),
-                CardJob::Loading(_) => String::new(),
-            };
+            let row = Glance::of(presence, None, Instant::now());
             (
-                (card.standing, card.state.to_string(), line, card.actions),
+                (row.standing, row.says, row.script),
                 presence.queued().map(Path::to_path_buf),
                 presence.busy_with().map(Path::to_path_buf),
                 presence.has_work(),
@@ -64,7 +60,7 @@ fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_ou
     };
     let in_a_launch = read(&main, cx);
     assert_eq!(in_a_launch.1, Some(hunt.clone()));
-    assert_eq!(in_a_launch.0.2, "hunt.ts");
+    assert_eq!(in_a_launch.0.2.as_deref(), Some("hunt.ts"));
     assert_eq!(read(&alt, cx), in_a_launch);
 
     let (dashboard, sidebar) = tab.read_with(cx, |tab, cx| {
@@ -81,13 +77,13 @@ fn a_script_that_waits_for_a_login_reads_the_same_in_a_launch_and_in_a_signed_ou
 
     let asking = ScriptStatus::showing(&hunt, ScriptPhase::NeedsInput, None);
     tab.update(cx, |tab, _| tab.script.jobs.publish_as(asking));
-    let card = read(&alt, cx).0.0;
+    let manager = read(&alt, cx).0.0;
     let (row, tally) = client.read_with(cx, |client, cx| {
         let row = client.rows(cx)[0].glance.standing;
         (row, client.standing(&client.sessions[0], cx))
     });
     assert!(
-        [card, row, tally]
+        [manager, row, tally]
             .iter()
             .all(|standing| standing.needs_you())
     );
@@ -282,7 +278,7 @@ fn a_tab_that_cannot_be_logged_in_says_why_and_leaves_no_error_behind(
     let Login::Failed(error) = login_of(&tab, cx) else {
         panic!("the tab shows {:?}", login_of(&tab, cx));
     };
-    assert!(error.contains("accounts.json isn't valid"), "{error}");
+    assert!(error.contains("accounts.json is damaged"), "{error}");
     assert_eq!(
         cx.update(|_, cx| TabRegistry::unopened(&main.id(), cx)),
         None
@@ -309,7 +305,7 @@ fn an_error_opening_an_account_lasts_until_it_is_asked_for_again_or_a_tab_holds_
         std::fs::write(folder.join("accounts.json"), &valid).unwrap();
         cx.update(|_, cx| crate::accounts::AccountsStore::reload(cx));
         let error = cx.update(|_, cx| TabRegistry::unopened(&main.id(), cx));
-        assert!(error.is_some_and(|error| error.contains("accounts.json isn't valid")));
+        assert!(error.is_some_and(|error| error.contains("accounts.json is damaged")));
     };
     let error =
         |cx: &mut gpui::VisualTestContext| cx.update(|_, cx| TabRegistry::unopened(&main.id(), cx));
