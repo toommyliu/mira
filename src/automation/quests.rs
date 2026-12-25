@@ -472,165 +472,137 @@ mod tests {
         }
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn missing_quests_load_once_the_avatar_is_ready_and_are_checked_again() {
-        LocalSet::new()
-            .run_until(async {
-                let (log, events, state) = start(Log {
-                    loading_avatar: true,
-                    missing: true,
-                    ..Log::default()
-                });
-                register(&state, None);
-                settle().await;
-                assert_eq!(log.borrow().calls, 1);
-                log.borrow_mut().loading_avatar = false;
-                gain_items(&events);
-                settle().await;
-                assert_eq!(log.borrow().loads, 1);
-                assert_eq!(log.borrow().accepted, 1);
-            })
-            .await;
+        let (log, events, state) = start(Log {
+            loading_avatar: true,
+            missing: true,
+            ..Log::default()
+        });
+        register(&state, None);
+        settle().await;
+        assert_eq!(log.borrow().calls, 1);
+        log.borrow_mut().loading_avatar = false;
+        gain_items(&events);
+        settle().await;
+        assert_eq!(log.borrow().loads, 1);
+        assert_eq!(log.borrow().accepted, 1);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn disabling_quests_stops_load_retries_and_item_subscriptions() {
-        LocalSet::new()
-            .run_until(async {
-                let (log, events, state) = start(Log {
-                    missing: true,
-                    defer_load: true,
-                    ..Log::default()
-                });
-                register(&state, None);
-                settle().await;
-                assert_eq!(log.borrow().loads, 1);
-                assert_eq!(events.subscribers(), 1);
-                let before = log.borrow().calls;
-                state.send_modify(|state| state.config.enabled = false);
-                settle().await;
-                assert_eq!(events.subscribers(), 0);
-                gain_items(&events);
-                sleep(CHECK_EVERY * 2).await;
-                assert_eq!(log.borrow().calls, before);
-            })
-            .await;
+        let (log, events, state) = start(Log {
+            missing: true,
+            defer_load: true,
+            ..Log::default()
+        });
+        register(&state, None);
+        settle().await;
+        assert_eq!(log.borrow().loads, 1);
+        assert_eq!(events.subscribers(), 1);
+        let before = log.borrow().calls;
+        state.send_modify(|state| state.config.enabled = false);
+        settle().await;
+        assert_eq!(events.subscribers(), 0);
+        gain_items(&events);
+        sleep(CHECK_EVERY * 2).await;
+        assert_eq!(log.borrow().calls, before);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_quest_is_accepted_then_completed_with_every_turn_in_once_its_items_arrive() {
-        LocalSet::new()
-            .run_until(async {
-                let (log, events, state) = start(Log::default());
-                register(&state, None);
-                settle().await;
-                assert_eq!(log.borrow().accepted, 1);
-                assert!(log.borrow().completed.is_empty());
+        let (log, events, state) = start(Log::default());
+        register(&state, None);
+        settle().await;
+        assert_eq!(log.borrow().accepted, 1);
+        assert!(log.borrow().completed.is_empty());
 
-                log.borrow_mut().has_items = true;
-                gain_items(&events);
-                settle().await;
-                let log = log.borrow();
-                assert_eq!(log.completed, [-1.0]);
-                assert_eq!(log.accepted, 2, "the repeatable quest is accepted again");
-            })
-            .await;
+        log.borrow_mut().has_items = true;
+        gain_items(&events);
+        settle().await;
+        let log = log.borrow();
+        assert_eq!(log.completed, [-1.0]);
+        assert_eq!(log.accepted, 2, "the repeatable quest is accepted again");
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn items_gained_in_a_burst_are_checked_once() {
-        LocalSet::new()
-            .run_until(async {
-                let (log, events, state) = start(Log {
-                    in_progress: true,
-                    ..Log::default()
-                });
-                register(&state, None);
-                settle().await;
-                let before = log.borrow().checks;
-                for _ in 0..5 {
-                    gain_items(&events);
-                }
-                settle().await;
-                assert_eq!(log.borrow().checks - before, 1);
-            })
-            .await;
+        let (log, events, state) = start(Log {
+            in_progress: true,
+            ..Log::default()
+        });
+        register(&state, None);
+        settle().await;
+        let before = log.borrow().checks;
+        for _ in 0..5 {
+            gain_items(&events);
+        }
+        settle().await;
+        assert_eq!(log.borrow().checks - before, 1);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_choice_quest_completes_only_with_a_reward_pick() {
-        LocalSet::new()
-            .run_until(async {
-                let (log, _events, state) = start(Log {
-                    in_progress: true,
-                    has_items: true,
-                    choice: true,
-                    ..Log::default()
-                });
-                register(&state, None);
-                sleep(CHECK_EVERY * 2).await;
-                assert!(log.borrow().completed.is_empty());
+        let (log, _events, state) = start(Log {
+            in_progress: true,
+            has_items: true,
+            choice: true,
+            ..Log::default()
+        });
+        register(&state, None);
+        sleep(CHECK_EVERY * 2).await;
+        assert!(log.borrow().completed.is_empty());
 
-                register(&state, Some(50));
-                settle().await;
-                assert_eq!(log.borrow().completed, [50.0]);
-            })
-            .await;
+        register(&state, Some(50));
+        settle().await;
+        assert_eq!(log.borrow().completed, [50.0]);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_quest_unregistered_mid_check_is_not_accepted_again() {
-        LocalSet::new()
-            .run_until(async {
-                let (log, _events, state) = start(Log {
-                    in_progress: true,
-                    has_items: true,
-                    unregister_on_complete: true,
-                    ..Log::default()
-                });
-                register(&state, None);
-                sleep(CHECK_EVERY * 2).await;
-                let log = log.borrow();
-                assert_eq!(log.completed.len(), 1);
-                assert_eq!(log.accepted, 0);
-            })
-            .await;
+        let (log, _events, state) = start(Log {
+            in_progress: true,
+            has_items: true,
+            unregister_on_complete: true,
+            ..Log::default()
+        });
+        register(&state, None);
+        sleep(CHECK_EVERY * 2).await;
+        let log = log.borrow();
+        assert_eq!(log.completed.len(), 1);
+        assert_eq!(log.accepted, 0);
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn paused_or_unregistered_quests_are_left_alone() {
-        LocalSet::new()
-            .run_until(async {
-                let (log, _events, state) = start(Log::default());
-                state.send_modify(|state| state.config.enabled = false);
-                register(&state, None);
-                sleep(CHECK_EVERY * 2).await;
-                assert_eq!(log.borrow().accepted, 0);
+        let (log, _events, state) = start(Log::default());
+        state.send_modify(|state| state.config.enabled = false);
+        register(&state, None);
+        sleep(CHECK_EVERY * 2).await;
+        assert_eq!(log.borrow().accepted, 0);
 
-                state.send_modify(|state| {
-                    state.config.enabled = true;
-                    state.unregister(&[7]);
-                });
-                sleep(CHECK_EVERY * 2).await;
-                assert_eq!(log.borrow().accepted, 0);
+        state.send_modify(|state| {
+            state.config.enabled = true;
+            state.unregister(&[7]);
+        });
+        sleep(CHECK_EVERY * 2).await;
+        assert_eq!(log.borrow().accepted, 0);
 
-                {
-                    let mut log = log.borrow_mut();
-                    log.in_progress = true;
-                    log.has_items = true;
-                    log.action_blocked = true;
-                }
-                register(&state, None);
-                settle().await;
-                state.send_modify(|state| state.unregister(&[7]));
-                log.borrow_mut().action_blocked = false;
-                sleep(CHECK_EVERY * 2).await;
-                assert!(
-                    log.borrow().completed.is_empty(),
-                    "a turn-in waiting on the cooldown is dropped when its quest is unregistered"
-                );
-            })
-            .await;
+        {
+            let mut log = log.borrow_mut();
+            log.in_progress = true;
+            log.has_items = true;
+            log.action_blocked = true;
+        }
+        register(&state, None);
+        settle().await;
+        state.send_modify(|state| state.unregister(&[7]));
+        log.borrow_mut().action_blocked = false;
+        sleep(CHECK_EVERY * 2).await;
+        assert!(
+            log.borrow().completed.is_empty(),
+            "a turn-in waiting on the cooldown is dropped when its quest is unregistered"
+        );
     }
 
     #[tokio::test(start_paused = true)]
@@ -716,39 +688,35 @@ mod tests {
         assert_eq!(log.calls - before, 14, "turn in and accept again");
     }
 
-    #[tokio::test(start_paused = true)]
+    #[tokio::test(flavor = "local", start_paused = true)]
     async fn a_refused_turn_in_waits_before_trying_again() {
-        LocalSet::new()
-            .run_until(async {
-                let (log, events, state) = start(Log {
-                    in_progress: true,
-                    has_items: true,
-                    refuse_complete: true,
-                    ..Log::default()
-                });
-                register(&state, None);
-                settle().await;
-                assert_eq!(log.borrow().completed.len(), 1);
+        let (log, events, state) = start(Log {
+            in_progress: true,
+            has_items: true,
+            refuse_complete: true,
+            ..Log::default()
+        });
+        register(&state, None);
+        settle().await;
+        assert_eq!(log.borrow().completed.len(), 1);
 
-                gain_items(&events);
-                settle().await;
-                assert_eq!(
-                    log.borrow().completed.len(),
-                    1,
-                    "new items don't retry a refused turn-in right away"
-                );
+        gain_items(&events);
+        settle().await;
+        assert_eq!(
+            log.borrow().completed.len(),
+            1,
+            "new items don't retry a refused turn-in right away"
+        );
 
-                sleep(CHECK_EVERY).await;
-                assert_eq!(log.borrow().completed.len(), 2);
+        sleep(CHECK_EVERY).await;
+        assert_eq!(log.borrow().completed.len(), 2);
 
-                log.borrow_mut().refuse_complete = false;
-                sleep(Duration::from_secs(3)).await;
-                gain_items(&events);
-                settle().await;
-                assert_eq!(log.borrow().completed.len(), 2, "the backoff grows");
-                sleep(CHECK_EVERY).await;
-                assert_eq!(log.borrow().completed.len(), 3);
-            })
-            .await;
+        log.borrow_mut().refuse_complete = false;
+        sleep(Duration::from_secs(3)).await;
+        gain_items(&events);
+        settle().await;
+        assert_eq!(log.borrow().completed.len(), 2, "the backoff grows");
+        sleep(CHECK_EVERY).await;
+        assert_eq!(log.borrow().completed.len(), 3);
     }
 }
