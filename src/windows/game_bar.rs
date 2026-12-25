@@ -23,7 +23,7 @@ use mira_ui::{
     v_flex,
 };
 
-use super::{OpenTool, PlayerView, Tool, shortcuts};
+use super::{OpenTool, PlayerView, Tool, redacted, shortcuts};
 use crate::{
     accounts::combat_profiles,
     automation::{
@@ -445,6 +445,7 @@ struct Relogin {
     status: Option<String>,
     servers: Vec<String>,
     inputs: GameBarInputs,
+    redacted: bool,
 }
 
 pub(super) fn on_actions<E: gpui::InteractiveElement>(
@@ -578,11 +579,13 @@ impl PlayerView {
         }
     }
 
-    fn options(&self) -> Options {
-        let identity = self.bar.identity.as_ref();
-        let name = identity
-            .map(|identity| identity.name.clone())
-            .or_else(|| self.username().map(str::to_owned));
+    fn options(&self, cx: &App) -> Options {
+        let identity = self.bar.identity.as_ref().filter(|_| !redacted::on(cx));
+        let name = match identity {
+            _ if redacted::on(cx) => Some("Player".to_owned()),
+            Some(identity) => Some(identity.name.clone()),
+            None => self.username().map(str::to_owned),
+        };
         let guild = identity.and_then(|identity| identity.guild.clone());
         Options {
             automation: self.automation.clone(),
@@ -593,12 +596,13 @@ impl PlayerView {
         }
     }
 
-    fn relogin(&self) -> Relogin {
+    fn relogin(&self, cx: &App) -> Relogin {
         Relogin {
             automation: self.automation.clone(),
             status: status(&self.auto_relogin),
             servers: self.servers.clone(),
             inputs: self.bar.inputs.clone(),
+            redacted: redacted::on(cx),
         }
     }
 }
@@ -965,7 +969,7 @@ pub(super) fn bar(view: &mut PlayerView, cx: &mut Context<PlayerView>) -> impl I
     let available = view.player_running();
     let bar = Bar {
         inset: view.bar_layout.inset,
-        activity: if view.tiled || view.bar_layout.sidebar_hidden {
+        activity: if !super::redacted::on(cx) && (view.tiled || view.bar_layout.sidebar_hidden) {
             view.script_activity()
         } else {
             None
@@ -1005,7 +1009,7 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
         })
         .popover(trigger("options", "Options", None, None, cx), {
             let this = this.clone();
-            move |close, window, cx| match this.read_with(cx, |view, _| view.options()) {
+            move |close, window, cx| match this.read_with(cx, |view, cx| view.options(cx)) {
                 Ok(options) => options_panel(options, &this, close, window, cx),
                 Err(_) => div().into_any_element(),
             }
@@ -1021,7 +1025,7 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
             .disabled(!bar.relogin && !bar.login_captured),
             {
                 let this = this.clone();
-                move |_, window, cx| match this.read_with(cx, |view, _| view.relogin()) {
+                move |_, window, cx| match this.read_with(cx, |view, cx| view.relogin(cx)) {
                     Ok(relogin) => relogin_panel(relogin, &this, window, cx),
                     Err(_) => div().into_any_element(),
                 }
@@ -1587,22 +1591,29 @@ fn relogin_panel(
     let server = {
         let this = this.clone();
         let current = settings.server.clone();
-        let value = current.clone().unwrap_or_else(|| LAST_SERVER.to_owned());
-        DropdownMenu::row("server", "Server", value, cx).items(move |_, _| {
-            let choices = std::iter::once(None).chain(servers.iter().cloned().map(Some));
-            choices
-                .map(|server| {
-                    let this = this.clone();
-                    let label = server.clone().unwrap_or_else(|| LAST_SERVER.to_owned());
-                    MenuItem::radio(label, server == current, move |_, cx| {
-                        let server = server.clone();
-                        update(&this, cx, |view, cx| {
-                            view.change_auto_relogin(|settings| settings.server = server, cx)
+        let redact = relogin.redacted;
+        let value = match &current {
+            Some(_) if redact => redacted::HIDDEN_VALUE.to_owned(),
+            Some(server) => server.clone(),
+            None => LAST_SERVER.to_owned(),
+        };
+        DropdownMenu::row("server", "Server", value, cx)
+            .disabled(redact)
+            .items(move |_, _| {
+                let choices = std::iter::once(None).chain(servers.iter().cloned().map(Some));
+                choices
+                    .map(|server| {
+                        let this = this.clone();
+                        let label = server.clone().unwrap_or_else(|| LAST_SERVER.to_owned());
+                        MenuItem::radio(label, server == current, move |_, cx| {
+                            let server = server.clone();
+                            update(&this, cx, |view, cx| {
+                                view.change_auto_relogin(|settings| settings.server = server, cx)
+                            })
                         })
                     })
-                })
-                .collect()
-        })
+                    .collect()
+            })
     };
     let row = || h_flex().h(layout.control).px(layout.space(2.0));
     let server_hint = relogin.servers.is_empty().then(|| {
@@ -2914,6 +2925,7 @@ mod tests {
                     status: status(&phase),
                     servers: servers.clone(),
                     inputs: inputs.clone(),
+                    redacted: false,
                 };
                 relogin_panel(relogin, &WeakEntity::new_invalid(), window, cx)
             }),

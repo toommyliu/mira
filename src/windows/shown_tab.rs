@@ -222,7 +222,7 @@ pub(super) fn header<W: 'static>(
     window: &Window,
     cx: &mut Context<W>,
 ) -> Div {
-    let (tabs, selected) = {
+    let (tabs, selected): (Vec<_>, _) = {
         let client = client.read(cx);
         (
             client
@@ -235,8 +235,12 @@ pub(super) fn header<W: 'static>(
     };
     let this = cx.weak_entity();
     let menu = shown.map(|shown| {
+        let title = tabs
+            .iter()
+            .find(|(id, _)| *id == shown.id)
+            .map_or_else(|| shown.title.clone(), |(_, title)| title.clone());
         tab_menu(
-            shown.title.clone(),
+            title,
             target,
             tabs,
             selected,

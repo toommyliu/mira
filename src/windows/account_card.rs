@@ -107,6 +107,7 @@ pub(super) struct Card {
     pub(super) place: CardLine,
     pub(super) who: Option<SharedString>,
     pub(super) actions: Vec<CardAction>,
+    redacted: Option<SharedString>,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -127,6 +128,9 @@ impl Card {
         let query = query.trim().to_lowercase();
         if query.is_empty() {
             return true;
+        }
+        if let Some(alias) = &self.redacted {
+            return alias.to_lowercase().contains(&query);
         }
         let job = match &self.job {
             CardJob::Line(line) => line.text.as_ref(),
@@ -150,8 +154,21 @@ impl Card {
 }
 
 pub(super) fn card(account: &Account, presence: &Presence, now: Instant) -> Card {
+    build_card(account.server.as_deref(), presence, now, None)
+}
+
+pub(super) fn redacted_card(alias: SharedString, presence: &Presence, now: Instant) -> Card {
+    build_card(None, presence, now, Some(alias))
+}
+
+fn build_card(
+    server: Option<&str>,
+    presence: &Presence,
+    now: Instant,
+    redacted: Option<SharedString>,
+) -> Card {
     let standing = presence.standing();
-    let saved = CardLine::new(account.server.clone().unwrap_or_default(), Mood::Quiet);
+    let saved = CardLine::new(server.unwrap_or_default().to_owned(), Mood::Quiet);
     let closed = |state: &str, job: CardJob, action: Option<CardAction>| Card {
         standing,
         state: state.to_owned().into(),
@@ -161,9 +178,10 @@ pub(super) fn card(account: &Account, presence: &Presence, now: Instant) -> Card
         place: saved.clone(),
         who: None,
         actions: action.into_iter().collect(),
+        redacted: redacted.clone(),
     };
     match presence {
-        Presence::Open(summary) => open(summary, standing, saved, now),
+        Presence::Open(summary) => open(summary, standing, saved, now, redacted),
         Presence::Waiting(waits) => {
             let queued = waits.queued();
             let named = queued.map(|_| &ScriptPhase::Queued);
@@ -206,7 +224,13 @@ pub(super) fn card(account: &Account, presence: &Presence, now: Instant) -> Card
     }
 }
 
-fn open(summary: &Summary, standing: Standing, saved: CardLine, now: Instant) -> Card {
+fn open(
+    summary: &Summary,
+    standing: Standing,
+    saved: CardLine,
+    now: Instant,
+    redacted: Option<SharedString>,
+) -> Card {
     let place = match &summary.place {
         Some(place) => CardLine::new(
             [&place.server, &place.area]
@@ -244,6 +268,7 @@ fn open(summary: &Summary, standing: Standing, saved: CardLine, now: Instant) ->
         held,
         place,
         who,
+        redacted,
     }
 }
 

@@ -11,7 +11,11 @@ use crate::{
     accounts::{Account, AccountId, AccountsStore, setups::SetupId},
     army::Armies,
     domain::roster::Roster,
-    ruffle::{extras::ExtrasStore, net::PlayerNetwork, shared_objects::Folders},
+    ruffle::{
+        extras::{ExtrasStore, Presentation},
+        net::PlayerNetwork,
+        shared_objects::Folders,
+    },
     settings,
     worker::AppIoRuntime,
 };
@@ -39,10 +43,6 @@ pub(crate) struct GameTab<V: 'static> {
 }
 
 impl<V: TabPlayer> GameTab<V> {
-    pub(crate) fn title(&self, cx: &App) -> SharedString {
-        self.view.read(cx).title()
-    }
-
     pub(crate) fn account(&self, cx: &App) -> Option<AccountId> {
         let view = self.view.read(cx);
         if view.closing() {
@@ -156,7 +156,10 @@ impl TabRegistry {
         cx: &App,
     ) -> Self {
         let resources = TabResources {
-            extras: Rc::new(ExtrasStore::new(settings::extras(cx))),
+            extras: Rc::new(ExtrasStore::new(Presentation {
+                extras: settings::extras(cx),
+                redact: settings::redact(cx),
+            })),
             data,
             network: Arc::new(PlayerNetwork::new(io, device)),
             armies,
@@ -231,7 +234,7 @@ impl TabRegistry {
 }
 
 pub(crate) enum WindowEffect {
-    Title(SharedString),
+    Title(Home),
     Activate,
     Close,
 }
@@ -313,7 +316,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
             return;
         };
         window.home = home;
-        let (handle, title) = (window.handle, window.home.title());
+        let (handle, home) = (window.handle, window.home.clone());
         if let Some(client) = window
             .client
             .upgrade()
@@ -322,7 +325,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
             client.update(cx, |_, cx| cx.emit(TabsChanged));
         }
         if let Some(handle) = handle.downcast() {
-            Self::apply(handle, WindowEffect::Title(title), cx);
+            Self::apply(handle, WindowEffect::Title(home), cx);
         }
     }
 
@@ -416,7 +419,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         shared: TabResources,
         cx: &mut App,
     ) -> Opening {
-        let (setup, opened_as) = (home.setup(), home.title());
+        let setup = home.setup();
         let window = Self::create_window(&home, blank_tab, attention, shared, cx);
         cx.spawn(async move |cx| {
             let window = window.await;
@@ -429,10 +432,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
                 let opened = window.and_then(|window| Ok((window, window.entity(cx)?.downgrade())));
                 match opened {
                     Ok((handle, client)) => {
-                        let title = home.title();
-                        if title != opened_as {
-                            Self::apply(handle, WindowEffect::Title(title), cx);
-                        }
+                        Self::apply(handle, WindowEffect::Title(home.clone()), cx);
                         let shown = attention == Attention::Front;
                         let game = GameWindow {
                             home,

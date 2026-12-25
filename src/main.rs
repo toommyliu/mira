@@ -11,6 +11,7 @@ mod domain;
 mod fleet;
 mod ids;
 mod packages;
+mod redact;
 mod remote;
 mod ruffle;
 mod schedules;
