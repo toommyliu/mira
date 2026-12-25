@@ -77,14 +77,18 @@ async fn visit_house(
     if !player::ready_to_transfer(loader, subscribe).await? {
         return Ok(false);
     }
+    let before = loader.moves().departed();
     if !packets::send_to_server(loader, &format!("%xt%zm%house%1%{username}%"))? {
         return Ok(false);
     }
-    Ok(
-        poll(POLL, ARRIVAL_TIMEOUT, || Ok(home(loader)?.then_some(())))
-            .await?
-            .is_some(),
-    )
+    let sent = loader.moves().departed_since(before);
+    let arrived = poll(POLL, ARRIVAL_TIMEOUT, || Ok(home(loader)?.then_some(())))
+        .await?
+        .is_some();
+    if arrived {
+        loader.moves().land_sent(sent);
+    }
+    Ok(arrived)
 }
 
 fn home(loader: &impl Loader) -> Result<bool, BridgeError> {
@@ -140,6 +144,7 @@ mod tests {
         house: bool,
         in_house: bool,
         can_travel: bool,
+        events: Events,
         return_info: Option<serde_json::Value>,
         return_info_while_moving: Vec<Option<serde_json::Value>>,
         sent: Vec<String>,
@@ -152,6 +157,7 @@ mod tests {
             house,
             in_house,
             can_travel: true,
+            events: Events::default(),
             return_info: Some(json!({ "strMap": "battleon", "strCell": "Enter" })),
             return_info_while_moving: Vec::new(),
             sent: Vec::new(),
@@ -197,6 +203,9 @@ mod tests {
                     let Some(Value::String(packet)) = args.get(1) else {
                         panic!("unexpected packet {args:?}");
                     };
+                    client.events.publish(&Event::SmartFoxDebug {
+                        line: format!("[Sending - STR]: {packet}\n"),
+                    });
                     client.sent.push(packet.clone());
                     client.in_house = true;
                     Value::Undefined
@@ -236,9 +245,13 @@ mod tests {
     async fn going_home_keeps_auto_attack_paused_during_the_travel_cooldown() {
         let client = client(true, false);
         client.borrow_mut().can_travel = false;
-        let loader = loader(&client);
-        let events = Events::default();
-        let subscribe = |wants| events.subscribe(wants);
+        let loader = Rc::new(loader(&client));
+        let subscribe = |wants| client.borrow().events.subscribe(wants);
+        let watch = player::land_moves(loader.clone(), |wants| {
+            client.borrow().events.subscribe(wants)
+        });
+        tokio::pin!(watch);
+        assert!(futures::poll!(&mut watch).is_pending());
         let (home, ()) = tokio::join!(visit_house(&loader, &subscribe, "Alice"), async {
             sleep(POLL).await;
             assert!(client.borrow().sent.is_empty());
@@ -246,7 +259,8 @@ mod tests {
             client.borrow_mut().can_travel = true;
         });
         assert_eq!(home, Ok(true));
-        assert!(!loader.moves().guarded());
+        assert_eq!(loader.moves().departed(), 1);
+        assert!(!loader.moves().moving());
     }
 
     #[tokio::test(start_paused = true)]
