@@ -152,6 +152,7 @@ pub(crate) struct AccountSettingsStore {
     saved: Arc<Saved>,
     writer: Writer<Operation>,
     folders: Option<FolderChange>,
+    deferred_retry: Option<io::ErrorKind>,
 }
 
 impl Global for AccountSettingsStore {}
@@ -207,6 +208,7 @@ impl Files {
             saved,
             writer,
             folders: None,
+            deferred_retry: None,
         });
     }
 
@@ -307,8 +309,12 @@ impl Files {
     }
 
     fn rename(&mut self, from: &AccountId, to: &AccountId) -> io::Result<()> {
-        self.removals.remove(from);
-        self.removals.remove(to);
+        if self.removals.remove(from).is_some()
+            && let Err(error) = self.save(from, None)
+        {
+            tracing::error!(%error, "couldn't reload the restored character's settings");
+        }
+        let restore_destination = self.removals.remove(to).is_some();
         let source = self.take_source(from);
         if self.moves.iter().any(|m| m.from == source) || self.failed.contains_key(to) {
             return Ok(());
@@ -320,6 +326,9 @@ impl Files {
                 && !self.moves.iter().any(|m| &m.from == to)
             {
                 // A previous character already owns this folder. Keep both files intact.
+                if restore_destination {
+                    self.save(to, None)?;
+                }
                 return Ok(());
             }
             self.moves.push(FolderMove {
@@ -449,7 +458,11 @@ pub(crate) fn get(account: &AccountId, cx: &App) -> AccountSettings {
 
 pub(crate) fn save_state(cx: &App) -> SaveState {
     cx.try_global::<AccountSettingsStore>()
-        .map_or(SaveState::Saved, |store| store.writer.state())
+        .map_or(SaveState::Saved, |store| {
+            store
+                .deferred_retry
+                .map_or_else(|| store.writer.state(), SaveState::Retrying)
+        })
 }
 
 fn submit(cx: &App, operation: impl FnOnce(&mut Files) + Send + 'static) {
@@ -491,19 +504,29 @@ pub(crate) fn move_failed(account: &AccountId, cx: &App) -> bool {
 }
 
 pub(crate) fn retry(cx: &mut App) {
-    if matches!(save_state(cx), SaveState::Failed(_)) {
-        let current = cx
-            .try_global::<AccountsStore>()
-            .filter(|store| store.open_error().is_none())
-            .map(|store| {
-                store
-                    .accounts()
-                    .iter()
-                    .map(|account| account.id())
-                    .collect()
-            });
-        change_folders(cx, move |store| store.retry(current.as_ref()));
+    if let SaveState::Failed(error) = save_state(cx) {
+        cx.global_mut::<AccountSettingsStore>().deferred_retry = Some(error);
+        retry_after_account_saves(cx);
     }
+}
+
+fn retry_after_account_saves(cx: &mut App) {
+    let accounts = cx.try_global::<AccountsStore>();
+    // Account names change in memory before the save queues the corresponding folder moves.
+    if accounts.is_some_and(AccountsStore::is_saving) {
+        AccountsStore::after_save(cx, retry_after_account_saves);
+        AccountsStore::on_failure(cx, |_, cx| retry_files(None, cx));
+        return;
+    }
+    let current = accounts
+        .and_then(AccountsStore::loaded)
+        .map(|accounts| accounts.list().iter().map(|account| account.id()).collect());
+    retry_files(current, cx);
+}
+
+fn retry_files(current: Option<HashSet<AccountId>>, cx: &mut App) {
+    cx.global_mut::<AccountSettingsStore>().deferred_retry = None;
+    change_folders(cx, move |store| store.retry(current.as_ref()));
 }
 
 pub(crate) fn change(

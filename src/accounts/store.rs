@@ -183,6 +183,10 @@ impl AccountsStore {
         self.loaded.accounts.as_deref().ok()
     }
 
+    pub(super) fn is_saving(&self) -> bool {
+        !self.pending.is_empty()
+    }
+
     fn last_write(&self) -> Option<Write> {
         self.pending.back().map(|pending| pending.write.clone())
     }
