@@ -75,6 +75,8 @@ const NO_MEMBERS: &str = "This setup has no accounts. Choose some, then start ag
 const SETUPS_UNREADABLE: &str = "Couldn't read the saved setups.";
 const SETUP_GONE: &str = "This setup is no longer in the saved setups.";
 const QUEUE_CHANGED: &str = "This setup's scripts changed. Check them and try again.";
+const NAME_KEPT: &str =
+    "The setup kept its old name because the new one was empty or already used by another setup.";
 
 pub(crate) fn bind_keys(cx: &mut App) {
     cx.bind_keys([
@@ -1506,6 +1508,9 @@ impl Manager {
                     let id = editing.setup;
                     AccountsStore::after_save(cx, move |cx| Client::rename_setup(id, &name, cx));
                     self.settle(Topic::Edits);
+                }
+                Err(SetupError::Invalid(_)) if super::redacted::on(cx) => {
+                    self.warn(Topic::Edits, NAME_KEPT);
                 }
                 Err(SetupError::Invalid(invalid)) => {
                     editing.error = Some(invalid.to_string().into());
