@@ -59,6 +59,19 @@ pub(crate) enum Login {
     Broken(SharedString),
 }
 
+impl Login {
+    pub(crate) fn with_script(self, script: &ScriptStatus) -> Self {
+        let unfinished = script
+            .shown
+            .as_ref()
+            .is_some_and(|shown| shown.phase.unfinished());
+        match self {
+            Login::Disconnected(Relogin::Off | Relogin::On) if !unfinished => Login::LoggedOut,
+            login => login,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 pub(crate) struct Place {
     pub(crate) server: Option<SharedString>,
@@ -126,7 +139,7 @@ impl Summary {
             None => (None, ScriptStatus::default()),
         };
         Self {
-            login,
+            login: login.with_script(&status),
             place: None,
             character: None,
             script: Arc::new(status),

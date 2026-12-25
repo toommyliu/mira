@@ -980,8 +980,12 @@ pub(super) mod tests {
             (signing_in(Login::Joining), Starting),
             (signing_in(Login::Reconnecting), Starting),
             (signing_in(Login::ChooseServer), NeedsYou),
-            (signing_in(DISCONNECTED), NeedsYou),
-            (signing_in(Login::Disconnected(Relogin::On)), NeedsYou),
+            (signing_in(DISCONNECTED), Offline),
+            (signing_in(Login::Disconnected(Relogin::On)), Offline),
+            (
+                signing_in(Login::Disconnected(Relogin::GaveUp("x".into()))),
+                NeedsYou,
+            ),
             (signing_in(Login::Failed("x".into())), NeedsYou),
             (signing_in(Login::Broken("x".into())), NeedsYou),
             (signing_in(Login::Online), Idle),
@@ -1004,7 +1008,14 @@ pub(super) mod tests {
             (held_by(Login::LoggedOut, ScriptPhase::Running), Running),
             (held_by(Login::LoggedOut, ScriptPhase::Finished), Done),
             (held_by(Login::LoggedOut, ScriptPhase::Stopped), Offline),
-            (held_by(Login::LoggedOut, failed), NeedsYou),
+            (held_by(Login::LoggedOut, failed.clone()), NeedsYou),
+            (held_by(DISCONNECTED, ScriptPhase::Loaded), Offline),
+            (held_by(DISCONNECTED, ScriptPhase::Queued), NeedsYou),
+            (held_by(DISCONNECTED, ScriptPhase::Held), NeedsYou),
+            (held_by(DISCONNECTED, ScriptPhase::Running), NeedsYou),
+            (held_by(DISCONNECTED, ScriptPhase::Finished), Done),
+            (held_by(DISCONNECTED, ScriptPhase::Stopped), Offline),
+            (held_by(DISCONNECTED, failed), NeedsYou),
         ];
         for (presence, standing) in cases {
             assert_eq!(presence.standing(), standing, "{presence:?}");
@@ -1231,17 +1242,20 @@ pub(super) mod tests {
                 Some("Choose a server"),
             ),
             (
-                tab(DISCONNECTED, Some((ScriptPhase::Loaded, None))),
+                tab(DISCONNECTED, Some((ScriptPhase::Held, None))),
                 "Needs you",
                 "Auto relogin is off",
                 script,
                 Some("Disconnected"),
             ),
             (
-                tab(Login::Disconnected(Relogin::On), None),
+                tab(
+                    Login::Disconnected(Relogin::On),
+                    Some((ScriptPhase::Held, None)),
+                ),
                 "Needs you",
                 "Needs you",
-                None,
+                script,
                 Some("Disconnected"),
             ),
             (
@@ -1250,6 +1264,13 @@ pub(super) mod tests {
                 "Login failed",
                 None,
                 Some("Wrong password"),
+            ),
+            (
+                tab(DISCONNECTED, None),
+                "Offline",
+                "Not logged in",
+                None,
+                None,
             ),
             (
                 tab(Login::LoggedOut, None),
