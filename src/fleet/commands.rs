@@ -14,7 +14,7 @@ use crate::{
         setups::{self, Setup, SetupError, SetupId, Step},
     },
     schedules::{self, RunResult, ScheduleError},
-    script_inputs::{self, Definition, Supplied, Values},
+    script_inputs::{self, Definition, Preset, Supplied, Values},
     scripting::{DialogId, Launch},
     tabs::{
         access::{
@@ -264,7 +264,7 @@ pub(crate) enum ScriptInputsSnapshot {
     Read {
         definition: Option<Definition>,
         unread: Option<SharedString>,
-        presets: Vec<PresetSummary>,
+        presets: Vec<Preset>,
         current: Values,
         defaults: Values,
     },
@@ -299,14 +299,6 @@ pub(crate) async fn inspect_script_inputs(
         let Some(inputs) = script_inputs::for_launch(&path, cx) else {
             return ScriptInputsSnapshot::Unreadable;
         };
-        let presets = inputs
-            .presets
-            .iter()
-            .map(|preset| PresetSummary {
-                id: preset.id,
-                name: preset.name.clone(),
-            })
-            .collect();
         let defaults = definition
             .iter()
             .flat_map(Definition::fields)
@@ -318,7 +310,7 @@ pub(crate) async fn inspect_script_inputs(
         ScriptInputsSnapshot::Read {
             definition,
             unread,
-            presets,
+            presets: inputs.presets.clone(),
             current: inputs.current.clone(),
             defaults,
         }

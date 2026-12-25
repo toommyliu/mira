@@ -569,7 +569,10 @@ export default function* () {}"#,
         let inputs = inspect(id, &mut cx.to_async()).await.unwrap();
         assert_eq!(inputs["fields"][0]["kind"], "number");
         assert_eq!(inputs["defaults"]["kills"], 3);
-        assert_eq!(inputs["presets"], listing[0]["presets"]);
+        assert_eq!(
+            inputs["presets"],
+            json!([{"id": listing[0]["presets"][0]["id"], "name": "Daily", "values": {"kills": 7}}])
+        );
         assert!(!inputs.to_string().contains(scripts.to_str().unwrap()));
         fs::write(&path, "export default function* () {}").unwrap();
         assert_eq!(inspect(id, &mut cx.to_async()).await, Err(Refusal::Script));
