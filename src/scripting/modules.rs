@@ -205,22 +205,18 @@ impl Modules {
 
     fn resolve_name(&self, base: &str, name: &str) -> std::result::Result<String, String> {
         if let Some(internal) = base.strip_prefix(INTERNAL) {
-            return if name.starts_with("./") || name.starts_with("../") {
-                let joined = normalize(
-                    &Path::new(internal)
-                        .parent()
-                        .unwrap_or(Path::new(""))
-                        .join(name),
-                );
-                asset(&joined)
-                    .map(|_| format!("{INTERNAL}{joined}"))
-                    .ok_or_else(|| "it isn't part of Mira's runtime".into())
-            } else {
-                builtin(name).unwrap_or_else(|| Err("it isn't part of Mira's runtime".into()))
-            };
+            let joined = normalize(
+                &Path::new(internal)
+                    .parent()
+                    .unwrap_or(Path::new(""))
+                    .join(name),
+            );
+            return asset(&joined)
+                .map(|_| format!("{INTERNAL}{joined}"))
+                .ok_or_else(|| "it isn't part of Mira's runtime".into());
         }
-        if name.starts_with(INTERNAL) {
-            return if base.is_empty() && asset(&name[INTERNAL.len()..]).is_some() {
+        if let Some(internal) = name.strip_prefix(INTERNAL) {
+            return if base.is_empty() && asset(internal).is_some() {
                 Ok(name.to_owned())
             } else {
                 Err("it's internal to Mira".into())
@@ -429,26 +425,21 @@ fn compile(
     let mut tokens: Vec<[u32; 4]> = generated
         .map
         .iter()
-        .flat_map(|map| {
-            map.get_source_view_tokens()
-                .map(|token| {
-                    [
-                        token.get_dst_line(),
-                        token.get_dst_col(),
-                        token.get_src_line(),
-                        token.get_src_col(),
-                    ]
-                })
-                .collect::<Vec<_>>()
+        .flat_map(|map| map.get_source_view_tokens())
+        .map(|token| {
+            [
+                token.get_dst_line(),
+                token.get_dst_col(),
+                token.get_src_line(),
+                token.get_src_col(),
+            ]
         })
         .collect();
     tokens.sort_unstable();
     Ok((generated.code, LineMap(tokens)))
 }
 
-pub(super) struct ModuleResolver(pub(super) Modules);
-
-impl Resolver for ModuleResolver {
+impl Resolver for Modules {
     fn resolve<'js>(
         &mut self,
         ctx: &Ctx<'js>,
@@ -456,15 +447,13 @@ impl Resolver for ModuleResolver {
         name: &str,
         _attributes: Option<ImportAttributes<'js>>,
     ) -> Result<String> {
-        self.0.resolve_name(base, name).map_err(|reason| {
-            Exception::throw_message(ctx, &self.0.import_error(base, name, &reason))
+        self.resolve_name(base, name).map_err(|reason| {
+            Exception::throw_message(ctx, &self.import_error(base, name, &reason))
         })
     }
 }
 
-pub(super) struct ModuleLoader(pub(super) Modules);
-
-impl Loader for ModuleLoader {
+impl Loader for Modules {
     fn load<'js>(
         &mut self,
         ctx: &Ctx<'js>,
@@ -472,7 +461,6 @@ impl Loader for ModuleLoader {
         _attributes: Option<ImportAttributes<'js>>,
     ) -> Result<Module<'js, Declared>> {
         let (source, cleanup) = self
-            .0
             .source(name)
             .map_err(|message| Exception::throw_message(ctx, &message))?;
         let module = Module::declare(ctx.clone(), name, source)?;

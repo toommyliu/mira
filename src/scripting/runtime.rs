@@ -22,7 +22,7 @@ use super::{
     calls::{self, Call, CallId, CallResult, Replier, ScriptRequest, ToPlayer},
     dialog::{self, Dialog, ToDialogs},
     limits::{CappedAllocator, Clock, Limits, Tripped},
-    modules::{BOOTSTRAP, ModuleLoader, ModuleResolver, Modules, PRELUDE},
+    modules::{BOOTSTRAP, Modules, PRELUDE},
     skua,
 };
 use crate::{
@@ -262,10 +262,7 @@ fn execute(
     };
     runtime.set_max_stack_size(limits.stack);
     runtime.set_interrupt_handler(Some(clock.interrupt_handler(&limits)));
-    runtime.set_loader(
-        ModuleResolver(modules.clone()),
-        ModuleLoader(modules.clone()),
-    );
+    runtime.set_loader(modules.clone(), modules.clone());
     let Ok(context) = Context::full(&runtime) else {
         return failed("couldn't start the script runtime".into());
     };

@@ -431,20 +431,15 @@ fn scripts_import_installed_packages_by_name() {
     }
 }
 
-fn read_tree(
-    root: &std::path::Path,
-    dir: &std::path::Path,
-    into: &str,
-    files: &mut Vec<(String, String)>,
-) {
+fn read_tree(root: &std::path::Path, dir: &std::path::Path, files: &mut Vec<(String, String)>) {
     for item in fs::read_dir(dir).unwrap() {
         let path = item.unwrap().path();
         if path.is_dir() {
-            read_tree(root, &path, into, files);
+            read_tree(root, &path, files);
         } else {
             let relative = path.strip_prefix(root).unwrap().to_str().unwrap();
             files.push((
-                format!("{into}/{relative}"),
+                format!("packages/{relative}"),
                 fs::read_to_string(&path).unwrap(),
             ));
         }
@@ -454,7 +449,7 @@ fn read_tree(
 fn vendored_scripts() -> (Folder, Vec<String>) {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("script-packages");
     let mut files = Vec::new();
-    read_tree(&root, &root, "packages", &mut files);
+    read_tree(&root, &root, &mut files);
     let files: Vec<(&str, &str)> = files
         .iter()
         .map(|(path, text)| (path.as_str(), text.as_str()))
