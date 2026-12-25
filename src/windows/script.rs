@@ -2,7 +2,7 @@ use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter, IntoElement as _,
     Pixels, SharedString, Size, Subscription, px, size,
 };
-use mira_ui::primitives::{Dialog, DialogFocus};
+use mira_ui::primitives::{Dialog, DialogBackdrop, DialogFocus};
 use std::path::PathBuf;
 
 use super::{
@@ -47,15 +47,24 @@ const FORM_ROOM: Size<Pixels> = size(px(352.0), px(360.0));
 pub(super) struct DialogArea {
     pub(super) tile: Bounds<Pixels>,
     pub(super) games: Bounds<Pixels>,
+    pub(super) bottom_left_radius: Pixels,
 }
 
 impl DialogArea {
-    fn holding(self, room: Size<Pixels>) -> Bounds<Pixels> {
+    fn holding(self, room: Size<Pixels>) -> DialogBackdrop {
         let Size { width, height } = self.tile.size;
-        if width >= room.width && height >= room.height {
+        let bounds = if width >= room.width && height >= room.height {
             self.tile
         } else {
             self.games
+        };
+        DialogBackdrop {
+            bounds,
+            bottom_left_radius: if bounds.bottom_left() == self.games.bottom_left() {
+                self.bottom_left_radius
+            } else {
+                Pixels::ZERO
+            },
         }
     }
 }

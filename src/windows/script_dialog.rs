@@ -1,7 +1,7 @@
 use std::{rc::Rc, sync::Arc};
 
 use gpui::{
-    App, AppContext as _, Bounds, ClickEvent, Context, Entity, FocusHandle, Focusable as _,
+    App, AppContext as _, ClickEvent, Context, Entity, FocusHandle, Focusable as _,
     InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, NoAction, ParentElement as _,
     Pixels, Render, ScrollHandle, SharedString, Size, StatefulInteractiveElement as _, Styled as _,
     Subscription, Window, div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
@@ -9,7 +9,7 @@ use gpui::{
 };
 use mira_ui::{
     ActiveTheme as _, StyledExt as _,
-    primitives::{Button, Dialog, DialogFocus, Input, Scrollbar, button::Variant},
+    primitives::{Button, Dialog, DialogBackdrop, DialogFocus, Input, Scrollbar, button::Variant},
     v_flex,
 };
 
@@ -40,7 +40,7 @@ pub(super) struct ScriptDialogs {
     focused: Option<DialogId>,
     scroll: ScrollHandle,
     armed: bool,
-    pub(super) over: Option<Bounds<Pixels>>,
+    pub(super) over: Option<DialogBackdrop>,
     pub(super) dialog_focus: DialogFocus,
     stop: Rc<dyn Fn(&mut App)>,
     _changes: Subscription,

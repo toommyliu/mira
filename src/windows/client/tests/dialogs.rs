@@ -428,7 +428,7 @@ fn snapshot_tab_dialogs() {
                 });
                 client
             },
-            |cx, _| {
+            |cx, window| {
                 for messages in players.take() {
                     let sizes = messages.try_iter().filter_map(|message| match message {
                         crate::ruffle::Msg::Resize(size, Some(reply)) => Some((size, reply)),
@@ -441,6 +441,7 @@ fn snapshot_tab_dialogs() {
                     }
                 }
                 cx.run_until_parked();
+                assert_sidebar_color_outside_the_corner(cx, window);
             },
         );
     }

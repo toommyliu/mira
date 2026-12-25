@@ -14,6 +14,12 @@ use crate::{
 
 type CloseHandler = Rc<dyn Fn(&mut Window, &mut App)>;
 
+#[derive(Clone, Copy)]
+pub struct DialogBackdrop {
+    pub bounds: Bounds<Pixels>,
+    pub bottom_left_radius: Pixels,
+}
+
 #[derive(Clone)]
 pub struct DialogFocus {
     panel: FocusHandle,
@@ -135,7 +141,7 @@ pub struct Dialog {
     default_action: Option<usize>,
     on_close: Option<CloseHandler>,
     scroll: Option<ScrollHandle>,
-    over: Option<Bounds<Pixels>>,
+    over: Option<DialogBackdrop>,
     focus: Option<DialogFocus>,
 }
 
@@ -216,7 +222,7 @@ impl Dialog {
         self
     }
 
-    pub fn over(mut self, area: Bounds<Pixels>) -> Self {
+    pub fn over(mut self, area: DialogBackdrop) -> Self {
         self.over = Some(area);
         self
     }
@@ -308,12 +314,16 @@ impl RenderOnce for Dialog {
         let close_id = self.id.clone();
         let next_focus = focus.clone();
         let prev_focus = focus.clone();
-        let Bounds {
-            origin,
-            size: viewport,
-        } = self
-            .over
-            .unwrap_or_else(|| Bounds::new(gpui::Point::default(), window.viewport_size()));
+        let DialogBackdrop {
+            bounds: Bounds {
+                origin,
+                size: viewport,
+            },
+            bottom_left_radius,
+        } = self.over.unwrap_or_else(|| DialogBackdrop {
+            bounds: Bounds::new(gpui::Point::default(), window.viewport_size()),
+            bottom_left_radius: Pixels::ZERO,
+        });
         let inset = layout.space(4.0);
         let narrow = viewport.width < layout.compact_overlay;
         let stack_actions = narrow && !self.alert;
@@ -337,6 +347,7 @@ impl RenderOnce for Dialog {
                         .flex()
                         .items_center()
                         .justify_center()
+                        .rounded_bl(bottom_left_radius)
                         .bg(theme.scrim())
                         .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                             if let Some(close) = &backdrop_close {

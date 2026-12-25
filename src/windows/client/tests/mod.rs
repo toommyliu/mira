@@ -206,6 +206,25 @@ fn hold_player(
     tab
 }
 
+fn assert_sidebar_color_outside_the_corner(
+    cx: &mut gpui::HeadlessAppContext,
+    window: gpui::AnyWindowHandle,
+) {
+    let image = cx.capture_screenshot(window).unwrap();
+    let stage_left = cx
+        .update_window(window, |_, window, cx| {
+            f32::from(cx.theme().layout.sidebar) * window.scale_factor()
+        })
+        .unwrap()
+        .round() as u32;
+    let bottom = image.height() - 1;
+    assert_eq!(
+        image.get_pixel(stage_left, bottom),
+        image.get_pixel(stage_left - 1, bottom),
+        "the sidebar color shows outside the stage's rounded corner"
+    );
+}
+
 fn next_frame_request(
     messages: &std::sync::mpsc::Receiver<crate::ruffle::Msg>,
 ) -> (
