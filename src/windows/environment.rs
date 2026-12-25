@@ -180,14 +180,14 @@ impl QuestChange {
             QuestChange::Take(taken) => *taken.flag(&mut state.config) = true,
             QuestChange::Add(quests) => state.register(quests.iter().copied()),
             QuestChange::Edit(id, quest) => {
-                if *id != quest.quest_id && state.quests.iter().any(|entry| entry.quest_id == *id) {
+                if !state.quests.iter().any(|entry| entry.quest_id == *id) {
+                    return;
+                }
+                if *id != quest.quest_id {
                     state.unregister(&[quest.quest_id]);
-                    if let Some(entry) = state.quests.iter_mut().find(|entry| entry.quest_id == *id)
-                    {
-                        *entry = *quest;
-                    }
-                } else {
-                    state.register([*quest]);
+                }
+                if let Some(entry) = state.quests.iter_mut().find(|entry| entry.quest_id == *id) {
+                    *entry = *quest;
                 }
             }
         }
@@ -2053,6 +2053,11 @@ mod tests {
         };
         QuestChange::Edit(3, quest(1, Some(9))).apply(&mut state);
         assert_eq!(state.quests, [quest(2, None), quest(1, Some(9))]);
+
+        let pending = QuestChange::Edit(2, quest(4, None));
+        state.unregister(&[2]);
+        pending.apply(&mut state);
+        assert_eq!(state.quests, [quest(1, Some(9))]);
 
         let mut drops = vec![
             ItemQuery::Name("Gem".into()),
