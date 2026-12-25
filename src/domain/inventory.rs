@@ -201,10 +201,6 @@ impl Item {
         }
     }
 
-    pub(crate) fn matches(&self, query: &ItemQuery) -> bool {
-        query.picks(Some(self.item_id), &self.name)
-    }
-
     pub(crate) fn name(&self) -> &str {
         &self.name
     }

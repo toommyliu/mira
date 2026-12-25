@@ -7,7 +7,7 @@ use tokio::{
 };
 
 use crate::{
-    bridge::{BridgeError, Event, Loader, Packets, Subscription},
+    bridge::{BridgeError, Event, Format, Loader, Packets, Subscription},
     domain::{
         drops::GetDropPacket,
         inventory::AddItemsPacket,
@@ -79,7 +79,7 @@ impl QuestRegistryState {
             .retain(|registered| !quest_ids.contains(&registered.quest_id));
     }
 
-    fn quest_ids(&self) -> Vec<i32> {
+    pub(super) fn quest_ids(&self) -> Vec<i32> {
         self.quests
             .iter()
             .map(|registered| registered.quest_id)
@@ -90,30 +90,26 @@ impl QuestRegistryState {
         !self.quests.is_empty() && (self.config.accept_rewards || self.config.accept_requirements)
     }
 
-    pub(super) async fn drop_names(
+    pub(super) fn drop_names(
         &self,
         loader: &impl Loader,
-    ) -> Result<(Vec<String>, bool), BridgeError> {
-        let QuestConfig {
-            accept_rewards,
-            accept_requirements,
-            ..
-        } = self.config;
+        ids: &[i32],
+    ) -> Result<Vec<String>, BridgeError> {
         if !self.accepts_drops() {
-            return Ok((Vec::new(), true));
+            return Ok(Vec::new());
         }
-        let quest_ids = self.quest_ids();
-        let loaded = quests::load_batch(loader, &quest_ids, true)
-            .await?
-            .into_iter()
-            .all(|loaded| loaded);
-        let names = quests::drop_names(loader, &quest_ids, accept_rewards, accept_requirements)?;
-        Ok((names, loaded))
+        quests::drop_names(
+            loader,
+            ids,
+            self.config.accept_rewards,
+            self.config.accept_requirements,
+        )
     }
 }
 
 #[derive(Default)]
 struct Memory {
+    loads: quests::Requests,
     warned: Vec<i32>,
     failures: HashMap<i32, (Instant, usize)>,
 }
@@ -139,8 +135,17 @@ impl Memory {
     }
 }
 
-fn gained_items(event: &Event) -> bool {
-    Packets::<AddItemsPacket>::wants(event) || Packets::<GetDropPacket>::wants(event)
+pub(super) fn quests_loaded(event: &Event) -> bool {
+    let Event::ExtensionResponse { packet } = event else {
+        return false;
+    };
+    packet.matches(Format::Json, "getQuests") || packet.matches(Format::Json, "getQuests2")
+}
+
+fn quest_change(event: &Event) -> bool {
+    quests_loaded(event)
+        || Packets::<AddItemsPacket>::wants(event)
+        || Packets::<GetDropPacket>::wants(event)
 }
 
 pub(crate) async fn run(
@@ -157,7 +162,8 @@ pub(crate) async fn run(
         else {
             return;
         };
-        let gained = subscribe(gained_items);
+        memory.loads = quests::Requests::default();
+        let changes = subscribe(quest_change);
         loop {
             if let Err(error) = settle(&loader, &subscribe, &state, &quest_ids, &mut memory).await {
                 tracing::debug!(%error, "registered quests skipped a check");
@@ -170,7 +176,8 @@ pub(crate) async fn run(
                     }
                     break;
                 },
-                _ = gained.next() => gained.clear(),
+                _ = changes.next() => changes.clear(),
+                () = memory.loads.retry() => {}
                 () = sleep(CHECK_EVERY) => {}
             }
         }
@@ -189,13 +196,7 @@ async fn settle(
         .iter()
         .filter_map(|(id, action)| matches!(action, QuestAction::Load).then_some(*id))
         .collect();
-    if !missing.is_empty() {
-        let load = quests::load_missing(loader, &missing, true);
-        if unless_changed(state, load).await?.is_none() {
-            return Ok(());
-        }
-        actions = quests::eligibility(loader, quest_ids)?;
-    }
+    memory.loads.request(loader, &missing)?;
     while advance(loader, subscribe, state, memory, actions).await? {
         if state.has_changed().unwrap_or(true) {
             break;
@@ -350,24 +351,33 @@ mod tests {
                     };
                     log.checked_ids.clone_from(ids);
                     log.checks += 1;
+                    let mut actions = Vec::new();
                     if log.missing {
-                        value(json!([{ "id": 7, "action": "load" }]))
+                        actions.push(value(json!({ "id": 7, "action": "load" })));
                     } else if !log.in_progress {
-                        value(json!([{ "id": 7, "action": "accept" }]))
+                        actions.push(value(json!({ "id": 7, "action": "accept" })));
                     } else if log.has_items {
-                        value(json!([{ "id": 7, "action": "complete", "needsChoice": log.choice }]))
-                    } else {
-                        Value::List(vec![])
+                        actions.push(value(
+                            json!({ "id": 7, "action": "complete", "needsChoice": log.choice }),
+                        ));
                     }
+                    if ids.contains(&Value::Number(999_999.0)) {
+                        actions.push(value(json!({"id": 999_999, "action": "load"})));
+                    }
+                    Value::List(actions)
                 }
                 "quests.getPresence" => Value::List(vec![Value::Bool(!log.missing)]),
                 "quests.load" => {
-                    assert_eq!(args, [Value::String("7".into()), Value::Bool(true)]);
                     log.loads += 1;
+                    if args[0] == Value::String("999999".into()) {
+                        return Ok(Value::String("sent".into()));
+                    }
+                    assert_eq!(args, [Value::String("7".into()), Value::Bool(true)]);
                     if log.defer_load {
                         return Ok(Value::String("wait".into()));
                     }
                     log.missing = false;
+                    publisher.publish(&packet(json!({ "cmd": "getQuests" })));
                     Value::String("sent".into())
                 }
                 "quests.isInProgress" => Value::Bool(log.in_progress),
@@ -680,6 +690,30 @@ mod tests {
             .unwrap();
             assert_eq!(*completed.borrow(), expected);
         }
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn a_ready_quest_turns_in_while_another_load_is_unanswered() {
+        let (log, events, state) = start(Log {
+            in_progress: true,
+            ..Log::default()
+        });
+        register(&state, None);
+        state.send_modify(|state| {
+            state.register([Registered {
+                quest_id: 999_999,
+                reward_item_id: None,
+            }])
+        });
+        settle().await;
+        let before = log.borrow().calls;
+        log.borrow_mut().has_items = true;
+        gain_items(&events);
+        settle().await;
+        let log = log.borrow();
+        assert_eq!(log.completed.len(), 1);
+        assert_eq!(log.loads, 1);
+        assert_eq!(log.calls - before, 14, "turn in and accept again");
     }
 
     #[tokio::test(start_paused = true)]

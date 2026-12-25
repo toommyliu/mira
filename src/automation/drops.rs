@@ -9,7 +9,7 @@ use tokio::sync::watch;
 use super::{Active, quests, unregister_items};
 use crate::{
     bridge::{
-        BridgeError, Event, Format, Loader, Subscription,
+        BridgeError, Event, Loader, Subscription,
         packets::{Sender, raw},
     },
     domain::{
@@ -152,6 +152,7 @@ enum DropCheck {
 struct QuestDrops {
     names: Vec<String>,
     loaded: bool,
+    loads: domain::quests::Requests,
 }
 
 impl QuestDrops {
@@ -191,9 +192,7 @@ fn drop_event(event: &Event) -> bool {
 fn quest_change(event: &Event) -> bool {
     match event {
         Event::Connection { .. } => true,
-        Event::ExtensionResponse { packet } => {
-            packet.matches(Format::Json, "getQuests") || packet.matches(Format::Json, "getQuests2")
-        }
+        Event::ExtensionResponse { .. } => quests::quests_loaded(event),
         Event::SmartFoxDebug { .. } => raw(event).is_some_and(|packet| {
             packet.from == Sender::Client
                 && (packet.text.starts_with("%xt%zm%getQuests%")
@@ -266,6 +265,7 @@ pub(crate) fn run(
             state.borrow_and_update();
             if quest_state.borrow_and_update().has_changed() {
                 cache.loaded = false;
+                cache.loads = domain::quests::Requests::default();
             }
             listener.refresh();
             if listener.take_invalidation() {
@@ -305,6 +305,7 @@ pub(crate) fn run(
                         }
                         break;
                     }
+                    () = cache.loads.retry() => break,
                     changed = state.changed() => {
                         if changed.is_err() { return; }
                         break;
@@ -312,6 +313,7 @@ pub(crate) fn run(
                     changed = quest_state.changed() => {
                         if changed.is_err() { return; }
                         cache.loaded = false;
+                        cache.loads = domain::quests::Requests::default();
                         break;
                     }
                     event = events.next(Subscription::next) => event,
@@ -371,39 +373,43 @@ async fn settle(
 ) -> Result<DropCheck, BridgeError> {
     let state = live.borrow().clone();
     let config = state.config;
-    let applies_rules = {
+    {
         let quests = live_quests.borrow();
+        let active = state.applies_rules(&quests);
         if !quests.accepts_drops() {
             cache.show(Vec::new(), true, report);
         }
-        state.applies_rules(&quests)
-    };
-    if !applies_rules {
-        return Ok(DropCheck::Done);
-    }
-    if !domain::has_avatar(loader)? {
-        return Ok(DropCheck::RetryOnDrop);
-    }
-    if !cache.loaded {
-        let quests = live_quests.borrow().clone();
-        let (names, loaded) = quests.drop_names(loader).await?;
-        if live_quests.has_changed().unwrap_or(true) {
+        if !active || quests.config.enabled {
+            cache.loads = domain::quests::Requests::default();
+        }
+        if !active && cache.loaded {
             return Ok(DropCheck::Done);
         }
-        if let Some(changes) = listener
-            .reloads
-            .borrow()
-            .as_ref()
-            .and_then(|events| events.try_drain())
-            && (changes.lagged
-                || changes
-                    .events
-                    .iter()
-                    .any(|event| matches!(event, Event::Connection { .. })))
-        {
-            return Ok(DropCheck::RefreshQuests);
+        if !domain::has_avatar(loader)? {
+            cache.show(Vec::new(), false, report);
+            return Ok(DropCheck::RetryOnDrop);
         }
-        cache.show(distinct(names), loaded, report);
+        if !cache.loaded {
+            let ids = quests.quest_ids();
+            let present = domain::quests::presence(loader, &ids)?;
+            let loaded = present.iter().all(|&loaded| loaded);
+            // The quest task requests missing data while it is on.
+            if loaded {
+                cache.loads = domain::quests::Requests::default();
+            } else if active && !quests.config.enabled && domain::ready(loader)? {
+                let missing: Vec<_> = ids
+                    .iter()
+                    .zip(&present)
+                    .filter_map(|(&id, &loaded)| (!loaded).then_some(id))
+                    .collect();
+                cache.loads.request(loader, &missing)?;
+            }
+            let names = quests.drop_names(loader, &ids)?;
+            cache.show(distinct(names), loaded, report);
+        }
+        if !active {
+            return Ok(DropCheck::Done);
+        }
     }
     let waiting = drops::items(loader)?;
     let gone: Vec<i32> = state
@@ -476,21 +482,28 @@ pub(crate) async fn newly_taken(
     if !drops.config.enabled || !domain::has_avatar(loader)? {
         return Ok(Vec::new());
     }
-    let queries = |names: Vec<String>| -> Vec<ItemQuery> {
-        names
-            .into_iter()
-            .map(|name| ItemQuery::Name(name.into()))
-            .collect()
-    };
-    let before = queries(before.drop_names(loader).await?.0);
-    let after = queries(after.drop_names(loader).await?.0);
+    let mut ids = after.quest_ids();
+    let added_rule = (after.config.accept_rewards && !before.config.accept_rewards)
+        || (after.config.accept_requirements && !before.config.accept_requirements);
+    if !added_rule {
+        ids.retain(|id| !before.quests.iter().any(|quest| quest.quest_id == *id));
+    }
+    if ids.is_empty() || !after.accepts_drops() {
+        return Ok(Vec::new());
+    }
+    if !domain::quests::load_batch(loader, &ids, true)
+        .await?
+        .contains(&true)
+    {
+        return Ok(Vec::new());
+    }
+    let before = before.drop_names(loader, &before.quest_ids())?;
+    let after = after.drop_names(loader, &ids)?;
     Ok(drops::items(loader)?
         .into_iter()
         .filter(|item| {
-            let taken = |queries: &[ItemQuery]| queries.iter().any(|query| item.matches(query));
-            taken(&after)
-                && !taken(&before)
-                && !taken(&drops.items)
+            after.iter().any(|name| same_name(name, item.name()))
+                && !drops.registered(Some(item.item_id()), item.name(), &before)
                 && !drops.config.accepts(item)
                 && !drops.held.contains(&item.item_id())
         })
@@ -553,6 +566,7 @@ mod tests {
     struct List {
         quest_loaded: bool,
         refuse_load: bool,
+        never_loads: bool,
         reward: Option<&'static str>,
         refuse_pickup: bool,
         delay_pickup: bool,
@@ -663,8 +677,19 @@ mod tests {
                     }
                     None => Value::Bool(false),
                 },
-                "quests.getPresence" => Value::List(vec![Value::Bool(list.quest_loaded)]),
-                "quests.getDropNames" if list.quest_loaded && args[1] == Value::Bool(true) => {
+                "quests.getPresence" => {
+                    let Value::List(ids) = &args[0] else { panic!() };
+                    Value::List(
+                        ids.iter()
+                            .map(|id| Value::Bool(*id == Value::Number(7.0) && list.quest_loaded))
+                            .collect(),
+                    )
+                }
+                "quests.getDropNames"
+                    if list.quest_loaded
+                        && args[1] == Value::Bool(true)
+                        && matches!(&args[0], Value::List(ids) if ids.contains(&Value::Number(7.0))) =>
+                {
                     Value::List(vec![Value::String(
                         list.reward.unwrap_or(PRIZE.name).into(),
                     )])
@@ -672,7 +697,14 @@ mod tests {
                 "quests.getDropNames" => Value::List(Vec::new()),
                 "quests.load" if list.refuse_load => Value::String("refused".into()),
                 "quests.load" => {
-                    list.quest_loaded = true;
+                    list.quest_loaded = !list.never_loads;
+                    if list.quest_loaded {
+                        publisher.publish(&Event::ExtensionResponse {
+                            packet: json!({ "type": "json", "dataObj": {"cmd": "getQuests"} })
+                                .to_string()
+                                .into(),
+                        });
+                    }
                     Value::String("sent".into())
                 }
                 other => panic!("unexpected call {other} {args:?}"),
@@ -689,7 +721,9 @@ mod tests {
         let rules = Rc::new(rules);
         let events = Rc::new(Events::default());
         let loader = Rc::new(fake(list.clone(), rules.clone(), events.clone()));
-        let (quests, quest_receiver) = watch::channel(quests::QuestRegistryState::default());
+        let mut registry = quests::QuestRegistryState::default();
+        registry.config.enabled = false;
+        let (quests, quest_receiver) = watch::channel(registry);
         let subscriber = events.clone();
         let (rings, releasing, reporting) = (list.clone(), rules.clone(), list.clone());
         let (task, before_dispatch) = run(
@@ -978,6 +1012,49 @@ mod tests {
             .await;
     }
 
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn missing_quest_data_delays_rejection_but_not_registered_drops_or_alerts() {
+        let (list, events, rules, quests) = start(vec![CAPE]);
+        list.borrow_mut().never_loads = true;
+        register(&rules, "Gem");
+        rules.send_modify(|state| {
+            state.set_sound(&ItemQuery::Name("Gem".into()), true);
+            state.config.reject_others = true;
+        });
+        accept_rewards(&quests);
+        settle().await;
+        list.borrow_mut().waiting.push(GEM);
+        drop_item(&events, &GEM);
+        settle().await;
+        assert_eq!(list.borrow().rings, 1);
+        assert_eq!(list.borrow().accepted, ["Gem"]);
+        assert!(list.borrow().rejected.is_empty());
+        assert_eq!(events.loader.count("quests.load"), 1);
+    }
+
+    #[tokio::test(flavor = "local", start_paused = true)]
+    async fn removing_one_quest_while_paused_removes_its_reward_and_sound() {
+        let (list, events, rules, quests) = start(vec![]);
+        accept_rewards(&quests);
+        rules.send_modify(|state| state.set_sound(&ItemQuery::Name("Prize".into()), true));
+        settle().await;
+        assert_eq!(list.borrow().quest_items, ["Prize"]);
+        rules.send_modify(|state| state.config.enabled = false);
+        quests.send_modify(|state| {
+            state.register([Registered {
+                quest_id: 8,
+                reward_item_id: None,
+            }]);
+            state.unregister(&[7]);
+        });
+        settle().await;
+        drop_item(&events, &PRIZE);
+        settle().await;
+        assert!(list.borrow().quest_items.is_empty());
+        assert_eq!(list.borrow().rings, 0);
+        assert_eq!(events.loader.count("quests.load"), 1);
+    }
+
     #[tokio::test(start_paused = true)]
     async fn quest_names_refresh_after_reconnecting_and_retry_until_loaded() {
         LocalSet::new()
@@ -1219,7 +1296,18 @@ mod tests {
 
         let waiting = newly_taken(&loader, &drops, &before, &after).await;
         assert_eq!(waiting.map(names), Ok(vec!["Prize".to_owned()]));
-        assert_eq!(loader.count("quests.get"), 0);
+        let mut missing = after.clone();
+        missing.quests[0].quest_id = 999_999;
+        let mut added = missing.clone();
+        added.register(after.quests.iter().copied());
+        let loads = loader.count("quests.load");
+        let waiting = newly_taken(&loader, &drops, &missing, &added).await;
+        assert_eq!(waiting.map(names), Ok(vec!["Prize".to_owned()]));
+        assert_eq!(
+            loader.count("quests.load"),
+            loads,
+            "only the new quest matters"
+        );
         let waiting = newly_taken(&loader, &drops, &after, &after).await;
         assert_eq!(waiting.map(names), Ok(Vec::new()), "already picked up");
 

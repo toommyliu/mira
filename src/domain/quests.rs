@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use tokio::time::{Instant, sleep_until};
 
 use super::{
     arrive, has_avatar,
@@ -246,7 +247,7 @@ pub(crate) fn eligibility(
     }))
 }
 
-fn presence(loader: &impl Loader, quest_ids: &[i32]) -> Result<Vec<bool>, BridgeError> {
+pub(crate) fn presence(loader: &impl Loader, quest_ids: &[i32]) -> Result<Vec<bool>, BridgeError> {
     let flags = bridge::quests::get_presence(loader, id_list(quest_ids))?;
     let mut present = rows(flags, |flag| Some(flag == Value::Bool(true)));
     present.resize(quest_ids.len(), false);
@@ -293,22 +294,12 @@ async fn load_valid_batch(
     if missing.is_empty() {
         return Ok(present);
     }
-    load_missing(loader, &missing, silent).await?;
-    presence(loader, quest_ids)
-}
-
-pub(crate) async fn load_missing(
-    loader: &impl Loader,
-    missing: &[i32],
-    silent: bool,
-) -> Result<(), BridgeError> {
     for batch in missing.chunks(BATCH) {
-        let list = batch
-            .iter()
-            .map(ToString::to_string)
-            .collect::<Vec<_>>()
-            .join(",");
-        let sent = arrive(loader, LOAD_TIMEOUT, |_| {
+        let list = load_list(batch);
+        let sent = arrive(loader, LOAD_TIMEOUT, |state| {
+            if state != super::Readiness::Ready {
+                return Ok(Some(false));
+            }
             if all_loaded(loader, batch)? {
                 return Ok(Some(true));
             }
@@ -321,14 +312,83 @@ pub(crate) async fn load_missing(
             )
         })
         .await?;
-        if sent {
-            arrive(loader, LOAD_TIMEOUT, |_| {
+        let loaded = sent
+            && arrive(loader, LOAD_TIMEOUT, |state| {
+                if state != super::Readiness::Ready {
+                    return Ok(Some(false));
+                }
                 Ok(all_loaded(loader, batch)?.then_some(true))
             })
             .await?;
+        if !loaded && !super::ready(loader)? {
+            return Ok(vec![false; quest_ids.len()]);
         }
     }
-    Ok(())
+    presence(loader, quest_ids)
+}
+
+fn load_list(batch: &[i32]) -> String {
+    batch
+        .iter()
+        .map(ToString::to_string)
+        .collect::<Vec<_>>()
+        .join(",")
+}
+
+#[derive(Default)]
+pub(crate) struct Requests {
+    next: Option<Instant>,
+    resume: Option<i32>,
+}
+
+impl Requests {
+    // Automation listens for getQuests replies. Never wait for a missing ID before
+    // acting on loaded quests, even when a whole batch goes unanswered.
+    pub(crate) fn request(
+        &mut self,
+        loader: &impl Loader,
+        missing: &[i32],
+    ) -> Result<(), BridgeError> {
+        if missing.is_empty() {
+            *self = Self::default();
+            return Ok(());
+        }
+        let now = Instant::now();
+        if self.next.is_some_and(|at| now < at) {
+            return Ok(());
+        }
+        let start = self
+            .resume
+            .and_then(|id| missing.iter().position(|&n| n == id))
+            .unwrap_or(0);
+        let rest = &missing[start..];
+        let batch = &rest[..rest.len().min(BATCH)];
+        self.resume = match bridge::quests::load(loader, &load_list(batch), true)?.as_deref() {
+            Some("wait") => rest.first().copied(),
+            Some("sent") => rest.get(BATCH).copied(),
+            _ => None,
+        };
+        // The game spaces requests 1.5 s apart. Only schedule another wake for
+        // unsent IDs. Leave unanswered IDs until a later registry check.
+        let delay = if self.resume.is_some() {
+            Duration::from_secs(2)
+        } else {
+            LOAD_TIMEOUT
+        };
+        self.next = Some(now + delay);
+        Ok(())
+    }
+
+    pub(crate) async fn retry(&mut self) {
+        if let Some(at) = self.next
+            && self.resume.is_some()
+        {
+            sleep_until(at).await;
+            self.next = None;
+        } else {
+            std::future::pending().await
+        }
+    }
 }
 
 async fn load(loader: &impl Loader, quest_id: i32, silent: bool) -> Result<bool, BridgeError> {
@@ -727,6 +787,41 @@ mod tests {
             sent.windows(2)
                 .all(|pair| pair[1] - pair[0] >= Duration::from_millis(1500))
         );
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn disconnecting_during_a_load_stops_reads_of_the_quest_tree() {
+        for reply in ["wait", "sent"] {
+            let connected = std::cell::Cell::new(true);
+            let loader = FakeLoader::new(move |callback, _| {
+                Ok(match callback {
+                    "player.getReadiness" => readiness(connected.get(), true, true),
+                    "quests.getPresence" if connected.get() => {
+                        Value::List(vec![Value::Bool(false)])
+                    }
+                    "quests.load" => {
+                        connected.set(false);
+                        Value::String(reply.into())
+                    }
+                    other => panic!("unexpected call {other}"),
+                })
+            });
+            assert_eq!(load(&loader, 7, true).await, Ok(false));
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn an_unanswered_batch_does_not_block_the_next_request() {
+        let (loader, _, log) = quest_log(Vec::new(), Vec::new(), Vec::new());
+        let mut requests = Requests::default();
+        let ids: Vec<_> = (1..=31).collect();
+        requests.request(&loader, &ids).unwrap();
+        requests.request(&loader, &ids).unwrap();
+        assert_eq!(loader.total_calls(), 1);
+        requests.retry().await;
+        requests.request(&loader, &ids).unwrap();
+        assert_eq!(log.borrow().sent[1].1[0], Value::String("31".into()));
+        assert_eq!(loader.total_calls(), 2);
     }
 
     #[tokio::test(start_paused = true)]
