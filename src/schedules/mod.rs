@@ -1,10 +1,15 @@
 mod schedule;
 
-use std::{collections::BTreeMap, fs, future, io, path::PathBuf, ptr::NonNull, time::Duration};
+use std::{
+    collections::BTreeMap, fs, future, io, iter, path::PathBuf, ptr::NonNull, time::Duration,
+};
 
 use block2::RcBlock;
-use chrono::{DateTime, Local, NaiveDateTime, NaiveTime, TimeDelta, Utc};
-use chrono_tz::Tz;
+use chrono::{
+    DateTime, Datelike as _, Local, NaiveDate, NaiveDateTime, NaiveTime, TimeDelta, TimeZone,
+    Timelike as _, Utc, WeekdaySet,
+};
+use chrono_tz::{America::New_York, Tz};
 use gpui::{App, AsyncApp, Global, SharedString, Task};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
 use objc2_foundation::{
@@ -12,15 +17,15 @@ use objc2_foundation::{
     NSSystemTimeZoneDidChangeNotification, NSTimeZone,
 };
 use serde::{
-    Deserialize, Serialize,
+    Deserialize, Deserializer, Serialize,
     de::{
         IntoDeserializer as _,
         value::{Error, StrDeserializer},
     },
 };
 
+use self::schedule::Schedule;
 pub(crate) use self::schedule::{Days, Due, RunResult, ScheduleOutcome, ScheduleTrigger};
-use self::schedule::{RESET_MARGIN, Schedule};
 use crate::{
     accounts::{self, AccountsStore, setups::SetupId},
     data_file::{self, FileRevision},
@@ -33,6 +38,7 @@ struct ScheduleStore {
     path: PathBuf,
     schedules: BTreeMap<SetupId, Schedule>,
     revision: Option<FileRevision>,
+    converted: bool,
     left_out: bool,
     unread: bool,
 }
@@ -74,6 +80,169 @@ struct Saved {
     setups: serde_json::Map<String, serde_json::Value>,
 }
 
+#[derive(Deserialize)]
+struct SavedSchedule {
+    trigger: SavedTrigger,
+    through: DateTime<Utc>,
+    #[serde(default, deserialize_with = "readable")]
+    last: Option<ScheduleOutcome>,
+}
+
+fn readable<'de, D: Deserializer<'de>>(saved: D) -> Result<Option<ScheduleOutcome>, D::Error> {
+    Ok(ScheduleOutcome::deserialize(serde_json::Value::deserialize(saved)?).ok())
+}
+
+enum SavedTrigger {
+    Fixed(ScheduleTrigger),
+    Daily(SavedDaily),
+    Reset { days: Days },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedDaily {
+    at: NaiveTime,
+    days: Days,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct SavedReset {
+    #[serde(default)]
+    days: Days,
+}
+
+impl<'de> Deserialize<'de> for SavedTrigger {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let mut map = serde_json::Map::<String, serde_json::Value>::deserialize(deserializer)?;
+        match map.remove("kind") {
+            None => ScheduleTrigger::deserialize(serde_json::Value::Object(map))
+                .map(Self::Fixed)
+                .map_err(serde::de::Error::custom),
+            Some(serde_json::Value::String(kind)) if kind == "daily" => {
+                SavedDaily::deserialize(serde_json::Value::Object(map))
+                    .map(Self::Daily)
+                    .map_err(serde::de::Error::custom)
+            }
+            Some(serde_json::Value::String(kind)) if kind == "reset" => {
+                SavedReset::deserialize(serde_json::Value::Object(map))
+                    .map(|reset| Self::Reset { days: reset.days })
+                    .map_err(serde::de::Error::custom)
+            }
+            Some(_) => Err(serde::de::Error::custom("unknown schedule kind")),
+        }
+    }
+}
+
+impl SavedSchedule {
+    fn load(self, now: DateTime<Utc>, local: &impl TimeZone) -> (Schedule, bool) {
+        let (trigger, through, converted) = match self.trigger {
+            SavedTrigger::Fixed(trigger) => (trigger, self.through, false),
+            SavedTrigger::Daily(daily) => {
+                let at = daily.at.with_nanosecond(0).unwrap_or(daily.at);
+                let trigger = ScheduleTrigger {
+                    at,
+                    days: daily.days,
+                };
+                let mut through = self.through;
+                if at != daily.at
+                    && let Some(raw_next) = (ScheduleTrigger {
+                        at: daily.at,
+                        days: daily.days,
+                    })
+                    .after(self.through, local)
+                    && let Some(slot) =
+                        trigger.on(raw_next.with_timezone(local).date_naive(), local)
+                    && slot <= self.through
+                {
+                    through = slot
+                        .checked_sub_signed(TimeDelta::seconds(1))
+                        .unwrap_or(self.through);
+                }
+                (trigger, through, at != daily.at)
+            }
+            SavedTrigger::Reset { days } => {
+                let next_reset =
+                    next_ny_midnight_after(now).and_then(|at| at.checked_add_signed(RESET_MARGIN));
+                let at = next_reset
+                    .map(|at| at.with_timezone(local).time())
+                    .unwrap_or_default();
+                let trigger = ScheduleTrigger { at, days };
+                let through = reset_through(trigger, next_reset, self.through, now, local);
+                (trigger, through, true)
+            }
+        };
+        (
+            Schedule {
+                trigger,
+                through,
+                last: self.last,
+            },
+            converted,
+        )
+    }
+}
+
+const RESET_MARGIN: TimeDelta = TimeDelta::minutes(2);
+
+fn next_ny_midnight_after(from: DateTime<Utc>) -> Option<DateTime<Utc>> {
+    ScheduleTrigger::every_day(NaiveTime::MIN).after(from, &New_York)
+}
+
+fn legacy_reset_after(
+    days: WeekdaySet,
+    from: DateTime<Utc>,
+    local: &impl TimeZone,
+) -> Option<DateTime<Utc>> {
+    let start = from
+        .checked_sub_signed(RESET_MARGIN)
+        .unwrap_or(DateTime::<Utc>::MIN_UTC);
+    iter::successors(next_ny_midnight_after(start), |at| {
+        next_ny_midnight_after(*at)
+    })
+    .filter_map(|at| at.checked_add_signed(RESET_MARGIN))
+    .find(|at| days.contains(at.with_timezone(local).weekday()))
+}
+
+fn reset_through(
+    trigger: ScheduleTrigger,
+    next_reset: Option<DateTime<Utc>>,
+    through: DateTime<Utc>,
+    now: DateTime<Utc>,
+    local: &impl TimeZone,
+) -> DateTime<Utc> {
+    let (Some(first), Some(next_reset)) = (
+        legacy_reset_after(trigger.days.set(), through, local),
+        next_reset,
+    ) else {
+        return through;
+    };
+    let floor = through.max(now);
+    if through <= now && first < next_reset {
+        if trigger
+            .after(now, local)
+            .is_some_and(|slot| next_reset - slot > TimeDelta::hours(12))
+        {
+            return floor;
+        }
+        return trigger
+            .latest(now, local)
+            .filter(|at| *at <= through)
+            .and_then(|at| at.checked_sub_signed(TimeDelta::seconds(1)))
+            .unwrap_or(through);
+    }
+    let next_after_floor =
+        next_ny_midnight_after(floor).and_then(|at| at.checked_add_signed(RESET_MARGIN));
+    iter::successors(
+        first.with_timezone(local).date_naive().pred_opt(),
+        NaiveDate::pred_opt,
+    )
+    .take(14)
+    .find_map(|day| trigger.on(day, local))
+    .filter(|prev| next_after_floor.is_some_and(|next| *prev < next))
+    .map_or(floor, |prev| floor.max(prev))
+}
+
 #[derive(Serialize)]
 struct File<'a> {
     setups: &'a BTreeMap<SetupId, Schedule>,
@@ -85,21 +254,28 @@ impl ScheduleStore {
             path,
             schedules: BTreeMap::new(),
             revision: None,
+            converted: false,
             left_out: false,
             unread: true,
         }
     }
 
-    fn open(path: PathBuf) -> Self {
+    fn open(path: PathBuf, now: DateTime<Utc>) -> Self {
         let mut store = Self::unread(path);
         store.unread = false;
         store.revision = FileRevision::of(&store.path).ok().flatten();
         match fs::read(&store.path) {
             Ok(bytes) => match serde_json::from_slice::<Saved>(&bytes) {
                 Ok(saved) => {
+                    let zone = system_zone();
                     for (key, entry) in saved.setups {
                         match read_entry(&key, entry) {
                             Ok((setup, schedule)) => {
+                                let (schedule, converted) = match &zone {
+                                    Some(zone) => schedule.load(now, zone),
+                                    None => schedule.load(now, &Local),
+                                };
+                                store.converted |= converted;
                                 store.schedules.insert(setup, schedule);
                             }
                             Err(error) => {
@@ -150,6 +326,7 @@ impl ScheduleStore {
                 setups: &self.schedules,
             };
             data_file::write_json(&self.path, &file)?;
+            self.converted = false;
             self.revision = FileRevision::of(&self.path).ok().flatten();
             Ok(SaveOutcome::Saved)
         })
@@ -162,7 +339,7 @@ impl ScheduleStore {
     }
 }
 
-fn read_entry(key: &str, entry: serde_json::Value) -> anyhow::Result<(SetupId, Schedule)> {
+fn read_entry(key: &str, entry: serde_json::Value) -> anyhow::Result<(SetupId, SavedSchedule)> {
     let setup = SetupId::deserialize(key.into_deserializer() as StrDeserializer<Error>)?;
     anyhow::ensure!(
         serde_json::to_value(setup)? == key,
@@ -172,7 +349,7 @@ fn read_entry(key: &str, entry: serde_json::Value) -> anyhow::Result<(SetupId, S
         entry.get("enabled") != Some(&serde_json::Value::Bool(false)),
         "it was switched off"
     );
-    Ok((setup, Schedule::deserialize(entry)?))
+    Ok((setup, SavedSchedule::deserialize(entry)?))
 }
 
 struct Retry {
@@ -212,7 +389,8 @@ fn ready(cx: &mut App) -> Result<bool, ScheduleError> {
     if migrating(cx) {
         return Err(ScheduleError::Unread);
     }
-    let store = &cx.global::<ScheduleDriver>().store;
+    let scheduler = cx.global::<ScheduleDriver>();
+    let store = &scheduler.store;
     let changed = matches!(
         FileRevision::contents_changed(&store.path, store.revision),
         Ok(true)
@@ -220,7 +398,7 @@ fn ready(cx: &mut App) -> Result<bool, ScheduleError> {
     if !store.unread && !changed {
         return Ok(false);
     }
-    let store = reopened(store.path.clone());
+    let store = reopened(store.path.clone(), (scheduler.now)());
     let unread = store.unread;
     let scheduler = cx.global_mut::<ScheduleDriver>();
     scheduler.store = store;
@@ -232,8 +410,8 @@ fn ready(cx: &mut App) -> Result<bool, ScheduleError> {
     Ok(true)
 }
 
-fn reopened(path: PathBuf) -> ScheduleStore {
-    match accounts::with_migrated_schedules(&path, || ScheduleStore::open(path.clone())) {
+fn reopened(path: PathBuf, now: DateTime<Utc>) -> ScheduleStore {
+    match accounts::with_migrated_schedules(&path, || ScheduleStore::open(path.clone(), now)) {
         Ok(store) => store,
         Err(error) => {
             tracing::error!(%error, "the schedules stay unread until accounts.json can be migrated");
@@ -294,7 +472,7 @@ impl ScheduleDriver {
     pub(crate) fn open(path: PathBuf, now: impl Fn() -> DateTime<Utc> + 'static) -> Self {
         let (wake, woken) = async_channel::bounded(1);
         Self {
-            store: reopened(path),
+            store: reopened(path, now()),
             now: Box::new(now),
             wake,
             woken,
@@ -321,6 +499,7 @@ impl ScheduleDriver {
             while let Some(_recovery) = cx.update(|cx| {
                 cx.try_global::<script_inputs::ScriptInputStore>()?
                     .open_error()?;
+                persist_converted(cx);
                 Some(cx.observe_global::<script_inputs::ScriptInputStore>(|cx| {
                     if cx
                         .global::<script_inputs::ScriptInputStore>()
@@ -429,10 +608,6 @@ pub(crate) fn planned(setup: SetupId, cx: &App) -> Option<Planned> {
     })
 }
 
-pub(crate) fn next(trigger: ScheduleTrigger, cx: &App) -> Option<DateTime<Utc>> {
-    after(trigger, now(cx))
-}
-
 fn after(trigger: ScheduleTrigger, from: DateTime<Utc>) -> Option<DateTime<Utc>> {
     match system_zone() {
         Some(zone) => trigger.after(from, &zone),
@@ -525,13 +700,30 @@ pub(crate) fn sharing_a_start(setup: SetupId, trigger: ScheduleTrigger, cx: &App
         .collect()
 }
 
-pub(crate) fn reset_time(cx: &App) -> NaiveTime {
-    let every_day = ScheduleTrigger::Reset {
-        days: Days::default(),
-    };
-    next(every_day, cx)
-        .map(|at| local(at - RESET_MARGIN).time())
+pub(crate) fn refresh_time(cx: &App) -> NaiveTime {
+    next_ny_midnight_after(now(cx))
+        .map(|at| local(at).time())
         .unwrap_or_default()
+}
+
+pub(crate) fn default_start(cx: &App) -> NaiveTime {
+    start_after_refresh(refresh_time(cx))
+}
+
+pub(crate) fn until_next_refresh(cx: &App) -> Option<Duration> {
+    let now = now(cx);
+    let next = next_ny_midnight_after(now)?;
+    Some(
+        (next - now)
+            .to_std()
+            .unwrap_or_default()
+            .max(Duration::from_secs(1))
+            .min(LONGEST_WAIT),
+    )
+}
+
+fn start_after_refresh(refresh: NaiveTime) -> NaiveTime {
+    refresh + TimeDelta::minutes(5)
 }
 
 pub(crate) fn zone() -> Option<&'static str> {
@@ -563,22 +755,36 @@ pub(crate) fn forget(setup: SetupId, cx: &mut App) -> Result<(), ScheduleError> 
 // GPUI's macOS timer casts the wait to i64 nanoseconds, so one over about 292 years fires at once.
 const LONGEST_WAIT: Duration = Duration::from_secs(365 * 24 * 60 * 60);
 
+fn persist_converted(cx: &mut App) {
+    NSTimeZone::resetSystemTimeZone();
+    if ready(cx).is_err() {
+        return;
+    }
+    if cx.global::<ScheduleDriver>().store.converted
+        && matches!(persist_once(cx), Ok(SaveOutcome::ChangedOutside))
+    {
+        persist_converted(cx);
+    }
+}
+
 fn evaluate(
     launch: impl AsyncFn(&Due, &mut AsyncApp) -> Option<RunResult> + Copy + 'static,
     cx: &mut App,
 ) -> Option<Duration> {
+    NSTimeZone::resetSystemTimeZone();
     if ready(cx).is_err() {
         return (!migrating(cx)).then_some(UNREAD_WAIT);
     }
     let scheduler = cx.global_mut::<ScheduleDriver>();
     let now = (scheduler.now)();
     let schedules = &mut scheduler.store.schedules;
-    NSTimeZone::resetSystemTimeZone();
     let step = match system_zone() {
         Some(zone) => schedule::step(schedules, now, &zone),
         None => schedule::step(schedules, now, &Local),
     };
-    if step.changed && matches!(persist_once(cx), Ok(SaveOutcome::ChangedOutside)) {
+    if (step.changed || scheduler.store.converted)
+        && matches!(persist_once(cx), Ok(SaveOutcome::ChangedOutside))
+    {
         return evaluate(launch, cx);
     }
     for due in step.due {

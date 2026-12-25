@@ -191,10 +191,7 @@ export type SetupStep = typeof SetupStep.Type;
 export const Day = Schema.Literals(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
 export type Day = typeof Day.Type;
 
-const Trigger = Schema.Union([
-  Schema.Struct({ kind: Schema.Literal("daily"), at: Schema.String, days: Schema.Array(Day) }),
-  Schema.Struct({ kind: Schema.Literal("reset"), days: Schema.Array(Day) }),
-]);
+const Trigger = Schema.Struct({ at: Schema.String, days: Schema.Array(Day) });
 export type Trigger = typeof Trigger.Type;
 
 export const RunResult = Schema.Literals([
@@ -243,7 +240,7 @@ export const Fleet = Schema.Struct({
   instance: Instance,
   revision: Schema.Int,
   accountsRevision: Schema.Int,
-  clock: Schema.Struct({ zone: Text, reset: Schema.String }),
+  clock: Schema.Struct({ zone: Text, refresh: Schema.String }),
   accounts: Schema.Array(Account),
   tabs: Schema.Array(Row),
   setups: Schema.Array(Setup),

@@ -96,6 +96,6 @@ test("a demo schedule next runs on a chosen day at the time it starts", () => {
     assert(at.getTime() > Date.now());
     return [at.getDay(), at.getHours(), at.getMinutes()];
   };
-  assert.deepEqual(next({ kind: "reset", days: ["Fri"] }), [5, 21, 0]);
-  assert.deepEqual(next({ kind: "daily", at: "06:30:00", days: ["Mon"] }), [1, 6, 30]);
+  assert.deepEqual(next({ at: "21:05:00", days: ["Fri"] }), [5, 21, 5]);
+  assert.deepEqual(next({ at: "06:30:00", days: ["Mon"] }), [1, 6, 30]);
 });

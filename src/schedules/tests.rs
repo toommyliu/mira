@@ -1,14 +1,22 @@
-use std::{cell::Cell, fs, os::unix::fs::PermissionsExt as _, rc::Rc, time::Duration};
+use std::{
+    cell::Cell, collections::BTreeMap, fs, os::unix::fs::PermissionsExt as _, rc::Rc,
+    time::Duration,
+};
 
 use chrono::{DateTime, TimeDelta, TimeZone as _, Timelike as _, Utc};
+use chrono_tz::{
+    America::{Bogota, Los_Angeles, Phoenix},
+    Asia::Manila,
+    Europe::London,
+};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
 use objc2_foundation::{
     NSNotificationCenter, NSSystemClockDidChangeNotification, NSSystemTimeZoneDidChangeNotification,
 };
 
 use super::{
-    Days, ScheduleDriver, ScheduleStore,
-    schedule::{RunResult, ScheduleOutcome, ScheduleTrigger},
+    Days, Due, NextRun, SavedSchedule, ScheduleDriver, ScheduleStore,
+    schedule::{RunResult, ScheduleOutcome, ScheduleTrigger, step},
 };
 use crate::{
     accounts::{self, AccountsStore, setups::SetupId},
@@ -16,7 +24,7 @@ use crate::{
     test_support::scratch,
 };
 
-async fn missing(due: &super::Due, cx: &mut gpui::AsyncApp) -> Option<RunResult> {
+async fn missing(due: &Due, cx: &mut gpui::AsyncApp) -> Option<RunResult> {
     cx.update(|cx| {
         assert!(AccountsStore::read(cx).setup(due.setup).is_none());
         Some(RunResult::NoSetup)
@@ -36,14 +44,17 @@ fn key(number: u128) -> String {
 }
 
 fn open(folder: &std::path::Path) -> ScheduleStore {
-    ScheduleStore::open(folder.join("schedules.json"))
+    ScheduleStore::open(
+        folder.join("schedules.json"),
+        "2026-12-10T05:03:00Z".parse().unwrap(),
+    )
 }
 
 const WRITTEN: &str = r#"{
   "setups": {
     "00000000-0000-4000-8000-000000000001": {
       "trigger": {
-        "kind": "reset",
+        "at": "21:05:00",
         "days": [
           "Mon",
           "Tue",
@@ -58,7 +69,6 @@ const WRITTEN: &str = r#"{
     },
     "00000000-0000-4000-8000-000000000002": {
       "trigger": {
-        "kind": "daily",
         "at": "03:00:00",
         "days": [
           "Mon",
@@ -74,7 +84,7 @@ const WRITTEN: &str = r#"{
     },
     "00000000-0000-4000-8000-000000000003": {
       "trigger": {
-        "kind": "reset",
+        "at": "21:05:00",
         "days": [
           "Sat",
           "Sun"
@@ -105,7 +115,8 @@ fn a_written_file_loads_and_saves_back_unchanged() {
     );
     assert_eq!(
         store.schedules[&id(3)].trigger,
-        ScheduleTrigger::Reset {
+        ScheduleTrigger {
+            at: "21:05:00".parse().unwrap(),
             days: Days::of(
                 [chrono::Weekday::Sat, chrono::Weekday::Sun]
                     .into_iter()
@@ -204,38 +215,625 @@ fn an_entry_whose_last_run_cannot_be_read_loads_with_none() {
     fs::remove_dir_all(folder).unwrap();
 }
 
-#[test]
-fn a_file_with_on_switches_and_late_limits_keeps_its_daily_and_reset_schedules() {
+#[gpui::test]
+fn legacy_daily_keeps_its_history_and_only_changes_format_on_save(cx: &mut gpui::TestAppContext) {
     let folder = scratch("schedules-earlier-shape");
     let path = folder.join("schedules.json");
-    fs::write(
-        &path,
-        r#"{"setups":{"00000000-0000-4000-8000-000000000001":{"enabled":true,"trigger":{"kind":"daily","at":"03:00:00","days":["Mon","Tue","Wed","Thu","Fri","Sat","Sun"]},"graceMinutes":60,"through":"2026-12-10T11:00:00Z","last":{"at":"2026-12-10T11:00:00Z","result":"missed"}}}}"#,
-    )
-    .unwrap();
-    let store = open(&folder);
-    let daily = &store.schedules[&id(1)];
-    assert_eq!(
-        daily.trigger,
-        ScheduleTrigger::Daily {
-            at: chrono::NaiveTime::from_hms_opt(3, 0, 0).unwrap(),
-            days: Days::default(),
-        }
-    );
-    assert_eq!(daily.last, None);
-
-    fs::write(
-        &path,
-        r#"{"setups":{"00000000-0000-4000-8000-000000000002":{"enabled":true,"trigger":{"kind":"reset","afterMinutes":30},"graceMinutes":15,"through":"2026-12-10T11:00:00Z"}}}"#,
-    )
-    .unwrap();
-    assert_eq!(
-        open(&folder).schedules[&id(2)].trigger,
-        ScheduleTrigger::Reset {
-            days: Days::default()
-        }
-    );
+    let mut written: serde_json::Value = serde_json::from_str(WRITTEN).unwrap();
+    let daily = &mut written["setups"][key(2)];
+    daily["trigger"]["kind"] = serde_json::json!("daily");
+    daily["enabled"] = serde_json::json!(true);
+    daily["graceMinutes"] = serde_json::json!(60);
+    let original = serde_json::json!({"setups": {key(2): daily}});
+    fs::write(&path, original.to_string()).unwrap();
+    open_scheduler(&folder, "2026-12-09T03:00:00Z".parse().unwrap(), cx);
+    assert_eq!(saved(&path), original["setups"][key(2)]);
+    let mut store = open(&folder);
+    store.save().unwrap();
+    let fixed: serde_json::Value = serde_json::from_str(WRITTEN).unwrap();
+    assert_eq!(saved(&path), fixed["setups"][key(2)]);
     fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+fn legacy_daily_with_fractional_seconds_converts_and_keeps_running(cx: &mut gpui::TestAppContext) {
+    let folder = scratch("schedules-legacy-fractional-seconds");
+    let path = folder.join("schedules.json");
+    let now: DateTime<Utc> = "2026-12-07T19:00:00Z".parse().unwrap();
+    let entry = serde_json::json!({
+        "trigger": { "kind": "daily", "at": "18:30:00.500", "days": ["Mon"] },
+        "through": "2026-12-07T18:30:00.500Z",
+    });
+    let original = serde_json::json!({"setups": {key(2): entry}}).to_string();
+    fs::write(&path, &original).unwrap();
+
+    open_scheduler(&folder, now, cx);
+    let written = saved(&path);
+    assert_eq!(
+        written["trigger"],
+        serde_json::json!({"at": "18:30:00", "days": ["Mon"]})
+    );
+    assert!(!data_file::backed_up(&folder, &original));
+
+    let reopened = ScheduleStore::open(path.clone(), now);
+    assert!(!reopened.left_out);
+    assert!(!reopened.converted);
+    assert_eq!(
+        reopened.schedules[&id(2)].trigger.at,
+        chrono::NaiveTime::from_hms_opt(18, 30, 0).unwrap()
+    );
+
+    let saved_after: SavedSchedule = serde_json::from_value(serde_json::json!({
+        "trigger": { "kind": "daily", "at": "18:30:00.500", "days": ["Mon"] },
+        "through": "2026-12-07T18:30:00.500Z",
+    }))
+    .unwrap();
+    let (schedule, converted) = saved_after.load(now, &London);
+    assert!(converted);
+    let mut schedules = BTreeMap::from([(id(2), schedule)]);
+    let outcome = step(&mut schedules, now, &London);
+    assert!(outcome.due.is_empty());
+    assert_eq!(outcome.wake, Some("2026-12-14T18:30:00Z".parse().unwrap()));
+
+    let saved_gap: SavedSchedule = serde_json::from_value(serde_json::json!({
+        "trigger": { "kind": "daily", "at": "18:30:00.500", "days": ["Mon"] },
+        "through": "2026-12-07T18:30:00.200Z",
+    }))
+    .unwrap();
+    let (schedule, converted) = saved_gap.load("2026-12-07T18:30:01Z".parse().unwrap(), &London);
+    assert!(converted);
+    let mut schedules = BTreeMap::from([(id(2), schedule)]);
+    let outcome = step(
+        &mut schedules,
+        "2026-12-07T18:30:01Z".parse().unwrap(),
+        &London,
+    );
+    assert_eq!(outcome.due.len(), 1);
+    assert_eq!(
+        outcome.due[0].at,
+        "2026-12-07T18:30:00Z".parse::<DateTime<Utc>>().unwrap()
+    );
+    assert_eq!(outcome.wake, Some("2026-12-14T18:30:00Z".parse().unwrap()));
+
+    let saved_short: SavedSchedule = serde_json::from_value(serde_json::json!({
+        "trigger": { "kind": "daily", "at": "18:30", "days": ["Mon"] },
+        "through": "2026-12-07T18:00:00Z",
+    }))
+    .unwrap();
+    let (schedule, converted) = saved_short.load(now, &London);
+    assert!(!converted);
+    assert_eq!(
+        schedule.trigger.at,
+        chrono::NaiveTime::from_hms_opt(18, 30, 0).unwrap()
+    );
+
+    let saved_leap: SavedSchedule = serde_json::from_value(serde_json::json!({
+        "trigger": { "kind": "daily", "at": "23:59:60", "days": ["Mon"] },
+        "through": "2026-12-07T18:00:00Z",
+    }))
+    .unwrap();
+    let (schedule, converted) = saved_leap.load(now, &London);
+    assert!(converted);
+    assert_eq!(
+        schedule.trigger.at,
+        chrono::NaiveTime::from_hms_opt(23, 59, 59).unwrap()
+    );
+
+    fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn invalid_saved_triggers_are_left_out_even_when_the_other_fields_are_valid() {
+    for trigger in [
+        serde_json::json!({"at":"03:00:00","days":[]}),
+        serde_json::json!({"at":"03:00:00.500","days":["Mon"]}),
+        serde_json::json!({"at":"03:00:00","days":["Mon"],"extra":1}),
+        serde_json::json!({"kind":"daily","at":"03:00:00","days":[]}),
+        serde_json::json!({"kind":"daily","at":"03:00:00","days":["Mon"],"extra":1}),
+        serde_json::json!({"kind":"reset","days":[]}),
+        serde_json::json!({"kind":"reset","at":"03:00:00","days":["Mon"]}),
+        serde_json::json!({"kind":"reset","afterMinutes":30}),
+        serde_json::json!({"kind":"other","at":"03:00:00","days":["Mon"]}),
+        serde_json::json!({"kind":0,"at":"03:00:00","days":["Mon"]}),
+        serde_json::json!({"kind":1}),
+        serde_json::json!({"kind":null,"at":"03:00:00","days":["Mon"]}),
+    ] {
+        let entry = serde_json::json!({"trigger":trigger, "through":"2026-12-09T06:00:00Z"});
+        assert!(
+            serde_json::from_value::<SavedSchedule>(entry).is_err(),
+            "{trigger}"
+        );
+    }
+    let error = serde_json::from_value::<SavedSchedule>(serde_json::json!({
+        "trigger": {"kind":"daily","at":"03:00:00","days":[]},
+        "through": "2026-12-09T06:00:00Z",
+    }))
+    .err()
+    .unwrap()
+    .to_string();
+    assert!(error.contains("at least one day"), "{error}");
+}
+
+#[test]
+fn converted_resets_keep_the_first_pending_run_and_never_repeat_a_completed_one() {
+    for (zone, through, now, time, next) in [
+        (
+            Los_Angeles,
+            "2026-12-10T05:01:30Z",
+            "2026-12-10T05:01:45Z",
+            "21:02:00",
+            "2026-12-10T05:02:00Z",
+        ),
+        (
+            Los_Angeles,
+            "2026-12-10T05:02:00Z",
+            "2026-12-10T05:03:00Z",
+            "21:02:00",
+            "2026-12-11T05:02:00Z",
+        ),
+        (
+            London,
+            "2026-11-01T04:02:00Z",
+            "2026-11-01T04:30:00Z",
+            "05:02:00",
+            "2026-11-02T05:02:00Z",
+        ),
+        (
+            London,
+            "2026-03-28T04:02:00Z",
+            "2026-03-28T04:30:00Z",
+            "05:02:00",
+            "2026-03-29T04:02:00Z",
+        ),
+        (
+            London,
+            "2026-10-24T04:02:00Z",
+            "2026-10-24T05:30:00Z",
+            "04:02:00",
+            "2026-10-25T04:02:00Z",
+        ),
+        (
+            Manila,
+            "2026-03-08T05:02:00Z",
+            "2026-03-08T05:30:00Z",
+            "12:02:00",
+            "2026-03-09T04:02:00Z",
+        ),
+    ] {
+        let now = now.parse().unwrap();
+        let next = next.parse().unwrap();
+        let entry = serde_json::json!({"trigger":{"kind":"reset"}, "through":through});
+        let saved: SavedSchedule = serde_json::from_value(entry).unwrap();
+        let (schedule, _) = saved.load(now, &zone);
+        assert_eq!(
+            schedule.trigger,
+            ScheduleTrigger::every_day(time.parse().unwrap()),
+            "{zone}"
+        );
+        assert_eq!(
+            schedule.trigger.after(schedule.through, &zone),
+            Some(next),
+            "{zone}"
+        );
+        let mut schedules = BTreeMap::from([(id(1), schedule)]);
+        let waiting = step(&mut schedules, now, &zone);
+        assert!(waiting.due.is_empty(), "{zone}");
+        assert_eq!(waiting.wake, Some(next), "{zone}");
+        let due = step(&mut schedules, next, &zone);
+        assert_eq!(
+            due.due,
+            [Due {
+                setup: id(1),
+                at: next
+            }],
+            "{zone}"
+        );
+    }
+}
+
+#[test]
+fn a_missed_reset_still_fires_once_when_spring_forward_moves_the_fixed_time_earlier() {
+    for (zone, time) in [(London, "04:02:00"), (Manila, "12:02:00")] {
+        let now = "2026-03-08T05:15:00Z".parse().unwrap();
+        let missed = "2026-03-08T04:02:00Z".parse().unwrap();
+        let saved: SavedSchedule = serde_json::from_value(serde_json::json!({
+            "trigger": {"kind":"reset", "days":["Sun"]},
+            "through": "2026-03-08T04:30:00Z"
+        }))
+        .unwrap();
+        let (schedule, _) = saved.load(now, &zone);
+        assert_eq!(
+            schedule.trigger.at,
+            time.parse::<chrono::NaiveTime>().unwrap()
+        );
+        assert_eq!(
+            schedule.trigger.after(schedule.through, &zone),
+            Some(missed)
+        );
+        let mut schedules = BTreeMap::from([(id(1), schedule)]);
+        let caught_up = step(&mut schedules, now, &zone);
+        assert_eq!(
+            caught_up.due,
+            [Due {
+                setup: id(1),
+                at: missed
+            }]
+        );
+        assert_eq!(
+            caught_up.wake,
+            Some("2026-03-15T04:02:00Z".parse().unwrap())
+        );
+        assert!(step(&mut schedules, now, &zone).due.is_empty());
+    }
+}
+
+#[test]
+fn converting_before_a_clock_change_keeps_weekly_and_backward_clock_runs() {
+    for (zone, days, through, now, time, next) in [
+        (
+            London,
+            &["Mon"][..],
+            "2026-10-26T04:02:00Z",
+            "2026-10-31T12:00:00Z",
+            "04:02:00",
+            "2026-11-02T04:02:00Z",
+        ),
+        (
+            Phoenix,
+            &["Mon"],
+            "2026-10-27T04:02:00Z",
+            "2026-10-27T04:29:00Z",
+            "21:02:00",
+            "2026-11-03T04:02:00Z",
+        ),
+        (
+            London,
+            &["Mon", "Tue", "Wed", "Thu", "Fri"],
+            "2026-10-30T04:02:00Z",
+            "2026-10-30T04:30:00Z",
+            "04:02:00",
+            "2026-11-02T04:02:00Z",
+        ),
+        (
+            London,
+            &["Sun"],
+            "2026-03-22T04:02:00Z",
+            "2026-03-22T04:29:00Z",
+            "04:02:00",
+            "2026-03-29T03:02:00Z",
+        ),
+        (
+            Bogota,
+            &["Mon"],
+            "2026-03-02T05:02:00Z",
+            "2026-03-07T12:00:00Z",
+            "00:02:00",
+            "2026-03-09T05:02:00Z",
+        ),
+        (
+            London,
+            &["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+            "2026-11-01T04:02:00Z",
+            "2026-10-31T12:00:00Z",
+            "04:02:00",
+            "2026-11-02T04:02:00Z",
+        ),
+    ] {
+        let now: DateTime<Utc> = now.parse().unwrap();
+        let next: DateTime<Utc> = next.parse().unwrap();
+        let saved: SavedSchedule = serde_json::from_value(serde_json::json!({
+            "trigger": {"kind":"reset", "days":days},
+            "through": through
+        }))
+        .unwrap();
+        let (schedule, _) = saved.load(now, &zone);
+        assert_eq!(schedule.trigger.at.to_string(), time, "{zone} {days:?}");
+        assert_eq!(
+            schedule.trigger.after(schedule.through, &zone),
+            Some(next),
+            "{zone} {days:?}"
+        );
+        let mut schedules = BTreeMap::from([(id(1), schedule)]);
+        let waiting = step(&mut schedules, now, &zone);
+        assert!(waiting.due.is_empty(), "{zone} {days:?}");
+        assert_eq!(waiting.wake, Some(next), "{zone} {days:?}");
+        assert_eq!(
+            step(&mut schedules, next, &zone).due,
+            [Due {
+                setup: id(1),
+                at: next
+            }],
+            "{zone} {days:?}"
+        );
+    }
+}
+
+#[test]
+fn converting_during_the_two_minute_window_before_an_earlier_shift_keeps_the_run() {
+    let now = "2026-03-08T05:01:00Z".parse().unwrap();
+    let expected = "2026-03-08T04:02:00Z".parse().unwrap();
+    for through in ["2026-03-07T05:02:00Z", "2026-03-08T05:01:00Z"] {
+        let saved: SavedSchedule = serde_json::from_value(serde_json::json!({
+            "trigger": {"kind":"reset", "days":["Sun"]},
+            "through": through
+        }))
+        .unwrap();
+        let (schedule, _) = saved.load(now, &Manila);
+        assert_eq!(schedule.trigger.at.to_string(), "12:02:00");
+        assert_eq!(
+            schedule.trigger.after(schedule.through, &Manila),
+            Some(expected),
+            "{through}"
+        );
+        let mut schedules = BTreeMap::from([(id(1), schedule)]);
+        let caught_up = step(&mut schedules, now, &Manila);
+        assert_eq!(
+            caught_up.due,
+            [Due {
+                setup: id(1),
+                at: expected
+            }],
+            "{through}"
+        );
+        assert_eq!(
+            caught_up.wake,
+            Some("2026-03-15T04:02:00Z".parse().unwrap()),
+            "{through}"
+        );
+    }
+}
+
+#[test]
+fn a_missed_run_before_a_later_same_day_slot_fires_once_at_that_slot() {
+    for (zone, days, through, now, slot, next) in [
+        (
+            London,
+            &["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][..],
+            "2026-03-27T05:02:00Z",
+            "2026-03-28T04:30:00Z",
+            "2026-03-28T05:02:00Z",
+            "2026-03-29T04:02:00Z",
+        ),
+        (
+            London,
+            &["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+            "2026-10-31T04:02:00Z",
+            "2026-11-01T04:21:00Z",
+            "2026-11-01T05:02:00Z",
+            "2026-11-02T05:02:00Z",
+        ),
+        (
+            London,
+            &["Sat"],
+            "2026-03-27T05:00:00Z",
+            "2026-03-28T04:30:00Z",
+            "2026-03-28T05:02:00Z",
+            "2026-04-04T04:02:00Z",
+        ),
+    ] {
+        let now: DateTime<Utc> = now.parse().unwrap();
+        let slot: DateTime<Utc> = slot.parse().unwrap();
+        let next: DateTime<Utc> = next.parse().unwrap();
+        let saved: SavedSchedule = serde_json::from_value(serde_json::json!({
+            "trigger": {"kind":"reset", "days":days},
+            "through": through
+        }))
+        .unwrap();
+        let (schedule, _) = saved.load(now, &zone);
+        assert_eq!(schedule.trigger.at.to_string(), "05:02:00");
+        let mut schedules = BTreeMap::from([(id(1), schedule)]);
+        let waiting = step(&mut schedules, now, &zone);
+        assert!(waiting.due.is_empty(), "{now}");
+        assert_eq!(waiting.wake, Some(slot), "{now}");
+        let due = step(&mut schedules, slot, &zone);
+        assert_eq!(
+            due.due,
+            [Due {
+                setup: id(1),
+                at: slot
+            }],
+            "{now}"
+        );
+        assert_eq!(due.wake, Some(next), "{now}");
+    }
+}
+
+#[test]
+fn a_missed_midnight_reset_in_bogota_still_catches_up_before_that_nights_reset() {
+    for (days, through, now, expected, wake) in [
+        (
+            &["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"][..],
+            "2026-03-08T03:41:00Z",
+            "2026-03-08T05:41:00Z",
+            "2026-03-08T04:02:00Z",
+            "2026-03-09T04:02:00Z",
+        ),
+        (
+            &["Sun"],
+            "2026-03-01T05:02:00Z",
+            "2026-03-08T05:01:00Z",
+            "2026-03-02T04:02:00Z",
+            "2026-03-09T04:02:00Z",
+        ),
+        (
+            &["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+            "2027-03-13T05:02:00Z",
+            "2027-03-14T05:01:00Z",
+            "2027-03-14T04:02:00Z",
+            "2027-03-15T04:02:00Z",
+        ),
+    ] {
+        let now: DateTime<Utc> = now.parse().unwrap();
+        let expected: DateTime<Utc> = expected.parse().unwrap();
+        let wake: DateTime<Utc> = wake.parse().unwrap();
+        let saved: SavedSchedule = serde_json::from_value(serde_json::json!({
+            "trigger": {"kind":"reset", "days":days},
+            "through": through
+        }))
+        .unwrap();
+        let (schedule, _) = saved.load(now, &Bogota);
+        assert_eq!(schedule.trigger.at.to_string(), "23:02:00");
+        let mut schedules = BTreeMap::from([(id(1), schedule)]);
+        let caught_up = step(&mut schedules, now, &Bogota);
+        assert_eq!(
+            caught_up.due,
+            [Due {
+                setup: id(1),
+                at: expected
+            }],
+            "{now} {days:?}"
+        );
+        assert_eq!(caught_up.wake, Some(wake), "{now} {days:?}");
+    }
+}
+
+#[test]
+fn bogota_fall_dst_conversions_coalesce_across_midnight_and_keep_sunday_runs() {
+    for (days, through, now, slot, next) in [
+        (
+            &["Sat", "Sun"][..],
+            "2026-10-26T04:02:00Z",
+            "2026-11-01T04:45:00Z",
+            "2026-11-01T05:02:00Z",
+            "2026-11-07T05:02:00Z",
+        ),
+        (
+            &["Sat", "Sun"],
+            "2026-10-26T04:02:00Z",
+            "2026-11-01T04:01:00Z",
+            "2026-11-01T05:02:00Z",
+            "2026-11-07T05:02:00Z",
+        ),
+        (
+            &["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+            "2027-11-06T04:02:00Z",
+            "2027-11-07T04:30:00Z",
+            "2027-11-07T05:02:00Z",
+            "2027-11-08T05:02:00Z",
+        ),
+        (
+            &["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"],
+            "2027-11-06T04:02:00Z",
+            "2027-11-07T04:01:00Z",
+            "2027-11-07T05:02:00Z",
+            "2027-11-08T05:02:00Z",
+        ),
+    ] {
+        let now: DateTime<Utc> = now.parse().unwrap();
+        let slot: DateTime<Utc> = slot.parse().unwrap();
+        let next: DateTime<Utc> = next.parse().unwrap();
+        let saved: SavedSchedule = serde_json::from_value(serde_json::json!({
+            "trigger": {"kind":"reset", "days":days},
+            "through": through
+        }))
+        .unwrap();
+        let (schedule, _) = saved.load(now, &Bogota);
+        assert_eq!(schedule.trigger.at.to_string(), "00:02:00");
+        let mut schedules = BTreeMap::from([(id(1), schedule)]);
+        let waiting = step(&mut schedules, now, &Bogota);
+        assert!(waiting.due.is_empty(), "{now}");
+        assert_eq!(waiting.wake, Some(slot), "{now}");
+        let due = step(&mut schedules, slot, &Bogota);
+        assert_eq!(
+            due.due,
+            [Due {
+                setup: id(1),
+                at: slot
+            }],
+            "{now}"
+        );
+        assert_eq!(due.wake, Some(next), "{now}");
+    }
+
+    let now = "2026-10-26T12:00:00Z".parse().unwrap();
+    let sunday = "2026-11-02T04:02:00Z".parse().unwrap();
+    let saved: SavedSchedule = serde_json::from_value(serde_json::json!({
+        "trigger": {"kind":"reset", "days":["Sun"]},
+        "through": "2026-10-26T04:02:00Z"
+    }))
+    .unwrap();
+    let (schedule, _) = saved.load(now, &Bogota);
+    assert_eq!(schedule.trigger.at.to_string(), "23:02:00");
+    let mut schedules = BTreeMap::from([(id(1), schedule)]);
+    let waiting = step(&mut schedules, now, &Bogota);
+    assert!(waiting.due.is_empty());
+    assert_eq!(waiting.wake, Some(sunday));
+}
+
+#[test]
+fn a_skipped_local_sunday_keeps_both_weekend_days_and_waits_until_saturday() {
+    let now = "2026-11-01T04:45:00Z".parse().unwrap();
+    let saved: SavedSchedule = serde_json::from_value(serde_json::json!({
+        "trigger": {"kind":"reset", "days":["Sat","Sun"]},
+        "through": "2026-11-01T04:02:00Z"
+    }))
+    .unwrap();
+    let (schedule, _) = saved.load(now, &Bogota);
+    assert_eq!(
+        serde_json::to_value(schedule.trigger).unwrap(),
+        serde_json::json!({"at":"00:02:00", "days":["Sat","Sun"]})
+    );
+    let saturday = "2026-11-07T05:02:00Z".parse().unwrap();
+    assert_eq!(
+        schedule.trigger.after(schedule.through, &Bogota),
+        Some(saturday)
+    );
+    assert_eq!(
+        schedule.trigger.after(saturday, &Bogota),
+        Some("2026-11-08T05:02:00Z".parse().unwrap())
+    );
+}
+
+#[gpui::test]
+fn a_waiting_reset_is_rewritten_once_and_keeps_its_last_run(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("schedules.json");
+    let last = serde_json::json!({"at":"2026-12-09T05:02:00Z", "result":"started"});
+    let original = serde_json::json!({"setups":{key(2): {
+        "trigger":{"kind":"reset"}, "through":"2026-12-10T05:01:30Z", "last":last,
+    }}});
+    fs::write(&path, original.to_string()).unwrap();
+    let now = "2026-12-10T05:01:45Z".parse().unwrap();
+    open_scheduler(dir.path(), now, cx);
+    let rewritten = saved(&path);
+    assert_eq!(
+        rewritten,
+        serde_json::json!({"trigger":december_trigger(), "through":now, "last":last})
+    );
+    let revision = data_file::FileRevision::of(&path).unwrap();
+    cx.update(|cx| super::evaluate(missing, cx));
+    open_scheduler(dir.path(), now, cx);
+    assert!(data_file::FileRevision::of(&path).unwrap() == revision);
+}
+
+#[gpui::test]
+fn paused_resets_persist_conversion_while_preserving_overdue_and_waiting_states(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("schedules.json");
+    let inputs = dir.path().join("script-inputs.json");
+    fs::write(&inputs, "{").unwrap();
+    let original = serde_json::json!({"setups":{
+        key(1): {"trigger":{"kind":"reset"}, "through":"2026-12-10T05:01:30Z"},
+        key(2): {"trigger":{"kind":"reset"}, "through":"2026-12-10T05:02:00Z"}
+    }});
+    fs::write(&path, original.to_string()).unwrap();
+    cx.update(|cx| crate::script_inputs::init(inputs, cx));
+    open_scheduler(dir.path(), "2026-12-10T05:03:00Z".parse().unwrap(), cx);
+    let next = |number| cx.read(|cx| super::planned(id(number), cx).unwrap().next);
+    assert_eq!(next(1), Some(NextRun::Overdue));
+    assert_eq!(next(2), Some(NextRun::Paused));
+    let on_disk: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    let expected = serde_json::json!(december_trigger());
+    assert_eq!(on_disk["setups"][key(1)]["trigger"], expected);
+    assert_eq!(on_disk["setups"][key(2)]["trigger"], expected);
+    open_scheduler(dir.path(), "2026-07-02T05:03:00Z".parse().unwrap(), cx);
+    assert_eq!(
+        cx.read(|cx| super::planned(id(1), cx).unwrap().trigger),
+        december_trigger()
+    );
 }
 
 #[gpui::test]
@@ -253,15 +851,17 @@ fn a_schedule_goes_when_its_setup_is_deleted(cx: &mut gpui::TestAppContext) {
     fs::remove_dir_all(folder).unwrap();
 }
 
-const AFTER_RESET: &str = r#"{ "setups": { "00000000-0000-4000-8000-000000000007": {
-    "trigger": { "kind": "reset" },
-    "through": "2026-12-09T06:00:00Z"
-}}}"#;
+fn daily_schedule() -> serde_json::Value {
+    serde_json::json!({ "setups": { key(7): {
+        "trigger": december_trigger(),
+        "through": "2026-12-09T06:00:00Z"
+    }}})
+}
 
 #[gpui::test]
 fn removing_the_last_schedule_retries_even_with_nothing_left_to_run(cx: &mut gpui::TestAppContext) {
     let folder = scratch("schedules-remove-last");
-    fs::write(folder.join("schedules.json"), AFTER_RESET).unwrap();
+    fs::write(folder.join("schedules.json"), daily_schedule().to_string()).unwrap();
     open_scheduler(&folder, "2026-12-10T05:01:59Z".parse().unwrap(), cx);
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
     let removed = cx.update(|cx| super::forget(id(7), cx));
@@ -285,7 +885,7 @@ fn restarting_before_a_failed_removal_is_saved_loads_the_previous_schedule(
     cx: &mut gpui::TestAppContext,
 ) {
     let folder = scratch("schedules-restart-unsaved");
-    let mut saved: serde_json::Value = serde_json::from_str(AFTER_RESET).unwrap();
+    let mut saved = daily_schedule();
     saved["setups"][key(8)] = serde_json::json!({ "trigger": "unknown" });
     fs::write(folder.join("schedules.json"), saved.to_string()).unwrap();
     let now = "2026-12-09T09:00:00Z".parse().unwrap();
@@ -310,9 +910,7 @@ fn a_new_schedule_retries_at_most_a_minute_apart_and_stops_after_recovery(
 ) {
     let folder = scratch("schedules-retry");
     let path = open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
-    let trigger = ScheduleTrigger::Reset {
-        days: Days::default(),
-    };
+    let trigger = december_trigger();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
     let saved = cx.update(|cx| super::save(id(7), trigger, cx));
     cx.run_until_parked();
@@ -340,7 +938,7 @@ fn a_new_schedule_retries_at_most_a_minute_apart_and_stops_after_recovery(
 fn a_due_schedule_still_starts_when_the_file_cannot_be_saved(cx: &mut gpui::TestAppContext) {
     let folder = scratch("schedules-unwritable");
     let path = folder.join("schedules.json");
-    fs::write(&path, AFTER_RESET).unwrap();
+    fs::write(&path, daily_schedule().to_string()).unwrap();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
     let now: DateTime<Utc> = "2026-12-10T05:03:00Z".parse().unwrap();
     cx.update(|cx| {
@@ -388,7 +986,7 @@ fn waking_or_a_clock_change_fires_what_came_due_while_the_timer_was_stopped(
 ) {
     let folder = scratch("schedules-system-changes");
     let path = folder.join("schedules.json");
-    fs::write(&path, AFTER_RESET).unwrap();
+    fs::write(&path, daily_schedule().to_string()).unwrap();
     let opened: DateTime<Utc> = "2026-12-10T04:32:00Z".parse().unwrap();
     let asleep = Rc::new(Cell::new(TimeDelta::zero()));
     cx.update(|cx| {
@@ -440,7 +1038,7 @@ fn a_start_still_pending_when_a_later_occurrence_comes_due_leaves_the_later_resu
 ) {
     let folder = scratch("schedules-pending-overtaken");
     let path = folder.join("schedules.json");
-    fs::write(&path, AFTER_RESET).unwrap();
+    fs::write(&path, daily_schedule().to_string()).unwrap();
     let now = Rc::new(Cell::new(
         "2026-12-10T05:03:00Z".parse::<DateTime<Utc>>().unwrap(),
     ));
@@ -518,13 +1116,6 @@ fn last(path: &std::path::Path) -> serde_json::Value {
     saved(path)["last"].clone()
 }
 
-fn daily_at(local: chrono::NaiveTime) -> ScheduleTrigger {
-    ScheduleTrigger::Daily {
-        at: local,
-        days: Days::default(),
-    }
-}
-
 fn minute_of(at: DateTime<Utc>) -> chrono::NaiveDateTime {
     let wall = at.with_timezone(&chrono::Local).naive_local();
     wall.date()
@@ -546,7 +1137,7 @@ fn a_daily_schedule_saved_after_todays_time_waits_for_tomorrow(cx: &mut gpui::Te
     let folder = scratch("schedules-saved-late");
     let path = open_scheduler(&folder, opened, cx);
     let passed = minute_of(opened - TimeDelta::hours(1));
-    cx.update(|cx| super::save(id(2), daily_at(passed.time()), cx).unwrap());
+    cx.update(|cx| super::save(id(2), ScheduleTrigger::every_day(passed.time()), cx).unwrap());
     cx.run_until_parked();
     assert_eq!(last(&path), serde_json::Value::Null);
 
@@ -565,15 +1156,24 @@ fn a_daily_schedule_saved_after_todays_time_waits_for_tomorrow(cx: &mut gpui::Te
 }
 
 #[gpui::test]
-fn the_reset_time_is_new_york_midnight_on_this_macs_clock(cx: &mut gpui::TestAppContext) {
-    let folder = scratch("schedules-reset-time");
+fn new_schedules_start_five_minutes_after_new_york_midnight_on_this_macs_clock(
+    cx: &mut gpui::TestAppContext,
+) {
+    let folder = scratch("schedules-refresh-time");
     open_scheduler(&folder, "2026-12-10T12:00:00Z".parse().unwrap(), cx);
     let midnight = "2026-12-11T05:00:00Z".parse().unwrap();
+    assert_eq!(cx.read(super::refresh_time), super::local(midnight).time());
     assert_eq!(
-        cx.update(|cx| super::reset_time(cx)),
-        super::local(midnight).time()
+        cx.read(super::default_start),
+        super::local(midnight + TimeDelta::minutes(5)).time()
     );
     std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[test]
+fn a_default_start_can_wrap_past_midnight() {
+    let refresh = "23:58:00".parse().unwrap();
+    assert_eq!(super::start_after_refresh(refresh).to_string(), "00:03:00");
 }
 
 #[gpui::test]
@@ -586,7 +1186,8 @@ fn editing_a_schedule_keeps_its_last_run(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         super::save(
             id(2),
-            ScheduleTrigger::Reset {
+            ScheduleTrigger {
+                at: "21:05:00".parse().unwrap(),
                 days: Days::of(
                     [chrono::Weekday::Sat, chrono::Weekday::Sun]
                         .into_iter()
@@ -604,12 +1205,12 @@ fn editing_a_schedule_keeps_its_last_run(cx: &mut gpui::TestAppContext) {
     assert_eq!(after["last"]["result"], "started");
     assert_eq!(
         after["trigger"],
-        serde_json::json!({ "kind": "reset", "days": ["Sat", "Sun"] })
+        serde_json::json!({ "at": "21:05:00", "days": ["Sat", "Sun"] })
     );
     fs::remove_dir_all(folder).unwrap();
 }
 
-async fn started(_: &super::Due, _: &mut gpui::AsyncApp) -> Option<RunResult> {
+async fn started(_: &Due, _: &mut gpui::AsyncApp) -> Option<RunResult> {
     Some(RunResult::Started)
 }
 
@@ -626,9 +1227,7 @@ const OLD_SCHEDULES: &str = r#"{ "setups": { "7": {
 async fn schedules_wait_for_a_move_that_accounts_json_holds_up_and_then_run(
     cx: &mut gpui::TestAppContext,
 ) {
-    let trigger = ScheduleTrigger::Reset {
-        days: Days::default(),
-    };
+    let trigger = december_trigger();
     for synced in [false, true] {
         let folder = scratch("schedules-deferred-move");
         let (accounts, path) = (folder.join("accounts.json"), folder.join("schedules.json"));
@@ -687,9 +1286,7 @@ fn a_file_mira_may_not_read_yet_is_left_alone_and_loads_once_it_can_be_read(
 async fn schedules_restored_with_old_accounts_while_mira_runs_load_and_outlive_the_next_save(
     cx: &mut gpui::TestAppContext,
 ) {
-    let trigger = ScheduleTrigger::Reset {
-        days: Days::default(),
-    };
+    let trigger = december_trigger();
     for saved_before in [false, true] {
         let folder = scratch("schedules-restored-while-running");
         let (accounts, path) = (folder.join("accounts.json"), folder.join("schedules.json"));
@@ -725,9 +1322,7 @@ async fn schedules_restored_with_old_accounts_while_mira_runs_load_and_outlive_t
 async fn schedules_stay_as_they_are_while_restored_accounts_cannot_be_moved(
     cx: &mut gpui::TestAppContext,
 ) {
-    let trigger = ScheduleTrigger::Reset {
-        days: Days::default(),
-    };
+    let trigger = december_trigger();
     let folder = scratch("schedules-restored-unmovable");
     let (accounts, path) = (folder.join("accounts.json"), folder.join("schedules.json"));
     cx.update(|cx| {
@@ -758,7 +1353,7 @@ async fn a_save_retried_after_old_files_are_restored_does_not_replace_their_sche
         let folder = scratch("schedules-retry-after-restore");
         let path = open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
-        let refused = cx.update(|cx| super::save(id(1), every_reset(), cx));
+        let refused = cx.update(|cx| super::save(id(1), december_trigger(), cx));
         cx.run_until_parked();
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
         assert!(matches!(refused, Err(super::ScheduleError::Write(_))));
@@ -783,7 +1378,7 @@ async fn a_save_retried_after_old_files_are_restored_does_not_replace_their_sche
         assert_eq!(cx.read(super::unsaved), None);
 
         AccountsStore::sync(&mut cx.to_async()).await.unwrap();
-        cx.update(|cx| super::save(id(2), every_reset(), cx))
+        cx.update(|cx| super::save(id(2), december_trigger(), cx))
             .unwrap();
         cx.read(|cx| assert_eq!(AccountsStore::read(cx).setups()[0].id(), farm));
         assert_eq!(open(&folder).schedules.len(), 2);
@@ -797,7 +1392,7 @@ fn a_run_that_starts_as_old_schedules_are_moved_does_not_replace_them(
 ) {
     let folder = scratch("schedules-started-during-move");
     let path = folder.join("schedules.json");
-    fs::write(&path, AFTER_RESET).unwrap();
+    fs::write(&path, daily_schedule().to_string()).unwrap();
     let now = "2026-12-10T05:03:00Z".parse().unwrap();
     cx.update(|cx| {
         accounts::install_from(&folder, cx);
@@ -813,15 +1408,14 @@ fn a_run_that_starts_as_old_schedules_are_moved_does_not_replace_them(
     fs::remove_dir_all(folder).unwrap();
 }
 
-async fn started_late(_: &super::Due, cx: &mut gpui::AsyncApp) -> Option<RunResult> {
+async fn started_late(_: &Due, cx: &mut gpui::AsyncApp) -> Option<RunResult> {
     cx.background_executor().timer(Duration::from_secs(5)).await;
     Some(RunResult::Started)
 }
 
-fn every_reset() -> ScheduleTrigger {
-    ScheduleTrigger::Reset {
-        days: Days::default(),
-    }
+fn december_trigger() -> ScheduleTrigger {
+    let due = "2026-12-10T05:02:00Z".parse().unwrap();
+    ScheduleTrigger::every_day(super::local(due).time())
 }
 
 fn restore_old_files(folder: &std::path::Path, schedules: &str) {
@@ -840,11 +1434,11 @@ fn a_schedule_saved_as_old_files_are_restored_joins_theirs(cx: &mut gpui::TestAp
     for moved_before_the_write in [true, false] {
         let folder = scratch("schedules-save-during-restore");
         open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
-        cx.update(|cx| super::save(id(1), every_reset(), cx))
+        cx.update(|cx| super::save(id(1), december_trigger(), cx))
             .unwrap();
         let seen = std::cell::RefCell::new(Vec::new());
         let nothing_overlaps = |cx: &gpui::App| {
-            let shared = super::sharing_a_start(id(2), every_reset(), cx);
+            let shared = super::sharing_a_start(id(2), december_trigger(), cx);
             if seen.borrow().is_empty() {
                 restore_old_files(&folder, OLD_SCHEDULES);
                 if moved_before_the_write {
@@ -854,7 +1448,7 @@ fn a_schedule_saved_as_old_files_are_restored_joins_theirs(cx: &mut gpui::TestAp
             seen.borrow_mut().push(shared);
             None
         };
-        cx.update(|cx| super::save_checked(id(2), every_reset(), nothing_overlaps, cx))
+        cx.update(|cx| super::save_checked(id(2), december_trigger(), nothing_overlaps, cx))
             .unwrap();
 
         let farm = move_on_another_thread(&folder);
@@ -874,13 +1468,13 @@ fn an_overlap_with_a_schedule_restored_during_the_save_is_refused(cx: &mut gpui:
     open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
     let restored = Cell::new(false);
     let overlap = |cx: &gpui::App| {
-        let shared = super::sharing_a_start(id(2), every_reset(), cx);
+        let shared = super::sharing_a_start(id(2), december_trigger(), cx);
         if !restored.replace(true) {
             restore_old_files(&folder, OLD_SCHEDULES);
         }
         (!shared.is_empty()).then(|| "it overlaps".to_owned())
     };
-    let refused = cx.update(|cx| super::save_checked(id(2), every_reset(), overlap, cx));
+    let refused = cx.update(|cx| super::save_checked(id(2), december_trigger(), overlap, cx));
     assert!(matches!(refused, Err(super::ScheduleError::Overlap(_))));
     let farm = move_on_another_thread(&folder);
     let kept: Vec<_> = open(&folder).schedules.into_keys().collect();
@@ -893,7 +1487,7 @@ fn a_removal_survives_a_change_made_outside_mira(cx: &mut gpui::TestAppContext) 
     let folder = scratch("schedules-removed-after-outside-change");
     let path = open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
     for setup in [1, 2] {
-        cx.update(|cx| super::save(id(setup), every_reset(), cx))
+        cx.update(|cx| super::save(id(setup), december_trigger(), cx))
             .unwrap();
     }
     let edited = fs::read_to_string(&path).unwrap().replace(&key(2), &key(3));
@@ -910,7 +1504,7 @@ fn a_removal_survives_a_change_made_outside_mira(cx: &mut gpui::TestAppContext) 
 fn unsaved_changes_outlive_a_change_to_the_files_permissions(cx: &mut gpui::TestAppContext) {
     let folder = scratch("schedules-unsaved-permissions");
     let path = open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
-    cx.update(|cx| super::save(id(1), every_reset(), cx))
+    cx.update(|cx| super::save(id(1), december_trigger(), cx))
         .unwrap();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
     let removed = cx.update(|cx| super::forget(id(1), cx));
@@ -928,11 +1522,11 @@ fn a_run_that_comes_due_as_old_schedules_are_moved_starts_from_the_moved_ones(
 ) {
     let folder = scratch("schedules-due-during-move");
     let path = folder.join("schedules.json");
-    fs::write(&path, AFTER_RESET).unwrap();
+    fs::write(&path, daily_schedule().to_string()).unwrap();
     let launched = Rc::new(std::cell::RefCell::new(Vec::new()));
     struct Launched(Rc<std::cell::RefCell<Vec<SetupId>>>);
     impl gpui::Global for Launched {}
-    async fn note(due: &super::Due, cx: &mut gpui::AsyncApp) -> Option<RunResult> {
+    async fn note(due: &Due, cx: &mut gpui::AsyncApp) -> Option<RunResult> {
         cx.update(|cx| cx.global::<Launched>().0.borrow_mut().push(due.setup));
         Some(RunResult::Started)
     }
@@ -941,14 +1535,17 @@ fn a_run_that_comes_due_as_old_schedules_are_moved_starts_from_the_moved_ones(
         cx.set_global(Launched(launched.clone()));
         accounts::install_from(&folder, cx);
         let (farm, folder) = (farm.clone(), folder.clone());
+        let armed = Rc::new(Cell::new(false));
+        let opened = armed.clone();
         let now = move || {
-            if farm.get().is_none() {
+            if opened.get() && farm.get().is_none() {
                 restore_old_files(&folder, OLD_SCHEDULES);
                 farm.set(Some(move_on_another_thread(&folder)));
             }
             "2026-12-10T05:03:00Z".parse().unwrap()
         };
         ScheduleDriver::open(path.clone(), now).start(note, cx);
+        armed.set(true);
     });
     cx.run_until_parked();
     let farm = farm.get().unwrap();
@@ -965,7 +1562,7 @@ fn retries_that_keep_failing_leave_one_copy_of_the_schedules_mira_left_out(
 ) {
     let folder = scratch("schedules-one-backup");
     let path = folder.join("schedules.json");
-    let mut saved: serde_json::Value = serde_json::from_str(AFTER_RESET).unwrap();
+    let mut saved = daily_schedule();
     saved["setups"][key(8)] = serde_json::json!({ "trigger": "unknown" });
     let text = saved.to_string();
     fs::write(&path, &text).unwrap();
@@ -999,12 +1596,12 @@ fn a_damaged_schedule_file_that_cannot_be_moved_aside_stays_unread_until_writabl
     fs::write(&path, "{").unwrap();
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
     open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
-    let refused = cx.update(|cx| super::save(id(1), every_reset(), cx));
+    let refused = cx.update(|cx| super::save(id(1), december_trigger(), cx));
     assert!(matches!(refused, Err(super::ScheduleError::Unread)));
     assert_eq!(fs::read_to_string(&path).unwrap(), "{");
 
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
-    cx.update(|cx| super::save(id(1), every_reset(), cx))
+    cx.update(|cx| super::save(id(1), december_trigger(), cx))
         .unwrap();
     assert!(data_file::backed_up(&folder, "{"));
     assert_eq!(open(&folder).schedules.len(), 1);
@@ -1019,7 +1616,7 @@ async fn temporary_unreadable_accounts_keep_unsaved_schedule_changes_and_retry(
     let accounts_path = folder.join("accounts.json");
     fs::write(&accounts_path, r#"{"version":2,"accounts":[],"setups":[]}"#).unwrap();
     let schedules_path = open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);
-    cx.update(|cx| super::save(id(7), every_reset(), cx))
+    cx.update(|cx| super::save(id(7), december_trigger(), cx))
         .unwrap();
 
     let blocked = data_file::block_replacement(&schedules_path);
@@ -1053,7 +1650,7 @@ fn recovering_accounts_before_schedules_arms_the_retry_timer(cx: &mut gpui::Test
     let accounts_path = folder.join("accounts.json");
     let schedules_path = folder.join("schedules.json");
     fs::write(&accounts_path, r#"{"version":2,"accounts":[],"setups":[]}"#).unwrap();
-    fs::write(&schedules_path, AFTER_RESET).unwrap();
+    fs::write(&schedules_path, daily_schedule().to_string()).unwrap();
     fs::set_permissions(&accounts_path, fs::Permissions::from_mode(0o000)).unwrap();
     fs::set_permissions(&schedules_path, fs::Permissions::from_mode(0o000)).unwrap();
     open_scheduler(&folder, "2026-12-09T09:00:00Z".parse().unwrap(), cx);

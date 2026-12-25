@@ -917,7 +917,7 @@ test("a script Mira hasn't found yet fills in without losing edits", async () =>
 
 const BOSS = FARM;
 const evening = {
-  trigger: { kind: "daily", at: "18:30:00", days: ["Mon"] },
+  trigger: { at: "18:30:00", days: ["Mon"] },
   next: null,
   last: null,
 };
@@ -1027,41 +1027,37 @@ const startsAt = () =>
     .map((part) => (part instanceof HTMLInputElement ? part.value : part.textContent))
     .join("");
 
-test("a start at the game's reset follows it, and any other time stays fixed", async () => {
+test("new schedules start five minutes after refresh and save any chosen time as fixed", async () => {
   const { commands } = await openDashboard(`/setup/${DAILY}`);
-  const saved = async () => {
+  for (const at of ["21:05", "21:00", "07:15"]) {
+    await openSchedule();
+    expect(startsAt()).toBe("09:05 PM");
+    if (at !== "21:05") await act(["Starts at", "setValue", at]);
     await press("Save");
     const { body, answer } = commands.at(-1) ?? only([]);
+    expect(body).toEqual({
+      instance: "instance",
+      type: "set_schedule",
+      setupId: DAILY,
+      accountsRevision: 3,
+      trigger: { at: `${at}:00`, days: DAYS },
+    });
     await answer(accepted());
-    return (body as { trigger: unknown }).trigger;
-  };
-  await openSchedule();
-  expect(startsAt()).toBe("09:00 PM");
-  expect(await saved()).toEqual({ kind: "reset", days: DAYS });
-
-  await openSchedule();
-  await act(["Starts at", "setValue", "21:02"]);
-  expect(await saved()).toEqual({ kind: "daily", at: "21:02:00", days: DAYS });
-
-  await openSchedule();
-  await act(["Starts at", "setValue", "07:15"]);
-  await act(["Starts at", "setValue", "21:00"]);
-  expect(await saved()).toEqual({ kind: "reset", days: DAYS });
+  }
 });
 
-test("an open schedule keeps up with a reset that moves", async () => {
+test("a change in refresh time updates the hint and leaves the open start time alone", async () => {
   const { commands, update } = await openDashboard(`/setup/${DAILY}`);
   await openSchedule();
-  await update(twoSetups({ clock: { zone: "Europe/London", reset: "04:00" } }));
-  expect(startsAt()).toBe("04:00 AM");
+  await update(twoSetups({ clock: { zone: "Europe/London", refresh: "04:00" } }));
+  expect(find(".refresh").textContent).toContain("4:00 AM");
+  expect(startsAt()).toBe("09:05 PM");
   await press("Save");
   const { body, answer } = only(commands);
-  expect(body).toMatchObject({ trigger: { kind: "reset", days: DAYS } });
-  await answer(refused());
-
-  await act(["Starts at", "setValue", "21:00"]);
-  await press("Save");
-  expect(commands.at(-1)?.body).toMatchObject({ trigger: { kind: "daily", at: "21:00:00" } });
+  expect(body).toMatchObject({ trigger: { at: "21:05:00", days: DAYS } });
+  await answer(accepted());
+  await openSchedule();
+  expect(startsAt()).toBe("04:05 AM");
 });
 
 test("adding a schedule says when dailies refresh, and pressing the time shows the server's", async () => {
@@ -1075,7 +1071,7 @@ test("adding a schedule says when dailies refresh, and pressing the time shows t
   expect(find(".hint").textContent).toMatch(/^12:00 AM server time \(E[SD]T\)$/);
   expect(commands).toEqual([]);
 
-  await update(twoSetups({ clock: { zone: "America/New_York", reset: "00:00" } }));
+  await update(twoSetups({ clock: { zone: "America/New_York", refresh: "00:00" } }));
   expect(refresh()?.textContent).toMatch(/^Dailies refresh at 12:00 AM E[SD]T$/);
   expect(refresh()?.querySelector("button")).toBeNull();
 
@@ -1095,13 +1091,13 @@ test("clearing the days turns Save off until one is chosen", async () => {
   await act(["Fri", "setPressed", true]);
   await press("Save");
   const { body, answer } = only(commands);
-  expect(body).toMatchObject({ trigger: { kind: "reset", days: ["Fri"] } });
+  expect(body).toMatchObject({ trigger: { at: "21:05:00", days: ["Fri"] } });
   await answer(refused());
 
   await press("Clear days");
   await press("All days");
   await press("Save");
-  expect(commands.at(-1)?.body).toMatchObject({ trigger: { kind: "reset", days: DAYS } });
+  expect(commands.at(-1)?.body).toMatchObject({ trigger: { at: "21:05:00", days: DAYS } });
 });
 
 test("choosing a day again after clearing a schedule saves it instead of removing it", async () => {
@@ -1114,6 +1110,32 @@ test("choosing a day again after clearing a schedule saves it instead of removin
   expect(only(commands).body).toMatchObject({
     type: "set_schedule",
     trigger: { ...evening.trigger, days: ["Tue"] },
+  });
+});
+
+test("editing only days keeps saved seconds until the start time changes", async () => {
+  const withSeconds = { ...evening, trigger: { at: "18:30:45", days: ["Mon"] } };
+  const { commands } = await openDashboard(
+    `/setup/${BOSS}`,
+    twoSetups({
+      setups: [setup({ id: BOSS, name: "Boss", members: ["ruby"], planned: withSeconds })],
+    }),
+  );
+  await openSchedule();
+  await act(["Tue", "setPressed", true]);
+  await press("Save");
+  expect(only(commands).body).toMatchObject({
+    type: "set_schedule",
+    trigger: { at: "18:30:45", days: ["Mon", "Tue"] },
+  });
+  await only(commands).answer(accepted());
+
+  await openSchedule();
+  await act(["Starts at", "setValue", "19:15"]);
+  await press("Save");
+  expect(commands.at(-1)?.body).toMatchObject({
+    type: "set_schedule",
+    trigger: { at: "19:15:00", days: ["Mon"] },
   });
 });
 

@@ -139,13 +139,15 @@ function timeOfDay(at: string): string {
   });
 }
 
-export type Start = { kind: "reset" } | { kind: "daily"; at: string };
+export const scheduleText = (trigger: Trigger) =>
+  `${daysText(trigger.days)} at ${timeOfDay(trigger.at)}`;
 
-export const startOf = (start: Start, reset: string) =>
-  start.kind === "daily" ? start.at.slice(0, 5) : reset;
-
-export const scheduleText = (trigger: Trigger, reset: string) =>
-  `${daysText(trigger.days)} at ${timeOfDay(startOf(trigger, reset))}`;
+export function defaultStart(refresh: string): string {
+  const [hours = 0, minutes = 0] = refresh.split(":").map(Number);
+  const start = hours * 60 + minutes + 5;
+  const digits = (value: number) => String(value).padStart(2, "0");
+  return `${digits(Math.floor(start / 60) % 24)}:${digits(start % 60)}`;
+}
 
 export function knownZone(name: string | null): string | undefined {
   if (name === null) return undefined;
@@ -161,8 +163,8 @@ function zoneName(at: number, timeZone: string | undefined, locale?: string): st
   return parts.formatToParts(at).find(({ type }) => type === "timeZoneName")?.value ?? "";
 }
 
-export const refreshTime = (reset: string, now: number, timeZone: string | undefined) =>
-  `${timeOfDay(reset)} ${zoneName(now, timeZone)}`;
+export const refreshTime = (refresh: string, now: number, timeZone: string | undefined) =>
+  `${timeOfDay(refresh)} ${zoneName(now, timeZone)}`;
 
 export const serverMidnight = (now: number) =>
   `${timeOfDay("00:00")} server time (${zoneName(now, "America/New_York", "en-US")})`;

@@ -933,7 +933,7 @@ impl Manager {
                     script: view.summary.clone(),
                     card: planned
                         .as_ref()
-                        .map(|planned| card_rows(planned, fleet.reset, **hours, cx))
+                        .map(|planned| card_rows(planned, **hours, cx))
                         .unwrap_or_default(),
                     scheduled: planned.is_some_and(|planned| planned.next.is_some()),
                 }

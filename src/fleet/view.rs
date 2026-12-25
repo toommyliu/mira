@@ -77,7 +77,7 @@ pub(crate) struct FleetSnapshot {
     pub(crate) timed: bool,
     pub(crate) setups: Arc<[SetupView]>,
     pub(crate) zone: Option<&'static str>,
-    pub(crate) reset: NaiveTime,
+    pub(crate) refresh: NaiveTime,
 }
 
 impl FleetSnapshot {
@@ -106,8 +106,8 @@ impl FleetSnapshot {
             timed,
             setups,
             zone: schedules::zone(),
-            reset: if cx.has_global::<ScheduleDriver>() {
-                schedules::reset_time(cx)
+            refresh: if cx.has_global::<ScheduleDriver>() {
+                schedules::refresh_time(cx)
             } else {
                 NaiveTime::default()
             },
@@ -213,6 +213,50 @@ impl FleetView {
                     cx.notify();
                 }
             });
+        });
+    }
+
+    pub(crate) fn refresh_clock(cx: &mut App) {
+        let Some(view) = cx
+            .try_global::<Fleet>()
+            .and_then(|fleet| fleet.active.as_ref())
+            .and_then(WeakEntity::upgrade)
+        else {
+            return;
+        };
+        let zone = schedules::zone();
+        let refresh = if cx.has_global::<ScheduleDriver>() {
+            schedules::refresh_time(cx)
+        } else {
+            NaiveTime::default()
+        };
+        view.update(cx, |view, cx| {
+            if view.snapshot.zone == zone && view.snapshot.refresh == refresh {
+                return;
+            }
+            view.pending = false;
+            view.activity_only = false;
+            let snapshot = FleetSnapshot::build((view.scan)(cx), cx);
+            if *view.snapshot != snapshot {
+                view.snapshot = Arc::new(snapshot);
+                cx.notify();
+            }
+        });
+    }
+
+    #[cfg(test)]
+    pub(crate) fn skew_refresh_for_test(offset: chrono::TimeDelta, cx: &mut App) {
+        let Some(view) = cx
+            .try_global::<Fleet>()
+            .and_then(|fleet| fleet.active.as_ref())
+            .and_then(WeakEntity::upgrade)
+        else {
+            return;
+        };
+        view.update(cx, |view, cx| {
+            let mut stale = FleetSnapshot::build((view.scan)(cx), cx);
+            stale.refresh += offset;
+            view.snapshot = Arc::new(stale);
         });
     }
 
@@ -392,12 +436,11 @@ mod tests {
         assert!(setup.planned.is_none());
 
         *shown.borrow_mut() = presences;
+        let next = "2026-12-11T05:02:00Z".parse().unwrap();
         cx.update(|cx| {
             schedules::save(
                 id,
-                ScheduleTrigger::Reset {
-                    days: Default::default(),
-                },
+                ScheduleTrigger::every_day(schedules::local(next).time()),
                 cx,
             )
             .unwrap();
@@ -405,10 +448,7 @@ mod tests {
         let during = read(cx);
         let setup = during.setup(id).unwrap();
         assert_eq!(counts(setup), (2, 2, 1));
-        assert_eq!(
-            setup.planned.unwrap().next,
-            Some(NextRun::At("2026-12-11T05:02:00Z".parse().unwrap()))
-        );
+        assert_eq!(setup.planned.unwrap().next, Some(NextRun::At(next)));
 
         shown.borrow_mut().insert(
             AccountId::of("closed"),
@@ -441,5 +481,49 @@ mod tests {
                 assert_eq!(summary(&setup, cx).as_deref(), expected);
             });
         }
+    }
+
+    #[gpui::test]
+    fn refresh_clock_rebuilds_only_when_the_clock_fact_changes(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let scans = Rc::new(std::cell::Cell::new(0usize));
+        let notified = Rc::new(std::cell::Cell::new(0usize));
+        cx.update(|cx| {
+            accounts::install_from(dir.path(), cx);
+            settings::init(dir.path().join("settings.json"), cx);
+            cx.set_global(ScheduleDriver::open(
+                dir.path().join("schedules.json"),
+                || "2026-11-01T04:00:00Z".parse().unwrap(),
+            ));
+        });
+        let lease = cx.update(|cx| {
+            let scans = scans.clone();
+            let lease = FleetView::acquire(cx, |_| {
+                move |cx: &mut App| {
+                    scans.set(scans.get() + 1);
+                    TabObserver::scan(None, cx)
+                }
+            });
+            let notified = notified.clone();
+            cx.observe(&lease, move |_, _| notified.set(notified.get() + 1))
+                .detach();
+            lease
+        });
+        assert_eq!(scans.get(), 1);
+
+        cx.update(FleetView::refresh_clock);
+        assert_eq!(scans.get(), 1);
+        assert_eq!(notified.get(), 0);
+
+        let expected = cx.read(schedules::refresh_time);
+        lease.update(cx, |view, cx| {
+            let mut stale = FleetSnapshot::build(TabObserver::scan(None, cx), cx);
+            stale.refresh = expected + chrono::TimeDelta::hours(1);
+            view.snapshot = Arc::new(stale);
+        });
+        cx.update(FleetView::refresh_clock);
+        assert_eq!(scans.get(), 2);
+        assert_eq!(notified.get(), 1);
+        assert_eq!(lease.read_with(cx, |v, _| v.snapshot().refresh), expected);
     }
 }

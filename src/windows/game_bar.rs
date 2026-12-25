@@ -450,7 +450,7 @@ struct Relogin {
 pub(super) fn on_actions<E: gpui::InteractiveElement>(
     element: E,
     view: Entity<PlayerView>,
-    has_inputs: bool,
+    can_edit: bool,
     client: WeakEntity<super::Client>,
 ) -> E {
     let on = |f: fn(&mut PlayerView, &mut Context<PlayerView>)| {
@@ -467,7 +467,7 @@ pub(super) fn on_actions<E: gpui::InteractiveElement>(
         on(|view, cx| view.toggle_rendering(RenderingMode::InterfaceOnly, cx)),
     );
     let edit = on(PlayerView::edit_inputs);
-    let element = if has_inputs {
+    let element = if can_edit {
         element.on_action(move |_: &EditScriptInputs, _, cx| edit(cx))
     } else {
         element
@@ -567,8 +567,12 @@ impl PlayerView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus, cx);
-        if self.player_bounds.contains(&event.position) {
+        window.focus(&self.focus_handle(cx), cx);
+        let covered = self
+            .dialog_area
+            .filter(|_| self.open_dialog(cx).is_some())
+            .map_or(self.player_bounds, |area| area.games);
+        if covered.contains(&event.position) {
             self.mouse.swallow(event.button);
             cx.stop_propagation();
         }
@@ -943,7 +947,9 @@ struct Bar {
     attack: bool,
     script: ScriptControl,
     activity: Option<SharedString>,
-    has_inputs: bool,
+    asking_inputs: bool,
+    can_load: bool,
+    can_edit: bool,
     loading_options: bool,
     toggle_panel: Option<&'static str>,
 }
@@ -965,7 +971,9 @@ pub(super) fn bar(view: &mut PlayerView, cx: &mut Context<PlayerView>) -> impl I
         relogin_detail: relogin_value(view),
         attack: available && view.automation.auto_attack().enabled,
         script,
-        has_inputs: view.script.has_inputs(),
+        asking_inputs: view.asking_inputs(cx),
+        can_load: view.can_load(cx),
+        can_edit: view.can_edit_inputs(cx),
         loading_options: view.script.loading_options.is_some(),
         toggle_panel: view.bar.toggle_panel.take(),
     };
@@ -973,7 +981,7 @@ pub(super) fn bar(view: &mut PlayerView, cx: &mut Context<PlayerView>) -> impl I
 }
 
 fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
-    let can_edit = bar.has_inputs && !bar.loading_options;
+    let (can_load, can_edit) = (bar.can_load, bar.can_edit);
     let theme = cx.theme();
     let layout = theme.layout;
     let menubar = Menubar::new(("game-bar", this.entity_id()), "Game")
@@ -1026,7 +1034,7 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
             },
         )
         .child(super::client::bar_separator(cx))
-        .button(script_button(bar.script, this.clone()).joined(Joined::Next))
+        .button(script_button(bar.script, bar.asking_inputs, this.clone()).joined(Joined::Next))
         .menu(
             Button::icon("script-menu", Icon::ChevronDown, "Script options")
                 .disabled(!bar.available)
@@ -1034,7 +1042,7 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
                 .size(Size::Small)
                 .joined(Joined::Previous)
                 .hide_tooltip(),
-            move |_, cx| script_menu(can_edit, cx),
+            move |_, cx| script_menu(can_load, can_edit, cx),
         )
         .when(bar.loading_options, |bar| {
             bar.child(
@@ -1108,14 +1116,20 @@ pub(super) fn preview(inset: Pixels, cx: &App) -> Menubar {
         attack: false,
         script: ScriptControl::Start(Some("hunt.ts".into())),
         activity: None,
-        has_inputs: true,
+        asking_inputs: false,
+        can_load: true,
+        can_edit: true,
         loading_options: false,
         toggle_panel: None,
     };
     menubar(bar, WeakEntity::new_invalid(), cx)
 }
 
-fn script_button(script: ScriptControl, this: WeakEntity<PlayerView>) -> Button {
+fn script_button(
+    script: ScriptControl,
+    asking_inputs: bool,
+    this: WeakEntity<PlayerView>,
+) -> Button {
     let verb = script.verb();
     if matches!(script, ScriptControl::Start(None)) {
         return bar_button("script", verb).disabled(true);
@@ -1126,13 +1140,14 @@ fn script_button(script: ScriptControl, this: WeakEntity<PlayerView>) -> Button 
         .tooltip(label);
     match script {
         ScriptControl::Stopping(_) => button.disabled(true),
+        ScriptControl::Start(_) if asking_inputs => button.disabled(true),
         ScriptControl::Start(_) | ScriptControl::Stop(_) => {
             button.on_click(move |_, _, cx| update(&this, cx, PlayerView::toggle_script))
         }
     }
 }
 
-fn script_menu(can_edit: bool, cx: &App) -> Vec<MenuItem> {
+fn script_menu(can_load: bool, can_edit: bool, cx: &App) -> Vec<MenuItem> {
     let load = MenuItem::action("Load script…", |window, cx| {
         window.dispatch_action(Box::new(super::LoadScript), cx)
     });
@@ -1143,7 +1158,7 @@ fn script_menu(can_edit: bool, cx: &App) -> Vec<MenuItem> {
     let edit =
         |window: &mut Window, cx: &mut App| window.dispatch_action(Box::new(EditScriptInputs), cx);
     let inputs = MenuItem::action("Edit inputs…", edit);
-    vec![load, inputs.disabled(!can_edit)]
+    vec![load.disabled(!can_load), inputs.disabled(!can_edit)]
 }
 
 fn windows_menu(cx: &App) -> Vec<MenuItem> {
@@ -2689,7 +2704,7 @@ mod tests {
                         .map(|menu| match self {
                             Self::Skua => menu
                                 .menu(Button::new("script", "Script options"), |_, cx| {
-                                    script_menu(true, cx)
+                                    script_menu(true, true, cx)
                                 }),
                             Self::Windows => menu
                                 .menu(trigger("windows", "Windows", None, None, cx), |_, cx| {
@@ -3009,7 +3024,9 @@ mod tests {
                             activity: matches!(script, ScriptControl::Stop(_))
                                 .then(|| "18/50 Bone Dust".into()),
                             script,
-                            has_inputs: true,
+                            asking_inputs: false,
+                            can_load: true,
+                            can_edit: true,
                             loading_options: false,
                             toggle_panel: None,
                         };

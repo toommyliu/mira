@@ -1,9 +1,14 @@
-use gpui::{App, AppContext as _, Context, Entity, EventEmitter, SharedString, Subscription};
+use gpui::{
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter, IntoElement as _,
+    Pixels, SharedString, Size, Subscription, px, size,
+};
+use mira_ui::primitives::{Dialog, DialogFocus};
 use std::path::PathBuf;
 
 use super::{
     PlayerView,
     inputs_dialog::{InputsDialog, InputsEvent},
+    replace_dialog::Replacing,
     script_dialog::ScriptDialogs,
 };
 use crate::{
@@ -26,6 +31,34 @@ impl EventEmitter<Finished> for PlayerView {}
 pub(super) struct ScriptUi {
     dialogs: Option<OpenScriptDialogs>,
     inputs: Option<OpenInputsDialog>,
+    pub(super) replacing: Option<Replacing>,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum TabDialog {
+    Replace,
+    Prompt,
+    Inputs,
+}
+
+pub(super) const QUESTION_ROOM: Size<Pixels> = size(px(352.0), px(240.0));
+const FORM_ROOM: Size<Pixels> = size(px(352.0), px(360.0));
+
+#[derive(Clone, Copy)]
+pub(super) struct DialogArea {
+    pub(super) tile: Bounds<Pixels>,
+    pub(super) games: Bounds<Pixels>,
+}
+
+impl DialogArea {
+    fn holding(self, room: Size<Pixels>) -> Bounds<Pixels> {
+        let Size { width, height } = self.tile.size;
+        if width >= room.width && height >= room.height {
+            self.tile
+        } else {
+            self.games
+        }
+    }
 }
 
 struct OpenInputsDialog {
@@ -39,12 +72,9 @@ struct OpenScriptDialogs {
 }
 
 impl ScriptUi {
+    #[cfg(test)]
     pub(super) fn inputs(&self) -> Option<Entity<InputsDialog>> {
         Some(self.inputs.as_ref()?.view.clone())
-    }
-
-    pub(super) fn dialogs(&self) -> Option<Entity<ScriptDialogs>> {
-        Some(self.dialogs.as_ref()?.view.clone())
     }
 }
 
@@ -68,6 +98,7 @@ impl ScriptHost for PlayerView {
 
     fn changed(&mut self, cx: &mut Context<Self>) {
         self.control_revision += 1;
+        self.recheck_replace();
         self.automation.set_script_run(self.watched_run());
         self.publish_status(cx);
         cx.emit(crate::tabs::presence::TabSummaryChanged::State);
@@ -163,6 +194,7 @@ impl ScriptHost for PlayerView {
         let view = cx.new(|cx| {
             let preset = self.script.jobs.preset();
             let mut dialog = InputsDialog::new(entry, read, purpose, running, cx);
+            dialog.dialog_focus = DialogFocus::new(cx).returning_to(self.focus.clone());
             if running && let Some(id) = preset {
                 dialog.running_preset = script_inputs::inputs(dialog.script(), cx)
                     .and_then(|i| i.preset(id))
@@ -193,12 +225,80 @@ impl ScriptHost for PlayerView {
 }
 
 impl PlayerView {
+    fn front_dialog(&self, cx: &App) -> Option<TabDialog> {
+        if self.script_ui.replacing.as_ref().is_some_and(|it| it.open) {
+            Some(TabDialog::Replace)
+        } else if self.dialog_queue.read(cx).waiting() {
+            Some(TabDialog::Prompt)
+        } else if self.asking_inputs(cx) {
+            Some(TabDialog::Inputs)
+        } else {
+            None
+        }
+    }
+
+    pub(super) fn dialogs(&self, cx: &mut Context<Self>) -> [Option<AnyElement>; 3] {
+        let front = self.front_dialog(cx);
+        let over = |room| self.dialog_area.map(|area| area.holding(room));
+        let ScriptUi {
+            dialogs, inputs, ..
+        } = &self.script_ui;
+        let covered = |dialog, open: bool| open && front != Some(dialog);
+        let inputs = inputs
+            .as_ref()
+            .filter(|_| !covered(TabDialog::Inputs, self.asking_inputs(cx)));
+        let prompt = dialogs
+            .as_ref()
+            .filter(|_| !covered(TabDialog::Prompt, self.dialog_queue.read(cx).waiting()));
+        [
+            inputs.map(|inputs| {
+                let over = over(FORM_ROOM);
+                inputs.view.update(cx, |view, _| view.over = over);
+                inputs.view.clone().into_any_element()
+            }),
+            prompt.map(|prompt| {
+                let over = over(prompt.view.read(cx).room());
+                prompt.view.update(cx, |view, _| view.over = over);
+                prompt.view.clone().into_any_element()
+            }),
+            self.replace_dialog(over(QUESTION_ROOM), cx)
+                .map(Dialog::into_any_element),
+        ]
+    }
+
+    pub(super) fn open_dialog(&self, cx: &App) -> Option<DialogFocus> {
+        let ScriptUi {
+            dialogs,
+            inputs,
+            replacing,
+        } = &self.script_ui;
+        Some(match self.front_dialog(cx)? {
+            TabDialog::Replace => replacing.as_ref()?.focus.clone(),
+            TabDialog::Prompt => dialogs.as_ref()?.view.read(cx).dialog_focus.clone(),
+            TabDialog::Inputs => inputs.as_ref()?.view.read(cx).dialog_focus.clone(),
+        })
+    }
+
+    pub(super) fn can_load(&self, cx: &App) -> bool {
+        let replacing = self.script_ui.replacing.as_ref();
+        !self.closing() && !self.asking_inputs(cx) && !replacing.is_some_and(|it| it.open)
+    }
+
+    pub(super) fn can_edit_inputs(&self, cx: &App) -> bool {
+        self.script.has_inputs()
+            && self.script.loading_options.is_none()
+            && self.open_dialog(cx).is_none()
+    }
+
     pub(super) fn disable_script(&mut self, cx: &mut App) -> Option<PathBuf> {
         self.script.disable(|| {
             if let Some(inputs) = self.script_ui.inputs.take() {
                 inputs.view.update(cx, |view, cx| view.close(cx));
             }
             self.script_ui.dialogs = None;
+            if let Some(replacing) = &mut self.script_ui.replacing {
+                replacing.open = false;
+            }
             self.dialog_queue.update(cx, |queue, cx| queue.end(cx));
         })
     }
@@ -211,7 +311,11 @@ impl PlayerView {
         let stop = move |cx: &mut App| {
             let _ = this.update(cx, |this, cx| this.stop_script(cx));
         };
-        let view = cx.new(|cx| ScriptDialogs::new(self.dialog_queue.clone(), stop, cx));
+        let view = cx.new(|cx| {
+            let mut dialogs = ScriptDialogs::new(self.dialog_queue.clone(), stop, cx);
+            dialogs.dialog_focus = DialogFocus::new(cx).returning_to(self.focus.clone());
+            dialogs
+        });
         let changes = cx.subscribe(
             &self.dialog_queue,
             |this, view, _: &DialogQueueChanged, cx| {

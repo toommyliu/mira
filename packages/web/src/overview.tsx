@@ -10,8 +10,8 @@ import type { StartConflicts } from "./commands.ts";
 import {
   DAYS,
   HOUR_CYCLE,
-  type Start,
   count,
+  defaultStart,
   knownZone,
   lastRun,
   names,
@@ -20,7 +20,6 @@ import {
   refreshTime,
   scheduleText,
   serverMidnight,
-  startOf,
 } from "./facts.ts";
 import {
   type Member,
@@ -362,12 +361,7 @@ function ConflictDialog(props: {
   );
 }
 
-type Form = { days: readonly Day[]; start: Start | null };
-
-function formOf(setup: Setup): Form {
-  const { days, ...start } = setup.planned?.trigger ?? { kind: "reset", days: DAYS };
-  return { days, start };
-}
+type Form = { days: readonly Day[]; at: string | null };
 
 type ScheduleTarget = {
   setupId: SetupId;
@@ -379,14 +373,14 @@ function Schedule(props: { setup: Setup }) {
   const remote = useRemote();
   const setupId = createMemo(() => props.setup.id);
   const instance = createMemo(() => remote.fleet().instance);
-  const reset = createMemo(() => remote.fleet().clock.reset);
+  const refresh = createMemo(() => remote.fleet().clock.refresh);
   const zone = createMemo(() => knownZone(remote.fleet().clock.zone));
   const [target, setTarget] = createSignal<ScheduleTarget | null>(() => {
     setupId();
     instance();
     return null;
   });
-  const [form, setForm] = createSignal<Form>({ days: DAYS, start: null });
+  const [form, setForm] = createSignal<Form>({ days: DAYS, at: null });
   const [error, setError] = createSignal<string | null>(null);
   const planned = () => props.setup.planned;
   const next = () => {
@@ -397,27 +391,24 @@ function Schedule(props: { setup: Setup }) {
     const current = planned();
     return current === null ? null : lastRun(current, remote.now(), zone());
   };
-  const at = () => {
-    const { start } = form();
-    return start === null ? null : startOf(start, reset());
-  };
-  const refresh = () => refreshTime(reset(), remote.now(), zone());
+  const refreshLabel = () => refreshTime(refresh(), remote.now(), zone());
   const removing = () => form().days.length === 0 && planned() !== null;
   const reason = () => {
     if (removing()) return null;
     if (form().days.length === 0) return "Choose at least one day";
-    return form().start === null ? "Enter a start time" : null;
+    return form().at === null ? "Enter a start time" : null;
   };
   const edit = (change: Partial<Form>) => {
     setError(null);
     setForm((current) => ({ ...current, ...change }));
   };
-  const editStart = (at: string | null) => {
-    if (at === null) edit({ start: null });
-    else edit({ start: at === reset() ? { kind: "reset" } : { kind: "daily", at: `${at}:00` } });
-  };
   const open = () => {
-    setForm(formOf(props.setup));
+    const trigger = planned()?.trigger;
+    setForm(
+      trigger === undefined
+        ? { days: DAYS, at: `${defaultStart(refresh())}:00` }
+        : { days: trigger.days, at: trigger.at },
+    );
     setError(null);
     setTarget({
       setupId: setupId(),
@@ -437,10 +428,8 @@ function Schedule(props: { setup: Setup }) {
     if (sent.kind === "ok") setTarget(null);
   };
   const save = () => {
-    const { days, start } = form();
-    return start === null
-      ? undefined
-      : change({ type: "set_schedule", trigger: { ...start, days } });
+    const { days, at } = form();
+    return at === null ? undefined : change({ type: "set_schedule", trigger: { at, days } });
   };
   const clear = () => change({ type: "clear_schedule" });
   return (
@@ -454,9 +443,7 @@ function Schedule(props: { setup: Setup }) {
       <PopoverTrigger class="schedule-trigger tnum" ref={recoverFocus()}>
         <Icon name="clock" />
         <Show when={planned()} fallback="Add schedule">
-          {(current) => (
-            <span class="schedule-when">{scheduleText(current().trigger, reset())}</span>
-          )}
+          {(current) => <span class="schedule-when">{scheduleText(current().trigger)}</span>}
         </Show>
         <Show when={next()}>
           {(line) => (
@@ -511,9 +498,9 @@ function Schedule(props: { setup: Setup }) {
                 <Show when={planned() === null}>
                   <p class="refresh">
                     Dailies refresh at{" "}
-                    <Show when={reset() !== "00:00"} fallback={refresh()}>
+                    <Show when={refresh() !== "00:00"} fallback={refreshLabel()}>
                       <Popover>
-                        <PopoverTrigger class="reveal">{refresh()}</PopoverTrigger>
+                        <PopoverTrigger class="reveal">{refreshLabel()}</PopoverTrigger>
                         <PopoverContent
                           class="popover hint"
                           side="bottom"
@@ -531,8 +518,8 @@ function Schedule(props: { setup: Setup }) {
                 class="input start-time"
                 aria-label="Starts at"
                 hourCycle={HOUR_CYCLE}
-                value={at()}
-                onValueChange={editStart}
+                value={form().at?.slice(0, 5) ?? null}
+                onValueChange={(start) => edit({ at: start === null ? null : `${start}:00` })}
               />
             </div>
             <Show when={last()}>

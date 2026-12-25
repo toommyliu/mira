@@ -4,7 +4,7 @@ use gpui::{
 };
 use mira_ui::{
     StyledExt as _, Theme, Tone, h_flex,
-    primitives::{Align, HoverCard, Kbd, MenuItem, Placement, Side, Tab},
+    primitives::{Align, HoverCard, Icon, Kbd, MenuItem, Placement, Side, Tab, icon},
     theme::tabular,
 };
 
@@ -12,6 +12,7 @@ use super::super::{account_card::Glance, text_width};
 use crate::tabs::presence::{MemberStatus, Standing};
 
 const DOT: Pixels = px(6.0);
+const RING: Pixels = px(12.0);
 const SCRIPT_FLOOR: Pixels = px(36.0);
 const SHORT_SCRIPT: usize = 8;
 
@@ -73,6 +74,15 @@ pub(super) fn dot(ink: Option<Hsla>) -> Div {
         .when_some(ink, |dot, ink| dot.bg(ink))
 }
 
+fn ring(ink: Hsla) -> Div {
+    dot(None).relative().child(
+        icon(Icon::CircleDashed, ink)
+            .absolute()
+            .inset((DOT - RING) / 2.0)
+            .size(RING),
+    )
+}
+
 fn label(theme: &Theme, standing: Standing, text: SharedString, ink: Hsla) -> Div {
     div()
         .flex_none()
@@ -106,12 +116,20 @@ impl TabRow {
         Ink::of(theme, self.glance.standing, self.unseen)
     }
 
+    fn mark(&self, theme: &Theme, ink: &Ink) -> Div {
+        match (ink.dot, self.glance.standing.status) {
+            (Some(loud), _) => dot(Some(loud)),
+            (None, Some(MemberStatus::Working)) => ring(theme.foreground.opacity(0.6)),
+            (None, _) => dot(Some(theme.muted_foreground.opacity(0.35))),
+        }
+    }
+
     fn name(&self, theme: &Theme, ink: &Ink) -> Div {
         h_flex()
             .flex_1()
             .min_w_0()
             .gap(theme.space(2.0))
-            .child(dot(ink.dot))
+            .child(self.mark(theme, ink))
             .child(
                 div()
                     .flex_1()

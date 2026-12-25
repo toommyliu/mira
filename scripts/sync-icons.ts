@@ -14,6 +14,7 @@ const ICONS = [
   "chevron-down",
   "chevron-right",
   "chevron-up",
+  "circle-dashed",
   "clock",
   "layout-grid",
   "minus",

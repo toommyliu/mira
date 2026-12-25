@@ -26,6 +26,7 @@ use self::{
 use super::{
     PlayerView, TabRequest, Tool, ToolTarget, clock,
     file_panel::{self, Pick},
+    script::DialogArea,
     shortcuts::keys_for,
 };
 use mira_ui::{
@@ -33,8 +34,7 @@ use mira_ui::{
     components::Empty,
     h_flex,
     primitives::{
-        Align, Button, Checkbox, CheckedState, Dialog, DropdownMenu, Icon, MenuItem, Placement,
-        Side, Tabs,
+        Align, Button, Dialog, DropdownMenu, Icon, MenuItem, Placement, Side, Tabs,
         button::{Size, Variant},
     },
     theme::CONTROL_SM,
@@ -56,7 +56,7 @@ use crate::{
             WindowTabs,
         },
         script::{Finished, ScriptHost},
-        script_catalog::{self, ScriptCatalog},
+        script_catalog::ScriptCatalog,
     },
 };
 
@@ -128,7 +128,6 @@ pub struct Client {
     shortcut_hint_delay: Option<Task<()>>,
     status: Option<Status>,
     closing: Option<Closing>,
-    replacing: Option<Replacing>,
     clock: Option<Task<()>>,
     #[cfg(test)]
     renders: usize,
@@ -160,13 +159,6 @@ impl Closing {
             },
         }
     }
-}
-
-struct Replacing {
-    open: bool,
-    view: EntityId,
-    running: Option<SharedString>,
-    queue: bool,
 }
 
 struct Status {
@@ -523,7 +515,6 @@ impl Client {
                 shortcut_hint_delay: None,
                 status: None,
                 closing: None,
-                replacing: None,
                 clock: None,
                 #[cfg(test)]
                 renders: 0,
@@ -593,7 +584,6 @@ impl Client {
                 shortcut_hint_delay: None,
                 status: None,
                 closing: None,
-                replacing: None,
                 clock: None,
                 #[cfg(test)]
                 renders: 0,
@@ -647,14 +637,6 @@ impl Client {
                             TabRequest::ShowSingle => this.show_single(index, window, cx),
                             TabRequest::Close => this.close_session(index, window, cx),
                             TabRequest::CancelLogin => {
-                                if view.read(cx).status.is_err()
-                                    && this
-                                        .replacing
-                                        .as_ref()
-                                        .is_some_and(|request| request.view == view.entity_id())
-                                {
-                                    this.dismiss_replace(cx);
-                                }
                                 if let Some(account) = this.sessions[index].account(cx) {
                                     this.cancel_launch(&account, cx);
                                 }
@@ -672,7 +654,7 @@ impl Client {
     }
 
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.asking(cx) {
+        if self.asking() {
             return;
         }
         if let Err(error) = self.open_session(None, Attention::Front, window, cx) {
@@ -681,7 +663,7 @@ impl Client {
     }
 
     fn reopen_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.asking(cx) {
+        if self.asking() {
             return;
         }
         let Some(account) = self.last_closed.take() else {
@@ -780,124 +762,22 @@ impl Client {
         }
     }
 
-    fn asking(&self, cx: &App) -> bool {
-        self.group.closing
-            || self.closing.as_ref().is_some_and(|closing| closing.open)
-            || self
-                .replacing
-                .as_ref()
-                .is_some_and(|replacing| replacing.open)
-            || self
-                .active_view(cx)
-                .is_some_and(|(view, _)| view.read(cx).asking_inputs(cx))
+    fn asking(&self) -> bool {
+        self.group.closing || self.closing.as_ref().is_some_and(|closing| closing.open)
     }
 
     fn load_script(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((view, _)) = self.active_view(cx).filter(|_| !self.asking(cx)) else {
+        let Some((view, _)) = self.active_view(cx).filter(|_| !self.asking()) else {
             return;
         };
-        if !view.read(cx).player_running() {
+        if !view.read(cx).player_running() || !view.read(cx).can_load(cx) {
             return;
         }
         window.activate_window();
-        let status = view.read(cx).script.status();
-        let running = status
-            .shown
-            .as_ref()
-            .filter(|_| !status.can_run)
-            .map(|shown| script_catalog::name(&shown.entry, cx));
-        let queue = status.playing;
-        if running.is_none() && !queue {
-            return choose_script(view, false, window, cx);
+        match view.read(cx).replaced() {
+            Some(replaced) => view.update(cx, |view, cx| view.ask_to_replace(replaced, cx)),
+            None => choose_script(view, false, window, cx),
         }
-        self.replacing = Some(Replacing {
-            open: true,
-            view: view.entity_id(),
-            running,
-            queue,
-        });
-        cx.notify();
-    }
-
-    fn confirm_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(replacing) = self.replacing.as_mut().filter(|replacing| replacing.open) else {
-            return;
-        };
-        replacing.open = false;
-        let view = replacing.view;
-        cx.notify();
-        if let Some(session) = self
-            .sessions
-            .iter()
-            .find(|session| session.view.entity_id() == view)
-        {
-            choose_script(
-                session.view.clone(),
-                settings::start_replacements(cx),
-                window,
-                cx,
-            );
-        }
-    }
-
-    fn dismiss_replace(&mut self, cx: &mut Context<Self>) {
-        if let Some(replacing) = &mut self.replacing {
-            replacing.open = false;
-            cx.notify();
-        }
-    }
-
-    fn replace_dialog(&self, cx: &mut Context<Self>) -> Option<Dialog> {
-        let replacing = self.replacing.as_ref()?;
-        let dismiss = cx.weak_entity();
-        let toggled = cx.weak_entity();
-        let (title, description) = match (&replacing.running, replacing.queue) {
-            (Some(name), false) => (
-                format!("Replace {name}?"),
-                format!("{name} keeps running until you choose a file to load in its place."),
-            ),
-            (Some(name), true) => (
-                format!("Replace {name}?"),
-                format!(
-                    "{name} keeps running until you choose a file. Then it stops and the queue pauses."
-                ),
-            ),
-            (None, _) => (
-                "Pause the queue?".to_owned(),
-                "The queue pauses once you choose a file to load.".to_owned(),
-            ),
-        };
-        let start = if settings::start_replacements(cx) {
-            CheckedState::Checked
-        } else {
-            CheckedState::Unchecked
-        };
-        Some(
-            Dialog::new("replace-script", replacing.open, title)
-                .alert()
-                .description(description)
-                .footer_start_slot(
-                    Checkbox::new("replace-script-start", "Start it once it loads", start)
-                        .on_toggle(move |on, _, cx| {
-                            settings::set_start_replacements(on, cx);
-                            toggled.update(cx, |_, cx| cx.notify()).ok();
-                        }),
-                )
-                .action(
-                    Button::new("replace-script-cancel", "Cancel")
-                        .on_click(cx.listener(|this, _, _, cx| this.dismiss_replace(cx))),
-                )
-                .action(
-                    Button::new("replace-script-confirm", "Replace…")
-                        .variant(Variant::Danger)
-                        .on_click(
-                            cx.listener(|this, _, window, cx| this.confirm_replace(window, cx)),
-                        ),
-                )
-                .on_close(move |_, cx| {
-                    dismiss.update(cx, |this, cx| this.dismiss_replace(cx)).ok();
-                }),
-        )
     }
 
     fn may_close_window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -911,7 +791,7 @@ impl Client {
                 .filter(|session| session.running_script(cx))
                 .count();
             if running != 0 {
-                if !self.asking(cx) {
+                if !self.asking() {
                     self.closing = Some(Closing::window(running));
                     cx.notify();
                 }
@@ -978,7 +858,7 @@ impl Client {
     }
 
     fn request_close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.sessions.get(index).filter(|_| !self.asking(cx)) else {
+        let Some(session) = self.sessions.get(index).filter(|_| !self.asking()) else {
             return;
         };
         if settings::confirm_close(cx) && session.running_script(cx) {
@@ -1075,13 +955,6 @@ impl Client {
         {
             self.dismiss_close(cx);
         }
-        if let Some(replacing) = self
-            .replacing
-            .as_mut()
-            .filter(|replacing| replacing.view == session.view.entity_id())
-        {
-            replacing.open = false;
-        }
         session.view.update(cx, |tab, _| tab.shutdown());
         if index < self.active || self.active == self.sessions.len() {
             self.active = self.active.saturating_sub(1);
@@ -1094,7 +967,7 @@ impl Client {
     }
 
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index < self.sessions.len() && !self.asking(cx) {
+        if index < self.sessions.len() && !self.asking() {
             self.active = index;
             self.show(window, cx);
         }
@@ -1189,13 +1062,14 @@ impl Client {
         let shape = grid_shape(self.sessions.len());
         let scale = window.scale_factor();
         for (index, session) in self.sessions.iter().enumerate() {
-            let area = match self.layout {
+            let tile = match self.layout {
                 Layout::Single if index != self.active => continue,
                 Layout::Single => area,
                 Layout::Grid => Tile::new(area, shape, index, scale).game_area(),
             };
             session.view.update(cx, |view, cx| {
-                let bounds = view.layout(area, window);
+                view.dialog_area = Some(DialogArea { tile, games: area });
+                let bounds = view.layout(tile, window);
                 let full = self.layout == Layout::Single
                     || self.expanding.is_some() && index == self.active;
                 let target = if full && view.stage.is_some() {
@@ -1549,7 +1423,7 @@ impl Client {
         let client = cx.weak_entity();
         DropdownMenu::new("tab-menu")
             .trigger(tab_menu_button(tally, cx.theme()))
-            .disabled(self.asking(cx))
+            .disabled(self.asking())
             .width(TAB_MENU_WIDTH)
             .items(move |_, cx| {
                 let Some(this) = client.upgrade() else {
@@ -1899,6 +1773,13 @@ impl Client {
             )
         });
         let sidebar = rows.map(|rows| self.sidebar(rows, cx));
+        let dialogs = self
+            .sessions
+            .get(self.active)
+            .map(|session| session.view.update(cx, |view, cx| view.dialogs(cx)))
+            .into_iter()
+            .flatten()
+            .flatten();
         div()
             .window_text(cx.theme())
             .id("client")
@@ -1935,8 +1816,8 @@ impl Client {
                     .get(self.active)
                     .map(|session| session.view.clone()),
                 |root, view| {
-                    let has_inputs = view.read(cx).script.has_inputs();
-                    super::game_bar::on_actions(root, view, has_inputs, cx.weak_entity())
+                    let can_edit = view.read(cx).can_edit_inputs(cx);
+                    super::game_bar::on_actions(root, view, can_edit, cx.weak_entity())
                 },
             )
             .on_action(cx.listener(|this, action: &SelectSession, window, cx| {
@@ -1960,12 +1841,12 @@ impl Client {
                     .as_ref()
                     .and_then(|notice| notice.layer(window, cx)),
             )
+            .children(dialogs)
             .children(self.close_dialog(cx))
-            .children(self.replace_dialog(cx))
     }
 }
 
-fn choose_script(view: Entity<PlayerView>, start: bool, window: &Window, cx: &App) {
+pub(super) fn choose_script(view: Entity<PlayerView>, start: bool, window: &Window, cx: &App) {
     let chosen = file_panel::open(Pick::File, "Load", window, cx);
     let view = view.downgrade();
     cx.spawn(async move |cx| {

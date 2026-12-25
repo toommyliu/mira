@@ -1,14 +1,14 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
+    AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas, div,
     prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     ActiveTheme as _, h_flex,
-    primitives::{Button, Dialog, button::Variant},
+    primitives::{Button, Dialog, DialogFocus, button::Variant},
 };
 
 use super::inputs_form::{self, InputsForm, Submitted, reveal_item};
@@ -35,6 +35,8 @@ pub(super) struct InputsDialog {
     cursor: Option<usize>,
     focus: Option<FocusHandle>,
     reveal: Option<usize>,
+    pub(super) over: Option<Bounds<Pixels>>,
+    pub(super) dialog_focus: DialogFocus,
     _watch: [Subscription; 2],
 }
 
@@ -69,6 +71,8 @@ impl InputsDialog {
             cursor: None,
             focus: None,
             reveal: None,
+            over: None,
+            dialog_focus: DialogFocus::new(cx),
             _watch: watch,
         };
         dialog.focus_first(cx);
@@ -223,6 +227,8 @@ impl Render for InputsDialog {
         )
         .max_height((window.viewport_size().height * 0.6).min(px(480.0)))
         .scroll(self.scroll.clone())
+        .when_some(self.over, Dialog::over)
+        .focus(self.dialog_focus.clone())
         .when_some(inputs_form::global_alert(cx), Dialog::body);
         let dialog = body
             .into_iter()
