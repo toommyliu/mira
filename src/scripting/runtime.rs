@@ -634,21 +634,17 @@ fn settle_function<'js>(
                         close_tab: flag("closeTab"),
                     }
                 }
-                _ => {
-                    let message = detail
+                _ if let Some(error) = detail.0.as_ref().and_then(|value| value.as_exception()) => {
+                    describe(CaughtError::Exception(error.clone()), &modules)
+                }
+                _ => Outcome::Failed {
+                    message: detail
                         .0
                         .and_then(|detail| detail.into_string())
                         .and_then(|message| message.to_string().ok())
-                        .unwrap_or_default();
-                    if message == "out of memory" {
-                        Outcome::Killed(Limit::Memory)
-                    } else {
-                        Outcome::Failed {
-                            message,
-                            stack: stack.0.map(|stack| modules.rewrite_stack(&stack)),
-                        }
-                    }
-                }
+                        .unwrap_or_default(),
+                    stack: stack.0.map(|stack| modules.rewrite_stack(&stack)),
+                },
             };
             settled.borrow_mut().get_or_insert(outcome);
         },
@@ -658,12 +654,11 @@ fn settle_function<'js>(
 fn describe(error: CaughtError<'_>, modules: &Modules) -> Outcome {
     match error {
         CaughtError::Exception(exception) => {
-            let message = exception.message().unwrap_or_default();
-            if message == "out of memory" {
+            if unsafe { rquickjs::qjs::JS_IsOutOfMemoryError(exception.as_raw()) } {
                 return Outcome::Killed(Limit::Memory);
             }
             Outcome::Failed {
-                message,
+                message: exception.message().unwrap_or_default(),
                 stack: exception
                     .stack()
                     .filter(|stack| !stack.trim().is_empty())
