@@ -130,7 +130,7 @@ test("a member shows what yield* gives back and how it fails", () => {
 test("the Markdown preview shows the call, the other fields and the failure", () => {
   const text = referenceMarkdown(page("combat"), links, new URL("https://example.org"));
   assert.match(text, /const value = yield\* aura\.refresh\(\); \/\/ boolean/);
-  assert.match(text, /name: string/);
+  assert.match(text, /name: string\nlabel: string/);
   assert.match(text, /`refresh`: Refreshes the timer\. Fails with `KillError`\./);
   assert.doesNotMatch(text, /Effect\.Effect/);
 });
