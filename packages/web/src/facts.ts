@@ -95,7 +95,8 @@ export function names(list: readonly string[]): string {
   return `${list.slice(0, -1).join(", ")} and ${list.at(-1)}`;
 }
 
-export const needYou = (n: number) => `${n} ${n === 1 ? "needs" : "need"} you`;
+export const needWords = (n: number) => (n === 1 ? "needs you" : "need you");
+export const needYou = (n: number) => `${n} ${needWords(n)}`;
 
 export const count = (n: number, one: string, many: string) => `${n} ${n === 1 ? one : many}`;
 
