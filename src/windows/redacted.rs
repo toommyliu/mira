@@ -128,7 +128,10 @@ fn redact_phase(phase: &mut ScriptPhase) {
 pub(crate) fn summary(mut summary: Summary, cx: &App) -> Summary {
     if on(cx) {
         if let Some(place) = &mut summary.place {
-            place.area = place.area.take().map(|area| redact::map_name(&area).into());
+            place.area = place
+                .area
+                .take()
+                .map(|area| redact::map_name(&area).to_owned().into());
         }
         summary.activity = None;
         if summary
