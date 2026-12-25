@@ -74,7 +74,9 @@ impl Edits {
         let mut seen = HashSet::with_capacity(baseline.len());
         let mut unreadable = Vec::new();
         let tracked = |path: &PackagePath| {
-            path.as_str() != RECEIPT && !kind.rewritten().contains(&path.as_str())
+            path.as_str() != RECEIPT
+                && !kind.rewritten().contains(&path.as_str())
+                && !path.segments().any(|part| IGNORED.contains(&part))
         };
         visit(package, package, &mut unreadable, &mut |path, file| {
             if !tracked(&path) {
@@ -84,7 +86,10 @@ impl Edits {
                 Some(hash) => {
                     match archive::hash(file) {
                         Ok(actual) if actual == *hash => {}
-                        Err(error) if error.kind() != io::ErrorKind::PermissionDenied => {
+                        Err(error)
+                            if error.kind() != io::ErrorKind::PermissionDenied
+                                && error.raw_os_error() != Some(libc::ELOOP) =>
+                        {
                             return Err(error);
                         }
                         _ => edits.changed.push(path.clone()),
@@ -956,6 +961,7 @@ pub(crate) mod tests {
                 ("scripts/a.ts", "a"),
                 ("scripts/b.ts", "b"),
                 ("lib/c.ts", "c"),
+                ("lib/.DS_Store", "finder"),
             ],
         );
         let installed = store
@@ -1020,6 +1026,30 @@ pub(crate) mod tests {
         );
         assert!(staging_is_empty(&store));
         fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn replacing_a_script_with_a_link_counts_as_an_edit_without_reading_its_target() {
+        let root = tempfile::tempdir().unwrap();
+        let (_, trash) = Bin::new(root.path());
+        let store = PackageStore::new(root.path().join("packages"), trash, Kind::Mira);
+        let (staged, files) = stage_files(&store, &[("a.ts", "a")]);
+        let script = staged.unpacked().join("a.ts");
+        fs::write(root.path().join("copy.ts"), "a").unwrap();
+        for target in [
+            Path::new("missing"),
+            Path::new("."),
+            &root.path().join("copy.ts"),
+        ] {
+            fs::remove_file(&script).unwrap();
+            std::os::unix::fs::symlink(target, &script).unwrap();
+            assert_eq!(
+                Edits::find(&staged.unpacked(), &files, Kind::Mira)
+                    .unwrap()
+                    .changed,
+                [PackagePath::parse("a.ts").unwrap()]
+            );
+        }
     }
 
     #[test]
