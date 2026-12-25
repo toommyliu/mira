@@ -50,6 +50,7 @@ pub(crate) enum Login {
     Loading(Option<u8>),
     LoggingIn { attempt: u32, of: u32 },
     ChooseServer,
+    Joining,
     Online,
     Reconnecting,
     Disconnected { gave_up: bool },
@@ -332,7 +333,9 @@ impl Summary {
             };
         }
         match self.login {
-            Login::Loading(_) | Login::LoggingIn { .. } | Login::Reconnecting => Standing::Starting,
+            Login::Loading(_) | Login::LoggingIn { .. } | Login::Joining | Login::Reconnecting => {
+                Standing::Starting
+            }
             Login::ChooseServer
             | Login::Disconnected { .. }
             | Login::Failed(_)

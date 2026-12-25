@@ -12,7 +12,6 @@ use super::{
     script_dialog::ScriptDialogs,
 };
 use crate::{
-    automation::sign_in::SignInStatus,
     ruffle::Runtime,
     script_inputs::{self, Supplied},
     scripting::{Launch, Outcome, ToDialogs},
@@ -332,14 +331,15 @@ impl PlayerView {
         });
     }
 
-    pub(super) fn connection_changed(&mut self, cx: &mut Context<Self>) {
-        let event = match &self.status {
-            Ok(Some(SignInStatus::Online { .. })) => JobEvent::Online,
-            status => JobEvent::Offline {
-                lost: matches!(status, Ok(Some(SignInStatus::Offline)))
+    pub(super) fn connection_changed(&mut self, lost: bool, cx: &mut Context<Self>) {
+        let event = if self.online() {
+            JobEvent::Online
+        } else {
+            JobEvent::Offline {
+                lost: lost
                     && self.automation.scripts().restart_after_reconnect
                     && self.linked_account().is_some(),
-            },
+            }
         };
         self.script_event(event, cx);
     }
@@ -367,7 +367,11 @@ mod tests {
             Account, AccountId, AccountsStore, account_settings,
             setups::{SetupId, Step},
         },
-        automation::watchdog::{Fired, WatchdogAction, WatchdogTrigger},
+        automation::{
+            auto_relogin::{Recovery, Relogin},
+            sign_in::ConnectionStatus,
+            watchdog::{Fired, WatchdogAction, WatchdogTrigger},
+        },
         bridge::BridgeError,
         domain::player::Identity,
         packages,
@@ -451,8 +455,8 @@ export default function* () {
         }
     }
 
-    fn online_as(name: &str) -> SignInStatus {
-        SignInStatus::Online {
+    fn online_as(name: &str) -> ConnectionStatus {
+        ConnectionStatus::Online {
             server: None,
             player: Identity {
                 name: name.into(),
@@ -921,7 +925,7 @@ export default function* () { yield* Player.getMap(); }"#,
             }),
             ("Skip", |tab, cx| tab.skip_script(cx)),
             ("a lost connection", |tab, cx| {
-                tab.signed_in(SignInStatus::Offline, cx)
+                tab.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx)
             }),
             ("another character signing in", |tab, cx| {
                 tab.signed_in(online_as("alt"), cx)
@@ -1097,7 +1101,7 @@ export default function* () { yield* Player.getMap(); }"#,
             .pop()
             .expect("the tab retreats before the run");
         tab.update(cx, |tab, cx| {
-            tab.signed_in(SignInStatus::Offline, cx);
+            tab.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx);
             tab.signed_in(online_as("main"), cx);
         });
         let own = walks(&player).pop().expect("the restart retreats again");
@@ -1147,7 +1151,7 @@ export default function* () { yield* Player.getMap(); }"#,
             tab.automation
                 .update_scripts(|scripts| scripts.safe_start_stop = true);
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
-            tab.signed_in(SignInStatus::Offline, cx);
+            tab.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx);
             let held = Some(("hunt.ts".into(), ScriptPhase::Held));
             assert_eq!(shown(tab, cx), held);
             tab.retry_script(cx);
@@ -1165,7 +1169,7 @@ export default function* () { yield* Player.getMap(); }"#,
         let (tab, _, cx) = running_tab(cx);
         tab.update(cx, |tab, cx| {
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
-            tab.signed_in(SignInStatus::Offline, cx);
+            tab.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx);
             let exited = Outcome::Exited {
                 logout: false,
                 close_tab: false,
@@ -1304,7 +1308,7 @@ export default function* () { yield* Player.getMap(); }"#,
                 .update_scripts(|scripts| scripts.safe_start_stop = true);
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
             tab.queue_script("farm.ts".into(), Values::default(), false, cx);
-            tab.signed_in(SignInStatus::Offline, cx);
+            tab.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx);
             assert_eq!(shown(tab, cx), Some(("hunt.ts".into(), ScriptPhase::Held)));
         });
     }
@@ -1435,7 +1439,7 @@ export default function* () {
         let held = Some(("hunt.ts".into(), ScriptPhase::Held));
         settle(&tab, cx, |tab, cx| shown(tab, cx) == held);
         tab.update(cx, |tab, cx| {
-            tab.signed_in(SignInStatus::Offline, cx);
+            tab.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx);
             tab.sign_in(&account("main"), Queue::default(), cx);
             tab.signed_in(online_as("main"), cx);
             assert_eq!(
@@ -1443,6 +1447,38 @@ export default function* () {
                 Some(("hunt.ts".into(), ScriptPhase::Running))
             );
             assert_eq!(starts(tab, cx), 2);
+        });
+        end_runs(&tab, cx);
+    }
+
+    #[gpui::test]
+    fn a_script_the_watchdog_relogs_restarts_even_if_the_tab_had_already_dropped(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        cx.executor().allow_parking();
+        let (tab, folder, cx) = tab(cx);
+        let hunt = folder.join("hunt.ts");
+        std::fs::write(&hunt, FOREVER).unwrap();
+        tab.update(cx, |tab, cx| {
+            tab.signed_in(online_as("main"), cx);
+            tab.automation
+                .update_scripts(|scripts| scripts.safe_start_stop = false);
+            tab.login_captured = true;
+            tab.queue_script(hunt, Values::default(), false, cx);
+            tab.watchdog_fired(fired(tab, WatchdogAction::Relogin), cx);
+            tab.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx);
+        });
+        let held = Some(("hunt.ts".into(), ScriptPhase::Held));
+        settle(&tab, cx, |tab, cx| shown(tab, cx) == held);
+        tab.update(cx, |tab, cx| {
+            tab.signed_in(ConnectionStatus::LoggingIn { attempt: 1, of: 4 }, cx);
+            tab.signed_in(ConnectionStatus::Joining { server: None }, cx);
+            assert_eq!(shown(tab, cx), held);
+            tab.signed_in(online_as("main"), cx);
+            assert_eq!(
+                shown(tab, cx),
+                Some(("hunt.ts".into(), ScriptPhase::Running))
+            );
         });
         end_runs(&tab, cx);
     }
@@ -1645,7 +1681,7 @@ export default function* () {
                 let status = if online {
                     online_as("main")
                 } else {
-                    SignInStatus::Offline
+                    ConnectionStatus::Disconnected(Relogin::Off)
                 };
                 tab.signed_in(status, cx);
             });
@@ -1708,7 +1744,7 @@ export default function* () {
     fn held_tab(
         game: gpui::WindowHandle<client::Client>,
         name: &str,
-        status: SignInStatus,
+        status: ConnectionStatus,
         cx: &mut gpui::TestAppContext,
     ) -> Entity<PlayerView> {
         let tab = game.update(cx, |client, window, cx| {
@@ -1734,7 +1770,7 @@ export default function* () {
     ) {
         use crate::fleet::commands::{self, ServerSelection, ServerSelectionError};
         let (game, folder) = live_client(cx).await;
-        let tab = held_tab(game, "main", SignInStatus::ChooseServer, cx);
+        let tab = held_tab(game, "main", ConnectionStatus::ChooseServer, cx);
         let player = observe_retreats(&tab, cx);
         let number = tab.read_with(cx, |tab, _| tab.tab_id().number());
         let connect = || ServerSelection::Connect {
@@ -1789,13 +1825,11 @@ export default function* () {
         });
         assert!(player.try_iter().any(|message| matches!(message, Msg::SignIn { credentials, server: Some(name) } if credentials.username == "main" && name == "Twig")));
         for status in [
-            SignInStatus::Offline,
-            SignInStatus::Retrying { attempt: 1, of: 4 },
-            SignInStatus::LoggingIn { attempt: 2, of: 4 },
+            ConnectionStatus::Reconnecting(Recovery::Attempt { attempt: 1, of: 4 }),
+            ConnectionStatus::Joining { server: None },
+            ConnectionStatus::LoggingIn { attempt: 2, of: 4 },
         ] {
             tab.update(cx, |tab, cx| {
-                tab.auto_relogin =
-                    crate::automation::auto_relogin::ReloginPhase::Attempt { attempt: 1, of: 4 };
                 tab.signed_in(status, cx);
             });
             cx.update(|cx| commands::select_server(connect(), cx))
@@ -2124,7 +2158,7 @@ export default function* () {
         cx: &mut gpui::TestAppContext,
     ) {
         let (game, folder) = live_client(cx).await;
-        let tab = held_tab(game, "main", SignInStatus::LoggedOut, cx);
+        let tab = held_tab(game, "main", ConnectionStatus::LoggedOut, cx);
         cx.update(crate::remote::attach);
         cx.run_until_parked();
         let first = cx.read(crate::remote::published);
@@ -2137,10 +2171,12 @@ export default function* () {
             cx.read(crate::remote::published)
         };
         tab.update(cx, |tab, cx| {
-            tab.signed_in(SignInStatus::LoggingIn { attempt: 1, of: 3 }, cx)
+            tab.signed_in(ConnectionStatus::LoggingIn { attempt: 1, of: 3 }, cx)
         });
         assert_eq!(advance(50, cx), first);
-        tab.update(cx, |tab, cx| tab.signed_in(SignInStatus::ChooseServer, cx));
+        tab.update(cx, |tab, cx| {
+            tab.signed_in(ConnectionStatus::ChooseServer, cx)
+        });
         assert_eq!(advance(49, cx), first);
         let next = advance(1, cx);
         assert_eq!(next["revision"], first["revision"].as_u64().unwrap() + 1);
@@ -2255,7 +2291,12 @@ export default function* () {
         let main = held_tab(game, "main", online_as("main"), cx);
         let alt = held_tab(game, "alt", online_as("alt"), cx);
         let other = held_tab(game, "other", online_as("other"), cx);
-        let offline = held_tab(game, "offline", SignInStatus::Offline, cx);
+        let offline = held_tab(
+            game,
+            "offline",
+            ConnectionStatus::Disconnected(Relogin::Off),
+            cx,
+        );
         let running = observe_retreats(&main, cx);
         let idle = observe_retreats(&alt, cx);
         let disconnected = observe_retreats(&offline, cx);
@@ -2338,7 +2379,9 @@ export default function* () {
             .unwrap();
             let [home] = walks(&player).try_into().unwrap();
             match name {
-                "offline" => tab.update(cx, |tab, cx| tab.signed_in(SignInStatus::Offline, cx)),
+                "offline" => tab.update(cx, |tab, cx| {
+                    tab.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx)
+                }),
                 "failed" => tab.update(cx, |tab, cx| {
                     tab.player_failed("Renderer failed".into(), cx)
                 }),
@@ -2454,7 +2497,12 @@ export default function* () {
             assert!(tab.script.jobs.run().is_none());
             assert!(logged(tab, cx).is_empty());
         });
-        let waiting = held_tab(game, "alt", SignInStatus::Offline, cx);
+        let waiting = held_tab(
+            game,
+            "alt",
+            ConnectionStatus::Disconnected(Relogin::Off),
+            cx,
+        );
         waiting.update(cx, |tab, cx| {
             tab.queue_script(folder.join("farm.ts"), Values::new(), false, cx);
             assert!(tab.signed_out() && tab.can_stop());
@@ -2571,7 +2619,7 @@ export default function* () {
                 let status = if online {
                     online_as("main")
                 } else {
-                    SignInStatus::Offline
+                    ConnectionStatus::Disconnected(Relogin::Off)
                 };
                 tab.signed_in(status, cx);
             });
@@ -2989,7 +3037,7 @@ export default function* () {
         std::fs::write(&script, format!("{KILLS}\n{FOREVER}")).unwrap();
         cx.update(|cx| script_inputs::save(&script, kills(5), cx));
         let setup = save_setup(&["main"], &[&script], cx);
-        let tab = held_tab(game, "main", SignInStatus::LoggedOut, cx);
+        let tab = held_tab(game, "main", ConnectionStatus::LoggedOut, cx);
         start_setup(setup, Conflicts::Ask, cx).await.unwrap();
         cx.update(|cx| script_inputs::save(&script, kills(9), cx));
         assert!(waits_for_a_launch(game, &tab, cx));
@@ -3010,7 +3058,7 @@ export default function* () {
         save_accounts(&["main"], cx);
         let script = folder.join("hunt.ts");
         std::fs::write(&script, format!("{KILLS}\n{FOREVER}")).unwrap();
-        let tab = held_tab(game, "main", SignInStatus::LoggedOut, cx);
+        let tab = held_tab(game, "main", ConnectionStatus::LoggedOut, cx);
         let setup = save_setup(&["main"], &[&script], cx);
         let [first, second] = cx.update(|cx| {
             script_inputs::edit(&script, cx, |inputs| {
@@ -3062,7 +3110,7 @@ export default function* () {
         let tabs = ["main", "alt"].map(|name| {
             let tab = held_tab(game, name, online_as(name), cx);
             tab.update(cx, |tab, cx| {
-                tab.signed_in(SignInStatus::Offline, cx);
+                tab.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx);
                 tab.queue_script(hunt.clone(), Values::default(), false, cx);
             });
             tab
@@ -3138,7 +3186,7 @@ export default function* () {
         .unwrap();
         cx.run_until_parked();
         let signed_out_and_asked = |name: &str, cx: &mut gpui::TestAppContext| {
-            let tab = held_tab(game, name, SignInStatus::Offline, cx);
+            let tab = held_tab(game, name, ConnectionStatus::Disconnected(Relogin::Off), cx);
             game.update(cx, |client, window, cx| {
                 let request = JobRequest {
                     preset: None,
@@ -3301,7 +3349,7 @@ export default function* () {
         };
         tab.update(cx, |tab, cx| {
             tab.queue_script("hunt.ts".into(), Values::default(), false, cx);
-            tab.signed_in(SignInStatus::Offline, cx);
+            tab.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx);
             let stopping = Some(("hunt.ts".into(), ScriptPhase::Stopping));
             assert_eq!(shown(tab, cx), stopping);
             assert_eq!(busy_with(tab, cx), Some("hunt.ts".into()));
@@ -3464,7 +3512,9 @@ export default function* () {
             tab.queue_script(forever, Values::new(), false, cx)
         });
         settle(&tab, cx, |tab, _| tab.script.jobs.run().is_some());
-        tab.update(cx, |tab, cx| tab.signed_in(SignInStatus::Offline, cx));
+        tab.update(cx, |tab, cx| {
+            tab.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx)
+        });
         settle(&tab, cx, |tab, _| tab.script.jobs.run().is_none());
         tab.update(cx, |tab, cx| {
             let readers = readers(tab, cx);

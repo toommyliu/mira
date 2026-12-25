@@ -172,9 +172,7 @@ pub struct PlayerView {
     packets: Entity<packet_log::PacketLog>,
     settings_account: Option<AccountId>,
     extras: Rc<ExtrasStore>,
-    auto_relogin: auto_relogin::ReloginPhase,
     login_captured: bool,
-    dropped: bool,
     servers: Vec<String>,
     bar: game_bar::BarState,
     bar_layout: client::BarLayout,
@@ -183,7 +181,7 @@ pub struct PlayerView {
     script_ui: script::ScriptUi,
     script_log: Entity<ScriptLog>,
     account: Option<account::Link>,
-    status: Result<Option<crate::automation::sign_in::SignInStatus>, String>,
+    status: Result<Option<crate::automation::sign_in::ConnectionStatus>, String>,
     seat: Seat,
     full_screen: bool,
     control_revision: u64,
@@ -362,9 +360,7 @@ impl PlayerView {
                 packets,
                 settings_account: None,
                 extras,
-                auto_relogin: auto_relogin::ReloginPhase::Off,
                 login_captured: false,
-                dropped: false,
                 servers: Vec::new(),
                 bar: game_bar::BarState::new(window, cx),
                 bar_layout: client::BarLayout::default(),
@@ -448,10 +444,6 @@ impl PlayerView {
                             if this
                                 .update(cx, |this: &mut Self, cx| {
                                     match report {
-                                        auto_relogin::Report::Phase(phase) => {
-                                            this.auto_relogin = phase;
-                                            cx.emit(PresenceChanged);
-                                        }
                                         auto_relogin::Report::Servers(servers) => {
                                             this.servers = servers
                                         }
@@ -501,7 +493,7 @@ impl PlayerView {
                             }
                             continue;
                         }
-                        Output::SignIn(status) => {
+                        Output::Connection(status) => {
                             if this
                                 .update(cx, |this: &mut Self, cx| this.signed_in(status, cx))
                                 .is_err()
@@ -635,7 +627,6 @@ impl PlayerView {
         self.status = Err(error);
         self.bar.located(None);
         self.bar.identified(None);
-        self.auto_relogin = auto_relogin::ReloginPhase::Off;
         self.login_captured = false;
         self.automation.set_online(false);
         self.automation.set_capture(false);
@@ -704,9 +695,7 @@ impl PlayerView {
             packets,
             settings_account: None,
             extras: Rc::new(ExtrasStore::new(Default::default())),
-            auto_relogin: auto_relogin::ReloginPhase::Off,
             login_captured: false,
-            dropped: false,
             servers: Vec::new(),
             bar: game_bar::BarState::new(window, cx),
             bar_layout: client::BarLayout::default(),

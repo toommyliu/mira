@@ -6,7 +6,7 @@ use semver::Version;
 use super::*;
 use crate::{
     accounts::account_settings,
-    automation::sign_in::SignInStatus,
+    automation::sign_in::ConnectionStatus,
     ruffle::Runtime,
     settings::SidebarWidth,
     updates::{UpdateController, UpdateState},
@@ -747,7 +747,7 @@ fn snapshot_sidebar_in_a_window() {
                     let offline = hold_player(client, Runtime::observed().0, window, cx);
                     offline.update(cx, |tab, cx| {
                         tab.adopt(&account("Beleen"), Queue::default(), cx);
-                        tab.signed_in(SignInStatus::LoggedOut, cx);
+                        tab.signed_in(ConnectionStatus::LoggedOut, cx);
                     });
                     client.show(window, cx);
                 });

@@ -310,9 +310,11 @@ fn actions(summary: &Summary, names_held: bool) -> Vec<CardAction> {
         Login::ChooseServer => signed_out(Some(CardAction::Show)),
         Login::Disconnected { .. } | Login::LoggedOut => signed_out(Some(CardAction::LogIn)),
         Login::Failed(_) => signed_out(Some(CardAction::EditLogin)),
-        Login::Loading(_) | Login::LoggingIn { .. } | Login::Reconnecting | Login::Broken(_) => {
-            signed_out(None)
-        }
+        Login::Loading(_)
+        | Login::LoggingIn { .. }
+        | Login::Joining
+        | Login::Reconnecting
+        | Login::Broken(_) => signed_out(None),
     }
 }
 
@@ -350,6 +352,7 @@ fn says(summary: &Summary, time: Option<&str>) -> String {
     match summary.login {
         Login::Loading(_) => "Loading".to_owned(),
         Login::LoggingIn { attempt, of } => logging_in(attempt, of),
+        Login::Joining => "Logging in".to_owned(),
         Login::ChooseServer => "Needs you".to_owned(),
         Login::Online => "Online".to_owned(),
         Login::Reconnecting => RECONNECTING.to_owned(),
@@ -385,6 +388,7 @@ fn job(summary: &Summary, now: Instant) -> CardJob {
     match &summary.login {
         Login::Loading(percent) => CardJob::Loading(*percent),
         Login::LoggingIn { attempt, of } => line(&logging_in(*attempt, *of), Mood::Quiet),
+        Login::Joining => line("Logging in", Mood::Quiet),
         Login::Reconnecting => line(RECONNECTING, Mood::Quiet),
         Login::ChooseServer => line("Pick a server in the game", Mood::Warning),
         Login::Disconnected { gave_up: true } => {
@@ -935,6 +939,7 @@ pub(super) mod tests {
             (Presence::Unopened("No player".into()), NeedsYou),
             (signing_in(Login::Loading(Some(40))), Starting),
             (signing_in(Login::LoggingIn { attempt: 2, of: 3 }), Starting),
+            (signing_in(Login::Joining), Starting),
             (signing_in(Login::Reconnecting), Starting),
             (signing_in(Login::ChooseServer), NeedsYou),
             (signing_in(DISCONNECTED), NeedsYou),
