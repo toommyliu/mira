@@ -1184,7 +1184,10 @@ pub(crate) mod player {
         Ok(decode("player.getUserId", reply)?)
     }
 
-    pub(crate) fn go_to_player(loader: &impl Loader, name: &str) -> Result<(), BridgeError> {
+    pub(crate) fn go_to_player(
+        loader: &impl Loader,
+        name: &str,
+    ) -> Result<Option<String>, BridgeError> {
         let call_args = vec![Value::String(name.to_owned())];
         let reply = loader.call("player.goToPlayer", call_args)?;
         Ok(decode("player.goToPlayer", reply)?)

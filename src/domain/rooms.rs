@@ -85,9 +85,6 @@ fn resolve(
     current: Option<u32>,
     random: impl FnOnce() -> u32,
 ) -> Option<String> {
-    if map.is_empty() {
-        return Some(String::new());
-    }
     let private = current.is_some_and(|room| PRIVATE.contains(&room));
     match rooms {
         Rooms::Public => (!same_map || private).then(|| map.to_owned()),
@@ -169,7 +166,6 @@ mod tests {
                 destination(&loader, "bossmap-7", rooms),
                 Ok(Some("bossmap-7".into()))
             );
-            assert_eq!(destination(&loader, "", rooms), Ok(Some(String::new())));
             destination(&loader, "battleon", rooms).unwrap();
         }
         assert_eq!(loader.count("world.getAreaName"), rooms_read);

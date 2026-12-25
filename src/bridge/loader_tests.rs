@@ -659,6 +659,13 @@ impl Callbacks<'_> {
             "intHP":87,"intHPMax":120,"intMP":44,"intLevel":42,"intState":2,"afk":false,
             "tx":1.5,"ty":11,"sta":{"$STR":9,"$tha":0.125}});
         self.set("world.uoTree.guest", guest.clone());
+        assert_eq!(self.call("player.goToPlayer", json!(["Guest"])), "enter");
+        assert_eq!(self.call("player.goToPlayer", json!(["Away"])), Json::Null);
+        assert_eq!(self.call("player.goToPlayer", json!(["Hero"])), Json::Null);
+        assert_eq!(
+            self.history(),
+            json!([["goto", "Guest"], ["goto", "Away"], ["goto", "Hero"]])
+        );
         assert_eq!(
             players(),
             json!([{"strFrame":"Enter","intHP":50,"intMP":20,"sta":{"$tha":0,"$cmc":1}}])

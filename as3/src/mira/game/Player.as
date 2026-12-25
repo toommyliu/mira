@@ -286,13 +286,18 @@ package mira.game {
     }
 
     [BridgeExport]
-    public static function goToPlayer(name:String):void {
+    public static function goToPlayer(name:String):String {
       if (!name) {
-        return;
+        return null;
       }
 
       var game:Object = Main.Game;
+      var key:String = name.toLowerCase();
+      var target:Object = game.world.uoTree[key];
+      // The game handles a nearby player locally, without a moveToArea reply.
+      var cell:String = target && key != game.sfc.myUserName.toLowerCase() ? target.strFrame : null;
       game.world['goto'](name);
+      return cell;
     }
   }
 }
