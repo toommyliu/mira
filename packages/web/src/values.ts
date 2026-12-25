@@ -86,6 +86,10 @@ export function cleanValues(fields: readonly InputField[], values: Values): Valu
   );
 }
 
+export function sameValues(fields: readonly InputField[], a: Values, b: Values): boolean {
+  return JSON.stringify(cleanValues(fields, a)) === JSON.stringify(cleanValues(fields, b));
+}
+
 export type Form = {
   readonly fields: readonly InputField[];
   readonly shown: readonly InputField[];

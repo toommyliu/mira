@@ -5,7 +5,10 @@ import {
   ScrollAreaThumb,
   ScrollAreaViewport,
 } from "@ui-sdk/solid/scroll-area";
-import { type ComponentProps, omit } from "solid-js";
+import type { JSX } from "@solidjs/web";
+import { type ComponentProps, Show, omit } from "solid-js";
+
+import { usePhone } from "./phone.ts";
 
 type Viewport = ComponentProps<typeof ScrollAreaViewport>;
 
@@ -20,5 +23,18 @@ export function Scroller(props: Omit<Viewport, "class"> & { class?: string }) {
         <ScrollAreaThumb class="scroller-thumb" />
       </ScrollAreaScrollbar>
     </ScrollArea>
+  );
+}
+
+// Safari on iPhone focuses a scroller when its text is tapped, and a sheet then scrolls it into view.
+// https://github.com/vercel-labs/ui/issues/2530
+export function ColumnScroller(props: { class: string; tabindex?: number; children: JSX.Element }) {
+  const phone = usePhone();
+  return (
+    <Show when={phone()} fallback={<Scroller {...props} />}>
+      <div class={props.class}>
+        <div class="scroller-content">{props.children}</div>
+      </div>
+    </Show>
   );
 }

@@ -1,4 +1,5 @@
 import launch from "lucide-static/icons/app-window.svg?raw";
+import bookmark from "lucide-static/icons/bookmark.svg?raw";
 import check from "lucide-static/icons/check.svg?raw";
 import down from "lucide-static/icons/chevron-down.svg?raw";
 import back from "lucide-static/icons/chevron-left.svg?raw";
@@ -7,11 +8,11 @@ import failed from "lucide-static/icons/circle-alert.svg?raw";
 import clock from "lucide-static/icons/clock.svg?raw";
 import copy from "lucide-static/icons/copy.svg?raw";
 import download from "lucide-static/icons/download.svg?raw";
-import folder from "lucide-static/icons/folder.svg?raw";
 import overview from "lucide-static/icons/house.svg?raw";
 import clear from "lucide-static/icons/list-x.svg?raw";
 import login from "lucide-static/icons/log-in.svg?raw";
 import system from "lucide-static/icons/monitor.svg?raw";
+import some from "lucide-static/icons/minus.svg?raw";
 import dark from "lucide-static/icons/moon.svg?raw";
 import pause from "lucide-static/icons/pause.svg?raw";
 import play from "lucide-static/icons/play.svg?raw";
@@ -34,6 +35,7 @@ import spinnerTrack from "../../../crates/ui/assets/icons/spinner-track.svg?raw"
 export const ICONS = {
   alert,
   back,
+  bookmark,
   check,
   clear,
   clock,
@@ -43,7 +45,6 @@ export const ICONS = {
   down,
   download,
   failed,
-  folder,
   launch,
   light,
   login,
@@ -57,6 +58,7 @@ export const ICONS = {
   sidebar,
   sidebarOpen,
   skip,
+  some,
   spinner: spinnerTrack + spinnerArc,
   stop,
   system,

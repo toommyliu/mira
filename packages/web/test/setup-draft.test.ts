@@ -158,7 +158,7 @@ test("a step keeps offering the script it uses until the library lists it", () =
 
 test("a step keeps its preset until another preset or script is chosen", () => {
   const { pick } = stepAt(open(daily(true)), 0);
-  const saved = { value: "", label: "Saved inputs" };
+  const saved = { value: "", label: "Current inputs" };
   assert.deepEqual(presetOptions(pick, LIBRARY), [saved, { value: "engineer", label: "Engineer" }]);
   assert.equal(withScript(pick, LIBRARY, "hunt"), pick);
   assert.deepEqual(presetOptions(withScript(pick, LIBRARY, "farm"), LIBRARY), [saved]);

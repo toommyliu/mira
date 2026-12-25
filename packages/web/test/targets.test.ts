@@ -1,0 +1,84 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+
+import { type Member, members } from "../src/fleet.ts";
+import { type Keys, keysOf, quickPicks, rowNote, runSummary, sweep } from "../src/targets.ts";
+import { account, fleet, only, setup } from "./fixtures.ts";
+
+const free = { script: null, status: "idle", statusLabel: "Online", actions: ["run"] };
+const closed = { ...free, presence: "closed", login: "offline", tabId: null, revision: null };
+const MIRA = fleet({
+  accounts: [
+    account("busy"),
+    account("free", free),
+    account("joining", { ...free, login: "loggingIn", statusLabel: "Logging in" }),
+    account("closed", { ...closed, statusLabel: "Not open" }),
+    account("held", { ...free, statusLabel: "Paused", actions: ["enqueue"] }),
+  ],
+  setups: [
+    setup({ name: "Daily", members: ["busy", "closed"] }),
+    setup({ id: "6f9619ff-8b86-4d01-b42d-00cf4fc964ff", name: "Empty" }),
+  ],
+});
+const POOL = members(MIRA);
+const named = (...names: string[]) => POOL.filter(({ name }) => names.includes(name));
+const namesIn = (keys: Keys) =>
+  POOL.filter((member) => [...keysOf([member])].every((key) => keys.has(key))).map(
+    ({ name }) => name,
+  );
+
+test("quick picks offer accounts by state, then by setup", () => {
+  const { states, setups } = quickPicks(POOL, MIRA, { kind: "all" });
+  const shown = [...states, ...setups].map(({ label, members }) => [label, namesIn(members)]);
+  assert.deepEqual(shown, [
+    ["Ready to run", ["free"]],
+    ["Online", ["busy", "free", "held"]],
+    ["Daily", ["busy", "closed"]],
+  ]);
+});
+
+test("a setup's own dialog offers no setups to pick from", () => {
+  const id = MIRA.setups[0]?.id;
+  assert.ok(id);
+  assert.deepEqual(quickPicks(POOL, MIRA, { kind: "setup", id }).setups, []);
+});
+
+test("a row says what an account is doing, then what running would do to it", () => {
+  const note = (name: string, picked: boolean) => rowNote(only(named(name)), picked)?.text ?? null;
+  const notes = POOL.map(({ name }) => [name, note(name, false), note(name, true)]);
+  assert.deepEqual(notes, [
+    ["busy", "Hunt", "Stops Hunt"],
+    ["free", null, null],
+    ["joining", "Logging in", "Logging in"],
+    ["closed", "Not open", "Opens first"],
+    ["held", "Paused", "Can only queue"],
+  ]);
+});
+
+test("the summary counts scripts and accounts instead of naming them", () => {
+  const summary = (...names: string[]) => runSummary(named(...names));
+  assert.equal(summary(), "");
+  assert.equal(summary("free", "joining"), "");
+  assert.equal(summary("busy"), "Running now stops the current script.");
+  assert.equal(summary("closed"), "Opens the account first.");
+  assert.equal(summary("free", "closed"), "Opens 1 account first.");
+  assert.equal(summary("busy", "closed"), "Running now stops 1 script and opens 1 account first.");
+  const many: Member[] = [...named("busy"), ...named("busy"), ...named("closed", "free")];
+  assert.equal(runSummary(many), "Running now stops 2 scripts and opens 1 account first.");
+});
+
+test("a sweep gives every row it crosses the opposite of the first row's state", () => {
+  const order = ["a", "b", "c", "d"];
+  const swept = (before: string[], from: string, to: string) =>
+    [...sweep(order, new Set(before), from, to)].toSorted();
+  assert.deepEqual(swept(["d"], "a", "c"), ["a", "b", "c", "d"]);
+  assert.deepEqual(swept(["d"], "c", "b"), ["b", "c", "d"]);
+  assert.deepEqual(swept(["a", "b", "d"], "b", "d"), ["a"]);
+  assert.deepEqual(swept(["a"], "b", "b"), ["a", "b"]);
+});
+
+test("a sweep from or to an account that left changes nothing", () => {
+  const before = new Set(["a"]);
+  assert.equal(sweep(["a", "b"], before, "gone", "b"), before);
+  assert.equal(sweep(["a", "b"], before, "b", "gone"), before);
+});

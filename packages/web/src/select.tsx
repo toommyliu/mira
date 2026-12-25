@@ -39,7 +39,6 @@ export function Select(props: {
       value={listed() ? props.value : null}
       placeholder={props.placeholder ?? "Choose"}
       disabled={props.disabled ?? false}
-      presentation="auto"
       onValueChange={(value) => {
         if (value !== null) props.onChange(value);
       }}

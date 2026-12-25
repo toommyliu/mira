@@ -30,6 +30,14 @@ export function returnFocus() {
       : pageTitle();
 }
 
+export function scrollToRow(row: Element | null | undefined): void {
+  row?.scrollIntoView({ block: "nearest" });
+}
+
+export function scrollToFocused({ target }: { target: Element }): void {
+  if (target.matches(":focus-visible")) scrollToRow(target);
+}
+
 export function keepFocusInOrder(list: string, keys: () => readonly (string | number)[]) {
   const order = createMemo(() => keys().join());
   createEffect(

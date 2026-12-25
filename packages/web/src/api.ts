@@ -352,7 +352,7 @@ const Values = Schema.Record(Schema.String, Schema.Unknown);
 export const ScriptInputs = Schema.Struct({
   fields: Schema.Array(InputField),
   unread: Schema.Boolean,
-  presets: Schema.Array(Preset),
+  presets: Schema.Array(Schema.Struct({ ...Preset.fields, values: Values })),
   current: Values,
   defaults: Values,
 });
@@ -474,7 +474,13 @@ async function read<T>(
   if (response === null) return { kind: "unreachable" };
   if (response.status === 401) return { kind: "signedOut" };
   if (!response.ok) return { kind: "refused", error: (await problem(response)).error };
-  const decoded = decode(await response.json().catch(() => null));
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) return { kind: "unreachable" };
+  }
+  const decoded = decode(body);
   return decoded._tag === "Success"
     ? { kind: "ok", value: decoded.value }
     : { kind: "refused", error: UNREADABLE };

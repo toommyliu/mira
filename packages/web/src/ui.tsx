@@ -24,6 +24,7 @@ import {
   createEffect,
   createSignal,
   onCleanup,
+  untrack,
   useContext,
 } from "solid-js";
 
@@ -42,7 +43,7 @@ import type { Member } from "./fleet.ts";
 import { ICONS, type IconName } from "./icons.ts";
 import type { View } from "./route.ts";
 import { Scroller } from "./scroller.tsx";
-import type { Link } from "./stream.ts";
+import { type Link, reconnecting } from "./stream.ts";
 import type { Loaded } from "./values.ts";
 
 export function Icon(props: { name: IconName; class?: string }) {
@@ -157,6 +158,7 @@ export function Act(props: {
   offline?: boolean;
   submit?: boolean;
   describedBy?: string;
+  ref?: (element: HTMLElement) => void;
   next?: () => HTMLElement | null | undefined;
 }) {
   const remote = useRemote();
@@ -172,7 +174,7 @@ export function Act(props: {
     <Tooltip
       controller={hover.controller}
       onOpenChange={(_, details) => hover.changed(details.reason)}
-      disabled={tip() === null}
+      disabled={tip() === null && (disabled() || props.shortcut === undefined)}
       shortcut={props.shortcut ?? ""}
       type="description"
     >
@@ -181,7 +183,7 @@ export function Act(props: {
         render={(trigger) => (
           <Button
             {...trigger}
-            ref={[trigger.ref, recover]}
+            ref={[trigger.ref, recover, props.ref]}
             type={props.submit === true ? "submit" : "button"}
             aria-describedby={reason() === null ? props.describedBy : trigger["aria-describedby"]}
             class={`btn ${props.class ?? ""}`}
@@ -320,6 +322,7 @@ export function createLoad<K, T>(
   const remote = useRemote();
   const [attempt, setAttempt] = createSignal(0);
   const [state, setState] = createSignal<Loaded<T> | null>(null);
+  const retry = () => setAttempt((n) => n + 1);
   createEffect(
     () => ({ key: key(), attempt: attempt() }),
     ({ key }) => {
@@ -328,16 +331,25 @@ export function createLoad<K, T>(
         return;
       }
       const dropped = new AbortController();
+      const started = untrack(remote.link);
       setState({ kind: "loading" });
       void load(key, dropped.signal).then((result) => {
         if (dropped.signal.aborted) return;
         if (result.kind === "signedOut") remote.signOut();
-        setState(result);
+        const link = remote.link();
+        if (result.kind === "unreachable" && link.kind === "live" && link !== started) retry();
+        else setState(result);
       });
       return () => dropped.abort();
     },
   );
-  return { state, retry: () => setAttempt((n) => n + 1) };
+  createEffect(
+    () => remote.link().kind === "live",
+    (live) => {
+      if (live && untrack(state)?.kind === "unreachable") retry();
+    },
+  );
+  return { state, retry };
 }
 
 export function LoadProblem(props: {
@@ -345,23 +357,34 @@ export function LoadProblem(props: {
   onRetry: () => void;
   loading: string;
 }) {
+  const remote = useRemote();
+  const waiting = () => {
+    if (props.state?.kind === "loading") return props.loading;
+    return props.state?.kind === "unreachable" && reconnecting(remote.link())
+      ? "Waiting for Mira to reconnect…"
+      : null;
+  };
   return (
     <Show when={props.state !== null && props.state.kind !== "ok" ? props.state : null}>
       {(state) => (
         <div class="load-note" role="status">
           <Show
-            when={state().kind !== "loading"}
+            when={waiting()}
             fallback={
-              <span class="muted">
-                <Icon name="spinner" />
-                {props.loading}
-              </span>
+              <>
+                <span class="error">{loadError(state())}</span>
+                <Act variant="ghost" offline onPress={props.onRetry}>
+                  Try again
+                </Act>
+              </>
             }
           >
-            <span class="error">{loadError(state())}</span>
-            <Act variant="ghost" offline onPress={props.onRetry}>
-              Try again
-            </Act>
+            {(text) => (
+              <span class="muted">
+                <Icon name="spinner" />
+                {text()}
+              </span>
+            )}
           </Show>
         </div>
       )}
@@ -374,7 +397,7 @@ function loadError(state: Loaded<unknown>): string {
     case "refused":
       return state.error;
     case "unreachable":
-      return UNREACHABLE;
+      return "Couldn't reach Mira";
     case "loading":
     case "ok":
     case "signedOut":
