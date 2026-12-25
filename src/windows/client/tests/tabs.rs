@@ -213,7 +213,7 @@ async fn the_sidebar_shortcut_works_after_it_hides_the_open_tab_menu(
     assert!(cx.debug_bounds("menu-panel").is_some());
     let sidebar = |cx: &mut gpui::VisualTestContext| {
         window
-            .read_with(cx, |client, _| client.sidebar == Sidebar::Full)
+            .read_with(cx, |client, _| client.sidebar.open)
             .unwrap()
     };
     for open in [true, false] {
@@ -233,7 +233,7 @@ fn holding_command_shows_tab_numbers_while_the_tab_menu_is_open(cx: &mut gpui::T
         signed_out_tab(&client, &account(name), cx);
     }
     client.update(cx, |client, cx| {
-        client.sidebar = Sidebar::Hidden;
+        client.sidebar.open = false;
         cx.notify();
     });
     cx.run_until_parked();
@@ -454,7 +454,7 @@ fn a_status_fits_its_text_replaces_the_last_one_and_clears_itself(cx: &mut gpui:
 fn the_sidebar_offers_an_update_found_after_it_rendered(cx: &mut gpui::TestAppContext) {
     let (client, cx) = client_window(cx);
     client.update(cx, |client, cx| {
-        client.sidebar = Sidebar::Full;
+        client.sidebar.open = true;
         cx.notify();
     });
     cx.run_until_parked();

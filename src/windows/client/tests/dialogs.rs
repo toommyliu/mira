@@ -59,7 +59,7 @@ fn two_tabs(
     let tabs = [(); 2].map(|()| opened_by_hand(&client, cx));
     cx.update(|window, cx| {
         client.update(cx, |client, cx| {
-            client.sidebar = Sidebar::Full;
+            client.sidebar.open = true;
             client.select(0, window, cx);
         })
     });
@@ -88,7 +88,7 @@ fn a_prompt_waits_with_what_was_typed_while_another_tab_is_used(cx: &mut gpui::T
     let (client, [first, second], cx) = two_tabs(cx);
     let monster = cx.update(|_, cx| ask(&first, prompt("Monster?"), cx));
     cx.run_until_parked();
-    let area = cx.update(|window, cx| Sidebar::Full.game_area(window, cx));
+    let area = cx.update(|window, cx| client.read(cx).games_area(window, cx));
     assert_eq!(cx.debug_bounds("dialog-backdrop"), Some(area));
     cx.simulate_input("Frog");
 
@@ -286,7 +286,7 @@ fn a_grid_prompt_stays_in_a_tile_that_holds_it_and_covers_the_grid_otherwise(
     });
     let _answer = cx.update(|_, cx| ask(&first, prompt("Monster?"), cx));
     cx.run_until_parked();
-    let grid = cx.update(|window, cx| Sidebar::Full.game_area(window, cx));
+    let grid = cx.update(|window, cx| client.read(cx).games_area(window, cx));
     let covered = cx.debug_bounds("dialog-backdrop").unwrap();
     assert_eq!(covered.origin, grid.origin);
     assert!(covered.size.width <= grid.size.width / 2.0, "{covered:?}");
@@ -330,7 +330,7 @@ fn inputs_and_long_choices_cover_the_grid_when_a_tile_only_holds_a_question(
     cx.update(|_, cx| script_inputs::init(folder.join("inputs.json"), cx));
     first.update(cx, |tab, cx| tab.load_script(hunt, true, cx));
     cx.run_until_parked();
-    let grid = cx.update(|window, cx| Sidebar::Full.game_area(window, cx));
+    let grid = cx.update(|window, cx| client.read(cx).games_area(window, cx));
     assert_eq!(cx.debug_bounds("dialog-backdrop"), Some(grid));
 
     cx.simulate_click(gpui::point(px(320.0), px(19.0)), Modifiers::none());
@@ -399,7 +399,7 @@ fn snapshot_tab_dialogs() {
                 script_inputs::init(folder.join("inputs.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, cx| {
-                    client.sidebar = Sidebar::Full;
+                    client.sidebar.open = true;
                     let views: Vec<_> = (0..tabs)
                         .map(|_| {
                             let (runtime, messages) = Runtime::observed();
