@@ -9,7 +9,8 @@ import {
   rust,
   rustFields,
   structRules,
-  visibility,
+  checkEnum,
+  rename,
   type RustField,
 } from "./rust-requests.ts";
 import { RustModule, split, tokens } from "./rust-wire.ts";
@@ -26,63 +27,6 @@ const structs = new Map<string, readonly string[]>([
   ["domain::profiles::Step", structRules],
   ["domain::profiles::Trigger", structRules],
 ]);
-
-const newtypes = new Map<string, readonly [string, ...string[]]>([
-  ["scripting::feeds::FeedId", ["u64", "transparent"]],
-  ["army::loop_taunt::Lease", ["u64", "transparent"]],
-  ["domain::world::MonMapId", ["i32", "transparent"]],
-  ["domain::profiles::Count", ["f64", 'try_from="f64"']],
-  ["domain::profiles::Text", ["String", 'try_from="String"', 'into="String"']],
-  ["domain::arguments::Name", ["String", 'from="String"', 'into="String"']],
-  ["domain::arguments::Wanted", ["i32", 'from="i32"']],
-  ["domain::arguments::Millis", ["u64", 'try_from="f64"', 'into="u64"']],
-  ["domain::combat::Skill", ["u8", 'try_from="u8"', 'into="u8"']],
-  ["domain::rooms::PrivateRoom", ["u32", 'try_from="u32"', 'into="u32"']],
-]);
-
-type Casing = "lowercase" | "UPPERCASE" | "camelCase" | "kebab-case";
-const enums = new Map<string, Casing>([
-  ["bridge::packets::Sender", "lowercase"],
-  ["scripting::http::Method", "UPPERCASE"],
-  ["automation::game_settings::RenderingMode", "kebab-case"],
-  ["domain::player::Boost", "camelCase"],
-  ["automation::watchdog::WatchdogAction", "camelCase"],
-  ["domain::events::GameEventKind", "camelCase"],
-  ["domain::profiles::OnCooldown", "camelCase"],
-  ["domain::profiles::Who", "camelCase"],
-  ["domain::profiles::Holder", "camelCase"],
-  ["domain::profiles::Measure", "camelCase"],
-  ["domain::inventory::Pool", "lowercase"],
-  ["domain::enhancements::Slot", "lowercase"],
-]);
-
-function rename(value: string, casing: string | undefined) {
-  switch (casing) {
-    case "UPPERCASE":
-      return value.toUpperCase();
-    case "lowercase":
-      return value.toLowerCase();
-    case "camelCase":
-      return camelCase(value);
-    case "kebab-case":
-      return value.replace(/(?!^)[A-Z]/g, "-$&").toLowerCase();
-    default:
-      throw new Error(`Unsupported rename_all rule for ${value}: ${casing}`);
-  }
-}
-
-function checkEnum(
-  module: RustModule,
-  name: string,
-  rules: string[],
-  variants: string[],
-  argument?: string,
-) {
-  const actual = module.members("enum", name, rules, argument);
-  if (actual.length !== variants.length || actual.some((v, i) => v !== variants[i])) {
-    throw new Error(`Unsupported ${module.path}::${name} variants: ${actual.join(", ")}`);
-  }
-}
 
 type Fields = { readonly [key: string]: Shape };
 type Variants = { readonly [value: string]: Fields };
@@ -221,17 +165,9 @@ class WireTypes extends RustRequests {
     const defined = this.definitions.get(path);
     if (defined) return { type: name, shape: defined.shape };
     const owner = path.slice(0, path.lastIndexOf("::"));
-    const wrapped = newtypes.get(path);
-    if (wrapped) {
-      const [inner, ...rules] = wrapped;
+    const inner = this.primitive(path);
+    if (inner) {
       const module = this.module(owner);
-      const members = module.members("newtype", name, rules);
-      if (
-        members.length !== 1 ||
-        members[0]?.replace(visibility, "") !== inner ||
-        module.resolve(inner) !== inner
-      )
-        throw new Error(`Unsupported ${path} newtype: ${members.join(", ")}`);
       if (path === "domain::combat::Skill") {
         const conversion = module.implementation("TryFrom<u8> for Skill");
         const maximum = conversion.match(
@@ -247,10 +183,6 @@ class WireTypes extends RustRequests {
       }
       return this.resolve(module, inner, context);
     }
-    if (path === "domain::quests::TurnIns") {
-      checkEnum(this.module(owner), name, ['from="i32"'], ["Exact(i32)", "#[default]Maximum"]);
-      return scalar("number");
-    }
     if (path === "domain::profiles::Amount") {
       checkEnum(this.module(owner), name, [], ["Points(u32)", "Percent(u8)"]);
       this.imports.add("Amount");
@@ -263,18 +195,11 @@ class WireTypes extends RustRequests {
       const inline = this.resolve(module, "Profile", context);
       return { ...inline, type: `${named} | ${inline.type}` };
     }
-    const casing = enums.get(path);
+    const values = this.enumValues(path);
     const rules = structs.get(path);
     let definition: Wire;
-    if (casing) {
-      const values = this.module(owner)
-        .members("enum", name, [`rename_all="${casing}"`])
-        .map((variant) => {
-          const value = variant.replace(/^#\[default\]/, "");
-          if (!/^[A-Z]\w*$/.test(value)) throw new Error(`Unsupported ${name}::${variant}`);
-          return JSON.stringify(rename(value, casing));
-        });
-      definition = scalar(values.join(" | "));
+    if (values) {
+      definition = scalar(values.map(({ value }) => JSON.stringify(value)).join(" | "));
     } else if (rules) {
       const module = this.module(owner);
       const fields = module.members("struct", name, rules);

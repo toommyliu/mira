@@ -7,7 +7,64 @@ export const rust = (module: string) =>
 
 export const camelCase = (variant: string) => variant.charAt(0).toLowerCase() + variant.slice(1);
 export const structRules = ['rename_all="camelCase"', "deny_unknown_fields"];
-export const visibility = /^(?:pub |pub\((?:crate|super)\))/;
+const visibility = /^(?:pub |pub\((?:crate|super)\))/;
+
+const newtypes = new Map<string, readonly [string, ...string[]]>([
+  ["scripting::feeds::FeedId", ["u64", "transparent"]],
+  ["army::loop_taunt::Lease", ["u64", "transparent"]],
+  ["domain::world::MonMapId", ["i32", "transparent"]],
+  ["domain::profiles::Count", ["f64", 'try_from="f64"']],
+  ["domain::profiles::Text", ["String", 'try_from="String"', 'into="String"']],
+  ["domain::arguments::Name", ["String", 'from="String"', 'into="String"']],
+  ["domain::arguments::Wanted", ["i32", 'from="i32"']],
+  ["domain::arguments::Millis", ["u64", 'try_from="f64"', 'into="u64"']],
+  ["domain::combat::Skill", ["u8", 'try_from="u8"', 'into="u8"']],
+  ["domain::rooms::PrivateRoom", ["u32", 'try_from="u32"', 'into="u32"']],
+]);
+
+type Casing = "lowercase" | "UPPERCASE" | "camelCase" | "kebab-case";
+const enums = new Map<string, Casing>([
+  ["bridge::packets::Sender", "lowercase"],
+  ["scripting::http::Method", "UPPERCASE"],
+  ["automation::game_settings::RenderingMode", "kebab-case"],
+  ["domain::player::Boost", "camelCase"],
+  ["automation::watchdog::WatchdogAction", "camelCase"],
+  ["domain::events::GameEventKind", "camelCase"],
+  ["domain::profiles::OnCooldown", "camelCase"],
+  ["domain::profiles::Who", "camelCase"],
+  ["domain::profiles::Holder", "camelCase"],
+  ["domain::profiles::Measure", "camelCase"],
+  ["domain::inventory::Pool", "lowercase"],
+  ["domain::enhancements::Slot", "lowercase"],
+]);
+
+export function rename(value: string, casing: string | undefined) {
+  switch (casing) {
+    case "UPPERCASE":
+      return value.toUpperCase();
+    case "lowercase":
+      return value.toLowerCase();
+    case "camelCase":
+      return camelCase(value);
+    case "kebab-case":
+      return value.replace(/(?!^)[A-Z]/g, "-$&").toLowerCase();
+    default:
+      throw new Error(`Unsupported rename_all rule for ${value}: ${casing}`);
+  }
+}
+
+export function checkEnum(
+  module: RustModule,
+  name: string,
+  rules: string[],
+  variants: string[],
+  argument?: string,
+) {
+  const actual = module.members("enum", name, rules, argument);
+  if (actual.length !== variants.length || actual.some((v, i) => v !== variants[i])) {
+    throw new Error(`Unsupported ${module.path}::${name} variants: ${actual.join(", ")}`);
+  }
+}
 
 function fieldType(
   module: RustModule,
@@ -28,7 +85,7 @@ function fieldType(
           module.resolve(method) === `automation::config::${method}`) &&
         type.startsWith(method === "present" ? "Option<" : "Option<u32>")
       )
-        return method === "present" ? type.slice("Option<".length, -1) : type;
+        return method === "present" ? type.slice("Option<".length, -1) : "Option<f64>";
       break;
     }
     case 'deserialize_with="decimal"':
@@ -97,6 +154,42 @@ export class RustRequests {
     );
     this.modules.set(path, module);
     return module;
+  }
+
+  primitive(path: string): string | undefined {
+    if (path === "domain::quests::TurnIns") {
+      checkEnum(
+        this.module("domain::quests"),
+        "TurnIns",
+        ['from="i32"'],
+        ["Exact(i32)", "#[default]Maximum"],
+      );
+      return "i32";
+    }
+    const wrapped = newtypes.get(path);
+    if (!wrapped) return;
+    const [inner, ...rules] = wrapped;
+    const module = this.module(path.slice(0, path.lastIndexOf("::")));
+    const members = module.members("newtype", path.slice(path.lastIndexOf("::") + 2), rules);
+    if (
+      members.length !== 1 ||
+      members[0]?.replace(visibility, "") !== inner ||
+      module.resolve(inner) !== inner
+    )
+      throw new Error(`Unsupported ${path} newtype: ${members.join(", ")}`);
+    return inner;
+  }
+
+  enumValues(path: string) {
+    const casing = enums.get(path);
+    if (!casing) return;
+    const module = this.module(path.slice(0, path.lastIndexOf("::")));
+    const name = path.slice(path.lastIndexOf("::") + 2);
+    return module.members("enum", name, [`rename_all="${casing}"`]).map((variant) => {
+      const member = variant.replace(/^#\[default\]/, "");
+      if (!/^[A-Z]\w*$/.test(member)) throw new Error(`Unsupported ${name}::${variant}`);
+      return { member, value: rename(member, casing) };
+    });
   }
 
   domains() {
