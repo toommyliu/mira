@@ -358,8 +358,44 @@ impl Input {
             .all(|ch| ch.is_ascii_digit() || (ch == '-' && numeric.min < 0))
     }
 
+    fn replace(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        composing: bool,
+        selected: Option<Range<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.accepts(text) {
+            return;
+        }
+        let range = range
+            .as_ref()
+            .map(|range| self.range_from_utf16(range))
+            .or(self.marked.clone())
+            .unwrap_or(self.selected.clone());
+        let text = self.fit(&range, text);
+        if range.is_empty() && text.is_empty() {
+            return;
+        }
+        self.remember(!composing && range.is_empty());
+        self.content =
+            (self.content[..range.start].to_owned() + text + &self.content[range.end..]).into();
+        let end = range.start + text.len();
+        self.marked = (composing && !text.is_empty()).then_some(range.start..end);
+        self.selected = selected
+            .map(|new| {
+                range.start + utf8_offset(text, new.start)..range.start + utf8_offset(text, new.end)
+            })
+            .unwrap_or(end..end);
+        self.reversed = false;
+        cx.emit(InputEvent::Changed);
+        cx.notify();
+    }
+
     fn remember(&mut self, typing: bool) {
-        if typing && self.typing {
+        // Marked text and its eventual commit form a single undo step.
+        if self.marked.is_some() || (typing && self.typing) {
             return;
         }
         self.typing = typing;
@@ -410,10 +446,9 @@ impl Input {
             .saturating_add(steps.saturating_mul(numeric.step))
             .clamp(numeric.min, numeric.max);
         self.remember(false);
-        self.typing = false;
+        self.marked = None;
         self.content = next.to_string().into();
-        self.selected = 0..self.content.len();
-        self.reversed = false;
+        self.select_text();
         cx.emit(InputEvent::Changed);
         cx.notify();
     }
@@ -833,26 +868,7 @@ impl EntityInputHandler for Input {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range
-            .as_ref()
-            .map(|range| self.range_from_utf16(range))
-            .or(self.marked.clone())
-            .unwrap_or(self.selected.clone());
-        if !self.accepts(text) {
-            return;
-        }
-        let text = self.fit(&range, text);
-        if range.is_empty() && text.is_empty() {
-            return;
-        }
-        self.remember(range.is_empty() && !text.is_empty());
-        self.content =
-            (self.content[..range.start].to_owned() + text + &self.content[range.end..]).into();
-        self.selected = range.start + text.len()..range.start + text.len();
-        self.reversed = false;
-        self.marked = None;
-        cx.emit(InputEvent::Changed);
-        cx.notify();
+        self.replace(range, text, false, None, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -863,23 +879,7 @@ impl EntityInputHandler for Input {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range
-            .as_ref()
-            .map(|range| self.range_from_utf16(range))
-            .or(self.marked.clone())
-            .unwrap_or(self.selected.clone());
-        let text = self.fit(&range, text);
-        self.content =
-            (self.content[..range.start].to_owned() + text + &self.content[range.end..]).into();
-        self.marked = (!text.is_empty()).then(|| range.start..range.start + text.len());
-        self.selected = selected
-            .as_ref()
-            .map(|new| {
-                range.start + utf8_offset(text, new.start)..range.start + utf8_offset(text, new.end)
-            })
-            .unwrap_or_else(|| range.start + text.len()..range.start + text.len());
-        cx.emit(InputEvent::Changed);
-        cx.notify();
+        self.replace(range, text, true, selected, cx);
     }
 
     fn bounds_for_range(
