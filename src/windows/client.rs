@@ -155,7 +155,6 @@ struct Closing {
 enum CloseTarget {
     Tabs {
         views: Vec<EntityId>,
-        title: SharedString,
         description: SharedString,
     },
     Window {
@@ -164,12 +163,11 @@ enum CloseTarget {
 }
 
 impl Closing {
-    fn tab(view: EntityId, title: &str) -> Self {
+    fn tab(view: EntityId) -> Self {
         Self {
             open: true,
             target: CloseTarget::Tabs {
                 views: vec![view],
-                title: format!("Close {title}?").into(),
                 description: "A script is still running. Closing this tab will stop it and log out of the game.".into(),
             },
         }
@@ -180,7 +178,6 @@ impl Closing {
         Self {
             open: true,
             target: CloseTarget::Tabs {
-                title: format!("Close {} tabs?", views.len()).into(),
                 description: format!(
                     "This stops {running} running {scripts} and logs out all accounts in these tabs."
                 )
@@ -341,8 +338,20 @@ pub(crate) fn init(
 }
 
 pub(crate) fn register(tabs: TabRegistry, cx: &mut App) {
+    super::redacted::init(cx);
     super::dotnet::init(cx);
     Client::register(tabs, cx);
+}
+
+pub(super) fn retitle(cx: &mut App) {
+    cx.defer(|cx| {
+        let windows: Vec<_> = Client::live(cx)
+            .map(|game| (game.handle, game.home.clone()))
+            .collect();
+        for (handle, home) in windows {
+            Client::apply(handle, WindowEffect::Title(home), cx);
+        }
+    });
 }
 
 pub(crate) fn open_launch_window(cx: &mut App) -> Task<bool> {
@@ -398,7 +407,7 @@ fn window_options(home: &Home, attention: Attention, cx: &App) -> WindowOptions 
             cx,
         ))),
         titlebar: Some(TitlebarOptions {
-            title: Some(home.title()),
+            title: Some(super::redacted::home(home, cx)),
             appears_transparent: true,
             traffic_light_position: Some(point(px(12.0), px(12.0))),
         }),
@@ -443,8 +452,10 @@ impl TabWindow for Client {
 
     fn apply(handle: WindowHandle<Self>, effect: WindowEffect, cx: &mut App) {
         handle
-            .update(cx, |_, window, _| match effect {
-                WindowEffect::Title(title) => window.set_window_title(&title),
+            .update(cx, |_, window, cx| match effect {
+                WindowEffect::Title(home) => {
+                    window.set_window_title(&super::redacted::home(&home, cx));
+                }
                 WindowEffect::Activate => window.activate_window(),
                 WindowEffect::Close => window.remove_window(),
             })
@@ -519,6 +530,7 @@ impl Client {
         window: &mut Window,
         cx: &mut App,
     ) -> anyhow::Result<Entity<Client>> {
+        super::redacted::init(cx);
         let TabResources {
             data,
             network,
@@ -599,6 +611,7 @@ impl Client {
 
     #[cfg(test)]
     pub(crate) fn empty_for_tests(folder: &std::path::Path, cx: &mut App) -> Entity<Client> {
+        super::redacted::init(cx);
         cx.new(|cx| {
             cx.observe_global::<crate::updates::UpdateController>(|_, cx| cx.notify())
                 .detach();
@@ -796,13 +809,19 @@ impl Client {
 
     pub(super) fn active_view(&self, cx: &App) -> Option<(Entity<PlayerView>, SharedString)> {
         let session = self.sessions.get(self.active)?;
-        Some((session.view.clone(), session.title(cx)))
+        Some((
+            session.view.clone(),
+            super::redacted::tab(session.view.read(cx), cx),
+        ))
     }
 
     pub(super) fn titled_views(&self, cx: &App) -> Vec<(Entity<PlayerView>, SharedString)> {
         self.sessions
             .iter()
-            .map(|session| (session.view.clone(), session.title(cx)))
+            .map(|session| {
+                let title = super::redacted::tab(session.view.read(cx), cx);
+                (session.view.clone(), title)
+            })
             .collect()
     }
 
@@ -932,7 +951,7 @@ impl Client {
             .collect();
         let closing = match (&running[..], &tabs[..]) {
             ([], _) => return self.close_tabs(&tabs, window, cx),
-            ([session], [tab]) => Closing::tab(*tab, &session.title(cx)),
+            ([_], [tab]) => Closing::tab(*tab),
             (running, _) => Closing::tabs(tabs.clone(), running.len()),
         };
         self.closing = Some(closing);
@@ -978,20 +997,29 @@ impl Client {
         }
     }
 
+    fn close_title(&self, views: &[EntityId], cx: &App) -> SharedString {
+        let [view] = views else {
+            return format!("Close {} tabs?", views.len()).into();
+        };
+        self.sessions
+            .iter()
+            .find(|session| session.view.entity_id() == *view)
+            .map_or("Close tab?".into(), |session| {
+                let name = super::redacted::tab(session.view.read(cx), cx);
+                format!("Close {name}?").into()
+            })
+    }
+
     fn close_dialog(&self, cx: &mut Context<Self>) -> Option<Dialog> {
         let closing = self.closing.as_ref()?;
         let (title, description, action) = match &closing.target {
-            CloseTarget::Tabs {
-                views,
-                title,
-                description,
-            } => {
+            CloseTarget::Tabs { views, description } => {
                 let action = if views.len() == 1 {
                     "Close tab"
                 } else {
                     "Close tabs"
                 };
-                (title.clone(), description.clone(), action)
+                (self.close_title(views, cx), description.clone(), action)
             }
             CloseTarget::Window { description } => {
                 ("Close window?".into(), description.clone(), "Close window")
@@ -1364,7 +1392,7 @@ impl Client {
         TabRow {
             number: session.number,
             view: session.view.entity_id(),
-            title: session.title(cx),
+            title: super::redacted::tab(session.view.read(cx), cx),
             glance: if self.waits_to_log_in(session, cx) {
                 glance.waiting_to_log_in()
             } else {

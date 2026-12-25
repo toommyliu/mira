@@ -583,13 +583,12 @@ fn closing_a_tab_asks_first_exactly_while_a_run_is_live(cx: &mut gpui::TestAppCo
             let tabs = several.iter().map(Entity::entity_id).collect();
             client.request_close(tabs, window, cx);
             assert_eq!(client.sessions.len(), 3, "closed before asking");
-            let Some(CloseTarget::Tabs {
-                title, description, ..
-            }) = client.closing.as_ref().map(|closing| &closing.target)
+            let Some(CloseTarget::Tabs { views, description }) =
+                client.closing.as_ref().map(|closing| &closing.target)
             else {
                 panic!("closing several tabs didn't ask");
             };
-            assert_eq!(title, "Close 3 tabs?");
+            assert_eq!(client.close_title(views, cx), "Close 3 tabs?");
             assert_eq!(
                 description,
                 "This stops 2 running scripts and logs out all accounts in these tabs."

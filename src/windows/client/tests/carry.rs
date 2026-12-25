@@ -722,6 +722,42 @@ async fn the_window_menu_moves_the_picked_tabs_until_none_would_stay(cx: &mut Te
     std::fs::remove_dir_all(folder).unwrap();
 }
 
+#[gpui::test]
+async fn redact_hides_names_when_moving_or_closing_a_tab(cx: &mut TestAppContext) {
+    let folder = init_tool_windows(cx);
+    let game = game_at(0.0, &["Canary Main", "Canary Alt"], cx).await;
+    let setup = Home::Setup {
+        id: crate::accounts::setups::SetupId::numbered(7),
+        name: "Canary Setup".into(),
+    };
+    let mut shown = |redact| {
+        cx.update(|cx| crate::settings::set_redact(redact, cx));
+        game.update(cx, |client, _, cx| {
+            client.active = 0;
+            let tab = client.sessions[0].view.entity_id();
+            [
+                client.window_name(&Home::Shared, cx),
+                client.window_name(&setup, cx),
+                client.close_title(&[tab], cx).into(),
+            ]
+        })
+        .unwrap()
+    };
+    assert_eq!(
+        shown(true),
+        ["Account 1 and 1 more", "Setup 1", "Close Account 1?"]
+    );
+    assert_eq!(
+        shown(false),
+        [
+            "Canary Main and 1 more",
+            "Canary Setup",
+            "Close Canary Main?"
+        ]
+    );
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
 fn picked_client(folder: &Path, window: &mut Window, cx: &mut App) -> Entity<Client> {
     crate::settings::init(folder.join("settings.json"), cx);
     bind_keys(cx);

@@ -200,7 +200,11 @@ impl PlayerView {
     pub(super) fn glance(&self, now: Instant, cx: &App) -> Glance {
         let asking = self.dialog_queue().read(cx).active();
         let question = asking.as_ref().map(|dialog| dialog.request.message());
-        account_card::glance(&self.summary(cx), question, now)
+        account_card::glance(
+            &super::redacted::summary(self.summary(cx), cx),
+            question,
+            now,
+        )
     }
 
     pub(super) fn character(&self) -> Option<&str> {

@@ -21,7 +21,7 @@ use crate::{
         presence::Home,
         registry::{TabRegistry, TabWindow as _, TabsChanged, WindowEffect},
     },
-    windows::{PlayerView, desktop, tools},
+    windows::{PlayerView, desktop, redacted, tools},
 };
 
 const CASCADE: Pixels = px(24.0);
@@ -604,14 +604,17 @@ impl Client {
         self.sessions.is_empty() && self.group.launches.queue.is_empty()
     }
 
-    fn window_name(&self, home: &Home, cx: &App) -> String {
+    pub(super) fn window_name(&self, home: &Home, cx: &App) -> String {
         match (home.setup(), self.sessions.get(self.active)) {
-            (Some(_), _) => home.title().into(),
+            (Some(_), _) => redacted::home(home, cx).into(),
             (None, None) => "Empty window".into(),
-            (None, Some(tab)) => match self.sessions.len() - 1 {
-                0 => tab.title(cx).into(),
-                others => format!("{} and {others} more", tab.title(cx)),
-            },
+            (None, Some(tab)) => {
+                let name = redacted::tab(tab.view.read(cx), cx);
+                match self.sessions.len() - 1 {
+                    0 => name.into(),
+                    others => format!("{name} and {others} more"),
+                }
+            }
         }
     }
 }
