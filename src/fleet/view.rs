@@ -10,7 +10,7 @@ use crate::{
     schedules::{self, Planned, ScheduleDriver},
     tabs::{
         access::{PendingRuns, TabObserver, TabState, TabSummary},
-        presence::Presence,
+        presence::{Presence, Standing},
         registry::TabRegistry,
         script_catalog::{self, ScriptCatalog},
         setup,
@@ -54,7 +54,7 @@ impl SetupView {
                 view.waiting += 1;
             }
             let standing = presence.standing();
-            view.done += usize::from(standing.done);
+            view.done += usize::from(standing == Standing::Done);
             view.needs_you += usize::from(standing.needs_you());
         }
         view

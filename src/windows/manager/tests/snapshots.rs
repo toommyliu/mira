@@ -176,7 +176,7 @@ fn snapshot_manager_hover_states() {
         size(px(720.0), px(420.0)),
         Scene::MidRun,
         None,
-        hover_at(262.0, 122.0),
+        hover_at(262.0, 134.0),
         |_, _, _| {},
     );
     shoot_with(

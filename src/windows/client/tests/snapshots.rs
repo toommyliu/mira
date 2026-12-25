@@ -1,3 +1,5 @@
+mod sidebar;
+
 use super::*;
 use crate::{
     tabs::presence::{Login, Place, ScriptState, Summary},

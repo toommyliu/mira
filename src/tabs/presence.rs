@@ -255,37 +255,33 @@ impl Presence {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) enum MemberStatus {
+pub(crate) enum Standing {
     NeedsYou,
-    Working,
+    Starting,
+    Running,
+    Done,
     Idle,
-}
-
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
-pub(crate) struct Standing {
-    pub(crate) status: Option<MemberStatus>,
-    pub(crate) label: &'static str,
-    pub(crate) done: bool,
+    Offline,
 }
 
 impl Standing {
-    const NEEDS_YOU: Self = Self::of(MemberStatus::NeedsYou, "Needs you");
-    pub(crate) const QUEUED: Self = Self::of(MemberStatus::Working, "Queued");
-
-    const fn of(status: MemberStatus, label: &'static str) -> Self {
-        Self {
-            status: Some(status),
-            label,
-            done: false,
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            Standing::NeedsYou => "Needs you",
+            Standing::Starting => "Starting",
+            Standing::Running => "Running",
+            Standing::Done => "Done",
+            Standing::Idle => "Idle",
+            Standing::Offline => "Offline",
         }
     }
 
-    const fn done(self) -> Self {
-        Self { done: true, ..self }
+    pub(crate) fn needs_you(self) -> bool {
+        self == Standing::NeedsYou
     }
 
-    pub(crate) fn needs_you(self) -> bool {
-        self.status == Some(MemberStatus::NeedsYou)
+    pub(crate) fn working(self) -> bool {
+        matches!(self, Standing::Starting | Standing::Running)
     }
 }
 
@@ -293,13 +289,9 @@ impl Presence {
     pub(crate) fn standing(&self) -> Standing {
         match self {
             Presence::Open(summary) => summary.standing(),
-            Presence::Waiting(_) => Standing::QUEUED,
-            Presence::Unopened(_) => Standing::NEEDS_YOU,
-            Presence::Closed(_) => Standing {
-                status: None,
-                label: "Not open",
-                done: false,
-            },
+            Presence::Waiting(_) => Standing::Starting,
+            Presence::Unopened(_) => Standing::NeedsYou,
+            Presence::Closed(_) => Standing::Offline,
         }
     }
 }
@@ -319,7 +311,10 @@ impl Summary {
             Login::Online => true,
             Login::LoggedOut => matches!(
                 script.phase,
-                ScriptPhase::Running | ScriptPhase::Stopping | ScriptPhase::Failed(_)
+                ScriptPhase::Running
+                    | ScriptPhase::Stopping
+                    | ScriptPhase::Finished
+                    | ScriptPhase::Failed(_)
             ),
             _ => false,
         };
@@ -327,34 +322,23 @@ impl Summary {
     }
 
     pub(crate) fn standing(&self) -> Standing {
-        use MemberStatus::{Idle, Working};
         if let Some(script) = self.leading_script() {
             return match script.phase {
-                ScriptPhase::NeedsInput | ScriptPhase::Failed(_) => Standing::NEEDS_YOU,
-                ScriptPhase::Queued => Standing::QUEUED,
-                ScriptPhase::Held => Standing::of(Working, "Restarting"),
-                ScriptPhase::Running => Standing::of(Working, "Running"),
-                ScriptPhase::Stopping => Standing::of(Working, "Stopping"),
-                ScriptPhase::Finished => Standing::of(Idle, "Done").done(),
-                ScriptPhase::Stopped => Standing::of(Idle, "Stopped"),
-                ScriptPhase::Loaded => Standing::of(Idle, "Online"),
+                ScriptPhase::NeedsInput | ScriptPhase::Failed(_) => Standing::NeedsYou,
+                ScriptPhase::Queued | ScriptPhase::Held => Standing::Starting,
+                ScriptPhase::Running | ScriptPhase::Stopping => Standing::Running,
+                ScriptPhase::Finished => Standing::Done,
+                ScriptPhase::Stopped | ScriptPhase::Loaded => Standing::Idle,
             };
         }
         match self.login {
-            Login::Loading(_) => Standing::of(Working, "Loading"),
-            Login::LoggingIn { .. } | Login::Reconnecting => Standing::of(Working, "Logging in"),
+            Login::Loading(_) | Login::LoggingIn { .. } | Login::Reconnecting => Standing::Starting,
             Login::ChooseServer
             | Login::Disconnected { .. }
             | Login::Failed(_)
-            | Login::Broken(_) => Standing::NEEDS_YOU,
-            Login::Online => Standing::of(Idle, "Online"),
-            Login::LoggedOut => {
-                let standing = Standing::of(Idle, "Not logged in");
-                match &self.script.shown {
-                    Some(script) if script.phase == ScriptPhase::Finished => standing.done(),
-                    _ => standing,
-                }
-            }
+            | Login::Broken(_) => Standing::NeedsYou,
+            Login::Online => Standing::Idle,
+            Login::LoggedOut => Standing::Offline,
         }
     }
 }
