@@ -294,7 +294,6 @@ impl Packages {
                 continue;
             }
             let _ = next.started.send(self.update(next.root, false, cx));
-            // A package removed since the review can fail without starting any work.
             if self.activity.is_some() {
                 return;
             }
