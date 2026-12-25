@@ -1,5 +1,4 @@
 use serde::Deserialize;
-use serde_json::json;
 
 use super::calls::CallResult;
 use crate::{
@@ -11,6 +10,7 @@ use crate::{
         auras, auth,
         follow::{self, FollowStep, Here},
         player::{Boost, FactionQuery},
+        players::Position,
         rooms::Rooms,
         roster::Viewer,
         world,
@@ -119,8 +119,9 @@ pub(super) async fn serve(
 ) -> CallResult {
     use bridge::player;
     Ok(match request {
-        Request::Ready => json!(domain::ready(loader)?),
-        Request::WaitForCombatExit { timeout_ms } => json!(
+        Request::Ready => reply!(bool, domain::ready(loader)?),
+        Request::WaitForCombatExit { timeout_ms } => reply!(
+            bool,
             domain::player::wait_for_combat_exit(loader, subscribe, timeout_ms.map(Into::into))
                 .await?
         ),
@@ -129,7 +130,8 @@ pub(super) async fn serve(
             cell,
             pad,
             rooms: chosen,
-        } => json!(
+        } => reply!(
+            bool,
             domain::player::join(
                 loader,
                 &subscribe,
@@ -140,79 +142,85 @@ pub(super) async fn serve(
             )
             .await?
         ),
-        Request::JumpToCell { cell, pad } => {
-            json!(
-                domain::player::jump(loader, cell.as_str(), pad.as_ref().map(Name::as_str), true)
-                    .await?
-            )
-        }
-        Request::GoToPlayer { username } => {
+        Request::JumpToCell { cell, pad } => reply!(
+            bool,
+            domain::player::jump(loader, cell.as_str(), pad.as_ref().map(Name::as_str), true)
+                .await?
+        ),
+        Request::GoToPlayer { username } => reply!(bool, {
             let username = username.as_str();
             if username.is_empty()
                 || !domain::wait_until_ready(loader).await?
                 || !domain::player::respawned(loader, &subscribe).await?
             {
-                return Ok(json!(false));
+                false
+            } else {
+                let step = follow::step(&follow::sight(loader, roster, username)?, &here(loader)?);
+                let joining = matches!(step, FollowStep::Join(_));
+                let mut lost = follow::reach(loader, &subscribe, username, step).await?;
+                if joining && lost.is_some() {
+                    lost = follow::reach(loader, &subscribe, username, FollowStep::Goto).await?;
+                }
+                lost.is_none()
             }
-            let step = follow::step(&follow::sight(loader, roster, username)?, &here(loader)?);
-            let joining = matches!(step, FollowStep::Join(_));
-            let mut lost = follow::reach(loader, &subscribe, username, step).await?;
-            if joining && lost.is_some() {
-                lost = follow::reach(loader, &subscribe, username, FollowStep::Goto).await?;
-            }
-            json!(lost.is_none())
-        }
-        Request::WalkTo { x, y, speed } => {
-            json!(domain::player::walk_and_arrive(loader, x as i32, y as i32, speed).await?)
-        }
-        Request::Rest { until_full } => {
-            json!(domain::player::rest(loader, &subscribe, until_full.unwrap_or(false)).await?)
-        }
-        Request::EquipOutfit { name, keep_colors } => {
-            json!(domain::player::equip_outfit(loader, &subscribe, &name, keep_colors).await?)
-        }
-        Request::WearOutfit { name, keep_colors } => {
-            json!(
-                domain::player::wear_outfit(
-                    loader,
-                    Packets::subscribe(&subscribe),
-                    &name,
-                    keep_colors
-                )
+        }),
+        Request::WalkTo { x, y, speed } => reply!(
+            bool,
+            domain::player::walk_and_arrive(loader, x as i32, y as i32, speed).await?
+        ),
+        Request::Rest { until_full } => reply!(
+            bool,
+            domain::player::rest(loader, &subscribe, until_full.unwrap_or(false)).await?
+        ),
+        Request::EquipOutfit { name, keep_colors } => reply!(
+            bool,
+            domain::player::equip_outfit(loader, &subscribe, &name, keep_colors).await?
+        ),
+        Request::WearOutfit { name, keep_colors } => reply!(
+            bool,
+            domain::player::wear_outfit(loader, Packets::subscribe(&subscribe), &name, keep_colors)
                 .await?
-            )
-        }
-        Request::Factions => json!(domain::player::factions(loader)?),
-        Request::Faction { query } => json!(domain::player::faction(loader, query)?),
+        ),
+        Request::Factions => reply!(
+            Vec<domain::player::Faction>,
+            domain::player::factions(loader)?
+        ),
+        Request::Faction { query } => reply!(
+            Option<domain::player::Faction>,
+            domain::player::faction(loader, query)?
+        ),
         Request::FactionRank { query } => {
-            json!(player::get_faction_rank(loader, query.selector())?)
+            reply!(i32, player::get_faction_rank(loader, query.selector())?)
         }
-        Request::FactionRep { query } => json!(player::get_faction_rep(loader, query.selector())?),
-        Request::Map => json!(player::get_map(loader)?),
-        Request::Cell => json!(player::get_cell(loader)?),
-        Request::Pad => json!(player::get_pad(loader)?),
-        Request::Hp => json!(player::get_hp(loader)?),
-        Request::MaxHp => json!(player::get_max_hp(loader)?),
-        Request::Mp => json!(player::get_mp(loader)?),
-        Request::MaxMp => json!(player::get_max_mp(loader)?),
-        Request::Level => json!(player::get_level(loader)?),
-        Request::Gold => json!(player::get_gold(loader)?),
-        Request::Acs => json!(player::get_acs(loader)?),
-        Request::State => json!(domain::player::state(loader)?),
-        Request::Alive => json!(domain::player::alive(loader)?),
-        Request::Position => {
-            json!(domain::player::position(loader)?.map(|(x, y)| json!({ "x": x, "y": y })))
+        Request::FactionRep { query } => {
+            reply!(i32, player::get_faction_rep(loader, query.selector())?)
         }
-        Request::ClassName => json!(player::get_class_name(loader)?),
-        Request::UserId => json!(player::get_user_id(loader)?),
-        Request::CharId => json!(player::get_char_id(loader)?),
-        Request::Member => json!(player::is_member(loader)?),
-        Request::Afk => json!(player::is_afk(loader)?),
-        Request::HasBoost { kind } => json!(domain::player::has_boost(loader, kind)?),
-        Request::Outfits => json!(domain::player::outfit_names(loader)?),
-        Request::Auras => json!(auras::player(loader)?),
-        Request::Aura { name } => json!(auras::named(loader, name.as_str())?),
-        Request::HasAura { name } => json!(auras::has(loader, name.as_str())?),
+        Request::Map => reply!(Option<String>, player::get_map(loader)?),
+        Request::Cell => reply!(Option<String>, player::get_cell(loader)?),
+        Request::Pad => reply!(Option<String>, player::get_pad(loader)?),
+        Request::Hp => reply!(i32, player::get_hp(loader)?),
+        Request::MaxHp => reply!(i32, player::get_max_hp(loader)?),
+        Request::Mp => reply!(i32, player::get_mp(loader)?),
+        Request::MaxMp => reply!(i32, player::get_max_mp(loader)?),
+        Request::Level => reply!(i32, player::get_level(loader)?),
+        Request::Gold => reply!(i32, player::get_gold(loader)?),
+        Request::Acs => reply!(i32, player::get_acs(loader)?),
+        Request::State => reply!(Option<domain::State>, domain::player::state(loader)?),
+        Request::Alive => reply!(bool, domain::player::alive(loader)?),
+        Request::Position => reply!(
+            Option<Position>,
+            domain::player::position(loader)?.map(|(x, y)| Position { x, y })
+        ),
+        Request::ClassName => reply!(Option<String>, player::get_class_name(loader)?),
+        Request::UserId => reply!(i32, player::get_user_id(loader)?),
+        Request::CharId => reply!(i32, player::get_char_id(loader)?),
+        Request::Member => reply!(bool, player::is_member(loader)?),
+        Request::Afk => reply!(bool, player::is_afk(loader)?),
+        Request::HasBoost { kind } => reply!(bool, domain::player::has_boost(loader, kind)?),
+        Request::Outfits => reply!(Vec<String>, domain::player::outfit_names(loader)?),
+        Request::Auras => reply!(Vec<auras::Aura>, auras::player(loader)?),
+        Request::Aura { name } => reply!(Option<auras::Aura>, auras::named(loader, name.as_str())?),
+        Request::HasAura { name } => reply!(bool, auras::has(loader, name.as_str())?),
     })
 }
 
@@ -223,6 +231,8 @@ mod tests {
         rc::Rc,
         time::Duration,
     };
+
+    use serde_json::json;
 
     use super::*;
     use crate::bridge::{Events, Value};
@@ -270,6 +280,16 @@ mod tests {
                 other => panic!("unexpected call {other}"),
             })
         })
+    }
+
+    #[tokio::test]
+    async fn a_non_finite_coordinate_means_the_position_is_unavailable() {
+        for (x, y) in [(f64::NAN, 2.0), (1.0, f64::INFINITY)] {
+            let loader = FakeLoader::new(move |_, _| {
+                Ok(Value::List(vec![Value::Number(x), Value::Number(y)]))
+            });
+            assert_eq!(ask(&loader, Request::Position).await, Ok(json!(null)));
+        }
     }
 
     #[tokio::test]

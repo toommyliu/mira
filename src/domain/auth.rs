@@ -149,7 +149,7 @@ impl Server {
             _ => return None,
         };
         let number = |key: &str| match fields.get(key) {
-            Some(Value::Number(number)) => *number,
+            Some(Value::Number(number)) if number.is_finite() => *number,
             Some(Value::Bool(flag)) => f64::from(u8::from(*flag)),
             _ => 0.0,
         };

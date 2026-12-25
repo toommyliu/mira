@@ -1,3 +1,19 @@
+// The wire generator reads the Rust type at each reply site. Move pre-encoded
+// JSON straight through so draining a subscription never copies its events.
+macro_rules! reply {
+    (serde_json::Value, $value:expr $(,)?) => {{
+        let value: serde_json::Value = $value;
+        value
+    }};
+    (Vec<Value>, $value:expr $(,)?) => {
+        serde_json::Value::Array($value)
+    };
+    ($ty:ty, $value:expr $(,)?) => {{
+        let value: $ty = $value;
+        serde_json::to_value(value).expect("script replies are JSON data")
+    }};
+}
+
 mod army;
 mod auth;
 mod automation;
@@ -25,6 +41,7 @@ mod packets;
 mod player;
 mod players;
 mod quests;
+mod reply;
 mod runtime;
 mod script;
 mod session;

@@ -1,7 +1,6 @@
 use std::{sync::Arc, time::Duration};
 
 use serde::Deserialize;
-use serde_json::json;
 use tokio::sync::watch;
 
 use super::calls::CallResult;
@@ -16,7 +15,7 @@ use crate::{
         inventory::ItemQuery,
         profiles::{Profile, ProfileChoice, ProfileError, ProfileLibrary},
         rotation::Fighter,
-        world::MonsterQuery,
+        world::{Monster, MonsterQuery},
     },
 };
 
@@ -91,7 +90,8 @@ pub(super) async fn serve(
             target,
             force,
             wait_until_ready,
-        } => json!(
+        } => reply!(
+            bool,
             combat::use_skill(
                 loader,
                 Packets::subscribe(&subscribe),
@@ -109,7 +109,8 @@ pub(super) async fn serve(
             skill_interval_ms,
             target_priority,
             profile,
-        } => json!(
+        } => reply!(
+            bool,
             combat::kill(
                 loader,
                 &subscribe,
@@ -124,7 +125,8 @@ pub(super) async fn serve(
         Request::Hunt {
             query,
             prefer_most_matches,
-        } => json!(
+        } => reply!(
+            Option<Monster>,
             combat::hunt(
                 loader,
                 &subscribe,
@@ -133,19 +135,16 @@ pub(super) async fn serve(
             )
             .await?
         ),
-        Request::Target => json!(combat::target(loader)?),
-        Request::HasTarget => json!(bridge::combat::has_target(loader)?),
+        Request::Target => reply!(Option<combat::CombatTarget>, combat::target(loader)?),
+        Request::HasTarget => reply!(bool, bridge::combat::has_target(loader)?),
         Request::CanUseSkill { skill } => {
-            json!(bridge::combat::can_use_skill(loader, skill.index())?)
+            reply!(bool, bridge::combat::can_use_skill(loader, skill.index())?)
         }
-        Request::SkillCooldown { skill } => {
-            json!(bridge::combat::get_skill_cooldown_remaining(loader, skill.index())?.max(0))
-        }
-        Request::CancelTarget | Request::CancelAutoAttack if !domain::has_avatar(loader)? => {
-            serde_json::Value::Null
-        }
-        Request::Attack { .. } | Request::Exit if !domain::has_avatar(loader)? => json!(false),
-        Request::Farm(farm) => {
+        Request::SkillCooldown { skill } => reply!(
+            i32,
+            bridge::combat::get_skill_cooldown_remaining(loader, skill.index())?.max(0)
+        ),
+        Request::Farm(farm) => reply!(Farmed, {
             let Farm {
                 monster,
                 item,
@@ -159,9 +158,8 @@ pub(super) async fn serve(
             } = *farm;
             let wanted = quantity.unwrap_or_default();
             if wanted.needed().is_some() && !domain::has_avatar(loader)? {
-                return Ok(json!(Farmed::Interrupted));
-            }
-            json!(
+                Farmed::Interrupted
+            } else {
                 combat::farm(
                     loader,
                     &subscribe,
@@ -183,12 +181,28 @@ pub(super) async fn serve(
                     target_priority.as_deref().unwrap_or_default(),
                 )
                 .await?
-            )
-        }
-        Request::Exit => json!(combat::exit(loader, &subscribe).await?),
-        Request::Attack { query } => json!(combat::attack(loader, counter_attacks, &query).await?),
-        Request::CancelTarget => json!(bridge::combat::cancel_target(loader)?),
-        Request::CancelAutoAttack => json!(bridge::combat::cancel_auto_attack(loader)?),
+            }
+        }),
+        Request::Exit => reply!(
+            bool,
+            domain::has_avatar(loader)? && combat::exit(loader, &subscribe).await?
+        ),
+        Request::Attack { query } => reply!(
+            bool,
+            domain::has_avatar(loader)? && combat::attack(loader, counter_attacks, &query).await?
+        ),
+        Request::CancelTarget => reply!(
+            (),
+            if domain::has_avatar(loader)? {
+                bridge::combat::cancel_target(loader)?
+            }
+        ),
+        Request::CancelAutoAttack => reply!(
+            (),
+            if domain::has_avatar(loader)? {
+                bridge::combat::cancel_auto_attack(loader)?
+            }
+        ),
     })
 }
 
@@ -217,6 +231,8 @@ fn fighter(
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
     use crate::{
         bridge::{Events, Value},

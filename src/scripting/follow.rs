@@ -1,7 +1,6 @@
 use std::{cell::RefCell, rc::Rc};
 
 use serde::Deserialize;
-use serde_json::{Value, json};
 use tokio::sync::{Mutex, watch};
 
 use super::{
@@ -13,7 +12,7 @@ use crate::{
     domain::{
         arguments::Name,
         auth::{self, Logins},
-        follow::Follow,
+        follow::{Follow, Lost},
         roster::Viewer,
     },
 };
@@ -55,8 +54,8 @@ pub(super) async fn serve(
     id: CallId,
     request: Request,
 ) -> CallResult {
-    match request {
-        Request::Start { username } => {
+    Ok(match request {
+        Request::Start { username } => reply!((), {
             if following.0.borrow().is_some() {
                 return Err(OperationError::Refused(
                     "This script is already following a player. Stop it first.",
@@ -80,35 +79,36 @@ pub(super) async fn serve(
                 stop: watch::Sender::new(false),
                 follow: Mutex::new(Follow::new(leader, &me, &subscribe)),
             }));
-            Ok(Value::Null)
-        }
-        Request::Next => {
-            let Some(leading) = following.0.borrow().clone() else {
-                return Ok(Value::Null);
-            };
-            let mut stop = leading.stop.subscribe();
-            let mut follow = leading.follow.lock().await;
-            Ok(json!(
-                follow
+        }),
+        Request::Next => reply!(Option<Lost>, {
+            let leading = following.0.borrow().clone();
+            if let Some(leading) = leading {
+                let mut stop = leading.stop.subscribe();
+                leading
+                    .follow
+                    .lock()
+                    .await
                     .next(loader, &subscribe, roster, logins, &mut stop)
                     .await?
-            ))
-        }
-        Request::Stop => {
-            let Some(leading) = following.0.borrow_mut().take() else {
-                return Ok(Value::Null);
-            };
-            leading.stop.send_replace(true);
-            drop(leading.follow.lock().await);
-            Ok(Value::Null)
-        }
-    }
+            } else {
+                None
+            }
+        }),
+        Request::Stop => reply!((), {
+            let leading = following.0.borrow_mut().take();
+            if let Some(leading) = leading {
+                leading.stop.send_replace(true);
+                drop(leading.follow.lock().await);
+            }
+        }),
+    })
 }
 
 #[cfg(test)]
 mod tests {
     use std::time::Duration;
 
+    use serde_json::Value;
     use tokio::{task::LocalSet, time::sleep};
 
     use super::*;

@@ -142,13 +142,35 @@ const scriptRequest = (body: string) => `
   use super::{new_domain, environment, skua};
   #[serde(tag = "domain", rename_all = "camelCase")]
   enum ScriptRequest { ${body} }
+  #[derive(serde::Serialize)]
+  #[serde(untagged)]
+  enum Settled<T> { Success { ok: T }, Failure { error: String } }
+`;
+
+const dialog =
+  request("Confirm") +
+  `
+  fn answer(request: Request) -> Json {
+    match request { Request::Confirm => reply!(bool, true) }
+  }
 `;
 
 test("ScriptRequest discovers new domains and rejects unknown variants and serde rules", async () => {
   const generate = (calls: string) =>
-    generateWire((module) => (module === "calls" ? scriptRequest(calls) : request("Ping")));
+    generateWire((module) => {
+      if (module === "calls") return scriptRequest(calls);
+      if (module === "dialog") return dialog;
+      return (
+        request("Ping") +
+        `
+        fn serve(request: Request) -> CallResult {
+          Ok(match request { Request::Ping => reply!(bool, true) })
+        }`
+      );
+    });
   const code = await generate("NewDomain(new_domain::Request), #[serde(skip)] Skua(skua::Request)");
   assert.match(code, /newDomain: \[op: "ping"\]/);
+  assert.match(code, /newDomain: \{ ping: boolean \}/);
   assert.doesNotMatch(code, /skua/);
   for (const variant of [
     "Unknown",
@@ -163,6 +185,7 @@ test("ScriptRequest discovers new domains and rejects unknown variants and serde
 test("a registry alias flattens its own patch and derives enum values", async () => {
   const sources = new Map([
     ["calls", scriptRequest("Registry(environment::DropRequest)")],
+    ["dialog", dialog],
     [
       "environment",
       `
@@ -170,6 +193,9 @@ test("a registry alias flattens its own patch and derives enum values", async ()
       use crate::automation::config::DropPatch;
       ${request("Configure(Change<P>)").replace("enum Request", "enum ItemRequest<P>")}
       pub(crate) type DropRequest = ItemRequest<DropPatch>;
+      fn serve_drops(request: DropRequest) -> CallResult {
+        Ok(match request { DropRequest::Configure(_) => reply!((), ()) })
+      }
     `,
     ],
     [
@@ -388,6 +414,63 @@ test("newtype and custom serde mappings reject incompatible Rust declarations", 
   ] as const) {
     await assert.rejects(mutate(module, before, after), error);
   }
+});
+
+test("reply types follow the value Rust serializes and required nullable record fields", async () => {
+  const hp = await mutate("player", "Hp => reply!(i32,", "Hp => reply!(Option<i32>,");
+  assert.match(hp, /hp: number \| null;/);
+  const item = await mutate(
+    "../domain/inventory",
+    "class_rank: Option<i32>,",
+    "class_rank: Option<i32>, required_level: Option<i32>,",
+  );
+  assert.match(item, /readonly requiredLevel: number \| null;/);
+  const prompt = await mutate(
+    "dialog",
+    "reply!(Option<&str>, entered)",
+    "reply!(&str, entered.unwrap())",
+  );
+  assert.match(prompt, /prompt: string;/);
+  const reason = await mutate(
+    "../domain/auth",
+    "    ChatRestricted,",
+    "    ChatRestricted, ServerBusy,",
+  );
+  assert.match(reason, /"serverBusy"/);
+});
+
+test("handlers cannot silently drop, bypass or erase a reply contract", async () => {
+  const arm = "Request::Hp => reply!(i32, player::get_hp(loader)?),";
+  for (const [before, after, error] of [
+    [arm, "", /Missing reply.*hp/],
+    [arm, arm + arm, /Unexpected reply.*Hp/],
+    [arm, "Request::Hp => json!(player::get_hp(loader)?),", /typed reply!/],
+    [arm, "Request::Hp => reply!(serde_json::Value, json!(0)),", /Unsupported reply type/],
+    ["Ok(match request {", "if ready { return Ok(json!(0)); } Ok(match request {", /Early return/],
+    ["fn serve(", "fn dispatch(", /Expected one reply handler/],
+  ] as const)
+    await assert.rejects(mutate("player", before, after), error);
+});
+
+test("unsupported reply serialization and duplicate flattened fields fail generation", async () => {
+  for (const [file, before, after, error] of [
+    [
+      "../domain/inventory",
+      "class_rank: Option<i32>,",
+      'class_rank: Option<i32>, #[serde(skip_serializing_if="Option::is_none")] other: Option<i32>,',
+      /Unsupported reply serde/,
+    ],
+    ["../domain/roster", 'rename = "self"', 'rename = "username"', /Duplicate reply field/],
+    ["../domain/players", "x: f64,", "x: Unknown,", /Unresolved Unknown/],
+    [
+      "../domain/world",
+      "serializer.serialize_f64(f64::from(self.0))",
+      'serializer.serialize_str("text")',
+      /Unsupported reply serializer/,
+    ],
+    ["reply", "serializer.serialize_bool(OK)", "serializer.serialize_bool(!OK)", /success flag/],
+  ] as const)
+    await assert.rejects(mutate(file, before, after), error);
 });
 
 function captureRequests(reply = '{"ok":{"ok":true,"status":200}}') {

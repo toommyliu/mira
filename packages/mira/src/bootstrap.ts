@@ -108,7 +108,7 @@ export function start(exported: unknown, settle: Settle): () => void {
         if (!request.logout) return Effect.void;
         if (!connected().beginLogout())
           return Effect.die(new Error("Script.exit cleanup timed out"));
-        const logout = callDomain("auth")<void>("logout");
+        const logout = callDomain("auth")("logout").pipe(Effect.asVoid);
         return request.closeTab ? Effect.andThen(logout, Effect.sleep("1 second")) : logout;
       }),
     ),

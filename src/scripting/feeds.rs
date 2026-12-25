@@ -241,8 +241,8 @@ impl Tab {
 }
 
 pub(super) async fn serve(feeds: &Feeds, request: Request) -> CallResult {
-    match request {
-        Request::Next { id } => {
+    Ok(match request {
+        Request::Next { id } => reply!(serde_json::Value, {
             let matches = feeds
                 .open
                 .borrow()
@@ -251,14 +251,13 @@ pub(super) async fn serve(feeds: &Feeds, request: Request) -> CallResult {
                 .matches
                 .clone();
             let Batch { items, lagged } = matches.next().await?;
-            Ok(Value::Object(Map::from_iter([
+            Value::Object(Map::from_iter([
                 ("items".into(), Value::Array(items)),
                 ("lagged".into(), Value::Bool(lagged)),
-            ])))
-        }
-        Request::Close { id } => {
+            ]))
+        }),
+        Request::Close { id } => reply!((), {
             feeds.open.borrow_mut().remove(&id);
-            Ok(Value::Null)
-        }
-    }
+        }),
+    })
 }

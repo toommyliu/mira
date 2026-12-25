@@ -8,15 +8,13 @@ export type Native = {
   readonly dismiss: (id: number) => void;
 };
 
-export type Settled = { readonly ok: unknown } | { readonly error: string };
-
 export type Channel = "call" | "ask";
 
 const MAX_OPEN_DIALOGS = 100;
 
 let native: Native | undefined;
 let lastId = 0;
-const pending = new Map<number, (settled: Settled) => void>();
+const pending = new Map<number, (reply: string) => void>();
 const dialogs = new Set<number>();
 
 export const connect = (host: Native): void => {
@@ -36,8 +34,7 @@ export const deliver = (id: number, reply: string): void => {
   if (settle === undefined) return;
   pending.delete(id);
   dialogs.delete(id);
-  const settled: Settled = JSON.parse(reply);
-  settle(settled);
+  settle(reply);
 };
 
 const stringify = JSON.stringify;
@@ -53,7 +50,7 @@ const encodeRequest = (request: object): string => {
 export const send = (
   channel: Channel,
   request: object,
-  settle: (settled: Settled) => void,
+  settle: (reply: string) => void,
 ): (() => void) => {
   const host = connected();
   if (channel === "ask" && dialogs.size >= MAX_OPEN_DIALOGS)

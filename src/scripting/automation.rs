@@ -1,11 +1,11 @@
-use serde::Deserialize;
-use serde_json::json;
+use serde::{Deserialize, Serialize};
 
 use super::calls::CallResult;
 use crate::{
     automation::{
         auto_relogin,
         config::{SettingsPatch, apply, present, rounded},
+        game_settings, scripts,
         settings::Automation,
         watchdog::{Rule, WatchdogAction},
     },
@@ -93,7 +93,7 @@ impl RulePatch {
 }
 
 pub(super) fn serve_relogin(automation: &Automation, request: ReloginRequest) -> CallResult {
-    let settings = match request {
+    let mut settings = match request {
         ReloginRequest::Get => automation.auto_relogin(),
         ReloginRequest::Update {
             enabled,
@@ -114,7 +114,14 @@ pub(super) fn serve_relogin(automation: &Automation, request: ReloginRequest) ->
             apply(&mut settings.backoff_cap_seconds, backoff_cap_seconds);
         }),
     };
-    Ok(relogin(&settings))
+    Ok(reply!(
+        AutoReloginSettings,
+        AutoReloginSettings {
+            enabled: settings.enabled,
+            server: settings.server.take(),
+            settings,
+        }
+    ))
 }
 
 pub(super) fn serve_script_options(
@@ -144,7 +151,7 @@ pub(super) fn serve_script_options(
             }
         }),
     };
-    Ok(json!(options))
+    Ok(reply!(scripts::Settings, options))
 }
 
 pub(super) fn serve_settings(
@@ -164,24 +171,35 @@ pub(super) fn serve_settings(
         }
     }
     let settings = automation.game_settings();
-    let mut reply = json!(settings);
-    reply["frameRate"] = json!(automation.effective_frame_rate(&settings));
-    Ok(reply)
+    Ok(reply!(
+        GameSettings,
+        GameSettings {
+            frame_rate: automation.effective_frame_rate(&settings),
+            settings,
+        }
+    ))
 }
 
-fn relogin(settings: &auto_relogin::Settings) -> serde_json::Value {
-    json!({
-        "enabled": settings.enabled,
-        "server": settings.server,
-        "delaySeconds": settings.delay_seconds,
-        "retries": settings.retries,
-        "backoffSeconds": settings.backoff_seconds,
-        "backoffCapSeconds": settings.backoff_cap_seconds,
-    })
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct GameSettings {
+    #[serde(flatten)]
+    settings: game_settings::Settings,
+    frame_rate: Option<u32>,
+}
+
+#[derive(Serialize)]
+struct AutoReloginSettings {
+    enabled: bool,
+    server: Option<String>,
+    #[serde(flatten)]
+    settings: auto_relogin::Settings,
 }
 
 #[cfg(test)]
 mod tests {
+    use serde_json::json;
+
     use super::*;
 
     fn relogin_request(value: serde_json::Value) -> ReloginRequest {

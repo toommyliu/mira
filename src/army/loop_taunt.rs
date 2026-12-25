@@ -43,7 +43,7 @@ pub(crate) enum Seen {
 #[serde(transparent)]
 pub(crate) struct Lease(u64);
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 pub(crate) struct Offer {
     pub(crate) lease: Lease,
     pub(crate) assignment: usize,

@@ -107,7 +107,9 @@ pub(crate) fn alive(loader: &impl Loader) -> Result<bool, BridgeError> {
 pub(crate) fn position(loader: &impl Loader) -> Result<Option<(f64, f64)>, BridgeError> {
     Ok(match bridge::player::get_position(loader)? {
         Value::List(point) => match point.as_slice() {
-            [Value::Number(x), Value::Number(y)] => Some((*x, *y)),
+            [Value::Number(x), Value::Number(y)] if x.is_finite() && y.is_finite() => {
+                Some((*x, *y))
+            }
             _ => None,
         },
         _ => None,
