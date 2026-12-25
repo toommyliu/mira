@@ -666,7 +666,7 @@ fn snapshot_redacted_accounts() {
             );
             assert!(!shown.to_lowercase().contains("canary"), "{shown}");
             assert!(!shown.contains("4242"), "{shown}");
-            assert!(shown.contains("Artix · Battleon"), "{shown}");
+            assert!(shown.contains("Artix · battleon"), "{shown}");
             assert!(shown.contains("Twig"), "{shown}");
             let found = |query: &str, cx: &mut Context<Manager>| {
                 set_text(&manager.search, query, cx);

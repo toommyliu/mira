@@ -65,20 +65,15 @@ impl Redactor {
     }
 }
 
-pub(crate) fn map_name(area: &str) -> String {
-    let map = match area.rsplit_once('-') {
+pub(crate) fn map_name(area: &str) -> &str {
+    match area.rsplit_once('-') {
         Some((map, room))
             if !map.is_empty() && !room.is_empty() && room.bytes().all(|b| b.is_ascii_digit()) =>
         {
             map
         }
         _ => area,
-    };
-    let mut letters = map.chars();
-    letters
-        .next()
-        .map(|first| first.to_uppercase().chain(letters).collect())
-        .unwrap_or_default()
+    }
 }
 
 #[cfg(test)]
@@ -115,16 +110,16 @@ mod tests {
     }
 
     #[test]
-    fn map_names_drop_the_room_number_and_start_with_a_capital() {
+    fn map_names_drop_only_the_room_number() {
         for (area, shown) in [
-            ("battleon-12345", "Battleon"),
-            ("house-98765", "House"),
-            ("yulgar", "Yulgar"),
+            ("battleon-12345", "battleon"),
+            ("house-98765", "house"),
+            ("yulgar", "yulgar"),
             ("Battleon", "Battleon"),
-            ("doom-wood", "Doom-wood"),
-            ("tercessuinotlim-1-2", "Tercessuinotlim-1"),
+            ("doom-wood", "doom-wood"),
+            ("tercessuinotlim-1-2", "tercessuinotlim-1"),
             ("-42", "-42"),
-            ("bludrut-", "Bludrut-"),
+            ("bludrut-", "bludrut-"),
             ("", ""),
         ] {
             assert_eq!(map_name(area), shown, "{area}");
