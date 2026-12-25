@@ -8,7 +8,7 @@ use mira_ui::{
     theme::tabular,
 };
 
-use super::super::{account_card::Glance, text_width};
+use super::super::account_card::Glance;
 use crate::tabs::presence::{MemberStatus, Standing};
 
 const DOT: Pixels = px(6.0);
@@ -125,20 +125,13 @@ impl TabRow {
     }
 
     fn name(&self, theme: &Theme, ink: &Ink) -> Div {
-        h_flex()
+        div()
             .flex_1()
             .min_w_0()
-            .gap(theme.space(2.0))
-            .child(self.mark(theme, ink))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_title(theme.typography)
-                    .truncate()
-                    .text_color(ink.name)
-                    .child(self.title.clone()),
-            )
+            .text_title(theme.typography)
+            .truncate()
+            .text_color(ink.name)
+            .child(self.title.clone())
     }
 
     fn status(&self, theme: &Theme, ink: &Ink) -> Div {
@@ -175,7 +168,6 @@ impl TabRow {
         let both = script.is_some() && detail.is_some();
         h_flex()
             .h(theme.typography.secondary_line)
-            .pl(DOT + theme.space(2.0))
             .gap(px(3.0))
             .text_caption(theme.typography)
             .font_weight(FontWeight::NORMAL)
@@ -225,36 +217,42 @@ impl TabRow {
         };
         Tab::new(self.title.clone())
             .description(self.glance.sentence())
-            .child(self.name(theme, &ink))
+            .child(
+                h_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .gap(theme.space(2.0))
+                    .child(self.mark(theme, &ink))
+                    .child(self.name(theme, &ink)),
+            )
             .end_slot(end)
-            .detail(self.line(theme, &ink))
+            .detail(self.line(theme, &ink).pl(DOT + theme.space(2.0)))
             .hover_card(self.card())
     }
 
     pub(super) fn item(
         &self,
         theme: &Theme,
-        keys: Option<SharedString>,
+        active: bool,
         select: impl Fn(&mut Window, &mut gpui::App) + 'static,
+        close: impl Fn(&mut Window, &mut gpui::App) + 'static,
     ) -> MenuItem {
         let ink = self.ink(theme);
         let item = MenuItem::action(self.title.clone(), select)
             .description(self.glance.sentence())
-            .child(
-                h_flex()
-                    .gap(theme.space(2.0))
-                    .child(self.name(theme, &ink))
-                    .child(self.status(theme, &ink)),
-            )
-            .child(
-                h_flex()
-                    .gap(theme.space(2.0))
-                    .child(self.line(theme, &ink).flex_1().min_w_0())
-                    .children(keys.clone().map(Kbd::hint)),
-            );
-        match keys {
-            Some(keys) => item.key(keys),
-            None => item,
+            .child(self.name(theme, &ink))
+            .detail(self.line(theme, &ink))
+            .checked(active);
+        let item = match (active, ink.dot) {
+            (true, None) => item,
+            (true, Some(loud)) => item.lead_slot(icon(Icon::Check, loud)),
+            (false, _) => item.lead_slot(self.mark(theme, &ink)),
+        };
+        match &self.hint {
+            Some(hint) => item.shortcut(hint.clone()),
+            None => item
+                .end_slot(self.status(theme, &ink))
+                .dismiss("Close tab", close),
         }
     }
 }
@@ -263,21 +261,19 @@ impl TabRow {
 pub(super) enum Tally {
     NeedYou(usize),
     Finished(usize),
-    Open(usize),
 }
 
 impl Tally {
-    pub(super) fn of(tabs: impl Iterator<Item = (Standing, bool)>) -> Self {
-        let (mut open, mut need_you, mut finished) = (0, 0, 0);
+    pub(super) fn of(tabs: impl Iterator<Item = (Standing, bool)>) -> Option<Self> {
+        let (mut need_you, mut finished) = (0, 0);
         for (standing, unseen) in tabs {
-            open += 1;
             need_you += usize::from(standing.needs_you());
             finished += usize::from(unseen && standing.done);
         }
         match (need_you, finished) {
-            (0, 0) => Self::Open(open),
-            (0, finished) => Self::Finished(finished),
-            (need_you, _) => Self::NeedYou(need_you),
+            (0, 0) => None,
+            (0, finished) => Some(Self::Finished(finished)),
+            (need_you, _) => Some(Self::NeedYou(need_you)),
         }
     }
 
@@ -286,34 +282,13 @@ impl Tally {
             Self::NeedYou(1) => "1 needs you".into(),
             Self::NeedYou(tabs) => format!("{tabs} need you").into(),
             Self::Finished(tabs) => format!("{tabs} finished").into(),
-            Self::Open(0) => "No tabs".into(),
-            Self::Open(1) => "1 tab".into(),
-            Self::Open(tabs) => format!("{tabs} tabs").into(),
         }
     }
 
-    pub(super) fn dot(self, theme: &Theme) -> Option<Hsla> {
-        match self {
-            Self::NeedYou(_) => Some(theme.warning_dot()),
-            Self::Finished(_) => Some(theme.foreground),
-            Self::Open(_) => None,
-        }
-    }
-
-    pub(super) fn widest(open: usize, window: &Window, theme: &Theme) -> Pixels {
-        let says = [
-            Self::NeedYou(1),
-            Self::NeedYou(open),
-            Self::Finished(open),
-            Self::Open(open),
-        ];
-        says.into_iter()
-            .map(|tally| {
-                let (size, weight) = (theme.typography.body, FontWeight::MEDIUM);
-                text_width(&tally.says(), size, weight, window, theme)
-            })
-            .fold(Pixels::ZERO, Pixels::max)
-            .ceil()
-            + DOT
+    pub(super) fn dot(self, theme: &Theme) -> Div {
+        dot(Some(match self {
+            Self::NeedYou(_) => theme.warning_dot(),
+            Self::Finished(_) => theme.foreground,
+        }))
     }
 }

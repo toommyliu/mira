@@ -291,7 +291,7 @@ fn long_rows(view: EntityId) -> Vec<TabRow> {
 
 fn long_rows_with_shortcuts(view: EntityId) -> Vec<TabRow> {
     let mut rows = long_rows(view);
-    for (row, keys) in rows.iter_mut().zip(["⌘1", "⌘2", "⌘3", "⌘4", "⌘10"]) {
+    for (row, keys) in rows.iter_mut().zip(["⌘1", "⌘2", "⌘3", "⌘4", "⌘5"]) {
         row.hint = Some(keys.into());
     }
     rows
@@ -818,7 +818,7 @@ fn snapshot_grid_and_sidebar_restore_one_pixel_detail_without_a_new_game_frame()
     );
 }
 
-struct CollapsedBar(Entity<Client>, Tally, usize);
+struct CollapsedBar(Entity<Client>, Option<Tally>);
 
 impl Render for CollapsedBar {
     #[expect(
@@ -826,10 +826,10 @@ impl Render for CollapsedBar {
         reason = "black stands in for the game under the bar"
     )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (tally, tabs) = (self.1, self.2);
+        let tally = self.1;
         let (inset, start) = self.0.update(cx, |client, cx| {
-            let inset = bar_layout(window, client.sidebar, tabs, cx.theme()).inset;
-            (inset, client.bar_start(Some(tally), window, cx))
+            let inset = bar_layout(window, client.sidebar, cx.theme()).inset;
+            (inset, client.bar_start(tally, window, cx))
         });
         div()
             .window_text(cx.theme())
@@ -907,45 +907,32 @@ fn the_tab_menu_button_ends_before_the_bar_it_sits_beside(cx: &mut gpui::TestApp
         mira_ui::init(cx);
         crate::settings::init(folder.join("settings.json"), cx);
     });
-    for (tally, tabs) in [
-        (Tally::Open(1), 1),
-        (Tally::NeedYou(1), 1),
-        (Tally::NeedYou(1), 2),
-        (Tally::Finished(12), 12),
-        (Tally::NeedYou(120), 120),
-    ] {
-        let folder = folder.clone();
-        let (bar, cx) = cx.add_window_view(|_, cx| {
-            let client = Client::empty_for_tests(&folder, cx);
-            CollapsedBar(client, tally, tabs)
-        });
-        cx.run_until_parked();
-        let label = cx.debug_bounds("tab-menu").unwrap().right();
-        let (inset, padding) = cx.update(|window, cx| {
-            let theme = cx.theme();
-            let sidebar = bar.read(cx).0.read(cx).sidebar;
-            let inset = bar_layout(window, sidebar, tabs, theme).inset;
-            (inset, theme.space(2.0))
-        });
-        assert!(
-            label + padding <= inset,
-            "{tally:?} of {tabs} ends at {label:?} and the bar starts at {inset:?}"
-        );
-    }
+    let (bar, cx) =
+        cx.add_window_view(|_, cx| CollapsedBar(Client::empty_for_tests(&folder, cx), None));
+    cx.run_until_parked();
+    let button = cx.debug_bounds("tab-menu").unwrap().right();
+    let inset = cx.update(|window, cx| {
+        let sidebar = bar.read(cx).0.read(cx).sidebar;
+        bar_layout(window, sidebar, cx.theme()).inset
+    });
+    assert!(
+        button <= inset,
+        "the button ends at {button:?} and the bar starts at {inset:?}"
+    );
 }
 
 #[test]
 fn snapshot_collapsed_bar() {
     for (name, tally) in [
-        ("client-collapsed-bar", Tally::Open(12)),
-        ("client-collapsed-bar-finished", Tally::Finished(3)),
-        ("client-collapsed-bar-needs-you", Tally::NeedYou(12)),
+        ("client-collapsed-bar", None),
+        ("client-collapsed-bar-finished", Some(Tally::Finished(3))),
+        ("client-collapsed-bar-needs-you", Some(Tally::NeedYou(12))),
     ] {
         let folder = crate::test_support::scratch(name);
         for path in mira_ui::snapshot(name, gpui::size(px(720.0), px(80.0)), move |_, cx| {
             crate::settings::init(folder.join("settings.json"), cx);
             let client = Client::empty_for_tests(&folder, cx);
-            cx.new(|_| CollapsedBar(client, tally, 12))
+            cx.new(|_| CollapsedBar(client, tally))
         }) {
             assert!(path.exists(), "{} was not written", path.display());
         }
@@ -967,12 +954,12 @@ impl Render for TabMenu {
                 .map(|row| (row.glance.standing, row.unseen)),
         );
         let menu = DropdownMenu::new("tab-menu")
-            .trigger(tab_menu_button(tally, &theme))
+            .trigger(tab_menu_button(tally))
             .width(TAB_MENU_WIDTH)
             .default_open(true)
             .items(move |_, cx| {
                 let client = WeakEntity::new_invalid();
-                tab_items(&client, &rows(view), active, Layout::Single, cx)
+                tab_items(&client, &rows(view), active, cx)
             });
         div()
             .window_text(&theme)
@@ -986,7 +973,7 @@ impl Render for TabMenu {
                         Icon::Sidebar,
                         "Show sidebar",
                     ))
-                    .child(menu),
+                    .child(with_tally_dot(menu, tally, &theme)),
             )
     }
 }
@@ -1027,21 +1014,21 @@ fn snapshot_tab_menu() {
 
 #[test]
 fn snapshot_long_tab_menu() {
-    let folder = crate::test_support::scratch("client-tab-menu-long");
-    for path in mira_ui::snapshot(
-        "client-tab-menu-long",
-        gpui::size(px(480.0), px(400.0)),
-        move |_, cx| {
+    let menu = |rows, active| TabMenu { rows, active };
+    for (name, TabMenu { rows, active }) in [
+        ("client-tab-menu-long", menu(every_status, 5)),
+        ("client-tab-menu-one", menu(one_row, 0)),
+        ("client-tab-menu-held", menu(long_rows_with_shortcuts, 1)),
+    ] {
+        let folder = crate::test_support::scratch(name);
+        for path in mira_ui::snapshot(name, gpui::size(px(480.0), px(400.0)), move |_, cx| {
             crate::settings::init(folder.join("settings.json"), cx);
             bind_keys(cx);
             crate::windows::shortcuts::apply(cx);
-            cx.new(|_| TabMenu {
-                rows: every_status,
-                active: 5,
-            })
-        },
-    ) {
-        assert!(path.exists(), "{} was not written", path.display());
+            cx.new(|_| TabMenu { rows, active })
+        }) {
+            assert!(path.exists(), "{} was not written", path.display());
+        }
     }
 }
 
