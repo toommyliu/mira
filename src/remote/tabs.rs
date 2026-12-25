@@ -5,25 +5,29 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use gpui::{App, Entity, Subscription, Task, WeakEntity};
+use gpui::{App, Entity, SharedString, Subscription, Task, WeakEntity};
 use hyper::body::Bytes;
+use serde::Serialize;
+#[cfg(test)]
 use serde_json::{Value, json};
 
 use tokio::sync::watch;
 
 use super::{API, RemoteService, Request, catalog, commands};
 use crate::{
-    accounts::AccountsStore,
+    accounts::{AccountId, AccountsStore, setups::SetupId},
     fleet::{
         servers::{ServerCheckStatus, ServerDirectory},
         view::{FleetSnapshot, FleetView, FleetViewLease, SetupView},
     },
     schedules,
     script_inputs::{self, ScriptInputStore},
+    scripting::{DialogId, DialogRequest},
     tabs::{
         access::TabSummary,
         jobs::ScriptPhase,
-        presence::{Login, Presence, Waits},
+        presence::{Character, Login, Place, Presence, Standing, Waits},
+        queue::QueuedJobId,
         registry::TabRegistry,
         script_catalog::{self, LibrarySnapshot, ScriptCatalog},
         script_log::ScriptLog,
@@ -199,38 +203,66 @@ impl Clock {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ServerState {
+    Idle,
+    Running,
+    Done,
+    Failed,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Server<'a> {
+    name: &'a str,
+    players: u32,
+    capacity: u32,
+    online: bool,
+    members: bool,
+    ping_ms: Option<u128>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Servers<'a> {
+    servers: Vec<Server<'a>>,
+    status: ServerState,
+    age_ms: Option<u128>,
+    ready: bool,
+    stale: bool,
+}
+
 fn servers(cx: &mut App) -> Bytes {
     if ServerDirectory::status(cx).stale() {
         ServerDirectory::refresh(cx);
     }
     let status = ServerDirectory::status(cx);
     let (state, age) = match status {
-        ServerCheckStatus::Idle => ("idle", None),
-        ServerCheckStatus::Running => ("running", None),
-        ServerCheckStatus::Done(at) => ("done", Some(at.elapsed().as_millis())),
-        ServerCheckStatus::Failed(at) => ("failed", Some(at.elapsed().as_millis())),
+        ServerCheckStatus::Idle => (ServerState::Idle, None),
+        ServerCheckStatus::Running => (ServerState::Running, None),
+        ServerCheckStatus::Done(at) => (ServerState::Done, Some(at.elapsed().as_millis())),
+        ServerCheckStatus::Failed(at) => (ServerState::Failed, Some(at.elapsed().as_millis())),
     };
     let servers = ServerDirectory::servers(cx)
         .iter()
-        .map(|server| {
-            json!({
-                "name": server.name,
-                "players": server.players,
-                "capacity": server.capacity,
-                "online": server.online,
-                "members": server.members,
-                "pingMs": server.ping.map(|ping|ping.as_millis()),
-            })
+        .map(|server| Server {
+            name: &server.name,
+            players: server.players,
+            capacity: server.capacity,
+            online: server.online,
+            members: server.members,
+            ping_ms: server.ping.map(|ping| ping.as_millis()),
         })
-        .collect::<Vec<_>>();
-    json!({
-        "servers": servers,
-        "status": state,
-        "ageMs": age,
-        "ready": status.ready(),
-        "stale": ServerDirectory::fresh_servers(cx).is_empty(),
+        .collect();
+    serde_json::to_vec(&Servers {
+        servers,
+        status: state,
+        age_ms: age,
+        ready: status.ready(),
+        stale: ServerDirectory::fresh_servers(cx).is_empty(),
     })
-    .to_string()
+    .expect("servers serialize")
     .into()
 }
 
@@ -304,13 +336,12 @@ fn flush(cx: &mut App) {
             clock: &projector.clock,
             library: library.as_deref(),
         };
-        let body = projection.fleet(snapshot, &instance, watching.revision, scripts_revision, cx);
+        let fleet = projection.fleet(snapshot, &instance, watching.revision, scripts_revision, cx);
+        let body = serde_json::to_vec(&fleet).expect("fleet serializes");
         projector.last = Some(snapshot.clone());
         projector.catalog = library;
         watching.scripts_revision = Some(scripts_revision);
-        watching
-            .snapshots
-            .send_replace(Bytes::from(serde_json::to_vec(&body).unwrap()));
+        watching.snapshots.send_replace(Bytes::from(body));
     });
 }
 
@@ -389,6 +420,225 @@ impl Feed {
     }
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Fleet<'a> {
+    api: u32,
+    instance: &'a str,
+    revision: u64,
+    accounts_revision: u64,
+    scripts_revision: u64,
+    clock: FleetClock,
+    accounts: Vec<AccountRow<'a>>,
+    tabs: Vec<Row<'a>>,
+    setups: Vec<SetupRow<'a>>,
+}
+
+#[derive(Serialize)]
+struct FleetClock {
+    zone: Option<&'static str>,
+    refresh: String,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct AccountRow<'a> {
+    #[serde(flatten)]
+    row: Row<'a>,
+    id: AccountId,
+    name: &'a str,
+    username: &'a str,
+    preferred_server: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Row<'a> {
+    presence: PresenceName,
+    status: Standing,
+    status_label: &'static str,
+    login: LoginState,
+    percent: Option<u8>,
+    attempt: Option<[u32; 2]>,
+    tab_id: Option<u64>,
+    revision: Option<u64>,
+    title: Option<&'a str>,
+    setup: Option<&'a str>,
+    place: Option<Place>,
+    character: Option<Character>,
+    script: Option<TabScript<'a>>,
+    blocker: Option<Blocker<'a>>,
+    queue: Queue<'a>,
+    actions: Vec<TabAction>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum PresenceName {
+    Open,
+    WaitingToLogIn,
+    WaitingToOpen,
+    Unopened,
+    Closed,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum LoginState {
+    Offline,
+    Loading,
+    LoggingIn,
+    ChooseServer,
+    Online,
+    Reconnecting,
+    Disconnected,
+    LoggedOut,
+    Failed,
+    Broken,
+}
+
+#[derive(Serialize)]
+struct TabScript<'a> {
+    id: Option<&'a str>,
+    name: Option<SharedString>,
+    path: String,
+    phase: Phase,
+    activity: Option<SharedString>,
+    since: Option<u64>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+enum Phase {
+    Loaded,
+    Queued,
+    Held,
+    Running,
+    NeedsInput,
+    Stopping,
+    Finished,
+    Stopped,
+    Failed,
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+enum Blocker<'a> {
+    Dialog {
+        label: &'static str,
+        dialog_id: DialogId,
+        request: &'a DialogRequest,
+    },
+    MissingInput {
+        label: &'static str,
+    },
+    ChooseServer {
+        label: &'static str,
+    },
+    LoginFailed {
+        label: &'static str,
+    },
+    Disconnected {
+        label: &'static str,
+    },
+    GameFailed {
+        label: &'static str,
+    },
+    ScriptError {
+        label: &'static str,
+    },
+    OpenFailed {
+        label: &'static str,
+    },
+}
+
+#[derive(Serialize)]
+struct Queue<'a> {
+    paused: bool,
+    waiting: Vec<QueuedJob<'a>>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct QueuedJob<'a> {
+    id: QueuedJobId,
+    index: usize,
+    script_id: Option<&'a str>,
+    name: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "snake_case")]
+enum TabAction {
+    Launch,
+    Close,
+    Login,
+    Stop,
+    Restart,
+    Run,
+    Replace,
+    Enqueue,
+    ReplyDialog,
+    SelectServer,
+    PauseQueue,
+    ResumeQueue,
+    SkipCurrent,
+    MoveQueued,
+    RemoveQueued,
+    ClearQueue,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SetupRow<'a> {
+    id: SetupId,
+    name: &'a str,
+    steps: Vec<SetupStep<'a>>,
+    summary: Option<&'a str>,
+    members: &'a [AccountId],
+    launch: LaunchOptions,
+    running: usize,
+    waiting: usize,
+    needs_you: usize,
+    stoppable: bool,
+    planned: Option<Plan>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct SetupStep<'a> {
+    script_id: Option<&'a str>,
+    name: SharedString,
+    preset_id: Option<uuid::Uuid>,
+    preset_name: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct LaunchOptions {
+    grid: bool,
+    new_window: bool,
+}
+
+#[derive(Serialize)]
+struct Plan {
+    trigger: schedules::ScheduleTrigger,
+    last: Option<schedules::ScheduleOutcome>,
+    next: Option<Next>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum Next {
+    At { at: chrono::DateTime<chrono::Utc> },
+    Paused,
+    Overdue,
+}
+
 struct Projection<'a> {
     clock: &'a Clock,
     library: Option<&'a LibrarySnapshot>,
@@ -399,14 +649,14 @@ impl Projection<'_> {
         self.library?.id_for(path)
     }
 
-    fn fleet(
-        &self,
-        snapshot: &FleetSnapshot,
-        instance: &str,
+    fn fleet<'a>(
+        &'a self,
+        snapshot: &'a FleetSnapshot,
+        instance: &'a str,
         revision: u64,
         scripts_revision: u64,
-        cx: &App,
-    ) -> Value {
+        cx: &'a App,
+    ) -> Fleet<'a> {
         let linked: HashMap<_, _> = snapshot
             .tabs
             .iter()
@@ -418,86 +668,86 @@ impl Projection<'_> {
             .filter_map(|account| {
                 let id = account.id();
                 let presence = snapshot.accounts.get(&id)?;
-                let mut row = self.row(presence, linked.get(&id).copied());
-                row["id"] = json!(id.as_str());
-                row["name"] = json!(account.name);
-                row["username"] = json!(account.username);
-                row["preferredServer"] = json!(account.server);
-                Some(row)
+                Some(AccountRow {
+                    row: self.row(presence, linked.get(&id).copied()),
+                    id,
+                    name: &account.name,
+                    username: &account.username,
+                    preferred_server: account.server.as_deref(),
+                })
             })
-            .collect::<Vec<_>>();
+            .collect();
         let tabs = snapshot
             .tabs
             .iter()
             .filter(|tab| tab.account.is_none())
             .map(|tab| self.manual(tab))
-            .collect::<Vec<_>>();
+            .collect();
         let setups = snapshot
             .setups
             .iter()
             .map(|view| self.setup(view, cx))
-            .collect::<Vec<_>>();
-        let mut body = json!({
-            "api": API,
-            "instance": instance,
-            "revision": revision,
-            "accountsRevision": snapshot.accounts_revision,
-            "scriptsRevision": scripts_revision,
-            "clock": {
-                "zone": snapshot.zone,
-                "refresh": snapshot.refresh.format("%H:%M").to_string(),
+            .collect();
+        Fleet {
+            api: API,
+            instance,
+            revision,
+            accounts_revision: snapshot.accounts_revision,
+            scripts_revision,
+            clock: FleetClock {
+                zone: snapshot.zone,
+                refresh: snapshot.refresh.format("%H:%M").to_string(),
             },
-        });
-        body["accounts"] = Value::Array(accounts);
-        body["tabs"] = Value::Array(tabs);
-        body["setups"] = Value::Array(setups);
-        body
+            accounts,
+            tabs,
+            setups,
+        }
     }
 
-    fn manual(&self, tab: &TabSummary) -> Value {
+    fn manual<'a>(&'a self, tab: &'a TabSummary) -> Row<'a> {
         self.row(&Presence::Open(tab.status.clone()), Some(tab))
     }
 
-    fn row(&self, presence: &Presence, tab: Option<&TabSummary>) -> Value {
+    fn row<'a>(&'a self, presence: &Presence, tab: Option<&'a TabSummary>) -> Row<'a> {
         let standing = presence.standing();
         let live = presence.live();
         let (presence_name, last) = match presence {
-            Presence::Open(_) => ("open", None),
-            Presence::Waiting(Waits::ToLogIn(_)) => ("waitingToLogIn", None),
-            Presence::Waiting(Waits::ToOpen(last)) => {
-                ("waitingToOpen", last.as_ref().map(|launch| &launch.script))
-            }
-            Presence::Unopened(_) => ("unopened", None),
-            Presence::Closed(last) => ("closed", last.as_ref()),
+            Presence::Open(_) => (PresenceName::Open, None),
+            Presence::Waiting(Waits::ToLogIn(_)) => (PresenceName::WaitingToLogIn, None),
+            Presence::Waiting(Waits::ToOpen(last)) => (
+                PresenceName::WaitingToOpen,
+                last.as_ref().map(|launch| &launch.script),
+            ),
+            Presence::Unopened(_) => (PresenceName::Unopened, None),
+            Presence::Closed(last) => (PresenceName::Closed, last.as_ref()),
         };
         let shown = live
             .and_then(|s| s.script.shown.as_ref())
             .or_else(|| last.map(|s| &s.shown));
-        let script = shown.map(|shown| {
-            let name = live
-                .and_then(|s| s.name.as_ref())
-                .or_else(|| last.map(|s| &s.name));
-            json!({
-                "id": self.id(&shown.entry),
-                "name": name,
-                "path": short_path(&shown.entry),
-                "phase": phase(&shown.phase),
-                "activity": live.and_then(|s|s.activity.as_ref()),
-                "since": shown.since.map(|at|self.clock.unix_ms(at)),
-            })
+        let script = shown.map(|shown| TabScript {
+            id: self.id(&shown.entry),
+            name: live
+                .and_then(|s| s.name.clone())
+                .or_else(|| last.map(|s| s.name.clone())),
+            path: short_path(&shown.entry),
+            phase: phase(&shown.phase),
+            activity: live.and_then(|s| s.activity.clone()),
+            since: shown.since.map(|at| self.clock.unix_ms(at)),
         });
         let (login, percent, attempt) = match live.map(|s| &s.login) {
-            Some(Login::Loading(p)) => ("loading", *p, None),
-            Some(Login::LoggingIn { attempt, of }) => ("loggingIn", None, Some([*attempt, *of])),
-            Some(Login::ChooseServer) => ("chooseServer", None, None),
-            Some(Login::Joining) => ("loggingIn", None, None),
-            Some(Login::Online) => ("online", None, None),
-            Some(Login::Reconnecting) => ("reconnecting", None, None),
-            Some(Login::Disconnected(_)) => ("disconnected", None, None),
-            Some(Login::LoggedOut) => ("loggedOut", None, None),
-            Some(Login::Failed(_)) => ("failed", None, None),
-            Some(Login::Broken(_)) => ("broken", None, None),
-            None => ("offline", None, None),
+            Some(Login::Loading(p)) => (LoginState::Loading, *p, None),
+            Some(Login::LoggingIn { attempt, of }) => {
+                (LoginState::LoggingIn, None, Some([*attempt, *of]))
+            }
+            Some(Login::ChooseServer) => (LoginState::ChooseServer, None, None),
+            Some(Login::Joining) => (LoginState::LoggingIn, None, None),
+            Some(Login::Online) => (LoginState::Online, None, None),
+            Some(Login::Reconnecting) => (LoginState::Reconnecting, None, None),
+            Some(Login::Disconnected(_)) => (LoginState::Disconnected, None, None),
+            Some(Login::LoggedOut) => (LoginState::LoggedOut, None, None),
+            Some(Login::Failed(_)) => (LoginState::Failed, None, None),
+            Some(Login::Broken(_)) => (LoginState::Broken, None, None),
+            None => (LoginState::Offline, None, None),
         };
         // The desktop queue indexes include finished rows and the current job.
         let waiting = tab
@@ -506,38 +756,37 @@ impl Projection<'_> {
                 let first = tab.queue.len().saturating_sub(tab.status.script.waiting);
                 tab.queue.iter().enumerate().skip(first)
             })
-            .map(|(index, job)| {
-                json!({
-                    "id": job.id,
-                    "index": index,
-                    "scriptId": self.id(&job.script),
-                    "name": job.script_name,
-                })
+            .map(|(index, job)| QueuedJob {
+                id: job.id,
+                index,
+                script_id: self.id(&job.script),
+                name: &job.script_name,
             })
-            .collect::<Vec<_>>();
-        let mut row = json!({
-            "presence": presence_name,
-            "status": standing,
-            "statusLabel": standing.label(),
-            "login": login,
-            "percent": percent,
-            "attempt": attempt,
-            "tabId": tab.map(|t|t.id.number()),
-            "revision": tab.map(|t|t.controls.revision),
-            "title": tab.map(|t|&t.title),
-            "setup": tab.and_then(|t|t.setup.as_ref()),
-            "place": live.and_then(|s|s.place.as_ref()),
-            "character": live.and_then(|s|s.character.as_ref()),
-            "queue": {"paused":tab.is_some_and(|t|t.queue_paused)},
-            "actions": actions(presence,tab),
-        });
-        row["script"] = script.unwrap_or_default();
-        row["blocker"] = blocker(presence, tab);
-        row["queue"]["waiting"] = Value::Array(waiting);
-        row
+            .collect();
+        Row {
+            presence: presence_name,
+            status: standing,
+            status_label: standing.label(),
+            login,
+            percent,
+            attempt,
+            tab_id: tab.map(|t| t.id.number()),
+            revision: tab.map(|t| t.controls.revision),
+            title: tab.map(|t| t.title.as_ref()),
+            setup: tab.and_then(|t| t.setup.as_deref()),
+            place: live.and_then(|s| s.place.clone()),
+            character: live.and_then(|s| s.character.clone()),
+            script,
+            blocker: blocker(presence, tab),
+            queue: Queue {
+                paused: tab.is_some_and(|t| t.queue_paused),
+                waiting,
+            },
+            actions: actions(presence, tab),
+        }
     }
 
-    fn setup(&self, view: &SetupView, cx: &App) -> Value {
+    fn setup<'a>(&'a self, view: &'a SetupView, cx: &'a App) -> SetupRow<'a> {
         use schedules::NextRun;
         let setup = &view.setup;
         let steps = setup
@@ -550,36 +799,40 @@ impl Projection<'_> {
                         cx.try_global::<ScriptInputStore>()?;
                         script_inputs::inputs(&step.script, cx)?.preset(id)
                     })
-                    .map(|preset| &preset.name);
-                json!({
-                    "scriptId": self.id(&step.script),
-                    "name": script_catalog::name(&step.script, cx),
-                    "presetId": step.preset,
-                    "presetName": preset_name,
-                })
+                    .map(|preset| preset.name.as_str());
+                SetupStep {
+                    script_id: self.id(&step.script),
+                    name: script_catalog::name(&step.script, cx),
+                    preset_id: step.preset,
+                    preset_name,
+                }
             })
-            .collect::<Vec<_>>();
-        let planned = view.planned.map(|plan| {
-            let next = plan.next.map(|next| match next {
-                NextRun::Paused => json!({"kind":"paused"}),
-                NextRun::Overdue => json!({"kind":"overdue"}),
-                NextRun::At(at) => json!({"kind":"at","at":at}),
-            });
-            json!({"trigger":plan.trigger, "last":plan.last, "next":next})
+            .collect();
+        let planned = view.planned.map(|plan| Plan {
+            trigger: plan.trigger,
+            last: plan.last,
+            next: plan.next.map(|next| match next {
+                NextRun::Paused => Next::Paused,
+                NextRun::Overdue => Next::Overdue,
+                NextRun::At(at) => Next::At { at },
+            }),
         });
-        json!({
-            "id": setup.id(),
-            "name": setup.name,
-            "steps": steps,
-            "summary": view.summary,
-            "members": view.members,
-            "launch": {"grid":setup.launch.grid, "newWindow":setup.launch.new_window},
-            "running": view.running,
-            "waiting": view.waiting,
-            "needsYou": view.needs_you,
-            "stoppable": view.running > 0 || view.waiting > 0,
-            "planned": planned,
-        })
+        SetupRow {
+            id: setup.id(),
+            name: &setup.name,
+            steps,
+            summary: view.summary.as_deref(),
+            members: &view.members,
+            launch: LaunchOptions {
+                grid: setup.launch.grid,
+                new_window: setup.launch.new_window,
+            },
+            running: view.running,
+            waiting: view.waiting,
+            needs_you: view.needs_you,
+            stoppable: view.running > 0 || view.waiting > 0,
+            planned,
+        }
     }
 }
 
@@ -589,89 +842,108 @@ fn short_path(script: &Path) -> String {
     short.display().to_string()
 }
 
-fn phase(phase: &ScriptPhase) -> &'static str {
+fn phase(phase: &ScriptPhase) -> Phase {
     match phase {
-        ScriptPhase::Loaded => "loaded",
-        ScriptPhase::Queued => "queued",
-        ScriptPhase::Held => "held",
-        ScriptPhase::Running => "running",
-        ScriptPhase::NeedsInput => "needsInput",
-        ScriptPhase::Stopping => "stopping",
-        ScriptPhase::Finished => "finished",
-        ScriptPhase::Stopped => "stopped",
-        ScriptPhase::Failed(_) => "failed",
+        ScriptPhase::Loaded => Phase::Loaded,
+        ScriptPhase::Queued => Phase::Queued,
+        ScriptPhase::Held => Phase::Held,
+        ScriptPhase::Running => Phase::Running,
+        ScriptPhase::NeedsInput => Phase::NeedsInput,
+        ScriptPhase::Stopping => Phase::Stopping,
+        ScriptPhase::Finished => Phase::Finished,
+        ScriptPhase::Stopped => Phase::Stopped,
+        ScriptPhase::Failed(_) => Phase::Failed,
     }
 }
 
-fn blocker(presence: &Presence, tab: Option<&TabSummary>) -> Value {
+fn blocker<'a>(presence: &Presence, tab: Option<&'a TabSummary>) -> Option<Blocker<'a>> {
     if let Some(dialog) = tab.and_then(|t| t.active_dialog.as_ref()) {
-        return json!({
-            "kind":"dialog",
-            "label":"Script prompt",
-            "dialogId":dialog.reply_id,
-            "request":dialog.request,
+        return Some(Blocker::Dialog {
+            label: "Script prompt",
+            dialog_id: dialog.reply_id,
+            request: &dialog.request,
         });
     }
-    let (kind, label) = match presence {
-        Presence::Unopened(_) => ("openFailed", "Couldn't open"),
+    Some(match presence {
+        Presence::Unopened(_) => Blocker::OpenFailed {
+            label: "Couldn't open",
+        },
         Presence::Open(summary) => match summary.login {
-            Login::ChooseServer => ("chooseServer", "Choose server"),
-            Login::Failed(_) => ("loginFailed", "Login failed"),
-            Login::Disconnected(_) => ("disconnected", "Disconnected"),
-            Login::LoggedOut if summary.asking() => ("disconnected", "Not logged in"),
-            Login::Broken(_) => ("gameFailed", "Couldn't start"),
+            Login::ChooseServer => Blocker::ChooseServer {
+                label: "Choose server",
+            },
+            Login::Failed(_) => Blocker::LoginFailed {
+                label: "Login failed",
+            },
+            Login::Disconnected(_) => Blocker::Disconnected {
+                label: "Disconnected",
+            },
+            Login::LoggedOut if summary.asking() => Blocker::Disconnected {
+                label: "Not logged in",
+            },
+            Login::Broken(_) => Blocker::GameFailed {
+                label: "Couldn't start",
+            },
             Login::Loading(_)
             | Login::LoggingIn { .. }
             | Login::Joining
             | Login::Online
             | Login::Reconnecting
             | Login::LoggedOut => match summary.leading_script().map(|script| &script.phase) {
-                Some(ScriptPhase::NeedsInput) => ("missingInput", "Missing input"),
-                Some(ScriptPhase::Failed(_)) => ("scriptError", "Script error"),
-                _ => return Value::Null,
+                Some(ScriptPhase::NeedsInput) => Blocker::MissingInput {
+                    label: "Missing input",
+                },
+                Some(ScriptPhase::Failed(_)) => Blocker::ScriptError {
+                    label: "Script error",
+                },
+                _ => return None,
             },
         },
-        Presence::Waiting(_) | Presence::Closed(_) => return Value::Null,
-    };
-    json!({"kind":kind,"label":label})
+        Presence::Waiting(_) | Presence::Closed(_) => return None,
+    })
 }
 
-fn actions(presence: &Presence, tab: Option<&TabSummary>) -> Vec<&'static str> {
+fn actions(presence: &Presence, tab: Option<&TabSummary>) -> Vec<TabAction> {
     let Some(tab) = tab else {
         return if presence.opened() {
-            vec!["close", "stop", "enqueue", "replace"]
+            vec![
+                TabAction::Close,
+                TabAction::Stop,
+                TabAction::Enqueue,
+                TabAction::Replace,
+            ]
         } else {
-            vec!["launch", "run", "enqueue"]
+            vec![TabAction::Launch, TabAction::Run, TabAction::Enqueue]
         };
     };
-    let mut actions = vec!["close"];
+    let mut actions = vec![TabAction::Close];
     if matches!(tab.status.login, Login::Broken(_)) {
         return actions;
     }
     let c = &tab.controls;
     let script = &tab.status.script;
     for (allowed, name) in [
-        (c.run, "run"),
-        (c.replace, "replace"),
-        (c.stop, "stop"),
-        (c.login, "login"),
-        (script.can_retry, "restart"),
-        (true, "enqueue"),
-        (tab.active_dialog.is_some(), "reply_dialog"),
+        (c.run, TabAction::Run),
+        (c.replace, TabAction::Replace),
+        (c.stop, TabAction::Stop),
+        (c.login, TabAction::Login),
+        (script.can_retry, TabAction::Restart),
+        (true, TabAction::Enqueue),
+        (tab.active_dialog.is_some(), TabAction::ReplyDialog),
         (
             tab.account.is_some()
                 && matches!(tab.status.login, Login::ChooseServer | Login::Online),
-            "select_server",
+            TabAction::SelectServer,
         ),
-        (script.can_skip, "skip_current"),
-        (tab.queue_paused, "resume_queue"),
+        (script.can_skip, TabAction::SkipCurrent),
+        (tab.queue_paused, TabAction::ResumeQueue),
         (
             !tab.queue_paused && (script.waiting > 0 || script.can_stop_queue),
-            "pause_queue",
+            TabAction::PauseQueue,
         ),
-        (script.waiting > 1, "move_queued"),
-        (script.waiting > 0, "remove_queued"),
-        (script.waiting > 0, "clear_queue"),
+        (script.waiting > 1, TabAction::MoveQueued),
+        (script.waiting > 0, TabAction::RemoveQueued),
+        (script.waiting > 0, TabAction::ClearQueue),
     ] {
         if allowed {
             actions.push(name);
@@ -683,11 +955,13 @@ fn actions(presence: &Presence, tab: Option<&TabSummary>) -> Vec<&'static str> {
 #[cfg(test)]
 pub(crate) fn sent(view: &impl crate::tabs::registry::TabPlayer, cx: &App) -> Value {
     let tab = TabSummary::read(view, None, cx);
-    Projection {
-        clock: &Clock::now(),
-        library: None,
-    }
-    .manual(&tab)
+    json!(
+        Projection {
+            clock: &Clock::now(),
+            library: None,
+        }
+        .manual(&tab)
+    )
 }
 
 #[cfg(test)]
@@ -1190,14 +1464,16 @@ mod tests {
     }
 
     #[test]
-    fn a_row_shows_only_its_scripts_folder_and_file_name() {
-        let presence = online("/opt/mira/Bosses/hunt.ts", ScriptPhase::Running);
+    fn a_row_shows_the_blocker_and_only_the_scripts_folder_and_file_name() {
+        let presence = online("/opt/mira/Bosses/hunt.ts", ScriptPhase::NeedsInput);
         let projection = Projection {
             clock: &Clock::now(),
             library: None,
         };
-        let row = projection.row(&presence, None);
-        assert_eq!(row["script"]["path"], "Bosses/hunt.ts");
+        let row: Value =
+            serde_json::from_str(include_str!("../../packages/web/test/fixtures/row.json"))
+                .unwrap();
+        assert_eq!(json!(projection.row(&presence, None)), row);
     }
 
     #[gpui::test]
@@ -1280,7 +1556,7 @@ mod tests {
                 clock: &Clock::now(),
                 library: library.as_deref(),
             };
-            let mut fleet = projection.fleet(&snapshot, "abc", 1, 1, cx);
+            let mut fleet = json!(projection.fleet(&snapshot, "abc", 1, 1, cx));
             assert_eq!(
                 fleet["clock"],
                 json!({ "zone": "America/Los_Angeles", "refresh": "21:00" })

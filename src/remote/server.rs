@@ -294,6 +294,13 @@ struct Problem<'a> {
     error: &'a str,
 }
 
+#[derive(Serialize)]
+struct Conflicting<'a> {
+    error: &'a str,
+    names: &'a [String],
+    confirm: &'a str,
+}
+
 fn status(code: StatusCode) -> Response<Body> {
     let mut response = Response::new(Either::Left(Full::new(Bytes::new())));
     *response.status_mut() = code;
@@ -519,7 +526,11 @@ fn refused(reason: Refusal, accepted: Accepted) -> Response<Body> {
     if let Refusal::Conflicts { names, confirm } = &reason {
         return json(
             code,
-            &serde_json::json!({"error":message, "names":names, "confirm":confirm}),
+            &Conflicting {
+                error: message,
+                names,
+                confirm,
+            },
             accepted,
         );
     }
@@ -737,9 +748,17 @@ async fn feed(
     mut target: watch::Receiver<Option<u64>>,
     writer: &mut Writer,
 ) -> Option<()> {
-    let hello =
-        serde_json::json!({"api":super::API,"instance":&*state.shared.instance,"streamId":id});
-    writer.event("hello", hello.to_string().as_bytes()).await?;
+    let hello = Hello {
+        api: super::API,
+        instance: &state.shared.instance,
+        stream_id: id,
+    };
+    writer
+        .event(
+            "hello",
+            &serde_json::to_vec(&hello).expect("hello serializes"),
+        )
+        .await?;
     let mut snapshots = state.shared.snapshots.clone();
     let first = snapshots.borrow_and_update().clone();
     writer.event("fleet", &first).await?;
@@ -800,11 +819,13 @@ struct Writer {
 
 impl Writer {
     async fn closed(&mut self, tab: u64) -> Option<()> {
+        let closed = Closed {
+            tab_id: tab,
+            closed: true,
+        };
         self.event(
             "log",
-            serde_json::json!({"tabId":tab,"closed":true})
-                .to_string()
-                .as_bytes(),
+            &serde_json::to_vec(&closed).expect("closed serializes"),
         )
         .await
     }
@@ -933,6 +954,21 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Stalls<T> {
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.io).poll_shutdown(cx)
     }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Hello<'a> {
+    api: u32,
+    instance: &'a str,
+    stream_id: uuid::Uuid,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Closed {
+    tab_id: u64,
+    closed: bool,
 }
 
 #[derive(Serialize)]
