@@ -1,4 +1,3 @@
-import { bindDrag, createAutoScroll, dragThreshold } from "@ui-sdk/core";
 import { Checkbox, CheckboxIndicator } from "@ui-sdk/solid/checkbox";
 import { Listbox, ListboxItem, ListboxItemIndicator } from "@ui-sdk/solid/listbox";
 import {
@@ -9,19 +8,13 @@ import {
   MenuItem,
   MenuTrigger,
 } from "@ui-sdk/solid/menu";
-import { For, Show, createEffect, onCleanup } from "solid-js";
+import { For, Show, createEffect } from "solid-js";
 
+import { createDragPick } from "./drag-pick.ts";
 import { type Member, keyText } from "./fleet.ts";
 import { keepFocusInOrder, recoverFocus, scrollToFocused, scrollToRow } from "./focus.ts";
 import { ColumnScroller, Scroller } from "./scroller.tsx";
-import {
-  type Keys,
-  type QuickPick,
-  type RowNote,
-  type quickPicks,
-  keysOf,
-  sweep,
-} from "./targets.ts";
+import { type Keys, type QuickPick, type RowNote, type quickPicks, keysOf } from "./targets.ts";
 import { Act, Icon, useRemote } from "./ui.tsx";
 
 const NONE: Keys = new Set();
@@ -60,48 +53,13 @@ export function AccountPicker(props: {
       ),
   );
 
-  let stop: (() => void) | undefined;
-  onCleanup(() => stop?.());
-  const drag = (event: PointerEvent & { currentTarget: HTMLElement; target: Element }) => {
-    const from = toReal(event.target.closest<HTMLElement>("[data-account]")?.dataset.account);
-    if (from === undefined || event.button !== 0 || event.shiftKey) return;
-    if (event.pointerType === "touch") return;
-    stop?.();
-    const list = event.currentTarget;
-    const view = list.closest(".target-list") ?? list;
-    const before = props.picked;
-    let pointer = event.clientY;
-    let reached: string | undefined;
-    const reach = () => {
-      const { top, bottom } = view.getBoundingClientRect();
-      const y = Math.min(bottom, Math.max(top, pointer));
-      const rows = rowsOf(list);
-      const row = rows.findLast((each) => each.getBoundingClientRect().top <= y) ?? rows[0];
-      const to = toReal(row?.dataset.account);
-      if (to === undefined || to === reached) return;
-      reached = to;
-      props.onPick(sweep(order(), before, from, to));
-    };
-    const scroll = createAutoScroll({ onScroll: reach });
-    const release = bindDrag(list, event, {
-      threshold: dragThreshold,
-      cancelOnEscape: true,
-      onMove: ({ y }) => {
-        const { left, width, top, bottom } = view.getBoundingClientRect();
-        pointer = y;
-        scroll.update(left + width / 2, Math.min(bottom - 1, Math.max(top, y)));
-        reach();
-      },
-      onEnd: (_event, canceled) => {
-        scroll.stop();
-        if (canceled) props.onPick(before);
-      },
-    });
-    stop = () => {
-      release();
-      scroll.stop();
-    };
-  };
+  const drag = createDragPick({
+    row: ".target",
+    view: ".target-list",
+    order,
+    picked: () => props.picked,
+    onPick: (keys) => props.onPick(keys),
+  });
 
   return (
     <section class="targets" aria-labelledby="target-accounts">

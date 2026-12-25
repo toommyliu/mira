@@ -62,14 +62,8 @@ export function quickPicks(
   };
 }
 
-export function sweep(order: readonly string[], before: Keys, from: string, to: string): Keys {
-  const ends = [order.indexOf(from), order.indexOf(to)];
-  if (ends.includes(-1)) return before;
-  const swept = order.slice(Math.min(...ends), Math.max(...ends) + 1);
-  return before.has(from)
-    ? new Set([...before].filter((key) => !swept.includes(key)))
-    : new Set([...before, ...swept]);
-}
+export const mark = (before: Keys, keys: readonly string[], on: boolean): Keys =>
+  on ? new Set([...before, ...keys]) : new Set([...before].filter((each) => !keys.includes(each)));
 
 export function runSummary(targets: readonly Member[]): string {
   const having = (effect: RunEffect) =>
