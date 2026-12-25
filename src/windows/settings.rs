@@ -8,12 +8,12 @@ use gpui::{
     prelude::FluentBuilder as _, px, size,
 };
 use mira_ui::{
-    ActiveTheme as _, ColorToken, FOCUS_SCOPE, StyledExt as _, Theme,
+    ActiveTheme as _, ColorToken, FOCUS_SCOPE, StyledExt as _, Theme, Tone,
     components::{Disclosure, Empty, Group, ShortcutField, ShortcutRefusal},
     h_flex,
     primitives::{
-        Button, ColorPicker, Dialog, Icon, Input, InputEvent, Numeric, QrCode, Radio, RadioGroup,
-        Scrollbar, Select, Switch, Tab, Tabs,
+        Alert, Button, ColorPicker, Dialog, Icon, Input, InputEvent, Numeric, QrCode, Radio,
+        RadioGroup, Scrollbar, Select, Switch, Tab, Tabs, Toast,
         button::{Size, Variant as ButtonVariant},
         text_field::Find,
     },
@@ -29,6 +29,7 @@ use super::{
     window_bar,
 };
 use crate::{
+    accounts::account_settings,
     packages, remote,
     settings::{
         self, Channel, QuitShortcut, Settings, Shortcut, Start, Taken,
@@ -351,6 +352,64 @@ fn notify(cx: &mut App) {
             let _ = window.update(cx, |_, _, cx| cx.notify());
         }
     });
+}
+
+fn save_problem(cx: &App) -> Option<(&'static str, std::io::ErrorKind)> {
+    let app = settings::save_state(cx);
+    let accounts = account_settings::save_state(cx);
+    Some(match (app.problem(), accounts.problem()) {
+        (None, None) => return None,
+        (Some(error), None) => ("Couldn’t save settings", error),
+        (None, Some(error)) => ("Couldn’t save account settings", error),
+        (Some(error), Some(_)) => ("Couldn’t save app and account settings", error),
+    })
+}
+
+pub(super) fn save_toast(cx: &App) -> Option<Toast> {
+    let (title, _) = save_problem(cx)?;
+    Some(
+        Toast::new(title)
+            .tone(Tone::Danger)
+            .body("Try again in Settings"),
+    )
+}
+
+pub(super) fn save_warning(cx: &App) -> Option<gpui::Div> {
+    use settings::save::SaveState;
+    use std::io::ErrorKind;
+
+    let (title, error) = save_problem(cx)?;
+    let app = settings::save_state(cx);
+    let accounts = account_settings::save_state(cx);
+    let detail = match error {
+        ErrorKind::AlreadyExists if app.problem().is_none() => {
+            Some("A character folder already uses this username. Choose another username.")
+        }
+        ErrorKind::StorageFull => Some("Free up disk space and try again."),
+        ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
+            Some("Check that you can write to the Mira folder in Application Support.")
+        }
+        _ => None,
+    };
+    let retry = Button::new("retry-settings", "Try again")
+        .size(Size::Small)
+        .busy(matches!(app, SaveState::Retrying(_)) || matches!(accounts, SaveState::Retrying(_)))
+        .on_click(|_, _, cx| {
+            settings::retry(cx);
+            account_settings::retry(cx);
+            cx.refresh_windows();
+        });
+    Some(
+        div().flex_none().p(cx.theme().space(2.0)).child(
+            Alert::new("unsaved-settings", Tone::Danger, title)
+                .when_some(detail, |alert, detail| alert.body(detail))
+                .action(
+                    div()
+                        .debug_selector(|| "retry-settings".into())
+                        .child(retry),
+                ),
+        ),
+    )
 }
 
 fn open(cx: &mut App) {
@@ -1374,6 +1433,7 @@ impl Render for SettingsWindow {
                     .child(bar_title("Settings", cx))
                     .child(drag_area().flex_1().h_full()),
             )
+            .children(save_warning(cx))
             .child(
                 h_flex()
                     .items_stretch()

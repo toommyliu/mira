@@ -13,6 +13,84 @@ use mira_ui::theme::parse_hex;
 use super::*;
 
 #[gpui::test]
+fn try_again_keeps_the_warning_until_both_settings_files_are_saved(cx: &mut gpui::TestAppContext) {
+    use crate::{accounts::AccountId, data_file};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let characters = dir.path().join("characters");
+    let alice = AccountId::of("alice");
+    cx.update(|cx| {
+        mira_ui::init(cx);
+        init(path.clone(), cx);
+        account_settings::init(characters.clone(), cx);
+        account_settings::change(&alice, cx, |s| s.options.frame_rate = Some(30));
+        packages::init(
+            dir.path().join("packages"),
+            dir.path().join("skua"),
+            dir.path().join("token"),
+            crate::script_inputs::PACKAGE_HOOKS,
+            cx,
+        );
+    });
+    let (_, cx) = cx.add_window_view(|_, cx| SettingsWindow::new(cx));
+    cx.run_until_parked();
+    let prefs = data_file::block_replacement(&path);
+    let account = data_file::block_replacement(characters.join("alice/settings.json"));
+    cx.update(|_, cx| {
+        settings::set_sidebar(false, cx);
+        account_settings::change(&alice, cx, |s| s.options.frame_rate = Some(60));
+    });
+    cx.run_until_parked();
+    let retry = |cx: &mut gpui::VisualTestContext| {
+        let button = cx.debug_bounds("retry-settings").expect("Try again");
+        cx.simulate_click(button.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+    };
+    drop(prefs);
+    retry(cx);
+    assert!(Settings::load(&path).unwrap().hide_sidebar);
+    assert_eq!(
+        cx.update(|_, cx| account_settings::get(&alice, cx))
+            .options
+            .frame_rate,
+        Some(30)
+    );
+    drop(account);
+    retry(cx);
+    assert!(cx.debug_bounds("retry-settings").is_none());
+    assert_eq!(
+        cx.update(|_, cx| account_settings::get(&alice, cx))
+            .options
+            .frame_rate,
+        Some(60)
+    );
+}
+
+#[test]
+fn snapshot_settings_save_failure() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    fs::write(&path, "{}").unwrap();
+    let _lock = crate::data_file::block_replacement(&path);
+    mira_ui::snapshot(
+        "settings-unsaved",
+        size(px(SETTINGS_MIN_WIDTH), px(SETTINGS_MIN_HEIGHT)),
+        |_, cx| {
+            init(path.clone(), cx);
+            settings::set_confirm_close(false, cx);
+            packages::init(
+                dir.path().join("packages"),
+                dir.path().join("skua"),
+                dir.path().join("token"),
+                crate::script_inputs::PACKAGE_HOOKS,
+                cx,
+            );
+            cx.new(SettingsWindow::new)
+        },
+    );
+}
+
+#[gpui::test]
 fn settings_reflects_confirmation_changes_from_other_windows(cx: &mut gpui::TestAppContext) {
     let dir = crate::test_support::scratch("settings-confirmation-notifications");
     cx.update(|cx| {
@@ -266,6 +344,7 @@ fn quit_shortcut_select_applies_and_saves_the_chosen_mode(cx: &mut gpui::TestApp
         ("space home enter", QuitShortcut::Direct),
     ] {
         cx.simulate_keystrokes(choice);
+        cx.run_until_parked();
         assert_eq!(cx.update(|_, cx| quit_shortcut(cx)), expected);
         assert_eq!(Settings::load(&path).unwrap().quit_shortcut, expected);
     }
@@ -295,6 +374,7 @@ fn a_recorded_shortcut_is_saved_and_bound_and_a_taken_one_is_not(cx: &mut gpui::
             Some("cmd-r")
         );
     });
+    cx.run_until_parked();
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["shortcuts"]["bank"], "cmd-k");
     assert_eq!(saved["shortcuts"]["startStopScript"], "cmd-r");

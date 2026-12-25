@@ -153,7 +153,7 @@ fn start(startup: Startup, stores: migrations::Stores, cx: &mut App) -> Task<boo
     let remote = RemoteService::new(data.clone(), io.clone());
     let updates = UpdateController::new(io);
 
-    cx.set_global(account_settings);
+    account_settings.install(cx);
     cx.set_global(profiles);
     script_inputs::install(stores.inputs, cx);
     cx.set_global(catalog);

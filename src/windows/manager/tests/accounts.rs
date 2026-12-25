@@ -364,6 +364,62 @@ fn a_failed_account_rename_keeps_the_draft_and_settings_for_retry(cx: &mut gpui:
 }
 
 #[gpui::test]
+fn a_launch_waits_for_the_character_folder_and_retry_moves_it_before_saving_edits(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::settings::save::SaveState;
+
+    let (manager, cx, dir) = open_manager("retry-character-move", None, cx);
+    init_client(&dir, cx);
+    let root = dir.join("characters");
+    let (old, new) = (id("alt8"), id("renamed"));
+    cx.update(|_, cx| {
+        cx.default_global::<TabRegistry>().detached = true;
+        crate::settings::set_separate_aqw_settings(true, cx);
+        account_settings::change(&old, cx, |s| s.options.frame_rate = Some(24));
+    });
+    cx.run_until_parked();
+    let lock = block_replacement(root.join("alt8"));
+    manager.update(cx, |manager, cx| {
+        let mut draft = crate::accounts::Draft::of(&accounts(cx, &["alt8"])[0]);
+        draft.username = "renamed".into();
+        AccountsStore::save_account(Some(&old), draft, cx).unwrap();
+        manager.launch(accounts(cx, &["renamed"]), cx);
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| {
+        assert!(
+            TabRegistry::unopened(&new, cx)
+                .unwrap()
+                .contains("Retry saving account settings")
+        );
+        assert!(matches!(
+            account_settings::save_state(cx),
+            SaveState::Failed(_)
+        ));
+        account_settings::change(&new, cx, |s| s.scripts.safe_start_stop = false);
+    });
+    cx.run_until_parked();
+    assert!(!root.join("renamed").exists());
+    drop(lock);
+    cx.update(|_, cx| account_settings::retry(cx));
+    cx.run_until_parked();
+    assert!(!root.join("alt8").exists());
+    let saved = crate::data_file::read_json::<account_settings::AccountSettings>(
+        &root.join("renamed/settings.json"),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(saved.options.frame_rate, Some(24));
+    assert!(!saved.scripts.safe_start_stop);
+    assert_eq!(
+        cx.update(|_, cx| account_settings::save_state(cx)),
+        SaveState::Saved
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 async fn a_closing_player_finishes_saving_before_its_account_can_move_or_be_removed(
     cx: &mut gpui::TestAppContext,
 ) {

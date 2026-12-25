@@ -39,7 +39,7 @@ use mira_ui::{
     components::Empty,
     h_flex,
     primitives::{
-        Align, Button, Carry, Dialog, DropdownMenu, Icon, MenuItem, Placement, Side, Tabs,
+        Align, Button, Carry, Dialog, DropdownMenu, Icon, MenuItem, Placement, Side, Tabs, ToastId,
         button::{Size, Variant},
     },
     theme::CONTROL_SM,
@@ -115,6 +115,8 @@ pub(crate) fn bind_keys(cx: &mut App) {
 
 pub struct Client {
     dotnet: Option<super::dotnet::Notice>,
+    notices: super::notices::Notices,
+    save_toast: Option<ToastId>,
     data: PathBuf,
     group: WindowTabs,
     network: Arc<PlayerNetwork>,
@@ -545,8 +547,10 @@ impl Client {
                 .detach();
             cx.observe_global::<ScriptCatalog>(|_, cx| cx.notify())
                 .detach();
-            Client {
-                dotnet: super::dotnet::Notice::watch(window, cx, |client| &mut client.dotnet),
+            let mut client = Client {
+                dotnet: None,
+                notices: Default::default(),
+                save_toast: None,
                 extras,
                 data,
                 group: WindowTabs::new(cx),
@@ -599,7 +603,9 @@ impl Client {
                         None => this.focus_active(window, cx),
                     }
                 }),
-            }
+            };
+            client.watch_notices(window, cx);
+            client
         });
         if blank_tab {
             client.update(cx, |client, cx| {
@@ -607,6 +613,26 @@ impl Client {
             })?;
         }
         Ok(client)
+    }
+
+    fn watch_notices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dotnet = super::dotnet::Notice::watch_in(self.notices.clone(), window, cx, |client| {
+            &mut client.dotnet
+        });
+        cx.observe_global_in::<settings::save::SaveProblemsChanged>(window, Self::save_changed)
+            .detach();
+        self.save_changed(window, cx);
+    }
+
+    fn save_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(toast) = super::settings::save_toast(cx) {
+            self.save_toast = Some(self.notices.show(self.save_toast, toast, window, cx));
+        } else if let Some(id) = self.save_toast.take() {
+            self.notices.close(id, window, cx);
+        } else {
+            return;
+        }
+        cx.notify();
     }
 
     #[cfg(test)]
@@ -619,6 +645,8 @@ impl Client {
                 .detach();
             Client {
                 dotnet: None,
+                notices: Default::default(),
+                save_toast: None,
                 extras: Rc::new(ExtrasStore::new(Default::default())),
                 data: folder.to_path_buf(),
                 group: WindowTabs::new(cx),
@@ -2060,11 +2088,13 @@ impl Client {
             .children(over)
             .child(self.bar_start(tally, window, cx))
             .children(self.sidebar_drag(cx))
-            .children(
+            .children(if self.save_toast.is_some() {
+                self.notices.layer(window, cx)
+            } else {
                 self.dotnet
                     .as_ref()
-                    .and_then(|notice| notice.layer(window, cx)),
-            )
+                    .and_then(|notice| notice.layer(window, cx))
+            })
             .children(dialogs)
             .children(self.close_dialog(cx))
     }

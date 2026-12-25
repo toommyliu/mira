@@ -8,7 +8,7 @@ use super::{
     workers::Workers,
 };
 use crate::{
-    accounts::{Account, AccountId, AccountsStore, setups::SetupId},
+    accounts::{Account, AccountId, AccountsStore, account_settings, setups::SetupId},
     army::Armies,
     domain::roster::Roster,
     ruffle::{
@@ -750,6 +750,11 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
                     continue;
                 }
                 let _ = AccountsStore::flush(cx).await;
+                if let Ok(Some(pending)) = cx.update(|_, cx| account_settings::pending_folders(cx))
+                {
+                    pending.await;
+                    continue;
+                }
                 let Ok(Ok(())) = cx.update(|window, cx| {
                     this.update(cx, |client, cx| client.launch_due(window, cx))
                 }) else {
@@ -803,6 +808,13 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
         let Some(account) = library.account(&id).cloned() else {
             return;
         };
+        if account_settings::move_failed(&id, cx) {
+            return self.could_not_launch(
+                id,
+                "Retry saving account settings before signing in.".into(),
+                cx,
+            );
+        }
         match session {
             Some(index) => self.sessions()[index]
                 .view

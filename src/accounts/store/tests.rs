@@ -260,6 +260,33 @@ fn remove(username: &str, cx: &mut gpui::App) {
 }
 
 #[gpui::test]
+fn quit_finishes_character_writes_and_the_moves_queued_by_account_saves(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    setup_of(&["main", "alt"], dir.path(), cx);
+    cx.update(|cx| {
+        for name in ["main", "alt"] {
+            account_settings::change(&AccountId::of(name), cx, |s| {
+                s.options.frame_rate = Some(48)
+            });
+        }
+        rename("main", "prime", cx);
+        remove("alt", cx);
+    });
+    cx.quit();
+    let characters = dir.path().join("characters");
+    let prime = data_file::read_json::<account_settings::AccountSettings>(
+        &characters.join("prime/settings.json"),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(prime.options.frame_rate, Some(48));
+    assert!(!characters.join("main").exists());
+    assert!(!characters.join("alt").exists());
+}
+
+#[gpui::test]
 fn an_account_and_its_setups_change_together_or_not_at_all(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let characters = dir.path().join("characters");
@@ -320,6 +347,243 @@ fn an_account_change_never_replaces_a_file_that_changed_outside_mira(
         &["prime", "alt"],
         cx,
     );
+}
+
+#[gpui::test]
+fn retry_removes_only_folders_whose_accounts_are_still_gone(cx: &mut gpui::TestAppContext) {
+    use crate::settings::save::SaveState;
+
+    let dir = tempfile::tempdir().unwrap();
+    setup_of(&["main", "alt", "manual"], dir.path(), cx);
+    let root = dir.path().join("characters");
+    let saved = r#"{"options":{"frameRate":24}}"#;
+    let locks = ["main", "alt", "manual"].map(|name| {
+        let path = root.join(name).join("settings.json");
+        fs::write(&path, saved).unwrap();
+        data_file::block_replacement(path)
+    });
+    cx.update(|cx| {
+        remove("main", cx);
+        remove("alt", cx);
+        remove("manual", cx);
+    });
+    cx.run_until_parked();
+    assert!(matches!(
+        cx.read(account_settings::save_state),
+        SaveState::Failed(_)
+    ));
+    cx.update(|cx| {
+        account_settings::change(&AccountId::of("manual"), cx, |s| {
+            s.options.frame_rate = Some(48)
+        });
+    });
+    cx.run_until_parked();
+    drop(locks);
+    cx.update(|cx| AccountsStore::save_account(None, draft("Main"), cx))
+        .unwrap();
+    cx.run_until_parked();
+    let path = dir.path().join("accounts.json");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    cx.update(AccountsStore::reload);
+    cx.update(account_settings::retry);
+    cx.run_until_parked();
+    assert!(root.join("main/settings.json").is_file());
+    assert!(root.join("alt/settings.json").is_file());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    cx.update(AccountsStore::reload);
+    cx.update(account_settings::retry);
+    cx.run_until_parked();
+    assert_eq!(cx.read(account_settings::save_state), SaveState::Saved);
+    let rate = |name: &str| {
+        cx.read(|cx| {
+            account_settings::get(&AccountId::of(name), cx)
+                .options
+                .frame_rate
+        })
+    };
+    assert_eq!(rate("manual"), Some(48));
+    assert_eq!(rate("main"), Some(24));
+    assert_eq!(
+        fs::read_to_string(root.join("main/settings.json")).unwrap(),
+        saved
+    );
+    assert!(root.join("manual/settings.json").is_file());
+    assert!(!root.join("alt").exists());
+}
+
+fn fail_to_remove_alice(root: &std::path::Path, cx: &mut gpui::TestAppContext) {
+    use crate::settings::save::SaveState;
+
+    let folder = root.join("alice");
+    fs::write(
+        folder.join("settings.json"),
+        r#"{"options":{"frameRate":24}}"#,
+    )
+    .unwrap();
+    fs::create_dir(folder.join("shared-objects")).unwrap();
+    fs::write(folder.join("shared-objects/game.sol"), "game data").unwrap();
+    let _locked = data_file::block_replacement(&folder);
+    cx.update(|cx| remove("alice", cx));
+    cx.run_until_parked();
+    assert!(matches!(
+        cx.read(account_settings::save_state),
+        SaveState::Failed(_)
+    ));
+}
+
+fn readd_alice(root: &std::path::Path, cx: &mut gpui::TestAppContext) {
+    fail_to_remove_alice(root, cx);
+    cx.update(|cx| AccountsStore::save_account(None, draft("alice"), cx))
+        .unwrap();
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn a_successful_edit_clears_the_warning_while_retry_waits_for_an_account_save(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::settings::save::SaveProblemsChanged;
+
+    let dir = tempfile::tempdir().unwrap();
+    setup_of(&["alice"], dir.path(), cx);
+    let alice = AccountId::of("alice");
+    let file = dir.path().join("characters/alice/settings.json");
+    fs::write(&file, "{}").unwrap();
+    let locked = data_file::block_replacement(&file);
+    let warning = Rc::new(Cell::new(false));
+    let _watch = cx.update(|cx| {
+        let warning = warning.clone();
+        cx.observe_global::<SaveProblemsChanged>(move |cx| {
+            warning.set(account_settings::save_state(cx).problem().is_some());
+        })
+    });
+    cx.update(|cx| account_settings::change(&alice, cx, |s| s.options.frame_rate = Some(30)));
+    cx.run_until_parked();
+    assert!(warning.get());
+    drop(locked);
+
+    // Deliver the account save callbacks only after the character write finishes.
+    let callbacks = cx.update(|cx| {
+        AccountsStore::create_setup(vec![], vec![], cx).unwrap();
+        account_settings::retry(cx);
+        std::mem::take(&mut AccountsStore::latest(cx).on_save)
+    });
+    cx.update(|cx| account_settings::change(&alice, cx, |s| s.options.frame_rate = Some(60)));
+    cx.run_until_parked();
+    cx.update(|cx| {
+        for callback in callbacks {
+            callback(cx);
+        }
+    });
+    cx.run_until_parked();
+    assert_eq!(
+        cx.read(|cx| account_settings::get(&alice, cx).options.frame_rate),
+        Some(60)
+    );
+    assert!(!warning.get());
+}
+
+#[gpui::test]
+fn retry_waits_for_pending_renames_to_move_restored_folders_and_unsaved_edits(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::settings::save::SaveState;
+
+    let dir = tempfile::tempdir().unwrap();
+    setup_of(&["alice", "alt"], dir.path(), cx);
+    let root = dir.path().join("characters");
+    readd_alice(&root, cx);
+    let alt = root.join("alt/settings.json");
+    fs::write(&alt, "{}").unwrap();
+    let locked = data_file::block_replacement(&alt);
+    cx.update(|cx| {
+        account_settings::change(&AccountId::of("alt"), cx, |s| {
+            s.options.frame_rate = Some(48)
+        });
+    });
+    cx.run_until_parked();
+    drop(locked);
+    cx.update(|cx| {
+        rename("alice", "bob", cx);
+        account_settings::retry(cx);
+        assert!(matches!(
+            account_settings::save_state(cx),
+            SaveState::Retrying(_)
+        ));
+        rename("alt", "second", cx);
+    });
+    cx.run_until_parked();
+
+    assert_eq!(
+        fs::read_to_string(root.join("bob/shared-objects/game.sol")).unwrap(),
+        "game data"
+    );
+    assert!(!root.join("alice").exists() && !root.join("alt").exists());
+    assert_eq!(cx.read(account_settings::save_state), SaveState::Saved);
+    for (name, fps) in [("bob", 24), ("second", 48)] {
+        let saved = cx.read(|cx| account_settings::get(&AccountId::of(name), cx));
+        assert_eq!(saved.options.frame_rate, Some(fps));
+        assert_eq!(
+            data_file::read_json(&root.join(name).join("settings.json")).unwrap(),
+            Some(saved)
+        );
+    }
+}
+
+#[gpui::test]
+fn retry_restores_the_settings_when_a_rename_keeps_the_destination_folder(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    setup_of(&["alice", "alt"], dir.path(), cx);
+    let root = dir.path().join("characters");
+    fail_to_remove_alice(&root, cx);
+    cx.update(|cx| {
+        rename("alt", "alice", cx);
+        account_settings::retry(cx);
+    });
+    cx.run_until_parked();
+    let saved = cx.read(|cx| account_settings::get(&AccountId::of("alice"), cx));
+    assert_eq!(saved.options.frame_rate, Some(24));
+    assert!(root.join("alice/shared-objects/game.sol").is_file());
+    assert!(root.join("alt").is_dir());
+}
+
+#[gpui::test]
+fn retry_keeps_the_character_folder_when_an_account_rename_rolls_back(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::settings::save::SaveState;
+
+    let dir = tempfile::tempdir().unwrap();
+    setup_of(&["alice"], dir.path(), cx);
+    let root = dir.path().join("characters");
+    readd_alice(&root, cx);
+    let _blocked = data_file::block_replacement(dir.path().join("accounts.json"));
+    cx.update(|cx| {
+        rename("alice", "bob", cx);
+        account_settings::retry(cx);
+    });
+    cx.run_until_parked();
+    cx.read(|cx| {
+        let accounts = AccountsStore::read(cx);
+        assert!(accounts.save_error().is_some());
+        assert!(accounts.account(&AccountId::of("alice")).is_some());
+    });
+    assert!(matches!(
+        cx.read(account_settings::save_state),
+        SaveState::Failed(_)
+    ));
+    cx.update(account_settings::retry);
+    cx.run_until_parked();
+    assert_eq!(cx.read(account_settings::save_state), SaveState::Saved);
+    let saved = cx.read(|cx| account_settings::get(&AccountId::of("alice"), cx));
+    assert_eq!(saved.options.frame_rate, Some(24));
+    assert_eq!(
+        fs::read_to_string(root.join("alice/shared-objects/game.sol")).unwrap(),
+        "game data"
+    );
+    assert!(!root.join("bob").exists());
 }
 
 #[gpui::test]

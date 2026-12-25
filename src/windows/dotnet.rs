@@ -11,11 +11,12 @@ use gpui::{
 };
 use mira_ui::{
     ActiveTheme as _, Tone, h_flex,
-    primitives::{Alert, Button, Spinner, Toast, ToastId, Toaster, button::Size},
+    primitives::{Alert, Button, Spinner, Toast, ToastId, button::Size},
     theme::tabular,
 };
 use tokio::sync::watch;
 
+use super::notices::Notices;
 use crate::packages::dotnet::{self, RuntimeState};
 
 const CHECK_DELAY: Duration = Duration::from_millis(150);
@@ -202,7 +203,8 @@ impl Render for Setup {
 }
 
 pub(super) struct Notice {
-    shown: Option<(Entity<Toaster>, ToastId)>,
+    notices: Notices,
+    shown: Option<ToastId>,
     _subscriptions: [gpui::Subscription; 2],
 }
 
@@ -219,6 +221,15 @@ impl Notice {
     }
 
     pub(super) fn watch<T: 'static>(
+        window: &mut Window,
+        cx: &mut Context<T>,
+        slot: fn(&mut T) -> &mut Option<Self>,
+    ) -> Option<Self> {
+        Self::watch_in(Notices::default(), window, cx, slot)
+    }
+
+    pub(super) fn watch_in<T: 'static>(
+        notices: Notices,
         window: &mut Window,
         cx: &mut Context<T>,
         slot: fn(&mut T) -> &mut Option<Self>,
@@ -241,6 +252,7 @@ impl Notice {
             }
         });
         let mut notice = Self {
+            notices,
             shown: None,
             _subscriptions: [changes, activation],
         };
@@ -257,30 +269,22 @@ impl Notice {
         if window.is_window_active()
             && let Some(toast) = Setup::toast(setup, cx)
         {
-            if let Some((stack, id)) = &mut self.shown {
-                *id = Toaster::replace(stack, *id, toast, cx);
-            } else {
-                let stack = Toaster::new(window, cx);
-                let id = Toaster::push(&stack, toast, cx);
-                self.shown = Some((stack, id));
+            if self.shown.is_none() {
                 cx.notify();
             }
-        } else if let Some((stack, id)) = self.shown.take() {
-            Toaster::close(&stack, id, window, cx);
+            self.shown = Some(self.notices.show(self.shown, toast, window, cx));
+        } else if let Some(id) = self.shown.take() {
+            self.notices.close(id, window, cx);
             cx.notify();
         }
     }
 
     pub(super) fn layer(&self, window: &mut Window, cx: &mut App) -> Option<AnyElement> {
-        let (stack, _) = self.shown.as_ref()?;
-        window.is_window_active().then(|| {
-            div()
-                .absolute()
-                .inset_0()
-                .font_features(tabular())
-                .child(Toaster::layer(stack, window, cx))
-                .into_any_element()
-        })
+        if self.shown.is_some() && window.is_window_active() {
+            self.notices.layer(window, cx)
+        } else {
+            None
+        }
     }
 }
 

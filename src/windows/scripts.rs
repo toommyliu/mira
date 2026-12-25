@@ -3276,6 +3276,7 @@ impl Render for ScriptsWindow {
             .child(mira_ui::nav::pointer_probe())
             .child(crate::windows::quit::Overlay)
             .child(header)
+            .children(super::settings::save_warning(cx))
             .child(
                 h_flex()
                     .flex_1()

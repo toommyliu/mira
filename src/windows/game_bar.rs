@@ -167,11 +167,12 @@ impl Setting {
     fn commit(self, text: String, view: &mut PlayerView, cx: &mut Context<PlayerView>) {
         match self {
             Setting::CustomName => {
-                return view.change_game_settings(|settings| settings.custom_name = Some(text), cx);
+                return view
+                    .change_game_settings(move |settings| settings.custom_name = Some(text), cx);
             }
             Setting::CustomGuild => {
                 return view
-                    .change_game_settings(|settings| settings.custom_guild = Some(text), cx);
+                    .change_game_settings(move |settings| settings.custom_guild = Some(text), cx);
             }
             _ => {}
         }
@@ -180,17 +181,19 @@ impl Setting {
         };
         match self {
             Setting::Delay => {
-                view.change_auto_relogin(|settings| settings.delay_seconds = value, cx)
+                view.change_auto_relogin(move |settings| settings.delay_seconds = value, cx)
             }
-            Setting::Retries => view.change_auto_relogin(|settings| settings.retries = value, cx),
+            Setting::Retries => {
+                view.change_auto_relogin(move |settings| settings.retries = value, cx)
+            }
             Setting::Backoff => {
-                view.change_auto_relogin(|settings| settings.backoff_seconds = value, cx)
+                view.change_auto_relogin(move |settings| settings.backoff_seconds = value, cx)
             }
             Setting::BackoffCap => {
-                view.change_auto_relogin(|settings| settings.backoff_cap_seconds = value, cx)
+                view.change_auto_relogin(move |settings| settings.backoff_cap_seconds = value, cx)
             }
             Setting::WalkSpeed => {
-                view.change_game_settings(|settings| settings.walk_speed = value, cx)
+                view.change_game_settings(move |settings| settings.walk_speed = value, cx)
             }
             Setting::FrameRate => view.change_frame_rate(value, cx),
             Setting::CustomName | Setting::CustomGuild => {}
@@ -544,7 +547,7 @@ impl PlayerView {
         let mut settings = self.automation.game_settings();
         if self.in_game() && !option.held_on(&settings) {
             let on = !*option.field(&mut settings);
-            self.change_game_settings(|settings| *option.field(settings) = on, cx);
+            self.change_game_settings(move |settings| *option.field(settings) = on, cx);
         }
     }
 
@@ -552,7 +555,7 @@ impl PlayerView {
         if self.in_game() {
             let mut rendering = self.automation.game_settings().rendering;
             rendering.toggle(mode);
-            self.change_game_settings(|settings| settings.rendering.set(rendering.mode()), cx);
+            self.change_game_settings(move |settings| settings.rendering.set(rendering.mode()), cx);
         }
     }
 
@@ -1423,7 +1426,7 @@ fn options_panel(
         .disabled(!live || forced)
         .on_toggle(move |on, _, cx| {
             update(&this, cx, |view, cx| {
-                view.change_game_settings(|settings| *option.field(settings) = on, cx)
+                view.change_game_settings(move |settings| *option.field(settings) = on, cx)
             })
         });
         let switch = switch.trailing();
@@ -1444,7 +1447,7 @@ fn options_panel(
                         let item = MenuItem::radio(choice.label(), choice == mode, move |_, cx| {
                             update(&this, cx, |view, cx| {
                                 view.change_game_settings(
-                                    |settings| settings.rendering.set(choice),
+                                    move |settings| settings.rendering.set(choice),
                                     cx,
                                 )
                             })
@@ -1607,7 +1610,7 @@ fn relogin_panel(
             .when_some(relogin.status, Switch::description)
             .on_toggle(move |on, _, cx| {
                 update(&this, cx, |view, cx| {
-                    view.change_auto_relogin(|settings| settings.enabled = on, cx)
+                    view.change_auto_relogin(move |settings| settings.enabled = on, cx)
                 })
             });
         div().px(layout.space(2.0)).child(switch)
@@ -1625,7 +1628,7 @@ fn relogin_panel(
                     MenuItem::radio(label, server == current, move |_, cx| {
                         let server = server.clone();
                         update(&this, cx, |view, cx| {
-                            view.change_auto_relogin(|settings| settings.server = server, cx)
+                            view.change_auto_relogin(move |settings| settings.server = server, cx)
                         })
                     })
                 })
@@ -1944,7 +1947,7 @@ fn jump_panel(
 mod tests {
     use super::*;
     use crate::{
-        accounts::account_settings::{self, AccountSettingsStore, GameOptions},
+        accounts::account_settings::{self, GameOptions},
         automation::game_settings::RenderingMode,
         tabs::{jobs::ScriptPhase, registry::TabPlayer},
     };
@@ -2511,6 +2514,7 @@ mod tests {
                 settings.options.frame_rate = Some(24);
             });
         });
+        cx.run_until_parked();
         let (tab, cx) = cx.add_window_view(|window, cx| {
             window.activate_window();
             PlayerView::detached(window, cx)
@@ -2562,9 +2566,12 @@ mod tests {
             cx.run_until_parked();
             assert!(cx.debug_bounds("options-form").is_none());
         }
-        let saved = AccountSettingsStore::open(folder.clone())
-            .get(&account)
-            .options;
+        let saved = crate::data_file::read_json::<account_settings::AccountSettings>(
+            &folder.join("artix/settings.json"),
+        )
+        .unwrap()
+        .unwrap()
+        .options;
         std::fs::remove_dir_all(folder).unwrap();
         saved
     }

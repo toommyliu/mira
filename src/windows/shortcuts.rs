@@ -261,6 +261,7 @@ mod tests {
             apply(cx);
             assert_eq!(cx.key_bindings().borrow().bindings().count(), bound);
         });
+        cx.run_until_parked();
         let saved: serde_json::Value =
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["appearance"], "light");

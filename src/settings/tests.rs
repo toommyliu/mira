@@ -18,19 +18,24 @@ fn locating_a_script_folder_keeps_its_place_without_duplicates(cx: &mut gpui::Te
         init(path.clone(), cx);
         add_script_folder(usb.into(), cx);
         add_script_folder(other.into(), cx);
-        fs::remove_file(&path).unwrap();
-
+    });
+    cx.run_until_parked();
+    fs::remove_file(&path).unwrap();
+    cx.update(|cx| {
         replace_script_folder(usb, usb.into(), cx);
         assert_eq!(script_folders(cx), [usb, other]);
-        assert!(!path.exists());
-
+    });
+    cx.run_until_parked();
+    assert!(!path.exists());
+    cx.update(|cx| {
         replace_script_folder(usb, moved.into(), cx);
         assert_eq!(script_folders(cx), [moved, other]);
 
         replace_script_folder(moved, other.into(), cx);
         assert_eq!(script_folders(cx), [other]);
-        assert_eq!(Settings::load(&path).unwrap().script_folders, [other]);
     });
+    cx.run_until_parked();
+    assert_eq!(Settings::load(&path).unwrap().script_folders, [other]);
     fs::remove_dir_all(dir).unwrap();
 }
 
@@ -168,14 +173,18 @@ fn a_custom_color_paints_only_its_variant_and_picking_the_default_clears_it() {
     );
 }
 
-#[test]
-fn opening_writes_the_full_settings_and_moves_an_unreadable_file_aside() {
+#[gpui::test]
+fn opening_writes_the_full_settings_and_moves_an_unreadable_file_aside(
+    cx: &mut gpui::TestAppContext,
+) {
     let folder = crate::test_support::scratch("settings-open");
     let path = folder.join("settings.json");
-    assert_eq!(
-        PreferencesStore::open(path.clone(), |_, _| {}).settings,
-        Settings::default()
-    );
+    let open = |cx: &mut gpui::TestAppContext| {
+        cx.update(|cx| init(path.clone(), cx));
+        cx.run_until_parked();
+    };
+    open(cx);
+    cx.read(|cx| assert_eq!(get(cx), &Settings::default()));
     let written: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(
         written["shortcuts"].as_object().unwrap().len(),
@@ -184,16 +193,14 @@ fn opening_writes_the_full_settings_and_moves_an_unreadable_file_aside() {
     assert_eq!(written["shortcuts"]["loadScript"], "cmd-o");
 
     fs::write(&path, r#"{"appearance":"dark"}"#).unwrap();
-    PreferencesStore::open(path.clone(), |_, _| {});
+    open(cx);
     let written: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(written["appearance"], "dark");
     assert_eq!(written["shortcuts"]["bank"], "cmd-b");
 
     fs::write(&path, "{ not json").unwrap();
-    assert_eq!(
-        PreferencesStore::open(path.clone(), |_, _| {}).settings,
-        Settings::default()
-    );
+    open(cx);
+    cx.read(|cx| assert_eq!(get(cx), &Settings::default()));
     assert!(data_file::backed_up(&folder, "{ not json"));
     assert_eq!(Settings::load(&path).unwrap(), Settings::default());
     fs::remove_dir_all(folder).unwrap();
@@ -216,12 +223,13 @@ fn a_no_op_after_startup_preserves_settings_that_could_not_be_read_or_backed_up(
         fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         set_sidebar(true, cx);
-        assert_eq!(fs::read_to_string(&path).unwrap(), original);
-
-        set_sidebar(false, cx);
-        assert!(Settings::load(&path).unwrap().hide_sidebar);
-        assert!(data_file::backed_up(&folder, original));
     });
+    cx.run_until_parked();
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    cx.update(|cx| set_sidebar(false, cx));
+    cx.run_until_parked();
+    assert!(Settings::load(&path).unwrap().hide_sidebar);
+    assert!(data_file::backed_up(&folder, original));
     fs::remove_dir_all(folder).unwrap();
 }
 
@@ -242,12 +250,14 @@ fn a_failed_startup_write_retries_the_loaded_settings(cx: &mut gpui::TestAppCont
     fs::write(&path, original).unwrap();
     let _restore = Restore(folder.clone());
     fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
-    cx.update(|cx| {
-        init(path.clone(), cx);
-        assert_eq!(fs::read_to_string(&path).unwrap(), original);
-        fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
-        set_sidebar(true, cx);
-    });
+    cx.update(|cx| init(path.clone(), cx));
+    cx.run_until_parked();
+    assert!(matches!(cx.read(save_state), SaveState::Failed(_)));
+    assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+    cx.update(|cx| set_sidebar(true, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.read(save_state), SaveState::Saved);
     let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     assert_eq!(saved["appearance"], "dark");
     assert_eq!(saved["shortcuts"]["bank"], "cmd-b");
@@ -264,28 +274,82 @@ fn retrying_unsaved_settings_does_not_reapply_them(cx: &mut gpui::TestAppContext
     cx.update(|cx| {
         cx.set_global(Changes(0));
         load(path.clone(), |_, cx| cx.global_mut::<Changes>().0 += 1, cx);
-        fs::remove_file(&path).unwrap();
-        fs::create_dir(&path).unwrap();
+    });
+    cx.run_until_parked();
+    let lock = data_file::block_replacement(&path);
+    cx.update(|cx| {
         set_appearance(Appearance::Dark, cx);
         set_appearance(Appearance::Light, cx);
-
+        assert_eq!(save_state(cx), SaveState::Pending);
         assert_eq!(get(cx).appearance, Appearance::Light);
         assert_eq!(cx.global::<Changes>().0, 2);
-        assert!(path.is_dir());
-
-        fs::remove_dir(&path).unwrap();
-        set_appearance(Appearance::Light, cx);
-        let saved = Settings::load(&path).unwrap();
-
-        assert_eq!(saved.appearance, Appearance::Light);
-        assert_eq!(cx.global::<Changes>().0, 2);
-
-        fs::remove_file(&path).unwrap();
-        set_appearance(Appearance::Light, cx);
-        assert!(!path.exists());
-        assert_eq!(cx.global::<Changes>().0, 2);
     });
+    cx.run_until_parked();
+    assert!(matches!(cx.read(save_state), SaveState::Failed(_)));
+    assert_eq!(
+        Settings::load(&path).unwrap().appearance,
+        Appearance::System
+    );
+    drop(lock);
+    cx.update(|cx| retry(cx));
+    cx.run_until_parked();
+    assert_eq!(cx.read(save_state), SaveState::Saved);
+    assert_eq!(Settings::load(&path).unwrap().appearance, Appearance::Light);
+    fs::remove_file(&path).unwrap();
+    cx.update(|cx| set_appearance(Appearance::Light, cx));
+    cx.run_until_parked();
+    assert!(!path.exists());
+    assert_eq!(cx.read(|cx| cx.global::<Changes>().0), 2);
     fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+fn a_late_retry_result_cannot_clear_a_newer_failure(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    cx.update(|cx| init(path.clone(), cx));
+    cx.run_until_parked();
+    let lock = data_file::block_replacement(&path);
+    cx.update(|cx| set_sidebar(false, cx));
+    cx.run_until_parked();
+    drop(lock);
+
+    // Finish the retry on disk but leave its acknowledgement waiting on the UI thread.
+    cx.read(retry);
+    while cx.dispatcher.tick(true) {}
+    assert!(Settings::load(&path).unwrap().hide_sidebar);
+    let lock = data_file::block_replacement(&path);
+    cx.update(|cx| set_appearance(Appearance::Dark, cx));
+    cx.run_until_parked();
+    assert!(matches!(cx.read(save_state), SaveState::Failed(_)));
+    drop(lock);
+
+    cx.update(|cx| {
+        retry(cx);
+        set_sidebar(true, cx);
+        retry(cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.read(save_state), SaveState::Saved);
+    let saved = Settings::load(&path).unwrap();
+    assert_eq!(saved.appearance, Appearance::Dark);
+    assert!(!saved.hide_sidebar);
+}
+
+#[gpui::test]
+fn quit_saves_the_last_edit_even_before_the_first_write_finishes(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    cx.update(|cx| {
+        init(path.clone(), cx);
+        set_sidebar(false, cx);
+        set_appearance(Appearance::Dark, cx);
+        set_sidebar(true, cx);
+    });
+    cx.quit();
+    let saved = Settings::load(&path).unwrap();
+    assert!(!saved.hide_sidebar);
+    assert_eq!(saved.appearance, Appearance::Dark);
 }
 
 #[derive(Default)]

@@ -1,6 +1,122 @@
 use super::*;
 
 #[gpui::test]
+fn dismissing_a_save_toast_restores_clicks_without_resizing_the_game(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::ruffle::{Msg, Runtime, Surface, view::ViewEvent};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    let client = cx.update(|cx| {
+        mira_ui::init(cx);
+        cx.set_reduce_motion(true);
+        settings::init(path.clone(), cx);
+        Client::empty_for_tests(dir.path(), cx)
+    });
+    let (_, cx) = cx.add_window_view(|_, _| Shown(client.clone()));
+    cx.simulate_resize(size(px(640.), px(300.)));
+    let (runtime, messages) = Runtime::observed();
+    let active = cx.update(|window, cx| {
+        client.update(cx, |client, cx| {
+            client.watch_notices(window, cx);
+            let active = hold_player(client, runtime, window, cx);
+            client.show(window, cx);
+            active
+        })
+    });
+    cx.run_until_parked();
+    let (full, frames) = next_frame_request(&messages);
+    frames.try_send(Surface::new(full)).unwrap();
+    cx.run_until_parked();
+    let bounds = active.read_with(cx, |tab, _| tab.player_bounds);
+    let locked = crate::data_file::block_replacement(&path);
+    cx.update(|_, cx| settings::set_confirm_close(false, cx));
+    cx.run_until_parked();
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let toast = "toast: Couldn’t save settings";
+    let card = cx.debug_bounds(toast).unwrap();
+    assert!(card.left() > bounds.left());
+    assert!(card.bottom() < bounds.bottom(), "{card:?} in {bounds:?}");
+    assert!(cx.debug_bounds("retry-settings").is_none());
+    assert_eq!(active.read_with(cx, |tab, _| tab.player_bounds), bounds);
+    assert!(
+        !messages
+            .try_iter()
+            .any(|msg| matches!(msg, Msg::Resize(..)))
+    );
+
+    cx.simulate_keystrokes("f6 escape");
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(toast).is_none());
+    cx.simulate_click(card.center(), Modifiers::none());
+    cx.run_until_parked();
+    assert!(
+        messages
+            .try_iter()
+            .any(|msg| matches!(msg, Msg::View(ViewEvent::MouseDown { .. })))
+    );
+    drop(locked);
+    cx.update(|_, cx| settings::retry(cx));
+    cx.run_until_parked();
+    let locked = crate::data_file::block_replacement(&path);
+    cx.update(|_, cx| settings::set_confirm_close(true, cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(toast).is_some());
+    drop(locked);
+    cx.update(|_, cx| settings::retry(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(toast).is_none());
+}
+
+#[gpui::test]
+fn dismissing_a_save_error_keeps_the_download_toast(cx: &mut gpui::TestAppContext) {
+    use crate::{packages::dotnet::RuntimeState, windows::dotnet::test_runtime};
+
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("settings.json");
+    std::fs::write(&path, "{}").unwrap();
+    let _locked = crate::data_file::block_replacement(&path);
+    let progress = cx.update(|cx| {
+        mira_ui::init(cx);
+        cx.set_reduce_motion(true);
+        settings::init(path.clone(), cx);
+        test_runtime(
+            RuntimeState::Downloading {
+                received: 1,
+                total: 3,
+            },
+            cx,
+        )
+    });
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        window.activate_window();
+        let client = Client::empty_for_tests(dir.path(), cx);
+        client.update(cx, |client, cx| client.watch_notices(window, cx));
+        Shown(client)
+    });
+    cx.run_until_parked();
+    cx.update(|_, cx| settings::set_confirm_close(false, cx));
+    cx.run_until_parked();
+    cx.simulate_keystrokes("f6");
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let download = "toast: Downloading .NET for C# scripts";
+    let save = "toast: Couldn’t save settings";
+    assert!(cx.debug_bounds(download).unwrap().bottom() < cx.debug_bounds(save).unwrap().top());
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(save).is_none());
+    assert!(cx.debug_bounds(download).is_some());
+    progress.send_replace(RuntimeState::Ready);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds(download).is_none());
+    assert!(cx.debug_bounds(save).is_none());
+}
+
+#[gpui::test]
 fn a_stalled_tile_joins_without_blocking_the_grid(cx: &mut gpui::TestAppContext) {
     use crate::ruffle::{Runtime, Surface};
     let (client, cx) = client_window(cx);
