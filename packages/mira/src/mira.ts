@@ -10,10 +10,10 @@ import * as Scope from "effect/Scope";
 import { drive, type Yielded } from "./drive.ts";
 import { millis, waitMillis } from "./duration.ts";
 import { inputs } from "./inputs.ts";
-import { snapshotJsonObject } from "./json.ts";
+import { finite, snapshotJson } from "./json.ts";
 import { publishStatus } from "./native.ts";
 import { background, exited, exiting, failed, stopping } from "./run.ts";
-import { ask, callDomain, callPatch, finite, prepared } from "./call.ts";
+import { ask, callDomain, callPatch, prepared } from "./call.ts";
 import type { WireArgs } from "./wire.generated.ts";
 
 export type { AbortEvent, AbortListener, AbortSignal } from "./abort.ts";
@@ -1553,7 +1553,7 @@ export const Packets = {
   sendToServer: (packet: `%xt%zm%${string}%`) => packets<boolean>("sendToServer", { packet }),
   /** Injects a JSON packet into the client as if it came from the server. */
   sendToClient: (data: { readonly cmd: string; readonly [key: string]: unknown }) =>
-    packets<boolean>(() => ["sendToClient", { data: snapshotJsonObject(data) }]),
+    packets<boolean>(() => ["sendToClient", { data: snapshotJson(data, "packet") }]),
 };
 
 /** @group Events */
@@ -1932,9 +1932,10 @@ export const Flash = {
   getStatic: <A = Json>(path: string) => flash<A | null>("getStatic", { path }),
   /** @returns `true` if any segment along `path` is null or missing. */
   isNull: (path: string) => flash<boolean>("isNull", { path }),
-  set: (path: string, value: Json) => flash<void>("set", { path, value }),
+  set: (path: string, value: Json) =>
+    flash<void>(() => ["set", { path, value: snapshotJson(value) }]),
   call: <A = Json>(path: string, ...args: readonly Json[]) =>
-    flash<A | null>("call", { path, args }),
+    flash<A | null>(() => ["call", { path, args: snapshotJson(args, "args") }]),
 };
 
 export type Json =
@@ -2046,7 +2047,10 @@ const gather = <A extends Json>(
   value: A,
   { timeout }: ArmyStepOptions = {},
 ): Effect.Effect<readonly A[]> =>
-  army<readonly A[]>(() => ["gather", { label, value, timeoutMs: armyTimeoutMs(timeout) }]);
+  army<readonly A[]>(() => [
+    "gather",
+    { label, value: snapshotJson(value), timeoutMs: armyTimeoutMs(timeout) },
+  ]);
 
 const until = <RunScope extends Scope.Scope = never>(
   label: string,

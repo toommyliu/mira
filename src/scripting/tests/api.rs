@@ -1556,6 +1556,52 @@ export default function* () {
 }
 
 #[test]
+fn invalid_json_values_never_reach_the_player() {
+    assert_script_requests(
+        r#"import { Army, Flash, Packets } from "mira";
+
+export default function* () {
+  let hooks = 0;
+  const hook = { toJSON() { hooks++; return NaN; } };
+  const invalid = [
+    NaN, Infinity, -Infinity, { nested: [NaN] }, hook, [hook],
+    undefined, [undefined], JSON.rawJSON("1e400"),
+  ];
+  for (const value of invalid) {
+    for (const action of [
+      Flash.set("world.data", value),
+      Flash.call("world.update", "name", value),
+      Army.gather("items", value),
+      Packets.sendToClient({ cmd: "items", rows: [value] }),
+    ]) {
+      try {
+        yield* action;
+      } catch (error) {
+        if (error instanceof Error && error.stack.includes("main.ts") &&
+            /value|args|data/.test(error.message)) continue;
+        throw error;
+      }
+      throw new Error("accepted an invalid JSON value");
+    }
+  }
+  if (hooks !== 0) throw new Error("ran a serialization hook");
+  yield* Flash.set("world.data", null);
+  let reads = 0;
+  const row = { get n() { return ++reads === 1 ? JSON.rawJSON("9007199254740993") : NaN; } };
+  yield* Flash.call("world.update", [false, 0], row, row);
+  yield* Army.gather("items", { values: [null, "ok"] });
+}
+"#,
+        json!([
+            { "domain": "flash", "op": "set", "path": "world.data", "value": null },
+            { "domain": "flash", "op": "call", "path": "world.update",
+              "args": [[false, 0], { "n": 9007199254740993_u64 }, { "n": 9007199254740993_u64 }] },
+            { "domain": "army", "op": "gather", "label": "items", "value": { "values": [null, "ok"] } }
+        ]),
+    );
+}
+
+#[test]
 fn numbers_that_are_not_finite_throw_range_errors_when_yielded_before_any_player_call() {
     let folder = Folder::new(&[(
         "main.js",

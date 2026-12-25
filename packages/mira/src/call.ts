@@ -1,5 +1,6 @@
 import * as Effect from "effect/Effect";
 
+import { finite } from "./json.ts";
 import { send, type Channel } from "./native.ts";
 import { wireFields, type WireArgs, type WireFields, type WireShape } from "./wire.generated.ts";
 
@@ -44,11 +45,6 @@ export const prepared = <T>(build: () => T): (() => T) => {
   }
 };
 
-export const finite = (key: string, value: number): number => {
-  if (!Number.isFinite(value)) throw new RangeError(`${key} must be a finite number`);
-  return value;
-};
-
 const isTuple = (shape: WireShape): shape is Extract<WireShape, readonly unknown[]> =>
   Array.isArray(shape);
 
@@ -60,7 +56,9 @@ const pick = (key: string, shape: WireShape, value: unknown): unknown => {
     throw new TypeError(`Mira can't send ${typeof value} as ${key}`);
   if (!isTuple(shape)) return pickFields(shape, value);
   if (shape.length === 1)
-    return Array.isArray(value) ? value.map((item) => pick(key, shape[0], item)) : value;
+    return shape[0] !== "json" && Array.isArray(value)
+      ? value.map((item) => pick(key, shape[0], item))
+      : value;
   const [tag, variants] = shape;
   return pickFields(variants[Reflect.get(value, tag)] ?? { [tag]: "scalar" }, value);
 };
