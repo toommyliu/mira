@@ -122,8 +122,6 @@ pub(crate) enum Report {
 
 #[derive(Debug, thiserror::Error)]
 pub(crate) enum AttemptError {
-    #[error("The game connected to a different server.")]
-    WrongServer,
     #[error(transparent)]
     Login(#[from] LoginError),
     #[error(transparent)]
@@ -136,7 +134,7 @@ impl AttemptError {
     fn retryable(&self) -> bool {
         match self {
             Self::Connect(error) => error.retryable(),
-            Self::WrongServer | Self::Login(_) | Self::Call(_) => true,
+            Self::Login(_) | Self::Call(_) => true,
         }
     }
 }
@@ -187,7 +185,7 @@ pub(crate) async fn recover(
 ) -> Result<LoginOutcome, AttemptError> {
     let of = settings.retries + 1;
     let cap = Duration::from_secs(settings.backoff_cap_seconds.into());
-    let mut backoff = Duration::from_secs(settings.backoff_seconds.into()).min(cap);
+    let mut backoff = Duration::from_secs(settings.backoff_seconds.into());
     let mut attempt = 1;
     loop {
         let waiting = |countdown| match attempt {
@@ -237,14 +235,19 @@ async fn attempt_once(
     if bridge::auth::is_logged_in(loader)? || auth::connection_dialog(loader)?.is_some() {
         bridge::auth::logout(loader)?;
     }
-    if !auth::server_selection_shown(loader)?
-        && auth::login(loader, credentials).await? == LoginOutcome::InGame
-    {
+    let listed = auth::server_selection_shown(loader)?;
+    let reuse_list = listed
+        && auth::username(loader)?
+            .is_some_and(|name| crate::domain::same_name(&name, &credentials.username));
+    if listed && !reuse_list {
+        bridge::auth::logout(loader)?;
+    }
+    if !reuse_list && auth::login(loader, credentials).await? == LoginOutcome::InGame {
         return if reached()? {
             Ok(LoginOutcome::InGame)
         } else {
             bridge::auth::logout(loader)?;
-            Err(AttemptError::WrongServer)
+            Err(ConnectError::WrongServer.into())
         };
     }
     let Some(server) = desired_server else {
@@ -252,7 +255,6 @@ async fn attempt_once(
     };
     match auth::connect(loader, server).await {
         Ok(()) => Ok(LoginOutcome::InGame),
-        Err(ConnectError::WrongServer) => Err(AttemptError::WrongServer),
         Err(
             error @ (ConnectError::Refused {
                 refusal: Refusal::Full | Refusal::Offline,
@@ -465,6 +467,25 @@ pub(super) mod tests {
     fn connection(status: &str) -> Event {
         Event::Connection {
             status: status.into(),
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn only_reuses_the_server_list_for_the_requested_account() {
+        for (username, logins) in [("PLAYER1", 0), ("other", 1)] {
+            let (world, loader) = World::new();
+            world.game.borrow_mut().listed = true;
+            let credentials = Credentials {
+                username: username.into(),
+                password: "pw".into(),
+            };
+            let outcome = attempt_once(&loader, &credentials, Some("Twilly"))
+                .await
+                .unwrap();
+            assert_eq!(outcome, LoginOutcome::InGame);
+            let game = world.game.borrow();
+            assert_eq!(game.logins.len(), logins);
+            assert_eq!(game.connects, ["Twilly"]);
         }
     }
 
