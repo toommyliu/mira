@@ -52,6 +52,16 @@ public class GameModelTests
     }
 
     [Fact]
+    public void Invalid_aura_durations_are_handled_as_malformed_data()
+    {
+        var bot = new Offline(answers: new()
+        {
+            ["skua.targetAuras"] = """[{"nam":"Mist","dur":3.1e38}]""",
+        }).Bot();
+        Assert.Empty(bot.Target.Auras);
+    }
+
+    [Fact]
     public void The_aura_clock_handles_missing_and_out_of_range_timestamps()
     {
         var aura = new Aura();
