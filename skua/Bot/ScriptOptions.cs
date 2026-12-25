@@ -88,7 +88,7 @@ public sealed class ScriptOptions(JsonObject supplied) : IScriptOptionContainer
     public void SetDefaults()
     {
         foreach (var (_, option) in Keyed())
-            OptionValues[option] = option.DefaultValue?.ToString() ?? string.Empty;
+            Set(option, option.DefaultValue);
     }
 
     public T? Get<T>(IOption? option) where T : IConvertible
@@ -115,7 +115,7 @@ public sealed class ScriptOptions(JsonObject supplied) : IScriptOptionContainer
     public void Set<T>(IOption? option, T value)
     {
         if (option is not null)
-            OptionValues[option] = value?.ToString() ?? string.Empty;
+            OptionValues[option] = Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
     }
 
     public void Load() { }
