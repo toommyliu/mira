@@ -1245,7 +1245,7 @@ fn a_versioned_schedule_file_prevents_rekeying_and_saving(cx: &mut gpui::TestApp
     fs::write(&accounts, r#"{"version":2,"accounts":[],"setups":[]}"#).unwrap();
     cx.update(AccountsStore::reload);
     let save = cx.update(|cx| super::save(id(1), december_trigger(), cx));
-    assert!(matches!(save, Err(super::ScheduleError::Unread)));
+    assert!(matches!(save, Err(super::ScheduleError::Unsupported)));
     assert_eq!(fs::read_to_string(&schedules).unwrap(), future);
     assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
 }
@@ -1288,6 +1288,25 @@ async fn schedules_wait_for_a_move_that_accounts_json_holds_up_and_then_run(
         assert_eq!(open(&folder).schedules.len(), 2);
         fs::remove_dir_all(folder).unwrap();
     }
+}
+
+#[gpui::test]
+fn startup_waits_to_retry_unread_schedules(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("schedules.json");
+    fs::write(&path, WRITTEN).unwrap();
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    let (accounts, schedules) = super::load_with_accounts(dir.path());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+
+    cx.update(|cx| {
+        AccountsStore::from_loaded(accounts).install(cx);
+        ScheduleDriver::from_loaded(schedules, cx).start(missing, cx);
+    });
+    cx.run_until_parked();
+    assert!(cx.read(|cx| super::planned(id(1), cx)).is_none());
+    cx.executor().advance_clock(Duration::from_secs(60));
+    assert!(cx.read(|cx| super::planned(id(1), cx)).is_some());
 }
 
 #[gpui::test]
