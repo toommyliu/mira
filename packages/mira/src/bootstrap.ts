@@ -17,13 +17,16 @@ export { preserveThrow } from "./drive.ts";
 type Settle = {
   (outcome: "completed" | "stopped"): void;
   (outcome: "exited", request: ExitRequest): void;
+  (outcome: "failed", error: Error): void;
   (outcome: "failed", message: string, stack?: string): void;
 };
 
 type ConsoleLevel = "debug" | "info" | "warn" | "error";
 
 declare const console: Record<ConsoleLevel, (...values: unknown[]) => void>;
+declare const Error: ErrorConstructor & { isError(value: unknown): value is Error };
 
+const isError = Error.isError;
 const GeneratorFunction = Object.getPrototypeOf(function* () {}).constructor;
 
 const consoleLevel = (level: LogLevel.LogLevel): ConsoleLevel => {
@@ -117,6 +120,7 @@ export function start(exported: unknown, settle: Settle): () => void {
       return request === undefined ? settle("stopped") : settle("exited", request);
     }
     const error = Cause.squash(exit.cause);
+    if (isError(error)) return settle("failed", error);
     if (error instanceof Error) return settle("failed", error.message, error.stack);
     settle("failed", String(error), Cause.pretty(exit.cause));
   });

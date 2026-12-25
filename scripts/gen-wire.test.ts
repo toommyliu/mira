@@ -745,6 +745,7 @@ test("native packet failures keep the script call site", async () => {
   );
   assert.equal(requests.length, 1);
   assert.equal(result[0], "failed");
-  assert.equal(result[1], "client offline");
-  assert.match(String(result[2]), /createValidPacket/);
+  assert.ok(result[1] instanceof Error);
+  assert.equal(result[1].message, "client offline");
+  assert.match(result[1].stack ?? "", /createValidPacket/);
 });
