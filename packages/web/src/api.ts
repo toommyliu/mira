@@ -349,16 +349,13 @@ export type InputField = typeof InputField.Type;
 
 const Values = Schema.Record(Schema.String, Schema.Unknown);
 
-export const ScriptInputs = Schema.Union([
-  Schema.Struct({
-    kind: Schema.Literal("typescript"),
-    fields: Schema.Array(InputField),
-    presets: Schema.Array(Preset),
-    current: Values,
-    defaults: Values,
-  }),
-  Schema.Struct({ kind: Schema.Literal("skua"), presets: Schema.Array(Preset) }),
-]);
+export const ScriptInputs = Schema.Struct({
+  fields: Schema.Array(InputField),
+  unread: Schema.Boolean,
+  presets: Schema.Array(Preset),
+  current: Values,
+  defaults: Values,
+});
 export type ScriptInputs = typeof ScriptInputs.Type;
 
 export const Servers = Schema.Struct({
@@ -467,10 +464,12 @@ async function read<T>(
   token: Token,
   path: string,
   decode: (input: unknown) => { _tag: "Success"; value: T } | { _tag: "Failure" },
+  signal?: AbortSignal,
 ): Promise<Fetched<T>> {
   const response = await fetch(path, {
     headers: { Authorization: `Bearer ${token}` },
     cache: "no-store",
+    signal: signal ?? null,
   }).catch(() => null);
   if (response === null) return { kind: "unreachable" };
   if (response.status === 401) return { kind: "signedOut" };
@@ -482,8 +481,8 @@ async function read<T>(
 }
 
 export const library = (token: Token) => read(token, "/api/v1/scripts", decodeLibrary);
-export const inputs = (token: Token, id: ScriptId) =>
-  read(token, `/api/v1/scripts/${encodeURIComponent(id)}/inputs`, decodeInputs);
+export const inputs = (token: Token, id: ScriptId, signal: AbortSignal) =>
+  read(token, `/api/v1/scripts/${encodeURIComponent(id)}/inputs`, decodeInputs, signal);
 export const servers = (token: Token) => read(token, "/api/v1/servers", decodeServers);
 
 export type Posted =

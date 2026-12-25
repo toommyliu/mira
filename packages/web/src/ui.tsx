@@ -313,7 +313,10 @@ export function problem(sent: Sent): string | null {
   }
 }
 
-export function createLoad<K, T>(key: () => K | null, load: (key: K) => Promise<Fetched<T>>) {
+export function createLoad<K, T>(
+  key: () => K | null,
+  load: (key: K, signal: AbortSignal) => Promise<Fetched<T>>,
+) {
   const remote = useRemote();
   const [attempt, setAttempt] = createSignal(0);
   const [state, setState] = createSignal<Loaded<T> | null>(null);
@@ -324,16 +327,14 @@ export function createLoad<K, T>(key: () => K | null, load: (key: K) => Promise<
         setState(null);
         return;
       }
-      let live = true;
+      const dropped = new AbortController();
       setState({ kind: "loading" });
-      void load(key).then((result) => {
-        if (!live) return;
+      void load(key, dropped.signal).then((result) => {
+        if (dropped.signal.aborted) return;
         if (result.kind === "signedOut") remote.signOut();
         setState(result);
       });
-      return () => {
-        live = false;
-      };
+      return () => dropped.abort();
     },
   );
   return { state, retry: () => setAttempt((n) => n + 1) };

@@ -132,6 +132,13 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     }));
   });
 
+  const choose = (id: ScriptId | null) => {
+    if (id === chosen()) return;
+    setChosen(id);
+    setPick({ kind: "current" });
+    if (id !== null) setFailures([]);
+  };
+
   let autoPicked = false;
   createEffect(lib, (current) => {
     if (current === null) return;
@@ -139,7 +146,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     if (currentChosen !== null) {
       const matched = current.entries.find((each) => each.id === currentChosen);
       if (matched === undefined) {
-        setChosen(null);
+        choose(null);
       } else {
         const currentPick = pick();
         if (
@@ -153,21 +160,17 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     }
     if (autoPicked) return;
     autoPicked = true;
-    setChosen(current.recents[0] ?? current.entries[0]?.id ?? null);
+    choose(current.recents[0] ?? current.entries[0]?.id ?? null);
   });
   const entry = createMemo(() => entries().find((each) => each.id === chosen()) ?? null);
-  createEffect(chosen, (id) => {
-    setPick({ kind: "current" });
-    if (id !== null) setFailures([]);
-  });
 
   const custom = createLoad(
     () => (pick().kind === "custom" ? chosen() : null),
-    (id) => inputs(remote.token, id),
+    (id, signal) => inputs(remote.token, id, signal),
   );
   const fields = createMemo(() => {
     const state = custom.state();
-    return state?.kind === "ok" && state.value.kind === "typescript" ? state.value : null;
+    return state?.kind === "ok" ? state.value : null;
   });
   createEffect(fields, (current) => {
     if (current !== null)
@@ -361,7 +364,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
                   onValueChange={(next) => {
                     if (next === null) return;
                     setFromRecent(next.recent);
-                    setChosen(next.id);
+                    choose(next.id);
                   }}
                 >
                   <For each={sections()}>
@@ -420,9 +423,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
                           value: `preset:${preset.id}`,
                           label: preset.name,
                         })),
-                        ...(current().kind === "typescript"
-                          ? [{ value: "custom", label: "Custom for this run" }]
-                          : []),
+                        { value: "custom", label: "Custom for this run" },
                       ]}
                       onChange={(raw) =>
                         setPick(
@@ -445,7 +446,13 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
                       {(loaded) => (
                         <Show
                           when={loaded().fields.length > 0}
-                          fallback={<p class="muted">This script has no inputs.</p>}
+                          fallback={
+                            <p class="muted">
+                              {loaded().unread
+                                ? "Mira couldn't read this script's inputs, so this run uses the script's defaults."
+                                : "This script has no inputs."}
+                            </p>
+                          }
                         >
                           <InputFields
                             fields={loaded().fields}
