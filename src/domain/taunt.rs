@@ -85,16 +85,15 @@ pub(crate) async fn cast(
         mon_map_id.selector(),
         SCROLL_OF_ENRAGE,
     )?;
-    let Some(action) = inventory::row(dispatched)
-        .and_then(|row| row.number("actionId"))
-        .and_then(wire::whole::<i64>)
-    else {
-        return Ok(false);
-    };
-    let landed = actions
-        .answer(ACKNOWLEDGED_WITHIN, |packet| packet.landed(action, me))
-        .await
-        .unwrap_or(false);
+    let landed =
+        if let Some(action) = inventory::row(dispatched).and_then(|row| row.integer("actionId")) {
+            actions
+                .answer(ACKNOWLEDGED_WITHIN, |packet| packet.landed(action, me))
+                .await
+                .unwrap_or(false)
+        } else {
+            false
+        };
     if let Some(CombatTarget::Monster(previous)) = before
         && previous.mon_map_id != mon_map_id
         && !calm.broken()
@@ -213,6 +212,34 @@ mod tests {
         let actions = Packets::subscribe(|wants| events.subscribe(wants));
         assert_eq!(cast(&loader, actions, MonMapId(7)).await, Ok(false));
         assert_eq!(loader.total_calls(), 0);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_declined_scroll_restores_only_a_target_it_changed() {
+        for switched in [false, true] {
+            let mut target = 3;
+            let loader = FakeLoader::new(move |callback, args| match callback {
+                "player.getUserId" => Ok(Value::Number(28552.0)),
+                "combat.getTarget" => Ok(value(json!({ "type": "monster", "monMapId": target }))),
+                "combat.castConsumableOnMonster" => {
+                    if switched {
+                        target = 7;
+                    }
+                    Ok(Value::Null)
+                }
+                "combat.attackMonster" => {
+                    assert_eq!(args, &[MonMapId(3).selector()]);
+                    Ok(Value::Bool(true))
+                }
+                _ => panic!("{callback}"),
+            });
+            let events = Events::default();
+            let actions = Packets::subscribe(|wants| events.subscribe(wants));
+            let now = tokio::time::Instant::now();
+            assert_eq!(cast(&loader, actions, MonMapId(7)).await, Ok(false));
+            assert_eq!(now.elapsed(), Duration::ZERO);
+            assert_eq!(loader.count("combat.attackMonster"), usize::from(switched));
+        }
     }
 
     #[tokio::test(start_paused = true)]
