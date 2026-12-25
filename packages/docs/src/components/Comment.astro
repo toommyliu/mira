@@ -1,5 +1,5 @@
 ---
-import { icon, svgAttributes } from "../icons.ts";
+import { TriangleAlert } from "lucide-static";
 import { renderMarkdown } from "../markdown.ts";
 import {
   defaultMarkdown,
@@ -33,11 +33,7 @@ const hasMeta = defaultValue !== "" || returns !== "" || fails !== undefined;
     <div class="comment">
       {notice !== "" && (
         <div class="deprecation">
-          <svg {...svgAttributes}>
-            {icon("triangle-alert").map(({ tag: Tag, attributes }) => (
-              <Tag {...attributes} />
-            ))}
-          </svg>
+          <span aria-hidden="true" set:html={TriangleAlert} />
           <Fragment set:html={notice} />
         </div>
       )}
