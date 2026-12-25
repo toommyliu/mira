@@ -708,7 +708,7 @@ impl Client {
         };
         let view = view?;
         let player = self.sidebar.game_area(window, cx);
-        let bar = bar_layout(window, self.sidebar, self.sessions.len(), cx.theme());
+        let bar = bar_layout(window, self.sidebar, cx.theme());
         view.update(cx, |view, _| {
             view.bar_layout = bar;
             view.seed_layout(player, window);
@@ -1363,8 +1363,7 @@ impl Client {
                     .child(
                         bar_icon_button("new-session", Icon::Plus, "New tab")
                             .on_click(cx.listener(|this, _, window, cx| this.new_tab(window, cx))),
-                    )
-                    .child(self.grid_toggle(cx)),
+                    ),
             )
             .child(list)
             .child(drag_area().flex_1())
@@ -1416,13 +1415,16 @@ impl Client {
             .gap(layout.space(0.5))
             .occlude()
             .child(div().relative().child(toggle).children(dot))
-            .children(tally.map(|tally| self.tab_menu(tally, cx)))
+            .when(self.sidebar == Sidebar::Hidden, |row| {
+                let menu = self.tab_menu(tally, cx);
+                row.child(with_tally_dot(menu, tally, cx.theme()))
+            })
     }
 
-    fn tab_menu(&self, tally: Tally, cx: &mut Context<Self>) -> DropdownMenu {
+    fn tab_menu(&self, tally: Option<Tally>, cx: &mut Context<Self>) -> DropdownMenu {
         let client = cx.weak_entity();
         DropdownMenu::new("tab-menu")
-            .trigger(tab_menu_button(tally, cx.theme()))
+            .trigger(tab_menu_button(tally))
             .disabled(self.asking())
             .width(TAB_MENU_WIDTH)
             .items(move |_, cx| {
@@ -1430,7 +1432,7 @@ impl Client {
                     return Vec::new();
                 };
                 let this = this.read(cx);
-                tab_items(&client, &this.rows(cx), this.active, this.layout, cx)
+                tab_items(&client, &this.rows(cx), this.active, cx)
             })
     }
 
@@ -1441,15 +1443,6 @@ impl Client {
             Layout::Grid => Layout::Single,
         };
         self.set_layout(next, window, cx);
-    }
-
-    fn grid_toggle(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let (label, glyph) = match self.layout {
-            Layout::Single => ("Grid view", Icon::LayoutGrid),
-            Layout::Grid => ("Single view", Icon::Square),
-        };
-        bar_icon_button("grid", glyph, label)
-            .on_click(cx.listener(|this, _, window, cx| this.toggle_grid(window, cx)))
     }
 
     fn grid(
@@ -1522,29 +1515,26 @@ impl Client {
     }
 }
 
-fn tab_menu_button(tally: Tally, theme: &Theme) -> Button {
-    let says = tally.says();
-    let mark = tally.dot(theme);
-    Button::new("tab-menu", format!("Tabs, {says}"))
-        .variant(Variant::Ghost)
-        .size(Size::Small)
-        .child(
-            h_flex()
-                .debug_selector(|| "tab-menu".into())
-                .gap(theme.space(1.5))
-                .when(mark.is_some(), |label| label.child(tab_row::dot(mark)))
-                .child(says)
-                .when(mark.is_none(), |label| {
-                    label.text_color(theme.muted_foreground)
-                }),
-        )
+fn with_tally_dot(menu: DropdownMenu, tally: Option<Tally>, theme: &Theme) -> gpui::Div {
+    div()
+        .relative()
+        .debug_selector(|| "tab-menu".into())
+        .child(menu)
+        .children(tally.map(|tally| tally.dot(theme).absolute().top(px(2.0)).right(px(2.0))))
+}
+
+fn tab_menu_button(tally: Option<Tally>) -> Button {
+    let label = match tally {
+        Some(tally) => format!("Tabs · {}", tally.says()).into(),
+        None => SharedString::from("Tabs"),
+    };
+    bar_icon_button("tab-menu", Icon::GalleryVerticalEnd, label)
 }
 
 fn tab_items(
     client: &WeakEntity<Client>,
     rows: &[TabRow],
     active: usize,
-    layout: Layout,
     cx: &App,
 ) -> Vec<MenuItem> {
     let theme = cx.theme();
@@ -1558,9 +1548,11 @@ fn tab_items(
             let close = on_client(client, move |client, window, cx| {
                 client.request_close(index, window, cx)
             });
-            row.item(theme, keys_for(&SelectSession(index), cx), select)
-                .checked(index == active)
-                .dismiss("Close tab", close)
+            let item = row.item(theme, index == active, select, close);
+            match keys_for(&SelectSession(index), cx) {
+                Some(keys) => item.key(keys),
+                None => item,
+            }
         })
         .collect();
     if !items.is_empty() {
@@ -1570,16 +1562,6 @@ fn tab_items(
     items.push(with_shortcut(
         MenuItem::action("New tab", new_tab).pinned(),
         &NewSession,
-        cx,
-    ));
-    let grid = match layout {
-        Layout::Single => "Grid view",
-        Layout::Grid => "Single view",
-    };
-    let toggle_grid = on_client(client, Client::toggle_grid);
-    items.push(with_shortcut(
-        MenuItem::action(grid, toggle_grid).pinned(),
-        &ToggleGrid,
         cx,
     ));
     items
@@ -1605,7 +1587,7 @@ pub(super) fn reveal_tab(scroll: &ScrollHandle, index: usize, count: usize) {
     }
 }
 
-fn bar_icon_button(id: &'static str, glyph: Icon, label: &'static str) -> Button {
+fn bar_icon_button(id: &'static str, glyph: Icon, label: impl Into<SharedString>) -> Button {
     Button::icon(id, glyph, label)
         .size(Size::Small)
         .icon_size(px(14.0))
@@ -1625,13 +1607,11 @@ pub(super) struct BarLayout {
     pub(super) sidebar_hidden: bool,
 }
 
-fn bar_layout(window: &Window, sidebar: Sidebar, tabs: usize, theme: &Theme) -> BarLayout {
+fn bar_layout(window: &Window, sidebar: Sidebar, theme: &Theme) -> BarLayout {
     let lights = traffic_lights_inset(window);
     BarLayout {
         inset: match sidebar {
-            Sidebar::Hidden => {
-                lights + CONTROL_SM + Tally::widest(tabs, window, theme) + theme.space(6.0)
-            }
+            Sidebar::Hidden => lights + CONTROL_SM * 2.0 + theme.layout.space(0.5),
             Sidebar::Full => (lights + CONTROL_SM - theme.layout.sidebar).max(BAR_PADDING),
         },
         sidebar_hidden: sidebar == Sidebar::Hidden,
@@ -1706,7 +1686,7 @@ impl Render for Client {
         } else {
             self.prepare_players(window, cx);
         }
-        let bar = bar_layout(window, self.sidebar, self.sessions.len(), cx.theme());
+        let bar = bar_layout(window, self.sidebar, cx.theme());
         for session in &self.sessions {
             if session.view.read(cx).bar_layout != bar {
                 session.view.update(cx, |view, _| view.bar_layout = bar);
@@ -1765,13 +1745,15 @@ impl Client {
                 .as_ref()
                 .is_some_and(|rows| rows.iter().any(|row| row.glance.time.is_some()));
         clock::keep(&mut self.clock, ticking, cx);
-        let tally = (!shown).then(|| {
+        let tally = if shown {
+            None
+        } else {
             Tally::of(
                 self.sessions
                     .iter()
                     .map(|session| (self.standing(session, cx), session.unseen)),
             )
-        });
+        };
         let sidebar = rows.map(|rows| self.sidebar(rows, cx));
         let dialogs = self
             .sessions
