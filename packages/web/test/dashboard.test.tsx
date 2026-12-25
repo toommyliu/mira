@@ -5,7 +5,7 @@ import { Show, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { AccountView } from "../src/account.tsx";
-import { API, type Entry, type Fleet } from "../src/api.ts";
+import { API, type Entry, type Fleet, library } from "../src/api.ts";
 import { DAYS } from "../src/facts.ts";
 import { ServerPicker } from "../src/blocker.tsx";
 import { type Order, type Sent, blocked } from "../src/commands.ts";
@@ -105,6 +105,7 @@ afterEach(() => {
 });
 
 function show(start: Fleet, view: (list: () => Member[]) => JSX.Element, connection: Link = live) {
+  const [link, setLink] = createSignal(connection);
   const [current, setCurrent] = createSignal(start);
   const orders: Order[] = [];
   const replies: (Sent | Promise<Sent>)[] = [];
@@ -117,11 +118,11 @@ function show(start: Fleet, view: (list: () => Member[]) => JSX.Element, connect
   };
   const remote: Remote = {
     token,
-    link: () => connection,
+    link,
     fleet: current,
     members: list,
     now: () => 0,
-    blocked: () => blocked(connection),
+    blocked: () => blocked(link()),
     send,
     act: send,
     report: (sent) => {
@@ -135,7 +136,7 @@ function show(start: Fleet, view: (list: () => Member[]) => JSX.Element, connect
   };
   const root = document.body.appendChild(document.createElement("div"));
   unmount = render(() => <RemoteContext value={remote}>{view(list)}</RemoteContext>, root);
-  return { orders, replies, reported, failed, update: setCurrent };
+  return { orders, replies, reported, failed, update: setCurrent, connect: setLink };
 }
 
 function find<T extends HTMLElement>(selector: string, name?: string): T {
@@ -1148,6 +1149,63 @@ test("only the run buttons say why they're disabled while Mira is disconnected",
   }
   await settle();
   expect(orders).toEqual([]);
+});
+
+test("inputs that couldn't load while Mira was disconnected load once it reconnects", async () => {
+  const answer = fetch;
+  let up = true;
+  vi.stubGlobal("fetch", (path: string) =>
+    up ? answer(path) : Promise.reject(new TypeError("offline")),
+  );
+  const { connect } = show(fleet({ accounts: FOUR }), dialog);
+  await settle();
+  up = false;
+  connect({ kind: "retrying" });
+  await act(["Script library", "setValue", "hunt"]);
+  const note = () => document.querySelector(".detail .load-note")?.textContent.trim();
+  await vi.waitFor(() => expect(note()).toBe("Waiting for Mira to reconnect…"));
+  up = true;
+  connect(live);
+  await inputsShown();
+  expect(note()).toBeUndefined();
+});
+
+test("inputs still loading through a reconnect load again when that request fails", async () => {
+  const answer = fetch;
+  let lose: (error: Error) => void = () => {};
+  vi.stubGlobal("fetch", (path: string) =>
+    path.includes("/hunt/")
+      ? new Promise((_, reject) => {
+          lose = reject;
+        })
+      : answer(path),
+  );
+  const { connect } = show(fleet({ accounts: FOUR }), dialog);
+  await settle();
+  connect({ kind: "retrying" });
+  await act(["Script library", "setValue", "hunt"]);
+  await vi.waitFor(() => expect(document.querySelector(".detail .load-note")).not.toBeNull());
+  connect(live);
+  await settle();
+  vi.stubGlobal("fetch", answer);
+  lose(new TypeError("offline"));
+  await inputsShown();
+});
+
+test("a reply that cuts off counts as losing Mira, and an unreadable one doesn't", async () => {
+  const reply = (body: ReadableStream | string) =>
+    vi.stubGlobal("fetch", () => Promise.resolve(new Response(body)));
+  reply(
+    new ReadableStream({
+      start(stream) {
+        stream.enqueue(new TextEncoder().encode('{"sources":'));
+        stream.error(new TypeError("offline"));
+      },
+    }),
+  );
+  expect((await library(token)).kind).toBe("unreachable");
+  reply("<html>");
+  expect((await library(token)).kind).toBe("refused");
 });
 
 test("only the current server and offline servers can't be picked", async () => {

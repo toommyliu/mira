@@ -26,6 +26,9 @@ export type Link =
   | { kind: "outdated" }
   | { kind: "signedOut" };
 
+export const reconnecting = ({ kind }: Link) =>
+  kind === "connecting" || kind === "retrying" || kind === "paused";
+
 export interface Listener {
   readonly link: (link: Link) => void;
   readonly fleet: (fleet: Fleet) => void;
