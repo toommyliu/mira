@@ -367,7 +367,8 @@ impl Input {
         cx: &mut Context<Self>,
     ) {
         if !self.accepts(text) {
-            if !composing && self.marked.take().is_some() {
+            if !composing && self.marked.is_some() {
+                self.finish_edit();
                 cx.notify();
             }
             return;
@@ -384,17 +385,12 @@ impl Input {
         self.remember(!composing && range.is_empty());
         self.content =
             (self.content[..range.start].to_owned() + text + &self.content[range.end..]).into();
-        if self.marked.is_some()
-            && text.is_empty()
-            && self
-                .undo
-                .last()
-                .is_some_and(|before| before.content == self.content)
-        {
-            self.undo.pop();
-        }
         let end = range.start + text.len();
-        self.marked = (composing && !text.is_empty()).then_some(range.start..end);
+        if composing && !text.is_empty() {
+            self.marked = Some(range.start..end);
+        } else {
+            self.finish_edit();
+        }
         self.selected = selected
             .map(|new| {
                 range.start + utf8_offset(text, new.start)..range.start + utf8_offset(text, new.end)
@@ -411,11 +407,24 @@ impl Input {
             return;
         }
         self.typing = typing;
-        self.redo.clear();
         self.undo.push(Snapshot {
             content: self.content.clone(),
             selected: self.selected.clone(),
         });
+    }
+
+    fn finish_edit(&mut self) {
+        // A cancelled composition must leave both history stacks intact.
+        if self.marked.take().is_some()
+            && self
+                .undo
+                .last()
+                .is_some_and(|before| before.content == self.content)
+        {
+            self.undo.pop();
+            return;
+        }
+        self.redo.clear();
         if self.undo.len() > HISTORY {
             self.undo.remove(0);
         }
@@ -435,6 +444,9 @@ impl Input {
     }
 
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.marked.is_some() {
+            self.finish_edit();
+        }
         if let Some(snapshot) = self.undo.pop() {
             let current = self.restore(snapshot, cx);
             self.redo.push(current);
@@ -442,6 +454,9 @@ impl Input {
     }
 
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.marked.is_some() {
+            return;
+        }
         if let Some(snapshot) = self.redo.pop() {
             let current = self.restore(snapshot, cx);
             self.undo.push(current);
@@ -458,8 +473,8 @@ impl Input {
             .saturating_add(steps.saturating_mul(numeric.step))
             .clamp(numeric.min, numeric.max);
         self.remember(false);
-        self.marked = None;
         self.content = next.to_string().into();
+        self.finish_edit();
         self.select_text();
         cx.emit(InputEvent::Changed);
         cx.notify();
@@ -698,7 +713,7 @@ impl Input {
         self.content = SharedString::default();
         self.selected = 0..0;
         self.reversed = false;
-        self.marked = None;
+        self.finish_edit();
         cx.emit(InputEvent::Changed);
         cx.notify();
     }
@@ -867,7 +882,9 @@ impl EntityInputHandler for Input {
     }
 
     fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        self.marked = None;
+        if self.marked.is_some() {
+            self.finish_edit();
+        }
     }
 
     fn replace_text_in_range(

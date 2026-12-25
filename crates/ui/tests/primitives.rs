@@ -1926,6 +1926,23 @@ fn undo_treats_composition_and_commit_as_one_edit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn cancelling_composition_preserves_redo(cx: &mut TestAppContext) {
+    use gpui::EntityInputHandler as _;
+    let (input, cx) = focused_input(|input| input, cx);
+    cx.simulate_input("Swordhaven");
+    press(cx, "cmd-z");
+    assert_eq!(text(&input, cx), "");
+    cx.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "k", None, window, cx);
+            input.replace_and_mark_text_in_range(None, "", None, window, cx);
+        });
+    });
+    press(cx, "cmd-shift-z");
+    assert_eq!(text(&input, cx), "Swordhaven");
+}
+
+#[gpui::test]
 fn numeric_input_takes_digits_and_steps_within_its_range(cx: &mut TestAppContext) {
     use mira_ui::primitives::Numeric;
     let (input, cx) = focused_input(
