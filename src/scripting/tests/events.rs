@@ -403,6 +403,67 @@ export default function* () {
 }
 
 #[test]
+fn invalid_event_filters_fail_before_subscribing_or_triggering() {
+    let folder = Folder::new(&[(
+        "main.js",
+        r#"import { Wait } from "mira";
+
+export default function* () {
+  let triggered = false;
+  function* trigger() {
+    triggered = true;
+    return false;
+  }
+  for (const [field, filter] of [
+    ["type", { type: "other" }],
+    ["monMapId", { type: "monsterDeath", monMapId: "4" }],
+    ["monMapId", { type: "monsterDeath", monMapId: null }],
+    ["monMapId", { type: "message", monMapId: { number: "4" } }],
+    ["self", { type: "afk", self: "false" }],
+    ["username", { type: "playerJoined", username: true }],
+    ["username", { type: "playerState", username: "", self: true }],
+    ["map", { type: "mapJoined", map: " " }],
+    ["text", { type: "message", text: "" }],
+    ["state", { type: "playerState", state: "Dead" }],
+    ["targetType", { type: "auraRemoved", targetType: "enemy" }],
+    ["self", { type: "auraRemoved", self: true, targetType: "monster" }],
+    ["targetId", { type: "auraAdded", self: true, targetId: 0 }],
+    ["targetId", { type: "auraAdded", targetId: 1.5 }],
+    ["itemId", { type: "itemDrop", itemId: 0 }],
+    ["quantity", { type: "itemAdded", quantity: 2 ** 31 }],
+    ["questId", { type: "questCompleted", questId: -(2 ** 31) - 1 }],
+    ["icon", { type: "auraAdded", icon: { toJSON: () => null } }],
+    ["icon", { type: "auraAdded", icon: "" }],
+    ["duration", { type: "auraAdded", duration: "3.5" }],
+    ["duration", { type: "auraAdded", duration: NaN }],
+    ["duration", { type: "auraAdded", duration: Infinity }],
+  ]) {
+    const wait = Wait.forEvent(filter, { trigger });
+    try {
+      yield* wait;
+    } catch (error) {
+      if (error.message.includes(field)) continue;
+      throw error;
+    }
+    throw new Error(`accepted ${field} on ${filter.type}`);
+  }
+  if (triggered) throw new Error("the trigger ran");
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let finished = start(
+        &folder,
+        "main.js",
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(null)))),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(player.seen(), [Seen::Ended]);
+}
+
+#[test]
 fn an_undefined_event_filter_field_does_not_constrain_the_subscription() {
     let player = FakePlayer::default();
     let finished = start(

@@ -23,6 +23,7 @@ import {
 } from "../packages/mira/src/mira.ts";
 import { connect, deliver } from "../packages/mira/src/native.ts";
 import type { WireArgs } from "../packages/mira/src/wire.generated.ts";
+import { eventFields } from "./event-fields.ts";
 import { generateWire, requestTuples } from "./gen-wire.ts";
 import { RustModule } from "./rust-wire.ts";
 
@@ -230,6 +231,30 @@ function mutate(file: string, from: string, to: string) {
   });
 }
 
+test("event filters follow the Rust event fields, nullability and choice values", async () => {
+  const rust = (module: string) =>
+    readFileSync(new URL(`../src/scripting/${module}.rs`, import.meta.url), "utf8");
+  assert.equal(rust("events/fields"), eventFields(rust).rust, "Run pnpm gen:wire");
+  const renamed = await mutate(
+    "../domain/events",
+    "zone: String,",
+    '#[serde(rename = "area")] zone: String,',
+  );
+  assert.match(renamed, /zone: \{ area: "string" \}/);
+  await assert.rejects(
+    mutate("../domain/events", 'rename = "self"', 'rename = "local"'),
+    /Conflicting.*IsSelf/,
+  );
+  const required = await mutate("../domain/events", "icon: Option<String>", "icon: String");
+  assert.match(required, /duration: "number\?",\s+icon: "string"/);
+  const added = await mutate("../domain/mod", "Dead,\n    Idle,", "Dead, Away, Idle,");
+  assert.match(added, /state: \["dead", "away", "idle", "combat"\]/);
+  await assert.rejects(
+    mutate("../domain/events", "icon: Option<String>", "icon: Vec<String>"),
+    /icon/,
+  );
+});
+
 test("Rust visibility never becomes part of a serialized key", () => {
   for (const visibility of ["pub", "pub(crate)", "pub(super)", ""]) {
     const source =
@@ -426,13 +451,20 @@ test("item amounts and equipment options reach the native host under their wire 
 test("SDK requests preserve nested filters, profiles, patches and untagged HTTP bodies", async () => {
   const requests = captureRequests();
   function* script() {
-    const listener = yield* Events.subscribe({
-      type: "auraAdded",
+    const filter = {
+      type: "auraAdded" as const,
       name: "Focus",
       targetId: 42,
       self: true,
-      duration: null,
-    });
+      duration: 3.9999999999999996,
+      icon: null,
+      get monMapId(): never {
+        throw new Error("monMapId belongs to another event");
+      },
+    };
+    const open = Events.subscribe(filter);
+    filter.duration = 4;
+    const listener = yield* open;
     yield* listener.close();
     yield* Combat.kill("Frogzard", {
       profile: { onCooldown: "skip", steps: [{ skill: 2, pauseAfter: "1 second" }] },
@@ -457,7 +489,8 @@ test("SDK requests preserve nested filters, profiles, patches and untagged HTTP 
             ["name", "Focus"],
             ["targetId", { number: "42" }],
             ["self", true],
-            ["duration", null],
+            ["duration", { number: "3.9999999999999996" }],
+            ["icon", null],
           ],
         },
       },
