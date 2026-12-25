@@ -245,6 +245,14 @@ test("documented fields inside intersection and union aliases are surfaced", asy
   );
 });
 
+test("class properties show the getter's return type", async () => {
+  const { pages, links } = await load();
+  const script = pages.find((page) => page.slug === "script");
+  assert.ok(script);
+  const text = referenceMarkdown(script, links, new URL("https://example.org"));
+  assert.match(text, /aborted: boolean/);
+});
+
 test("script signatures show the yielded result and omit the scope supplied by Mira", async () => {
   const runtime = await load();
   assert.equal(
