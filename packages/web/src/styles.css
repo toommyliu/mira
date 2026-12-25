@@ -981,9 +981,11 @@ textarea.input {
   gap: 0 var(--space-8);
   align-content: start;
   align-items: baseline;
+  width: auto;
   min-height: 52px;
-  padding: var(--space-8) 0;
-  border-radius: 0;
+  margin-inline: calc(-1 * var(--space-8));
+  padding: var(--space-8);
+  outline-offset: -3px;
 }
 
 .tab-row:hover {
@@ -2938,7 +2940,7 @@ span.log-text[data-tone] {
 
   .accounts .tab-row {
     min-height: 60px;
-    padding: var(--space-10) 0;
+    padding-block: var(--space-10);
   }
 
   .accounts .nav-name {
@@ -2963,9 +2965,10 @@ span.log-text[data-tone] {
   }
 
   li:has(> .quick-fix:not(:empty)) > .tab-row {
-    flex: 1 1 140px;
+    flex: 1 1 calc(140px + 2 * var(--space-8));
     min-height: 40px;
-    padding: 0;
+    padding-block: 0;
+    outline-offset: 1px;
   }
 
   li:has(> .quick-fix:not(:empty)) .dot {
