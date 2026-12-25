@@ -15,7 +15,9 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const manifestPath = join(root, "Cargo.toml");
 const changelogFile = "packages/docs/src/content/docs/changelog.md";
 const changelogPath = join(root, changelogFile);
-const rootChangelogPath = join(root, "CHANGELOG.md");
+const rootChangelogFile = "CHANGELOG.md";
+const rootChangelogPath = join(root, rootChangelogFile);
+export const releaseFiles = ["Cargo.toml", "Cargo.lock", changelogFile, rootChangelogFile];
 const userFacing = [
   "packages/docs/src/content/docs/docs",
   "packages/mira/src",
@@ -496,17 +498,7 @@ async function ci(versionText: string, notesPath: string): Promise<void> {
     run("pnpm", ["exec", "oxfmt", changelogPath]);
     await writeFile(rootChangelogPath, rootChangelog(await readFile(changelogPath, "utf8")));
     run("cargo", ["update", "--workspace", "--offline", "--quiet"]);
-    run("git", [
-      "commit",
-      "--quiet",
-      "-m",
-      releaseSubject(version),
-      "--",
-      "Cargo.toml",
-      "Cargo.lock",
-      changelogPath,
-      rootChangelogPath,
-    ]);
+    run("git", ["commit", "--quiet", "-m", releaseSubject(version), "--", ...releaseFiles]);
   }
   const sha = run("git", ["rev-parse", "HEAD"]).trim();
   await publishAssets(slug, sha, formatVersion(version), body, existing, {

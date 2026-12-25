@@ -411,6 +411,12 @@ esac
 
   assert.equal(check("workflow_run", green), "ready=true\nlicense_run=17\n");
   writeFileSync(join(repo, "Cargo.toml"), withVersion(manifest, "0.1.3"));
+  const docs = "packages/docs/src/content/docs";
+  mkdirSync(join(repo, docs), { recursive: true });
+  writeFileSync(join(repo, docs, "changelog.md"), "### New");
+  writeFileSync(join(repo, "CHANGELOG.md"), "# Changelog");
+  writeFileSync(join(repo, "Cargo.lock"), "version = 4");
+  git("add", "Cargo.lock", "CHANGELOG.md", docs);
   git("commit", "--quiet", "-am", "chore: release 0.1.3");
   assert.equal(check("workflow_run", green), "ready=false\n");
   assert.match(
@@ -441,6 +447,13 @@ esac
     readFileSync(summary, "utf8"),
     /Already published as v0\.1\.3-nightly\.20261128\.41/,
   );
+
+  writeFileSync(join(repo, "main.rs"), "fn main() {}");
+  git("add", "main.rs");
+  git("commit", "--quiet", "-m", "chore: release 0.1.4");
+  const changed = git("rev-parse", "HEAD");
+  assert.equal(check("schedule", changed, { GREEN_SHA: head }), "ready=false\n");
+  assert.match(readFileSync(summary, "utf8"), /No push CI run/);
 });
 
 test("stable and nightly releases ship the pinned runtime, matching runners and verified deltas", (t) => {
