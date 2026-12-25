@@ -434,9 +434,13 @@ export function ServerPicker(props: {
       load.retry();
     }, wait);
   };
+  let shown = true;
+  onCleanup(() => {
+    shown = false;
+  });
   const choose = async (server: string) => {
     const failed = await sendBulk(remote, { action: "select_server", server }, props.members);
-    props.onSent?.(failed);
+    if (shown) props.onSent?.(failed);
   };
   return (
     <div class="servers-panel">
