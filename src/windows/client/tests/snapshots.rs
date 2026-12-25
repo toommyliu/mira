@@ -69,13 +69,7 @@ fn snapshot_close_running_scripts() {
                 client.closing = Some(if window {
                     Closing::window(12)
                 } else {
-                    Closing {
-                        open: true,
-                        target: CloseTarget::Tab {
-                            view: cx.entity_id(),
-                            title: "Close Player1?".into(),
-                        },
-                    }
+                    Closing::tab(cx.entity_id(), "Player1")
                 });
             });
             cx.new(|_| Shown(client))

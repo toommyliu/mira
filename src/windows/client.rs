@@ -1,5 +1,6 @@
 use mira_ui::StyledExt as _;
 use std::{
+    collections::HashSet,
     path::PathBuf,
     rc::Rc,
     sync::Arc,
@@ -15,6 +16,7 @@ use gpui::{
     point, prelude::FluentBuilder as _, px, size,
 };
 
+mod carry;
 mod edge_pills;
 mod sidebar;
 mod tab_row;
@@ -120,6 +122,7 @@ pub struct Client {
     sessions: Vec<GameTab<PlayerView>>,
     last_closed: Option<AccountId>,
     active: usize,
+    picked: HashSet<EntityId>,
     layout: Layout,
     expanding: Option<Task<()>>,
     sidebar: Sidebar,
@@ -145,11 +148,43 @@ struct Closing {
 }
 
 enum CloseTarget {
-    Tab { view: EntityId, title: SharedString },
-    Window { description: SharedString },
+    Tabs {
+        views: Vec<EntityId>,
+        title: SharedString,
+        description: SharedString,
+    },
+    Window {
+        description: SharedString,
+    },
 }
 
 impl Closing {
+    fn tab(view: EntityId, title: &str) -> Self {
+        Self {
+            open: true,
+            target: CloseTarget::Tabs {
+                views: vec![view],
+                title: format!("Close {title}?").into(),
+                description: "A script is still running. Closing this tab will stop it and log out of the game.".into(),
+            },
+        }
+    }
+
+    fn tabs(views: Vec<EntityId>, running: usize) -> Self {
+        let scripts = if running == 1 { "script" } else { "scripts" };
+        Self {
+            open: true,
+            target: CloseTarget::Tabs {
+                title: format!("Close {} tabs?", views.len()).into(),
+                description: format!(
+                    "This stops {running} running {scripts} and logs out all accounts in these tabs."
+                )
+                .into(),
+                views,
+            },
+        }
+    }
+
     fn window(running: usize) -> Self {
         let scripts = if running == 1 { "script" } else { "scripts" };
         let description = format!(
@@ -193,23 +228,27 @@ fn row_menu(
     title: &SharedString,
     cx: &App,
 ) -> Vec<MenuItem> {
+    let tabs = client
+        .upgrade()
+        .map_or_else(|| vec![view], |client| client.read(cx).chosen_with(view));
+    let label = match tabs.len() {
+        1 => "Close tab".into(),
+        count => format!("Close {count} tabs"),
+    };
+    let mut items = if tabs.len() == 1 {
+        let mut tools = tool_menu(client, view, title);
+        tools.push(MenuItem::separator());
+        tools
+    } else {
+        Vec::new()
+    };
     let close = MenuItem::action(
-        "Close tab",
+        label,
         on_client(client, move |client, window, cx| {
-            let index = client
-                .sessions
-                .iter()
-                .position(|session| session.view.entity_id() == view);
-            if let Some(index) = index {
-                client.request_close(index, window, cx);
-            }
+            client.request_close(tabs.clone(), window, cx);
         }),
     );
-    let mut items = tool_menu(client, view, title);
-    items.extend([
-        MenuItem::separator(),
-        with_shortcut(close, &CloseSession, cx),
-    ]);
+    items.push(with_shortcut(close, &CloseSession, cx));
     items
 }
 
@@ -489,6 +528,7 @@ impl Client {
                 sessions: Vec::new(),
                 last_closed: None,
                 active: 0,
+                picked: HashSet::new(),
                 layout: Layout::Single,
                 expanding: None,
                 sidebar: Sidebar::saved(cx),
@@ -559,6 +599,7 @@ impl Client {
                 sessions: Vec::new(),
                 last_closed: None,
                 active: 0,
+                picked: HashSet::new(),
                 layout: Layout::Single,
                 expanding: None,
                 sidebar: Sidebar {
@@ -707,6 +748,7 @@ impl Client {
         cx.emit(TabsChanged);
         if selects {
             self.active = self.sessions.len() - 1;
+            self.picked.clear();
             self.show(window, cx);
         } else {
             self.present(window, cx);
@@ -846,21 +888,35 @@ impl Client {
         self.last_closed = Some(account);
     }
 
-    fn request_close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.sessions.get(index).filter(|_| !self.asking()) else {
+    fn request_close(&mut self, tabs: Vec<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asking() {
             return;
+        }
+        let running: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|session| tabs.contains(&session.view.entity_id()))
+            .filter(|session| settings::confirm_close(cx) && session.running_script(cx))
+            .collect();
+        let closing = match (&running[..], &tabs[..]) {
+            ([], _) => return self.close_tabs(&tabs, window, cx),
+            ([session], [tab]) => Closing::tab(*tab, &session.title(cx)),
+            (running, _) => Closing::tabs(tabs.clone(), running.len()),
         };
-        if settings::confirm_close(cx) && session.running_script(cx) {
-            self.closing = Some(Closing {
-                open: true,
-                target: CloseTarget::Tab {
-                    view: session.view.entity_id(),
-                    title: format!("Close {}?", session.title(cx)).into(),
-                },
-            });
-            cx.notify();
-        } else {
-            self.close_tab(index, window, cx);
+        self.closing = Some(closing);
+        cx.notify();
+    }
+
+    fn close_tabs(&mut self, tabs: &[EntityId], window: &mut Window, cx: &mut Context<Self>) {
+        self.picked.clear();
+        for tab in tabs {
+            let index = self
+                .sessions
+                .iter()
+                .position(|session| session.view.entity_id() == *tab);
+            if let Some(index) = index {
+                self.close_tab(index, window, cx);
+            }
         }
     }
 
@@ -870,18 +926,16 @@ impl Client {
         };
         closing.open = false;
         cx.notify();
-        let CloseTarget::Tab { view, .. } = closing.target else {
-            if !self.defer_window_close(window, cx) {
-                window.remove_window();
+        match &closing.target {
+            CloseTarget::Tabs { views, .. } => {
+                let views = views.clone();
+                self.close_tabs(&views, window, cx);
             }
-            return;
-        };
-        if let Some(index) = self
-            .sessions
-            .iter()
-            .position(|session| session.view.entity_id() == view)
-        {
-            self.close_tab(index, window, cx);
+            CloseTarget::Window { .. } => {
+                if !self.defer_window_close(window, cx) {
+                    window.remove_window();
+                }
+            }
         }
     }
 
@@ -895,12 +949,18 @@ impl Client {
     fn close_dialog(&self, cx: &mut Context<Self>) -> Option<Dialog> {
         let closing = self.closing.as_ref()?;
         let (title, description, action) = match &closing.target {
-            CloseTarget::Tab { title, .. } => (
-                title.clone(),
-                "A script is still running. Closing this tab will stop it and log out of the game."
-                    .into(),
-                "Close tab",
-            ),
+            CloseTarget::Tabs {
+                views,
+                title,
+                description,
+            } => {
+                let action = if views.len() == 1 {
+                    "Close tab"
+                } else {
+                    "Close tabs"
+                };
+                (title.clone(), description.clone(), action)
+            }
             CloseTarget::Window { description } => {
                 ("Close window?".into(), description.clone(), "Close window")
             }
@@ -937,14 +997,20 @@ impl Client {
         let session = self.sessions.remove(index);
         cx.emit(TabsChanged);
         if let Some(Closing {
-            target: CloseTarget::Tab { view, .. },
+            target: CloseTarget::Tabs { views, .. },
             ..
         }) = &self.closing
-            && *view == session.view.entity_id()
+            && !self
+                .sessions
+                .iter()
+                .any(|session| views.contains(&session.view.entity_id()))
         {
             self.dismiss_close(cx);
         }
         session.view.update(cx, |tab, _| tab.shutdown());
+        if index == self.active {
+            self.picked.clear();
+        }
         if index < self.active || self.active == self.sessions.len() {
             self.active = self.active.saturating_sub(1);
         }
@@ -958,6 +1024,7 @@ impl Client {
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index < self.sessions.len() && !self.asking() {
             self.active = index;
+            self.picked.clear();
             self.show(window, cx);
         }
     }
@@ -1297,6 +1364,7 @@ impl Client {
         let selector = client.clone();
         let opener = client.clone();
         let mover = client.clone();
+        let picker = client.clone();
         let keys: Vec<_> = rows.iter().map(|row| ("session", row.number)).collect();
         let face_theme = theme.clone();
         let tabs = Tabs::new("sessions", "Tabs", rows.len(), move |index| {
@@ -1309,16 +1377,15 @@ impl Client {
             if row.hint.is_some() {
                 return tab;
             }
-            let client = client.clone();
-            tab.on_close(move |window, cx| {
-                client
-                    .update(cx, |client, cx| client.request_close(index, window, cx))
-                    .ok();
-            })
+            tab.on_close(on_client(&client, {
+                let view = row.view;
+                move |client, window, cx| client.request_close(vec![view], window, cx)
+            }))
         })
         .vertical()
         .keys(keys)
         .selected(active)
+        .picked(self.picked_rows())
         .track_scroll(&self.tab_scroll)
         .on_select(move |index, window, cx| {
             selector
@@ -1329,6 +1396,9 @@ impl Client {
             opener
                 .update(cx, |client, cx| client.show_single(index, window, cx))
                 .ok();
+        })
+        .on_pick(move |pick, _, cx| {
+            picker.update(cx, |client, cx| client.pick(pick, cx)).ok();
         })
         .on_move(move |rows, to, _, cx| {
             mover
@@ -1540,8 +1610,9 @@ fn tab_items(
             let select = on_client(client, move |client, window, cx| {
                 client.select(index, window, cx)
             });
+            let view = row.view;
             let close = on_client(client, move |client, window, cx| {
-                client.request_close(index, window, cx)
+                client.request_close(vec![view], window, cx)
             });
             let item = row.item(theme, index == active, select, close);
             match keys_for(&SelectSession(index), cx) {
@@ -1773,10 +1844,12 @@ impl Client {
                 cx.listener(|this, _: &ReopenSession, window, cx| this.reopen_tab(window, cx)),
             )
             .on_action(cx.listener(|this, _: &CloseSession, window, cx| {
-                if this.sessions.is_empty() {
-                    window.remove_window();
-                } else {
-                    this.request_close(this.active, window, cx);
+                match this.sessions.get(this.active) {
+                    None => window.remove_window(),
+                    Some(session) => {
+                        let tabs = this.chosen_with(session.view.entity_id());
+                        this.request_close(tabs, window, cx);
+                    }
                 }
             }))
             .on_action(cx.listener(|this, _: &NextSession, window, cx| this.step(1, window, cx)))

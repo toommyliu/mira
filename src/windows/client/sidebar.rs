@@ -85,6 +85,7 @@ impl Client {
         };
         self.sidebar = next;
         if next.open != before.open {
+            self.picked.clear();
             settings::set_sidebar(next.open, cx);
         }
         if next.width != before.width {

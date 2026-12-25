@@ -532,9 +532,10 @@ fn closing_a_tab_asks_first_exactly_while_a_run_is_live(cx: &mut gpui::TestAppCo
                 client.sessions.clear();
                 let idle = cx.new(|cx| PlayerView::detached(window, cx));
                 client.sessions.push(session(idle));
+                let asked = tab.entity_id();
                 client.sessions.push(session(tab));
                 client.active = 0;
-                client.request_close(1, window, cx);
+                client.request_close(vec![asked], window, cx);
                 client.closing.as_ref().is_some_and(|closing| closing.open)
             })
         })
@@ -574,7 +575,35 @@ fn closing_a_tab_asks_first_exactly_while_a_run_is_live(cx: &mut gpui::TestAppCo
     });
     assert!(!asks(&held, cx), "a script waiting to restart");
 
-    for tab in [running, stopping, held] {
+    let second = open("second", cx);
+    second.update(cx, |tab, cx| tab.start_script(launch(&forever), cx));
+    settle(cx, &|cx| second.read(cx).watched_run().is_some());
+    let several = [&running, &held, &second].map(|tab| tab.clone());
+    cx.update(|window, cx| {
+        client.update(cx, |client, cx| {
+            client.closing = None;
+            client.sessions = several.clone().map(session).into();
+            let tabs = several.iter().map(Entity::entity_id).collect();
+            client.request_close(tabs, window, cx);
+            assert_eq!(client.sessions.len(), 3, "closed before asking");
+            let Some(CloseTarget::Tabs {
+                title, description, ..
+            }) = client.closing.as_ref().map(|closing| &closing.target)
+            else {
+                panic!("closing several tabs didn't ask");
+            };
+            assert_eq!(title, "Close 3 tabs?");
+            assert_eq!(
+                description,
+                "This stops 2 running scripts and logs out all accounts in these tabs."
+            );
+            client.confirm_close(window, cx);
+        })
+    });
+    settle(cx, &|cx| client.read(cx).sessions.is_empty());
+    assert!(client.read_with(cx, |client, _| client.sessions.is_empty()));
+
+    for tab in [running, stopping, held, second] {
         tab.update(cx, |tab, cx| tab.stop_script(cx));
     }
     cx.run_until_parked();
