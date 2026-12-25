@@ -1245,6 +1245,27 @@ fn a_damaged_or_newer_record_cannot_replay_an_old_import() {
 }
 
 #[gpui::test]
+fn repeated_recovery_keeps_the_source_of_an_interrupted_package_move(
+    cx: &mut gpui::TestAppContext,
+) {
+    let (_dir, legacy, root, script) = dailies();
+    legacy_count(&legacy, &script, 7);
+    cx.update(|cx| init(legacy.clone(), cx));
+    let record = legacy.with_extension("migration.json");
+    let original = fs::read(&record).unwrap();
+    fs::write(&record, "{").unwrap();
+    let package = package(&root, 7);
+    cx.update(|cx| installed(&package, root, cx).detach());
+    cx.run_until_parked();
+
+    recover(&script, cx);
+    fs::write(&record, original).unwrap();
+    recover(&script, cx);
+    cx.read(|cx| assert_eq!(inputs(&script, cx).unwrap().current["count"], 7));
+    assert_eq!(open(&legacy).inputs(&script).unwrap().current["count"], 7);
+}
+
+#[gpui::test]
 fn retry_after_a_package_write_race_preserves_both_copies(cx: &mut gpui::TestAppContext) {
     let (_dir, legacy, root, script) = dailies();
     legacy_count(&legacy, &script, 7);

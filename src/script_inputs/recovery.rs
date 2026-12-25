@@ -228,7 +228,10 @@ impl Recovery {
                                     damage.adoption = Some(old.clone());
                                     RecoveryProblem::Corrupt(damage)
                                 }
-                                (_, error) => error,
+                                (Some(old), error) => {
+                                    RecoveryProblem::Adoption(old.clone(), io::Error::other(error))
+                                }
+                                (None, error) => error,
                             };
                             store.damaged.insert(key.filename.clone(), Arc::new(error));
                         } else {
