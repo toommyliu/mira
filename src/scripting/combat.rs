@@ -184,7 +184,7 @@ pub(super) async fn serve(
                 .await?
             )
         }
-        Request::Exit => json!(combat::exit(loader).await?),
+        Request::Exit => json!(combat::exit(loader, &subscribe).await?),
         Request::Attack { query } => json!(combat::attack(loader, counter_attacks, &query).await?),
         Request::CancelTarget => json!(bridge::combat::cancel_target(loader)?),
         Request::CancelAutoAttack => json!(bridge::combat::cancel_auto_attack(loader)?),

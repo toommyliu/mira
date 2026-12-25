@@ -653,6 +653,13 @@ pub(crate) struct Member {
 }
 
 impl Member {
+    pub(crate) fn leave(&self) {
+        self.army.end(EndCause::Left {
+            player: self.player,
+            during: None,
+        });
+    }
+
     pub(crate) fn info(&self) -> ArmyInfo {
         let shared = &self.army.0;
         ArmyInfo {
@@ -843,29 +850,21 @@ impl Member {
             })?;
             self.army.notify();
         }
-        let mut leaving = LeavingRotation {
-            member: self,
-            label,
-            armed: true,
-        };
         let mut changed = self.army.0.changed.subscribe();
-        let result = loop {
+        loop {
             let turn = self.with_rotation(label, |rotation, position| {
                 (rotation.started() && rotation.holder == position).then_some(rotation.paused_until)
-            });
+            })?;
             match turn {
-                Err(error) => break Err(error),
-                Ok(Some(Some(until))) if until > Instant::now() => {
+                Some(Some(until)) if until > Instant::now() => {
                     tokio::time::sleep_until(until).await;
                 }
-                Ok(Some(_)) => break Ok(()),
-                Ok(None) => {
+                Some(_) => return Ok(()),
+                None => {
                     let _ = changed.changed().await;
                 }
             }
-        };
-        leaving.armed = false;
-        result
+        }
     }
 
     pub(crate) fn leave_rotation(&self, label: &str) {
@@ -1002,20 +1001,6 @@ impl Drop for Leaving<'_> {
     }
 }
 
-struct LeavingRotation<'a> {
-    member: &'a Member,
-    label: &'a str,
-    armed: bool,
-}
-
-impl Drop for LeavingRotation<'_> {
-    fn drop(&mut self) {
-        if self.armed {
-            self.member.leave_rotation(self.label);
-        }
-    }
-}
-
 pub(crate) struct Taunter {
     army: Army,
     player: usize,
@@ -1075,10 +1060,7 @@ impl Drop for Taunter {
 
 impl Drop for Member {
     fn drop(&mut self) {
-        self.army.end(EndCause::Left {
-            player: self.player,
-            during: None,
-        });
+        self.leave();
     }
 }
 
@@ -1575,6 +1557,11 @@ mod tests {
         let mut third = Box::pin(members[2].turn("taunt", None));
         assert!(pending(&mut second) && pending(&mut third));
         drop(second);
+        assert!(
+            members[1].rotate("taunt", &[1, 2, 3]).is_err(),
+            "a new rotation cannot take the seat before the old one leaves"
+        );
+        members[1].leave_rotation("taunt");
         members[0].leave_rotation("taunt");
         assert_eq!(third.await, Ok(()));
         assert_eq!(members[2].turn("taunt", Some(true)).await, Ok(()));

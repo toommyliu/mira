@@ -5,7 +5,7 @@ use std::{
     sync::{Mutex, PoisonError},
 };
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
@@ -265,16 +265,51 @@ enum Keep {
     NewKeys(Option<FileRevision>),
 }
 
+#[derive(Serialize, Deserialize)]
+struct ScheduleFile {
+    #[serde(default)]
+    setups: Value,
+    #[serde(flatten)]
+    other: Map<String, Value>,
+}
+
+impl ScheduleFile {
+    fn read(path: &Path) -> io::Result<Option<Self>> {
+        let file = data_file::read_json::<Self>(path)?;
+        if file
+            .as_ref()
+            .is_some_and(|file| file.other.contains_key("version"))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "unsupported schedules.json version",
+            ));
+        }
+        Ok(file)
+    }
+}
+
+pub(crate) fn read_schedules(path: &Path) -> io::Result<Option<Map<String, Value>>> {
+    match ScheduleFile::read(path)?.map(|file| file.setups) {
+        None => Ok(None),
+        Some(Value::Object(setups)) => Ok(Some(setups)),
+        Some(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid or missing setups",
+        )),
+    }
+}
+
 fn rekey(path: &Path, ids: &NewIds, keep: Keep) -> io::Result<Option<Option<FileRevision>>> {
     if let Keep::NewKeys(expected) = keep
         && FileRevision::contents_changed(path, expected)?
     {
         return Ok(None);
     }
-    let Some(mut file) = data_file::read_json::<Map<String, Value>>(path)? else {
+    let Some(mut file) = ScheduleFile::read(path)? else {
         return Ok(None);
     };
-    let Some(schedules) = file.get_mut("setups").and_then(Value::as_object_mut) else {
+    let Some(schedules) = file.setups.as_object_mut() else {
         return Ok(None);
     };
     let mut changed = false;

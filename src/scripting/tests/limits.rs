@@ -67,6 +67,43 @@ fn a_script_that_waits_is_not_a_hang() {
 }
 
 #[test]
+fn an_out_of_memory_message_is_a_script_failure() {
+    for script in [
+        r#"export default function* () { throw new Error("out of memory"); }"#,
+        r#"export default function* () { throw "out of memory"; }"#,
+        r#"throw new InternalError("out of memory");"#,
+    ] {
+        let finished = run(&[("main.js", script)]);
+        assert_eq!(failure(&finished.outcome).0, "out of memory", "{script}");
+    }
+}
+
+#[test]
+fn a_dom_exception_keeps_its_message_and_stack() {
+    let finished = run(&[("main.js", r#"export default function* () { atob("!"); }"#)]);
+    let (message, stack) = failure(&finished.outcome);
+    assert_eq!(message, "The string to be decoded is not correctly encoded");
+    assert!(stack.contains("main.js"), "{stack}");
+}
+
+#[test]
+fn only_the_original_allocation_error_counts_as_a_memory_kill() {
+    let fail_with = |reason: &str| {
+        let script = format!(
+            r#"import {{ Effect }} from "effect";
+            const error = await new Promise(() => new ArrayBuffer(128 << 20)).catch(e => e);
+            export default Effect.fail({reason});"#
+        );
+        run(&[("main.js", &script)]).outcome
+    };
+    assert_eq!(fail_with("error"), Outcome::Killed(Limit::Memory));
+    let copy = fail_with("new Error(error.message)");
+    let (message, stack) = failure(&copy);
+    assert_eq!(message, "out of memory");
+    assert!(stack.contains("main.js"), "{stack}");
+}
+
+#[test]
 fn catching_an_allocation_failure_preserves_the_next_error_in_the_same_turn() {
     let finished = run(&[(
         "main.js",

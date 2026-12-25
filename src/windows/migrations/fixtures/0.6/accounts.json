@@ -1,0 +1,24 @@
+{
+  "accounts": [
+    { "name": "Main", "username": "Main", "password": "example" },
+    { "name": "Alt", "username": "Alt", "password": "example" }
+  ],
+  "setups": [
+    {
+      "id": 7,
+      "name": "Hunt",
+      "script": "/mira-fixtures/hunt.ts",
+      "members": [
+        { "username": "Main" },
+        {
+          "username": "Alt",
+          "assignment": {
+            "script": "/mira-fixtures/hunt.ts",
+            "preset": "00000000-0000-4000-8000-000000000001"
+          }
+        }
+      ]
+    }
+  ],
+  "nextSetupId": 8
+}

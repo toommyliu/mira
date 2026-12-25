@@ -71,30 +71,35 @@ struct Pending {
     on_failure: Vec<OnFailure>,
 }
 
-struct Loaded {
+pub(crate) struct Loaded {
+    path: PathBuf,
     accounts: Result<Arc<Accounts>, SharedString>,
     revision: Option<FileRevision>,
     migrated: bool,
 }
 
-fn load(path: &Path) -> Loaded {
+fn load(path: PathBuf) -> Loaded {
     let migration = path
         .parent()
         .map_or(Ok(false), migration::migrate_if_needed);
+    after_migration(path, migration.map(|_| ()))
+}
+
+fn after_migration(path: PathBuf, migration: Result<(), String>) -> Loaded {
     let migrated = migration.is_ok();
-    let revision = FileRevision::of(path).ok().flatten();
+    let revision = FileRevision::of(&path).ok().flatten();
     Loaded {
         accounts: migration
-            .and_then(|_| read(path))
+            .and_then(|()| read(&path))
             .map(Arc::new)
             .map_err(SharedString::from),
+        path,
         revision,
         migrated,
     }
 }
 
 pub(crate) struct AccountsStore {
-    path: PathBuf,
     loaded: Loaded,
     generation: u64,
     queue_revisions: HashMap<SetupId, u64>,
@@ -105,10 +110,27 @@ pub(crate) struct AccountsStore {
 impl Global for AccountsStore {}
 
 impl AccountsStore {
+    #[cfg(test)]
     pub(crate) fn open(path: PathBuf) -> Self {
+        Self::from_loaded(load(path))
+    }
+
+    pub(crate) fn load_with_schedules<T>(
+        folder: &Path,
+        read_schedules: impl FnOnce(PathBuf) -> T,
+    ) -> (Loaded, Option<T>) {
+        let path = folder.join("accounts.json");
+        let schedules = folder.join("schedules.json");
+        migration::with_migrated_schedules(&schedules, || {
+            let accounts = after_migration(path.clone(), Ok(()));
+            (accounts, Some(read_schedules(schedules.clone())))
+        })
+        .unwrap_or_else(|error| (after_migration(path, Err(error)), None))
+    }
+
+    pub(crate) fn from_loaded(loaded: Loaded) -> Self {
         Self {
-            loaded: load(&path),
-            path,
+            loaded,
             generation: 0,
             queue_revisions: HashMap::new(),
             pending: VecDeque::new(),
@@ -164,7 +186,7 @@ impl AccountsStore {
     }
 
     pub(crate) fn path(&self) -> &Path {
-        &self.path
+        &self.loaded.path
     }
 
     pub(crate) fn open_error(&self) -> Option<&SharedString> {
@@ -200,7 +222,7 @@ impl AccountsStore {
         let result = change(&mut accounts)?;
         let accounts = Arc::new(accounts);
         let next = accounts.clone();
-        let (path, revision) = (store.path.clone(), store.loaded.revision);
+        let (path, revision) = (store.loaded.path.clone(), store.loaded.revision);
         let previous = store.last_write();
         let write = Write(
             cx.background_spawn(async move {
@@ -314,7 +336,7 @@ impl AccountsStore {
     pub(crate) fn reload(cx: &mut App) {
         let store = Self::read(cx);
         if store.pending.is_empty() {
-            let loaded = load(&store.path);
+            let loaded = load(store.loaded.path.clone());
             cx.global_mut::<Self>().save_error = None;
             Self::replace(loaded, cx);
         }
@@ -350,17 +372,17 @@ impl AccountsStore {
                 saved = Err(error);
             }
             let (path, revision, known) = cx.update(|cx| {
-                let Self { path, loaded, .. } = Self::read(cx);
+                let loaded = &Self::read(cx).loaded;
                 let known =
                     loaded.migrated && (loaded.accounts.is_ok() || loaded.revision.is_some());
-                (path.clone(), loaded.revision, known)
+                (loaded.path.clone(), loaded.revision, known)
             });
             let changed = cx
                 .background_executor()
                 .spawn(async move {
                     let same = known
                         && matches!(FileRevision::of(&path), Ok(current) if current == revision);
-                    (!same).then(|| load(&path))
+                    (!same).then(|| load(path))
                 })
                 .await;
             let applied = cx.update(|cx| {

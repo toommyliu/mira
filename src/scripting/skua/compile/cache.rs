@@ -11,6 +11,7 @@ use sha2::{Digest as _, Sha256};
 
 use super::{Compiled, Halt, SourceStamp, parse};
 use crate::{
+    data_file,
     packages::dotnet,
     scripting::skua::{REQUIRED, Runner},
 };
@@ -182,13 +183,7 @@ impl Request {
         {
             return Ok(());
         }
-        let temp = self.record.with_extension(uuid::Uuid::new_v4().to_string());
-        if fs::write(&temp, format!("{signature}\n{output}"))
-            .and_then(|()| fs::rename(&temp, &self.record))
-            .is_err()
-        {
-            let _ = fs::remove_file(temp);
-        }
+        let _ = data_file::write(&self.record, format!("{signature}\n{output}").as_bytes());
         Ok(())
     }
 

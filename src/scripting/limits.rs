@@ -1,8 +1,11 @@
 use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
     ptr,
+    rc::Rc,
     sync::{
-        Arc,
-        atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering},
+        Arc, OnceLock,
+        atomic::{AtomicBool, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -21,6 +24,7 @@ pub(crate) struct Limits {
     pub(crate) memory: usize,
     pub(crate) stack: usize,
     pub(crate) stop_grace: Duration,
+    pub(crate) logout_grace: Duration,
 }
 
 impl Default for Limits {
@@ -30,6 +34,7 @@ impl Default for Limits {
             memory: 64 << 20,
             stack: 1 << 20,
             stop_grace: Duration::from_secs(5),
+            logout_grace: Duration::from_secs(15),
         }
     }
 }
@@ -38,79 +43,29 @@ impl Default for Limits {
 pub(super) enum Tripped {
     Stop,
     Turn,
+    Cleanup,
+    Logout,
 }
 
 const BUSY_AT_STOP: Duration = Duration::from_millis(50);
 
+#[derive(Default)]
 pub(super) struct Clock {
-    epoch: Instant,
-    turn_started: AtomicU64,
-    stop_requested: AtomicU64,
-    follow_stop: AtomicU64,
+    requested: OnceLock<Instant>,
     stop: AtomicBool,
-    tripped: AtomicU8,
 }
 
 impl Clock {
     pub(super) fn new() -> Arc<Self> {
-        Arc::new(Self {
-            epoch: Instant::now(),
-            turn_started: AtomicU64::new(0),
-            stop_requested: AtomicU64::new(0),
-            follow_stop: AtomicU64::new(0),
-            stop: AtomicBool::new(false),
-            tripped: AtomicU8::new(0),
-        })
-    }
-
-    fn now(&self) -> u64 {
-        (self.epoch.elapsed().as_nanos() as u64).max(1)
-    }
-
-    pub(super) fn turn<T>(&self, run: impl FnOnce() -> T) -> T {
-        self.turn_started.store(self.now(), Ordering::SeqCst);
-        let result = run();
-        self.turn_started.store(0, Ordering::SeqCst);
-        result
+        Arc::default()
     }
 
     pub(super) fn request_stop(&self) {
-        let _ =
-            self.stop_requested
-                .compare_exchange(0, self.now(), Ordering::SeqCst, Ordering::SeqCst);
+        self.requested.get_or_init(Instant::now);
     }
 
     pub(super) fn stop_requested(&self) -> bool {
-        self.stop_requested.load(Ordering::SeqCst) != 0 || self.stop.load(Ordering::SeqCst)
-    }
-
-    pub(super) fn stopping_follow(&self, id: CallId) {
-        self.follow_stop.store(id.0, Ordering::Relaxed);
-    }
-
-    pub(super) fn replied(&self, id: CallId) {
-        if self.follow_stop.load(Ordering::Relaxed) != id.0 {
-            return;
-        }
-        self.follow_stop.store(0, Ordering::Relaxed);
-        if self.stop_requested.load(Ordering::SeqCst) != 0 {
-            self.stop_requested.store(self.now(), Ordering::SeqCst);
-        }
-    }
-
-    // Follow.stop waits for the current move, which can include logging back in.
-    fn stop_budget(&self, grace: Duration) -> Duration {
-        if self.follow_stop.load(Ordering::Relaxed) == 0 {
-            grace
-        } else {
-            grace + SWITCH_TIMEOUT
-        }
-    }
-
-    pub(super) fn remaining(&self, grace: Duration) -> Duration {
-        let requested = self.stop_requested.load(Ordering::SeqCst);
-        self.stop_budget(grace)
-            .saturating_sub(Duration::from_nanos(self.now().saturating_sub(requested)))
+        self.requested.get().is_some() || self.stopped_now()
     }
 
     pub(super) fn stop_now(&self) {
@@ -120,41 +75,134 @@ impl Clock {
     pub(super) fn stopped_now(&self) -> bool {
         self.stop.load(Ordering::SeqCst)
     }
+}
 
-    pub(super) fn tripped(&self) -> Option<Tripped> {
-        match self.tripped.load(Ordering::SeqCst) {
-            1 => Some(Tripped::Stop),
-            2 => Some(Tripped::Turn),
-            _ => None,
+#[derive(Clone, Copy)]
+enum Exit {
+    Cleanup(Instant),
+    Logout(Instant),
+}
+
+enum FollowStops {
+    Pending(HashSet<CallId>),
+    Finished(Instant),
+}
+
+pub(super) struct Deadlines {
+    clock: Arc<Clock>,
+    limits: Limits,
+    turn_started: Cell<Option<Instant>>,
+    exit: Cell<Option<Exit>>,
+    follow: RefCell<FollowStops>,
+    tripped: Cell<Option<Tripped>>,
+}
+
+impl Deadlines {
+    pub(super) fn new(clock: Arc<Clock>, limits: Limits) -> Rc<Self> {
+        Rc::new(Self {
+            clock,
+            limits,
+            turn_started: Cell::new(None),
+            exit: Cell::new(None),
+            follow: RefCell::new(FollowStops::Pending(HashSet::new())),
+            tripped: Cell::new(None),
+        })
+    }
+
+    pub(super) fn turn<T>(&self, run: impl FnOnce() -> T) -> T {
+        self.turn_started.set(Some(Instant::now()));
+        let result = run();
+        self.turn_started.set(None);
+        result
+    }
+
+    pub(super) fn exiting(&self) -> bool {
+        self.exit.get().is_some()
+    }
+
+    pub(super) fn begin_exit(&self) -> bool {
+        if self.exiting() || self.clock.stop_requested() {
+            return false;
+        }
+        self.exit.set(Some(Exit::Cleanup(Instant::now())));
+        true
+    }
+
+    pub(super) fn begin_logout(&self) -> bool {
+        if !matches!(self.exit.get(), Some(Exit::Cleanup(_))) || self.tripped().is_some() {
+            return false;
+        }
+        self.exit.set(Some(Exit::Logout(Instant::now())));
+        true
+    }
+
+    pub(super) fn stopping_follow(&self, id: CallId) {
+        if self.tripped().is_none()
+            && let FollowStops::Pending(ids) = &mut *self.follow.borrow_mut()
+        {
+            ids.insert(id);
         }
     }
 
-    pub(super) fn interrupt_handler(self: &Arc<Self>, limits: &Limits) -> InterruptHandler {
-        let clock = self.clone();
-        let turn_limit = limits.turn.as_nanos() as u64;
-        let grace = limits.stop_grace;
-        let busy = BUSY_AT_STOP.as_nanos() as u64;
-        Box::new(move || {
-            let started = clock.turn_started.load(Ordering::SeqCst);
-            let requested = clock.stop_requested.load(Ordering::SeqCst);
-            let now = clock.now();
-            let stopping = requested != 0
-                && (now.saturating_sub(requested) > clock.stop_budget(grace).as_nanos() as u64
-                    || (started != 0 && started < requested && now - requested > busy));
-            let tripped = if clock.stop.load(Ordering::SeqCst) || stopping {
-                1
-            } else if started != 0 && now.saturating_sub(started) > turn_limit {
-                2
-            } else {
-                0
-            };
-            if tripped != 0 {
-                let _ =
-                    clock
-                        .tripped
-                        .compare_exchange(0, tripped, Ordering::SeqCst, Ordering::SeqCst);
+    pub(super) fn replied(&self, id: CallId, stopping: bool) {
+        let mut follow = self.follow.borrow_mut();
+        if let FollowStops::Pending(ids) = &mut *follow
+            && ids.remove(&id)
+            && ids.is_empty()
+            && (self.exiting() || stopping)
+        {
+            *follow = FollowStops::Finished(Instant::now());
+        }
+    }
+
+    fn deadline(&self) -> Option<(Instant, Tripped)> {
+        let (start, reason) = match self.exit.get() {
+            Some(Exit::Logout(start)) => {
+                return Some((start + self.limits.logout_grace, Tripped::Logout));
             }
-            tripped != 0
+            Some(Exit::Cleanup(start)) => (start, Tripped::Cleanup),
+            None => (*self.clock.requested.get()?, Tripped::Stop),
+        };
+        // Follow.stop waits for the current move, which can include logging back in.
+        let start = match &*self.follow.borrow() {
+            FollowStops::Pending(ids) if ids.is_empty() => start,
+            FollowStops::Pending(_) => start + SWITCH_TIMEOUT,
+            FollowStops::Finished(at) => *at,
+        };
+        Some((start + self.limits.stop_grace, reason))
+    }
+
+    pub(super) fn remaining(&self) -> Option<Duration> {
+        self.deadline()
+            .map(|(end, _)| end.saturating_duration_since(Instant::now()))
+    }
+
+    pub(super) fn tripped(&self) -> Option<Tripped> {
+        if self.clock.stopped_now() {
+            return Some(Tripped::Stop);
+        }
+        self.tripped.get().or_else(|| {
+            let (end, reason) = self.deadline()?;
+            (Instant::now() >= end).then_some(reason)
+        })
+    }
+
+    pub(super) fn interrupt_handler(self: &Rc<Self>) -> InterruptHandler {
+        let deadlines = self.clone();
+        Box::new(move || {
+            let tripped = deadlines.tripped().or_else(|| {
+                let started = deadlines.turn_started.get()?;
+                if !deadlines.exiting()
+                    && let Some(&requested) = deadlines.clock.requested.get()
+                    && started < requested
+                    && requested.elapsed() >= BUSY_AT_STOP
+                {
+                    return Some(Tripped::Stop);
+                }
+                (started.elapsed() >= deadlines.limits.turn).then_some(Tripped::Turn)
+            });
+            deadlines.tripped.set(tripped);
+            tripped.is_some()
         })
     }
 }

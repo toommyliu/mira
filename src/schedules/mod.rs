@@ -1,7 +1,11 @@
 mod schedule;
 
 use std::{
-    collections::BTreeMap, fs, future, io, iter, path::PathBuf, ptr::NonNull, time::Duration,
+    collections::BTreeMap,
+    future, io, iter,
+    path::{Path, PathBuf},
+    ptr::NonNull,
+    time::Duration,
 };
 
 use block2::RcBlock;
@@ -10,7 +14,7 @@ use chrono::{
     Timelike as _, Utc, WeekdaySet,
 };
 use chrono_tz::{America::New_York, Tz};
-use gpui::{App, AsyncApp, Global, SharedString, Task};
+use gpui::{App, AsyncApp, BorrowAppContext as _, Global, SharedString, Task};
 use objc2_app_kit::{NSWorkspace, NSWorkspaceDidWakeNotification};
 use objc2_foundation::{
     NSNotification, NSNotificationCenter, NSSystemClockDidChangeNotification,
@@ -27,7 +31,7 @@ use serde::{
 use self::schedule::Schedule;
 pub(crate) use self::schedule::{Days, Due, RunResult, ScheduleOutcome, ScheduleTrigger};
 use crate::{
-    accounts::{self, AccountsStore, setups::SetupId},
+    accounts::{self, AccountsStore, LoadedAccounts, setups::SetupId},
     data_file::{self, FileRevision},
     script_inputs,
 };
@@ -40,7 +44,7 @@ struct ScheduleStore {
     revision: Option<FileRevision>,
     converted: bool,
     left_out: bool,
-    unread: bool,
+    read_error: Option<io::ErrorKind>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
@@ -59,6 +63,8 @@ pub(crate) enum ScheduleError {
     SetupChanged,
     #[error("{0}")]
     Overlap(String),
+    #[error("Mira can't read this version of schedules.json. Update Mira to change schedules.")]
+    Unsupported,
     #[error(
         "Mira can't read schedules.json, so it can't change schedules. Check the file's permissions, then try again."
     )]
@@ -73,11 +79,6 @@ impl ScheduleError {
     pub(crate) fn retries(&self) -> bool {
         matches!(self, Self::Backup(_) | Self::Write(_))
     }
-}
-
-#[derive(Deserialize)]
-struct Saved {
-    setups: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -256,63 +257,60 @@ impl ScheduleStore {
             revision: None,
             converted: false,
             left_out: false,
-            unread: true,
+            read_error: Some(io::ErrorKind::Other),
         }
     }
 
     fn open(path: PathBuf, now: DateTime<Utc>) -> Self {
         let mut store = Self::unread(path);
-        store.unread = false;
+        store.read_error = None;
         store.revision = FileRevision::of(&store.path).ok().flatten();
-        match fs::read(&store.path) {
-            Ok(bytes) => match serde_json::from_slice::<Saved>(&bytes) {
-                Ok(saved) => {
-                    let zone = system_zone();
-                    for (key, entry) in saved.setups {
-                        match read_entry(&key, entry) {
-                            Ok((setup, schedule)) => {
-                                let (schedule, converted) = match &zone {
-                                    Some(zone) => schedule.load(now, zone),
-                                    None => schedule.load(now, &Local),
-                                };
-                                store.converted |= converted;
-                                store.schedules.insert(setup, schedule);
-                            }
-                            Err(error) => {
-                                tracing::warn!(%error, key, "left out a schedule that couldn't be read");
-                                store.left_out = true;
-                            }
+        match accounts::read_schedules(&store.path) {
+            Ok(Some(setups)) => {
+                let zone = system_zone();
+                for (key, entry) in setups {
+                    match read_entry(&key, entry) {
+                        Ok((setup, schedule)) => {
+                            let (schedule, converted) = match &zone {
+                                Some(zone) => schedule.load(now, zone),
+                                None => schedule.load(now, &Local),
+                            };
+                            store.converted |= converted;
+                            store.schedules.insert(setup, schedule);
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, key, "left out a schedule that couldn't be read");
+                            store.left_out = true;
                         }
                     }
                 }
-                Err(error) => {
-                    if data_file::set_aside(&store.path, &error) {
-                        store.revision = None;
-                    } else {
-                        store.unread = true;
-                    }
-                }
-            },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            }
+            Ok(None) => {}
             Err(error) if data_file::is_damaged(&error) => {
                 if data_file::set_aside(&store.path, &error) {
                     store.revision = None;
                 } else {
-                    store.unread = true;
+                    store.read_error = Some(error.kind());
                 }
             }
             Err(error) => {
                 tracing::error!(%error, path = %store.path.display(), "couldn't read the schedules");
-                store.unread = true;
+                store.read_error = Some(error.kind());
             }
         }
         store
     }
 
-    fn save(&mut self) -> Result<SaveOutcome, ScheduleError> {
-        if self.unread {
-            return Err(ScheduleError::Unread);
+    fn ensure_readable(&self) -> Result<(), ScheduleError> {
+        match self.read_error {
+            None => Ok(()),
+            Some(io::ErrorKind::Unsupported) => Err(ScheduleError::Unsupported),
+            Some(_) => Err(ScheduleError::Unread),
         }
+    }
+
+    fn save(&mut self) -> Result<SaveOutcome, ScheduleError> {
+        self.ensure_readable()?;
         accounts::with_schedule_lock(|| {
             if FileRevision::contents_changed(&self.path, self.revision)? {
                 return Ok(SaveOutcome::ChangedOutside);
@@ -357,6 +355,33 @@ struct Retry {
     _task: Task<()>,
 }
 
+pub(crate) struct LoadedSchedules {
+    store: ScheduleStore,
+    unsaved: Option<ScheduleError>,
+}
+
+pub(crate) fn load_with_accounts(data: &Path) -> (LoadedAccounts, LoadedSchedules) {
+    loop {
+        let (accounts, schedules) =
+            AccountsStore::load_with_schedules(data, |path| ScheduleStore::open(path, Utc::now()));
+        let mut store =
+            schedules.unwrap_or_else(|| ScheduleStore::unread(data.join("schedules.json")));
+        let unsaved = if store.converted {
+            match store.save() {
+                Ok(SaveOutcome::ChangedOutside) => continue,
+                Ok(SaveOutcome::Saved) => None,
+                Err(error) => {
+                    store.converted = false;
+                    Some(error)
+                }
+            }
+        } else {
+            None
+        };
+        return (accounts, LoadedSchedules { store, unsaved });
+    }
+}
+
 pub(crate) struct ScheduleDriver {
     store: ScheduleStore,
     now: Box<dyn Fn() -> DateTime<Utc>>,
@@ -385,6 +410,10 @@ fn migrating(cx: &App) -> bool {
         .is_some_and(AccountsStore::unmigrated)
 }
 
+fn retry_after_unread(cx: &App) -> Option<Duration> {
+    (!migrating(cx)).then_some(UNREAD_WAIT)
+}
+
 fn ready(cx: &mut App) -> Result<bool, ScheduleError> {
     if migrating(cx) {
         return Err(ScheduleError::Unread);
@@ -395,17 +424,14 @@ fn ready(cx: &mut App) -> Result<bool, ScheduleError> {
         FileRevision::contents_changed(&store.path, store.revision),
         Ok(true)
     );
-    if !store.unread && !changed {
+    if store.read_error.is_none() && !changed {
         return Ok(false);
     }
     let store = reopened(store.path.clone(), (scheduler.now)());
-    let unread = store.unread;
     let scheduler = cx.global_mut::<ScheduleDriver>();
     scheduler.store = store;
     scheduler.retry = None;
-    if unread {
-        return Err(ScheduleError::Unread);
-    }
+    scheduler.store.ensure_readable()?;
     let _ = scheduler.wake.try_send(());
     Ok(true)
 }
@@ -431,28 +457,7 @@ fn persist_once(cx: &mut App) -> Result<SaveOutcome, ScheduleError> {
         }
         Err(error) => error,
     };
-    let warning = format!("Schedule changes are active but unsaved. {error}. Mira will retry. Quitting now will discard the changes.").into();
-    if let Some(retry) = &mut scheduler.retry {
-        retry.warning = warning;
-    } else {
-        tracing::error!(%error, path = %scheduler.store.path.display(), "couldn't save the schedules");
-        let task = cx.spawn(async |cx| {
-            let mut wait = Duration::from_secs(1);
-            loop {
-                cx.background_executor().timer(wait).await;
-                let retried = cx
-                    .update(|cx| edit(cx, |cx| Ok(cx.global::<ScheduleDriver>().retry.is_some())));
-                if retried.is_ok() {
-                    return;
-                }
-                wait = (wait * 2).min(Duration::from_secs(60));
-            }
-        });
-        cx.global_mut::<ScheduleDriver>().retry = Some(Retry {
-            warning,
-            _task: task,
-        });
-    }
+    cx.update_global::<ScheduleDriver, _>(|driver, cx| driver.retry_save(&error, cx));
     Err(error)
 }
 
@@ -469,15 +474,53 @@ fn edit(
 }
 
 impl ScheduleDriver {
+    #[cfg(test)]
     pub(crate) fn open(path: PathBuf, now: impl Fn() -> DateTime<Utc> + 'static) -> Self {
+        Self::new(reopened(path, now()), now)
+    }
+
+    pub(crate) fn from_loaded(loaded: LoadedSchedules, cx: &App) -> Self {
+        let mut driver = Self::new(loaded.store, Utc::now);
+        if let Some(error) = loaded.unsaved {
+            driver.retry_save(&error, cx);
+        }
+        driver
+    }
+
+    fn new(store: ScheduleStore, now: impl Fn() -> DateTime<Utc> + 'static) -> Self {
         let (wake, woken) = async_channel::bounded(1);
         Self {
-            store: reopened(path, now()),
+            store,
             now: Box::new(now),
             wake,
             woken,
             retry: None,
         }
+    }
+
+    fn retry_save(&mut self, error: &ScheduleError, cx: &App) {
+        let warning = format!("Schedule changes are active but unsaved. {error}. Mira will retry. Quitting now will discard the changes.").into();
+        if let Some(retry) = &mut self.retry {
+            retry.warning = warning;
+            return;
+        }
+        tracing::error!(%error, path = %self.store.path.display(), "couldn't save the schedules");
+        let task = cx.spawn(async |cx| {
+            let mut wait = Duration::from_secs(1);
+            loop {
+                cx.background_executor().timer(wait).await;
+                let retried = cx
+                    .update(|cx| edit(cx, |cx| Ok(cx.global::<ScheduleDriver>().retry.is_some())));
+                if retried.is_ok() {
+                    return;
+                }
+                wait = (wait * 2).min(Duration::from_secs(60));
+            }
+        });
+        self.retry = Some(Retry {
+            warning,
+            _task: task,
+        });
     }
 
     pub(crate) fn start(
@@ -486,8 +529,8 @@ impl ScheduleDriver {
         cx: &mut App,
     ) {
         let woken = self.woken.clone();
+        let mut unread_on_open = self.store.read_error.is_some();
         cx.set_global(self);
-        let _ = ready(cx);
         cx.observe_global::<AccountsStore>(|cx| {
             let _ = ready(cx);
             if !migrating(cx) {
@@ -499,7 +542,9 @@ impl ScheduleDriver {
             while let Some(_recovery) = cx.update(|cx| {
                 cx.try_global::<script_inputs::ScriptInputStore>()?
                     .open_error()?;
-                persist_converted(cx);
+                if !unread_on_open {
+                    persist_converted(cx);
+                }
                 Some(cx.observe_global::<script_inputs::ScriptInputStore>(|cx| {
                     if cx
                         .global::<script_inputs::ScriptInputStore>()
@@ -513,9 +558,15 @@ impl ScheduleDriver {
                 if woken.recv().await.is_err() {
                     return;
                 }
+                unread_on_open = false;
             }
             loop {
-                let wait = cx.update(|cx| evaluate(launch, cx));
+                let wait = if unread_on_open {
+                    unread_on_open = false;
+                    cx.update(|cx| retry_after_unread(cx))
+                } else {
+                    cx.update(|cx| evaluate(launch, cx))
+                };
                 let timer = async {
                     match wait {
                         Some(wait) => cx.background_executor().timer(wait).await,
@@ -757,7 +808,7 @@ fn evaluate(
 ) -> Option<Duration> {
     NSTimeZone::resetSystemTimeZone();
     if ready(cx).is_err() {
-        return (!migrating(cx)).then_some(UNREAD_WAIT);
+        return retry_after_unread(cx);
     }
     let scheduler = cx.global_mut::<ScheduleDriver>();
     let now = (scheduler.now)();

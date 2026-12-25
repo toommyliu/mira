@@ -314,13 +314,12 @@ pub(crate) struct MenuState {
     focus: FocusHandle,
     submenu_bounds: Rc<Cell<Bounds<Pixels>>>,
     submenu_rows: RefCell<HashMap<usize, Bounds<Pixels>>>,
-    rest_scroll: ScrollHandle,
-    submenu_scroll: ScrollHandle,
+    rest_scroll: MenuScroll,
+    submenu_scroll: MenuScroll,
     typeahead: Typeahead,
     hovered: bool,
     row: Option<FocusHandle>,
     trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
-    reveal: Cell<bool>,
     pointer: Option<Point<Pixels>>,
     started: bool,
     pub(crate) opened_from_keyboard: bool,
@@ -352,13 +351,12 @@ impl MenuState {
             focus: cx.focus_handle(),
             submenu_bounds: Rc::default(),
             submenu_rows: RefCell::default(),
-            rest_scroll: ScrollHandle::new(),
-            submenu_scroll: ScrollHandle::new(),
+            rest_scroll: MenuScroll::default(),
+            submenu_scroll: MenuScroll::default(),
             typeahead: Typeahead::default(),
             hovered: false,
             row: None,
             trigger_bounds: Rc::default(),
-            reveal: Cell::new(false),
             pointer: None,
             started: false,
             opened_from_keyboard: false,
@@ -509,7 +507,7 @@ pub(crate) fn open(
         menu.started = true;
         menu.pointer = None;
         menu.highlighted = highlighted;
-        menu.reveal.set(true);
+        menu.rest_scroll.reveal.set(true);
         menu.submenu = None;
         menu.hovered = false;
         menu.position = position;
@@ -560,12 +558,16 @@ fn activate(
     cx: &mut App,
 ) {
     let meta = &metas[index];
+    if !meta.navigable {
+        return;
+    }
     if let Some(sub) = &meta.submenu {
         let first = keyboard
             .then(|| nav::step(None, sub.len(), Step::First, false, |i| sub[i].navigable))
             .flatten();
         state.update(cx, |menu, cx| {
             menu.highlighted = Some(index);
+            menu.submenu_scroll.reveal.set(keyboard);
             menu.submenu = Some((index, first));
             cx.notify();
         });
@@ -621,6 +623,10 @@ fn key_down(
     cx: &mut App,
 ) {
     let key = event.keystroke.key.as_str();
+    if event.is_held && matches!(key, "enter" | "space") {
+        cx.stop_propagation();
+        return;
+    }
     let shift = event.keystroke.modifiers.shift;
     state.update(cx, |menu, _| {
         menu.typeahead.end_unless_typed(&event.keystroke)
@@ -636,9 +642,8 @@ fn key_down(
         close(state, true, window, cx);
         return;
     }
-    if let Some((parent, sub_highlight)) = submenu
+    if let Some((parent, Some(at))) = submenu
         && let Some(sub) = &metas[parent].submenu
-        && sub_highlight.is_some()
     {
         if key == "escape" || key == "left" {
             state.update(cx, |menu, cx| {
@@ -649,9 +654,7 @@ fn key_down(
             return;
         }
         if activates {
-            if let Some(index) = sub_highlight {
-                activate(sub, index, state, true, shift, window, cx);
-            }
+            activate(sub, at, state, true, shift, window, cx);
             cx.stop_propagation();
             return;
         }
@@ -661,10 +664,11 @@ fn key_down(
             return;
         }
         let next = Step::from_key(event, Axis::Vertical)
-            .and_then(|step| nav::step(sub_highlight, sub.len(), step, true, |i| sub[i].navigable))
-            .or_else(|| typeahead(event, sub, sub_highlight, state, cx));
+            .and_then(|step| nav::step(Some(at), sub.len(), step, true, |i| sub[i].navigable))
+            .or_else(|| typeahead(event, sub, Some(at), state, cx));
         if let Some(next) = next {
             state.update(cx, |menu, cx| {
+                menu.submenu_scroll.reveal.set(true);
                 menu.submenu = Some((parent, Some(next)));
                 cx.notify();
             });
@@ -710,7 +714,7 @@ fn key_down(
             };
             state.update(cx, |menu, cx| {
                 menu.highlighted = Some(next);
-                menu.reveal.set(true);
+                menu.rest_scroll.reveal.set(true);
                 menu.submenu = None;
                 cx.notify();
             });
@@ -742,29 +746,31 @@ fn back_to_row(state: &Entity<MenuState>, window: &mut Window, cx: &mut App) {
     }
 }
 
-fn reveal_highlighted(
-    menu: &MenuState,
-    highlighted: Option<usize>,
-    scrolled: Range<usize>,
-    window: &mut Window,
-) -> Option<usize> {
-    if !menu.reveal.get() {
-        return None;
+#[derive(Default)]
+struct MenuScroll {
+    handle: ScrollHandle,
+    reveal: Cell<bool>,
+}
+
+impl MenuScroll {
+    fn reveal_highlighted(
+        &self,
+        highlighted: Option<usize>,
+        scrolled: Range<usize>,
+        window: &mut Window,
+    ) -> Option<usize> {
+        if !self.reveal.replace(false) {
+            return None;
+        }
+        let index = highlighted.filter(|index| scrolled.contains(index))? - scrolled.start;
+        if self.handle.bounds().size.height <= Pixels::ZERO {
+            self.reveal.set(true);
+            window.request_animation_frame();
+        } else {
+            self.handle.scroll_to_item(index);
+        }
+        Some(index)
     }
-    let Some(index) = highlighted
-        .filter(|index| scrolled.contains(index))
-        .map(|index| index - scrolled.start)
-    else {
-        menu.reveal.set(false);
-        return None;
-    };
-    if menu.rest_scroll.bounds().size.height <= Pixels::ZERO {
-        window.request_animation_frame();
-        return Some(index);
-    }
-    menu.reveal.set(false);
-    menu.rest_scroll.scroll_to_item(index);
-    Some(index)
 }
 
 fn current(metas: &[Meta], menu: &MenuState) -> (Option<usize>, Option<(usize, Option<usize>)>) {
@@ -898,7 +904,6 @@ fn rows(
         || items
             .iter()
             .any(|item| item.current.is_some() || item.lead.is_some());
-    let lead_slot = LEAD_SLOT;
     let count = metas.iter().filter(|meta| meta.navigable).count();
     let mut position = 0;
     items
@@ -929,7 +934,7 @@ fn rows(
                 Kind::Header => div()
                     .flex_none()
                     .px(layout.space(2.0))
-                    .when(lead, |header| header.pl(layout.space(4.0) + lead_slot))
+                    .when(lead, |header| header.pl(layout.space(4.0) + LEAD_SLOT))
                     .pt(layout.space(1.5))
                     .pb(layout.space(1.5))
                     .text_caption(typography)
@@ -1101,7 +1106,7 @@ fn rows(
                         .when(lead, |row| {
                             let slot = h_flex()
                                 .flex_none()
-                                .w(lead_slot)
+                                .w(LEAD_SLOT)
                                 .when(has_detail, |slot| slot.h(typography.body_line))
                                 .justify_center();
                             row.child(match mark_slot {
@@ -1193,9 +1198,11 @@ impl RenderOnce for OpenSubmenu {
         };
         let index = self.index;
         let max_height = MENU_MAX_HEIGHT.min(window.viewport_size().height - WINDOW_MARGIN * 2.0);
-        let scroll = self.state.read(cx).submenu_scroll.clone();
+        let scroll = &menu.submenu_scroll;
         let scrolled = scrolled(&self.items);
-        let checked = checked(&self.items, &scrolled);
+        let revealing = scroll.reveal_highlighted(self.highlighted, scrolled.clone(), window);
+        let checked =
+            checked(&self.items, &scrolled).filter(|checked| revealing != Some(checked.index));
         let [before, rest, after] = split(
             rows(
                 self.items,
@@ -1224,7 +1231,7 @@ impl RenderOnce for OpenSubmenu {
                 max_height,
                 false,
                 rest,
-                &scroll,
+                &scroll.handle,
                 checked,
                 theme,
             ))
@@ -1252,7 +1259,7 @@ fn row(
         .flex_none()
         .gap(layout.space(2.0))
         .px(layout.space(2.0))
-        .when(nested, |row| {
+        .when(nested && metas[index].navigable, |row| {
             row.on_hover(move |hovered, _, cx| {
                 if !*hovered {
                     return;
@@ -1281,9 +1288,7 @@ fn row(
                     if current == Some(index) {
                         return;
                     }
-                    if current.is_some()
-                        && from.is_some_and(|from| menu.aiming_at_submenu(from, at))
-                    {
+                    if from.is_some_and(|from| menu.aiming_at_submenu(from, at)) {
                         return;
                     }
                     let highlight = navigable.then_some(index);
@@ -1319,9 +1324,9 @@ pub(super) fn popup_panel(
     let keys_metas = metas.clone();
     let next_state = state.clone();
     let prev_state = state.clone();
-    let rest_scroll = menu.rest_scroll.clone();
+    let rest_scroll = &menu.rest_scroll;
     let scrolled = scrolled(&items);
-    let revealing = reveal_highlighted(menu, highlighted, scrolled.clone(), window);
+    let revealing = rest_scroll.reveal_highlighted(highlighted, scrolled.clone(), window);
     let checked = checked(&items, &scrolled).filter(|checked| revealing != Some(checked.index));
     let [before, rest, after] = split(
         rows(
@@ -1362,7 +1367,7 @@ pub(super) fn popup_panel(
             max_height,
             false,
             rest,
-            &rest_scroll,
+            &rest_scroll.handle,
             checked,
             theme,
         ))
@@ -1563,12 +1568,12 @@ impl RenderOnce for MenuList {
         let metas = metas(&self.items);
         let (highlighted, _) = current(&metas, state.read(cx));
         let focus = state.read(cx).focus.clone();
-        let rest_scroll = state.read(cx).rest_scroll.clone();
+        let rest_scroll = &state.read(cx).rest_scroll;
         let keys_state = state.clone();
         let keys_metas = metas.clone();
         let leave_state = state.clone();
         let scrolled = scrolled(&self.items);
-        let revealing = reveal_highlighted(state.read(cx), highlighted, scrolled.clone(), window);
+        let revealing = rest_scroll.reveal_highlighted(highlighted, scrolled.clone(), window);
         let checked =
             checked(&self.items, &scrolled).filter(|checked| revealing != Some(checked.index));
         let [before, rest, after] = split(
@@ -1616,7 +1621,7 @@ impl RenderOnce for MenuList {
                 self.height,
                 true,
                 rest,
-                &rest_scroll,
+                &rest_scroll.handle,
                 checked,
                 &theme,
             ))

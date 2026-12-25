@@ -388,7 +388,7 @@ pub(crate) async fn run(
             let _ = reply.try_send(drops(loader, &subscribe, mon_map_id).await);
         }
         GrabJob::Load { load, reply } => {
-            let _ = reply.try_send(run_load(loader, load).await);
+            let _ = reply.try_send(run_load(loader, subscribe, load).await);
         }
         GrabJob::Act { action, reply } => {
             let _ = reply.try_send(act(loader, subscribe, cooldown, action).await);
@@ -433,9 +433,13 @@ async fn watch(
     }
 }
 
-async fn run_load(loader: &impl Loader, load: Load) -> Result<bool, BridgeError> {
+async fn run_load(
+    loader: &impl Loader,
+    subscribe: impl Fn(fn(&Event) -> bool) -> Subscription,
+    load: Load,
+) -> Result<bool, BridgeError> {
     match load {
-        Load::Shop(shop_id) => shops::load(loader, shop_id).await,
+        Load::Shop(shop_id) => shops::load(loader, subscribe, shop_id).await,
         Load::Quests(quest_ids) => Ok(quests::load_batch(loader, &quest_ids, false)
             .await?
             .contains(&true)),
@@ -758,7 +762,7 @@ impl Holdings {
     }
 
     fn add_item(&mut self, item: &Item, slot: fn(&mut Holding) -> &mut i32) {
-        self.add(item.item_id, quantity(item), slot);
+        self.add(item.item_id, item.quantity, slot);
         if let Some(rank) = item.class_rank {
             self.0.entry(item.item_id).or_default().rank = Some(rank);
         }
@@ -1031,27 +1035,20 @@ impl Patterns {
     }
 }
 
-// A class item's quantity is its class points.
-fn quantity(item: &Item) -> i32 {
-    if item.class_rank.is_some() {
-        1
-    } else {
-        item.quantity
-    }
-}
-
 fn item_facts(item: &Item, patterns: &Patterns) -> Vec<(&'static str, String)> {
     let mut facts = vec![
         ("Item ID", item.item_id.to_string()),
         ("Category", item.category.clone()),
         (
             "Quantity",
-            format!("{}/{}", grouped(quantity(item)), grouped(item.max_stack)),
+            format!("{}/{}", grouped(item.quantity), grouped(item.max_stack)),
         ),
     ];
     if let Some(rank) = item.class_rank {
         facts.push(("Rank", rank.to_string()));
-        facts.push(("Class points", grouped(item.quantity)));
+    }
+    if let Some(points) = item.class_points {
+        facts.push(("Class points", grouped(points)));
     }
     if let Some(enhancement) = &item.enhancement {
         if let Some(pattern_id) = enhancement.pattern_id {
@@ -1100,7 +1097,7 @@ fn inventory_entry(item: &Item, patterns: &Patterns) -> Entry {
         name: item.name().to_owned(),
         id_label: "Item ID",
         id: item.item_id.to_string(),
-        meta: count(quantity(item)),
+        meta: count(item.quantity),
         badges,
         facts: item_facts(item, patterns),
         groups: Vec::new(),
@@ -1117,7 +1114,7 @@ fn bank_entry(item: &Item, patterns: &Patterns) -> Entry {
         name: item.name().to_owned(),
         id_label: "Item ID",
         id: item.item_id.to_string(),
-        meta: count(quantity(item)),
+        meta: count(item.quantity),
         badges: flags(item.coins(), item.member()),
         facts: item_facts(item, patterns),
         groups: Vec::new(),
@@ -1232,8 +1229,8 @@ mod tests {
                 "quests.getLoaded" => value(quests.clone()),
                 "inventory.getItems" => value(json!([
                     { "itemId": 1, "name": "Bone Dust", "quantity": 3, "maxStack": 99 },
-                    { "itemId": 10, "name": "Echo", "quantity": 302500, "maxStack": 1,
-                      "category": "Class", "classRank": 10, "enhId": 5, "enhLevel": 100,
+                    { "itemId": 10, "name": "Echo", "quantity": 1, "maxStack": 1,
+                      "category": "Class", "classRank": 10, "classPoints": 302500, "enhId": 5, "enhLevel": 100,
                       "enhPatternId": 9 },
                     { "itemId": 11, "name": "Blade of Awe", "quantity": 1, "maxStack": 1,
                       "category": "Sword", "enhId": 6, "enhLevel": 100, "enhPatternId": 10,
@@ -1477,8 +1474,8 @@ mod tests {
                 "player.getReadiness" => readiness(true, true, true),
                 "bank.isLoaded" => Value::Bool(false),
                 "inventory.getItems" => value(json!([
-                    { "itemId": 10, "name": "Echo", "quantity": 302500, "maxStack": 1,
-                      "category": "Class", "classRank": 10 }
+                    { "itemId": 10, "name": "Echo", "quantity": 1, "maxStack": 1,
+                      "category": "Class", "classRank": 10, "classPoints": 302500 }
                 ])),
                 "tempInventory.getItems" => value(json!([])),
                 "shops.getShop" => value(json!({

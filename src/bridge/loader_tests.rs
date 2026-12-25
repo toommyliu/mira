@@ -491,7 +491,15 @@ impl Callbacks<'_> {
         );
         self.set("world.myAvatar.tempitems", json!([{"ItemID":8,"iQty":4}]));
         self.set("world.myAvatar.houseitems", json!([{"ItemID":8,"iQty":2}]));
-        assert_eq!(self.call("inventory.getQuantity", class.clone()), 1200.0);
+        for (points, rank) in [(0.0, 1.0), (1200.0, 2.0)] {
+            self.set("world.myAvatar.items.0.iQty", json!(points));
+            assert_eq!(self.call("inventory.getQuantity", class.clone()), 1.0);
+            assert_eq!(self.call("items.locate", class.clone())["inventory"], 1.0);
+            let row = self.call("inventory.getItem", class.clone());
+            assert_eq!(row["quantity"], 1.0);
+            assert_eq!(row["classPoints"], points);
+            assert_eq!(row["classRank"], rank);
+        }
         assert_eq!(self.call("inventory.hasItem", class.clone()), true);
         assert_eq!(
             self.call("inventory.hasItem", json!([{"itemId":10}])),

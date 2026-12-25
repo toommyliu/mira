@@ -12,7 +12,7 @@ pub(crate) struct PlayerUpdate {
     pub(crate) afk: Option<bool>,
     pub(crate) cell: Option<String>,
     pub(crate) pad: Option<String>,
-    pub(crate) state: Option<State>,
+    pub(super) vitals: Vitals,
     pub(crate) joined: bool,
 }
 
@@ -34,6 +34,10 @@ struct Changes {
     pad: Option<String>,
     #[serde(rename = "intState", default, deserialize_with = "wire::integer")]
     state: Option<i32>,
+    #[serde(rename = "intHP", default, deserialize_with = "wire::integer")]
+    hp: Option<i32>,
+    #[serde(rename = "intMP")]
+    mp: Option<IgnoredAny>,
     #[serde(rename = "strUsername")]
     everything: Option<IgnoredAny>,
 }
@@ -47,25 +51,56 @@ impl Packet for PlayerUpdatePacket {
     const CMD: &'static str = "uotls";
 }
 
+impl Changes {
+    fn update(&self, username: &str) -> PlayerUpdate {
+        PlayerUpdate {
+            username: username.to_owned(),
+            afk: self.afk,
+            cell: self.cell.clone(),
+            pad: self.pad.clone(),
+            vitals: Vitals {
+                state: self.state,
+                hp: self.hp,
+                mp: self.mp,
+            },
+            joined: self.everything.is_some(),
+        }
+    }
+}
+
 impl From<&PlayerUpdatePacket> for PlayerUpdate {
     fn from(packet: &PlayerUpdatePacket) -> Self {
-        PlayerUpdate {
-            username: packet.username.clone(),
-            afk: packet.changes.afk,
-            cell: packet.changes.cell.clone(),
-            pad: packet.changes.pad.clone(),
-            state: packet.changes.state.and_then(State::from_game),
-            joined: packet.changes.everything.is_some(),
-        }
+        packet.changes.update(&packet.username)
     }
 }
 
 #[derive(Deserialize)]
 pub(crate) struct PlayerUpdateLine {
-    _cmd: String,
-    _room: String,
+    _cmd: IgnoredAny,
+    _room: IgnoredAny,
     username: String,
-    changes: String,
+    #[serde(deserialize_with = "line_changes")]
+    changes: Changes,
+}
+
+fn line_changes<'de, D: Deserializer<'de>>(input: D) -> Result<Changes, D::Error> {
+    let mut changes = Changes::default();
+    for field in String::deserialize(input)?.split(',') {
+        let Some((key, value)) = field.split_once(':') else {
+            continue;
+        };
+        let value = value.trim();
+        match key {
+            "afk" => changes.afk = Some(value == "true"),
+            "strFrame" => changes.cell = Some(value.to_owned()),
+            "strPad" => changes.pad = Some(value.to_owned()),
+            "intState" => changes.state = value.parse().ok(),
+            "intHP" => changes.hp = value.parse().ok(),
+            "intMP" => changes.mp = Some(IgnoredAny),
+            _ => {}
+        }
+    }
+    Ok(changes)
 }
 
 impl Packet for PlayerUpdateLine {
@@ -75,33 +110,41 @@ impl Packet for PlayerUpdateLine {
 
 impl From<&PlayerUpdateLine> for PlayerUpdate {
     fn from(line: &PlayerUpdateLine) -> Self {
-        let field = |key: &str| {
-            line.changes
-                .split(',')
-                .find_map(|field| field.split_once(':').filter(|(name, _)| *name == key))
-                .map(|(_, value)| value.trim().to_owned())
-        };
-        let afk = field("afk").map(|value| value == "true");
-        let cell = field("strFrame");
-        let pad = field("strPad");
-        let state = field("intState")
-            .and_then(|state| state.parse().ok())
-            .and_then(State::from_game);
-        PlayerUpdate {
-            username: line.username.clone(),
-            afk,
-            cell,
-            pad,
-            state,
-            joined: false,
-        }
+        line.changes.update(&line.username)
     }
 }
 
-#[derive(Deserialize)]
-pub(crate) struct FightPlayer {
+#[derive(Clone, Copy, Deserialize)]
+pub(super) struct Vitals {
     #[serde(rename = "intState", default, deserialize_with = "wire::integer")]
-    pub(crate) state: Option<i32>,
+    state: Option<i32>,
+    #[serde(rename = "intHP", default, deserialize_with = "wire::integer")]
+    hp: Option<i32>,
+    #[serde(rename = "intMP")]
+    mp: Option<IgnoredAny>,
+}
+
+impl Vitals {
+    pub(super) fn state(self) -> Option<State> {
+        self.state.and_then(State::from_game)
+    }
+
+    pub(super) fn combat_state(self) -> Option<State> {
+        if self.hp.is_some_and(|hp| hp <= 0) {
+            Some(State::Dead)
+        } else {
+            self.state()
+        }
+    }
+
+    pub(super) fn may_revive(self) -> bool {
+        self.hp.is_some_and(|hp| hp > 0)
+            || matches!(self.state(), Some(State::Idle | State::Combat))
+    }
+
+    pub(super) fn recovery(self) -> bool {
+        self.hp.is_some() || self.mp.is_some()
+    }
 }
 
 #[derive(Deserialize)]
@@ -176,6 +219,7 @@ pub(crate) fn player_from(value: Value) -> Option<RoomPlayer> {
     })
 }
 
+#[expect(clippy::disallowed_methods, reason = "lists everyone in the room")]
 pub(crate) fn all(loader: &impl Loader) -> Result<Vec<RoomPlayer>, BridgeError> {
     Ok(rows(bridge::players::get_all(loader)?, player_from))
 }

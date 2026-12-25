@@ -1,7 +1,6 @@
 use std::{collections::HashMap, time::Duration};
 
 use serde::{Deserialize, Deserializer, de::DeserializeOwned};
-use tokio::time::{Instant, timeout_at};
 
 use crate::{
     bridge::{
@@ -13,6 +12,7 @@ use crate::{
         combat::Skill,
         drops::{DropItemPacket, GetDropPacket},
         quests::{AcceptQuestPacket, CompleteQuestPacket},
+        wait::{self, Waited},
     },
 };
 
@@ -208,6 +208,10 @@ fn available(loader: &impl Loader, action: &str) -> bool {
 }
 
 impl NameOrId {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Skua accepts tagged monsters and matches either monster ID or map ID"
+    )]
     fn spawned(&self, loader: &impl Loader) -> bool {
         read::<Vec<Monster>>(bridge::skua::available_monsters(loader)).is_some_and(|monsters| {
             monsters.iter().any(|monster| match self {
@@ -218,6 +222,10 @@ impl NameOrId {
     }
 
     fn items(&self, loader: &impl Loader, path: &str) -> impl Iterator<Item = Item> {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Transfers match any stack and equip checks the first exact item"
+        )]
         let rows = match self {
             Self::Name(name) => bridge::skua::find_items_by_name(loader, path, name),
             Self::Id(id) => bridge::skua::find_items_by_id(loader, path, *id),
@@ -232,6 +240,10 @@ impl NameOrId {
     }
 
     fn held(&self, loader: &impl Loader, house: bool) -> bool {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "House transfers check every matching stack, including zero-quantity classes"
+        )]
         if house && let Self::Name(name) = self {
             return name.trim() == name
                 && read::<Vec<Item>>(bridge::skua::house_item_stacks(loader, name))
@@ -480,28 +492,25 @@ impl Condition {
         events: UnboundedSubscription,
         timeout_ms: Option<u64>,
     ) -> Result<bool, BridgeError> {
-        let deadline = timeout_ms.map(|ms| Instant::now() + Duration::from_millis(ms));
-        while !self.ready(loader)? {
-            let now = Instant::now();
-            if deadline.is_some_and(|end| now >= end) {
-                return Ok(false);
-            }
-            let fallback = now + self.fallback();
-            let wake = deadline.map_or(fallback, |end| end.min(fallback));
-            if let Ok(batch) = timeout_at(wake, events.drain()).await
-                && batch.iter().any(disconnected)
-            {
-                return Ok(true);
-            }
-        }
-        Ok(true)
+        let waited = wait::until(
+            events.into(),
+            timeout_ms.map(Duration::from_millis),
+            self.fallback(),
+            |_| true,
+            || Ok(self.ready(loader)?.then_some(())),
+        )
+        .await?;
+        Ok(waited != Waited::TimedOut)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::json;
-    use tokio::{pin, time::timeout};
+    use tokio::{
+        pin,
+        time::{Instant, timeout},
+    };
 
     use super::*;
     use crate::{bridge::Events, domain::testing::FakeLoader};
@@ -1117,7 +1126,7 @@ mod tests {
             status: "OnConnectionLost".into(),
         });
         assert_eq!(condition.wait(&loader, subscription, None).await, Ok(true));
-        assert_eq!(loader.total_calls(), 1);
+        assert_eq!(loader.total_calls(), 0);
     }
 
     #[test]
