@@ -9,37 +9,15 @@ import { API, type Entry, type Fleet, library } from "../src/api.ts";
 import { DAYS } from "../src/facts.ts";
 import { ServerPicker } from "../src/blocker.tsx";
 import { type Order, type Sent, blocked } from "../src/commands.ts";
-import { type Member, keyText, members } from "../src/fleet.ts";
+import { type Member, members } from "../src/fleet.ts";
 import { type LogItem, emptyLog, logText } from "../src/log.ts";
 import { Overview } from "../src/overview.tsx";
-import { pathOf } from "../src/route.ts";
-import {
-  ALIASES_KEY,
-  NO_ALIASES,
-  learn,
-  mergeAliases,
-  redacted,
-  saveAliases,
-  savedAliases,
-} from "../src/redact.ts";
 import { RunDialog } from "../src/run.tsx";
 import { SetupDialog } from "../src/setup.tsx";
 import { Dashboard } from "../src/shell.tsx";
 import type { Link } from "../src/stream.ts";
 import { Act, type Remote, RemoteContext } from "../src/ui.tsx";
-import {
-  DAILY,
-  FARM,
-  account,
-  entry,
-  fleet,
-  live,
-  only,
-  row,
-  setup,
-  step,
-  token,
-} from "./fixtures.ts";
+import { DAILY, FARM, account, entry, fleet, live, only, setup, step, token } from "./fixtures.ts";
 
 const agent = createAgent();
 
@@ -117,7 +95,6 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
-  sessionStorage.clear();
   unmount?.();
   unmount = undefined;
   if (vi.isFakeTimers()) vi.runAllTimers();
@@ -143,8 +120,6 @@ function show(start: Fleet, view: (list: () => Member[]) => JSX.Element, connect
     token,
     link,
     fleet: current,
-    unredacted: current,
-    redacting: () => false,
     members: list,
     now: () => 0,
     blocked: () => blocked(link()),
@@ -157,8 +132,6 @@ function show(start: Fleet, view: (list: () => Member[]) => JSX.Element, connect
       failed.push(problem);
     },
     go() {},
-    path: (to) => pathOf(to, null),
-    memberKey: keyText,
     signOut() {},
   };
   const root = document.body.appendChild(document.createElement("div"));
@@ -2962,307 +2935,4 @@ test("choosing a status shows its accounts from the top", async () => {
   find(".filter").click();
   await settle();
   expect(pane.scrollTop).toBe(0);
-});
-
-const exposed = () =>
-  fleet({
-    accounts: [
-      {
-        ...account("canary", {
-          tabId: 2,
-          place: { server: "Canary Server", area: "battleon-4242", cell: "Enter" },
-        }),
-        name: "Canary Main",
-      },
-    ],
-    tabs: [row({ tabId: 9, title: "Canary Tab" })],
-    setups: [setup({ id: BOSS, name: "Canary Setup", members: ["canary"] })],
-  });
-
-const leaks = () => /canary|4242/i.test(document.body.innerHTML);
-
-async function revisit(path: string) {
-  unmount?.();
-  document.body.replaceChildren();
-  return openDashboard(path, exposed());
-}
-
-test("Redact swaps names for aliases and hides servers and room numbers, now and on the next visit", async () => {
-  await openDashboard("/", exposed());
-  expect(leaks()).toBe(true);
-  await press("Redact");
-  expect(find("button", "Redact").ariaPressed).toBe("true");
-  expect(localStorage.getItem("mira.redact")).toBe("on");
-  expect(leaks()).toBe(false);
-  for (const text of ["Account 1", "Account 2", "Setup 1"])
-    expect(document.body.textContent).toContain(text);
-
-  const link = [...document.querySelectorAll<HTMLElement>(".accounts a")].find((each) =>
-    each.textContent?.includes("Account 1"),
-  );
-  await follow(link, "Account 1");
-  expect(location.pathname).toBe("/account/1");
-  expect(document.body.textContent).toContain("Battleon");
-  expect(leaks()).toBe(false);
-
-  await revisit("/account/1");
-  expect(heading()).toBe("Account 1");
-  expect(location.pathname).toBe("/account/1");
-  expect(leaks()).toBe(false);
-
-  await press("Redact");
-  expect(localStorage.getItem("mira.redact")).toBeNull();
-  expect(location.pathname).toBe("/account/canary");
-  expect(heading()).toBe("Canary Main");
-});
-
-test("turning Redact on takes the username out of the address bar", async () => {
-  await openDashboard("/account/canary", exposed());
-  await press("Redact");
-  expect(location.pathname).toBe("/account/1");
-  expect(heading()).toBe("Account 1");
-});
-
-test("with Redact on, a setup starts and saves under its real name", async () => {
-  localStorage.setItem("mira.redact", "on");
-  const { commands } = await openDashboard(`/setup/${BOSS}`, exposed());
-  expect(heading()).toBe("Setup 1");
-
-  await press("Start");
-  expect(only(commands).body).toMatchObject({
-    type: "start_setup",
-    setupId: BOSS,
-    name: "Canary Setup",
-  });
-  await only(commands).answer(
-    Response.json(
-      { error: "Some accounts already have scripts.", names: ["Canary Main"], confirm: "c" },
-      { status: 409 },
-    ),
-  );
-  expect(asking()?.textContent).toContain("Start Setup 1?");
-  expect(asking()?.textContent).toContain("1 account is busy.");
-  expect(leaks()).toBe(false);
-  await press("Skip busy");
-  commands.length = 0;
-
-  await press("Edit setup");
-  expect(find(".setup-dialog").textContent).toContain("Hidden while Redact is on");
-  expect(document.querySelector(".setup-dialog input:not([type])")).toBeNull();
-  expect(leaks()).toBe(false);
-  await press("Save");
-  expect(only(commands).body).toMatchObject({
-    type: "update_setup",
-    setupId: BOSS,
-    setup: { name: "Canary Setup", members: ["canary"] },
-  });
-});
-
-test("with Redact on, an exported log is named after the account's alias", async () => {
-  const current = fleet({ accounts: [{ ...account("canary"), name: "Canary Main" }] });
-  const picker = vi.fn(async (_options: { suggestedName: string }) => ({
-    createWritable: async () => ({ write: async () => {}, close: async () => {} }),
-  }));
-  vi.stubGlobal("showSaveFilePicker", picker);
-  show(redacted(current, learn(NO_ALIASES, current)), (list) => (
-    <AccountView
-      memberKey={only(list()).key}
-      back={{ kind: "all" }}
-      log={{ ...emptyLog(null), items: [killed] }}
-      onBack={() => {}}
-      onRun={() => {}}
-    />
-  ));
-  await settle();
-  await press("Export");
-  expect(picker.mock.calls[0]?.[0].suggestedName).toMatch(/^Account 1 log \d{4}-\d{2}-\d{2}\.txt$/);
-});
-
-test("with Redact on, Search and Run dialogs do not put usernames into the DOM", async () => {
-  localStorage.setItem("mira.redact", "on");
-  await openDashboard("/", exposed());
-
-  await openSearch();
-  expect(leaks()).toBe(false);
-  await key(searchField(), { key: "Escape" });
-
-  await press("Run…");
-  expect(leaks()).toBe(false);
-});
-
-test("refreshing an alias URL keeps its account after another account is removed", async () => {
-  localStorage.setItem("mira.redact", "on");
-  const closed = { ...unopened, actions: ["launch"] };
-  const initial = fleet({
-    accounts: [account("hero", closed), account("mage", closed), account("ranger", closed)],
-  });
-  await openDashboard("/", initial);
-  const secondLink = [...document.querySelectorAll<HTMLElement>(".accounts a")][1];
-  await follow(secondLink, "Account 2");
-  expect(location.pathname).toBe("/account/2");
-
-  const trimmed = fleet({
-    accounts: [account("mage", closed), account("ranger", closed)],
-  });
-  unmount?.();
-  document.body.replaceChildren();
-  const { commands, update } = await openDashboard("/account/2", trimmed);
-  expect(heading()).toBe("Account 2");
-  await press("Launch");
-  expect(only(commands).body).toMatchObject({ type: "launch", accountId: "mage" });
-  await only(commands).answer(Response.json({ ok: true }));
-
-  commands.length = 0;
-  await update(
-    fleet({
-      instance: "restarted-instance",
-      accounts: [account("mage", closed), account("ranger", closed)],
-    }),
-  );
-  expect(heading()).toBe("Account 1");
-  expect(location.pathname).toBe("/account/1");
-  await press("Launch");
-  expect(only(commands).body).toMatchObject({ type: "launch", accountId: "mage" });
-  await only(commands).answer(Response.json({ ok: true }));
-
-  await update(
-    fleet({
-      instance: "restarted-same-alias",
-      accounts: [account("mage", closed), account("ranger", closed)],
-    }),
-  );
-  expect(location.pathname).toBe("/account/1");
-  expect((history.state as { instance?: string } | null)?.instance).toBe("restarted-same-alias");
-});
-
-test("opening an alias URL without a saved alias map returns to Overview instead of targeting another account", async () => {
-  localStorage.setItem("mira.redact", "on");
-  const closed = { ...unopened, actions: ["launch"] };
-  const initial = fleet({
-    accounts: [account("hero", closed), account("mage", closed), account("ranger", closed)],
-  });
-  await openDashboard("/", initial);
-
-  const trimmed = fleet({
-    accounts: [account("mage", closed), account("ranger", closed)],
-  });
-  unmount?.();
-  document.body.replaceChildren();
-  history.replaceState(null, "", "/account/2");
-  const { commands: sameBrowser } = await openDashboard("/account/2", trimmed);
-  expect(heading()).toBe("Account 2");
-  await press("Launch");
-  expect(only(sameBrowser).body).toMatchObject({ type: "launch", accountId: "mage" });
-  await only(sameBrowser).answer(Response.json({ ok: true }));
-
-  localStorage.removeItem("mira.redact.aliases");
-  unmount?.();
-  document.body.replaceChildren();
-  history.replaceState(null, "", "/account/2");
-  await openDashboard("/account/2", trimmed);
-  expect(heading()).toBe("All accounts");
-  expect(location.pathname).toBe("/");
-});
-
-test("concurrent browser tabs merge shared aliases instead of clobbering numbers", async () => {
-  localStorage.setItem("mira.redact", "on");
-  const closed = { ...unopened, actions: ["launch"] };
-  const start = fleet({ accounts: [account("hero", closed)] });
-  const { update } = await openDashboard("/", start);
-  expect(names()).toEqual(["Account 1"]);
-
-  // Another tab sees a temporary game tab, then mage and ranger, and updates shared storage.
-  const tabA0 = savedAliases(start.instance) ?? NO_ALIASES;
-  const tabA1 = learn(
-    tabA0,
-    fleet({ accounts: [account("hero", closed)], tabs: [row({ tabId: 9 })] }),
-  );
-  const both = fleet({
-    accounts: [account("hero", closed), account("mage", closed), account("ranger", closed)],
-  });
-  const tabA2 = learn(tabA1, both);
-  saveAliases(start.instance, tabA2);
-  window.dispatchEvent(new StorageEvent("storage", { key: ALIASES_KEY }));
-
-  await update(both);
-  expect(names()).toEqual(["Account 1", "Account 3", "Account 4"]);
-  const mageId = both.accounts[1]?.id;
-  expect(mageId).toBeDefined();
-  expect(mergeAliases(NO_ALIASES, savedAliases(start.instance)).accounts.get(mageId!)).toBe(3);
-
-  unmount?.();
-  document.body.replaceChildren();
-  const { commands } = await openDashboard("/account/3", both);
-  expect(heading()).toBe("Account 3");
-  await press("Launch");
-  expect(only(commands).body).toMatchObject({ type: "launch", accountId: "mage" });
-});
-
-test("with Redact on, schedule validation 409s stay readable while overlap 409s redact names", async () => {
-  localStorage.setItem("mira.redact", "on");
-  const { commands } = await openDashboard(`/setup/${BOSS}`, exposed());
-  await openSchedule();
-  await press("Save");
-  await only(commands).answer(
-    Response.json({ error: "Choose a script for this setup." }, { status: 409 }),
-  );
-  expect(schedule()?.textContent).toContain("Choose a script for this setup.");
-
-  commands.length = 0;
-  await press("Save");
-  await only(commands).answer(
-    Response.json(
-      { error: "Canary Setup already starts at the same time on Canary Main." },
-      { status: 409 },
-    ),
-  );
-  expect(schedule()?.textContent).toContain(
-    "Another setup with one of these accounts is scheduled to start at the same time.",
-  );
-  expect(leaks()).toBe(false);
-});
-
-test("a paused tab does not overwrite a newer desktop instance's saved aliases on storage events", async () => {
-  localStorage.setItem("mira.redact", "on");
-  const oldFleet = fleet({ instance: "old-instance", accounts: [account("hero")] });
-  const { drop } = await openDashboard("/", oldFleet);
-  await drop();
-
-  const newFleet = fleet({ instance: "new-instance", accounts: [account("mage")] });
-  saveAliases(newFleet.instance, learn(NO_ALIASES, newFleet));
-  const writes = vi.spyOn(Storage.prototype, "setItem");
-  window.dispatchEvent(new StorageEvent("storage", { key: ALIASES_KEY }));
-  await settle();
-
-  expect(writes).not.toHaveBeenCalled();
-  expect(savedAliases("new-instance")?.accounts.get(newFleet.accounts[0]!.id)).toBe(1);
-});
-
-test("Back across a Redact toggle keeps resolving the previous account, and missing accounts can leave", async () => {
-  localStorage.setItem("mira.redact", "on");
-  const two = fleet({ accounts: [account("canary"), account("other")] });
-  await openDashboard("/", two);
-  const first = [...document.querySelectorAll<HTMLElement>(".accounts a")][0];
-  await follow(first, "Account 1");
-  expect(location.pathname).toBe("/account/1");
-  await follow(find('.sidebar a[href="/"]'), "All accounts");
-  const second = [...document.querySelectorAll<HTMLElement>(".accounts a")][1];
-  await follow(second, "Account 2");
-  expect(location.pathname).toBe("/account/2");
-
-  await press("Redact");
-  expect(location.pathname).toBe("/account/other");
-  await goBack("All accounts");
-  await goBack("canary");
-  expect(location.pathname).toBe("/account/canary");
-
-  await press("Redact");
-  expect(location.pathname).toBe("/account/1");
-  history.pushState(null, "", "/account/deleted");
-  window.dispatchEvent(new PopStateEvent("popstate"));
-  await settle();
-  expect(document.body.textContent).toContain("This tab closed.");
-  expect(location.pathname).toBe("/");
-  await follow(find('.sidebar a[href="/"]'), "All accounts");
-  expect(heading()).toBe("All accounts");
 });

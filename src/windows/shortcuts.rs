@@ -7,7 +7,6 @@ use super::{
         GameOption, OpenBank, OpenJump, ToggleAutoAttack, ToggleInterfaceRendering,
         ToggleMinimalRendering, ToggleOption, ToggleOptionsMenu, ToggleScript,
     },
-    settings::ToggleRedact,
 };
 use crate::settings::{self, Shortcut};
 
@@ -72,8 +71,7 @@ impl Shortcut {
             | Shortcut::Bank
             | Shortcut::Jump
             | Shortcut::Sidebar
-            | Shortcut::GridView
-            | Shortcut::Redact => Category::Game,
+            | Shortcut::GridView => Category::Game,
             Shortcut::OptionsMenu
             | Shortcut::MinimalRendering
             | Shortcut::InterfaceOnlyRendering => Category::Options,
@@ -100,7 +98,6 @@ impl Shortcut {
             Shortcut::InterfaceOnlyRendering => "Interface-only rendering",
             Shortcut::Sidebar => "Sidebar",
             Shortcut::GridView => "Grid view",
-            Shortcut::Redact => "Redact",
             Shortcut::Manager => "Manager",
             Shortcut::CombatProfiles => "Combat profiles",
             _ => unreachable!("{self:?} is a game option"),
@@ -125,7 +122,6 @@ impl Shortcut {
             Shortcut::InterfaceOnlyRendering => Box::new(ToggleInterfaceRendering),
             Shortcut::Sidebar => Box::new(ToggleSidebar),
             Shortcut::GridView => Box::new(ToggleGrid),
-            Shortcut::Redact => Box::new(ToggleRedact),
             Shortcut::Manager => Box::new(OpenManager),
             Shortcut::CombatProfiles => Box::new(OpenCombatProfiles),
             _ => unreachable!("{self:?} is a game option"),

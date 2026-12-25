@@ -315,7 +315,7 @@ struct Health {
 }
 
 async fn probe(name: &str, instance: &str) -> Result<(), Problem> {
-    let unreachable = |error: reqwest::Error| Problem::Unreachable(error.without_url().to_string());
+    let unreachable = |error: reqwest::Error| Problem::Unreachable(error.to_string());
     let response = reqwest::Client::builder()
         .timeout(PROBE_DEADLINE)
         .redirect(reqwest::redirect::Policy::none())

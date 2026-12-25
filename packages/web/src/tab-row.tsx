@@ -3,6 +3,7 @@ import { Show } from "solid-js";
 import { sidebarLabel, sidebarLine } from "./facts.ts";
 import type { Member } from "./fleet.ts";
 import { recoverFocus } from "./focus.ts";
+import { pathOf } from "./route.ts";
 import { StatusDot, useRemote } from "./ui.tsx";
 
 export function TabRowLink(props: { member: Member }) {
@@ -14,7 +15,7 @@ export function TabRowLink(props: { member: Member }) {
       class="nav tab-row"
       data-status={row().status}
       ref={recoverFocus()}
-      href={remote.path({ kind: "member", key: props.member.key })}
+      href={pathOf({ kind: "member", key: props.member.key })}
     >
       <StatusDot row={row()} />
       <span class="nav-name">{props.member.name}</span>

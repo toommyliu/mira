@@ -37,7 +37,6 @@ pub(crate) struct ChangeImpact {
     pub(crate) appearance: bool,
     pub(crate) shortcuts: bool,
     pub(crate) settings_window: bool,
-    pub(crate) redact: bool,
 }
 
 impl ChangeImpact {
@@ -47,7 +46,6 @@ impl ChangeImpact {
         appearance: false,
         shortcuts: false,
         settings_window: false,
-        redact: false,
     };
     const THEME: Self = Self {
         theme: true,
@@ -69,10 +67,6 @@ impl ChangeImpact {
         settings_window: true,
         ..Self::NONE
     };
-    const REDACT: Self = Self {
-        redact: true,
-        ..Self::SETTINGS_WINDOW
-    };
 
     fn any(self) -> bool {
         self.theme
@@ -80,7 +74,6 @@ impl ChangeImpact {
             || self.appearance
             || self.shortcuts
             || self.settings_window
-            || self.redact
     }
 
     fn apply(self, cx: &mut App) {
@@ -95,7 +88,7 @@ impl ChangeImpact {
             let settings = get(cx);
             cx.set_global(settings.theme(settings.variant(cx.window_appearance())));
         }
-        if self.theme || self.font_smoothing || self.shortcuts || self.redact {
+        if self.theme || self.font_smoothing || self.shortcuts {
             cx.refresh_windows();
         }
     }
@@ -447,14 +440,6 @@ pub(crate) fn tailscale(cx: &App) -> bool {
 
 pub(crate) fn extras(cx: &App) -> Extras {
     get(cx).extras
-}
-
-pub(crate) fn redact(cx: &App) -> bool {
-    get(cx).redact
-}
-
-pub(crate) fn set_redact(on: bool, cx: &mut App) -> bool {
-    change(cx, ChangeImpact::REDACT, |s| replace(&mut s.redact, on))
 }
 
 pub(crate) fn set_extras(extras: Extras, cx: &mut App) {

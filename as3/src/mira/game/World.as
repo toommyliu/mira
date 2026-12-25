@@ -390,8 +390,7 @@ public class World
       {
         if (mon.pMC)
         {
-          var rawName:* = mon.objData && mon.objData.strMonName ? mon.objData.strMonName : mon.pMC.pname.ti.text;
-          var monsterName:String = String(rawName).replace(/^\s+|\s+$/g, "").toLowerCase();
+          var monsterName:String = mon.pMC.pname.ti.text.replace(/^\s+|\s+$/g, "").toLowerCase();
           if ((monsterName == name || name == "*") && mon.dataLeaf.intState > 0)
           {
             return mon;

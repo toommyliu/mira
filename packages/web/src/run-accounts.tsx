@@ -15,7 +15,7 @@ import { type Member, keyText } from "./fleet.ts";
 import { keepFocusInOrder, recoverFocus, scrollToFocused, scrollToRow } from "./focus.ts";
 import { ColumnScroller, Scroller } from "./scroller.tsx";
 import { type Keys, type QuickPick, type quickPicks, keysOf, rowNote, sweep } from "./targets.ts";
-import { Act, Icon, useRemote } from "./ui.tsx";
+import { Act, Icon } from "./ui.tsx";
 
 const NONE: Keys = new Set();
 
@@ -30,31 +30,18 @@ export function RunAccounts(props: {
   errors: ReadonlyMap<string, string>;
   onPick: (keys: Keys) => void;
 }) {
-  const remote = useRemote();
   let list: HTMLElement | undefined;
-  const domKey = (member: Member) => remote.memberKey(member.key);
-  const toReal = (dom: string | undefined) => {
-    if (dom === undefined) return undefined;
-    const found = props.pool.find((member) => domKey(member) === dom);
-    return found === undefined ? undefined : keyText(found.key);
-  };
   const order = () => props.pool.map(({ key }) => keyText(key));
   keepFocusInOrder(".target-list", order);
   createEffect(
     () => props.errors,
-    (errors) =>
-      scrollToRow(
-        rowsOf(list).find(({ dataset }) => {
-          const real = toReal(dataset.account);
-          return real !== undefined && errors.has(real);
-        }),
-      ),
+    (errors) => scrollToRow(rowsOf(list).find(({ dataset }) => errors.has(dataset.account ?? ""))),
   );
 
   let stop: (() => void) | undefined;
   onCleanup(() => stop?.());
   const drag = (event: PointerEvent & { currentTarget: HTMLElement; target: Element }) => {
-    const from = toReal(event.target.closest<HTMLElement>("[data-account]")?.dataset.account);
+    const from = event.target.closest<HTMLElement>("[data-account]")?.dataset.account;
     if (from === undefined || event.button !== 0 || event.shiftKey) return;
     if (event.pointerType === "touch") return;
     stop?.();
@@ -68,7 +55,7 @@ export function RunAccounts(props: {
       const y = Math.min(bottom, Math.max(top, pointer));
       const rows = rowsOf(list);
       const row = rows.findLast((each) => each.getBoundingClientRect().top <= y) ?? rows[0];
-      const to = toReal(row?.dataset.account);
+      const to = row?.dataset.account;
       if (to === undefined || to === reached) return;
       reached = to;
       props.onPick(sweep(order(), before, from, to));
@@ -159,31 +146,21 @@ export function RunAccounts(props: {
               list = element;
             }}
             aria-labelledby="run-accounts"
-            value={props.pool.filter((member) => props.picked.has(keyText(member.key))).map(domKey)}
-            onValueChange={(keys) => {
-              const chosen = new Set(keys);
-              props.onPick(
-                new Set(
-                  props.pool
-                    .filter((member) => chosen.has(domKey(member)))
-                    .map((member) => keyText(member.key)),
-                ),
-              );
-            }}
+            value={[...props.picked]}
+            onValueChange={(keys) => props.onPick(new Set(keys))}
             onFocusIn={scrollToFocused}
             onPointerDown={drag}
           >
             <For each={props.pool} keyed={({ key }: Member) => keyText(key)}>
               {(member) => {
                 const key = () => keyText(member().key);
-                const visibleKey = () => domKey(member());
                 const picked = () => props.picked.has(key());
                 return (
                   <ListboxItem
                     class="target"
-                    value={visibleKey()}
+                    value={key()}
                     label={member().name}
-                    data-account={visibleKey()}
+                    data-account={key()}
                     ref={recoverFocus()}
                   >
                     <span class="checkbox" data-checked={picked() ? "" : undefined}>

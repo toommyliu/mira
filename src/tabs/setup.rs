@@ -115,12 +115,6 @@ impl BusyMembers {
         self.0.iter().map(|busy| busy.name.clone()).collect()
     }
 
-    pub(crate) fn members(&self) -> impl Iterator<Item = (&AccountId, &str)> {
-        self.0
-            .iter()
-            .map(|busy| (&busy.account, busy.name.as_str()))
-    }
-
     fn covers(&self, now: &Self) -> bool {
         now.0.iter().all(|busy| {
             self.0

@@ -413,13 +413,7 @@ async fn each_tool_window_opens_from_its_saved_shortcut_and_closes_with_its_clie
 
 #[gpui::test]
 fn only_a_window_opened_in_front_appears_and_takes_focus(cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| {
-        mira_ui::init(cx);
-        crate::settings::init(
-            std::env::temp_dir().join("mira-front-window-settings.json"),
-            cx,
-        );
-    });
+    cx.update(mira_ui::init);
     let opened = |attention| {
         cx.update(|cx| {
             let options = window_options(&daily(), attention, cx);

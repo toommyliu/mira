@@ -4,13 +4,11 @@ import type { Setup } from "./api.ts";
 import type { Scope } from "./fleet.ts";
 import { recoverFocus } from "./focus.ts";
 import { usePhone } from "./phone.ts";
-import type { View } from "./route.ts";
+import { pathOf } from "./route.ts";
 import { Act, Icon, PaneTop, useRemote } from "./ui.tsx";
 
-const setupView = (setup: Setup): View => ({
-  kind: "overview",
-  scope: { kind: "setup", id: setup.id },
-});
+const setupHref = (setup: Setup) =>
+  pathOf({ kind: "overview", scope: { kind: "setup", id: setup.id } });
 
 export function SchedulesPaused(props: { scope: Scope | null }) {
   const remote = useRemote();
@@ -75,7 +73,7 @@ export function SidebarSetups(props: {
           <a
             class="nav setup-nav"
             ref={recoverFocus()}
-            href={remote.path(setupView(setup()))}
+            href={setupHref(setup())}
             aria-current={open(setup()) ? props.at : undefined}
           >
             <SetupLines setup={setup()} />
@@ -113,7 +111,7 @@ export function Setups(props: { onNew: () => void }) {
           <For each={setups()} keyed={(setup: Setup) => setup.id}>
             {(setup) => (
               <li>
-                <a class="setup-row" ref={recoverFocus()} href={remote.path(setupView(setup()))}>
+                <a class="setup-row" ref={recoverFocus()} href={setupHref(setup())}>
                   <SetupLines setup={setup()} />
                 </a>
               </li>

@@ -145,7 +145,7 @@ struct Closing {
 }
 
 enum CloseTarget {
-    Tab { view: EntityId },
+    Tab { view: EntityId, title: SharedString },
     Window { description: SharedString },
 }
 
@@ -296,20 +296,8 @@ pub(crate) fn init(
 }
 
 pub(crate) fn register(tabs: TabRegistry, cx: &mut App) {
-    super::redacted::init(cx);
     super::dotnet::init(cx);
     Client::register(tabs, cx);
-}
-
-pub(super) fn retitle(cx: &mut App) {
-    cx.defer(|cx| {
-        let windows: Vec<_> = Client::live(cx)
-            .map(|game| (game.handle, game.home.clone()))
-            .collect();
-        for (handle, home) in windows {
-            Client::apply(handle, WindowEffect::Title(home), cx);
-        }
-    });
 }
 
 pub(crate) fn open_launch_window(cx: &mut App) -> Task<bool> {
@@ -365,7 +353,7 @@ fn window_options(home: &Home, attention: Attention, cx: &App) -> WindowOptions 
             cx,
         ))),
         titlebar: Some(TitlebarOptions {
-            title: Some(super::redacted::home(home, cx)),
+            title: Some(home.title()),
             appears_transparent: true,
             traffic_light_position: Some(point(px(12.0), px(12.0))),
         }),
@@ -410,10 +398,8 @@ impl TabWindow for Client {
 
     fn apply(handle: WindowHandle<Self>, effect: WindowEffect, cx: &mut App) {
         handle
-            .update(cx, |_, window, cx| match effect {
-                WindowEffect::Title(home) => {
-                    window.set_window_title(&super::redacted::home(&home, cx));
-                }
+            .update(cx, |_, window, _| match effect {
+                WindowEffect::Title(title) => window.set_window_title(&title),
                 WindowEffect::Activate => window.activate_window(),
                 WindowEffect::Close => window.remove_window(),
             })
@@ -478,7 +464,6 @@ impl Client {
         window: &mut Window,
         cx: &mut App,
     ) -> anyhow::Result<Entity<Client>> {
-        super::redacted::init(cx);
         let TabResources {
             data,
             network,
@@ -555,7 +540,6 @@ impl Client {
 
     #[cfg(test)]
     pub(crate) fn empty_for_tests(folder: &std::path::Path, cx: &mut App) -> Entity<Client> {
-        super::redacted::init(cx);
         cx.new(|cx| {
             cx.observe_global::<crate::updates::UpdateController>(|_, cx| cx.notify())
                 .detach();
@@ -738,19 +722,13 @@ impl Client {
 
     pub(super) fn active_view(&self, cx: &App) -> Option<(Entity<PlayerView>, SharedString)> {
         let session = self.sessions.get(self.active)?;
-        Some((
-            session.view.clone(),
-            super::redacted::tab(session.view.read(cx), cx),
-        ))
+        Some((session.view.clone(), session.title(cx)))
     }
 
     pub(super) fn titled_views(&self, cx: &App) -> Vec<(Entity<PlayerView>, SharedString)> {
         self.sessions
             .iter()
-            .map(|session| {
-                let title = super::redacted::tab(session.view.read(cx), cx);
-                (session.view.clone(), title)
-            })
+            .map(|session| (session.view.clone(), session.title(cx)))
             .collect()
     }
 
@@ -877,6 +855,7 @@ impl Client {
                 open: true,
                 target: CloseTarget::Tab {
                     view: session.view.entity_id(),
+                    title: format!("Close {}?", session.title(cx)).into(),
                 },
             });
             cx.notify();
@@ -915,15 +894,9 @@ impl Client {
 
     fn close_dialog(&self, cx: &mut Context<Self>) -> Option<Dialog> {
         let closing = self.closing.as_ref()?;
-        let (title, description, action): (SharedString, SharedString, _) = match &closing.target {
-            CloseTarget::Tab { view } => (
-                self.sessions
-                    .iter()
-                    .find(|session| session.view.entity_id() == *view)
-                    .map(|session| {
-                        format!("Close {}?", super::redacted::tab(session.view.read(cx), cx)).into()
-                    })
-                    .unwrap_or_else(|| "Close tab?".into()),
+        let (title, description, action) = match &closing.target {
+            CloseTarget::Tab { title, .. } => (
+                title.clone(),
                 "A script is still running. Closing this tab will stop it and log out of the game."
                     .into(),
                 "Close tab",
@@ -1285,7 +1258,7 @@ impl Client {
                 TabRow {
                     number: session.number,
                     view: session.view.entity_id(),
-                    title: super::redacted::tab(session.view.read(cx), cx),
+                    title: session.title(cx),
                     glance: if self.waits_to_log_in(session, cx) {
                         glance.waiting_to_log_in()
                     } else {

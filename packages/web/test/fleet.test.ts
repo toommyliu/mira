@@ -3,7 +3,7 @@ import { test } from "node:test";
 
 import { isSetupId } from "../src/api.ts";
 import { fixOf, inScope, matches, members, setupOf } from "../src/fleet.ts";
-import { parseRoute, pathOf } from "../src/route.ts";
+import { pathOf, parseView } from "../src/route.ts";
 import { DAILY, FARM, account, fleet, only, row, setup } from "./fixtures.ts";
 
 test("lists saved accounts once, then manual tabs", () => {
@@ -84,14 +84,14 @@ test("each blocker offers the fix the server allows", () => {
 
 test("routes round-trip through the path and reject junk", () => {
   for (const path of ["/", "/setups", `/setup/${FARM}`, "/account/ana%20b", "/tab/0"]) {
-    assert.equal(pathOf(parseRoute(path, false), null), path);
+    assert.equal(pathOf(parseView(path)), path);
   }
-  assert.deepEqual(parseRoute(`/setup/${FARM}`, false), {
+  assert.deepEqual(parseView(`/setup/${FARM}`), {
     kind: "overview",
     scope: { kind: "setup", id: FARM },
   });
   for (const path of ["/account/%E0", "/setup/x", "/setup/2", `/setup/${FARM}0`]) {
-    assert.deepEqual(parseRoute(path, false), { kind: "overview", scope: { kind: "all" } }, path);
+    assert.deepEqual(parseView(path), { kind: "overview", scope: { kind: "all" } }, path);
   }
 });
 
@@ -100,7 +100,7 @@ test("a setup link in uppercase opens that setup", () => {
     accounts: [account("ana"), account("bo")],
     setups: [setup({ members: ["bo"] })],
   });
-  const view = parseRoute(`/setup/${DAILY.toUpperCase()}`, false);
+  const view = parseView(`/setup/${DAILY.toUpperCase()}`);
   assert.deepEqual(view, { kind: "overview", scope: { kind: "setup", id: DAILY } });
   assert.ok(view.kind === "overview" && view.scope.kind === "setup");
   assert.equal(setupOf(current, view.scope.id)?.name, "Daily");
