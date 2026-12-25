@@ -2073,7 +2073,9 @@ const joinMap = (map: string, options: ArmyMapOptions = {}): Effect.Effect<boole
     const { timeout } = options;
     const [base = ""] = map.split("-", 1);
     const name = base.trim();
-    const label = name ? `joinMap ${name}` : "joinMap";
+    // Match the ASCII case comparison used to confirm a map arrival.
+    const key = name.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
+    const label = key ? `joinMap ${key}` : "joinMap";
     yield* sync(label, { timeout });
     const room = joined?.room;
     const arrived =

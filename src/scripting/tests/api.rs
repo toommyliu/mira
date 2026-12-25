@@ -2841,7 +2841,7 @@ fn join_map_joins_the_army_room_and_agrees_on_the_result() {
 export default function* () {
   yield* Army.start("ultras");
   const destination = { map: "other", cell: "Enter", timeout: "1 second", label: "boss" } as const;
-  console.log(yield* Army.joinMap("bossmap", destination));
+  console.log(yield* Army.joinMap("BossMap", destination));
 }
 "#,
         )]),
@@ -2881,7 +2881,7 @@ export default function* () {
                 timeout_ms: Some(1000.into())
             }),
             Request::Player(P::JoinMap {
-                map: "bossmap-4321".into(),
+                map: "BossMap-4321".into(),
                 cell: Some("Enter".into()),
                 pad: None,
                 rooms: None
