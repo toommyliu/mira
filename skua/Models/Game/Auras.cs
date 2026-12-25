@@ -28,10 +28,16 @@ public class Aura
 
     private sealed class DurationConverter : JsonConverter<int>
     {
-        public override int ReadJson(JsonReader reader, Type type, int current, bool hasCurrent, JsonSerializer serializer) =>
-            reader.TokenType == JsonToken.Float
-                ? checked((int)Convert.ToDouble(reader.Value, System.Globalization.CultureInfo.InvariantCulture))
-                : serializer.Deserialize<int>(reader);
+        public override int ReadJson(JsonReader reader, Type type, int current, bool hasCurrent, JsonSerializer serializer)
+        {
+            if (reader.TokenType != JsonToken.Float)
+                return serializer.Deserialize<int>(reader);
+
+            var seconds = Math.Truncate(serializer.Deserialize<double>(reader));
+            return seconds is >= int.MinValue and <= int.MaxValue
+                ? (int)seconds
+                : throw new JsonSerializationException("Aura duration is outside the range of whole seconds.");
+        }
 
         public override void WriteJson(JsonWriter writer, int value, JsonSerializer serializer) => writer.WriteValue(value);
     }
