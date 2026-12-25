@@ -80,10 +80,9 @@ struct Installing {
 pub(super) struct PackageDialogs {
     install: Option<Install>,
     installing: Option<Installing>,
-    confirm: Option<Confirm>,
+    confirmations: VecDeque<Confirm>,
     uninstall: Option<Uninstall>,
     review: Option<Vec<Pending>>,
-    queue: VecDeque<(PathBuf, SharedString)>,
     toasts: Entity<Toaster>,
     _packages: [Subscription; 2],
 }
@@ -96,10 +95,9 @@ impl PackageDialogs {
         Self {
             install: None,
             installing: None,
-            confirm: None,
+            confirmations: VecDeque::new(),
             uninstall: None,
             review: None,
-            queue: VecDeque::new(),
             toasts,
             _packages: [
                 cx.observe(&packages::packages(cx), |this, _, cx| {
@@ -315,23 +313,16 @@ impl PackageDialogs {
         overwrite_edits: bool,
         cx: &mut Context<Self>,
     ) {
-        self.confirm = None;
         let task = packages::packages(cx).update(cx, |packages, cx| {
             packages.update(root.clone(), overwrite_edits, cx)
         });
         cx.spawn(async move |this, cx| {
-            let result = task.await;
-            let _ = this.update(cx, |this, cx| {
-                match result {
-                    Ok(PackageUpdated::Edited(edits)) => {
-                        this.confirm = Some(Confirm { root, name, edits });
-                    }
-                    Ok(PackageUpdated::Current | PackageUpdated::Replaced) | Err(_) => {
-                        this.advance(cx)
-                    }
-                }
-                cx.notify();
-            });
+            if let Ok(PackageUpdated::Edited(edits)) = task.await {
+                let _ = this.update(cx, |this, cx| {
+                    this.confirmations.push_back(Confirm { root, name, edits });
+                    cx.notify();
+                });
+            }
         })
         .detach();
     }
@@ -343,23 +334,14 @@ impl PackageDialogs {
 
     fn update_all(&mut self, cx: &mut Context<Self>) {
         if let Some(review) = self.review.take() {
-            self.queue = review
-                .into_iter()
-                .map(|pending| (pending.root, pending.name))
-                .collect();
-            self.advance(cx);
-        }
-    }
-
-    fn advance(&mut self, cx: &mut Context<Self>) {
-        if let Some((root, name)) = self.queue.pop_front() {
-            self.update(root, name, false, cx);
+            for pending in review {
+                self.update(pending.root, pending.name, false, cx);
+            }
         }
     }
 
     fn skip_edited(&mut self, cx: &mut Context<Self>) {
-        self.confirm = None;
-        self.advance(cx);
+        self.confirmations.pop_front();
         cx.notify();
     }
 
@@ -527,7 +509,7 @@ impl Render for PackageDialogs {
             .install
             .as_ref()
             .is_some_and(|install| !install.link.read(cx).text().trim().is_empty());
-        let confirm = self.confirm.as_ref().map(|confirm| {
+        let confirm = self.confirmations.front().map(|confirm| {
             v_flex()
                 .gap(layout.space(0.5))
                 .children(edit_lines(&confirm.edits).into_iter().map(|line| {
@@ -539,8 +521,8 @@ impl Render for PackageDialogs {
                 }))
         });
         let confirm_title = self
-            .confirm
-            .as_ref()
+            .confirmations
+            .front()
             .map(|confirm| format!("Update {}?", confirm.name))
             .unwrap_or_default();
         let uninstall_title = self
@@ -620,7 +602,7 @@ impl Render for PackageDialogs {
                     }),
             )
             .child(
-                Dialog::new("confirm-update", self.confirm.is_some(), confirm_title)
+                Dialog::new("confirm-update", !self.confirmations.is_empty(), confirm_title)
                     .alert()
                     .description(
                         "You changed these files since installing. Updating replaces them, and your copy goes to the Trash.",
@@ -635,7 +617,7 @@ impl Render for PackageDialogs {
                             .variant(Variant::Primary)
                             .disabled(busy)
                             .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(confirm) = this.confirm.take() {
+                                if let Some(confirm) = this.confirmations.pop_front() {
                                     this.update(confirm.root, confirm.name, true, cx);
                                 }
                             })),
@@ -782,11 +764,11 @@ mod tests {
     }
 
     #[gpui::test]
-    fn update_all_updates_each_package_in_turn(cx: &mut gpui::TestAppContext) {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        let root =
-            std::env::temp_dir().join(format!("mira-update-all-{:x}", u64::from_ne_bytes(random)));
+    fn update_all_finishes_before_a_queued_check_even_after_the_window_closes(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let folder = tempfile::tempdir().unwrap();
+        let root = folder.path();
         let receipt = r#"{"repository":1,"owner":"o","repo":"r","path":"","branch":"main","commit":"1111111111111111111111111111111111111111","tree":"2222222222222222222222222222222222222222","files":{}}"#;
         for dir in ["first", "second"] {
             let package = root.join("packages").join(dir);
@@ -810,9 +792,13 @@ mod tests {
             dialogs.review_updates(vec![pending("first"), pending("second")], cx);
             dialogs.update_all(cx);
         });
-        cx.run_until_parked();
         let packages = cx.update(|_, cx| packages::packages(cx));
+        packages.update(cx, |packages, cx| packages.check_when_idle(true, cx));
+        cx.update(|window, _| window.remove_window());
+        drop(dialogs);
+        cx.run_until_parked();
         packages.read_with(cx, |packages, _| {
+            assert_eq!(packages.activity(), None);
             for dir in ["first", "second"] {
                 let status = packages.status(&root.join("packages").join(dir));
                 assert!(
@@ -824,7 +810,7 @@ mod tests {
                 );
             }
         });
-        std::fs::remove_dir_all(root).unwrap();
+        assert_eq!(fake.requests().len(), 4);
     }
 
     #[gpui::test]
@@ -1032,7 +1018,7 @@ mod tests {
     fn snapshot_confirm_update() {
         dialogs("confirm-package-update", |dialogs, _, _| {
             let path = |text: &str| PackagePath::parse(text).unwrap();
-            dialogs.confirm = Some(Confirm {
+            dialogs.confirmations.push_back(Confirm {
                 root: "toommyliu-mira-dailies".into(),
                 name: "Dailies".into(),
                 edits: Edits {
