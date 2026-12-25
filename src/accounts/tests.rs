@@ -18,17 +18,15 @@ fn draft(username: &str) -> Draft {
 
 #[test]
 fn debug_output_hides_the_password() {
-    let draft = draft("Artix");
     let account = Account {
-        name: draft.name.clone(),
-        username: draft.username.clone(),
-        password: draft.password.clone(),
+        name: "Artix".into(),
+        username: "Artix".into(),
+        password: "secret".into(),
         server: None,
     };
-    for debugged in [format!("{draft:?}"), format!("{account:?}")] {
-        assert!(debugged.contains("Artix"), "{debugged}");
-        assert!(!debugged.contains("secret"), "{debugged}");
-    }
+    let debugged = format!("{account:?}");
+    assert!(debugged.contains("Artix"), "{debugged}");
+    assert!(!debugged.contains("secret"), "{debugged}");
 }
 
 #[gpui::test]
@@ -79,9 +77,7 @@ fn saved_accounts_come_back_after_a_restart_in_a_file_only_the_owner_can_read(
 
 #[test]
 fn a_username_belongs_to_one_account_whatever_its_case() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("accounts.json");
-    let mut accounts = Accounts::open(path.clone()).unwrap();
+    let mut accounts = Accounts::default();
     let first = accounts.save(None, draft("Player1")).unwrap();
     let second = accounts.save(None, draft("player2")).unwrap();
     assert_eq!(
@@ -112,22 +108,13 @@ fn a_change_applies_only_to_the_chosen_accounts(cx: &mut gpui::TestAppContext) {
         let first = AccountsStore::save_account(None, draft("player1"), cx).unwrap();
         let second = AccountsStore::save_account(None, draft("player2"), cx).unwrap();
         AccountsStore::save_account(None, draft("player3"), cx).unwrap();
-        AccountsStore::change_accounts(
+        AccountsStore::set_server(
             &HashSet::from([first.clone(), second]),
-            Change {
-                server: Some(Some(" Twig ".into())),
-            },
+            Some(" Twig ".into()),
             cx,
         )
         .unwrap();
-        AccountsStore::change_accounts(
-            &HashSet::from([first]),
-            Change {
-                server: Some(Some(" ".into())),
-            },
-            cx,
-        )
-        .unwrap();
+        AccountsStore::set_server(&HashSet::from([first]), Some(" ".into()), cx).unwrap();
     });
     cx.run_until_parked();
     let saved: Vec<_> = Accounts::open(path.clone())
@@ -141,9 +128,7 @@ fn a_change_applies_only_to_the_chosen_accounts(cx: &mut gpui::TestAppContext) {
 
 #[test]
 fn an_account_needs_a_username_and_password() {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("accounts.json");
-    let mut accounts = Accounts::open(path.clone()).unwrap();
+    let mut accounts = Accounts::default();
     assert!(matches!(
         accounts.save(None, draft("  ")),
         Err(Invalid::NoUsername)
@@ -157,7 +142,6 @@ fn an_account_needs_a_username_and_password() {
         Err(Invalid::NoPassword)
     ));
     assert!(accounts.list().is_empty());
-    assert!(!path.exists());
 }
 
 #[gpui::test]

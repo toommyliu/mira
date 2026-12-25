@@ -23,7 +23,7 @@ use mira_ui::primitives::{Input, InputEvent, text_field};
 
 use crate::{
     accounts::{
-        Account, AccountId, AccountsStore, Change, Draft, Invalid, SaveError,
+        Account, AccountId, AccountsStore, Draft, Invalid, SaveError,
         account_settings::AccountSettingsStore,
         setups::{Launch, Setup, SetupError, SetupId, Step},
     },
@@ -1390,13 +1390,7 @@ impl Manager {
         server: Option<String>,
         cx: &mut Context<Self>,
     ) {
-        match AccountsStore::change_accounts(
-            &ids,
-            Change {
-                server: Some(server),
-            },
-            cx,
-        ) {
+        match AccountsStore::set_server(&ids, server, cx) {
             Ok(()) => self.settle(Topic::Edits),
             Err(error) => self.warn(Topic::Edits, format!("couldn't save the accounts: {error}")),
         }
