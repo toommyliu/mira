@@ -272,7 +272,7 @@ impl ConnectionController {
                                                 progress.get().pending(),
                                             );
                                         }
-                                        if automatic && is_script {
+                                        if is_script && (automatic || (lost && !self.connected())) {
                                             resume_reconnect = true;
                                         }
                                         action = next;

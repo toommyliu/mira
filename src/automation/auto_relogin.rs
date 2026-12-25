@@ -2242,6 +2242,41 @@ pub(super) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
+    async fn a_drop_during_a_switch_still_reconnects_when_the_next_script_connect_is_refused() {
+        LocalSet::new()
+            .run_until(async {
+                let running = start(Settings {
+                    delay_seconds: 0,
+                    ..enabled()
+                });
+                running.world.connect();
+                after(1).await;
+                running.world.game.borrow_mut().loading = true;
+                let logins = running.logins.clone();
+                let _switching = tokio::task::spawn_local(async move {
+                    let (_stop, stopped) = watch::channel(false);
+                    logins.switch("Yorumi", &stopped).await
+                });
+                after(2).await;
+                running.world.lose_connection();
+                running.world.game.borrow_mut().loading = false;
+                running
+                    .world
+                    .game
+                    .borrow_mut()
+                    .refusals
+                    .insert("Yorumi".into(), vec![("full", "Full")]);
+                assert!(matches!(
+                    running.connect_from_script("Yorumi").await.unwrap(),
+                    Err(ConnectError::Refused { .. })
+                ));
+                after(60).await;
+                assert!(is_online(&running), "{:?}", last(&running));
+            })
+            .await;
+    }
+
+    #[tokio::test(start_paused = true)]
     async fn script_request_cannot_overwrite_pending_explicit_sign_in() {
         LocalSet::new()
             .run_until(async {
