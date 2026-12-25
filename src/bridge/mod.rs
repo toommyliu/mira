@@ -662,7 +662,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn connection(status: &str) -> Event {
+    pub(crate) fn connection(status: &str) -> Event {
         Event::Connection {
             status: status.into(),
         }

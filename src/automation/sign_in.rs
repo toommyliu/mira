@@ -252,10 +252,9 @@ impl ConnectionController {
                                         Request::Script(auth::ScriptRequest::Logout(_))
                                     );
                                     if progress.get().active() && desired_server.is_some() {
-                                        self.drain_connections(
+                                        lost |= self.drain_connections(
                                             &loader,
                                             &mut dialog,
-                                            &mut lost,
                                             desired_server.as_deref(),
                                             &working,
                                             &progress,
@@ -293,7 +292,6 @@ impl ConnectionController {
                                         self.drain_connections(
                                             &loader,
                                             &mut dialog,
-                                            &mut lost,
                                             desired_server.as_deref(),
                                             &working,
                                             &progress,
@@ -348,10 +346,9 @@ impl ConnectionController {
                             }
                         }
                     };
-                    self.drain_connections(
+                    lost |= self.drain_connections(
                         &loader,
                         &mut dialog,
-                        &mut lost,
                         desired_server.as_deref(),
                         &working,
                         &progress,
@@ -410,16 +407,7 @@ impl ConnectionController {
                                             .as_deref()
                                             .filter(|_| progress.get().active());
                                         if !self.join(&loader, target) {
-                                            if let Err(error) = bridge::auth::logout(&loader) {
-                                                tracing::warn!(
-                                                    %error,
-                                                    "couldn't log out of a redirected server"
-                                                );
-                                            }
-                                            self.discard_connections();
-                                        }
-                                        if progress.get().active() {
-                                            aborted_target = None;
+                                            self.leave_redirected_server(&loader);
                                         }
                                     }
                                 } else if progress.get().pending()
@@ -533,20 +521,28 @@ impl ConnectionController {
         &self,
         loader: &impl Loader,
         dialog: &mut Option<DialogWatch<'_>>,
-        lost: &mut bool,
         desired_server: Option<&str>,
         working: &RefCell<Option<ConnectionStatus>>,
         progress: &Cell<ConnectProgress>,
-    ) {
+    ) -> bool {
+        let mut lost = false;
         while let Some(event) = self.connections.next().now_or_never() {
             if is_opening(&event) && progress.get().pending() {
                 progress.set(ConnectProgress::Landed);
             }
-            *lost |= self.follow(loader, &event, desired_server, working);
+            lost |= self.follow(loader, &event, desired_server, working);
             if !self.connected() {
                 *dialog = None;
             }
         }
+        lost
+    }
+
+    fn leave_redirected_server(&self, loader: &impl Loader) {
+        if let Err(error) = bridge::auth::logout(loader) {
+            tracing::warn!(%error, "couldn't log out of a redirected server");
+        }
+        self.discard_connections();
     }
 
     fn discard_connections(&self) {
@@ -568,10 +564,7 @@ impl ConnectionController {
             if (server.is_some() || !self.connected())
                 && !auth::matches_server(Some(target.as_str()), server.as_deref())
             {
-                if let Err(error) = bridge::auth::logout(loader) {
-                    tracing::warn!(%error, "couldn't log out of a redirected server");
-                }
-                self.discard_connections();
+                self.leave_redirected_server(loader);
             }
             return None;
         }
@@ -592,10 +585,7 @@ impl ConnectionController {
                 auth::current_server(loader).ok().flatten().as_deref(),
             )
         {
-            if let Err(error) = bridge::auth::logout(loader) {
-                tracing::warn!(%error, "couldn't log out of a redirected server");
-            }
-            self.discard_connections();
+            self.leave_redirected_server(loader);
             return true;
         }
         false
@@ -808,18 +798,10 @@ mod tests {
 
     use super::*;
     use crate::{
-        automation::auto_relogin::tests::World,
+        automation::auto_relogin::tests::{Running, start_with},
         bridge::{BridgeError, Value},
         domain::testing::FakeLoader,
     };
-
-    struct Running {
-        world: World,
-        reports: Rc<RefCell<Vec<ConnectionStatus>>>,
-        loader: Rc<FakeLoader>,
-        logins: Rc<Logins>,
-        _settings: watch::Sender<auto_relogin::Settings>,
-    }
 
     impl Running {
         async fn log_out(&self) {
@@ -848,30 +830,10 @@ mod tests {
     }
 
     fn watching(connected: bool, dialog: Option<&str>) -> Running {
-        let (world, loader) = World::new();
-        world.game.borrow_mut().connected = connected;
-        world.game.borrow_mut().dialog = dialog.map(str::to_owned);
-        let loader = Rc::new(loader);
-        let logins = Rc::new(Logins::default());
-        let reports = Rc::new(RefCell::new(Vec::new()));
-        let seen = reports.clone();
-        let (sender, settings) = watch::channel(auto_relogin::Settings::default());
-        let controller = ConnectionController::new(
-            logins.clone(),
-            world.events.subscribe(wants),
-            world.mounted.subscribe(),
-            settings,
-            move |status| seen.borrow_mut().push(status),
-            |_| {},
-        );
-        tokio::task::spawn_local(controller.run(loader.clone()));
-        Running {
-            world,
-            reports,
-            loader,
-            logins,
-            _settings: sender,
-        }
+        let running = start_with(auto_relogin::Settings::default(), Logins::default());
+        running.world.game.borrow_mut().connected = connected;
+        running.world.game.borrow_mut().dialog = dialog.map(str::to_owned);
+        running
     }
 
     async fn settle() {
@@ -921,7 +883,7 @@ mod tests {
                 running.log_out().await;
                 settle().await;
                 assert_eq!(
-                    *running.reports.borrow(),
+                    *running.statuses.borrow(),
                     [
                         ConnectionStatus::LoggingIn { attempt: 1, of: 4 },
                         joining("Twilly"),
@@ -948,7 +910,7 @@ mod tests {
                 let running = start(Some("Twilly"));
                 running.world.game.borrow_mut().failing_logins = 1;
                 tokio::time::sleep(Duration::from_secs(60)).await;
-                let reports = running.reports.borrow();
+                let reports = running.statuses.borrow();
                 assert_eq!(
                     reports[0],
                     ConnectionStatus::LoggingIn { attempt: 1, of: 4 }
@@ -969,7 +931,7 @@ mod tests {
                 let running = start(None);
                 running.world.game.borrow_mut().failing_logins = 1;
                 tokio::time::sleep(Duration::from_secs(60)).await;
-                let reports = running.reports.borrow();
+                let reports = running.statuses.borrow();
                 assert_eq!(
                     reports[1],
                     ConnectionStatus::LoggingIn { attempt: 2, of: 4 }
@@ -985,31 +947,18 @@ mod tests {
             .run_until(async {
                 let running = start(None);
                 settle().await;
-                running.world.game.borrow_mut().dialog = Some("Loading".into());
-                running.world.connect();
-                tokio::time::sleep(Duration::from_secs(30)).await;
-                assert_eq!(running.reports.borrow().last(), Some(&joining("Twilly")));
-                running.world.game.borrow_mut().dialog = None;
-                settle().await;
-                assert_eq!(running.reports.borrow().last(), Some(&online_on("Twilly")));
-            })
-            .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn without_a_server_the_account_waits_for_the_player_to_choose_one() {
-        LocalSet::new()
-            .run_until(async {
-                let running = start(None);
-                settle().await;
                 assert_eq!(
-                    running.reports.borrow().last(),
+                    running.statuses.borrow().last(),
                     Some(&ConnectionStatus::ChooseServer)
                 );
                 assert!(running.world.game.borrow().connects.is_empty());
+                running.world.game.borrow_mut().dialog = Some("Loading".into());
                 running.world.connect();
+                tokio::time::sleep(Duration::from_secs(30)).await;
+                assert_eq!(running.statuses.borrow().last(), Some(&joining("Twilly")));
+                running.world.game.borrow_mut().dialog = None;
                 settle().await;
-                assert_eq!(running.reports.borrow().last(), Some(&online_on("Twilly")));
+                assert_eq!(running.statuses.borrow().last(), Some(&online_on("Twilly")));
             })
             .await;
     }
@@ -1026,7 +975,7 @@ mod tests {
                 settle().await;
                 assert!(running.world.game.borrow().logins.is_empty());
                 assert_eq!(
-                    *running.reports.borrow(),
+                    *running.statuses.borrow(),
                     [
                         ConnectionStatus::LoggedOut,
                         joining("Twilly"),
@@ -1045,9 +994,9 @@ mod tests {
                 let running = start(Some("Twilly"));
                 running.world.game.borrow_mut().failing_logins = u32::MAX;
                 tokio::time::sleep(Duration::from_secs(600)).await;
-                let failed = running.reports.borrow().len();
+                let failed = running.statuses.borrow().len();
                 assert!(matches!(
-                    running.reports.borrow().last(),
+                    running.statuses.borrow().last(),
                     Some(ConnectionStatus::Failed(_))
                 ));
                 running.world.connect();
@@ -1055,7 +1004,7 @@ mod tests {
                 running.world.lose_connection();
                 settle().await;
                 assert_eq!(
-                    running.reports.borrow()[failed..],
+                    running.statuses.borrow()[failed..],
                     [joining("Twilly"), online_on("Twilly"), DROPPED]
                 );
             })
@@ -1072,7 +1021,7 @@ mod tests {
                 running.world.lose_connection();
                 settle().await;
                 assert_eq!(
-                    *running.reports.borrow(),
+                    *running.statuses.borrow(),
                     [
                         ConnectionStatus::LoggingIn { attempt: 1, of: 4 },
                         joining("Twilly"),
@@ -1089,10 +1038,10 @@ mod tests {
             .run_until(async {
                 let running = watching(true, Some("Loading"));
                 settle().await;
-                assert_eq!(*running.reports.borrow(), [joining("Twilly")]);
+                assert_eq!(*running.statuses.borrow(), [joining("Twilly")]);
                 running.world.lose_connection();
                 settle().await;
-                assert_eq!(*running.reports.borrow(), [joining("Twilly"), DROPPED]);
+                assert_eq!(*running.statuses.borrow(), [joining("Twilly"), DROPPED]);
                 let calls = running.loader.total_calls();
                 settle().await;
                 assert_eq!(running.loader.total_calls(), calls);
@@ -1109,7 +1058,7 @@ mod tests {
                 running.world.game.borrow_mut().dialog = None;
                 settle().await;
                 assert_eq!(
-                    *running.reports.borrow(),
+                    *running.statuses.borrow(),
                     [joining("Twilly"), online_on("Twilly")]
                 );
             })
@@ -1123,11 +1072,11 @@ mod tests {
                 let running = watching(true, None);
                 running.world.game.borrow_mut().nameless = true;
                 tokio::time::sleep(Duration::from_secs(30)).await;
-                assert_eq!(*running.reports.borrow(), [joining("Twilly")]);
+                assert_eq!(*running.statuses.borrow(), [joining("Twilly")]);
                 running.world.game.borrow_mut().nameless = false;
                 settle().await;
                 assert_eq!(
-                    *running.reports.borrow(),
+                    *running.statuses.borrow(),
                     [joining("Twilly"), online_on("Twilly")]
                 );
             })
@@ -1139,24 +1088,17 @@ mod tests {
         static GATE: auth::LoginGate = auth::LoginGate::new();
         LocalSet::new()
             .run_until(async {
-                let (world, loader) = World::new();
+                let running = start_with(auto_relogin::Settings::default(), Logins::gated(&GATE));
+                let Running {
+                    world,
+                    loader,
+                    logins,
+                    statuses: reports,
+                    ..
+                } = &running;
                 world.game.borrow_mut().connected = true;
-                let loader = Rc::new(loader);
-                let logins = Rc::new(Logins::gated(&GATE));
-                let reports = Rc::new(RefCell::new(Vec::new()));
-                let seen = reports.clone();
-                let (_sender, settings) = watch::channel(auto_relogin::Settings::default());
-                let controller = ConnectionController::new(
-                    logins.clone(),
-                    world.events.subscribe(wants),
-                    world.mounted.subscribe(),
-                    settings,
-                    move |status| seen.borrow_mut().push(status),
-                    |_| {},
-                );
-                tokio::task::spawn_local(controller.run(loader.clone()));
                 settle().await;
-                logins.connected(&*loader);
+                logins.connected(&**loader);
 
                 let other_tab = Logins::gated(&GATE);
                 for _ in 0..3 {
