@@ -1,32 +1,14 @@
 using System.Collections.Concurrent;
 using System.Collections.Immutable;
 using System.Runtime.CompilerServices;
-using System.Text.Json.Nodes;
 using Skua.Core.Interfaces;
 using Skua.Core.Models;
+using Patch = Mira.Skua.Bot.Request.Patch;
 
 namespace Mira.Skua.Bot.Members;
 
-public sealed class Options(Game game, Paths paths, IFlashUtil flash, Func<Drops> drops) : IScriptOption
+public sealed class Options(Game game, Paths paths, Func<Drops> drops) : IScriptOption
 {
-    private static readonly Dictionary<string, Func<object, (string Key, object? Value)>> Mira = new()
-    {
-        [nameof(AutoRelogin)] = value => ("autoRelogin:enabled", value),
-        [nameof(ReloginServer)] = value => ("autoRelogin:server", value),
-        [nameof(InfiniteRange)] = value => ("infiniteRange", value),
-        [nameof(Magnetise)] = value => ("enemyMagnet", value),
-        [nameof(AggroMonsters)] = value => ("provokeCell", value),
-        [nameof(SkipCutscenes)] = value => ("skipCutscenes", value),
-        [nameof(HidePlayers)] = value => ("hidePlayers", value),
-        [nameof(LagKiller)] = value => ("rendering", value is true ? "interface-only" : "full"),
-        [nameof(DisableFX)] = value => ("animations", value is not true),
-        [nameof(DisableCollisions)] = value => ("collisions", value is not true),
-        [nameof(CustomName)] = value => ("customName", value is string { Length: > 0 } name ? name : null),
-        [nameof(CustomGuild)] = value => ("customGuild", value is string { Length: > 0 } guild ? guild : null),
-        [nameof(WalkSpeed)] = value => ("walkSpeed", value),
-        [nameof(SetFPS)] = value => ("frameRate", value),
-    };
-
     private static readonly Dictionary<string, string> GamePaths = new()
     {
         [nameof(NameColor)] = "world.myAvatar.pMC.pname.ti.textColor",
@@ -43,7 +25,7 @@ public sealed class Options(Game game, Paths paths, IFlashUtil flash, Func<Drops
     };
 
     private readonly Dictionary<string, object?> values = [];
-    private readonly ConcurrentDictionary<(string Domain, string Field), JsonNode?> before = new();
+    private readonly ConcurrentDictionary<string, Patch> before = new();
 
     public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged { add { } remove { } }
 
@@ -85,48 +67,104 @@ public sealed class Options(Game game, Paths paths, IFlashUtil flash, Func<Drops
         }
     }
     public bool AggroAllMonsters { get => Get<bool>(); set => Set(value); }
-    public bool AggroMonsters { get => Get<bool>(); set => Set(value); }
+    public bool AggroMonsters
+    {
+        get => Get<bool>();
+        set => Set(value, new Patch.SettingsUpdate { ProvokeCell = value });
+    }
     public bool AttackWithoutTarget { get => Get<bool>(); set => Set(value); }
-    public bool AutoRelogin { get => Get<bool>(); set => Set(value); }
+    public bool AutoRelogin
+    {
+        get => Get<bool>();
+        set => Set(value, new Patch.AutoReloginUpdate { Enabled = value });
+    }
     public bool AutoReloginAny { get => Get<bool>(); set => Set(value); }
     public bool RetryRelogin { get => Get<bool>(); set => Set(value); }
-    public string CustomGuild { get => Get<string>(); set => Set(value); }
-    public string CustomName { get => Get<string>(); set => Set(value); }
-    public bool DisableCollisions { get => Get<bool>(); set => Set(value); }
+    public string CustomGuild
+    {
+        get => Get<string>();
+        set => Set(value, new Patch.SettingsUpdate { CustomGuild = string.IsNullOrEmpty(value) ? null : value });
+    }
+    public string CustomName
+    {
+        get => Get<string>();
+        set => Set(value, new Patch.SettingsUpdate { CustomName = string.IsNullOrEmpty(value) ? null : value });
+    }
+    public bool DisableCollisions
+    {
+        get => Get<bool>();
+        set => Set(value, new Patch.SettingsUpdate { Collisions = !value });
+    }
     public bool DisableDeathAds
     {
         get => Get<bool>();
         set
         {
             Set(value);
-            flash.Call("disableDeathAd", value);
+            game.Send(Request.CallbackDisableDeathAd(value));
         }
     }
-    public bool DisableFX { get => Get<bool>(); set => Set(value); }
+    public bool DisableFX
+    {
+        get => Get<bool>();
+        set => Set(value, new Patch.SettingsUpdate { Animations = !value });
+    }
     public int MaximumTries { get => Get<int>(); set => Set(value); }
     public int ActionDelay { get => Get<int>(); set => Set(value); }
     public int GuildColor { get => Get<int>(); set => Set(value); }
-    public bool HidePlayers { get => Get<bool>(); set => Set(value); }
+    public bool HidePlayers
+    {
+        get => Get<bool>();
+        set => Set(value, new Patch.SettingsUpdate { HidePlayers = value });
+    }
     public int HuntBuffer { get => Get<int>(); set => Set(value); }
     public int HuntDelay { get => Get<int>(); set => Set(value); }
-    public bool InfiniteRange { get => Get<bool>(); set => Set(value); }
-    public bool LagKiller { get => Get<bool>(); set => Set(value); }
+    public bool InfiniteRange
+    {
+        get => Get<bool>();
+        set => Set(value, new Patch.SettingsUpdate { InfiniteRange = value });
+    }
+    public bool LagKiller
+    {
+        get => Get<bool>();
+        set => Set(value, new Patch.SettingsUpdate { Rendering = value ? RenderingMode.InterfaceOnly : RenderingMode.Full });
+    }
     public int LoadTimeout { get => Get<int>(); set => Set(value); }
-    public string? ReloginServer { get => Get<string>(); set => Set(value); }
-    public bool Magnetise { get => Get<bool>(); set => Set(value); }
+    public string? ReloginServer
+    {
+        get => Get<string>();
+        set => Set(value, new Patch.AutoReloginUpdate { Server = value });
+    }
+    public bool Magnetise
+    {
+        get => Get<bool>();
+        set => Set(value, new Patch.SettingsUpdate { EnemyMagnet = value });
+    }
     public int NameColor { get => Get<int>(); set => Set(value); }
     public bool PrivateRooms { get => Get<bool>(); set => Set(value); }
     public bool RestPackets { get => Get<bool>(); set => Set(value); }
     public bool SafeRelogin { get => Get<bool>(); set => Set(value); }
     public bool SafeTimings { get => Get<bool>(); set => Set(value); }
-    public int SetFPS { get => Get<int>(); set => Set(value); }
+    public int SetFPS
+    {
+        get => Get<int>();
+        set => Set(value, new Patch.SettingsUpdate { FrameRate = value });
+    }
     public bool ShowFPS
     {
         get => paths.Get<bool>("ui.mcFPS.visible");
         set => paths.Set("ui.mcFPS.visible", value);
     }
-    public bool SkipCutscenes { get => Get<bool>(); set => Set(value); }
-    public int WalkSpeed { get => Get<int>(); set => Set(value); }
+    public bool SkipCutscenes
+    {
+        get => Get<bool>();
+        set => Set(value, new Patch.SettingsUpdate { SkipCutscenes = value });
+    }
+    public int WalkSpeed
+    {
+        get => Get<int>();
+        set => Set(value, new Patch.SettingsUpdate { WalkSpeed = value });
+    }
     public int PrivateNumber { get => Get<int>(); set => Set(value); }
     public int JoinMapTries { get => Get<int>(); set => Set(value); }
     public int QuestAcceptAndCompleteTries { get => Get<int>(); set => Set(value); }
@@ -141,31 +179,29 @@ public sealed class Options(Game game, Paths paths, IFlashUtil flash, Func<Drops
 
     internal void Restore(CancellationToken token)
     {
-        foreach (var ((domain, field), value) in before)
-            game.Request(domain, "update", new Dictionary<string, object?> { [field] = value }, token);
+        foreach (var restore in before.Values)
+            game.Send(restore, token);
         before.Clear();
     }
 
     private T Get<T>([CallerMemberName] string name = "") =>
         values.TryGetValue(name, out var value) ? (T)value! : Defaults.TryGetValue(name, out var preset) ? (T)preset : default!;
 
-    private void Set<T>(T value, [CallerMemberName] string name = "")
+    private void Set<T>(T value, Patch? patch = null, [CallerMemberName] string name = "")
     {
         values[name] = value;
         if (value is null)
             return;
-        if (Mira.TryGetValue(name, out var setting))
+        if (patch is not null)
         {
-            var (key, mapped) = setting(value);
-            var (domain, field) = key.Split(':') is [var named, var inner] ? (named, inner) : ("settings", key);
-            if (!before.ContainsKey((domain, field)))
+            if (!before.ContainsKey(name))
             {
-                var original = game.Request(domain, "get")?[field]?.DeepClone();
-                if (field == "rendering" && Json.Text(original) == "minimal")
+                var original = game.Send(patch is Patch.AutoReloginUpdate ? Request.AutoReloginGet() : Request.SettingsGet());
+                if (name == nameof(LagKiller) && Json.Text(original?["rendering"]) == "minimal")
                     return;
-                before.TryAdd((domain, field), original);
+                before.TryAdd(name, patch.Before(original));
             }
-            game.Request(domain, "update", new Dictionary<string, object?> { [field] = mapped });
+            game.Send(patch);
         }
         else if (GamePaths.TryGetValue(name, out var path))
         {

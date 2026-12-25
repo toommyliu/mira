@@ -5,7 +5,7 @@ namespace Mira.Skua.Bot.Members;
 
 internal enum MonsterIdKind { Spawn, Species, SpawnOrSpecies }
 
-public sealed class Combat(Game game, IFlashUtil flash, Paths paths, Func<IScriptMonster> monsters) : IScriptCombat
+public sealed class Combat(Game game, Paths paths, Func<IScriptMonster> monsters) : IScriptCombat
 {
     private readonly object attackGate = new();
     private volatile TaskCompletionSource? attackPause;
@@ -58,24 +58,24 @@ public sealed class Combat(Game game, IFlashUtil flash, Paths paths, Func<IScrip
     public bool Attack(Monster monster) => Attack(monster.MapID, MonsterIdKind.Spawn);
 
     private bool Attack(int id, MonsterIdKind kind) =>
-        Select(monsters().CurrentAvailableMonsters, id, kind) is { } target && Attack(new { monMapId = target.MapID }, game.Calls);
+        Select(monsters().CurrentAvailableMonsters, id, kind) is { } target && Attack(MonsterQuery.MonMapId(target.MapID), game.Calls);
 
-    public bool Attack(string name) => Attack(name, game.Calls);
+    public bool Attack(string name) => Attack(MonsterQuery.Name(name), game.Calls);
 
-    internal bool Attack(object query, CancellationToken token) =>
-        game.Request("combat", "attack", new { query }, token)?.GetValue<bool>() == true;
+    internal bool Attack(MonsterQuery query, CancellationToken token) =>
+        game.Send(Request.CombatAttack(query), token)?.GetValue<bool>() == true;
 
-    public bool AttackPlayer(string name) => flash.Call<bool>("attackPlayer", name);
+    public bool AttackPlayer(string name) => game.Send<bool>(Request.CallbackAttackPlayer(name));
 
     public void CancelAutoAttack() => CancelAutoAttack(game.Calls);
 
-    internal void CancelAutoAttack(CancellationToken token) => game.Request("combat", "cancelAutoAttack", null, token);
+    internal void CancelAutoAttack(CancellationToken token) => game.Send(Request.CombatCancelAutoAttack(), token);
 
     public void CancelTarget() => CancelTarget(game.Calls);
 
-    internal void CancelTarget(CancellationToken token) => game.Request("combat", "cancelTarget", null, token);
+    internal void CancelTarget(CancellationToken token) => game.Send(Request.CombatCancelTarget(), token);
 
-    public void Exit() => game.Request("combat", "exit");
+    public void Exit() => game.Send(Request.CombatExit());
 
-    public void UntargetSelf() => flash.Call("untargetSelf");
+    public void UntargetSelf() => game.Send(Request.CallbackUntargetSelf());
 }

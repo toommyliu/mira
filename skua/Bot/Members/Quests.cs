@@ -1,3 +1,4 @@
+using System.Text.Json;
 using System.Text.Json.Nodes;
 using Skua.Core.Interfaces;
 using Skua.Core.Models.Quests;
@@ -7,7 +8,7 @@ namespace Mira.Skua.Bot.Members;
 public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) : IScriptQuest
 {
     private readonly Dictionary<int, int> registered = [];
-    private readonly Dictionary<int, JsonNode> kept = [];
+    private readonly Dictionary<int, Registered> kept = [];
     private readonly HashSet<int> touched = [];
     private JsonNode? configBefore;
     private bool configured;
@@ -18,8 +19,8 @@ public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) :
 
     public int RegisterCompleteInterval { get; set; } = 2000;
     public List<Quest> Tree => paths.Get<Dictionary<int, Quest>>("world.questTree", []).Values.ToList();
-    public List<Quest> Active => Read("activeQuests");
-    public List<Quest> Completed => Read("completedQuests");
+    public List<Quest> Active => Read(Request.CallbackActiveQuests());
+    public List<Quest> Completed => Read(Request.CallbackCompletedQuests());
     public Dictionary<int, QuestData> CachedDictionary { get; set; } = [];
     public List<QuestData> Cached
     {
@@ -29,11 +30,11 @@ public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) :
     public IEnumerable<int> Registered => registered.Keys;
     public IReadOnlyDictionary<int, int> RegisteredRewards => registered;
 
-    private List<Quest> Read(string function)
+    private List<Quest> Read(Request request)
     {
         try
         {
-            return Bot.Flash.Call<List<Quest>>(function) ?? [];
+            return game.Send<List<Quest>>(request) ?? [];
         }
         catch
         {
@@ -54,18 +55,16 @@ public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) :
         foreach (var (quest, reward) in quests)
             registered[quest] = reward;
         touched.UnionWith(quests.Select(entry => entry.questId).Where(kept.ContainsKey));
-        game.Request("questRegistry", "register", new
-        {
-            quests = quests.Select(entry => new { questId = entry.questId, rewardItemId = entry.rewardId > 0 ? entry.rewardId : (int?)null }),
-        });
+        game.Send(Request.QuestRegistryRegister(quests.Select(entry =>
+            new Registered(entry.questId, entry.rewardId > 0 ? entry.rewardId : null))));
         configured = true;
-        game.Request("questRegistry", "configure", new { enabled = true });
+        game.Send(Request.QuestRegistryConfigure(enabled: true));
     }
 
     public void UnregisterQuests(params int[] ids)
     {
         touched.UnionWith(ids.Where(kept.ContainsKey));
-        game.Request("questRegistry", "unregister", new { questIds = ids });
+        game.Send(Request.QuestRegistryUnregister(ids));
         foreach (var id in ids)
             registered.Remove(id);
     }
@@ -76,29 +75,29 @@ public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) :
     {
         var owned = registered.Keys.Where(id => !kept.ContainsKey(id)).ToArray();
         if (owned.Length > 0)
-            game.Request("questRegistry", "unregister", new { questIds = owned }, token);
+            game.Send(Request.QuestRegistryUnregister(owned), token);
         registered.Clear();
     }
 
     internal void Remember()
     {
-        foreach (var quest in game.Request("questRegistry", "registered")?.AsArray() ?? [])
-            if (quest?["questId"] is JsonValue id)
-                kept[id.GetValue<int>()] = quest.DeepClone();
-        configBefore = game.Request("questRegistry", "config");
+        foreach (var quest in game.Send(Request.QuestRegistryRegistered())?.AsArray() ?? [])
+            if (quest?.Deserialize<Registered>(Json.Options) is { } entry)
+                kept[entry.QuestId] = entry;
+        configBefore = game.Send(Request.QuestRegistryConfig());
     }
 
     internal void Restore(CancellationToken token)
     {
         UnregisterAllQuests(token);
         if (touched.Count > 0)
-            game.Request("questRegistry", "register", new { quests = touched.Select(id => kept[id]).ToArray() }, token);
+            game.Send(Request.QuestRegistryRegister(touched.Select(id => kept[id])), token);
         touched.Clear();
         if (configured && configBefore?["enabled"] is { } enabled)
-            game.Request("questRegistry", "configure", new { enabled = enabled.GetValue<bool>() }, token);
+            game.Send(Request.QuestRegistryConfigure(enabled: enabled.GetValue<bool>()), token);
     }
 
-    public void Load(params int[] ids) => game.Request("quests", "loadBatch", new { questIds = ids });
+    public void Load(params int[] ids) => game.Send(Request.QuestsLoadBatch(ids));
 
     public Quest? EnsureLoad(int id)
     {
@@ -110,7 +109,7 @@ public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) :
 
     private Quest? Loaded(int id) => paths.Get<Quest?>($"world.questTree.{id}", null);
 
-    public bool Accept(int id) => game.Request("quests", "accept", new { questId = id })?.GetValue<bool>() == true || IsInProgress(id);
+    public bool Accept(int id) => game.Send(Request.QuestsAccept(id))?.GetValue<bool>() == true || IsInProgress(id);
 
     public void Accept(params int[] ids)
     {
@@ -132,14 +131,12 @@ public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) :
         }
     }
 
-    public bool CanComplete(int id) => game.Request("quests", "canComplete", new { questId = id })?.GetValue<bool>() == true;
+    public bool CanComplete(int id) => game.Send(Request.QuestsCanComplete(id))?.GetValue<bool>() == true;
 
     public bool CanCompleteFullCheck(int id) => CanComplete(id);
 
     public bool Complete(int id, int itemId = -1, bool special = false) =>
-        game.Request("quests", "complete", itemId > 0
-            ? new { questId = id, turnIns = 1, rewardItemId = itemId }
-            : new { questId = id, turnIns = 1 })?.GetValue<bool>() == true
+        game.Send(Request.QuestsComplete(id, turnIns: 1, rewardItemId: itemId > 0 ? itemId : null))?.GetValue<bool>() == true
         || !IsInProgress(id);
 
     public void Complete(params int[] ids)
@@ -163,9 +160,9 @@ public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) :
         }
     }
 
-    public bool IsInProgress(int id) => game.Request("quests", "inProgress", new { questId = id })?.GetValue<bool>() == true;
+    public bool IsInProgress(int id) => game.Send(Request.QuestsInProgress(id))?.GetValue<bool>() == true;
 
-    public bool IsAvailable(int id) => game.Request("quests", "available", new { questId = id })?.GetValue<bool>() == true;
+    public bool IsAvailable(int id) => game.Send(Request.QuestsAvailable(id))?.GetValue<bool>() == true;
 
     public bool IsDailyComplete(int id) => EnsureLoad(id) is { } quest && IsDailyComplete(quest);
 

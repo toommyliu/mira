@@ -31,7 +31,7 @@ internal abstract class Farming(Game game, MiraBot bot)
     protected Game Game { get; } = game;
     protected MiraBot Bot { get; } = bot;
 
-    protected List<Monster> Available => Bot.Flash.Call<List<Monster>>("availableMonsters") ?? [];
+    protected List<Monster> Available => Game.Send<List<Monster>>(Request.CallbackAvailableMonsters()) ?? [];
 
     protected void Run(CancellationToken? token, Action<CombatRun> fight)
     {
@@ -98,7 +98,7 @@ internal abstract class Farming(Game game, MiraBot bot)
 
         bool GoalMet()
         {
-            var held = quantity == 0 || Bot.Flash.Call<bool>("hasItem", item, quantity, tempItem);
+            var held = quantity == 0 || Game.Send<bool>(Request.CallbackHasItem(item, quantity, tempItem));
             calls.ThrowIfCancellationRequested();
             return held;
         }

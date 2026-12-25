@@ -637,6 +637,16 @@ pub(crate) async fn jump(
     pad: Option<&str>,
     auto_correct: bool,
 ) -> Result<bool, BridgeError> {
+    jump_to_cell(loader, cell, pad, auto_correct, false).await
+}
+
+pub(crate) async fn jump_to_cell(
+    loader: &impl Loader,
+    cell: &str,
+    pad: Option<&str>,
+    auto_correct: bool,
+    client_only: bool,
+) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -646,7 +656,7 @@ pub(crate) async fn jump(
     };
     let pad = pad.unwrap_or(DEFAULT_PAD);
     let _moving = loader.moves().begin();
-    if !move_to(loader, cell, pad).await? {
+    if !move_to(loader, cell, pad, client_only).await? {
         return Ok(false);
     }
     if !auto_correct
@@ -656,7 +666,7 @@ pub(crate) async fn jump(
         return Ok(true);
     }
     match corrected_pad(pad, &world::cell_pads(loader)?) {
-        Some(pad) => move_to(loader, cell, pad).await,
+        Some(pad) => move_to(loader, cell, pad, client_only).await,
         None => Ok(true),
     }
 }
@@ -682,18 +692,27 @@ fn corrected_pad<'a>(pad: &str, pads: &'a [String]) -> Option<&'a str> {
     named(pad).or_else(|| std::iter::once("Left").chain(world::PADS).find_map(named))
 }
 
-async fn move_to(loader: &impl Loader, cell: &str, pad: &str) -> Result<bool, BridgeError> {
+async fn move_to(
+    loader: &impl Loader,
+    cell: &str,
+    pad: &str,
+    client_only: bool,
+) -> Result<bool, BridgeError> {
     let before = loader.moves().departed();
     #[expect(clippy::disallowed_methods, reason = "waits for the landing itself")]
-    bridge::player::jump(loader, cell, Some(pad))?;
+    if client_only {
+        bridge::skua::jump_correct_room(loader, cell, pad, Some(false), Some(true))?;
+    } else {
+        bridge::player::jump(loader, cell, Some(pad))?;
+    }
     let sent = loader.moves().departed_since(before);
     let arrived = arrive(loader, JUMP_TIMEOUT, |_| {
         Ok(bridge::world::is_cell_ready(loader, cell, Some(pad))?.then_some(true))
     })
     .await?;
-    if arrived {
-        loader.moves().land_sent(sent);
-    } else if tracing::enabled!(tracing::Level::DEBUG) {
+    // The packet watcher would otherwise start a second landing timeout after this guard drops.
+    loader.moves().land_sent(sent);
+    if !arrived && tracing::enabled!(tracing::Level::DEBUG) {
         tracing::debug!(cell, pad, state = %world::cell_state(loader), "the cell never became ready");
     }
     Ok(arrived)

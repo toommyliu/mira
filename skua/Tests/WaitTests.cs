@@ -398,9 +398,9 @@ public class WaitTests
         using var scope = game.ScopeCalls(wait.Token);
         wait.Cancel();
 
-        game.Request("dropRegistry", "unregister", null, cleanup.Token);
+        game.Send(Bot.Request.DropRegistryUnregister([]), cleanup.Token);
         cleanup.Cancel();
-        Assert.ThrowsAny<OperationCanceledException>(() => game.Request("dropRegistry", "unregister", null, cleanup.Token));
+        Assert.ThrowsAny<OperationCanceledException>(() => game.Send(Bot.Request.DropRegistryUnregister([]), cleanup.Token));
         Assert.Single(connection.Calls);
     }
 
@@ -465,7 +465,7 @@ public class WaitTests
         Thread? jumping = null;
         var bot = new Offline((key, _) =>
         {
-            if (key == "skua.jumpCorrectRoom:Den")
+            if (key == "skua.jump")
                 Volatile.Write(ref jumping, Thread.CurrentThread);
             return null;
         }).Bot();

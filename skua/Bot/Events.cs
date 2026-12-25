@@ -8,7 +8,7 @@ using Skua.Core.Models.Items;
 
 namespace Mira.Skua.Bot;
 
-public sealed class Events(Func<IScriptInterface> bot) : IScriptEvent
+public sealed class Events(Game game, Func<IScriptInterface> bot) : IScriptEvent
 {
     private const int GameEvents = (int)MessageChannels.GameEvents;
 
@@ -197,7 +197,7 @@ public sealed class Events(Func<IScriptInterface> bot) : IScriptEvent
         var script = bot();
         try
         {
-            var json = script.Flash.Call("findAddedItem", id);
+            var json = game.Send<string>(Request.CallbackFindAddedItem(id));
             var rows = json is null ? null : JsonConvert.DeserializeObject<AddedItems>(json);
             var held = (ItemBase?)rows?.Inventory?.Find(item => item.ID == id) ?? rows?.Temporary?.Find(item => item.ID == id);
             if (held is not null)

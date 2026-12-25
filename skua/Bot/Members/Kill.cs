@@ -24,7 +24,7 @@ internal sealed class Kill(Game game, MiraBot bot, Combat combat) : Farming(game
     private void ByName(string name, CombatRun run)
     {
         run.WaitWhilePlaying(Bot, () => Available.Exists(m => Matches(m, name)), SpawnRetries);
-        Attack(name, run);
+        Attack(MonsterQuery.Name(name), run);
     }
 
     internal void ById(int id, MonsterIdKind kind, CombatRun run)
@@ -37,9 +37,9 @@ internal sealed class Kill(Game game, MiraBot bot, Combat combat) : Farming(game
 
     private int SpawnRetries => Bot.Wait.OverrideTimeout ? Bot.Wait.MonsterActionTimeout : 10;
 
-    internal bool Attack(Monster target, CombatRun run) => Attack(new { monMapId = target.MapID }, run);
+    internal bool Attack(Monster target, CombatRun run) => Attack(MonsterQuery.MonMapId(target.MapID), run);
 
-    internal bool Attack(object query, CombatRun run)
+    private bool Attack(MonsterQuery query, CombatRun run)
     {
         if (!run.Continue())
             return false;

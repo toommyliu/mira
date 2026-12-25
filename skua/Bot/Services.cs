@@ -36,9 +36,9 @@ sealed class LogService(Game game) : ILogService
         game.Log(message);
     }
 
-    public void DebugLog(string message) => game.Connection.Log("debug", message);
+    public void DebugLog(string message) => game.Debug(message);
 
-    public void FlashLog(string message) => game.Connection.Log("debug", message);
+    public void FlashLog(string message) => game.Debug(message);
 
     public void ClearLog(LogType logType)
     {

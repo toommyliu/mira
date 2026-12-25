@@ -46,7 +46,7 @@ public sealed class Runner : IRunner
         var handlers = Start(() => bot.HandlerSource.Run(bot, run.Token));
         try
         {
-            game.Request("skua", "events", new { id = 1 }, game.Stopping);
+            game.Send(Request.SkuaEvents(1), game.Stopping);
             drops.Remember();
             quests.Remember();
             boosts.Remember();
@@ -147,7 +147,7 @@ public sealed class Runner : IRunner
         var flash = (Flash)bot.Flash;
         while (!game.Stopping.IsCancellationRequested)
         {
-            var next = game.Request("feeds", "next", new { id = 1 }, game.Stopping);
+            var next = game.Send(Request.FeedsNext(1), game.Stopping);
             if (next?["lagged"]?.GetValue<bool>() == true)
                 game.Warn("Mira fell behind on game packets and dropped some, so this script may miss one it's waiting for.");
             foreach (var item in next?["items"]?.AsArray() ?? [])

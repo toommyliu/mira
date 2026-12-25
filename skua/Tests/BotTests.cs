@@ -47,15 +47,16 @@ public class BotTests
     [Fact]
     public void A_jump_keeps_its_pad_correction_and_client_only_flags()
     {
-        var game = new Offline(answers: new() { ["skua.wait"] = true });
+        var game = new Offline();
         var bot = game.Bot();
 
         bot.Map.Jump("r2", "Left");
         bot.Map.Jump("r3", "Right", autoCorrect: false, clientOnly: true);
 
-        Assert.Equal(["""["r2","Left",true,false]""", """["r3","Right",false,true]"""], game.Calls
-            .Where(call => (string?)call["function"] == "skua.jumpCorrectRoom")
-            .Select(call => call["args"]!.ToJsonString()));
+        Assert.Equal([
+            """{"domain":"skua","op":"jump","cell":"r2","pad":"Left","autoCorrect":true,"clientOnly":false}""",
+            """{"domain":"skua","op":"jump","cell":"r3","pad":"Right","autoCorrect":false,"clientOnly":true}""",
+        ], game.Calls.Select(call => call.ToJsonString()));
     }
 
     [Fact]
@@ -92,9 +93,9 @@ public class BotTests
         TimeSpan? jumped = null;
         var bot = new Offline((key, _) =>
         {
-            if (key.StartsWith("skua.jumpCorrectRoom:"))
+            if (key == "skua.jump")
                 jumped = clock.Elapsed;
-            return key == "skua.wait" ? true : null;
+            return null;
         }).Bot();
         bot.Options.ActionDelay = 200;
 
@@ -438,7 +439,7 @@ public class BotTests
         var mira = new Mira.Skua.Bot.Game(game, run.Token);
         run.Cancel();
 
-        Assert.ThrowsAny<OperationCanceledException>(() => mira.Request("player", "member"));
+        Assert.ThrowsAny<OperationCanceledException>(() => mira.Send(Bot.Request.PlayerMember()));
         Assert.Empty(game.Calls);
     }
 

@@ -6,30 +6,30 @@ using Skua.Core.Models.Auras;
 
 namespace Mira.Skua.Bot.Members;
 
-public class SubjectAuras(IFlashUtil flash, string subject, Func<string?> read)
+public class SubjectAuras(Game game, string subject, Func<string?> read)
 {
-    protected IFlashUtil Flash => flash;
+    protected Game Game => game;
 
     public List<Aura> Auras => Parse<Aura>(read());
 
-    public List<AuraSnapshot> Snapshots => Parse<AuraSnapshot>(flash.Call("GetAuraSnapshots", subject));
+    public List<AuraSnapshot> Snapshots => Parse<AuraSnapshot>(game.Send<string>(Request.CallbackGetAuraSnapshots(subject)));
 
     public AuraSnapshot? GetAuraSnapshot(string auraName) =>
         Snapshots.FirstOrDefault(aura => aura.Name.Equals(auraName, StringComparison.OrdinalIgnoreCase));
 
-    public int GetAuraStacks(string auraName) => (int)flash.Call<double>("getAuraStacks", subject, auraName);
+    public int GetAuraStacks(string auraName) => (int)game.Send<double>(Request.CallbackGetAuraStacks(subject, auraName));
 
     public float GetAuraRuleStacks(string auraName) =>
-        float.TryParse(flash.Call("GetAuraRuleStacks", subject, auraName), NumberStyles.Float, CultureInfo.InvariantCulture, out var stacks) ? stacks : 0;
+        float.TryParse(game.Send<string>(Request.CallbackGetAuraRuleStacks(subject, auraName)), NumberStyles.Float, CultureInfo.InvariantCulture, out var stacks) ? stacks : 0;
 
     public Aura? GetAura(string auraName) => Auras.FirstOrDefault(aura => aura.Name.Equals(auraName, StringComparison.OrdinalIgnoreCase));
 
-    public virtual bool HasActiveAura(string auraName) => flash.Call<bool>("hasActiveAura", subject, new[] { auraName });
+    public virtual bool HasActiveAura(string auraName) => game.Send<bool>(Request.CallbackHasActiveAura(subject, [auraName]));
 
-    public float GetAuraValue(string auraName) => flash.Call<float>("GetAurasValue", subject, auraName);
+    public float GetAuraValue(string auraName) => game.Send<float>(Request.CallbackGetAurasValue(subject, auraName));
 
     public bool HasAnyActiveAura(params string[] auraNames) =>
-        flash.Call<bool>("hasActiveAura", subject, Array.ConvertAll(auraNames, name => name?.Trim()));
+        game.Send<bool>(Request.CallbackHasActiveAura(subject, Array.ConvertAll(auraNames, name => name?.Trim())));
 
     private static List<T> Parse<T>(string? json)
     {
@@ -46,12 +46,12 @@ public class SubjectAuras(IFlashUtil flash, string subject, Func<string?> read)
     }
 }
 
-public sealed class SelfAuras(IFlashUtil flash, Game game)
-    : SubjectAuras(flash, "Self", () => Read(game)), IScriptSelfAuras
+public sealed class SelfAuras(Game game)
+    : SubjectAuras(game, "Self", () => Read(game)), IScriptSelfAuras
 {
     private static string? Read(Game game)
     {
-        var response = game.TryRead("skua", "selfAuras");
+        var response = game.TryRead(Request.SkuaSelfAuras());
         if (game.Calls.IsCancellationRequested)
             return null;
         return response?["error"] is { } error ? throw new MiraException(error.GetValue<string>()) : Json.Text(response?["auras"]);
@@ -61,21 +61,21 @@ public sealed class SelfAuras(IFlashUtil flash, Game game)
     {
         try
         {
-            return base.HasActiveAura(auraName) && !game.Calls.IsCancellationRequested;
+            return base.HasActiveAura(auraName) && !Game.Calls.IsCancellationRequested;
         }
-        catch (Exception error) when (game.Calls.IsCancellationRequested && error is OperationCanceledException or MiraException)
+        catch (Exception error) when (Game.Calls.IsCancellationRequested && error is OperationCanceledException or MiraException)
         {
             return false;
         }
     }
 
-    public string GetPlayerAura(string playerName) => Flash.Call("GetPlayerAura", playerName) ?? "[]";
+    public string GetPlayerAura(string playerName) => Game.Send<string>(Request.CallbackGetPlayerAura(playerName)) ?? "[]";
 }
 
-public sealed class TargetAuras(IFlashUtil flash, Game game)
-    : SubjectAuras(flash, "Target", () => Json.Text(game.Request("skua", "targetAuras"))), IScriptTargetAuras
+public sealed class TargetAuras(Game game)
+    : SubjectAuras(game, "Target", () => Json.Text(game.Send(Request.SkuaTargetAuras()))), IScriptTargetAuras
 {
-    public string GetMonsterAura(string monsterName) => Flash.Call("GetMonsterAuraByName", monsterName) ?? "[]";
+    public string GetMonsterAura(string monsterName) => Game.Send<string>(Request.CallbackGetMonsterAuraByName(monsterName)) ?? "[]";
 
-    public string GetMonsterAura(int monID) => Flash.Call("GetMonsterAuraByID", monID) ?? "[]";
+    public string GetMonsterAura(int monID) => Game.Send<string>(Request.CallbackGetMonsterAuraByID(monID)) ?? "[]";
 }

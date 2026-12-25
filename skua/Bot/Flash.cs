@@ -1,5 +1,8 @@
 using System.Collections.Concurrent;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Xml.Linq;
+using Mira.Skua.Protocol;
 using Skua.Core.Flash;
 using Skua.Core.Interfaces;
 
@@ -7,13 +10,6 @@ namespace Mira.Skua.Bot;
 
 public sealed class Flash(Game game) : IFlashUtil
 {
-    private static readonly HashSet<string> MiraOwned =
-    [
-        "callGameFunction", "callGameFunction0", "getArrayObject", "getGameObject", "getGameObjectKey",
-        "getGameObjectS", "isNull", "selectArrayObjects", "sendClientPacket", "setArrayObject",
-        "setGameObject", "setGameObjectKey",
-    ];
-
     private readonly ConcurrentDictionary<int, string> links = new();
     private int lastLink;
 
@@ -30,13 +26,16 @@ public sealed class Flash(Game game) : IFlashUtil
     public object? Call(string function, Type type, params object[] args) => function switch
     {
         "catchPackets" or "setBackgroundValues" => Json.Convert(null, type),
-        "isTrue" => Json.Convert(System.Text.Json.Nodes.JsonValue.Create(Json.Text(Loader("getGameObject", args)) == "true"), type),
-        ['l', 'n', 'k', ..] => Json.Convert(System.Text.Json.Nodes.JsonValue.Create(Link(function, args)), type),
-        "canUseSkill" when args.Length == 1 => Json.Convert(game.Request("combat", "canUseSkill", new { skill = args[0] }), type),
-        "useSkill" => Json.Convert(game.Request("combat", "useSkill", new { skill = args[0] }), type),
-        "skillCooldownRemaining" => Json.Convert(System.Text.Json.Nodes.JsonValue.Create(
-            (int)(game.Request("combat", "skillCooldown", new { skill = args[0] })?.GetValue<double>() ?? 0)), type),
-        _ => Json.Convert(Loader(function, args), type),
+        "isTrue" => Json.Convert(JsonValue.Create(Json.Text(game.Send(Request.FromFlash("getGameObject", args))) == "true"), type),
+        ['l', 'n', 'k', ..] => Json.Convert(JsonValue.Create(Link(function, args)), type),
+        "canUseSkill" when args.Length == 1 => Json.Convert(game.Send(Request.CombatCanUseSkill(Integer(args[0]))), type),
+        "useSkill" => Json.Convert(game.Send(Request.CombatUseSkill(Integer(args[0]))), type),
+        "skillCooldownRemaining" => Json.Convert(JsonValue.Create(
+            (int)(game.Send(Request.CombatSkillCooldown(Integer(args[0])))?.GetValue<double>() ?? 0)), type),
+        "jumpCorrectRoom" => Move(Request.SkuaJump((string)args[0], (string)args[1],
+            args.Length < 3 || (bool)args[2], args.Length >= 4 && (bool)args[3]), type),
+        "walkTo" => Move(Request.Walk(Integer(args[0]), Integer(args[1]), Integer(args[2])), type),
+        _ => Json.Convert(game.Send(Request.FromFlash(function, args)), type),
     };
 
     public IFlashObject<T> CreateFlashObject<T>(string path) => new FlashObject<T>(Open(path), this);
@@ -78,8 +77,25 @@ public sealed class Flash(Game game) : IFlashUtil
         return id;
     }
 
-    private System.Text.Json.Nodes.JsonNode? Loader(string function, object[] args) =>
-        game.Loader((MiraOwned.Contains(function) ? "flash." : "skua.") + function, args);
+    private object? Move(Request request, Type type)
+    {
+        game.Send(request);
+        return Json.Convert(null, type);
+    }
+
+    private static int Integer(object value)
+    {
+        if (value is int number)
+            return number;
+        try
+        {
+            return Json.Node(value)?.Deserialize<int>() ?? throw new MiraException("Expected an integer.");
+        }
+        catch (JsonException)
+        {
+            throw new MiraException("Expected an integer.");
+        }
+    }
 
     public object FromFlashXml(XElement el) => throw Unsupported.Member("Flash.FromFlashXml");
 

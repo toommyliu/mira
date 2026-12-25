@@ -22,6 +22,7 @@ public class HuntTests
         public string Map = Den;
         public string Available = Den;
         public string Cell = "Den";
+        public string? Blocked;
         public readonly Dictionary<string, string> AddedItems = [];
         public bool HasItem;
         public bool HasTempItem;
@@ -45,6 +46,14 @@ public class HuntTests
             if (Game.Calls.Count > 100)
                 Bot.Stop();
             OnCall?.Invoke(key);
+            if (key == "skua.jump")
+            {
+                var destination = (string)call["cell"]!;
+                if (destination == Blocked)
+                    return false;
+                Cell = destination;
+                return true;
+            }
             return key switch
             {
                 "skua.getMonsters:" => Map,
@@ -57,7 +66,6 @@ public class HuntTests
                 "skua.hasTarget:" => Targeted(),
                 "skua.wait" => true,
                 "combat.attack" => Attack(),
-                _ when key.StartsWith("skua.jumpCorrectRoom:") => Cell = (string)call["args"]![0]!,
                 _ => null,
             };
         }
@@ -191,7 +199,37 @@ public class HuntTests
 
         Assert.Equal("Den", room.Cell);
         Assert.Equal(15, (int)Assert.Single(room.Attacks)["query"]!["monMapId"]!);
-        Assert.Equal(8, room.Game.Calls.Count);
+        Assert.Equal(6, room.Game.Calls.Count);
+    }
+
+    [Theory]
+    [InlineData(HuntPriorities.None)]
+    [InlineData(HuntPriorities.HighHP)]
+    public void A_refused_jump_skips_the_blocked_cell_and_tries_the_next_spawn_in_one_scan(HuntPriorities priority)
+    {
+        var room = new Room
+        {
+            Cell = "Entry",
+            Blocked = "Locked",
+            Map = """
+                [{"MonID":7,"MonMapID":14,"strMonName":"Bat","strFrame":"Locked","intHP":70,"intState":1},
+                 {"MonID":7,"MonMapID":13,"strMonName":"Bat","strFrame":"Locked","intHP":40,"intState":1},
+                 {"MonID":7,"MonMapID":12,"strMonName":"Bat","strFrame":"Den","intHP":8,"intState":1}]
+                """,
+        };
+        var scans = 0;
+        room.OnCall = key =>
+        {
+            if (key == "skua.getMonsters:" && ++scans > 1)
+                room.Bot.Stop();
+        };
+
+        room.Bot.Hunt.WithPriority("Bat", priority);
+
+        Assert.Equal(["Locked", "Den"], room.Game.Calls.Where(call => (string?)call["op"] == "jump")
+            .Select(call => (string?)call["cell"]));
+        Assert.Equal(12, (int)Assert.Single(room.Attacks)["query"]!["monMapId"]!);
+        Assert.Equal(7, room.Game.Calls.Count);
     }
 
     [Theory]
@@ -336,7 +374,7 @@ public class HuntTests
     [Theory]
     [InlineData(false, "combat.attack")]
     [InlineData(true, "combat.attack")]
-    [InlineData(true, "skua.jumpCorrectRoom:Den")]
+    [InlineData(true, "skua.jump")]
     public async Task Cancelling_an_enclosing_wait_interrupts_the_action_delay(bool farm, string step)
     {
         using var cancel = new CancellationTokenSource();
@@ -483,7 +521,7 @@ public class HuntTests
         room.Drop();
         room.Bot.EventSource.Sent("%xt%zm%moveToCell%1%Entry%Left%");
 
-        Assert.DoesNotContain(room.Game.Calls, call => (string?)call["op"] == "accept" || (string?)call["function"] == "skua.jumpCorrectRoom");
+        Assert.DoesNotContain(room.Game.Calls, call => (string?)call["op"] == "accept" || (string?)call["op"] == "jump");
     }
 
     [Fact]
@@ -543,7 +581,7 @@ public class HuntTests
         };
         room.OnCall = key =>
         {
-            if (key == "skua.jumpCorrectRoom:Entry")
+            if (key == "skua.jump")
                 room.Available = $"[{remote}]";
         };
 
@@ -552,9 +590,9 @@ public class HuntTests
         else
             room.Bot.Hunt.WithPriority("Bat", HuntPriorities.HighHP);
 
-        Assert.Equal(8, room.Game.Calls.Count);
+        Assert.Equal(6, room.Game.Calls.Count);
         Assert.Single(room.Game.Calls, call => (string?)call["function"] == "skua.getMonsters");
-        Assert.Single(room.Game.Calls, call => (string?)call["function"] == "skua.jumpCorrectRoom");
+        Assert.Single(room.Game.Calls, call => (string?)call["op"] == "jump");
         Assert.Equal(14, (int)Assert.Single(room.Attacks)["query"]!["monMapId"]!);
     }
 
@@ -677,7 +715,7 @@ public class HuntTests
 
     [Theory]
     [InlineData("flash.getGameObject:world.strFrame")]
-    [InlineData("skua.jumpCorrectRoom:Den")]
+    [InlineData("skua.jump")]
     public void A_cancelled_move_stops_before_the_next_game_call(string step)
     {
         using var cancel = new CancellationTokenSource();
@@ -1143,8 +1181,11 @@ public class HuntTests
         room.Bot.Kill.ForItems(["Wolf", "Bat"], ["Gem"], [3], true);
 
         Assert.Equal("Wolf", (string?)Assert.Single(room.Attacks)["query"]);
-        var jump = Assert.Single(room.Game.Calls, call => (string?)call["function"] == "skua.jumpCorrectRoom");
-        Assert.Equal("""["Den","Right",true,false]""", jump["args"]!.ToJsonString());
+        var jump = Assert.Single(room.Game.Calls, call => (string?)call["op"] == "jump");
+        Assert.Equal("Den", (string?)jump["cell"]);
+        Assert.Equal("Right", (string?)jump["pad"]);
+        Assert.True((bool)jump["autoCorrect"]!);
+        Assert.False((bool)jump["clientOnly"]!);
         Assert.Equal(2, room.Game.Calls.Count(c => (string?)c["function"] == "skua.hasItem"));
     }
 
