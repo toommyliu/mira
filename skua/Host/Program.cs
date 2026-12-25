@@ -8,7 +8,8 @@ return args switch
     ["compile", .. var rest] when Named(rest) is { } named
         && named.GetValueOrDefault("--scripts") is { } scripts
         && named.GetValueOrDefault("--cache") is { } cache
-        && named.GetValueOrDefault("--entry") is { } entry => Compiler.Run(scripts, cache, entry),
+        && named.GetValueOrDefault("--entry") is { } entry =>
+            Compiler.Run(scripts, cache, entry, packages: named.GetValueOrDefault("--packages")?.Split(',')),
     ["worker"] => Worker.Run(),
     ["identity"] => Identity(),
     _ => Usage(),
@@ -33,6 +34,6 @@ static Dictionary<string, string>? Named(string[] rest) =>
 
 static int Usage()
 {
-    Console.Error.WriteLine("Usage: Mira.Skua compile --scripts <dir> --cache <dir> --entry <path> | worker | identity");
+    Console.Error.WriteLine("Usage: Mira.Skua compile --scripts <dir> --cache <dir> --entry <path> [--packages <name,...>] | worker | identity");
     return 2;
 }

@@ -14,7 +14,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 use super::{
-    Kind, PackagePath, RECEIPT, Sha,
+    COLLECTIONS, Collection, Kind, PackagePath, RECEIPT, Sha,
     archive::{self, Files},
 };
 
@@ -48,7 +48,7 @@ impl Receipt {
     }
 
     fn write(&self, package: &Path, kind: Kind) -> io::Result<()> {
-        if kind == Kind::Skua && !super::skua::recognizes(self) {
+        if kind == Kind::Skua && Collection::of(self).is_none() {
             return Err(io::Error::other(
                 "The download doesn't match the Skua install record",
             ));
@@ -120,7 +120,7 @@ impl Edits {
     }
 }
 
-fn visit(
+pub(super) fn visit(
     root: &Path,
     dir: &Path,
     unreadable: &mut Vec<PackagePath>,
@@ -319,11 +319,12 @@ impl PackageStore {
 
     pub(crate) fn receipts(&self) -> Vec<(String, Receipt)> {
         if self.kind == Kind::Skua {
-            return super::skua::receipt(self)
-                .ok()
-                .flatten()
-                .map(|receipt| (super::skua::FOLDER.to_owned(), receipt))
+            return COLLECTIONS
                 .into_iter()
+                .filter_map(|collection| {
+                    let receipt = collection.receipt(self).ok()??;
+                    Some((collection.folder.to_owned(), receipt))
+                })
                 .collect();
         }
         let Ok(items) = fs::read_dir(&self.root) else {

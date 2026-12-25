@@ -14,7 +14,7 @@ use futures::{FutureExt as _, future::Shared};
 use gpui::{App, Global, SharedString, Task};
 
 use crate::{
-    packages,
+    packages::{self, COLLECTIONS},
     scripting::catalog::{CatalogEntry, ScriptSource, SourceKind, file_name, read_name, scan_all},
     settings,
 };
@@ -56,14 +56,16 @@ impl Roots {
             built_in: cx.global::<ScriptCatalog>().built_in.clone(),
             added: settings::script_folders(cx).to_vec(),
             packages: packages.root().to_owned(),
-            skua: packages.skua_scripts(),
+            skua: packages.skua_home().to_owned(),
         }
     }
 
-    fn paths(&self) -> impl Iterator<Item = &PathBuf> {
+    fn paths(&self) -> impl Iterator<Item = PathBuf> {
         iter::once(&self.built_in)
             .chain(&self.added)
-            .chain([&self.packages, &self.skua])
+            .chain([&self.packages])
+            .cloned()
+            .chain(COLLECTIONS.map(|collection| self.skua.join(collection.folder)))
     }
 }
 
@@ -493,6 +495,60 @@ mod tests {
         });
         cx.run_until_parked();
         assert_eq!(changes.get(), 2);
+    }
+
+    #[gpui::test]
+    fn skua_and_ultraslw_scripts_have_ids_and_follow_changes(cx: &mut gpui::TestAppContext) {
+        let temp = tempfile::tempdir().unwrap();
+        let root = temp.path();
+        let commit = "1".repeat(40);
+        let receipt = |repository, owner, repo, branch| {
+            serde_json::json!({
+                "repository": repository, "owner": owner, "repo": repo, "path": "",
+                "branch": branch, "commit": commit, "tree": commit, "files": {},
+            })
+            .to_string()
+        };
+        let main = "public void ScriptMain(IScriptInterface bot) {}";
+        let write = |path: &str, text: &str| {
+            let path = root.join("skua").join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            path
+        };
+        write(
+            "Scripts/.mira-install.json",
+            &receipt(1, "auqw", "Scripts", "Skua"),
+        );
+        write(
+            "Scripts/scripts.json",
+            r#"[{"name":"Boost","path":"Boost.cs"}]"#,
+        );
+        let boost = write("Scripts/Boost.cs", main);
+        write(
+            "UltrasLW/.mira-install.json",
+            &receipt(2, "l0newolf12", "UltrasLW", "main"),
+        );
+        let dage = write("UltrasLW/UltraDage_LW.cs", main);
+        cx.update(|cx| {
+            cx.set_global(ScriptCatalog::new(root.join("scripts")));
+            crate::settings::init(root.join("settings.json"), cx);
+            packages::init_against(String::new(), root.join("packages"), root.join("skua"), cx);
+        });
+        let listed = |cx: &mut gpui::TestAppContext| {
+            cx.update(|cx| drop(ScriptCatalog::refresh(cx)));
+            cx.run_until_parked();
+            cx.update(|cx| {
+                let snapshot = ScriptCatalog::latest(cx).unwrap();
+                let ids = snapshot.entries.iter().map(|entry| &entry.remote);
+                ids.map(|remote| ScriptCatalog::resolve_id(&remote.as_ref().unwrap().id, cx))
+                    .map(|resolved| resolved.unwrap().0)
+                    .collect::<Vec<_>>()
+            })
+        };
+        assert_eq!(listed(cx), [boost.clone(), dage.clone()]);
+        let warden = write("UltrasLW/UltraWarden_LW.cs", main);
+        assert_eq!(listed(cx), [boost, dage, warden]);
     }
 
     #[gpui::test]

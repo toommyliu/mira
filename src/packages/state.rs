@@ -9,7 +9,7 @@ use gpui::{App, AppContext as _, Context, Entity, Global, Task};
 use tokio::sync::oneshot;
 
 use super::{
-    Kind, Sha,
+    COLLECTIONS, Collection, Kind, RECEIPT, SKUA, Sha,
     bundled::{self, Recommended},
     github::{Account, GitHub, Locator},
     service::{self, Failure, Installed, PackageUpdated},
@@ -190,7 +190,11 @@ impl Packages {
     }
 
     pub(crate) fn skua_scripts(&self) -> PathBuf {
-        self.skua.package(skua::FOLDER)
+        self.skua.package(SKUA.folder)
+    }
+
+    pub(crate) fn skua_home(&self) -> &Path {
+        self.skua.root()
     }
 
     pub(crate) fn root(&self) -> &Path {
@@ -229,10 +233,7 @@ impl Packages {
         let resources = self.resources.clone();
         let (mira, skua) = (self.mira.clone(), self.skua.clone());
         cx.background_spawn(async move {
-            let mut packages = Vec::new();
-            if !matches!(skua::receipt(&skua), Ok(Some(_))) {
-                packages.push(skua::recommended());
-            }
+            let mut packages = skua::recommended(&skua);
             if let Some(resources) = resources {
                 packages.extend(bundled::recommended(&resources, &mira));
             }
@@ -245,10 +246,9 @@ impl Packages {
         locator: Locator,
         cx: &mut Context<Self>,
     ) -> (oneshot::Sender<()>, Task<InstallResult>) {
-        let (store, locator) = if skua::is(&locator) {
-            (self.skua.clone(), skua::locator())
-        } else {
-            (self.mira.clone(), locator)
+        let (store, locator) = match Collection::at(&locator) {
+            Some(collection) => (self.skua.clone(), collection.locator()),
+            None => (self.mira.clone(), locator),
         };
         let (cancel, cancelled) = oneshot::channel();
         let on_installed = self.hooks.on_installed;
@@ -301,12 +301,17 @@ impl Packages {
                     service::check(&github, &mira, &receipt).await,
                 ));
             }
-            if let Some(receipt) = skua::receipt(&skua).transpose() {
-                let result = match receipt {
-                    Ok(receipt) => service::check(&github, &skua, &receipt).await,
+            for collection in COLLECTIONS {
+                let root = skua.package(collection.folder);
+                if collection.needs.is_some() && root.join(RECEIPT).symlink_metadata().is_err() {
+                    continue;
+                }
+                let result = match collection.receipt(&skua) {
+                    Ok(None) => continue,
+                    Ok(Some(receipt)) => service::check(&github, &skua, &receipt).await,
                     Err(message) => Err(message),
                 };
-                results.push((skua.package(skua::FOLDER), result));
+                results.push((root, result));
             }
             Ok::<_, String>(results)
         });
@@ -545,7 +550,7 @@ mod tests {
         fixture.init(PackageHooks::NONE, cx);
         let state = cx.read(packages);
         let installed = state
-            .update(cx, |p, cx| p.install(skua::locator(), cx).1)
+            .update(cx, |p, cx| p.install(SKUA.locator(), cx).1)
             .await
             .unwrap();
         cx.update(|cx| {
@@ -582,7 +587,7 @@ mod tests {
             cx,
         );
         let state = cx.read(packages);
-        let mut install = state.update(cx, |p, cx| p.install(skua::locator(), cx).1);
+        let mut install = state.update(cx, |p, cx| p.install(SKUA.locator(), cx).1);
         cx.run_until_parked();
         assert!(!cx.read(|cx| cx.has_global::<Adoption>()));
         assert!(futures::poll!(&mut install).is_pending());

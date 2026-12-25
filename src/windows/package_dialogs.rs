@@ -18,8 +18,8 @@ use mira_ui::{
 
 use super::form::note;
 use crate::packages::{
-    self, Activity, Edits, Failure, Installed, Locator, PackageUpdated, PackagesChanged,
-    Recommended,
+    self, Activity, Collection, Edits, Failure, Installed, Locator, PackageUpdated,
+    PackagesChanged, Recommended,
 };
 
 const WIDTH: f32 = 440.0;
@@ -36,7 +36,7 @@ struct Install {
     error: Option<SharedString>,
     recommended: Vec<Recommended>,
     loading: Option<Task<()>>,
-    skua_link: bool,
+    linked: Option<&'static str>,
     _changes: Subscription,
 }
 
@@ -156,10 +156,10 @@ impl PackageDialogs {
             error: draft.map(|draft| draft.error),
             recommended: Vec::new(),
             loading: Some(loading),
-            skua_link: false,
+            linked: None,
             _changes: changes,
         });
-        self.sync_skua_link(cx);
+        self.sync_collection(cx);
         cx.notify();
     }
 
@@ -178,24 +178,25 @@ impl PackageDialogs {
         };
         install.error = None;
         cx.notify();
-        self.sync_skua_link(cx);
+        self.sync_collection(cx);
     }
 
-    fn sync_skua_link(&mut self, cx: &mut Context<Self>) {
+    fn sync_collection(&mut self, cx: &mut Context<Self>) {
         let Some(install) = &mut self.install else {
             return;
         };
-        let skua = install
+        let linked = install
             .locator(cx)
-            .is_ok_and(|locator| packages::is_skua(&locator));
-        if install.skua_link == skua {
+            .ok()
+            .and_then(|locator| Collection::at(&locator))
+            .map(|collection| collection.description);
+        if install.linked == linked {
             return;
         }
-        install.skua_link = skua;
-        let description = skua.then(|| SharedString::from(packages::SKUA_DESCRIPTION));
-        install
-            .link
-            .update(cx, |input, cx| input.set_description(description, cx));
+        install.linked = linked;
+        install.link.update(cx, |input, cx| {
+            input.set_description(linked.map(Into::into), cx)
+        });
     }
 
     fn close_install(&mut self, cx: &mut Context<Self>) {
@@ -445,10 +446,7 @@ impl Render for PackageDialogs {
         let typography = theme.typography;
         let state = packages::packages(cx).read(cx);
         let busy = self.installing.is_some() || state.activity().is_some();
-        let skua_link = self
-            .install
-            .as_ref()
-            .is_some_and(|install| install.skua_link);
+        let linked = self.install.as_ref().and_then(|install| install.linked);
         let install = self.install.as_ref().map(|install| {
             let label = |text: &'static str| {
                 div()
@@ -456,7 +454,7 @@ impl Render for PackageDialogs {
                     .text_color(theme.muted_foreground)
                     .child(text)
             };
-            let recommended = if skua_link {
+            let recommended = if linked.is_some() {
                 &[][..]
             } else {
                 &install.recommended
@@ -472,8 +470,8 @@ impl Render for PackageDialogs {
                         Alert::new("install-error", Tone::Danger, "Couldn't install").body(error),
                     )
                 })
-                .when(skua_link, |body| {
-                    body.child(note(packages::SKUA_DESCRIPTION, true, &theme))
+                .when_some(linked, |body, description| {
+                    body.child(note(description, true, &theme))
                 })
                 .when(!recommended.is_empty(), |body| {
                     body.child(
@@ -484,7 +482,7 @@ impl Render for PackageDialogs {
                             .children(recommended.iter().enumerate().map(
                                 |(index, recommended)| {
                                     let chosen = recommended.locator.clone();
-                                    let skua = packages::is_skua(&chosen);
+                                    let collection = Collection::at(&chosen);
                                     h_flex()
                                         .gap(layout.space(3.0))
                                         .child(
@@ -509,8 +507,8 @@ impl Render for PackageDialogs {
                                         )
                                         .child(
                                             Button::new(("install-recommended", index), "Install")
-                                                .when(skua, |button| {
-                                                    button.description(packages::SKUA_DESCRIPTION)
+                                                .when_some(collection, |button, collection| {
+                                                    button.description(collection.description)
                                                 })
                                                 .size(Size::Small)
                                                 .disabled(busy)
@@ -607,7 +605,7 @@ impl Render for PackageDialogs {
                     .action(
                         Button::new("confirm-install", "Install")
                             .variant(Variant::Primary)
-                            .when(skua_link, |button| button.description(packages::SKUA_DESCRIPTION))
+                            .when_some(linked, |button, description| button.description(description))
                             .disabled(busy || !has_link)
                             .when(!busy && !has_link, |button| button.tooltip("Enter a GitHub link to install a package."))
                             .on_click(cx.listener(|this, _, _, cx| this.install_link(cx))),
