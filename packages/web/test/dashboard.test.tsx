@@ -1537,18 +1537,21 @@ test("the log follows new lines and size changes, but not while text in it is se
   expect(await scrolledAfterLine(4)).toBe(80);
 });
 
-test("slash moves from the log to its search, and does nothing elsewhere", async () => {
+const slash = async (from: HTMLElement) => {
+  from.focus();
+  from.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));
+  await settle();
+  return document.activeElement;
+};
+
+test("slash goes to the log's search from anywhere on the page", async () => {
   logged(killed);
   await settle();
-  const slash = async (from: HTMLElement) => {
-    from.focus();
-    from.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));
-    await settle();
-    return document.activeElement;
-  };
-  const copy = find("button", "Copy");
-  expect(await slash(copy)).toBe(copy);
-  expect(await slash(find(".log-list"))).toBe(find("input", "Search output"));
+  const field = find("input", "Search output");
+  for (const from of [find("button", "Copy"), find(".log-list")]) {
+    expect(await slash(from)).toBe(field);
+  }
+  expect(find(".log .search-keys").textContent).toContain("/");
 });
 
 test("a refused 422 setup save marks an edited script stale and fleet updates never revert it", async () => {

@@ -904,7 +904,8 @@ textarea.input {
 }
 
 @media (pointer: coarse) {
-  .nav-keys {
+  .nav-keys,
+  .search-keys {
     display: none;
   }
 }
@@ -2287,6 +2288,19 @@ span.log-text[data-tone] {
 
 .search-clear:hover {
   color: var(--foreground);
+}
+
+.search-keys {
+  position: absolute;
+  top: calc((var(--control) - 1lh) / 2);
+  right: var(--space-10);
+  color: var(--muted-foreground);
+  font-size: var(--text-secondary);
+  pointer-events: none;
+}
+
+.search:focus-within > .search-keys {
+  display: none;
 }
 
 .library > .scroller {

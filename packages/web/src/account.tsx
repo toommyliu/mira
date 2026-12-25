@@ -7,7 +7,6 @@ import {
   DialogContent,
   DialogTitle,
 } from "@ui-sdk/solid/dialog";
-import { Input, InputClear, InputGroup } from "@ui-sdk/solid/input";
 import {
   Popover,
   PopoverContent,
@@ -15,7 +14,6 @@ import {
   PopoverTitle,
   PopoverTrigger,
 } from "@ui-sdk/solid/popover";
-import { useShortcut } from "@ui-sdk/solid/shortcuts";
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
 import type { LogLine, QueuedJob } from "./api.ts";
@@ -39,6 +37,7 @@ import { usePhone } from "./phone.ts";
 import type { RunRequest } from "./run.tsx";
 import { saveText } from "./save.ts";
 import { Scroller } from "./scroller.tsx";
+import { SearchField } from "./search-field.tsx";
 import {
   Act,
   Blocked,
@@ -504,15 +503,6 @@ function LogPanel(props: { name: string; log: Log; open: boolean }) {
   const [clicked, setClicked] = createSignal(false);
   const shown = createMemo(() => searchLog(props.log.items, query()));
   let list: HTMLDivElement | undefined;
-  let search: HTMLInputElement | undefined;
-  useShortcut(
-    "/",
-    () => {
-      search?.focus();
-      search?.select();
-    },
-    { when: () => document.activeElement === list },
-  );
   const follow = () => {
     if (list !== undefined && !selectingIn(list)) scroll.follow(props.log, list);
   };
@@ -532,22 +522,7 @@ function LogPanel(props: { name: string; log: Log; open: boolean }) {
       <div class="panel-head">
         <h2 id="log-title">Log</h2>
         <span class="grow" />
-        <InputGroup class="search">
-          <Icon name="search" />
-          <Input
-            class="search-input"
-            type="search"
-            aria-label="Search output"
-            ref={(element) => {
-              search = element;
-            }}
-            value={query()}
-            onValueChange={(value) => setQuery(value)}
-          />
-          <InputClear class="search-clear" aria-label="Clear search">
-            <Icon name="close" />
-          </InputClear>
-        </InputGroup>
+        <SearchField label="Search output" value={query()} onChange={setQuery} />
         <LogActions name={props.name} items={shown()} />
       </div>
       <Scroller
