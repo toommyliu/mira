@@ -745,6 +745,10 @@ impl<R> Jobs<R> {
                 tab,
                 &mut effects,
             ),
+            JobEvent::Replace(launch) if self.asks_for(&launch.entry) => {
+                effects.push(Effect::Unask);
+                self.run_with(launch, tab, &mut effects);
+            }
             JobEvent::Replace(launch) => {
                 self.load(launch.entry, OnLoad::Run(launch.inputs), tab, &mut effects)
             }
@@ -1211,6 +1215,17 @@ impl<R> Jobs<R> {
     ) {
         job.inputs = inputs.into();
         self.start(job, character, None, tab, effects);
+    }
+
+    fn asks_for(&self, script: &Path) -> bool {
+        matches!(
+            &self.current,
+            Some(JobState::Starting {
+                job,
+                step: StartStep::Asking { .. },
+                ..
+            }) if job.script == script
+        )
     }
 
     fn unasked(&mut self, script: &Path) {
