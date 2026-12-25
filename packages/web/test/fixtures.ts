@@ -72,6 +72,7 @@ export function fleet(over: Record<string, unknown> = {}): Fleet {
       instance: "instance",
       revision: 1,
       accountsRevision: 3,
+      scriptsRevision: 1,
       clock: { zone: "America/Los_Angeles", refresh: "21:00" },
       accounts: [],
       tabs: [],

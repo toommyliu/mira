@@ -126,12 +126,14 @@ struct Entry<'a> {
     tags: &'a [gpui::SharedString],
     kind: &'static str,
     presets: Vec<commands::PresetSummary>,
+    #[serde(rename = "presetsRevision")]
+    presets_revision: u64,
 }
 
 fn serialize(
     snapshot: &LibrarySnapshot,
     recents: &[String],
-    presets: impl Fn(&std::path::Path) -> Vec<(uuid::Uuid, String)>,
+    presets: impl Fn(&std::path::Path) -> (u64, Vec<(uuid::Uuid, String)>),
 ) -> Bytes {
     let sources = snapshot
         .sources
@@ -154,8 +156,10 @@ fn serialize(
         .entries
         .iter()
         .filter_map(|entry| {
+            let id = &entry.remote.as_ref()?.id;
+            let (presets_revision, presets) = presets(&entry.path);
             Some(Entry {
-                id: &entry.remote.as_ref()?.id,
+                id,
                 name: &entry.name,
                 source: entry.source,
                 folder: entry.folder.as_deref(),
@@ -166,10 +170,11 @@ fn serialize(
                 } else {
                     "typescript"
                 },
-                presets: presets(&entry.path)
+                presets: presets
                     .into_iter()
                     .map(|(id, name)| commands::PresetSummary { id, name })
                     .collect(),
+                presets_revision,
             })
         })
         .collect();
@@ -559,6 +564,7 @@ export default function* () {}"#,
         let listing = listed(&request(cx));
         let id = listing[0]["id"].as_str().unwrap();
         assert_eq!(listing[0]["presets"], json!([]));
+        let created = listing[0]["presetsRevision"].as_u64().unwrap();
         cx.update(|cx| {
             script_inputs::edit(&path, cx, |inputs| {
                 inputs.create("Daily", json!({"kills":7}).as_object().unwrap().clone());
@@ -566,6 +572,7 @@ export default function* () {}"#,
         });
         let listing = listed(&request(cx));
         assert_eq!(listing[0]["presets"][0]["name"], "Daily");
+        assert!(listing[0]["presetsRevision"].as_u64().unwrap() > created);
         let inputs = inspect(id, &mut cx.to_async()).await.unwrap();
         assert_eq!(inputs["fields"][0]["kind"], "number");
         assert_eq!(inputs["defaults"]["kills"], 3);

@@ -7,10 +7,10 @@ import {
   DialogTitle,
 } from "@ui-sdk/solid/dialog";
 import { Listbox, ListboxGroup, ListboxGroupLabel, ListboxItem } from "@ui-sdk/solid/listbox";
-import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
+import { For, Show, createEffect, createMemo, createSignal, untrack } from "solid-js";
 
 import { AccountPicker } from "./account-picker.tsx";
-import { type Entry, type PresetId, type ScriptId, inputs, library } from "./api.ts";
+import { type Entry, type PresetId, type ScriptId, type ScriptInputs, inputs } from "./api.ts";
 import type { Order, RunInputs, Values } from "./commands.ts";
 import { count, names } from "./facts.ts";
 import {
@@ -42,10 +42,12 @@ import {
   runEffect,
   runSummary,
 } from "./targets.ts";
-import { Act, Icon, LoadProblem, createLoad, problem, useRemote } from "./ui.tsx";
+import { Act, Icon, LoadProblem, createLibrary, createLoad, problem, useRemote } from "./ui.tsx";
 import { cleanValues, firstInvalid, initialValues, sameValues } from "./values.ts";
 
 export type RunRequest = { kind: "scope"; scope: Scope } | { kind: "member"; key: MemberKey };
+
+type Draft = { preset: PresetId | null; edits: Values };
 
 type Failure = { action: "run" | "queue"; errors: ReadonlyMap<string, string> };
 
@@ -55,10 +57,7 @@ const NO_SOURCES: ReturnType<typeof lookalikeSources> = new Map();
 
 export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
   const remote = useRemote();
-  const load = createLoad(
-    () => true,
-    () => library(remote.token),
-  );
+  const load = createLibrary();
   const lib = () => {
     const state = load.state();
     return state?.kind === "ok" ? state.value : null;
@@ -74,15 +73,13 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     const timer = setTimeout(() => setSettled(id), SETTLE_MS);
     return () => clearTimeout(timer);
   });
-  const [preset, setPreset] = createSignal((): PresetId | null => {
+  const [draft, setDraft] = createSignal((): Draft => {
     chosen();
-    return null;
+    return { preset: null, edits: {} };
   });
-  const [edits, setEdits] = createSignal((): Values => {
-    chosen();
-    preset();
-    return {};
-  });
+  const preset = createMemo(() => draft().preset);
+  const edits = createMemo(() => draft().edits);
+  const untouched = () => Object.keys(edits()).length === 0;
   const [failure, setFailure] = createSignal<Failure | null>((before) =>
     chosen() === null ? (before ?? null) : null,
   );
@@ -132,8 +129,9 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     if (!left.some(({ id }) => id === chosen())) setChosen((id) => left[0]?.id ?? id);
   };
   let scripts: HTMLElement | undefined;
+  const listReady = createMemo(() => lib() !== null);
   createEffect(
-    () => [chosen(), sections()],
+    () => [chosen(), query(), listReady()],
     () => scrollToRow(scripts?.querySelector('[aria-selected="true"]')),
   );
   const step = (by: 1 | -1) => {
@@ -145,17 +143,20 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
   let autoPicked = false;
   createEffect(lib, (current) => {
     if (current === null) return;
-    const currentChosen = chosen();
+    const currentChosen = untrack(chosen);
     if (currentChosen !== null) {
-      if (current.entries.some(({ id }) => id === currentChosen)) search(query());
-      else setChosen(null);
+      autoPicked = true;
+      if (!current.entries.some(({ id }) => id === currentChosen)) setChosen(null);
+      else if (untrack(untouched)) search(untrack(query));
       return;
     }
     if (autoPicked) return;
-    autoPicked = true;
-    const left = listed(query()).flatMap((section) => section.entries);
+    const left = listed(untrack(query)).flatMap((section) => section.entries);
     const recent = left.find(({ id }) => id === current.recents[0]);
-    setChosen((recent ?? left[0])?.id ?? null);
+    const next = recent ?? left[0];
+    if (next === undefined) return;
+    autoPicked = true;
+    setChosen(next.id);
   });
   const entry = createMemo(() => entries().find((each) => each.id === chosen()) ?? null);
   const place = () => {
@@ -165,14 +166,27 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     return [current.folder, source].filter((part) => part != null).join(" · ");
   };
 
-  const asked = createMemo(() => {
-    const current = entry();
-    return current !== null && current.id === settled() ? current.id : null;
+  const asked = createMemo(
+    () => {
+      const current = entry();
+      return current !== null && current.id === settled()
+        ? {
+            id: current.id,
+            presets: `${current.presetsRevision ?? 0}:${JSON.stringify(current.presets)}`,
+          }
+        : null;
+    },
+    { equals: (a, b) => a?.id === b?.id && a?.presets === b?.presets },
+  );
+  const details = createLoad(asked, ({ id }, signal) => inputs(remote.token, id, signal), {
+    keep: (previous, next) => previous.id === next.id,
   });
-  const details = createLoad(asked, (id, signal) => inputs(remote.token, id, signal));
   const form = createMemo(() => {
     const state = asked() === null ? null : details.state();
     return state?.kind === "ok" ? state.value : null;
+  });
+  const fields = createMemo(() => form()?.fields ?? [], {
+    equals: (a, b) => JSON.stringify(a) === JSON.stringify(b),
   });
   const presets = createMemo(() => {
     const loaded = form();
@@ -182,10 +196,13 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
   const compiling = () =>
     entry()?.kind === "skua" && (asked() === null || details.state()?.kind === "loading");
   const missing = () => preset() !== null && !presets().some(({ id }) => id === preset());
-  const stored = createMemo(() => {
-    const loaded = form();
-    return loaded?.presets.find(({ id }) => id === preset())?.values ?? loaded?.current ?? {};
+  const lost = () => missing() && (untouched() || (form()?.fields.length ?? 0) === 0);
+  const base = createMemo<ScriptInputs["presets"][number] | null>((before) => {
+    const id = preset();
+    const found = form()?.presets.find((each) => each.id === id);
+    return found ?? (before?.id === id ? before : null) ?? null;
   });
+  const stored = createMemo(() => base()?.values ?? form()?.current ?? {});
   const start = createMemo((): Values => {
     const loaded = form();
     return loaded === null ? {} : initialValues(loaded.fields, stored(), loaded.defaults);
@@ -196,6 +213,23 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     return loaded !== null && !sameValues(loaded.fields, values(), start());
   });
 
+  const snapshot = createMemo<{ script: ScriptId | null; preset: PresetId | null; values: Values }>(
+    (before) => {
+      const script = chosen();
+      const id = preset();
+      if (form() !== null) return { script, preset: id, values: values() };
+      return before?.script === script && before.preset === id
+        ? { ...before, values: { ...before.values, ...edits() } }
+        : { script, preset: id, values: edits() };
+    },
+  );
+
+  const choosePreset = (id: PresetId | null) =>
+    setDraft({
+      preset: id,
+      edits: id === null && missing() && !untouched() ? snapshot().values : {},
+    });
+
   const runInputs = (): RunInputs => {
     const loaded = form();
     const id = preset();
@@ -204,7 +238,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
       const replaced = loaded.fields.some(
         ({ key }) => JSON.stringify(start()[key]) !== JSON.stringify(kept[key]),
       );
-      if (edited() || replaced)
+      if (edited() || replaced || missing())
         return { kind: "overrides", values: cleanValues(loaded.fields, values()) };
     }
     return id === null ? { kind: "current" } : { kind: "preset", id };
@@ -213,11 +247,13 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
   const reason = () => {
     if (entry() === null) return "Choose a script";
     if (sections().length === 0) return "No scripts match";
+    if (!sections().some((section) => section.entries.some(({ id }) => id === chosen())))
+      return "Choose a script";
     if (targets().length === 0) return "Choose at least one account";
-    if (missing()) return "Choose another preset";
+    if (lost()) return "Choose another preset";
     const loaded = form();
-    if (loaded === null)
-      return compiling() || Object.keys(edits()).length > 0 ? "Inputs haven't loaded" : null;
+    if (loaded === null || (loaded.fields.length === 0 && !untouched()))
+      return compiling() || !untouched() ? "Inputs haven't loaded" : null;
     return firstInvalid(loaded.fields, values());
   };
   const having = (effect: RunEffect) => targets().filter((member) => runEffect(member) === effect);
@@ -338,7 +374,11 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
               }}
             />
             <Scroller class="library-list">
-              <LoadProblem state={load.state()} onRetry={load.retry} loading="Loading scripts…" />
+              <LoadProblem
+                state={load.problem()}
+                onRetry={load.refresh}
+                loading="Loading scripts…"
+              />
               <Show when={sections().length > 0}>
                 <Listbox
                   aria-label="Script library"
@@ -350,18 +390,18 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
                     if (next !== null) setChosen(next);
                   }}
                 >
-                  <For each={sections()}>
+                  <For each={sections()} keyed={({ folder }) => folder}>
                     {(section) => (
                       <Show
-                        when={section.folder}
-                        fallback={<Scripts entries={section.entries} sources={sources()} />}
+                        when={section().folder}
+                        fallback={<Scripts entries={section().entries} sources={sources()} />}
                       >
                         {(folder) => (
                           <ListboxGroup>
                             <ListboxGroupLabel class="folder">
                               <Marquee>{folder()}</Marquee>
                             </ListboxGroupLabel>
-                            <Scripts entries={section.entries} sources={sources()} />
+                            <Scripts entries={section().entries} sources={sources()} />
                           </ListboxGroup>
                         )}
                       </Show>
@@ -388,7 +428,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
                           presets={presets()}
                           value={preset()}
                           edited={edited()}
-                          onChange={setPreset}
+                          onChange={choosePreset}
                         />
                       </Show>
                     </div>
@@ -410,11 +450,11 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
                       </div>
                     </Show>
                     <LoadProblem
-                      state={details.state()}
-                      onRetry={details.retry}
+                      state={details.problem()}
+                      onRetry={details.refresh}
                       loading="Loading inputs…"
                     />
-                    <Show when={missing() ? null : form()}>
+                    <Show when={lost() ? null : form()}>
                       {(loaded) => (
                         <Show
                           when={loaded().fields.length > 0}
@@ -428,10 +468,13 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
                         >
                           <div class="detail-inputs">
                             <InputFields
-                              fields={loaded().fields}
+                              fields={fields()}
                               values={values()}
                               onChange={(key, value) =>
-                                setEdits((all) => ({ ...all, [key]: value }))
+                                setDraft((all) => ({
+                                  ...all,
+                                  edits: { ...all.edits, [key]: value },
+                                }))
                               }
                             />
                           </div>
@@ -510,11 +553,11 @@ function Scripts(props: {
   sources: ReturnType<typeof lookalikeSources>;
 }) {
   return (
-    <For each={props.entries}>
+    <For each={props.entries} keyed={({ id }) => id}>
       {(entry) => (
-        <ListboxItem class="script" value={entry.id} label={entry.name}>
-          <span class="script-name">{entry.name}</span>
-          <Show when={props.sources.get(entry.id)}>
+        <ListboxItem class="script" value={entry().id} label={entry().name}>
+          <span class="script-name">{entry().name}</span>
+          <Show when={props.sources.get(entry().id)}>
             {(source) => <span class="muted script-source">{source()}</span>}
           </Show>
         </ListboxItem>

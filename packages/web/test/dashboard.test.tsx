@@ -942,10 +942,11 @@ test("an update that removes nothing leaves focus alone", async () => {
 
 const start = { type: "start_setup", setupId: DAILY, name: "Daily" };
 
-const daily = (over: Record<string, unknown> = {}) =>
+const daily = (over: Record<string, unknown> = {}, rest: Record<string, unknown> = {}) =>
   fleet({
     accounts: [account("ruby"), account("onyx"), account("jade")],
     setups: [setup({ members: ["ruby", "onyx"], stoppable: true, ...over })],
+    ...rest,
   });
 
 const overview = (list: Fleet) => () => (
@@ -1259,6 +1260,574 @@ test("a reply that cuts off counts as losing Mira, and an unreadable one doesn't
   expect((await library(token)).kind).toBe("refused");
 });
 
+const BOOST = {
+  id: "boost",
+  source: 0,
+  folder: "Dailies",
+  name: "Daily Boost",
+  description: null,
+  tags: [],
+  kind: "skua",
+  presets: [],
+};
+const WITH_SKUA = {
+  ...LIBRARY,
+  sources: [{ id: 0, name: "Skua", kind: "skua" }],
+  entries: [...LIBRARY.entries, BOOST],
+};
+const listedScripts = () =>
+  [...document.querySelectorAll(".library-list .script-name")].map((each) => each.textContent);
+
+test("scripts installed on the Mac join the open Run dialog without losing the search or edits", async () => {
+  const accounts = [account("ruby", FREE)];
+  const { update } = show(fleet({ accounts }), dialog);
+  await settle();
+  await inputsShown();
+  await act(["Kills", "setValue", "33"]);
+
+  const answer = fetch;
+  let finish = () => {};
+  vi.stubGlobal("fetch", (path: string) =>
+    path === "/api/v1/scripts"
+      ? new Promise((resolve) => {
+          finish = () => resolve(Response.json(WITH_SKUA));
+        })
+      : answer(path),
+  );
+  update(fleet({ accounts, scriptsRevision: 2 }));
+  await settle();
+  expect(listedScripts()).toEqual(["Hunt Ultra", "Farm gold"]);
+  expect(document.querySelector(".library .load-note")).toBeNull();
+  finish();
+  await vi.waitFor(() =>
+    expect(listedScripts()).toEqual(["Hunt Ultra", "Farm gold", "Daily Boost"]),
+  );
+  expect(scriptName()).toBe("Farm gold");
+  expect(fieldValue("Kills")).toBe("33");
+
+  await act(["Search scripts", "setValue", "ultra"]);
+  serve(() => INPUTS, {
+    ...WITH_SKUA,
+    entries: [...WITH_SKUA.entries, { ...BOOST, id: "nulgath", name: "Ultra Nulgath" }],
+  });
+  update(fleet({ accounts, scriptsRevision: 3 }));
+  await vi.waitFor(() => expect(listedScripts()).toEqual(["Hunt Ultra", "Ultra Nulgath"]));
+  expect(searchScripts().value).toBe("ultra");
+  expect(scriptName()).toBe("Hunt Ultra");
+});
+
+test("the first scripts installed on the Mac are picked in an open Run dialog", async () => {
+  const accounts = [account("ruby", FREE)];
+  serve(() => INPUTS, { sources: [], recents: [], entries: [] });
+  const { update } = show(fleet({ accounts }), dialog);
+  await settle();
+  expect(why()).toContain("Choose a script");
+
+  serve(() => INPUTS, { ...WITH_SKUA, recents: [], entries: [BOOST] });
+  update(fleet({ accounts, scriptsRevision: 2 }));
+  await vi.waitFor(() => expect(scriptName()).toBe("Daily Boost"));
+});
+
+test("removing the chosen script on the Mac leaves the choice to the person", async () => {
+  const accounts = [account("ruby", FREE)];
+  const { update } = show(fleet({ accounts }), dialog);
+  await settle();
+  expect(scriptName()).toBe("Farm gold");
+
+  const left = LIBRARY.entries.filter(({ id }) => id !== "farm");
+  serve(() => INPUTS, { ...LIBRARY, entries: left });
+  update(fleet({ accounts, scriptsRevision: 2 }));
+  await vi.waitFor(() => expect(why()).toContain("Choose a script"));
+
+  serve(() => INPUTS, { ...LIBRARY, entries: [...left, BOOST] });
+  update(fleet({ accounts, scriptsRevision: 3 }));
+  await vi.waitFor(() => expect(listedScripts()).toEqual(["Hunt Ultra", "Daily Boost"]));
+  expect(why()).toContain("Choose a script");
+});
+
+test("the Run dialog loads scripts again only when they change", async () => {
+  const start = fleet({ accounts: [account("ruby", FREE)] });
+  const answer = fetch;
+  let loads = 0;
+  vi.stubGlobal("fetch", (path: string) => {
+    if (path === "/api/v1/scripts") loads += 1;
+    return answer(path);
+  });
+  const { update } = show(start, dialog);
+  await settle();
+  for (const revision of [2, 3, 4]) {
+    update({ ...start, revision });
+    await settle();
+  }
+  expect(loads).toBe(1);
+  update(fleet({ scriptsRevision: 2 }));
+  await settle();
+  expect(loads).toBe(2);
+  update(fleet({ scriptsRevision: 2, instance: "restarted" }));
+  await settle();
+  expect(loads).toBe(3);
+});
+
+test("a script refresh that loses Mira keeps the list and finishes after reconnecting", async () => {
+  const accounts = [account("ruby", FREE)];
+  const { update, connect } = show(fleet({ accounts }), dialog);
+  await settle();
+  vi.stubGlobal("fetch", () => Promise.reject(new TypeError("offline")));
+  update(fleet({ accounts, scriptsRevision: 2 }));
+  await settle();
+  connect({ kind: "retrying" });
+  await settle();
+  expect(listedScripts()).toEqual(["Hunt Ultra", "Farm gold"]);
+  expect(find(".library .load-note").textContent.trim()).toBe("Waiting for Mira to reconnect…");
+
+  serve(() => INPUTS, WITH_SKUA);
+  connect(live);
+  await vi.waitFor(() => expect(listedScripts()).toContain("Daily Boost"));
+  expect(document.querySelector(".library .load-note")).toBeNull();
+});
+
+const BUSY = "Mira is busy. Try again.";
+const refuseBusy = () => Promise.resolve(Response.json({ error: BUSY }, { status: 503 }));
+
+test("a refused script refresh keeps the list and edits, and Try again finishes it", async () => {
+  const accounts = [account("ruby", FREE)];
+  const { update } = show(fleet({ accounts }), dialog);
+  await settle();
+  await inputsShown();
+  await act(["Kills", "setValue", "33"]);
+
+  vi.stubGlobal("fetch", refuseBusy);
+  update(fleet({ accounts, scriptsRevision: 2 }));
+  await vi.waitFor(() => expect(find(".library .load-note").textContent).toContain(BUSY));
+  expect(listedScripts()).toEqual(["Hunt Ultra", "Farm gold"]);
+  expect([scriptName(), fieldValue("Kills")]).toEqual(["Farm gold", "33"]);
+
+  serve(() => INPUTS, WITH_SKUA);
+  await press("Try again");
+  await vi.waitFor(() => expect(listedScripts()).toContain("Daily Boost"));
+  expect(document.querySelector(".library .load-note")).toBeNull();
+  expect(fieldValue("Kills")).toBe("33");
+});
+
+test("a script refresh that fails while Mira is live runs again by itself, then stops trying", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+  const accounts = [account("ruby", FREE)];
+  const { update } = show(fleet({ accounts }), dialog);
+  await settle();
+  await inputsShown();
+  const answer = fetch;
+  let up = false;
+  let loads = 0;
+  vi.stubGlobal("fetch", (path: string) => {
+    if (path !== "/api/v1/scripts") return answer(path);
+    loads += 1;
+    return up
+      ? Promise.resolve(Response.json(WITH_SKUA))
+      : Promise.reject(new TypeError("connection reset"));
+  });
+  update(fleet({ accounts, scriptsRevision: 2 }));
+  await settle();
+  expect(loads).toBe(1);
+  expect(find(".library .load-note").textContent).toContain("Couldn't reach Mira");
+  expect(listedScripts()).toEqual(["Hunt Ultra", "Farm gold"]);
+  up = true;
+  await pass(1_000);
+  await vi.waitFor(() => expect(listedScripts()).toContain("Daily Boost"));
+  expect(document.querySelector(".library .load-note")).toBeNull();
+
+  up = false;
+  loads = 0;
+  update(fleet({ accounts, scriptsRevision: 3 }));
+  await settle();
+  for (const wait of [1_000, 2_000, 4_000, 60_000]) await pass(wait);
+  expect(loads).toBe(4);
+  expect(listedScripts()).toContain("Daily Boost");
+});
+
+test("a script refresh waiting to run again holds off while Mira is disconnected", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+  const accounts = [account("ruby", FREE)];
+  const { update, connect } = show(fleet({ accounts }), dialog);
+  await settle();
+  await inputsShown();
+  let loads = 0;
+  vi.stubGlobal("fetch", () => {
+    loads += 1;
+    return Promise.reject(new TypeError("connection reset"));
+  });
+  update(fleet({ accounts, scriptsRevision: 2 }));
+  await settle();
+  expect(loads).toBe(1);
+  connect({ kind: "retrying" });
+  await settle();
+  await pass(10_000);
+  expect(loads).toBe(1);
+
+  serve(() => INPUTS, WITH_SKUA);
+  connect(live);
+  await vi.waitFor(() => expect(listedScripts()).toContain("Daily Boost"));
+});
+
+test("closing the Run dialog cancels a script refresh waiting to run again", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"], shouldAdvanceTime: true });
+  const accounts = [account("ruby", FREE)];
+  const { update } = show(fleet({ accounts }), dialog);
+  await settle();
+  let loads = 0;
+  vi.stubGlobal("fetch", () => {
+    loads += 1;
+    return Promise.reject(new TypeError("connection reset"));
+  });
+  update(fleet({ accounts, scriptsRevision: 2 }));
+  await settle();
+  loads = 0;
+  unmount?.();
+  unmount = undefined;
+  await pass(10_000);
+  expect(loads).toBe(0);
+});
+
+const withPresets = (...presets: { id: string; name: string }[]) => ({
+  ...LIBRARY,
+  entries: LIBRARY.entries.map((each) => (each.id === "farm" ? { ...each, presets } : each)),
+});
+
+test("presets saved, renamed and deleted on the Mac update the open script without losing edits", async () => {
+  const accounts = [account("ruby", FREE)];
+  const { update } = show(fleet({ accounts }), dialog);
+  await settle();
+  await inputsShown();
+  await act(["Kills", "setValue", "33"]);
+  const kills = find<HTMLInputElement>("input[type=number]");
+  kills.focus();
+  let scriptsRevision = 1;
+  const change = (...presets: { id: string; name: string }[]) => {
+    serve(
+      () => ({ ...INPUTS, presets: presets.map((each) => ({ ...ENGINEER, ...each })) }),
+      withPresets(...presets),
+    );
+    scriptsRevision += 1;
+    update(fleet({ accounts, scriptsRevision }));
+  };
+
+  change({ id: "bones", name: "Bones" });
+  await vi.waitFor(() => find("button", "Presets: No preset"));
+  expect(fieldValue("Kills")).toBe("33");
+  expect(document.activeElement).toBe(kills);
+
+  await choosePreset("Bones");
+  expect(fieldValue("Kills")).toBe("9");
+  await act(["Kills", "setValue", "44"]);
+  change({ id: "bones", name: "Aura" });
+  await vi.waitFor(() => find("button", "Presets: Aura"));
+  expect(fieldValue("Kills")).toBe("44");
+  expect(document.querySelector(".detail .load-note")).toBeNull();
+
+  change();
+  await vi.waitFor(() => find("button", "Presets: Missing preset"));
+  expect(why()).toBe("");
+  expect(fieldValue("Kills")).toBe("44");
+
+  change({ id: "bones", name: "Aura" });
+  await vi.waitFor(() => find("button", "Presets: Aura"));
+  expect(fieldValue("Kills")).toBe("44");
+});
+
+test("changes to other scripts on the Mac don't load the open script's inputs again", async () => {
+  const accounts = [account("ruby", FREE)];
+  const { update } = show(fleet({ accounts }), dialog);
+  await settle();
+  await inputsShown();
+  const asked: string[] = [];
+  serve(
+    (path) => {
+      asked.push(path);
+      return INPUTS;
+    },
+    {
+      ...WITH_SKUA,
+      entries: WITH_SKUA.entries.map((each) =>
+        each.id === "hunt" ? { ...each, presets: [] } : each,
+      ),
+    },
+  );
+  update(fleet({ accounts, scriptsRevision: 2 }));
+  await vi.waitFor(() => expect(listedScripts()).toContain("Daily Boost"));
+  await new Promise((done) => setTimeout(done, 200));
+  await settle();
+  expect(asked).toEqual([]);
+  await pickScript("hunt");
+  await vi.waitFor(() => expect(asked).toEqual(["/api/v1/scripts/hunt/inputs"]));
+});
+
+test("inputs that can't refresh keep their edits until Try again loads them", async () => {
+  const accounts = [account("ruby", FREE)];
+  const { update } = show(fleet({ accounts }), dialog);
+  await settle();
+  await inputsShown();
+  await act(["Kills", "setValue", "33"]);
+  const listed = withPresets({ id: "bones", name: "Bones" });
+  vi.stubGlobal("fetch", (path: string) =>
+    path.endsWith("/inputs") ? refuseBusy() : Promise.resolve(Response.json(listed)),
+  );
+  update(fleet({ accounts, scriptsRevision: 2 }));
+  await vi.waitFor(() => expect(find(".detail .load-note").textContent).toContain(BUSY));
+  expect(fieldValue("Kills")).toBe("33");
+
+  serve(() => ({ ...INPUTS, presets: [{ ...ENGINEER, id: "bones", name: "Bones" }] }), listed);
+  await press("Try again");
+  await vi.waitFor(() => find("button", "Presets: No preset"));
+  expect(document.querySelector(".detail .load-note")).toBeNull();
+  expect(fieldValue("Kills")).toBe("33");
+});
+
+for (const [edited, picked] of [
+  [true, "Farm gold"],
+  [false, "Daily Boost"],
+] as const) {
+  test(`the first match installed for a search ${edited ? "leaves an edited script chosen" : "is picked when nothing was edited"}`, async () => {
+    const accounts = [account("ruby", FREE)];
+    const { update, orders } = show(fleet({ accounts }), dialog);
+    await settle();
+    await inputsShown();
+    if (edited) await act(["Kills", "setValue", "33"]);
+    await act(["Search scripts", "setValue", "boost"]);
+    expect(listedScripts()).toEqual([]);
+    serve(() => INPUTS, WITH_SKUA);
+    update(fleet({ accounts, scriptsRevision: 2 }));
+    await vi.waitFor(() => expect(listedScripts()).toEqual(["Daily Boost"]));
+    await inputsShown();
+    expect(scriptName()).toBe(picked);
+    if (!edited) return;
+    expect(fieldValue("Kills")).toBe("33");
+    expect(why()).toBe("Choose a script");
+    await keys(searchScripts(), { key: "Enter", ctrlKey: true });
+    await press("Run on 1 account");
+    expect(orders).toEqual([]);
+
+    await act(["Search scripts", "setValue", "farm"]);
+    expect([scriptName(), fieldValue("Kills")]).toEqual([picked, "33"]);
+    await keys(searchScripts(), { key: "Enter", ctrlKey: true });
+    expect(orders).toMatchObject([{ scriptId: "farm", inputs: { values: { kills: 33 } } }]);
+  });
+}
+
+const openEngineer = async () => {
+  const accounts = [account("ruby", FREE)];
+  const shown = show(fleet({ accounts }), dialog);
+  await settle();
+  await pickScript("hunt");
+  await choosePreset("Engineer");
+  const remove = async () => {
+    serve(() => INPUTS, {
+      ...LIBRARY,
+      entries: LIBRARY.entries.map((each) => ({ ...each, presets: [] })),
+    });
+    shown.update(fleet({ accounts, scriptsRevision: 2 }));
+    await vi.waitFor(() => find("button", "Presets: Missing preset"));
+  };
+  return { ...shown, accounts, remove };
+};
+
+test("a chosen preset deleted on the Mac before any edits blocks the run", async () => {
+  const { orders, remove } = await openEngineer();
+  await remove();
+  expect(document.querySelector(".detail-inputs")).toBeNull();
+  expect(why()).toBe("Choose another preset");
+  await press("Run on 1 account");
+  expect(orders).toEqual([]);
+
+  await choosePreset("No preset");
+  await inputsShown();
+  expect([fieldValue("Boss"), fieldValue("Kills")]).toEqual(["", "5"]);
+});
+
+for (const next of ["Missing preset", "No preset"]) {
+  test(`edits to a preset deleted on the Mac still run with ${next.toLowerCase()} chosen`, async () => {
+    const { orders, remove } = await openEngineer();
+    await act(["Kills", "setValue", "33"]);
+    const kills = find<HTMLInputElement>("input[type=number]");
+    kills.focus();
+    await remove();
+    expect(document.activeElement).toBe(kills);
+    if (next === "No preset") await choosePreset(next);
+    expect([fieldValue("Boss"), fieldValue("Kills")]).toEqual(["Ultra Engineer", "33"]);
+    await press("Run on 1 account");
+    expect(orders).toMatchObject([
+      { inputs: { kind: "overrides", values: { boss: "Ultra Engineer", kills: 33 } } },
+    ]);
+  });
+}
+
+test("an edited preset never runs with empty overrides when inputs come back unread", async () => {
+  const { accounts, orders, update } = await openEngineer();
+  await act(["Kills", "setValue", "33"]);
+  serve(() => ({ ...INPUTS, fields: [], unread: true, presets: [ENGINEER] }), {
+    ...LIBRARY,
+    entries: LIBRARY.entries.map((each) =>
+      each.id === "hunt" ? { ...each, presetsRevision: 2 } : each,
+    ),
+  });
+  update(fleet({ accounts, scriptsRevision: 2 }));
+  await vi.waitFor(() => expect(why()).toBe("Choose another preset"));
+  await press("Run on 1 account");
+  expect(orders).toEqual([]);
+});
+
+test("switching to No preset while a deleted preset's inputs failed to load keeps its values", async () => {
+  const { orders, replies } = await openEngineer();
+  await act(["Kills", "setValue", "33"]);
+  const withoutPresets = {
+    ...LIBRARY,
+    entries: LIBRARY.entries.map((each) => ({ ...each, presets: [] })),
+  };
+  vi.stubGlobal("fetch", (path: string) =>
+    path.endsWith("/inputs") ? refuseBusy() : Promise.resolve(Response.json(withoutPresets)),
+  );
+  replies.push({ ...REFUSED, status: 422, error: "Skua needs .NET." });
+  await press("Run on 1 account");
+  await vi.waitFor(() => expect(find(".detail .load-note").textContent).toContain(BUSY));
+
+  await choosePreset("No preset");
+  serve(() => ({ ...INPUTS, current: { boss: "Saved boss", kills: 1 } }), withoutPresets);
+  await press("Try again");
+  await inputsShown();
+  expect([fieldValue("Boss"), fieldValue("Kills")]).toEqual(["Ultra Engineer", "33"]);
+  await press("Run on 1 account");
+  expect(orders[1]).toMatchObject({
+    inputs: { kind: "overrides", values: { boss: "Ultra Engineer", kills: 33 } },
+  });
+});
+
+test("edits undone before their preset is deleted on the Mac run with its values", async () => {
+  const { orders, remove } = await openEngineer();
+  await act(["Kills", "setValue", "33"], ["Kills", "setValue", "9"]);
+  await remove();
+  await press("Run on 1 account");
+  expect(orders).toMatchObject([
+    { inputs: { kind: "overrides", values: { boss: "Ultra Engineer", kills: 9 } } },
+  ]);
+});
+
+test("a preset's new values from the Mac fill the open script around its edits", async () => {
+  const { accounts, update } = await openEngineer();
+  await act(["Kills", "setValue", "33"]);
+  const asked: string[] = [];
+  const change = (id: string, scriptsRevision: number) => {
+    serve(
+      (path) => {
+        asked.push(path);
+        return {
+          ...INPUTS,
+          presets: [{ ...ENGINEER, values: { boss: "Ultra Nulgath", kills: 15 } }],
+        };
+      },
+      {
+        ...LIBRARY,
+        entries: LIBRARY.entries.map((each) => ({
+          ...each,
+          presetsRevision: each.id === id ? 7 : 0,
+        })),
+      },
+    );
+    update(fleet({ accounts, scriptsRevision }));
+  };
+  change("farm", 2);
+  await settle();
+  await new Promise((done) => setTimeout(done, 200));
+  expect(asked).toEqual([]);
+
+  change("hunt", 3);
+  await vi.waitFor(() => expect(fieldValue("Boss")).toBe("Ultra Nulgath"));
+  expect(fieldValue("Kills")).toBe("33");
+  expect(asked).toEqual(["/api/v1/scripts/hunt/inputs"]);
+});
+
+test("a script refresh keeps the focused script and preset where they are", async () => {
+  const { accounts, update } = await openEngineer();
+  const row = find(".script", "Hunt Ultra");
+  row.focus();
+  expect(document.activeElement).toBe(row);
+  const install = (scriptsRevision: number, ...presets: { id: string; name: string }[]) => {
+    serve(() => ({ ...INPUTS, presets: presets.map((each) => ({ ...ENGINEER, ...each })) }), {
+      ...LIBRARY,
+      entries: [
+        { ...BOOST, id: `boost-${scriptsRevision}`, name: `Boost ${scriptsRevision}` },
+        { ...BOOST, id: "aura", folder: "Bosses", name: "Aura" },
+        ...LIBRARY.entries.map((each) => (each.id === "hunt" ? { ...each, presets } : each)),
+      ],
+    });
+    update(fleet({ accounts, scriptsRevision }));
+  };
+  const engineer = { id: "engineer", name: "Engineer" };
+  install(2, engineer);
+  await vi.waitFor(() => expect(listedScripts()).toContain("Boost 2"));
+  expect(document.activeElement).toBe(row);
+
+  find(".presets button").click();
+  await settle();
+  const preset = find('[role="menuitemradio"]', "Engineer");
+  preset.focus();
+  install(3, { id: "bones", name: "Bones" }, engineer);
+  await vi.waitFor(() => find('[role="menuitemradio"]', "Bones"));
+  expect(document.activeElement).toBe(preset);
+});
+
+test("a script refresh keeps the rows of an open script picker", async () => {
+  const { update } = show(daily(), editor(null));
+  await settle();
+  await press("Add script");
+  const rows = () => [...document.querySelectorAll(".script-list [role=option]")];
+  const before = rows();
+  expect(before).toHaveLength(2);
+  serve(() => INPUTS, WITH_SKUA);
+  update(daily({}, { scriptsRevision: 2 }));
+  await vi.waitFor(() => expect(offered()).toEqual(["Hunt Ultra", "Farm gold", "Daily Boost"]));
+  expect(before.map((row) => rows().indexOf(row))).toEqual([0, 1]);
+});
+
+test("a script refresh leaves the list where the person scrolled it", async () => {
+  const accounts = [account("ruby", FREE)];
+  const { update } = show(fleet({ accounts }), dialog);
+  await settle();
+  await inputsShown();
+  const scrolled: (string | null)[] = [];
+  vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(function (this: Element) {
+    scrolled.push(this.textContent);
+  });
+  serve(() => INPUTS, WITH_SKUA);
+  update(fleet({ accounts, scriptsRevision: 2 }));
+  await vi.waitFor(() => expect(listedScripts()).toContain("Daily Boost"));
+  await settle();
+  expect(scrolled).toEqual([]);
+  await act(["Script library", "setValue", "hunt"]);
+  expect(scrolled).toContain("Hunt Ultra");
+});
+
+test("a script refresh that fails after Mira is already back runs again", async () => {
+  const accounts = [account("ruby", FREE)];
+  const { update, connect } = show(fleet({ accounts }), dialog);
+  await settle();
+  await inputsShown();
+  let lose: (error: Error) => void = () => {};
+  vi.stubGlobal(
+    "fetch",
+    () =>
+      new Promise((_, reject) => {
+        lose = reject;
+      }),
+  );
+  update(fleet({ accounts, scriptsRevision: 2 }));
+  await settle();
+  connect({ kind: "retrying" });
+  await settle();
+  connect({ ...live });
+  await settle();
+  serve(() => INPUTS, WITH_SKUA);
+  lose(new TypeError("offline"));
+  await vi.waitFor(() => expect(listedScripts()).toContain("Daily Boost"));
+});
+
 test("only the current server and offline servers can't be picked", async () => {
   const server = { players: 5, capacity: 10, online: true, members: false, pingMs: null };
   vi.stubGlobal("fetch", () =>
@@ -1398,6 +1967,127 @@ test("adding a script searches names and folders like the Run dialog", async () 
   await type(search, "void");
   expect(offered()).toEqual([]);
   expect(find(".script-list:not([hidden]) .empty").textContent).toBe("No scripts match.");
+});
+
+test("scripts installed on the Mac join an open setup picker without losing the search or draft", async () => {
+  const current = daily();
+  const { update } = show(current, editor(only(current.setups).id));
+  await settle();
+  await name("Dailies");
+  await press("Add script");
+  const search = () => find<HTMLInputElement>(".script-list:not([hidden]) input", "Search scripts");
+  await type(search(), "daily");
+  search().focus();
+  expect(offered()).toEqual([]);
+
+  serve(() => INPUTS, WITH_SKUA);
+  update(daily({}, { scriptsRevision: 2 }));
+  await vi.waitFor(() => expect(offered()).toEqual(["Daily Boost"]));
+  expect(find("button", "Add script").ariaExpanded).toBe("true");
+  expect(search().value).toBe("daily");
+  expect(document.activeElement).toBe(search());
+  expect(find<HTMLInputElement>("input", "Setup name").value).toBe("Dailies");
+
+  find(".script-list [role=option]", "Daily Boost").click();
+  await settle();
+  expect(stepNames()).toEqual(["Hunt Ultra", "Daily Boost"]);
+});
+
+test("a preset saved on the Mac joins the setup's step", async () => {
+  const current = daily();
+  const { update } = show(current, editor(only(current.setups).id));
+  await settle();
+  await pickFrom("Step 1 script", "Farm gold");
+  expect(document.querySelectorAll(".step-row .presets")).toHaveLength(0);
+  serve(() => INPUTS, {
+    ...LIBRARY,
+    entries: LIBRARY.entries.map((each) => ({
+      ...each,
+      presets: [{ id: "bones", name: "Bones" }],
+    })),
+  });
+  update(daily({}, { scriptsRevision: 2 }));
+  await vi.waitFor(() => find("button", "Step 1 presets: No preset"));
+  expect(stepNames()).toEqual(["Farm gold"]);
+});
+
+test("a refused script refresh keeps the setup picker's list and draft until Try again", async () => {
+  const current = daily();
+  const { update } = show(current, editor(only(current.setups).id));
+  await settle();
+  await name("Dailies");
+  vi.stubGlobal("fetch", refuseBusy);
+  update(daily({}, { scriptsRevision: 2 }));
+  await vi.waitFor(() => expect(find(".steps .load-note").textContent).toContain(BUSY));
+  await press("Add script");
+  expect(offered()).toEqual(["Hunt Ultra", "Farm gold"]);
+  await press("Add script");
+
+  serve(() => INPUTS, WITH_SKUA);
+  await press("Try again");
+  await vi.waitFor(() => expect(document.querySelector(".steps .load-note")).toBeNull());
+  await press("Add script");
+  expect(offered()).toContain("Daily Boost");
+  expect(find<HTMLInputElement>("input", "Setup name").value).toBe("Dailies");
+});
+
+test("a step's script that disappears from the Mac and returns keeps its preset", async () => {
+  const steps = [step("hunt", "Hunt Ultra", { presetId: "engineer", presetName: "Engineer" })];
+  const current = daily({ steps });
+  const { orders, update } = show(current, editor(only(current.setups).id));
+  await settle();
+  serve(() => INPUTS, {
+    ...LIBRARY,
+    entries: LIBRARY.entries.filter(({ id }) => id !== "hunt"),
+  });
+  update(daily({ steps }, { scriptsRevision: 2 }));
+  await vi.waitFor(() => expect(stepNames()).toEqual(["Hunt UltraMissing"]));
+
+  serve(() => INPUTS, LIBRARY);
+  update(daily({ steps }, { scriptsRevision: 3 }));
+  await vi.waitFor(() => expect(stepNames()).toEqual(["Hunt Ultra"]));
+  await press("Save");
+  expect(orders).toMatchObject([
+    { setup: { steps: [{ scriptId: "hunt", presetId: "engineer" }] } },
+  ]);
+});
+
+test("a step follows its script to a new ID, and an edited step keeps the script picked for it", async () => {
+  const saved = (hunt: string | null) => ({
+    steps: [step(hunt, "Hunt Ultra"), step(hunt, "Hunt Ultra")],
+  });
+  const current = daily(saved("hunt"));
+  const { orders, update } = show(current, editor(only(current.setups).id));
+  await settle();
+  await pickFrom("Step 2 script", "Farm gold");
+  await act(["Step 1 presets", "setValue", "engineer"]);
+
+  update(daily(saved(null)));
+  await settle();
+  expect(stepNames()).toEqual(["Hunt Ultra", "Farm gold"]);
+  serve(() => INPUTS, {
+    ...LIBRARY,
+    entries: LIBRARY.entries.map((each) =>
+      each.id === "hunt" ? { ...each, id: "hunt-v2" } : each,
+    ),
+  });
+  update(daily(saved("hunt-v2"), { scriptsRevision: 2 }));
+  await settle();
+  await press("Add script");
+  await vi.waitFor(() => expect(offered()).toEqual(["Hunt Ultra", "Farm gold"]));
+  await press("Add script");
+  expect(stepNames()).toEqual(["Hunt Ultra", "Farm gold"]);
+  await press("Save");
+  expect(orders).toMatchObject([
+    {
+      setup: {
+        steps: [
+          { scriptId: "hunt-v2", presetId: "engineer" },
+          { scriptId: "farm", presetId: null },
+        ],
+      },
+    },
+  ]);
 });
 
 test("a step shows its presets only while its script has some", async () => {

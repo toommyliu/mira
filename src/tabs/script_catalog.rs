@@ -218,6 +218,7 @@ pub(crate) struct ScriptCatalog {
     revision: Cell<u64>,
     names: RefCell<HashMap<PathBuf, CachedName>>,
     names_generation: Cell<u64>,
+    listing_generation: Cell<u64>,
 }
 
 impl Global for ScriptCatalog {}
@@ -233,6 +234,11 @@ impl ScriptCatalog {
     pub(super) fn names_generation(cx: &App) -> u64 {
         cx.try_global::<Self>()
             .map_or(0, |catalog| catalog.names_generation.get())
+    }
+
+    pub(crate) fn listing_generation(cx: &App) -> u64 {
+        cx.try_global::<Self>()
+            .map_or(0, |catalog| catalog.listing_generation.get())
     }
 
     pub(crate) fn latest(cx: &App) -> Option<Arc<LibrarySnapshot>> {
@@ -295,6 +301,11 @@ impl ScriptCatalog {
                         catalog.pending.take();
                         if !reused {
                             catalog.latest.replace(Some(snapshot.clone()));
+                            if changed {
+                                catalog
+                                    .listing_generation
+                                    .set(catalog.listing_generation.get() + 1);
+                            }
                             let names = snapshot
                                 .entries
                                 .iter()

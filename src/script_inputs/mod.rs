@@ -382,6 +382,8 @@ pub(crate) struct ScriptInputStore {
     fresh: bool,
     reset: HashSet<PathBuf>,
     writes: RefCell<HashMap<PathBuf, Write>>,
+    presets_generation: u64,
+    preset_revisions: HashMap<PathBuf, u64>,
 }
 
 impl Global for ScriptInputStore {}
@@ -423,7 +425,51 @@ impl ScriptInputStore {
             fresh: false,
             reset: HashSet::new(),
             writes: RefCell::default(),
+            presets_generation: 0,
+            preset_revisions: HashMap::new(),
         }
+    }
+
+    pub(crate) fn presets_generation(cx: &App) -> u64 {
+        cx.try_global::<Self>()
+            .map_or(0, |store| store.presets_generation)
+    }
+
+    fn presets(&self, name: &Path) -> &[Preset] {
+        if self.damaged.contains_key(name) {
+            return &[];
+        }
+        self.files
+            .get(name)
+            .map_or(&[], |file| &file.inputs.presets)
+    }
+
+    fn note_presets(&mut self, name: &Path, before: &[Preset]) {
+        if self.presets(name) != before {
+            self.presets_changed([name.to_owned()]);
+        }
+    }
+
+    fn presets_changed(&mut self, names: impl IntoIterator<Item = PathBuf>) {
+        let mut names = names.into_iter().peekable();
+        if names.peek().is_some() {
+            self.presets_generation += 1;
+            let revision = self.presets_generation;
+            self.preset_revisions
+                .extend(names.map(|name| (name, revision)));
+        }
+    }
+
+    fn package_presets(&self, repository: u64, package: &str) -> Vec<PathBuf> {
+        self.files
+            .iter()
+            .filter(|(name, file)| {
+                matches!(&file.script, Identity::Package { repository: r, package: p, .. }
+                    if *r == repository && p == package)
+                    && !self.presets(name).is_empty()
+            })
+            .map(|(name, _)| name.clone())
+            .collect()
     }
 
     pub(crate) fn open_error(&self) -> Option<&RecoveryProblem> {
@@ -529,7 +575,15 @@ impl ScriptInputStore {
                 ..Default::default()
             }
         });
+        let mut changed = HashSet::new();
         for item in moves {
+            let before = self.presets(&item.key).to_vec();
+            if [&item.loose, &item.file]
+                .iter()
+                .any(|file| !file.inputs.presets.is_empty())
+            {
+                changed.insert(item.key.clone());
+            }
             if let Some(error) = adopted.errors.remove(&item.old) {
                 if self
                     .files
@@ -555,8 +609,12 @@ impl ScriptInputStore {
             {
                 *file = Arc::new(saved);
             }
+            if self.presets(&item.key) != before {
+                changed.insert(item.key.clone());
+            }
         }
         self.conflicts.extend(adopted.conflicts);
+        self.presets_changed(changed);
     }
 
     fn key(&self, script: &Path) -> Option<Arc<Key>> {
@@ -621,7 +679,9 @@ impl ScriptInputStore {
 }
 
 /// Resolve library paths on the scan worker without filling the live input cache.
-pub(crate) fn preset_lookup(cx: &App) -> impl Fn(&Path) -> Vec<(Uuid, String)> + Send + use<> {
+pub(crate) fn preset_lookup(
+    cx: &App,
+) -> impl Fn(&Path) -> (u64, Vec<(Uuid, String)>) + Send + use<> {
     let mut presets = HashMap::new();
     let mut packages = Packages::default();
     if let Some(store) = cx
@@ -633,18 +693,21 @@ pub(crate) fn preset_lookup(cx: &App) -> impl Fn(&Path) -> Vec<(Uuid, String)> +
             if !file.inputs.presets.is_empty() && !store.damaged.contains_key(name) {
                 presets.insert(
                     file.script.clone(),
-                    file.inputs
-                        .presets
-                        .iter()
-                        .map(|p| (p.id, p.name.clone()))
-                        .collect::<Vec<_>>(),
+                    (
+                        store.preset_revisions.get(name).copied().unwrap_or(0),
+                        file.inputs
+                            .presets
+                            .iter()
+                            .map(|p| (p.id, p.name.clone()))
+                            .collect(),
+                    ),
                 );
             }
         }
     }
     move |path| {
         if presets.is_empty() {
-            return vec![];
+            return Default::default();
         }
         presets
             .get(&packages.identify(path))
@@ -700,8 +763,10 @@ fn installed(package: &packages::Installed, root: PathBuf, cx: &mut App) -> Task
     store.keys.get_mut().retain(
         |_, key| !matches!(&key.script, Identity::Loose { path } if path.starts_with(&root) || path.starts_with(&package.root)),
     );
+    let restored = store.package_presets(package.repository, package.path.as_str());
     let mut moves = store.adoptions(Some((package, &root)));
     if moves.is_empty() {
+        store.presets_changed(restored);
         return Task::ready(());
     }
     let legacy = store.legacy.clone();
@@ -722,6 +787,17 @@ fn installed(package: &packages::Installed, root: PathBuf, cx: &mut App) -> Task
         let (done, pending) = futures::channel::oneshot::channel();
         completions.push(done);
         store.files.insert(item.key.clone(), item.file.clone());
+        if let Some(revision) = group
+            .iter()
+            .filter_map(|step| store.preset_revisions.get(&step.old).copied())
+            .max()
+        {
+            store
+                .preset_revisions
+                .entry(item.key.clone())
+                .and_modify(|current| *current = (*current).max(revision))
+                .or_insert(revision);
+        }
         if let Some(backup) = store.conflicts.get(&item.old) {
             store.conflicts.insert(item.key.clone(), backup.clone());
         }
@@ -781,6 +857,7 @@ fn installed(package: &packages::Installed, root: PathBuf, cx: &mut App) -> Task
                     store.writes.get_mut().remove(&item.key);
                 }
             }
+            store.presets_changed(restored);
             store.finish_adoptions(&moves, result);
         });
     })
@@ -796,6 +873,7 @@ fn uninstalled(root: &Path, cx: &mut App) {
         return;
     }
     if let Some((repo, directory)) = store.packages.0.remove(root) {
+        store.presets_changed(store.package_presets(repo, &directory));
         store.keys.get_mut().retain(|_, key| {
             !matches!(&key.script, Identity::Package { repository, package, .. }
                 if *repository == repo && *package == directory)
@@ -901,6 +979,7 @@ pub(crate) fn reload(script: &Path, cx: &mut App) {
             {
                 return;
             }
+            let before = &local.inputs.presets;
             match result {
                 Ok(Some(file)) => {
                     store.files.insert(name.clone(), Arc::new(file));
@@ -914,6 +993,7 @@ pub(crate) fn reload(script: &Path, cx: &mut App) {
                     return;
                 }
             }
+            store.note_presets(&name, before);
             store.failed.remove(&name);
         });
     })
@@ -931,6 +1011,7 @@ pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut ScriptI
     if &inputs == old && !store.failed.contains_key(&key.filename) {
         return;
     }
+    let presets_changed = inputs.presets != old.presets;
     let file = Arc::new(File {
         version: 1,
         script: key.script.clone(),
@@ -939,7 +1020,9 @@ pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut ScriptI
     let key = key.filename.clone();
     let expected = match store.failed.get(&key) {
         Some(SaveFailure::Reload(_)) => {
-            cx.global_mut::<ScriptInputStore>().files.insert(key, file);
+            let store = cx.global_mut::<ScriptInputStore>();
+            store.files.insert(key.clone(), file);
+            store.presets_changed(presets_changed.then_some(key));
             return;
         }
         Some(SaveFailure::Retry(expected)) => expected.clone(),
@@ -967,6 +1050,7 @@ pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut ScriptI
         .shared();
     let store = cx.global_mut::<ScriptInputStore>();
     store.files.insert(key.clone(), file.clone());
+    store.presets_changed(presets_changed.then(|| key.clone()));
     store.writes.get_mut().insert(key.clone(), write.clone());
     cx.spawn(async move |cx| {
         let written = write.await;

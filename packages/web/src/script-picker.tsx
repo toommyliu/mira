@@ -78,18 +78,18 @@ export function ScriptPicker(props: {
         </SelectEmpty>
         <Scroller class="select-options" tabindex={-1}>
           <SelectList>
-            <For each={open() ? props.shelf?.sections : []}>
+            <For each={open() ? props.shelf?.sections : []} keyed={({ folder }) => folder}>
               {(section) => (
                 <Show
-                  when={section.folder}
-                  fallback={<Scripts entries={section.entries} shelf={props.shelf} />}
+                  when={section().folder}
+                  fallback={<Scripts entries={section().entries} shelf={props.shelf} />}
                 >
                   {(folder) => (
                     <SelectGroup>
                       <SelectGroupLabel class="folder">
                         <Marquee>{folder()}</Marquee>
                       </SelectGroupLabel>
-                      <Scripts entries={section.entries} shelf={props.shelf} />
+                      <Scripts entries={section().entries} shelf={props.shelf} />
                     </SelectGroup>
                   )}
                 </Show>
@@ -104,11 +104,11 @@ export function ScriptPicker(props: {
 
 function Scripts(props: { entries: readonly Entry[]; shelf: Shelf | null }) {
   return (
-    <For each={props.entries}>
+    <For each={props.entries} keyed={({ id }) => id}>
       {(entry) => (
-        <SelectItem class="select-item" value={entry.id} label={entry.name}>
-          <span class="script-name">{entry.name}</span>
-          <Show when={props.shelf?.sources.get(entry.id)}>
+        <SelectItem class="select-item" value={entry().id} label={entry().name}>
+          <span class="script-name">{entry().name}</span>
+          <Show when={props.shelf?.sources.get(entry().id)}>
             {(source) => <span class="muted script-source">{source()}</span>}
           </Show>
           <SelectItemIndicator class="select-check">

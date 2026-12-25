@@ -22,6 +22,7 @@ import {
   Show,
   createContext,
   createEffect,
+  createMemo,
   createSignal,
   onCleanup,
   untrack,
@@ -35,6 +36,7 @@ import {
   type Row,
   type Token,
   UNREACHABLE,
+  library,
 } from "./api.ts";
 import type { Captured, Order, Sent } from "./commands.ts";
 import { type Tone, statusTone } from "./facts.ts";
@@ -319,41 +321,96 @@ export function problem(sent: Sent): string | null {
   }
 }
 
+const RETRY_MS = [1_000, 2_000, 4_000];
+
+type RefreshError = Extract<Loaded<never>, { kind: "refused" | "unreachable" }>;
+
 export function createLoad<K, T>(
   key: () => K | null,
   load: (key: K, signal: AbortSignal) => Promise<Fetched<T>>,
+  options?: { keep?: boolean | ((previous: K, next: K) => boolean) },
 ) {
   const remote = useRemote();
   const [attempt, setAttempt] = createSignal(0);
+  const [refreshes, setRefreshes] = createSignal(0);
   const [state, setState] = createSignal<Loaded<T> | null>(null);
+  const [refreshError, setRefreshError] = createSignal<RefreshError | null>(null);
+  const problem = () => refreshError() ?? state();
   const retry = () => setAttempt((n) => n + 1);
+  const reload = () => setRefreshes((n) => n + 1);
+  let failures = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const refresh = () => {
+    failures = 0;
+    setRefreshError(null);
+    reload();
+  };
+  const keeps = (previous: K, next: K) =>
+    typeof options?.keep === "function" ? options.keep(previous, next) : options?.keep === true;
   createEffect(
-    () => ({ key: key(), attempt: attempt() }),
-    ({ key }) => {
+    () => ({ key: key(), attempt: attempt(), refreshes: refreshes() }),
+    ({ key, attempt }, before) => {
+      const previous = before?.key ?? null;
+      if (key !== previous || attempt !== before?.attempt) failures = 0;
       if (key === null) {
+        setRefreshError(null);
         setState(null);
         return;
       }
       const dropped = new AbortController();
       const started = untrack(remote.link);
-      setState({ kind: "loading" });
+      const kept =
+        previous !== null &&
+        attempt === before?.attempt &&
+        keeps(previous, key) &&
+        untrack(state)?.kind === "ok";
+      if (!kept) {
+        setRefreshError(null);
+        setState({ kind: "loading" });
+      }
       void load(key, dropped.signal).then((result) => {
         if (dropped.signal.aborted) return;
         if (result.kind === "signedOut") remote.signOut();
         const link = remote.link();
-        if (result.kind === "unreachable" && link.kind === "live" && link !== started) retry();
-        else setState(result);
+        if (result.kind === "unreachable" && link.kind === "live" && link !== started) {
+          reload();
+          return;
+        }
+        if (!kept || result.kind === "ok") {
+          setRefreshError(null);
+          setState(result);
+          return;
+        }
+        if (result.kind === "signedOut") return;
+        setRefreshError(result);
+        const delay = RETRY_MS[failures];
+        if (result.kind === "refused" || link.kind !== "live" || delay === undefined) return;
+        failures += 1;
+        timer = setTimeout(reload, delay);
       });
-      return () => dropped.abort();
+      return () => {
+        dropped.abort();
+        clearTimeout(timer);
+      };
     },
   );
   createEffect(
     () => remote.link().kind === "live",
     (live) => {
-      if (live && untrack(state)?.kind === "unreachable") retry();
+      if (!live) clearTimeout(timer);
+      else if (untrack(refreshError) !== null || untrack(state)?.kind === "unreachable") refresh();
     },
   );
-  return { state, retry };
+  return { state, problem, retry, refresh };
+}
+
+export function createLibrary() {
+  const remote = useRemote();
+  const listing = createMemo(() => {
+    const { instance, scriptsRevision } = remote.fleet();
+    return `${instance}:${scriptsRevision}`;
+  });
+  return createLoad(listing, (_, signal) => library(remote.token, signal), { keep: true });
 }
 
 export function LoadProblem(props: {
