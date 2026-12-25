@@ -72,7 +72,7 @@ impl Receipt {
             });
         };
         match recovery::decode::<Self>(&bytes) {
-            Ok(receipt) if receipt.version == 1 => Ok(receipt),
+            Ok(receipt) => Ok(receipt),
             Err(RecoveryProblem::Unsupported) => Err(RecoveryProblem::Unsupported),
             _ => Err(RecoveryProblem::Record(record.to_owned())),
         }
@@ -227,9 +227,6 @@ fn publish(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
 fn persist(path: &Path, bytes: &[u8], replace: bool) -> io::Result<()> {
     let staged = data_file::stage(path, bytes, 0o600)?;
     staged.as_file().sync_all()?;
-    if fs::read(staged.path())? != bytes {
-        return Err(io::Error::other("Couldn't verify saved inputs"));
-    }
     if replace {
         staged.persist(path)?;
     } else {
@@ -553,7 +550,6 @@ impl ScriptInputStore {
                 return Err(io::Error::new(error.kind(), error.to_string()).into());
             }
             if self.damaged.contains_key(&key)
-                || saved.is_some_and(|f| f.script != script)
                 || (saved.is_none()
                     && (receipt.baselines.contains_key(&key) || reset.contains(&key)))
             {

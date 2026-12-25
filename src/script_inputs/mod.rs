@@ -101,26 +101,6 @@ impl ScriptInputs {
                 .any(|p| Some(p.id) != except && p.name.eq_ignore_ascii_case(name))
     }
 
-    fn shorten_preset_names(&mut self) {
-        let mut next_suffix = HashMap::new();
-        for index in 0..self.presets.len() {
-            let preset = &self.presets[index];
-            let base = preset_name(&preset.name);
-            if base == preset.name {
-                continue;
-            }
-            let mut name = base.to_owned();
-            let number = next_suffix.entry(base.to_ascii_lowercase()).or_insert(2);
-            while !self.name_available(&name, Some(preset.id)) {
-                let suffix = format!(" {number}");
-                let prefix: String = base.chars().take(MAX_PRESET_NAME - suffix.len()).collect();
-                name = format!("{}{suffix}", prefix.trim_end());
-                *number += 1;
-            }
-            self.presets[index].name = name;
-        }
-    }
-
     pub(crate) fn create(&mut self, name: &str, values: Values) {
         let id = Uuid::new_v4();
         self.current = values.clone();
@@ -162,8 +142,7 @@ impl File {
     fn parse(path: &Path, bytes: &[u8]) -> Result<Self, RecoveryProblem> {
         let mut file: Self = recovery::decode(bytes)?;
         let mut ids = HashSet::new();
-        if file.version != 1
-            || path.file_name() != file.script.filename()?.file_name()
+        if path.file_name() != file.script.filename()?.file_name()
             || !file
                 .inputs
                 .presets
@@ -172,7 +151,6 @@ impl File {
         {
             return Err(RecoveryProblem::corrupt(bytes));
         }
-        file.inputs.shorten_preset_names();
         file.inputs.selected_preset_id =
             file.inputs.selected_preset_id.filter(|id| ids.contains(id));
         Ok(file)
@@ -218,7 +196,7 @@ impl Packages {
 }
 
 fn lock(folder: &Path) -> io::Result<fs::File> {
-    let home = folder.parent().unwrap_or(Path::new("."));
+    let home = folder.parent().unwrap();
     fs::create_dir_all(home)?;
     let lock = fs::File::open(home)?;
     lock.lock()?;
@@ -436,7 +414,7 @@ impl ScriptInputStore {
         progress: impl FnMut(usize, usize),
     ) -> Result<Self, RecoveryProblem> {
         let mut store = Self::empty(legacy, folder);
-        store.packages = Packages::read(store.folder.parent().unwrap_or(Path::new(".")));
+        store.packages = Packages::read(store.folder.parent().unwrap());
         fs::create_dir_all(&store.folder)?;
         for entry in fs::read_dir(&store.folder)? {
             let path = entry?.path();
@@ -480,15 +458,12 @@ impl ScriptInputStore {
                         let identity = self.packages.identify(path);
                         // Loose identities are canonical. A link at that path
                         // now points elsewhere and must not inherit this file.
-                        if matches!(identity, Identity::Package { .. }) && path.is_symlink() {
+                        if matches!(identity, Identity::Loose { .. }) || path.is_symlink() {
                             return None;
                         }
                         identity
                     }
                 };
-                if !matches!(script, Identity::Package { .. }) {
-                    return None;
-                }
                 let key = script.filename().ok()?;
                 if self.damaged.contains_key(&key) {
                     return None;
@@ -568,13 +543,6 @@ impl ScriptInputStore {
         }
         let identity = self.packages.identify(script);
         let filename = identity.filename().ok()?;
-        if self
-            .files
-            .get(&filename)
-            .is_some_and(|file| file.script != identity)
-        {
-            return None;
-        }
         let key = Arc::new(Key {
             filename,
             script: identity,
@@ -651,9 +619,6 @@ pub(crate) const PACKAGE_HOOKS: packages::PackageHooks = packages::PackageHooks 
 };
 
 fn installed(package: &packages::Installed, root: PathBuf, cx: &mut App) -> Task<()> {
-    if !cx.has_global::<ScriptInputStore>() {
-        return Task::ready(());
-    }
     let executor = cx.background_executor().clone();
     let store = cx.global_mut::<ScriptInputStore>();
     if store.recovering() {
@@ -754,9 +719,6 @@ fn installed(package: &packages::Installed, root: PathBuf, cx: &mut App) -> Task
 }
 
 fn uninstalled(root: &Path, cx: &mut App) {
-    if !cx.has_global::<ScriptInputStore>() {
-        return;
-    }
     let store = cx.global_mut::<ScriptInputStore>();
     if store.recovering() {
         store.retry = RetryState::PackagesChanged;
@@ -926,8 +888,10 @@ pub(crate) fn edit(script: &Path, cx: &mut App, change: impl FnOnce(&mut ScriptI
                     },
                     None => expected,
                 };
-                let _lock = lock(path.parent().unwrap())
-                    .map_err(|_| SaveFailure::Retry(expected.clone()))?;
+                let _lock = lock(path.parent().unwrap()).map_err(|error| {
+                    tracing::error!(%error, path = %path.display(), "couldn't lock script inputs");
+                    SaveFailure::Retry(expected.clone())
+                })?;
                 save_if_unchanged(&path, expected, file)
             }
         })
