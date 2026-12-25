@@ -1023,14 +1023,9 @@ fn asked_to_stop(
         manager.stop_setup(cx);
         match manager.confirm.as_ref().filter(|confirm| confirm.open) {
             Some(super::super::Confirming {
-                ask:
-                    Ask::Stop {
-                        targets,
-                        description,
-                        ..
-                    },
+                ask: Ask::Stop { targets, prompt },
                 ..
-            }) => Some((targets.clone(), description.clone())),
+            }) => Some((targets.clone(), prompt.text(cx).1)),
             _ => None,
         }
     })

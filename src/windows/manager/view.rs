@@ -49,9 +49,10 @@ use crate::{
         setup::{Conflicts, stoppable, waits},
     },
     windows::{
-        account_card::{About, Card, CardAction, CardJob, CardLine, Mood, card},
+        account_card::{About, Card, CardAction, CardJob, CardLine, Mood, card, redacted_card},
         client::{CloseSession, bar_title, drag_area, window_bar},
         clock::Hours,
+        redacted,
         scripts::{fit_path_to, home_relative},
     },
 };
@@ -836,24 +837,34 @@ struct SetupRow {
 }
 
 impl Manager {
-    pub(super) fn cards<'a>(
+    pub(super) fn cards(
         &self,
-        fleet: &'a FleetSnapshot,
+        fleet: &FleetSnapshot,
         now: Instant,
         cx: &App,
-    ) -> impl Iterator<Item = (Account, Card)> + use<'a> {
-        self.view_accounts(cx).into_iter().map(move |account| {
-            let presence = fleet
-                .presence(&account.id())
-                .unwrap_or(&Presence::Closed(None));
-            let card = card(&account, presence, now);
-            (account, card)
-        })
+    ) -> Vec<(Account, Card)> {
+        let redact = redacted::on(cx);
+        self.view_accounts(cx)
+            .into_iter()
+            .map(|account| {
+                let presence = fleet
+                    .presence(&account.id())
+                    .cloned()
+                    .unwrap_or(Presence::Closed(None));
+                let card = if redact {
+                    let alias = redacted::account_name(&account.id(), account.name.clone(), cx);
+                    redacted_card(alias, &redacted::presence(presence, cx), now)
+                } else {
+                    card(&account, &presence, now)
+                };
+                (account, card)
+            })
+            .collect()
     }
 
     fn frame(&self, cx: &App) -> Frame {
         let fleet = self.fleet.read(cx).snapshot().clone();
-        let cards = self.cards(&fleet, Instant::now(), cx).collect();
+        let cards = self.cards(&fleet, Instant::now(), cx).into();
         Frame {
             fleet,
             cards,
@@ -927,7 +938,7 @@ impl Manager {
                 let planned = view.planned;
                 SetupRow {
                     id: setup.id(),
-                    name: setup.name.clone().into(),
+                    name: redacted::setup(setup.id(), setup.name.clone(), cx),
                     needs_you: view.needs_you > 0,
                     script: view.summary.clone(),
                     card: planned
@@ -1430,7 +1441,14 @@ impl Manager {
             });
         let members_menu = {
             let this = cx.weak_entity();
-            let all = AccountsStore::read(cx).accounts().to_vec();
+            let all: Vec<(Account, SharedString)> = AccountsStore::read(cx)
+                .accounts()
+                .iter()
+                .map(|account| {
+                    let name = redacted::account_name(&account.id(), account.name.clone(), cx);
+                    (account.clone(), name)
+                })
+                .collect();
             let setup = setup.clone();
             DropdownMenu::new("setup-accounts")
                 .width(px(220.0))
@@ -1444,11 +1462,11 @@ impl Manager {
                 )
                 .items(move |_, _| {
                     all.iter()
-                        .map(|account| {
+                        .map(|(account, name)| {
                             let this = this.clone();
                             let toggled = account.clone();
                             let id = setup.id();
-                            MenuItem::action(account.name.clone(), move |_, cx| {
+                            MenuItem::action(name.clone(), move |_, cx| {
                                 this.update(cx, |manager, cx| {
                                     manager.toggle_member(id, &toggled, cx)
                                 })
@@ -1460,7 +1478,9 @@ impl Manager {
                         .collect()
                 })
         };
-        let error = editing.and_then(|editing| editing.error.clone());
+        let error = (!redacted::on(cx))
+            .then(|| editing.and_then(|editing| editing.error.clone()))
+            .flatten();
         v_flex()
             .flex_none()
             .child(
@@ -1471,7 +1491,13 @@ impl Manager {
                             .gap(layout.space(1.0))
                             .w(px(200.0))
                             .child(label("Name"))
-                            .child(editing.name.clone())
+                            .map(|field| {
+                                if redacted::on(cx) {
+                                    field.child(redacted::hidden(cx))
+                                } else {
+                                    field.child(editing.name.clone())
+                                }
+                            })
                     }))
                     .child(div().flex_1())
                     .child(members_menu)
@@ -1517,6 +1543,7 @@ impl Manager {
         let layout = theme.layout;
         let typography = theme.typography;
         let id = account.id();
+        let display_name = redacted::account_name(&id, account.name.clone(), cx);
         let checked = self.checked.contains(&id);
         let focused = self.cursor.as_ref() == Some(&id)
             && self.focus.is_focused(window)
@@ -1548,7 +1575,7 @@ impl Manager {
             Button::icon(
                 SharedString::from(format!("card-more-trigger-{}", account.username)),
                 Icon::Ellipsis,
-                format!("Account actions for {}", account.name),
+                format!("Account actions for {display_name}"),
             )
             .size(Size::XSmall)
             .hide_tooltip(),
@@ -1614,7 +1641,7 @@ impl Manager {
                                 .hover(move |style| style.border_color(ink))
                         })
                         .into_any_element(),
-                    (None, Some(path)) => HoverCard::new(id, account.name.clone())
+                    (None, Some(path)) => HoverCard::new(id, display_name.clone())
                         .placement(Placement::new(Side::Bottom, Align::Start))
                         .path_row("Script", path.clone())
                         .when_some(line.activity.clone(), |card, message| {
@@ -1645,7 +1672,7 @@ impl Manager {
                     div().flex_1().child(
                         SegmentedProgress::new(
                             SharedString::from(format!("loading-{}", account.username)),
-                            format!("Loading {}, {percent}%", account.name),
+                            format!("Loading {display_name}, {percent}%"),
                             100,
                         )
                         .part(usize::from(*percent), Tone::Success),
@@ -1719,7 +1746,7 @@ impl Manager {
                 }
             })
             .role(Role::CheckBox)
-            .aria_label(account.name.clone())
+            .aria_label(display_name.clone())
             .aria_description(match &card.queue {
                 Some(queue) => format!("{} · {queue}", card.state).into(),
                 None => card.state.clone(),
@@ -1745,7 +1772,7 @@ impl Manager {
                             .truncate()
                             .font_weight(FontWeight::MEDIUM)
                             .when(!open, |name| name.text_color(theme.muted_foreground))
-                            .child(account.name.clone()),
+                            .child(display_name.clone()),
                     )
                     .child(status),
             )
@@ -1890,6 +1917,11 @@ impl Manager {
         let servers = ServerDirectory::servers(cx).to_vec();
         let this = cx.weak_entity();
         let server_items: Items = Rc::new(move |_, cx| {
+            if redacted::on(cx) {
+                return vec![
+                    MenuItem::action("Hidden while Redact is on", |_, _| {}).disabled(true),
+                ];
+            }
             let this = this.clone();
             let ids = ids.clone();
             let pick: PickServer = Rc::new(move |server, _, cx| {
@@ -1906,10 +1938,15 @@ impl Manager {
             )
         });
         let add_items: Option<Items> = (self.view == View::All).then(|| {
-            let setups: Vec<(SetupId, String)> = AccountsStore::read(cx)
+            let setups: Vec<(SetupId, SharedString)> = AccountsStore::read(cx)
                 .setups()
                 .iter()
-                .map(|setup| (setup.id(), setup.name.clone()))
+                .map(|setup| {
+                    (
+                        setup.id(),
+                        redacted::setup(setup.id(), setup.name.clone(), cx),
+                    )
+                })
                 .collect();
             let this = cx.weak_entity();
             let targets = selected.clone();
@@ -2154,6 +2191,7 @@ impl Manager {
                         .child(error)
                 }));
         let close = cx.listener(|this, _: &(), _, cx| this.close_form(cx));
+        let redact = redacted::on(cx);
         Dialog::new(
             "account-form",
             form.open,
@@ -2163,7 +2201,7 @@ impl Manager {
                 "Add account"
             },
         )
-        .body(body)
+        .body(if redact { redacted::hidden(cx) } else { body })
         .action(
             Button::new("cancel", "Cancel")
                 .on_click(cx.listener(|this, _, _, cx| this.close_form(cx))),
@@ -2171,6 +2209,7 @@ impl Manager {
         .action(
             Button::new("save", "Save")
                 .variant(Variant::Primary)
+                .disabled(redact)
                 .on_click(cx.listener(|this, _, _, cx| this.save(cx))),
         )
         .on_close(move |window, cx| close(&(), window, cx))
@@ -2201,9 +2240,14 @@ impl Manager {
                 .into_any_element()
         };
         let (title, description, actions): (String, String, Vec<AnyElement>) = match &confirm.ask {
-            Ask::Start { name, busy, .. } => (
-                format!("Start {name}?"),
-                match busy.names().as_slice() {
+            Ask::Start { setup, name, busy } => (
+                format!("Start {}?", redacted::setup(*setup, name.clone(), cx)),
+                match busy
+                    .members()
+                    .map(|(id, name)| redacted::account_name(id, name.to_owned(), cx).to_string())
+                    .collect::<Vec<_>>()
+                    .as_slice()
+                {
                     [one] => format!(
                         "{one} already has a script running or waiting. Replace stops it and \
                          clears the account's queue."
@@ -2227,13 +2271,24 @@ impl Manager {
                 (
                     format!("Run {}?", script_catalog::name(script, cx)),
                     match conflicts.as_slice() {
-                        [one] => format!("{} {}.", one.name, one.running),
+                        [one] => format!(
+                            "{} {}.",
+                            redacted::account_name(&one.account, one.name.clone(), cx),
+                            one.running
+                        ),
                         many => format!(
                             "{} already have scripts running or waiting.",
                             join_names(
                                 &many
                                     .iter()
-                                    .map(|conflict| conflict.name.clone())
+                                    .map(|conflict| {
+                                        redacted::account_name(
+                                            &conflict.account,
+                                            conflict.name.clone(),
+                                            cx,
+                                        )
+                                        .to_string()
+                                    })
                                     .collect::<Vec<_>>()
                             )
                         ),
@@ -2252,26 +2307,31 @@ impl Manager {
                     ],
                 )
             }
-            Ask::Stop {
-                title,
-                description,
-                many,
-                ..
-            } => (
-                title.clone(),
-                description.clone(),
-                vec![
-                    cancel(),
-                    confirmed(
-                        "confirm-stop",
-                        if *many { "Stop scripts" } else { "Stop script" },
-                        Variant::Danger,
-                    ),
-                ],
-            ),
+            Ask::Stop { prompt, .. } => {
+                let (title, description) = prompt.text(cx);
+                (
+                    title,
+                    description,
+                    vec![
+                        cancel(),
+                        confirmed(
+                            "confirm-stop",
+                            if prompt.many() {
+                                "Stop scripts"
+                            } else {
+                                "Stop script"
+                            },
+                            Variant::Danger,
+                        ),
+                    ],
+                )
+            }
             Ask::Close { targets, running } => (
                 match targets.as_slice() {
-                    [one] => format!("Close {}?", one.name),
+                    [one] => format!(
+                        "Close {}?",
+                        redacted::account_name(&one.id(), one.name.clone(), cx)
+                    ),
                     many => format!("Close {} accounts?", many.len()),
                 },
                 match (targets.len(), running) {
@@ -2303,26 +2363,31 @@ impl Manager {
                     confirmed("confirm-change-script", "Change script", Variant::Primary),
                 ],
             ),
-            Ask::Remove { account } => (
-                format!("Remove {}?", account.name),
-                format!(
-                    "This deletes the saved login and settings for {} and takes it out of any \
-                     setups.",
-                    account.name
-                ),
-                vec![
-                    cancel(),
-                    confirmed("confirm-remove", "Remove account", Variant::Danger),
-                ],
-            ),
-            Ask::Delete { name, .. } => (
-                format!("Delete {name}?"),
-                format!("The accounts in {name} stay in Mira. Only the setup is deleted."),
-                vec![
-                    cancel(),
-                    confirmed("confirm-delete", "Delete setup", Variant::Danger),
-                ],
-            ),
+            Ask::Remove { account } => {
+                let name = redacted::account_name(&account.id(), account.name.clone(), cx);
+                (
+                    format!("Remove {name}?"),
+                    format!(
+                        "This deletes the saved login and settings for {name} and takes it out of any \
+                     setups."
+                    ),
+                    vec![
+                        cancel(),
+                        confirmed("confirm-remove", "Remove account", Variant::Danger),
+                    ],
+                )
+            }
+            Ask::Delete { setup, name, .. } => {
+                let name = redacted::setup(*setup, name.clone(), cx);
+                (
+                    format!("Delete {name}?"),
+                    format!("The accounts in {name} stay in Mira. Only the setup is deleted."),
+                    vec![
+                        cancel(),
+                        confirmed("confirm-delete", "Delete setup", Variant::Danger),
+                    ],
+                )
+            }
         };
         actions
             .into_iter()

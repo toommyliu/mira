@@ -54,6 +54,7 @@ fn settings_default_to_the_system_appearance_and_arrow_cursors_and_survive_resta
     assert!(!Settings::default().separate_aqw_settings);
     assert!(!Settings::default().remote_access);
     assert!(!Settings::default().tailscale);
+    assert!(!Settings::default().redact);
     let chosen = Settings {
         start: Start::Manager,
         quit_shortcut: QuitShortcut::DoublePress,
@@ -92,6 +93,7 @@ fn settings_default_to_the_system_appearance_and_arrow_cursors_and_survive_resta
             chat_recall: true,
             ..Extras::default()
         },
+        redact: true,
         shortcuts: Overrides::from([(Shortcut::Bank, None)]),
     };
     chosen.save(&path).unwrap();
@@ -105,6 +107,7 @@ fn settings_default_to_the_system_appearance_and_arrow_cursors_and_survive_resta
     assert_eq!(saved["player"]["smoothMotion"], true);
     assert_eq!(saved["remoteAccess"], true);
     assert_eq!(saved["tailscale"], true);
+    assert_eq!(saved["redact"], true);
     assert_eq!(saved["extras"]["chatRecall"], true);
     assert_eq!(saved["extras"]["copyMenus"], false);
     assert_eq!(saved["updateChannel"], "nightly");
@@ -449,5 +452,14 @@ fn edits_only_refresh_their_consumers(cx: &mut gpui::TestAppContext) {
         shortcuts,
         true,
     );
+    check(
+        |cx| {
+            assert!(set_redact(true, cx));
+            assert!(!set_redact(true, cx));
+        },
+        ChangeImpact::REDACT,
+        true,
+    );
+    assert!(Settings::load(&path).unwrap().redact);
     fs::remove_dir_all(dir).unwrap();
 }
