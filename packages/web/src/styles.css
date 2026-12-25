@@ -439,17 +439,6 @@ textarea.input {
   overflow-wrap: anywhere;
 }
 
-.select-list[data-presentation="sheet"] {
-  width: 100%;
-  max-width: none;
-  max-height: min(var(--available-height), 60dvh);
-  margin: 0;
-  border-bottom: 0;
-  border-radius: 18px 18px 0 0;
-  box-shadow: 0 -10px 36px var(--shadow);
-  font-size: 15px;
-}
-
 .select-options {
   padding: var(--space-4);
   overscroll-behavior: contain;
@@ -461,14 +450,6 @@ textarea.input {
 
 .select-list .scroller-bar {
   padding-block: var(--space-6);
-}
-
-.select-list[data-presentation="sheet"] .select-options {
-  padding: var(--space-8) var(--space-8) max(var(--space-8), env(safe-area-inset-bottom));
-}
-
-.select-list[data-presentation="sheet"] .scroller-bar {
-  padding-block: var(--space-12);
 }
 
 .select-group {
@@ -488,10 +469,6 @@ textarea.input {
   outline-offset: -2px;
   cursor: pointer;
   user-select: none;
-}
-
-.select-list[data-presentation="sheet"] .select-item {
-  min-height: 44px;
 }
 
 .select-item[data-highlighted] {
