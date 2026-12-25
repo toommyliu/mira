@@ -1,8 +1,4 @@
-use std::{
-    collections::HashMap,
-    fs, io,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashMap, fs, io, path::PathBuf};
 
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
@@ -74,8 +70,10 @@ impl AccountSettingsStore {
                 let folder = entry.ok()?.path();
                 let path = folder.join(SETTINGS);
                 let name = folder.file_name()?.to_str()?;
-                path.is_file()
-                    .then(|| (AccountId::of(name), data_file::load_json(&path)))
+                if !path.is_file() {
+                    return None;
+                }
+                Some((AccountId::of(name), data_file::load_json(&path).ok()?))
             })
             .collect();
         Self { root, settings }
@@ -91,13 +89,13 @@ impl AccountSettingsStore {
         edit: impl FnOnce(&mut AccountSettings),
     ) -> io::Result<()> {
         let path = self.folder(account_id)?.join(SETTINGS);
-        let previous = self.settings.get(account_id);
-        let mut settings = previous.cloned().unwrap_or_default();
+        let previous = match self.settings.get(account_id) {
+            Some(saved) => saved,
+            None => &data_file::load_json(&path)?,
+        };
+        let mut settings = previous.clone();
         edit(&mut settings);
-        if previous.map_or_else(
-            || settings == AccountSettings::default(),
-            |saved| settings == *saved,
-        ) {
+        if settings == *previous {
             return Ok(());
         }
         data_file::write_json(&path, &settings)?;
@@ -121,7 +119,7 @@ impl AccountSettingsStore {
 
     pub(crate) fn forget(&mut self, account_id: &AccountId) -> io::Result<()> {
         self.settings.remove(account_id);
-        remove(&self.folder(account_id)?)
+        data_file::remove_folder(&self.folder(account_id)?)
     }
 
     pub(crate) fn folder(&self, account_id: &AccountId) -> io::Result<PathBuf> {
@@ -135,7 +133,7 @@ impl AccountSettingsStore {
         Ok(self.root.join(name))
     }
 
-    fn move_auto_attack_profile(&mut self, from: &str, to: Option<&str>) -> io::Result<()> {
+    fn move_auto_attack_profile(&mut self, from: &str, to: Option<&str>) {
         let using: Vec<AccountId> = self
             .settings
             .iter()
@@ -149,18 +147,12 @@ impl AccountSettingsStore {
             .map(|(account, _)| account.clone())
             .collect();
         for account in using {
-            self.change(&account, |settings| {
+            if let Err(error) = self.change(&account, |settings| {
                 settings.options.auto_attack_profile = to.map(str::to_owned);
-            })?;
+            }) {
+                tracing::error!(%error, "couldn't update the auto attack profile in account settings");
+            }
         }
-        Ok(())
-    }
-}
-
-fn remove(folder: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(folder) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        removed => removed,
     }
 }
 
@@ -199,17 +191,14 @@ pub(crate) fn forget(account: &AccountId, cx: &mut App) {
 }
 
 pub(crate) fn move_auto_attack_profile(from: &str, to: Option<&str>, cx: &mut App) {
-    if let Err(error) = cx
-        .global_mut::<AccountSettingsStore>()
-        .move_auto_attack_profile(from, to)
-    {
-        tracing::error!(%error, "couldn't save account settings");
-    }
+    cx.global_mut::<AccountSettingsStore>()
+        .move_auto_attack_profile(from, to);
 }
 
 #[cfg(test)]
 mod tests {
     use serde_json::{from_value, json};
+    use std::path::Path;
 
     use super::*;
     use crate::{
@@ -341,7 +330,8 @@ mod tests {
             fs::create_dir_all(folder.join(name)).unwrap();
             fs::write(folder.join(name).join(SETTINGS), contents).unwrap();
         }
-        let store = AccountSettingsStore::open(folder.clone());
+        let lock = data_file::block_replacement(folder.join("carol").join(SETTINGS));
+        let mut store = AccountSettingsStore::open(folder.clone());
         assert_eq!(
             store.get(&AccountId::of("alice")),
             AccountSettings::default()
@@ -351,12 +341,11 @@ mod tests {
             store.get(&AccountId::of("carol")),
             AccountSettings::default()
         );
-        let mut store = store;
-        store
-            .change(&AccountId::of("carol"), |settings| {
-                settings.scripts.safe_start_stop = false
-            })
-            .unwrap();
+        let carol = AccountId::of("carol");
+        let edit = |settings: &mut AccountSettings| settings.scripts.safe_start_stop = false;
+        assert!(store.change(&carol, edit).is_err());
+        drop(lock);
+        store.change(&carol, edit).unwrap();
         assert!(data_file::backed_up(&folder.join("carol"), "{ not json"));
         fs::remove_dir_all(folder).unwrap();
     }
@@ -571,16 +560,38 @@ mod tests {
                 })
                 .unwrap();
         }
-        store
-            .move_auto_attack_profile("BOSS", Some("Raid"))
-            .unwrap();
-        store.move_auto_attack_profile("Solo", None).unwrap();
+        store.move_auto_attack_profile("BOSS", Some("Raid"));
+        store.move_auto_attack_profile("Solo", None);
         let reopened = AccountSettingsStore::open(folder.clone());
         let profile = |account| reopened.get(account).options.auto_attack_profile;
         assert_eq!(profile(&alice).as_deref(), Some("Raid"));
         assert_eq!(profile(&bob).as_deref(), Some("Raid"));
         assert_eq!(profile(&carol), None);
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn one_locked_file_does_not_stop_a_profile_rename_for_other_accounts() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = AccountSettingsStore::open(dir.path().into());
+        for name in ["alice", "bob"] {
+            store
+                .change(&AccountId::of(name), |s| {
+                    s.options.auto_attack_profile = Some("Boss".into())
+                })
+                .unwrap();
+        }
+        let first = store.settings.keys().next().unwrap().clone();
+        let _lock = data_file::block_replacement(store.folder(&first).unwrap().join(SETTINGS));
+        store.move_auto_attack_profile("Boss", Some("Raid"));
+        let reopened = AccountSettingsStore::open(dir.path().into());
+        for account in store.settings.keys() {
+            let expected = if account == &first { "Boss" } else { "Raid" };
+            assert_eq!(
+                reopened.get(account).options.auto_attack_profile.as_deref(),
+                Some(expected)
+            );
+        }
     }
 
     #[tokio::test(start_paused = true)]

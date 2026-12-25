@@ -153,17 +153,10 @@ fn of_character(seed: &Path, character: &Path) -> io::Result<PathBuf> {
         return Ok(folder);
     }
     let seeding = character.join(SEEDING);
-    remove(&seeding)?;
+    crate::data_file::remove_folder(&seeding)?;
     copy(seed, &seeding)?;
     fs::rename(&seeding, &folder)?;
     Ok(folder)
-}
-
-fn remove(path: &Path) -> io::Result<()> {
-    match fs::remove_dir_all(path) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        removed => removed,
-    }
 }
 
 fn copy(from: &Path, to: &Path) -> io::Result<()> {
