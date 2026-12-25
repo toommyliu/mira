@@ -352,7 +352,7 @@ const Values = Schema.Record(Schema.String, Schema.Unknown);
 export const ScriptInputs = Schema.Struct({
   fields: Schema.Array(InputField),
   unread: Schema.Boolean,
-  presets: Schema.Array(Preset),
+  presets: Schema.Array(Schema.Struct({ ...Preset.fields, values: Values })),
   current: Values,
   defaults: Values,
 });

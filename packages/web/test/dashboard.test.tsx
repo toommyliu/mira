@@ -1,20 +1,21 @@
 import { settle } from "@ui-sdk/core/testing";
 import { createAgent } from "@ui-sdk/solid/agent";
 import { type JSX, render } from "@solidjs/web";
-import { Show, createSignal } from "solid-js";
+import { Show, createSignal, flush } from "solid-js";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { AccountView } from "../src/account.tsx";
-import { API, type Fleet } from "../src/api.ts";
+import { API, type Entry, type Fleet } from "../src/api.ts";
 import { DAYS } from "../src/facts.ts";
 import { ServerPicker } from "../src/blocker.tsx";
-import type { Order, Sent } from "../src/commands.ts";
+import { type Order, type Sent, blocked } from "../src/commands.ts";
 import { type Member, members } from "../src/fleet.ts";
 import { type LogItem, emptyLog, logText } from "../src/log.ts";
 import { Overview } from "../src/overview.tsx";
 import { RunDialog } from "../src/run.tsx";
 import { SetupDialog } from "../src/setup.tsx";
 import { Dashboard } from "../src/shell.tsx";
+import type { Link } from "../src/stream.ts";
 import { Act, type Remote, RemoteContext } from "../src/ui.tsx";
 import { DAILY, FARM, account, entry, fleet, live, only, setup, step, token } from "./fixtures.ts";
 
@@ -35,6 +36,11 @@ const LIBRARY = {
   })),
 };
 const input = { group: null, description: null };
+const ENGINEER = {
+  id: "engineer",
+  name: "Engineer",
+  values: { boss: "Ultra Engineer", kills: 9 },
+};
 const INPUTS = {
   unread: false,
   presets: [],
@@ -79,7 +85,9 @@ beforeEach(() => {
     Promise.resolve(
       Response.json(
         path.endsWith("/inputs")
-          ? { ...INPUTS, current: path.includes("/farm/") ? { kills: 12 } : {} }
+          ? path.includes("/farm/")
+            ? { ...INPUTS, current: { boss: "Binky", kills: 12 } }
+            : { ...INPUTS, presets: [ENGINEER] }
           : LIBRARY,
       ),
     ),
@@ -96,14 +104,10 @@ afterEach(() => {
   document.body.replaceChildren();
 });
 
-function show(
-  start: Fleet,
-  view: (list: () => Member[]) => JSX.Element,
-  blocked: string | null = null,
-) {
+function show(start: Fleet, view: (list: () => Member[]) => JSX.Element, connection: Link = live) {
   const [current, setCurrent] = createSignal(start);
   const orders: Order[] = [];
-  const replies: Sent[] = [];
+  const replies: (Sent | Promise<Sent>)[] = [];
   const reported: Sent[] = [];
   const failed: string[] = [];
   const list = () => members(current());
@@ -113,11 +117,11 @@ function show(
   };
   const remote: Remote = {
     token,
-    link: () => live,
+    link: () => connection,
     fleet: current,
     members: list,
     now: () => 0,
-    blocked: () => blocked,
+    blocked: () => blocked(connection),
     send,
     act: send,
     report: (sent) => {
@@ -195,13 +199,31 @@ async function act(...steps: [ref: string, action: string, ...args: unknown[]][]
   await settle();
 }
 
-const customInputs = () => act(["Inputs", "setValue", "custom"]);
+const inputsShown = () =>
+  vi.waitFor(() => expect(document.querySelector(".detail-inputs")).not.toBeNull());
+const pickScript = async (id: string) => {
+  await act(["Script library", "setValue", id]);
+  await inputsShown();
+};
+const choosePreset = async (name: string) => {
+  find(".presets button").click();
+  await settle();
+  find('[role="menuitemradio"]', name).click();
+  await settle();
+};
+const serve = (inputs: (path: string) => unknown, library: unknown = LIBRARY) =>
+  vi.stubGlobal("fetch", (path: string) =>
+    Promise.resolve(Response.json(path.endsWith("/inputs") ? inputs(path) : library)),
+  );
+const fieldValue = (label: string) => {
+  const id = find<HTMLLabelElement>(".detail-inputs label", label).htmlFor;
+  return find<HTMLInputElement>(`#${CSS.escape(id)}`).value;
+};
 
 test("an agent can fill in and send a run", async () => {
   const { orders } = show(fleet({ accounts: [account("ruby"), account("onyx")] }), dialog);
   await settle();
-  await act(["Script library", "setValue", { id: "hunt", recent: false }]);
-  await customInputs();
+  await pickScript("hunt");
 
   for (const entry of agent
     .snapshot()
@@ -238,7 +260,7 @@ test("an agent can fill in and send a run", async () => {
 test("a field left invalid is described by its error", async () => {
   show(fleet({ accounts: [account("ruby")] }), dialog);
   await settle();
-  await customInputs();
+  await pickScript("hunt");
   const boss = find<HTMLInputElement>("input[type=text], input:not([type])");
   boss.focus();
   boss.blur();
@@ -251,11 +273,8 @@ test("a number stays as typed and doesn't carry over to another script", async (
   const { orders } = show(fleet({ accounts: [account("ruby")] }), dialog);
   await settle();
   const kills = () => find<HTMLInputElement>("input[type=number]").value;
-  await act(
-    ["Accounts", "setValue", ["account:ruby"]],
-    ["Script library", "setValue", { id: "hunt", recent: false }],
-  );
-  await customInputs();
+  await act(["Accounts", "setValue", ["account:ruby"]]);
+  await pickScript("hunt");
   await act(["Boss", "setValue", "Nulgath"]);
   for (const typed of ["0", "0.0", "0.05"]) {
     await act(["Kills", "setValue", typed]);
@@ -263,41 +282,381 @@ test("a number stays as typed and doesn't carry over to another script", async (
   }
   await act(["Run on 1 account", "press"]);
 
-  await act(["Script library", "setValue", { id: "farm", recent: false }]);
-  await customInputs();
+  await pickScript("farm");
   expect(kills()).toBe("12");
-  await act(["Boss", "setValue", "Nulgath"], ["Run on 1 account", "press"]);
+  await act(["Run on 1 account", "press"]);
   expect(orders).toMatchObject([
     { scriptId: "hunt", inputs: { values: { kills: 0.05 } } },
-    { scriptId: "farm", inputs: { values: { kills: 12 } } },
+    { scriptId: "farm", inputs: { kind: "current" } },
   ]);
 });
 
-test("a Skua script's options can be set for one run", async () => {
+const FREE = { script: null, status: "idle", statusLabel: "Online", actions: ["run", "enqueue"] };
+const FOUR = [account("ruby"), account("onyx"), account("jade", FREE), account("opal", FREE)];
+const targetRow = (name: string) => {
+  const row = find(".target-name", name).closest<HTMLElement>('[role="option"]');
+  if (row === null) throw new Error(`${name} has no row`);
+  return row;
+};
+const pickedNames = () =>
+  [...document.querySelectorAll('.target[aria-selected="true"] .target-name')].map(
+    (name) => name.textContent,
+  );
+const why = () => find("#run-why").textContent.trim();
+const scriptName = () => find(".detail h3").textContent;
+const searchScripts = () => find<HTMLInputElement>("input", "Search scripts");
+
+const REFUSED = { kind: "refused" as const, status: 409, names: [], confirm: null };
+
+test("a script opens with its saved inputs filled in and runs with them", async () => {
+  const { orders } = show(fleet({ accounts: [account("ruby", FREE)] }), dialog);
+  await settle();
+  await inputsShown();
+  expect([fieldValue("Boss"), fieldValue("Kills")]).toEqual(["Binky", "12"]);
+  await act(["Item names", "setValue", `${fieldValue("Item names")}\n`]);
+
+  await act(["Run on 1 account", "press"]);
+  expect(orders).toMatchObject([{ scriptId: "farm", inputs: { kind: "current" } }]);
+});
+
+test("a preset fills in the fields, and edits to it go with the run", async () => {
+  const { orders } = show(fleet({ accounts: [account("ruby", FREE)] }), dialog);
+  await settle();
+  await pickScript("hunt");
+  expect(why()).toBe("Enter Boss");
+
+  await choosePreset("Engineer");
+  expect([fieldValue("Boss"), fieldValue("Kills")]).toEqual(["Ultra Engineer", "9"]);
+
+  await act(["Kills", "setValue", "10"]);
+  expect(find(".presets").textContent).toContain("Edited");
+  await act(["Kills", "setValue", "9"]);
+  expect(find(".presets").textContent).not.toContain("Edited");
+
+  await act(["Kills", "setValue", "11"], ["Run on 1 account", "press"]);
+  expect(orders).toMatchObject([
+    { inputs: { kind: "overrides", values: { boss: "Ultra Engineer", kills: 11 } } },
+  ]);
+});
+
+test("a preset deleted on the Mac has to be chosen again", async () => {
+  const { replies, orders } = show(fleet({ accounts: [account("ruby", FREE)] }), dialog);
+  await settle();
+  await pickScript("hunt");
+  await choosePreset("Engineer");
+  serve(() => INPUTS, {
+    ...LIBRARY,
+    entries: LIBRARY.entries.map((each) => ({ ...each, presets: [] })),
+  });
+  replies.push({ ...REFUSED, status: 422, error: "The preset was deleted." });
+  await act(["Run on 1 account", "press"]);
+
+  await vi.waitFor(() => find("button", "Missing preset"));
+  expect(why()).toContain("Couldn't run on 1 account. See why in the list.");
+  expect(why()).toContain("Choose another preset");
+  expect(find("button", "Run on 1 account").ariaDisabled).toBe("true");
+  expect(orders).toHaveLength(1);
+
+  await choosePreset("No preset");
+  await inputsShown();
+  await act(["Boss", "setValue", "Nulgath"], ["Run on 1 account", "press"]);
+  expect(orders[1]).toMatchObject({ inputs: { values: { boss: "Nulgath" } } });
+});
+
+test("a refused run waits for the inputs to load again before it can resend the edits", async () => {
+  const { replies, orders } = show(fleet({ accounts: [account("ruby", FREE)] }), dialog);
+  await settle();
+  await inputsShown();
+  await act(["Kills", "setValue", "33"]);
+  vi.stubGlobal("fetch", (path: string) =>
+    path.endsWith("/inputs") ? new Promise(() => {}) : Promise.resolve(Response.json(LIBRARY)),
+  );
+  replies.push({ ...REFUSED, status: 422, error: "The inputs changed." });
+  await press("Run on 1 account");
+
+  await vi.waitFor(() => expect(why()).toContain("Inputs haven't loaded"));
+  await press("Run on 1 account");
+  expect(orders).toHaveLength(1);
+});
+
+test("passing over scripts loads inputs only for the one it stops on", async () => {
+  const asked: string[] = [];
+  serve((path) => {
+    asked.push(path);
+    return INPUTS;
+  });
+  show(fleet({ accounts: [account("ruby", FREE)] }), dialog);
+  await settle();
+  await inputsShown();
+  asked.length = 0;
+  for (const name of ["Hunt Ultra", "Farm gold", "Hunt Ultra", "Farm gold", "Hunt Ultra"]) {
+    find(".script", name).click();
+    flush();
+    expect(scriptName()).toBe(name);
+  }
+  await inputsShown();
+  expect(asked).toEqual(["/api/v1/scripts/hunt/inputs"]);
+});
+
+test("a Skua script runs with edited inputs once they load, and passing it by cancels the read", async () => {
+  const signals: (AbortSignal | null | undefined)[] = [];
+  const answers: ((response: Response) => void)[] = [];
   const skua = {
     ...LIBRARY,
-    entries: LIBRARY.entries.map((each) => ({ ...each, kind: "skua" })),
+    entries: LIBRARY.entries.map((each) => ({ ...each, kind: "skua", presets: [ENGINEER] })),
   };
-  const signals: (AbortSignal | null | undefined)[] = [];
   vi.stubGlobal("fetch", (path: string, init?: RequestInit) => {
     if (!path.endsWith("/inputs")) return Promise.resolve(Response.json(skua));
     signals.push(init?.signal);
-    return path.includes("/farm/")
-      ? new Promise(() => {})
-      : Promise.resolve(Response.json({ ...INPUTS, fields: [], unread: true }));
+    return new Promise<Response>((answer) => {
+      answers.push(answer);
+    });
   });
-  const { orders } = show(fleet({ accounts: [account("ruby")] }), dialog);
+  const { orders } = show(fleet({ accounts: [account("ruby", FREE)] }), dialog);
+  await vi.waitFor(() => expect(signals).toHaveLength(1));
   await settle();
-  await customInputs();
-  expect(signals.map((signal) => signal?.aborted)).toEqual([false]);
-
-  await act(["Script library", "setValue", { id: "hunt", recent: false }]);
-  expect(signals.map((signal) => signal?.aborted)).toEqual([true]);
-  await customInputs();
+  expect(why()).toBe("Inputs haven't loaded");
+  await press("Run on 1 account");
+  await act(["Script library", "setValue", "hunt"]);
+  await vi.waitFor(() => expect(signals).toHaveLength(2));
   expect(signals.map((signal) => signal?.aborted)).toEqual([true, false]);
-  expect(document.body.textContent).toContain("Mira couldn't read this script's inputs");
-  await act(["Accounts", "setValue", ["account:ruby"]], ["Run on 1 account", "press"]);
-  expect(orders).toMatchObject([{ scriptId: "hunt", inputs: { kind: "overrides", values: {} } }]);
+
+  answers[1]?.(Response.json({ ...INPUTS, presets: [ENGINEER] }));
+  await inputsShown();
+  await choosePreset("Engineer");
+  await act(["Kills", "setValue", "11"], ["Run on 1 account", "press"]);
+  expect(orders).toMatchObject([
+    { scriptId: "hunt", inputs: { values: { boss: "Ultra Engineer", kills: 11 } } },
+  ]);
+});
+
+test("a script whose inputs Mira couldn't read runs with its saved ones and offers no presets", async () => {
+  serve(() => ({ ...INPUTS, fields: [], unread: true, presets: [ENGINEER] }));
+  const { orders } = show(fleet({ accounts: [account("ruby", FREE)] }), dialog);
+  await settle();
+  await vi.waitFor(() =>
+    expect(find(".detail .note").textContent).toContain("Mira couldn't read this script's inputs"),
+  );
+  expect(document.querySelector(".presets")).toBeNull();
+  await press("Run on 1 account");
+  expect(orders).toMatchObject([{ inputs: { kind: "current" } }]);
+});
+
+const slash = async (from: HTMLElement) => {
+  from.focus();
+  from.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));
+  await settle();
+  return document.activeElement;
+};
+
+test("slash goes to script search unless someone is typing", async () => {
+  show(fleet({ accounts: [account("ruby", FREE)] }), dialog);
+  await settle();
+  await inputsShown();
+  expect(await slash(find('.script[aria-selected="true"]'))).toBe(searchScripts());
+  expect(await slash(targetRow("ruby"))).toBe(searchScripts());
+  const boss = find<HTMLInputElement>(".detail-inputs input:not([type])");
+  expect(await slash(boss)).toBe(boss);
+});
+
+async function dragRows(from: string, to: readonly string[], end: "drop" | "escape" = "drop") {
+  const rows = [...document.querySelectorAll<HTMLElement>(".target")];
+  rows.forEach((row, index) => {
+    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, index * 30, 300, 30));
+  });
+  vi.spyOn(find(".target-list"), "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, 300, rows.length * 30),
+  );
+  const at = (name: string) => rows.indexOf(targetRow(name)) * 30 + 15;
+  const fire = (type: string, name: string) =>
+    targetRow(from).dispatchEvent(
+      new PointerEvent(type, {
+        clientX: 100,
+        clientY: at(name),
+        pointerId: 1,
+        pointerType: "mouse",
+        isPrimary: true,
+        buttons: type === "pointerup" ? 0 : 1,
+        bubbles: true,
+        cancelable: true,
+      }),
+    );
+  const seen: string[][] = [];
+  fire("pointerdown", from);
+  for (const name of to) {
+    fire("pointermove", name);
+    await new Promise(requestAnimationFrame);
+    await settle();
+    seen.push(pickedNames());
+  }
+  if (end === "escape") {
+    document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  }
+  fire("pointerup", to.at(-1) ?? from);
+  await settle();
+  return seen;
+}
+
+test("a run starts with the accounts that are ready, and can pick all or none", async () => {
+  show(fleet({ accounts: FOUR }), dialog);
+  await settle();
+  const all = () => find('[role="checkbox"]', "All accounts");
+  expect(pickedNames()).toEqual(["jade", "opal"]);
+  expect(all().ariaChecked).toBe("mixed");
+  all().click();
+  await settle();
+  expect(pickedNames()).toEqual(["ruby", "onyx", "jade", "opal"]);
+  expect(all().ariaChecked).toBe("true");
+  await press("Clear");
+  expect(pickedNames()).toEqual([]);
+  expect(all().ariaChecked).toBe("false");
+  expect(why()).toBe("Choose at least one account");
+});
+
+test("the Select menu replaces the picked accounts with a setup's", async () => {
+  show(fleet({ accounts: FOUR, setups: [setup({ members: ["onyx", "opal"] })] }), dialog);
+  await settle();
+  await press("Select");
+  find('[role="menuitem"]', "Daily2").click();
+  await settle();
+  expect(pickedNames()).toEqual(["onyx", "opal"]);
+});
+
+test("dragging down the accounts picks them, and dragging back lets go", async () => {
+  show(fleet({ accounts: FOUR }), dialog);
+  await settle();
+  await press("Clear");
+  expect(await dragRows("ruby", ["jade", "onyx"])).toEqual([
+    ["ruby", "onyx", "jade"],
+    ["ruby", "onyx"],
+  ]);
+  expect(pickedNames()).toEqual(["ruby", "onyx"]);
+  await dragRows("onyx", ["ruby"]);
+  expect(pickedNames()).toEqual([]);
+});
+
+test("Escape during a drag puts the picked accounts back and keeps the dialog", async () => {
+  show(fleet({ accounts: FOUR }), dialog);
+  await settle();
+  expect(await dragRows("ruby", ["onyx"], "escape")).toEqual([["ruby", "onyx", "jade", "opal"]]);
+  expect(pickedNames()).toEqual(["jade", "opal"]);
+  expect(find('[role="dialog"] h2').textContent).toBe("Run script");
+});
+
+test("scripts outside a folder come first, and the chosen one shows its folder", async () => {
+  const place = () => document.querySelector(".detail-head p")?.textContent ?? null;
+  const script = (id: string, over: Partial<Entry>) => ({ ...entry(id), ...over });
+  vi.stubGlobal("fetch", () =>
+    Promise.resolve(
+      Response.json({
+        sources: [],
+        recents: [],
+        entries: [
+          script("daily", { folder: "Bosses" }),
+          script("tidy", {}),
+          script("legion", { folder: "Bosses" }),
+        ],
+      }),
+    ),
+  );
+  show(fleet({ accounts: FOUR }), dialog);
+  await settle();
+  const library = [...document.querySelectorAll(".library-list :is(.folder, .script-name)")];
+  expect(library.map((each) => each.textContent)).toEqual(["tidy", "Bosses", "daily", "legion"]);
+  expect([scriptName(), place()]).toEqual(["tidy", null]);
+  await act(["Script library", "setValue", "daily"]);
+  expect([scriptName(), place()]).toEqual(["daily", "Bosses"]);
+});
+
+test("a search with no matches can't run the script that was chosen before it", async () => {
+  const { orders } = show(fleet({ accounts: FOUR }), dialog);
+  await settle();
+  await act(["Search scripts", "setValue", "goldz"]);
+  expect(why()).toBe("No scripts match");
+  await key(searchScripts(), { key: "Enter", ctrlKey: true });
+  expect(orders).toEqual([]);
+  await act(["Search scripts", "setValue", ""]);
+  await key(searchScripts(), { key: "Enter", ctrlKey: true });
+  expect(orders).toMatchObject([{ scriptId: "farm" }, { scriptId: "farm" }]);
+});
+
+test("running waits for a queue request that hasn't finished", async () => {
+  const { orders, replies } = show(fleet({ accounts: [account("ruby")] }), dialog);
+  await settle();
+  targetRow("ruby").click();
+  await settle();
+  replies.push(new Promise<Sent>(() => {}));
+  await press("Add to queue");
+  await press("Run on 1 account");
+  expect(orders.map(({ type }) => type)).toEqual(["enqueue"]);
+});
+
+test("searching picks the first match, and arrow keys move from the search field", async () => {
+  show(fleet({ accounts: FOUR }), dialog);
+  await settle();
+  expect(scriptName()).toBe("Farm gold");
+  await act(["Search scripts", "setValue", "hunt"]);
+  expect(scriptName()).toBe("Hunt Ultra");
+  await act(["Search scripts", "setValue", ""]);
+  expect(scriptName()).toBe("Hunt Ultra");
+  searchScripts().focus();
+  await key(searchScripts(), { key: "ArrowDown" });
+  expect(scriptName()).toBe("Farm gold");
+  await key(searchScripts(), { key: "ArrowUp" });
+  await key(searchScripts(), { key: "ArrowUp" });
+  expect(scriptName()).toBe("Hunt Ultra");
+  expect(document.activeElement).toBe(searchScripts());
+});
+
+for (const [place, from] of [
+  ["the search field", searchScripts],
+  ["an account", () => targetRow("ruby")],
+  ["a script", () => find(".library-list").querySelector<HTMLElement>('[role="option"]')],
+] as const) {
+  test(`the run shortcut runs once from ${place}`, async () => {
+    const { orders } = show(fleet({ accounts: FOUR }), dialog);
+    await settle();
+    const target = from();
+    if (target === null) throw new Error(`${place} is missing`);
+    target.focus();
+    await key(target, { key: "Enter", ctrlKey: true });
+    expect(orders).toMatchObject([
+      { type: "run", scriptId: "farm" },
+      { type: "run", scriptId: "farm" },
+    ]);
+  });
+}
+
+test("accounts that refuse a run stay picked with the reason on their row", async () => {
+  const { orders, replies } = show(fleet({ accounts: FOUR }), dialog);
+  await settle();
+  replies.push({ kind: "ok", setupId: null }, { ...REFUSED, error: "Opal is being edited." });
+  await press("Run on 2 accounts");
+  expect(pickedNames()).toEqual(["opal"]);
+  expect(targetRow("opal").textContent).toContain("Opal is being edited.");
+  expect(why()).toBe("Couldn't run on 1 account. See why in the list.");
+
+  await press("Clear");
+  expect(why()).toBe("Choose at least one account");
+  targetRow("opal").click();
+  await settle();
+  orders.length = 0;
+  await press("Run on 1 account");
+  expect(orders).toHaveLength(1);
+});
+
+test("the footer counts what a run stops however many accounts are picked", async () => {
+  const { orders } = show(
+    fleet({ accounts: [...FOUR, ...["beryl", "coral"].map((id) => account(id))] }),
+    dialog,
+  );
+  await settle();
+  find('[role="checkbox"]', "All accounts").click();
+  await settle();
+  expect(why()).toBe("Running now stops 4 scripts.");
+  expect(targetRow("ruby").textContent).toContain("Stops Hunt");
+  await press("Add to queue");
+  expect(orders.map(({ type }) => type)).toEqual(Array(6).fill("enqueue"));
 });
 
 const onPhone = () =>
@@ -506,7 +865,7 @@ test("closing a dialog returns focus to what had it, or to the heading", async (
   opener.focus();
   setOpen(true);
   await settle();
-  find("button", "Run on 0 accounts").focus();
+  find("button", "Run script").focus();
   setOpen(false);
   await settle();
   expect(document.activeElement).toBe(opener);
@@ -673,7 +1032,7 @@ test("a focused tooltip stays open while the pointer passes over its button", as
 
 test("setup actions are disabled without a tooltip while Mira is disconnected", async () => {
   const current = daily();
-  const { orders } = show(current, overview(current), "Available once Mira reconnects");
+  const { orders } = show(current, overview(current), { kind: "retrying" });
   await settle();
   for (const name of ["Edit setup", "Stop", "Add to queue", "Start"]) {
     const button = find("button", name);
@@ -767,16 +1126,28 @@ const editor = (id: Fleet["setups"][number]["id"] | null) => () => (
   <SetupDialog id={id} onClose={() => {}} onSaved={() => {}} onDeleted={() => {}} />
 );
 
-test("dialogs say why their actions are disabled while Mira is disconnected", async () => {
-  const reason = "Available once Mira reconnects";
+test("the setup editor says why its actions are disabled while Mira is disconnected", async () => {
   const current = daily();
-  for (const view of [dialog, editor(only(current.setups).id)]) {
-    show(current, view, reason);
+  show(current, editor(only(current.setups).id), { kind: "retrying" });
+  await settle();
+  expect(find('[role="dialog"]').textContent).toContain("Available once Mira reconnects");
+});
+
+test("only the run buttons say why they're disabled while Mira is disconnected", async () => {
+  const { orders } = show(fleet({ accounts: [account("ruby")] }), dialog, { kind: "retrying" });
+  await settle();
+  targetRow("ruby").click();
+  await settle();
+  expect(why()).toBe("Running now stops the current script.");
+  for (const name of ["Add to queue", "Run on 1 account"]) {
+    const button = find("button", name);
+    button.focus();
     await settle();
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(reason);
-    unmount?.();
-    document.body.replaceChildren();
+    expect(described(button).join(" ")).toContain("Available once Mira reconnects");
+    button.click();
   }
+  await settle();
+  expect(orders).toEqual([]);
 });
 
 test("only the current server and offline servers can't be picked", async () => {
@@ -1537,13 +1908,6 @@ test("the log follows new lines and size changes, but not while text in it is se
   expect(await scrolledAfterLine(4)).toBe(80);
 });
 
-const slash = async (from: HTMLElement) => {
-  from.focus();
-  from.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));
-  await settle();
-  return document.activeElement;
-};
-
 test("slash goes to the log's search from anywhere on the page", async () => {
   logged(killed);
   await settle();
@@ -2087,7 +2451,7 @@ test("search opens setups and the dialogs its actions name", async () => {
   expect(document.activeElement).toBe(find("h1"));
 
   await choose("run…");
-  expect(dialogTitle()).toBe("Run a script");
+  expect(dialogTitle()).toBe("Run script");
 });
 
 test("Launch all in search launches only the accounts that can launch", async () => {

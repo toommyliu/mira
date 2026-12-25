@@ -157,6 +157,7 @@ export function Act(props: {
   offline?: boolean;
   submit?: boolean;
   describedBy?: string;
+  ref?: (element: HTMLElement) => void;
   next?: () => HTMLElement | null | undefined;
 }) {
   const remote = useRemote();
@@ -172,7 +173,7 @@ export function Act(props: {
     <Tooltip
       controller={hover.controller}
       onOpenChange={(_, details) => hover.changed(details.reason)}
-      disabled={tip() === null}
+      disabled={tip() === null && (disabled() || props.shortcut === undefined)}
       shortcut={props.shortcut ?? ""}
       type="description"
     >
@@ -181,7 +182,7 @@ export function Act(props: {
         render={(trigger) => (
           <Button
             {...trigger}
-            ref={[trigger.ref, recover]}
+            ref={[trigger.ref, recover, props.ref]}
             type={props.submit === true ? "submit" : "button"}
             aria-describedby={reason() === null ? props.describedBy : trigger["aria-describedby"]}
             class={`btn ${props.class ?? ""}`}

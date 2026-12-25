@@ -1,14 +1,11 @@
-import type { Entry, Library } from "./api.ts";
+import type { Entry } from "./api.ts";
 import type { Options } from "./select.tsx";
 import { hasWords } from "./words.ts";
 
-export function matches(entry: Entry, query: string): boolean {
-  return hasWords([entry.name, entry.folder, entry.description, ...entry.tags], query);
-}
-
-export function sourceName(library: Library, id: number | null): string {
-  const source = id === null ? undefined : library.sources.find((each) => each.id === id);
-  return source?.name ?? "Built-in";
+export function searchScripts(entries: readonly Entry[], query: string): Entry[] {
+  return entries.filter((entry) =>
+    hasWords([entry.name, entry.folder, entry.description, ...entry.tags], query),
+  );
 }
 
 export function folders(entries: readonly Entry[]): { folder: string | null; entries: Entry[] }[] {
@@ -18,7 +15,9 @@ export function folders(entries: readonly Entry[]): { folder: string | null; ent
     if (group === undefined) groups.set(entry.folder, [entry]);
     else group.push(entry);
   }
-  return [...groups].map(([folder, list]) => ({ folder, entries: list }));
+  return [...groups]
+    .map(([folder, list]) => ({ folder, entries: list }))
+    .toSorted((a, b) => Number(a.folder !== null) - Number(b.folder !== null));
 }
 
 export function scriptOptions(entries: readonly Entry[]): Options {

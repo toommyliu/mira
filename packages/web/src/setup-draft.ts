@@ -76,7 +76,7 @@ export function presetOptions(pick: Pick, entries: readonly Entry[]): Option[] {
   const saved = pick.kind === "script" ? pick.preset : null;
   const missing = saved !== null && !presets.some((preset) => preset.id === saved.id);
   return [
-    { value: "", label: "Saved inputs" },
+    { value: "", label: "Current inputs" },
     ...(missing ? [{ value: saved.id, label: saved.name ?? "Missing preset" }] : []),
     ...presets.map((preset) => ({ value: preset.id, label: preset.name })),
   ];
