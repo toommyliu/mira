@@ -1,12 +1,8 @@
 use std::{
     collections::HashSet,
-    ffi::CString,
     fs::{self, File},
     io::{self, Write as _},
-    os::unix::{
-        ffi::OsStrExt as _,
-        fs::{MetadataExt as _, OpenOptionsExt as _},
-    },
+    os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
@@ -16,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     Kind, PackagePath, RECEIPT, Sha,
     archive::{self, Files},
+    dotnet::rename,
 };
 
 const STAGING: &str = ".staging";
@@ -548,12 +545,12 @@ impl Staged {
         self.unpacked.check(target)
     }
 
-    fn swap<E: From<io::Error>>(
+    fn swap(
         &mut self,
         target: &Path,
         original: Directory,
-        verify: impl FnOnce(&Path) -> Result<(), E>,
-    ) -> Result<(), E> {
+        verify: impl FnOnce(&Path) -> Result<(), ReplaceError>,
+    ) -> Result<(), ReplaceError> {
         let displaced = self.unpacked();
         let new = &self.unpacked;
         new.check(&displaced)?;
@@ -562,9 +559,9 @@ impl Staged {
         self.kept = true;
         let verified = original
             .check(&displaced)
-            .map_err(E::from)
+            .map_err(ReplaceError::from)
             .and_then(|()| verify(&displaced))
-            .and_then(|()| new.check(target).map_err(E::from));
+            .and_then(|()| new.check(target).map_err(ReplaceError::from));
         if let Err(error) = verified {
             new.check(target)?;
             rename(&displaced, target, libc::RENAME_SWAP)?;
@@ -616,17 +613,6 @@ impl Drop for Staged {
     }
 }
 
-fn rename(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
-    let from = CString::new(from.as_os_str().as_bytes())?;
-    let to = CString::new(to.as_os_str().as_bytes())?;
-    // SAFETY: both arguments are valid NUL-terminated paths that outlive the call.
-    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), flags) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
 pub(crate) fn move_to_trash(path: &Path) -> io::Result<()> {
     use objc2_foundation::{NSFileManager, NSString, NSURL};
 
@@ -659,9 +645,7 @@ pub(crate) mod tests {
                 if *failing.lock().unwrap() {
                     return Err(io::Error::other("the Trash is full"));
                 }
-                let mut random = [0; 8];
-                getrandom::getrandom(&mut random).unwrap();
-                fs::rename(path, into.join(format!("{:x}", u64::from_ne_bytes(random))))
+                fs::rename(path, into.join(random_name()?))
             });
             (Self { dir, broken }, trash)
         }

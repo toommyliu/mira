@@ -571,12 +571,6 @@ mod tests {
             files: &[(&str, &str)],
         ) {
             self.fake.route(
-                &format!("/repos/o/{repo}/branches/main"),
-                Reply::json(format!(
-                    r#"{{"commit":{{"sha":"{commit}","commit":{{"tree":{{"sha":"{commit}"}}}}}}}}"#
-                )),
-            );
-            self.fake.route(
                 &format!("/repos/o/{repo}/contents/pkgs?ref={commit}"),
                 Reply::json(format!(
                     r#"[{{"name":"dailies","type":"dir","sha":"{tree}"}}]"#
@@ -588,23 +582,15 @@ mod tests {
                     Reply::bytes(manifest.as_bytes().to_vec()),
                 );
             }
-            let top = format!("o-{repo}-{}", &commit[..7]);
-            let names: Vec<String> = files
+            let paths: Vec<String> = files
                 .iter()
-                .map(|(path, _)| format!("{top}/pkgs/dailies/{path}"))
+                .map(|(path, _)| format!("pkgs/dailies/{path}"))
                 .collect();
-            let mut items = Vec::new();
-            let readme = format!("{top}/README.md");
-            items.push(Item::File(&readme, b"repo"));
-            for ((_, text), name) in files.iter().zip(&names) {
-                items.push(Item::File(name, text.as_bytes()));
+            let mut entries = vec![("README.md", "repo")];
+            for (path, (_, text)) in paths.iter().zip(files) {
+                entries.push((path, text));
             }
-            let zip = self.root.join(format!("{commit}.zip"));
-            write_zip(&zip, &items);
-            self.fake.route(
-                &format!("/repos/o/{repo}/zipball/{commit}"),
-                Reply::bytes(fs::read(&zip).unwrap()),
-            );
+            self.serve_root_at(&format!("o/{repo}"), "main", (commit, tree), &entries);
         }
 
         fn serve_root(&self, release: (&str, &str), files: &[(&str, &str)]) {
