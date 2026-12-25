@@ -6,6 +6,7 @@ use tokio::sync::watch;
 
 use super::calls::CallResult;
 use crate::{
+    automation::config::present,
     bridge::{self, Event, Loader, Packets, Subscription},
     domain::{
         self,
@@ -34,6 +35,7 @@ pub(crate) enum Request {
     },
     UseSkill {
         skill: Skill,
+        #[serde(default, deserialize_with = "present")]
         target: Option<MonsterQuery>,
         force: Option<bool>,
         wait_until_ready: Option<bool>,

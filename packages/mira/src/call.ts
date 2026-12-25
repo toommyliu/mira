@@ -1,7 +1,7 @@
 import * as Effect from "effect/Effect";
 
 import { send, type Channel } from "./native.ts";
-import type { WireArgs } from "./wire.generated.ts";
+import { wireFields, type WireArgs, type WireFields, type WireShape } from "./wire.generated.ts";
 
 const failure = (cause: unknown, stack: string | undefined): Error => {
   const message = cause instanceof Error ? cause.message : String(cause);
@@ -33,24 +33,65 @@ const over =
 
 const call = over("call");
 
-const envelope = (domain: string, op: string, args?: object) => ({
-  ...args,
-  domain,
-  op,
-  toJSON: undefined,
-});
+export const prepared = <T>(build: () => T): (() => T) => {
+  try {
+    const value = build();
+    return () => value;
+  } catch (error) {
+    return () => {
+      throw error;
+    };
+  }
+};
 
-export const callDomain =
-  <D extends Exclude<keyof WireArgs, "http">>(
-    domain: D,
-  ): (<A>(...request: WireArgs[D] | [prepare: () => WireArgs[D]]) => Effect.Effect<A>) =>
-  <A>(op: WireArgs[D][0] | (() => WireArgs[D]), args?: WireArgs[D][1]) => {
-    if (typeof op !== "function") return call<A>(envelope(domain, op, args));
-    return call<A>(() => {
-      const [operation, fields] = op();
-      return envelope(domain, operation, fields);
-    });
+export const finite = (key: string, value: number): number => {
+  if (!Number.isFinite(value)) throw new RangeError(`${key} must be a finite number`);
+  return value;
+};
+
+const isTuple = (shape: WireShape): shape is Extract<WireShape, readonly unknown[]> =>
+  Array.isArray(shape);
+
+const pick = (key: string, shape: WireShape, value: unknown): unknown => {
+  if (shape === "json") return value;
+  if (typeof value === "number") return finite(key, value);
+  if (typeof value === "function" || typeof value === "symbol")
+    throw new TypeError(`Mira can't send a ${typeof value} as ${key}`);
+  if (shape === "scalar" || typeof value !== "object" || value === null) return value;
+  if (!isTuple(shape)) return pickFields(shape, value);
+  if (shape.length === 1)
+    return Array.isArray(value) ? value.map((item) => pick(key, shape[0], item)) : value;
+  const [tag, variants] = shape;
+  return pickFields(variants[Reflect.get(value, tag)] ?? { [tag]: "scalar" }, value);
+};
+
+const pickFields = (fields: WireFields, source: object) => {
+  const picked: Record<string, unknown> = {};
+  for (const key in fields) {
+    const shape = fields[key];
+    const value: unknown = Reflect.get(source, key);
+    if (shape !== undefined && value !== undefined) picked[key] = pick(key, shape, value);
+  }
+  return picked;
+};
+
+export const callDomain = <D extends Exclude<keyof WireArgs, "http">>(
+  domain: D,
+): (<A>(...request: WireArgs[D] | [prepare: () => WireArgs[D]]) => Effect.Effect<A>) => {
+  const wire = (op: WireArgs[D][0], args?: WireArgs[D][1]) => {
+    const fields = wireFields[domain][op];
+    return fields && args ? { domain, op, ...pickFields(fields, args) } : { domain, op };
   };
+  return <A>(request: WireArgs[D][0] | (() => WireArgs[D]), given?: WireArgs[D][1]) =>
+    call<A>(
+      typeof request === "function"
+        ? () => {
+            const [op, args] = request();
+            return wire(op, args);
+          }
+        : prepared(() => wire(request, given)),
+    );
+};
 
 export const callHttp: <A>(request: WireArgs["http"]) => Effect.Effect<A> = call;
 

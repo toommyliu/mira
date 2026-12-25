@@ -268,6 +268,8 @@ export default function* () {
   const every = { action: null, enabled: false };
   const options = { rooms, stalled, every, label: "farm" };
   yield* Script.options.update(options);
+  const open = { kind: "public", room: 4242 } as const;
+  yield* Script.options.update({ rooms: open });
 }
 "#,
         json!([
@@ -275,7 +277,8 @@ export default function* () {
             { "domain": "autoRelogin", "op": "update", "enabled": true, "server": null },
             { "domain": "autoRelogin", "op": "update", "retries": 0 },
             { "domain": "scriptOptions", "op": "update", "rooms": { "kind": "private", "room": 4242 },
-              "stalled": { "minutes": 15 }, "every": { "action": null } }
+              "stalled": { "minutes": 15 }, "every": { "action": null } },
+            { "domain": "scriptOptions", "op": "update", "rooms": { "kind": "public" } }
         ]),
     );
 }
@@ -1467,6 +1470,89 @@ export default function* () {
         ]
         .map(Request::Flash)
     );
+}
+
+#[test]
+fn invalid_queries_fail_the_call_instead_of_acting_on_something_else() {
+    for call in [
+        "Shops.buy({ shopItemId: 1.5, itemId: 11482 })",
+        "Combat.useSkill(1, { target: null })",
+        "Combat.useSkill(1, { target: Combat.getTarget })",
+    ] {
+        let source = format!(
+            r#"import {{ Combat, Shops }} from "mira";
+
+export default function* () {{
+  yield* {call};
+}}
+"#
+        );
+        let folder = Folder::new(&[("main.js", &source)]);
+        let player = FakePlayer::default();
+        let finished = start(
+            &folder,
+            "main.js",
+            Limits::default(),
+            player.answering(|_, _| Some(Ok(json!(true)))),
+        )
+        .finish();
+        let (message, stack) = failure(&finished.outcome);
+        assert!(message.contains("Mira can't send"), "{call}: {message}");
+        assert!(stack.contains("main.js:4"), "{call}: {stack}");
+        assert_eq!(player.seen(), [Seen::Ended], "{call}");
+    }
+}
+
+#[test]
+fn numbers_that_are_not_finite_throw_range_errors_when_yielded_before_any_player_call() {
+    let folder = Folder::new(&[(
+        "main.js",
+        r#"import { AutoRelogin, Combat, Events, Inventory, Quests, Script, Settings, Shops } from "mira";
+
+const profile = (step) => ({ profile: { onCooldown: "wait", steps: [{ skill: 1, ...step }] } });
+const calls = {
+  quantity: (number) => Inventory.contains("Gem", number),
+  itemId: (number) => Inventory.equip({ itemId: number }),
+  shopItemId: (number) => Shops.getItem({ shopItemId: number }),
+  monMapId: (number) => Combat.kill("*", { targetPriority: [{ monMapId: number }] }),
+  questIds: (number) => Quests.acceptBatch([13, number]),
+  rewardItemId: (number) => Quests.register([{ questId: 13, rewardItemId: number }]),
+  room: (number) => Script.options.update({ rooms: { kind: "private", room: number } }),
+  minutes: (number) => Script.options.update({ stalled: { minutes: number } }),
+  walkSpeed: (number) => Settings.update({ walkSpeed: number }),
+  delaySeconds: (number) => AutoRelogin.update({ delaySeconds: number }),
+  skills: (number) => Combat.kill("*", { skills: [1, number] }),
+  targetId: (number) => Events.subscribe({ type: "auraAdded", targetId: number }),
+  atMost: (number) => Combat.kill("*", profile({ when: [{ type: "mp", atMost: number }] })),
+};
+
+export default function* () {
+  for (const [field, call] of Object.entries(calls)) {
+    for (const number of [NaN, Infinity, -Infinity]) {
+      const action = call(number);
+      try {
+        yield* action;
+      } catch (error) {
+        const named = error instanceof RangeError && error.message.includes(field);
+        if (named && error.stack.includes("main.js")) continue;
+        throw error;
+      }
+      throw new Error(`accepted ${number} as ${field}`);
+    }
+  }
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let finished = start(
+        &folder,
+        "main.js",
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(null)))),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(player.seen(), [Seen::Ended]);
 }
 
 #[test]
