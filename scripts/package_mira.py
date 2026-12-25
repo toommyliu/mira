@@ -172,11 +172,9 @@ def build_app(work, *, release):
     binary = Path("target") / ("release" if release else "debug") / "mira"
     run(["scripts/bundle-app", binary, app, version])
     resources = app / "Contents/Resources"
-    packages = run(["git", "cat-file", "-e", "HEAD:script-packages"], check=False, stderr=subprocess.DEVNULL)
-    if packages.returncode == 0:
-        archive = work / "scripts.tar"
-        run(["git", "archive", "-o", archive, "HEAD", "script-packages"])
-        run(["tar", "-xf", archive, "-C", resources])
+    archive = work / "scripts.tar"
+    run(["git", "archive", "-o", archive, "HEAD", "script-packages"])
+    run(["tar", "-xf", archive, "-C", resources])
     local = Path("target/Resources/skua")
     if release:
         build_runner(work, version).rename(resources / "skua")
