@@ -3,17 +3,18 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 
 import { format } from "oxfmt";
 
+import {
+  RustRequests,
+  camelCase,
+  rust,
+  rustFields,
+  structRules,
+  visibility,
+  type RustField,
+} from "./rust-requests.ts";
 import { RustModule, split, tokens } from "./rust-wire.ts";
 
 const output = new URL("../packages/mira/src/wire.generated.ts", import.meta.url);
-const rust = (module: string) =>
-  readFileSync(new URL(`../src/scripting/${module}.rs`, import.meta.url), "utf8");
-
-const camelCase = (variant: string) => variant.charAt(0).toLowerCase() + variant.slice(1);
-const structRules = ['rename_all="camelCase"', "deny_unknown_fields"];
-const requestRules = [...structRules, 'tag="op"', 'rename_all_fields="camelCase"'];
-const visibility = /^(?:pub |pub\((?:crate|super)\))/;
-
 const structs = new Map<string, readonly string[]>([
   ["scripting::automation::RulePatch", structRules],
   ["automation::quests::Registered", structRules],
@@ -121,50 +122,6 @@ function unionShape(shapes: Shape[], context: string): Shape {
   return merged;
 }
 
-function fieldType(
-  module: RustModule,
-  type: string,
-  rule: string | undefined,
-  context: string,
-): string {
-  switch (rule) {
-    case undefined:
-    case "default":
-    case "skip_serializing":
-      return type;
-    case 'default,deserialize_with="present"':
-    case 'default,deserialize_with="rounded"': {
-      const method = rule.includes("present") ? "present" : "rounded";
-      if (
-        (module.path === "automation::config" ||
-          module.resolve(method) === `automation::config::${method}`) &&
-        type.startsWith(method === "present" ? "Option<" : "Option<u32>")
-      )
-        return method === "present" ? type.slice("Option<".length, -1) : type;
-      break;
-    }
-    case 'deserialize_with="decimal"':
-      if (module.path === "scripting::events" && type === "f64") return "String";
-      break;
-    case 'default,skip_serializing_if="Millis::is_zero"':
-      if (module.resolve(type) === "domain::arguments::Millis") return type;
-      break;
-    case 'deserialize_with="MonMapId::deserialize_query",serialize_with="MonMapId::serialize_number"':
-      if (module.resolve(type) === "domain::world::MonMapId") return type;
-      break;
-    case 'default,skip_serializing_if="Measure::is_stacks"':
-      if (module.resolve(type) === "domain::profiles::Measure") return type;
-      break;
-    case 'default,skip_serializing_if="Vec::is_empty"':
-      if (type.startsWith("Vec<")) return type;
-      break;
-    case 'default,skip_serializing_if="Option::is_none"':
-      if (type.startsWith("Option<")) return type;
-      break;
-  }
-  throw new Error(`Unsupported serde rule in ${context}: ${rule} on ${type}`);
-}
-
 type Request = { operation: string; tuple: string; fields?: Fields };
 
 function printer(definitions: Map<string, Wire>) {
@@ -193,26 +150,9 @@ function printer(definitions: Map<string, Wire>) {
   return { constants, literal };
 }
 
-class WireTypes {
+class WireTypes extends RustRequests {
   readonly imports = new Set<string>();
   readonly definitions = new Map<string, Wire>();
-  readonly modules = new Map<string, RustModule>();
-  readonly read: typeof rust;
-
-  constructor(read = rust) {
-    this.read = read;
-  }
-
-  module(path: string): RustModule {
-    const cached = this.modules.get(path);
-    if (cached) return cached;
-    const file = path.startsWith("scripting::")
-      ? path.slice("scripting::".length)
-      : "../" + path.replaceAll("::", "/");
-    const module = new RustModule(path, this.read(path === "army" ? "../army/mod" : file));
-    this.modules.set(path, module);
-    return module;
-  }
 
   resolve(module: RustModule, type: string, context: string): Wire {
     if (type.startsWith("(") && type.endsWith(")")) {
@@ -432,67 +372,22 @@ class WireTypes {
   }
 
   fields(module: RustModule, input: string[], context: string, camel = true): Field[] {
-    return input.map((field) => {
-      const attribute = field.match(/^#\[serde\(([^)]*)\)\]/);
-      const rules = attribute?.[1];
-      const raw = field.slice(attribute?.[0].length ?? 0).replace(visibility, "");
-      const match = raw.match(/^([a-z][a-z0-9]*(?:_[a-z0-9]+)*):(.+)$/);
-      if (!match?.[1] || !match[2]) throw new Error(`Unsupported field in ${context}: ${field}`);
-      const [, keyName, type] = match;
-      const rename = rules?.match(/^rename="([A-Za-z_]\w*)"$/)?.[1];
-      const key =
-        rename ?? (camel ? keyName.replace(/_(\w)/g, (_, c: string) => c.toUpperCase()) : keyName);
-      const optional = type.startsWith("Option<") || rules?.startsWith("default") === true;
-      const value = fieldType(module, type, rename ? undefined : rules, `${context}.${key}`);
-      return { key, optional, ...this.resolve(module, value, `${context}.${key}`) };
-    });
+    return this.resolveFields(rustFields(module, input, context, camel), context);
   }
 
-  change(module: RustModule, patch: string): Field[] {
-    const path = module.resolve(patch);
-    if (
-      module.resolve("Change") !== "scripting::automation::Change" ||
-      !/^automation::config::\w+Patch$/.test(path)
-    )
-      throw new Error(`Unsupported Change<${path}> in ${module.path}`);
-    const wrapper = this.module("scripting::automation");
-    const fields = wrapper.members("struct", "Change", ["deny_unknown_fields"], patch);
-    const config = this.module("automation::config");
-    const name = path.slice(path.lastIndexOf("::") + 2);
-    const flattened = fields.filter((field) => field.startsWith("#[serde(flatten)]"));
-    if (
-      flattened.length !== 1 ||
-      flattened[0]?.slice("#[serde(flatten)]".length).replace(visibility, "") !== `patch:${patch}`
-    )
-      throw new Error(`Unsupported Change flatten fields: ${fields.join(", ")}`);
-    return fields.flatMap((field) =>
-      field === flattened[0]
-        ? this.fields(config, config.members("struct", name, structRules), name)
-        : this.fields(wrapper, [field], "Change", false),
-    );
+  private resolveFields(fields: RustField[], context: string): Field[] {
+    return fields.map(({ key, optional, module, type }) => ({
+      key,
+      optional,
+      ...this.resolve(module, type, `${context}.${key}`),
+    }));
   }
 
   requests(module: RustModule, name: string): Request[] {
-    const operations = new Set<string>();
-    return module.members("enum", name, requestRules).map((variant) => {
-      const match = variant.match(/^([A-Z]\w*)(?:\{(.+)\}|\(Box<(\w+)>\)|\(Change<(\w+)>\))?$/);
-      if (!match?.[1]) throw new Error(`Unsupported variant ${name}::${variant}`);
-      const operation = camelCase(match[1]);
-      const context = `${module.path}::${name}::${match[1]}`;
-      if (operations.has(operation)) throw new Error(`Duplicate operation ${context}`);
-      operations.add(operation);
+    return this.variants(module, name).map(({ operation, context, fields: raw }) => {
       const op = `op: "${operation}"`;
-      let fields: Field[];
-      if (match[2]) fields = this.fields(module, split(tokens(match[2]), context), context);
-      else if (match[3]) {
-        if (module.resolve("Box") !== "Box") throw new Error(`Unsupported Box in ${context}`);
-        fields = this.fields(module, module.members("struct", match[3], structRules), context);
-      } else if (match[4]) fields = this.change(module, match[4]);
-      else return { operation, tuple: `[${op}]` };
-      for (const { key } of fields) {
-        if (key === "op" || key === "domain" || key === "toJSON")
-          throw new Error(`Reserved field ${context}.${key}`);
-      }
+      if (!raw.length) return { operation, tuple: `[${op}]` };
+      const fields = this.resolveFields(raw, context);
       const optional = fields.every((field) => field.optional);
       const { type, shape } = objectType(fields, context);
       return { operation, tuple: `[${op}, args${optional ? "?" : ""}: ${type}]`, fields: shape };
@@ -508,28 +403,17 @@ export function requestTuples(source: string, name: string): string[] {
 
 export async function generateWire(read = rust): Promise<string> {
   const types = new WireTypes(read);
-  const calls = types.module("scripting::calls");
   const domains = new Map<string, string>();
   const operations = new Map<string, Request[]>();
-  for (const call of calls.members("enum", "ScriptRequest", [
-    'tag="domain"',
-    'rename_all="camelCase"',
-  ])) {
-    if (call === "#[serde(skip)]Skua(skua::Request)") continue;
-    const path = call.match(/^([A-Z]\w*)\((\w+)::(\w+)\)$/);
-    if (!path?.[1] || !path[2] || !path[3]) throw new Error(`Unsupported ScriptRequest::${call}`);
-    const domain = camelCase(path[1]);
-    if (domains.has(domain)) throw new Error(`Duplicate ScriptRequest::${domain}`);
-    const origin = calls.resolve(path[2]);
-    if (!/^scripting::\w+$/.test(origin))
-      throw new Error(`Unsupported ScriptRequest module ${origin}`);
+  for (const { domain, origin, name, skua } of types.domains()) {
+    if (skua) continue;
     const module = types.module(origin);
     if (domain === "http") {
-      const fields = types.fields(module, module.members("struct", path[3], structRules), domain);
+      const fields = types.fields(module, module.members("struct", name, structRules), domain);
       fields.unshift({ key: "domain", ...scalar('"http"'), optional: false });
       domains.set(domain, objectType(fields, domain).type);
     } else {
-      const requests = types.requests(module, path[3]);
+      const requests = types.requests(module, name);
       operations.set(domain, requests);
       domains.set(domain, requests.map(({ tuple }) => tuple).join(" | "));
     }
