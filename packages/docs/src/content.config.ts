@@ -9,7 +9,7 @@ import { source } from "./version.ts";
 export const collections = {
   docs: defineCollection({
     loader: glob({
-      pattern: "**/*.{md,mdx}",
+      pattern: "**/*.md",
       base: join(source, "packages", "docs", "src", "content", "docs"),
     }),
     schema: z.object({

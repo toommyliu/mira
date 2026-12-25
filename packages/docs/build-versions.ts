@@ -78,7 +78,14 @@ async function git(...args: string[]): Promise<string> {
 
 async function releases(): Promise<Release[]> {
   const tags = async () => {
-    const list = await git("tag", "--list", "v*", "--format=%(objectname) %(refname:strip=2)");
+    const list = await git(
+      "tag",
+      "--merged",
+      "HEAD",
+      "--list",
+      "v*",
+      "--format=%(objectname) %(refname:strip=2)",
+    );
     return list.split("\n").flatMap((line) => {
       const [ref, tag] = line.split(" ");
       return tag && ref && stableTag.test(tag) ? [{ tag, ref }] : [];
