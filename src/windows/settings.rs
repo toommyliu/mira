@@ -13,7 +13,7 @@ use mira_ui::{
     h_flex,
     primitives::{
         Alert, Button, ColorPicker, Dialog, Icon, Input, InputEvent, Numeric, QrCode, Radio,
-        RadioGroup, Scrollbar, Select, Switch, Tab, Tabs,
+        RadioGroup, Scrollbar, Select, Switch, Tab, Tabs, Toast,
         button::{Size, Variant as ButtonVariant},
         text_field::Find,
     },
@@ -354,27 +354,42 @@ fn notify(cx: &mut App) {
     });
 }
 
-pub(super) fn save_warning(cx: &App) -> Option<gpui::Div> {
-    use settings::save::SaveState;
-    use std::io::ErrorKind;
-
+fn save_problem(cx: &App) -> Option<(&'static str, std::io::ErrorKind)> {
     let app = settings::save_state(cx);
     let accounts = account_settings::save_state(cx);
-    let (title, error) = match (app.problem(), accounts.problem()) {
+    Some(match (app.problem(), accounts.problem()) {
         (None, None) => return None,
         (Some(error), None) => ("Couldn’t save settings", error),
         (None, Some(error)) => ("Couldn’t save account settings", error),
         (Some(error), Some(_)) => ("Couldn’t save app and account settings", error),
-    };
+    })
+}
+
+pub(super) fn save_toast(cx: &App) -> Option<Toast> {
+    let (title, _) = save_problem(cx)?;
+    Some(
+        Toast::new(title)
+            .tone(Tone::Danger)
+            .body("Try again in Settings"),
+    )
+}
+
+pub(super) fn save_warning(cx: &App) -> Option<gpui::Div> {
+    use settings::save::SaveState;
+    use std::io::ErrorKind;
+
+    let (title, error) = save_problem(cx)?;
+    let app = settings::save_state(cx);
+    let accounts = account_settings::save_state(cx);
     let detail = match error {
         ErrorKind::AlreadyExists if app.problem().is_none() => {
-            "A character folder already uses this username. Choose another username and try again."
+            Some("A character folder already uses this username. Choose another username.")
         }
-        ErrorKind::StorageFull => "Free up disk space and try again before quitting.",
+        ErrorKind::StorageFull => Some("Free up disk space and try again."),
         ErrorKind::PermissionDenied | ErrorKind::ReadOnlyFilesystem => {
-            "Check write access to the Mira folder in Application Support and try again before quitting."
+            Some("Check that you can write to the Mira folder in Application Support.")
         }
-        _ => "Try again before quitting to keep your changes.",
+        _ => None,
     };
     let retry = Button::new("retry-settings", "Try again")
         .size(Size::Small)
@@ -387,7 +402,7 @@ pub(super) fn save_warning(cx: &App) -> Option<gpui::Div> {
     Some(
         div().flex_none().p(cx.theme().space(2.0)).child(
             Alert::new("unsaved-settings", Tone::Danger, title)
-                .body(detail)
+                .when_some(detail, |alert, detail| alert.body(detail))
                 .action(
                     div()
                         .debug_selector(|| "retry-settings".into())

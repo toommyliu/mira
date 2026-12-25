@@ -18,6 +18,7 @@ mod log_page;
 mod manager;
 mod menu;
 pub(crate) mod migrations;
+mod notices;
 mod package_dialogs;
 mod packet_lines;
 mod packet_log;

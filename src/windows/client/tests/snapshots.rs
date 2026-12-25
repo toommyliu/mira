@@ -27,7 +27,7 @@ fn snapshot_dotnet_download() {
             );
             let client = Client::empty_for_tests(&folder, cx);
             client.update(cx, |client, cx| {
-                client.dotnet = Notice::watch(window, cx, |client| &mut client.dotnet);
+                client.watch_notices(window, cx);
             });
             client
         },
@@ -674,7 +674,7 @@ fn snapshot_player_and_chrome_share_the_same_frame() {
 }
 
 #[test]
-fn snapshot_save_warning_below_the_game() {
+fn snapshot_client_save_toast() {
     use crate::{
         automation::game_settings::RenderingMode,
         ruffle::{Msg, Runtime, Surface},
@@ -696,6 +696,7 @@ fn snapshot_save_warning_below_the_game() {
                 settings::set_confirm_close(false, cx);
                 let client = Client::empty_for_tests(dir.path(), cx);
                 client.update(cx, |client, cx| {
+                    client.watch_notices(window, cx);
                     client.sidebar.open = count == 1;
                     if count > 1 {
                         client.layout = Layout::Grid;
@@ -729,26 +730,20 @@ fn snapshot_save_warning_below_the_game() {
                             }
                             _ => None,
                         })
-                        .expect("a frame sized to fit above the warning");
+                        .expect("a game frame");
                     frames.try_send(Surface::rendered(viewport, color)).unwrap();
                     cx.update(|cx| cx.spawn(async move |_| frames.closed().await).detach());
                 }
                 cx.run_until_parked();
-                let tile = cx
-                    .update_window(window, |root, window, cx| {
-                        let client = root.downcast::<Client>().unwrap();
-                        let client = client.read(cx);
-                        let active = client.sessions[client.active].view.read(cx);
-                        assert!(active.pointer_ready());
-                        active.player_bounds.to_device_pixels(window.scale_factor())
-                    })
-                    .unwrap();
-                let image = cx.capture_screenshot(window).unwrap();
-                let x = u32::from(tile.center().x);
-                let y = u32::from(tile.bottom());
-                let player = [color.r, color.g, color.b, color.a];
-                assert_eq!(image.get_pixel(x, y - 1).0, player);
-                assert_ne!(image.get_pixel(x, y).0, player);
+                crate::windows::dotnet::Notice::measure(cx, window);
+                cx.update_window(window, |root, window, cx| {
+                    let client = root.downcast::<Client>().unwrap();
+                    let client = client.read(cx);
+                    let active = client.sessions[client.active].view.read(cx);
+                    assert!(active.pointer_ready());
+                    assert_eq!(active.player_bounds.bottom(), window.viewport_size().height);
+                })
+                .unwrap();
             },
         );
     }

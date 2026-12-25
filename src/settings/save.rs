@@ -19,6 +19,10 @@ impl SaveState {
     }
 }
 
+pub(crate) struct SaveProblemsChanged;
+
+impl gpui::Global for SaveProblemsChanged {}
+
 pub(crate) enum Queue {
     /// Each snapshot includes every edit so far.
     Latest,
@@ -59,7 +63,12 @@ impl<T: Send + 'static> Writer<T> {
                 }
                 progress.set((id, error.map_or(SaveState::Saved, SaveState::Failed)));
                 if previous.problem().is_some() || error.is_some() {
-                    cx.update(App::refresh_windows);
+                    cx.update(|cx| {
+                        if previous.problem() != error {
+                            cx.set_global(SaveProblemsChanged);
+                        }
+                        cx.refresh_windows();
+                    });
                 }
             }
         })
