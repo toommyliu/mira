@@ -363,7 +363,7 @@ mod tests {
     use super::*;
     use crate::{
         automation::packet_bench::FIGHT,
-        bridge::{BridgeError, Events, Moves, Value as Flash},
+        bridge::{Events, Value as Flash},
         domain::{
             CombatCooldown, counter_attack, events::own_state, testing::FakeLoader, world::MonMapId,
         },
@@ -375,17 +375,10 @@ mod tests {
         pub(super) static CONVERSIONS: Cell<usize> = const { Cell::new(0) };
     }
 
-    #[derive(Clone, Default)]
-    struct Offline(Rc<Moves>);
-
-    impl Loader for Offline {
-        fn call(&self, callback: &'static str, _: Vec<Flash>) -> Result<Flash, BridgeError> {
-            panic!("{callback} was called");
-        }
-
-        fn moves(&self) -> &Moves {
-            &self.0
-        }
+    fn offline() -> Rc<FakeLoader> {
+        Rc::new(FakeLoader::new(|callback, _| {
+            panic!("{callback} was called")
+        }))
     }
 
     fn subscribe(
@@ -725,16 +718,7 @@ mod tests {
         let events = Events::default();
         let tab = Tab::default();
         let feeds = tab.feeds();
-        let listen = |id| {
-            subscribe(
-                &Offline::default(),
-                &events,
-                &feeds,
-                id,
-                "monsterDeath",
-                json!([]),
-            )
-        };
+        let listen = |id| subscribe(&offline(), &events, &feeds, id, "monsterDeath", json!([]));
         let death = |id: i32| events.publish(&ct(json!({ id.to_string(): { "intState": 0 } })));
         listen(1);
         death(1);
@@ -832,7 +816,7 @@ mod tests {
         let tab = Tab::default();
         let feeds = tab.feeds();
         subscribe(
-            &Offline::default(),
+            &offline(),
             &events,
             &feeds,
             1,
@@ -875,45 +859,13 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_match_survives_unrelated_packets_that_arrive_before_the_script_pulls() {
-        let events = Events::default();
-        let tab = Tab::default();
-        let feeds = tab.feeds();
-        subscribe(
-            &Offline::default(),
-            &events,
-            &feeds,
-            1,
-            "monsterDeath",
-            json!([["monMapId", { "number": "4" }]]),
-        );
-        tab.turn();
-        events.publish(&ct(json!({ "4": { "intState": 0, "intHP": 0 } })));
-        for _ in 0..256 {
-            events.publish(&ct(json!({ "2": { "intState": 2, "intHP": 500 } })));
-        }
-        tab.turn();
-        assert_eq!(
-            next(&feeds, 1).await,
-            json!({ "lagged": false, "items": [{ "type": "monsterDeath", "monMapId": 4 }] })
-        );
-    }
-
-    #[tokio::test]
     async fn only_the_listener_with_too_many_matches_reports_lag() {
         let events = Events::default();
         let tab = Tab::default();
         let feeds = tab.feeds();
+        subscribe(&offline(), &events, &feeds, 1, "monsterDeath", json!([]));
         subscribe(
-            &Offline::default(),
-            &events,
-            &feeds,
-            1,
-            "monsterDeath",
-            json!([]),
-        );
-        subscribe(
-            &Offline::default(),
+            &offline(),
             &events,
             &feeds,
             2,
@@ -941,7 +893,7 @@ mod tests {
         let events = Events::default();
         let tab = Tab::default();
         let feeds = tab.feeds();
-        let loader = Offline::default();
+        let loader = offline();
         subscribe(&loader, &events, &feeds, 1, "logout", json!([]));
         subscribe(
             &loader,

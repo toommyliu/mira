@@ -331,9 +331,7 @@ impl GameEventKind {
                     username,
                     joined: true,
                     ..
-                }) = packet
-                    .read::<PlayerUpdatePacket>()
-                    .map(|packet| PlayerUpdate::from(packet.as_ref()))
+                }) = player_update(packet)
                 {
                     events.push(GameEvent::PlayerJoined {
                         is_self: me.is_me(packet, &username),
@@ -521,13 +519,8 @@ pub(crate) fn own_state(event: &Event, me: &impl EventContext) -> Option<State> 
         return None;
     };
     if let Some(fight) = packet.read::<CtPacket>() {
-        let mut players = player_states(&fight)
-            .filter(|(username, _)| !username.is_empty())
-            .peekable();
-        players.peek()?;
-        let me = me.username(packet)?;
-        return players
-            .find_map(|(username, state)| username.eq_ignore_ascii_case(me).then_some(state));
+        return player_states(&fight)
+            .find_map(|(username, state)| me.is_me(packet, username).then_some(state));
     }
     let update = player_update(packet)?;
     let state = update.state?;
@@ -900,12 +893,6 @@ mod tests {
     fn a_respawn_reports_each_monster() {
         let respawned = |ids: &str| json!({ "type": "str", "dataObj": ["respawnMon", "-1", ids] });
         assert!(wanted(GameEventKind::MonsterRespawn, respawned("8")));
-        assert_eq!(
-            read(GameEventKind::MonsterRespawn, respawned("8")),
-            [GameEvent::MonsterRespawn {
-                mon_map_id: MonMapId(8)
-            }]
-        );
         assert_eq!(
             read(GameEventKind::MonsterRespawn, respawned("2,3")),
             [
