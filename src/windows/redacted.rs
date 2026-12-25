@@ -15,7 +15,7 @@ use crate::{
 };
 
 const HIDDEN: &str = "Hidden while Redact is on";
-pub(crate) const HIDDEN_VALUE: &str = "Hidden";
+const HIDDEN_VALUE: &str = "Hidden";
 
 #[derive(Default)]
 struct Store {
@@ -128,8 +128,10 @@ fn redact_phase(phase: &mut ScriptPhase) {
 pub(crate) fn summary(mut summary: Summary, cx: &App) -> Summary {
     if on(cx) {
         if let Some(place) = &mut summary.place {
-            place.server = None;
-            place.area = place.area.take().map(|area| redact::map_name(&area).into());
+            place.area = place
+                .area
+                .take()
+                .map(|area| redact::map_name(&area).to_owned().into());
         }
         summary.activity = None;
         if summary

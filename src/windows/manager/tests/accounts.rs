@@ -268,6 +268,48 @@ fn an_older_action_finishing_fine_keeps_a_newer_ones_failure_until_the_next_acti
 }
 
 #[gpui::test]
+fn the_login_server_can_be_changed_while_redact_is_on(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("redacted-server", None, cx);
+    cx.simulate_resize(size(px(1100.0), px(600.0)));
+    cx.simulate_accessibility_activation();
+    cx.update(|_, cx| {
+        crate::settings::set_redact(true, cx);
+        cx.set_global(crate::fleet::servers::ServerDirectory::sample(vec![
+            crate::ruffle::net::Server::sample("Safiria", 42, 100, 20),
+        ]));
+    });
+    manager.update(cx, |manager, cx| {
+        manager.set_servers([id("alt8")].into(), None, cx);
+        manager.checked.insert(id("alt8"));
+    });
+    cx.run_until_parked();
+    let press = |key: &'static str, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes(key);
+        cx.simulate_event(gpui::KeyUpEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+        });
+        cx.run_until_parked();
+    };
+    let focused = |cx: &mut gpui::VisualTestContext| {
+        let tree = accessibility_tree(cx);
+        let node = tree["gpui_focus"].as_str().unwrap_or_default();
+        tree["nodes"][node]["aria"]["label"] == "Login server"
+    };
+    let reached = (0..40).any(|_| {
+        cx.update(|window, cx| window.focus_next(cx));
+        cx.run_until_parked();
+        focused(cx)
+    });
+    assert!(reached, "{}", accessibility_tree(cx));
+    press("enter", cx);
+    press("down", cx);
+    press("enter", cx);
+    let server = cx.update(|_, cx| accounts(cx, &["alt8"]).remove(0).server);
+    assert_eq!(server.as_deref(), Some("Safiria"));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn saving_the_account_form_clears_an_earlier_save_error(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("notice-form-save", None, cx);
     let blocked = block_replacement(dir.join("accounts.json"));

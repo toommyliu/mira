@@ -460,7 +460,6 @@ struct Relogin {
     status: Option<String>,
     servers: Vec<String>,
     inputs: GameBarInputs,
-    redacted: bool,
 }
 
 pub(super) fn on_actions<E: gpui::InteractiveElement>(
@@ -613,13 +612,12 @@ impl PlayerView {
         }
     }
 
-    fn relogin(&self, cx: &App) -> Relogin {
+    fn relogin(&self) -> Relogin {
         Relogin {
             automation: self.automation.clone(),
             status: self.login_status().ok().flatten().and_then(status),
             servers: self.servers.clone(),
             inputs: self.bar.inputs.clone(),
-            redacted: redacted::on(cx),
         }
     }
 }
@@ -1043,7 +1041,7 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
             .disabled(!bar.relogin && !bar.login_captured),
             {
                 let this = this.clone();
-                move |_, window, cx| match this.read_with(cx, |view, cx| view.relogin(cx)) {
+                move |_, window, cx| match this.read_with(cx, |view, _| view.relogin()) {
                     Ok(relogin) => relogin_panel(relogin, &this, window, cx),
                     Err(_) => div().into_any_element(),
                 }
@@ -1617,29 +1615,22 @@ fn relogin_panel(
     let server = {
         let this = this.clone();
         let current = settings.server.clone();
-        let redact = relogin.redacted;
-        let value = match &current {
-            Some(_) if redact => redacted::HIDDEN_VALUE.to_owned(),
-            Some(server) => server.clone(),
-            None => LAST_SERVER.to_owned(),
-        };
-        DropdownMenu::row("server", "Server", value, cx)
-            .disabled(redact)
-            .items(move |_, _| {
-                let choices = std::iter::once(None).chain(servers.iter().cloned().map(Some));
-                choices
-                    .map(|server| {
-                        let this = this.clone();
-                        let label = server.clone().unwrap_or_else(|| LAST_SERVER.to_owned());
-                        MenuItem::radio(label, server == current, move |_, cx| {
-                            let server = server.clone();
-                            update(&this, cx, |view, cx| {
-                                view.change_auto_relogin(|settings| settings.server = server, cx)
-                            })
+        let value = current.clone().unwrap_or_else(|| LAST_SERVER.to_owned());
+        DropdownMenu::row("server", "Server", value, cx).items(move |_, _| {
+            let choices = std::iter::once(None).chain(servers.iter().cloned().map(Some));
+            choices
+                .map(|server| {
+                    let this = this.clone();
+                    let label = server.clone().unwrap_or_else(|| LAST_SERVER.to_owned());
+                    MenuItem::radio(label, server == current, move |_, cx| {
+                        let server = server.clone();
+                        update(&this, cx, |view, cx| {
+                            view.change_auto_relogin(|settings| settings.server = server, cx)
                         })
                     })
-                    .collect()
-            })
+                })
+                .collect()
+        })
     };
     let row = || h_flex().h(layout.control).px(layout.space(2.0));
     let server_hint = relogin.servers.is_empty().then(|| {
@@ -2997,7 +2988,6 @@ mod tests {
                     status: status(&connection),
                     servers: servers.clone(),
                     inputs: inputs.clone(),
-                    redacted: false,
                 };
                 relogin_panel(relogin, &WeakEntity::new_invalid(), window, cx)
             }),
