@@ -6,6 +6,7 @@ import {
   DialogTitle,
 } from "@ui-sdk/solid/dialog";
 import { Input } from "@ui-sdk/solid/input";
+import { Listbox, ListboxItem, createListboxController } from "@ui-sdk/solid/listbox";
 import {
   For,
   Match,
@@ -434,12 +435,33 @@ export function ServerPicker(props: {
       load.retry();
     }, wait);
   };
+  const [sending, setSending] = createSignal<string | null>(null);
   const choose = async (server: string) => {
+    if (sending() !== null) return;
+    setSending(server);
     const failed = await sendBulk(remote, { action: "select_server", server }, props.members);
+    setSending(null);
     props.onSent?.(failed);
   };
+  const options = createListboxController<string>();
+  let panel: HTMLElement | undefined;
+  createEffect(
+    () => list() !== null,
+    (loaded) => {
+      const popup = panel?.closest('[role="dialog"]') ?? null;
+      // The listbox ignores focus() until its own mount effects have run.
+      if (loaded && popup !== null && popup === document.activeElement) {
+        queueMicrotask(() => options.focus());
+      }
+    },
+  );
   return (
-    <div class="servers-panel">
+    <div
+      class="servers-panel"
+      ref={(element) => {
+        panel = element;
+      }}
+    >
       <Show when={list() === null}>
         <LoadProblem state={load.state()} onRetry={load.retry} loading="Checking servers…" />
       </Show>
@@ -468,39 +490,50 @@ export function ServerPicker(props: {
               when={loaded().servers.length > 0}
               fallback={<p class="empty">No servers found.</p>}
             >
-              <ul class="servers">
-                <For each={loaded().servers}>
+              <Listbox
+                class="servers"
+                controller={options}
+                activation="manual"
+                aria-label="Servers"
+                value={current()}
+                onValueChange={(server) => {
+                  if (server !== null) void choose(server);
+                }}
+              >
+                <For each={loaded().servers} keyed={(server: Server) => server.name}>
                   {(server) => (
-                    <li>
-                      <Act
-                        class="server"
-                        variant="ghost"
-                        onPress={() => choose(server.name)}
-                        disabled={!server.online || server.name === current()}
-                      >
-                        <strong class="server-name">{server.name}</strong>
-                        <Show when={server.members}>
-                          <span class="server-note members">Members</span>
-                        </Show>
-                        <Show when={on(server.name) > 0}>
-                          <span class="server-note">
-                            {server.name === current() ? "Current" : `${on(server.name)} here`}
-                          </span>
-                        </Show>
-                        <span class="server-count tnum">{population(server)}</span>
-                        <span class="server-ping tnum">
-                          {server.pingMs === null ? null : `${server.pingMs} ms`}
+                    <ListboxItem
+                      class="btn server"
+                      data-variant="ghost"
+                      data-pending={sending() === server().name ? "" : undefined}
+                      value={server().name}
+                      label={server().name}
+                      disabled={
+                        remote.blocked() !== null || !server().online || server().name === current()
+                      }
+                    >
+                      <strong class="server-name">{server().name}</strong>
+                      <Show when={server().members}>
+                        <span class="server-note members">Members</span>
+                      </Show>
+                      <Show when={on(server().name) > 0}>
+                        <span class="server-note">
+                          {server().name === current() ? "Current" : `${on(server().name)} here`}
                         </span>
-                        <span class="signal" data-level={signal(server.pingMs)} aria-hidden="true">
-                          <i />
-                          <i />
-                          <i />
-                        </span>
-                      </Act>
-                    </li>
+                      </Show>
+                      <span class="server-count tnum">{population(server())}</span>
+                      <span class="server-ping tnum">
+                        {server().pingMs === null ? null : `${server().pingMs} ms`}
+                      </span>
+                      <span class="signal" data-level={signal(server().pingMs)} aria-hidden="true">
+                        <i />
+                        <i />
+                        <i />
+                      </span>
+                    </ListboxItem>
                   )}
                 </For>
-              </ul>
+              </Listbox>
             </Show>
           </>
         )}
