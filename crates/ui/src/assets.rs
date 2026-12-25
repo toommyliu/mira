@@ -49,6 +49,14 @@ impl AssetSource for Assets {
             "icons/triangle-alert.svg" => {
                 include_str!("../assets/icons/lucide/triangle-alert.svg")
             }
+            "icons/app-window.svg" => include_str!("../assets/icons/lucide/app-window.svg"),
+            "icons/chevron-left.svg" => include_str!("../assets/icons/lucide/chevron-left.svg"),
+            "icons/house.svg" => include_str!("../assets/icons/lucide/house.svg"),
+            "icons/list-x.svg" => include_str!("../assets/icons/lucide/list-x.svg"),
+            "icons/pause.svg" => include_str!("../assets/icons/lucide/pause.svg"),
+            "icons/play.svg" => include_str!("../assets/icons/lucide/play.svg"),
+            "icons/skip-forward.svg" => include_str!("../assets/icons/lucide/skip-forward.svg"),
+            "icons/trash.svg" => include_str!("../assets/icons/lucide/trash.svg"),
             "icons/x.svg" => include_str!("../assets/icons/lucide/x.svg"),
             "icons/circle-dashed.svg" => include_str!("../assets/icons/lucide/circle-dashed.svg"),
             "icons/circle-dot.svg" => include_str!("../assets/icons/lucide/circle-dot.svg"),

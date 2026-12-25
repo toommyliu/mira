@@ -21,6 +21,8 @@ use crate::{
 
 pub(crate) type Content = Rc<dyn Fn(&PopoverClose, &mut Window, &mut App) -> AnyElement>;
 
+type OpenChange = Rc<dyn Fn(bool, &mut Window, &mut App)>;
+
 pub(super) const POPOVER_WIDTH: Pixels = px(288.0);
 
 #[derive(Clone)]
@@ -183,8 +185,13 @@ pub struct Popover {
     content: Content,
     placement: Placement,
     width: Pixels,
+    height: Option<Pixels>,
+    spans_trigger: bool,
     inset: Option<Pixels>,
     default_open: bool,
+    open: Option<bool>,
+    stays_open_in_background: bool,
+    on_open_change: Option<OpenChange>,
 }
 
 impl Popover {
@@ -195,8 +202,13 @@ impl Popover {
             content: Rc::new(|_, _, _| div().into_any_element()),
             placement: Placement::new(Side::Bottom, Align::Center),
             width: POPOVER_WIDTH,
+            height: None,
+            spans_trigger: false,
             inset: None,
             default_open: false,
+            open: None,
+            stays_open_in_background: false,
+            on_open_change: None,
         }
     }
 
@@ -218,7 +230,17 @@ impl Popover {
         self
     }
 
-    pub(crate) fn inset(mut self, inset: Pixels) -> Self {
+    pub fn height(mut self, height: Pixels) -> Self {
+        self.height = Some(height);
+        self
+    }
+
+    pub fn spans_trigger(mut self) -> Self {
+        self.spans_trigger = true;
+        self
+    }
+
+    pub fn inset(mut self, inset: Pixels) -> Self {
         self.inset = Some(inset);
         self
     }
@@ -237,6 +259,21 @@ impl Popover {
         self.default_open = open;
         self
     }
+
+    pub fn open(mut self, open: bool) -> Self {
+        self.open = Some(open);
+        self
+    }
+
+    pub fn stays_open_in_background(mut self) -> Self {
+        self.stays_open_in_background = true;
+        self
+    }
+
+    pub fn on_open_change(mut self, f: impl Fn(bool, &mut Window, &mut App) + 'static) -> Self {
+        self.on_open_change = Some(Rc::new(f));
+        self
+    }
 }
 
 impl RenderOnce for Popover {
@@ -246,40 +283,63 @@ impl RenderOnce for Popover {
             .trigger
             .unwrap_or_else(|| Button::new((self.id.clone(), "trigger"), "Open"));
         let label = trigger.label().clone();
-        let trigger_focus = nav::focus_handle((self.id.clone(), "trigger"), window, cx);
+        let trigger_focus = trigger
+            .own_focus()
+            .unwrap_or_else(|| nav::focus_handle((self.id.clone(), "trigger"), window, cx));
         let closer = PopoverClose {
             state: state.clone(),
             focus: Some(trigger_focus.clone()),
         };
-        focus_first_on_open(&self.id, &state, false, window, cx);
-        let is_open = state.read(cx).is_open();
-        let press_state = state.clone();
-        let press_close = closer.clone();
-        let key_state = state.clone();
-        let key_close = closer.clone();
-        let toggle = move |state: &Entity<MenuState>,
-                           close: &PopoverClose,
-                           window: &mut Window,
-                           cx: &mut App| {
-            if state.read(cx).is_open() {
-                close.close(window, cx);
-            } else {
-                menu::open(state, None, None, window, cx);
+        let on_open_change = self.on_open_change;
+        let changed = on_open_change.clone();
+        state.update(cx, |menu, _| {
+            menu.stays_open_in_background = self.stays_open_in_background;
+            if let Some(changed) = changed {
+                menu.on_close = Some(Rc::new(move |window, cx| changed(false, window, cx)));
             }
+        });
+        let was_open = state.read(cx).is_open();
+        if let Some(open) = self.open.filter(|open| *open != was_open) {
+            let (state, closer) = (state.clone(), closer.clone());
+            window.defer(cx, move |window, cx| {
+                if open {
+                    menu::open(&state, None, None, window, cx);
+                } else {
+                    closer.close(window, cx);
+                }
+            });
+        }
+        focus_first_on_open(&self.id, &state, false, window, cx);
+        let is_open = was_open && self.open != Some(false);
+        let toggle = {
+            let (state, closer) = (state.clone(), closer.clone());
+            Rc::new(move |window: &mut Window, cx: &mut App| {
+                if state.read(cx).is_open() {
+                    closer.close(window, cx);
+                } else {
+                    menu::open(&state, None, None, window, cx);
+                    if let Some(changed) = &on_open_change {
+                        changed(true, window, cx);
+                    }
+                }
+            })
         };
+        let key_toggle = toggle.clone();
         let mut trigger = trigger
             .focus(trigger_focus)
             .trigger(
                 is_open,
                 Rc::new(move |_, window, cx| {
-                    toggle(&press_state, &press_close, window, cx);
+                    toggle(window, cx);
                     cx.stop_propagation();
                 }),
                 Rc::new(move |event, window, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space" | "down") {
-                        toggle(&key_state, &key_close, window, cx);
-                        cx.stop_propagation();
+                    match event.keystroke.key.as_str() {
+                        "enter" | "space" if event.is_held => return,
+                        "enter" | "space" | "down" => key_toggle(window, cx),
+                        _ => return,
                     }
+                    cx.stop_propagation();
                 }),
             )
             .attach(menu::trigger_probe(&state).into_any_element());
@@ -287,13 +347,23 @@ impl RenderOnce for Popover {
             return trigger;
         }
         let content = (self.content)(&closer, window, cx);
-        let panel = panel(&self.id, label, closer, Some(self.width), window, cx)
+        let anchor = state.read(cx).trigger_bounds();
+        let width = if self.spans_trigger {
+            self.width.max(anchor.size.width)
+        } else {
+            self.width
+        };
+        let panel = panel(&self.id, label, closer, Some(width), window, cx)
             .when_some(self.inset, |panel, inset| panel.p(inset))
+            .when_some(self.height, |panel, height| {
+                let room = self.placement.room(anchor, window.viewport_size());
+                panel.h(height.min(room))
+            })
             .child(content);
         trigger = trigger.attach(
             menu::attach(
                 self.placement,
-                state.read(cx).trigger_bounds(),
+                anchor,
                 &state,
                 menu::dismiss(&state),
                 window,

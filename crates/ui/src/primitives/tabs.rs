@@ -8,9 +8,9 @@ use gpui::{
 };
 
 use super::{
-    Button, Carried, Carry, ContextMenu, DropdownMenu, Flow, Guests, HoverCard, Icon, MenuItem,
-    Pose, Scrollbar, Sortable,
-    button::Size,
+    Align, Button, Carried, Carry, ContextMenu, DropdownMenu, Flow, Guests, HoverCard, Icon,
+    MenuItem, Pose, Scrollbar, Sortable,
+    button::{Size, Variant},
     menu::{self, Handler, ItemsBuilder, MenuState},
 };
 use crate::{
@@ -348,15 +348,20 @@ impl Render {
                 let id = ElementId::from((self.id.clone(), format!("more-{index}")));
                 let state = menu::state(&id, false, window, cx);
                 let open = state.read(cx).open;
+                let focus = nav::focus_handle((id.clone(), "focus"), window, cx);
+                let held = open || focus.is_focused(window);
                 let trigger = DropdownMenu::new(id)
                     .state(state)
+                    .align(Align::End)
                     .trigger(
                         Button::icon(("more", index), Icon::Ellipsis, format!("{label} actions"))
-                            .size(Size::XSmall)
+                            .variant(if open { Variant::Ghost } else { Variant::Inset })
+                            .size(Size::Small)
+                            .focus(focus)
                             .hide_tooltip(),
                     )
                     .items(move |window, cx| items(window, cx));
-                (trigger, open)
+                (trigger, held)
             });
         let context_menu = menu.map(|items| {
             let id = ElementId::from((self.id.clone(), format!("context-{index}")));
@@ -371,12 +376,12 @@ impl Render {
                 .items(move |window, cx| items(window, cx));
             (context_menu, open)
         });
-        let menu_open = more.as_ref().is_some_and(|(_, open)| *open)
+        let menu_held = more.as_ref().is_some_and(|(_, held)| *held)
             || context_menu.as_ref().is_some_and(|(_, open)| *open);
         let card = tab
             .hover_card
             .take()
-            .filter(|_| pose == Pose::Rest && !menu_open);
+            .filter(|_| pose == Pose::Rest && !menu_held);
         let row = if self.layout != TabLayout::Horizontal {
             self.vertical_tab(base, tab, index, current, pose, more)
         } else {
@@ -410,6 +415,7 @@ impl Render {
         } else {
             (layout.control_lg, theme.space(1.5))
         };
+        let padding_x = layout.space(2.0);
         let hover_fill = theme.sidebar_accent.opacity(if page { 0.5 } else { 0.6 });
         let close = tab.on_close.filter(|_| pose == Pose::Rest).map(|close| {
             Button::icon(("close", index), Icon::X, "Close")
@@ -449,13 +455,13 @@ impl Render {
             }))
             .when(tab.end.is_some() || more.is_some(), |row| {
                 let reveals = more.is_some() || close_over.is_some();
-                let shown = more.as_ref().is_some_and(|(_, open)| *open)
+                let shown = more.as_ref().is_some_and(|(_, held)| *held)
                     || (reveals && current && self.ring);
-                let over = |button: AnyElement| {
+                let over = |top: Pixels, right: Pixels, button: AnyElement| {
                     div()
                         .absolute()
-                        .top_0()
-                        .right(px(-4.0))
+                        .top(top)
+                        .right(right)
                         .when(!shown, |over| {
                             over.invisible().group_hover(GROUP, |over| over.visible())
                         })
@@ -483,10 +489,12 @@ impl Render {
                             )
                         })
                         .when_some(more, |slot, (trigger, _)| {
-                            slot.child(over(trigger.into_any_element()))
+                            let inset = px(3.0);
+                            let (top, right) = (inset - padding_y, inset - padding_x);
+                            slot.child(over(top, right, trigger.into_any_element()))
                         })
                         .when_some(close_over, |slot, close| {
-                            slot.child(over(close.into_any_element()))
+                            slot.child(over(px(0.0), px(-4.0), close.into_any_element()))
                         }),
                 )
             })
@@ -504,7 +512,7 @@ impl Render {
         base.flex()
             .flex_col()
             .flex_none()
-            .px(layout.space(2.0))
+            .px(padding_x)
             .min_h(height)
             .py(padding_y)
             .rounded(theme.radius.control)

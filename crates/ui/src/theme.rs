@@ -108,7 +108,7 @@ impl Default for Layout {
             sidebar: px(208.0),
             inspector: px(340.0),
             compact_overlay: px(640.0),
-            overlay_max_width: px(384.0),
+            overlay_max_width: px(380.0),
             split_forms: px(560.0),
             split_packets: px(760.0),
             card_min: px(240.0),

@@ -324,24 +324,26 @@ pub(crate) struct MenuState {
     pointer: Option<Point<Pixels>>,
     started: bool,
     pub(crate) opened_from_keyboard: bool,
+    pub(super) stays_open_in_background: bool,
+    pub(super) on_close: Option<Handler>,
     _activation: Subscription,
+    _release: Subscription,
     focus_out: Option<Subscription>,
 }
 
 impl MenuState {
     fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let activation = cx.observe_window_activation(window, |menu, window, cx| {
-            if window.is_window_active() || !menu.open {
-                return;
+            if !window.is_window_active() && menu.open && !menu.stays_open_in_background {
+                close_soon(cx.entity(), window, cx);
             }
-            menu.open = false;
-            menu.submenu = None;
-            if let Some(focus) = menu.return_focus.take()
-                && menu.focus.contains_focused(window, cx)
+        });
+        let release = cx.on_release_in(window, |menu, window, cx| {
+            if menu.open
+                && let Some(on_close) = &menu.on_close
             {
-                window.focus(&focus, cx);
+                on_close(window, cx);
             }
-            cx.notify();
         });
         Self {
             open: false,
@@ -362,7 +364,10 @@ impl MenuState {
             pointer: None,
             started: false,
             opened_from_keyboard: false,
+            stays_open_in_background: false,
+            on_close: None,
             _activation: activation,
+            _release: release,
             focus_out: None,
         }
     }
@@ -418,14 +423,7 @@ pub(crate) fn trigger_probe(state: &Entity<MenuState>) -> impl IntoElement {
                 return;
             }
             if area.intersect(&window.content_mask().bounds).is_empty() {
-                let state = state.clone();
-                window.defer(cx, move |window, cx| {
-                    let menu = state.read(cx);
-                    if menu.open {
-                        let restore = menu.focus.contains_focused(window, cx);
-                        close(&state, restore, window, cx);
-                    }
-                });
+                close_soon(state.clone(), window, cx);
             } else if moved {
                 window.request_animation_frame();
             }
@@ -538,16 +536,30 @@ pub(crate) fn hand_off(
 }
 
 pub(crate) fn close(state: &Entity<MenuState>, restore: bool, window: &mut Window, cx: &mut App) {
-    let return_focus = state.update(cx, |menu, cx| {
-        menu.open = false;
+    let (return_focus, on_close) = state.update(cx, |menu, cx| {
+        let was_open = std::mem::take(&mut menu.open);
         menu.submenu = None;
         menu.typeahead = Typeahead::default();
         cx.notify();
-        menu.return_focus.take()
+        let on_close = menu.on_close.clone().filter(|_| was_open);
+        (menu.return_focus.take(), on_close)
     });
     if restore && let Some(handle) = return_focus {
         window.focus(&handle, cx);
     }
+    if let Some(on_close) = on_close {
+        on_close(window, cx);
+    }
+}
+
+fn close_soon(state: Entity<MenuState>, window: &mut Window, cx: &mut App) {
+    window.defer(cx, move |window, cx| {
+        let menu = state.read(cx);
+        if menu.open {
+            let restore = menu.focus.contains_focused(window, cx);
+            close(&state, restore, window, cx);
+        }
+    });
 }
 
 fn activate(
