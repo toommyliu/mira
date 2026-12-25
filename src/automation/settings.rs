@@ -163,8 +163,9 @@ impl Automation {
         }
         let rate_overridden = settings.run_frame_rate.is_some();
         self.publish_game_settings(settings);
-        if let Some(fps) = frame_rate {
-            let fps = self.request_frame_rate(fps);
+        if frame_rate.is_some() || self.frame_rate_requests.borrow().is_some() {
+            let fps =
+                self.request_frame_rate(frame_rate.unwrap_or(game_settings::FrameRate::DEFAULT));
             if !rate_overridden {
                 self.frame_rate.send_replace(Some(fps));
             }
