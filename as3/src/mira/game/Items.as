@@ -4,11 +4,7 @@ package mira.game {
   [BridgeNamespace("items")]
   public class Items {
     private static function quantity(item:Object):int {
-      if (!item) {
-        return 0;
-      }
-
-      return item.sType == "Class" ? 1 : int(item.iQty);
+      return item ? int(ItemLookup.quantity(item)) : 0;
     }
 
     [BridgeExport]

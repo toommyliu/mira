@@ -594,6 +594,7 @@ export type Item = {
   readonly charItemId: number | null;
   readonly name: string;
   readonly description: string;
+  /** Each owned class counts as one. Its progress is in classPoints. */
   readonly quantity: number;
   readonly maxStack: number;
   readonly category: string;
@@ -609,6 +610,7 @@ export type Item = {
   readonly coins: boolean;
   readonly pool: ItemPool;
   readonly classRank: number | null;
+  readonly classPoints: number | null;
   readonly enhancement: Enhancement | null;
 };
 export type TempItem = {
