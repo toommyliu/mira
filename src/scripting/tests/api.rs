@@ -778,6 +778,12 @@ export default function* () {
   const response = yield* Http.request("https://example.com/item", { method: "POST", json: { a: 1 }, timeout: "5 seconds" });
   const item = yield* Http.json(response);
   console.log(`${response.ok} ${response.headers["x-a"]} ${JSON.stringify(item)}`);
+  let reads = 0;
+  yield* Http.request("https://example.com/item", {
+    method: "POST",
+    headers: { "Content-Type": "application/merge-patch+json" },
+    get json() { return ++reads === 1 ? null : undefined; },
+  });
   for (const path of ["missing", "html"]) {
     try {
       yield* fetchJson(`https://example.com/${path}`);
@@ -794,13 +800,15 @@ export default function* () {
   }
   const cyclic: { self?: unknown } = {};
   cyclic.self = cyclic;
-  for (const options of [{ json: 1n }, { json: cyclic }, { timeout: NaN }]) {
+  const invalid = [1n, cyclic, () => 1, Symbol(), { toJSON: () => undefined }, undefined];
+  for (const options of [...invalid.map(json => ({ json })), { timeout: NaN }]) {
     try {
       yield* Http.request("https://example.com/invalid", options);
     } catch (error) {
-      if (!(error instanceof Http.RequestError)) throw error;
-      console.log(`${error._tag} ${error.reason}`);
+      if (error instanceof Http.RequestError && error.reason === "invalidRequest") continue;
+      throw error;
     }
+    throw new Error("sent an invalid request");
   }
 }
 "#,
@@ -842,9 +850,6 @@ export default function* () {
             "ResponseError status 404",
             "ResponseError invalidJson 200",
             "RequestError network https://example.com/down connection refused",
-            "RequestError invalidRequest",
-            "RequestError invalidRequest",
-            "RequestError invalidRequest",
         ]
     );
     let requests: Vec<Request> = player
@@ -870,6 +875,12 @@ export default function* () {
                 headers: [("content-type".into(), "application/json".into())].into(),
                 body: Some(r#"{"a":1}"#.into()),
                 timeout_ms: Some(5000.into()),
+                ..get("item")
+            },
+            HR {
+                method: HM::Post,
+                headers: [("Content-Type".into(), "application/merge-patch+json".into())].into(),
+                body: Some("null".into()),
                 ..get("item")
             },
             get("missing"),
