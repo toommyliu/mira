@@ -2,8 +2,8 @@ import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
 import { test } from "node:test";
 
+import { referenceMarkdown } from "../src/mirror.ts";
 import {
-  commentMarkdown,
   commentText,
   defaultMarkdown,
   deprecationMarkdown,
@@ -11,7 +11,7 @@ import {
   returnsMarkdown,
   summaryMarkdown,
 } from "../src/reference/comment.ts";
-import { failure, reference } from "../src/reference/model.ts";
+import { failure, reference, type Reference } from "../src/reference/model.ts";
 import { convert, load } from "../src/reference/project.ts";
 import { signatureTokens, typeTokens } from "../src/reference/tokens.ts";
 
@@ -40,12 +40,24 @@ const modules = [
   },
 ] as const;
 const project = await convert(modules, fixture("tsconfig.json"));
-const { pages, links } = reference(project, modules);
+const fixtures = reference(project, modules);
+const { pages, links } = fixtures;
 const page = (slug: string) => {
   const found = pages.find((candidate) => candidate.slug === slug);
   assert.ok(found, `no page /reference/${slug}`);
   return found;
 };
+
+function signatureText({ pages, links }: Reference, slug: string, path: string): string {
+  const page = pages.find((candidate) => candidate.slug === slug);
+  const member = page?.members.find((candidate) => candidate.path === path);
+  assert.ok(member?.body.kind === "call");
+  const [signature] = member.body.signatures;
+  assert.ok(signature);
+  return signatureTokens(path, signature, links)
+    .map((token) => token.text)
+    .join("");
+}
 
 test("each namespace gets a page after its module's page", () => {
   assert.deepEqual(
@@ -94,16 +106,7 @@ test("a union tagged by a literal field lists each variant with its fields", () 
 });
 
 test("a type parameter's constraint keeps the alias it was written with", () => {
-  const on = page("world").members.find((member) => member.path === "on");
-  assert.ok(on?.body.kind === "call");
-  const [signature] = on.body.signatures;
-  assert.ok(signature);
-  assert.match(
-    signatureTokens("World.on", signature, links)
-      .map((token) => token.text)
-      .join(""),
-    /^yield\* World\.on<const T extends SignalType>\(/,
-  );
+  assert.match(signatureText(fixtures, "world", "on"), /^yield\* on<const T extends SignalType>\(/);
 });
 
 test("a member shows what yield* gives back and how it fails", () => {
@@ -112,16 +115,20 @@ test("a member shows what yield* gives back and how it fails", () => {
   const [signature] = kill.body.signatures;
   assert.ok(signature);
   assert.equal(
-    signatureTokens("Combat.kill", signature, links)
-      .map((token) => token.text)
-      .join(""),
-    "yield* Combat.kill(query: Query, options?: KillOptions): boolean",
+    signatureText(fixtures, "combat", "kill"),
+    "yield* kill(query: Query, options?: KillOptions): boolean",
   );
   assert.ok(signature.result.kind === "yields");
   assert.equal(
     signature.result.error?.type === "reference" && signature.result.error.name,
     "KillError",
   );
+});
+
+test("Markdown type previews show how to call a method and how it can fail", () => {
+  const text = referenceMarkdown(page("combat"), links, new URL("https://example.org"));
+  assert.match(text, /yield\* refresh\(\): boolean/);
+  assert.match(text, /`refresh`: Refreshes the timer\. Fails with `KillError`\./);
 });
 
 test("a member separates summary, @returns, and @defaultValue tags cleanly", () => {
@@ -200,7 +207,7 @@ test("a deprecation is flagged on its symbol and kept out of the description", (
   assert.ok(alias?.comment && replacement);
   assert.equal(isDeprecated(alias.comment), true);
   assert.equal(isDeprecated(replacement.comment), false);
-  assert.equal(commentMarkdown(alias.comment, links), "");
+  assert.equal(summaryMarkdown(alias.comment, links), "");
 });
 
 test("a module without namespaces is one page imported as a namespace", () => {
@@ -220,15 +227,9 @@ test("a vendored package's generator shows what yield* gives back", () => {
   const dailies = page("packages/dailies");
   assert.equal(dailies.origin, "vendored");
   assert.equal(commentText(dailies.comment), "Daily and weekly quests.");
-  const wheel = dailies.members.find((member) => member.path === "wheelOfDoom");
-  assert.ok(wheel?.body.kind === "call");
-  const [signature] = wheel.body.signatures;
-  assert.ok(signature);
   assert.equal(
-    signatureTokens("Dailies.wheelOfDoom", signature, links)
-      .map((token) => token.text)
-      .join(""),
-    "yield* Dailies.wheelOfDoom(): Spin",
+    signatureText(fixtures, "packages/dailies", "wheelOfDoom"),
+    "yield* wheelOfDoom(): Spin",
   );
   assert.ok([...links.values()].includes("/reference/packages/dailies/#Spin"));
 });
@@ -246,19 +247,12 @@ test("documented fields inside intersection and union aliases are surfaced", asy
 
 test("script signatures show the yielded result and omit the scope supplied by Mira", async () => {
   const runtime = await load();
-  const signature = (slug: string, path: string) => {
-    const page = runtime.pages.find((candidate) => candidate.slug === slug);
-    const member = page?.members.find((candidate) => candidate.path === path);
-    assert.ok(member?.body.kind === "call");
-    const [first] = member.body.signatures;
-    assert.ok(first);
-    return signatureTokens(path, first, runtime.links)
-      .map((token) => token.text)
-      .join("");
-  };
   assert.equal(
-    signature("packages/dailies", "eldersBlood"),
+    signatureText(runtime, "packages/dailies", "eldersBlood"),
     "yield* eldersBlood(): EldersBloodResult",
   );
-  assert.match(signature("wait", "until"), /^yield\* until\(\s*condition: Body<boolean>,/);
+  assert.match(
+    signatureText(runtime, "wait", "until"),
+    /^yield\* until\(\s*condition: Body<boolean>,/,
+  );
 });
