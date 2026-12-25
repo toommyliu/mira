@@ -2359,6 +2359,18 @@ span.log-text[data-tone] {
   white-space: nowrap;
 }
 
+.script-name:not(:last-child) {
+  flex: 1 0 auto;
+  max-width: 60%;
+}
+
+.script-source {
+  overflow: hidden;
+  font-size: 12px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 .detail {
   overflow-wrap: anywhere;
 }

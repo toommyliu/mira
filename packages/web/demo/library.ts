@@ -16,7 +16,7 @@ const entry = (id: string, name: string, over: Partial<Entry> = {}): Entry => ({
 
 export const library: typeof Library.Encoded = {
   sources: [
-    { id: 1, name: "Community scripts", kind: "package" },
+    { id: 1, name: "@demo/community-scripts", kind: "package" },
     { id: 2, name: "Skua", kind: "skua" },
   ],
   recents: ["hunt", "gold"],
@@ -37,6 +37,7 @@ export const library: typeof Library.Encoded = {
       folder: "Farming/Reputation/Chaos saga and Lore/Every faction to rank 10",
     }),
     entry("bank", "Tidy the bank"),
+    entry("hunt-community", "Hunt Ultra", { source: 1, folder: "Bosses" }),
     entry("nulgath", "Nulgath dailies", { source: 1, folder: "Nulgath", tags: ["daily"] }),
     entry("legion", "Legion tokens", { source: 1, folder: "Legion" }),
     entry("skua-void", "Void Highlord", {

@@ -25,7 +25,7 @@ import {
 } from "./fleet.ts";
 import { returnFocus, scrollToFocused, scrollToRow } from "./focus.ts";
 import { InputFields } from "./inputs.tsx";
-import { folders, searchScripts } from "./library.ts";
+import { folders, lookalikeSources, searchScripts } from "./library.ts";
 import { Marquee } from "./marquee.tsx";
 import { PresetMenu } from "./preset-menu.tsx";
 import { RunAccounts } from "./run-accounts.tsx";
@@ -51,6 +51,7 @@ type Failure = { action: "run" | "queue"; errors: ReadonlyMap<string, string> };
 const RUN_KEYS = "mod+enter";
 const SETTLE_MS = 120;
 const NO_ERRORS: Failure["errors"] = new Map();
+const NO_SOURCES: ReturnType<typeof lookalikeSources> = new Map();
 
 export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
   const remote = useRemote();
@@ -119,6 +120,10 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
   });
 
   const entries = createMemo(() => lib()?.entries ?? []);
+  const sources = createMemo(() => {
+    const current = lib();
+    return current === null ? NO_SOURCES : lookalikeSources(current);
+  });
   const listed = (text: string) => folders(searchScripts(entries(), text));
   const sections = createMemo(() => listed(query()));
   const search = (text: string) => {
@@ -153,6 +158,12 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
     setChosen((recent ?? left[0])?.id ?? null);
   });
   const entry = createMemo(() => entries().find((each) => each.id === chosen()) ?? null);
+  const place = () => {
+    const current = entry();
+    if (current === null) return null;
+    const source = sources().get(current.id);
+    return [current.folder, source].filter((part) => part != null).join(" · ");
+  };
 
   const asked = createMemo(() => {
     const current = entry();
@@ -341,13 +352,16 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
                 >
                   <For each={sections()}>
                     {(section) => (
-                      <Show when={section.folder} fallback={<Scripts entries={section.entries} />}>
+                      <Show
+                        when={section.folder}
+                        fallback={<Scripts entries={section.entries} sources={sources()} />}
+                      >
                         {(folder) => (
                           <ListboxGroup>
                             <ListboxGroupLabel class="folder">
                               <Marquee>{folder()}</Marquee>
                             </ListboxGroupLabel>
-                            <Scripts entries={section.entries} />
+                            <Scripts entries={section.entries} sources={sources()} />
                           </ListboxGroup>
                         )}
                       </Show>
@@ -378,11 +392,11 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
                         />
                       </Show>
                     </div>
-                    <Show when={current().folder} keyed>
-                      {(folder) => (
+                    <Show when={place()} keyed>
+                      {(text) => (
                         <p class="muted">
                           <Marquee>
-                            <code>{folder}</code>
+                            <code>{text}</code>
                           </Marquee>
                         </p>
                       )}
@@ -489,12 +503,18 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
   );
 }
 
-function Scripts(props: { entries: readonly Entry[] }) {
+function Scripts(props: {
+  entries: readonly Entry[];
+  sources: ReturnType<typeof lookalikeSources>;
+}) {
   return (
     <For each={props.entries}>
       {(entry) => (
         <ListboxItem class="script" value={entry.id} label={entry.name}>
           <span class="script-name">{entry.name}</span>
+          <Show when={props.sources.get(entry.id)}>
+            {(source) => <span class="muted script-source">{source()}</span>}
+          </Show>
         </ListboxItem>
       )}
     </For>

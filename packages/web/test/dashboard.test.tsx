@@ -569,6 +569,30 @@ test("scripts outside a folder come first, and the chosen one shows its folder",
   expect([scriptName(), place()]).toEqual(["daily", "Bosses"]);
 });
 
+test("scripts with the same name and folder show the package they come from", async () => {
+  const twin = { name: "Hunt Ultra", folder: "Bosses" };
+  serve(() => INPUTS, {
+    sources: [{ id: 1, name: "boss-pack", kind: "package" }],
+    recents: [],
+    entries: [
+      { ...entry("hunt"), ...twin },
+      { ...entry("hunt-pack"), ...twin, source: 1 },
+      { ...entry("farm"), folder: "Bosses", source: 1 },
+    ],
+  });
+  show(fleet({ accounts: FOUR }), dialog);
+  await settle();
+  const rows = [...document.querySelectorAll(".script")];
+  expect(rows.map((row) => row.querySelector(".script-source")?.textContent ?? null)).toEqual([
+    null,
+    "boss-pack",
+    null,
+  ]);
+  expect(find(".detail-head p").textContent).toBe("Bosses");
+  await act(["Script library", "setValue", "hunt-pack"]);
+  expect(find(".detail-head p").textContent).toBe("Bosses · boss-pack");
+});
+
 test("a search with no matches can't run the script that was chosen before it", async () => {
   const { orders } = show(fleet({ accounts: FOUR }), dialog);
   await settle();
