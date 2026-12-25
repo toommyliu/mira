@@ -134,16 +134,22 @@ fn startup_failure(status: ExitStatus, stderr: &str) -> Halt {
 }
 
 fn quit(status: ExitStatus, stderr: &str) -> String {
-    let lines: Vec<&str> = stderr
+    with_output(format!("The Skua runner quit ({status})"), stderr)
+}
+
+fn with_output(mut message: String, output: &str) -> String {
+    let lines: Vec<&str> = output
         .lines()
         .filter(|line| !line.trim().is_empty())
         .collect();
     let tail = lines[lines.len().saturating_sub(6)..].join("\n");
     if tail.is_empty() {
-        format!("The Skua runner quit ({status}).")
+        message.push('.');
     } else {
-        format!("The Skua runner quit ({status}):\n{tail}")
+        message.push_str(":\n");
+        message.push_str(&tail);
     }
+    message
 }
 
 #[derive(Debug, Clone, PartialEq)]
