@@ -31,8 +31,13 @@ function setup() {
     else link.removeAttribute("aria-current");
   }
 
+  const page = location.pathname + location.search;
   let saving = 0;
-  const save = () => history.replaceState({ ...history.state, scroll: scroller().scrollTop }, "");
+  const save = () => {
+    // Back and Forward change the history entry before Astro replaces this page.
+    if (location.pathname + location.search !== page) return;
+    history.replaceState({ ...history.state, scroll: scroller().scrollTop }, "");
+  };
   const saveSoon = () => {
     window.clearTimeout(saving);
     saving = window.setTimeout(save, SAVE_DELAY);
@@ -40,7 +45,6 @@ function setup() {
   main.addEventListener("scroll", saveSoon, { passive: true, signal });
   window.addEventListener("scroll", saveSoon, { passive: true, signal });
   window.addEventListener("pagehide", save, { signal });
-  const page = location.pathname + location.search;
   window.addEventListener(
     "popstate",
     (event) => {
