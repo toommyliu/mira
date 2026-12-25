@@ -1609,10 +1609,10 @@ mod tests {
     fn copy_only_counts_and_updates_other_running_tabs(cx: &mut TestAppContext) {
         use crate::windows::PlayerView;
         let (environment, _, cx) = open(cx);
-        cx.update(|window, cx| {
+        cx.simulate_accessibility_activation();
+        let (running, stopped) = cx.update(|window, cx| {
             let [source, running, stopped] =
                 [(); 3].map(|_| cx.new(|cx| PlayerView::detached(window, cx)));
-            stopped.read(cx).session.exit.fail("Player stopped");
             source.read(cx).automation.update_quests(|state| {
                 state.register([Registered {
                     quest_id: 6552,
@@ -1626,10 +1626,22 @@ mod tests {
                     }
                 });
                 env.retarget(ToolTarget::Pinned(source.entity_id()), cx);
-                assert_eq!(env.copy_targets(cx), std::slice::from_ref(&running));
                 env.confirm = Some(Confirm::CopyToAll);
-                env.confirmed(cx);
+                cx.notify();
             });
+            (running, stopped)
+        });
+        let dialog = |cx: &mut VisualTestContext| {
+            cx.run_until_parked();
+            cx.update(|window, _| window.debug_a11y_tree_json().unwrap())
+        };
+        assert!(dialog(cx).contains("Copy this environment to 2 other tabs?"));
+        stopped.update(cx, |view, cx| {
+            view.player_failed("Player stopped".into(), cx)
+        });
+        assert!(dialog(cx).contains("Copy this environment to 1 other tab?"));
+        environment.update(cx, |env, cx| env.confirmed(cx));
+        cx.update(|_, cx| {
             assert_eq!(
                 running.read(cx).automation.quests().quests[0].quest_id,
                 6552
