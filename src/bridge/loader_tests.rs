@@ -1765,6 +1765,10 @@ impl Callbacks<'_> {
         self.call("settings.setRedacted", json!([true]));
         frame();
         assert_eq!(self.get("world.monsters.0.pMC.pname.ti.text"), "Player");
+        assert_eq!(
+            self.call("world.getMonster", json!([{"name": "Hero"}]))["objData"]["MonMapID"],
+            9.0
+        );
         assert_eq!(self.get("world.monsters.0.pMC.mcChar.visible"), true);
         assert_eq!(
             self.get("world.monsters.0.pMC.mcChar.backhair.visible"),

@@ -438,6 +438,7 @@ struct Options {
     name: SharedString,
     guild: SharedString,
     inputs: GameBarInputs,
+    redacted: bool,
 }
 
 struct Relogin {
@@ -580,9 +581,10 @@ impl PlayerView {
     }
 
     fn options(&self, cx: &App) -> Options {
-        let identity = self.bar.identity.as_ref().filter(|_| !redacted::on(cx));
+        let redact = redacted::on(cx);
+        let identity = self.bar.identity.as_ref().filter(|_| !redact);
         let name = match identity {
-            _ if redacted::on(cx) => Some("Player".to_owned()),
+            _ if redact => Some("Player".to_owned()),
             Some(identity) => Some(identity.name.clone()),
             None => self.username().map(str::to_owned),
         };
@@ -593,6 +595,7 @@ impl PlayerView {
             name: name.unwrap_or_default().into(),
             guild: guild.unwrap_or_default().into(),
             inputs: self.bar.inputs.clone(),
+            redacted: redact,
         }
     }
 
@@ -1392,6 +1395,7 @@ fn options_panel(
         name,
         guild,
         inputs,
+        redacted: redact,
     } = options;
     let mut settings = automation.game_settings();
     let mode = settings.rendering.mode();
@@ -1449,17 +1453,26 @@ fn options_panel(
                     .into()
             })
     };
-    for (setting, placeholder) in [(Setting::CustomName, name), (Setting::CustomGuild, guild)] {
-        inputs
-            .get(setting)
-            .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
-    }
-    let field =
-        |setting: Setting, window: &mut Window, cx: &mut App| {
+    let identity = if redact {
+        redacted::hidden(cx).into_any_element()
+    } else {
+        for (setting, placeholder) in [(Setting::CustomName, name), (Setting::CustomGuild, guild)] {
+            inputs
+                .get(setting)
+                .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+        }
+        let field = |setting: Setting, window: &mut Window, cx: &mut App| {
             let enabled = setting.enabled(&automation, live);
             setting_field(setting, &automation, enabled, &inputs, window, cx)
                 .end_slot(reset_button(setting, &automation, enabled, this))
         };
+        pair(
+            layout,
+            field(Setting::CustomName, window, cx),
+            field(Setting::CustomGuild, window, cx),
+        )
+        .into_any_element()
+    };
     let chip = |setting: Setting, window: &mut Window, cx: &mut App| {
         let enabled = setting.enabled(&automation, live);
         h_flex()
@@ -1505,8 +1518,6 @@ fn options_panel(
             .into_any_element(),
     };
     let cells = GAMEPLAY.map(|each| cell(each, cx));
-    let custom_name = field(Setting::CustomName, window, cx);
-    let custom_guild = field(Setting::CustomGuild, window, cx);
     let command = |id: &'static str, label: &'static str, command: Command| {
         let this = this.clone();
         let close = close.clone();
@@ -1540,7 +1551,7 @@ fn options_panel(
             v_flex()
                 .gap(layout.space(2.0))
                 .child(heading("Identity", cx))
-                .child(pair(layout, custom_name, custom_guild)),
+                .child(identity),
         )
         .child(
             v_flex()
@@ -2235,6 +2246,7 @@ mod tests {
             name: "Artix".into(),
             guild: "Battleon Bunch".into(),
             inputs: inputs.clone(),
+            redacted: false,
         }
     }
 
@@ -2277,6 +2289,51 @@ mod tests {
             "Frame rate sits beside it"
         );
         assert!(frame_rate.left() > walk_speed.right());
+    }
+
+    #[gpui::test]
+    fn redacted_options_hides_saved_identity_without_clearing_it(cx: &mut gpui::TestAppContext) {
+        cx.update(mira_ui::init);
+        let automation = Automation::default();
+        automation.update_game_settings(|settings| {
+            settings.custom_name = Some("Canary Alias".into());
+            settings.custom_guild = Some("Canary Guild".into());
+        });
+        let inputs = cx.update(GameBarInputs::new);
+        let scene = Scene {
+            title: "Options",
+            rows: false,
+            panel: Rc::new({
+                let automation = automation.clone();
+                let inputs = inputs.clone();
+                move |close, window, cx| {
+                    let options = Options {
+                        redacted: true,
+                        ..in_game_options(&automation, &inputs)
+                    };
+                    options_panel(options, &WeakEntity::new_invalid(), close, window, cx)
+                }
+            }),
+        };
+        let (_, cx) = cx.add_window_view(|_, _| scene);
+        cx.simulate_resize(gpui::size(px(500.0), px(520.0)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("options-form").is_some());
+        assert_eq!(
+            inputs
+                .get(Setting::CustomName)
+                .read_with(cx, |i, _| i.text().to_owned()),
+            ""
+        );
+        assert_eq!(
+            inputs
+                .get(Setting::CustomGuild)
+                .read_with(cx, |i, _| i.text().to_owned()),
+            ""
+        );
+        let saved = automation.game_settings();
+        assert_eq!(saved.custom_name.as_deref(), Some("Canary Alias"));
+        assert_eq!(saved.custom_guild.as_deref(), Some("Canary Guild"));
     }
 
     #[gpui::test]

@@ -299,6 +299,7 @@ package {
       pMC.pAV = world.monsters[0];
       pMC.pname = {ti: new NameField()};
       pMC.pname.ti.text = "Hero";
+      world.monsters[0].objData.strMonName = "Hero";
       world.monsters[0].pMC = pMC;
     }
 
