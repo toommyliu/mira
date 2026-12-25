@@ -12,8 +12,8 @@ use tracing::Instrument as _;
 use url::Url;
 
 use crate::worker::AppIoRuntime;
-pub(crate) use aqw::{DeviceId, Server, servers};
 use aqw::{GameHost, dial, identify};
+pub(crate) use aqw::{Server, load_device_id, servers};
 
 pub(crate) struct PlayerNetwork {
     pub(crate) io: Arc<AppIoRuntime>,
