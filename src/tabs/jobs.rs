@@ -1600,6 +1600,9 @@ impl<R> Jobs<R> {
 
     fn advance(&mut self, ran: Option<&PathBuf>, tab: &Tab, effects: &mut Vec<Effect>) {
         let Some(who) = self.online_as(tab) else {
+            if !self.busy() && self.queue.waiting.is_empty() {
+                self.queue.pause();
+            }
             return;
         };
         if let Some(JobState::Held {
