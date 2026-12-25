@@ -5,11 +5,9 @@ export const parseJson = (text: string): unknown =>
 
 type JsonObject = Record<string, Json>;
 
-const {
-  isRawJSON,
-}: JSON & {
+const { isRawJSON } = JSON as {
   isRawJSON?: (value: unknown) => value is { readonly rawJSON: string };
-} = JSON;
+};
 
 export const finite = (key: string, value: number): number => {
   if (!Number.isFinite(value)) throw new RangeError(`${key} must be a finite number, got ${value}`);
