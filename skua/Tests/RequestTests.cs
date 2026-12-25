@@ -1,7 +1,10 @@
+using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json.Nodes;
+using Microsoft.CodeAnalysis;
 using Microsoft.CodeAnalysis.CSharp;
 using Microsoft.CodeAnalysis.CSharp.Syntax;
+using Skua.Core.Interfaces;
 
 namespace Mira.Skua.Tests;
 
@@ -37,19 +40,34 @@ public class RequestTests
 
         var folder = BotSources();
         var cancel = TestContext.Current.CancellationToken;
-        foreach (var file in Directory.EnumerateFiles(folder, "*.cs", SearchOption.AllDirectories))
+        var assembly = typeof(Bot.MiraBot).Assembly;
+        var references = assembly.GetReferencedAssemblies().Select(Assembly.Load).Append(typeof(object).Assembly)
+            .Select(dependency => MetadataReference.CreateFromFile(dependency.Location));
+        var sources = Directory.EnumerateFiles(folder, "*.cs", SearchOption.AllDirectories)
+            .Select(file => Path.GetRelativePath(folder, file))
+            .Where(file => file.Split(Path.DirectorySeparatorChar)[0] is not ("obj" or "bin"))
+            .Select(file => CSharpSyntaxTree.ParseText(File.ReadAllText(Path.Combine(folder, file)), path: file, cancellationToken: cancel));
+        var usings = CSharpSyntaxTree.ParseText("""
+            global using System;
+            global using System.Collections.Generic;
+            global using System.Linq;
+            global using System.Threading;
+            global using System.Threading.Tasks;
+            """, cancellationToken: cancel);
+        var bot = CSharpCompilation.Create(assembly.GetName().Name, sources.Append(usings), references);
+        var gateways = new[] { typeof(IFlashUtil), typeof(Bot.Flash), typeof(Bot.Request), typeof(Protocol.IConnection) }
+            .Select(type => type.FullName).ToHashSet();
+        foreach (var tree in bot.SyntaxTrees)
         {
-            var source = Path.GetRelativePath(folder, file);
-            if (source is "Flash.cs" or "Game.cs" or "Requests.g.cs" || source.Split(Path.DirectorySeparatorChar)[0] is "obj" or "bin")
+            if (tree.FilePath is "Flash.cs" or "Game.cs" or "Requests.g.cs")
                 continue;
-            var tree = CSharpSyntaxTree.ParseText(File.ReadAllText(file), path: file, cancellationToken: cancel);
+            var model = bot.GetSemanticModel(tree);
             foreach (var name in tree.GetRoot(cancel).DescendantNodes().OfType<SimpleNameSyntax>())
             {
-                // Paths.Call invokes a game method through IFlashUtil.CallGameFunction.
-                if (name.Identifier.ValueText == "Call" && name.Parent is MemberAccessExpressionSyntax
-                    { Expression: IdentifierNameSyntax { Identifier.ValueText: "paths" } })
+                if (name.Identifier.ValueText is not (nameof(IFlashUtil.Call) or nameof(Bot.Request.FromFlash) or "SkuaCall"))
                     continue;
-                if (name.Identifier.ValueText is "Call" or "FromFlash" or "SkuaCall")
+                var owner = model.GetSymbolInfo(name, cancel).Symbol?.ContainingType?.ToDisplayString();
+                if (gateways.Contains(owner))
                     Assert.Fail($"Use a generated request at {name.GetLocation().GetLineSpan()}.");
             }
         }
