@@ -2,11 +2,9 @@ use std::{collections::BTreeMap, io, path::Path};
 
 use serde::{Deserialize, Serialize};
 
-const MAX_ROOM: u32 = 99_999;
+use super::ArmyError;
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
-#[error("{0}")]
-pub(crate) struct ArmyConfigError(String);
+const MAX_ROOM: u32 = 99_999;
 
 #[derive(Debug, PartialEq)]
 pub(crate) struct ArmyConfig {
@@ -47,7 +45,7 @@ struct ArmyConfigFile {
     sets: BTreeMap<String, BTreeMap<String, Gear>>,
 }
 
-pub(crate) fn check_name(name: &str) -> Result<(), ArmyConfigError> {
+pub(super) fn check_name(name: &str) -> Result<(), ArmyError> {
     let mut characters = name.chars();
     let valid = characters
         .next()
@@ -56,24 +54,23 @@ pub(crate) fn check_name(name: &str) -> Result<(), ArmyConfigError> {
     if valid {
         Ok(())
     } else {
-        Err(ArmyConfigError(format!(
+        Err(ArmyError(format!(
             "\"{name}\" isn't an army name. Names start with a letter or digit and use only letters, digits, '.', '_' and '-'."
         )))
     }
 }
 
 impl ArmyConfig {
-    pub(crate) fn load(folder: &Path, name: &str) -> Result<Self, ArmyConfigError> {
-        check_name(name)?;
+    pub(super) fn load(folder: &Path, name: &str) -> Result<Self, ArmyError> {
         let file = format!("{name}.yaml");
         let path = folder.join(&file);
         let source = std::fs::read_to_string(&path).map_err(|error| {
-            ArmyConfigError(match error.kind() {
+            ArmyError(match error.kind() {
                 io::ErrorKind::NotFound => format!("{} doesn't exist", path.display()),
                 _ => format!("couldn't read {}: {error}", path.display()),
             })
         })?;
-        Self::parse(&source).map_err(|message| ArmyConfigError(format!("{file}: {message}")))
+        Self::parse(&source).map_err(|message| ArmyError(format!("{file}: {message}")))
     }
 
     fn parse(source: &str) -> Result<Self, String> {

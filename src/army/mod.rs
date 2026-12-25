@@ -30,12 +30,6 @@ impl From<String> for ArmyError {
     }
 }
 
-impl From<config::ArmyConfigError> for ArmyError {
-    fn from(error: config::ArmyConfigError) -> Self {
-        Self(error.to_string())
-    }
-}
-
 #[derive(Clone)]
 pub(crate) struct Armies(Arc<Registry>);
 
@@ -91,19 +85,10 @@ impl Armies {
         fresh: Option<(&str, ArmyConfig)>,
     ) -> Result<Option<(Army, usize)>, ArmyError> {
         let mut armies = self.0.armies.lock().unwrap();
-        if let Some(army) = armies.get(key) {
-            match army.phase() {
-                ArmyPhase::Gathering => {
-                    return Ok(Some((army.clone(), army.seat(run, username)?)));
-                }
-                ArmyPhase::Running => {
-                    return Err(ArmyError(format!(
-                        "the {} army is already running",
-                        army.0.name
-                    )));
-                }
-                ArmyPhase::Over => {}
-            }
+        if let Some(army) = armies.get(key)
+            && !army.over()
+        {
+            return Ok(Some((army.clone(), army.seat(run, username)?)));
         }
         let Some((name, config)) = fresh else {
             return Ok(None);
@@ -132,10 +117,26 @@ enum ArmyState {
     Ended(String, Active),
 }
 
-enum ArmyPhase {
-    Gathering,
-    Running,
-    Over,
+impl ArmyState {
+    fn active(&mut self) -> Result<&mut Active, ArmyError> {
+        match self {
+            Self::Active(active) => Ok(active),
+            Self::Ended(message, _) => Err(ArmyError(message.clone())),
+            Self::Forming(_) => unreachable!("members only exist once the army has formed"),
+        }
+    }
+
+    fn result(&self, index: u64) -> Option<Result<Vec<Value>, ArmyError>> {
+        match self {
+            Self::Ended(message, settled) => Some(
+                settled
+                    .result(index)
+                    .ok_or_else(|| ArmyError(message.clone())),
+            ),
+            Self::Active(active) => active.result(index).map(Ok),
+            Self::Forming(_) => None,
+        }
+    }
 }
 
 #[derive(Default)]
@@ -228,11 +229,11 @@ impl Army {
         self.0.changed.send_replace(());
     }
 
-    fn phase(&self) -> ArmyPhase {
+    fn over(&self) -> bool {
         match &*self.lock() {
-            ArmyState::Forming(seats) if seats.iter().any(Option::is_some) => ArmyPhase::Gathering,
-            ArmyState::Active(_) => ArmyPhase::Running,
-            ArmyState::Forming(_) | ArmyState::Ended(..) => ArmyPhase::Over,
+            ArmyState::Forming(seats) => seats.iter().all(Option::is_none),
+            ArmyState::Active(_) => false,
+            ArmyState::Ended(..) => true,
         }
     }
 
@@ -244,7 +245,7 @@ impl Army {
         let mut armies = registry.armies.lock().unwrap();
         if let Some(current) = armies.get(&key)
             && Arc::ptr_eq(&current.0, &self.0)
-            && matches!(current.phase(), ArmyPhase::Over)
+            && current.over()
         {
             armies.remove(&key);
         }
@@ -252,16 +253,16 @@ impl Army {
 
     fn seat(&self, run: RunId, username: &str) -> Result<usize, ArmyError> {
         let name = &self.0.name;
+        let mut state = self.lock();
+        let ArmyState::Forming(seats) = &mut *state else {
+            return Err(ArmyError(format!("the {name} army is already running")));
+        };
         let player = self.0.config.seat_of(username).ok_or_else(|| {
             ArmyError(format!(
                 "{} isn't one of the {name} army's players",
                 username.trim()
             ))
         })?;
-        let mut state = self.lock();
-        let ArmyState::Forming(seats) = &mut *state else {
-            return Err(ArmyError(format!("the {name} army is already running")));
-        };
         if seats[player].is_some_and(|holder| holder != run) {
             return Err(ArmyError(format!(
                 "{} already started the {name} army in another tab",
@@ -287,50 +288,25 @@ impl Army {
     async fn settled(&self, index: u64) -> Result<Vec<Value>, ArmyError> {
         let mut changed = self.0.changed.subscribe();
         loop {
-            if let Some(result) = self.result(index) {
+            if let Some(result) = self.lock().result(index) {
                 return result;
             }
             let _ = changed.changed().await;
         }
     }
 
-    fn result(&self, index: u64) -> Option<Result<Vec<Value>, ArmyError>> {
-        match &*self.lock() {
-            ArmyState::Ended(message, settled) => Some(
-                settled
-                    .result(index)
-                    .ok_or_else(|| ArmyError(message.clone())),
-            ),
-            ArmyState::Active(active) => active.result(index).map(Ok),
-            ArmyState::Forming(_) => None,
-        }
-    }
-
     fn expire(&self, index: u64) -> Result<Vec<Value>, ArmyError> {
         let state = self.lock();
-        let missing = match &*state {
-            ArmyState::Ended(message, settled) => {
-                return settled
-                    .result(index)
-                    .ok_or_else(|| ArmyError(message.clone()));
-            }
-            ArmyState::Forming(_) => Vec::new(),
-            ArmyState::Active(active) => {
-                if let Some(values) = active.result(index) {
-                    return Ok(values);
-                }
-                active
-                    .latest
-                    .as_ref()
-                    .map_or_else(Vec::new, BarrierStep::missing)
-            }
+        if let Some(result) = state.result(index) {
+            return result;
+        }
+        let ArmyState::Active(Active {
+            latest: Some(step), ..
+        }) = &*state
+        else {
+            unreachable!("an unsettled step is the army's latest")
         };
-        let label = match &*state {
-            ArmyState::Active(Active {
-                latest: Some(step), ..
-            }) => step.label.clone(),
-            _ => String::new(),
-        };
+        let (label, missing) = (step.label.clone(), step.missing());
         Err(self.end_locked(
             state,
             EndCause::TimedOut {
@@ -338,13 +314,6 @@ impl Army {
                 missing,
             },
         ))
-    }
-
-    fn end(&self, cause: EndCause<'_>) {
-        let state = self.lock();
-        if matches!(*state, ArmyState::Active(_)) {
-            self.end_locked(state, cause);
-        }
     }
 
     fn end_locked(&self, mut state: MutexGuard<'_, ArmyState>, cause: EndCause<'_>) -> ArmyError {
@@ -360,7 +329,7 @@ impl Army {
         ArmyError(message)
     }
 
-    fn end_with(&self, cause: EndCause<'_>) -> ArmyError {
+    fn end(&self, cause: EndCause<'_>) -> ArmyError {
         let state = self.lock();
         if let ArmyState::Ended(message, _) = &*state {
             return ArmyError(message.clone());
@@ -509,6 +478,10 @@ impl Rotation {
     }
 }
 
+fn waiting(arrival: &Option<MemberArrival>) -> bool {
+    matches!(arrival, None | Some(MemberArrival::Done(false)))
+}
+
 impl BarrierStep {
     fn new(index: u64, label: &str, kind: BarrierKind, size: usize) -> Self {
         Self {
@@ -521,27 +494,14 @@ impl BarrierStep {
     }
 
     fn is_complete(&self) -> bool {
-        self.arrivals.iter().all(|arrival| match arrival {
-            Some(MemberArrival::Done(done)) => *done,
-            Some(_) => true,
-            None => false,
-        })
+        !self.arrivals.iter().any(waiting)
     }
 
     fn missing(&self) -> Vec<usize> {
         self.arrivals
             .iter()
             .enumerate()
-            .filter(|(_, arrival)| {
-                !matches!(
-                    arrival,
-                    Some(
-                        MemberArrival::Synced
-                            | MemberArrival::Gathered(_)
-                            | MemberArrival::Done(true)
-                    )
-                )
-            })
+            .filter(|(_, arrival)| waiting(arrival))
             .map(|(index, _)| index)
             .collect()
     }
@@ -706,6 +666,7 @@ impl Member {
     pub(crate) fn until(&self, label: &str, done: bool) -> Result<bool, ArmyError> {
         let index = self.arrive(label, BarrierKind::Until, MemberArrival::Done(done))?;
         self.army
+            .lock()
             .result(index)
             .transpose()
             .map(|values| values.is_some())
@@ -765,13 +726,7 @@ impl Member {
             return Ok(false);
         };
         let mut state = self.army.lock();
-        let active = match &mut *state {
-            ArmyState::Active(active) => active,
-            ArmyState::Ended(message, _) => return Err(ArmyError(message.clone())),
-            ArmyState::Forming(_) => {
-                unreachable!("members only exist once the army has formed")
-            }
-        };
+        let active = state.active()?;
         let rotation = active
             .rotations
             .entry(label.to_owned())
@@ -822,18 +777,15 @@ impl Member {
             .map(|mut entry| (entry["plan"].take(), entry["sighting"].take()))
             .unzip();
         if let Some(player) = plans.iter().position(|other| *other != plans[0]) {
-            return Err(self.army.end_with(EndCause::Planned { player }));
+            return Err(self.army.end(EndCause::Planned { player }));
         }
         let orchestrator = start(sightings)?;
-        match &mut *self.army.lock() {
-            ArmyState::Active(active) => {
-                active.taunts.entry(index).or_insert(orchestrator);
-            }
-            ArmyState::Ended(message, _) => return Err(ArmyError(message.clone())),
-            ArmyState::Forming(_) => {
-                unreachable!("members only exist once the army has formed")
-            }
-        }
+        self.army
+            .lock()
+            .active()?
+            .taunts
+            .entry(index)
+            .or_insert(orchestrator);
         Ok(Taunter {
             army: self.army.clone(),
             player: self.player,
@@ -890,13 +842,7 @@ impl Member {
         action: impl FnOnce(&mut Rotation, usize) -> T,
     ) -> Result<T, ArmyError> {
         let mut state = self.army.lock();
-        let active = match &mut *state {
-            ArmyState::Active(active) => active,
-            ArmyState::Ended(message, _) => return Err(ArmyError(message.clone())),
-            ArmyState::Forming(_) => {
-                unreachable!("members only exist once the army has formed")
-            }
-        };
+        let active = state.active()?;
         let rotation = active
             .rotations
             .get_mut(label)
@@ -918,13 +864,7 @@ impl Member {
         let index = self.next.get();
         let size = self.army.0.config.players.len();
         let mut state = self.army.lock();
-        let active = match &mut *state {
-            ArmyState::Active(active) => active,
-            ArmyState::Ended(message, _) => return Err(ArmyError(message.clone())),
-            ArmyState::Forming(_) => {
-                unreachable!("members only exist once the army has formed")
-            }
-        };
+        let active = state.active()?;
         let opens = match &active.latest {
             None => index == 0,
             Some(step) => step.index + 1 == index && step.complete,
@@ -935,17 +875,9 @@ impl Member {
             }
             active.latest = Some(BarrierStep::new(index, label, kind, size));
         }
-        let Some(step) = active
-            .latest
-            .as_mut()
-            .filter(|step| step.index == index && step.label == label && step.kind == kind)
-        else {
-            let (expected_kind, expected_label) = active
-                .latest
-                .as_ref()
-                .map_or((kind, String::new()), |step| {
-                    (step.kind, step.label.clone())
-                });
+        let step = active.latest.as_mut().expect("an arrival opens a step");
+        if step.index != index || step.label != label || step.kind != kind {
+            let (expected_kind, expected_label) = (step.kind, step.label.clone());
             return Err(self.army.end_locked(
                 state,
                 EndCause::Diverged {
@@ -954,7 +886,7 @@ impl Member {
                     got: (kind, label),
                 },
             ));
-        };
+        }
         step.arrivals[self.player] = Some(arrival);
         step.complete = step.is_complete();
         let complete = step.complete;
@@ -1014,13 +946,7 @@ impl Taunter {
 
     pub(crate) fn with<T>(&self, act: impl FnOnce(&mut Orchestrator) -> T) -> Result<T, ArmyError> {
         let mut state = self.army.lock();
-        let active = match &mut *state {
-            ArmyState::Active(active) => active,
-            ArmyState::Ended(message, _) => return Err(ArmyError(message.clone())),
-            ArmyState::Forming(_) => {
-                unreachable!("members only exist once the army has formed")
-            }
-        };
+        let active = state.active()?;
         let orchestrator = active
             .taunts
             .get_mut(&self.run)
@@ -1066,8 +992,9 @@ impl Drop for Member {
 
 #[cfg(test)]
 mod tests {
-    use std::{fs, future::Future, pin::Pin, task::Poll};
+    use std::{fs, future::Future, pin::Pin};
 
+    use futures::future::join_all;
     use serde_json::json;
 
     use super::*;
@@ -1077,61 +1004,27 @@ mod tests {
     const DUO: &str = "players: [player1, player2]\nroom: 1234\nitems:\n  sword: Example Sword\nsets:\n  boss:\n    default: { weapon: sword }\n    player2: { class: Example Class }\n";
     const TRIO: &str = "players: [player1, player2, player3]\nroom: 4321\n";
 
-    struct Folder(PathBuf);
+    struct Folder(tempfile::TempDir);
 
     impl Folder {
         fn new(files: &[(&str, &str)]) -> Self {
-            let mut random = [0; 8];
-            getrandom::getrandom(&mut random).unwrap();
-            let root =
-                std::env::temp_dir().join(format!("mira-army-{:x}", u64::from_ne_bytes(random)));
-            fs::create_dir_all(&root).unwrap();
+            let root = tempfile::tempdir().unwrap();
             for (name, text) in files {
-                fs::write(root.join(name), text).unwrap();
+                fs::write(root.path().join(name), text).unwrap();
             }
             Self(root)
         }
 
         fn armies(&self) -> Armies {
-            Armies::new(self.0.clone())
+            Armies::new(self.0.path().to_owned())
         }
-    }
-
-    impl Drop for Folder {
-        fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.0);
-        }
-    }
-
-    async fn join_all<F: Future>(futures: Vec<F>) -> Vec<F::Output> {
-        let mut futures: Vec<Pin<Box<F>>> = futures.into_iter().map(Box::pin).collect();
-        let mut outputs: Vec<Option<F::Output>> = futures.iter().map(|_| None).collect();
-        std::future::poll_fn(|cx| {
-            let mut pending = false;
-            for (future, output) in futures.iter_mut().zip(outputs.iter_mut()) {
-                if output.is_none() {
-                    match future.as_mut().poll(cx) {
-                        Poll::Ready(value) => *output = Some(value),
-                        Poll::Pending => pending = true,
-                    }
-                }
-            }
-            if pending {
-                Poll::Pending
-            } else {
-                Poll::Ready(())
-            }
-        })
-        .await;
-        outputs.into_iter().map(Option::unwrap).collect()
     }
 
     async fn form(armies: &Armies, name: &str, usernames: &[&str]) -> Vec<Member> {
         let starts = usernames
             .iter()
             .enumerate()
-            .map(|(run, username)| armies.start(name, RunId(run as u64), username, None))
-            .collect();
+            .map(|(run, username)| armies.start(name, RunId(run as u64), username, None));
         let mut members: Vec<Member> = join_all(starts)
             .await
             .into_iter()
@@ -1185,7 +1078,7 @@ mod tests {
         );
         assert_eq!(
             error(armies.start("Missing", RunId(1), "player1", None).await),
-            format!("{} doesn't exist", folder.0.join("Missing.yaml").display())
+            format!("{}/Missing.yaml doesn't exist", folder.0.path().display())
         );
         let mut waiting = Box::pin(armies.start("duo", RunId(1), "player1", None));
         let gathering = || {
@@ -1195,7 +1088,7 @@ mod tests {
                 .lock()
                 .unwrap()
                 .get("duo")
-                .is_some_and(|army| matches!(army.phase(), ArmyPhase::Gathering))
+                .is_some_and(|army| !army.over())
         };
         while !gathering() {
             assert!(
@@ -1246,11 +1139,7 @@ mod tests {
         {
             let late = members[1].gather("count", json!(2), None);
             tokio::pin!(late);
-            assert!(
-                tokio::time::timeout(Duration::ZERO, &mut late)
-                    .await
-                    .is_err()
-            );
+            assert!(pending(&mut late));
             assert_eq!(
                 members[0].gather("count", json!(1), None).await,
                 Ok(vec![json!(1), json!(2)])
@@ -1263,11 +1152,7 @@ mod tests {
         let first = members.remove(0);
         let late = members[0].sync("finished", None);
         tokio::pin!(late);
-        assert!(
-            tokio::time::timeout(Duration::ZERO, &mut late)
-                .await
-                .is_err()
-        );
+        assert!(pending(&mut late));
         assert_eq!(first.sync("finished", None).await, Ok(()));
         drop(first);
         assert_eq!(late.await, Ok(()));
@@ -1318,11 +1203,7 @@ mod tests {
         let second = members.pop().unwrap();
         let waiting = members[0].sync("boss", None);
         tokio::pin!(waiting);
-        assert!(
-            tokio::time::timeout(Duration::ZERO, &mut waiting)
-                .await
-                .is_err()
-        );
+        assert!(pending(&mut waiting));
         drop(second);
         assert_eq!(
             waiting.await,
@@ -1357,11 +1238,7 @@ mod tests {
         assert_eq!(members[1].report(true), Ok(false));
         let settled = members[1].settle(None);
         tokio::pin!(settled);
-        assert!(
-            tokio::time::timeout(Duration::ZERO, &mut settled)
-                .await
-                .is_err()
-        );
+        assert!(pending(&mut settled));
         assert_eq!(members[0].report(true), Ok(true));
         assert_eq!(settled.await, Ok(()));
         assert_eq!(members[0].report(false), Ok(true));
@@ -1430,7 +1307,11 @@ mod tests {
         let armies = folder.armies();
         let members = form(&armies, "duo", &["player1", "player2"]).await;
         drop(members);
-        fs::write(folder.0.join("duo.yaml"), DUO.replace("1234", "5678")).unwrap();
+        fs::write(
+            folder.0.path().join("duo.yaml"),
+            DUO.replace("1234", "5678"),
+        )
+        .unwrap();
         let members = form(&armies, "duo", &["player1", "player2"]).await;
         assert_eq!(members[0].info().room, 5678);
     }
