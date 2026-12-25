@@ -490,7 +490,7 @@ pub(crate) struct AddItemsPacket {
 }
 
 fn added_items<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Vec<AddedItem>, D::Error> {
-    Ok(wire::keyed::<_, AddedItem>(input)?
+    Ok(wire::keyed::<_, String, AddedItem>(input)?
         .into_iter()
         .map(|(key, mut item)| {
             item.key_id = key.trim().parse().ok();

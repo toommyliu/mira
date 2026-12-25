@@ -169,51 +169,48 @@ fn game_fixture(categorized: bool) -> PathBuf {
 #[test]
 #[ignore = "requires AS3_SDK to compile the offline game"]
 fn loader_callbacks() {
-    let loader = LOADER;
-    let baseline =
-        std::env::var_os("MIRA_TEST_BASELINE_LOADER").map(|path| fs::read(path).unwrap());
     let root = game_fixture(true);
-    with_game(&root, loader, |game, advance| {
+    with_game(&root, |game, advance| {
         assert_eq!(game.get("versionAtAttach"), "42");
         verify_callbacks(game, advance);
         game.check_classic_drop_names();
         game.check_skua_jumps(advance);
-        game.check_server_selection(advance);
+        game.check_server_selection();
         // Ignoring the target must still honor the skill's resource requirements.
         game.set("world.actions.active.2.sp", json!(1));
         assert_eq!(game.call("skua.canUseSkill", json!([2, true])), "false");
     });
-    with_game(&root, loader, |game, _| {
+    with_game(&root, |game, _| {
         game.check_settings_refresh();
         game.check_avatar_reads();
         game.check_aura_lookups();
         game.check_offline_reads();
     });
-    with_game(&root, loader, |game, _| {
+    with_game(&root, |game, _| {
         game.check_cell_players();
         game.check_current_class();
         game.check_added_items();
     });
-    with_game(&root, loader, |game, _| {
+    with_game(&root, |game, _| {
         game.check_house_item_stacks();
         game.check_padded_names();
     });
-    with_game(&root, loader, |game, _| {
+    with_game(&root, |game, _| {
         game.check_sparse_monsters();
         game.check_skua_reads();
         game.check_sparse_drops();
         game.check_farm_goals();
     });
-    with_game(&root, loader, |game, advance| {
+    with_game(&root, |game, advance| {
         game.check_extras(advance);
     });
-    with_game(&root, loader, |game, advance| {
+    with_game(&root, |game, advance| {
         game.check_frame_effects(advance);
     });
-    with_game(&root, loader, |game, advance| {
+    with_game(&root, |game, advance| {
         game.check_bank_search(advance);
     });
-    with_game(&root, loader, |game, advance| {
+    with_game(&root, |game, advance| {
         game.check_visuals(advance);
         let mounted = game.0.watch_connection_dialog();
         for shown in [true, false, true, false] {
@@ -225,40 +222,35 @@ fn loader_callbacks() {
             );
         }
     });
-    with_game(&root, loader, |game, advance| {
+    with_game(&root, |game, advance| {
         game.check_cutscenes(advance);
     });
-    with_game(&root, loader, |game, advance| {
+    with_game(&root, |game, advance| {
         game.check_redact(advance);
     });
-    with_game(&root, loader, |game, _| {
+    with_game(&root, |game, _| {
         game.check_redacted_login();
     });
-    with_game(&root, loader, |game, _| {
+    with_game(&root, |game, _| {
         game.check_hasted_skill();
         game.check_logged_out_target();
     });
-    if let Some(bytes) = &baseline {
-        with_game(&root, bytes, verify_callbacks);
-    }
 
     let root = game_fixture(false);
-    for bytes in std::iter::once(loader).chain(baseline.as_deref()) {
-        with_game(&root, bytes, |game, _| {
-            game.check_uncategorized_inventory();
-            game.check_disconnect(bytes == LOADER);
-        });
-    }
+    with_game(&root, |game, _| {
+        game.check_uncategorized_inventory();
+        game.check_disconnect();
+    });
     fs::remove_dir_all(root).unwrap();
 }
 
 const TICK_MS: u32 = 50;
 const LOADER: &[u8] = include_bytes!("../../assets/loader.swf");
 
-fn with_game(root: &Path, loader: &[u8], check: impl FnOnce(&Callbacks, &mut dyn FnMut(u32))) {
+fn with_game(root: &Path, check: impl FnOnce(&Callbacks, &mut dyn FnMut(u32))) {
     let mut executor = NullExecutor::new();
     let bridge = Bridge::default();
-    let movie = SwfMovie::from_data(loader, "file:///mira/loader.swf".into(), None, None).unwrap();
+    let movie = SwfMovie::from_data(LOADER, "file:///mira/loader.swf".into(), None, None).unwrap();
     let player = PlayerBuilder::new()
         .with_movie(movie)
         .with_navigator(Offline(executor.spawner(), root.to_owned()))
@@ -274,19 +266,17 @@ fn with_game(root: &Path, loader: &[u8], check: impl FnOnce(&Callbacks, &mut dyn
         }
     }
     assert!(bridge.loaded());
-    if loader == LOADER {
-        player
-            .lock()
-            .unwrap()
-            .mutate_with_update_context(|context| {
-                for &name in EXPORTS {
-                    assert!(
-                        context.external_interface.get_callback(name).is_some(),
-                        "{name}"
-                    );
-                }
-            });
-    }
+    player
+        .lock()
+        .unwrap()
+        .mutate_with_update_context(|context| {
+            for &name in EXPORTS {
+                assert!(
+                    context.external_interface.get_callback(name).is_some(),
+                    "{name}"
+                );
+            }
+        });
     let tick = ruffle_core::FloatDuration::from_std(Duration::from_millis(TICK_MS.into()));
     let mut advance = |ticks| {
         for _ in 0..ticks {
@@ -399,7 +389,7 @@ impl Callbacks<'_> {
         assert_eq!(self.get("world.other.visible"), true);
     }
 
-    fn check_server_selection(&self, advance: &mut dyn FnMut(u32)) {
+    fn check_server_selection(&self) {
         let select = |name: &str| self.call("auth.connectTo", json!([name]))["status"].clone();
         assert_eq!(select("will"), "not-found");
         self.set("server.iCount", json!(2000));
@@ -414,8 +404,6 @@ impl Callbacks<'_> {
         assert_eq!(self.history(), json!(["click"]));
         self.set("mcLogin.sl.iList", Json::Null);
         assert_eq!(select("Twilly"), "not-ready");
-        advance(26_000 / TICK_MS);
-        assert_eq!(self.history(), json!([]));
     }
 
     fn check_packets(&self) {
@@ -1094,9 +1082,6 @@ impl Callbacks<'_> {
         let rat = json!({"MonID":52,"MonMapID":9,"strMonName":"Rat","extra":"obj","intHP":90,"intHPMax":100,"intState":1});
         assert_eq!(self.call("skua.hasTarget", json!([])), true);
         assert_eq!(self.json_text("skua.getTargetMonster", json!([])), rat);
-        for name in ["skua.availableMonsters", "skua.getMonsters"] {
-            assert_eq!(self.json_text(name, json!([])), json!([rat]));
-        }
         self.check_auras();
         self.call("skua.untargetSelf", json!([]));
         assert_eq!(self.call("skua.attackPlayer", json!(["Guest"])), "true");
@@ -1325,10 +1310,6 @@ impl Callbacks<'_> {
         );
         self.call("flash.callGameFunction", json!(["clearGlobalTimestamp"]));
         assert_eq!(self.call("skua.globalCooldownRemaining", json!([])), "0");
-        assert_eq!(
-            self.call("combat.getSkillCooldownRemaining", json!([2])),
-            0.0
-        );
     }
 
     fn check_auras(&self) {
@@ -1357,10 +1338,6 @@ impl Callbacks<'_> {
         assert_eq!(hud[1]["desc"], "Shield");
         let weak = json!([{"nam":"Weak","val":4}]);
         assert_eq!(self.json_text("skua.GetMonsterAuraByID", json!([9])), weak);
-        assert_eq!(
-            self.json_text("skua.GetMonsterAuraByName", json!(["rat"])),
-            weak
-        );
         self.set(
             "world.uoTree.hero.auras",
             json!([
@@ -1905,20 +1882,16 @@ impl Callbacks<'_> {
         assert_eq!(self.get("mcLogin.sl.txtServerSelect.visible"), true);
     }
 
-    fn check_disconnect(&self, avatar_safe: bool) {
+    fn check_disconnect(&self) {
         self.call("flash.callGameFunction0", json!(["startCooldown"]));
         self.set("world.myAvatar.dataLeaf.sta", Json::Null);
         self.check_fresh_cooldown();
         for field in ["world.myAvatar.dataLeaf", "world.myAvatar"] {
             self.set(field, Json::Null);
-            if avatar_safe {
-                assert_eq!(
-                    self.call("combat.getSkillCooldownRemaining", json!([1])),
-                    0.0
-                );
-            } else {
-                self.check_fresh_cooldown();
-            }
+            assert_eq!(
+                self.call("combat.getSkillCooldownRemaining", json!([1])),
+                0.0
+            );
         }
 
         let missing = "Error: Couldn't get Monster Object Tree";

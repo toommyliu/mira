@@ -259,6 +259,7 @@ impl ExternalInterfaceProvider for Bridge {
             Ok(Some(event)) => {
                 match &event {
                     Event::Loaded => self.0.loaded.set(true),
+                    Event::Debug { message } => tracing::debug!(%message, "loader message"),
                     Event::Connection { .. } => self.0.identity.take().retire(),
                     Event::ExtensionResponse { packet } => {
                         packet.set_identity(self.0.identity.borrow().clone())
@@ -447,6 +448,7 @@ pub(crate) mod tests {
         task::{Context, Wake},
     };
 
+    use futures::FutureExt as _;
     use ruffle_core::{PlayerBuilder, tag_utils::SwfMovie};
     use swf::avm1::types::{Action, DefineFunction, Push, Value as Avm1};
 
@@ -682,13 +684,6 @@ pub(crate) mod tests {
         (player, bridge)
     }
 
-    fn ready<T>(future: impl Future<Output = T>) -> Option<T> {
-        match pin!(future).poll(&mut Context::from_waker(Waker::noop())) {
-            Poll::Ready(value) => Some(value),
-            Poll::Pending => None,
-        }
-    }
-
     pub(crate) fn connection(status: &str) -> Event {
         Event::Connection {
             status: status.into(),
@@ -853,7 +848,7 @@ pub(crate) mod tests {
             bridge.call("probe.echo", vec!["hello".into()]),
             Ok("hello".into())
         );
-        assert_eq!(ready(bridge.ready()), Some(()));
+        assert_eq!(bridge.ready().now_or_never(), Some(()));
     }
 
     #[test]
@@ -878,15 +873,15 @@ pub(crate) mod tests {
             .call("probe.raise", vec!["OnConnectionLost".into()])
             .unwrap();
         assert_eq!(
-            ready(connections.next()),
+            connections.next().now_or_never(),
             Some(Ok(connection("OnConnection")))
         );
         assert_eq!(
-            ready(connections.next()),
+            connections.next().now_or_never(),
             Some(Ok(connection("OnConnectionLost")))
         );
-        assert_eq!(ready(connections.next()), None);
-        assert_eq!(ready(debug.next()), None);
+        assert_eq!(connections.next().now_or_never(), None);
+        assert_eq!(debug.next().now_or_never(), None);
     }
 
     #[test]
@@ -896,22 +891,22 @@ pub(crate) mod tests {
         for _ in 0..=MAILBOX_CAPACITY {
             bridge.call("probe.raise", vec!["old".into()]).unwrap();
         }
-        assert_eq!(ready(events.next()), Some(Err(Lagged)));
-        assert_eq!(ready(events.next()), None);
+        assert_eq!(events.next().now_or_never(), Some(Err(Lagged)));
+        assert_eq!(events.next().now_or_never(), None);
         bridge.call("probe.raise", vec!["new".into()]).unwrap();
-        assert_eq!(ready(events.next()), Some(Ok(connection("new"))));
+        assert_eq!(events.next().now_or_never(), Some(Ok(connection("new"))));
     }
 
     #[test]
     fn draining_takes_everything_buffered_and_reports_a_fall_behind_once() {
         let (_player, bridge) = fixture();
         let events = bridge.subscribe(|_| true);
-        assert_eq!(ready(events.drain()), None);
+        assert_eq!(events.drain().now_or_never(), None);
         for status in ["first", "second"] {
             bridge.call("probe.raise", vec![status.into()]).unwrap();
         }
         assert_eq!(
-            ready(events.drain()),
+            events.drain().now_or_never(),
             Some(Drained {
                 events: vec![connection("first"), connection("second")],
                 lagged: false
@@ -922,13 +917,13 @@ pub(crate) mod tests {
         }
         bridge.call("probe.raise", vec!["new".into()]).unwrap();
         assert_eq!(
-            ready(events.drain()),
+            events.drain().now_or_never(),
             Some(Drained {
                 events: vec![connection("new")],
                 lagged: true
             })
         );
-        assert_eq!(ready(events.drain()), None);
+        assert_eq!(events.drain().now_or_never(), None);
     }
 
     #[test]
