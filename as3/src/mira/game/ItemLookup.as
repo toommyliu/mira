@@ -34,7 +34,7 @@ package mira.game {
 
         var itemName:String = String(selector.name).toLowerCase();
         for each (itemObj in items) {
-          if (itemObj && String(itemObj.sName).toLowerCase() === itemName)
+          if (itemObj && Names.matches(itemObj.sName, itemName))
             return itemObj;
         }
 

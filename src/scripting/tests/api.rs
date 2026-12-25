@@ -268,6 +268,8 @@ export default function* () {
   const every = { action: null, enabled: false };
   const options = { rooms, stalled, every, label: "farm" };
   yield* Script.options.update(options);
+  const open = { kind: "public", room: 4242 } as const;
+  yield* Script.options.update({ rooms: open });
 }
 "#,
         json!([
@@ -275,7 +277,8 @@ export default function* () {
             { "domain": "autoRelogin", "op": "update", "enabled": true, "server": null },
             { "domain": "autoRelogin", "op": "update", "retries": 0 },
             { "domain": "scriptOptions", "op": "update", "rooms": { "kind": "private", "room": 4242 },
-              "stalled": { "minutes": 15 }, "every": { "action": null } }
+              "stalled": { "minutes": 15 }, "every": { "action": null } },
+            { "domain": "scriptOptions", "op": "update", "rooms": { "kind": "public" } }
         ]),
     );
 }
@@ -866,7 +869,7 @@ export default function* () {
                 method: HM::Post,
                 headers: [("content-type".into(), "application/json".into())].into(),
                 body: Some(r#"{"a":1}"#.into()),
-                timeout_ms: Some(5000),
+                timeout_ms: Some(5000.into()),
                 ..get("item")
             },
             get("missing"),
@@ -1470,41 +1473,73 @@ export default function* () {
 }
 
 #[test]
-fn invalid_durations_throw_range_errors_when_yielded_before_any_player_call() {
+fn invalid_queries_fail_the_call_instead_of_acting_on_something_else() {
+    for call in [
+        "Shops.buy({ shopItemId: 1.5, itemId: 11482 })",
+        "Combat.useSkill(1, { target: null })",
+        "Combat.useSkill(1, { target: Combat.getTarget })",
+    ] {
+        let source = format!(
+            r#"import {{ Combat, Shops }} from "mira";
+
+export default function* () {{
+  yield* {call};
+}}
+"#
+        );
+        let folder = Folder::new(&[("main.js", &source)]);
+        let player = FakePlayer::default();
+        let finished = start(
+            &folder,
+            "main.js",
+            Limits::default(),
+            player.answering(|_, _| Some(Ok(json!(true)))),
+        )
+        .finish();
+        let (message, stack) = failure(&finished.outcome);
+        assert!(message.contains("Mira can't send"), "{call}: {message}");
+        assert!(stack.contains("main.js:4"), "{call}: {stack}");
+        assert_eq!(player.seen(), [Seen::Ended], "{call}");
+    }
+}
+
+#[test]
+fn numbers_that_are_not_finite_throw_range_errors_when_yielded_before_any_player_call() {
     let folder = Folder::new(&[(
         "main.js",
-        r#"import { Army, Combat, Player } from "mira";
+        r#"import { AutoRelogin, Combat, Events, Inventory, Quests, Script, Settings, Shops } from "mira";
+
+const profile = (step) => ({ profile: { onCooldown: "wait", steps: [{ skill: 1, ...step }] } });
+const calls = {
+  quantity: (number) => Inventory.contains("Gem", number),
+  itemId: (number) => Inventory.equip({ itemId: number }),
+  shopItemId: (number) => Shops.getItem({ shopItemId: number }),
+  monMapId: (number) => Combat.kill("*", { targetPriority: [{ monMapId: number }] }),
+  questIds: (number) => Quests.acceptBatch([13, number]),
+  rewardItemId: (number) => Quests.register([{ questId: 13, rewardItemId: number }]),
+  room: (number) => Script.options.update({ rooms: { kind: "private", room: number } }),
+  minutes: (number) => Script.options.update({ stalled: { minutes: number } }),
+  walkSpeed: (number) => Settings.update({ walkSpeed: number }),
+  delaySeconds: (number) => AutoRelogin.update({ delaySeconds: number }),
+  skills: (number) => Combat.kill("*", { skills: [1, number] }),
+  targetId: (number) => Events.subscribe({ type: "auraAdded", targetId: number }),
+  atMost: (number) => Combat.kill("*", profile({ when: [{ type: "mp", atMost: number }] })),
+};
 
 export default function* () {
-  function* reject(field, action) {
-    try {
-      yield* action;
-      throw new Error(`accepted invalid ${field}`);
-    } catch (error) {
-      if (!(error instanceof RangeError) || !error.message.includes(field)) throw error;
+  for (const [field, call] of Object.entries(calls)) {
+    for (const number of [NaN, Infinity, -Infinity]) {
+      const action = call(number);
+      try {
+        yield* action;
+      } catch (error) {
+        const named = error instanceof RangeError && error.message.includes(field);
+        if (named && error.stack.includes("main.js")) continue;
+        throw error;
+      }
+      throw new Error(`accepted ${number} as ${field}`);
     }
   }
-  for (const skillInterval of [
-    -100, -0.5, NaN, -Infinity, Infinity, "-1 second", "-0.0000001 millis",
-    ".5 seconds", "1e3 millis", "+5 seconds", "500ms", "Infinity", "9".repeat(308) + " weeks",
-    [0, -1_000_000_000], Symbol(),
-  ]) {
-    yield* reject("skillInterval", Combat.kill("*", { skillInterval }));
-  }
-  yield* reject("skillInterval", Combat.farm("*", "Gem", { skillInterval: NaN }));
-  const step = { skill: 1, pauseAfter: Infinity };
-  yield* reject("pauseAfter", Combat.kill("*", { profile: { onCooldown: "wait", steps: [step] } }));
-  yield* reject("pauseAfter", Combat.farm("*", "Gem", {
-    profile: { onCooldown: "wait", priority: [step], steps: [] },
-  }));
-  const options = { timeout: -1 };
-  yield* reject("timeout", Army.start("ultras", options));
-  yield* reject("timeout", Army.sync("ready", options));
-  yield* reject("timeout", Army.gather("count", 1, options));
-  yield* reject("timeout", Army.joinMap("bossmap", options));
-  yield* reject("timeout", Army.until("ready", { done: Player.isReady, work: Player.rest }, options));
-  yield* reject("timeout", Army.equipSet("boss", options));
-  yield* reject("timeout", Army.loopTaunt([], options));
 }
 "#,
     )]);
@@ -1518,6 +1553,146 @@ export default function* () {
     .finish();
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(player.seen(), [Seen::Ended]);
+}
+
+#[test]
+fn invalid_durations_throw_range_errors_when_yielded_before_any_player_call() {
+    let folder = Folder::new(&[(
+        "main.js",
+        r#"import { Army, Combat, Player, Script, Wait } from "mira";
+import * as Http from "mira/http";
+
+const steps = (step) => ({ onCooldown: "wait", steps: [{ skill: 1, ...step }] });
+const priority = (step) => ({ onCooldown: "wait", priority: [{ skill: 1, ...step }], steps: [] });
+const never = () => { throw new Error("the condition ran"); };
+const work = { done: Player.isReady, work: Player.rest };
+const intervals = [
+  ["skillInterval", (skillInterval) => Combat.kill("*", { skillInterval })],
+  ["skillInterval", (skillInterval) => Combat.farm("*", "Gem", { skillInterval })],
+  ["pauseAfter", (pauseAfter) => Combat.kill("*", { profile: steps({ pauseAfter }) })],
+  ["pauseAfter", (pauseAfter) => Combat.farm("*", "Gem", { profile: priority({ pauseAfter }) })],
+];
+const timeouts = [
+  ["timeout", (timeout) => Army.start("ultras", { timeout })],
+  ["timeout", (timeout) => Army.sync("ready", { timeout })],
+  ["timeout", (timeout) => Army.gather("count", 1, { timeout })],
+  ["timeout", (timeout) => Army.joinMap("bossmap", { timeout })],
+  ["timeout", (timeout) => Army.until("ready", work, { timeout })],
+  ["timeout", (timeout) => Army.equipSet("boss", { timeout })],
+  ["timeout", (timeout) => Army.loopTaunt([], { timeout })],
+  ["timeout", (timeout) => Http.request("https://example.com", { timeout })],
+];
+const waits = [
+  ["duration", (duration) => Script.sleep(duration)],
+  ["interval", (interval) => Wait.until(never, { interval })],
+  ["timeout", (timeout) => Wait.until(never, { timeout })],
+  ["timeout", (timeout) => Wait.forPacket({ cmd: "ct" }, { timeout, trigger: never })],
+  ["timeout", (timeout) => Wait.forEvent({ type: "mapJoined" }, { timeout, trigger: never })],
+  ["interval", (interval) => Army.until("ready", work, { interval })],
+];
+const malformed = [
+  NaN, "", ".5 seconds", "1e3 millis", "+5 seconds", "500ms", "NaN millis",
+  [0, -1_000_000_000], null, 5n, Symbol(),
+];
+const outOfRange = [
+  -100, -0.5, -Infinity, "-1 second", "-0.0000001 millis", "-Infinity",
+  "Infinity", "9".repeat(308) + " weeks",
+];
+
+export default function* () {
+  function* reject(calls, durations) {
+    for (const [field, call] of calls) {
+      for (const duration of durations) {
+        const action = call(duration);
+        try {
+          yield* action;
+        } catch (error) {
+          const invalid = error instanceof RangeError || error.reason === "invalidRequest";
+          if (invalid && error.message.includes(`${field} must be`)) continue;
+          throw error;
+        }
+        throw new Error(`accepted ${String(duration)} as ${field}`);
+      }
+    }
+  }
+  yield* reject([...intervals, ...timeouts, ...waits], malformed);
+  yield* reject([...intervals, ...timeouts], outOfRange);
+  yield* reject(intervals, [Infinity]);
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let finished = start(
+        &folder,
+        "main.js",
+        Limits::default(),
+        player.answering(|_, _| Some(Ok(json!(null)))),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(player.seen(), [Seen::Ended]);
+}
+
+#[test]
+fn waits_treat_a_past_deadline_as_no_wait_and_infinity_as_no_limit() {
+    use scripting::{army::Request as AY, feeds::Request as F};
+
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+import { Army, Script, Wait, type Duration } from "mira";
+
+const no = () => Effect.succeed(false);
+const third = () => {
+  let checks = 0;
+  return () => Effect.sync(() => ++checks === 3);
+};
+
+export default function* () {
+  const past: Duration[] = [0, -5000, -Infinity, "0 millis", "-1 minute"];
+  for (const wait of past) {
+    yield* Script.sleep(wait);
+    const met = yield* Wait.until(third(), { interval: wait });
+    const late = yield* Wait.until(no, { interval: "1 hour", timeout: wait });
+    const packet = yield* Wait.forPacket({ cmd: "ct" }, { timeout: wait });
+    const event = yield* Wait.forEvent({ type: "mapJoined" }, { timeout: wait });
+    yield* Army.until("ready", { done: no, work: no }, { interval: wait });
+    console.log(met, late, packet, event);
+  }
+  for (const forever of [Infinity, "Infinity"] as Duration[]) {
+    console.log(yield* Wait.until(third(), { interval: "1 millis", timeout: forever }));
+    const endless = [
+      Script.sleep(forever),
+      Wait.until(third(), { interval: forever }),
+      Wait.forPacket({ cmd: "ct" }, { timeout: forever }),
+      Wait.forEvent({ type: "mapJoined" }, { timeout: forever }),
+    ];
+    for (const wait of endless) {
+      const ended = yield* Effect.raceFirst(
+        Effect.as(wait, "ended"),
+        Effect.as(Script.sleep(20), "waiting"),
+      );
+      console.log(ended);
+    }
+  }
+}
+"#,
+    )]);
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(|request, _| match request {
+            Request::Feeds(F::Next { .. }) => None,
+            Request::Army(AY::Until { .. }) => Some(Ok(json!(false))),
+            _ => Some(Ok(json!(null))),
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    let forever = ["true", "waiting", "waiting", "waiting", "waiting"];
+    let expected = [["true false null null"; 5], forever, forever].concat();
+    assert_eq!(finished.logs, expected);
 }
 
 #[test]
@@ -1628,7 +1803,7 @@ export default function* () {
         C::Kill {
             query: MonsterQuery::Name("Boss".into()),
             skills: None,
-            skill_interval_ms: Some(1500),
+            skill_interval_ms: Some(1500.into()),
             target_priority: None,
             profile: None,
         },
@@ -1642,7 +1817,7 @@ export default function* () {
         C::Kill {
             query: MonsterQuery::Name("Boss".into()),
             skills: None,
-            skill_interval_ms: Some(MAX_SAFE_INTEGER),
+            skill_interval_ms: Some(MAX_SAFE_INTEGER.into()),
             target_priority: None,
             profile: Some(ProfileChoice::Inline(
                 serde_json::from_value(serde_json::json!({
@@ -1668,7 +1843,7 @@ export default function* () {
         C::Farm(Box::new(Farm {
             monster: MonsterQuery::Name("Frogzard".into()),
             item: ItemQuery::Name("Frogzard Tooth".into()),
-            quantity: Some(1),
+            quantity: Some(1.into()),
             stay_in_cell: None,
             prefer_most_matches: None,
             skills: None,
@@ -1679,7 +1854,7 @@ export default function* () {
         C::Farm(Box::new(Farm {
             monster: MonsterQuery::Name("Frogzard".into()),
             item: ItemQuery::Name("Frogzard Tooth".into()),
-            quantity: Some(5),
+            quantity: Some(5.into()),
             stay_in_cell: None,
             prefer_most_matches: Some(true),
             skills: None,
@@ -1690,7 +1865,7 @@ export default function* () {
         C::Farm(Box::new(Farm {
             monster: MonsterQuery::MonMapId { mon_map_id: MonMapId(3) },
             item: ItemQuery::ItemId { item_id: 12 },
-            quantity: Some(2),
+            quantity: Some(2.into()),
             stay_in_cell: Some(true),
             prefer_most_matches: None,
             skills: None,
@@ -1882,11 +2057,11 @@ export default function* () {
         },
         I::Contains {
             query: name("Potion"),
-            quantity: Some(5),
+            quantity: Some(5.into()),
         },
         I::Contains {
             query: id(3),
-            quantity: Some(50),
+            quantity: Some(50.into()),
         },
         I::Equipped {
             query: name("Helm"),
@@ -1933,7 +2108,7 @@ export default function* () {
             },
             T::Contains {
                 query: name("Scale"),
-                quantity: Some(10),
+                quantity: Some(10.into()),
             },
         ]
         .map(Request::TempInventory),
@@ -1946,7 +2121,7 @@ export default function* () {
             B::Quantity { query: id(3) },
             B::Contains {
                 query: id(3),
-                quantity: Some(2),
+                quantity: Some(2.into()),
             },
             B::Slots,
             B::UsedSlots,
@@ -1974,7 +2149,7 @@ export default function* () {
             H::Quantity { query: id(4) },
             H::Contains {
                 query: name("Chair"),
-                quantity: Some(2),
+                quantity: Some(2.into()),
             },
             H::Slots,
             H::UsedSlots,
@@ -1990,23 +2165,23 @@ export default function* () {
             },
             IT::Contains {
                 query: id(3),
-                quantity: Some(2),
+                quantity: Some(2.into()),
             },
             IT::Contains {
                 query: id(3),
-                quantity: Some(50),
+                quantity: Some(50.into()),
             },
             IT::Contains {
                 query: id(3),
-                quantity: Some(1),
+                quantity: Some(1.into()),
             },
             IT::Ensure {
                 query: id(3),
-                quantity: Some(50),
+                quantity: Some(50.into()),
             },
             IT::Ensure {
                 query: name("Scale"),
-                quantity: Some(10),
+                quantity: Some(10.into()),
             },
         ]
         .map(Request::Items),
@@ -2017,7 +2192,7 @@ export default function* () {
             D::Item { query: id(45230) },
             D::Contains {
                 query: Some(name("Gem")),
-                quantity: Some(2),
+                quantity: Some(2.into()),
             },
             D::Accept { query: name("Gem") },
             D::Reject { query: id(45230) },
@@ -2153,7 +2328,7 @@ export default function* () {
         Limits::default(),
         FakePlayer::default().answering(|request, _| match request {
             Request::Items(IT::Ensure { query, .. }) => Some(Ok(match query {
-                ItemQuery::Name(name) if name == "Ore" => json!("missing"),
+                ItemQuery::Name(name) if name.as_str() == "Ore" => json!("missing"),
                 ItemQuery::Name(_) => json!("held"),
                 ItemQuery::ItemId { .. } => json!("stuck"),
             })),
@@ -2388,7 +2563,7 @@ export default function* () {
         [
             AY::Start {
                 name: "ultras".into(),
-                timeout_ms: Some(2000)
+                timeout_ms: Some(2000.into())
             },
             AY::Sync {
                 label: "ready".into(),
@@ -2396,12 +2571,12 @@ export default function* () {
             },
             AY::Sync {
                 label: "later".into(),
-                timeout_ms: Some(MAX_SAFE_INTEGER)
+                timeout_ms: Some(MAX_SAFE_INTEGER.into())
             },
             AY::Gather {
                 label: "count".into(),
                 value: json!({ "kills": 2 }),
-                timeout_ms: Some(2)
+                timeout_ms: Some(2.into())
             },
         ]
     );
@@ -2492,7 +2667,7 @@ export default function* () {
                 done: false
             },
             AY::Settle {
-                timeout_ms: Some(60_000)
+                timeout_ms: Some(60_000.into())
             },
             AY::Report { done: true },
         ]
@@ -2594,7 +2769,7 @@ export default function* () {
         requests[1],
         AY::LoopTaunt {
             plan: serde_json::from_value(plan).unwrap(),
-            timeout_ms: Some(5000),
+            timeout_ms: Some(5000.into()),
         }
     );
     let answers: Vec<_> = requests
@@ -2703,7 +2878,7 @@ export default function* () {
             }),
             Request::Army(AY::Sync {
                 label: "joinMap bossmap".into(),
-                timeout_ms: Some(1000)
+                timeout_ms: Some(1000.into())
             }),
             Request::Player(P::JoinMap {
                 map: "bossmap-4321".into(),
@@ -2715,7 +2890,7 @@ export default function* () {
             Request::Army(AY::Gather {
                 label: "joinMap bossmap".into(),
                 value: json!(true),
-                timeout_ms: Some(1000)
+                timeout_ms: Some(1000.into())
             }),
         ]
     );
@@ -2744,7 +2919,9 @@ export default function* () {
             Some(Ok(match request {
                 Request::Army(AY::Start { .. }) => army_info(),
                 Request::Army(AY::Sync { .. }) => json!(null),
-                Request::Player(P::JoinMap { map, .. }) if map == "battleon-4321" => json!(true),
+                Request::Player(P::JoinMap { map, .. }) if map.as_str() == "battleon-4321" => {
+                    json!(true)
+                }
                 Request::World(W::RoomNumber) => json!(4321),
                 Request::Army(AY::Gather { value, .. }) => json!([value, value]),
                 other => panic!("unexpected {other:?}"),

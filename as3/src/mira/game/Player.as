@@ -55,7 +55,7 @@ package mira.game {
         if (!faction || !(faction.sName is String)) {
           continue;
         }
-        if (byName ? faction.sName.toLowerCase() === query : Number(faction.FactionID) === query) {
+        if (byName ? Names.matches(faction.sName, String(query)) : Number(faction.FactionID) === query) {
           return faction;
         }
       }

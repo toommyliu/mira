@@ -9,7 +9,7 @@ use crate::{
         settings::Automation,
         watchdog::{Rule, WatchdogAction},
     },
-    domain::rooms::Rooms,
+    domain::{arguments::Name, rooms::Rooms},
     ids::RunId,
 };
 
@@ -46,7 +46,7 @@ pub(crate) enum ReloginRequest {
     Update {
         enabled: Option<bool>,
         #[serde(default, deserialize_with = "present")]
-        server: Option<Option<String>>,
+        server: Option<Option<Name>>,
         #[serde(default, deserialize_with = "rounded")]
         delay_seconds: Option<u32>,
         #[serde(default, deserialize_with = "rounded")]
@@ -104,7 +104,10 @@ pub(super) fn serve_relogin(automation: &Automation, request: ReloginRequest) ->
             backoff_cap_seconds,
         } => automation.update_auto_relogin(|settings| {
             apply(&mut settings.enabled, enabled);
-            apply(&mut settings.server, server);
+            apply(
+                &mut settings.server,
+                server.map(|server| server.map(Into::into)),
+            );
             apply(&mut settings.delay_seconds, delay_seconds);
             apply(&mut settings.retries, retries);
             apply(&mut settings.backoff_seconds, backoff_seconds);

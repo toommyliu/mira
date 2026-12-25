@@ -476,8 +476,12 @@ pub(crate) async fn newly_taken(
     if !drops.config.enabled || !domain::has_avatar(loader)? {
         return Ok(Vec::new());
     }
-    let queries =
-        |names: Vec<String>| -> Vec<ItemQuery> { names.into_iter().map(ItemQuery::Name).collect() };
+    let queries = |names: Vec<String>| -> Vec<ItemQuery> {
+        names
+            .into_iter()
+            .map(|name| ItemQuery::Name(name.into()))
+            .collect()
+    };
     let before = queries(before.drop_names(loader).await?.0);
     let after = queries(after.drop_names(loader).await?.0);
     Ok(drops::items(loader)?

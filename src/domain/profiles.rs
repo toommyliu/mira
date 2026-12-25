@@ -1,8 +1,12 @@
-use std::{collections::BTreeMap, fmt, time::Duration};
+use std::{collections::BTreeMap, fmt};
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-use super::{combat::Skill, same_name};
+use super::{
+    arguments::{Millis, Name},
+    combat::Skill,
+    same_name,
+};
 
 pub(crate) const GENERIC: &str = "Generic";
 const VERSION: u32 = 1;
@@ -39,8 +43,8 @@ pub(crate) struct PriorityStep {
     pub(crate) skill: Skill,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) when: Vec<Condition>,
-    #[serde(default, with = "millis", skip_serializing_if = "Duration::is_zero")]
-    pub(crate) pause_after: Duration,
+    #[serde(default, skip_serializing_if = "Millis::is_zero")]
+    pub(crate) pause_after: Millis,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -49,8 +53,8 @@ pub(crate) struct Step {
     pub(crate) skill: Skill,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub(crate) when: Vec<Condition>,
-    #[serde(default, with = "millis", skip_serializing_if = "Duration::is_zero")]
-    pub(crate) pause_after: Duration,
+    #[serde(default, skip_serializing_if = "Millis::is_zero")]
+    pub(crate) pause_after: Millis,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(crate) on_cooldown: Option<OnCooldown>,
 }
@@ -277,32 +281,6 @@ impl From<Text> for String {
     }
 }
 
-mod millis {
-    use std::time::Duration;
-
-    use serde::{Deserialize, Deserializer, Serializer, de};
-
-    pub(super) fn serialize<S: Serializer>(
-        duration: &Duration,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error> {
-        serializer.serialize_u64(duration.as_millis().try_into().unwrap_or(u64::MAX))
-    }
-
-    pub(super) fn deserialize<'de, D: Deserializer<'de>>(
-        deserializer: D,
-    ) -> Result<Duration, D::Error> {
-        let millis = f64::deserialize(deserializer)?;
-        if millis.is_finite() && millis >= 0.0 {
-            Ok(Duration::from_millis(millis.ceil() as u64))
-        } else {
-            Err(de::Error::custom(format!(
-                "{millis} isn't a duration in milliseconds"
-            )))
-        }
-    }
-}
-
 impl Profile {
     pub(crate) fn generic() -> Self {
         Self::from_skills(&super::combat::DEFAULT_ROTATION)
@@ -318,7 +296,7 @@ impl Profile {
                 .map(|&skill| Step {
                     skill,
                     when: Vec::new(),
-                    pause_after: Duration::ZERO,
+                    pause_after: Millis::default(),
                     on_cooldown: None,
                 })
                 .collect(),
@@ -328,7 +306,7 @@ impl Profile {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ProfileChoice {
-    Named(String),
+    Named(Name),
     Inline(Profile),
 }
 
@@ -344,7 +322,7 @@ impl<'de> Deserialize<'de> for ProfileChoice {
             }
 
             fn visit_str<E: de::Error>(self, name: &str) -> Result<Self::Value, E> {
-                Ok(ProfileChoice::Named(name.to_owned()))
+                Ok(ProfileChoice::Named(name.into()))
             }
 
             fn visit_map<M: de::MapAccess<'de>>(self, map: M) -> Result<Self::Value, M::Error> {
@@ -519,7 +497,7 @@ mod tests {
             }]
         );
         assert_eq!(profile.steps[1].on_cooldown, Some(OnCooldown::Wait));
-        assert_eq!(profile.steps[1].pause_after, Duration::from_millis(500));
+        assert_eq!(profile.steps[1].pause_after, 500.into());
         assert_eq!(serde_json::to_value(&profile).unwrap(), boss_healer());
     }
 

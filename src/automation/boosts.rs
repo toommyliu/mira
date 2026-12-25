@@ -83,7 +83,7 @@ pub(crate) async fn take(
         missed: Vec::new(),
     };
     for boost in picked {
-        let query = ItemQuery::Name(boost.name.clone());
+        let query = ItemQuery::Name(boost.name.as_str().into());
         if !boost.banked || bank::withdraw(loader, &subscribe, &query).await? {
             taken.usable.push(query);
         } else {

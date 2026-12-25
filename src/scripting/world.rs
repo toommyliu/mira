@@ -5,6 +5,7 @@ use super::calls::CallResult;
 use crate::{
     bridge::{Event, Loader, Packets, Subscription},
     domain::{
+        arguments::Name,
         auth,
         world::{self, MonsterQuery},
     },
@@ -23,7 +24,7 @@ pub(crate) enum Request {
     Cells,
     CellPads,
     Monsters {
-        cell: Option<String>,
+        cell: Option<Name>,
     },
     Monster {
         query: MonsterQuery,
@@ -70,7 +71,9 @@ pub(super) async fn serve(
             if id == 0.0 { json!(0) } else { json!(id) }
         }
         Request::RoomNumber => json!(world::room_number(loader)?),
-        Request::Monsters { cell } => json!(world::monsters(loader, cell.as_deref())?),
+        Request::Monsters { cell } => {
+            json!(world::monsters(loader, cell.as_ref().map(Name::as_str))?)
+        }
         Request::Monster { query } => json!(world::monster(loader, &query)?),
         Request::MonsterAvailable { query } => json!(world::monster_available(loader, &query)?),
     })

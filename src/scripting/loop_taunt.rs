@@ -220,7 +220,7 @@ fn agree(
 
 fn describe(query: &MonsterQuery) -> String {
     match query {
-        MonsterQuery::Name(name) => format!("\"{}\"", name.trim()),
+        MonsterQuery::Name(name) => format!("\"{}\"", name.as_str()),
         MonsterQuery::MonMapId { mon_map_id } => format!("monster {mon_map_id}"),
         MonsterQuery::InvalidMonMapId { value } => format!("monster {value}"),
     }

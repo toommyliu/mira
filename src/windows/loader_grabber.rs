@@ -179,7 +179,7 @@ impl Listed {
     }
 
     fn has_drop(&self, name: &str) -> bool {
-        let query = ItemQuery::Name(name.to_owned());
+        let query = ItemQuery::Name(name.into());
         self.drops.iter().any(|known| known.same(&query))
     }
 }
@@ -632,7 +632,7 @@ impl LoaderGrabber {
             }
             Act::RegisterDrop { name } => {
                 automation.update_drops(|state| {
-                    register_items(&mut state.items, vec![ItemQuery::Name(name)])
+                    register_items(&mut state.items, vec![ItemQuery::Name(name.into())])
                 });
                 cx.notify();
                 return;

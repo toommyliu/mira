@@ -6,6 +6,7 @@ use crate::{
     bridge::{self, Event, Loader, Subscription},
     domain::{
         CombatCooldown,
+        arguments::Wanted,
         enhancements::Slot,
         inventory::{self, ItemQuery, Pool},
     },
@@ -28,7 +29,7 @@ pub(crate) enum Request {
     },
     Contains {
         query: ItemQuery,
-        quantity: Option<i32>,
+        quantity: Option<Wanted>,
     },
     Equipped {
         query: ItemQuery,
@@ -104,8 +105,10 @@ pub(super) async fn serve(
             json!(inventory::quantity(loader, &query)?)
         }
         Request::Contains { query, quantity } => {
-            let wanted = quantity.unwrap_or(1);
-            json!(wanted <= 0 || inventory::quantity(loader, &query)? >= wanted)
+            json!(match quantity.unwrap_or_default().needed() {
+                Some(needed) => inventory::quantity(loader, &query)? >= needed,
+                None => true,
+            })
         }
         Request::Equipped { query } => {
             json!(inventory::is_equipped(loader, &query)?)
@@ -140,7 +143,7 @@ pub(crate) enum TempRequest {
     },
     Contains {
         query: ItemQuery,
-        quantity: Option<i32>,
+        quantity: Option<Wanted>,
     },
 }
 
@@ -152,8 +155,10 @@ pub(super) fn serve_temp(loader: &impl Loader, request: TempRequest) -> CallResu
             json!(inventory::temp_quantity(loader, &query)?)
         }
         TempRequest::Contains { query, quantity } => {
-            let wanted = quantity.unwrap_or(1);
-            json!(wanted <= 0 || inventory::temp_quantity(loader, &query)? >= wanted)
+            json!(match quantity.unwrap_or_default().needed() {
+                Some(needed) => inventory::temp_quantity(loader, &query)? >= needed,
+                None => true,
+            })
         }
     })
 }
@@ -235,7 +240,7 @@ mod tests {
             (
                 TempRequest::Contains {
                     query: potion(),
-                    quantity: Some(2),
+                    quantity: Some(2.into()),
                 },
                 json!(false),
             ),
@@ -274,6 +279,7 @@ mod tests {
             (Some(3), true),
             (Some(4), false),
         ] {
+            let quantity = quantity.map(Wanted::from);
             assert_eq!(
                 ask(Request::Contains {
                     query: item(),

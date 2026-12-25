@@ -9,7 +9,6 @@ use crate::{
     },
     domain::{
         drops::{DropItemPacket, GetDropPacket},
-        inventory::ItemQuery,
         quests::{AcceptQuestPacket, CompleteQuestPacket},
     },
 };
@@ -28,8 +27,18 @@ pub(crate) enum Condition {
         in_progress: bool,
     },
     Drop {
-        query: Option<ItemQuery>,
+        query: Option<DropQuery>,
         present: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+#[serde(untagged)]
+pub(crate) enum DropQuery {
+    Name(String),
+    ItemId {
+        #[serde(rename = "itemId")]
+        item_id: i32,
     },
 }
 
@@ -83,10 +92,10 @@ impl Condition {
             } => bridge::skua::quest_ready(loader, *quest_id, *in_progress),
             Self::Drop { query, present } => {
                 let query = match query {
-                    Some(ItemQuery::Name(name)) if name.trim() == name => {
+                    Some(DropQuery::Name(name)) if name.trim() == name => {
                         Value::String(name.clone())
                     }
-                    Some(ItemQuery::ItemId { item_id }) => Value::Number(f64::from(*item_id)),
+                    Some(DropQuery::ItemId { item_id }) => Value::Number(f64::from(*item_id)),
                     _ => Value::Null,
                 };
                 bridge::skua::drop_ready(loader, query, *present)
@@ -264,7 +273,7 @@ mod tests {
                 in_progress: true,
             },
             Condition::Drop {
-                query: Some(ItemQuery::Name("*".into())),
+                query: Some(DropQuery::Name("*".into())),
                 present: true,
             },
         ] {

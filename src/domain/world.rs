@@ -3,10 +3,12 @@ use std::{cmp::Reverse, collections::BTreeMap, fmt, time::Duration};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
 use super::{
-    POLL, Readiness, State, arrive,
+    POLL, Readiness, State,
+    arguments::Name,
+    arrive,
     auras::{self, Aura},
     events::{GameEvent, GameEventKind, LoaderIdentity},
-    player, poll, wait_for_action, wait_until_ready,
+    player, poll, same_name, wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
     self, BridgeError, Event, Format, GameAction, Lagged, Loader, Packet, Packets, Subscription,
@@ -62,7 +64,7 @@ impl MonsterId {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged, rename_all_fields = "camelCase")]
 pub(crate) enum MonsterQuery {
-    Name(String),
+    Name(Name),
     MonMapId {
         #[serde(
             deserialize_with = "MonMapId::deserialize_query",
@@ -83,7 +85,7 @@ impl MonsterQuery {
 
     fn picks(&self, mon_map_id: MonMapId, monster_name: &str) -> bool {
         match self {
-            MonsterQuery::Name(name) => name.trim() == "*" || super::same_name(monster_name, name),
+            MonsterQuery::Name(name) => name.as_str() == "*" || name.matches(monster_name),
             MonsterQuery::MonMapId { mon_map_id: wanted } => mon_map_id == *wanted,
             MonsterQuery::InvalidMonMapId { .. } => false,
         }
@@ -488,14 +490,16 @@ pub(crate) fn monsters(
     cell: Option<&str>,
 ) -> Result<Vec<Monster>, BridgeError> {
     // Ruffle replaces unpaired UTF-16 surrogates when a cell name reaches Rust.
-    let scope = cell.filter(|name| !name.contains(char::REPLACEMENT_CHARACTER));
+    let scope = cell
+        .map(str::trim)
+        .filter(|name| !name.contains(char::REPLACEMENT_CHARACTER));
     let Value::List(rows) = bridge::world::get_monsters(loader, scope)? else {
         return Ok(Vec::new());
     };
     Ok(rows
         .into_iter()
         .filter_map(monster_from)
-        .filter(|monster| cell.is_none_or(|cell| monster.cell.eq_ignore_ascii_case(cell)))
+        .filter(|monster| cell.is_none_or(|cell| same_name(&monster.cell, cell)))
         .collect())
 }
 
@@ -519,9 +523,7 @@ fn find_monster(
     here: bool,
 ) -> Result<Option<Monster>, BridgeError> {
     let selector = match query {
-        MonsterQuery::Name(name) => {
-            super::combat::selector("name", Value::String(name.trim().to_lowercase()))
-        }
+        MonsterQuery::Name(name) => super::combat::selector("name", Value::String(name.key())),
         MonsterQuery::MonMapId { mon_map_id } => mon_map_id.selector(),
         MonsterQuery::InvalidMonMapId { .. } => return Ok(None),
     };
@@ -1618,7 +1620,7 @@ mod tests {
             {"objData": {}, "dataLeaf": {"MonMapID": 4}},
             {"objData": {}, "dataLeaf": {"MonMapID": 5, "strFrame": "ÉA"}},
             {"objData": {}, "dataLeaf": {"MonMapID": 6, "strFrame": ""}},
-            {"objData": {}, "dataLeaf": {"MonMapID": 7, "strFrame": "r1"}}
+            {"objData": {}, "dataLeaf": {"MonMapID": 7, "strFrame": "r1 "}}
         ]});
         bridge.call("setWorld", vec![from_json(world)]).unwrap();
         let ids = |cell| {
@@ -1641,8 +1643,12 @@ mod tests {
                 .map(|monster| monster.mon_map_id)
                 .collect::<Vec<_>>()
         };
-        assert_eq!(matches("ÉA"), [MonMapId(1), MonMapId(5)]);
-        assert_eq!(matches("éa"), [MonMapId(3)]);
+        for cell in ["ÉA", "éa"] {
+            assert_eq!(matches(cell), [MonMapId(1), MonMapId(3), MonMapId(5)]);
+        }
+        for cell in ["R1", "r1 ", " r1"] {
+            assert_eq!(matches(cell), [MonMapId(7)]);
+        }
 
         bridge
             .call("setCellCodeUnit", vec![Value::Number(f64::from(0xd800))])

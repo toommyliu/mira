@@ -5,7 +5,9 @@ use super::calls::CallResult;
 use crate::{
     bridge::{self, BridgeError, Event, Loader, Packets, Subscription},
     domain::{
-        self, auras, auth,
+        self,
+        arguments::{Millis, Name},
+        auras, auth,
         follow::{self, FollowStep, Here},
         player::{Boost, FactionQuery},
         rooms::Rooms,
@@ -35,7 +37,7 @@ pub(crate) enum Request {
     Acs,
     State,
     WaitForCombatExit {
-        timeout_ms: Option<u64>,
+        timeout_ms: Option<Millis>,
     },
     Alive,
     Position,
@@ -58,18 +60,18 @@ pub(crate) enum Request {
         kind: Boost,
     },
     JoinMap {
-        map: String,
-        cell: Option<String>,
-        pad: Option<String>,
+        map: Name,
+        cell: Option<Name>,
+        pad: Option<Name>,
         #[serde(default)]
         rooms: Option<Rooms>,
     },
     JumpToCell {
-        cell: String,
-        pad: Option<String>,
+        cell: Name,
+        pad: Option<Name>,
     },
     GoToPlayer {
-        username: String,
+        username: Name,
     },
     WalkTo {
         x: f64,
@@ -82,10 +84,10 @@ pub(crate) enum Request {
     Outfits,
     Auras,
     Aura {
-        name: String,
+        name: Name,
     },
     HasAura {
-        name: String,
+        name: Name,
     },
     EquipOutfit {
         name: String,
@@ -117,12 +119,8 @@ pub(super) async fn serve(
     Ok(match request {
         Request::Ready => json!(domain::ready(loader)?),
         Request::WaitForCombatExit { timeout_ms } => json!(
-            domain::player::wait_for_combat_exit(
-                loader,
-                subscribe,
-                timeout_ms.map(std::time::Duration::from_millis)
-            )
-            .await?
+            domain::player::wait_for_combat_exit(loader, subscribe, timeout_ms.map(Into::into))
+                .await?
         ),
         Request::JoinMap {
             map,
@@ -133,18 +131,21 @@ pub(super) async fn serve(
             domain::player::join(
                 loader,
                 &subscribe,
-                &map,
+                map.as_str(),
                 chosen.unwrap_or(rooms),
-                cell.as_deref(),
-                pad.as_deref()
+                cell.as_ref().map(Name::as_str),
+                pad.as_ref().map(Name::as_str)
             )
             .await?
         ),
         Request::JumpToCell { cell, pad } => {
-            json!(domain::player::jump(loader, &cell, pad.as_deref(), true).await?)
+            json!(
+                domain::player::jump(loader, cell.as_str(), pad.as_ref().map(Name::as_str), true)
+                    .await?
+            )
         }
         Request::GoToPlayer { username } => {
-            let username = username.trim();
+            let username = username.as_str();
             if username.is_empty()
                 || !domain::wait_until_ready(loader).await?
                 || !domain::player::respawned(loader).await?
@@ -208,8 +209,8 @@ pub(super) async fn serve(
         Request::HasBoost { kind } => json!(domain::player::has_boost(loader, kind)?),
         Request::Outfits => json!(domain::player::outfit_names(loader)?),
         Request::Auras => json!(auras::player(loader)?),
-        Request::Aura { name } => json!(auras::named(loader, &name)?),
-        Request::HasAura { name } => json!(auras::has(loader, &name)?),
+        Request::Aura { name } => json!(auras::named(loader, name.as_str())?),
+        Request::HasAura { name } => json!(auras::has(loader, name.as_str())?),
     })
 }
 
@@ -267,6 +268,25 @@ mod tests {
                 other => panic!("unexpected call {other}"),
             })
         })
+    }
+
+    #[tokio::test]
+    async fn names_reach_the_game_without_outer_space() {
+        for (request, callback) in [
+            (json!({"op": "aura", "name": " Focus\t"}), "player.getAura"),
+            (
+                json!({"op": "hasAura", "name": " Focus\t"}),
+                "player.hasAura",
+            ),
+        ] {
+            let loader = FakeLoader::new(move |name, args| {
+                assert_eq!(name, callback);
+                assert_eq!(args, [Value::String("Focus".into())]);
+                Ok(Value::Null)
+            });
+            let _ = ask(&loader, serde_json::from_value(request).unwrap()).await;
+            assert_eq!(loader.total_calls(), 1);
+        }
     }
 
     #[tokio::test(start_paused = true)]
