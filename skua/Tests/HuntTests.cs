@@ -22,6 +22,7 @@ public class HuntTests
         public string Map = Den;
         public string Available = Den;
         public string Cell = "Den";
+        public string? Blocked;
         public readonly Dictionary<string, string> AddedItems = [];
         public bool HasItem;
         public bool HasTempItem;
@@ -47,7 +48,10 @@ public class HuntTests
             OnCall?.Invoke(key);
             if (key == "skua.jump")
             {
-                Cell = (string)call["cell"]!;
+                var destination = (string)call["cell"]!;
+                if (destination == Blocked)
+                    return false;
+                Cell = destination;
                 return true;
             }
             return key switch
@@ -196,6 +200,36 @@ public class HuntTests
         Assert.Equal("Den", room.Cell);
         Assert.Equal(15, (int)Assert.Single(room.Attacks)["query"]!["monMapId"]!);
         Assert.Equal(6, room.Game.Calls.Count);
+    }
+
+    [Theory]
+    [InlineData(HuntPriorities.None)]
+    [InlineData(HuntPriorities.HighHP)]
+    public void A_refused_jump_skips_the_blocked_cell_and_tries_the_next_spawn_in_one_scan(HuntPriorities priority)
+    {
+        var room = new Room
+        {
+            Cell = "Entry",
+            Blocked = "Locked",
+            Map = """
+                [{"MonID":7,"MonMapID":14,"strMonName":"Bat","strFrame":"Locked","intHP":70,"intState":1},
+                 {"MonID":7,"MonMapID":13,"strMonName":"Bat","strFrame":"Locked","intHP":40,"intState":1},
+                 {"MonID":7,"MonMapID":12,"strMonName":"Bat","strFrame":"Den","intHP":8,"intState":1}]
+                """,
+        };
+        var scans = 0;
+        room.OnCall = key =>
+        {
+            if (key == "skua.getMonsters:" && ++scans > 1)
+                room.Bot.Stop();
+        };
+
+        room.Bot.Hunt.WithPriority("Bat", priority);
+
+        Assert.Equal(["Locked", "Den"], room.Game.Calls.Where(call => (string?)call["op"] == "jump")
+            .Select(call => (string?)call["cell"]));
+        Assert.Equal(12, (int)Assert.Single(room.Attacks)["query"]!["monMapId"]!);
+        Assert.Equal(7, room.Game.Calls.Count);
     }
 
     [Theory]

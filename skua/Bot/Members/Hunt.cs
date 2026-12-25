@@ -74,8 +74,10 @@ internal sealed class Hunt(Game game, MiraBot bot, Kill kill) : Farming(game, bo
         var attacked = false;
         foreach (var cell in cells)
         {
-            if (!run.Continue() || !Move(here, cell, run))
+            if (!run.Continue())
                 break;
+            if (!Move(here, cell, run))
+                continue;
             here = cell;
             if (TryCell(names, id, run))
             {
@@ -116,16 +118,24 @@ internal sealed class Hunt(Game game, MiraBot bot, Kill kill) : Farming(game, bo
         var candidates = map.Where(m => m.Alive && (id.HasValue ? m.ID == id : names.Any(n => Kill.Matches(m, n))));
         string? here = null;
         List<Monster>? available = null;
+        HashSet<string>? blocked = null;
         int Health(Monster m) => priority.HasFlag(HuntPriorities.HighHP) ? -m.HP : priority.HasFlag(HuntPriorities.LowHP) ? m.HP : 0;
         bool Remote(Monster m) => priority.HasFlag(HuntPriorities.Close) && !SameCell(here ??= Bot.Player.Cell, m.Cell);
         foreach (var target in candidates.OrderBy(Remote).ThenBy(Health))
         {
+            if (!run.Continue())
+                return false;
+            if (blocked?.Contains(target.Cell) == true)
+                continue;
             if (!SameCell(here ??= Bot.Player.Cell, target.Cell))
             {
-                if (!Move(here, target.Cell, run))
-                    return false;
-                here = target.Cell;
                 available = null;
+                if (!Move(here, target.Cell, run))
+                {
+                    (blocked ??= new(StringComparer.OrdinalIgnoreCase)).Add(target.Cell);
+                    continue;
+                }
+                here = target.Cell;
             }
             available ??= Available;
             if (available.Exists(m => m.MapID == target.MapID && m.Alive) && kill.Attack(target, run))
