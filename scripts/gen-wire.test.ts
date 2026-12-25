@@ -8,11 +8,13 @@ import * as Http from "../packages/mira/src/http.ts";
 import {
   Bank,
   Combat,
+  Drops,
   Events,
   Flash,
   House,
   Inventory,
   Packets,
+  Player,
   Quests,
   Script,
   Settings,
@@ -574,6 +576,36 @@ test("steps read only the fields a request has, including inherited ones", async
       query: "*",
       profile: { onCooldown: "wait", steps: [{ skill: 1, pauseAfter: 1000, onCooldown: "skip" }] },
     },
+  ]);
+});
+
+test("patches read only the fields a request has, including inherited ones", async () => {
+  const requests = captureRequests();
+  class Patch {
+    readonly #enabled = true;
+    get enabled() {
+      return this.#enabled;
+    }
+    get hidePlayers() {
+      return this.#enabled;
+    }
+    get unrelated(): never {
+      throw new Error("read a field no request has");
+    }
+  }
+  function* script() {
+    const patch = Object.assign(new Patch(), { walkSpeed: 8, temporary: true });
+    yield* Settings.update(patch);
+    yield* Drops.configure(patch, { temporary: true });
+    yield* Quests.configure(patch);
+    yield* Player.boosts.configure(patch);
+  }
+  assert.equal(await new Promise<string>((resolve) => start(script, resolve)), "completed");
+  assert.deepEqual(requests, [
+    { domain: "settings", op: "update", hidePlayers: true, walkSpeed: 8 },
+    { domain: "dropRegistry", op: "configure", enabled: true, temporary: true },
+    { domain: "questRegistry", op: "configure", enabled: true },
+    { domain: "boostRegistry", op: "configure", enabled: true },
   ]);
 });
 

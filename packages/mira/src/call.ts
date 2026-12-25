@@ -75,23 +75,35 @@ const pickFields = (fields: WireFields, source: object) => {
   return picked;
 };
 
-export const callDomain = <D extends Exclude<keyof WireArgs, "http">>(
-  domain: D,
-): (<A>(...request: WireArgs[D] | [prepare: () => WireArgs[D]]) => Effect.Effect<A>) => {
-  const wire = (op: WireArgs[D][0], args?: WireArgs[D][1]) => {
-    const fields = wireFields[domain][op];
-    return fields && args ? { domain, op, ...pickFields(fields, args) } : { domain, op };
-  };
-  return <A>(request: WireArgs[D][0] | (() => WireArgs[D]), given?: WireArgs[D][1]) =>
+type Domain = Exclude<keyof WireArgs, "http">;
+
+export type Args<D extends Domain, Op extends WireArgs[D][0]> = NonNullable<
+  Extract<WireArgs[D], [Op, ...unknown[]]>[1]
+>;
+
+const wire = (domain: Domain, op: string, args?: object) => {
+  const fields = wireFields[domain][op];
+  return fields && args ? { domain, op, ...pickFields(fields, args) } : { domain, op };
+};
+
+export const callDomain =
+  <D extends Domain>(
+    domain: D,
+  ): (<A>(...request: WireArgs[D] | [prepare: () => WireArgs[D]]) => Effect.Effect<A>) =>
+  <A>(request: WireArgs[D][0] | (() => WireArgs[D]), given?: WireArgs[D][1]) =>
     call<A>(
       typeof request === "function"
         ? () => {
             const [op, args] = request();
-            return wire(op, args);
+            return wire(domain, op, args);
           }
-        : prepared(() => wire(request, given)),
+        : prepared(() => wire(domain, request, given)),
     );
-};
+
+export const callPatch =
+  <D extends Domain, Op extends WireArgs[D][0]>(domain: D, op: Op) =>
+  <A>(patch: Omit<Args<D, Op>, "temporary">, options?: { readonly temporary?: boolean }) =>
+    call<A>(prepared(() => ({ ...wire(domain, op, patch), temporary: options?.temporary })));
 
 export const callHttp: <A>(request: WireArgs["http"]) => Effect.Effect<A> = call;
 

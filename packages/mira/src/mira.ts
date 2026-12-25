@@ -13,7 +13,7 @@ import { inputs } from "./inputs.ts";
 import { snapshotJsonObject } from "./json.ts";
 import { publishStatus } from "./native.ts";
 import { background, exited, exiting, failed, stopping } from "./run.ts";
-import { ask, callDomain, finite, prepared } from "./call.ts";
+import { ask, callDomain, callPatch, finite, prepared } from "./call.ts";
 import type { WireArgs } from "./wire.generated.ts";
 
 export type { AbortEvent, AbortListener, AbortSignal } from "./abort.ts";
@@ -47,6 +47,10 @@ const session = callDomain("session");
 const follow = callDomain("follow");
 const flash = callDomain("flash");
 const script = callDomain("script");
+const configureBoosts = callPatch("boostRegistry", "configure");
+const configureQuests = callPatch("questRegistry", "configure");
+const configureDrops = callPatch("dropRegistry", "configure");
+const updateSettings = callPatch("settings", "update");
 
 const wireStep = ({ skill, when, pauseAfter }: PriorityStep) => ({
   skill,
@@ -245,7 +249,7 @@ export const Player = {
     getConfig: () => boostRegistry<BoostConfig>("config"),
     /** Updates boost settings for the session, or for this run with `{ temporary: true }`. */
     configure: (changes: Partial<BoostConfig>, options?: TemporaryOptions) =>
-      boostRegistry<BoostConfig>("configure", { ...changes, temporary: options?.temporary }),
+      configureBoosts<BoostConfig>(changes, options),
   },
   factions: {
     getAll: () => player<readonly Faction[]>("factions"),
@@ -935,7 +939,7 @@ export const Quests = {
   getConfig: () => questRegistry<QuestConfig>("config"),
   /** Updates quest automation settings for the session, or for this run with `{ temporary: true }`. */
   configure: (changes: Partial<QuestConfig>, options?: TemporaryOptions) =>
-    questRegistry<QuestConfig>("configure", { ...changes, temporary: options?.temporary }),
+    configureQuests<QuestConfig>(changes, options),
 };
 
 // Dailies installed with Mira 0.4.0 still call Quests.load after an app update.
@@ -976,7 +980,7 @@ export const Drops = {
   getConfig: () => dropRegistry<DropConfig>("config"),
   /** Updates drop settings for the session, or for this run with `{ temporary: true }`. */
   configure: (changes: Partial<DropConfig>, options?: TemporaryOptions) =>
-    dropRegistry<DropConfig>("configure", { ...changes, temporary: options?.temporary }),
+    configureDrops<DropConfig>(changes, options),
 };
 
 /** Item query or `{ shopItemId }` to distinguish listings that share an `itemId`. */
@@ -1096,7 +1100,7 @@ export const Settings = {
   get: () => settings<GameSettings>("get"),
   /** Updates game settings, persisting after the script ends unless `{ temporary: true }` is passed. */
   update: (patch: SettingsPatch, options?: TemporaryOptions) =>
-    settings<GameSettings>("update", { ...patch, temporary: options?.temporary }),
+    updateSettings<GameSettings>(patch, options),
 };
 
 export type ExitOptions = { readonly logout?: boolean; readonly closeTab?: boolean };

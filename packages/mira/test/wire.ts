@@ -1,11 +1,6 @@
-import { callDomain, callHttp } from "../src/call.ts";
+import { callDomain, callHttp, type Args } from "../src/call.ts";
 import type * as Sdk from "../src/mira.ts";
-import type { WireArgs } from "../src/wire.generated.ts";
 
-type Domain = Exclude<keyof WireArgs, "http">;
-type Args<D extends Domain, Op extends WireArgs[D][0]> = NonNullable<
-  Extract<WireArgs[D], [Op, ...unknown[]]>[1]
->;
 type Check<T extends never> = T;
 type Extra<Options, Args, Tag extends keyof Options & keyof Args = never> = Options extends unknown
   ? Exclude<keyof Options, keyof Extract<Args, Pick<Options, Tag>>>
