@@ -1,6 +1,13 @@
 import type { JSONOutput as J } from "typedoc";
 
-import type { Declaration, Member, Signature, TypeNode } from "./model.ts";
+import {
+  type Declaration,
+  type Member,
+  type Page,
+  type Signature,
+  type TypeNode,
+  typeMembers,
+} from "./model.ts";
 
 export type Token = {
   readonly text: string;
@@ -311,6 +318,19 @@ export function typeTokens(type: TypeNode, links: Links): Token[] {
   }
 }
 
+export function importTokens(binding: NonNullable<Page["binding"]>, specifier: string): Token[] {
+  const imported: Token = { text: binding.name, kind: "type" };
+  return [
+    keyword("import "),
+    ...(binding.kind === "named"
+      ? [punctuation("{ "), imported, punctuation(" }")]
+      : [punctuation("* "), keyword("as "), imported]),
+    keyword(" from "),
+    { text: JSON.stringify(specifier), kind: "string" },
+    punctuation(";"),
+  ];
+}
+
 export function signatureTokens(path: string, signature: Signature, links: Links): Token[] {
   const head: Token[] = [
     ...(signature.result.kind === "yields" ? [keyword("yield* ")] : []),
@@ -346,22 +366,10 @@ export function declarationTokens(declaration: Declaration, links: Links): Token
 
 export function previewTokens(declaration: Declaration, links: Links): Token[] {
   if (declaration.body.kind !== "shape") return declarationTokens(declaration, links);
-  const entries = [...declaration.body.properties, ...declaration.body.methods].flatMap(
-    (member): Token[][] =>
-      member.body.kind === "value"
-        ? [
-            [
-              name(member.path),
-              punctuation(member.body.optional ? "?: " : ": "),
-              ...typeTokens(member.body.type, links),
-            ],
-          ]
-        : member.body.signatures.map((signature) => [
-            name(member.path),
-            ...parameterList(signature.parameters, links, WIDTH),
-            punctuation(": "),
-            ...typeTokens(signature.result.type, links),
-          ]),
+  const entries = typeMembers(declaration).flatMap((member) =>
+    member.body.kind === "value"
+      ? [valueTokens({ ...member, body: member.body }, links)]
+      : member.body.signatures.map((signature) => signatureTokens(member.path, signature, links)),
   );
   return [
     ...declarationTokens(declaration, links),

@@ -13,9 +13,11 @@ import {
   type Member,
   type Page,
   type TypeNode,
+  typeMembers,
 } from "./reference/model.ts";
 import { load } from "./reference/project.ts";
 import {
+  importTokens,
   previewTokens,
   signatureTokens,
   type Token,
@@ -51,14 +53,17 @@ function member(entry: Member, owner: string | undefined, links: ReadonlyMap<num
     body.kind === "call"
       ? body.signatures.map((signature) => text(signatureTokens(path, signature, links))).join("\n")
       : text(valueTokens({ ...entry, path, body }, links));
-  const error = body.kind === "call" ? failure(body.signatures) : undefined;
-  return [`### ${entry.path}`, fence(code), ...comment(entry.comment, links, error)];
+  return [`### ${entry.path}`, fence(code), ...memberComment(entry, links)];
 }
 
-function fields(properties: readonly Member[], links: ReadonlyMap<number, string>): string[] {
-  const described = properties.flatMap((property) => {
-    const markdown = comment(property.comment, links);
-    return markdown.length === 0 ? [] : [`- \`${property.path}\`: ${markdown.join(" ")}`];
+function memberComment({ body, comment: docs }: Member, links: ReadonlyMap<number, string>) {
+  return comment(docs, links, body.kind === "call" ? failure(body.signatures) : undefined);
+}
+
+function fields(members: readonly Member[], links: ReadonlyMap<number, string>): string[] {
+  const described = members.flatMap((entry) => {
+    const markdown = memberComment(entry, links);
+    return markdown.length === 0 ? [] : [`- \`${entry.path}\`: ${markdown.join(" ")}`];
   });
   return described.length === 0 ? [] : [described.join("\n")];
 }
@@ -81,23 +86,15 @@ function declaration(entry: Declaration, links: ReadonlyMap<number, string>) {
     ...head,
     fence(text(previewTokens(entry, links))),
     ...comment(entry.comment, links),
-    ...(entry.body.kind === "shape" || entry.body.kind === "alias"
-      ? fields(entry.body.properties, links)
-      : []),
+    ...fields(typeMembers(entry), links),
   ];
 }
 
-function reference(page: Page, links: ReadonlyMap<number, string>, site: URL): string {
-  const binding =
-    page.binding === undefined
-      ? []
-      : [
-          fence(
-            page.binding.kind === "named"
-              ? `import { ${page.binding.name} } from ${JSON.stringify(page.specifier)};`
-              : `import * as ${page.binding.name} from ${JSON.stringify(page.specifier)};`,
-          ),
-        ];
+export function referenceMarkdown(
+  page: Page,
+  links: ReadonlyMap<number, string>,
+  site: URL,
+): string {
   const namespaces = page.namespaces.map(
     (namespace) =>
       `- [${namespace.title}](${new URL(url(`/reference/${namespace.slug}.md`), site).href})`,
@@ -108,7 +105,9 @@ function reference(page: Page, links: ReadonlyMap<number, string>, site: URL): s
     page.binding?.kind === "named"
       ? `Namespace in \`${page.specifier}\`.`
       : `Package \`${page.specifier}\`.`,
-    ...binding,
+    ...(page.binding === undefined
+      ? []
+      : [fence(text(importTokens(page.binding, page.specifier)))]),
     ...comment(page.comment, links),
     ...(namespaces.length === 0 ? [] : ["## Namespaces", namespaces.join("\n")]),
     ...(page.members.length === 0
@@ -130,5 +129,5 @@ export async function markdownOf(route: Route, site: URL): Promise<string> {
   }
   const { links } = await load();
   const absolute = new Map([...links].map(([id, href]) => [id, new URL(href, site).href]));
-  return reference(route.content.page, absolute, site);
+  return referenceMarkdown(route.content.page, absolute, site);
 }

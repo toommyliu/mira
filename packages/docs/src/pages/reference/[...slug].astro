@@ -7,7 +7,7 @@ import TypeCards from "../../components/TypeCards.astro";
 import Layout, { type Heading } from "../../layouts/Layout.astro";
 import { isDeprecated } from "../../reference/comment.ts";
 import { load } from "../../reference/project.ts";
-import type { Token } from "../../reference/tokens.ts";
+import { importTokens } from "../../reference/tokens.ts";
 import { url } from "../../version.ts";
 
 export async function getStaticPaths() {
@@ -21,25 +21,6 @@ export async function getStaticPaths() {
 const { page } = Astro.props;
 const reference = await load();
 const { links } = reference;
-const binding: Token[] =
-  page.binding?.kind === "named"
-    ? [
-        { text: "{ ", kind: "punctuation" },
-        { text: page.binding.name, kind: "type" },
-        { text: " }", kind: "punctuation" },
-      ]
-    : [
-        { text: "* ", kind: "punctuation" },
-        { text: "as ", kind: "keyword" },
-        { text: page.binding?.name ?? "", kind: "type" },
-      ];
-const importLine: Token[] = [
-  { text: "import ", kind: "keyword" },
-  ...binding,
-  { text: " from ", kind: "keyword" },
-  { text: JSON.stringify(page.specifier), kind: "string" },
-  { text: ";", kind: "punctuation" },
-];
 const membersTitle = page.members.every((member) => member.body.kind === "call") ? "Functions" : "Members";
 const headings: Heading[] = [
   ...(page.namespaces.length > 0 ? [{ depth: 2, slug: "namespaces", text: "Namespaces" }] : []),
@@ -71,7 +52,7 @@ const headings: Heading[] = [
 <Layout title={page.title} headings={headings}>
   <p class="eyebrow">{page.binding?.kind === "named" ? `Namespace in ${page.specifier}` : "Package"}</p>
   <h1 class="code-title">{page.title}</h1>
-  {page.binding !== undefined && <Code tokens={importLine} />}
+  {page.binding !== undefined && <Code tokens={importTokens(page.binding, page.specifier)} />}
   <Comment comment={page.comment} links={links} />
   {
     page.namespaces.length > 0 && (
