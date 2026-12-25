@@ -1,5 +1,5 @@
 import { type Route, routes } from "./routes.ts";
-import { unversioned, url } from "./version.ts";
+import { unversioned } from "./version.ts";
 
 export type NavItem = Pick<Route, "title" | "href" | "kind">;
 export type NavGroup = {
@@ -45,11 +45,11 @@ export function area(path: string): Area | null {
   return null;
 }
 
-export async function home(area: Area): Promise<string> {
-  const [first] = await navigation(area);
+export async function docsHome(): Promise<string> {
+  const [first] = await navigation("docs");
   const [item] = first?.items ?? [];
-  if (item === undefined) throw new Error(`the ${area} area has no pages`);
-  return item.kind === "group" ? (item.items[0]?.href ?? url("/")) : item.href;
+  if (item === undefined) throw new Error("the docs area has no pages");
+  return item.kind === "group" ? item.items[0].href : item.href;
 }
 
 export async function navigation(area: Area): Promise<readonly NavSection[]> {

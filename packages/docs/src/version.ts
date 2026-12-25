@@ -34,7 +34,7 @@ function parse(text: string | undefined): Build {
 export const { source, base, versions, releases, unreleased } = parse(process.env[BUILD_ENV]);
 
 export function url(path: string): string {
-  return path.startsWith("/") ? `${base}${path.slice(1)}` : path;
+  return `${base}${path.slice(1)}`;
 }
 
 export function unversioned(path: string): string {

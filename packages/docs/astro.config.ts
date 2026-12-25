@@ -23,7 +23,6 @@ const contentTypes: Readonly<Record<string, string>> = {
   ".xml": "application/xml",
   ".png": "image/png",
   ".svg": "image/svg+xml",
-  ".woff2": "font/woff2",
 };
 
 export default defineConfig({

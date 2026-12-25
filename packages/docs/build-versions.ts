@@ -147,7 +147,6 @@ function rendererFiles() {
   paths.push(
     "assets/icon.png",
     "scripts/release.ts",
-    "scripts/nightly.ts",
     "packages/mira/src/modules.ts",
     `packages/docs/${changelog}`,
   );
@@ -292,7 +291,6 @@ export async function releaseFile(sites: readonly ReturnType<typeof cachedSite>[
   }
 
   const site = sites.find(({ base }) => base !== "/" && route.startsWith(base)) ?? sites[0];
-  if (!site) return;
   await site.ensure();
   const requested = join(site.dir, path.slice(site.base.length));
   const stat = statSync(requested, { throwIfNoEntry: false });
@@ -325,7 +323,6 @@ async function main(): Promise<void> {
   const targets = plan(await releases());
   const [live, ...released] = targets;
   const latest = released[0];
-  if (latest === undefined) throw new Error("Missing the newest release");
   const versions = targets.map(({ label, base }) => ({ label, base }));
   const shared = { versions, unreleased: await unreleased(latest) };
   if (mode === "cache-key") {

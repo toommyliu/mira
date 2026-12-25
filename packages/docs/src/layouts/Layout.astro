@@ -11,7 +11,7 @@ import Nav from "../components/Nav.astro";
 import ThemeMenu from "../components/ThemeMenu.astro";
 import favicon from "../favicon.svg";
 import logo from "../favicon.svg?raw";
-import { area, home, navigation } from "../nav.ts";
+import { area, docsHome, navigation } from "../nav.ts";
 import { repositoryUrl } from "../repository.ts";
 import { routes } from "../routes.ts";
 import page from "../scripts/page.js?raw";
@@ -34,10 +34,10 @@ interface Props {
 const current = Astro.url.pathname.endsWith("/") ? Astro.url.pathname : `${Astro.url.pathname}/`;
 const currentArea = area(current);
 const sections = currentArea === null ? [] : await navigation(currentArea);
-const docsHome = await home("docs");
+const docsHref = await docsHome();
 const changelog = url("/changelog/");
 const siteLinks = [
-  { label: "Docs", href: docsHome, current: currentArea === "docs" },
+  { label: "Docs", href: docsHref, current: currentArea === "docs" },
   { label: "Reference", href: url("/reference/"), current: currentArea === "reference" },
   { label: "Changelog", href: changelog, current: current === changelog },
 ];
@@ -49,7 +49,6 @@ const {
   headings = [],
   bare = false,
 } = Astro.props;
-const site = Astro.site;
 const pageTitle = current === base ? title : `${title} · Mira`;
 const version = versions.find((candidate) => candidate.base === base);
 const samePage = unversioned(route?.href ?? base).slice(1);
@@ -66,19 +65,19 @@ const contents = headings.filter((heading) => heading.depth === 2 || heading.dep
     {route !== undefined && <link rel="alternate" type="text/markdown" href={route.markdown} />}
     <link rel="sitemap" href={url("/sitemap.xml")} />
     {
-      site !== undefined && route !== undefined && (
-        <link rel="canonical" href={new URL(route.href, site).href} />
+      route !== undefined && (
+        <link rel="canonical" href={new URL(route.href, Astro.site).href} />
       )
     }
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="Mira" />
     <meta property="og:title" content={pageTitle} />
     <meta property="og:description" content={description} />
-    {site !== undefined && <meta property="og:image" content={new URL(url("/og.png"), site).href} />}
+    <meta property="og:image" content={new URL(url("/og.png"), Astro.site).href} />
     <meta property="og:image:width" content="1200" />
     <meta property="og:image:height" content="630" />
     <meta property="og:image:alt" content="Mira, an automation client for AdventureQuest Worlds on Apple silicon Macs" />
-    {site !== undefined && route !== undefined && <meta property="og:url" content={new URL(route.href, site).href} />}
+    {route !== undefined && <meta property="og:url" content={new URL(route.href, Astro.site).href} />}
     <meta name="twitter:card" content="summary_large_image" />
     <link rel="icon" type="image/png" href={icon.src} />
     <link rel="icon" type="image/svg+xml" href={favicon.src} />
