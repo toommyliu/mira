@@ -55,9 +55,9 @@ const isTuple = (shape: WireShape): shape is Extract<WireShape, readonly unknown
 const pick = (key: string, shape: WireShape, value: unknown): unknown => {
   if (shape === "json") return value;
   if (typeof value === "number") return finite(key, value);
-  if (typeof value === "function" || typeof value === "symbol")
-    throw new TypeError(`Mira can't send a ${typeof value} as ${key}`);
-  if (shape === "scalar" || typeof value !== "object" || value === null) return value;
+  if (value === null || typeof value === "string" || typeof value === "boolean") return value;
+  if (shape === "scalar" || typeof value !== "object")
+    throw new TypeError(`Mira can't send ${typeof value} as ${key}`);
   if (!isTuple(shape)) return pickFields(shape, value);
   if (shape.length === 1)
     return Array.isArray(value) ? value.map((item) => pick(key, shape[0], item)) : value;
@@ -66,8 +66,9 @@ const pick = (key: string, shape: WireShape, value: unknown): unknown => {
 };
 
 const pickFields = (fields: WireFields, source: object) => {
-  const picked: Record<string, unknown> = {};
+  const picked: Record<string, unknown> = Object.create(null);
   for (const key in fields) {
+    if (!Object.hasOwn(fields, key)) continue;
     const shape = fields[key];
     const value: unknown = Reflect.get(source, key);
     if (shape !== undefined && value !== undefined) picked[key] = pick(key, shape, value);

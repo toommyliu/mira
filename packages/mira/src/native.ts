@@ -38,8 +38,10 @@ export const deliver = (id: number, reply: string): void => {
   settle(settled);
 };
 
+const stringify = JSON.stringify;
+
 const encodeRequest = (request: object): string => {
-  const json = JSON.stringify(request);
+  const json = stringify("toJSON" in request ? { ...request, toJSON: undefined } : request);
   if (!json.includes("\\u")) return json;
   // Preserve escaped backslashes and pairs written verbatim by JSON.rawJSON.
   const escapes = /(\\\\|\\ud[89ab]..\\ud[c-f]..)|\\ud[89a-f]../gi;

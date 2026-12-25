@@ -263,7 +263,7 @@ export default function* () {
   const relogin = { enabled: true, server: null, label: "reconnect" };
   yield* AutoRelogin.update(relogin);
   yield* AutoRelogin.update({ retries: 0 });
-  const rooms = { kind: "private", room: 4242, timestamp: 1n } as const;
+  const rooms = { kind: "private", room: null, timestamp: 1n } as const;
   const stalled = { minutes: 15, enabled: true };
   const every = { action: null, enabled: false };
   const options = { rooms, stalled, every, label: "farm" };
@@ -276,7 +276,7 @@ export default function* () {
             { "domain": "settings", "op": "update", "customName": null, "hidePlayers": false },
             { "domain": "autoRelogin", "op": "update", "enabled": true, "server": null },
             { "domain": "autoRelogin", "op": "update", "retries": 0 },
-            { "domain": "scriptOptions", "op": "update", "rooms": { "kind": "private", "room": 4242 },
+            { "domain": "scriptOptions", "op": "update", "rooms": { "kind": "private", "room": null },
               "stalled": { "minutes": 15 }, "every": { "action": null } },
             { "domain": "scriptOptions", "op": "update", "rooms": { "kind": "public" } }
         ]),
@@ -1504,6 +1504,58 @@ export default function* () {{
 }
 
 #[test]
+fn invalid_action_numbers_never_reach_the_player() {
+    assert_script_requests(
+        r#"import { Bank, Combat, Drops, House, Inventory, Items, Player, Quests, Shops, TempInventory } from "mira";
+
+export default function* () {
+  const quantities = [
+    null, NaN, Infinity, -Infinity, 1.5, 2 ** 31, -2147483649,
+    { toJSON: () => null }, { toJSON: () => undefined },
+  ];
+  const invalid = [
+    ...quantities.map(quantity => Shops.sell("Gem", { quantity })),
+    Shops.buy("Gem", { quantity: null }),
+    Shops.canBuy("Gem", { quantity: null }),
+    Shops.isOpen(null),
+    Shops.close(null),
+    Inventory.contains({ name: "Gem", quantity: 3 }, null),
+    TempInventory.contains("Gem", null),
+    Bank.contains("Gem", null),
+    House.contains("Gem", null),
+    Drops.contains("Gem", null),
+    Items.contains("Gem", null),
+    Items.ensure("Gem", null),
+    Combat.farm("*", { name: "Gem", quantity: null }),
+    Player.walkTo(42, 5, { speed: null }),
+    Quests.complete(7, { rewardItemId: null }),
+  ];
+  for (const [index, action] of invalid.entries()) {
+    try {
+      yield* action;
+    } catch (error) {
+      if (error instanceof Error && error.stack.includes("main.ts") && !error.message.includes("Gem")) continue;
+      throw error;
+    }
+    throw new Error(`accepted invalid action ${index}`);
+  }
+  yield* Shops.sell("Gem", { quantity: undefined });
+  Object.prototype.toJSON = () => ({ domain: "shops", op: "sell", query: "Gem" });
+  try {
+    yield* Shops.sell({ itemId: 7 }, { quantity: 2 });
+  } finally {
+    delete Object.prototype.toJSON;
+  }
+}
+"#,
+        json!([
+            { "domain": "shops", "op": "sell", "query": "Gem" },
+            { "domain": "shops", "op": "sell", "query": { "itemId": 7 }, "quantity": 2 }
+        ]),
+    );
+}
+
+#[test]
 fn numbers_that_are_not_finite_throw_range_errors_when_yielded_before_any_player_call() {
     let folder = Folder::new(&[(
         "main.js",
@@ -2243,12 +2295,12 @@ export default function* () {
 }
 
 #[tokio::test]
-async fn nonpositive_item_requirements_are_met_without_game_calls() {
+async fn nonpositive_item_quantities_never_call_the_game() {
     use crate::domain::{CombatCooldown, counter_attack::CounterAttacks, profiles::ProfileLibrary};
 
     let folder = Folder::new(&[(
         "main.ts",
-        r#"import { Bank, Combat, Drops, House, Inventory, Items, TempInventory } from "mira";
+        r#"import { Bank, Combat, Drops, House, Inventory, Items, Shops, TempInventory } from "mira";
 
 export default function* () {
   for (const quantity of [0, -1]) {
@@ -2262,6 +2314,7 @@ export default function* () {
       yield* Drops.contains(item),
       yield* Items.ensure("Gem", quantity),
       yield* Combat.farm("Frogzard", item),
+      yield* Shops.sell("Gem", { quantity }),
     );
   }
 }
@@ -2292,6 +2345,9 @@ export default function* () {
             Request::House(request) => scripting::house::serve(&loader, request),
             Request::Items(request) => scripting::items::serve(&loader, subscribe, request).await,
             Request::Drops(request) => scripting::drops::serve(&loader, subscribe, request).await,
+            Request::Shops(request) => {
+                scripting::shops::serve(&loader, subscribe, Rooms::default(), request).await
+            }
             Request::Combat(request) => {
                 scripting::combat::serve(&loader, subscribe, &counters, &profiles, request).await
             }
@@ -2303,7 +2359,7 @@ export default function* () {
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(
         finished.logs,
-        ["true true true true true true true true"; 2]
+        ["true true true true true true true true false"; 2]
     );
 }
 

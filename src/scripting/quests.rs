@@ -3,6 +3,7 @@ use serde_json::json;
 
 use super::calls::CallResult;
 use crate::{
+    automation::config::present,
     bridge::{self, Event, Loader, Subscription},
     domain::{self, quests},
 };
@@ -48,6 +49,7 @@ pub(crate) enum Request {
         quest_id: i32,
         #[serde(default)]
         turn_ins: quests::TurnIns,
+        #[serde(default, deserialize_with = "present")]
         reward_item_id: Option<i32>,
     },
     Abandon {

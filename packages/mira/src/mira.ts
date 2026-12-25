@@ -550,7 +550,7 @@ const itemAmount = (item: ItemAmount, quantity?: number): ContainsArgs => {
   if (typeof item === "string") return { query: item, quantity };
   return {
     query: hasItemId(item) ? { itemId: item.itemId } : item.name,
-    quantity: quantity ?? item.quantity,
+    quantity: quantity === undefined ? item.quantity : quantity,
   };
 };
 

@@ -521,7 +521,7 @@ export type WireArgs = {
       ]
     | [op: "jumpToCell", args: { cell: string; pad?: string | null | undefined }]
     | [op: "goToPlayer", args: { username: string }]
-    | [op: "walkTo", args: { x: number; y: number; speed?: number | null | undefined }]
+    | [op: "walkTo", args: { x: number; y: number; speed?: number | undefined }]
     | [op: "rest", args?: { untilFull?: boolean | null | undefined }]
     | [op: "outfits"]
     | [op: "auras"]
@@ -581,7 +581,7 @@ export type WireArgs = {
         args: {
           monster: MonsterQuery;
           item: ItemQuery;
-          quantity?: number | null | undefined;
+          quantity?: number | undefined;
           stayInCell?: boolean | null | undefined;
           preferMostMatches?: boolean | null | undefined;
           skills?: ReadonlyArray<Skill> | null | undefined;
@@ -594,7 +594,7 @@ export type WireArgs = {
     | [op: "items"]
     | [op: "item", args: { query: ItemQuery }]
     | [op: "quantity", args: { query: ItemQuery }]
-    | [op: "contains", args: { query: ItemQuery; quantity?: number | null | undefined }]
+    | [op: "contains", args: { query: ItemQuery; quantity?: number | undefined }]
     | [op: "equipped", args: { query: ItemQuery }]
     | [op: "slots"]
     | [op: "usedSlots", args?: { pool?: Pool | null | undefined }]
@@ -616,13 +616,13 @@ export type WireArgs = {
     | [op: "items"]
     | [op: "item", args: { query: ItemQuery }]
     | [op: "quantity", args: { query: ItemQuery }]
-    | [op: "contains", args: { query: ItemQuery; quantity?: number | null | undefined }];
+    | [op: "contains", args: { query: ItemQuery; quantity?: number | undefined }];
   bank:
     | [op: "load"]
     | [op: "items"]
     | [op: "item", args: { query: ItemQuery }]
     | [op: "quantity", args: { query: ItemQuery }]
-    | [op: "contains", args: { query: ItemQuery; quantity?: number | null | undefined }]
+    | [op: "contains", args: { query: ItemQuery; quantity?: number | undefined }]
     | [op: "slots"]
     | [op: "usedSlots"]
     | [op: "availableSlots"]
@@ -635,13 +635,13 @@ export type WireArgs = {
     | [op: "items"]
     | [op: "item", args: { query: ItemQuery }]
     | [op: "quantity", args: { query: ItemQuery }]
-    | [op: "contains", args: { query: ItemQuery; quantity?: number | null | undefined }]
+    | [op: "contains", args: { query: ItemQuery; quantity?: number | undefined }]
     | [op: "slots"]
     | [op: "usedSlots"]
     | [op: "availableSlots"];
   items:
-    | [op: "contains", args: { query: ItemQuery; quantity?: number | null | undefined }]
-    | [op: "ensure", args: { query: ItemQuery; quantity?: number | null | undefined }];
+    | [op: "contains", args: { query: ItemQuery; quantity?: number | undefined }]
+    | [op: "ensure", args: { query: ItemQuery; quantity?: number | undefined }];
   quests:
     | [op: "get", args: { questId: number; silent?: boolean | null | undefined }]
     | [
@@ -660,11 +660,7 @@ export type WireArgs = {
       ]
     | [
         op: "complete",
-        args: {
-          questId: number;
-          turnIns?: number | undefined;
-          rewardItemId?: number | null | undefined;
-        },
+        args: { questId: number; turnIns?: number | undefined; rewardItemId?: number | undefined },
       ]
     | [op: "abandon", args: { questId: number }]
     | [op: "history", args: { questId: number; silent?: boolean | null | undefined }]
@@ -674,7 +670,7 @@ export type WireArgs = {
     | [op: "item", args: { query: ItemQuery }]
     | [
         op: "contains",
-        args?: { query?: ItemQuery | null | undefined; quantity?: number | null | undefined },
+        args?: { query?: ItemQuery | null | undefined; quantity?: number | undefined },
       ]
     | [op: "accept", args: { query: ItemQuery }]
     | [op: "reject", args: { query: ItemQuery }];
@@ -684,12 +680,12 @@ export type WireArgs = {
     | [op: "current"]
     | [op: "items"]
     | [op: "item", args: { query: ShopItemQuery }]
-    | [op: "isOpen", args?: { shopId?: number | null | undefined }]
-    | [op: "close", args?: { shopId?: number | null | undefined }]
-    | [op: "canBuy", args: { query: ShopItemQuery; quantity?: number | null | undefined }]
+    | [op: "isOpen", args?: { shopId?: number | undefined }]
+    | [op: "close", args?: { shopId?: number | undefined }]
+    | [op: "canBuy", args: { query: ShopItemQuery; quantity?: number | undefined }]
     | [op: "maxBuyQuantity", args: { query: ShopItemQuery }]
-    | [op: "buy", args: { query: ShopItemQuery; quantity?: number | null | undefined }]
-    | [op: "sell", args: { query: ItemQuery; quantity?: number | null | undefined }]
+    | [op: "buy", args: { query: ShopItemQuery; quantity?: number | undefined }]
+    | [op: "sell", args: { query: ItemQuery; quantity?: number | undefined }]
     | [
         op: "enhanceItem",
         args: { query: ItemQuery; enhancement: string; special?: string | null | undefined },
