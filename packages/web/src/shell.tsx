@@ -13,7 +13,6 @@ import {
   type Scope,
   find,
   inScope,
-  keyText,
   blocked as memberBlocked,
   members,
   sameKey,
@@ -32,21 +31,7 @@ import { SidebarHandle, createSidebarWidth } from "./sidebar.tsx";
 import { type Link, type Page, openStream } from "./stream.ts";
 import { Setups, SidebarSetups } from "./setups.tsx";
 import { ThemeMenu } from "./theme-menu.tsx";
-import {
-  ALIASES_KEY,
-  type Aliases,
-  NO_ALIASES,
-  chooseRedact,
-  learn,
-  mergeAliases,
-  redacted,
-  saveAliases,
-  savedAliasInstance,
-  savedAliases,
-  savedRedact,
-} from "./redact.ts";
-import { RedactToggle } from "./redact-toggle.tsx";
-import { type Route, type View, parseRoute, pathOf, viewOf } from "./route.ts";
+import { type View, parseView, pathOf } from "./route.ts";
 import {
   Act,
   Icon,
@@ -76,26 +61,7 @@ const page: Page = {
 
 type Section = "accounts" | "setups";
 
-type Entry = {
-  key: number;
-  from: string | null;
-  back: Scope;
-  mode?: "redacted" | "plain";
-  instance?: string;
-};
-
-function sameView(left: View, right: View): boolean {
-  if (left.kind !== right.kind) return false;
-  if (left.kind === "setups" && right.kind === "setups") return true;
-  if (left.kind === "overview" && right.kind === "overview") {
-    return (
-      left.scope.kind === right.scope.kind &&
-      (left.scope.kind === "all" ||
-        (right.scope.kind === "setup" && left.scope.id === right.scope.id))
-    );
-  }
-  return left.kind === "member" && right.kind === "member" && sameKey(left.key, right.key);
-}
+type Entry = { key: number; from: string | null; back: Scope };
 
 type Dialog =
   | { kind: "run"; request: RunRequest }
@@ -108,75 +74,9 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   const [fleet, setFleet] = createSignal<Fleet | null>(null);
   const [lostAt, setLostAt] = createSignal<number | null>(null, { ownedWrite: true });
   const [log, setLog] = createSignal<Log>(emptyLog(null));
-  const [redacting, setRedacting] = createSignal(savedRedact());
-  const [aliasSync, setAliasSync] = createSignal(0);
-  const onStorage = (event: StorageEvent) => {
-    if (event.key !== ALIASES_KEY && event.key !== null) return;
-    const current = fleet();
-    if (current === null || savedAliases(current.instance) === null) return;
-    setAliasSync((n) => n + 1);
-  };
-  window.addEventListener("storage", onStorage);
-  onCleanup(() => window.removeEventListener("storage", onStorage));
-  let aliasInstance: string | null = null;
-  let storedAliases: Aliases | null = null;
-  let lastSync = 0;
-  const aliases = createMemo((known: Aliases = NO_ALIASES) => {
-    const sync = aliasSync();
-    const fromStorage = sync !== lastSync;
-    lastSync = sync;
-    const current = fleet();
-    if (current === null) return known;
-    const shared = savedAliases(current.instance);
-    const sameInstance = aliasInstance === current.instance;
-    if (!sameInstance) {
-      storedAliases = shared;
-      aliasInstance = current.instance;
-    }
-    const base = sameInstance ? mergeAliases(known, shared) : (shared ?? NO_ALIASES);
-    if (!redacting() && base === NO_ALIASES) return base;
-    const next = learn(base, current);
-    const foreignSaved = shared === null && savedAliasInstance() !== null;
-    if (
-      next !== shared &&
-      !(fromStorage && shared === null) &&
-      !(foreignSaved && link().kind !== "live")
-    ) {
-      saveAliases(current.instance, next);
-    }
-    return next;
-  });
-  const presented = createMemo(() => {
-    const real = fleet();
-    if (real === null) return null;
-    return { real, shown: redacting() ? redacted(real, aliases()) : real };
-  });
-  const path = (route: Route) => pathOf(route, redacting() ? aliases() : null);
-  const memberKey = (key: MemberKey): string => {
-    if (!redacting()) return keyText(key);
-    if (key.kind === "tab") return `tab:${key.tabId}`;
-    return `alias:${aliases().accounts.get(key.id) ?? 0}`;
-  };
-  const redact = (on: boolean) => {
-    setRedacting(on);
-    if (!chooseRedact(on)) toaster("Couldn't save Redact preference.", { type: "error" });
-  };
-  const modeOf = (): "redacted" | "plain" => (redacting() ? "redacted" : "plain");
-  const initial: Entry | null = history.state ?? null;
-  const initialRoute = parseRoute(
-    location.pathname,
-    initial?.mode ? initial.mode === "redacted" : redacting(),
-  );
-  let coldAlias = initialRoute.kind === "alias";
-  const [view, setView] = createSignal<Route>(initialRoute);
-  let entry: Entry = initial ?? {
-    key: Math.random(),
-    from: null,
-    back: { kind: "all" },
-    mode: modeOf(),
-  };
-  const [entryKey, setEntryKey] = createSignal(entry.key);
-  history.replaceState(entry, "", path(view()));
+  const [view, setView] = createSignal<View>(parseView(location.pathname));
+  let entry: Entry = history.state ?? { key: Math.random(), from: null, back: { kind: "all" } };
+  history.replaceState(entry, "", pathOf(view()));
   const [back, setBack] = createSignal(entry.back);
   const [dialog, setDialog] = createSignal<Dialog | null>(null);
   const [visible, setVisible] = createSignal(!page.hidden());
@@ -206,27 +106,18 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
 
   const routed = () => {
     const previous = shown();
+    const next = parseView(location.pathname);
     const returned: Entry | null = history.state ?? null;
-    const asRedacted = returned?.mode ? returned.mode === "redacted" : redacting();
-    const next = parseRoute(location.pathname, asRedacted);
-    const currentInstance = fleet()?.instance;
     scrolled.set(entry.key, pane?.scrollTop ?? 0);
     entry = returned ?? {
       key: Math.random(),
-      from: previous.kind === "member" ? null : path(previous),
+      from: pathOf(previous),
       back: previous.kind === "overview" ? previous.scope : back(),
-      mode: modeOf(),
-      ...(currentInstance === undefined ? {} : { instance: currentInstance }),
     };
-    if (entry.mode === undefined) entry = { ...entry, mode: asRedacted ? "redacted" : "plain" };
-    if (entry.instance === undefined && currentInstance !== undefined) {
-      entry = { ...entry, instance: currentInstance };
-    }
     history.replaceState(entry, "");
-    setEntryKey(entry.key);
     setBack(entry.back);
     setView(next);
-    if (returned === null && next.kind !== "member" && next.kind !== "alias") setFilter(null);
+    if (returned === null && next.kind !== "member") setFilter(null);
   };
   window.addEventListener("popstate", routed);
   onCleanup(() => window.removeEventListener("popstate", routed));
@@ -264,25 +155,13 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   );
 
   const all = createMemo(() => {
-    const current = presented();
-    return current === null ? [] : members(current.shown);
+    const current = fleet();
+    return current === null ? [] : members(current);
   });
 
   const shown = createMemo((): View => {
-    const raw = view();
-    const map = aliases();
-    const known = presented()?.shown ?? null;
-    if (raw.kind === "alias" && known !== null) {
-      if (entry.instance !== undefined && entry.instance !== known.instance) {
-        return { kind: "overview", scope: { kind: "all" } };
-      }
-      if (coldAlias) {
-        return storedAliases === null
-          ? { kind: "overview", scope: { kind: "all" } }
-          : viewOf(raw, storedAliases);
-      }
-    }
-    const current = viewOf(raw, map);
+    const current = view();
+    const known = fleet();
     if (current.kind === "overview" && current.scope.kind === "setup" && known !== null) {
       return setupOf(known, current.scope.id) === null
         ? { kind: "overview", scope: { kind: "all" } }
@@ -291,37 +170,11 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     return current;
   });
 
-  createEffect(
-    () => ({ raw: view(), known: presented()?.shown ?? null, map: aliases() }),
-    ({ raw, known, map }) => {
-      if (known === null) return;
-      if (entry.instance === undefined) {
-        entry = { ...entry, instance: known.instance };
-        history.replaceState(entry, "");
-      }
-      if (raw.kind !== "alias") {
-        coldAlias = false;
-        return;
-      }
-      if (entry.instance !== known.instance) {
-        coldAlias = false;
-        setView({ kind: "overview", scope: { kind: "all" } });
-        return;
-      }
-      const source = coldAlias ? storedAliases : map;
-      coldAlias = false;
-      const resolved = source === null ? null : viewOf(raw, source);
-      setView(
-        resolved?.kind === "member" ? resolved : { kind: "overview", scope: { kind: "all" } },
-      );
-    },
-  );
-
   const scope = createMemo(() => {
     const current = shown();
     return current.kind === "overview" ? current.scope : null;
   });
-  const listPage = createMemo(() => path({ kind: "overview", scope: scope() ?? back() }));
+  const listPage = createMemo(() => pathOf({ kind: "overview", scope: scope() ?? back() }));
   const [filter, setFilter] = createSignal<Status | null>(() => {
     listPage();
     return null;
@@ -331,7 +184,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     return current.kind === "member" ? current.key : null;
   });
   const elsewhere = createMemo(() => {
-    const known = presented()?.shown ?? null;
+    const known = fleet();
     const here = scope();
     const key = opened();
     const listed = known === null || here === null ? [] : inScope(all(), known, here);
@@ -386,9 +239,9 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   );
 
   const go = (next: View) => {
-    const nextPath = path(next);
-    if (nextPath === location.pathname && sameView(shown(), next)) return;
-    history.pushState(null, "", nextPath);
+    const path = pathOf(next);
+    if (path === location.pathname) return;
+    history.pushState(null, "", path);
     routed();
   };
   const follow = (event: MouseEvent) => {
@@ -397,7 +250,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     const link = event.target.closest<HTMLAnchorElement>('a[href^="/"]');
     if (link === null) return;
     event.preventDefault();
-    go(viewOf(parseRoute(link.pathname, redacting()), aliases()));
+    go(parseView(link.pathname));
   };
   const parent = createMemo((): View | null => {
     const current = shown();
@@ -416,34 +269,13 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   const leave = () => {
     const to = parent();
     if (to === null) return;
-    if (entry.from === path(to)) history.back();
+    if (entry.from === pathOf(to)) history.back();
     else go(to);
   };
-  createEffect(entryKey, () => {
-    if (pane !== undefined) pane.scrollTop = scrolled.get(entry.key) ?? 0;
-  });
   createEffect(
-    () => ({
-      on: redacting(),
-      raw: view(),
-      canonical: presented() === null ? null : path(shown()),
-      currentInstance: fleet()?.instance,
-    }),
-    ({ on, raw, canonical, currentInstance }) => {
-      if (canonical === null || raw.kind === "alias") return;
-      const nextMode = on ? "redacted" : "plain";
-      const pathChanged = location.pathname !== canonical;
-      const metaChanged =
-        entry.mode !== nextMode ||
-        (currentInstance !== undefined && entry.instance !== currentInstance);
-      if (pathChanged || metaChanged) {
-        entry = {
-          ...entry,
-          mode: nextMode,
-          ...(currentInstance === undefined ? {} : { instance: currentInstance }),
-        };
-        history.replaceState(entry, "", canonical);
-      }
+    () => pathOf(shown()),
+    () => {
+      if (pane !== undefined) pane.scrollTop = scrolled.get(entry.key) ?? 0;
     },
   );
 
@@ -454,7 +286,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   };
 
   return (
-    <Show when={presented()} fallback={<main class="welcome">{status()}</main>}>
+    <Show when={fleet()} fallback={<main class="welcome">{status()}</main>}>
       {(current) => {
         const fail = (text: string) => {
           toaster(text, { type: "error" });
@@ -466,9 +298,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
         const remote: Remote = {
           token,
           link,
-          fleet: () => current().shown,
-          unredacted: () => current().real,
-          redacting,
+          fleet: current,
           members: all,
           now,
           blocked: () => blocked(link()),
@@ -481,8 +311,6 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
           report,
           fail,
           go,
-          path,
-          memberKey,
           signOut: () => props.onSignedOut(token),
         };
         return (
@@ -512,7 +340,6 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                     onNewSetup={() => setDialog({ kind: "setup", id: null })}
                   >
                     {status()}
-                    <RedactToggle on={redacting()} onChange={redact} />
                   </Sidebar>
                 </Show>
                 <SidebarHandle sidebar={sidebar} controls={SIDEBAR_ID} />
@@ -533,7 +360,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                       <a
                         class="elsewhere"
                         ref={recoverFocus()}
-                        href={path({ kind: "overview", scope: { kind: "all" } })}
+                        href={pathOf({ kind: "overview", scope: { kind: "all" } })}
                       >
                         <NeedYou count={elsewhere()} />
                       </a>
@@ -541,7 +368,6 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
                     <Act variant="ghost" class="icon" offline label="Search" onPress={search}>
                       <Icon name="search" />
                     </Act>
-                    <RedactToggle on={redacting()} onChange={redact} />
                     <ThemeMenu />
                   </header>
                 </Show>
@@ -743,7 +569,7 @@ function Sidebar(props: {
   const waiting = () => remote.members().filter((member) => memberBlocked(member.row)).length;
   let nav: HTMLElement | undefined;
   createEffect(
-    () => (props.scope === null ? null : remote.path({ kind: "overview", scope: props.scope })),
+    () => (props.scope === null ? null : pathOf({ kind: "overview", scope: props.scope })),
     () => {
       nav?.querySelector("[aria-current]")?.scrollIntoView({ block: "nearest" });
     },
@@ -765,7 +591,7 @@ function Sidebar(props: {
       >
         <a
           class="nav"
-          href={remote.path({ kind: "overview", scope: { kind: "all" } })}
+          href={pathOf({ kind: "overview", scope: { kind: "all" } })}
           aria-current={props.scope?.kind === "all" ? props.at : undefined}
         >
           <Icon name="overview" />
@@ -792,7 +618,6 @@ function Sidebar(props: {
 }
 
 function Sections(props: { current: Section; at: "page" | "true"; onAgain: () => void }) {
-  const remote = useRemote();
   const at = (section: Section) => (props.current === section ? props.at : undefined);
   const press = (section: Section) => {
     if (at(section) === "page") props.onAgain();
@@ -800,14 +625,14 @@ function Sections(props: { current: Section; at: "page" | "true"; onAgain: () =>
   return (
     <nav class="sections" aria-label="Mira Web">
       <a
-        href={remote.path({ kind: "overview", scope: { kind: "all" } })}
+        href={pathOf({ kind: "overview", scope: { kind: "all" } })}
         aria-current={at("accounts")}
         onClick={() => press("accounts")}
       >
         Accounts
       </a>
       <a
-        href={remote.path({ kind: "setups" })}
+        href={pathOf({ kind: "setups" })}
         aria-current={at("setups")}
         onClick={() => press("setups")}
       >

@@ -136,43 +136,29 @@ impl Extras {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub(crate) struct Presentation {
-    pub(crate) extras: Extras,
-    pub(crate) redact: bool,
-}
-
 pub(crate) struct ExtrasStore {
-    shown: watch::Sender<Presentation>,
+    extras: watch::Sender<Extras>,
 }
 
 impl ExtrasStore {
-    pub(crate) fn new(shown: Presentation) -> Self {
+    pub(crate) fn new(extras: Extras) -> Self {
         Self {
-            shown: watch::Sender::new(shown),
+            extras: watch::Sender::new(extras),
         }
     }
 
     pub(crate) fn get(&self) -> Extras {
-        self.shown.borrow().extras
+        *self.extras.borrow()
     }
 
-    pub(crate) fn watch(&self) -> watch::Receiver<Presentation> {
-        self.shown.subscribe()
+    pub(crate) fn watch(&self) -> watch::Receiver<Extras> {
+        self.extras.subscribe()
     }
 
     pub(crate) fn toggle(&self, extra: Extra) -> Extras {
-        self.shown
-            .send_modify(|shown| shown.extras = shown.extras.toggled(extra));
+        self.extras
+            .send_modify(|extras| *extras = extras.toggled(extra));
         self.get()
-    }
-
-    pub(crate) fn set_redact(&self, redact: bool) {
-        self.shown.send_if_modified(|shown| {
-            let changed = shown.redact != redact;
-            shown.redact = redact;
-            changed
-        });
     }
 }
 
@@ -182,35 +168,18 @@ pub(super) fn wants(event: &Event) -> bool {
 
 #[derive(Clone, Copy)]
 struct Active {
-    shown: Presentation,
+    settings: Extras,
     visible: bool,
 }
 
 impl Active {
     fn enabled(self, extra: Extra) -> bool {
-        self.shown.extras.enabled(extra) && (self.visible || extra.keeps_state_while_hidden())
+        self.settings.enabled(extra) && (self.visible || extra.keeps_state_while_hidden())
     }
 
-    fn apply(
-        self,
-        loader: &impl Loader,
-        previous: Option<Self>,
-        presenting: &Cell<bool>,
-        redacted: &Cell<bool>,
-    ) -> Result<(), BridgeError> {
-        if previous.is_none_or(|old| old.visible != self.visible)
-            || presenting.get() != self.visible
-        {
-            presenting.set(false);
+    fn apply(self, loader: &impl Loader, previous: Option<Self>) -> Result<(), BridgeError> {
+        if previous.is_none_or(|old| old.visible != self.visible) {
             settings::set_presenting(loader, self.visible)?;
-            presenting.set(self.visible);
-        }
-        if previous.is_none_or(|old| old.shown.redact != self.shown.redact)
-            || redacted.get() != self.shown.redact
-        {
-            redacted.set(false);
-            settings::set_redacted(loader, self.shown.redact)?;
-            redacted.set(self.shown.redact);
         }
         for extra in Extra::ALL {
             let enabled = self.enabled(extra);
@@ -235,10 +204,8 @@ impl Active {
 pub(super) struct Listeners<L> {
     loader: L,
     visible: Cell<bool>,
-    saved: Cell<Option<Presentation>>,
+    saved: Cell<Option<Extras>>,
     applied: Cell<Option<Active>>,
-    presenting: Cell<bool>,
-    redacted: Cell<bool>,
 }
 
 impl<L: Loader> Listeners<L> {
@@ -248,8 +215,6 @@ impl<L: Loader> Listeners<L> {
             visible: Cell::new(false),
             saved: Cell::new(None),
             applied: Cell::new(None),
-            presenting: Cell::new(false),
-            redacted: Cell::new(false),
         })
     }
 
@@ -257,13 +222,7 @@ impl<L: Loader> Listeners<L> {
         if self.visible.get() != visible {
             self.visible.set(visible);
             self.apply();
-        } else if self.applied.get().is_none() && self.saved.get().is_some() {
-            self.apply();
         }
-    }
-
-    pub(super) fn redacting(&self) -> bool {
-        self.redacted.get() && self.presenting.get()
     }
 
     fn apply(&self) {
@@ -271,15 +230,10 @@ impl<L: Loader> Listeners<L> {
             return;
         };
         let current = Active {
-            shown: saved,
+            settings: saved,
             visible: self.visible.get(),
         };
-        match current.apply(
-            &self.loader,
-            self.applied.take(),
-            &self.presenting,
-            &self.redacted,
-        ) {
+        match current.apply(&self.loader, self.applied.take()) {
             Ok(()) => self.applied.set(Some(current)),
             Err(error) => tracing::debug!(%error, "AS3 extras will apply once the loader is ready"),
         }
@@ -288,20 +242,16 @@ impl<L: Loader> Listeners<L> {
     pub(super) async fn run(
         self: Rc<Self>,
         loads: Subscription,
-        mut shown: watch::Receiver<Presentation>,
+        mut extras: watch::Receiver<Extras>,
     ) {
         let _ = loads.next().await;
         loop {
-            self.saved.set(Some(*shown.borrow_and_update()));
+            self.saved.set(Some(*extras.borrow_and_update()));
             self.apply();
             tokio::select! {
                 biased;
-                _ = loads.next() => {
-                    self.applied.set(None);
-                    self.presenting.set(false);
-                    self.redacted.set(false);
-                }
-                changed = shown.changed() => if changed.is_err() {
+                _ = loads.next() => self.applied.set(None),
+                changed = extras.changed() => if changed.is_err() {
                     return;
                 },
             }
@@ -319,16 +269,9 @@ mod tests {
     use crate::bridge::{Events, Value};
     use crate::domain::testing::FakeLoader;
 
-    fn store(extras: Extras) -> ExtrasStore {
-        ExtrasStore::new(Presentation {
-            extras,
-            redact: false,
-        })
-    }
-
     #[test]
     fn extras_start_off_and_a_toggle_reaches_every_watcher() {
-        let store = store(Extras::default());
+        let store = ExtrasStore::new(Extras::default());
         let mut running = store.watch();
         for extra in Extra::ALL {
             assert!(!store.get().enabled(extra));
@@ -336,7 +279,7 @@ mod tests {
         let toggled = store.toggle(Extra::ChatRecall);
         assert!(toggled.enabled(Extra::ChatRecall));
         assert!(!toggled.enabled(Extra::CopyMenus));
-        assert_eq!(running.borrow_and_update().extras, toggled);
+        assert_eq!(*running.borrow_and_update(), toggled);
         assert!(!store.toggle(Extra::ChatRecall).enabled(Extra::ChatRecall));
     }
 
@@ -361,7 +304,7 @@ mod tests {
                     }
                 });
                 let events = Events::default();
-                let store = store(Extras::default());
+                let store = ExtrasStore::new(Extras::default());
                 let listeners = Listeners::new(loader);
                 listeners.set_visible(true);
                 tokio::task::spawn_local(listeners.run(events.subscribe(wants), store.watch()));
@@ -378,7 +321,6 @@ mod tests {
                     applied.borrow_mut().drain(..).collect::<Vec<_>>(),
                     [
                         ("settings.setPresenting", true),
-                        ("settings.setRedacted", false),
                         ("extras.setCopyMenusEnabled", false),
                         ("extras.setChatRecallEnabled", true),
                         ("extras.setBankSearchEnabled", false),
@@ -401,7 +343,6 @@ mod tests {
                     *applied.borrow(),
                     [
                         ("settings.setPresenting", true),
-                        ("settings.setRedacted", false),
                         ("extras.setCopyMenusEnabled", true),
                         ("extras.setChatRecallEnabled", true),
                         ("extras.setBankSearchEnabled", false),
@@ -417,62 +358,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn redact_reaches_the_loader_once_per_change_and_frames_follow_what_it_applied() {
-        let events = Events::default();
-        let store = store(Extras::default());
-        let refuse = Rc::new(Cell::new(false));
-        let loader = Rc::new(FakeLoader::new({
-            let refuse = refuse.clone();
-            move |callback, _| {
-                if refuse.get() && callback == "settings.setRedacted" {
-                    return Err(BridgeError::NotReady(callback));
-                }
-                Ok(Value::Undefined)
-            }
-        }));
-        let listeners = Listeners::new(loader.clone());
-        listeners.set_visible(true);
-        let mut task = std::pin::pin!(
-            listeners
-                .clone()
-                .run(events.subscribe(wants), store.watch())
-        );
-        store.set_redact(true);
-        assert!(futures::poll!(&mut task).is_pending());
-        assert_eq!(loader.total_calls(), 0);
-        assert!(!listeners.redacting());
-
-        events.publish(&Event::Loaded);
-        assert!(futures::poll!(&mut task).is_pending());
-        assert!(listeners.redacting());
-        assert_eq!(loader.count("settings.setRedacted"), 1);
-        let synced = loader.total_calls();
-        for _ in 0..3 {
-            listeners.set_visible(true);
-            store.set_redact(true);
-            assert!(futures::poll!(&mut task).is_pending());
-        }
-        assert_eq!(loader.total_calls(), synced);
-
-        listeners.set_visible(false);
-        assert_eq!(loader.total_calls(), synced + 1);
-        assert_eq!(loader.count("settings.setRedacted"), 1);
-        store.set_redact(false);
-        assert!(futures::poll!(&mut task).is_pending());
-        assert_eq!(loader.count("settings.setRedacted"), 2);
-        assert!(!listeners.redacting());
-
-        refuse.set(true);
-        store.set_redact(true);
-        assert!(futures::poll!(&mut task).is_pending());
-        assert!(!listeners.redacting());
-        refuse.set(false);
-        listeners.set_visible(true);
-        assert!(listeners.redacting());
-        assert_eq!(loader.count("settings.setRedacted"), 4);
-    }
-
-    #[tokio::test]
     async fn hiding_preserves_chat_and_bank_state_and_reveals_the_latest_visual_choices() {
         let calls = Rc::new(RefCell::new(Vec::new()));
         let listeners = Listeners::new(FakeLoader::new({
@@ -485,7 +370,7 @@ mod tests {
                 Ok(Value::Undefined)
             }
         }));
-        let store = store(Extras {
+        let store = ExtrasStore::new(Extras {
             chat_recall: true,
             bank_search: true,
             damage_text: true,
@@ -500,7 +385,7 @@ mod tests {
         );
         events.publish(&Event::Loaded);
         assert!(futures::poll!(&mut task).is_pending());
-        assert_eq!(calls.borrow().len(), Extra::ALL.len() + 2);
+        assert_eq!(calls.borrow().len(), Extra::ALL.len() + 1);
         assert_eq!(calls.borrow()[0], ("settings.setPresenting", false));
         assert_eq!(
             calls
@@ -554,7 +439,7 @@ mod tests {
     #[tokio::test]
     async fn reloading_while_hidden_reapplies_only_nonvisual_choices_until_reveal() {
         let events = Events::default();
-        let store = store(Extras {
+        let store = ExtrasStore::new(Extras {
             bank_search: true,
             percentages: true,
             ..Extras::default()
@@ -578,7 +463,7 @@ mod tests {
         for load in 1..=2 {
             events.publish(&Event::Loaded);
             assert!(futures::poll!(&mut task).is_pending());
-            assert_eq!(loader.total_calls(), load * (Extra::ALL.len() + 2));
+            assert_eq!(loader.total_calls(), load * (Extra::ALL.len() + 1));
             assert_eq!(enabled.take(), ["extras.setBankSearchEnabled"]);
         }
         listeners.set_visible(true);
@@ -591,7 +476,7 @@ mod tests {
     #[tokio::test]
     async fn a_failed_hide_forces_a_full_sync_on_reveal() {
         let events = Events::default();
-        let store = store(Extras {
+        let store = ExtrasStore::new(Extras {
             damage_text: true,
             timers: true,
             ..Extras::default()
@@ -612,7 +497,7 @@ mod tests {
         events.publish(&Event::Loaded);
         assert!(futures::poll!(&mut task).is_pending());
         listeners.set_visible(false);
-        let full_sync = Extra::ALL.len() + 2;
+        let full_sync = Extra::ALL.len() + 1;
         assert_eq!(loader.total_calls(), full_sync + 3);
         listeners.set_visible(true);
         let calls = loader.calls();
@@ -624,7 +509,7 @@ mod tests {
         LocalSet::new()
             .run_until(async {
                 let events = Events::default();
-                let store = store(Extras::default());
+                let store = ExtrasStore::new(Extras::default());
                 let loader = Rc::new(FakeLoader::new(|callback, args| {
                     if callback == "extras.setChatRecallEnabled" && args == [Value::Bool(true)] {
                         return Err(BridgeError::NotReady(callback));
@@ -636,17 +521,17 @@ mod tests {
                 tokio::task::spawn_local(listeners.run(events.subscribe(wants), store.watch()));
                 events.publish(&Event::Loaded);
                 yield_now().await;
-                assert_eq!(loader.total_calls(), 10);
+                assert_eq!(loader.total_calls(), 9);
 
                 store.toggle(Extra::CopyMenus);
                 store.toggle(Extra::ChatRecall);
                 yield_now().await;
-                assert_eq!(loader.total_calls(), 12);
+                assert_eq!(loader.total_calls(), 11);
 
                 store.toggle(Extra::CopyMenus);
                 store.toggle(Extra::ChatRecall);
                 yield_now().await;
-                assert_eq!(loader.total_calls(), 22);
+                assert_eq!(loader.total_calls(), 20);
                 assert_eq!(loader.count("extras.setCopyMenusEnabled"), 3);
             })
             .await;

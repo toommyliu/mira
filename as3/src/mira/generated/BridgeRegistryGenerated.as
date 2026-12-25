@@ -188,7 +188,6 @@ package mira.generated
       external.externalize("settings.setInfiniteRange", Settings.setInfiniteRange);
       external.externalize("settings.setOtherPlayersVisible", Settings.setOtherPlayersVisible);
       external.externalize("settings.setPresenting", Settings.setPresenting);
-      external.externalize("settings.setRedacted", Settings.setRedacted);
       external.externalize("settings.setSkipCutscenes", Settings.setSkipCutscenes);
       external.externalize("settings.setStageFrameRate", Settings.setStageFrameRate);
       external.externalize("settings.setWalkSpeed", Settings.setWalkSpeed);

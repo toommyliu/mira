@@ -484,7 +484,7 @@ fn a_hidden_tab_needs_a_fresh_frame_even_when_its_size_is_unchanged(cx: &mut gpu
     assert!(active.read_with(cx, |view, _| {
         view.picture
             .as_ref()
-            .is_some_and(|frame| std::ptr::eq(&*frame.image, &*current.image))
+            .is_some_and(|frame| std::ptr::eq(&*frame.0, &*current.0))
             && view.pointer_ready()
     }));
 }
@@ -630,51 +630,4 @@ fn grid_is_as_square_as_the_session_count_allows() {
     assert_eq!(grid_shape(4), (2, 2));
     assert_eq!(grid_shape(5), (3, 2));
     assert_eq!(grid_shape(7), (3, 3));
-}
-
-#[gpui::test]
-fn redact_shows_only_frames_drawn_after_the_game_hid_the_account(cx: &mut gpui::TestAppContext) {
-    use crate::ruffle::{Runtime, Surface};
-    let (client, cx) = client_window(cx);
-    let (runtime, messages) = Runtime::observed();
-    let active = cx.update(|window, cx| {
-        client.update(cx, |client, cx| {
-            let active = hold_player(client, runtime, window, cx);
-            client.show(window, cx);
-            active
-        })
-    });
-    cx.run_until_parked();
-    let (viewport, frames) = next_frame_request(&messages);
-    frames.try_send(Surface::new(viewport)).unwrap();
-    cx.run_until_parked();
-    assert!(active.read_with(cx, |view, _| view.pointer_ready()));
-
-    cx.update(|_, cx| crate::settings::set_redact(true, cx));
-    cx.run_until_parked();
-    assert!(active.read_with(cx, |view, _| view.picture.is_none()));
-    frames.try_send(Surface::new(viewport)).unwrap();
-    cx.run_until_parked();
-    assert!(active.read_with(cx, |view, _| view.picture.is_none()
-        && !view.pointer_ready()));
-    let hidden = Surface::new(viewport).redacted();
-    frames.try_send(hidden.clone()).unwrap();
-    cx.run_until_parked();
-    let shows = |frame: &Surface, cx: &mut gpui::VisualTestContext| {
-        active.read_with(cx, |view, _| {
-            view.picture
-                .as_ref()
-                .is_some_and(|picture| std::ptr::eq(&*picture.image, &*frame.image))
-        })
-    };
-    assert!(shows(&hidden, cx));
-    assert!(active.read_with(cx, |view, _| view.pointer_ready()));
-
-    cx.update(|_, cx| crate::settings::set_redact(false, cx));
-    cx.run_until_parked();
-    assert!(shows(&hidden, cx));
-    let plain = Surface::new(viewport);
-    frames.try_send(plain.clone()).unwrap();
-    cx.run_until_parked();
-    assert!(shows(&plain, cx));
 }

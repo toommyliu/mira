@@ -37,13 +37,6 @@ pub(super) enum Part {
     Setup,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub(super) enum ScheduleProblem {
-    Text(SharedString),
-    Overlap(commands::ScheduleOverlap),
-    GenericOverlap(SharedString),
-}
-
 pub(super) struct ScheduleForm {
     pub(super) open: bool,
     pub(super) setup: SetupId,
@@ -51,7 +44,7 @@ pub(super) struct ScheduleForm {
     saved_time: Option<(NaiveTime, String)>,
     pub(super) days: WeekdaySet,
     pub(super) time: Entity<Input>,
-    pub(super) error: Option<(Part, ScheduleProblem)>,
+    pub(super) error: Option<(Part, SharedString)>,
     checking: Option<Task<()>>,
     _time: Subscription,
 }
@@ -67,36 +60,11 @@ impl ScheduleForm {
         Ok(ScheduleTrigger { at, days })
     }
 
-    #[cfg(test)]
-    pub(super) fn error_text(&self, cx: &App) -> Option<(Part, SharedString)> {
-        let (part, _) = self.error.as_ref()?;
-        Some((*part, self.error(*part, cx)?))
-    }
-
-    fn error(&self, part: Part, cx: &App) -> Option<SharedString> {
+    fn error(&self, part: Part) -> Option<SharedString> {
         self.error
             .as_ref()
             .filter(|(wrong, _)| *wrong == part)
-            .map(|(_, problem)| match problem {
-                ScheduleProblem::Text(message) => message.clone(),
-                ScheduleProblem::Overlap(overlap) => format!(
-                    "{} is also in {}, which is scheduled to start at the same time.",
-                    super::super::redacted::account_name(
-                        &overlap.account,
-                        overlap.account_name.clone(),
-                        cx,
-                    ),
-                    super::super::redacted::setup(overlap.setup, overlap.setup_name.clone(), cx),
-                )
-                .into(),
-                ScheduleProblem::GenericOverlap(message) => {
-                    if super::super::redacted::on(cx) {
-                        "Another setup with one of these accounts is scheduled to start at the same time.".into()
-                    } else {
-                        message.clone()
-                    }
-                }
-            })
+            .map(|(_, message)| message.clone())
     }
 }
 
@@ -295,7 +263,7 @@ impl Manager {
             Err((part, message)) => return self.refuse_schedule(part, message.into(), cx),
         };
         if let Some(overlap) = commands::schedule_overlap(setup, trigger, cx) {
-            return self.refuse_schedule_with(Part::Time, ScheduleProblem::Overlap(overlap), cx);
+            return self.refuse_schedule(Part::Time, overlap.into(), cx);
         }
         let setup = setup.clone();
         let checking = cx.spawn(async move |this, cx| {
@@ -320,21 +288,11 @@ impl Manager {
             let saved = commands::set_schedule(&setup, trigger, cx).await;
             let _ = this.update(cx, |this, cx| match saved {
                 Err(error) if !error.retries() => {
-                    let problem = match error {
-                        ScheduleError::Overlap(message) => {
-                            let overlap = AccountsStore::read(cx)
-                                .setup(setup.id())
-                                .and_then(|saved| commands::schedule_overlap(saved, trigger, cx));
-                            match overlap {
-                                Some(overlap) => (Part::Time, ScheduleProblem::Overlap(overlap)),
-                                None => {
-                                    (Part::Time, ScheduleProblem::GenericOverlap(message.into()))
-                                }
-                            }
-                        }
-                        other => (Part::Setup, ScheduleProblem::Text(other.to_string().into())),
+                    let part = match error {
+                        ScheduleError::Overlap(_) => Part::Time,
+                        _ => Part::Setup,
                     };
-                    this.refuse_schedule_with(problem.0, problem.1, cx)
+                    this.refuse_schedule(part, error.to_string().into(), cx)
                 }
                 saved => {
                     this.close_schedule(cx);
@@ -348,18 +306,9 @@ impl Manager {
     }
 
     fn refuse_schedule(&mut self, part: Part, message: SharedString, cx: &mut Context<Self>) {
-        self.refuse_schedule_with(part, ScheduleProblem::Text(message), cx);
-    }
-
-    fn refuse_schedule_with(
-        &mut self,
-        part: Part,
-        problem: ScheduleProblem,
-        cx: &mut Context<Self>,
-    ) {
         if let Some(form) = &mut self.schedule {
             form.checking = None;
-            form.error = Some((part, problem));
+            form.error = Some((part, message));
             cx.notify();
         }
     }
@@ -434,7 +383,7 @@ impl Manager {
         } else {
             None
         };
-        let error = form.error(Part::Time, cx);
+        let error = form.error(Part::Time);
         if form.open {
             form.time.update(cx, |input, cx| {
                 input.set_description(error.as_ref().or(description.as_ref()).cloned(), cx);
@@ -442,7 +391,7 @@ impl Manager {
         }
         let body = v_flex()
             .gap(layout.space(4.0))
-            .child(Field::new("Days", days).error(form.error(Part::Days, cx)))
+            .child(Field::new("Days", days).error(form.error(Part::Days)))
             .child(
                 Field::new("Starts at", div().w(px(120.0)).child(form.time.clone()))
                     .inline()
@@ -450,12 +399,12 @@ impl Manager {
                     .error(error),
             )
             .children(
-                form.error(Part::Setup, cx)
+                form.error(Part::Setup)
                     .map(|error| Alert::new("schedule-refused", Tone::Danger, error)),
             );
         let name = AccountsStore::read(cx)
             .setup(form.setup)
-            .map(|setup| super::super::redacted::setup(setup.id(), setup.name.clone(), cx))
+            .map(|setup| setup.name.as_str())
             .unwrap_or_default();
         let close = cx.listener(|this, _: &(), _, cx| this.close_schedule(cx));
         Dialog::new("schedule-form", form.open, format!("Schedule {name}"))

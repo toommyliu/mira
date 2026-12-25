@@ -1,7 +1,5 @@
 package mira.module {
 	public class HidePlayers extends FrameEffect {
-		public static const instance:HidePlayers = new HidePlayers();
-
 		override protected function onToggle(game:*):void {
 			if (running || !enabled) {
 				reconcilePlayers(game);

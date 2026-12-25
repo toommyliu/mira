@@ -118,7 +118,6 @@ pub(crate) struct Settings {
     pub(crate) remote_access: bool,
     pub(crate) tailscale: bool,
     pub(crate) extras: Extras,
-    pub(crate) redact: bool,
     #[serde(with = "shortcuts")]
     pub(crate) shortcuts: Overrides,
 }

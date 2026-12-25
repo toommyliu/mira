@@ -178,7 +178,7 @@ impl InputsForm {
             .setups()
             .iter()
             .filter(|s| s.uses(id))
-            .map(|s| crate::windows::redacted::setup(s.id(), s.name.clone(), cx))
+            .map(|s| s.name.as_str())
             .collect::<Vec<_>>()
             .join(", ");
         if confirm_delete && names.is_empty() {
@@ -522,7 +522,6 @@ mod tests {
         let path = folder.join("farm.ts");
         let (form, daily, stack) = cx.update(|cx| {
             mira_ui::init(cx);
-            crate::settings::init(folder.join("settings.json"), cx);
             accounts::install_from(&folder, cx);
             script_inputs::init(folder.join("script-inputs.json"), cx);
             let read = Ok(script_inputs::extract(

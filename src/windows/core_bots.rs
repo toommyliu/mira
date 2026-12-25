@@ -18,7 +18,7 @@ use mira_ui::{
     v_flex,
 };
 
-use super::{PlayerView, form::note, redacted};
+use super::{PlayerView, form::note};
 use crate::{
     accounts::{
         AccountId,
@@ -78,35 +78,6 @@ impl Wardrobe {
     }
 }
 
-struct Problem {
-    action: &'static str,
-    path: PathBuf,
-    error: std::io::Error,
-}
-
-impl Problem {
-    fn new(action: &'static str, path: PathBuf, error: std::io::Error) -> Self {
-        Self {
-            action,
-            path,
-            error,
-        }
-    }
-
-    fn text(&self, redacted: bool) -> String {
-        let Self {
-            action,
-            path,
-            error,
-        } = self;
-        if redacted {
-            format!("Couldn't {action} this account's options file: {error}")
-        } else {
-            format!("Couldn't {action} {}: {error}", path.display())
-        }
-    }
-}
-
 enum Reading {
     Waiting { _task: Task<()> },
     Done(Option<Wardrobe>),
@@ -116,7 +87,7 @@ pub(super) struct CoreBotsPage {
     skua: PathBuf,
     account: Option<AccountId>,
     options: CoreBotOptions,
-    problem: Option<Problem>,
+    problem: Option<SharedString>,
     wardrobe: Reading,
     modes: Option<ClassModes>,
     inputs: Vec<(&'static CoreBotField, Entity<Input>)>,
@@ -231,9 +202,9 @@ impl CoreBotsPage {
 
     fn reload(&mut self, cx: &mut Context<Self>) {
         let loaded = match self.path() {
-            Some(path) => {
-                CoreBotOptions::load(&path).map_err(|error| Problem::new("read", path, error))
-            }
+            Some(path) => CoreBotOptions::load(&path).map_err(|error| {
+                SharedString::from(format!("Couldn't read {}: {error}", path.display()))
+            }),
             None => Ok(CoreBotOptions::default()),
         };
         let (options, problem) = match loaded {
@@ -298,7 +269,7 @@ impl CoreBotsPage {
         let mut options = match CoreBotOptions::load(&path) {
             Ok(options) => options,
             Err(error) => {
-                self.problem = Some(Problem::new("read", path, error));
+                self.problem = Some(format!("Couldn't read {}: {error}", path.display()).into());
                 cx.notify();
                 return;
             }
@@ -315,7 +286,7 @@ impl CoreBotsPage {
             }
             Err(error) => {
                 self.show_options(self.options.clone(), cx);
-                self.problem = Some(Problem::new("save", path, error));
+                self.problem = Some(format!("Couldn't save {}: {error}", path.display()).into());
             }
         }
         cx.notify();
@@ -348,12 +319,6 @@ impl CoreBotsPage {
                     });
                 })
                 .into_any_element()
-            }
-            CoreBotFieldKind::Number(_) if field.key == core_bots::ROOM && redacted::on(cx) => {
-                div()
-                    .w(NARROW)
-                    .child(redacted::hidden_value(cx))
-                    .into_any_element()
             }
             CoreBotFieldKind::Number(_) => {
                 let input = self.input(field);
@@ -547,13 +512,13 @@ impl Render for CoreBotsPage {
         }
         let [general, timing, boosts, other] = core_bots::SECTIONS;
         let mut groups: Vec<AnyElement> = Vec::new();
-        groups.extend(self.problem.as_ref().map(|problem| {
+        groups.extend(self.problem.clone().map(|problem| {
             Alert::new(
                 "core-bots-problem",
                 Tone::Danger,
                 "Couldn't use the options file",
             )
-            .body(problem.text(redacted::on(cx)))
+            .body(problem)
             .into_any_element()
         }));
         let inventory = match &self.wardrobe {
@@ -630,10 +595,7 @@ mod tests {
         let temp =
             std::env::temp_dir().join(format!("mira-{name}-{:x}", u64::from_ne_bytes(random)));
         let skua = temp.join("skua/Scripts");
-        cx.update(|cx| {
-            mira_ui::init(cx);
-            crate::settings::init(temp.join("settings.json"), cx);
-        });
+        cx.update(mira_ui::init);
         let (page, cx) =
             cx.add_window_view(|window, cx| CoreBotsPage::new(skua.clone(), window, cx));
         let file = core_bots::file(&skua, &AccountId::of("hero"));

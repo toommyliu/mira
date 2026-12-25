@@ -679,10 +679,11 @@ fn save_shown(
 ) -> (bool, Option<(Part, String)>) {
     manager.update(cx, |manager, cx| manager.save_schedule(cx));
     cx.run_until_parked();
-    schedule_form(manager, cx, |form, cx| {
+    schedule_form(manager, cx, |form, _| {
         (
             form.open,
-            form.error_text(cx)
+            form.error
+                .clone()
                 .map(|(part, text)| (part, text.to_string())),
         )
     })
@@ -1338,10 +1339,10 @@ fn saving_refuses_a_start_shared_with_a_setup_that_takes_the_account_in_outside_
     });
     with_daily_members(&["alt1", "alt2"]);
     cx.run_until_parked();
-    schedule_form(&manager, cx, |form, cx| {
+    schedule_form(&manager, cx, |form, _| {
         assert!(form.open);
         assert_eq!(
-            form.error_text(cx),
+            form.error,
             Some((
                 Part::Time,
                 "alt2 is also in Daily, which is scheduled to start at the same time.".into()

@@ -4,15 +4,7 @@ import { test } from "node:test";
 
 const PROD: string[] = [];
 const TEST_ONLY: string[] = [];
-const HEADLESS = new Set([
-  "bridge",
-  "domain",
-  "automation",
-  "army",
-  "scripting",
-  "ruffle",
-  "redact",
-]);
+const HEADLESS = new Set(["bridge", "domain", "automation", "army", "scripting", "ruffle"]);
 
 function tokenize(source: string): string[] {
   const tokens: string[] = [];

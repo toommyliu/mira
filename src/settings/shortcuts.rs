@@ -27,7 +27,6 @@ pub(crate) enum Shortcut {
     InterfaceOnlyRendering,
     Sidebar,
     GridView,
-    Redact,
     Manager,
     Scripts,
     CombatProfiles,
@@ -39,7 +38,7 @@ pub(crate) enum Shortcut {
 pub(crate) type Overrides = BTreeMap<Shortcut, Option<String>>;
 
 impl Shortcut {
-    pub(crate) const ALL: [Shortcut; 28] = [
+    pub(crate) const ALL: [Shortcut; 27] = [
         Shortcut::LoadScript,
         Shortcut::StartStopScript,
         Shortcut::AutoAttack,
@@ -61,7 +60,6 @@ impl Shortcut {
         Shortcut::InterfaceOnlyRendering,
         Shortcut::Sidebar,
         Shortcut::GridView,
-        Shortcut::Redact,
         Shortcut::Manager,
         Shortcut::Scripts,
         Shortcut::CombatProfiles,

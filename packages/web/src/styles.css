@@ -692,7 +692,7 @@ textarea.input {
   margin-right: calc(-1 * var(--space-8));
 }
 
-.sidebar-foot > .redact-trigger {
+.sidebar-foot > .theme-trigger {
   margin-left: auto;
 }
 

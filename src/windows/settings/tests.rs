@@ -406,13 +406,12 @@ fn snapshot_settings_remote_access() {
     let no_https = Some(remote::Reach::Failed(
         "Turn on MagicDNS and HTTPS certificates at login.tailscale.com/admin/dns.".into(),
     ));
-    for (name, reach, paired, unsaved, pairing, redact) in [
+    for (name, reach, paired, unsaved, pairing) in [
         (
             "settings-remote-access-off",
             None,
             &[][..],
             Some("Permission denied (os error 13)"),
-            false,
             false,
         ),
         (
@@ -421,14 +420,12 @@ fn snapshot_settings_remote_access() {
             &[][..],
             None,
             false,
-            false,
         ),
         (
             "settings-remote-access",
             connected(),
             &devices[..],
             None,
-            false,
             false,
         ),
         (
@@ -437,7 +434,6 @@ fn snapshot_settings_remote_access() {
             &[][..],
             None,
             false,
-            false,
         ),
         (
             "settings-pair-device",
@@ -445,30 +441,12 @@ fn snapshot_settings_remote_access() {
             &devices[..],
             None,
             true,
-            false,
         ),
         (
             "settings-pair-browser",
             Some(remote::Reach::Off),
             &[][..],
             None,
-            true,
-            false,
-        ),
-        (
-            "settings-remote-access-redacted",
-            connected(),
-            &devices[..],
-            None,
-            false,
-            true,
-        ),
-        (
-            "settings-pair-device-redacted",
-            connected(),
-            &devices[..],
-            None,
-            true,
             true,
         ),
     ] {
@@ -484,7 +462,6 @@ fn snapshot_settings_remote_access() {
                         tailscale: reach
                             .as_ref()
                             .is_some_and(|reach| *reach != remote::Reach::Off),
-                        redact,
                         ..Settings::default()
                     },
                     cx,
