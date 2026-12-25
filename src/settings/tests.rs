@@ -35,10 +35,22 @@ fn locating_a_script_folder_keeps_its_place_without_duplicates(cx: &mut gpui::Te
 }
 
 #[test]
-fn settings_survive_restarts() {
+fn settings_default_to_the_system_appearance_and_arrow_cursors_and_survive_restarts() {
     let folder = tempfile::tempdir().unwrap();
     let path = folder.path().join("settings.json");
     assert_eq!(Settings::load(&path).unwrap(), Settings::default());
+    assert_eq!(Settings::default().appearance, Appearance::System);
+    assert!(!Settings::default().pointer_cursors);
+    assert!(!Settings::default().font_smoothing);
+    assert_eq!(Settings::default().start, Start::Client);
+    assert_eq!(Settings::default().quit_shortcut, QuitShortcut::Hold);
+    assert!(!Settings::default().skip_close_confirmation);
+    assert!(!Settings::default().hide_sidebar);
+    assert!(!Settings::default().skip_update_checks);
+    assert!(!Settings::default().separate_aqw_settings);
+    assert!(!Settings::default().remote_access);
+    assert!(!Settings::default().tailscale);
+    assert!(!Settings::default().redact);
     let chosen = Settings {
         start: Start::Manager,
         quit_shortcut: QuitShortcut::DoublePress,
