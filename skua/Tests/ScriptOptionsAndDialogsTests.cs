@@ -259,13 +259,7 @@ public class ScriptOptionsAndDialogsTests
             var start = new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(),
                 "Test.cs", Encoding.UTF8.GetBytes(options));
             var replies = new Queue<string?>(answers);
-            var game = new Offline((key, _) =>
-            {
-                if (key == "feeds.next")
-                    Thread.Sleep(10);
-                return null;
-            })
-            { Answer = _ => replies.Dequeue() };
+            var game = new Offline() { Answer = _ => replies.Dequeue() };
 
             Assert.Equal(Outcome.Completed, context.Runner().Run(start, game));
             return (game, compiled["options"]!["fields"]!.AsArray());
