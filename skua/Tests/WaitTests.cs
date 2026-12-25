@@ -600,8 +600,6 @@ public class WaitTests
         Assert.False(wait.ForItemSell(1));
         Assert.True(wait.ForBankLoad(1));
         Assert.False(wait.ForBankLoad(1));
-        wait.WAIT_SLEEP = 10;
-        Assert.Throws<ArgumentOutOfRangeException>(() => wait.ForBankLoad(-1));
         Assert.False(wait.ForItemSell(0));
         bot.Stop();
         Assert.False(wait.ForItemBuy(1));

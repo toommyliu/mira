@@ -13,7 +13,7 @@ pub mod theme;
 
 pub use assets::Assets;
 #[cfg(feature = "test-support")]
-pub use recording::{FRAME, Frame, Recording, record};
+pub use recording::{FRAME, Frame, Motion, observe, record};
 #[cfg(feature = "test-support")]
 pub use snapshot::{snapshot, snapshot_after, snapshot_with};
 pub use style::{StyledExt, h_flex, v_flex};

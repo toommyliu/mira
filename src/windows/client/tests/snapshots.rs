@@ -114,7 +114,7 @@ fn snapshot_bar_updates() {
                 cx.set_global(crate::updates::UpdateController::preview(update(state)));
                 let client = Client::empty_for_tests(&folder, cx);
                 if state != "collapsed" {
-                    client.update(cx, |client, _| client.sidebar = Sidebar::Full);
+                    client.update(cx, |client, _| client.sidebar.open = true);
                 }
                 cx.new(|_| Shown(client))
             },
@@ -137,7 +137,7 @@ fn snapshot_sidebar_update_card() {
                 UpdateState::available_preview(semver::Version::new(0, 2, 0), None),
             ));
             let client = Client::empty_for_tests(&folder, cx);
-            client.update(cx, |client, _| client.sidebar = Sidebar::Full);
+            client.update(cx, |client, _| client.sidebar.open = true);
             cx.new(|_| Shown(client))
         },
         |cx, owner| {
@@ -570,14 +570,10 @@ fn snapshot_session_tool_menu() {
 
 #[test]
 fn empty_client_fills_the_stage() {
-    for (sidebar, name, size) in [
+    for (sidebar_open, name, size) in [
+        (true, "empty-client", gpui::size(px(960.0), px(588.0))),
         (
-            Sidebar::Full,
-            "empty-client",
-            gpui::size(px(960.0), px(588.0)),
-        ),
-        (
-            Sidebar::Hidden,
+            false,
             "empty-client-sidebar-hidden",
             gpui::size(px(920.0), px(566.0)),
         ),
@@ -589,7 +585,7 @@ fn empty_client_fills_the_stage() {
             |_, cx| {
                 crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
-                client.update(cx, |client, _| client.sidebar = sidebar);
+                client.update(cx, |client, _| client.sidebar.open = sidebar_open);
                 cx.new(|_| Shown(client))
             },
             |cx, window| {
@@ -604,10 +600,15 @@ fn empty_client_fills_the_stage() {
 
                 let scale = width as f32 / f32::from(size.width);
                 let (stage_left, chrome_bottom) = cx.update(|cx| {
-                    let theme = cx.theme();
+                    let layout = cx.theme().layout;
+                    let sidebar = if sidebar_open {
+                        layout.sidebar
+                    } else {
+                        Pixels::ZERO
+                    };
                     (
-                        (f32::from(sidebar.width(theme)) * scale).round() as u32,
-                        (f32::from(theme.layout.chrome) * scale).round() as u32,
+                        (f32::from(sidebar) * scale).round() as u32,
+                        (f32::from(layout.chrome) * scale).round() as u32,
                     )
                 });
                 let (left, right, top, bottom) = image
@@ -647,7 +648,7 @@ fn snapshot_player_and_chrome_share_the_same_frame() {
             let (runtime, received) = Runtime::observed();
             messages.replace(Some(received));
             client.update(cx, |client, cx| {
-                client.sidebar = Sidebar::Full;
+                client.sidebar.open = true;
                 hold_player(client, runtime, window, cx);
                 client.show(window, cx);
             });
@@ -683,7 +684,7 @@ fn snapshot_focusing_a_grid_tile_keeps_thin_strokes_visible() {
             crate::settings::init(folder.join("settings.json"), cx);
             let client = Client::empty_for_tests(&folder, cx);
             client.update(cx, |client, cx| {
-                client.sidebar = Sidebar::Full;
+                client.sidebar.open = true;
                 client.layout = Layout::Grid;
                 for _ in 0..8 {
                     let (runtime, messages) = Runtime::observed();
@@ -759,7 +760,7 @@ fn snapshot_grid_and_sidebar_restore_one_pixel_detail_without_a_new_game_frame()
             let client = Client::empty_for_tests(&folder, cx);
             let (runtime, messages) = Runtime::observed();
             client.update(cx, |client, cx| {
-                client.sidebar = Sidebar::Full;
+                client.sidebar.open = true;
                 let active = hold_player(client, runtime, window, cx);
                 active.update(cx, |view, _| view.stage = Some(movie_stage()));
                 for _ in 1..8 {
@@ -847,25 +848,24 @@ impl Render for CollapsedBar {
 fn an_update_settles_into_the_sidebar_once() {
     use crate::updates::UpdateState;
     let update = || UpdateState::available_preview(semver::Version::new(0, 2, 0), None);
-    let client_with = |folder: std::path::PathBuf, sidebar: Sidebar| {
+    let client_with = |folder: std::path::PathBuf, sidebar_open: bool| {
         move |_: &mut Window, cx: &mut App| {
             crate::settings::init(folder.join("settings.json"), cx);
             cx.set_global(crate::updates::UpdateController::preview(UpdateState::Idle));
             let client = Client::empty_for_tests(&folder, cx);
-            client.update(cx, |client, _| client.sidebar = sidebar);
+            client.update(cx, |client, _| client.sidebar.open = sidebar_open);
             cx.new(|_| Shown(client))
         }
     };
 
-    for (name, sidebar) in [
-        ("client-update-arrives", Sidebar::Full),
-        ("client-update-dot-arrives", Sidebar::Hidden),
+    for (name, sidebar_open) in [
+        ("client-update-arrives", true),
+        ("client-update-dot-arrives", false),
     ] {
-        let arriving = mira_ui::record(
-            name,
+        let arriving = mira_ui::observe(
             gpui::size(px(720.0), px(360.0)),
             Duration::from_millis(400),
-            client_with(crate::test_support::scratch(name), sidebar),
+            client_with(crate::test_support::scratch(name), sidebar_open),
             |cx, _| cx.update(|cx| crate::updates::UpdateController::set(cx, update())),
         );
         let moving = arriving.frames.iter().filter(|f| f.changed > 0).count();
@@ -877,13 +877,12 @@ fn an_update_settles_into_the_sidebar_once() {
         );
     }
 
-    let revealed = mira_ui::record(
-        "client-update-revealed",
+    let revealed = mira_ui::observe(
         gpui::size(px(720.0), px(360.0)),
         Duration::from_millis(400),
         client_with(
             crate::test_support::scratch("client-update-revealed"),
-            Sidebar::Hidden,
+            false,
         ),
         |cx, owner| {
             cx.update(|cx| crate::updates::UpdateController::set(cx, update()));

@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 
-use gpui::{AnyWindowHandle, HeadlessAppContext, PlatformInput, Size};
+use gpui::{AnyWindowHandle, HeadlessAppContext, PlatformInput};
 use semver::Version;
 
 use super::*;
@@ -8,6 +8,7 @@ use crate::{
     accounts::account_settings,
     automation::sign_in::SignInStatus,
     ruffle::Runtime,
+    settings::SidebarWidth,
     updates::{UpdateController, UpdateState},
 };
 
@@ -17,6 +18,7 @@ const ACTIVITY: &str = "18/50 Bone Dust";
 const RAN: u64 = 20;
 const FIRST_ROW: f32 = 70.0;
 const ROW: f32 = 50.0;
+const WINDOW: Pixels = px(960.0);
 
 type Act = dyn Fn(&mut HeadlessAppContext, AnyWindowHandle);
 type Update = fn() -> UpdateState;
@@ -311,7 +313,7 @@ impl Render for Pane {
         let rows = (self.rows)(cx.entity_id()).into();
         let (sidebar, start) = self.client.update(cx, |client, cx| {
             (
-                client.sidebar(rows, cx).into_any_element(),
+                client.sidebar(rows, window, cx).into_any_element(),
                 client.bar_start(None, window, cx).into_any_element(),
             )
         });
@@ -329,7 +331,8 @@ impl Render for Pane {
 
 struct Shot {
     name: String,
-    size: Size<Pixels>,
+    height: f32,
+    width: Pixels,
     looks: Vec<Look>,
     current: Option<usize>,
     update: Option<Update>,
@@ -342,7 +345,8 @@ impl Shot {
     fn new(name: impl Into<String>, height: f32, looks: Vec<Look>) -> Self {
         Self {
             name: name.into(),
-            size: size(px(208.0), px(height)),
+            height,
+            width: SidebarWidth::default().pixels(),
             looks,
             current: Some(0),
             update: None,
@@ -350,11 +354,6 @@ impl Shot {
             hints: false,
             text_size: 13.0,
         }
-    }
-
-    fn wide(self, width: f32) -> Self {
-        let size = size(px(width), self.size.height);
-        Self { size, ..self }
     }
 
     fn take(self) {
@@ -365,7 +364,7 @@ impl Shot {
         let folder = crate::test_support::scratch(&self.name);
         mira_ui::snapshot_with(
             &self.name,
-            self.size,
+            size(WINDOW, px(self.height)),
             |_, cx| {
                 crate::settings::init(folder.join("settings.json"), cx);
                 bind_keys(cx);
@@ -375,7 +374,10 @@ impl Shot {
                 }
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, _| {
-                    client.sidebar = Sidebar::Full;
+                    client.sidebar = Sidebar {
+                        open: true,
+                        width: SidebarWidth::new(self.width),
+                    };
                     client.active = self.current.unwrap_or(self.looks.len());
                     client
                         .tab_scroll
@@ -557,9 +559,7 @@ fn snapshot_sidebar_tab_cards() {
     });
     for look in looks {
         let name = format!("sidebar-card-{}", look.name);
-        Shot::new(name, 220.0, vec![look])
-            .wide(520.0)
-            .after(hover(60.0, FIRST_ROW));
+        Shot::new(name, 220.0, vec![look]).after(hover(60.0, FIRST_ROW));
     }
 }
 
@@ -586,6 +586,16 @@ fn snapshot_sidebar_contents() {
         }
         .take();
     }
+    for (name, width) in [
+        ("sidebar-narrowest", SidebarWidth::MIN),
+        ("sidebar-widest", SidebarWidth::MAX),
+    ] {
+        Shot {
+            width,
+            ..Shot::new(name, 300.0, several())
+        }
+        .take();
+    }
     for (name, text_size) in [
         ("sidebar-smallest-text", 11.0),
         ("sidebar-largest-text", 16.0),
@@ -601,34 +611,24 @@ fn snapshot_sidebar_contents() {
 #[test]
 fn snapshot_sidebar_interactions() {
     let second = FIRST_ROW + ROW;
-    let shoot = |name: &str, width: f32, act: Box<Act>| {
-        Shot::new(name, 300.0, several()).wide(width).after(act);
+    let shoot = |name: &str, act: Box<Act>| {
+        Shot::new(name, 300.0, several()).after(act);
     };
-    shoot(
-        "sidebar-hover-current",
-        520.0,
-        Box::new(hover(60.0, FIRST_ROW)),
-    );
-    shoot("sidebar-hover-other", 520.0, Box::new(hover(60.0, second)));
-    shoot(
-        "sidebar-hover-close",
-        520.0,
-        Box::new(hover(188.0, second - 8.0)),
-    );
-    shoot("sidebar-hover-new-tab", 320.0, Box::new(hover(188.0, 19.0)));
-    shoot("sidebar-hover-toggle", 320.0, Box::new(hover(90.0, 19.0)));
-    shoot("sidebar-focus-button", 208.0, Box::new(focus(1)));
-    shoot("sidebar-focus-tabs", 520.0, Box::new(focus(2)));
+    shoot("sidebar-hover-current", Box::new(hover(60.0, FIRST_ROW)));
+    shoot("sidebar-hover-other", Box::new(hover(60.0, second)));
+    shoot("sidebar-hover-close", Box::new(hover(188.0, second - 8.0)));
+    shoot("sidebar-hover-new-tab", Box::new(hover(188.0, 19.0)));
+    shoot("sidebar-hover-toggle", Box::new(hover(90.0, 19.0)));
+    shoot("sidebar-focus-button", Box::new(focus(1)));
+    shoot("sidebar-focus-tabs", Box::new(focus(2)));
     shoot(
         "sidebar-tab-menu",
-        320.0,
         Box::new(move |cx, owner| {
             send(cx, owner, pressed(60.0, second, MouseButton::Right));
         }),
     );
     shoot(
         "sidebar-drag",
-        208.0,
         Box::new(move |cx, owner| {
             send(cx, owner, pressed(60.0, FIRST_ROW, MouseButton::Left));
             for step in 1..=8 {
@@ -644,7 +644,7 @@ fn snapshot_sidebar_updates() {
     for (state, update) in UPDATES {
         Shot {
             update: Some(update),
-            ..Shot::new(format!("sidebar-update-{state}"), 320.0, several()).wide(560.0)
+            ..Shot::new(format!("sidebar-update-{state}"), 320.0, several())
         }
         .after(hover(188.0, 300.0));
     }
@@ -707,7 +707,7 @@ fn snapshot_hidden_sidebar() {
 
 #[test]
 fn snapshot_sidebar_in_a_window() {
-    let shoot = |name: &str, sidebar: Sidebar, full_screen: bool, act: Box<Act>| {
+    let shoot = |name: &str, open: bool, full_screen: bool, act: Box<Act>| {
         let folder = crate::test_support::scratch(name);
         mira_ui::snapshot_with(
             name,
@@ -724,7 +724,7 @@ fn snapshot_sidebar_in_a_window() {
                 }
                 let client = Client::empty_for_tests(&folder, cx);
                 client.update(cx, |client, cx| {
-                    client.sidebar = sidebar;
+                    client.sidebar.open = open;
                     let tabs = [
                         ("Artix", ScriptPhase::Running),
                         ("Drakath", ScriptPhase::NeedsInput),
@@ -760,11 +760,10 @@ fn snapshot_sidebar_in_a_window() {
         );
     };
     let still = || -> Box<Act> { Box::new(|_, _| {}) };
-    let (full, hidden) = (Sidebar::Full, Sidebar::Hidden);
-    shoot("sidebar-window", full, false, still());
-    shoot("sidebar-window-full-screen", full, true, still());
-    shoot("sidebar-window-hidden", hidden, false, still());
-    shoot("sidebar-window-hidden-full-screen", hidden, true, still());
+    shoot("sidebar-window", true, false, still());
+    shoot("sidebar-window-full-screen", true, true, still());
+    shoot("sidebar-window-hidden", false, false, still());
+    shoot("sidebar-window-hidden-full-screen", false, true, still());
     let menu = Box::new(click(115.0, 19.0));
-    shoot("sidebar-window-hidden-menu", hidden, false, menu);
+    shoot("sidebar-window-hidden-menu", false, false, menu);
 }

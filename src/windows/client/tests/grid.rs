@@ -67,7 +67,7 @@ fn a_closed_frame_stream_can_be_retried_without_restarting_the_player(
     assert!(cx.debug_bounds("retry-display").is_none());
 }
 
-fn mounted_grid<const N: usize>(
+pub(super) fn mounted_grid<const N: usize>(
     client: &Entity<Client>,
     selected: usize,
     cx: &mut gpui::VisualTestContext,
@@ -199,7 +199,7 @@ fn a_click_hits_the_same_spot_even_if_the_player_skips_a_resize(cx: &mut gpui::T
     let active = cx.update(|window, cx| {
         client.update(cx, |client, cx| {
             client.layout = Layout::Grid;
-            client.sidebar = Sidebar::Full;
+            client.sidebar.open = true;
             hold_player(client, Runtime::observed().0, window, cx);
             let tab = hold_player(client, runtime, window, cx);
             tab.update(cx, |view, _| view.stage = Some(movie_stage()));

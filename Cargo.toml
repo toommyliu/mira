@@ -111,6 +111,12 @@ debug = 0
 [profile.dev.package."*"]
 opt-level = 3
 
+[profile.dev.package.gpui_platform_apple]
+opt-level = 3
+
+[profile.dev.package.rquickjs-sys]
+opt-level = 3
+
 [profile.release]
 codegen-units = 1
 lto = "thin"

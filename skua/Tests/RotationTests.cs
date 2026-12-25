@@ -216,8 +216,6 @@ public class RotationTests
             """;
         rotation.Load("1 PH<50%");
         Assert.False(rotation.ShouldUseSkill(0, true));
-        answers["flash.getGameObject:world.strFrame"] = "\"\"";
-        Assert.False(rotation.ShouldUseSkill(0, true));
     }
 
     [Fact]

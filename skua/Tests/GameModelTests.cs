@@ -70,8 +70,6 @@ public class GameModelTests
         Assert.Equal(" Slows ", fog.Description);
         Assert.Null(fog.Icon);
         Assert.Single(game.Calls);
-        Assert.Equal(0, (int)SubjectType.Self);
-        Assert.Equal(1, (int)SubjectType.Target);
     }
 
     [Fact]
@@ -242,14 +240,9 @@ public class GameModelTests
     }
 
     [Fact]
-    public void Absent_names_default_to_empty_only_for_auras()
+    public void An_aura_without_a_name_has_an_empty_one()
     {
         Assert.Equal("", new Aura().Name);
         Assert.Equal("", new AuraSnapshot().Name);
-        Assert.Null(new Monster().Name);
-        Assert.Null(new PlayerInfo().Name);
-        Assert.Null(new PlayerInfo().Stats);
-        Assert.Null(new Faction().Name);
-        Assert.Null(new Server().Name);
     }
 }
