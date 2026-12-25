@@ -735,6 +735,26 @@ pub(crate) async fn set_schedule(
     }
 }
 
+pub(crate) async fn duplicate_setup(
+    id: SetupId,
+    expected_revision: Option<u64>,
+    cx: &mut AsyncApp,
+) -> Result<SetupId, SetupUpdateError> {
+    let (copy, saved) = cx.update(|cx| {
+        check_revision(expected_revision, cx)?
+            .setup(id)
+            .ok_or(SetupUpdateError::Gone)?;
+        let copy = AccountsStore::duplicate_setup(id, cx)
+            .map_err(SetupError::from)?
+            .ok_or(SetupUpdateError::Gone)?;
+        Ok::<_, SetupUpdateError>((copy, AccountsStore::latest_write(cx)))
+    })?;
+    AccountsStore::wait(saved, cx)
+        .await
+        .map_err(SetupError::from)?;
+    Ok(copy)
+}
+
 pub(crate) fn delete_setup(
     id: SetupId,
     expected_revision: Option<u64>,
@@ -1277,6 +1297,21 @@ mod tests {
         saving.await.unwrap();
         assert!(AccountsStore::flush(&mut cx.to_async()).await.is_err());
         cx.read(|cx| assert_eq!(setup(id, cx).name, "Saved"));
+    }
+
+    #[gpui::test]
+    async fn setup_copy_does_not_wait_for_a_later_edit_that_fails(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let id = library(dir.path(), cx);
+        let mut app = cx.to_async();
+        let mut copying = std::pin::pin!(duplicate_setup(id, None, &mut app));
+        assert!(copying.as_mut().now_or_never().is_none());
+        cx.run_until_parked();
+        let _blocked = block_replacement(dir.path().join("accounts.json"));
+        cx.update(|cx| AccountsStore::rename_setup(id, "Later", cx).unwrap());
+        let copy = copying.await.unwrap();
+        assert!(AccountsStore::flush(&mut cx.to_async()).await.is_err());
+        cx.read(|cx| assert!(AccountsStore::read(cx).setup(copy).is_some()));
     }
 
     #[gpui::test]

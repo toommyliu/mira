@@ -118,6 +118,10 @@ enum Action {
         setup_id: SetupId,
         setup: Draft,
     },
+    DuplicateSetup {
+        accounts_revision: u64,
+        setup_id: SetupId,
+    },
     DeleteSetup {
         accounts_revision: u64,
         setup_id: SetupId,
@@ -638,6 +642,13 @@ impl Action {
                 setup_id,
                 setup,
             } => fleet::update_setup(setup_id, setup.into(), Some(accounts_revision), cx).await?,
+            DuplicateSetup {
+                accounts_revision,
+                setup_id,
+            } => {
+                let id = fleet::duplicate_setup(setup_id, Some(accounts_revision), cx).await?;
+                return Ok(Executed::Done(json!({"setupId":id})));
+            }
             DeleteSetup {
                 accounts_revision,
                 setup_id,
@@ -965,6 +976,7 @@ export default function* () {}"#;
         let trigger = json!({"at":"12:30:00","days":["Mon","Fri"]});
         for mut body in [
             json!({"type":"update_setup","setup":daily}),
+            json!({"type":"duplicate_setup"}),
             json!({"type":"delete_setup"}),
             json!({"type":"set_schedule","trigger":trigger}),
             json!({"type":"clear_schedule"}),
@@ -1003,6 +1015,24 @@ export default function* () {}"#;
             cx.read(|cx| json!(schedules::planned(setup_id, cx).unwrap().trigger)),
             trigger
         );
+
+        let duplicate = |id: Value| {
+            edit(json!({"type":"duplicate_setup","setupId":id,"accountsRevision":revision()}))
+        };
+        let copy = duplicate(id.clone()).await.unwrap()["setupId"].clone();
+        let copy_id: SetupId = serde_json::from_value(copy.clone()).unwrap();
+        let copied = cx.read(|cx| AccountsStore::read(cx).setup(copy_id).unwrap().clone());
+        assert_eq!(copied.name, "Farm copy");
+        assert_eq!(copied.queue, saved().queue);
+        assert_eq!(copied.members, saved().members);
+        assert!(cx.read(|cx| schedules::planned(copy_id, cx).is_none()));
+        let before = revision();
+        assert_eq!(
+            duplicate(json!(SetupId::numbered(9))).await,
+            Err(Refusal::SetupGone)
+        );
+        assert_eq!(revision(), before);
+
         let boss = json!({"name":"Boss","steps":[{"scriptId":script}],"members":["main"]});
         let boss = edit(json!({"type":"create_setup","accountsRevision":revision(),"setup":boss}))
             .await
@@ -1027,7 +1057,7 @@ export default function* () {}"#;
         let stop = |name: &str| edit(json!({"type":"stop_setup","name":name,"setupId":id}));
         assert_eq!(stop("Daily").await, Err(Refusal::SetupGone));
         assert_eq!(stop("Farm").await, Ok(json!({})));
-        for id in [&id, &boss] {
+        for id in [&id, &copy, &boss] {
             edit(json!({"type":"delete_setup","setupId":id,"accountsRevision":revision()}))
                 .await
                 .unwrap();

@@ -239,7 +239,7 @@ impl AccountsStore {
             .expect("save just queued")
     }
 
-    pub(super) fn latest_write(cx: &mut App) -> Write {
+    pub(crate) fn latest_write(cx: &mut App) -> Write {
         Self::latest(cx).write.clone()
     }
 
