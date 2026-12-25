@@ -70,7 +70,7 @@ impl ScriptInputStore {
         Some((store.legacy.clone(), store.folder.clone()))
     }
 
-    pub(crate) fn finish_retry(loaded: Self, cx: &mut App) {
+    pub(crate) fn finish_retry(mut loaded: Self, cx: &mut App) {
         // An install or removal can finish after the worker scanned package receipts.
         // Keep schedules paused until a single read covers the current identities.
         if cx.global::<Self>().retry == RetryState::PackagesChanged && loaded.open_error().is_none()
@@ -87,8 +87,24 @@ impl ScriptInputStore {
             })
             .detach();
         } else {
+            let old = cx.global::<Self>();
+            loaded.presets_generation = old.presets_generation;
+            if old.may_have_presets() || loaded.may_have_presets() {
+                loaded.presets_generation += 1;
+                let revision = loaded.presets_generation;
+                let names = loaded.files.keys().cloned();
+                loaded.preset_revisions = names.map(|name| (name, revision)).collect();
+            }
             cx.set_global(loaded);
         }
+    }
+
+    fn may_have_presets(&self) -> bool {
+        !self.damaged.is_empty()
+            || self
+                .files
+                .values()
+                .any(|file| !file.inputs.presets.is_empty())
     }
 
     fn problem(&self, key: Option<&Key>) -> Option<&Arc<RecoveryProblem>> {
@@ -216,6 +232,7 @@ impl Recovery {
                                 store.reset.insert(name.clone());
                             }
                         }
+                        store.note_presets(name, &[]);
                     }
                     Err(error) => {
                         tracing::error!(%error, "couldn't recover saved inputs");

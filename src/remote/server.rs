@@ -1,14 +1,12 @@
 use std::{
+    collections::HashMap,
     convert::Infallible,
     future::Future as _,
     io::{self, Write as _},
     mem,
     net::TcpListener as StdListener,
     pin::Pin,
-    sync::{
-        Arc,
-        atomic::{AtomicUsize, Ordering},
-    },
+    sync::{Arc, Mutex},
     task::{Context, Poll},
     thread,
     time::Duration,
@@ -34,13 +32,15 @@ use tokio::{
 };
 
 use super::{
-    LOOPBACK, Request,
+    DeviceId, LOOPBACK, Request,
     assets::{self, Accepted},
-    commands::{Action, Command, Order, Refusal},
+    commands::{Command, Refusal},
     devices::{self, Devices, Refused, Signed, now},
-    setups,
 };
-use crate::{accounts::setups::SetupId, scripting::Level, tabs::script_log};
+use crate::{
+    scripting::{Level, SKUA_COMPILE_TIMEOUT},
+    tabs::script_log,
+};
 
 const HOST: &str = "127.0.0.1:47613";
 const MAX_CONNECTIONS: usize = 32;
@@ -56,7 +56,7 @@ const WRITE_DEADLINE: Duration = Duration::from_secs(30);
 const ASK_DEADLINE: Duration = Duration::from_secs(5);
 const KEEPALIVE: Duration = Duration::from_secs(20);
 const GZIP_AT: usize = 512;
-const SHELL_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
+const SHELL_POLICY: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; font-src 'self'; connect-src 'self'; manifest-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
 
 type Body = Either<Full<Bytes>, Events>;
 
@@ -75,9 +75,14 @@ pub(super) struct Serve {
     pub(super) verified: bool,
 }
 
+struct StreamControl {
+    device: DeviceId,
+    target: watch::Sender<Option<u64>>,
+}
+
 struct State {
     shared: Shared,
-    streams: AtomicUsize,
+    streams: Mutex<HashMap<uuid::Uuid, StreamControl>>,
     asks: Semaphore,
 }
 
@@ -102,7 +107,7 @@ pub(super) fn spawn(listener: StdListener, shared: Shared) -> io::Result<Handle>
     let (stop, stopped) = oneshot::channel();
     let state = Arc::new(State {
         shared,
-        streams: AtomicUsize::new(0),
+        streams: Mutex::default(),
         asks: Semaphore::new(MAX_ASKS),
     });
     let thread = thread::Builder::new()
@@ -189,32 +194,84 @@ async fn route(state: Arc<State>, request: HttpRequest<Incoming>) -> Response<Bo
             accepted,
         ),
         (&Method::POST, "/api/v1/pair") => pair(&state, request, &origin, accepted).await,
-        (&Method::GET, "/api/v1/tabs") => match sign_in(&state, request.headers(), &origin) {
-            Ok(_) => tabs(&state, accepted).await,
-            Err(refused) => status(refused),
-        },
-        (&Method::GET, "/api/v1/events") => match sign_in(&state, request.headers(), &origin) {
-            Ok(signed) => {
-                let log = request
-                    .uri()
-                    .query()
-                    .and_then(|query| log_tab(query, &state));
-                events(state, signed, log, accepted).await
+        (
+            &Method::GET,
+            "/api/v1/fleet" | "/api/v1/events" | "/api/v1/scripts" | "/api/v1/servers",
+        ) => {
+            let signed = match sign_in(&state, request.headers(), &origin) {
+                Ok(signed) => signed,
+                Err(code) => return status(code),
+            };
+            match path.as_str() {
+                "/api/v1/events" => events(state, signed, accepted).await,
+                "/api/v1/fleet" => fleet(&state, accepted).await,
+                _ => {
+                    let query = if path == "/api/v1/scripts" {
+                        Request::Scripts
+                    } else {
+                        Request::Servers
+                    };
+                    match ask(&state, ASK_DEADLINE, query).await {
+                        Some(body) => json_bytes(StatusCode::OK, body, accepted),
+                        None => refused(Refusal::Busy, accepted),
+                    }
+                }
             }
-            Err(refused) => status(refused),
-        },
-        (&Method::GET, "/api/v1/scripts") => match sign_in(&state, request.headers(), &origin) {
-            Ok(_) => scripts(&state, accepted).await,
-            Err(refused) => status(refused),
-        },
-        (&Method::POST, path) if path.starts_with("/api/v1/tabs/") => {
-            command(&state, request, &origin, accepted).await
         }
-        (&Method::POST, "/api/v1/setups/start") => {
-            setup(&state, request, &origin, accepted, true).await
+        (&Method::GET, path) if path.starts_with("/api/v1/scripts/") => {
+            if let Err(code) = sign_in(&state, request.headers(), &origin) {
+                return status(code);
+            }
+            let Some(id) = path
+                .trim_start_matches("/api/v1/scripts/")
+                .strip_suffix("/inputs")
+                .filter(|id| !id.is_empty() && !id.contains('/'))
+            else {
+                return status(StatusCode::NOT_FOUND);
+            };
+            let inputs = SKUA_COMPILE_TIMEOUT + ASK_DEADLINE;
+            result(
+                ask(&state, inputs, |reply| Request::Inputs {
+                    id: id.into(),
+                    reply,
+                })
+                .await,
+                accepted,
+            )
         }
-        (&Method::POST, "/api/v1/setups/stop") => {
-            setup(&state, request, &origin, accepted, false).await
+        (&Method::POST, "/api/v1/events/follow" | "/api/v1/commands") => {
+            let signed = match control(&state, request.headers(), &origin) {
+                Ok(signed) => signed,
+                Err(code) => return status(code),
+            };
+            if path.ends_with("/follow") {
+                let follow = match read_json::<Follow>(request).await {
+                    Ok(body) => body,
+                    Err(code) => return invalid(code, accepted),
+                };
+                let streams = state.streams.lock().unwrap();
+                let Some(stream) = streams
+                    .get(&follow.stream_id)
+                    .filter(|stream| stream.device == signed.device)
+                else {
+                    return refused(Refusal::Stream, accepted);
+                };
+                stream.target.send_replace(follow.tab_id);
+                return status(StatusCode::NO_CONTENT);
+            }
+            let command = match read_json::<Command>(request).await {
+                Ok(command) => Box::new(command),
+                Err(code) => return invalid(code, accepted),
+            };
+            result(
+                ask(&state, ASK_DEADLINE, |reply| Request::Command {
+                    device: signed.device,
+                    command,
+                    reply,
+                })
+                .await,
+                accepted,
+            )
         }
         (_, path) if path == "/api" || path.starts_with("/api/") => status(StatusCode::NOT_FOUND),
         (&Method::GET | &Method::HEAD, path) => asset(path, request.headers(), accepted),
@@ -226,20 +283,6 @@ fn text(headers: &HeaderMap, name: header::HeaderName) -> Option<&str> {
     headers.get(name).and_then(|value| value.to_str().ok())
 }
 
-fn log_tab(query: &str, state: &State) -> Option<u64> {
-    let id = query
-        .split('&')
-        .find_map(|pair| pair.strip_prefix("log="))?;
-    tab_number(id, state)
-}
-
-fn tab_number(id: &str, state: &State) -> Option<u64> {
-    let (instance, tab) = id.split_once('-')?;
-    (instance == &*state.shared.instance)
-        .then(|| tab.parse().ok())
-        .flatten()
-}
-
 #[derive(Serialize)]
 struct Health<'a> {
     api: u32,
@@ -247,8 +290,8 @@ struct Health<'a> {
 }
 
 #[derive(Serialize)]
-struct Problem {
-    error: &'static str,
+struct Problem<'a> {
+    error: &'a str,
 }
 
 fn status(code: StatusCode) -> Response<Body> {
@@ -442,166 +485,45 @@ async fn read_json<T: DeserializeOwned>(request: HttpRequest<Incoming>) -> Resul
 }
 
 #[derive(Deserialize)]
-struct Expected {
-    revision: u64,
-    script: Option<String>,
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct Follow {
+    stream_id: uuid::Uuid,
+    #[serde(deserialize_with = "Deserialize::deserialize")]
+    tab_id: Option<u64>,
 }
 
-async fn scripts(state: &State, accepted: Accepted) -> Response<Body> {
-    match ask(state, Request::Scripts).await {
-        Some(json) => json_bytes(StatusCode::OK, json, accepted),
-        None => status(StatusCode::SERVICE_UNAVAILABLE),
-    }
-}
-
-async fn command(
-    state: &State,
-    request: HttpRequest<Incoming>,
-    origin: &str,
+fn result(
+    result: Option<Result<serde_json::Value, Refusal>>,
     accepted: Accepted,
 ) -> Response<Body> {
-    let target = request
-        .uri()
-        .path()
-        .strip_prefix("/api/v1/tabs/")
-        .and_then(|rest| rest.split_once('/'))
-        .and_then(|(id, action)| Some((tab_number(id, state)?, Action::parse(action)?)));
-    let Some((tab, action)) = target else {
-        return status(StatusCode::NOT_FOUND);
-    };
-    let signed = match control(state, request.headers(), origin) {
-        Ok(signed) => signed,
-        Err(refused) => return status(refused),
-    };
-    let expected = match read_json::<Expected>(request).await {
-        Ok(expected) => expected,
-        Err(refused) => return status(refused),
-    };
-    let order = match (action, expected.script) {
-        (Action::Run, Some(script)) => Order::Run(script),
-        (Action::Replace, Some(script)) => Order::Replace(script),
-        (Action::Stop, None) => Order::Stop,
-        (Action::Login, None) => Order::Login,
-        _ => return status(StatusCode::BAD_REQUEST),
-    };
-    let command = Command {
-        device: signed.device,
-        tab,
-        revision: expected.revision,
-        order,
-    };
-    let unprocessable = |error| {
-        json(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            &Problem { error },
-            accepted,
-        )
-    };
-    match ask(state, |reply| Request::Command { command, reply }).await {
-        Some(Ok(())) => status(StatusCode::ACCEPTED),
-        Some(Err(Refusal::Revoked)) => status(StatusCode::UNAUTHORIZED),
-        Some(Err(Refusal::Gone)) => status(StatusCode::NOT_FOUND),
-        Some(Err(Refusal::NotNow)) => status(StatusCode::CONFLICT),
-        Some(Err(Refusal::Stale)) => status(StatusCode::PRECONDITION_FAILED),
-        Some(Err(Refusal::Script)) => unprocessable("script"),
-        Some(Err(Refusal::DotnetUnavailable)) => unprocessable("dotnet"),
-        Some(Err(Refusal::Broken)) => unprocessable("broken"),
-        Some(Err(Refusal::Inputs)) => unprocessable("inputs"),
-        None => status(StatusCode::SERVICE_UNAVAILABLE),
+    match result {
+        Some(Ok(body)) => json(StatusCode::OK, &body, accepted),
+        Some(Err(reason)) => refused(reason, accepted),
+        None => refused(Refusal::Busy, accepted),
     }
 }
 
-#[derive(Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum ConflictChoice {
-    Replace,
-    Enqueue,
-    Skip,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct SetupOrder {
-    id: SetupId,
-    name: String,
-    conflicts: Option<ConflictChoice>,
-    confirm: Option<String>,
-}
-
-#[derive(Serialize)]
-struct Conflicting<'a> {
-    error: &'static str,
-    names: &'a [String],
-    confirm: &'a str,
-}
-
-async fn setup(
-    state: &State,
-    request: HttpRequest<Incoming>,
-    origin: &str,
-    accepted: Accepted,
-    start: bool,
-) -> Response<Body> {
-    let signed = match control(state, request.headers(), origin) {
-        Ok(signed) => signed,
-        Err(refused) => return status(refused),
-    };
-    let wanted = match read_json::<SetupOrder>(request).await {
-        Ok(wanted) => wanted,
-        Err(refused) => return status(refused),
-    };
-    let order = match (start, wanted.conflicts, wanted.confirm) {
-        (true, None, None) => setups::Order::Start { conflicts: None },
-        (true, Some(ConflictChoice::Enqueue), None) => setups::Order::Start {
-            conflicts: Some(setups::Conflicts::Enqueue),
-        },
-        (true, Some(ConflictChoice::Skip), None) => setups::Order::Start {
-            conflicts: Some(setups::Conflicts::Skip),
-        },
-        (true, Some(ConflictChoice::Replace), Some(confirm)) if !confirm.is_empty() => {
-            setups::Order::Start {
-                conflicts: Some(setups::Conflicts::Replace(confirm)),
-            }
+fn invalid(code: StatusCode, accepted: Accepted) -> Response<Body> {
+    let message = match code {
+        StatusCode::PAYLOAD_TOO_LARGE => {
+            "The request is too large. Send fewer accounts or shorter inputs."
         }
-        (false, None, None) => setups::Order::Stop,
-        _ => return status(StatusCode::BAD_REQUEST),
+        StatusCode::REQUEST_TIMEOUT => "The request took too long. Try again.",
+        _ => "Mira couldn't read the request. Reload the page and try again.",
     };
-    let command = setups::Command {
-        device: signed.device,
-        id: wanted.id,
-        name: wanted.name,
-        order,
-    };
-    let problem = |code, error| json(code, &Problem { error }, accepted);
-    match ask(state, |reply| Request::Setup { command, reply }).await {
-        Some(Ok(())) => status(StatusCode::ACCEPTED),
-        Some(Err(setups::Refusal::Revoked)) => status(StatusCode::UNAUTHORIZED),
-        Some(Err(setups::Refusal::Gone)) => status(StatusCode::NOT_FOUND),
-        Some(Err(setups::Refusal::NoScript)) => problem(StatusCode::CONFLICT, "script"),
-        Some(Err(setups::Refusal::NoMembers)) => problem(StatusCode::CONFLICT, "members"),
-        Some(Err(setups::Refusal::PlayersFailed)) => problem(StatusCode::CONFLICT, "players"),
-        Some(Err(setups::Refusal::Conflicts { names, confirm })) => json(
-            StatusCode::CONFLICT,
-            &Conflicting {
-                error: "conflicts",
-                names: &names,
-                confirm: &confirm,
-            },
+    json(code, &Problem { error: message }, accepted)
+}
+
+fn refused(reason: Refusal, accepted: Accepted) -> Response<Body> {
+    let (code, message) = reason.describe();
+    if let Refusal::Conflicts { names, confirm } = &reason {
+        return json(
+            code,
+            &serde_json::json!({"error":message, "names":names, "confirm":confirm}),
             accepted,
-        ),
-        Some(Err(setups::Refusal::DotnetUnavailable)) => {
-            problem(StatusCode::UNPROCESSABLE_ENTITY, "dotnet")
-        }
-        Some(Err(setups::Refusal::Broken)) => problem(StatusCode::UNPROCESSABLE_ENTITY, "broken"),
-        Some(Err(setups::Refusal::Inputs | setups::Refusal::InputsUnreadable)) => {
-            problem(StatusCode::UNPROCESSABLE_ENTITY, "inputs")
-        }
-        Some(Err(setups::Refusal::Window)) => problem(StatusCode::INTERNAL_SERVER_ERROR, "window"),
-        Some(Err(setups::Refusal::Unreadable)) => {
-            problem(StatusCode::INTERNAL_SERVER_ERROR, "accounts")
-        }
-        None => status(StatusCode::SERVICE_UNAVAILABLE),
+        );
     }
+    json(code, &Problem { error: message }, accepted)
 }
 
 fn control(state: &State, headers: &HeaderMap, origin: &str) -> Result<Signed, StatusCode> {
@@ -645,78 +567,117 @@ struct Following {
     tab: u64,
     tick: watch::Receiver<()>,
     after: Option<script_log::Cursor>,
+    pending: bool,
     _unfollow: Unfollow,
 }
 
-struct Unfollow(async_channel::Sender<Request>, u64);
+struct Unfollow(Option<async_channel::Sender<Request>>, u64);
 
 impl Drop for Unfollow {
     fn drop(&mut self) {
-        let _ = self.0.try_send(Request::Unfollow { tab: self.1 });
+        if let Some(requests) = &self.0 {
+            let _ = requests.try_send(Request::Unfollow { tab: self.1 });
+        }
     }
 }
 
-async fn ask<T>(state: &State, request: impl FnOnce(oneshot::Sender<T>) -> Request) -> Option<T> {
+async fn ask<T>(
+    state: &State,
+    deadline: Duration,
+    request: impl FnOnce(oneshot::Sender<T>) -> Request,
+) -> Option<T> {
+    Some(subscribe(state, deadline, request, || ()).await?.0)
+}
+
+// Acquire the drop guard only after queuing the matching request. Cancellation
+// while waiting for an ask permit must not detach another viewer.
+async fn subscribe<T, G>(
+    state: &State,
+    deadline: Duration,
+    request: impl FnOnce(oneshot::Sender<T>) -> Request,
+    guard: impl FnOnce() -> G,
+) -> Option<(T, G)> {
     let _permit = time::timeout(ASK_DEADLINE, state.asks.acquire())
         .await
         .ok()?
         .ok()?;
     let (reply, replied) = oneshot::channel();
     state.shared.requests.try_send(request(reply)).ok()?;
-    time::timeout(ASK_DEADLINE, replied).await.ok()?.ok()
+    let guard = guard();
+    Some((time::timeout(deadline, replied).await.ok()?.ok()?, guard))
 }
 
 async fn attach(state: &State) -> Option<Attached> {
-    let attached = Attached(state.shared.requests.clone());
-    ask(state, Request::Attach).await?;
-    Some(attached)
+    Some(
+        subscribe(state, ASK_DEADLINE, Request::Attach, || {
+            Attached(state.shared.requests.clone())
+        })
+        .await?
+        .1,
+    )
 }
 
 async fn follow(state: &State, tab: u64) -> Option<Following> {
-    let unfollow = Unfollow(state.shared.requests.clone(), tab);
-    let tick = ask(state, |reply| Request::Follow { tab, reply })
-        .await
-        .flatten()?;
+    let (tick, mut unfollow) = subscribe(
+        state,
+        ASK_DEADLINE,
+        |reply| Request::Follow { tab, reply },
+        || Unfollow(Some(state.shared.requests.clone()), tab),
+    )
+    .await?;
+    let Some(tick) = tick else {
+        unfollow.0 = None;
+        return None;
+    };
     Some(Following {
         tab,
         tick,
         after: None,
+        pending: true,
         _unfollow: unfollow,
     })
 }
 
-async fn tabs(state: &State, accepted: Accepted) -> Response<Body> {
+async fn fleet(state: &State, accepted: Accepted) -> Response<Body> {
     let Some(_attached) = attach(state).await else {
-        return status(StatusCode::SERVICE_UNAVAILABLE);
+        return refused(Refusal::Busy, accepted);
     };
     let json = state.shared.snapshots.borrow().clone();
     json_bytes(StatusCode::OK, json, accepted)
 }
 
-struct Slot(Arc<State>);
+struct Slot(Arc<State>, uuid::Uuid);
 
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.0.streams.fetch_sub(1, Ordering::Relaxed);
+        self.0.streams.lock().unwrap().remove(&self.1);
     }
 }
 
-async fn events(
-    state: Arc<State>,
-    signed: Signed,
-    log: Option<u64>,
-    accepted: Accepted,
-) -> Response<Body> {
-    if state.streams.fetch_add(1, Ordering::Relaxed) >= MAX_STREAMS {
-        state.streams.fetch_sub(1, Ordering::Relaxed);
-        return status(StatusCode::SERVICE_UNAVAILABLE);
+async fn events(state: Arc<State>, signed: Signed, accepted: Accepted) -> Response<Body> {
+    let id = uuid::Uuid::new_v4();
+    let (target, log) = watch::channel(None);
+    {
+        let mut streams = state.streams.lock().unwrap();
+        if streams.len() >= MAX_STREAMS {
+            return refused(Refusal::Busy, accepted);
+        }
+        streams.insert(
+            id,
+            StreamControl {
+                device: signed.device.clone(),
+                target,
+            },
+        );
     }
-    let slot = Slot(state.clone());
+    let slot = Slot(state.clone(), id);
     let Some(attached) = attach(&state).await else {
-        return status(StatusCode::SERVICE_UNAVAILABLE);
+        return refused(Refusal::Busy, accepted);
     };
     let (sender, body) = Channel::new(4);
     let writer = Writer {
+        devices: state.shared.devices.clone(),
+        device: signed.device.clone(),
         sender,
         gzip: accepted
             .gzip
@@ -725,7 +686,7 @@ async fn events(
     let gzipped = writer.gzip.is_some();
     let producer = tokio::spawn(async move {
         let _held = (slot, attached);
-        stream(&state, signed, log, writer).await;
+        stream(&state, signed, id, log, writer).await;
     });
     let mut response = Response::new(Either::Right(Events {
         body,
@@ -745,7 +706,13 @@ async fn events(
     response
 }
 
-async fn stream(state: &State, signed: Signed, log: Option<u64>, mut writer: Writer) -> Option<()> {
+async fn stream(
+    state: &State,
+    signed: Signed,
+    id: uuid::Uuid,
+    log: watch::Receiver<Option<u64>>,
+    mut writer: Writer,
+) -> Option<()> {
     let devices = &state.shared.devices;
     let mut revocations = devices.revocations();
     let revoked = async {
@@ -760,76 +727,88 @@ async fn stream(state: &State, signed: Signed, log: Option<u64>, mut writer: Wri
         biased;
         () = revoked => None,
         () = expiry => None,
-        sent = feed(state, log, &mut writer) => sent,
+        sent = feed(state, id, log, &mut writer) => sent,
     }
 }
 
-async fn feed(state: &State, log: Option<u64>, writer: &mut Writer) -> Option<()> {
+async fn feed(
+    state: &State,
+    id: uuid::Uuid,
+    mut target: watch::Receiver<Option<u64>>,
+    writer: &mut Writer,
+) -> Option<()> {
+    let hello =
+        serde_json::json!({"api":super::API,"instance":&*state.shared.instance,"streamId":id});
+    writer.event("hello", hello.to_string().as_bytes()).await?;
     let mut snapshots = state.shared.snapshots.clone();
     let first = snapshots.borrow_and_update().clone();
-    writer.event("tabs", &first).await?;
-    let mut following = match log {
-        Some(tab) => {
-            let following = follow(state, tab).await;
-            if following.is_none() {
-                writer.event("log", br#"{"closed":true}"#).await?;
-            }
-            following
-        }
-        None => None,
-    };
-    let mut pending = following.is_some();
+    writer.event("fleet", &first).await?;
     let mut keepalive = time::interval_at(Instant::now() + KEEPALIVE, KEEPALIVE);
+    let mut following: Option<Following> = None;
     loop {
-        if pending && let Some(follow) = following.as_mut() {
-            let page = ask(state, |reply| Request::Read {
-                tab: follow.tab,
-                after: follow.after,
-                reply,
-            })
-            .await
-            .flatten();
-            match page {
-                Some(page) => {
-                    follow.after = Some(page.cursor);
-                    pending = page.more;
-                    if let Some(event) = LogEvent::of(&page) {
-                        writer.event("log", &event).await?;
-                    }
-                }
-                None => {
-                    following = None;
-                    pending = false;
-                    writer.event("log", br#"{"closed":true}"#).await?;
+        tokio::select! {
+            biased;
+            changed = target.changed() => {
+                changed.ok()?;
+                following = None;
+                let selected = *target.borrow_and_update();
+                if let Some(tab) = selected {
+                    following = follow(state, tab).await;
+                    if following.is_none() {writer.closed(tab).await?;}
                 }
             }
-            continue;
-        }
-        tokio::select! {
             changed = snapshots.changed() => {
                 changed.ok()?;
                 let json = snapshots.borrow_and_update().clone();
-                writer.event("tabs", &json).await?;
-            }
-            ticked = async { following.as_mut()?.tick.changed().await.ok() }, if following.is_some() => {
-                if ticked.is_some() {
-                    pending = true;
-                } else {
-                    following = None;
-                    writer.event("log", br#"{"closed":true}"#).await?;
-                }
+                writer.event("fleet", &json).await?;
             }
             _ = keepalive.tick() => writer.comment().await?,
+            ticked = async { following.as_mut()?.tick.changed().await.ok() }, if following.as_ref().is_some_and(|follow| !follow.pending) => {
+                if ticked.is_none() {
+                    if let Some(follow) = following.take() {writer.closed(follow.tab).await?;}
+                } else if let Some(follow) = following.as_mut() {
+                    follow.pending = true;
+                }
+            }
+            () = std::future::ready(()), if following.as_ref().is_some_and(|follow| follow.pending) => {
+                let Some(follow) = following.as_mut() else {continue};
+                let (tab, after) = (follow.tab, follow.after);
+                let page = ask(state, ASK_DEADLINE, |reply| Request::Read { tab, after, reply }).await.flatten();
+                if target.has_changed().ok()? {continue;}
+                let Some(follow) = following.as_mut() else {continue};
+                if let Some(page) = page {
+                    follow.after = Some(page.cursor);
+                    follow.pending = page.more;
+                    if let Some(event) = LogEvent::of(follow.tab, &page) {
+                        writer.event("log", &event).await?;
+                    }
+                } else {
+                    writer.closed(follow.tab).await?;
+                    following = None;
+                }
+            }
         }
     }
 }
 
 struct Writer {
+    devices: Arc<Devices>,
+    device: DeviceId,
     sender: http_body_util::channel::Sender<Bytes>,
     gzip: Option<GzEncoder<Vec<u8>>>,
 }
 
 impl Writer {
+    async fn closed(&mut self, tab: u64) -> Option<()> {
+        self.event(
+            "log",
+            serde_json::json!({"tabId":tab,"closed":true})
+                .to_string()
+                .as_bytes(),
+        )
+        .await
+    }
+
     async fn event(&mut self, name: &str, data: &[u8]) -> Option<()> {
         let mut frame = Vec::with_capacity(name.len() + data.len() + 16);
         frame.extend_from_slice(b"event: ");
@@ -853,6 +832,10 @@ impl Writer {
             }
             None => Bytes::from(frame),
         };
+        // A page read can complete in the same poll as a revocation.
+        if !self.devices.holds(&self.device, now()) {
+            return None;
+        }
         self.sender.send_data(chunk).await.ok()
     }
 }
@@ -953,7 +936,9 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Stalls<T> {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 struct LogEvent<'a> {
+    tab_id: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
     reset: Option<u64>,
     #[serde(skip_serializing_if = "is_false")]
@@ -965,8 +950,9 @@ struct LogEvent<'a> {
 }
 
 impl LogEvent<'_> {
-    fn of(page: &script_log::ScriptLogPage) -> Option<Vec<u8>> {
+    fn of(tab_id: u64, page: &script_log::ScriptLogPage) -> Option<Vec<u8>> {
         let event = LogEvent {
+            tab_id,
             reset: page.reset,
             gap: page.gap,
             repeat: page.repeat.as_ref().map(LineJson::of),

@@ -1,16 +1,29 @@
 use std::sync::{Arc, Weak};
 
+use super::{
+    RemoteService,
+    commands::{Refusal, Reply},
+};
+use crate::{
+    fleet::{
+        commands::{self, ScriptInputsSnapshot},
+        view::FleetView,
+    },
+    script_inputs::{self, ScriptInputStore},
+    scripting::catalog::SourceKind,
+    tabs::script_catalog::{LibrarySnapshot, ScriptCatalog, script_identity},
+};
 use futures::{FutureExt as _, future::Shared};
-use gpui::{App, Task};
+use gpui::{App, AppContext as _, Task};
 use hyper::body::Bytes;
 use serde::Serialize;
+use serde_json::{Value, json};
 use tokio::sync::oneshot;
-
-use super::RemoteService;
-use crate::tabs::script_catalog::{LibrarySnapshot, ScriptCatalog};
 
 pub(super) struct ScriptListingCache {
     snapshot: Weak<LibrarySnapshot>,
+    recents: Vec<String>,
+    _inputs: gpui::Subscription,
     json: Shared<Task<Bytes>>,
 }
 
@@ -19,26 +32,45 @@ pub(super) fn list(reply: oneshot::Sender<Bytes>, cx: &mut App) {
     cx.spawn(async move |cx| {
         let snapshot = scan.await;
         let json = cx.update(|cx| {
-            let executor = cx.background_executor().clone();
-            let running = cx.global_mut::<RemoteService>().running.as_mut()?;
+            let recents = recent_ids(&snapshot, cx);
+            let running = cx.global::<RemoteService>().running.as_ref()?;
             let key = Arc::downgrade(&snapshot);
             if let Some(listing) = &running.catalog
                 && listing.snapshot.ptr_eq(&key)
+                && listing.recents == recents
             {
                 return Some(listing.json.clone());
             }
+            let resolve = script_inputs::preset_lookup(cx);
             let snapshot = snapshot.clone();
-            let json = executor.spawn(async move { serialize(&snapshot) }).shared();
-            running.catalog = Some(ScriptListingCache {
+            let recent = recents.clone();
+            let json = cx
+                .background_spawn(async move { serialize(&snapshot, &recent, resolve) })
+                .shared();
+            let inputs = cx.observe_global::<ScriptInputStore>(|cx| {
+                if let Some(running) = cx.global_mut::<RemoteService>().running.as_mut() {
+                    running.catalog = None;
+                }
+            });
+            cx.global_mut::<RemoteService>().running.as_mut()?.catalog = Some(ScriptListingCache {
                 snapshot: key,
+                recents,
                 json: json.clone(),
+                _inputs: inputs,
             });
             Some(json)
         });
         if let Some(json) = json {
+            let listing = json.clone();
             let json = json.await;
             cx.update(|cx| {
-                if ScriptCatalog::is_current(&snapshot, cx) {
+                let current = cx
+                    .global::<RemoteService>()
+                    .running
+                    .as_ref()
+                    .and_then(|running| running.catalog.as_ref())
+                    .is_some_and(|cache| cache.json.ptr_eq(&listing));
+                if current && ScriptCatalog::is_current(&snapshot, cx) {
                     let _ = reply.send(json);
                 } else if !reply.is_closed() {
                     list(reply, cx);
@@ -49,37 +81,170 @@ pub(super) fn list(reply: oneshot::Sender<Bytes>, cx: &mut App) {
     .detach();
 }
 
-#[derive(Serialize)]
-struct Body<'a> {
-    scripts: Vec<Script<'a>>,
+fn recent_ids(snapshot: &LibrarySnapshot, cx: &mut App) -> Vec<String> {
+    let fleet = FleetView::lease(cx);
+    let fleet = fleet.read(cx).snapshot();
+    let hidden = crate::settings::hidden_recent_scripts(cx);
+    let setup_steps = fleet.setups.iter().flat_map(|view| &view.setup.queue);
+    let setup_scripts = setup_steps.map(|step| &step.script);
+    let mut ids = vec![];
+    for path in fleet.loaded.iter().chain(setup_scripts) {
+        if !hidden.contains(path)
+            && let Some(id) = snapshot.id_for(path)
+            && !ids.iter().any(|seen| seen == id)
+        {
+            ids.push(id.to_owned());
+            if ids.len() == 8 {
+                break;
+            }
+        }
+    }
+    ids
 }
 
 #[derive(Serialize)]
-struct Script<'a> {
+struct Library<'a> {
+    sources: Vec<Source<'a>>,
+    entries: Vec<Entry<'a>>,
+    recents: &'a [String],
+}
+
+#[derive(Serialize)]
+struct Source<'a> {
+    id: usize,
+    name: &'a str,
+    kind: &'static str,
+}
+
+#[derive(Serialize)]
+struct Entry<'a> {
     id: &'a str,
     name: &'a str,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    source: Option<usize>,
     folder: Option<&'a str>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    source: Option<&'a str>,
+    description: Option<&'a str>,
+    tags: &'a [gpui::SharedString],
+    kind: &'static str,
+    presets: Vec<commands::PresetSummary>,
+    #[serde(rename = "presetsRevision")]
+    presets_revision: u64,
 }
 
-fn serialize(snapshot: &LibrarySnapshot) -> Bytes {
-    let scripts = snapshot
+fn serialize(
+    snapshot: &LibrarySnapshot,
+    recents: &[String],
+    presets: impl Fn(&std::path::Path) -> (u64, Vec<(uuid::Uuid, String)>),
+) -> Bytes {
+    let sources = snapshot
+        .sources
+        .iter()
+        .enumerate()
+        .map(|(id, s)| {
+            let kind = match s.kind {
+                SourceKind::Folder => "folder",
+                SourceKind::Package { .. } => "package",
+                SourceKind::Skua { .. } => "skua",
+            };
+            Source {
+                id,
+                name: &s.name,
+                kind,
+            }
+        })
+        .collect::<Vec<_>>();
+    let entries = snapshot
         .entries
         .iter()
         .filter_map(|entry| {
-            Some(Script {
-                id: &entry.remote.as_ref()?.id,
+            let id = &entry.remote.as_ref()?.id;
+            let (presets_revision, presets) = presets(&entry.path);
+            Some(Entry {
+                id,
                 name: &entry.name,
+                source: entry.source,
                 folder: entry.folder.as_deref(),
-                source: entry.source.map(|i| snapshot.sources[i].name.as_ref()),
+                description: entry.description.as_deref(),
+                tags: &entry.tags,
+                kind: if crate::packages::is_skua_script(&entry.path) {
+                    "skua"
+                } else {
+                    "typescript"
+                },
+                presets: presets
+                    .into_iter()
+                    .map(|(id, name)| commands::PresetSummary { id, name })
+                    .collect(),
+                presets_revision,
             })
         })
         .collect();
-    serde_json::to_vec(&Body { scripts })
-        .expect("the catalog serializes")
-        .into()
+    serde_json::to_vec(&Library {
+        sources,
+        entries,
+        recents,
+    })
+    .expect("library serializes")
+    .into()
+}
+
+pub(super) fn inputs(id: String, mut reply: Reply, cx: &mut App) {
+    cx.spawn(async move |cx| {
+        let result = tokio::select! {
+            result = inspect(&id, cx) => result,
+            () = reply.closed() => return,
+        };
+        if result == Err(Refusal::Script) {
+            cx.update(|cx| ScriptCatalog::invalidate(cx));
+        }
+        let _ = reply.send(result);
+    })
+    .detach();
+}
+
+async fn inspect(id: &str, cx: &mut gpui::AsyncApp) -> Result<Value, Refusal> {
+    let (path, identity) = cx
+        .update(|cx| ScriptCatalog::resolve_id(id, cx))
+        .ok_or(Refusal::Script)?;
+    let executor = cx.background_executor().clone();
+    let unchanged = || {
+        let path = path.clone();
+        executor.spawn(async move { script_identity(&path) == Some(identity) })
+    };
+    if !unchanged().await {
+        return Err(Refusal::Script);
+    }
+    let inputs = commands::inspect_script_inputs(path.clone(), cx).await;
+    if !unchanged().await
+        || !cx.update(|cx| ScriptCatalog::resolve_id(id, cx) == Some((path, identity)))
+    {
+        return Err(Refusal::Script);
+    }
+    match inputs {
+        ScriptInputsSnapshot::Read {
+            definition,
+            unread,
+            presets,
+            current,
+            defaults,
+        } => {
+            if let Some(reason) = &unread {
+                tracing::warn!(%reason, "couldn't read the script's options");
+            }
+            Ok(json!({
+                "fields": definition.as_ref().map_or(&[][..], |d| d.fields()),
+                "unread": unread.is_some(),
+                "presets": presets,
+                "current": current,
+                "defaults": defaults,
+            }))
+        }
+        ScriptInputsSnapshot::Broken(detail) => {
+            tracing::warn!(%detail,"couldn't inspect the script");
+            Err(Refusal::Broken)
+        }
+        ScriptInputsSnapshot::DotnetUnavailable => Err(Refusal::DotnetUnavailable),
+        ScriptInputsSnapshot::Unreadable => Err(Refusal::InputsUnreadable),
+    }
 }
 
 #[cfg(test)]
@@ -90,7 +255,7 @@ mod tests {
         time::{Duration, SystemTime},
     };
 
-    use serde_json::{Value, json};
+    use serde_json::Value;
 
     use super::*;
 
@@ -128,7 +293,7 @@ mod tests {
 
     fn listed(json: &Bytes) -> Vec<Value> {
         let body: Value = serde_json::from_slice(json).unwrap();
-        body["scripts"].as_array().unwrap().clone()
+        body["entries"].as_array().unwrap().clone()
     }
 
     #[gpui::test]
@@ -327,25 +492,20 @@ mod tests {
 
         let first = scan(cx);
         let entries = listed(&first);
-        let without_ids: Vec<Value> = entries
-            .iter()
-            .map(|entry| {
-                let mut entry = entry.clone();
-                entry.as_object_mut().unwrap().remove("id");
-                entry
-            })
-            .collect();
-        assert_eq!(
-            without_ids,
-            [
-                json!({"name": "hunt.ts"}),
-                json!({"name": "loop.mjs", "folder": "farm"}),
-                json!({"name": "Bot.cs", "source": "added"}),
-                json!({"name": "quest.js", "source": "added"}),
-                json!({"name": "daily.ts", "source": "Real"}),
-                json!({"name": "Free Daily Boost", "folder": "Dailies", "source": "Skua"}),
-            ]
-        );
+        let body: Value = serde_json::from_slice(&first).unwrap();
+        assert!(!body.to_string().contains(root.to_str().unwrap()));
+        assert_eq!(entries.len(), 6);
+        assert_eq!(entries[0]["kind"], "typescript");
+        assert_eq!(entries[1]["folder"], "farm");
+        assert_eq!(entries[2]["kind"], "skua");
+        for (index, name) in [(2, "added"), (3, "added"), (4, "Real"), (5, "Skua")] {
+            assert_eq!(
+                body["sources"][entries[index]["source"].as_u64().unwrap() as usize]["name"],
+                name
+            );
+        }
+        assert_eq!(entries[5]["name"], "Free Daily Boost");
+        assert_eq!(entries[5]["folder"], "Dailies");
         let resolve =
             |i: usize| cx.update(|cx| ScriptCatalog::resolve_id(&id(&entries[i]), cx).unwrap().0);
         assert_eq!(resolve(0), built_in.join("hunt.ts"));
@@ -387,5 +547,205 @@ mod tests {
         let edited = listed(&scan(cx));
         assert_ne!(id(&edited[0]), id(&entries[0]));
         assert_eq!(id(&edited[1]), id(&entries[1]));
+    }
+    #[gpui::test]
+    async fn inputs_and_listing_follow_saved_presets_and_reject_changed_files(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let scripts = setup(cx, "remote-inputs");
+        let path = scripts.join("hunt.ts");
+        fs::write(
+            &path,
+            r#"export const inputs = { kills: { type: "number", label: "Kills", default: 3 } };
+export default function* () {}"#,
+        )
+        .unwrap();
+        cx.update(|cx| script_inputs::init(scripts.with_file_name("inputs.json"), cx));
+        let listing = listed(&request(cx));
+        let id = listing[0]["id"].as_str().unwrap();
+        assert_eq!(listing[0]["presets"], json!([]));
+        let created = listing[0]["presetsRevision"].as_u64().unwrap();
+        cx.update(|cx| {
+            script_inputs::edit(&path, cx, |inputs| {
+                inputs.create("Daily", json!({"kills":7}).as_object().unwrap().clone());
+            })
+        });
+        let listing = listed(&request(cx));
+        assert_eq!(listing[0]["presets"][0]["name"], "Daily");
+        assert!(listing[0]["presetsRevision"].as_u64().unwrap() > created);
+        let inputs = inspect(id, &mut cx.to_async()).await.unwrap();
+        assert_eq!(inputs["fields"][0]["kind"], "number");
+        assert_eq!(inputs["defaults"]["kills"], 3);
+        assert_eq!(
+            inputs["presets"],
+            json!([{"id": listing[0]["presets"][0]["id"], "name": "Daily", "values": {"kills": 7}}])
+        );
+        assert!(!inputs.to_string().contains(scripts.to_str().unwrap()));
+        fs::write(&path, "export default function* () {}").unwrap();
+        assert_eq!(inspect(id, &mut cx.to_async()).await, Err(Refusal::Script));
+    }
+
+    #[gpui::test]
+    async fn a_skua_scripts_options_reach_the_page_and_run_with_its_values(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        use std::{env, process::Command, thread};
+
+        use crate::tabs::{
+            access::{TabCommand, TabControls, TabHandle},
+            registry::TabRegistry,
+            script_log::ScriptLog,
+            setup::DispatchOutcome,
+        };
+
+        // Skua's runtime and home are process-wide.
+        const CHILD: &str = "MIRA_TEST_REMOTE_SKUA";
+        if env::var_os(CHILD).is_none() {
+            let status = Command::new(env::current_exe().unwrap())
+                .args(["--exact", thread::current().name().unwrap()])
+                .env(CHILD, "1")
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        }
+
+        struct Sent(gpui::Entity<ScriptLog>, Vec<TabCommand>);
+        impl gpui::Global for Sent {}
+
+        cx.executor().allow_parking();
+        let scripts = setup(cx, "remote-skua");
+        let root = scripts.parent().unwrap().to_owned();
+        let skua = root.join("skua");
+        fs::create_dir_all(&skua).unwrap();
+        crate::scripting::fake_skua_runner(
+            &root.join("Resources"),
+            r#"#!/bin/sh
+case "${7##*/}" in
+    Slow.cs)
+        : > "$MIRA_SKUA_DIR/started"
+        /bin/sleep 30
+        : > "$MIRA_SKUA_DIR/finished"
+        exit 1 ;;
+    Unread.cs)
+        printf '{"ok":{"assembly":"Unread.dll","class":"Unread","options":{"fields":[],"unread":"Not ready (at %s)"}}}\n' "$7" ;;
+    *)
+        echo '{"ok":{"assembly":"Hunt.dll","class":"Hunt","options":{"fields":[{"key":"Count","label":"Count","kind":"integer","default":1},{"key":"Mode","label":"Mode","kind":"select","default":"Solo","options":["Solo","Army"]}]}}}' ;;
+esac
+"#,
+        );
+        crate::scripting::init_skua_runner(
+            crate::packages::dotnet::init(
+                &root.join("Resources"),
+                root.join("private"),
+                Default::default(),
+                Default::default(),
+            ),
+            skua.clone(),
+            root.join("packages"),
+            root.join("cache"),
+        );
+        for name in ["Hunt", "Slow", "Unread"] {
+            fs::write(
+                scripts.join(name).with_extension("cs"),
+                "public void ScriptMain(IScriptInterface bot) {}",
+            )
+            .unwrap();
+        }
+        let hunt = scripts.join("Hunt.cs");
+        let saved = json!({"Count": 4}).as_object().unwrap().clone();
+        cx.update(|cx| {
+            script_inputs::init(root.join("inputs.json"), cx);
+            script_inputs::save(&hunt, saved, cx);
+        });
+        let rows = listed(&request(cx));
+        let id = |name: &str| {
+            let row = rows.iter().find(|row| row["name"] == name).unwrap();
+            row["id"].as_str().unwrap().to_owned()
+        };
+        let ask = |name: &str, cx: &mut gpui::TestAppContext| {
+            let (reply, result) = oneshot::channel();
+            cx.update(|cx| inputs(id(name), reply, cx));
+            result
+        };
+
+        let abandoned = ask("Slow.cs", cx);
+        let asked = std::time::Instant::now();
+        while !skua.join("started").exists() {
+            assert!(asked.elapsed() < Duration::from_secs(10));
+            cx.run_until_parked();
+            thread::sleep(Duration::from_millis(5));
+        }
+        drop(abandoned);
+        let read = ask("Hunt.cs", cx);
+        let read = read.await.unwrap().unwrap();
+        assert!(!skua.join("finished").exists());
+        assert_eq!(read["fields"][0]["kind"], "number");
+        assert_eq!(read["fields"][1]["options"], json!(["Solo", "Army"]));
+        assert_eq!(read["unread"], false);
+        assert_eq!(read["current"], json!({"Count": 4}));
+        assert_eq!(read["defaults"], json!({"Count": 1, "Mode": "Solo"}));
+
+        let unread = ask("Unread.cs", cx);
+        let unread = unread.await.unwrap().unwrap();
+        assert_eq!(unread["unread"], true);
+        assert_eq!(unread["fields"], json!([]));
+        assert!(!unread.to_string().contains(scripts.to_str().unwrap()));
+
+        cx.update(|cx| {
+            let log = cx.new(ScriptLog::new);
+            cx.set_global(Sent(log, vec![]));
+            TabRegistry::bind_commands(
+                |_, _| Task::ready(DispatchOutcome::Reached),
+                |_, cx| {
+                    let controls = TabControls {
+                        revision: 1,
+                        run: true,
+                        replace: true,
+                        stop: true,
+                        login: true,
+                    };
+                    let log = cx.global::<Sent>().0.clone();
+                    Some(TabHandle::test(controls, log, |command, cx| {
+                        cx.global_mut::<Sent>().1.push(command);
+                        true
+                    }))
+                },
+                |_, _| {},
+                cx,
+            );
+        });
+        let run = |values: Value| {
+            let mut app = cx.to_async();
+            let script = commands::ScriptRef::CatalogId(id("Hunt.cs"));
+            let values = values.as_object().unwrap().clone();
+            async move {
+                commands::run_script(
+                    commands::ScriptTarget::Tab(1),
+                    commands::RunMode::Run,
+                    script,
+                    commands::RunInputs::Overrides(values),
+                    &mut app,
+                )
+                .await
+            }
+        };
+        assert_eq!(
+            run(json!({"Count": "two"})).await,
+            Err(commands::TabRefusal::Inputs)
+        );
+        assert_eq!(run(json!({"Count": 9})).await, Ok(()));
+        cx.update(|cx| {
+            let [TabCommand::Run(launch)] = cx.global::<Sent>().1.as_slice() else {
+                panic!()
+            };
+            assert_eq!(launch.entry, hunt);
+            let ran = json!({"Count": 9, "Mode": "Solo"});
+            assert_eq!(
+                launch.inputs,
+                script_inputs::Supplied::Values(ran.as_object().unwrap().clone())
+            );
+        });
+        fs::remove_dir_all(root).unwrap();
     }
 }

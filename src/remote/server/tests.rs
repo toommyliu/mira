@@ -12,9 +12,8 @@ use flate2::write::GzDecoder;
 use serde_json::{Value, json};
 
 use super::*;
-use crate::remote::{setups, tabs::exhaustive_cases};
 
-const SNAPSHOT: &str = r#"{"api":4,"revision":1,"tabs":[]}"#;
+const SNAPSHOT: &str = r#"{"api":5,"revision":1,"tabs":[]}"#;
 
 struct Harness {
     port: u16,
@@ -54,10 +53,7 @@ fn answer(request: Request) {
         Request::Command { reply, .. } => {
             let _ = reply.send(Err(Refusal::Gone));
         }
-        Request::Scripts(_) => {}
-        Request::Setup { reply, .. } => {
-            let _ = reply.send(Err(setups::Refusal::Gone));
-        }
+        Request::Scripts(_) | Request::Inputs { .. } | Request::Servers(_) => {}
         Request::Paired | Request::Detach | Request::Unfollow { .. } => {}
     }
 }
@@ -238,16 +234,16 @@ fn the_tailscale_address_answers_only_health_until_verified_and_keeps_its_own_de
     assert_eq!(health["instance"], "abc");
     assert_eq!(at("/", host, ""), 421);
     let local = pair(&harness);
-    assert_eq!(at("/api/v1/tabs", host, &local), 421);
+    assert_eq!(at("/api/v1/fleet", host, &local), 421);
 
     harness
         .serve
         .send_modify(|serve| serve.as_mut().unwrap().verified = true);
     let remote = pair_on(&harness, host, origin);
-    assert_eq!(at("/api/v1/tabs", host, &remote), 200);
-    assert_eq!(at("/api/v1/tabs", HOST, &remote), 401);
-    assert_eq!(at("/api/v1/tabs", HOST, &local), 200);
-    assert_eq!(at("/api/v1/tabs", host, &local), 401);
+    assert_eq!(at("/api/v1/fleet", host, &remote), 200);
+    assert_eq!(at("/api/v1/fleet", HOST, &remote), 401);
+    assert_eq!(at("/api/v1/fleet", HOST, &local), 200);
+    assert_eq!(at("/api/v1/fleet", host, &local), 401);
     assert_eq!(at("/", host, ""), 200);
 
     let grant = harness.devices.grant(LOOPBACK, now());
@@ -265,7 +261,7 @@ fn the_tailscale_address_answers_only_health_until_verified_and_keeps_its_own_de
     assert_eq!(crossed.status, 403);
 
     harness.serve.send_replace(None);
-    assert_eq!(at("/api/v1/tabs", host, &remote), 421);
+    assert_eq!(at("/api/v1/fleet", host, &remote), 421);
 }
 
 #[test]
@@ -284,17 +280,23 @@ fn the_shell_loads_without_a_token_and_the_api_does_not() {
             .unwrap()
             .contains("frame-ancestors 'none'")
     );
+    assert!(
+        shell
+            .header("content-security-policy")
+            .unwrap()
+            .contains("manifest-src 'self'")
+    );
     let etag = shell.header("etag").unwrap().to_owned();
     assert_eq!(
         get(harness.port, "/", &[("If-None-Match", &etag)]).status,
         304
     );
 
-    assert_eq!(get(harness.port, "/api/v1/tabs", &[]).status, 401);
+    assert_eq!(get(harness.port, "/api/v1/fleet", &[]).status, 401);
     assert_eq!(
         get(
             harness.port,
-            "/api/v1/tabs",
+            "/api/v1/fleet",
             &[("Authorization", "Bearer not-a-token")]
         )
         .status,
@@ -303,26 +305,23 @@ fn the_shell_loads_without_a_token_and_the_api_does_not() {
     assert_eq!(get(harness.port, "/api/v1/nothing", &[]).status, 404);
 }
 
-fn command_fixture() -> Value {
-    serde_json::from_str(include_str!(
-        "../../../packages/web/test/fixtures/commands.json"
-    ))
-    .unwrap()
-}
-
 #[test]
 fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
     let harness = harness();
     let grant = harness.devices.grant(LOOPBACK, now());
     let body = format!(r#"{{"grant":"{grant}"}}"#);
-    let fixture = command_fixture();
-    let json = ("Content-Type", fixture["contentType"].as_str().unwrap());
+    let fixture = json!({"pairReplies":{
+        "refused":{"status":403,"body":{"error":"refused"}},
+        "expired":{"status":410,"body":{"error":"expired"}},
+        "failed":{"status":500,"body":{"error":"storage"}}
+    }});
+    let json = ("Content-Type", "application/json");
     let refused = send(
         harness.port,
         "POST",
-        fixture["pair"]["path"].as_str().unwrap(),
+        "/api/v1/pair",
         &[("Origin", LOOPBACK), json],
-        &fixture["pair"]["body"].to_string(),
+        r#"{"grant":"example-grant"}"#,
     );
     let elsewhere = send(
         harness.port,
@@ -361,13 +360,13 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
 
     let token: serde_json::Value = serde_json::from_slice(&paired.body).unwrap();
     let bearer = format!("Bearer {}", token["token"].as_str().unwrap());
-    let tabs = get(harness.port, "/api/v1/tabs", &[("Authorization", &bearer)]);
+    let tabs = get(harness.port, "/api/v1/fleet", &[("Authorization", &bearer)]);
     assert_eq!(tabs.status, 200);
     assert_eq!(tabs.header("cache-control"), Some("no-store"));
     assert_eq!(tabs.body, SNAPSHOT.as_bytes());
 
     let large = format!(
-        r#"{{"api":4,"revision":2,"tabs":[{}]}}"#,
+        r#"{{"api":5,"revision":2,"tabs":[{}]}}"#,
         vec![r#"{"id":"abc-1","title":"Artix","login":"online"}"#; 40].join(",")
     );
     harness
@@ -375,7 +374,7 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
         .send_replace(Bytes::from(large.clone().into_bytes()));
     let gzipped = get(
         harness.port,
-        "/api/v1/tabs",
+        "/api/v1/fleet",
         &[("Authorization", &bearer), ("Accept-Encoding", "gzip")],
     );
     assert_eq!(gzipped.header("content-encoding"), Some("gzip"));
@@ -403,7 +402,7 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
         }),
         fixture["pairReplies"]
     );
-    let tabs = get(harness.port, "/api/v1/tabs", &[("Authorization", &bearer)]);
+    let tabs = get(harness.port, "/api/v1/fleet", &[("Authorization", &bearer)]);
     assert_eq!(
         tabs.status, 200,
         "a pairing that can't be saved keeps the old token"
@@ -411,7 +410,7 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
     drop(blocked);
 
     assert_eq!(repair().status, 200);
-    let tabs = get(harness.port, "/api/v1/tabs", &[("Authorization", &bearer)]);
+    let tabs = get(harness.port, "/api/v1/fleet", &[("Authorization", &bearer)]);
     assert_eq!(
         tabs.status, 401,
         "pairing again retires the browser's old token"
@@ -419,245 +418,18 @@ fn a_browser_pairs_once_on_its_origin_and_reads_tabs_with_its_token() {
     assert_eq!(harness.devices.list(now()).len(), 1);
 }
 
-fn command_replies<R>(
-    send: impl Fn(Option<Result<(), R>>) -> Value,
-    refusals: impl IntoIterator<Item = (&'static str, R)>,
-) -> Value {
-    let mut replies = json!({
-        "sent": send(Some(Ok(()))),
-        "failed": send(None),
-    });
-    for (key, reason) in refusals {
-        let reply = send(Some(Err(reason)));
-        if let Some(previous) = replies.get(key) {
-            assert_eq!(previous, &reply, "{key}");
-        }
-        replies[key] = reply;
-    }
-    replies
-}
-
-#[test]
-fn dashboard_commands_and_refusals_match_the_web_contract() {
-    use setups::{Conflicts, Order as SetupOrder, Refusal as SetupRefusal};
-
-    let (tabs, tab_results) = std::sync::mpsc::channel();
-    let (setups, setup_results) = std::sync::mpsc::channel();
-    let harness = harness_with(move |request, _| match request {
-        Request::Command { command, reply } => {
-            let action = match (command.tab, command.revision, command.order) {
-                (14, 18, Order::Run(id)) if id == "hunt" => "run",
-                (3, 7, Order::Replace(id)) if id == "daily" => "replace",
-                (3, 7, Order::Stop) => "stop",
-                (4, 8, Order::Login) => "login",
-                _ => panic!("unexpected tab command"),
-            };
-            let (expected, result) = tab_results.try_recv().unwrap();
-            assert_eq!(action, expected);
-            if let Some(result) = result {
-                reply.send(result).unwrap();
-            }
-        }
-        Request::Setup { command, reply } => {
-            let (id, name, action) = match command.order {
-                SetupOrder::Start { conflicts } => match conflicts {
-                    None => (1, "Farm", "start"),
-                    Some(Conflicts::Replace(confirm)) => {
-                        assert_eq!(confirm, "example-confirm");
-                        (1, "Farm", "replace")
-                    }
-                    Some(Conflicts::Enqueue) => (1, "Farm", "enqueue"),
-                    Some(Conflicts::Skip) => (2, "Daily", "skip"),
-                },
-                SetupOrder::Stop => (1, "Farm", "stop"),
-            };
-            assert_eq!(command.id, SetupId::numbered(id));
-            assert_eq!(command.name, name);
-            let (expected, result) = setup_results.try_recv().unwrap();
-            assert_eq!(action, expected);
-            if let Some(result) = result {
-                reply.send(result).unwrap();
-            }
-        }
-        request => answer(request),
-    });
-    let controller = pair(&harness);
-    let fixture = command_fixture();
-    let post = |request: &Value| {
-        send(
-            harness.port,
-            "POST",
-            request["path"].as_str().unwrap(),
-            &[
-                ("Authorization", &controller),
-                ("Origin", LOOPBACK),
-                ("Content-Type", fixture["contentType"].as_str().unwrap()),
-            ],
-            &request["body"].to_string(),
-        )
-        .contract()
-    };
-    let tab = |action: &'static str, result| {
-        tabs.send((action, result)).unwrap();
-        post(&fixture["tabs"][action])
-    };
-    let setup = |action: &'static str, result| {
-        setups.send((action, result)).unwrap();
-        post(&fixture["setups"][action])
-    };
-
-    for action in ["replace", "stop", "login"] {
-        assert_eq!(tab(action, Some(Ok(()))), fixture["tabReplies"]["sent"]);
-    }
-    let tab_refusals = exhaustive_cases!(Refusal;
-        "signedOut" => Revoked,
-        "gone" => Gone,
-        "notNow" => NotNow,
-        "stale" => Stale,
-        "script" => Script,
-        "broken" => Broken,
-        "inputs" => Inputs,
-        "dotnet" => DotnetUnavailable,
-    );
-    assert_eq!(
-        command_replies(|result| tab("run", result), tab_refusals),
-        fixture["tabReplies"]
-    );
-
-    for action in ["replace", "enqueue", "skip", "stop"] {
-        assert_eq!(setup(action, Some(Ok(()))), fixture["setupReplies"]["sent"]);
-    }
-    let setup_refusals = exhaustive_cases!(SetupRefusal;
-        "signedOut" => Revoked,
-        "gone" => Gone,
-        "script" => NoScript,
-        "members" => NoMembers,
-        "players" => PlayersFailed,
-        "conflicts" => Conflicts {
-            names: vec!["Main".into(), "Alt".into()],
-            confirm: "example-confirm".into(),
-        },
-        "broken" => Broken,
-        "inputs" => Inputs,
-        "inputs" => InputsUnreadable,
-        "dotnet" => DotnetUnavailable,
-        "window" => Window,
-        "accounts" => Unreadable,
-    );
-    assert_eq!(
-        command_replies(|result| setup("start", result), setup_refusals),
-        fixture["setupReplies"]
-    );
-}
-
-#[test]
-fn a_device_on_its_own_origin_commands_a_tab_at_the_revision_it_saw() {
-    let mut revision = 5;
-    let harness = harness_with(move |request, _| match request {
-        Request::Command { command, reply } => {
-            let _ = reply.send(match (command.tab, command.order) {
-                (1, _) if command.revision != revision => Err(Refusal::Stale),
-                (1, Order::Run(script)) if script == "farm.cs" => Err(Refusal::DotnetUnavailable),
-                (1, Order::Run(script)) if script == "needs-inputs" => Err(Refusal::Inputs),
-                (1, _) => {
-                    revision += 1;
-                    Ok(())
-                }
-                _ => Err(Refusal::Gone),
-            });
-        }
-        Request::Scripts(reply) => {
-            let _ = reply.send(Bytes::from_static(br#"{"scripts":[]}"#));
-        }
-        request => answer(request),
-    });
-    let controller = pair(&harness);
-    let send_as = |path: &str, bearer: &str, origin: &str, body: &str| {
-        send(
-            harness.port,
-            "POST",
-            path,
-            &[
-                ("Authorization", bearer),
-                ("Origin", origin),
-                ("Content-Type", "application/json"),
-            ],
-            body,
-        )
-    };
-    let post = |path: &str, bearer: &str, origin: &str, body: &str| {
-        send_as(path, bearer, origin, body).status
-    };
-    let stop = "/api/v1/tabs/abc-1/stop";
-    let seen = r#"{"revision":5}"#;
-    assert_eq!(post(stop, &controller, "https://evil.test", seen), 403);
-    assert_eq!(post(stop, "Bearer forged", LOOPBACK, seen), 401);
-    assert_eq!(
-        post("/api/v1/tabs/abc-1/explode", &controller, LOOPBACK, seen),
-        404
-    );
-    assert_eq!(
-        post("/api/v1/tabs/xyz-1/stop", &controller, LOOPBACK, seen),
-        404
-    );
-    assert_eq!(post(stop, &controller, LOOPBACK, "{}"), 400);
-    assert_eq!(post(stop, &controller, LOOPBACK, seen), 202);
-    assert_eq!(post(stop, &controller, LOOPBACK, seen), 412);
-    assert_eq!(
-        post(
-            "/api/v1/tabs/abc-2/stop",
-            &controller,
-            LOOPBACK,
-            r#"{"revision":6}"#
-        ),
-        404
-    );
-
-    let run = "/api/v1/tabs/abc-1/run";
-    assert_eq!(post(run, &controller, LOOPBACK, r#"{"revision":6}"#), 400);
-    assert_eq!(
-        post(
-            stop,
-            &controller,
-            LOOPBACK,
-            r#"{"revision":6,"script":"hunt"}"#
-        ),
-        400
-    );
-    let refused = send_as(
-        run,
-        &controller,
-        LOOPBACK,
-        r#"{"revision":6,"script":"needs-inputs"}"#,
-    );
-    assert_eq!(refused.status, 422);
-    assert_eq!(refused.body, br#"{"error":"inputs"}"#);
-    let refused = send_as(
-        run,
-        &controller,
-        LOOPBACK,
-        r#"{"revision":6,"script":"farm.cs"}"#,
-    );
-    assert_eq!(refused.status, 422);
-    assert_eq!(refused.body, br#"{"error":"dotnet"}"#);
-    assert_eq!(
-        post(
-            run,
-            &controller,
-            LOOPBACK,
-            r#"{"revision":6,"script":"hunt"}"#
-        ),
-        202
-    );
-
-    let listed = |bearer: &str| {
-        get(
-            harness.port,
-            "/api/v1/scripts",
-            &[("Authorization", bearer)],
-        )
-    };
-    assert_eq!(listed(&controller).body, br#"{"scripts":[]}"#);
+fn post(port: u16, path: &str, bearer: &str, body: Value) -> Reply {
+    send(
+        port,
+        "POST",
+        path,
+        &[
+            ("Origin", LOOPBACK),
+            ("Content-Type", "application/json"),
+            ("Authorization", bearer),
+        ],
+        &body.to_string(),
+    )
 }
 
 struct Stream {
@@ -728,131 +500,22 @@ impl Stream {
     }
 }
 
-#[test]
-fn a_device_on_its_own_origin_starts_or_stops_a_setup_and_hears_why_one_did_not_start() {
-    let harness = harness_with(|request, _| match request {
-        Request::Setup { command, reply } => {
-            let _ = reply.send(match (command.name.as_str(), command.order) {
-                ("Daily", _) if command.id == SetupId::numbered(7) => Ok(()),
-                ("Farm", setups::Order::Start { conflicts: None }) => {
-                    Err(setups::Refusal::Conflicts {
-                        names: vec!["Main".into()],
-                        confirm: "seen".into(),
-                    })
-                }
-                ("Farm", _) => Ok(()),
-                ("Empty", _) => Err(setups::Refusal::NoScript),
-                ("Locked", _) => Err(setups::Refusal::Inputs),
-                ("Skua", _) => Err(setups::Refusal::DotnetUnavailable),
-                ("Broken", _) => Err(setups::Refusal::Broken),
-                ("Offline", _) => Err(setups::Refusal::PlayersFailed),
-                _ => Err(setups::Refusal::Gone),
-            });
-        }
-        request => answer(request),
-    });
-    let controller = pair(&harness);
-    let send_as = |path: &str, bearer: &str, origin: &str, body: &str| {
-        send(
-            harness.port,
-            "POST",
-            path,
-            &[
-                ("Authorization", bearer),
-                ("Origin", origin),
-                ("Content-Type", "application/json"),
-            ],
-            body,
+impl Stream {
+    fn hello(&mut self) -> Value {
+        self.until("event: fleet");
+        let text = self.text();
+        let hello: Value = serde_json::from_str(
+            text.strip_prefix("event: hello\ndata: ")
+                .unwrap()
+                .lines()
+                .next()
+                .unwrap(),
         )
-    };
-    let start = |body: &str| send_as("/api/v1/setups/start", &controller, LOOPBACK, body);
-    let stop = |body: &str| send_as("/api/v1/setups/stop", &controller, LOOPBACK, body);
-    let named = |id: u128, name: &str| json!({ "id": SetupId::numbered(id), "name": name });
-    let daily = &named(7, "Daily").to_string();
-
-    assert_eq!(
-        send_as(
-            "/api/v1/setups/start",
-            &controller,
-            "https://evil.test",
-            daily
-        )
-        .status,
-        403
-    );
-    assert_eq!(
-        send_as("/api/v1/setups/start", "Bearer forged", LOOPBACK, daily).status,
-        401
-    );
-    let with = |field: &str, value: &str| {
-        let mut body = named(7, "Daily");
-        body[field] = value.into();
-        body.to_string()
-    };
-    let confirmed = |conflicts: &str, confirm: &str| {
-        let mut body = named(7, "Daily");
-        body["conflicts"] = conflicts.into();
-        body["confirm"] = confirm.into();
-        body.to_string()
-    };
-    for malformed in [
-        r#"{"name":"Daily"}"#.to_owned(),
-        json!({ "id": SetupId::numbered(7) }).to_string(),
-        r#"{"id":7,"name":"Daily"}"#.to_owned(),
-        with("mode", "continue"),
-        with("revision", "current"),
-        with("conflicts", "ask"),
-        with("conflicts", "replace"),
-        with("confirm", "seen"),
-        confirmed("replace", ""),
-        confirmed("enqueue", "seen"),
-        confirmed("skip", "seen"),
-    ] {
-        assert_eq!(start(&malformed).status, 400, "{malformed}");
-        assert_eq!(stop(&malformed).status, 400, "{malformed}");
+        .unwrap();
+        assert_eq!(hello["api"], 5);
+        assert_eq!(hello["instance"], "abc");
+        hello["streamId"].clone()
     }
-    assert_eq!(stop(&with("conflicts", "skip")).status, 400);
-    assert_eq!(stop(&confirmed("replace", "seen")).status, 400);
-    assert_eq!(start(&confirmed("replace", "seen")).status, 202);
-    assert_eq!(stop(&named(8, "Daily").to_string()).status, 404);
-
-    assert_eq!(start(daily).status, 202);
-    let farm = start(&named(8, "Farm").to_string());
-    assert_eq!(farm.status, 409);
-    assert_eq!(
-        farm.body,
-        br#"{"error":"conflicts","names":["Main"],"confirm":"seen"}"#
-    );
-    for conflicts in ["enqueue", "skip"] {
-        let mut farm = named(8, "Farm");
-        farm["conflicts"] = conflicts.into();
-        assert_eq!(start(&farm.to_string()).status, 202);
-    }
-    let empty = start(&named(9, "Empty").to_string());
-    assert_eq!(
-        (empty.status, empty.body),
-        (409, br#"{"error":"script"}"#.to_vec())
-    );
-    let locked = start(&named(10, "Locked").to_string());
-    assert_eq!(
-        (locked.status, locked.body),
-        (422, br#"{"error":"inputs"}"#.to_vec())
-    );
-    let broken = start(&named(11, "Broken").to_string());
-    assert_eq!(
-        (broken.status, broken.body),
-        (422, br#"{"error":"broken"}"#.to_vec())
-    );
-    let skua = start(&named(14, "Skua").to_string());
-    assert_eq!(skua.status, 422);
-    assert_eq!(skua.body, br#"{"error":"dotnet"}"#);
-    let offline = start(&named(13, "Offline").to_string());
-    assert_eq!(
-        (offline.status, offline.body),
-        (409, br#"{"error":"players"}"#.to_vec())
-    );
-    assert_eq!(start(&named(12, "Renamed").to_string()).status, 404);
-    assert_eq!(stop(daily).status, 202);
 }
 
 #[test]
@@ -861,10 +524,10 @@ fn an_event_stream_sends_each_snapshot_small_and_ends_when_its_device_is_revoked
     let bearer = pair(&harness);
     let (status, mut stream) = Stream::open(harness.port, &bearer);
     assert_eq!(status, 200);
-    stream.until(&format!("event: tabs\ndata: {SNAPSHOT}\n\n"));
+    stream.until(&format!("event: fleet\ndata: {SNAPSHOT}\n\n"));
 
     let rows = [r#"{"id":"abc-1","title":"Artix","login":"online","area":"battleon"}"#; 10];
-    let first = format!(r#"{{"api":4,"revision":2,"tabs":[{}]}}"#, rows.join(","));
+    let first = format!(r#"{{"api":5,"revision":2,"tabs":[{}]}}"#, rows.join(","));
     harness
         .snapshots
         .send_replace(Bytes::from(first.clone().into_bytes()));
@@ -932,10 +595,17 @@ fn a_device_revoked_while_a_log_page_is_read_never_receives_it() {
         request => answer(request),
     });
     let bearer = pair(&harness);
-    let (status, mut stream) = Stream::open_path(harness.port, "/api/v1/events?log=abc-1", &bearer);
+    let (status, mut stream) = Stream::open(harness.port, &bearer);
+    let id = stream.hello();
+    post(
+        harness.port,
+        "/api/v1/events/follow",
+        &bearer,
+        json!({"streamId":id,"tabId":1}),
+    );
     assert_eq!(status, 200);
     while stream.next_chunk().is_some() {}
-    assert!(stream.text().starts_with("event: tabs\n"));
+    assert!(stream.text().starts_with("event: hello\n"));
     assert!(!stream.text().contains("after the revoke"));
 }
 
@@ -1001,7 +671,7 @@ fn slow_unauthenticated_connections_do_not_hold_up_a_viewer() {
             stream
         })
         .collect();
-    let tabs = get(harness.port, "/api/v1/tabs", &[("Authorization", &bearer)]);
+    let tabs = get(harness.port, "/api/v1/fleet", &[("Authorization", &bearer)]);
     assert_eq!(tabs.status, 200);
     drop(idle);
 }
@@ -1026,4 +696,259 @@ fn only_so_many_event_streams_stay_open_and_a_closed_one_frees_its_place() {
         status == 200
     });
     assert!(reopened, "closed streams kept their places");
+}
+
+#[test]
+fn one_stream_switches_logs_only_for_its_owner_and_releases_its_viewer() {
+    let (events, received) = std::sync::mpsc::channel();
+    let mut ticks = HashMap::new();
+    let harness = harness_with(move |request, _| match request {
+        Request::Follow { tab, reply } => {
+            assert!(ticks.is_empty());
+            let (tick, rx) = watch::channel(());
+            ticks.insert(tab, tick);
+            let _ = reply.send(Some(rx));
+        }
+        Request::Read { tab, after, reply } => {
+            assert!(ticks.contains_key(&tab));
+            let line = |run, text: &str| script_log::ScriptLogLine {
+                id: if run { 0 } else { 1 },
+                at: 123,
+                level: Level::Info,
+                text: text.into(),
+                detail: None,
+                run,
+                repeats: 1,
+            };
+            let initial = after.is_none();
+            let _ = reply.send(Some(script_log::ScriptLogPage {
+                reset: initial.then_some(0),
+                gap: false,
+                repeat: None,
+                lines: if initial {
+                    vec![line(true, "Hunt started"), line(false, "Hunting")]
+                } else {
+                    vec![line(false, &format!("progress {tab}"))]
+                },
+                more: false,
+                cursor: Default::default(),
+            }));
+            if initial {
+                ticks[&tab].send_replace(());
+            }
+        }
+        Request::Unfollow { tab } => {
+            ticks.remove(&tab);
+            events.send(Some(tab)).unwrap();
+        }
+        Request::Detach => events.send(None).unwrap(),
+        request => answer(request),
+    });
+    let owner = pair(&harness);
+    let stranger = pair(&harness);
+    let (_, mut stream) = Stream::open(harness.port, &owner);
+    let id = stream.hello();
+    let follow = |token: &str, tab: Value| {
+        post(
+            harness.port,
+            "/api/v1/events/follow",
+            token,
+            json!({"streamId":id,"tabId":tab}),
+        )
+        .status
+    };
+    assert_eq!(follow(&stranger, json!(7)), 404);
+    assert_eq!(follow(&owner, json!(0)), 204);
+    stream.until("progress 0");
+    assert!(stream.text().contains(r#""tabId":0,"reset":0"#));
+    assert!(stream.text().find("Hunt started").unwrap() < stream.text().find("Hunting").unwrap());
+    assert!(stream.text().contains(r#""run":true"#));
+    let event = || received.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(follow(&owner, json!(0)), 204);
+    assert_eq!(event(), Some(0));
+    while stream.text().matches(r#""tabId":0,"reset":0"#).count() < 2 {
+        stream
+            .next_chunk()
+            .expect("the stream ended before the replayed reset");
+    }
+    assert_eq!(stream.text().matches(r#""tabId":0,"reset":0"#).count(), 2);
+    assert_eq!(follow(&owner, json!(7)), 204);
+    stream.until("progress 7");
+    assert_eq!(event(), Some(0));
+    assert_eq!(follow(&owner, Value::Null), 204);
+    assert_eq!(event(), Some(7));
+    assert_eq!(stream.text().matches("event: hello").count(), 1);
+    drop(stream);
+    assert_eq!(event(), None);
+    assert_eq!(follow(&owner, json!(7)), 404);
+}
+
+fn page(text: &str) -> script_log::ScriptLogPage {
+    script_log::ScriptLogPage {
+        reset: Some(0),
+        gap: false,
+        repeat: None,
+        lines: vec![script_log::ScriptLogLine {
+            id: 1,
+            at: 0,
+            level: Level::Info,
+            text: text.into(),
+            detail: None,
+            run: false,
+            repeats: 1,
+        }],
+        more: false,
+        cursor: script_log::Cursor::default(),
+    }
+}
+
+#[test]
+fn a_fleet_update_during_a_log_read_does_not_read_the_page_again() {
+    let (reads, held) = std::sync::mpsc::channel();
+    let mut ticks = Vec::new();
+    let mut first = true;
+    let harness = harness_with(move |request, _| match request {
+        Request::Follow { reply, .. } => {
+            let tick = watch::Sender::new(());
+            let _ = reply.send(Some(tick.subscribe()));
+            ticks.push(tick);
+        }
+        Request::Read { reply, .. } if mem::take(&mut first) => reads.send(reply).unwrap(),
+        Request::Read { reply, .. } => {
+            let _ = reply.send(Some(page("read again")));
+        }
+        request => answer(request),
+    });
+    let bearer = pair(&harness);
+    let (_, mut stream) = Stream::open(harness.port, &bearer);
+    let id = stream.hello();
+    let followed = post(
+        harness.port,
+        "/api/v1/events/follow",
+        &bearer,
+        json!({"streamId":id,"tabId":1}),
+    );
+    assert_eq!(followed.status, 204);
+    let reply = held.recv_timeout(Duration::from_secs(2)).unwrap();
+    let update = SNAPSHOT.replace(r#""revision":1"#, r#""revision":2"#);
+    harness
+        .snapshots
+        .send_replace(Bytes::from(update.clone().into_bytes()));
+    thread::sleep(Duration::from_millis(100));
+    reply.send(Some(page("first read"))).unwrap();
+    stream.until("event: log");
+    stream.until(&update);
+    assert!(stream.text().contains("first read"));
+    assert!(!stream.text().contains("read again"));
+}
+
+#[test]
+fn a_follow_the_app_refuses_releases_no_other_follower() {
+    let (unfollowed, received) = std::sync::mpsc::channel();
+    let mut ticks = Vec::new();
+    let harness = harness_with(move |request, _| match request {
+        Request::Follow { tab: 3, reply } => {
+            let _ = reply.send(None);
+        }
+        Request::Follow { reply, .. } => {
+            let tick = watch::Sender::new(());
+            let _ = reply.send(Some(tick.subscribe()));
+            ticks.push(tick);
+        }
+        Request::Read { reply, .. } => {
+            let _ = reply.send(Some(page("following")));
+        }
+        Request::Unfollow { tab } => unfollowed.send(tab).unwrap(),
+        request => answer(request),
+    });
+    let bearer = pair(&harness);
+    let (_, mut stream) = Stream::open(harness.port, &bearer);
+    let id = stream.hello();
+    let follow = |tab: Value| {
+        post(
+            harness.port,
+            "/api/v1/events/follow",
+            &bearer,
+            json!({"streamId":id,"tabId":tab}),
+        )
+        .status
+    };
+    assert_eq!(follow(json!(3)), 204);
+    stream.until(r#"{"tabId":3,"closed":true}"#);
+    assert_eq!(follow(json!(5)), 204);
+    stream.until("following");
+    assert_eq!(follow(Value::Null), 204);
+    assert_eq!(received.recv_timeout(Duration::from_secs(2)), Ok(5));
+}
+
+#[test]
+fn operational_routes_require_a_device_and_edits_require_its_origin() {
+    let harness = harness_with(|request, _| match request {
+        Request::Scripts(reply) => reply
+            .send(Bytes::from_static(br#"{"entries":[]}"#))
+            .unwrap(),
+        Request::Servers(reply) => reply
+            .send(Bytes::from_static(br#"{"servers":[]}"#))
+            .unwrap(),
+        Request::Inputs { id, reply } => reply.send(Ok(json!({"id":id}))).unwrap(),
+        Request::Command { reply, .. } => reply
+            .send(Err(Refusal::Conflicts {
+                names: vec!["Main".into()],
+                confirm: "seen".into(),
+            }))
+            .unwrap(),
+        other => answer(other),
+    });
+    let bearer = pair(&harness);
+    for (path, body) in [
+        ("scripts", json!({"entries":[]})),
+        ("servers", json!({"servers":[]})),
+        ("scripts/example/inputs", json!({"id":"example"})),
+    ] {
+        let path = format!("/api/v1/{path}");
+        assert_eq!(get(harness.port, &path, &[]).status, 401);
+        assert_eq!(
+            get(harness.port, &path, &[("Authorization", &bearer)]).contract(),
+            json!({"status":200,"body":body})
+        );
+    }
+    for path in ["/api/v1/commands", "/api/v1/events/follow"] {
+        assert_eq!(
+            post(harness.port, path, "Bearer unknown", json!({})).status,
+            401
+        );
+        assert_eq!(
+            send(
+                harness.port,
+                "POST",
+                path,
+                &[("Authorization", &bearer)],
+                "{}"
+            )
+            .status,
+            403
+        );
+        assert_eq!(post(harness.port, path, &bearer, json!({})).status, 400);
+    }
+    let reply = post(
+        harness.port,
+        "/api/v1/commands",
+        &bearer,
+        json!({
+            "instance": "abc",
+            "type": "start_setup",
+            "setupId": "00000000-0000-4000-8000-000000000001",
+            "name": "Daily",
+        }),
+    );
+    assert_eq!(reply.status, 409);
+    assert_eq!(
+        reply.contract()["body"],
+        json!({
+            "error": "Some accounts already have scripts. Skip those accounts, add to their queues, or replace their scripts.",
+            "names": ["Main"],
+            "confirm": "seen",
+        })
+    );
+    assert_eq!(get(harness.port, "/api/v1/tabs", &[]).status, 404);
 }

@@ -274,8 +274,8 @@ fn due_schedules_wait_for_input_recovery_then_catch_up(cx: &mut gpui::TestAppCon
         cx.read(|cx| {
             super::schedule::card_rows(
                 &crate::schedules::planned(scheduled.farm, cx).unwrap(),
-                crate::schedules::now(cx),
-                crate::windows::clock::Hours::TwentyFour,
+                Hours::TwentyFour,
+                cx,
             )
         })
     };
@@ -791,11 +791,12 @@ fn first_schedule_warns_when_inputs_are_unavailable(cx: &mut gpui::TestAppContex
         manager.edit_schedule(id_of("Daily", cx), cx);
     });
     cx.run_until_parked();
+    let screen = accessibility_tree(cx).to_string();
     assert!(
-        accessibility_tree(cx)
-            .to_string()
-            .contains("Schedules paused until saved inputs are available.")
+        screen.contains("Schedules paused until saved inputs are available."),
+        "{screen}"
     );
+    assert!(!screen.contains("Dailies refresh"));
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -830,9 +831,9 @@ fn editing_an_existing_schedule_fills_its_saved_days_and_time_without_the_refres
     );
     let rows = cx.read(|cx| {
         let planned = crate::schedules::planned(daily, cx).unwrap();
-        super::schedule::card_rows(&planned, crate::schedules::now(cx), Hours::Twelve)
+        super::schedule::card_rows(&planned, Hours::Twelve, cx)
     });
-    assert_eq!(rows[0].1, "Sat at 9:00 PM");
+    assert_eq!(rows[0].1, "Saturdays at 9:00 PM");
     assert_eq!(rows[1].1, "Dec 12 at 9:00 PM");
     std::fs::remove_dir_all(dir).unwrap();
 }
@@ -1017,20 +1018,33 @@ fn a_scheduled_time_reads_in_the_hour_cycle_the_mac_uses(cx: &mut gpui::TestAppC
     let schedule = |hours, cx: &mut gpui::VisualTestContext| {
         cx.read(|cx| {
             let planned = crate::schedules::planned(daily, cx).unwrap();
-            super::schedule::card_rows(&planned, crate::schedules::now(cx), hours)[0]
-                .1
-                .clone()
+            super::schedule::card_rows(&planned, hours, cx)[0].1.clone()
         })
     };
-    assert_eq!(
-        schedule(crate::windows::clock::Hours::Twelve, cx),
-        "Every day at 6:30 PM"
-    );
-    assert_eq!(
-        schedule(crate::windows::clock::Hours::TwentyFour, cx),
-        "Every day at 18:30"
-    );
+    assert_eq!(schedule(Hours::Twelve, cx), "Daily at 6:30 PM");
+    assert_eq!(schedule(Hours::TwentyFour, cx), "Daily at 18:30");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn a_schedule_names_its_days_in_a_few_words() {
+    use chrono::Weekday::*;
+
+    for (days, words) in [
+        (&[Mon, Tue, Wed, Thu, Fri, Sat, Sun][..], "Daily"),
+        (&[Mon, Tue, Wed, Thu, Fri], "Weekdays"),
+        (&[Sat, Sun], "Weekends"),
+        (&[Fri], "Fridays"),
+        (&[Tue, Wed, Thu], "Tue to Thu"),
+        (&[Mon, Tue, Wed, Fri, Sat, Sun], "Daily except Thu"),
+        (&[Mon, Wed, Fri], "Mon, Wed, Fri"),
+        (&[Thu, Fri], "Thu, Fri"),
+    ] {
+        assert_eq!(
+            super::schedule::days_text(days.iter().copied().collect()),
+            words
+        );
+    }
 }
 
 fn refused_saving(
@@ -1359,8 +1373,8 @@ async fn saving_refuses_a_start_shared_with_a_schedule_that_could_not_be_read_at
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
     cx.update(|cx| {
         crate::accounts::install_from(dir.path(), cx);
-        let before_the_reset = || "2026-12-09T12:00:00Z".parse().unwrap();
-        init_schedules(dir.path(), before_the_reset, cx);
+        let before_the_run = || "2026-12-09T12:00:00Z".parse().unwrap();
+        init_schedules(dir.path(), before_the_run, cx);
     });
     cx.run_until_parked();
     assert_eq!(cx.read(|cx| crate::schedules::planned(daily, cx)), None);
@@ -1564,14 +1578,10 @@ fn a_scheduled_run_updates_the_setup_card_and_glyph_on_its_own(cx: &mut gpui::Te
     let rows = |cx: &mut gpui::VisualTestContext| {
         cx.read(|cx| {
             let planned = crate::schedules::planned(farm, cx).unwrap();
-            super::schedule::card_rows(
-                &planned,
-                crate::schedules::now(cx),
-                crate::windows::clock::Hours::TwentyFour,
-            )
+            super::schedule::card_rows(&planned, Hours::TwentyFour, cx)
         })
     };
-    let schedule = format!("Every day at {}", daily.format("%H:%M"));
+    let schedule = format!("Daily at {}", daily.format("%H:%M"));
     assert_eq!(
         rows(cx),
         [

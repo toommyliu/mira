@@ -1,0 +1,600 @@
+import { Button } from "@ui-sdk/solid/button";
+import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@ui-sdk/solid/popover";
+import { TimeInput } from "@ui-sdk/solid/time-input";
+import { Toggle, ToggleGroup } from "@ui-sdk/solid/toggle";
+import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
+
+import type { Day, Instance, Row, Setup, SetupId, Status, Trigger } from "./api.ts";
+import { QuickFix } from "./blocker.tsx";
+import type { StartConflicts } from "./commands.ts";
+import {
+  DAYS,
+  HOUR_CYCLE,
+  count,
+  defaultStart,
+  knownZone,
+  lastRun,
+  names,
+  needYou,
+  nextRun,
+  refreshTime,
+  scheduleText,
+  serverMidnight,
+} from "./facts.ts";
+import {
+  type Member,
+  type Scope,
+  blocked,
+  can,
+  inScope,
+  keyText,
+  ordersFor,
+  setupOf,
+} from "./fleet.ts";
+import { keepFocusInOrder, recoverFocus } from "./focus.ts";
+import { usePhone } from "./phone.ts";
+import type { RunRequest } from "./run.tsx";
+import { SchedulesPaused } from "./setups.tsx";
+import { TabRowLink } from "./tab-row.tsx";
+import {
+  Act,
+  Answer,
+  type Confirmation,
+  ConfirmOrders,
+  Icon,
+  PaneTop,
+  Question,
+  Toned,
+  problem,
+  useRemote,
+} from "./ui.tsx";
+
+const COUNTS: readonly { of: Status; text: (n: number) => string }[] = [
+  { of: "needsYou", text: needYou },
+  { of: "starting", text: (n) => `${n} starting` },
+  { of: "running", text: (n) => `${n} running` },
+  { of: "idle", text: (n) => `${n} idle` },
+  { of: "done", text: (n) => `${n} done` },
+  { of: "offline", text: (n) => `${n} offline` },
+];
+
+function summary(list: readonly Member[]): { of: Status; text: string }[] {
+  return COUNTS.flatMap(({ of, text }) => {
+    const n = list.filter((member) => member.row.status === of).length;
+    return n === 0 ? [] : [{ of, text: text(n) }];
+  });
+}
+
+export function Overview(props: {
+  scope: Scope;
+  filter: Status | null;
+  onFilter: (filter: Status | null) => void;
+  onBack: () => void;
+  onRun: (request: RunRequest) => void;
+  onEditSetup: (id: SetupId) => void;
+}) {
+  const remote = useRemote();
+  const phone = usePhone();
+  const list = createMemo(() => inScope(remote.members(), remote.fleet(), props.scope));
+  const rows = createMemo(() => {
+    const waiting = list().filter((member) => blocked(member.row));
+    const rest = list().filter((member) => !blocked(member.row));
+    return [...waiting, ...rest].filter(
+      (member) => props.filter === null || member.row.status === props.filter,
+    );
+  });
+  keepFocusInOrder(".accounts", () => rows().map((member) => keyText(member.key)));
+  const fixable = (row: Row) => blocked(row) && (phone() || props.filter === "needsYou");
+  const setup = () => {
+    const scope = props.scope;
+    return scope.kind === "setup" ? setupOf(remote.fleet(), scope.id) : null;
+  };
+  const parts = createMemo(() => summary(list()));
+  createEffect(
+    () => props.filter !== null && !parts().some(({ of }) => of === props.filter),
+    (emptied) => {
+      if (emptied) props.onFilter(null);
+    },
+  );
+  return (
+    <section class="overview" aria-labelledby="pane-title" ref={recoverFocus()}>
+      <PaneTop>
+        <Show when={setup() !== null}>
+          <Button class="crumb" ref={recoverFocus()} onClick={() => props.onBack()}>
+            <Icon name="back" />
+            <span>{phone() ? "Setups" : "Overview"}</span>
+          </Button>
+        </Show>
+        <header class="pane-head">
+          <div class="pane-title">
+            <h1 id="pane-title" tabindex={-1}>
+              {setup()?.name ?? "All accounts"}
+            </h1>
+            <Show when={setup()?.summary}>
+              {(scripts) => <p class="scripts muted">{scripts()}</p>}
+            </Show>
+            <ToggleGroup
+              class="summary"
+              aria-label="Filter by status"
+              value={props.filter === null ? [] : [props.filter]}
+              onValueChange={([picked]) =>
+                props.onFilter(COUNTS.find(({ of }) => of === picked)?.of ?? null)
+              }
+            >
+              <For each={parts()} keyed={({ of }) => of}>
+                {(part, at) => (
+                  <span class="part">
+                    <Show when={at() > 0}>
+                      <span class="sep" aria-hidden="true">
+                        ·
+                      </span>
+                    </Show>
+                    <Toggle
+                      class="filter"
+                      value={part().of}
+                      data-status={part().of}
+                      ref={recoverFocus()}
+                    >
+                      {part().text}
+                    </Toggle>
+                  </span>
+                )}
+              </For>
+            </ToggleGroup>
+          </div>
+          <Show
+            when={setup()}
+            fallback={
+              <FleetActions
+                list={list()}
+                onRun={() => props.onRun({ kind: "scope", scope: props.scope })}
+              />
+            }
+          >
+            {(current) => (
+              <SetupActions setup={current()} onEdit={() => props.onEditSetup(current().id)} />
+            )}
+          </Show>
+        </header>
+      </PaneTop>
+      <SchedulesPaused scope={props.scope} />
+      <Show when={setup()}>{(current) => <Schedule setup={current()} />}</Show>
+      <Show
+        when={list().length > 0}
+        fallback={
+          <p class="empty">
+            {setup() === null
+              ? "Add accounts in Manager on your Mac."
+              : "This setup has no accounts."}
+          </p>
+        }
+      >
+        <ul class="accounts">
+          <For each={rows()} keyed={(member: Member) => keyText(member.key)}>
+            {(member) => (
+              <li>
+                <TabRowLink member={member()} />
+                <Show when={fixable(member().row)}>
+                  <QuickFix member={member()} choices={phone() ? 3 : 2} />
+                </Show>
+              </li>
+            )}
+          </For>
+        </ul>
+      </Show>
+    </section>
+  );
+}
+
+function FleetActions(props: { list: readonly Member[]; onRun: () => void }) {
+  const remote = useRemote();
+  const [stopping, setStopping] = createSignal<Confirmation | null>(null);
+  const launch = () =>
+    Promise.all(
+      ordersFor(props.list, remote.fleet(), "launch").map(({ order }) => remote.act(order)),
+    );
+  const confirmStop = () => {
+    const targets = ordersFor(props.list, remote.fleet(), "stop");
+    const one = targets.length === 1;
+    setStopping({
+      instance: remote.fleet().instance,
+      orders: targets.map(({ order }) => order),
+      title: `Stop ${count(targets.length, "script", "scripts")}?`,
+      body: `${names(targets.map(({ name }) => name))} ${one ? "stays" : "stay"} logged in.`,
+      confirm: one ? "Stop script" : "Stop scripts",
+    });
+  };
+  return (
+    <div class="actions">
+      <Act onPress={launch} disabled={!props.list.some(({ row }) => can(row, "launch"))}>
+        Launch all
+      </Act>
+      <Act onPress={confirmStop} disabled={!props.list.some(({ row }) => can(row, "stop"))}>
+        Stop running
+      </Act>
+      <Act variant="primary" onPress={props.onRun}>
+        Run…
+      </Act>
+      <ConfirmOrders confirmation={stopping()} onClose={() => setStopping(null)} />
+    </div>
+  );
+}
+
+type Conflict = {
+  setup: Pick<Setup, "id" | "name">;
+  instance: Instance;
+  names: readonly string[];
+  confirm: string;
+};
+
+type Choice = NonNullable<StartConflicts["conflicts"]>;
+
+function startBlocked(setup: Setup): string | null {
+  if (setup.steps.length === 0) return "Add a script to this setup first";
+  return setup.members.length === 0 ? "Add at least one account to this setup first" : null;
+}
+
+function SetupActions(props: { setup: Setup; onEdit: () => void }) {
+  const remote = useRemote();
+  const id = createMemo(() => props.setup.id);
+  const [stopping, setStopping] = createSignal<Confirmation | null>(null);
+  const [conflict, setConflict] = createSignal<Conflict | null>(() => {
+    id();
+    return null;
+  });
+  let shown = true;
+  onCleanup(() => {
+    shown = false;
+  });
+  const savedName = (setup: Pick<Setup, "id" | "name">) =>
+    setupOf(remote.unredacted(), setup.id)?.name ?? setup.name;
+  const start = async (
+    { setup, instance }: Pick<Conflict, "setup" | "instance">,
+    conflicts: StartConflicts,
+  ): Promise<Conflict | null> => {
+    const sent = await remote.send(
+      { type: "start_setup", setupId: setup.id, name: setup.name, ...conflicts },
+      instance,
+    );
+    if (
+      sent.kind === "refused" &&
+      sent.status === 409 &&
+      sent.names.length > 0 &&
+      sent.confirm !== null &&
+      shown &&
+      id() === setup.id
+    ) {
+      return { setup, instance, names: sent.names, confirm: sent.confirm };
+    }
+    remote.report(sent);
+    return null;
+  };
+  const begin = async (conflicts: StartConflicts) => {
+    const found = await start(
+      {
+        setup: { id: props.setup.id, name: savedName(props.setup) },
+        instance: remote.fleet().instance,
+      },
+      conflicts,
+    );
+    if (found !== null) setConflict(found);
+  };
+  const resolve = async (conflicts: Choice) => {
+    const asked = conflict();
+    if (asked === null) return;
+    const { confirm } = asked;
+    setConflict(
+      await start(asked, conflicts === "replace" ? { conflicts, confirm } : { conflicts }),
+    );
+  };
+  const confirmStop = () => {
+    const { id, name } = props.setup;
+    setStopping({
+      instance: remote.fleet().instance,
+      orders: [{ type: "stop_setup", setupId: id, name: savedName(props.setup) }],
+      title: `Stop ${name}?`,
+      body: "This stops running and queued scripts on this setup's accounts. The accounts stay logged in.",
+      confirm: "Stop setup",
+    });
+  };
+  const reason = () => startBlocked(props.setup);
+  return (
+    <div class="actions">
+      <Act variant="ghost" onPress={props.onEdit}>
+        Edit setup
+      </Act>
+      <Show when={props.setup.stoppable}>
+        <Act onPress={confirmStop}>Stop</Act>
+      </Show>
+      <Act onPress={() => begin({ conflicts: "enqueue" })} reason={reason()}>
+        Add to queue
+      </Act>
+      <Act variant="primary" onPress={() => begin({})} reason={reason()}>
+        Start
+      </Act>
+      <ConfirmOrders confirmation={stopping()} onClose={() => setStopping(null)} />
+      <ConflictDialog conflict={conflict()} onClose={() => setConflict(null)} onResolve={resolve} />
+    </div>
+  );
+}
+
+function ConflictDialog(props: {
+  conflict: Conflict | null;
+  onClose: () => void;
+  onResolve: (choice: Choice) => Promise<void>;
+}) {
+  let content: HTMLElement | undefined;
+  createEffect(
+    () => props.conflict,
+    (now, before) => {
+      if (now !== null && before) content?.focus();
+    },
+  );
+  const remote = useRemote();
+  const busy = () => props.conflict?.names ?? [];
+  const one = () => busy().length === 1;
+  const who = () =>
+    remote.redacting() ? count(busy().length, "account", "accounts") : names(busy());
+  const setupName = () => {
+    const current = props.conflict?.setup;
+    if (current === undefined) return "";
+    return (
+      setupOf(remote.fleet(), current.id)?.name ?? (remote.redacting() ? "Setup" : current.name)
+    );
+  };
+  return (
+    <Question
+      class="choices"
+      ref={(element) => {
+        content = element;
+      }}
+      open={props.conflict !== null}
+      onOpenChange={(open, details) => {
+        if (details.reason === "action") details.cancel();
+        else if (!open) props.onClose();
+      }}
+      title={`Start ${setupName()}?`}
+      body={
+        one()
+          ? `${who()} is busy. Replace stops it and clears its waiting queue.`
+          : `${who()} are busy. Replace stops them and clears their waiting queues.`
+      }
+    >
+      <Answer variant="secondary" onPress={() => props.onResolve("skip")}>
+        Skip busy
+      </Answer>
+      <Answer variant="secondary" onPress={() => props.onResolve("enqueue")}>
+        Add to queue
+      </Answer>
+      <Answer variant="primary" onPress={() => props.onResolve("replace")}>
+        {one() ? "Replace script" : "Replace scripts"}
+      </Answer>
+    </Question>
+  );
+}
+
+type Form = { days: readonly Day[]; at: string | null };
+
+type ScheduleTarget = {
+  setupId: SetupId;
+  instance: Instance;
+  accountsRevision: number;
+};
+
+const STATIC_SCHEDULE_REFUSALS = new Set([
+  "Choose a script for this setup.",
+  "Add at least one account to this setup.",
+]);
+
+function Schedule(props: { setup: Setup }) {
+  const remote = useRemote();
+  const setupId = createMemo(() => props.setup.id);
+  const instance = createMemo(() => remote.fleet().instance);
+  const refresh = createMemo(() => remote.fleet().clock.refresh);
+  const zone = createMemo(() => knownZone(remote.fleet().clock.zone));
+  const [target, setTarget] = createSignal<ScheduleTarget | null>(() => {
+    setupId();
+    instance();
+    return null;
+  });
+  const [form, setForm] = createSignal<Form>({ days: DAYS, at: null });
+  const [error, setError] = createSignal<{ text: string; overlap: boolean } | null>(null);
+  const shownError = () => {
+    const current = error();
+    if (current === null) return null;
+    if (current.overlap && remote.redacting()) {
+      return "Another setup with one of these accounts is scheduled to start at the same time.";
+    }
+    return current.text;
+  };
+  const planned = () => props.setup.planned;
+  const next = () => {
+    const current = planned();
+    return current === null ? null : nextRun(current, remote.now(), zone());
+  };
+  const last = () => {
+    const current = planned();
+    return current === null ? null : lastRun(current, remote.now(), zone());
+  };
+  const refreshLabel = () => refreshTime(refresh(), remote.now(), zone());
+  const removing = () => form().days.length === 0 && planned() !== null;
+  const reason = () => {
+    if (removing()) return null;
+    if (form().days.length === 0) return "Choose at least one day";
+    return form().at === null ? "Enter a start time" : null;
+  };
+  const edit = (change: Partial<Form>) => {
+    setError(null);
+    setForm((current) => ({ ...current, ...change }));
+  };
+  const open = () => {
+    const trigger = planned()?.trigger;
+    setForm(
+      trigger === undefined
+        ? { days: DAYS, at: `${defaultStart(refresh())}:00` }
+        : { days: trigger.days, at: trigger.at },
+    );
+    setError(null);
+    setTarget({
+      setupId: setupId(),
+      instance: instance(),
+      accountsRevision: remote.fleet().accountsRevision,
+    });
+  };
+  const change = async (
+    order: { type: "set_schedule"; trigger: Trigger } | { type: "clear_schedule" },
+  ) => {
+    const opened = target();
+    if (opened === null) return;
+    const { setupId, instance, accountsRevision } = opened;
+    const sent = await remote.send({ ...order, setupId, accountsRevision }, instance);
+    if (target() !== opened) return;
+    const text = problem(sent);
+    setError(
+      text === null
+        ? null
+        : {
+            text,
+            overlap:
+              sent.kind === "refused" && sent.status === 409 && !STATIC_SCHEDULE_REFUSALS.has(text),
+          },
+    );
+    if (sent.kind === "ok") setTarget(null);
+  };
+  const save = () => {
+    const { days, at } = form();
+    return at === null ? undefined : change({ type: "set_schedule", trigger: { at, days } });
+  };
+  const clear = () => change({ type: "clear_schedule" });
+  return (
+    <Popover
+      open={target() !== null}
+      onOpenChange={(next) => {
+        if (next) open();
+        else setTarget(null);
+      }}
+    >
+      <PopoverTrigger class="schedule-trigger tnum" ref={recoverFocus()}>
+        <Icon name="clock" />
+        <Show when={planned()} fallback="Add schedule">
+          {(current) => <span class="schedule-when">{scheduleText(current().trigger)}</span>}
+        </Show>
+        <Show when={next()}>
+          {(line) => (
+            <>
+              <span aria-hidden="true">·</span>
+              <Toned tone={line().tone}>{line().text}</Toned>
+            </>
+          )}
+        </Show>
+        <Icon name="down" class="small" />
+      </PopoverTrigger>
+      <PopoverContent
+        class="popover schedule"
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        aria-label="Schedule"
+      >
+        <form novalidate onSubmit={(event) => event.preventDefault()}>
+          <div class="popover-body">
+            <div class="field">
+              <span class="field-label">Days</span>
+              <div class="days">
+                <ToggleGroup
+                  class="days-group"
+                  multiple
+                  aria-label="Days"
+                  value={[...form().days]}
+                  onValueChange={(days) => edit({ days: DAYS.filter((day) => days.includes(day)) })}
+                >
+                  <For each={DAYS}>
+                    {(day) => (
+                      <Toggle class="day" value={day}>
+                        <Icon name="check" class="small" />
+                        {day}
+                      </Toggle>
+                    )}
+                  </For>
+                </ToggleGroup>
+                <Button
+                  class="days-all"
+                  aria-label={form().days.length === 0 ? "All days" : "Clear days"}
+                  onClick={() => edit({ days: form().days.length === 0 ? DAYS : [] })}
+                >
+                  {form().days.length === 0 ? "All" : "Clear"}
+                </Button>
+              </div>
+            </div>
+            <div class="start">
+              <div>
+                <span class="field-label">Starts at</span>
+                <Show when={planned() === null}>
+                  <p class="refresh">
+                    Dailies refresh at{" "}
+                    <Show when={refresh() !== "00:00"} fallback={refreshLabel()}>
+                      <Popover>
+                        <PopoverTrigger class="reveal">{refreshLabel()}</PopoverTrigger>
+                        <PopoverContent
+                          class="popover hint"
+                          side="bottom"
+                          align="end"
+                          sideOffset={4}
+                        >
+                          <PopoverTitle>{serverMidnight(remote.now())}</PopoverTitle>
+                        </PopoverContent>
+                      </Popover>
+                    </Show>
+                  </p>
+                </Show>
+              </div>
+              <TimeInput
+                class="input start-time"
+                aria-label="Starts at"
+                hourCycle={HOUR_CYCLE}
+                value={form().at?.slice(0, 5) ?? null}
+                onValueChange={(start) => edit({ at: start === null ? null : `${start}:00` })}
+              />
+            </div>
+            <Show when={last()}>
+              {(line) => (
+                <Toned tone={line().tone} class="note">
+                  {line().text}
+                </Toned>
+              )}
+            </Show>
+            <Show when={reason()}>
+              {(text) => (
+                <p class="error" id="schedule-reason" role="status">
+                  {text()}
+                </p>
+              )}
+            </Show>
+            <Show when={shownError()}>
+              {(text) => (
+                <p class="error" role="alert">
+                  {text()}
+                </p>
+              )}
+            </Show>
+          </div>
+          <div class="popover-foot">
+            <span class="grow" />
+            <Button class="btn" data-variant="ghost" onClick={() => setTarget(null)}>
+              Cancel
+            </Button>
+            <Act
+              variant={removing() ? "danger" : "primary"}
+              submit={!removing()}
+              onPress={() => (removing() ? clear() : save())}
+              disabled={reason() !== null}
+              describedBy="schedule-reason"
+            >
+              {removing() ? "Remove schedule" : "Save"}
+            </Act>
+          </div>
+        </form>
+      </PopoverContent>
+    </Popover>
+  );
+}

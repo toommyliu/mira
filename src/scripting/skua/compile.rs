@@ -27,7 +27,7 @@ use super::{REPAIR, Runner};
 use crate::packages::{SKUA_FOLDER, SkuaScripts};
 use crate::script_inputs::{Definition, InputField, InputKind};
 
-const TIMEOUT: Duration = Duration::from_secs(120);
+pub(crate) const COMPILE_TIMEOUT: Duration = Duration::from_secs(120);
 const MAX_PIPE_BYTES: u64 = 8 << 20;
 const LISTED_DIAGNOSTICS: usize = 8;
 
@@ -163,7 +163,7 @@ impl<K: Eq + Send + 'static> Compiler<K> {
                 () = self.stop.notified() => (),
             }
         };
-        runtime.block_on(child.finish(cancelled, Instant::now() + TIMEOUT))
+        runtime.block_on(child.finish(cancelled, Instant::now() + COMPILE_TIMEOUT))
     }
 
     fn submit(
@@ -506,7 +506,7 @@ impl CompilerChild {
             () = cancelled => Err(Halt::Stopped),
             () = tokio::time::sleep_until(deadline.into()) => Err(Halt::Failed(format!(
                 "The Skua compiler didn't finish within {} seconds.",
-                TIMEOUT.as_secs()
+                COMPILE_TIMEOUT.as_secs()
             ))),
             result = async {
                 let (stdout, stderr) = tokio::try_join!(drain(stdout), drain(stderr))?;
@@ -1287,7 +1287,7 @@ JSON
                     checked.send(pid).unwrap();
                     closed.as_mut().poll(cx)
                 });
-                runtime.block_on(child.finish(stopped, Instant::now() + TIMEOUT))?;
+                runtime.block_on(child.finish(stopped, Instant::now() + COMPILE_TIMEOUT))?;
                 Err(Halt::changed())
             })
             .unwrap();

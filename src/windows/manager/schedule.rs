@@ -13,10 +13,7 @@ use super::{Manager, Topic, commands, input};
 use crate::{
     accounts::{AccountsStore, setups::SetupId},
     schedules::{self, Days, NextRun, Planned, RunResult, ScheduleError, ScheduleTrigger},
-    tabs::{
-        inspector,
-        setup::{Check, Definitions, Unstarted, at_step},
-    },
+    tabs::setup::{Unstarted, at_step},
     windows::clock::Hours,
 };
 
@@ -144,17 +141,30 @@ fn when(at: DateTime<Utc>, now: DateTime<Utc>, hours: Hours) -> String {
     format!("{day} at {}", hours.time(local.time()))
 }
 
-fn summary(trigger: ScheduleTrigger, hours: Hours) -> String {
-    let days = trigger.days.set();
-    let days = if days == WeekdaySet::ALL {
-        "Every day".to_owned()
-    } else {
-        days.iter(Weekday::Mon)
-            .map(|day| day.to_string())
-            .collect::<Vec<_>>()
-            .join(", ")
+pub(super) fn days_text(days: WeekdaySet) -> String {
+    use Weekday::{Fri, Mon, Sat, Sun, Thu, Tue, Wed};
+    let list = |days: WeekdaySet| {
+        let names: Vec<_> = days.iter(Mon).map(|day| day.to_string()).collect();
+        names.join(", ")
     };
-    format!("{days} at {}", hours.time(trigger.at))
+    let on: Vec<_> = days.iter(Mon).collect();
+    match on[..] {
+        [Mon] => "Mondays".into(),
+        [Tue] => "Tuesdays".into(),
+        [Wed] => "Wednesdays".into(),
+        [Thu] => "Thursdays".into(),
+        [Fri] => "Fridays".into(),
+        [Sat] => "Saturdays".into(),
+        [Sun] => "Sundays".into(),
+        [Sat, Sun] => "Weekends".into(),
+        [Mon, Tue, Wed, Thu, Fri] => "Weekdays".into(),
+        [Mon, Tue, Wed, Thu, Fri, Sat, Sun] => "Daily".into(),
+        [first, _, .., last] if last.days_since(first) as usize + 1 == on.len() => {
+            format!("{first} to {last}")
+        }
+        [_, _, _, _, _, _] => format!("Daily except {}", list(WeekdaySet::ALL.difference(days))),
+        _ => list(days),
+    }
 }
 
 fn result_word(result: RunResult) -> &'static str {
@@ -174,8 +184,14 @@ fn result_word(result: RunResult) -> &'static str {
 
 pub(super) type CardRow = (&'static str, String, Tone);
 
-pub(super) fn card_rows(planned: &Planned, now: DateTime<Utc>, hours: Hours) -> Vec<CardRow> {
-    let mut rows = vec![("Schedule", summary(planned.trigger, hours), Tone::Neutral)];
+pub(super) fn card_rows(planned: &Planned, hours: Hours, cx: &App) -> Vec<CardRow> {
+    let now = schedules::now(cx);
+    let ScheduleTrigger { at, days } = planned.trigger;
+    let mut rows = vec![(
+        "Schedule",
+        format!("{} at {}", days_text(days.set()), hours.time(at)),
+        Tone::Neutral,
+    )];
     if let Some(next) = planned.next {
         let (text, tone) = match next {
             NextRun::At(at) => (when(at, now, hours), Tone::Neutral),
@@ -283,33 +299,25 @@ impl Manager {
         }
         let setup = setup.clone();
         let checking = cx.spawn(async move |this, cx| {
-            let mut definitions = Definitions::default();
-            let scripts = definitions.unread(&setup);
-            definitions.read(scripts, inspector::read_static, cx).await;
-            let resolved = cx.update(|cx| {
-                let message = match definitions.resolve(&setup, Check::Schedule, cx) {
-                    Err(
-                        Unstarted::ScriptBroken(message)
-                        | Unstarted::InputsUnreadable(message)
-                        | Unstarted::NeedsInputs(message),
-                    ) => message,
-                    Err(Unstarted::DotnetUnavailable { failure, step }) => {
-                        at_step(step, &failure.into_message())
-                    }
-                    Err(_) => NO_SCRIPT.into(),
-                    Ok(_) => return Ok(()),
-                };
-                Err(SharedString::from(message))
-            });
-            let saved = match resolved {
-                Ok(()) => commands::set_schedule(&setup, trigger, cx).await,
-                Err(message) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.refuse_schedule(Part::Setup, message, cx)
-                    });
-                    return;
+            let refused = match commands::check_schedule(&setup, cx).await {
+                Ok(()) => None,
+                Err(
+                    Unstarted::ScriptBroken(message)
+                    | Unstarted::InputsUnreadable(message)
+                    | Unstarted::NeedsInputs(message),
+                ) => Some(message),
+                Err(Unstarted::DotnetUnavailable { failure, step }) => {
+                    Some(at_step(step, &failure.into_message()))
                 }
+                Err(_) => Some(NO_SCRIPT.into()),
             };
+            if let Some(message) = refused {
+                let _ = this.update(cx, |this, cx| {
+                    this.refuse_schedule(Part::Setup, message.into(), cx)
+                });
+                return;
+            }
+            let saved = commands::set_schedule(&setup, trigger, cx).await;
             let _ = this.update(cx, |this, cx| match saved {
                 Err(error) if !error.retries() => {
                     let problem = match error {

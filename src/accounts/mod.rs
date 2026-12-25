@@ -171,11 +171,18 @@ pub(crate) struct Accounts {
 
 impl Accounts {
     fn new(list: Vec<Account>, setups: Setups) -> Self {
-        Self {
+        let mut accounts = Self {
             by_id: index(&list),
             list,
             setups,
-        }
+        };
+        accounts.sort_members();
+        accounts
+    }
+
+    fn sort_members(&mut self) {
+        self.setups
+            .sort_members(|id| self.by_id.get(id).copied().unwrap_or(usize::MAX));
     }
 
     fn parse(bytes: &[u8]) -> Result<Self, String> {
