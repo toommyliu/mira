@@ -4579,6 +4579,16 @@ test("closing asks first and keeps the accounts Mira refused ticked", async () =
   expect(find(".toast-title").textContent).toBe("Couldn't close opal. Accounts changed.");
 });
 
+test("a refusal after Redact is turned on uses the hidden name", async () => {
+  const { commands } = await openDashboard("/", fleet({ accounts: [account("canary", CLOSED)] }));
+  await tickOn("canary");
+  await pressIn(".bulk-bar", "Log in");
+  await press("Redact");
+  await only(commands).answer(refused());
+  expect(find(".toast-title").textContent).toBe("Couldn't log in to Account 1. Accounts changed.");
+  expect(leaks()).toBe(false);
+});
+
 test("closing sends only what the question described", async () => {
   const idle = { ...FREE, actions: ["close"] };
   const { commands, update } = await openDashboard(

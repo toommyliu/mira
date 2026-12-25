@@ -42,7 +42,7 @@ import { type Change, bulkFailure, bulkOrder } from "./bulk.ts";
 import type { Captured, Order, Sent } from "./commands.ts";
 import { type Tone, statusTone } from "./facts.ts";
 import { recoverFocus } from "./focus.ts";
-import type { Member, MemberKey } from "./fleet.ts";
+import { type Member, type MemberKey, find } from "./fleet.ts";
 import { ICONS, type IconName } from "./icons.ts";
 import type { View } from "./route.ts";
 import { Scroller } from "./scroller.tsx";
@@ -339,8 +339,11 @@ export async function sendBulk(
     }),
   );
   const refused = sent.flatMap(({ member, error }) => (error === null ? [] : [{ member, error }]));
+  const named = (member: Member) =>
+    find(remote.members(), member.key) ??
+    (remote.redacting() ? { ...member, name: "an account" } : member);
   for (const reason of new Set(refused.map(({ error }) => error))) {
-    const list = refused.filter(({ error }) => error === reason).map(({ member }) => member);
+    const list = refused.filter(({ error }) => error === reason).map(({ member }) => named(member));
     remote.fail(bulkFailure(change.action, list, reason));
   }
   return keysOf(refused.map(({ member }) => member));
