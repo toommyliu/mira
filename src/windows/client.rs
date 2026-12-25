@@ -1995,6 +1995,10 @@ impl Client {
             .bg(theme.background)
             .rounded_l(radius)
             .child(body)
+            .children(
+                super::settings::save_warning(cx)
+                    .map(|warning| warning.absolute().bottom_0().left_0().right_0().occlude()),
+            )
             .when(self.sidebar.open, |stage| {
                 stage.child(bottom_left_corner(radius, theme.frame))
             })

@@ -2403,6 +2403,21 @@ impl Manager {
 
 impl Render for Manager {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let content = self.window(window, cx).into_any_element();
+        let Some(warning) = crate::windows::settings::save_warning(cx) else {
+            return content;
+        };
+        v_flex()
+            .size_full()
+            .window_surface(cx.theme())
+            .child(div().flex_1().min_h_0().child(content))
+            .child(warning)
+            .into_any_element()
+    }
+}
+
+impl Manager {
+    fn window(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme().clone();
         let layout = theme.layout;
         let hours: LazyCell<Hours> = LazyCell::new(Hours::of_this_mac);
