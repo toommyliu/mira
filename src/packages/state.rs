@@ -396,7 +396,7 @@ impl Packages {
             let canonical = crate::data_file::canonical(&store.package(&dir));
             store
                 .uninstall(&dir)
-                .map_err(|error| format!("Couldn't move it to the Trash: {error}."))?;
+                .map_err(|error| service::file_error("move it to the Trash", error))?;
             Ok::<_, String>(canonical)
         });
         cx.spawn(async move |this, cx| {
