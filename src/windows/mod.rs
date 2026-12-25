@@ -4,6 +4,7 @@ pub(crate) mod app_menu;
 mod client;
 mod clock;
 mod core_bots;
+mod desktop;
 mod dotnet;
 mod environment;
 mod file_panel;
@@ -77,9 +78,9 @@ use crate::{
 };
 use account_card::Glance;
 use gpui::{
-    App, AppContext as _, Bounds, Context, CursorStyle, DispatchPhase, Entity, FocusHandle,
-    Focusable, Hitbox, HitboxBehavior, InteractiveElement as _, IntoElement, KeyDownEvent,
-    KeyUpEvent, ModifiersChangedEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
+    AnyWindowHandle, App, AppContext as _, Bounds, Context, CursorStyle, DispatchPhase, Entity,
+    FocusHandle, Focusable, Hitbox, HitboxBehavior, InteractiveElement as _, IntoElement,
+    KeyDownEvent, KeyUpEvent, ModifiersChangedEvent, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ParentElement as _, Pixels, Render, Role, ScrollEvent, SharedString, Size,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas, div,
     prelude::FluentBuilder as _, px,
@@ -97,8 +98,8 @@ use native::NativeView;
 use ruffle_core::backend::ui::MouseCursor;
 
 use client::{
-    Client, CloseSession, ToggleGrid, ToggleSidebar, bar_title, drag_area, open_launch_window,
-    window_bar,
+    Client, CloseSession, MoveToNewWindow, ToggleGrid, ToggleSidebar, bar_title, drag_area,
+    open_launch_window, window_bar,
 };
 pub(crate) use client::{
     OpenClient, bind_keys, open_initial_window, register as register_client, show as show_client,
@@ -185,7 +186,9 @@ pub struct PlayerView {
     seat: Seat,
     full_screen: bool,
     control_revision: u64,
-    _subscriptions: [Subscription; 5],
+    window: AnyWindowHandle,
+    _window_events: [Subscription; 4],
+    _profiles: Subscription,
     _quit: Subscription,
     outputs: Option<gpui::Task<()>>,
 }
@@ -234,13 +237,15 @@ impl PlayerView {
             cx,
         );
         let inbox = session.inbox();
-        native.connect_frames(move |shown_at| inbox.request_frame(shown_at));
-        let inbox = session.inbox();
+        let watched = session.inbox();
         let occlusion = Automation::clone(&automation);
-        native.connect_visibility(move |visible| {
-            occlusion.set_occluded(!visible);
-            inbox.post(Msg::View(ViewEvent::Visible(visible)));
-        });
+        native.connect(
+            move |shown_at| inbox.request_frame(shown_at),
+            move |visible| {
+                occlusion.set_occluded(!visible);
+                watched.post(Msg::View(ViewEvent::Visible(visible)));
+            },
+        );
         let relogin_changes = automation.watch_auto_relogin();
         let mut game_changes = automation.watch_game_settings();
         let frame_rate_changes = automation.watch_frame_rate();
@@ -289,51 +294,15 @@ impl PlayerView {
             .detach();
             let packets =
                 cx.new(|cx| packet_log::PacketLog::new(captured, session.exit.clone(), cx));
-            let outputs =
-                Self::watch_player(session.exit.clone(), exited, outputs, stats, window, cx);
+            let outputs = Self::watch_player(session.exit.clone(), exited, outputs, stats, cx);
             let full_screen = window.is_fullscreen();
             session.set_full_screen(full_screen);
             let focus = cx.focus_handle();
-            let subscriptions = [
-                cx.observe_global::<CombatProfileStore>(|this: &mut Self, cx| {
-                    this.follow_moved_profile(cx);
-                    cx.notify();
-                }),
-                cx.on_focus(&focus, window, |this: &mut Self, window, _| {
-                    this.session
-                        .send(ViewEvent::Focus(window.is_window_active()));
-                    let held = if window.is_window_active() {
-                        menu::modifiers()
-                    } else {
-                        Default::default()
-                    };
-                    for event in input::modifier_keys(this.modifiers, held) {
-                        this.session.send(event);
-                    }
-                    this.modifiers = held;
-                }),
-                cx.on_blur(&focus, window, |this: &mut Self, _, _| {
-                    this.session.send(ViewEvent::Focus(false));
-                    this.session.release_keys();
-                    this.modifiers = Default::default();
-                }),
-                cx.observe_window_bounds(window, |this: &mut Self, window, _| {
-                    let full = window.is_fullscreen();
-                    if this.full_screen != full {
-                        this.full_screen = full;
-                        this.session.set_full_screen(full);
-                    }
-                }),
-                cx.observe_window_activation(window, |this: &mut Self, window, _| {
-                    this.session.send(ViewEvent::Focus(
-                        window.is_window_active() && this.focus.is_focused(window),
-                    ));
-                    this.throttle(window);
-                    if !window.is_window_active() {
-                        this.modifiers = Default::default();
-                    }
-                }),
-            ];
+            let observers = Self::watch_window(&focus, window, cx);
+            let profiles = cx.observe_global::<CombatProfileStore>(|this: &mut Self, cx| {
+                this.follow_moved_profile(cx);
+                cx.notify();
+            });
             Self {
                 session,
                 span,
@@ -373,11 +342,75 @@ impl PlayerView {
                 seat,
                 full_screen,
                 control_revision: 0,
-                _subscriptions: subscriptions,
+                window: window.window_handle(),
+                _window_events: observers,
+                _profiles: profiles,
                 _quit: Self::stop_on_quit(cx),
                 outputs: Some(outputs),
             }
         }))
+    }
+
+    fn watch_window(
+        focus: &FocusHandle,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> [Subscription; 4] {
+        [
+            cx.on_focus(focus, window, |this: &mut Self, window, _| {
+                this.session
+                    .send(ViewEvent::Focus(window.is_window_active()));
+                let held = if window.is_window_active() {
+                    menu::modifiers()
+                } else {
+                    Default::default()
+                };
+                for event in input::modifier_keys(this.modifiers, held) {
+                    this.session.send(event);
+                }
+                this.modifiers = held;
+            }),
+            cx.on_blur(focus, window, |this: &mut Self, _, _| this.lose_focus()),
+            cx.observe_window_bounds(window, |this: &mut Self, window, _| {
+                this.match_full_screen(window)
+            }),
+            cx.observe_window_activation(window, |this: &mut Self, window, _| {
+                this.session.send(ViewEvent::Focus(
+                    window.is_window_active() && this.focus.is_focused(window),
+                ));
+                this.throttle(window);
+                if !window.is_window_active() {
+                    this.modifiers = Default::default();
+                }
+            }),
+        ]
+    }
+
+    fn lose_focus(&mut self) {
+        self.session.send(ViewEvent::Focus(false));
+        self.session.release_keys();
+        self.modifiers = Default::default();
+    }
+
+    fn match_full_screen(&mut self, window: &Window) {
+        let full = window.is_fullscreen();
+        if self.full_screen != full {
+            self.full_screen = full;
+            self.session.set_full_screen(full);
+        }
+    }
+
+    fn move_to(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.hide();
+        self.lose_focus();
+        self.mouse = input::Mouse::default();
+        if let Err(error) = self.native.move_to(window) {
+            tracing::error!(%error, "couldn't draw the player in its new window");
+        }
+        self.window = window.window_handle();
+        self._window_events = Self::watch_window(&self.focus, window, cx);
+        self.bar.move_to(window, cx);
+        self.match_full_screen(window);
     }
 
     fn watch_player(
@@ -385,7 +418,6 @@ impl PlayerView {
         mut exited: tokio::sync::oneshot::Receiver<anyhow::Result<crate::ruffle::Shutdown>>,
         outputs: async_channel::Receiver<Output>,
         mut stats: tokio::sync::watch::Receiver<Option<crate::ruffle::stats::Report>>,
-        window: &Window,
         cx: &mut Context<Self>,
     ) -> gpui::Task<()> {
         let stats_exit = exit.clone();
@@ -408,7 +440,7 @@ impl PlayerView {
                 }
             }
         });
-        cx.spawn_in(window, async move |this, cx| {
+        cx.spawn(async move |this, cx| {
             let listen = async {
                 while let Ok(output) = outputs.recv().await {
                     if exit.stopped() {
@@ -524,8 +556,11 @@ impl PlayerView {
                             continue;
                         }
                         Output::FullScreen(full) => {
-                            if cx
-                                .update(|window, _| {
+                            let Ok(window) = this.read_with(cx, |this, _| this.window) else {
+                                break;
+                            };
+                            if window
+                                .update(cx, |_, window, _| {
                                     if window.is_fullscreen() != full {
                                         window.toggle_fullscreen();
                                     }
@@ -564,8 +599,11 @@ impl PlayerView {
                         break;
                     }
                     menu::sync_modifiers(&view);
-                    if cx
-                        .update(|window, cx| {
+                    let Ok(window) = this.read_with(cx, |this, _| this.window) else {
+                        break;
+                    };
+                    if window
+                        .update(cx, |_, window, cx| {
                             this.update(cx, |this, cx| {
                                 match selection {
                                     Some(MenuSelection::Extra(extra)) => {
@@ -708,7 +746,9 @@ impl PlayerView {
             seat: Roster::default().seat(),
             full_screen: false,
             control_revision: 0,
-            _subscriptions: std::array::from_fn(|_| Subscription::new(|| {})),
+            window: window.window_handle(),
+            _window_events: std::array::from_fn(|_| Subscription::new(|| {})),
+            _profiles: Subscription::new(|| {}),
             _quit: Self::stop_on_quit(cx),
             outputs: None,
         }
@@ -1035,8 +1075,9 @@ fn paint(this: Entity<PlayerView>, hitbox: Hitbox, window: &mut Window, cx: &mut
     let up_hitbox = hitbox.clone();
     window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
         if phase == DispatchPhase::Bubble {
+            let dragging = cx.has_active_drag();
             up_view.update(cx, |this, _| {
-                let over_game = up_hitbox.is_hovered(window) && this.pointer_ready();
+                let over_game = up_hitbox.is_hovered(window) && !dragging && this.pointer_ready();
                 if let Some(event) = this.mouse.up(event, up_hitbox.bounds, over_game) {
                     this.session.send(event);
                 }
@@ -1049,7 +1090,7 @@ fn paint(this: Entity<PlayerView>, hitbox: Hitbox, window: &mut Window, cx: &mut
         if phase != DispatchPhase::Bubble {
             return;
         }
-        let hovered = move_hitbox.is_hovered(window);
+        let hovered = move_hitbox.is_hovered(window) && !cx.has_active_drag();
         move_view.update(cx, |this, _| {
             let captured = this.mouse.dragging(event.pressed_button);
             let hovered = hovered && this.pointer_ready();

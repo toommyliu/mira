@@ -30,7 +30,7 @@ use super::{
     clock, file_panel,
     packet_lines::{LinesState, PacketLines, Pick, Row},
     packet_log::{Filter, Line, Packet, PacketLog, Visible},
-    shown_tab::{self, ShownTab, TabBinding, TabTool, ToolTarget, watch_changes},
+    shown_tab::{self, Followed, ShownTab, TabBinding, TabTool, ToolTarget, watch_changes},
     single_window::Spec,
 };
 use crate::{
@@ -41,6 +41,7 @@ use crate::{
     bridge::packets::Sender,
     domain::packets::{self as packet, Delivery, PacketProblem, PacketTarget},
     ruffle::Command,
+    tabs::registry::TabWindow as _,
 };
 
 const WIDTH: f32 = 900.0;
@@ -116,7 +117,7 @@ impl Selection {
 }
 
 pub(super) struct Packets {
-    client: Entity<Client>,
+    client: Followed,
     focus: FocusHandle,
     tab: ToolTarget,
     shown: Option<ShownTab>,
@@ -147,7 +148,7 @@ pub(super) struct Packets {
 impl TabTool for Packets {
     fn binding(&mut self) -> TabBinding<'_> {
         TabBinding {
-            client: &self.client,
+            client: &mut self.client,
             target: &mut self.tab,
             shown: &mut self.shown,
         }
@@ -243,15 +244,16 @@ impl Packets {
             cx.on_blur(&delay.focus_handle(cx), window, |this, _, cx| {
                 this.commit_delay(cx)
             }),
-            cx.observe(&client, |this, _, cx| this.show(cx)),
             cx.on_release(|this, cx| {
-                for view in this.client.read(cx).views() {
-                    view.read(cx).automation.set_capture(false);
+                for client in Client::clients(cx).iter().chain([&*this.client]) {
+                    for view in client.read(cx).views() {
+                        view.read(cx).automation.set_capture(false);
+                    }
                 }
             }),
         ];
         let mut packets = Self {
-            client,
+            client: Followed::new(client, cx),
             focus: cx.focus_handle(),
             tab,
             shown: None,

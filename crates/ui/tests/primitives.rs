@@ -2966,7 +2966,7 @@ impl Render for Rows {
                 Flow::Column,
                 0..self.count,
                 |_, _, _| div().h(gpui::px(20.0)).into_any_element(),
-                move |from, to, _, _| moves.borrow_mut().push((list, from, to)),
+                move |rows, to, _, _| moves.borrow_mut().push((list, rows[0], to)),
             )
             .pin_first(self.pinned);
             match &self.scroll {
@@ -3091,6 +3091,311 @@ fn a_row_grabbed_at_the_edge_waits_for_a_move_toward_it(cx: &mut TestAppContext)
     lift(cx, 10.0, 45.0, 50.0);
     hold(cx, 10.0, 50.0);
     assert_eq!(scroll.offset().y, gpui::px(0.0));
+}
+
+#[derive(Debug, PartialEq)]
+enum Heard {
+    Moved(Vec<usize>, usize),
+    Home(Vec<usize>, usize),
+    Away(Vec<usize>, usize),
+    Dropped(Vec<usize>, usize),
+    Ended,
+    Arrived(usize),
+}
+
+type Hearing = Rc<std::cell::RefCell<Vec<Heard>>>;
+
+struct Roamers {
+    keys: Vec<usize>,
+    picked: Rc<[usize]>,
+    guests: Option<mira_ui::primitives::Guests>,
+    heard: Hearing,
+}
+
+impl Render for Roamers {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use gpui::{Bounds, point, px, size};
+        use mira_ui::primitives::{Carry, Flow, Sortable};
+        let host = cx.weak_entity();
+        let keys = self.keys.clone();
+        let (moved, carried) = (self.heard.clone(), self.heard.clone());
+        div().w(px(100.0)).child(
+            Sortable::new(
+                div().id("roamers").flex().flex_col(),
+                Flow::Column,
+                self.keys.iter().copied(),
+                move |(index, _), _, _| {
+                    let name = format!("roamer-{}", keys[index]);
+                    div()
+                        .h(px(20.0))
+                        .debug_selector(move || name)
+                        .into_any_element()
+                },
+                move |rows, to, _, _| moved.borrow_mut().push(Heard::Moved(rows.to_vec(), to)),
+            )
+            .picked(self.picked.clone())
+            .hosts(self.guests.clone(), move |at, _, cx| {
+                host.update(cx, |roamers, cx| {
+                    let count = roamers.guests.take().unwrap().sizes.len();
+                    roamers.keys.splice(at..at, 100..100 + count);
+                    roamers.heard.borrow_mut().push(Heard::Arrived(at));
+                    cx.notify();
+                })
+                .unwrap();
+            })
+            .roams(
+                Bounds::new(point(px(0.0), px(0.0)), size(px(100.0), px(400.0))),
+                |carried, _, _| {
+                    let size = carried.size();
+                    Some(
+                        div()
+                            .w(size.width)
+                            .h(size.height)
+                            .debug_selector(|| "held".into())
+                            .into_any_element(),
+                    )
+                },
+                move |carry, _, _| {
+                    let heard = match carry {
+                        Carry::Held(held) if held.away => Heard::Away(held.rows, held.grabbed),
+                        Carry::Held(held) => Heard::Home(held.rows, held.grabbed),
+                        Carry::Dropped(held) => Heard::Dropped(held.rows, held.grabbed),
+                        Carry::Ended => Heard::Ended,
+                    };
+                    let mut all = carried.borrow_mut();
+                    if all.last() != Some(&heard) {
+                        all.push(heard);
+                    }
+                },
+            ),
+        )
+    }
+}
+
+fn roamers<'a>(
+    picked: &[usize],
+    cx: &'a mut TestAppContext,
+) -> (Entity<Roamers>, Hearing, &'a mut VisualTestContext) {
+    cx.update(|cx| {
+        mira_ui::init(cx);
+        cx.set_reduce_motion(true);
+    });
+    let heard = Hearing::default();
+    let (view, cx) = cx.add_window_view(|window, _| {
+        window.activate_window();
+        Roamers {
+            keys: (0..6).collect(),
+            picked: picked.into(),
+            guests: None,
+            heard: heard.clone(),
+        }
+    });
+    cx.run_until_parked();
+    (view, heard, cx)
+}
+
+fn drag_to(cx: &mut VisualTestContext, x: f32, y: f32) {
+    use gpui::{Modifiers, MouseButton, point, px};
+    cx.simulate_mouse_move(point(px(x), px(y)), MouseButton::Left, Modifiers::none());
+}
+
+#[gpui::test]
+fn dragging_a_picked_row_moves_every_picked_row_beside_it(cx: &mut TestAppContext) {
+    let (_, heard, cx) = roamers(&[1, 4], cx);
+    lift(cx, 10.0, 90.0, 50.0);
+    release(cx, 10.0, 50.0);
+    let held = Heard::Home(vec![1, 4], 4);
+    assert_eq!(
+        *heard.borrow(),
+        [held, Heard::Moved(vec![1, 4], 1), Heard::Ended]
+    );
+}
+
+#[gpui::test]
+fn dragging_a_row_outside_the_picks_leaves_the_picks_alone(cx: &mut TestAppContext) {
+    let (_, heard, cx) = roamers(&[1, 4], cx);
+    lift(cx, 10.0, 10.0, 50.0);
+    release(cx, 10.0, 50.0);
+    let held = Heard::Home(vec![0], 0);
+    assert_eq!(
+        *heard.borrow(),
+        [held, Heard::Moved(vec![0], 2), Heard::Ended]
+    );
+}
+
+#[gpui::test]
+fn picked_rows_released_where_they_already_sit_reorder_nothing(cx: &mut TestAppContext) {
+    let (_, heard, cx) = roamers(&[1, 2], cx);
+    lift(cx, 10.0, 50.0, 54.0);
+    release(cx, 10.0, 54.0);
+    let held = Heard::Home(vec![1, 2], 2);
+    assert_eq!(*heard.borrow(), [held, Heard::Ended]);
+}
+
+#[gpui::test]
+fn a_row_leaves_its_list_only_well_past_the_edge_and_is_dropped_where_it_is_released(
+    cx: &mut TestAppContext,
+) {
+    let (_, heard, cx) = roamers(&[], cx);
+    lift(cx, 10.0, 30.0, 30.0);
+    drag_to(cx, 125.0, 30.0);
+    let home = || Heard::Home(vec![1], 1);
+    assert_eq!(*heard.borrow(), [home()], "still within reach of the list");
+    drag_to(cx, 140.0, 30.0);
+    drag_to(cx, 110.0, 30.0);
+    drag_to(cx, 900.0, -50.0);
+    release(cx, 900.0, -50.0);
+    assert_eq!(
+        *heard.borrow(),
+        [home(), Heard::Away(vec![1], 1), Heard::Dropped(vec![1], 1)]
+    );
+}
+
+#[gpui::test]
+fn rows_brought_back_or_cancelled_stay_in_their_list(cx: &mut TestAppContext) {
+    let (_, heard, cx) = roamers(&[1, 2], cx);
+    lift(cx, 10.0, 30.0, 30.0);
+    drag_to(cx, 300.0, 30.0);
+    drag_to(cx, 50.0, 30.0);
+    release(cx, 50.0, 30.0);
+    lift(cx, 10.0, 30.0, 30.0);
+    drag_to(cx, 300.0, 30.0);
+    press(cx, "escape");
+    release(cx, 300.0, 30.0);
+    let home = || Heard::Home(vec![1, 2], 1);
+    let away = || Heard::Away(vec![1, 2], 1);
+    assert_eq!(
+        *heard.borrow(),
+        [
+            home(),
+            away(),
+            home(),
+            Heard::Ended,
+            home(),
+            away(),
+            Heard::Ended
+        ]
+    );
+}
+
+#[gpui::test]
+fn the_rows_left_behind_close_up_until_the_drag_returns(cx: &mut TestAppContext) {
+    let (_, _, cx) = roamers(&[1, 3], cx);
+    let top = |row: &'static str, cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        f32::from(cx.debug_bounds(row).unwrap().top())
+    };
+    lift(cx, 10.0, 30.0, 30.0);
+    drag_to(cx, 300.0, 30.0);
+    assert_eq!(
+        ["roamer-0", "roamer-2", "roamer-4", "roamer-5"].map(|row| top(row, cx)),
+        [0.0, 20.0, 40.0, 60.0]
+    );
+    press(cx, "escape");
+    assert_eq!(
+        ["roamer-1", "roamer-2", "roamer-3", "roamer-5"].map(|row| top(row, cx)),
+        [20.0, 40.0, 60.0, 100.0]
+    );
+}
+
+#[gpui::test]
+fn a_held_row_stays_under_the_pointer_and_eases_into_its_slot_once_released(
+    cx: &mut TestAppContext,
+) {
+    let (_, _, cx) = roamers(&[], cx);
+    let at = |name: &'static str, cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let origin = cx.debug_bounds(name).unwrap().origin;
+        (f32::from(origin.x), f32::from(origin.y))
+    };
+    lift(cx, 10.0, 30.0, 30.0);
+    drag_to(cx, 38.0, 75.0);
+    assert_eq!(at("held", cx), (28.0, 60.0));
+    drag_to(cx, 121.0, 40.0);
+    assert_eq!(at("held", cx), (111.0, 25.0), "the list pulled the row in");
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    release(cx, 121.0, 40.0);
+    assert_eq!(at("roamer-1", cx), (111.0, 25.0), "the row jumped");
+}
+
+#[gpui::test]
+fn guests_open_a_gap_and_ease_into_it_from_the_hand(cx: &mut TestAppContext) {
+    let (view, heard, cx) = roamers(&[], cx);
+    let tops = |rows: [&'static str; 4], cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        rows.map(|row| f32::from(cx.debug_bounds(row).unwrap().top()))
+    };
+    drag_to(cx, 10.0, 65.0);
+    let arriving = guests(2, 1);
+    view.update(cx, |view, cx| {
+        view.guests = Some(arriving);
+        cx.notify();
+    });
+    let around_the_gap = ["roamer-0", "roamer-1", "roamer-2", "roamer-3"];
+    assert_eq!(tops(around_the_gap, cx), [0.0, 20.0, 80.0, 100.0]);
+    drag_to(cx, 10.0, 25.0);
+    drag_to(cx, 10.0, 65.0);
+    cx.update(|_, cx| cx.set_reduce_motion(false));
+    release(cx, 10.0, 65.0);
+    assert_eq!(*heard.borrow(), [Heard::Arrived(2)]);
+    assert_eq!(
+        tops(["roamer-1", "roamer-2", "roamer-100", "roamer-101"], cx),
+        [20.0, 80.0, 55.0, 55.0],
+        "the rows jumped before easing into the gap"
+    );
+}
+
+#[gpui::test]
+fn guests_that_leave_or_find_an_empty_list_put_nothing_out_of_order(cx: &mut TestAppContext) {
+    let (view, heard, cx) = roamers(&[], cx);
+    let host = |guests, cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.guests = guests;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+    drag_to(cx, 10.0, 25.0);
+    host(Some(guests(1, 0)), cx);
+    host(None, cx);
+    assert_eq!(cx.debug_bounds("roamer-5").unwrap().top(), gpui::px(100.0));
+    release(cx, 10.0, 25.0);
+    assert!(heard.borrow().is_empty());
+
+    view.update(cx, |view, _| view.keys.clear());
+    host(Some(guests(1, 0)), cx);
+    release(cx, 10.0, 25.0);
+    assert_eq!(*heard.borrow(), [Heard::Arrived(0)]);
+}
+
+fn guests(count: usize, grabbed: usize) -> mira_ui::primitives::Guests {
+    use gpui::{point, px, size};
+    mira_ui::primitives::Guests {
+        sizes: vec![size(px(100.0), px(20.0)); count].into(),
+        grabbed,
+        grab: point(px(10.0), px(10.0)),
+    }
+}
+
+#[gpui::test]
+fn a_row_that_disappears_while_it_is_away_ends_the_drag(cx: &mut TestAppContext) {
+    let (view, heard, cx) = roamers(&[], cx);
+    lift(cx, 10.0, 30.0, 30.0);
+    drag_to(cx, 300.0, 30.0);
+    view.update(cx, |view, cx| {
+        view.keys.remove(1);
+        cx.notify();
+    });
+    cx.run_until_parked();
+    release(cx, 300.0, 30.0);
+    assert_eq!(
+        *heard.borrow(),
+        [
+            Heard::Home(vec![1], 1),
+            Heard::Away(vec![1], 1),
+            Heard::Ended
+        ]
+    );
 }
 
 struct Panes {
@@ -4527,7 +4832,7 @@ impl Render for ManyTabs {
                 })
                 .vertical()
                 .track_scroll(&self.scroll)
-                .on_reorder(|_, _, _, _| {}),
+                .on_move(|_, _, _, _| {}),
             )
             .child(div().flex_1())
     }

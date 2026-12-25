@@ -69,13 +69,7 @@ fn snapshot_close_running_scripts() {
                 client.closing = Some(if window {
                     Closing::window(12)
                 } else {
-                    Closing {
-                        open: true,
-                        target: CloseTarget::Tab {
-                            view: cx.entity_id(),
-                            title: "Close Player1?".into(),
-                        },
-                    }
+                    Closing::tab(cx.entity_id(), "Player1")
                 });
             });
             cx.new(|_| Shown(client))
@@ -235,7 +229,7 @@ fn rows_in_a_sidebar(theme: &Theme, rows: Vec<TabRow>, current: usize) -> impl I
                     })
                     .vertical()
                     .selected(current)
-                    .on_reorder(|_, _, _, _| {}),
+                    .on_move(|_, _, _, _| {}),
                 ),
         )
 }
@@ -1152,7 +1146,7 @@ impl Render for ScrollingRows {
         .vertical()
         .selected(6)
         .track_scroll(&self.scroll)
-        .on_reorder(|_, _, _, _| {});
+        .on_move(|_, _, _, _| {});
         div()
             .window_text(&theme)
             .flex()

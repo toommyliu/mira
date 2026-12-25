@@ -1411,8 +1411,8 @@ impl Manager {
                             Flow::Column,
                             editing.step_focus.iter().map(|focus| &focus.script),
                             move |(index, pose), _, cx| rows.render(index, pose, cx),
-                            move |from, to, _, cx| {
-                                let step = moved.step(from);
+                            move |rows, to, _, cx| {
+                                let step = moved.step(rows[0]);
                                 moved
                                     .this
                                     .update(cx, |manager, cx| manager.move_step(&step, to, cx))

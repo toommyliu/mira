@@ -66,6 +66,16 @@ impl Tool {
             Tool::Packets => shown_tab::close::<packets::Packets>(client, cx),
         }
     }
+
+    fn follow(self, from: EntityId, to: Entity<Client>, moved: Vec<EntityId>, cx: &mut App) {
+        let follow = match self {
+            Tool::Scripts => shown_tab::follow::<scripts::ScriptsWindow>,
+            Tool::Environment => shown_tab::follow::<environment::Environment>,
+            Tool::LoaderGrabber => shown_tab::follow::<loader_grabber::LoaderGrabber>,
+            Tool::Packets => shown_tab::follow::<packets::Packets>,
+        };
+        follow(from, to, moved, cx);
+    }
 }
 
 pub(crate) fn init(folder: PathBuf, types: PathBuf, cx: &mut App) {
@@ -78,6 +88,12 @@ pub(crate) fn init(folder: PathBuf, types: PathBuf, cx: &mut App) {
             }
         });
     });
+}
+
+pub(super) fn follow(from: EntityId, to: &Entity<Client>, moved: &[EntityId], cx: &mut App) {
+    for tool in Tool::ALL {
+        tool.follow(from, to.clone(), moved.to_vec(), cx);
+    }
 }
 
 pub(super) fn close(client: EntityId, cx: &mut App) {

@@ -373,6 +373,26 @@ pub(super) struct BarState {
 impl BarState {
     pub(super) fn new(window: &mut Window, cx: &mut Context<PlayerView>) -> Self {
         let inputs = GameBarInputs::new(cx);
+        let subscriptions = Self::watch(&inputs, window, cx);
+        Self {
+            inputs,
+            location: None,
+            map_revision: 0,
+            identity: None,
+            toggle_panel: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub(super) fn move_to(&mut self, window: &mut Window, cx: &mut Context<PlayerView>) {
+        self._subscriptions = Self::watch(&self.inputs, window, cx);
+    }
+
+    fn watch(
+        inputs: &GameBarInputs,
+        window: &mut Window,
+        cx: &mut Context<PlayerView>,
+    ) -> Vec<Subscription> {
         let mut subscriptions = Vec::new();
         for setting in Setting::ALL {
             let input = inputs.get(setting);
@@ -387,14 +407,7 @@ impl BarState {
                 }),
             );
         }
-        Self {
-            inputs,
-            location: None,
-            map_revision: 0,
-            identity: None,
-            toggle_panel: None,
-            _subscriptions: subscriptions,
-        }
+        subscriptions
     }
 
     pub(super) fn located(&mut self, arrival: Option<Arrival>) -> Option<Identity> {
