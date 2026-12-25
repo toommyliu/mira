@@ -304,6 +304,9 @@ async fn wait_for_target(
         if matches!(change, Waited::Ready(TargetChange::Moved)) {
             return Ok(Sought::Moved);
         }
+        if bridge::player::is_in_game_at(loader, Some(&here))? {
+            continue;
+        }
         if !auth::in_game(loader)? {
             return Ok(Sought::OutOfGame);
         }
@@ -880,6 +883,7 @@ impl<L: Loader, S: Fn(fn(&Event) -> bool) -> Subscription> Farming<'_, L, S> {
             Sought::Moved => return self.recover().await,
             Sought::OutOfGame => return Ok(Some(Farmed::Interrupted)),
         };
+        fighter.restart();
         let killed = fight(
             loader,
             self.subscribe,
@@ -1693,6 +1697,7 @@ mod tests {
         pin!(hunt);
         assert!(timeout(TICK, &mut hunt).await.is_err());
 
+        let before = loader.total_calls();
         fight.borrow_mut().monsters[0].hp = 1;
         for _ in 0..300 {
             events.publish(&respawned(2));
@@ -1705,6 +1710,10 @@ mod tests {
                 .unwrap()
                 .mon_map_id,
             MonMapId(1)
+        );
+        assert_eq!(
+            &loader.calls()[before..],
+            ["player.isInGameAt", "world.getMonsters"]
         );
     }
 
@@ -2511,6 +2520,7 @@ mod tests {
         );
         let fight = fight.borrow();
         assert_eq!(fight.held, 2);
+        assert_eq!(fight.cast, [1, 1, 1]);
         assert!(fight.monsters.iter().all(|monster| monster.hp == 0));
         assert_eq!(loader.count("items.held"), 3);
         assert_eq!(loader.count("drops.accept"), 0);
