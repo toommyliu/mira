@@ -131,7 +131,9 @@ impl Card {
             return true;
         }
         if let Some(alias) = &self.redacted {
-            return alias.to_lowercase().contains(&query);
+            return [alias, &self.place.text]
+                .iter()
+                .any(|text| text.to_lowercase().contains(&query));
         }
         let job = match &self.job {
             CardJob::Line(line) => line.text.as_ref(),
@@ -158,8 +160,13 @@ pub(super) fn card(account: &Account, presence: &Presence, now: Instant) -> Card
     build_card(account.server.as_deref(), presence, now, None)
 }
 
-pub(super) fn redacted_card(alias: SharedString, presence: &Presence, now: Instant) -> Card {
-    build_card(None, presence, now, Some(alias))
+pub(super) fn redacted_card(
+    alias: SharedString,
+    account: &Account,
+    presence: &Presence,
+    now: Instant,
+) -> Card {
+    build_card(account.server.as_deref(), presence, now, Some(alias))
 }
 
 fn build_card(
