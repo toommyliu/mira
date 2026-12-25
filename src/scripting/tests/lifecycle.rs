@@ -209,6 +209,165 @@ export default function* () {
 }
 
 #[test]
+fn exit_fails_without_logging_out_when_cleanup_exceeds_its_grace() {
+    let limits = Limits {
+        stop_grace: Duration::from_millis(150),
+        ..Limits::default()
+    };
+    for cleanup in ["yield* Script.sleep(500);", "for (;;) {}"] {
+        let folder = Folder::new(&[(
+            "main.js",
+            &format!(
+                r#"import {{ Script }} from "mira";
+
+export default function* () {{
+  try {{
+    yield* Script.exit({{ logout: true, closeTab: true }});
+  }} finally {{
+    console.log("cleaning up");
+    {cleanup}
+    console.log("finished cleanup");
+  }}
+}}
+"#
+            ),
+        )]);
+        let player = FakePlayer::default();
+        let finished = start(
+            &folder,
+            "main.js",
+            limits,
+            player.answering(|_, _| Some(Ok(json!(null)))),
+        )
+        .finish();
+        assert_eq!(player.seen(), [Seen::Ended]);
+        assert_eq!(finished.logs, ["cleaning up"]);
+        assert!(failure(&finished.outcome).0.contains("cleanup"));
+    }
+}
+
+#[test]
+fn shutdown_waits_for_the_active_follow_when_a_previous_one_is_still_stopping() {
+    use crate::scripting::follow::Request as F;
+
+    enum Release {
+        BeforeStop,
+        DuringExit(std::ops::Range<usize>),
+    }
+
+    fn reply(calls: impl Iterator<Item = Call>) {
+        for call in calls {
+            call.reply.send(Ok(json!(null)));
+        }
+    }
+
+    let folder = Folder::new(&[(
+        "main.js",
+        r#"import { Effect } from "effect";
+import { Player, Script } from "mira";
+
+export default function* () {
+  const first = yield* Player.follow("Leader");
+  yield* Effect.forkChild(first.stop(), { startImmediately: true });
+  yield* Player.follow("Other");
+  try {
+    yield* Player.getMp();
+    yield* Script.exit();
+  } finally {
+    console.log("cleanup");
+  }
+}
+"#,
+    )]);
+    for release in [
+        Release::BeforeStop,
+        Release::DuringExit(0..2),
+        Release::DuringExit(2..4),
+    ] {
+        let external = matches!(release, Release::BeforeStop);
+        let player = FakePlayer::default();
+        let (stopping, stopped) = mpsc::channel();
+        let (queued, ready) = mpsc::channel();
+        let (resume, paused) = mpsc::channel();
+        let grace = Duration::from_millis(150);
+        let started = start(
+            &folder,
+            "main.js",
+            Limits {
+                stop_grace: grace,
+                ..Limits::default()
+            },
+            player.answering(move |request, held| match request {
+                Request::Follow(F::Next) => None,
+                Request::Follow(F::Stop) => {
+                    stopping.send(()).unwrap();
+                    None
+                }
+                Request::Player(P::Mp) if external => {
+                    reply(held.drain(..2));
+                    queued.send(()).unwrap();
+                    paused.recv_timeout(Duration::from_secs(5)).unwrap();
+                    Some(Ok(json!(50)))
+                }
+                _ => Some(Ok(json!(null))),
+            }),
+        );
+        if external {
+            ready.recv_timeout(Duration::from_secs(5)).unwrap();
+            started.run.stop();
+            resume.send(()).unwrap();
+        }
+        for _ in 0..2 {
+            stopped.recv_timeout(Duration::from_secs(5)).unwrap();
+        }
+        if let Release::DuringExit(first) = release {
+            reply(player.held.lock().unwrap().drain(first));
+        }
+        assert_eq!(
+            started.outcome.recv_timeout(grace * 2),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+        assert!(started.logs.lock().unwrap().is_empty());
+        reply(player.held.lock().unwrap().drain(..));
+        let finished = started.finish();
+        if external {
+            assert_eq!(finished.outcome, Outcome::Stopped);
+        } else {
+            assert!(matches!(finished.outcome, Outcome::Exited { .. }));
+        }
+        assert_eq!(finished.logs, ["cleanup"]);
+    }
+}
+
+#[test]
+fn exit_fails_when_logout_never_replies() {
+    let folder = Folder::new(&[(
+        "main.js",
+        r#"import { Script } from "mira";
+export default function* () {
+  yield* Script.exit({ logout: true, closeTab: true });
+}
+"#,
+    )]);
+    let player = FakePlayer::default();
+    let finished = start(
+        &folder,
+        "main.js",
+        Limits {
+            logout_grace: Duration::from_millis(150),
+            ..Limits::default()
+        },
+        player.answering(|_, _| None),
+    )
+    .finish();
+    assert_eq!(
+        player.seen(),
+        [Seen::Call(1, Request::Auth(A::Logout)), Seen::Ended]
+    );
+    assert!(failure(&finished.outcome).0.contains("logout"));
+}
+
+#[test]
 fn exiting_runs_cleanup_and_cannot_be_caught() {
     let finished = run(&[(
         "main.ts",
@@ -649,7 +808,10 @@ export default function* () {
     let started = start(
         &folder,
         "main.ts",
-        Limits::default(),
+        Limits {
+            stop_grace: Duration::from_millis(150),
+            ..Limits::default()
+        },
         player.answering(|request, _| match request {
             Request::Auth(A::Logout) => None,
             _ => Some(Ok(json!(null))),

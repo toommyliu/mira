@@ -10,6 +10,7 @@ import * as Scope from "effect/Scope";
 
 import { callDomain } from "./call.ts";
 import { drive, type Yielded } from "./drive.ts";
+import { connected } from "./native.ts";
 import { background, exited, exiting, failed, stopping, type ExitRequest } from "./run.ts";
 
 export { preserveThrow } from "./drive.ts";
@@ -102,6 +103,8 @@ export function start(exported: unknown, settle: Settle): () => void {
           return result;
         }
         if (!request.logout) return Effect.void;
+        if (!connected().beginLogout())
+          return Effect.die(new Error("Script.exit cleanup timed out"));
         const logout = callDomain("auth")<void>("logout");
         return request.closeTab ? Effect.andThen(logout, Effect.sleep("1 second")) : logout;
       }),

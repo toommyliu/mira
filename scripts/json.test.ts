@@ -19,6 +19,8 @@ async function run(script: () => Generator) {
 test("Fs.readJson ignores one leading BOM and Fs.read preserves the file", async () => {
   let text = json;
   connect({
+    beginExit: () => assert.fail(),
+    beginLogout: () => assert.fail(),
     call(id) {
       queueMicrotask(() => deliver(id, JSON.stringify({ ok: { ok: true, value: text } })));
     },

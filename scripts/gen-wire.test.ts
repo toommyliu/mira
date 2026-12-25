@@ -373,6 +373,8 @@ test("newtype and custom serde mappings reject incompatible Rust declarations", 
 function captureRequests(reply = '{"ok":{"ok":true,"status":200}}') {
   const requests: unknown[] = [];
   connect({
+    beginExit: () => assert.fail(),
+    beginLogout: () => assert.fail(),
     call(id, request) {
       requests.push(JSON.parse(request));
       queueMicrotask(() => deliver(id, reply));

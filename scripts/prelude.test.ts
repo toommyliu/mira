@@ -32,6 +32,8 @@ function installPrelude(t: TestContext, now: () => number = () => 0) {
     inputs: "{}",
     now,
     log: () => assert.fail(),
+    beginExit: () => assert.fail(),
+    beginLogout: () => assert.fail(),
     status: () => assert.fail(),
     call: () => assert.fail(),
     cancel: () => assert.fail(),

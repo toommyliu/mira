@@ -1,4 +1,6 @@
 export type Native = {
+  readonly beginExit: () => boolean;
+  readonly beginLogout: () => boolean;
   readonly status: (message: string | null) => void;
   readonly call: (id: number, request: string) => void;
   readonly cancel: (id: number) => void;
@@ -21,7 +23,7 @@ export const connect = (host: Native): void => {
   native = host;
 };
 
-const connected = (): Native => {
+export const connected = (): Native => {
   if (native === undefined) throw new Error("Mira's runtime isn't connected");
   return native;
 };
