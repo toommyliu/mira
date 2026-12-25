@@ -2,6 +2,8 @@ import { render } from "@solidjs/web";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 import { App } from "../src/App.tsx";
+// App loads the dashboard lazily, and a cold load can outlast vi.waitFor.
+import "../src/shell.tsx";
 
 const LINK = "https://my-mac.example.ts.net/pair#code";
 
