@@ -235,7 +235,7 @@ fn rows_in_a_sidebar(theme: &Theme, rows: Vec<TabRow>, current: usize) -> impl I
                     })
                     .vertical()
                     .selected(current)
-                    .on_reorder(|_, _, _, _| {}),
+                    .on_move(|_, _, _, _| {}),
                 ),
         )
 }
@@ -1152,7 +1152,7 @@ impl Render for ScrollingRows {
         .vertical()
         .selected(6)
         .track_scroll(&self.scroll)
-        .on_reorder(|_, _, _, _| {});
+        .on_move(|_, _, _, _| {});
         div()
             .window_text(&theme)
             .flex()

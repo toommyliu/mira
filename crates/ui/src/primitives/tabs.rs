@@ -1,13 +1,15 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Div, ElementId, Entity, FontWeight, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement, RenderOnce, Role, ScrollHandle, SharedString, Stateful,
-    StatefulInteractiveElement as _, Styled as _, Window, div, prelude::FluentBuilder as _, px,
+    AnyElement, App, Bounds, Div, ElementId, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, KeyDownEvent, ParentElement, Pixels, RenderOnce, Role, ScrollHandle, SharedString,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 
 use super::{
-    Button, ContextMenu, DropdownMenu, Flow, HoverCard, Icon, MenuItem, Pose, Scrollbar, Sortable,
+    Button, Carried, Carry, ContextMenu, DropdownMenu, Flow, Guests, HoverCard, Icon, MenuItem,
+    Pose, Scrollbar, Sortable,
     button::Size,
     menu::{self, Handler, ItemsBuilder, MenuState},
 };
@@ -18,9 +20,32 @@ use crate::{
 };
 
 type TabBuilder = Rc<dyn Fn(usize) -> Tab>;
-type ReorderHandler = Rc<dyn Fn(usize, usize, &mut Window, &mut App)>;
+type PickHandler = Rc<dyn Fn(Pick, &mut Window, &mut App)>;
+type MoveHandler = Rc<dyn Fn(&[usize], usize, &mut Window, &mut App)>;
+type HeldRenderer = Rc<dyn Fn(&Carried, &mut Window, &mut App) -> Option<AnyElement>>;
+type CarryHandler = Rc<dyn Fn(Carry, &mut Window, &mut App)>;
 
 const GROUP: &str = "tab";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Pick {
+    Toggle(usize),
+    Extend(usize),
+    Clear,
+}
+
+impl Pick {
+    fn of(event: &gpui::ClickEvent, index: usize) -> Option<Self> {
+        let modifiers = event.modifiers();
+        if modifiers.platform {
+            Some(Self::Toggle(index))
+        } else if modifiers.shift {
+            Some(Self::Extend(index))
+        } else {
+            None
+        }
+    }
+}
 
 pub struct Tab {
     label: SharedString,
@@ -135,7 +160,12 @@ pub struct Tabs {
     scroll: Option<ScrollHandle>,
     on_select: Option<IndexHandler>,
     on_activate: Option<IndexHandler>,
-    on_reorder: Option<ReorderHandler>,
+    keys: Option<Rc<[ElementId]>>,
+    picked: Rc<[usize]>,
+    on_pick: Option<PickHandler>,
+    on_move: Option<MoveHandler>,
+    roaming: Option<(Bounds<Pixels>, HeldRenderer, CarryHandler)>,
+    hosting: Option<(Guests, IndexHandler)>,
 }
 
 impl Tabs {
@@ -157,7 +187,12 @@ impl Tabs {
             scroll: None,
             on_select: None,
             on_activate: None,
-            on_reorder: None,
+            keys: None,
+            picked: Rc::default(),
+            on_pick: None,
+            on_move: None,
+            roaming: None,
+            hosting: None,
         }
     }
 
@@ -201,8 +236,42 @@ impl Tabs {
         self
     }
 
-    pub fn on_reorder(mut self, f: impl Fn(usize, usize, &mut Window, &mut App) + 'static) -> Self {
-        self.on_reorder = Some(Rc::new(f));
+    pub fn keys(mut self, keys: impl IntoIterator<Item = impl Into<ElementId>>) -> Self {
+        self.keys = Some(keys.into_iter().map(Into::into).collect());
+        self
+    }
+
+    pub fn picked(mut self, picked: Rc<[usize]>) -> Self {
+        self.picked = picked;
+        self
+    }
+
+    pub fn on_pick(mut self, f: impl Fn(Pick, &mut Window, &mut App) + 'static) -> Self {
+        self.on_pick = Some(Rc::new(f));
+        self
+    }
+
+    pub fn on_move(mut self, f: impl Fn(&[usize], usize, &mut Window, &mut App) + 'static) -> Self {
+        self.on_move = Some(Rc::new(f));
+        self
+    }
+
+    pub fn roams(
+        mut self,
+        home: Bounds<Pixels>,
+        held: impl Fn(&Carried, &mut Window, &mut App) -> Option<AnyElement> + 'static,
+        on_carry: impl Fn(Carry, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.roaming = Some((home, Rc::new(held), Rc::new(on_carry)));
+        self
+    }
+
+    pub fn hosts(
+        mut self,
+        guests: Option<Guests>,
+        on_arrive: impl Fn(usize, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.hosting = guests.map(|guests| (guests, Rc::new(on_arrive) as IndexHandler));
         self
     }
 }
@@ -221,6 +290,8 @@ struct Render {
     menu: Entity<MenuState>,
     on_select: Option<IndexHandler>,
     on_activate: Option<IndexHandler>,
+    picked: Rc<[usize]>,
+    on_pick: Option<PickHandler>,
     theme: Theme,
 }
 
@@ -232,6 +303,8 @@ impl Render {
         let focus = self.focus.clone();
         let on_select = self.on_select.clone();
         let on_activate = self.on_activate.clone();
+        let on_pick = self.on_pick.clone();
+        let picked = self.picked.contains(&index);
         let clickable = on_select.is_some() || on_activate.is_some();
         let base = div()
             .id(index)
@@ -240,7 +313,7 @@ impl Render {
             .when_some(tab.description.clone(), |tab, description| {
                 tab.aria_description(description)
             })
-            .aria_selected(current)
+            .aria_selected(current || picked)
             .aria_position_in_set(index + 1)
             .aria_size_of_set(self.count)
             .when(current, |tab| {
@@ -251,7 +324,11 @@ impl Render {
             .when(clickable && pose == Pose::Rest, |tab| {
                 tab.on_click(move |event, window, cx| {
                     window.focus(&focus, cx);
-                    if event.click_count() >= 2
+                    if let Some(on_pick) = &on_pick
+                        && let Some(pick) = Pick::of(event, index)
+                    {
+                        on_pick(pick, window, cx);
+                    } else if event.click_count() >= 2
                         && let Some(on_activate) = &on_activate
                     {
                         on_activate(index, window, cx);
@@ -448,6 +525,21 @@ impl Render {
                     .text_color(theme.sidebar_accent_foreground)
                     .when(!page, |row| row.font_weight(FontWeight::MEDIUM))
             })
+            .when(
+                !current && pose != Pose::Lifted && self.picked.contains(&index),
+                |tab| {
+                    tab.bg(hover_fill)
+                        .text_color(theme.sidebar_accent_foreground)
+                        .child(
+                            div()
+                                .absolute()
+                                .inset_0()
+                                .rounded(theme.radius.control)
+                                .border_1()
+                                .border_color(theme.sidebar_ring.opacity(0.5)),
+                        )
+                },
+            )
             .when(!current && pose == Pose::Rest, |tab| {
                 tab.hover(|style| style.bg(hover_fill))
             })
@@ -557,6 +649,8 @@ impl RenderOnce for Tabs {
             menu: menu.clone(),
             on_select: self.on_select.clone(),
             on_activate: self.on_activate.clone(),
+            picked: self.picked.clone(),
+            on_pick: self.on_pick.clone(),
             theme: cx.theme().clone(),
         };
         let (selected, count) = (self.selected, self.count);
@@ -572,6 +666,7 @@ impl RenderOnce for Tabs {
         };
         let on_key = self.on_select;
         let on_activate = self.on_activate;
+        let on_pick = self.on_pick.filter(|_| !self.picked.is_empty());
         let scrolls = self.scroll.is_some();
         let tab = self.tab;
         let list = div()
@@ -598,6 +693,13 @@ impl RenderOnce for Tabs {
                         on_activate(selected, window, cx);
                         cx.stop_propagation();
                     }
+                    return;
+                }
+                if stroke.key == "escape"
+                    && let Some(on_pick) = &on_pick
+                {
+                    on_pick(Pick::Clear, window, cx);
+                    cx.stop_propagation();
                     return;
                 }
                 let Some(step) = Step::from_key(event, axis) else {
@@ -635,16 +737,32 @@ impl RenderOnce for Tabs {
                         })
                 }
             });
-        let tabs = match self.on_reorder {
-            Some(reorder) => {
+        let tabs = match self.on_move {
+            Some(on_move) => {
                 let flow = if vertical { Flow::Column } else { Flow::Row };
-                let sortable = Sortable::new(
+                let keys = self
+                    .keys
+                    .unwrap_or_else(|| (0..count).map(ElementId::from).collect());
+                let mut sortable = Sortable::new(
                     list,
                     flow,
-                    0..count,
+                    keys.iter().cloned(),
                     move |(index, pose), window, cx| render.tab(index, pose, window, cx),
-                    move |from, to, window, cx| reorder(from, to, window, cx),
-                );
+                    move |rows, to, window, cx| on_move(rows, to, window, cx),
+                )
+                .picked(self.picked);
+                if let Some((guests, on_arrive)) = self.hosting {
+                    sortable = sortable.hosts(Some(guests), move |at, window, cx| {
+                        on_arrive(at, window, cx)
+                    });
+                }
+                if let Some((home, held, on_carry)) = self.roaming {
+                    sortable = sortable.roams(
+                        home,
+                        move |carried, window, cx| held(carried, window, cx),
+                        move |carry, window, cx| on_carry(carry, window, cx),
+                    );
+                }
                 match &self.scroll {
                     Some(scroll) => sortable.scrolls(scroll).into_any_element(),
                     None => sortable.into_any_element(),

@@ -1085,10 +1085,14 @@ impl Client {
         }
     }
 
-    fn move_session(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+    fn move_sessions(&mut self, rows: &[usize], to: usize, cx: &mut Context<Self>) {
         let active = self.sessions[self.active].number;
-        let session = self.sessions.remove(from);
-        self.sessions.insert(to, session);
+        let (moving, mut order): (Vec<_>, Vec<_>) = std::mem::take(&mut self.sessions)
+            .into_iter()
+            .enumerate()
+            .partition(|(row, _)| rows.contains(row));
+        order.splice(to..to, moving);
+        self.sessions = order.into_iter().map(|(_, session)| session).collect();
         cx.emit(TabsChanged);
         self.active = self
             .sessions
@@ -1293,6 +1297,7 @@ impl Client {
         let selector = client.clone();
         let opener = client.clone();
         let mover = client.clone();
+        let keys: Vec<_> = rows.iter().map(|row| ("session", row.number)).collect();
         let face_theme = theme.clone();
         let tabs = Tabs::new("sessions", "Tabs", rows.len(), move |index| {
             let row = &rows[index];
@@ -1312,6 +1317,7 @@ impl Client {
             })
         })
         .vertical()
+        .keys(keys)
         .selected(active)
         .track_scroll(&self.tab_scroll)
         .on_select(move |index, window, cx| {
@@ -1324,9 +1330,9 @@ impl Client {
                 .update(cx, |client, cx| client.show_single(index, window, cx))
                 .ok();
         })
-        .on_reorder(move |from, to, _, cx| {
+        .on_move(move |rows, to, _, cx| {
             mover
-                .update(cx, |client, cx| client.move_session(from, to, cx))
+                .update(cx, |client, cx| client.move_sessions(rows, to, cx))
                 .ok();
         });
         let list = EdgePills::over(

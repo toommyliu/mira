@@ -392,7 +392,7 @@ fn grid_reordering_keeps_each_player_with_its_hitbox_during_a_resize(
     let (first_size, first_frame) = next_frame_request(&a);
     let (second_size, second_frame) = next_frame_request(&b);
     assert_eq!(first_size, second_size);
-    cx.update(|_, cx| client.update(cx, |client, cx| client.move_session(0, 1, cx)));
+    cx.update(|_, cx| client.update(cx, |client, cx| client.move_sessions(&[0], 1, cx)));
     cx.run_until_parked();
     client.read_with(cx, |client, _| assert_eq!(client.sessions[1].view, active));
     assert!(first_frame.try_send(Surface::new(first_size)).is_ok());
@@ -401,7 +401,7 @@ fn grid_reordering_keeps_each_player_with_its_hitbox_during_a_resize(
     check_positions(cx, 1);
     cx.update(|_, cx| {
         client.update(cx, |client, cx| {
-            client.move_session(1, 0, cx);
+            client.move_sessions(&[1], 0, cx);
             assert_eq!(client.sessions[1].view, other);
         });
     });

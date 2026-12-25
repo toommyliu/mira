@@ -556,7 +556,7 @@ impl RenderOnce for List {
                 Flow::Column,
                 0..count,
                 move |(index, pose), window, cx| options.render(index, pose, window, cx),
-                move |from, to, window, cx| reorder(from, to, window, cx),
+                move |rows, to, window, cx| reorder(rows[0], to, window, cx),
             )
             .scrolls(&scroll)
             .pin_first(self.pinned)
