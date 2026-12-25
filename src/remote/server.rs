@@ -982,7 +982,7 @@ impl LogEvent<'_> {
 struct LineJson<'a> {
     id: u64,
     at: i64,
-    level: &'static str,
+    level: Level,
     text: &'a str,
     #[serde(skip_serializing_if = "Option::is_none")]
     detail: Option<&'a str>,
@@ -997,12 +997,7 @@ impl<'a> LineJson<'a> {
         Self {
             id: line.id,
             at: line.at,
-            level: match line.level {
-                Level::Debug => "debug",
-                Level::Info => "info",
-                Level::Warn => "warn",
-                Level::Error => "error",
-            },
+            level: line.level,
             text: &line.text,
             detail: line.detail.as_deref(),
             run: line.run,
