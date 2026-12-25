@@ -65,7 +65,10 @@ fn wants(from: Option<Sender>, cmds: Option<Vec<String>>) -> impl Fn(&Event) -> 
             packet.from == Sender::Client
                 && from != Some(Sender::Server)
                 && cmds.as_ref().is_none_or(|cmds| {
-                    let cmd = packet.text.split('%').nth(3);
+                    let cmd = packet
+                        .text
+                        .split_once("%xt%")
+                        .and_then(|(_, body)| body.split('%').nth(1));
                     cmds.iter().any(|wanted| Some(wanted.as_str()) == cmd)
                 })
         }),
@@ -158,6 +161,9 @@ mod tests {
                 line: "[Sending - STR]: %xt%zm%afkx%1%".into(),
             },
             Event::SmartFoxDebug {
+                line: "[Sending]: %other%zm%afk%1%xt%zm%moveToCell%1%".into(),
+            },
+            Event::SmartFoxDebug {
                 line: "[ RECEIVED ]: %xt%afk%-1%, (len: 11)".into(),
             },
             Event::ExtensionResponse {
@@ -186,7 +192,7 @@ mod tests {
             ] })
         );
         let everything = next(&feeds, 3).await;
-        assert_eq!(everything["items"].as_array().unwrap().len(), 6);
+        assert_eq!(everything["items"].as_array().unwrap().len(), 7);
     }
 
     #[tokio::test]

@@ -31,8 +31,8 @@ export default function* () {
         Limits::default(),
         player.answering(|request, _| match request {
             Request::Feeds(F::Next { .. }) => batch(json!([
-                server(json!({ "type": "json", "dataObj": { "cmd": "loadShops" } })),
                 server(json!({ "type": "json", "dataObj": { "cmd": "loadShop", "shopId": 5 } })),
+                server(json!({ "type": "json", "dataObj": { "cmd": "loadShop", "shopId": 6 } })),
             ])),
             Request::Packets(PK::SendToServer { .. }) => Some(Ok(json!(true))),
             _ => Some(Ok(json!(null))),
@@ -161,7 +161,9 @@ fn a_subscription_keeps_packets_that_arrive_after_a_wait_on_it_gives_up() {
 import { Packets } from "mira";
 
 export default function* () {
-  const subscription = yield* Packets.subscribe({ cmd: "ct" });
+  const cmd = ["ct", "respawnMon"];
+  const subscription = yield* Packets.subscribe({ cmd });
+  cmd.shift();
   console.log((yield* Effect.timeoutOption(subscription.take(), "30 millis"))._tag);
   console.log((yield* subscription.take()).cmd);
 }
@@ -184,9 +186,10 @@ export default function* () {
     }
     for held in player.held.lock().unwrap().drain(..) {
         held.reply.send(
-            batch(json!([server(
-                json!({ "type": "json", "dataObj": { "cmd": "ct" } })
-            )]))
+            batch(json!([
+                server(json!({ "type": "json", "dataObj": { "cmd": "ct" } })),
+                server(json!({ "type": "str", "dataObj": ["respawnMon", "-1", "4"] })),
+            ]))
             .unwrap(),
         );
     }

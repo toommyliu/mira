@@ -1476,12 +1476,8 @@ const waitFor = <A>(
 
 type RawPacket = { readonly from: "client" | "server"; readonly packet: string };
 
-const readPacket =
-  (cmds: readonly string[] | undefined): Read<RawPacket, Packet> =>
-  ({ from, packet }) => {
-    const read = from === "client" ? readClient(packet) : readServer(packet);
-    return read !== undefined && (cmds === undefined || cmds.includes(read.cmd)) ? read : undefined;
-  };
+const readPacket: Read<RawPacket, Packet> = ({ from, packet }) =>
+  from === "client" ? readClient(packet) : readServer(packet);
 
 const readClient = (packet: string): ClientPacket | undefined => {
   const start = packet.indexOf("%xt%");
@@ -1517,11 +1513,11 @@ const readServer = (packet: string): ServerPacket | undefined => {
   return undefined;
 };
 
-const openPackets = <F extends PacketFilter>(filter: F) => {
-  const cmds = typeof filter.cmd === "string" ? [filter.cmd] : filter.cmd;
+const openPackets = <F extends PacketFilter>({ from, cmd }: F) => {
+  const cmds = typeof cmd === "string" ? [cmd] : cmd?.slice();
   return openFeed(
-    (id) => packets("subscribe", { id, from: filter.from, cmds }),
-    readPacket(cmds) as Read<RawPacket, PacketFor<F>>,
+    (id) => packets("subscribe", { id, from, cmds }),
+    readPacket as Read<RawPacket, PacketFor<F>>,
   );
 };
 
