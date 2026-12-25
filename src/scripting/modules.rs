@@ -401,6 +401,7 @@ fn compile(
     }
     let mut program = parsed.program;
     let scoping = SemanticBuilder::new()
+        .with_enum_eval(true)
         .build(&program)
         .semantic
         .into_scoping();

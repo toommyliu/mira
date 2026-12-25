@@ -31,6 +31,23 @@ export default function* () {
 }
 
 #[test]
+fn typescript_enums_keep_string_aliases_and_members_from_earlier_declarations() {
+    let finished = run(&[(
+        "main.ts",
+        r#"
+        enum Zone { Left = "r2", Start = Left }
+        enum Difficulty { Normal = 1 }
+        enum Difficulty { Default = Normal }
+        export default function* () {
+          console.log(Object.values(Zone).join(","), Difficulty.Default);
+        }
+        "#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(finished.logs, ["r2,r2 1"]);
+}
+
+#[test]
 fn plain_javascript_modules_run_as_written() {
     let finished = run(&[
         (
