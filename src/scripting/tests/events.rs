@@ -162,7 +162,9 @@ import { Packets } from "mira";
 
 export default function* () {
   const cmd = ["ct", "respawnMon"];
-  const subscription = yield* Packets.subscribe({ cmd });
+  const subscribe = Packets.subscribe({ cmd });
+  cmd.push("afk");
+  const subscription = yield* subscribe;
   cmd.shift();
   console.log((yield* Effect.timeoutOption(subscription.take(), "30 millis"))._tag);
   console.log((yield* subscription.take()).cmd);
@@ -196,8 +198,16 @@ export default function* () {
     let finished = started.finish();
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(finished.logs, ["None", "ct"]);
-    let nexts = player
-        .seen()
+    let seen = player.seen();
+    assert!(
+        matches!(
+            seen.first(),
+            Some(Seen::Call(_, Request::Packets(PK::Subscribe { cmds: Some(cmds), .. })))
+                if cmds == &["ct", "respawnMon"]
+        ),
+        "{seen:?}"
+    );
+    let nexts = seen
         .into_iter()
         .filter(|seen| matches!(seen, Seen::Call(_, Request::Feeds(F::Next { .. }))))
         .count();
