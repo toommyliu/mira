@@ -959,10 +959,6 @@ code.type a:hover {
   text-decoration-color: color-mix(in oklch, currentColor 35%, transparent);
 }
 
-.comment > :last-child {
-  margin-bottom: 0;
-}
-
 .deprecation {
   display: flex;
   gap: 8px;
@@ -1005,6 +1001,10 @@ dt > code.deprecated {
   align-items: baseline;
   margin: 0 0 16px;
   font-size: 14px;
+}
+
+.comment > :last-child {
+  margin-bottom: 0;
 }
 
 .comment-meta > div {
