@@ -844,7 +844,7 @@ impl SettingsWindow {
             )),
             Section::titled("Privacy").row(Row::new(
                 "Redact",
-                Some("Hide names, gear, chat, gold, rooms and servers on screen."),
+                Some("Hide names, gear, chat, gold and rooms on screen."),
                 Switch::new("redact", "Redact", settings.redact)
                     .hide_label()
                     .on_toggle(|on, _, cx| {

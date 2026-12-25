@@ -1270,7 +1270,7 @@ fn snapshot_redacted_tabs() {
                         name: name.into(),
                         username: username.into(),
                         password: "canary".into(),
-                        server: Some("Canary Server".into()),
+                        server: Some("Artix".into()),
                     };
                     let tab = cx.new(|cx| PlayerView::detached(window, cx));
                     tab.update(cx, |tab, cx| {
@@ -1281,7 +1281,7 @@ fn snapshot_redacted_tabs() {
                             level: Some(100),
                             class: None,
                         };
-                        let server = Some("Canary Server".into());
+                        let server = Some("Artix".into());
                         tab.signed_in(ConnectionStatus::Online { server, player }, cx);
                     });
                     client.hold(tab, window, cx);
@@ -1304,7 +1304,11 @@ fn snapshot_redacted_tabs() {
                 assert_eq!(titles[..2], ["Account 1", "Account 2"]);
                 let manual = titles[2].strip_prefix("Account ").map(str::parse::<usize>);
                 assert!(matches!(manual, Some(Ok(3 | 4))), "{titles:?}");
-                assert!(rows.iter().all(|row| row.glance.server.is_none()));
+                assert!(
+                    rows[..2]
+                        .iter()
+                        .all(|row| row.glance.server.as_deref() == Some("Artix"))
+                );
                 let setup = Home::Setup {
                     id: SetupId::numbered(7),
                     name: "Canary Setup".into(),

@@ -603,7 +603,7 @@ fn snapshot_redacted_accounts() {
                 "name": name,
                 "username": username,
                 "password": "x",
-                "server": "Canary Server",
+                "server": "Twig",
             })),
         })
         .to_string(),
@@ -619,7 +619,7 @@ fn snapshot_redacted_accounts() {
     );
     let online = Presence::Open(Summary {
         place: Some(Place {
-            server: Some("Canary Server".into()),
+            server: Some("Artix".into()),
             area: Some("battleon-4242".into()),
             cell: Some("Enter".into()),
         }),
@@ -632,6 +632,7 @@ fn snapshot_redacted_accounts() {
         init_schedules(&dir, fixed_now, cx);
         let presences = accounts
             .iter()
+            .take(1)
             .map(|(_, username)| (id(username), online.clone()))
             .collect();
         let manager = cx.new(|cx| {
@@ -649,7 +650,7 @@ fn snapshot_redacted_accounts() {
             assert!(
                 cards
                     .iter()
-                    .all(|(account, _)| account.server.as_deref() == Some("Canary Server"))
+                    .all(|(account, _)| account.server.as_deref() == Some("Twig"))
             );
             let display_names: Vec<_> = cards
                 .iter()
@@ -665,7 +666,8 @@ fn snapshot_redacted_accounts() {
             );
             assert!(!shown.to_lowercase().contains("canary"), "{shown}");
             assert!(!shown.contains("4242"), "{shown}");
-            assert!(shown.contains("Battleon"), "{shown}");
+            assert!(shown.contains("Artix · battleon"), "{shown}");
+            assert!(shown.contains("Twig"), "{shown}");
             let found = |query: &str, cx: &mut Context<Manager>| {
                 set_text(&manager.search, query, cx);
                 manager
@@ -675,7 +677,9 @@ fn snapshot_redacted_accounts() {
                     .collect::<Vec<_>>()
             };
             assert_eq!(found("canary", cx), []);
+            assert_eq!(found("4242", cx), []);
             assert_eq!(found("Account 1", cx), [id("canarymain")]);
+            assert_eq!(found("artix", cx), [id("canarymain")]);
             set_text(&manager.search, "", cx);
         });
         manager

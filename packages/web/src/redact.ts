@@ -218,9 +218,7 @@ const alias = (label: string, number: number | undefined) =>
   number === undefined ? label : `${label} ${number}`;
 
 export function mapName(area: string): string {
-  const [, map = area] = /^(.+)-\d+$/.exec(area) ?? [];
-  const [first = "", ...rest] = map;
-  return first.toUpperCase() + rest.join("");
+  return /^(.+)-\d+$/.exec(area)?.[1] ?? area;
 }
 
 function hidden<T extends Row>(row: T, name: string | null): T {
@@ -231,9 +229,7 @@ function hidden<T extends Row>(row: T, name: string | null): T {
     setup: null,
     script: script === null ? null : { ...script, activity: null },
     place:
-      place === null
-        ? null
-        : { ...place, server: null, area: place.area === null ? null : mapName(place.area) },
+      place === null ? null : { ...place, area: place.area === null ? null : mapName(place.area) },
   };
 }
 
@@ -242,7 +238,7 @@ export function redacted(fleet: Fleet, aliases: Aliases): Fleet {
     ...fleet,
     accounts: fleet.accounts.map((account) => {
       const name = alias("Account", aliases.accounts.get(account.id));
-      return { ...hidden(account, name), name, username: name, preferredServer: null };
+      return { ...hidden(account, name), name, username: name };
     }),
     tabs: fleet.tabs.map((row) =>
       hidden(row, row.tabId === null ? null : alias("Account", aliases.tabs.get(row.tabId))),
