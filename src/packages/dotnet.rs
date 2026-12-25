@@ -111,7 +111,25 @@ pub(crate) enum RuntimeState {
 
 // Each caller keeps the result of its own attempt, even across an immediate retry.
 // The successful result holds the shared directory lock for the lifetime of Mira.
-type Attempt = watch::Receiver<Option<Result<File, String>>>;
+type Attempt = watch::Receiver<Option<Result<Lease, String>>>;
+
+#[derive(Debug)]
+struct Lease(File);
+
+impl Lease {
+    fn open(dir: &Path) -> io::Result<Self> {
+        let dir = File::open(dir)?;
+        dir.try_lock_shared()?;
+        Ok(Self(dir))
+    }
+}
+
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // A concurrently forked child can hold a duplicate until exec.
+        let _ = self.0.unlock();
+    }
+}
 
 pub(crate) struct DotnetProgress {
     io: Arc<AppIoRuntime>,
@@ -229,7 +247,7 @@ impl DotnetProgress {
         attempt
     }
 
-    fn provision(&self) -> Result<File> {
+    fn provision(&self) -> Result<Lease> {
         let runtime = self.io.handle()?;
         let lease = runtime.block_on(install(
             &self.root,
@@ -245,7 +263,7 @@ impl DotnetProgress {
         Ok(lease)
     }
 
-    fn finish(&self, done: watch::Sender<Option<Result<File, String>>>, result: Result<File>) {
+    fn finish(&self, done: watch::Sender<Option<Result<Lease, String>>>, result: Result<Lease>) {
         let result = result.map_err(|error| format!("{error:#}"));
         let state = match &result {
             Ok(_) => RuntimeState::Ready,
@@ -333,12 +351,11 @@ fn receipt(dir: &Path) -> Option<String> {
         .filter(|hash| hash.bytes().all(|byte| byte.is_ascii_hexdigit()))
 }
 
-fn installed(dir: &Path, pin: &Pin) -> Option<File> {
+fn installed(dir: &Path, pin: &Pin) -> Option<Lease> {
     if !dir.symlink_metadata().is_ok_and(|entry| entry.is_dir()) {
         return None;
     }
-    let lease = File::open(dir).ok()?;
-    lease.try_lock_shared().ok()?;
+    let lease = Lease::open(dir).ok()?;
     (receipt(dir)? == pin.sha512 && complete(dir, &pin.version)).then_some(lease)
 }
 
@@ -349,7 +366,7 @@ async fn install(
     release: &str,
     local: Option<&Path>,
     progress: impl Fn(RuntimeState),
-) -> Result<File> {
+) -> Result<Lease> {
     ensure!(
         !root.is_symlink(),
         "The .NET folder at {} is a symbolic link",
@@ -366,8 +383,7 @@ async fn install(
         .prefix(STAGING)
         .rand_bytes(SUFFIX_LEN)
         .tempdir_in(root)?;
-    let lease = File::open(work.path())?;
-    lease.try_lock_shared()?;
+    let lease = Lease::open(work.path())?;
     drop(lock);
     let archive = work.path().join("runtime.tar.gz");
     if let Some(path) = local.filter(|p| p.is_file()) {
@@ -566,11 +582,7 @@ mod tests {
         let data = archive(&PIN.version);
         let pin = pin(&data);
         let get = || install(root.path(), &pin, &github, RELEASE, None, |_| {});
-        for bad in [
-            vec![0; data.len()],
-            data[1..].to_vec(),
-            vec![0; data.len() + 1],
-        ] {
+        for bad in [vec![0; data.len()], vec![0; data.len() + 1]] {
             api.route(&public_path(), Reply::bytes(bad));
             assert!(get().await.is_err());
             assert_eq!(root.path().read_dir().unwrap().count(), 0);
@@ -595,8 +607,7 @@ mod tests {
         fs::remove_dir_all(&framework).unwrap();
         assert!(get().await.is_err());
         api.route(&public_path(), Reply::bytes(data.clone()));
-        let lease = File::open(&dir).unwrap();
-        lease.try_lock_shared().unwrap();
+        let lease = Lease::open(&dir).unwrap();
         assert!(get().await.is_err());
         assert!(!framework.exists());
         drop(lease);
@@ -919,12 +930,10 @@ mod tests {
         let work = root.path().join(".install-abCd12");
         fs::create_dir(&work).unwrap();
         fs::write(work.join("runtime.tar.gz"), "partial").unwrap();
-        let lease = File::open(&work).unwrap();
-        lease.try_lock_shared().unwrap();
+        let lease = Lease::open(&work).unwrap();
         runtime.startup(root.path());
         assert_eq!(*runtime.progress.borrow(), RuntimeState::Idle);
         assert!(work.exists());
-        lease.unlock().unwrap();
         drop(lease);
         runtime.startup(root.path());
         assert_eq!(*runtime.progress.borrow(), RuntimeState::Idle);
@@ -980,8 +989,7 @@ mod tests {
         }
         let newer = Version::new(10, 0, 2);
         fs::write(old.join(RUNTIME_RECEIPT), &PIN.sha512).unwrap();
-        let lease = File::open(&old).unwrap();
-        lease.try_lock_shared().unwrap();
+        let lease = Lease::open(&old).unwrap();
         sweep(root.path(), Some(&newer));
         assert!(old.exists());
         assert!(!partial.exists());

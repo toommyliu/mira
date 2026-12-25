@@ -60,10 +60,12 @@ pub struct MenuItem {
     end: Option<AnyElement>,
     description: Option<SharedString>,
     children: Vec<AnyElement>,
+    detail: Option<AnyElement>,
     shortcut: Option<SharedString>,
     key: Option<SharedString>,
     checked: Option<bool>,
     current: Option<SharedString>,
+    lead: Option<AnyElement>,
     mark: Mark,
     disabled: bool,
     danger: bool,
@@ -82,10 +84,12 @@ impl MenuItem {
             end: None,
             description: None,
             children: Vec::new(),
+            detail: None,
             shortcut: None,
             key: None,
             checked: None,
             current: None,
+            lead: None,
             mark: Mark::Check,
             disabled: false,
             danger: false,
@@ -154,6 +158,11 @@ impl MenuItem {
         self
     }
 
+    pub fn detail(mut self, element: impl IntoElement) -> Self {
+        self.detail = Some(element.into_any_element());
+        self
+    }
+
     pub fn shortcut(mut self, keys: impl Into<SharedString>) -> Self {
         self.shortcut = Some(keys.into());
         self
@@ -171,6 +180,11 @@ impl MenuItem {
 
     pub fn current(mut self, label: impl Into<SharedString>) -> Self {
         self.current = Some(label.into());
+        self
+    }
+
+    pub fn lead_slot(mut self, element: impl IntoElement) -> Self {
+        self.lead = Some(element.into_any_element());
         self
     }
 
@@ -787,7 +801,9 @@ fn checks_lead(items: &[MenuItem]) -> bool {
     items
         .iter()
         .any(|item| item.checked.is_some() && item.mark != Mark::Switch)
-        && items.iter().any(|item| item.shortcut.is_some())
+        && items
+            .iter()
+            .any(|item| item.shortcut.is_some() || item.lead.is_some())
 }
 
 fn checked(items: &[MenuItem], scrolled: &Range<usize>) -> Option<Checked> {
@@ -875,8 +891,13 @@ fn rows(
         .iter()
         .any(|item| item.checked.is_some() && item.mark != Mark::Switch);
     let checks_lead = checks_lead(&items);
-    let dismissible = items.iter().any(|item| item.dismiss.is_some());
-    let lead = checks_lead || items.iter().any(|item| item.current.is_some());
+    let dismissible = items
+        .iter()
+        .any(|item| item.dismiss.is_some() && item.end.is_none());
+    let lead = checks_lead
+        || items
+            .iter()
+            .any(|item| item.current.is_some() || item.lead.is_some());
     let lead_slot = LEAD_SLOT;
     let count = metas.iter().filter(|meta| meta.navigable).count();
     let mut position = 0;
@@ -891,10 +912,12 @@ fn rows(
                 end,
                 description,
                 children,
+                detail,
                 shortcut,
                 key,
                 checked,
                 current,
+                lead: mark_slot,
                 mark,
                 disabled,
                 danger,
@@ -923,7 +946,8 @@ fn rows(
                         (false, false) if lit || open => theme.accent_foreground,
                         (false, false) => theme.popover_foreground,
                     };
-                    let two_line = description.is_some();
+                    let has_detail = detail.is_some();
+                    let two_line = description.is_some() || has_detail;
                     let sub = match item_kind {
                         Kind::Submenu(sub) => Some(sub),
                         _ => None,
@@ -940,7 +964,7 @@ fn rows(
                             return body.children(children);
                         }
                         body.child(div().truncate().child(label.clone())).when_some(
-                            description.clone(),
+                            description.clone().filter(|_| !has_detail),
                             |body, description| {
                                 body.child(
                                     div()
@@ -960,7 +984,80 @@ fn rows(
                             .text_color(if lit { fg } else { theme.muted_foreground })
                             .child(content)
                     };
+                    let dismiss = dismiss.map(|(label, dismiss)| {
+                        let state = state.clone();
+                        div()
+                            .id(("dismiss", index))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .size(DISMISS_SIZE)
+                            .rounded(theme.radius.control)
+                            .when(lit, |button| {
+                                button
+                                    .role(Role::Button)
+                                    .aria_label(label)
+                                    .pointer_cursor(theme)
+                                    .group("menu-dismiss")
+                                    .hover(|button| button.bg(fg.opacity(0.16)))
+                                    .on_mouse_down(MouseButton::Left, |_, _, cx| {
+                                        cx.stop_propagation()
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        cx.stop_propagation();
+                                        run_dismiss(&dismiss, &state, window, cx);
+                                    })
+                                    .child(
+                                        super::icon(Icon::X, theme.muted_foreground)
+                                            .group_hover("menu-dismiss", |icon| {
+                                                icon.text_color(fg)
+                                            }),
+                                    )
+                            })
+                    });
+                    let (dismiss_over, dismiss_beside) = if end.is_some() {
+                        (dismiss.filter(|_| lit), None)
+                    } else {
+                        (None, dismiss)
+                    };
+                    let end = end.map(|end| {
+                        div()
+                            .relative()
+                            .flex_none()
+                            .child(
+                                trailing(end).when(dismiss_over.is_some(), |end| end.invisible()),
+                            )
+                            .children(dismiss_over.map(|dismiss| {
+                                h_flex()
+                                    .absolute()
+                                    .top_0()
+                                    .bottom_0()
+                                    .right(px(-2.0))
+                                    .child(dismiss)
+                            }))
+                    });
+                    let keys = shortcut.clone().map(|keys| {
+                        h_flex()
+                            .flex_none()
+                            .pl(layout.space(4.0))
+                            .child(super::Kbd::new(keys).lit(lit || open))
+                    });
+                    let (body, end, keys) = match detail {
+                        Some(detail) => {
+                            let head = h_flex()
+                                .h(typography.body_line)
+                                .gap(layout.space(2.0))
+                                .child(body)
+                                .children(end)
+                                .children(keys);
+                            let body = v_flex().flex_1().min_w_0().child(head).child(detail);
+                            (body, None, None)
+                        }
+                        None => (body, end, keys),
+                    };
                     row(index, parent.is_some(), metas, state, layout)
+                        .when(has_detail, |row| row.items_start())
                         .rounded(theme.radius.control)
                         .when(!disabled, |row| row.pointer_cursor(theme))
                         .role(role)
@@ -1002,11 +1099,14 @@ fn rows(
                         .text_color(fg)
                         .when(disabled, |row| row.opacity(crate::theme::DISABLED_OPACITY))
                         .when(lead, |row| {
-                            row.child(
-                                h_flex()
-                                    .flex_none()
-                                    .w(lead_slot)
-                                    .justify_center()
+                            let slot = h_flex()
+                                .flex_none()
+                                .w(lead_slot)
+                                .when(has_detail, |slot| slot.h(typography.body_line))
+                                .justify_center();
+                            row.child(match mark_slot {
+                                Some(mark) => slot.child(mark),
+                                None => slot
                                     .when(current.is_some(), |slot| {
                                         slot.child(div().size(px(6.0)).rounded_full().bg(fg))
                                     })
@@ -1016,21 +1116,14 @@ fn rows(
                                             && mark != Mark::Switch,
                                         |slot| slot.child(Icon::Check),
                                     ),
-                            )
+                            })
                         })
                         .when_some(start, |row, start| {
                             row.child(h_flex().flex_none().child(start))
                         })
                         .child(body)
-                        .when_some(end, |row, end| row.child(trailing(end)))
-                        .when_some(shortcut, |row, keys| {
-                            row.child(
-                                h_flex()
-                                    .flex_none()
-                                    .pl(layout.space(4.0))
-                                    .child(super::Kbd::new(keys).lit(lit || open)),
-                            )
-                        })
+                        .children(end)
+                        .children(keys)
                         .when(gutter && !checks_lead && mark != Mark::Switch, |row| {
                             row.child(
                                 div().flex_none().w(CHECK_SLOT).when(
@@ -1042,43 +1135,10 @@ fn rows(
                         .when(mark == Mark::Switch, |row| {
                             row.child(switch_mark(checked == Some(true), theme))
                         })
-                        .when(dismiss.is_none() && dismissible, |row| {
+                        .when(dismiss_beside.is_none() && dismissible, |row| {
                             row.child(div().flex_none().w(DISMISS_SIZE))
                         })
-                        .when_some(dismiss, |row, (label, dismiss)| {
-                            let state = state.clone();
-                            row.child(
-                                div()
-                                    .id(("dismiss", index))
-                                    .flex_none()
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .size(DISMISS_SIZE)
-                                    .rounded(theme.radius.control)
-                                    .when(lit, |button| {
-                                        button
-                                            .role(Role::Button)
-                                            .aria_label(label)
-                                            .pointer_cursor(theme)
-                                            .group("menu-dismiss")
-                                            .hover(|button| button.bg(fg.opacity(0.16)))
-                                            .on_mouse_down(MouseButton::Left, |_, _, cx| {
-                                                cx.stop_propagation()
-                                            })
-                                            .on_click(move |_, window, cx| {
-                                                cx.stop_propagation();
-                                                run_dismiss(&dismiss, &state, window, cx);
-                                            })
-                                            .child(
-                                                super::icon(Icon::X, theme.muted_foreground)
-                                                    .group_hover("menu-dismiss", |icon| {
-                                                        icon.text_color(fg)
-                                                    }),
-                                            )
-                                    }),
-                            )
-                        })
+                        .children(dismiss_beside)
                         .when_some(sub, |row, sub| {
                             let sub_metas = metas[index].submenu.clone().unwrap_or_default();
                             let measured = state.clone();

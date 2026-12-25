@@ -14,7 +14,7 @@ use mira_ui::{
     },
 };
 
-use super::tab_row::{Tally, dot};
+use super::tab_row::Tally;
 
 const PILL_HEIGHT: Pixels = px(26.0);
 const PILL_ROOM: Pixels = px(40.0);
@@ -201,7 +201,7 @@ impl RenderOnce for EdgePills {
                             .px(theme.space(2.5))
                             .rounded(PILL_HEIGHT / 2.0)
                             .text_caption(theme.typography)
-                            .start_slot(div().pr(theme.space(0.5)).child(dot(tally.dot(theme))))
+                            .start_slot(div().pr(theme.space(0.5)).child(tally.dot(theme)))
                             .end_slot(icon(glyph, theme.muted_foreground).size(px(12.0)))
                             .on_click(move |event, window, cx| {
                                 if let Some(past) = past {

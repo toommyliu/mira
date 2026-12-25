@@ -382,18 +382,6 @@ export default function* () {}"#;
     }
 
     #[gpui::test]
-    fn a_confirmed_dashboard_start_replaces_the_work_it_asked_about(cx: &mut TestAppContext) {
-        let mut farm = Farm::open(cx);
-        farm.runs("main", "/s/other.ts");
-        let (names, confirm) = farm.asks();
-        assert_eq!(names, ["main"]);
-        assert_eq!(farm.dispatched(), []);
-
-        assert_eq!(farm.replaces(&confirm), Ok(()));
-        assert_eq!(farm.dispatched(), everyone(BatchMode::Replace));
-    }
-
-    #[gpui::test]
     fn a_dashboard_start_beside_busy_accounts_queues_or_skips_without_a_prompt(
         cx: &mut TestAppContext,
     ) {

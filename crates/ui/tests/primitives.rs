@@ -644,6 +644,56 @@ fn a_dropdown_closes_when_focus_leaves_it(cx: &mut TestAppContext) {
     assert!(cx.update(|window, _| elsewhere.is_focused(window)));
 }
 
+struct ClosableRow {
+    chosen: Rc<Cell<usize>>,
+    closed: Rc<Cell<usize>>,
+}
+
+impl Render for ClosableRow {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let (chosen, closed) = (self.chosen.clone(), self.closed.clone());
+        DropdownMenu::new("tabs")
+            .width(gpui::px(240.0))
+            .trigger(
+                Button::new("tabs", "Tabs")
+                    .child(div().debug_selector(|| "trigger".into()).child("Tabs")),
+            )
+            .items(move |_, _| {
+                let (chosen, closed) = (chosen.clone(), closed.clone());
+                vec![
+                    MenuItem::action("Artix", move |_, _| chosen.set(chosen.get() + 1))
+                        .end_slot(div().debug_selector(|| "status".into()).child("Running"))
+                        .detail(div().child("daily.ts"))
+                        .dismiss("Close tab", move |_, _| closed.set(closed.get() + 1)),
+                ]
+            })
+    }
+}
+
+#[gpui::test]
+fn dismiss_takes_the_place_of_the_end_slot_on_the_lit_row(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let (view, cx) = cx.add_window_view(|_, _| ClosableRow {
+        chosen: Rc::default(),
+        closed: Rc::default(),
+    });
+    cx.run_until_parked();
+    let trigger = cx.debug_bounds("trigger").unwrap().center();
+    cx.simulate_click(trigger, gpui::Modifiers::none());
+    let status = cx.debug_bounds("status").unwrap();
+    let corner = gpui::point(status.right() - gpui::px(4.0), status.center().y);
+    cx.simulate_mouse_move(corner, None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("status").is_none());
+    assert!(cx.debug_bounds("menu-panel").is_some());
+    cx.simulate_click(corner, gpui::Modifiers::none());
+    let counts = |view: &ClosableRow, _: &gpui::App| (view.chosen.get(), view.closed.get());
+    assert_eq!(view.read_with(cx, counts), (0, 1));
+    let left = gpui::point(status.left() - gpui::px(40.0), status.center().y);
+    cx.simulate_click(left, gpui::Modifiers::none());
+    assert_eq!(view.read_with(cx, counts), (1, 1));
+}
+
 struct ProfileRow {
     focus: FocusHandle,
     picked: Rc<Cell<Option<&'static str>>>,

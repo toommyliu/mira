@@ -213,7 +213,7 @@ async fn the_sidebar_shortcut_works_after_it_hides_the_open_tab_menu(
     assert!(cx.debug_bounds("menu-panel").is_some());
     let sidebar = |cx: &mut gpui::VisualTestContext| {
         window
-            .read_with(cx, |client, _| client.sidebar == Sidebar::Full)
+            .read_with(cx, |client, _| client.sidebar.open)
             .unwrap()
     };
     for open in [true, false] {
@@ -221,6 +221,40 @@ async fn the_sidebar_shortcut_works_after_it_hides_the_open_tab_menu(
         cx.run_until_parked();
         assert_eq!(sidebar(cx), open);
     }
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
+fn holding_command_shows_tab_numbers_while_the_tab_menu_is_open(cx: &mut gpui::TestAppContext) {
+    let (client, cx, folder) = launching("tab-menu-numbers", cx);
+    cx.simulate_accessibility_activation();
+    cx.update(|_, cx| bind_keys(cx));
+    for name in ["main", "alt"] {
+        signed_out_tab(&client, &account(name), cx);
+    }
+    client.update(cx, |client, cx| {
+        client.sidebar.open = false;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    let trigger = cx.debug_bounds("tab-menu").unwrap().center();
+    cx.simulate_click(trigger, Modifiers::none());
+    assert!(cx.debug_bounds("menu-panel").is_some());
+    cx.simulate_keystrokes("down");
+    let closable = |cx: &mut gpui::VisualTestContext| {
+        cx.run_until_parked();
+        cx.update(|window, _| window.debug_a11y_tree_json())
+            .unwrap()
+            .contains("Close tab")
+    };
+    assert!(closable(cx));
+    cx.simulate_modifiers_change(Modifiers::command());
+    assert!(closable(cx), "a quick shortcut shows no numbers");
+    cx.executor().advance_clock(SHORTCUT_HINT_DELAY);
+    assert!(!closable(cx), "a number takes the close button's place");
+    assert!(cx.debug_bounds("menu-panel").is_some());
+    cx.simulate_modifiers_change(Modifiers::none());
+    assert!(closable(cx));
     std::fs::remove_dir_all(folder).unwrap();
 }
 
@@ -420,7 +454,7 @@ fn a_status_fits_its_text_replaces_the_last_one_and_clears_itself(cx: &mut gpui:
 fn the_sidebar_offers_an_update_found_after_it_rendered(cx: &mut gpui::TestAppContext) {
     let (client, cx) = client_window(cx);
     client.update(cx, |client, cx| {
-        client.sidebar = Sidebar::Full;
+        client.sidebar.open = true;
         cx.notify();
     });
     cx.run_until_parked();
@@ -435,7 +469,7 @@ fn the_sidebar_offers_an_update_found_after_it_rendered(cx: &mut gpui::TestAppCo
 }
 
 #[test]
-fn the_hidden_sidebar_counts_what_needs_you_then_what_finished_then_the_tabs() {
+fn the_hidden_sidebar_counts_what_needs_you_then_what_finished() {
     use crate::tabs::presence::{
         Login, Presence,
         fixtures::{online, signing_in},
@@ -450,14 +484,17 @@ fn the_hidden_sidebar_counts_what_needs_you_then_what_finished_then_the_tabs() {
     );
     let says = |tabs: &[(&Presence, bool)]| {
         let tabs = tabs.iter().map(|(tab, unseen)| (tab.standing(), *unseen));
-        Tally::of(tabs).says().to_string()
+        Tally::of(tabs).map(|tally| tally.says().to_string())
     };
-    assert_eq!(says(&[]), "No tabs");
-    assert_eq!(says(&[(&running, false)]), "1 tab");
-    assert_eq!(says(&[(&running, true), (&finished, false)]), "2 tabs");
-    assert_eq!(says(&[(&running, false), (&finished, true)]), "1 finished");
-    assert_eq!(says(&[(&finished, true), (&failed, false)]), "1 needs you");
-    assert_eq!(says(&[(&choosing, false), (&failed, false)]), "2 need you");
+    assert_eq!(says(&[]), None);
+    assert_eq!(says(&[(&running, true), (&finished, false)]), None);
+    for (tabs, expected) in [
+        ([(&running, false), (&finished, true)], "1 finished"),
+        ([(&finished, true), (&failed, false)], "1 needs you"),
+        ([(&choosing, false), (&failed, false)], "2 need you"),
+    ] {
+        assert_eq!(says(&tabs).as_deref(), Some(expected));
+    }
 }
 
 #[test]

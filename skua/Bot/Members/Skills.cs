@@ -10,6 +10,7 @@ internal sealed class Skills(MiraBot bot, IAdvancedSkillContainer rotations, Gam
 {
     private const int TargetChanged = 0;
     private static readonly TimeSpan StopLimit = TimeSpan.FromMilliseconds(250);
+    internal int StopFallbackMs { get; set; } = 10_000;
     private sealed record Timeout(int Value, bool Milliseconds);
 
     private sealed class Worker(ISkillProvider provider)
@@ -175,14 +176,13 @@ internal sealed class Skills(MiraBot bot, IAdvancedSkillContainer rotations, Gam
 
     private void WaitForAttacks(CancellationToken cancel)
     {
-        const int fallbackMs = 10_000;
         const int counterLimitMs = 30_000;
         var combat = (Combat)bot.Combat;
         while (combat.AttackPause is { } pause)
         {
-            if (pause.Wait(fallbackMs, cancel))
+            if (pause.Wait(StopFallbackMs, cancel))
                 continue;
-            if (counterActive && pause.Wait(counterLimitMs - fallbackMs, cancel))
+            if (counterActive && pause.Wait(counterLimitMs - StopFallbackMs, cancel))
                 continue;
             combat.ResumeAttacks(pause);
         }

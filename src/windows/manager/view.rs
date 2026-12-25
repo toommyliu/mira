@@ -44,7 +44,7 @@ use crate::{
     ruffle::net,
     schedules, script_inputs,
     tabs::{
-        presence::{MemberStatus, Presence, Standing},
+        presence::{Presence, Standing},
         script_catalog,
         setup::{Conflicts, stoppable, waits},
     },
@@ -62,23 +62,21 @@ pub(super) enum Filter {
     Working,
     Needs,
     Rest,
-    NotOpen,
+    Offline,
 }
 
 const RUN_FILTERS: [Filter; 4] = [Filter::Done, Filter::Working, Filter::Needs, Filter::Rest];
 
-const ROSTER_FILTERS: [Filter; 3] = [Filter::Working, Filter::Needs, Filter::NotOpen];
+const ROSTER_FILTERS: [Filter; 3] = [Filter::Working, Filter::Needs, Filter::Offline];
 
 impl Filter {
     pub(super) fn admits(self, standing: Standing) -> bool {
         match self {
-            Filter::Done => standing.done,
-            Filter::Working => standing.status == Some(MemberStatus::Working),
+            Filter::Done => standing == Standing::Done,
+            Filter::Working => standing.working(),
             Filter::Needs => standing.needs_you(),
-            Filter::Rest => {
-                matches!(standing.status, Some(MemberStatus::Idle) | None) && !standing.done
-            }
-            Filter::NotOpen => standing.status.is_none(),
+            Filter::Rest => matches!(standing, Standing::Idle | Standing::Offline),
+            Filter::Offline => standing == Standing::Offline,
         }
     }
 
@@ -88,7 +86,7 @@ impl Filter {
             Filter::Working => "Working",
             Filter::Needs => "Needs you",
             Filter::Rest => "Not started",
-            Filter::NotOpen => "Not open",
+            Filter::Offline => "Offline",
         }
     }
 }
@@ -1646,7 +1644,7 @@ impl Manager {
                     div().flex_1().child(
                         SegmentedProgress::new(
                             SharedString::from(format!("loading-{}", account.username)),
-                            format!("Loading {}", account.name),
+                            format!("Loading {}, {percent}%", account.name),
                             100,
                         )
                         .part(usize::from(*percent), Tone::Success),
@@ -1671,7 +1669,7 @@ impl Manager {
                     status.group_hover(CARD_GROUP, |status| status.invisible())
                 }
             })
-            .child(card.standing.label);
+            .child(card.standing.label());
         let line = typography.secondary_line + px(2.0);
         let fact = |glyph: Icon, label: &'static str, body: Div| {
             h_flex()
@@ -2592,7 +2590,13 @@ impl Render for Manager {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::tabs::{jobs::ScriptPhase, presence::fixtures::online};
+    use crate::tabs::{
+        jobs::ScriptPhase,
+        presence::{
+            Login,
+            fixtures::{online, signing_in},
+        },
+    };
 
     #[test]
     fn filters_count_the_accounts_they_name() {
@@ -2603,6 +2607,7 @@ mod tests {
             online("a.ts", ScriptPhase::NeedsInput),
             online("a.ts", ScriptPhase::Failed("Bank is full".into())),
             online("a.ts", ScriptPhase::Loaded),
+            signing_in(Login::LoggedOut),
             Presence::Closed(None),
         ]
         .map(|presence| presence.standing());
@@ -2618,12 +2623,12 @@ mod tests {
                 ("Done", 1),
                 ("Working", 2),
                 ("Needs you", 2),
-                ("Not started", 2)
+                ("Not started", 3)
             ]
         );
         assert_eq!(
             counts(&ROSTER_FILTERS),
-            [("Working", 2), ("Needs you", 2), ("Not open", 1)]
+            [("Working", 2), ("Needs you", 2), ("Offline", 2)]
         );
     }
 }

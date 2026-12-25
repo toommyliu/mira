@@ -2524,8 +2524,7 @@ mod tests {
         use std::time::Duration;
         let ms = Duration::from_millis;
         let folder = crate::test_support::scratch("grabber-spinner");
-        let recording = mira_ui::record(
-            "grabber-spinner",
+        let recording = mira_ui::observe(
             gpui::size(px(WIDTH), px(HEIGHT)),
             ms(2000),
             |window, cx| {

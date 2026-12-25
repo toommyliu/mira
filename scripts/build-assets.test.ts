@@ -115,29 +115,39 @@ path = "lib.rs"
         encoding: "utf8",
       },
     );
-    let out: string | undefined;
     let fresh = true;
     for (const line of result.trim().split("\n")) {
       const message: unknown = JSON.parse(line);
       assert.ok(message && typeof message === "object");
-      if ("out_dir" in message && typeof message.out_dir === "string") out = message.out_dir;
       if ("fresh" in message && !message.fresh) fresh = false;
     }
-    assert.ok(out);
-    return { out, fresh };
+    return fresh;
   };
 
-  const { out } = check();
-  assert.equal(check().fresh, true);
+  check();
+  assert.equal(check(), true);
   for (const [file, damage] of [
     [join(cache, "runtime", "types/node_modules/mira/mira.d.ts"), rmSync],
     [join(cache, "web", "web/index.html"), (path: string) => writeFileSync(path, "")],
-    [join(out, "web_assets.rs"), rmSync],
   ] as const) {
     const original = readFileSync(file);
     damage(file);
-    assert.equal(check().fresh, false);
+    assert.equal(check(), false);
     assert.deepEqual(readFileSync(file), original);
-    assert.equal(check().fresh, true);
+    assert.equal(check(), true);
   }
+});
+
+test("the build script never watches its own output directory", () => {
+  using dir = mkdtempDisposableSync(join(tmpdir(), "mira-watched-"));
+  const { MIRA_ASSET_CACHE: _, ...env } = process.env;
+  const output = execFileSync(process.execPath, ["scripts/build-assets.ts", "build"], {
+    env: { ...env, OUT_DIR: dir.path },
+    encoding: "utf8",
+  });
+  const watched = output.match(/(?<=^cargo::rerun-if-changed=).+/gm) ?? [];
+  assert.deepEqual(
+    watched.filter((path) => path.startsWith(dir.path)),
+    [],
+  );
 });

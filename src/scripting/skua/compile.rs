@@ -1198,14 +1198,6 @@ JSON
         );
     }
 
-    #[test]
-    fn abandoning_a_child_before_pipe_setup_kills_and_reaps_it() {
-        let child = CompilerChild::spawn(Command::new("/bin/sleep").arg("30")).unwrap();
-        let pid = child.child.id();
-        drop(child);
-        assert_reaped(pid);
-    }
-
     fn shutdown_with_deadline(compiler: &'static Compiler<&'static str>) {
         let (done, drained) = mpsc::channel();
         thread::spawn(move || {

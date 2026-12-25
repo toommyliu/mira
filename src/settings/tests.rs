@@ -59,6 +59,7 @@ fn settings_default_to_the_system_appearance_and_arrow_cursors_and_survive_resta
         quit_shortcut: QuitShortcut::DoublePress,
         skip_close_confirmation: true,
         hide_sidebar: true,
+        sidebar_width: SidebarWidth::new(px(264.0)),
         appearance: Appearance::Dark,
         pointer_cursors: true,
         font_smoothing: true,
@@ -125,6 +126,16 @@ fn settings_default_to_the_system_appearance_and_arrow_cursors_and_survive_resta
         FontSize(16),
         "a size outside the offered range is clamped instead of discarding the file"
     );
+    for (saved, width) in [("90", 176.0), ("9000", 400.0)] {
+        assert_eq!(
+            serde_json::from_str::<Settings>(&format!(r#"{{"sidebarWidth":{saved}}}"#))
+                .unwrap()
+                .sidebar_width
+                .pixels(),
+            px(width),
+            "a sidebar width outside the range is clamped instead of discarding the file"
+        );
+    }
     let theme = chosen.theme(Variant::Dark);
     assert_eq!(theme.font_family.as_ref(), "Menlo");
     assert_eq!(theme.mono_family.as_ref(), "Courier");

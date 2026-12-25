@@ -3,6 +3,7 @@ mod grid;
 mod login;
 mod replacement;
 mod shutdown;
+mod sidebar;
 mod snapshots;
 mod tabs;
 

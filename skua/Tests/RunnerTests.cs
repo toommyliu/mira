@@ -81,9 +81,6 @@ public class RunnerTests
                     case "player.joinMap":
                         order.Enqueue("joined");
                         break;
-                    case "feeds.next":
-                        Thread.Sleep(10);
-                        break;
                 }
                 return null;
             });
@@ -186,7 +183,6 @@ public class RunnerTests
                         return new JsonObject { ["lagged"] = true, ["items"] = new JsonArray() };
                     case "feeds.next":
                         caughtUp.Set();
-                        Thread.Sleep(10);
                         break;
                     case "player.joinMap":
                         caughtUp.Wait(TimeSpan.FromSeconds(5));
@@ -323,11 +319,7 @@ public class RunnerTests
                 """);
             var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Rest.cs");
             var game = new Offline((key, _) =>
-            {
-                if (key == "feeds.next")
-                    Thread.Sleep(10);
-                return key switch { "player.waitForCombatExit" => false, "player.member" => true, _ => null };
-            });
+                key switch { "player.waitForCombatExit" => false, "player.member" => true, _ => null });
             var outcome = Run(
                 new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Rest.cs", "{}"u8.ToArray()), game);
 
@@ -463,18 +455,9 @@ public class RunnerTests
             File.WriteAllText(Path.Combine(scripts, "Fighter.cs"),
                 """public class Fighter { public void ScriptMain(IScriptInterface bot) => bot.Skills.Start(); }""");
             var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Fighter.cs");
-            var game = new Offline((key, _) =>
-            {
-                switch (key)
-                {
-                    case "combat.cancelAutoAttack" or "combat.cancelTarget":
-                        throw new MiraException("TypeError: Error #1009: Cannot access a property or method of a null object reference.");
-                    case "feeds.next":
-                        Thread.Sleep(10);
-                        break;
-                }
-                return null;
-            });
+            var game = new Offline((key, _) => key is "combat.cancelAutoAttack" or "combat.cancelTarget"
+                ? throw new MiraException("TypeError: Error #1009: Cannot access a property or method of a null object reference.")
+                : null);
 
             var outcome = Run(
                 new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Fighter.cs", "{}"u8.ToArray()), game);
@@ -518,9 +501,6 @@ public class RunnerTests
                     case "player.joinMap":
                         joining.Set();
                         Assert.True(crasherEnded.Wait(TimeSpan.FromSeconds(10)));
-                        break;
-                    case "feeds.next":
-                        Thread.Sleep(10);
                         break;
                 }
                 return null;
@@ -665,12 +645,7 @@ public class RunnerTests
             var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Prober.cs");
             Assert.Null(compiled["options"]!["unread"]);
             var start = new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Prober.cs", "{}"u8.ToArray());
-            var game = new Offline((key, _) =>
-            {
-                if (key == "feeds.next")
-                    Thread.Sleep(10);
-                return null;
-            });
+            var game = new Offline();
 
             var first = Run(start, game, out var released);
             for (var i = 0; released.IsAlive && i < 20; i++)
@@ -737,17 +712,13 @@ public class RunnerTests
                 """);
             var compiled = Compiler.Compile(scripts, Path.Combine(root.FullName, "cache"), "Labels.cs");
             var game = new Offline((key, _) =>
-            {
-                if (key == "feeds.next")
-                    Thread.Sleep(10);
-                return key switch
+                key switch
                 {
                     "flash.setGameObject:labels.0.name" when rejectWrite => throw new MiraException("Read-only label"),
                     "flash.getGameObject:labels.length" => 3,
                     "flash.getGameObject:labels.0.name" => "\"amber\"",
                     _ => null,
-                };
-            });
+                });
 
             var outcome = Run(
                 new Start(1, compiled["assembly"]!.ToString(), null, compiled["class"]!.ToString(), "Labels.cs", "{}"u8.ToArray()), game);
@@ -888,9 +859,6 @@ public class RunnerTests
                     case "autoRelogin.update":
                         Configure(Relogin, request);
                         return Relogin.DeepClone();
-                    case "feeds.next":
-                        Thread.Sleep(10);
-                        break;
                 }
                 return null;
             }

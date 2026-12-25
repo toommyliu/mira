@@ -70,8 +70,7 @@ fn search_and_the_chosen_source_narrow_the_list() {
 
 type Interaction = Box<dyn Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHandle)>;
 
-#[test]
-fn a_collapsed_source_header_keeps_its_whole_focus_ring() {
+fn sources_fixture() -> PathBuf {
     let mut random = [0; 8];
     getrandom::getrandom(&mut random).unwrap();
     let temp = std::env::temp_dir().join(format!("mira-sources-{:x}", u64::from_ne_bytes(random)));
@@ -119,8 +118,11 @@ fn a_collapsed_source_header_keeps_its_whole_focus_ring() {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, contents).unwrap();
     }
-    let size = gpui::size(px(WIDTH), px(HEIGHT));
-    let build = |window: &mut Window, cx: &mut App| {
+    temp
+}
+
+fn sources_window(temp: &Path) -> impl Fn(&mut Window, &mut App) -> Entity<ScriptsWindow> + Copy {
+    move |window, cx| {
         crate::settings::init(temp.join("settings.json"), cx);
         crate::settings::collapse_sources(cx, |sources| *sources = Default::default());
         crate::settings::add_script_folder(temp.join("community"), cx);
@@ -145,7 +147,7 @@ fn a_collapsed_source_header_keeps_its_whole_focus_ring() {
         crate::script_inputs::init(temp.join("inputs.json"), cx);
         crate::windows::shortcuts::apply(cx);
         cx.new(|cx| {
-            let client = scripts_client(&temp, cx);
+            let client = scripts_client(temp, cx);
             let mut scripts = ScriptsWindow::new(
                 client,
                 temp.join("scripts"),
@@ -160,7 +162,80 @@ fn a_collapsed_source_header_keeps_its_whole_focus_ring() {
             ));
             scripts
         })
-    };
+    }
+}
+
+#[test]
+fn a_collapsed_source_header_keeps_its_whole_focus_ring() {
+    let temp = sources_fixture();
+    let middle = 218;
+    let collapse = pointer(
+        gpui::point(px(40.0), px(middle as f32)),
+        Some(gpui::MouseButton::Left),
+    );
+    mira_ui::snapshot_with(
+        "scripts-sources-packages-focused",
+        gpui::size(px(WIDTH), px(HEIGHT)),
+        sources_window(&temp),
+        move |cx, window| {
+            cx.update(|cx| crate::settings::collapse_sources(cx, |sources| sources.folders = true));
+            update_scripts(cx, window, |_, cx| cx.notify());
+            collapse(cx, window);
+            assert!(
+                cx.update(|cx| crate::settings::collapsed_sources(cx).packages),
+                "the click collapses Packages"
+            );
+            for key in ["shift-tab", "tab"] {
+                cx.update_window(window, |_, window, cx| {
+                    window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
+                })
+                .unwrap();
+                cx.run_until_parked();
+            }
+            let image = cx.capture_screenshot(window).unwrap();
+            let scale = image.width() / WIDTH as u32;
+            let middle = middle * scale;
+            let row: Vec<_> = (0..image.width())
+                .map(|x| *image.get_pixel(x, middle))
+                .collect();
+            let background = row[0];
+            let edge = row
+                .iter()
+                .position(|pixel| *pixel != background)
+                .expect("the focus ring around Packages");
+            let ring = row[edge + scale as usize];
+            let inside = edge
+                + row[edge..]
+                    .iter()
+                    .position(|pixel| *pixel == background)
+                    .unwrap();
+            let gap = row[inside..]
+                .iter()
+                .position(|pixel| *pixel != background)
+                .unwrap();
+            assert!(
+                gap >= 3 * scale as usize,
+                "the focus ring touches the Packages label"
+            );
+            let column = edge as u32 + 30 * scale;
+            let stroke = |rows: std::ops::Range<u32>| {
+                rows.filter(|&y| *image.get_pixel(column, y) == ring)
+                    .count()
+            };
+            let above = stroke(middle - 16 * scale..middle);
+            let below = stroke(middle..middle + 16 * scale);
+            assert!(above > 0, "the focus ring has no top edge");
+            assert_eq!(above, below, "the sidebar clips the focus ring");
+        },
+    );
+    fs::remove_dir_all(temp).unwrap();
+}
+
+#[test]
+fn snapshot_script_sources() {
+    let temp = sources_fixture();
+    let size = gpui::size(px(WIDTH), px(HEIGHT));
+    let build = sources_window(&temp);
     let select = |root: PathBuf| -> Interaction {
         Box::new(move |cx, window| {
             let page = Page::Library(Some(root.clone()));
@@ -181,7 +256,7 @@ fn a_collapsed_source_header_keeps_its_whole_focus_ring() {
             pick(cx, window);
         })
     };
-    let shots: [(&str, Interaction); 12] = [
+    let shots: [(&str, Interaction); 11] = [
         (
             "scripts-sources-collapsed",
             Box::new(|cx, window| {
@@ -189,68 +264,6 @@ fn a_collapsed_source_header_keeps_its_whole_focus_ring() {
                     crate::settings::collapse_sources(cx, |sources| sources.folders = true)
                 });
                 update_scripts(cx, window, |_, cx| cx.notify())
-            }),
-        ),
-        (
-            "scripts-sources-packages-focused",
-            Box::new({
-                let middle = 218;
-                let collapse = pointer(
-                    gpui::point(px(40.0), px(middle as f32)),
-                    Some(gpui::MouseButton::Left),
-                );
-                move |cx, window| {
-                    cx.update(|cx| {
-                        crate::settings::collapse_sources(cx, |sources| sources.folders = true)
-                    });
-                    update_scripts(cx, window, |_, cx| cx.notify());
-                    collapse(cx, window);
-                    assert!(
-                        cx.update(|cx| crate::settings::collapsed_sources(cx).packages),
-                        "the click collapses Packages"
-                    );
-                    for key in ["shift-tab", "tab"] {
-                        cx.update_window(window, |_, window, cx| {
-                            window.dispatch_keystroke(gpui::Keystroke::parse(key).unwrap(), cx);
-                        })
-                        .unwrap();
-                        cx.run_until_parked();
-                    }
-                    let image = cx.capture_screenshot(window).unwrap();
-                    let scale = image.width() / WIDTH as u32;
-                    let middle = middle * scale;
-                    let row: Vec<_> = (0..image.width())
-                        .map(|x| *image.get_pixel(x, middle))
-                        .collect();
-                    let background = row[0];
-                    let edge = row
-                        .iter()
-                        .position(|pixel| *pixel != background)
-                        .expect("the focus ring around Packages");
-                    let ring = row[edge + scale as usize];
-                    let inside = edge
-                        + row[edge..]
-                            .iter()
-                            .position(|pixel| *pixel == background)
-                            .unwrap();
-                    let gap = row[inside..]
-                        .iter()
-                        .position(|pixel| *pixel != background)
-                        .unwrap();
-                    assert!(
-                        gap >= 3 * scale as usize,
-                        "the focus ring touches the Packages label"
-                    );
-                    let column = edge as u32 + 30 * scale;
-                    let stroke = |rows: std::ops::Range<u32>| {
-                        rows.filter(|&y| *image.get_pixel(column, y) == ring)
-                            .count()
-                    };
-                    let above = stroke(middle - 16 * scale..middle);
-                    let below = stroke(middle..middle + 16 * scale);
-                    assert!(above > 0, "the focus ring has no top edge");
-                    assert_eq!(above, below, "the sidebar clips the focus ring");
-                }
             }),
         ),
         ("scripts-sources", Box::new(|_, _| {})),
