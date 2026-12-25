@@ -1,0 +1,81 @@
+import type { Fleet, Row } from "./api.ts";
+import type { Order } from "./commands.ts";
+import { count, names } from "./facts.ts";
+import { type Member, can, serverOf, simpleOrder, tabTarget } from "./fleet.ts";
+import type { IconName } from "./icons.ts";
+
+export type BulkAction = "login" | "stop" | "restart" | "select_server" | "close";
+export type Change =
+  | { action: Exclude<BulkAction, "select_server"> }
+  | { action: "select_server"; server: string };
+
+export const BULK: Readonly<
+  Record<BulkAction, { label: string; icon: IconName; failure: string }>
+> = {
+  login: { label: "Log in", icon: "login", failure: "log in to" },
+  stop: { label: "Stop", icon: "stop", failure: "stop the script on" },
+  restart: { label: "Restart", icon: "restart", failure: "restart the script on" },
+  select_server: { label: "Server…", icon: "server", failure: "change server on" },
+  close: { label: "Close", icon: "close", failure: "close" },
+};
+
+const LOGINS = ["login", "launch"] as const;
+
+export const canBulk = (row: Row, action: BulkAction) =>
+  action === "login" ? LOGINS.some((login) => can(row, login)) : can(row, action);
+
+const NAMED = 3;
+
+const who = (list: readonly Member[], many: string) =>
+  list.length > NAMED ? many : names(list.map(({ name }) => name));
+
+export function bulkOrder(change: Change, member: Member, fleet: Fleet): Order | null {
+  if (change.action !== "select_server") {
+    const wanted = change.action === "login" ? LOGINS : [change.action];
+    const action = wanted.find((each) => can(member.row, each));
+    return action === undefined ? null : simpleOrder(member, fleet, action);
+  }
+  const tab = tabTarget(member.row);
+  return tab === null || serverOf(member) === change.server
+    ? null
+    : { type: "select_server", server: change.server, ...tab };
+}
+
+export function bulkFailure(action: BulkAction, failed: readonly Member[], error: string): string {
+  return `Couldn't ${BULK[action].failure} ${who(failed, `${failed.length} accounts`)}. ${error}`;
+}
+
+const sentences = (...parts: readonly (string | null)[]) => {
+  const said = parts.filter((part) => part !== null);
+  return said.length === 0 ? null : said.join(" ");
+};
+
+export function bulkQuestion(
+  action: "stop" | "close",
+  list: readonly Member[],
+): { title: string; body: string | null; confirm: string } {
+  const one = list.length === 1;
+  const open = list.filter(({ row }) => row.tabId !== null);
+  const unopened = list.length - open.length;
+  const waiting = unopened === 0 ? null : `${count(unopened, "account", "accounts")} won't open.`;
+  if (action === "stop") {
+    const verb = open.length === 1 ? "stays" : "stay";
+    return {
+      title: `Stop ${count(list.length, "script", "scripts")}?`,
+      body: sentences(
+        open.length === 0 ? null : `${who(open, "The accounts")} ${verb} logged in.`,
+        waiting,
+      ),
+      confirm: one ? "Stop script" : "Stop scripts",
+    };
+  }
+  const running = open.filter(({ row }) => can(row, "stop")).length;
+  return {
+    title: `Close ${who(list, `${list.length} accounts`)}?`,
+    body: sentences(
+      running === 0 ? null : `${count(running, "script stops", "scripts stop")}.`,
+      waiting,
+    ),
+    confirm: one ? "Close account" : "Close accounts",
+  };
+}

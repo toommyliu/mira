@@ -62,13 +62,27 @@ export function quickPicks(
   };
 }
 
-export function sweep(order: readonly string[], before: Keys, from: string, to: string): Keys {
-  const ends = [order.indexOf(from), order.indexOf(to)];
-  if (ends.includes(-1)) return before;
-  const swept = order.slice(Math.min(...ends), Math.max(...ends) + 1);
-  return before.has(from)
-    ? new Set([...before].filter((key) => !swept.includes(key)))
-    : new Set([...before, ...swept]);
+export function firstPicks(pool: readonly Member[], shown: Keys | null): Keys {
+  const free = (list: readonly Member[]) => {
+    const now = list.filter(ready);
+    return now.length > 0 ? now : list.filter((member) => runEffect(member) === "opens");
+  };
+  const seen = free(pool.filter(({ key }) => shown?.has(keyText(key))));
+  return keysOf(seen.length > 0 ? seen : free(pool));
+}
+
+export const mark = (before: Keys, keys: readonly string[], on: boolean): Keys =>
+  on ? new Set([...before, ...keys]) : new Set([...before].filter((each) => !keys.includes(each)));
+
+export function tick(
+  order: readonly string[],
+  before: Keys,
+  { key, on, from }: { key: string; on: boolean; from: string | null },
+): Keys {
+  const at = order.indexOf(key);
+  const start = from === null ? -1 : order.indexOf(from);
+  const reached = start === -1 ? [key] : order.slice(Math.min(start, at), Math.max(start, at) + 1);
+  return mark(before, reached, on);
 }
 
 export function runSummary(targets: readonly Member[]): string {

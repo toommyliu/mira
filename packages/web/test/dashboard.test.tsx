@@ -216,7 +216,7 @@ const page = (list: () => Member[]) => (
 );
 
 const dialog = () => (
-  <RunDialog request={{ kind: "scope", scope: { kind: "all" } }} onClose={() => {}} />
+  <RunDialog request={{ kind: "scope", scope: { kind: "all" }, picks: null }} onClose={() => {}} />
 );
 
 async function act(...steps: [ref: string, action: string, ...args: unknown[]][]) {
@@ -487,20 +487,25 @@ test("slash goes to script search unless someone is typing", async () => {
   expect(await slash(boss)).toBe(boss);
 });
 
-async function dragRows(from: string, to: readonly string[], end: "drop" | "escape" = "drop") {
-  const rows = [...document.querySelectorAll<HTMLElement>(".target")];
-  rows.forEach((row, index) => {
-    vi.spyOn(row, "getBoundingClientRect").mockReturnValue(new DOMRect(0, index * 30, 300, 30));
-  });
-  vi.spyOn(find(".target-list"), "getBoundingClientRect").mockReturnValue(
-    new DOMRect(0, 0, 300, rows.length * 30),
+async function dragOver(
+  { rows, view, columns = 1 }: { rows: readonly HTMLElement[]; view: string; columns?: number },
+  [from, ...to]: readonly HTMLElement[],
+  read: () => unknown,
+  end: "drop" | "escape" = "drop",
+) {
+  const place = (row: HTMLElement | undefined) => {
+    const at = row === undefined ? -1 : rows.indexOf(row);
+    return new DOMRect((at % columns) * 300, Math.floor(at / columns) * 30, 300, 30);
+  };
+  for (const row of rows) vi.spyOn(row, "getBoundingClientRect").mockReturnValue(place(row));
+  vi.spyOn(find(view), "getBoundingClientRect").mockReturnValue(
+    new DOMRect(0, 0, columns * 300, Math.ceil(rows.length / columns) * 30),
   );
-  const at = (name: string) => rows.indexOf(targetRow(name)) * 30 + 15;
-  const fire = (type: string, name: string) =>
-    targetRow(from).dispatchEvent(
+  const fire = (type: string, over: HTMLElement | undefined) =>
+    from?.dispatchEvent(
       new PointerEvent(type, {
-        clientX: 100,
-        clientY: at(name),
+        clientX: place(over).x + 100,
+        clientY: place(over).y + 15,
         pointerId: 1,
         pointerType: "mouse",
         isPrimary: true,
@@ -509,21 +514,29 @@ async function dragRows(from: string, to: readonly string[], end: "drop" | "esca
         cancelable: true,
       }),
     );
-  const seen: string[][] = [];
+  const seen: unknown[] = [];
   fire("pointerdown", from);
-  for (const name of to) {
-    fire("pointermove", name);
+  for (const row of to) {
+    fire("pointermove", row);
     await new Promise(requestAnimationFrame);
     await settle();
-    seen.push(pickedNames());
+    seen.push(read());
   }
   if (end === "escape") {
     document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
   }
-  fire("pointerup", to.at(-1) ?? from);
+  fire("pointerup", to.at(-1));
   await settle();
   return seen;
 }
+
+const dragRows = (from: string, to: readonly string[], end?: "drop" | "escape") =>
+  dragOver(
+    { rows: [...document.querySelectorAll<HTMLElement>(".target")], view: ".target-list" },
+    [from, ...to].map(targetRow),
+    pickedNames,
+    end,
+  );
 
 test("a run starts with the accounts that are ready, and can pick all or none", async () => {
   show(fleet({ accounts: FOUR }), dialog);
@@ -1890,7 +1903,7 @@ test("only the current server and offline servers can't be picked", async () => 
     ),
   );
   const { orders } = show(fleet({ accounts: [account("ruby")] }), (list) => (
-    <ServerPicker member={only(list())} />
+    <ServerPicker members={list()} />
   ));
   await settle();
   const rows = [...document.querySelectorAll<HTMLElement>("button.server")];
@@ -4333,4 +4346,429 @@ test("Back across a Redact toggle keeps resolving the previous account, and miss
   expect(location.pathname).toBe("/");
   await follow(find('.sidebar a[href="/"]'), "Overview");
   expect(heading()).toBe("Overview");
+});
+
+const CLOSED = {
+  ...unopened,
+  login: "offline",
+  revision: null,
+  script: null,
+  actions: ["launch", "run", "enqueue"],
+};
+const headerActions = () =>
+  [...document.querySelectorAll(".overview .actions > .btn")].map((button) => button.textContent);
+const barText = () => {
+  const bar = document.querySelector(".bulk-bar");
+  if (bar === null) return null;
+  return [...bar.querySelectorAll('[role="status"], .btn')].map((each) => each.textContent.trim());
+};
+const pressIn = async (selector: string, name: string) => {
+  const button = find(`${selector} .btn`, name);
+  button.focus();
+  button.click();
+  await settle();
+};
+const box = (name: string) => find(".accounts [role='checkbox']", `Select ${name}`);
+const ticked = () =>
+  [...document.querySelectorAll(".accounts [role='checkbox'][aria-checked='true']")].map((each) =>
+    each.ariaLabel?.replace("Select ", ""),
+  );
+const tickOn = async (...names: string[]) => {
+  for (const name of names) box(name).click();
+  await settle();
+};
+const shiftTick = async (name: string) => {
+  box(name).dispatchEvent(new PointerEvent("pointerdown", { bubbles: true, shiftKey: true }));
+  box(name).click();
+  await settle();
+};
+
+test("ticking accounts offers only what they can do, and Clear or Escape unticks them", async () => {
+  await openDashboard(
+    "/",
+    fleet({
+      accounts: [
+        account("ruby", { actions: ["close", "stop", "replace", "restart", "select_server"] }),
+        account("jade", CLOSED),
+      ],
+    }),
+  );
+  expect(barText()).toBeNull();
+  await tickOn("jade");
+  expect(barText()).toEqual(["1 selected", "Log in", "Run…"]);
+  await pressIn(".head-actions", "Select all");
+  expect(ticked()).toEqual(["ruby", "jade"]);
+  expect(barText()).toEqual([
+    "2 selected",
+    "Log in",
+    "Run…",
+    "Stop",
+    "Restart",
+    "Server…",
+    "Close",
+  ]);
+  await pressIn(".head-actions", "Clear");
+  expect([barText(), ticked()]).toEqual([null, []]);
+  await tickOn("ruby");
+  document.body.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+  await settle();
+  expect([barText(), ticked()]).toEqual([null, []]);
+});
+
+test("Select all ticks the accounts a filter shows and leaves out the ones it hides", async () => {
+  await openDashboard(
+    "/",
+    fleet({ accounts: [account("ruby"), account("jade", CLOSED), account("opal", CLOSED)] }),
+  );
+  await tickOn("ruby");
+  await press("2 offline");
+  expect(barText()).toBeNull();
+  await tickOn("jade");
+  await pressIn(".head-actions", "Select all");
+  expect(ticked()).toEqual(["jade", "opal"]);
+  expect(document.activeElement?.textContent).toBe("Clear");
+});
+
+test("on a phone the bar holds Select all and Clear and the header keeps its buttons", async () => {
+  onPhone();
+  await openDashboard("/", fleet({ accounts: [account("ruby"), account("jade", CLOSED)] }));
+  await tickOn("jade");
+  expect(barText()).toEqual(["1 selected", "Select all", "Clear", "Log in", "Run…"]);
+  expect(headerActions()).toEqual(["Stop all", "Run…"]);
+});
+
+test("Log in opens the closed accounts and signs the open ones back in", async () => {
+  const { commands } = await openDashboard(
+    "/",
+    fleet({
+      accounts: [
+        account("ruby"),
+        account("bo", { ...failedLogin, tabId: 2 }),
+        account("jade", CLOSED),
+      ],
+    }),
+  );
+  await tickOn("ruby", "bo", "jade");
+  await pressIn(".bulk-bar", "Log in");
+  expect(commands.map(({ body }) => body)).toMatchObject([
+    { type: "login", tabId: 2 },
+    { type: "launch", accountId: "jade" },
+  ]);
+  for (const { answer } of commands) await answer(accepted());
+  expect(barText()).toBeNull();
+});
+
+test("accounts ticked while Log in is on its way stay ticked", async () => {
+  const { commands } = await openDashboard(
+    "/",
+    fleet({ accounts: [account("jade", CLOSED), account("opal", CLOSED), account("ruby")] }),
+  );
+  await tickOn("jade", "opal");
+  await pressIn(".bulk-bar", "Log in");
+  await tickOn("ruby");
+  await commands[0]?.answer(accepted());
+  await commands[1]?.answer(refused());
+  expect(ticked()).toEqual(["opal", "ruby"]);
+});
+
+test("shift-click ticks every account up to the last one ticked", async () => {
+  await openDashboard(
+    "/",
+    fleet({ accounts: ["ruby", "onyx", "jade", "opal"].map((name) => account(name)) }),
+  );
+  await tickOn("opal");
+  await shiftTick("onyx");
+  expect(ticked()).toEqual(["onyx", "jade", "opal"]);
+  await tickOn("ruby");
+  expect(ticked()).toEqual(["ruby", "onyx", "jade", "opal"]);
+});
+
+test("while accounts are ticked, clicking a name ticks it instead of opening the account", async () => {
+  await openDashboard(
+    "/",
+    fleet({ accounts: ["ruby", "onyx", "jade", "opal"].map((name) => account(name)) }),
+  );
+  const click = async (name: string, how: MouseEventInit = {}) => {
+    const event = new MouseEvent("click", {
+      bubbles: true,
+      cancelable: true,
+      composed: true,
+      detail: 1,
+      ...how,
+    });
+    find(".accounts .nav-name", name).dispatchEvent(event);
+    await settle();
+    return heading();
+  };
+  await tickOn("ruby");
+  expect(await click("jade")).toBe("Overview");
+  expect(ticked()).toEqual(["ruby", "jade"]);
+  await click("opal", { shiftKey: true });
+  expect(ticked()).toEqual(["ruby", "jade", "opal"]);
+  await click("jade");
+  await click("opal");
+  await click("ruby");
+  expect(ticked()).toEqual([]);
+  expect(await click("jade")).toBe("jade");
+});
+
+const GRID = ["ruby", "onyx", "jade", "opal", "topaz", "pearl"];
+const dragAccounts = (names: readonly string[], end?: "drop" | "escape") => {
+  const rows = [...document.querySelectorAll<HTMLElement>(".accounts > li")];
+  const over = names.flatMap((name) => rows.filter((row) => row.contains(box(name))));
+  return dragOver({ rows, view: ".pane", columns: 2 }, over, ticked, end);
+};
+
+test("dragging ticks the accounts it passes over and leaves the other column alone", async () => {
+  await openDashboard("/", fleet({ accounts: GRID.map((name) => account(name)) }));
+  expect(find(".accounts a[href='/account/ruby']").getAttribute("draggable")).toBe("false");
+  expect(await dragAccounts(["ruby", "topaz", "opal", "jade"])).toEqual([
+    ["ruby", "jade", "topaz"],
+    ["ruby", "onyx", "jade", "opal"],
+    ["ruby", "jade"],
+  ]);
+  expect([ticked(), heading()]).toEqual([["ruby", "jade"], "Overview"]);
+  await dragAccounts(["jade", "opal"]);
+  expect(ticked()).toEqual(["ruby"]);
+  await shiftTick("pearl");
+  expect(ticked()).toEqual(["ruby", "jade", "opal", "topaz", "pearl"]);
+});
+
+test("Escape during a drag puts the ticks back and keeps the ones from before", async () => {
+  await openDashboard("/", fleet({ accounts: GRID.map((name) => account(name)) }));
+  await tickOn("pearl");
+  expect(await dragAccounts(["ruby", "opal"], "escape")).toEqual([
+    ["ruby", "onyx", "jade", "opal", "pearl"],
+  ]);
+  expect(ticked()).toEqual(["pearl"]);
+});
+
+test("Enter on a name opens the account even while accounts are ticked", async () => {
+  await openDashboard("/", fleet({ accounts: [account("ruby"), account("jade")] }));
+  await tickOn("ruby");
+  await follow(find(".accounts a[href='/account/jade']"), "jade");
+});
+
+test("closing asks first and keeps the accounts Mira refused ticked", async () => {
+  const { commands } = await openDashboard(
+    "/",
+    fleet({
+      accounts: [
+        account("ruby", { actions: ["close", "stop"] }),
+        account("opal", { ...FREE, tabId: 2, actions: ["close", "run"] }),
+        account("jade", CLOSED),
+      ],
+    }),
+  );
+  await tickOn("ruby", "opal", "jade");
+  await pressIn(".bulk-bar", "Close");
+  expect(asking()?.textContent).toContain("Close ruby and opal?");
+  expect(asking()?.textContent).toContain("1 script stops.");
+  expect(commands).toEqual([]);
+  const dialog = asking();
+  await pressIn('[role="alertdialog"]', "Close accounts");
+  expect(commands.map(({ body }) => body)).toMatchObject([
+    { type: "close", target: { tabId: 1 } },
+    { type: "close", target: { tabId: 2 } },
+  ]);
+  await commands[0]?.answer(accepted());
+  await commands[1]?.answer(refused());
+  expect(asking()).toBeNull();
+  expect(dialog?.textContent).toContain("Close ruby and opal?");
+  expect(ticked()).toEqual(["opal"]);
+  expect(find(".toast-title").textContent).toBe("Couldn't close opal. Accounts changed.");
+});
+
+test("a refusal after Redact is turned on uses the hidden name", async () => {
+  const { commands } = await openDashboard("/", fleet({ accounts: [account("canary", CLOSED)] }));
+  await tickOn("canary");
+  await pressIn(".bulk-bar", "Log in");
+  await press("Redact");
+  await only(commands).answer(refused());
+  expect(find(".toast-title").textContent).toBe("Couldn't log in to Account 1. Accounts changed.");
+  expect(leaks()).toBe(false);
+});
+
+test("a late server change leaves the next server list and its ticks alone", async () => {
+  const server = { players: 5, capacity: 10, online: true, members: false, pingMs: 42 };
+  const servers = ["Artix", "Yorumi"].map((name) => ({ ...server, name }));
+  const actions = ["select_server"];
+  const { commands } = await openDashboard(
+    "/",
+    fleet({ accounts: [account("ruby", { actions }), account("opal", { actions, tabId: 2 })] }),
+    [{ status: "done", ageMs: 0, ready: true, stale: false, servers }],
+  );
+  await tickOn("ruby");
+  await pressIn(".bulk-bar", "Server…");
+  document.querySelectorAll<HTMLElement>(".server")[1]?.click();
+  await settle();
+  await pressIn('[role="dialog"]', "Close");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await tickOn("ruby", "opal");
+  await pressIn(".bulk-bar", "Server…");
+  await only(commands).answer(accepted());
+  expect(find('[role="dialog"] .dialog-title').textContent).toBe("Change server on 1 account");
+  expect(ticked()).toEqual(["opal"]);
+});
+
+test("closing sends only what the question described", async () => {
+  const idle = { ...FREE, actions: ["close"] };
+  const { commands, update } = await openDashboard(
+    "/",
+    fleet({ accounts: [account("opal", idle)] }),
+  );
+  await tickOn("opal");
+  await pressIn(".bulk-bar", "Close");
+  expect(asking()?.textContent).not.toContain("script stops");
+  await update(
+    fleet({
+      revision: 2,
+      accounts: [account("opal", { revision: 8, actions: ["close", "stop"] })],
+    }),
+  );
+  await pressIn('[role="alertdialog"]', "Close account");
+  expect(only(commands).body).toMatchObject({ type: "close", target: { tabId: 1, revision: 7 } });
+});
+
+test("changing server moves only the ticked accounts that are somewhere else", async () => {
+  const on = (server: string | null, tabId: number) => ({
+    tabId,
+    actions: ["select_server"],
+    place: server === null ? null : { server, area: null, cell: null },
+  });
+  const server = { players: 5, capacity: 10, online: true, members: false, pingMs: 42 };
+  const servers = ["Artix", "Yorumi"].map((name) => ({ ...server, name }));
+  const { commands } = await openDashboard(
+    "/",
+    fleet({
+      accounts: [
+        account("ruby", on("Artix", 1)),
+        account("opal", on("Yorumi", 2)),
+        account("pearl", on(null, 3)),
+        account("onyx", on("Artix", 4)),
+      ],
+    }),
+    [{ status: "done", ageMs: 0, ready: true, stale: false, servers }],
+  );
+  await tickOn("ruby", "opal", "pearl");
+  await pressIn(".bulk-bar", "Server…");
+  expect(find('[role="dialog"] .dialog-title').textContent).toBe("Change server on 3 accounts");
+  const rows = [...document.querySelectorAll<HTMLElement>(".server")];
+  expect(rows.map((row) => row.textContent)).toEqual(["Artix1 here542 ms", "Yorumi1 here542 ms"]);
+  rows[1]?.click();
+  await settle();
+  expect(commands.map(({ body }) => body)).toMatchObject([
+    { type: "select_server", server: "Yorumi", tabId: 1 },
+    { type: "select_server", server: "Yorumi", tabId: 3 },
+  ]);
+  for (const { answer } of commands) await answer(accepted());
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  expect(barText()).toBeNull();
+});
+
+test("Stop all is offered only while a shown account can stop, and asks first", async () => {
+  const { commands } = await openDashboard(
+    "/",
+    fleet({
+      accounts: [account("ruby"), account("onyx", { tabId: 2 }), account("opal", FREE)],
+    }),
+  );
+  expect(headerActions()).toEqual(["Stop all", "Run…"]);
+  await press("1 idle");
+  expect(headerActions()).toEqual(["Run…"]);
+  await press("2 running");
+  await press("Stop all");
+  expect(asking()?.textContent).toContain("Stop 2 scripts?");
+  await pressIn('[role="alertdialog"]', "Stop scripts");
+  expect(commands.map(({ body }) => body)).toMatchObject([
+    { type: "stop", target: { tabId: 1 } },
+    { type: "stop", target: { tabId: 2 } },
+  ]);
+});
+
+test("Run… takes the ticked accounts, or the free ones when none are ticked", async () => {
+  await openDashboard(
+    "/",
+    fleet({ accounts: [account("ruby"), account("opal", FREE), account("jade", CLOSED)] }),
+  );
+  const starts = async (where: string) => {
+    await pressIn(where, "Run…");
+    const picked = pickedNames();
+    await pressIn('[role="dialog"]', "Close");
+    return picked;
+  };
+  expect(await starts(".actions")).toEqual(["opal"]);
+  await press("1 offline");
+  expect(await starts(".actions")).toEqual(["jade"]);
+  await press("1 offline");
+  await tickOn("ruby", "jade");
+  expect(await starts(".bulk-bar")).toEqual(["ruby", "jade"]);
+});
+
+test("on a phone Run… skips ticked accounts that can't run", async () => {
+  onPhone();
+  await openDashboard(
+    "/",
+    fleet({ accounts: [account("ruby", { actions: ["stop"] }), account("opal", FREE)] }),
+  );
+  await tickOn("ruby");
+  await pressIn(".actions", "Run…");
+  expect(pickedNames()).toEqual(["opal"]);
+});
+
+test("the server list follows accounts that move while it's open", async () => {
+  const on = (server: string) => ({
+    actions: ["select_server"],
+    place: { server, area: null, cell: null },
+  });
+  const server = { players: 5, capacity: 10, online: true, members: false, pingMs: 42 };
+  const servers = ["Artix", "Yorumi"].map((name) => ({ ...server, name }));
+  const { update } = await openDashboard("/", fleet({ accounts: [account("ruby", on("Artix"))] }), [
+    { status: "done", ageMs: 0, ready: true, stale: false, servers },
+  ]);
+  await tickOn("ruby");
+  await pressIn(".bulk-bar", "Server…");
+  const current = () =>
+    [...document.querySelectorAll(".server")]
+      .filter((row) => row.textContent.includes("Current"))
+      .map((row) => row.querySelector(".server-name")?.textContent);
+  expect(current()).toEqual(["Artix"]);
+  await update(fleet({ revision: 2, accounts: [account("ruby", on("Yorumi"))] }));
+  expect(current()).toEqual(["Yorumi"]);
+});
+
+test("ticks end with the setup they were made in and when Mira restarts", async () => {
+  const start = fleet({
+    accounts: [account("ruby"), account("opal", { tabId: 2 })],
+    setups: [setup({ members: ["opal"] })],
+  });
+  const { update } = await openDashboard(`/setup/${DAILY}`, start);
+  await tickOn("opal");
+  expect(ticked()).toEqual(["opal"]);
+  await follow(find('.sidebar a[href="/"]'), "Overview");
+  expect(ticked()).toEqual([]);
+
+  await tickOn("ruby");
+  await pressIn(".bulk-bar", "Stop");
+  expect(asking()).not.toBeNull();
+  await update({ ...start, revision: start.revision + 1 });
+  expect([ticked(), asking() === null]).toEqual([["ruby"], false]);
+  await update(fleet({ instance: "restarted", accounts: [account("ruby")] }));
+  expect([ticked(), asking()]).toEqual([[], null]);
+});
+
+test("ticking works on hidden names while Redact is on", async () => {
+  localStorage.setItem("mira.redact", "on");
+  const { commands } = await openDashboard(
+    "/",
+    fleet({ accounts: [account("canary", { actions: ["close"], script: null })] }),
+  );
+  await tickOn("Account 1");
+  await pressIn(".bulk-bar", "Close");
+  expect(asking()?.textContent).toContain("Close Account 1?");
+  expect(leaks()).toBe(false);
+  await pressIn('[role="alertdialog"]', "Close account");
+  expect(only(commands).body).toMatchObject({ type: "close", target: { tabId: 1 } });
+  await only(commands).answer(refused());
+  expect(find(".toast-title").textContent).toBe("Couldn't close Account 1. Accounts changed.");
 });

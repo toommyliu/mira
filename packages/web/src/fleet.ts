@@ -95,6 +95,8 @@ export const blocked = (row: Row) => row.status === "needsYou";
 
 export const can = (row: Row, action: Action) => row.actions.includes(action);
 
+export const serverOf = ({ row }: Member) => row.place?.server ?? null;
+
 export function target(member: Member, fleet: Fleet): Target | null {
   const { tabId, revision } = member.row;
   if (tabId !== null && revision !== null) return { tabId, revision };

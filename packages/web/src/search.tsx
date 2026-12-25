@@ -114,7 +114,7 @@ export function SearchDialog(props: {
         note: offline,
         row: null,
         disabled: offline !== null,
-        choose: () => props.onRun({ kind: "scope", scope: { kind: "all" } }),
+        choose: () => props.onRun({ kind: "scope", scope: { kind: "all" }, picks: null }),
       },
       {
         key: "launch-all",
