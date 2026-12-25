@@ -19,7 +19,7 @@ fn open<'a>(
     fixture: &SkuaFixture,
     cx: &'a mut TestAppContext,
 ) -> (Entity<PackageDialogs>, &'a mut VisualTestContext) {
-    fixture.init(crate::script_inputs::PACKAGE_HOOKS, cx);
+    fixture.init(crate::packages::PackageHooks::NONE, cx);
     cx.update(mira_ui::init);
     let (dialogs, cx) =
         cx.add_window_view(|window, cx| PackageDialogs::new(Toaster::new(window, cx), cx));
@@ -108,7 +108,7 @@ fn open_hosted(
     fixture: &SkuaFixture,
     cx: &mut TestAppContext,
 ) -> (Entity<PackageDialogs>, VisualTestContext) {
-    fixture.init(crate::script_inputs::PACKAGE_HOOKS, cx);
+    fixture.init(crate::packages::PackageHooks::NONE, cx);
     cx.update(mira_ui::init);
     let (dialogs, mut window) = open_host(cx);
     window.update(|window, cx| {
