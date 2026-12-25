@@ -36,6 +36,8 @@ sealed class Offline(Func<string, JsonObject, CancellationToken, JsonNode?> answ
             ? $"{function}:{request["args"]?.AsArray().FirstOrDefault()}"
             : $"{request["domain"]}.{request["op"]}";
         var reply = answer(key, request, cancel);
+        if (key == "feeds.next" && reply is null)
+            cancel.WaitHandle.WaitOne();
         BeforeReply?.Invoke(key, cancel);
         return Encode(reply);
     }

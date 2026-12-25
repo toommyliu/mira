@@ -13,7 +13,9 @@ use gpui::{App, Global, Hsla, Window};
 use mira_ui::ColorToken;
 
 use crate::data_file;
-pub(crate) use schema::{Channel, CollapsedSources, Extras, Player, QuitShortcut, Settings, Start};
+pub(crate) use schema::{
+    Channel, CollapsedSources, Extras, Player, QuitShortcut, Settings, SidebarWidth, Start,
+};
 pub(crate) use shortcuts::{Overrides, Shortcut, Taken, assign as assign_shortcut};
 use theme::{Appearance, MonoSize, TextSize, Variant};
 
@@ -386,6 +388,14 @@ pub(crate) fn sidebar(cx: &App) -> bool {
 
 pub(crate) fn set_sidebar(open: bool, cx: &mut App) {
     persist(cx, |s| replace(&mut s.hide_sidebar, !open));
+}
+
+pub(crate) fn sidebar_width(cx: &App) -> SidebarWidth {
+    get(cx).sidebar_width
+}
+
+pub(crate) fn set_sidebar_width(width: SidebarWidth, cx: &mut App) {
+    persist(cx, |s| replace(&mut s.sidebar_width, width));
 }
 
 pub(crate) fn start_replacements(cx: &App) -> bool {

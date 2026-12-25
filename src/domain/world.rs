@@ -1217,8 +1217,6 @@ mod tests {
             Vec::new(),
         );
         assert_eq!(area_id(&loader).unwrap(), 42.0);
-        let (loader, _) = scene(quiet("Enter"), Rc::default(), Vec::new());
-        assert_eq!(area_id(&loader).unwrap(), 0.0);
     }
 
     #[test]

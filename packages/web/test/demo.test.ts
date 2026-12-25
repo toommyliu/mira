@@ -83,7 +83,7 @@ test("starting a demo setup asks about busy accounts, then queues behind them", 
     ["Farm gold"],
   );
   assert.equal(row("Jade").statusLabel, "Running");
-  assert.equal(row("Citrine").statusLabel, "Loading");
+  assert.equal(row("Citrine").statusLabel, "Starting");
 });
 
 test("a demo schedule next runs on a chosen day at the time it starts", () => {

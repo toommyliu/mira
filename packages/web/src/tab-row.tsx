@@ -13,7 +13,7 @@ export function TabRowLink(props: { member: Member }) {
   return (
     <a
       class="nav tab-row"
-      data-status={row().status ?? undefined}
+      data-status={row().status}
       ref={recoverFocus()}
       href={pathOf({ kind: "member", key: props.member.key })}
     >

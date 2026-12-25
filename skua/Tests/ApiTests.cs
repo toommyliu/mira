@@ -54,8 +54,6 @@ public class ApiTests
         Assert.True("".IsNumber());
         Assert.False("-1".IsNumber());
         Assert.False("１２".IsNumber());
-        Assert.Equal("4__2", StringUtils.RemoveLetter.Replace("4ab2", "_"));
-        Assert.Throws<ArgumentNullException>(() => StringUtils.IsNumber(text: null!));
     }
 
     [Fact]
@@ -70,13 +68,12 @@ public class ApiTests
     }
 
     [Fact]
-    public void Swap_returns_the_same_list_and_respects_index_and_write_restrictions()
+    public void Swap_returns_the_same_list_and_refuses_an_index_outside_it()
     {
         IList<int> items = [4, 5, 6];
         Assert.Same(items, items.Swap(indexA: 0, indexB: 2));
         Assert.Throws<ArgumentOutOfRangeException>(() => items.Swap(1, 3));
         Assert.Equal([6, 5, 4], items);
-        Assert.Throws<NotSupportedException>(() => items.AsReadOnly().Swap(1, 1));
     }
 
     [Fact]

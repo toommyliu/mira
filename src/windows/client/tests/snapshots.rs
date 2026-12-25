@@ -1,3 +1,5 @@
+mod sidebar;
+
 use super::*;
 use crate::{
     tabs::presence::{Login, Place, ScriptState, Summary},
@@ -112,7 +114,7 @@ fn snapshot_bar_updates() {
                 cx.set_global(crate::updates::UpdateController::preview(update(state)));
                 let client = Client::empty_for_tests(&folder, cx);
                 if state != "collapsed" {
-                    client.update(cx, |client, _| client.sidebar = Sidebar::Full);
+                    client.update(cx, |client, _| client.sidebar.open = true);
                 }
                 cx.new(|_| Shown(client))
             },
@@ -135,7 +137,7 @@ fn snapshot_sidebar_update_card() {
                 UpdateState::available_preview(semver::Version::new(0, 2, 0), None),
             ));
             let client = Client::empty_for_tests(&folder, cx);
-            client.update(cx, |client, _| client.sidebar = Sidebar::Full);
+            client.update(cx, |client, _| client.sidebar.open = true);
             cx.new(|_| Shown(client))
         },
         |cx, owner| {
@@ -291,7 +293,7 @@ fn long_rows(view: EntityId) -> Vec<TabRow> {
 
 fn long_rows_with_shortcuts(view: EntityId) -> Vec<TabRow> {
     let mut rows = long_rows(view);
-    for (row, keys) in rows.iter_mut().zip(["⌘1", "⌘2", "⌘3", "⌘4", "⌘10"]) {
+    for (row, keys) in rows.iter_mut().zip(["⌘1", "⌘2", "⌘3", "⌘4", "⌘5"]) {
         row.hint = Some(keys.into());
     }
     rows
@@ -568,14 +570,10 @@ fn snapshot_session_tool_menu() {
 
 #[test]
 fn empty_client_fills_the_stage() {
-    for (sidebar, name, size) in [
+    for (sidebar_open, name, size) in [
+        (true, "empty-client", gpui::size(px(960.0), px(588.0))),
         (
-            Sidebar::Full,
-            "empty-client",
-            gpui::size(px(960.0), px(588.0)),
-        ),
-        (
-            Sidebar::Hidden,
+            false,
             "empty-client-sidebar-hidden",
             gpui::size(px(920.0), px(566.0)),
         ),
@@ -587,7 +585,7 @@ fn empty_client_fills_the_stage() {
             |_, cx| {
                 crate::settings::init(folder.join("settings.json"), cx);
                 let client = Client::empty_for_tests(&folder, cx);
-                client.update(cx, |client, _| client.sidebar = sidebar);
+                client.update(cx, |client, _| client.sidebar.open = sidebar_open);
                 cx.new(|_| Shown(client))
             },
             |cx, window| {
@@ -602,10 +600,15 @@ fn empty_client_fills_the_stage() {
 
                 let scale = width as f32 / f32::from(size.width);
                 let (stage_left, chrome_bottom) = cx.update(|cx| {
-                    let theme = cx.theme();
+                    let layout = cx.theme().layout;
+                    let sidebar = if sidebar_open {
+                        layout.sidebar
+                    } else {
+                        Pixels::ZERO
+                    };
                     (
-                        (f32::from(sidebar.width(theme)) * scale).round() as u32,
-                        (f32::from(theme.layout.chrome) * scale).round() as u32,
+                        (f32::from(sidebar) * scale).round() as u32,
+                        (f32::from(layout.chrome) * scale).round() as u32,
                     )
                 });
                 let (left, right, top, bottom) = image
@@ -645,7 +648,7 @@ fn snapshot_player_and_chrome_share_the_same_frame() {
             let (runtime, received) = Runtime::observed();
             messages.replace(Some(received));
             client.update(cx, |client, cx| {
-                client.sidebar = Sidebar::Full;
+                client.sidebar.open = true;
                 hold_player(client, runtime, window, cx);
                 client.show(window, cx);
             });
@@ -681,7 +684,7 @@ fn snapshot_focusing_a_grid_tile_keeps_thin_strokes_visible() {
             crate::settings::init(folder.join("settings.json"), cx);
             let client = Client::empty_for_tests(&folder, cx);
             client.update(cx, |client, cx| {
-                client.sidebar = Sidebar::Full;
+                client.sidebar.open = true;
                 client.layout = Layout::Grid;
                 for _ in 0..8 {
                     let (runtime, messages) = Runtime::observed();
@@ -757,7 +760,7 @@ fn snapshot_grid_and_sidebar_restore_one_pixel_detail_without_a_new_game_frame()
             let client = Client::empty_for_tests(&folder, cx);
             let (runtime, messages) = Runtime::observed();
             client.update(cx, |client, cx| {
-                client.sidebar = Sidebar::Full;
+                client.sidebar.open = true;
                 let active = hold_player(client, runtime, window, cx);
                 active.update(cx, |view, _| view.stage = Some(movie_stage()));
                 for _ in 1..8 {
@@ -818,7 +821,7 @@ fn snapshot_grid_and_sidebar_restore_one_pixel_detail_without_a_new_game_frame()
     );
 }
 
-struct CollapsedBar(Entity<Client>, Tally, usize);
+struct CollapsedBar(Entity<Client>, Option<Tally>);
 
 impl Render for CollapsedBar {
     #[expect(
@@ -826,10 +829,10 @@ impl Render for CollapsedBar {
         reason = "black stands in for the game under the bar"
     )]
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (tally, tabs) = (self.1, self.2);
+        let tally = self.1;
         let (inset, start) = self.0.update(cx, |client, cx| {
-            let inset = bar_layout(window, client.sidebar, tabs, cx.theme()).inset;
-            (inset, client.bar_start(Some(tally), window, cx))
+            let inset = bar_layout(window, client.sidebar, cx.theme()).inset;
+            (inset, client.bar_start(tally, window, cx))
         });
         div()
             .window_text(cx.theme())
@@ -845,25 +848,24 @@ impl Render for CollapsedBar {
 fn an_update_settles_into_the_sidebar_once() {
     use crate::updates::UpdateState;
     let update = || UpdateState::available_preview(semver::Version::new(0, 2, 0), None);
-    let client_with = |folder: std::path::PathBuf, sidebar: Sidebar| {
+    let client_with = |folder: std::path::PathBuf, sidebar_open: bool| {
         move |_: &mut Window, cx: &mut App| {
             crate::settings::init(folder.join("settings.json"), cx);
             cx.set_global(crate::updates::UpdateController::preview(UpdateState::Idle));
             let client = Client::empty_for_tests(&folder, cx);
-            client.update(cx, |client, _| client.sidebar = sidebar);
+            client.update(cx, |client, _| client.sidebar.open = sidebar_open);
             cx.new(|_| Shown(client))
         }
     };
 
-    for (name, sidebar) in [
-        ("client-update-arrives", Sidebar::Full),
-        ("client-update-dot-arrives", Sidebar::Hidden),
+    for (name, sidebar_open) in [
+        ("client-update-arrives", true),
+        ("client-update-dot-arrives", false),
     ] {
-        let arriving = mira_ui::record(
-            name,
+        let arriving = mira_ui::observe(
             gpui::size(px(720.0), px(360.0)),
             Duration::from_millis(400),
-            client_with(crate::test_support::scratch(name), sidebar),
+            client_with(crate::test_support::scratch(name), sidebar_open),
             |cx, _| cx.update(|cx| crate::updates::UpdateController::set(cx, update())),
         );
         let moving = arriving.frames.iter().filter(|f| f.changed > 0).count();
@@ -875,13 +877,12 @@ fn an_update_settles_into_the_sidebar_once() {
         );
     }
 
-    let revealed = mira_ui::record(
-        "client-update-revealed",
+    let revealed = mira_ui::observe(
         gpui::size(px(720.0), px(360.0)),
         Duration::from_millis(400),
         client_with(
             crate::test_support::scratch("client-update-revealed"),
-            Sidebar::Hidden,
+            false,
         ),
         |cx, owner| {
             cx.update(|cx| crate::updates::UpdateController::set(cx, update()));
@@ -907,45 +908,32 @@ fn the_tab_menu_button_ends_before_the_bar_it_sits_beside(cx: &mut gpui::TestApp
         mira_ui::init(cx);
         crate::settings::init(folder.join("settings.json"), cx);
     });
-    for (tally, tabs) in [
-        (Tally::Open(1), 1),
-        (Tally::NeedYou(1), 1),
-        (Tally::NeedYou(1), 2),
-        (Tally::Finished(12), 12),
-        (Tally::NeedYou(120), 120),
-    ] {
-        let folder = folder.clone();
-        let (bar, cx) = cx.add_window_view(|_, cx| {
-            let client = Client::empty_for_tests(&folder, cx);
-            CollapsedBar(client, tally, tabs)
-        });
-        cx.run_until_parked();
-        let label = cx.debug_bounds("tab-menu").unwrap().right();
-        let (inset, padding) = cx.update(|window, cx| {
-            let theme = cx.theme();
-            let sidebar = bar.read(cx).0.read(cx).sidebar;
-            let inset = bar_layout(window, sidebar, tabs, theme).inset;
-            (inset, theme.space(2.0))
-        });
-        assert!(
-            label + padding <= inset,
-            "{tally:?} of {tabs} ends at {label:?} and the bar starts at {inset:?}"
-        );
-    }
+    let (bar, cx) =
+        cx.add_window_view(|_, cx| CollapsedBar(Client::empty_for_tests(&folder, cx), None));
+    cx.run_until_parked();
+    let button = cx.debug_bounds("tab-menu").unwrap().right();
+    let inset = cx.update(|window, cx| {
+        let sidebar = bar.read(cx).0.read(cx).sidebar;
+        bar_layout(window, sidebar, cx.theme()).inset
+    });
+    assert!(
+        button <= inset,
+        "the button ends at {button:?} and the bar starts at {inset:?}"
+    );
 }
 
 #[test]
 fn snapshot_collapsed_bar() {
     for (name, tally) in [
-        ("client-collapsed-bar", Tally::Open(12)),
-        ("client-collapsed-bar-finished", Tally::Finished(3)),
-        ("client-collapsed-bar-needs-you", Tally::NeedYou(12)),
+        ("client-collapsed-bar", None),
+        ("client-collapsed-bar-finished", Some(Tally::Finished(3))),
+        ("client-collapsed-bar-needs-you", Some(Tally::NeedYou(12))),
     ] {
         let folder = crate::test_support::scratch(name);
         for path in mira_ui::snapshot(name, gpui::size(px(720.0), px(80.0)), move |_, cx| {
             crate::settings::init(folder.join("settings.json"), cx);
             let client = Client::empty_for_tests(&folder, cx);
-            cx.new(|_| CollapsedBar(client, tally, 12))
+            cx.new(|_| CollapsedBar(client, tally))
         }) {
             assert!(path.exists(), "{} was not written", path.display());
         }
@@ -967,12 +955,12 @@ impl Render for TabMenu {
                 .map(|row| (row.glance.standing, row.unseen)),
         );
         let menu = DropdownMenu::new("tab-menu")
-            .trigger(tab_menu_button(tally, &theme))
+            .trigger(tab_menu_button(tally))
             .width(TAB_MENU_WIDTH)
             .default_open(true)
             .items(move |_, cx| {
                 let client = WeakEntity::new_invalid();
-                tab_items(&client, &rows(view), active, Layout::Single, cx)
+                tab_items(&client, &rows(view), active, cx)
             });
         div()
             .window_text(&theme)
@@ -986,7 +974,7 @@ impl Render for TabMenu {
                         Icon::Sidebar,
                         "Show sidebar",
                     ))
-                    .child(menu),
+                    .child(with_tally_dot(menu, tally, &theme)),
             )
     }
 }
@@ -1027,21 +1015,21 @@ fn snapshot_tab_menu() {
 
 #[test]
 fn snapshot_long_tab_menu() {
-    let folder = crate::test_support::scratch("client-tab-menu-long");
-    for path in mira_ui::snapshot(
-        "client-tab-menu-long",
-        gpui::size(px(480.0), px(400.0)),
-        move |_, cx| {
+    let menu = |rows, active| TabMenu { rows, active };
+    for (name, TabMenu { rows, active }) in [
+        ("client-tab-menu-long", menu(every_status, 5)),
+        ("client-tab-menu-one", menu(one_row, 0)),
+        ("client-tab-menu-held", menu(long_rows_with_shortcuts, 1)),
+    ] {
+        let folder = crate::test_support::scratch(name);
+        for path in mira_ui::snapshot(name, gpui::size(px(480.0), px(400.0)), move |_, cx| {
             crate::settings::init(folder.join("settings.json"), cx);
             bind_keys(cx);
             crate::windows::shortcuts::apply(cx);
-            cx.new(|_| TabMenu {
-                rows: every_status,
-                active: 5,
-            })
-        },
-    ) {
-        assert!(path.exists(), "{} was not written", path.display());
+            cx.new(|_| TabMenu { rows, active })
+        }) {
+            assert!(path.exists(), "{} was not written", path.display());
+        }
     }
 }
 

@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using CommunityToolkit.Mvvm.Messaging;
 using Mira.Skua.Bot;
 using Mira.Skua.Protocol;
@@ -295,23 +296,32 @@ public class SkillServiceTests
     }
 
     [Fact]
-    public void A_manual_attack_stop_expires_after_ten_seconds_without_polling()
+    public void A_manual_attack_stop_expires_at_its_limit_without_polling()
     {
         var fight = new Fight();
-        var game = new Offline(fight.Answer);
+        var clock = Stopwatch.StartNew();
+        TimeSpan? firstCall = null;
+        var game = new Offline((key, request) =>
+        {
+            firstCall ??= clock.Elapsed;
+            return fight.Answer(key, request);
+        });
         var bot = game.Bot();
+        var skills = (Bot.Members.Skills)bot.Skills;
+        Assert.Equal(10_000, skills.StopFallbackMs);
+        skills.StopFallbackMs = 300;
         bot.UltraBossHelper.SetAttacksStopped(true);
+        clock.Restart();
         bot.Skills.StartAdvanced("2");
         try
         {
-            Thread.Sleep(9500);
-            Assert.Empty(game.Calls);
             Assert.True(SpinWait.SpinUntil(() => !fight.Used.IsEmpty, Limit));
+            Assert.True(firstCall >= TimeSpan.FromMilliseconds(skills.StopFallbackMs), $"called the game after {firstCall}");
             Assert.False(bot.Combat.StopAttacking);
         }
         finally
         {
-            bot.Skills.Stop();
+            skills.Stop();
         }
     }
 

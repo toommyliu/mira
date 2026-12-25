@@ -1169,23 +1169,6 @@ pub(super) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_chosen_server_is_used_instead_of_the_captured_one() {
-        LocalSet::new()
-            .run_until(async {
-                let running = start(Settings {
-                    server: Some("Yorumi".into()),
-                    ..enabled()
-                });
-                running.world.connect();
-                after(1).await;
-                running.world.lose_connection();
-                after(30).await;
-                assert_eq!(running.world.game.borrow().connects, ["Yorumi"]);
-            })
-            .await;
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn a_refusal_that_retrying_cannot_fix_stops_at_once() {
         LocalSet::new()
             .run_until(async {

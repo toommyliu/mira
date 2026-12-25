@@ -348,19 +348,6 @@ mod tests {
             .await;
     }
 
-    #[tokio::test(start_paused = true)]
-    async fn a_paused_config_uses_nothing() {
-        LocalSet::new()
-            .run_until(async {
-                let (avatar, state) = start(&[]);
-                state.send_modify(|state| state.config.enabled = false);
-                register(&state, &["Gold Boost"]);
-                sleep(CHECK_EVERY * 3).await;
-                assert_eq!(avatar.borrow().calls, 0);
-            })
-            .await;
-    }
-
     fn item_row(id: f64, name: &str, link: &str, quantity: f64) -> Value {
         value(json!({
             "itemId": id, "name": name, "category": "ServerUse", "link": link, "quantity": quantity

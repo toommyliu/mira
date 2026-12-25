@@ -979,14 +979,14 @@ textarea.input {
 }
 
 .tab-row[data-status="needsYou"] .nav-name,
-.tab-row[data-status="working"] .nav-name,
+.tab-row:is([data-status="starting"], [data-status="running"]) .nav-name,
 .tab-row[data-status="needsYou"] .tab-detail {
   color: var(--foreground);
 }
 
-.tab-row[data-status="working"] .tab-label,
+.tab-row:is([data-status="starting"], [data-status="running"]) .tab-label,
 .tab-row[data-status="needsYou"] .tab-about,
-.tab-row[data-status="working"] .tab-about {
+.tab-row:is([data-status="starting"], [data-status="running"]) .tab-about {
   color: var(--muted-foreground);
 }
 

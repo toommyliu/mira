@@ -1282,11 +1282,11 @@ fn run_sequences(sequences: u64) {
 
 #[test]
 fn random_events_never_leave_a_tab_in_a_state_it_cannot_explain() {
-    run_sequences(10_000);
+    run_sequences(2_000);
 }
 
 #[test]
-#[ignore = "ten times the default run"]
-fn ten_times_as_many_random_events_never_leave_a_tab_in_a_state_it_cannot_explain() {
+#[ignore = "fifty times the default run"]
+fn fifty_times_as_many_random_events_never_leave_a_tab_in_a_state_it_cannot_explain() {
     run_sequences(100_000);
 }

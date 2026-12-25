@@ -9,7 +9,7 @@ use gpui::{
 };
 
 use mira_ui::{
-    ActiveTheme as _, FocusNext, FocusPrevious, PointerCursor as _, StyledExt as _, Tone,
+    ActiveTheme as _, FocusNext, FocusPrevious, PointerCursor as _, StyledExt as _, Theme, Tone,
     components::Disclosure,
     h_flex,
     nav::{self, Axis, Step, Typeahead},
@@ -952,6 +952,12 @@ struct Bar {
     can_edit: bool,
     loading_options: bool,
     toggle_panel: Option<&'static str>,
+}
+
+pub(super) fn min_width(window: &Window, theme: &Theme) -> Pixels {
+    let labels = "WindowsOptionsAuto reloginOffAuto attackOffStoppingJumpBank".into();
+    let size = theme.typography.body;
+    px(204.0) + super::text_width(&labels, size, FontWeight::MEDIUM, window, theme).ceil()
 }
 
 pub(super) fn bar(view: &mut PlayerView, cx: &mut Context<PlayerView>) -> impl IntoElement {
@@ -3004,6 +3010,83 @@ mod tests {
                         .id(("bar", index))
                         .child(menubar(bar, self.1.clone(), cx))
                 }))
+        }
+    }
+
+    #[test]
+    fn the_bar_fits_its_narrowest_width_at_every_text_size() {
+        let widths: Rc<std::cell::RefCell<Vec<(Pixels, Pixels)>>> = Rc::default();
+        let measured = widths.clone();
+        mira_ui::snapshot("game-bar-fit", gpui::size(px(10.0), px(10.0)), |_, cx| {
+            let measured = measured.clone();
+            cx.new(|_| Measure(measured))
+        });
+        assert!(!widths.borrow().is_empty());
+        for (needed, narrowest) in widths.borrow().iter() {
+            assert!(needed <= narrowest, "{needed} is wider than {narrowest}");
+        }
+    }
+
+    struct Measure(Rc<std::cell::RefCell<Vec<(Pixels, Pixels)>>>);
+
+    impl gpui::Render for Measure {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let measured = self.0.clone();
+            use gpui::AvailableSpace;
+            gpui::canvas(
+                move |_, window, cx| {
+                    let theme = cx.theme().clone();
+                    let states = |(font, body): (SharedString, u8)| {
+                        [
+                            (ScriptControl::Stopping("hunt.ts".into()), false),
+                            (ScriptControl::Start(Some("hunt.ts".into())), true),
+                        ]
+                        .map(|(script, loading_options)| {
+                            (font.clone(), body, script, loading_options)
+                        })
+                    };
+                    let fonts = [theme.font_family.clone(), "Menlo".into()];
+                    let texts = fonts
+                        .into_iter()
+                        .flat_map(|font| (11..=16).map(move |body| (font.clone(), body)));
+                    for (font, body, script, loading_options) in texts.flat_map(states) {
+                        let shown = cx.global_mut::<Theme>();
+                        shown.font_family = font;
+                        shown.typography = mira_ui::theme::Typography::sized(f32::from(body));
+                        let bar = Bar {
+                            inset: px(6.0),
+                            activity: None,
+                            available: true,
+                            live: true,
+                            relogin: true,
+                            login_captured: true,
+                            relogin_detail: None,
+                            attack: true,
+                            script,
+                            asking_inputs: false,
+                            can_load: true,
+                            can_edit: true,
+                            loading_options,
+                            toggle_panel: None,
+                        };
+                        let needed = div()
+                            .window_text(cx.theme())
+                            .child(menubar(bar, WeakEntity::new_invalid(), cx))
+                            .into_any_element()
+                            .layout_as_root(
+                                gpui::size(AvailableSpace::MaxContent, AvailableSpace::MaxContent),
+                                window,
+                                cx,
+                            )
+                            .width;
+                        measured
+                            .borrow_mut()
+                            .push((needed, min_width(window, cx.theme())));
+                    }
+                    cx.set_global(theme);
+                },
+                |_, _, _, _| {},
+            )
         }
     }
 

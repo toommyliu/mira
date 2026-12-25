@@ -23,9 +23,9 @@ test("lists saved accounts once, then manual tabs", () => {
 test("a setup scope lists its accounts in fleet order with the status Mira gave them", () => {
   const current = fleet({
     accounts: [
-      account("ana", { status: "idle", statusLabel: "Done" }),
+      account("ana", { status: "done", statusLabel: "Done" }),
       account("bo"),
-      account("cy", { status: "idle", statusLabel: "Online" }),
+      account("cy", { status: "idle", statusLabel: "Idle" }),
     ],
     tabs: [row({ tabId: 4, title: "Alt" })],
     setups: [setup({ members: ["cy", "ana"] })],
@@ -38,7 +38,7 @@ test("a setup scope lists its accounts in fleet order with the status Mira gave 
     ]),
     [
       ["ana", "Done"],
-      ["cy", "Online"],
+      ["cy", "Idle"],
     ],
   );
   assert.deepEqual(

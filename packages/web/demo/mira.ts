@@ -71,36 +71,37 @@ function scheduled(
   return { trigger, last, next: { kind: "at", at: at.toISOString() } };
 }
 
-type Standing = Pick<Row, "status" | "statusLabel">;
-
-const standing = (status: Status, statusLabel: string): Standing => ({
-  status,
-  statusLabel,
-});
-const NEEDS_YOU = standing("needsYou", "Needs you");
-
-const PHASE_STANDING: Record<Phase, Standing> = {
-  loaded: standing("idle", "Online"),
-  queued: standing("working", "Queued"),
-  held: standing("working", "Restarting"),
-  running: standing("working", "Running"),
-  needsInput: NEEDS_YOU,
-  stopping: standing("working", "Stopping"),
-  finished: standing("idle", "Done"),
-  stopped: standing("idle", "Stopped"),
-  failed: NEEDS_YOU,
+const LABEL: Record<Status, string> = {
+  needsYou: "Needs you",
+  starting: "Starting",
+  running: "Running",
+  done: "Done",
+  idle: "Idle",
+  offline: "Offline",
 };
 
-const LOGIN_STANDING: Record<Exclude<typeof Login.Type, "online">, Standing> = {
-  offline: standing(null, "Not open"),
-  loading: standing("working", "Loading"),
-  loggingIn: standing("working", "Logging in"),
-  reconnecting: standing("working", "Logging in"),
-  chooseServer: NEEDS_YOU,
-  disconnected: NEEDS_YOU,
-  loggedOut: standing("idle", "Not logged in"),
-  failed: NEEDS_YOU,
-  broken: NEEDS_YOU,
+const PHASE_STATUS: Record<Phase, Status> = {
+  loaded: "idle",
+  queued: "starting",
+  held: "starting",
+  running: "running",
+  needsInput: "needsYou",
+  stopping: "running",
+  finished: "done",
+  stopped: "idle",
+  failed: "needsYou",
+};
+
+const LOGIN_STATUS: Record<Exclude<typeof Login.Type, "online">, Status> = {
+  offline: "offline",
+  loading: "starting",
+  loggingIn: "starting",
+  reconnecting: "starting",
+  chooseServer: "needsYou",
+  disconnected: "needsYou",
+  loggedOut: "offline",
+  failed: "needsYou",
+  broken: "needsYou",
 };
 
 const ACTIVITY = ["Joining battleon", "Killing a Staff of Inversion", "Waiting for the party"];
@@ -115,10 +116,10 @@ function scriptPath(id: string): string {
 const active = (tab: Tab) =>
   tab.run !== null && ["queued", "running", "needsInput", "stopping"].includes(tab.run.phase);
 
-function standingOf(tab: Tab | null): Standing {
-  if (tab === null) return LOGIN_STANDING.offline;
-  if (tab.login !== "online") return LOGIN_STANDING[tab.login];
-  return PHASE_STANDING[tab.run?.phase ?? "loaded"];
+function statusOf(tab: Tab | null): Status {
+  if (tab === null) return LOGIN_STATUS.offline;
+  if (tab.login !== "online") return LOGIN_STATUS[tab.login];
+  return PHASE_STATUS[tab.run?.phase ?? "loaded"];
 }
 
 function actionsOf(tab: Tab | null, owned: boolean): Action[] {
@@ -179,9 +180,11 @@ function rowOf(account: Account, owned: boolean): Row {
   const run = tab === null ? account.last : tab.run;
   const online = tab?.login === "online";
   const before = tab?.run ? 1 : 0;
+  const status = statusOf(tab);
   return {
     presence: tab === null ? "closed" : "open",
-    ...standingOf(tab),
+    status,
+    statusLabel: LABEL[status],
     login: tab?.login ?? "offline",
     percent: tab?.login === "loading" ? 60 : null,
     attempt: tab?.login === "loggingIn" ? [2, 5] : null,
@@ -569,11 +572,10 @@ export function createMira(listener: { fleet: () => void; log: (event: LogSent) 
 
   function wireSetup(setup: Plan): Setup {
     const tabs = accounts.flatMap(({ tab }) => (tab?.setup === setup.name ? [tab] : []));
-    const count = (status: Status) =>
-      tabs.filter((each) => standingOf(each).status === status).length;
+    const count = (status: Status) => tabs.filter((each) => statusOf(each) === status).length;
     const [first, ...rest] = setup.steps.map((step) => scriptName(step.scriptId));
-    const running = tabs.filter((each) => standingOf(each) === PHASE_STANDING.running).length;
-    const waiting = count("working") - running;
+    const running = count("running");
+    const waiting = count("starting");
     return {
       ...setup,
       steps: setup.steps.map((step) => ({

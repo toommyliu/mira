@@ -194,10 +194,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn every_shortcut_has_a_label_category_and_its_own_action() {
+    fn every_shortcut_has_a_label_and_its_own_action() {
         for (index, shortcut) in Shortcut::ALL.iter().enumerate() {
             assert!(!shortcut.label().is_empty());
-            shortcut.category();
             for other in &Shortcut::ALL[index + 1..] {
                 assert!(
                     !shortcut.action().partial_eq(other.action().as_ref()),

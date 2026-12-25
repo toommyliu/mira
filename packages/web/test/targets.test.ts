@@ -5,15 +5,20 @@ import { type Member, members } from "../src/fleet.ts";
 import { type Keys, keysOf, quickPicks, rowNote, runSummary, sweep } from "../src/targets.ts";
 import { account, fleet, only, setup } from "./fixtures.ts";
 
-const free = { script: null, status: "idle", statusLabel: "Online", actions: ["run"] };
+const free = { script: null, status: "idle", statusLabel: "Idle", actions: ["run"] };
 const closed = { ...free, presence: "closed", login: "offline", tabId: null, revision: null };
 const MIRA = fleet({
   accounts: [
     account("busy"),
     account("free", free),
-    account("joining", { ...free, login: "loggingIn", statusLabel: "Logging in" }),
-    account("closed", { ...closed, statusLabel: "Not open" }),
-    account("held", { ...free, statusLabel: "Paused", actions: ["enqueue"] }),
+    account("joining", {
+      ...free,
+      login: "loggingIn",
+      status: "starting",
+      statusLabel: "Starting",
+    }),
+    account("closed", { ...closed, status: "offline", statusLabel: "Offline" }),
+    account("held", { ...free, actions: ["enqueue"] }),
   ],
   setups: [
     setup({ name: "Daily", members: ["busy", "closed"] }),
@@ -49,9 +54,9 @@ test("a row says what an account is doing, then what running would do to it", ()
   assert.deepEqual(notes, [
     ["busy", "Hunt", "Stops Hunt"],
     ["free", null, null],
-    ["joining", "Logging in", "Logging in"],
-    ["closed", "Not open", "Opens first"],
-    ["held", "Paused", "Can only queue"],
+    ["joining", "Starting", "Starting"],
+    ["closed", "Offline", "Opens first"],
+    ["held", "Idle", "Can only queue"],
   ]);
 });
 

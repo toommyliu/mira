@@ -37,8 +37,9 @@ export function scriptTime(row: Row, now: number): string | null {
   switch (script.phase) {
     case "running":
       return span(elapsed);
-    case "finished":
     case "stopped":
+      return `stopped ${ago(elapsed)}`;
+    case "finished":
     case "failed":
       return ago(elapsed);
     default:
@@ -47,8 +48,8 @@ export function scriptTime(row: Row, now: number): string | null {
 }
 
 export function sidebarLabel(row: Row, now: number): string {
-  const timed = row.login === "online" || row.script?.phase === "running";
-  const time = timed && row.status !== "needsYou" ? scriptTime(row, now) : null;
+  const timed = row.status === "running" || row.status === "done";
+  const time = timed ? scriptTime(row, now) : null;
   return time === null ? row.statusLabel : `${row.statusLabel} ${time}`;
 }
 

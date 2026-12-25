@@ -380,7 +380,7 @@ mod tests {
             access::PendingRuns,
             jobs::{JobRequest, Queue, ScriptStatus},
             launches::Attention,
-            presence::{Home, Presence},
+            presence::{Home, Presence, Standing},
             queue::{QueueState, QueuedJob},
             registry::{TabPlayer, TabRegistry, TabWindow},
             script::UNLAUNCHABLE,
@@ -2840,7 +2840,7 @@ export default function* () {
         idle(&tab, cx);
         tab.read_with(cx, |tab, cx| {
             assert_eq!(started(tab, cx), ["daily.ts", "boss.ts", "daily.ts"]);
-            assert!(tab.summary(cx).standing().done);
+            assert_eq!(tab.summary(cx).standing(), Standing::Done);
         });
         std::fs::remove_dir_all(folder).unwrap();
     }

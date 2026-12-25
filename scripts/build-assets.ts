@@ -99,13 +99,11 @@ function buildForCargo(asset: Asset, { key, mtimeMs }: Fingerprint, out: string,
       utimesSync(path, stat.atime, mtimeMs / 1000);
     }
   }
-  for (const path of manifest.paths) console.info(`cargo::rerun-if-changed=${path}`);
   if (dir === out) return;
+  for (const path of manifest.paths) console.info(`cargo::rerun-if-changed=${path}`);
   for (const file of Object.values(asset.outputs)) {
     if (!file.endsWith(".rs")) continue;
-    const dest = join(out, file);
-    cpSync(join(dir, file), dest, { preserveTimestamps: true });
-    console.info(`cargo::rerun-if-changed=${dest}`);
+    cpSync(join(dir, file), join(out, file), { preserveTimestamps: true });
   }
 }
 

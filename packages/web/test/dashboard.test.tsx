@@ -292,7 +292,7 @@ test("a number stays as typed and doesn't carry over to another script", async (
   ]);
 });
 
-const FREE = { script: null, status: "idle", statusLabel: "Online", actions: ["run", "enqueue"] };
+const FREE = { script: null, status: "idle", statusLabel: "Idle", actions: ["run", "enqueue"] };
 const FOUR = [account("ruby"), account("onyx"), account("jade", FREE), account("opal", FREE)];
 const targetRow = (name: string) => {
   const row = find(".target-name", name).closest<HTMLElement>('[role="option"]');
@@ -1811,7 +1811,7 @@ test("closing the selected account keeps its visible log until another account o
   await update(
     fleet({
       accounts: [
-        account("ruby", { presence: "closed", status: null, tabId: null, revision: null }),
+        account("ruby", { presence: "closed", status: "offline", tabId: null, revision: null }),
         account("bo", { tabId: 2 }),
       ],
     }),
@@ -2033,7 +2033,7 @@ test("a refused 422 setup save marks an edited script stale and fleet updates ne
   });
 });
 
-const unopened = { presence: "closed", status: null, statusLabel: "Not open", tabId: null };
+const unopened = { presence: "closed", status: "offline", statusLabel: "Offline", tabId: null };
 const WEEKLY = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
 
 test("the sidebar holds the same things on every page", async () => {
@@ -2089,15 +2089,15 @@ test("a count under the title shows only its accounts until it's pressed again",
       ],
     }),
   );
-  expect(counts()).toEqual(["2 need you", "1 working", "1 not open"]);
+  expect(counts()).toEqual(["2 need you", "1 running", "1 offline"]);
   expect(names()).toEqual(["bo", "opal", "ruby", "jade"]);
 
-  await press("1 not open");
+  await press("1 offline");
   expect(names()).toEqual(["jade"]);
-  expect(find("button", "1 not open").ariaPressed).toBe("true");
-  await press("1 working");
+  expect(find("button", "1 offline").ariaPressed).toBe("true");
+  await press("1 running");
   expect(names()).toEqual(["ruby"]);
-  await press("1 working");
+  await press("1 running");
   expect(names()).toEqual(["bo", "opal", "ruby", "jade"]);
 });
 
@@ -2130,12 +2130,12 @@ test("showing the accounts that need you adds their fixes, and lasts until none 
 
 test("following a link to Overview shows every account again", async () => {
   await openDashboard("/", fleet({ accounts: [account("ruby"), account("bo", failedLogin)] }));
-  await press("1 working");
+  await press("1 running");
   await follow(find(".accounts [href='/account/ruby']"), "ruby");
   await follow(find(".sidebar a[href='/']"), "All accounts");
   expect(names()).toEqual(["bo", "ruby"]);
 
-  await press("1 working");
+  await press("1 running");
   expect(names()).toEqual(["ruby"]);
   find(".sidebar a[href='/']").click();
   await settle();
@@ -2175,7 +2175,7 @@ test("a count's filter doesn't carry over to a setup", async () => {
       setups: [setup({ members: ["ruby", "jade"] })],
     }),
   );
-  await press("1 not open");
+  await press("1 offline");
   await goTo("Daily");
   expect(names()).toEqual(["ruby", "jade"]);
 });
@@ -2814,7 +2814,7 @@ test("on a phone, each account shows its status, script and activity", async () 
     "/",
     fleet({
       accounts: [
-        account("ruby", { status: "working", statusLabel: "Running", script: hunt }),
+        account("ruby", { status: "running", statusLabel: "Running", script: hunt }),
         account("jade", { ...unopened, login: "offline", script: null }),
       ],
     }),
@@ -2825,7 +2825,7 @@ test("on a phone, each account shows its status, script and activity", async () 
     );
   expect([...document.querySelectorAll(".accounts a")].map(parts)).toEqual([
     ["ruby", "Running 47m", "Hunt Ultra", "Joining battleon"],
-    ["jade", "Not open"],
+    ["jade", "Offline"],
   ]);
 });
 

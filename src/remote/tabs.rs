@@ -491,8 +491,8 @@ impl Projection<'_> {
             .collect::<Vec<_>>();
         let mut row = json!({
             "presence": presence_name,
-            "status": standing.status,
-            "statusLabel": standing.label,
+            "status": standing,
+            "statusLabel": standing.label(),
             "login": login,
             "percent": percent,
             "attempt": attempt,
