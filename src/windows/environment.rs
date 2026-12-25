@@ -28,7 +28,7 @@ use super::{
 };
 use crate::{
     automation::{
-        boosts::Owned,
+        boosts::{Fetched, Owned},
         drops::{self, Waiting},
         quests::{self, Registered},
         register_items,
@@ -135,6 +135,7 @@ enum Fetch {
     },
     Picking {
         found: Vec<Owned>,
+        bank_loaded: bool,
         picked: Vec<bool>,
     },
     Adding {
@@ -395,23 +396,36 @@ impl Environment {
         cx.notify();
     }
 
-    fn offer(&self, found: Vec<Owned>) -> Fetch {
+    fn offer(&self, result: Fetched) -> Fetch {
+        let (found, bank_loaded) = match result {
+            Fetched::NotReady => return Fetch::Said("Game not ready".into(), Tone::Warning),
+            Fetched::InventoryOnly(found) => (found, false),
+            Fetched::All(found) => (found, true),
+        };
         let listed = self
             .automation()
             .map(|automation| automation.boosts().items)
             .unwrap_or_default();
-        if found.is_empty() {
-            Fetch::Said("No boosts found".into(), Tone::Neutral)
-        } else if found.iter().all(|owned| is_listed(&listed, owned)) {
-            Fetch::Said("Every boost you own is listed".into(), Tone::Neutral)
+        if found.iter().all(|owned| is_listed(&listed, owned)) {
+            if !bank_loaded {
+                Fetch::Said("Bank didn't load".into(), Tone::Warning)
+            } else if found.is_empty() {
+                Fetch::Said("No boosts found".into(), Tone::Neutral)
+            } else {
+                Fetch::Said("Every boost you own is listed".into(), Tone::Neutral)
+            }
         } else {
             let picked = vec![false; found.len()];
-            Fetch::Picking { found, picked }
+            Fetch::Picking {
+                found,
+                bank_loaded,
+                picked,
+            }
         }
     }
 
     fn add_picked(&mut self, cx: &mut Context<Self>) {
-        let Fetch::Picking { found, picked } = std::mem::replace(&mut self.fetch, Fetch::Idle)
+        let Fetch::Picking { found, picked, .. } = std::mem::replace(&mut self.fetch, Fetch::Idle)
         else {
             return;
         };
@@ -1047,9 +1061,13 @@ impl Environment {
     fn fetch_dialog(&self, theme: &Theme, cx: &mut Context<Self>) -> Dialog {
         let layout = theme.layout;
         let typography = theme.typography;
-        let (found, picked) = match &self.fetch {
-            Fetch::Picking { found, picked } => (found.as_slice(), picked.as_slice()),
-            _ => (&[][..], &[][..]),
+        let (found, picked, bank_loaded) = match &self.fetch {
+            Fetch::Picking {
+                found,
+                picked,
+                bank_loaded,
+            } => (found.as_slice(), picked.as_slice(), *bank_loaded),
+            _ => (&[][..], &[][..], true),
         };
         let listed = self
             .automation()
@@ -1100,7 +1118,11 @@ impl Environment {
         )
         .alert()
         .width(px(420.0))
-        .description("Adding one from your bank moves it to your inventory.")
+        .description(if bank_loaded {
+            "Adding one from your bank moves it to your inventory."
+        } else {
+            "Your bank didn't load. Only boosts in your inventory are shown."
+        })
         .body(pick_list("found-boosts-list", rows))
         .action(
             Button::new("found-cancel", "Cancel").on_click(cx.listener(|this, _, _, cx| {
@@ -1574,6 +1596,20 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_boost_search_can_only_report_no_matches_after_both_lists_load(cx: &mut TestAppContext) {
+        let (environment, _, cx) = open(cx);
+        environment.read_with(cx, |env, _| {
+            assert!(matches!(
+                env.offer(Fetched::All(vec![])),
+                Fetch::Said(_, Tone::Neutral)
+            ));
+            for result in [Fetched::NotReady, Fetched::InventoryOnly(vec![])] {
+                assert!(matches!(env.offer(result), Fetch::Said(_, Tone::Warning)));
+            }
+        });
+    }
+
+    #[gpui::test]
     fn player_failure_discards_a_buffered_pickup_reply(cx: &mut TestAppContext) {
         use crate::ruffle::{Msg, Runtime};
         let (environment, _, cx) = open(cx);
@@ -1980,6 +2016,7 @@ mod tests {
             })
             .collect();
             environment.fetch = Fetch::Picking {
+                bank_loaded: true,
                 picked: vec![false; found.len()],
                 found,
             };

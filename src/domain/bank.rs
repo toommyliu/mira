@@ -40,14 +40,16 @@ pub(crate) async fn items(loader: &impl Loader) -> Result<Vec<Item>, BridgeError
     clippy::disallowed_methods,
     reason = "boost selection compares all banked candidates"
 )]
-pub(crate) async fn boost_items(loader: &impl Loader) -> Result<Vec<BoostItem>, BridgeError> {
+pub(crate) async fn boost_items(
+    loader: &impl Loader,
+) -> Result<Option<Vec<BoostItem>>, BridgeError> {
     if !load(loader).await? {
-        return Ok(Vec::new());
+        return Ok(None);
     }
-    Ok(rows(
+    Ok(Some(rows(
         bridge::bank::get_boost_candidates(loader)?,
         boost_item_from,
-    ))
+    )))
 }
 
 pub(crate) async fn item(
@@ -187,7 +189,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Events, Value},
-        domain::testing::{FakeLoader, readiness},
+        domain::testing::{FakeLoader, readiness, selects},
     };
 
     fn row(id: f64, name: &str) -> Value {
@@ -232,15 +234,9 @@ mod tests {
         let loader = FakeLoader::new(move |callback, args| {
             let mut account = state.borrow_mut();
             let find = |items: &[(f64, &str)], selector: &Value| {
-                let Value::Object(selector) = selector else {
-                    panic!("{callback} needs a selector: {args:?}");
-                };
                 items
                     .iter()
-                    .find(|(id, name)| match selector.get("itemId") {
-                        Some(Value::Number(wanted)) => id == wanted,
-                        _ => matches!(selector.get("name"), Some(Value::String(wanted)) if wanted.eq_ignore_ascii_case(name)),
-                    })
+                    .find(|(id, name)| selects(selector, *id, name))
                     .map_or(Value::Null, |(id, name)| row(*id, name))
             };
             Ok(match callback {
