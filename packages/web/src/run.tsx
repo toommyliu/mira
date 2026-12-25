@@ -9,6 +9,7 @@ import {
 import { Listbox, ListboxGroup, ListboxGroupLabel, ListboxItem } from "@ui-sdk/solid/listbox";
 import { For, Show, createEffect, createMemo, createSignal } from "solid-js";
 
+import { AccountPicker } from "./account-picker.tsx";
 import { type Entry, type PresetId, type ScriptId, inputs, library } from "./api.ts";
 import type { Order, RunInputs, Values } from "./commands.ts";
 import { count, names } from "./facts.ts";
@@ -28,7 +29,6 @@ import { InputFields } from "./inputs.tsx";
 import { folders, lookalikeSources, searchScripts } from "./library.ts";
 import { Marquee } from "./marquee.tsx";
 import { PresetMenu } from "./preset-menu.tsx";
-import { RunAccounts } from "./run-accounts.tsx";
 import { ColumnScroller, Scroller } from "./scroller.tsx";
 import { SearchField } from "./search-field.tsx";
 import {
@@ -37,6 +37,7 @@ import {
   keysOf,
   quickPicks,
   ready,
+  rowNote,
   type RunEffect,
   runEffect,
   runSummary,
@@ -50,7 +51,6 @@ type Failure = { action: "run" | "queue"; errors: ReadonlyMap<string, string> };
 
 const RUN_KEYS = "mod+enter";
 const SETTLE_MS = 120;
-const NO_ERRORS: Failure["errors"] = new Map();
 const NO_SOURCES: ReturnType<typeof lookalikeSources> = new Map();
 
 export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
@@ -325,7 +325,7 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
         <div class="dialog-head">
           <DialogTitle class="dialog-title">{title()}</DialogTitle>
         </div>
-        <Scroller class="run-body">
+        <Scroller class="columns">
           <div class="library" onFocusIn={scrollToFocused}>
             <SearchField
               label="Search scripts"
@@ -444,12 +444,14 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
             </Show>
           </div>
           <Show when={props.request.kind === "scope"}>
-            <RunAccounts
+            <AccountPicker
               pool={pool()}
-              quick={quick()}
               picked={keysOf(targets())}
-              errors={failure()?.errors ?? NO_ERRORS}
               onPick={setPicked}
+              empty="No accounts here can run scripts."
+              quick={quick()}
+              errors={failure()?.errors}
+              note={rowNote}
             />
           </Show>
         </Scroller>
