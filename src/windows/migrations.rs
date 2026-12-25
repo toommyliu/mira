@@ -18,7 +18,7 @@ use super::{
 };
 
 mod startup;
-pub(crate) use startup::{reopen, start};
+pub(crate) use startup::{Stores, reopen, start};
 
 static APP_ICON: LazyLock<Arc<Image>> = LazyLock::new(|| {
     Arc::new(Image::from_bytes(
