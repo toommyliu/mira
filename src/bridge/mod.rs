@@ -722,6 +722,10 @@ pub(crate) mod tests {
 
     #[test]
     #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "checks both candidate lists before Rust filters them"
+    )]
     fn boost_reads_only_transfer_server_use_candidates_from_each_list() {
         use serde_json::json;
 

@@ -417,10 +417,15 @@ pub(super) fn rows<T>(value: Value, parse: fn(Value) -> Option<T>) -> Vec<T> {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "lists the entire inventory")]
 pub(crate) fn items(loader: &impl Loader) -> Result<Vec<Item>, BridgeError> {
     Ok(rows(bridge::inventory::get_items(loader)?, item_from))
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "boost selection compares all carried candidates"
+)]
 pub(crate) fn boost_items(loader: &impl Loader) -> Result<Vec<BoostItem>, BridgeError> {
     Ok(rows(
         bridge::inventory::get_boost_candidates(loader)?,
@@ -443,6 +448,10 @@ pub(crate) fn is_equipped(loader: &impl Loader, query: &ItemQuery) -> Result<boo
     bridge::inventory::is_equipped(loader, query.selector())
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "lists the entire temporary inventory"
+)]
 pub(crate) fn temp_items(loader: &impl Loader) -> Result<Vec<TempItem>, BridgeError> {
     Ok(rows(
         bridge::temp_inventory::get_items(loader)?,

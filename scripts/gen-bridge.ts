@@ -421,8 +421,18 @@ function rustArgument(
   return { signature: `${name}: Option<${type}>`, value: encode(`${name}.unwrap_or(${fallback})`) };
 }
 
-function renderRustExport(entry: Entry): string {
-  const name = snakeCase(entry.name.slice(entry.name.indexOf(".") + 1), entry.location);
+export function rustExports(bridge: Bridge) {
+  return bridge.exports.map((entry) => {
+    const dot = entry.name.indexOf(".");
+    return {
+      ...entry,
+      module: snakeCase(entry.name.slice(0, dot), entry.location),
+      rustName: snakeCase(entry.name.slice(dot + 1), entry.location),
+    };
+  });
+}
+
+function renderRustExport(entry: Entry & { rustName: string }): string {
   const rest = entry.parameters.find((parameter) => parameter.kind === "rest");
   const fixed = entry.parameters.filter((parameter) => parameter.kind !== "rest");
   const args = fixed.map((parameter) => rustArgument(parameter, entry.location));
@@ -439,7 +449,7 @@ function renderRustExport(entry: Entry): string {
     ? [`let mut call_args = ${values};`, `call_args.extend(${restArgument.value});`]
     : [`let call_args = ${values};`];
   return [
-    `pub(crate) fn ${name}(${signature.join(", ")}) -> Result<${rustReturnType(entry.returnType)}, BridgeError> {`,
+    `pub(crate) fn ${entry.rustName}(${signature.join(", ")}) -> Result<${rustReturnType(entry.returnType)}, BridgeError> {`,
     ...body,
     `let reply = loader.call(${JSON.stringify(entry.name)}, call_args)?;`,
     `Ok(decode(${JSON.stringify(entry.name)}, reply)?)`,
@@ -491,12 +501,10 @@ function renderRustEvents(events: readonly Entry[]): string {
 }
 
 export function renderRust(bridge: Bridge): string {
-  const namespaces = Map.groupBy(bridge.exports, (entry) =>
-    entry.name.slice(0, entry.name.indexOf(".")),
-  );
+  const namespaces = Map.groupBy(rustExports(bridge), (entry) => entry.module);
   const modules = [...namespaces].map(([namespace, entries]) =>
     [
-      `pub(crate) mod ${snakeCase(namespace, entries[0]?.location ?? namespace)} {`,
+      `pub(crate) mod ${namespace} {`,
       "use crate::bridge::{BridgeError, Loader, Value, decode};",
       "",
       entries.map(renderRustExport).join("\n\n"),
@@ -529,7 +537,7 @@ const outputs = {
   rust: join(root, "src", "bridge", "generated.rs"),
 };
 
-async function readSources(): Promise<Source[]> {
+export async function readSources(): Promise<Source[]> {
   const entries = await readdir(as3Root, { recursive: true, withFileTypes: true });
   const paths = entries
     .filter((entry) => entry.isFile() && entry.name.endsWith(".as"))

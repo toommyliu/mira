@@ -9,6 +9,7 @@ use crate::bridge::{
     self, BridgeError, Event, Format, Loader, Packet, Packets, Subscription, packets::wire,
 };
 
+#[expect(clippy::disallowed_methods, reason = "lists all pending drops")]
 pub(crate) fn items(loader: &impl Loader) -> Result<Vec<Item>, BridgeError> {
     Ok(rows(bridge::drops::get_items(loader)?, item_from))
 }
