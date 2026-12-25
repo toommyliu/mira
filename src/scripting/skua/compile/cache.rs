@@ -90,6 +90,7 @@ pub(in crate::scripting::skua) fn compiler_id(bundle: &Path) -> Result<String, H
 pub(super) struct Request {
     pub(super) entry: PathBuf,
     pub(super) root: PathBuf,
+    pub(super) packages: Vec<&'static str>,
     pub(super) cache: PathBuf,
     pub(super) runner: Runner,
     context: [u8; 32],
@@ -100,6 +101,7 @@ impl Request {
     pub(super) fn new(
         entry: &Path,
         root: &Path,
+        packages: Vec<&'static str>,
         cache: PathBuf,
         runner: Runner,
     ) -> Result<Self, Halt> {
@@ -116,6 +118,7 @@ impl Request {
         Ok(Self {
             entry: entry.into(),
             root: root.into(),
+            packages,
             record: cache.join(format!("launch-{key}")),
             cache,
             runner,

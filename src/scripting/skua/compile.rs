@@ -6,7 +6,7 @@ use std::{
     fs, io,
     os::unix::{fs::MetadataExt as _, process::CommandExt as _},
     panic::{self, AssertUnwindSafe},
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::{Arc, Mutex, Weak},
     thread,
@@ -24,7 +24,7 @@ use tokio::{
 };
 
 use super::{REPAIR, Runner};
-use crate::packages::{SKUA_FOLDER, SkuaScripts};
+use crate::packages::{COLLECTIONS, SKUA, SkuaScripts};
 use crate::script_inputs::{Definition, InputField, InputKind};
 
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -269,8 +269,8 @@ pub(super) fn compile(
 
 fn request(entry: &Path, stopped: impl FnOnce() -> bool) -> Result<cache::Request, Halt> {
     let setup = super::setup()?;
-    let scripts = setup.home.join(SKUA_FOLDER);
-    let (root, _) = locate(entry, &scripts);
+    let scripts = setup.home.join(SKUA.folder);
+    let (root, relative) = locate(entry, &scripts);
     let identity = compiler_id(&setup.runtime.bundle)?;
     if stopped() {
         return Err(Halt::Stopped);
@@ -282,7 +282,18 @@ fn request(entry: &Path, stopped: impl FnOnce() -> bool) -> Result<cache::Reques
         home: &setup.home,
         identity,
     };
-    cache::Request::new(entry, root, cache, runner)
+    let packages = if root == scripts {
+        let own = relative.components().next().map(Component::as_os_str);
+        COLLECTIONS
+            .map(|collection| collection.folder)
+            .into_iter()
+            .filter(|folder| *folder != SKUA.folder)
+            .filter(|folder| !own.is_some_and(|own| own.eq_ignore_ascii_case(folder)))
+            .collect()
+    } else {
+        Vec::new()
+    };
+    cache::Request::new(entry, root, packages, cache, runner)
 }
 
 fn shared(job: &cache::Request, files: &Arc<SkuaScripts>) -> Result<Arc<Compilation>, Halt> {
@@ -326,6 +337,9 @@ fn build(job: &cache::Request, reply: &Reply) -> Result<Compiled, Halt> {
         .arg(&job.cache)
         .arg("--entry")
         .arg(entry);
+    if !job.packages.is_empty() {
+        process.arg("--packages").arg(job.packages.join(","));
+    }
     if reply.is_closed() {
         return Err(Halt::Stopped);
     }
@@ -373,7 +387,14 @@ impl SourceStamp {
     fn read(path: &Path) -> Result<Option<Self>, Halt> {
         let target = match fs::canonicalize(path) {
             Ok(target) => target,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) =>
+            {
+                return Ok(None);
+            }
             Err(_) => return Err(Halt::changed()),
         };
         let file = fs::metadata(&target).map_err(|_| Halt::changed())?;
@@ -1185,6 +1206,72 @@ JSON
         let starts = fs::read_to_string(root.join("starts")).unwrap();
         let mut compilers = starts.lines().rev();
         assert_ne!(compilers.next(), compilers.next());
+    }
+
+    #[test]
+    #[ignore = "needs scripts/build-skua"]
+    fn only_scripts_outside_a_copied_package_use_and_follow_the_installed_one() {
+        use std::{env, process::Command as Process};
+        const CHILD: &str = "MIRA_TEST_PACKAGED_INCLUDE";
+        let Some(home) = env::var_os(CHILD).map(PathBuf::from) else {
+            let home = tempfile::tempdir().unwrap();
+            let status = Process::new(env::current_exe().unwrap())
+                .args(["--ignored", "--exact", thread::current().name().unwrap()])
+                .env(CHILD, home.path())
+                .status()
+                .unwrap();
+            assert!(status.success());
+            return;
+        };
+        super::super::init(
+            crate::packages::dotnet::init(
+                &env::current_dir().unwrap().join("target/Resources"),
+                home.join("private"),
+                Default::default(),
+                Default::default(),
+            ),
+            home.clone(),
+            home.join("packages"),
+            home.join("cache"),
+        );
+        let write = |path: &str, text: &str| {
+            let path = home.join(path);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(&path, text).unwrap();
+            path
+        };
+        let helper =
+            |count| format!("public static class Shared {{ public const int Count = {count}; }}");
+        write("Scripts/UltrasLW/Shared.cs", &helper(1));
+        let probe = r#"//cs_include Scripts/UltrasLW/Shared.cs
+public class Probe {
+    public List<IOption> Options = [new Option<int>("N", "N", "", Shared.Count)];
+    public void ScriptMain(IScriptInterface bot) {}
+}"#;
+        let entry = write("Scripts/Probe.cs", probe);
+        let copy = write("Scripts/UltrasLW/Probe.cs", probe);
+        let compiles = |entry: &Path, count: i32| {
+            let warm = || request(entry, || false).unwrap().load().is_some();
+            assert!(!warm());
+            let (_, compiled, _files) = compile(entry, Discovery::Explicit, pending()).unwrap();
+            assert!(compiled.sources.contains_key(entry));
+            let values = compiled
+                .definition
+                .resolve(&serde_json::Map::new())
+                .unwrap();
+            assert_eq!(values["N"], count);
+            assert!(warm());
+        };
+        compiles(&entry, 1);
+        write("UltrasLW/Shared.cs", &helper(2));
+        write("UltrasLW/Probe.cs", "");
+        compiles(&entry, 2);
+        compiles(&copy, 1);
+        write("UltrasLW/Shared.cs", &helper(3));
+        compiles(&entry, 3);
+        fs::remove_dir_all(home.join("UltrasLW")).unwrap();
+        write("UltrasLW", "");
+        compiles(&entry, 1);
     }
 
     fn assert_reaped(pid: u32) {
