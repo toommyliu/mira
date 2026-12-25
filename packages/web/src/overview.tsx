@@ -246,6 +246,8 @@ function SetupActions(props: { setup: Setup; onEdit: () => void }) {
   onCleanup(() => {
     shown = false;
   });
+  const savedName = (setup: Pick<Setup, "id" | "name">) =>
+    setupOf(remote.unredacted(), setup.id)?.name ?? setup.name;
   const start = async (
     { setup, instance }: Pick<Conflict, "setup" | "instance">,
     conflicts: StartConflicts,
@@ -268,7 +270,13 @@ function SetupActions(props: { setup: Setup; onEdit: () => void }) {
     return null;
   };
   const begin = async (conflicts: StartConflicts) => {
-    const found = await start({ setup: props.setup, instance: remote.fleet().instance }, conflicts);
+    const found = await start(
+      {
+        setup: { id: props.setup.id, name: savedName(props.setup) },
+        instance: remote.fleet().instance,
+      },
+      conflicts,
+    );
     if (found !== null) setConflict(found);
   };
   const resolve = async (conflicts: Choice) => {
@@ -283,7 +291,7 @@ function SetupActions(props: { setup: Setup; onEdit: () => void }) {
     const { id, name } = props.setup;
     setStopping({
       instance: remote.fleet().instance,
-      orders: [{ type: "stop_setup", setupId: id, name }],
+      orders: [{ type: "stop_setup", setupId: id, name: savedName(props.setup) }],
       title: `Stop ${name}?`,
       body: "This stops running and queued scripts on this setup's accounts. The accounts stay logged in.",
       confirm: "Stop setup",
@@ -322,8 +330,18 @@ function ConflictDialog(props: {
       if (now !== null && before) content?.focus();
     },
   );
+  const remote = useRemote();
   const busy = () => props.conflict?.names ?? [];
   const one = () => busy().length === 1;
+  const who = () =>
+    remote.redacting() ? count(busy().length, "account", "accounts") : names(busy());
+  const setupName = () => {
+    const current = props.conflict?.setup;
+    if (current === undefined) return "";
+    return (
+      setupOf(remote.fleet(), current.id)?.name ?? (remote.redacting() ? "Setup" : current.name)
+    );
+  };
   return (
     <Question
       class="choices"
@@ -335,11 +353,11 @@ function ConflictDialog(props: {
         if (details.reason === "action") details.cancel();
         else if (!open) props.onClose();
       }}
-      title={`Start ${props.conflict?.setup.name ?? ""}?`}
+      title={`Start ${setupName()}?`}
       body={
         one()
-          ? `${names(busy())} is busy. Replace stops it and clears its waiting queue.`
-          : `${names(busy())} are busy. Replace stops them and clears their waiting queues.`
+          ? `${who()} is busy. Replace stops it and clears its waiting queue.`
+          : `${who()} are busy. Replace stops them and clears their waiting queues.`
       }
     >
       <Answer variant="secondary" onPress={() => props.onResolve("skip")}>
@@ -363,6 +381,11 @@ type ScheduleTarget = {
   accountsRevision: number;
 };
 
+const STATIC_SCHEDULE_REFUSALS = new Set([
+  "Choose a script for this setup.",
+  "Add at least one account to this setup.",
+]);
+
 function Schedule(props: { setup: Setup }) {
   const remote = useRemote();
   const setupId = createMemo(() => props.setup.id);
@@ -375,7 +398,15 @@ function Schedule(props: { setup: Setup }) {
     return null;
   });
   const [form, setForm] = createSignal<Form>({ days: DAYS, at: null });
-  const [error, setError] = createSignal<string | null>(null);
+  const [error, setError] = createSignal<{ text: string; overlap: boolean } | null>(null);
+  const shownError = () => {
+    const current = error();
+    if (current === null) return null;
+    if (current.overlap && remote.redacting()) {
+      return "Another setup with one of these accounts is scheduled to start at the same time.";
+    }
+    return current.text;
+  };
   const planned = () => props.setup.planned;
   const next = () => {
     const current = planned();
@@ -418,7 +449,16 @@ function Schedule(props: { setup: Setup }) {
     const { setupId, instance, accountsRevision } = opened;
     const sent = await remote.send({ ...order, setupId, accountsRevision }, instance);
     if (target() !== opened) return;
-    setError(problem(sent));
+    const text = problem(sent);
+    setError(
+      text === null
+        ? null
+        : {
+            text,
+            overlap:
+              sent.kind === "refused" && sent.status === 409 && !STATIC_SCHEDULE_REFUSALS.has(text),
+          },
+    );
     if (sent.kind === "ok") setTarget(null);
   };
   const save = () => {
@@ -530,7 +570,7 @@ function Schedule(props: { setup: Setup }) {
                 </p>
               )}
             </Show>
-            <Show when={error()}>
+            <Show when={shownError()}>
               {(text) => (
                 <p class="error" role="alert">
                   {text()}
