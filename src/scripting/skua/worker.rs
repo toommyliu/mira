@@ -262,31 +262,23 @@ fn spawn(runner: Runner, clock: &Clock, startup: &Startup) -> Result<Arc<Worker>
         .map_err(|error| Halt::Failed(format!("Couldn't read from the Skua runner: {error}.")))?;
     let mut child = process.spawn().map_err(super::not_started)?;
     drop(theirs);
-    let tail = Arc::new(Mutex::new(VecDeque::new()));
-    let echoes = [
-        echo(child.stdout.take(), tail.clone()),
-        echo(child.stderr.take(), tail.clone()),
-    ];
-    let ours = startup
-        .wait(ours, clock, || greet(&mut reader))
-        .map_err(|problem| {
+    let output = capture(&mut child);
+    let ours = match startup.wait(ours, clock, || greet(&mut reader)) {
+        Ok(ours) => ours,
+        Err(problem) => {
             let _ = child.kill();
-            let status = child.wait();
-            for echo in echoes {
-                let _ = echo.join();
-            }
-            let stderr = text(&tail);
-            match status {
+            return Err(match child.wait() {
                 Ok(status) if !status.success() && problem.is_none() => {
-                    super::startup_failure(status, &stderr)
+                    super::startup_failure(status, &output())
                 }
                 _ => {
                     let message =
                         problem.unwrap_or_else(|| "The Skua runner quit while starting.".into());
                     Halt::Failed(format!("{message} {REPAIR}"))
                 }
-            }
-        })?;
+            });
+        }
+    };
     let worker = Arc::new(Worker {
         runner,
         child: Mutex::new(Some(child)),
@@ -296,7 +288,7 @@ fn spawn(runner: Runner, clock: &Clock, startup: &Startup) -> Result<Arc<Worker>
     let listening = worker.clone();
     thread::Builder::new()
         .name("mira-skua-worker".into())
-        .spawn(move || listening.listen(reader, &tail))
+        .spawn(move || listening.listen(reader, output))
         .map_err(|error| Halt::Failed(format!("Couldn't watch the Skua runner: {error}.")))?;
     Ok(worker)
 }
@@ -341,14 +333,32 @@ fn greet(reader: &mut UnixStream) -> Result<(), Option<String>> {
     }
 }
 
+fn capture(child: &mut Child) -> impl FnOnce() -> String + use<> {
+    let tail = Arc::new(Mutex::new(VecDeque::new()));
+    let (reading, drained) = mpsc::channel::<()>();
+    echo(
+        child.stdout.take().expect("stdout is piped"),
+        tail.clone(),
+        reading.clone(),
+    );
+    echo(
+        child.stderr.take().expect("stderr is piped"),
+        tail.clone(),
+        reading,
+    );
+    move || {
+        // A script's subprocess can keep a pipe open after the runner exits.
+        let _ = drained.recv_timeout(Duration::from_millis(250));
+        lock(&tail).make_contiguous().join("\n")
+    }
+}
+
 fn echo(
-    pipe: Option<impl Read + Send + 'static>,
+    pipe: impl Read + Send + 'static,
     tail: Arc<Mutex<VecDeque<String>>>,
-) -> thread::JoinHandle<()> {
+    reading: mpsc::Sender<()>,
+) {
     thread::spawn(move || {
-        let Some(pipe) = pipe else {
-            return;
-        };
         for line in BufReader::new(pipe).lines().map_while(Result::ok) {
             tracing::info!(target: "mira::skua", "{line}");
             let mut tail = lock(&tail);
@@ -357,15 +367,8 @@ fn echo(
             }
             tail.push_back(line);
         }
-    })
-}
-
-fn text(tail: &Mutex<VecDeque<String>>) -> String {
-    lock(tail)
-        .iter()
-        .map(String::as_str)
-        .collect::<Vec<_>>()
-        .join("\n")
+        drop(reading);
+    });
 }
 
 impl Worker {
@@ -383,10 +386,7 @@ impl Worker {
             state: Mutex::default(),
         });
         let listening = worker.clone();
-        thread::spawn(move || {
-            let lost = listening.forward(stream);
-            listening.lose(&lost);
-        });
+        thread::spawn(move || listening.listen(stream, String::new));
         worker
     }
 
@@ -486,51 +486,43 @@ impl Worker {
         }
     }
 
-    fn listen(&self, reader: UnixStream, tail: &Mutex<VecDeque<String>>) {
-        let lost = self.forward(reader);
-        let deadline = Instant::now() + EXIT_WAIT;
-        let status = loop {
-            let mut slot = lock(&self.child);
-            let Some(child) = slot.as_mut() else {
-                break None;
-            };
-            match child.try_wait() {
-                Ok(Some(status)) => {
-                    slot.take();
-                    break Some(status);
-                }
-                Ok(None) if Instant::now() < deadline => {
-                    drop(slot);
-                    thread::sleep(Duration::from_millis(50));
-                }
-                _ => {
-                    let _ = child.kill();
-                    let status = child.wait().ok();
-                    slot.take();
-                    break status;
+    fn listen(&self, mut reader: UnixStream, output: impl FnOnce() -> String) {
+        let failure = self.forward(&mut reader).err();
+        lock(&self.state).retire();
+        let _ = reader.shutdown(Shutdown::Both);
+        let child = lock(&self.child).take();
+        let status = child.and_then(|mut child| {
+            let deadline = Instant::now() + EXIT_WAIT;
+            while failure.is_none() {
+                match child.try_wait() {
+                    Ok(Some(status)) => return Some(status),
+                    Ok(None) if Instant::now() < deadline => {
+                        thread::sleep(Duration::from_millis(50))
+                    }
+                    _ => break,
                 }
             }
-        };
-        let message = match status {
-            Some(status) if !status.success() => super::quit(status, &text(tail)),
-            _ => lost,
+            let _ = child.kill();
+            child.wait().ok()
+        });
+        let message = match (failure, status) {
+            (Some(error), _) => format!("Lost the Skua runner: {error}."),
+            (None, Some(status)) if !status.success() => super::quit(status, &output()),
+            _ => "The Skua runner quit.".to_owned(),
         };
         self.lose(&message);
     }
 
-    fn forward(&self, mut reader: UnixStream) -> String {
-        loop {
-            match read(&mut reader) {
-                Ok(Some(frame)) => match serde_json::from_value::<Inbound>(frame) {
-                    Ok(frame) => self.route(frame),
-                    Err(error) => {
-                        tracing::warn!(%error, "the Skua runner sent a frame Mira can't read")
-                    }
-                },
-                Ok(None) => break "The Skua runner quit.".to_owned(),
-                Err(error) => break format!("Lost the Skua runner: {error}."),
+    fn forward(&self, reader: &mut UnixStream) -> io::Result<()> {
+        while let Some(frame) = read(reader)? {
+            match serde_json::from_value::<Inbound>(frame) {
+                Ok(frame) => self.route(frame),
+                Err(error) => {
+                    tracing::warn!(%error, "the Skua runner sent a frame Mira can't read")
+                }
             }
         }
+        Ok(())
     }
 
     fn route(&self, frame: Inbound) {
@@ -650,6 +642,28 @@ mod tests {
         ready["protocol"] = json!(2);
         write(&mut runner, &ready).unwrap();
         assert!(greet(&mut socket).is_err());
+    }
+
+    #[test]
+    fn an_oversized_frame_disconnects_the_runner_and_reports_the_limit() {
+        let (socket, mut runner) = UnixStream::pair().unwrap();
+        let worker = Worker::connected(socket);
+        let (inbox, events) = mpsc::channel();
+        assert!(worker.admit(RunId(1), &inbox));
+        runner
+            .write_all(&(MAX_FRAME as u32 + 1).to_be_bytes())
+            .unwrap();
+        let Command::Skua(Event::Lost(reason)) =
+            events.recv_timeout(Duration::from_secs(2)).unwrap()
+        else {
+            panic!("the worker should reject the oversized frame");
+        };
+        assert!(reason.contains("16 MiB"));
+        assert!(!worker.admit(RunId(2), &inbox));
+        runner
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        assert_eq!(read(&mut runner).unwrap(), None);
     }
 
     #[test]
