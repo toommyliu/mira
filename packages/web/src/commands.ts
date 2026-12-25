@@ -56,7 +56,11 @@ export type Order =
   | { type: "stop_setup"; setupId: SetupId; name: string }
   | { type: "create_setup"; accountsRevision: number; setup: SetupDraft }
   | { type: "update_setup"; setupId: SetupId; accountsRevision: number; setup: SetupDraft }
-  | { type: "delete_setup" | "clear_schedule"; setupId: SetupId; accountsRevision: number }
+  | {
+      type: "duplicate_setup" | "delete_setup" | "clear_schedule";
+      setupId: SetupId;
+      accountsRevision: number;
+    }
   | { type: "set_schedule"; setupId: SetupId; accountsRevision: number; trigger: Trigger };
 
 export type Sent = Posted | { kind: "offline"; reason: string };

@@ -86,6 +86,19 @@ test("starting a demo setup asks about busy accounts, then queues behind them", 
   assert.equal(row("Citrine").statusLabel, "Starting");
 });
 
+test("duplicating a demo setup copies everything but its schedule", () => {
+  const { setup, send } = demo();
+  const original = setup("Daily bosses");
+  send({ type: "duplicate_setup", setupId: original.id, accountsRevision: 1 });
+  send({ type: "duplicate_setup", setupId: original.id, accountsRevision: 1 });
+  const copy = setup("Daily bosses copy");
+  assert.deepEqual(copy.steps, original.steps);
+  assert.deepEqual(copy.members, original.members);
+  assert.notEqual(original.planned, null);
+  assert.equal(copy.planned, null);
+  setup("Daily bosses copy 2");
+});
+
 test("a demo schedule next runs on a chosen day at the time it starts", () => {
   const { setup, send } = demo();
   const next = (trigger: Trigger) => {

@@ -8,6 +8,7 @@ import failed from "lucide-static/icons/circle-alert.svg?raw";
 import clock from "lucide-static/icons/clock.svg?raw";
 import copy from "lucide-static/icons/copy.svg?raw";
 import download from "lucide-static/icons/download.svg?raw";
+import more from "lucide-static/icons/ellipsis.svg?raw";
 import redacted from "lucide-static/icons/eye-off.svg?raw";
 import visible from "lucide-static/icons/eye.svg?raw";
 import overview from "lucide-static/icons/house.svg?raw";
@@ -50,6 +51,7 @@ export const ICONS = {
   launch,
   light,
   login,
+  more,
   overview,
   pause,
   play,

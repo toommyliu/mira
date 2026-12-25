@@ -348,7 +348,8 @@ h1[tabindex]:focus-visible,
   opacity: 0.42;
 }
 
-.btn[data-pending] {
+.btn[data-pending],
+.select-item[data-pending] {
   cursor: pointer;
   opacity: 0.7;
 }
@@ -475,8 +476,23 @@ textarea.input {
   background: var(--accent);
 }
 
+.select-item[data-destructive] {
+  color: var(--destructive);
+}
+
 .select-check {
   display: inline-flex;
+}
+
+.menu {
+  padding: var(--space-4);
+  outline: none;
+}
+
+.menu-separator {
+  height: 1px;
+  margin: var(--space-4) 0;
+  background: var(--border);
 }
 
 .checkbox {
@@ -863,7 +879,8 @@ textarea.input {
   cursor: pointer;
 }
 
-.nav:hover {
+.nav:hover,
+:where(.setup-item:hover) > .nav {
   background: var(--ghost-hover);
 }
 
@@ -918,9 +935,36 @@ textarea.input {
   line-height: var(--line-secondary);
 }
 
+.setup-item {
+  position: relative;
+}
+
 .setup-nav {
   min-height: 48px;
-  padding: var(--space-6) var(--space-8);
+  padding: var(--space-6) 32px var(--space-6) var(--space-8);
+}
+
+.setup-more {
+  position: absolute;
+  top: 3px;
+  right: 3px;
+  color: var(--muted-foreground);
+  transition: none;
+}
+
+.setup-nav + .setup-more {
+  width: 24px;
+  height: 24px;
+}
+
+.setup-more:is(:hover, [data-open]) {
+  color: var(--foreground);
+}
+
+@media (hover: hover) {
+  .setup-item:not(:hover, :has(:focus-visible)) > .setup-more:not([data-open]) {
+    opacity: 0;
+  }
 }
 
 .setup-nav .setup-lines {
@@ -1183,8 +1227,14 @@ textarea.input {
   display: flex;
   align-items: center;
   gap: var(--space-8);
-  padding: var(--space-10) 0;
+  padding: var(--space-10) 40px var(--space-10) 0;
   border-bottom: 1px solid var(--border);
+}
+
+.setup-row + .setup-more {
+  top: 50%;
+  right: 0;
+  translate: 0 -50%;
 }
 
 .pane-head {
