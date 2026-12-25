@@ -4686,6 +4686,38 @@ test("closing asks first and keeps the accounts Mira refused ticked", async () =
   expect(find(".toast-title").textContent).toBe("Couldn't close opal. Accounts changed.");
 });
 
+test("a refusal after Redact is turned on uses the hidden name", async () => {
+  const { commands } = await openDashboard("/", fleet({ accounts: [account("canary", CLOSED)] }));
+  await tickOn("canary");
+  await pressIn(".bulk-bar", "Log in");
+  await press("Redact");
+  await only(commands).answer(refused());
+  expect(find(".toast-title").textContent).toBe("Couldn't log in to Account 1. Accounts changed.");
+  expect(leaks()).toBe(false);
+});
+
+test("a late server change leaves the next server list and its ticks alone", async () => {
+  const server = { players: 5, capacity: 10, online: true, members: false, pingMs: 42 };
+  const servers = ["Artix", "Yorumi"].map((name) => ({ ...server, name }));
+  const actions = ["select_server"];
+  const { commands } = await openDashboard(
+    "/",
+    fleet({ accounts: [account("ruby", { actions }), account("opal", { actions, tabId: 2 })] }),
+    [{ status: "done", ageMs: 0, ready: true, stale: false, servers }],
+  );
+  await tickOn("ruby");
+  await pressIn(".bulk-bar", "Server…");
+  document.querySelectorAll<HTMLElement>(".server")[1]?.click();
+  await settle();
+  await pressIn('[role="dialog"]', "Close");
+  expect(document.querySelector('[role="dialog"]')).toBeNull();
+  await tickOn("ruby", "opal");
+  await pressIn(".bulk-bar", "Server…");
+  await only(commands).answer(accepted());
+  expect(find('[role="dialog"] .dialog-title').textContent).toBe("Change server on 1 account");
+  expect(ticked()).toEqual(["opal"]);
+});
+
 test("closing sends only what the question described", async () => {
   const idle = { ...FREE, actions: ["close"] };
   const { commands, update } = await openDashboard(

@@ -436,12 +436,16 @@ export function ServerPicker(props: {
     }, wait);
   };
   const [sending, setSending] = createSignal<string | null>(null);
+  let shown = true;
+  onCleanup(() => {
+    shown = false;
+  });
   const choose = async (server: string) => {
     if (sending() !== null) return;
     setSending(server);
     const failed = await sendBulk(remote, { action: "select_server", server }, props.members);
     setSending(null);
-    props.onSent?.(failed);
+    if (shown) props.onSent?.(failed);
   };
   const options = createListboxController<string>();
   let panel: HTMLElement | undefined;
