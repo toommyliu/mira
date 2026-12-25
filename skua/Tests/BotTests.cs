@@ -47,7 +47,7 @@ public class BotTests
     [Fact]
     public void A_jump_keeps_its_pad_correction_and_client_only_flags()
     {
-        var game = new Offline();
+        var game = new Offline(answers: new() { ["skua.wait"] = true });
         var bot = game.Bot();
 
         bot.Map.Jump("r2", "Left");
@@ -81,7 +81,7 @@ public class BotTests
         {
             if (key.StartsWith("skua.jumpCorrectRoom:"))
                 jumped = clock.Elapsed;
-            return null;
+            return key == "skua.wait" ? true : null;
         }).Bot();
         bot.Options.ActionDelay = 200;
 
