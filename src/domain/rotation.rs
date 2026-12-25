@@ -481,7 +481,7 @@ impl Fighter {
             Some(_) => {}
             None => tracing::warn!(
                 profile = %name,
-                "the combat profile in use was renamed or deleted, so this fight keeps the version it started with"
+                "the selected combat profile is unavailable, so this fight keeps its current rotation"
             ),
         }
     }
