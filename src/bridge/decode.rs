@@ -1,4 +1,4 @@
-use super::Value;
+use super::{Value, packets::wire};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
 #[error("{name} sent {value:?} where {expected} was expected")]
@@ -49,26 +49,7 @@ impl Decode for i32 {
 
     fn decode(value: Value) -> Result<Self, Value> {
         match value {
-            Value::Number(number)
-                if number.fract() == 0.0 && i32::try_from(number as i64).is_ok() =>
-            {
-                Ok(number as i32)
-            }
-            value => Err(value),
-        }
-    }
-}
-
-impl Decode for u32 {
-    const EXPECTED: &'static str = "a uint";
-
-    fn decode(value: Value) -> Result<Self, Value> {
-        match value {
-            Value::Number(number)
-                if number.fract() == 0.0 && u32::try_from(number as i64).is_ok() =>
-            {
-                Ok(number as u32)
-            }
+            Value::Number(number) => wire::whole(number).ok_or(value),
             value => Err(value),
         }
     }

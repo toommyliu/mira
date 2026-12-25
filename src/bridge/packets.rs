@@ -298,10 +298,7 @@ impl<T: Packet> Packets<T> {
                 .await
                 .map_err(|Lagged| Interruption::Lagged)?;
             let Event::ExtensionResponse { packet } = event else {
-                if disconnected(&event) {
-                    return Err(Interruption::Disconnected);
-                }
-                continue;
+                return Err(Interruption::Disconnected);
             };
             if let Some(decoded) = packet.read() {
                 return Ok(decoded);
@@ -367,13 +364,13 @@ pub(crate) mod wire {
         })
     }
 
-    pub(crate) fn keyed<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+    pub(crate) fn keyed<'de, D: Deserializer<'de>, K: Deserialize<'de>, T: Deserialize<'de>>(
         input: D,
-    ) -> Result<Vec<(String, T)>, D::Error> {
-        struct Keyed<T>(PhantomData<T>);
+    ) -> Result<Vec<(K, T)>, D::Error> {
+        struct Keyed<K, T>(PhantomData<(K, T)>);
 
-        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Keyed<T> {
-            type Value = Vec<(String, T)>;
+        impl<'de, K: Deserialize<'de>, T: Deserialize<'de>> serde::de::Visitor<'de> for Keyed<K, T> {
+            type Value = Vec<(K, T)>;
 
             fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
                 formatter.write_str("an object")
@@ -382,9 +379,9 @@ pub(crate) mod wire {
             fn visit_map<A: serde::de::MapAccess<'de>>(
                 self,
                 mut map: A,
-            ) -> Result<Vec<(String, T)>, A::Error> {
+            ) -> Result<Vec<(K, T)>, A::Error> {
                 let mut entries = Vec::new();
-                while let Some(entry) = map.next_entry::<String, T>()? {
+                while let Some(entry) = map.next_entry()? {
                     entries.push(entry);
                 }
                 Ok(entries)
@@ -397,28 +394,10 @@ pub(crate) mod wire {
     pub(crate) fn values<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
         input: D,
     ) -> Result<Vec<T>, D::Error> {
-        struct Values<T>(PhantomData<T>);
-
-        impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for Values<T> {
-            type Value = Vec<T>;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter) -> std::fmt::Result {
-                formatter.write_str("an object")
-            }
-
-            fn visit_map<A: serde::de::MapAccess<'de>>(
-                self,
-                mut map: A,
-            ) -> Result<Vec<T>, A::Error> {
-                let mut values = Vec::new();
-                while let Some((_, value)) = map.next_entry::<IgnoredAny, T>()? {
-                    values.push(value);
-                }
-                Ok(values)
-            }
-        }
-
-        input.deserialize_map(Values(PhantomData))
+        Ok(keyed::<_, IgnoredAny, T>(input)?
+            .into_iter()
+            .map(|(_, value)| value)
+            .collect())
     }
 
     pub(crate) fn text<'de, D: Deserializer<'de>>(input: D) -> Result<String, D::Error> {
@@ -538,7 +517,7 @@ mod tests {
             &[
                 r#"{"type":"json","dataObj":{"cmd":"waves","size":1}}"#,
                 r#"{"type":"json","dataObj":{"cmd":"ct","nested":{"cmd":"wave"},"size":2}}"#,
-                r#"{"type":"str","dataObj":{"cmd":"wave","size":3}}"#,
+                r#"{"type":"str","dataObj":["wave",3]}"#,
                 r#"{"type":"json","dataObj":{"cmd":"wave","size":"four"}}"#,
                 r#"{"type":"json","dataObj":{"size":5,"cmd":"wave"}}"#,
             ],
@@ -600,7 +579,7 @@ mod tests {
         publish(
             &events,
             &[
-                r#"{"type":"json","dataObj":{"cmd":"respawnMon","room":-1,"ids":"1"}}"#,
+                r#"{"type":"json","dataObj":{"cmd":"respawnMon","room":"-1","ids":"1"}}"#,
                 r#"{"type":"str","dataObj":["respawnMon","-1","2,3"]}"#,
             ],
         );
