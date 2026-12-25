@@ -11,7 +11,7 @@ export const live = {
 export function row(over: Record<string, unknown> = {}) {
   return {
     presence: "open",
-    status: "working",
+    status: "running",
     statusLabel: "Running",
     login: "online",
     percent: null,

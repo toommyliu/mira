@@ -5,7 +5,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@ui-sdk/solid/tooltip";
 import { Match, Show, Switch, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 import type { JSX } from "@solidjs/web";
 
-import type { Fleet, Session, SetupId, Token } from "./api.ts";
+import type { Fleet, Session, SetupId, Status, Token } from "./api.ts";
 import { type Order, type Sent, blocked, send } from "./commands.ts";
 import { needYou, span } from "./facts.ts";
 import {
@@ -22,7 +22,7 @@ import { recoverFocus } from "./focus.ts";
 import { usePhone } from "./phone.ts";
 import { type Log, applyLog, emptyLog } from "./log.ts";
 import { AccountView } from "./account.tsx";
-import { type Bucket, Overview } from "./overview.tsx";
+import { Overview } from "./overview.tsx";
 import { RunDialog, type RunRequest } from "./run.tsx";
 import { Scroller } from "./scroller.tsx";
 import { SEARCH_KEYS, SearchDialog } from "./search.tsx";
@@ -175,7 +175,7 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
     return current.kind === "overview" ? current.scope : null;
   });
   const listPage = createMemo(() => pathOf({ kind: "overview", scope: scope() ?? back() }));
-  const [filter, setFilter] = createSignal<Bucket | null>(() => {
+  const [filter, setFilter] = createSignal<Status | null>(() => {
     listPage();
     return null;
   });

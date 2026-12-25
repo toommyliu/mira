@@ -49,32 +49,26 @@ import {
   useRemote,
 } from "./ui.tsx";
 
-export type Bucket = Status | "done" | "notOpen";
-
-function bucketOf(row: Row): Bucket {
-  if (row.status === null) return "notOpen";
-  return row.status === "idle" && row.script?.phase === "finished" ? "done" : row.status;
-}
-
-const BUCKETS: readonly { of: Bucket; text: (n: number) => string }[] = [
+const COUNTS: readonly { of: Status; text: (n: number) => string }[] = [
   { of: "needsYou", text: needYou },
-  { of: "working", text: (n) => `${n} working` },
+  { of: "starting", text: (n) => `${n} starting` },
+  { of: "running", text: (n) => `${n} running` },
   { of: "idle", text: (n) => `${n} idle` },
   { of: "done", text: (n) => `${n} done` },
-  { of: "notOpen", text: (n) => `${n} not open` },
+  { of: "offline", text: (n) => `${n} offline` },
 ];
 
-function summary(list: readonly Member[]): { of: Bucket; text: string }[] {
-  return BUCKETS.flatMap(({ of, text }) => {
-    const n = list.filter((member) => bucketOf(member.row) === of).length;
+function summary(list: readonly Member[]): { of: Status; text: string }[] {
+  return COUNTS.flatMap(({ of, text }) => {
+    const n = list.filter((member) => member.row.status === of).length;
     return n === 0 ? [] : [{ of, text: text(n) }];
   });
 }
 
 export function Overview(props: {
   scope: Scope;
-  filter: Bucket | null;
-  onFilter: (filter: Bucket | null) => void;
+  filter: Status | null;
+  onFilter: (filter: Status | null) => void;
   onBack: () => void;
   onRun: (request: RunRequest) => void;
   onEditSetup: (id: SetupId) => void;
@@ -86,7 +80,7 @@ export function Overview(props: {
     const waiting = list().filter((member) => blocked(member.row));
     const rest = list().filter((member) => !blocked(member.row));
     return [...waiting, ...rest].filter(
-      (member) => props.filter === null || bucketOf(member.row) === props.filter,
+      (member) => props.filter === null || member.row.status === props.filter,
     );
   });
   keepFocusInOrder(".accounts", () => rows().map((member) => keyText(member.key)));
@@ -124,7 +118,7 @@ export function Overview(props: {
               aria-label="Filter by status"
               value={props.filter === null ? [] : [props.filter]}
               onValueChange={([picked]) =>
-                props.onFilter(BUCKETS.find(({ of }) => of === picked)?.of ?? null)
+                props.onFilter(COUNTS.find(({ of }) => of === picked)?.of ?? null)
               }
             >
               <For each={parts()} keyed={({ of }) => of}>

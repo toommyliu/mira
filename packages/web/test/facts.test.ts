@@ -38,13 +38,13 @@ function shown(over: Record<string, unknown>) {
 test("a sidebar row says its status, how long for, its script and what it's doing", () => {
   const running = { ...ended("running").script, activity: "18/50 Bone Dust" };
   assert.deepEqual(shown({ script: running }), ["Running 1h 15m", "Hunt", "18/50 Bone Dust"]);
-  assert.deepEqual(shown({ status: "idle", statusLabel: "Done", ...ended("finished") }), [
+  assert.deepEqual(shown({ status: "done", statusLabel: "Done", ...ended("finished") }), [
     "Done 1h ago",
     "Hunt",
     null,
   ]);
-  assert.deepEqual(shown({ status: "idle", statusLabel: "Online", script: null }), [
-    "Online",
+  assert.deepEqual(shown({ status: "idle", statusLabel: "Idle", script: null }), [
+    "Idle",
     "No script",
     null,
   ]);
@@ -77,17 +77,27 @@ test("a row that needs you gives the reason instead of a time", () => {
 });
 
 test("a closed row says how its last script ended", () => {
-  const closed = { presence: "closed", status: null, statusLabel: "Not open", login: "offline" };
+  const closed = {
+    presence: "closed",
+    status: "offline",
+    statusLabel: "Offline",
+    login: "offline",
+  };
   const line = (over: object) => shown({ ...closed, ...over });
-  assert.deepEqual(line(ended("finished")), ["Not open", null, "Hunt finished 1h ago"]);
-  assert.deepEqual(line(ended("stopped")), ["Not open", null, "Hunt stopped 1h ago"]);
-  assert.deepEqual(line(ended("failed")), ["Not open", null, "Hunt failed 1h ago"]);
-  assert.deepEqual(line({ script: null }), ["Not open", null, null]);
+  assert.deepEqual(line(ended("finished")), ["Offline", null, "Hunt finished 1h ago"]);
+  assert.deepEqual(line(ended("stopped")), ["Offline", null, "Hunt stopped 1h ago"]);
+  assert.deepEqual(line(ended("failed")), ["Offline", null, "Hunt failed 1h ago"]);
+  assert.deepEqual(line({ script: null }), ["Offline", null, null]);
 });
 
-test("a logged-out row leaves out how long ago its script finished", () => {
-  const loggedOut = { status: "idle", statusLabel: "Not logged in", login: "loggedOut" };
-  assert.deepEqual(shown({ ...loggedOut, ...ended("finished") }), ["Not logged in", "Hunt", null]);
+test("a logged-out row still says how long ago its script finished", () => {
+  const done = { status: "done", statusLabel: "Done", login: "loggedOut" };
+  assert.deepEqual(shown({ ...done, ...ended("finished") }), ["Done 1h ago", "Hunt", null]);
+});
+
+test("only running and done rows give a time", () => {
+  const idle = { status: "idle", statusLabel: "Idle" };
+  assert.deepEqual(shown({ ...idle, ...ended("stopped") }), ["Idle", "Hunt", null]);
 });
 
 test("says a scheduled run had no accounts to start", () => {

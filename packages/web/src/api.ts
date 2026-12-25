@@ -28,7 +28,14 @@ export type StreamId = typeof StreamId.Type;
 const Instance = Schema.String.pipe(Schema.brand("Instance"));
 export type Instance = typeof Instance.Type;
 
-export const Status = Schema.Literals(["needsYou", "working", "idle"]);
+export const Status = Schema.Literals([
+  "needsYou",
+  "starting",
+  "running",
+  "done",
+  "idle",
+  "offline",
+]);
 export type Status = typeof Status.Type;
 
 export const Presence = Schema.Literals([
@@ -142,7 +149,7 @@ export type QueuedJob = typeof QueuedJob.Type;
 
 const rowFields = {
   presence: Presence,
-  status: Schema.NullOr(Status),
+  status: Status,
   statusLabel: Schema.String,
   login: Login,
   percent: Schema.NullOr(Schema.Finite),
