@@ -43,6 +43,7 @@ use super::{
     inputs_form::{self, Edited, FormState, InputsForm, reveal_item},
     log_page::LogPage,
     package_dialogs::{PackageDialogs, PackageEvent, Pending},
+    redacted,
     script::failure,
     script_form::{ROOM_NOTE, room_text, rows},
     shortcuts,
@@ -2585,7 +2586,11 @@ impl ScriptsWindow {
             body: failed
                 .map(|message| {
                     Alert::new("queued-failed", Tone::Danger, "Failed")
-                        .body(message)
+                        .body(if super::redacted::on(cx) {
+                            "Script failed".into()
+                        } else {
+                            message
+                        })
                         .into_any_element()
                 })
                 .into_iter()
@@ -3311,6 +3316,7 @@ pub(super) fn status_of(view: &PlayerView, cx: &App) -> Option<RunStatus> {
     let status = view.script.status();
     let shown = status.shown.as_ref()?;
     let name = script_catalog::name(&shown.entry, cx);
+    let redact = super::redacted::on(cx);
     let (text, activity) = match &shown.phase {
         ScriptPhase::Loaded => return None,
         ScriptPhase::Queued => (format!("Queued {name}"), Activity::Waiting),
@@ -3323,16 +3329,21 @@ pub(super) fn status_of(view: &PlayerView, cx: &App) -> Option<RunStatus> {
         ScriptPhase::Stopping => (format!("Stopping {name}"), Activity::Waiting),
         ScriptPhase::Finished => (format!("{name} finished"), Activity::Idle),
         ScriptPhase::Stopped => (format!("{name} stopped"), Activity::Stopped),
+        ScriptPhase::Failed(_) if redact => (format!("{name} failed"), Activity::Failed),
         ScriptPhase::Failed(message) => (format!("{name} failed: {message}"), Activity::Failed),
     };
     let failure = shown.phase.failure().map(|message| Failure {
         title: format!("{name} failed").into(),
         script: home_relative(&shown.entry),
-        message: message.to_owned().into(),
+        message: if redact {
+            "Script failed".into()
+        } else {
+            message.to_owned().into()
+        },
     });
     Some(RunStatus {
         text: text.into(),
-        message: view.script_activity(),
+        message: (!redact).then(|| view.script_activity()).flatten(),
         activity,
         failure,
         stop: status.can_stop.then_some(name),
@@ -3693,7 +3704,13 @@ fn options_panel(
                         .gap(layout.space(3.0))
                         .min_h(layout.control)
                         .child(row_label("Room", rooms_editable && private))
-                        .child(div().flex_none().w(px(96.0)).child(room_input)),
+                        .child(div().flex_none().w(px(96.0)).map(|slot| {
+                            if redacted::on(cx) {
+                                slot.child(redacted::hidden_value(cx))
+                            } else {
+                                slot.child(room_input)
+                            }
+                        })),
                 )
                 .child(note(ROOM_NOTE, rooms_editable && private, &theme)),
         )

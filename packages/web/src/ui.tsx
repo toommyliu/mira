@@ -39,7 +39,7 @@ import {
 import type { Captured, Order, Sent } from "./commands.ts";
 import { type Tone, statusTone } from "./facts.ts";
 import { recoverFocus } from "./focus.ts";
-import type { Member } from "./fleet.ts";
+import type { Member, MemberKey } from "./fleet.ts";
 import { ICONS, type IconName } from "./icons.ts";
 import type { View } from "./route.ts";
 import { Scroller } from "./scroller.tsx";
@@ -85,6 +85,8 @@ export interface Remote {
   readonly token: Token;
   readonly link: Accessor<Link>;
   readonly fleet: Accessor<Fleet>;
+  readonly unredacted: Accessor<Fleet>;
+  readonly redacting: Accessor<boolean>;
   readonly members: Accessor<readonly Member[]>;
   readonly now: Accessor<number>;
   readonly blocked: Accessor<string | null>;
@@ -93,6 +95,8 @@ export interface Remote {
   readonly report: (sent: Sent) => void;
   readonly fail: (problem: string) => void;
   readonly go: (view: View) => void;
+  readonly path: (view: View) => string;
+  readonly memberKey: (key: MemberKey) => string;
   readonly signOut: () => void;
 }
 

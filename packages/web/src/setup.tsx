@@ -70,8 +70,9 @@ export function SetupDialog(props: {
   };
   const opened = untrack(() => {
     const fleet = remote.fleet();
+    const saved = props.id === null ? null : setupOf(remote.unredacted(), props.id);
     return {
-      draft: draftOf(fleet, props.id),
+      draft: { ...draftOf(fleet, props.id), name: saved?.name ?? "" },
       accountsRevision: fleet.accountsRevision,
       instance: fleet.instance,
     };
@@ -188,18 +189,28 @@ export function SetupDialog(props: {
               if (reason() === null) void save();
             }}
           >
-            <label class="field">
-              <span class="field-label">Name</span>
-              <input
-                class="input"
-                value={draft().name}
-                placeholder="Daily quests"
-                onInput={(event) => {
-                  const name = event.currentTarget.value;
-                  update((current) => ({ ...current, name }));
-                }}
-              />
-            </label>
+            <Show
+              when={!remote.redacting() || props.id === null}
+              fallback={
+                <div class="field">
+                  <span class="field-label">Name</span>
+                  <span class="muted">Hidden while Redact is on</span>
+                </div>
+              }
+            >
+              <label class="field">
+                <span class="field-label">Name</span>
+                <input
+                  class="input"
+                  value={draft().name}
+                  placeholder="Daily quests"
+                  onInput={(event) => {
+                    const name = event.currentTarget.value;
+                    update((current) => ({ ...current, name }));
+                  }}
+                />
+              </label>
+            </Show>
             <LoadProblem state={load.state()} onRetry={load.retry} loading="Loading scripts…" />
             <fieldset class="field-group">
               <legend class="field-label">Scripts</legend>

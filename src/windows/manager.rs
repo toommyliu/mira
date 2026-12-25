@@ -293,9 +293,7 @@ enum Ask {
     },
     Stop {
         targets: Vec<AccountId>,
-        title: String,
-        description: String,
-        many: bool,
+        prompt: StopPrompt,
     },
     Close {
         targets: Vec<Account>,
@@ -309,6 +307,59 @@ enum Ask {
         revision: u64,
         name: String,
     },
+}
+
+#[derive(Clone)]
+struct StopPrompt {
+    setup: Option<(SetupId, String)>,
+    one: Option<Account>,
+    script: Option<SharedString>,
+    named: usize,
+    targets: usize,
+    running: usize,
+    waiting: usize,
+    logged_in: bool,
+}
+
+impl StopPrompt {
+    fn many(&self) -> bool {
+        self.one.is_none()
+    }
+
+    fn text(&self, cx: &App) -> (String, String) {
+        let one = self
+            .one
+            .as_ref()
+            .map(|account| super::redacted::account_name(&account.id(), account.name.clone(), cx));
+        let mut description = Vec::new();
+        if self.setup.is_some() {
+            description.push(match (self.running, self.waiting) {
+                (0, waiting) => {
+                    format!("This stops {} waiting to start.", plural(waiting, "script"))
+                }
+                (running, 0) => format!("This stops {}.", plural(running, "running script")),
+                (running, waiting) => format!(
+                    "This stops {} and {waiting} waiting to start.",
+                    plural(running, "running script")
+                ),
+            });
+        }
+        if self.logged_in {
+            description.push(match &one {
+                Some(name) => format!("{name} stays logged in."),
+                None => "The accounts stay logged in.".to_owned(),
+            });
+        }
+        let title = match (&self.setup, &one, &self.script) {
+            (Some((id, name)), _, _) => {
+                format!("Stop {}?", super::redacted::setup(*id, name.clone(), cx))
+            }
+            (None, Some(name), Some(script)) => format!("Stop {script} on {name}?"),
+            (None, None, Some(script)) => format!("Stop {script} on {} accounts?", self.named),
+            (None, _, None) => format!("Stop {}?", plural(self.targets, "script")),
+        };
+        (title, description.join(" "))
+    }
 }
 
 #[derive(Clone)]
@@ -432,6 +483,7 @@ fn plural(count: usize, word: &str) -> String {
 
 impl Manager {
     fn new(cx: &mut Context<Self>) -> Self {
+        super::redacted::init(cx);
         cx.observe_global::<AccountsStore>(|this, cx| {
             if let Some(error) = AccountsStore::read(cx).save_error() {
                 this.warn(Topic::Edits, error);
@@ -823,14 +875,14 @@ impl Manager {
                 .filter_map(|id| Some((id.clone(), presences.get(id)?))),
             cx,
         );
-        let name = setup.name.clone();
-        self.ask_stop(found, Some(name), &presences, cx);
+        let setup = (setup.id(), setup.name.clone());
+        self.ask_stop(found, Some(setup), &presences, cx);
     }
 
     fn ask_stop(
         &mut self,
         found: StoppableMembers,
-        setup: Option<String>,
+        setup: Option<(SetupId, String)>,
         presences: &HashMap<AccountId, Presence>,
         cx: &mut Context<Self>,
     ) {
@@ -838,11 +890,7 @@ impl Manager {
             return;
         }
         let targets = found.all();
-        let names: Vec<String> = AccountsStore::read(cx)
-            .named(&targets)
-            .into_iter()
-            .map(|account| account.name)
-            .collect();
+        let mut named = AccountsStore::read(cx).named(&targets);
         let scripts: Option<HashSet<&Path>> = targets
             .iter()
             .map(|id| {
@@ -854,42 +902,18 @@ impl Manager {
             .filter(|scripts| scripts.len() == 1)
             .and_then(|scripts| scripts.into_iter().next())
             .map(|script| script_catalog::name(script, cx));
-        let one = (names.len() == 1).then(|| names[0].clone());
-        let mut description = Vec::new();
-        if setup.is_some() {
-            description.push(match (found.running.len(), found.waiting.len()) {
-                (0, waiting) => {
-                    format!("This stops {} waiting to start.", plural(waiting, "script"))
-                }
-                (running, 0) => format!("This stops {}.", plural(running, "running script")),
-                (running, waiting) => format!(
-                    "This stops {} and {waiting} waiting to start.",
-                    plural(running, "running script")
-                ),
-            });
-        }
         let in_a_tab = |id: &AccountId| presences.get(id).and_then(Presence::live).is_some();
-        if targets.iter().any(in_a_tab) {
-            description.push(match &one {
-                Some(name) => format!("{name} stays logged in."),
-                None => "The accounts stay logged in.".to_owned(),
-            });
-        }
-        let title = match (setup, &one, &script) {
-            (Some(setup), _, _) => format!("Stop {setup}?"),
-            (None, Some(name), Some(script)) => format!("Stop {script} on {name}?"),
-            (None, None, Some(script)) => format!("Stop {script} on {} accounts?", names.len()),
-            (None, _, None) => format!("Stop {}?", plural(targets.len(), "script")),
+        let prompt = StopPrompt {
+            setup,
+            named: named.len(),
+            targets: targets.len(),
+            one: named.pop().filter(|_| named.is_empty()),
+            script,
+            running: found.running.len(),
+            waiting: found.waiting.len(),
+            logged_in: targets.iter().any(in_a_tab),
         };
-        self.ask(
-            Ask::Stop {
-                targets,
-                title,
-                description: description.join(" "),
-                many: one.is_none(),
-            },
-            cx,
-        );
+        self.ask(Ask::Stop { targets, prompt }, cx);
     }
 
     fn stop_now(&mut self, targets: &[AccountId], cx: &mut Context<Self>) {
@@ -1007,6 +1031,7 @@ impl Manager {
     fn shown(&self, cx: &App) -> Vec<Account> {
         let query = self.search.read(cx).text().to_owned();
         self.cards(self.fleet.read(cx).snapshot(), Instant::now(), cx)
+            .into_iter()
             .filter(|(account, card)| {
                 self.filter
                     .is_none_or(|filter| filter.admits(card.standing))

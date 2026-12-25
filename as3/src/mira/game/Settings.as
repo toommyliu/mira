@@ -8,6 +8,7 @@ package mira.game {
   import mira.module.DisableCollisions;
   import mira.module.HideAds;
   import mira.module.HidePlayers;
+  import mira.module.Redact;
   import mira.ui.BankSearch;
 
   [BridgeNamespace("settings")]
@@ -15,7 +16,7 @@ package mira.game {
     private static const ads:HideAds = new HideAds();
     private static const collisions:DisableCollisions = new DisableCollisions();
     private static const animations:AnimationLimiter = new AnimationLimiter();
-    private static const players:HidePlayers = new HidePlayers();
+    private static const players:HidePlayers = HidePlayers.instance;
     private static const INFINITE_RANGE:int = 20000;
     private static const rangedActions:Vector.<Object> = new Vector.<Object>(6, true);
     private static var worldVisible:Boolean = true;
@@ -239,7 +240,13 @@ package mira.game {
       players.presenting = visible;
       animations.presenting = visible;
       CustomName.instance.presenting = visible;
+      Redact.instance.presenting = visible;
       BankSearch.setPresenting(visible);
+    }
+
+    [BridgeExport]
+    public static function setRedacted(enabled:Boolean):void {
+      Redact.instance.enabled = enabled;
     }
 
     [BridgeExport]

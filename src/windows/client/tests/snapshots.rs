@@ -73,7 +73,6 @@ fn snapshot_close_running_scripts() {
                         open: true,
                         target: CloseTarget::Tab {
                             view: cx.entity_id(),
-                            title: "Close Player1?".into(),
                         },
                     }
                 });
@@ -1237,4 +1236,79 @@ fn a_pill_scrolls_to_the_nearest_tab_that_needs_you_and_goes_once_none_is_hidden
     });
     settle(cx);
     assert!(cx.debug_bounds("need-you-above").is_none());
+}
+
+#[test]
+fn snapshot_redacted_tabs() {
+    use crate::{
+        accounts::{Account, setups::SetupId},
+        automation::sign_in::SignInStatus,
+        domain::player::Identity,
+        tabs::{jobs::Queue, presence::Home},
+    };
+    let folder = crate::test_support::scratch("client-redacted");
+    let shown = std::cell::RefCell::new(None);
+    mira_ui::snapshot_with(
+        "client-redacted",
+        gpui::size(px(960.0), px(588.0)),
+        |window, cx| {
+            crate::settings::init(folder.join("settings.json"), cx);
+            crate::settings::set_redact(true, cx);
+            crate::accounts::account_settings::init(folder.join("characters"), cx);
+            let client = Client::empty_for_tests(&folder, cx);
+            client.update(cx, |client, cx| {
+                client.sidebar.open = true;
+                for (name, username) in [("Canary Main", "canarymain"), ("Canary Alt", "canaryalt")]
+                {
+                    let account = Account {
+                        name: name.into(),
+                        username: username.into(),
+                        password: "canary".into(),
+                        server: Some("Canary Server".into()),
+                    };
+                    let tab = cx.new(|cx| PlayerView::detached(window, cx));
+                    tab.update(cx, |tab, cx| {
+                        tab.adopt(&account, Queue::default(), cx);
+                        let player = Identity {
+                            name: username.into(),
+                            guild: Some("Canary Guild".into()),
+                            level: Some(100),
+                            class: None,
+                        };
+                        let server = Some("Canary Server".into());
+                        tab.signed_in(SignInStatus::Online { server, player }, cx);
+                    });
+                    client.hold(tab, window, cx);
+                }
+                let manual = cx.new(|cx| PlayerView::detached(window, cx));
+                manual.update(cx, |tab, cx| {
+                    tab.signed_in(online_as("Canary Stranger"), cx);
+                });
+                client.hold(manual, window, cx);
+                client.show(window, cx);
+            });
+            shown.replace(Some(client.clone()));
+            client
+        },
+        |cx, _| {
+            let client = shown.take().unwrap();
+            cx.update(|cx| {
+                let rows = client.read(cx).rows(cx);
+                let titles: Vec<_> = rows.iter().map(|row| row.title.to_string()).collect();
+                assert_eq!(titles[..2], ["Account 1", "Account 2"]);
+                let manual = titles[2].strip_prefix("Account ").map(str::parse::<usize>);
+                assert!(matches!(manual, Some(Ok(3 | 4))), "{titles:?}");
+                assert!(rows.iter().all(|row| row.glance.server.is_none()));
+                let setup = Home::Setup {
+                    id: SetupId::numbered(7),
+                    name: "Canary Setup".into(),
+                };
+                let options = window_options(&setup, Attention::Front, cx);
+                assert_eq!(
+                    options.titlebar.and_then(|bar| bar.title),
+                    Some("Setup 1".into())
+                );
+            });
+        },
+    );
 }

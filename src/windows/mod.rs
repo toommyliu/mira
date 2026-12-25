@@ -24,6 +24,7 @@ mod packets;
 mod profile_form;
 mod profiles;
 pub(crate) mod quit;
+mod redacted;
 mod replace_dialog;
 mod script;
 mod script_dialog;
@@ -70,7 +71,7 @@ use crate::{
     tabs::{
         jobs::RunEvent,
         presence::PresenceChanged,
-        registry::{TabPlayer, TabRegistry},
+        registry::TabRegistry,
         script::{Script, ScriptHost, TabRequest},
         script_log::ScriptLog,
     },
@@ -189,6 +190,7 @@ pub struct PlayerView {
     control_revision: u64,
     _subscriptions: [Subscription; 5],
     _quit: Subscription,
+    _redact: Subscription,
     outputs: Option<gpui::Task<()>>,
 }
 
@@ -379,6 +381,7 @@ impl PlayerView {
                 control_revision: 0,
                 _subscriptions: subscriptions,
                 _quit: Self::stop_on_quit(cx),
+                _redact: Self::follow_redact(cx),
                 outputs: Some(outputs),
             }
         }))
@@ -675,6 +678,10 @@ impl PlayerView {
 
     #[cfg(test)]
     pub(crate) fn detached(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        if !cx.has_global::<crate::settings::PreferencesStore>() {
+            let path = std::env::temp_dir().join("mira-detached-player-settings.json");
+            crate::settings::preview(path, Default::default(), cx);
+        }
         let (_, captured) = crate::automation::packets::pending();
         let session = Runtime::detached();
         let packets = cx.new(|cx| packet_log::PacketLog::new(captured, session.exit.clone(), cx));
@@ -721,8 +728,21 @@ impl PlayerView {
             control_revision: 0,
             _subscriptions: std::array::from_fn(|_| Subscription::new(|| {})),
             _quit: Self::stop_on_quit(cx),
+            _redact: Self::follow_redact(cx),
             outputs: None,
         }
+    }
+
+    fn follow_redact(cx: &mut Context<Self>) -> Subscription {
+        cx.observe_global::<crate::settings::PreferencesStore>(|this, cx| {
+            if this
+                .picture
+                .as_ref()
+                .is_some_and(|picture| !presentable(picture, cx))
+            {
+                this.picture = None;
+            }
+        })
     }
 
     fn stop_on_quit(cx: &Context<Self>) -> Subscription {
@@ -840,8 +860,10 @@ impl PlayerView {
                     // tab would also wake every tool observing its title.
                     if cx
                         .update(|window, cx| {
-                            this.update(cx, |view, _| {
-                                if let Display::Streaming { ready, .. } = &mut view.display {
+                            this.update(cx, |view, cx| {
+                                if let Display::Streaming { ready, .. } = &mut view.display
+                                    && presentable(&frame, cx)
+                                {
                                     *ready = true;
                                     view.picture = Some(frame);
                                     window.refresh();
@@ -1005,9 +1027,18 @@ fn notify_on_change<T: Send + Sync + 'static>(
     .detach();
 }
 
+fn presentable(picture: &Surface, cx: &App) -> bool {
+    picture.redacted || !crate::settings::redact(cx)
+}
+
 fn paint(this: Entity<PlayerView>, hitbox: Hitbox, window: &mut Window, cx: &mut App) {
-    if let Some(picture) = &this.read(cx).picture {
-        window.paint_surface(hitbox.bounds, picture.0.clone());
+    if let Some(picture) = this
+        .read(cx)
+        .picture
+        .as_ref()
+        .filter(|picture| presentable(picture, cx))
+    {
+        window.paint_surface(hitbox.bounds, picture.image.clone());
     }
     let cursor = match this.read(cx).cursor {
         MouseCursor::Arrow => CursorStyle::Arrow,
@@ -1366,7 +1397,7 @@ impl Render for PlayerView {
                     (cover_minimal && matches!(self.loading, Loading::Done) && self.status.is_ok())
                         .then(|| {
                             minimal_rendering(
-                                self.title(),
+                                redacted::tab(self, cx),
                                 &self.glance(Instant::now(), cx),
                                 self.game_size,
                                 window,

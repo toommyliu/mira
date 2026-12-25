@@ -25,7 +25,7 @@ package mira.module {
       customName = null;
       var game:* = Main.Game;
       var avatar:* = shownAvatar(game);
-      if (avatar != null) {
+      if (avatar != null && !Redact.instance.enabled) {
         avatar.pMC.updateName();
         game.world.updatePortrait(avatar);
       }
@@ -35,12 +35,18 @@ package mira.module {
     public function resetGuild():void {
       customGuild = null;
       var avatar:* = shownAvatar(Main.Game);
-      if (avatar != null) {
+      if (avatar != null && !Redact.instance.enabled) {
         setText(avatar.pMC.pname.tg, avatar.objData.guild == null
           ? ""
           : "< " + String(avatar.objData.guild.Name) + " >");
       }
       refresh();
+    }
+
+    public function reapply():void {
+      if (running) {
+        apply(Main.Game);
+      }
     }
 
     private function refresh():void {
@@ -84,7 +90,7 @@ package mira.module {
 
     private function apply(game:*):void {
       var avatar:* = shownAvatar(game);
-      if (avatar == null) {
+      if (avatar == null || Redact.instance.enabled) {
         return;
       }
       if (customName != null) {
