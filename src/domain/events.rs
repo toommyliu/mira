@@ -4,11 +4,11 @@ use super::{
     State,
     auras::AuraEntry,
     auth,
-    combat::{CtPacket, UserMessagePacket},
+    combat::{CbPacket, CtPacket, UserMessagePacket},
     drops::DropItemPacket,
     inventory::AddItemsPacket,
     player::MoveToAreaPacket,
-    players::{ExitAreaLine, PlayerUpdate, PlayerUpdateLine, PlayerUpdatePacket},
+    players::{ExitAreaLine, PlayerUpdate, PlayerUpdateLine, PlayerUpdatePacket, Vitals},
     quests::CompleteQuestPacket,
     world::{EventPacket, MonMapId, RespawnMonLine},
 };
@@ -364,10 +364,9 @@ impl GameEventKind {
                         });
                     }
                 } else if let Some(PlayerUpdate {
-                    username,
-                    state: Some(state),
-                    ..
+                    username, vitals, ..
                 }) = player_update(packet)
+                    && let Some(state) = vitals.state()
                 {
                     events.push(GameEvent::PlayerState {
                         is_self: me.is_me(packet, &username),
@@ -478,27 +477,47 @@ impl CtPacket {
 }
 
 pub(crate) fn own_state(event: &Event, me: &impl LocalPlayerIdentity) -> Option<State> {
+    own_change(event, me, Vitals::state)
+}
+
+pub(super) fn updates_players(event: &Event) -> bool {
+    GameEventKind::PlayerState.wants(event)
+        || matches!(event, Event::ExtensionResponse { packet } if packet.is::<CbPacket>())
+}
+
+pub(super) fn own_change<T>(
+    event: &Event,
+    me: &impl LocalPlayerIdentity,
+    change: impl Fn(Vitals) -> Option<T>,
+) -> Option<T> {
     let Event::ExtensionResponse { packet } = event else {
         return None;
     };
+    let mine = |username: &str, vitals: Vitals| {
+        let value = change(vitals)?;
+        me.is_me(packet, username).then_some(value)
+    };
     if let Some(fight) = packet.read::<CtPacket>() {
-        let mut players = player_states(&fight)
-            .filter(|(username, _)| !username.is_empty())
-            .peekable();
-        players.peek()?;
-        let me = me.username(packet)?;
-        return players
-            .find_map(|(username, state)| username.eq_ignore_ascii_case(me).then_some(state));
+        return fight
+            .players
+            .iter()
+            .find_map(|(name, player)| mine(name, (*player)?));
+    }
+    if let Some(fight) = packet.read::<CbPacket>() {
+        return fight
+            .players
+            .iter()
+            .find_map(|(name, player)| mine(name, (*player)?));
     }
     let update = player_update(packet)?;
-    let state = update.state?;
-    me.is_me(packet, &update.username).then_some(state)
+    mine(&update.username, update.vitals)
 }
 
 fn player_states(fight: &CtPacket) -> impl Iterator<Item = (&String, State)> {
-    fight.players.iter().filter_map(|(username, player)| {
-        Some((username, State::from_game(player.as_ref()?.state?)?))
-    })
+    fight
+        .players
+        .iter()
+        .filter_map(|(username, player)| Some((username, player.as_ref()?.state()?)))
 }
 
 fn player_update(packet: &Response) -> Option<PlayerUpdate> {
@@ -835,6 +854,9 @@ mod tests {
             "player3": { "intHP": 10 },
         } } });
         let update = json!({ "type": "json", "dataObj": { "cmd": "uotls", "unm": "player1", "o": { "intState": 1 } } });
+        let cb = json!({ "type": "json", "dataObj": { "cmd": "cb", "p": { "player1": { "intState": 1 } } } });
+        assert!(!wanted(GameEventKind::PlayerState, cb.clone()));
+        assert!(read(GameEventKind::PlayerState, cb).is_empty());
         let state = |username: &str, is_self: bool, state: State| GameEvent::PlayerState {
             username: username.into(),
             is_self,
