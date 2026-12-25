@@ -9,6 +9,7 @@ use std::{
 use serde::Serialize;
 use tokio::sync::watch;
 
+use super::name_key;
 use crate::ids::TabId;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -84,10 +85,6 @@ struct RosterInner {
     entries: Mutex<HashMap<String, watch::Sender<RosterEntry>>>,
 }
 
-fn key(username: &str) -> String {
-    username.trim().to_lowercase()
-}
-
 impl Roster {
     pub(crate) fn seat(&self) -> Seat {
         Seat {
@@ -160,7 +157,7 @@ impl Seat {
     }
 
     pub(crate) fn publish(&mut self, status: Option<PlayerPresence>) {
-        let key = status.as_ref().map(|status| key(&status.username));
+        let key = status.as_ref().map(|status| name_key(&status.username));
         if let Some(old) = self.key.take_if(|old| key.as_ref() != Some(old)) {
             let tab = self.tab;
             self.roster.update(&old, |entry, version| {
@@ -214,13 +211,13 @@ impl Viewer {
 
     pub(crate) fn get(&self, username: &str) -> Option<ListedPlayer> {
         let entries = self.roster.0.entries.lock().unwrap();
-        self.listed(&entries.get(&key(username))?.borrow())
+        self.listed(&entries.get(&name_key(username))?.borrow())
     }
 
     pub(crate) fn version(&self, username: &str) -> u64 {
         let entries = self.roster.0.entries.lock().unwrap();
         entries
-            .get(&key(username))
+            .get(&name_key(username))
             .map_or(ABSENT_VERSION, |entry| entry.borrow().version)
     }
 
@@ -229,7 +226,7 @@ impl Viewer {
         username: &str,
         after: Option<u64>,
     ) -> (u64, Option<ListedPlayer>) {
-        let key = key(username);
+        let key = name_key(username);
         let _pruning = Pruning {
             roster: &self.roster,
             key: &key,

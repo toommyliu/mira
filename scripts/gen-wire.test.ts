@@ -8,14 +8,17 @@ import * as Http from "../packages/mira/src/http.ts";
 import {
   Bank,
   Combat,
+  Drops,
   Events,
   Flash,
   House,
   Inventory,
   Packets,
+  Player,
   Quests,
   Script,
   Settings,
+  Shops,
   TempInventory,
 } from "../packages/mira/src/mira.ts";
 import { connect, deliver } from "../packages/mira/src/native.ts";
@@ -79,13 +82,14 @@ test("renamed fields, defaults, nested options and collections preserve their JS
       #[serde(rename = "type")] kind: String,
       #[serde(default)] temporary: bool,
       #[serde(default, deserialize_with = "present")] name: Option<Option<String>>,
+      #[serde(default, deserialize_with = "present")] target: Option<String>,
       #[serde(default, deserialize_with = "rounded")] delay_ms: Option<u32>,
       rows: Vec<HashMap<String, Option<serde_json::Value>>>,
       pairs: Option<Vec<(String, bool)>>,
     }
   `);
   assert.deepEqual(requestTuples(source, "Request"), [
-    '[op: "store", args: { type: string; temporary?: boolean | undefined; name?: string | null | undefined; delayMs?: number | null | undefined; rows: ReadonlyArray<Readonly<Record<string, Json | null>>>; pairs?: ReadonlyArray<readonly [string, boolean]> | null | undefined }]',
+    '[op: "store", args: { type: string; temporary?: boolean | undefined; name?: string | null | undefined; target?: string | undefined; delayMs?: number | null | undefined; rows: ReadonlyArray<Readonly<Record<string, Json | null>>>; pairs?: ReadonlyArray<readonly [string, boolean]> | null | undefined }]',
   ]);
 });
 
@@ -317,6 +321,8 @@ test("nested Rust field changes alter the generated contract", async () => {
   assert.match(faction, /type FactionQuery = string \| \{ groupId: number \}/);
   const conditions = await mutate("../domain/profiles", "of: Who,", "of: Who, new_flag: bool,");
   assert.match(conditions, /type: "hp"; of: Who; newFlag: boolean/);
+  assert.match(conditions, /hp: \{ type: "scalar", of: "scalar", newFlag: "scalar"/);
+  assert.doesNotMatch(conditions, /mp: \{[^}]*newFlag/);
   const fields = await mutate("events", "Flag(bool)", "Flag(u32)");
   assert.match(fields, /type Field = string \| number \| \{ number: string \} \| null/);
   const trigger = await mutate(
@@ -329,6 +335,19 @@ test("nested Rust field changes alter the generated contract", async () => {
     /on: \{ type: "focus" \} \| \{ type: "message"; includes: string; urgent: boolean \}/,
   );
   assert.match(trigger, /type Trigger = \{ includes: string; skill: Skill \}/);
+});
+
+test("only tagged variants can give one key different shapes", async () => {
+  const lists = await mutate("../domain/profiles", "of: Who,", "of: Who, name: Vec<Text>,");
+  assert.match(lists, /hp: \{ type: "scalar", of: "scalar", name: \["scalar"\]/);
+  await assert.rejects(
+    mutate(
+      "../domain/shops",
+      "shop_item_id: i32,",
+      'shop_item_id: i32, #[serde(rename = "itemId")] item_id: Vec<i32>,',
+    ),
+    /Conflicting field ShopItemQuery\.itemId/,
+  );
 });
 
 test("newtype and custom serde mappings reject incompatible Rust declarations", async () => {
@@ -469,6 +488,143 @@ test("SDK requests preserve nested filters, profiles, patches and untagged HTTP 
       headers: { "content-type": "application/json" },
       body: '{"done":true}',
     } satisfies WireArgs["http"],
+  ]);
+});
+
+test("requests carry only the fields of the chosen variant", async () => {
+  const requests = captureRequests();
+  function* script() {
+    const when = [
+      { type: "mp", atLeast: 10, of: "me", measure: NaN },
+      { type: "hp", of: "me", atMost: 5, name: "Focus" },
+    ] as const;
+    yield* Combat.kill("*", { profile: { onCooldown: "wait", steps: [{ skill: 1, when }] } });
+    const open = { kind: "public", room: NaN } as const;
+    yield* Script.options.update({ rooms: open });
+    for (const shopItemId of [21, 1.5]) {
+      const listing = { shopItemId, itemId: 11482 };
+      yield* Shops.buy(listing);
+    }
+  }
+  assert.equal(await new Promise<string>((resolve) => start(script, resolve)), "completed");
+  const when = [
+    { type: "mp", atLeast: 10 },
+    { type: "hp", of: "me", atMost: 5 },
+  ];
+  assert.deepEqual(requests, [
+    {
+      domain: "combat",
+      op: "kill",
+      query: "*",
+      profile: { onCooldown: "wait", steps: [{ skill: 1, when }] },
+    },
+    { domain: "scriptOptions", op: "update", rooms: { kind: "public" } },
+    { domain: "shops", op: "buy", query: { shopItemId: 21 } },
+    { domain: "shops", op: "buy", query: { shopItemId: 1.5 } },
+  ]);
+});
+
+test("requests read their arguments when the call is made", async () => {
+  const requests = captureRequests();
+  function* script() {
+    const item = { itemId: 7, quantity: 2 };
+    const sale = Shops.sell(item, item);
+    const farmed = Combat.farm("*", item);
+    const quests = [13, 14];
+    const accepted = Quests.acceptBatch(quests);
+    const patch = { hidePlayers: true };
+    const updated = Settings.update(patch, { temporary: true });
+    Object.assign(item, { itemId: 8, quantity: 9 });
+    quests.push(15);
+    patch.hidePlayers = false;
+    yield* sale;
+    yield* farmed;
+    yield* accepted;
+    yield* updated;
+  }
+  assert.equal(await new Promise<string>((resolve) => start(script, resolve)), "completed");
+  assert.deepEqual(requests, [
+    { domain: "shops", op: "sell", query: { itemId: 7 }, quantity: 2 },
+    { domain: "combat", op: "farm", monster: "*", item: { itemId: 7 }, quantity: 2 },
+    { domain: "quests", op: "acceptBatch", questIds: [13, 14] },
+    { domain: "settings", op: "update", hidePlayers: true, temporary: true },
+  ]);
+});
+
+test("steps read only the fields a request has, including inherited ones", async () => {
+  const requests = captureRequests();
+  class Shared {
+    get onCooldown() {
+      return "skip" as const;
+    }
+    get unrelated(): never {
+      throw new Error("read a field no request has");
+    }
+  }
+  function* script() {
+    const step = Object.assign(new Shared(), {
+      skill: 1 as const,
+      pauseAfter: "1 second" as const,
+    });
+    yield* Combat.kill("*", { profile: { onCooldown: "wait", steps: [step] } });
+  }
+  assert.equal(await new Promise<string>((resolve) => start(script, resolve)), "completed");
+  assert.deepEqual(requests, [
+    {
+      domain: "combat",
+      op: "kill",
+      query: "*",
+      profile: { onCooldown: "wait", steps: [{ skill: 1, pauseAfter: 1000, onCooldown: "skip" }] },
+    },
+  ]);
+});
+
+test("patches read only the fields a request has, including inherited ones", async () => {
+  const requests = captureRequests();
+  class Patch {
+    readonly #enabled = true;
+    get enabled() {
+      return this.#enabled;
+    }
+    get hidePlayers() {
+      return this.#enabled;
+    }
+    get unrelated(): never {
+      throw new Error("read a field no request has");
+    }
+  }
+  function* script() {
+    const patch = Object.assign(new Patch(), { walkSpeed: 8, temporary: true });
+    yield* Settings.update(patch);
+    yield* Drops.configure(patch, { temporary: true });
+    yield* Quests.configure(patch);
+    yield* Player.boosts.configure(patch);
+  }
+  assert.equal(await new Promise<string>((resolve) => start(script, resolve)), "completed");
+  assert.deepEqual(requests, [
+    { domain: "settings", op: "update", hidePlayers: true, walkSpeed: 8 },
+    { domain: "dropRegistry", op: "configure", enabled: true, temporary: true },
+    { domain: "questRegistry", op: "configure", enabled: true },
+    { domain: "boostRegistry", op: "configure", enabled: true },
+  ]);
+});
+
+test("null step conditions and triggers count as omitted", async () => {
+  const requests = captureRequests();
+  function* script() {
+    const profile = JSON.parse(
+      '{"onCooldown":"wait","triggers":null,"steps":[{"skill":1,"when":null}]}',
+    );
+    yield* Combat.kill("*", { profile });
+  }
+  assert.equal(await new Promise<string>((resolve) => start(script, resolve)), "completed");
+  assert.deepEqual(requests, [
+    {
+      domain: "combat",
+      op: "kill",
+      query: "*",
+      profile: { onCooldown: "wait", steps: [{ skill: 1 }] },
+    },
   ]);
 });
 

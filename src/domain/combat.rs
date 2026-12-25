@@ -8,6 +8,7 @@ use tokio::{
 
 use super::{
     POLL, State,
+    arguments::Wanted,
     auras::{self, AuraChange},
     auth,
     counter_attack::CounterAttacks,
@@ -596,7 +597,7 @@ pub(crate) enum Farmed {
 pub(crate) struct Goal<'a> {
     pub(crate) monster: &'a MonsterQuery,
     pub(crate) item: &'a ItemQuery,
-    pub(crate) quantity: i32,
+    pub(crate) wanted: Wanted,
     pub(crate) search: TargetSearch,
 }
 
@@ -609,11 +610,14 @@ pub(crate) async fn farm(
     interval: Duration,
     priority: &[MonsterQuery],
 ) -> Result<Farmed, BridgeError> {
+    let Some(needed) = goal.wanted.needed() else {
+        return Ok(Farmed::Held);
+    };
     loader.moves().calm().await;
     let Some(start) = bridge::player::get_cell(loader)? else {
         return Ok(Farmed::Interrupted);
     };
-    match items::ensure(loader, &subscribe, goal.item, goal.quantity).await? {
+    match items::ensure(loader, &subscribe, goal.item, goal.wanted).await? {
         Ensured::Held => return Ok(Farmed::Held),
         Ensured::Stuck => return Ok(Farmed::NoRoom),
         Ensured::Missing => {}
@@ -626,7 +630,7 @@ pub(crate) async fn farm(
             ItemQuery::ItemId { item_id } => Some(*item_id),
             ItemQuery::Name(_) => None,
         },
-        wanted: goal.quantity,
+        needed,
         held: 0,
     };
     if let Some(done) = tally.recount()? {
@@ -675,7 +679,7 @@ struct Tally<'a, L> {
     loader: &'a L,
     item: &'a ItemQuery,
     item_id: Option<i32>,
-    wanted: i32,
+    needed: i32,
     held: i32,
 }
 
@@ -700,9 +704,9 @@ impl<L: Loader> Tally<'_, L> {
         };
         self.held = held.quantity;
         self.item_id = self.item_id.or(held.item_id);
-        Ok(if held.quantity >= self.wanted {
+        Ok(if held.quantity >= self.needed {
             Some(Farmed::Held)
-        } else if held.max_stack.is_some_and(|max| max < self.wanted) {
+        } else if held.max_stack.is_some_and(|max| max < self.needed) {
             Some(Farmed::Capped)
         } else {
             None
@@ -2223,7 +2227,7 @@ mod tests {
             Goal {
                 monster: &monster,
                 item: &item,
-                quantity,
+                wanted: quantity.into(),
                 search,
             },
             Fighter::fixed(Profile::generic()),

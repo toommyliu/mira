@@ -23,6 +23,7 @@ use crate::{
         Account, AccountId, Accounts, AccountsStore, account_settings,
         setups::{Launch, Setup, SetupId, Step},
     },
+    automation::auto_relogin::Relogin,
     data_file::block_replacement,
     tabs::{
         access::PendingRuns,

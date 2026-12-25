@@ -1,3 +1,4 @@
+mod carry;
 mod dialogs;
 mod grid;
 mod login;
@@ -10,6 +11,7 @@ mod tabs;
 use super::*;
 use crate::{
     accounts::setups::{self, Setup, SetupId, Step},
+    automation::{auto_relogin::Relogin, sign_in::ConnectionStatus},
     script_inputs::{self, Values},
     tabs::jobs::{JobRequest, ScriptPhase, ScriptStatus},
 };
@@ -136,12 +138,10 @@ fn signed_out_tab(
     account: &Account,
     cx: &mut gpui::VisualTestContext,
 ) -> Entity<PlayerView> {
-    use crate::automation::sign_in::SignInStatus;
-
     let tab = cx.update(|window, cx| cx.new(|cx| PlayerView::detached(window, cx)));
     tab.update(cx, |tab, cx| {
         tab.adopt(account, Queue::default(), cx);
-        tab.signed_in(SignInStatus::Offline, cx);
+        tab.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx);
     });
     cx.update(|_, cx| {
         client.update(cx, |client, _| client.sessions.push(session(tab.clone())));
@@ -164,8 +164,8 @@ fn opened_by_hand(client: &Entity<Client>, cx: &mut gpui::VisualTestContext) -> 
     })
 }
 
-fn online_as(name: &str) -> crate::automation::sign_in::SignInStatus {
-    crate::automation::sign_in::SignInStatus::Online {
+fn online_as(name: &str) -> ConnectionStatus {
+    ConnectionStatus::Online {
         server: None,
         player: crate::domain::player::Identity {
             name: name.into(),
@@ -179,7 +179,7 @@ fn online_as(name: &str) -> crate::automation::sign_in::SignInStatus {
 fn drops_while_signing_in(tab: &Entity<PlayerView>, name: &str, cx: &mut gpui::VisualTestContext) {
     tab.update(cx, |tab, cx| {
         tab.signed_in(online_as(name), cx);
-        tab.signed_in(crate::automation::sign_in::SignInStatus::Offline, cx);
+        tab.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx);
     });
 }
 
@@ -204,6 +204,25 @@ fn hold_player(
     });
     client.hold(tab.clone(), window, cx);
     tab
+}
+
+fn assert_sidebar_color_outside_the_corner(
+    cx: &mut gpui::HeadlessAppContext,
+    window: gpui::AnyWindowHandle,
+) {
+    let image = cx.capture_screenshot(window).unwrap();
+    let stage_left = cx
+        .update_window(window, |_, window, cx| {
+            f32::from(cx.theme().layout.sidebar) * window.scale_factor()
+        })
+        .unwrap()
+        .round() as u32;
+    let bottom = image.height() - 1;
+    assert_eq!(
+        image.get_pixel(stage_left, bottom),
+        image.get_pixel(stage_left - 1, bottom),
+        "the sidebar color shows outside the stage's rounded corner"
+    );
 }
 
 fn next_frame_request(

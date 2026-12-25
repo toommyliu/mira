@@ -1,14 +1,14 @@
 use std::path::PathBuf;
 
 use gpui::{
-    AppContext as _, Bounds, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
+    AppContext as _, Context, Entity, EventEmitter, FocusHandle, InteractiveElement as _,
+    IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas, div,
     prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     ActiveTheme as _, h_flex,
-    primitives::{Button, Dialog, DialogFocus, button::Variant},
+    primitives::{Button, Dialog, DialogBackdrop, DialogFocus, button::Variant},
 };
 
 use super::inputs_form::{self, InputsForm, Submitted, reveal_item};
@@ -35,7 +35,7 @@ pub(super) struct InputsDialog {
     cursor: Option<usize>,
     focus: Option<FocusHandle>,
     reveal: Option<usize>,
-    pub(super) over: Option<Bounds<Pixels>>,
+    pub(super) over: Option<DialogBackdrop>,
     pub(super) dialog_focus: DialogFocus,
     _watch: [Subscription; 2],
 }

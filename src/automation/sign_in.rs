@@ -9,9 +9,9 @@ use std::{
 use futures::FutureExt;
 use tokio::sync::watch;
 
-use super::auto_relogin::{self, ReloginPhase, Report};
+use super::auto_relogin::{self, Countdown, Recovery, Relogin, Report};
 use crate::{
-    bridge::{self, Event, Loader, Subscription},
+    bridge::{self, Event, Lagged, Loader, Subscription},
     domain::{
         auth::{self, ConnectProgress, LoginOutcome, Logins, Request},
         player::{self, Identity},
@@ -23,22 +23,22 @@ type DialogWatch<'a> = Pin<Box<dyn Future<Output = Result<(), watch::error::Recv
 const RETRY: Duration = Duration::from_millis(500);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) enum SignInStatus {
+pub(crate) enum ConnectionStatus {
+    LoggedOut,
     LoggingIn {
         attempt: u32,
         of: u32,
     },
-    Retrying {
-        attempt: u32,
-        of: u32,
-    },
     ChooseServer,
+    Joining {
+        server: Option<String>,
+    },
     Online {
         server: Option<String>,
         player: Identity,
     },
-    Offline,
-    LoggedOut,
+    Reconnecting(Recovery),
+    Disconnected(Relogin),
     Failed(String),
 }
 
@@ -47,9 +47,9 @@ pub(crate) struct ConnectionController {
     connections: Subscription,
     mounted: watch::Receiver<bool>,
     settings: watch::Receiver<auto_relogin::Settings>,
-    status: Box<dyn Fn(SignInStatus)>,
+    status: RefCell<Option<ConnectionStatus>>,
+    publish: Box<dyn Fn(ConnectionStatus)>,
     report: Box<dyn Fn(Report)>,
-    phase: RefCell<Option<ReloginPhase>>,
 }
 
 enum Action {
@@ -68,19 +68,13 @@ enum AttemptOutcome {
     Script(auth::ScriptOutcome),
 }
 
-enum Link {
-    Down,
-    Joining(Option<String>),
-    Online,
-}
-
 impl ConnectionController {
     pub(crate) fn new(
         logins: Rc<Logins>,
         connections: Subscription,
         mounted: watch::Receiver<bool>,
         settings: watch::Receiver<auto_relogin::Settings>,
-        status: impl Fn(SignInStatus) + 'static,
+        publish: impl Fn(ConnectionStatus) + 'static,
         report: impl Fn(Report) + 'static,
     ) -> Self {
         Self {
@@ -88,25 +82,61 @@ impl ConnectionController {
             connections,
             mounted,
             settings,
-            status: Box::new(changes(status)),
+            status: RefCell::default(),
+            publish: Box::new(publish),
             report: Box::new(report),
-            phase: RefCell::default(),
         }
     }
 
-    fn phase(&self, phase: ReloginPhase) {
-        if self.phase.borrow().as_ref() != Some(&phase) {
-            self.phase.replace(Some(phase.clone()));
-            (self.report)(Report::Phase(phase));
+    fn set(&self, status: ConnectionStatus) {
+        if self.status.borrow().as_ref() != Some(&status) {
+            self.status.replace(Some(status.clone()));
+            (self.publish)(status);
         }
     }
 
-    fn idle(&self, enabled: bool) {
-        self.phase(if enabled {
-            ReloginPhase::Armed
+    fn connected(&self) -> bool {
+        matches!(
+            *self.status.borrow(),
+            Some(ConnectionStatus::Joining { .. } | ConnectionStatus::Online { .. })
+        )
+    }
+
+    fn joining(&self) -> bool {
+        matches!(
+            *self.status.borrow(),
+            Some(ConnectionStatus::Joining { .. })
+        )
+    }
+
+    fn dropped(&self) -> bool {
+        matches!(
+            *self.status.borrow(),
+            Some(ConnectionStatus::Reconnecting(_) | ConnectionStatus::Disconnected(_))
+        )
+    }
+
+    fn relogin(&self) -> Relogin {
+        if self.settings.borrow().enabled {
+            Relogin::On
         } else {
-            ReloginPhase::Off
-        });
+            Relogin::Off
+        }
+    }
+
+    fn refresh_relogin(&self) {
+        if self.dropped() {
+            self.set(ConnectionStatus::Disconnected(self.relogin()));
+        }
+    }
+
+    fn disconnected(&self) {
+        let status = match &*self.status.borrow() {
+            None => ConnectionStatus::LoggedOut,
+            Some(ConnectionStatus::LoggedOut | ConnectionStatus::Disconnected(_)) => return,
+            Some(_) => ConnectionStatus::Disconnected(self.relogin()),
+        };
+        self.set(status);
     }
 
     fn requested(&self, loader: &impl Loader, request: Request) -> Option<Action> {
@@ -132,23 +162,26 @@ impl ConnectionController {
         }
     }
 
-    fn reconnect(&self) -> Action {
+    fn recovery(&self) -> Option<Attempt> {
         let settings = self.settings.borrow();
-        if settings.enabled
-            && let Some(mut last) = self.logins.last()
-        {
-            if let Some(server) = &settings.server {
-                last.server.clone_from(server);
-            }
-            return Action::Attempt(Attempt::Reconnect(last));
+        let mut last = self.logins.last().filter(|_| settings.enabled)?;
+        if let Some(server) = &settings.server {
+            last.server.clone_from(server);
         }
-        self.idle(settings.enabled);
+        Some(Attempt::Reconnect(last))
+    }
+
+    fn reconnect(&self) -> Action {
+        if let Some(attempt) = self.recovery() {
+            return Action::Attempt(attempt);
+        }
+        self.disconnected();
         Action::Observe
     }
 
     pub(crate) async fn run(self, loader: impl Loader) {
         let mut settings = self.settings.clone();
-        let mut link = Link::Down;
+        settings.mark_unchanged();
         let mut dialog: Option<DialogWatch<'_>> = None;
         let mut aborted_target: Option<String> = None;
         let mut resume_reconnect = false;
@@ -158,22 +191,23 @@ impl ConnectionController {
             .now_or_never()
             .and_then(|request| self.requested(&loader, request))
             .unwrap_or(Action::Observe);
-        let initial = self.connections.next().now_or_never();
-        self.connection(
-            &loader,
-            &mut link,
-            initial,
-            action.desired_server(),
-            matches!(action, Action::Observe),
-        );
-        if matches!(action, Action::Observe) {
-            self.idle(settings.borrow_and_update().enabled);
+        let connected = match self.connections.next().now_or_never() {
+            Some(event) => is_connected(&loader, &event),
+            None => bridge::auth::is_logged_in(&loader).unwrap_or(false),
+        };
+        if connected {
+            self.join(&loader, action.desired_server());
+        } else {
+            self.logins.take_logout();
+            if !matches!(action, Action::Attempt(Attempt::SignIn(..))) {
+                self.disconnected();
+            }
         }
 
         'outer: loop {
             match action {
                 Action::Attempt(attempt) => {
-                    let mut current = settings.borrow_and_update().clone();
+                    let mut current = settings.borrow().clone();
                     let automatic = matches!(attempt, Attempt::Reconnect(_));
                     let signing_in = matches!(attempt, Attempt::SignIn(..));
                     if !matches!(attempt, Attempt::Script(_)) {
@@ -181,25 +215,29 @@ impl ConnectionController {
                     }
                     if signing_in {
                         current.delay_seconds = 0;
-                        (self.status)(SignInStatus::LoggingIn {
+                    }
+                    let countdown =
+                        Countdown::starting(Duration::from_secs(current.delay_seconds.into()));
+                    let working = RefCell::new(match attempt {
+                        Attempt::SignIn(..) => Some(ConnectionStatus::LoggingIn {
                             attempt: 1,
                             of: current.retries + 1,
-                        });
-                    }
-                    if !automatic {
-                        self.idle(current.enabled);
+                        }),
+                        Attempt::Reconnect(_) => {
+                            Some(ConnectionStatus::Reconnecting(Recovery::Waiting(countdown)))
+                        }
+                        Attempt::Script(_) => None,
+                    });
+                    match &*working.borrow() {
+                        Some(status) => self.set(status.clone()),
+                        None => self.refresh_relogin(),
                     }
                     let desired_server = attempt.desired_server().map(str::to_owned);
                     let progress = Cell::new(ConnectProgress::Idle);
                     let mut lost = false;
                     let result = {
-                        let work = self.attempt(
-                            &loader,
-                            attempt,
-                            desired_server.as_deref(),
-                            &current,
-                            &progress,
-                        );
+                        let work = self
+                            .attempt(&loader, attempt, &current, countdown, &progress, &working);
                         tokio::pin!(work);
                         loop {
                             tokio::select! {
@@ -216,11 +254,10 @@ impl ConnectionController {
                                     if progress.get().active() && desired_server.is_some() {
                                         self.drain_connections(
                                             &loader,
-                                            &mut link,
                                             &mut dialog,
                                             &mut lost,
                                             desired_server.as_deref(),
-                                            !signing_in,
+                                            &working,
                                             &progress,
                                         );
                                     }
@@ -231,31 +268,34 @@ impl ConnectionController {
                                         {
                                             aborted_target = self.cleanup_aborted_target(
                                                 &loader,
-                                                &link,
                                                 desired_server.clone(),
                                                 progress.get().pending(),
                                             );
                                         }
-                                        if automatic && is_script {
+                                        if is_script && (automatic || (lost && !self.connected())) {
                                             resume_reconnect = true;
                                         }
                                         action = next;
                                         continue 'outer;
                                     }
                                 }
-                                changed = settings.changed(), if automatic => {
+                                changed = settings.changed() => {
                                     if changed.is_err() {
                                         return;
+                                    }
+                                    if !automatic {
+                                        self.refresh_relogin();
+                                        resume_reconnect |= self.dropped();
+                                        continue;
                                     }
                                     dialog = None;
                                     if progress.get().active() && desired_server.is_some() {
                                         self.drain_connections(
                                             &loader,
-                                            &mut link,
                                             &mut dialog,
                                             &mut lost,
                                             desired_server.as_deref(),
-                                            true,
+                                            &working,
                                             &progress,
                                         );
                                     }
@@ -266,7 +306,6 @@ impl ConnectionController {
                                         .flatten();
                                     action = self.reconfigure(
                                         &loader,
-                                        &mut link,
                                         active_target,
                                         progress.get().pending(),
                                         &mut aborted_target,
@@ -274,23 +313,14 @@ impl ConnectionController {
                                     continue 'outer;
                                 }
                                 event = self.connections.next() => {
-                                    if matches!(
-                                        &event,
-                                        Ok(Event::Connection { status }) if status == "OnConnection"
-                                    ) && progress.get().pending()
-                                    {
+                                    let opened = is_opening(&event);
+                                    if opened && progress.get().pending() {
                                         progress.set(ConnectProgress::Landed);
                                     }
                                     if progress.get().active() {
                                         aborted_target = None;
-                                    }
-                                    let waiting_reconnect = automatic && !progress.get().active();
-                                    if waiting_reconnect
-                                        && matches!(
-                                            &event,
-                                            Ok(Event::Connection { status })
-                                                if status == "OnConnection"
-                                        )
+                                    } else if automatic
+                                        && opened
                                         && bridge::auth::is_logged_in(&loader).unwrap_or(false)
                                     {
                                         if self.reject_aborted_connection(
@@ -299,24 +329,18 @@ impl ConnectionController {
                                         ) {
                                             continue;
                                         }
-                                        if auth::matches_server(
-                                            current.server.as_deref(),
-                                            auth::current_server(&loader).ok().flatten().as_deref(),
-                                        ) {
-                                            self.connection(&loader, &mut link, Some(event), None, true);
-                                            self.idle(current.enabled);
+                                        if self.join(&loader, current.server.as_deref()) {
                                             action = Action::Observe;
                                             continue 'outer;
                                         }
                                     }
-                                    lost |= self.connection(
+                                    lost |= self.follow(
                                         &loader,
-                                        &mut link,
-                                        Some(event),
+                                        &event,
                                         desired_server.as_deref(),
-                                        !signing_in,
+                                        &working,
                                     );
-                                    if matches!(link, Link::Down) {
+                                    if !self.connected() {
                                         dialog = None;
                                     }
                                 }
@@ -326,87 +350,73 @@ impl ConnectionController {
                     };
                     self.drain_connections(
                         &loader,
-                        &mut link,
                         &mut dialog,
                         &mut lost,
                         desired_server.as_deref(),
-                        !signing_in,
+                        &working,
                         &progress,
                     );
-                    if !automatic {
-                        current.enabled = settings.borrow_and_update().enabled;
-                        self.idle(current.enabled);
-                    }
                     match result {
                         Err(error) => {
-                            link = Link::Down;
                             dialog = None;
+                            action = Action::Observe;
+                            if self.adopt(&loader, desired_server.as_deref()) {
+                                tracing::warn!(%error, "a login failed after it connected");
+                                aborted_target = None;
+                                continue;
+                            }
                             if progress.get().active() {
                                 aborted_target = self.cleanup_aborted_target(
                                     &loader,
-                                    &link,
                                     desired_server.clone(),
                                     progress.get().pending(),
                                 );
                             }
-                            if automatic {
-                                self.phase(ReloginPhase::Failed(error.to_string()));
+                            let error = error.to_string();
+                            self.set(if automatic {
+                                ConnectionStatus::Disconnected(Relogin::GaveUp(error))
                             } else {
-                                (self.status)(SignInStatus::Failed(error.to_string()));
-                            }
-                            action = Action::Observe;
+                                ConnectionStatus::Failed(error)
+                            });
                         }
                         Ok(AttemptOutcome::Login(LoginOutcome::ServerSelection)) => {
                             dialog = None;
                             aborted_target = None;
-                            (self.status)(SignInStatus::ChooseServer);
+                            if !self.connected() {
+                                self.set(ConnectionStatus::ChooseServer);
+                            }
                             action = Action::Observe;
                         }
                         Ok(AttemptOutcome::Login(LoginOutcome::InGame)) => {
                             aborted_target = None;
-                            if !matches!(link, Link::Joining(_)) {
-                                self.connection(
-                                    &loader,
-                                    &mut link,
-                                    None,
-                                    desired_server.as_deref(),
-                                    true,
-                                );
-                            }
-                            if matches!(link, Link::Down) {
+                            if self.adopt(&loader, desired_server.as_deref()) {
+                                action = Action::Observe;
+                            } else {
                                 dialog = None;
                                 action = self.reconnect();
-                            } else {
-                                action = Action::Observe;
                             }
                         }
                         Ok(AttemptOutcome::Script(outcome)) => {
                             if outcome.logged_out {
                                 aborted_target = None;
                             }
-                            if matches!(link, Link::Down) {
+                            let connected = self.connected();
+                            if !connected {
                                 dialog = None;
                                 if bridge::auth::is_logged_in(&loader).unwrap_or(false) {
                                     if !self.reject_aborted_connection(&loader, &mut aborted_target)
                                     {
-                                        if progress.get().active()
-                                            && !auth::matches_server(
-                                                desired_server.as_deref(),
-                                                auth::current_server(&loader)
-                                                    .ok()
-                                                    .flatten()
-                                                    .as_deref(),
-                                            )
-                                        {
-                                            if let Err(error) = self.logins.log_out_now(&loader) {
+                                        let target = desired_server
+                                            .as_deref()
+                                            .filter(|_| progress.get().active());
+                                        if !self.join(&loader, target) {
+                                            if let Err(error) = bridge::auth::logout(&loader) {
                                                 tracing::warn!(
                                                     %error,
                                                     "couldn't log out of a redirected server"
                                                 );
                                             }
                                             self.discard_connections();
-                                        } else {
-                                            self.connection(&loader, &mut link, None, None, true);
                                         }
                                         if progress.get().active() {
                                             aborted_target = None;
@@ -419,13 +429,18 @@ impl ConnectionController {
                                     aborted_target = desired_server.clone();
                                 }
                             } else if progress.get().active() {
-                                aborted_target = None;
+                                aborted_target = self.cleanup_aborted_target(
+                                    &loader,
+                                    desired_server.clone(),
+                                    progress.get().pending(),
+                                );
                             }
-                            let should_reconnect = (lost || resume_reconnect)
+                            let should_reconnect = (connected || lost || resume_reconnect)
                                 && !outcome.logged_out
-                                && matches!(link, Link::Down);
+                                && !self.connected();
                             resume_reconnect = false;
                             action = if should_reconnect {
+                                dialog = None;
                                 self.reconnect()
                             } else {
                                 Action::Observe
@@ -435,9 +450,9 @@ impl ConnectionController {
                 }
                 Action::Observe => {
                     resume_reconnect = false;
-                    let mut current = settings.borrow().clone();
+                    let enabled = settings.borrow().enabled;
                     loop {
-                        let watching = current.enabled && !matches!(link, Link::Down);
+                        let watching = enabled && self.connected();
                         if !watching {
                             dialog = None;
                         }
@@ -450,39 +465,37 @@ impl ConnectionController {
                                 }
                             }
                             event = self.connections.next() => {
-                                if matches!(
-                                    &event,
-                                    Ok(Event::Connection { status }) if status == "OnConnection"
-                                ) && self.reject_aborted_connection(&loader, &mut aborted_target)
+                                if is_opening(&event)
+                                    && self.reject_aborted_connection(&loader, &mut aborted_target)
                                 {
                                     continue;
                                 }
-                                if self.connection(&loader, &mut link, Some(event), None, true) {
+                                if is_connected(&loader, &event) {
+                                    self.join(&loader, None);
+                                } else if self.logins.take_logout() {
+                                    self.set(ConnectionStatus::LoggedOut);
+                                } else if self.connected() {
                                     dialog = None;
                                     action = self.reconnect();
                                     continue 'outer;
+                                } else {
+                                    self.disconnected();
                                 }
                             }
                             changed = settings.changed() => {
                                 if changed.is_err() {
                                     return;
                                 }
-                                let next = settings.borrow_and_update().clone();
-                                if !watching || !next.enabled {
+                                if !watching || !settings.borrow_and_update().enabled {
                                     dialog = None;
                                     action = self.reconfigure(
                                         &loader,
-                                        &mut link,
                                         None,
                                         false,
                                         &mut aborted_target,
                                     );
                                     continue 'outer;
                                 }
-                                if matches!(link, Link::Online) {
-                                    self.idle(true);
-                                }
-                                current = next;
                             }
                             result = async {
                                 dialog
@@ -498,29 +511,16 @@ impl ConnectionController {
                                     return;
                                 }
                                 dialog = None;
-                                link = Link::Down;
-                                (self.status)(SignInStatus::Offline);
                                 action = self.reconnect();
                                 continue 'outer;
                             }
-                            player = online(&loader), if matches!(link, Link::Joining(_)) => {
+                            player = online(&loader), if self.joining() => {
                                 let Some(player) = player else {
                                     dialog = None;
-                                    link = Link::Down;
-                                    (self.status)(SignInStatus::Offline);
                                     action = self.reconnect();
                                     continue 'outer;
                                 };
-                                if let Link::Joining(server) = &mut link {
-                                    (self.status)(SignInStatus::Online {
-                                        server: server.take(),
-                                        player,
-                                    });
-                                    link = Link::Online;
-                                    if current.enabled {
-                                        self.phase(ReloginPhase::Armed);
-                                    }
-                                }
+                                self.identify(player);
                             }
                         }
                     }
@@ -529,27 +529,21 @@ impl ConnectionController {
         }
     }
 
-    #[allow(clippy::too_many_arguments)]
     fn drain_connections(
         &self,
         loader: &impl Loader,
-        link: &mut Link,
         dialog: &mut Option<DialogWatch<'_>>,
         lost: &mut bool,
         desired_server: Option<&str>,
-        report_loss: bool,
+        working: &RefCell<Option<ConnectionStatus>>,
         progress: &Cell<ConnectProgress>,
     ) {
         while let Some(event) = self.connections.next().now_or_never() {
-            if matches!(
-                &event,
-                Ok(Event::Connection { status }) if status == "OnConnection"
-            ) && progress.get().pending()
-            {
+            if is_opening(&event) && progress.get().pending() {
                 progress.set(ConnectProgress::Landed);
             }
-            *lost |= self.connection(loader, link, Some(event), desired_server, report_loss);
-            if matches!(link, Link::Down) {
+            *lost |= self.follow(loader, &event, desired_server, working);
+            if !self.connected() {
                 *dialog = None;
             }
         }
@@ -557,24 +551,23 @@ impl ConnectionController {
 
     fn discard_connections(&self) {
         while self.connections.next().now_or_never().is_some() {}
+        if self.connected() {
+            self.disconnected();
+        }
     }
 
     fn cleanup_aborted_target(
         &self,
         loader: &impl Loader,
-        link: &Link,
         target: Option<String>,
         pending: bool,
     ) -> Option<String> {
         let target = target?;
-        if !matches!(link, Link::Down) {
-            return None;
-        }
         if bridge::auth::is_logged_in(loader).unwrap_or(false) {
-            if !auth::matches_server(
-                Some(target.as_str()),
-                auth::current_server(loader).ok().flatten().as_deref(),
-            ) {
+            let server = auth::current_server(loader).ok().flatten();
+            if (server.is_some() || !self.connected())
+                && !auth::matches_server(Some(target.as_str()), server.as_deref())
+            {
                 if let Err(error) = bridge::auth::logout(loader) {
                     tracing::warn!(%error, "couldn't log out of a redirected server");
                 }
@@ -611,7 +604,6 @@ impl ConnectionController {
     fn reconfigure(
         &self,
         loader: &impl Loader,
-        link: &mut Link,
         active_target: Option<&str>,
         pending: bool,
         aborted_target: &mut Option<String>,
@@ -621,12 +613,8 @@ impl ConnectionController {
         let pinned = settings.server.clone();
         drop(settings);
         if active_target.is_some() {
-            *aborted_target = self.cleanup_aborted_target(
-                loader,
-                link,
-                active_target.map(str::to_owned),
-                pending,
-            );
+            *aborted_target =
+                self.cleanup_aborted_target(loader, active_target.map(str::to_owned), pending);
         }
         let connected = bridge::auth::is_logged_in(loader).unwrap_or(false);
         let expected = if enabled {
@@ -635,34 +623,39 @@ impl ConnectionController {
             active_target
         };
         let mismatched = connected
-            && matches!(link, Link::Down)
+            && !self.connected()
             && !auth::matches_server(
                 expected,
                 auth::current_server(loader).ok().flatten().as_deref(),
             );
-        if enabled && (!connected || mismatched) {
-            self.reconnect()
-        } else {
-            if connected && matches!(link, Link::Down) && !mismatched {
-                self.connection(loader, link, None, None, true);
-            }
-            self.idle(enabled);
-            Action::Observe
+        let dropped = !connected && (self.connected() || self.dropped());
+        if (dropped || mismatched)
+            && let Some(attempt) = self.recovery()
+        {
+            return Action::Attempt(attempt);
         }
+        if dropped {
+            self.disconnected();
+        } else if connected && !self.connected() && !mismatched {
+            self.join(loader, None);
+        }
+        self.refresh_relogin();
+        Action::Observe
     }
 
     async fn attempt(
         &self,
         loader: &impl Loader,
         attempt: Attempt,
-        desired_server: Option<&str>,
         settings: &auto_relogin::Settings,
+        countdown: Countdown,
         progress: &Cell<ConnectProgress>,
+        working: &RefCell<Option<ConnectionStatus>>,
     ) -> Result<AttemptOutcome, auto_relogin::AttemptError> {
         let automatic = matches!(attempt, Attempt::Reconnect(_));
-        let credentials = match attempt {
-            Attempt::SignIn(credentials, _)
-            | Attempt::Reconnect(auth::LastLogin { credentials, .. }) => credentials,
+        let (credentials, server) = match attempt {
+            Attempt::SignIn(credentials, server) => (credentials, server),
+            Attempt::Reconnect(last) => (last.credentials, Some(last.server)),
             Attempt::Script(request) => {
                 return Ok(AttemptOutcome::Script(
                     request.run(loader, &self.logins, progress).await,
@@ -673,58 +666,67 @@ impl ConnectionController {
             loader,
             &self.logins,
             &credentials,
-            desired_server,
+            server.as_deref(),
             settings,
-            |phase| {
-                progress.set(if matches!(phase, ReloginPhase::Attempt { .. }) {
+            countdown,
+            |recovery| {
+                progress.set(if matches!(recovery, Recovery::Attempt { .. }) {
                     ConnectProgress::Selected
                 } else {
                     ConnectProgress::Idle
                 });
-                match phase {
-                    phase if automatic => self.phase(phase),
-                    ReloginPhase::Attempt { attempt, of } => {
-                        (self.status)(SignInStatus::LoggingIn { attempt, of })
+                let status = match recovery {
+                    recovery if automatic => ConnectionStatus::Reconnecting(recovery),
+                    Recovery::Waiting(_) => return,
+                    Recovery::Attempt { attempt, of } => {
+                        ConnectionStatus::LoggingIn { attempt, of }
                     }
-                    ReloginPhase::Backoff { attempt, of, .. } => {
-                        (self.status)(SignInStatus::Retrying { attempt, of })
-                    }
-                    _ => {}
-                }
+                    Recovery::Backoff { attempt, of, .. } => ConnectionStatus::LoggingIn {
+                        attempt: attempt + 1,
+                        of,
+                    },
+                };
+                working.replace(Some(status.clone()));
+                self.set(status);
             },
         )
         .await
         .map(AttemptOutcome::Login)
     }
 
-    fn connection(
+    fn follow(
         &self,
         loader: &impl Loader,
-        link: &mut Link,
-        event: Option<Result<Event, bridge::Lagged>>,
+        event: &Result<Event, Lagged>,
         desired_server: Option<&str>,
-        report_loss: bool,
+        working: &RefCell<Option<ConnectionStatus>>,
     ) -> bool {
-        let connected = match event {
-            Some(Ok(Event::Connection { status })) => status == "OnConnection",
-            _ => bridge::auth::is_logged_in(loader).unwrap_or(false),
-        };
-        if !connected {
-            let dropped = !matches!(link, Link::Down);
-            *link = Link::Down;
-            let logout = self.logins.take_logout();
-            if report_loss {
-                (self.status)(if logout {
-                    SignInStatus::LoggedOut
-                } else {
-                    SignInStatus::Offline
-                });
+        if is_connected(loader, event) {
+            if !self.join(loader, desired_server)
+                && let Some(status) = &*working.borrow()
+            {
+                self.set(status.clone());
             }
-            return dropped && !logout;
+            return false;
         }
+        let dropped = self.connected();
+        let logged_out = self.logins.take_logout();
+        match &*working.borrow() {
+            Some(status) => self.set(status.clone()),
+            None if logged_out => self.set(ConnectionStatus::LoggedOut),
+            None => self.disconnected(),
+        }
+        dropped && !logged_out
+    }
+
+    fn adopt(&self, loader: &impl Loader, desired_server: Option<&str>) -> bool {
+        bridge::auth::is_logged_in(loader).unwrap_or(false)
+            && (self.connected() || self.join(loader, desired_server))
+    }
+
+    fn join(&self, loader: &impl Loader, desired_server: Option<&str>) -> bool {
         let server = auth::current_server(loader).ok().flatten();
         if !auth::matches_server(desired_server, server.as_deref()) {
-            *link = Link::Down;
             return false;
         }
         if self.logins.capture(loader, server.as_deref()) {
@@ -737,8 +739,16 @@ impl ConnectionController {
                 servers.into_iter().map(|server| server.name).collect(),
             ));
         }
-        *link = Link::Joining(server);
-        false
+        self.set(ConnectionStatus::Joining { server });
+        true
+    }
+
+    fn identify(&self, player: Identity) {
+        let server = match &*self.status.borrow() {
+            Some(ConnectionStatus::Joining { server }) => server.clone(),
+            _ => return,
+        };
+        self.set(ConnectionStatus::Online { server, player });
     }
 }
 
@@ -761,13 +771,14 @@ impl Attempt {
     }
 }
 
-fn changes<T: Clone + PartialEq>(report: impl Fn(T)) -> impl Fn(T) {
-    let last = RefCell::new(None);
-    move |next| {
-        if last.borrow().as_ref() != Some(&next) {
-            last.replace(Some(next.clone()));
-            report(next);
-        }
+fn is_opening(event: &Result<Event, Lagged>) -> bool {
+    matches!(event, Ok(Event::Connection { status }) if status == "OnConnection")
+}
+
+fn is_connected(loader: &impl Loader, event: &Result<Event, Lagged>) -> bool {
+    match event {
+        Ok(Event::Connection { .. }) => is_opening(event),
+        _ => bridge::auth::is_logged_in(loader).unwrap_or(false),
     }
 }
 
@@ -804,7 +815,7 @@ mod tests {
 
     struct Running {
         world: World,
-        reports: Rc<RefCell<Vec<SignInStatus>>>,
+        reports: Rc<RefCell<Vec<ConnectionStatus>>>,
         loader: Rc<FakeLoader>,
         logins: Rc<Logins>,
         _settings: watch::Sender<auto_relogin::Settings>,
@@ -867,8 +878,16 @@ mod tests {
         tokio::time::sleep(Duration::from_secs(1)).await;
     }
 
-    fn online_on(server: &str) -> SignInStatus {
-        SignInStatus::Online {
+    const DROPPED: ConnectionStatus = ConnectionStatus::Disconnected(Relogin::Off);
+
+    fn joining(server: &str) -> ConnectionStatus {
+        ConnectionStatus::Joining {
+            server: Some(server.into()),
+        }
+    }
+
+    fn online_on(server: &str) -> ConnectionStatus {
+        ConnectionStatus::Online {
             server: Some(server.into()),
             player: Identity {
                 name: "player1".into(),
@@ -904,14 +923,18 @@ mod tests {
                 assert_eq!(
                     *running.reports.borrow(),
                     [
-                        SignInStatus::LoggingIn { attempt: 1, of: 4 },
+                        ConnectionStatus::LoggingIn { attempt: 1, of: 4 },
+                        joining("Twilly"),
                         online_on("Twilly"),
-                        SignInStatus::Offline,
+                        DROPPED,
+                        joining("Twilly"),
                         online_on("Twilly"),
-                        SignInStatus::LoggedOut,
+                        ConnectionStatus::LoggedOut,
+                        joining("Twilly"),
                         online_on("Twilly"),
-                        SignInStatus::Offline,
-                        SignInStatus::LoggedOut,
+                        DROPPED,
+                        joining("Twilly"),
+                        ConnectionStatus::LoggedOut,
                     ]
                 );
             })
@@ -926,9 +949,14 @@ mod tests {
                 running.world.game.borrow_mut().failing_logins = 1;
                 tokio::time::sleep(Duration::from_secs(60)).await;
                 let reports = running.reports.borrow();
-                assert_eq!(reports[0], SignInStatus::LoggingIn { attempt: 1, of: 4 });
-                assert_eq!(reports[1], SignInStatus::Retrying { attempt: 1, of: 4 });
-                assert_eq!(reports[2], SignInStatus::LoggingIn { attempt: 2, of: 4 });
+                assert_eq!(
+                    reports[0],
+                    ConnectionStatus::LoggingIn { attempt: 1, of: 4 }
+                );
+                assert_eq!(
+                    reports[1],
+                    ConnectionStatus::LoggingIn { attempt: 2, of: 4 }
+                );
                 assert_eq!(reports.last(), Some(&online_on("Twilly")));
             })
             .await;
@@ -942,8 +970,11 @@ mod tests {
                 running.world.game.borrow_mut().failing_logins = 1;
                 tokio::time::sleep(Duration::from_secs(60)).await;
                 let reports = running.reports.borrow();
-                assert_eq!(reports[1], SignInStatus::Retrying { attempt: 1, of: 4 });
-                assert_eq!(reports.last(), Some(&SignInStatus::ChooseServer));
+                assert_eq!(
+                    reports[1],
+                    ConnectionStatus::LoggingIn { attempt: 2, of: 4 }
+                );
+                assert_eq!(reports.last(), Some(&ConnectionStatus::ChooseServer));
             })
             .await;
     }
@@ -957,10 +988,7 @@ mod tests {
                 running.world.game.borrow_mut().dialog = Some("Loading".into());
                 running.world.connect();
                 tokio::time::sleep(Duration::from_secs(30)).await;
-                assert_eq!(
-                    running.reports.borrow().last(),
-                    Some(&SignInStatus::ChooseServer)
-                );
+                assert_eq!(running.reports.borrow().last(), Some(&joining("Twilly")));
                 running.world.game.borrow_mut().dialog = None;
                 settle().await;
                 assert_eq!(running.reports.borrow().last(), Some(&online_on("Twilly")));
@@ -976,7 +1004,7 @@ mod tests {
                 settle().await;
                 assert_eq!(
                     running.reports.borrow().last(),
-                    Some(&SignInStatus::ChooseServer)
+                    Some(&ConnectionStatus::ChooseServer)
                 );
                 assert!(running.world.game.borrow().connects.is_empty());
                 running.world.connect();
@@ -1000,9 +1028,10 @@ mod tests {
                 assert_eq!(
                     *running.reports.borrow(),
                     [
-                        SignInStatus::Offline,
+                        ConnectionStatus::LoggedOut,
+                        joining("Twilly"),
                         online_on("Twilly"),
-                        SignInStatus::Offline
+                        DROPPED
                     ]
                 );
             })
@@ -1019,7 +1048,7 @@ mod tests {
                 let failed = running.reports.borrow().len();
                 assert!(matches!(
                     running.reports.borrow().last(),
-                    Some(SignInStatus::Failed(_))
+                    Some(ConnectionStatus::Failed(_))
                 ));
                 running.world.connect();
                 settle().await;
@@ -1027,14 +1056,14 @@ mod tests {
                 settle().await;
                 assert_eq!(
                     running.reports.borrow()[failed..],
-                    [online_on("Twilly"), SignInStatus::Offline]
+                    [joining("Twilly"), online_on("Twilly"), DROPPED]
                 );
             })
             .await;
     }
 
     #[tokio::test(start_paused = true)]
-    async fn a_sign_in_that_succeeds_just_before_the_connection_drops_shows_offline() {
+    async fn a_sign_in_that_succeeds_just_before_the_connection_drops_shows_disconnected() {
         LocalSet::new()
             .run_until(async {
                 let running = start(Some("Twilly"));
@@ -1045,8 +1074,9 @@ mod tests {
                 assert_eq!(
                     *running.reports.borrow(),
                     [
-                        SignInStatus::LoggingIn { attempt: 1, of: 4 },
-                        SignInStatus::Offline,
+                        ConnectionStatus::LoggingIn { attempt: 1, of: 4 },
+                        joining("Twilly"),
+                        DROPPED,
                     ]
                 );
             })
@@ -1059,10 +1089,10 @@ mod tests {
             .run_until(async {
                 let running = watching(true, Some("Loading"));
                 settle().await;
-                assert!(running.reports.borrow().is_empty());
+                assert_eq!(*running.reports.borrow(), [joining("Twilly")]);
                 running.world.lose_connection();
                 settle().await;
-                assert_eq!(*running.reports.borrow(), [SignInStatus::Offline]);
+                assert_eq!(*running.reports.borrow(), [joining("Twilly"), DROPPED]);
                 let calls = running.loader.total_calls();
                 settle().await;
                 assert_eq!(running.loader.total_calls(), calls);
@@ -1078,7 +1108,10 @@ mod tests {
                 settle().await;
                 running.world.game.borrow_mut().dialog = None;
                 settle().await;
-                assert_eq!(*running.reports.borrow(), [online_on("Twilly")]);
+                assert_eq!(
+                    *running.reports.borrow(),
+                    [joining("Twilly"), online_on("Twilly")]
+                );
             })
             .await;
     }
@@ -1090,10 +1123,13 @@ mod tests {
                 let running = watching(true, None);
                 running.world.game.borrow_mut().nameless = true;
                 tokio::time::sleep(Duration::from_secs(30)).await;
-                assert!(running.reports.borrow().is_empty());
+                assert_eq!(*running.reports.borrow(), [joining("Twilly")]);
                 running.world.game.borrow_mut().nameless = false;
                 settle().await;
-                assert_eq!(*running.reports.borrow(), [online_on("Twilly")]);
+                assert_eq!(
+                    *running.reports.borrow(),
+                    [joining("Twilly"), online_on("Twilly")]
+                );
             })
             .await;
     }
@@ -1143,10 +1179,12 @@ mod tests {
                 assert_eq!(
                     *reports.borrow(),
                     [
+                        joining("Twilly"),
                         online_on("Twilly"),
-                        SignInStatus::Offline,
+                        DROPPED,
+                        joining("Yorumi"),
                         online_on("Yorumi"),
-                        SignInStatus::Offline,
+                        DROPPED,
                     ]
                 );
             })

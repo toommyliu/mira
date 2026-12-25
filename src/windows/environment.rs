@@ -23,7 +23,7 @@ use super::{
     Client,
     client::CloseSession,
     form::{choices_row, note, row, section},
-    shown_tab::{self, ShownTab, TabBinding, TabTool, ToolTarget, watch_changes},
+    shown_tab::{self, Followed, ShownTab, TabBinding, TabTool, ToolTarget, watch_changes},
     single_window::Spec,
 };
 use crate::{
@@ -207,7 +207,7 @@ enum Pickup {
 }
 
 pub(super) struct Environment {
-    client: Entity<Client>,
+    client: Followed,
     focus: FocusHandle,
     target: ToolTarget,
     shown: Option<ShownTab>,
@@ -225,7 +225,7 @@ pub(super) struct Environment {
 impl TabTool for Environment {
     fn binding(&mut self) -> TabBinding<'_> {
         TabBinding {
-            client: &self.client,
+            client: &mut self.client,
             target: &mut self.target,
             shown: &mut self.shown,
         }
@@ -264,7 +264,7 @@ impl Environment {
                     .max_length(MAX_LIST)
             })
         });
-        let mut subscriptions = vec![cx.observe(&client, |this, _, cx| this.show(cx))];
+        let mut subscriptions = Vec::new();
         for (list, input) in List::ALL.into_iter().zip(&inputs) {
             subscriptions.push(
                 cx.subscribe(input, move |this, input, event, cx| match event {
@@ -290,7 +290,7 @@ impl Environment {
             );
         }
         let mut environment = Self {
-            client,
+            client: Followed::new(client, cx),
             focus: cx.focus_handle(),
             target,
             shown: None,
@@ -763,7 +763,7 @@ impl Environment {
             .quest_items()
             .into_iter()
             .filter(|name| {
-                let query = ItemQuery::Name(name.clone());
+                let query = ItemQuery::Name(name.as_str().into());
                 !state.items.iter().any(|listed| listed.same(&query))
             })
             .collect();
@@ -785,12 +785,13 @@ impl Environment {
                 "Beep",
                 from_quests
                     .iter()
-                    .map(|name| state.rings(&ItemQuery::Name(name.clone()))),
+                    .map(|name| state.rings(&ItemQuery::Name(name.as_str().into()))),
             )
             .on_mark(move |index, on, _, _| {
                 if let Some(name) = names.get(index) {
-                    marking
-                        .update_drops(|state| state.set_sound(&ItemQuery::Name(name.clone()), on));
+                    marking.update_drops(|state| {
+                        state.set_sound(&ItemQuery::Name(name.as_str().into()), on)
+                    });
                 }
             })
             .into_any_element()
@@ -1425,7 +1426,7 @@ fn items(text: &str) -> Vec<ItemQuery> {
         .filter(|entry| !entry.is_empty())
         .map(|entry| match positive_id(entry) {
             Some(item_id) => ItemQuery::ItemId { item_id },
-            None => ItemQuery::Name(entry.to_owned()),
+            None => ItemQuery::Name(entry.into()),
         })
         .collect()
 }
@@ -1470,7 +1471,7 @@ fn read_quest(entry: &str) -> Result<Registered, String> {
 
 fn item_label(query: &ItemQuery) -> SharedString {
     match query {
-        ItemQuery::Name(name) => name.clone().into(),
+        ItemQuery::Name(name) => SharedString::new(name.as_str()),
         ItemQuery::ItemId { item_id } => item_id.to_string().into(),
     }
 }
@@ -1483,7 +1484,7 @@ fn quest_label(registered: &Registered) -> SharedString {
 }
 
 fn is_listed(listed: &[ItemQuery], owned: &Owned) -> bool {
-    let query = ItemQuery::Name(owned.name.clone());
+    let query = ItemQuery::Name(owned.name.as_str().into());
     listed.iter().any(|known| known.same(&query))
 }
 

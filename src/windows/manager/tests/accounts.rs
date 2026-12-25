@@ -23,7 +23,7 @@ fn stopping_a_script_names_it_by_its_meta(cx: &mut gpui::TestAppContext) {
         let targets = accounts(cx, &["main"]);
         manager.stop(targets, cx);
         match &manager.confirm.as_ref().unwrap().ask {
-            Ask::Stop { title, .. } => title.clone(),
+            Ask::Stop { prompt, .. } => prompt.text(cx).0,
             _ => panic!("stopping asks first"),
         }
     });

@@ -607,7 +607,7 @@ fn confirming_a_stop_reaches_an_account_that_opened_while_it_asked(cx: &mut gpui
 fn a_tab_waiting_to_log_in_keeps_its_place_when_it_signs_in_as_another_character(
     cx: &mut gpui::TestAppContext,
 ) {
-    use crate::{automation::sign_in::SignInStatus, domain::player::Identity};
+    use crate::{automation::sign_in::ConnectionStatus, domain::player::Identity};
 
     overlapping_setups("tab-login", cx, |[daily, _], _, cx| {
         cx.update(|_, cx| start_one(daily, cx));
@@ -617,7 +617,7 @@ fn a_tab_waiting_to_log_in_keeps_its_place_when_it_signs_in_as_another_character
             let game = Client::holding(&id("main"), cx).unwrap();
             tab.update(cx, |tab, cx| {
                 tab.edit_queue(cx, |queue| queue.clear());
-                tab.signed_in(SignInStatus::Offline, cx);
+                tab.signed_in(ConnectionStatus::Disconnected(Relogin::Off), cx);
             });
             assert!(Client::log_in(&tab, cx));
             assert!(game.read(cx).unwrap().waiting(&id("main")).is_some());
@@ -629,7 +629,7 @@ fn a_tab_waiting_to_log_in_keeps_its_place_when_it_signs_in_as_another_character
             };
             tab.update(cx, |tab, cx| {
                 tab.signed_in(
-                    SignInStatus::Online {
+                    ConnectionStatus::Online {
                         server: None,
                         player,
                     },

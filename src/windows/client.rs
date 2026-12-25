@@ -1,5 +1,6 @@
 use mira_ui::StyledExt as _;
 use std::{
+    collections::HashSet,
     path::PathBuf,
     rc::Rc,
     sync::Arc,
@@ -8,19 +9,21 @@ use std::{
 
 use gpui::{
     AnyElement, App, AppContext as _, BorrowAppContext as _, Bounds, ClickEvent, Context, Entity,
-    EntityId, FocusHandle, Focusable, InteractiveElement as _, IntoElement, Modifiers,
+    EntityId, FocusHandle, Focusable, Hsla, InteractiveElement as _, IntoElement, Modifiers,
     ModifiersChangedEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Render, Role,
     ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
     TitlebarOptions, WeakEntity, Window, WindowBounds, WindowHandle, WindowOptions, actions, div,
     point, prelude::FluentBuilder as _, px, size,
 };
 
+mod carry;
 mod edge_pills;
 mod sidebar;
 mod tab_row;
 
 pub(super) use self::tab_row::state as tab_state;
 use self::{
+    carry::{Carrying, Peek, Visit, held_tabs},
     edge_pills::EdgePills,
     sidebar::{Resize, Sidebar},
     tab_row::{TabRow, Tally},
@@ -36,7 +39,7 @@ use mira_ui::{
     components::Empty,
     h_flex,
     primitives::{
-        Align, Button, Dialog, DropdownMenu, Icon, MenuItem, Placement, Side, Tabs,
+        Align, Button, Carry, Dialog, DropdownMenu, Icon, MenuItem, Placement, Side, Tabs,
         button::{Size, Variant},
     },
     theme::CONTROL_SM,
@@ -69,6 +72,7 @@ actions!(
         NewSession,
         ReopenSession,
         CloseSession,
+        MoveToNewWindow,
         NextSession,
         PreviousSession,
         ToggleSidebar,
@@ -120,6 +124,10 @@ pub struct Client {
     sessions: Vec<GameTab<PlayerView>>,
     last_closed: Option<AccountId>,
     active: usize,
+    picked: HashSet<EntityId>,
+    carrying: Option<Carrying>,
+    visit: Option<Visit>,
+    peek: Option<Peek>,
     layout: Layout,
     expanding: Option<Task<()>>,
     sidebar: Sidebar,
@@ -145,11 +153,40 @@ struct Closing {
 }
 
 enum CloseTarget {
-    Tab { view: EntityId, title: SharedString },
-    Window { description: SharedString },
+    Tabs {
+        views: Vec<EntityId>,
+        description: SharedString,
+    },
+    Window {
+        description: SharedString,
+    },
 }
 
 impl Closing {
+    fn tab(view: EntityId) -> Self {
+        Self {
+            open: true,
+            target: CloseTarget::Tabs {
+                views: vec![view],
+                description: "A script is still running. Closing this tab will stop it and log out of the game.".into(),
+            },
+        }
+    }
+
+    fn tabs(views: Vec<EntityId>, running: usize) -> Self {
+        let scripts = if running == 1 { "script" } else { "scripts" };
+        Self {
+            open: true,
+            target: CloseTarget::Tabs {
+                description: format!(
+                    "This stops {running} running {scripts} and logs out all accounts in these tabs."
+                )
+                .into(),
+                views,
+            },
+        }
+    }
+
     fn window(running: usize) -> Self {
         let scripts = if running == 1 { "script" } else { "scripts" };
         let description = format!(
@@ -193,23 +230,28 @@ fn row_menu(
     title: &SharedString,
     cx: &App,
 ) -> Vec<MenuItem> {
+    let tabs = client
+        .upgrade()
+        .map_or_else(|| vec![view], |client| client.read(cx).chosen_with(view));
+    let label = match tabs.len() {
+        1 => "Close tab".into(),
+        count => format!("Close {count} tabs"),
+    };
+    let mut items = if tabs.len() == 1 {
+        let mut tools = tool_menu(client, view, title);
+        tools.push(MenuItem::separator());
+        tools
+    } else {
+        Vec::new()
+    };
+    items.extend(carry::move_menu(client, &tabs, cx));
     let close = MenuItem::action(
-        "Close tab",
+        label,
         on_client(client, move |client, window, cx| {
-            let index = client
-                .sessions
-                .iter()
-                .position(|session| session.view.entity_id() == view);
-            if let Some(index) = index {
-                client.request_close(index, window, cx);
-            }
+            client.request_close(tabs.clone(), window, cx);
         }),
     );
-    let mut items = tool_menu(client, view, title);
-    items.extend([
-        MenuItem::separator(),
-        with_shortcut(close, &CloseSession, cx),
-    ]);
+    items.push(with_shortcut(close, &CloseSession, cx));
     items
 }
 
@@ -296,8 +338,20 @@ pub(crate) fn init(
 }
 
 pub(crate) fn register(tabs: TabRegistry, cx: &mut App) {
+    super::redacted::init(cx);
     super::dotnet::init(cx);
     Client::register(tabs, cx);
+}
+
+pub(super) fn retitle(cx: &mut App) {
+    cx.defer(|cx| {
+        let windows: Vec<_> = Client::live(cx)
+            .map(|game| (game.handle, game.home.clone()))
+            .collect();
+        for (handle, home) in windows {
+            Client::apply(handle, WindowEffect::Title(home), cx);
+        }
+    });
 }
 
 pub(crate) fn open_launch_window(cx: &mut App) -> Task<bool> {
@@ -353,7 +407,7 @@ fn window_options(home: &Home, attention: Attention, cx: &App) -> WindowOptions 
             cx,
         ))),
         titlebar: Some(TitlebarOptions {
-            title: Some(home.title()),
+            title: Some(super::redacted::home(home, cx)),
             appears_transparent: true,
             traffic_light_position: Some(point(px(12.0), px(12.0))),
         }),
@@ -398,8 +452,10 @@ impl TabWindow for Client {
 
     fn apply(handle: WindowHandle<Self>, effect: WindowEffect, cx: &mut App) {
         handle
-            .update(cx, |_, window, _| match effect {
-                WindowEffect::Title(title) => window.set_window_title(&title),
+            .update(cx, |_, window, cx| match effect {
+                WindowEffect::Title(home) => {
+                    window.set_window_title(&super::redacted::home(&home, cx));
+                }
                 WindowEffect::Activate => window.activate_window(),
                 WindowEffect::Close => window.remove_window(),
             })
@@ -418,18 +474,7 @@ impl TabWindow for Client {
         cx: &mut App,
     ) -> Task<anyhow::Result<WindowHandle<Self>>> {
         let options = window_options(home, attention, cx);
-        cx.open_window(options, move |window, cx| {
-            settings::follow_system(window);
-            let view =
-                Client::new(shared, blank_tab, window, cx).expect("create the AQW player view");
-            let weak = view.downgrade();
-            window.on_window_should_close(cx, move |window, cx| {
-                weak.update(cx, |client, cx| client.may_close_window(window, cx))
-                    .unwrap_or(true)
-            });
-            window.focus(&view.read(cx).focus_handle(cx), cx);
-            view
-        })
+        Self::create(options, blank_tab, shared, cx)
     }
 
     fn open_account(
@@ -446,6 +491,7 @@ impl TabWindow for Client {
     }
 
     fn shutdown(&mut self, cx: &mut App) {
+        self.abandon_drag(cx);
         if !self.group.closing {
             self.cancel_pending_runs(cx);
             self.group.close();
@@ -458,12 +504,33 @@ impl TabWindow for Client {
 }
 
 impl Client {
+    fn create(
+        options: WindowOptions,
+        blank_tab: bool,
+        shared: TabResources,
+        cx: &mut App,
+    ) -> Task<anyhow::Result<WindowHandle<Self>>> {
+        cx.open_window(options, move |window, cx| {
+            settings::follow_system(window);
+            let view =
+                Client::new(shared, blank_tab, window, cx).expect("create the AQW player view");
+            let weak = view.downgrade();
+            window.on_window_should_close(cx, move |window, cx| {
+                weak.update(cx, |client, cx| client.may_close_window(window, cx))
+                    .unwrap_or(true)
+            });
+            window.focus(&view.read(cx).focus_handle(cx), cx);
+            view
+        })
+    }
+
     fn new(
         shared: TabResources,
         blank_tab: bool,
         window: &mut Window,
         cx: &mut App,
     ) -> anyhow::Result<Entity<Client>> {
+        super::redacted::init(cx);
         let TabResources {
             data,
             network,
@@ -489,6 +556,10 @@ impl Client {
                 sessions: Vec::new(),
                 last_closed: None,
                 active: 0,
+                picked: HashSet::new(),
+                carrying: None,
+                visit: None,
+                peek: None,
                 layout: Layout::Single,
                 expanding: None,
                 sidebar: Sidebar::saved(cx),
@@ -540,6 +611,7 @@ impl Client {
 
     #[cfg(test)]
     pub(crate) fn empty_for_tests(folder: &std::path::Path, cx: &mut App) -> Entity<Client> {
+        super::redacted::init(cx);
         cx.new(|cx| {
             cx.observe_global::<crate::updates::UpdateController>(|_, cx| cx.notify())
                 .detach();
@@ -559,6 +631,10 @@ impl Client {
                 sessions: Vec::new(),
                 last_closed: None,
                 active: 0,
+                picked: HashSet::new(),
+                carrying: None,
+                visit: None,
+                peek: None,
                 layout: Layout::Single,
                 expanding: None,
                 sidebar: Sidebar {
@@ -600,8 +676,18 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let session = self.session(view, window, cx);
+        self.sessions.push(session);
+    }
+
+    fn session(
+        &mut self,
+        view: Entity<PlayerView>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> GameTab<PlayerView> {
         self.numbered += 1;
-        self.sessions.push(GameTab {
+        GameTab {
             number: self.numbered,
             unseen: false,
             _subscriptions: [
@@ -639,7 +725,7 @@ impl Client {
                 }),
             ],
             view,
-        });
+        }
     }
 
     fn new_tab(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -707,6 +793,7 @@ impl Client {
         cx.emit(TabsChanged);
         if selects {
             self.active = self.sessions.len() - 1;
+            self.picked.clear();
             self.show(window, cx);
         } else {
             self.present(window, cx);
@@ -722,13 +809,19 @@ impl Client {
 
     pub(super) fn active_view(&self, cx: &App) -> Option<(Entity<PlayerView>, SharedString)> {
         let session = self.sessions.get(self.active)?;
-        Some((session.view.clone(), session.title(cx)))
+        Some((
+            session.view.clone(),
+            super::redacted::tab(session.view.read(cx), cx),
+        ))
     }
 
     pub(super) fn titled_views(&self, cx: &App) -> Vec<(Entity<PlayerView>, SharedString)> {
         self.sessions
             .iter()
-            .map(|session| (session.view.clone(), session.title(cx)))
+            .map(|session| {
+                let title = super::redacted::tab(session.view.read(cx), cx);
+                (session.view.clone(), title)
+            })
             .collect()
     }
 
@@ -846,21 +939,35 @@ impl Client {
         self.last_closed = Some(account);
     }
 
-    fn request_close(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(session) = self.sessions.get(index).filter(|_| !self.asking()) else {
+    fn request_close(&mut self, tabs: Vec<EntityId>, window: &mut Window, cx: &mut Context<Self>) {
+        if self.asking() {
             return;
+        }
+        let running: Vec<_> = self
+            .sessions
+            .iter()
+            .filter(|session| tabs.contains(&session.view.entity_id()))
+            .filter(|session| settings::confirm_close(cx) && session.running_script(cx))
+            .collect();
+        let closing = match (&running[..], &tabs[..]) {
+            ([], _) => return self.close_tabs(&tabs, window, cx),
+            ([_], [tab]) => Closing::tab(*tab),
+            (running, _) => Closing::tabs(tabs.clone(), running.len()),
         };
-        if settings::confirm_close(cx) && session.running_script(cx) {
-            self.closing = Some(Closing {
-                open: true,
-                target: CloseTarget::Tab {
-                    view: session.view.entity_id(),
-                    title: format!("Close {}?", session.title(cx)).into(),
-                },
-            });
-            cx.notify();
-        } else {
-            self.close_tab(index, window, cx);
+        self.closing = Some(closing);
+        cx.notify();
+    }
+
+    fn close_tabs(&mut self, tabs: &[EntityId], window: &mut Window, cx: &mut Context<Self>) {
+        self.picked.clear();
+        for tab in tabs {
+            let index = self
+                .sessions
+                .iter()
+                .position(|session| session.view.entity_id() == *tab);
+            if let Some(index) = index {
+                self.close_tab(index, window, cx);
+            }
         }
     }
 
@@ -870,18 +977,16 @@ impl Client {
         };
         closing.open = false;
         cx.notify();
-        let CloseTarget::Tab { view, .. } = closing.target else {
-            if !self.defer_window_close(window, cx) {
-                window.remove_window();
+        match &closing.target {
+            CloseTarget::Tabs { views, .. } => {
+                let views = views.clone();
+                self.close_tabs(&views, window, cx);
             }
-            return;
-        };
-        if let Some(index) = self
-            .sessions
-            .iter()
-            .position(|session| session.view.entity_id() == view)
-        {
-            self.close_tab(index, window, cx);
+            CloseTarget::Window { .. } => {
+                if !self.defer_window_close(window, cx) {
+                    window.remove_window();
+                }
+            }
         }
     }
 
@@ -892,15 +997,30 @@ impl Client {
         }
     }
 
+    fn close_title(&self, views: &[EntityId], cx: &App) -> SharedString {
+        let [view] = views else {
+            return format!("Close {} tabs?", views.len()).into();
+        };
+        self.sessions
+            .iter()
+            .find(|session| session.view.entity_id() == *view)
+            .map_or("Close tab?".into(), |session| {
+                let name = super::redacted::tab(session.view.read(cx), cx);
+                format!("Close {name}?").into()
+            })
+    }
+
     fn close_dialog(&self, cx: &mut Context<Self>) -> Option<Dialog> {
         let closing = self.closing.as_ref()?;
         let (title, description, action) = match &closing.target {
-            CloseTarget::Tab { title, .. } => (
-                title.clone(),
-                "A script is still running. Closing this tab will stop it and log out of the game."
-                    .into(),
-                "Close tab",
-            ),
+            CloseTarget::Tabs { views, description } => {
+                let action = if views.len() == 1 {
+                    "Close tab"
+                } else {
+                    "Close tabs"
+                };
+                (self.close_title(views, cx), description.clone(), action)
+            }
             CloseTarget::Window { description } => {
                 ("Close window?".into(), description.clone(), "Close window")
             }
@@ -937,14 +1057,20 @@ impl Client {
         let session = self.sessions.remove(index);
         cx.emit(TabsChanged);
         if let Some(Closing {
-            target: CloseTarget::Tab { view, .. },
+            target: CloseTarget::Tabs { views, .. },
             ..
         }) = &self.closing
-            && *view == session.view.entity_id()
+            && !self
+                .sessions
+                .iter()
+                .any(|session| views.contains(&session.view.entity_id()))
         {
             self.dismiss_close(cx);
         }
         session.view.update(cx, |tab, _| tab.shutdown());
+        if index == self.active {
+            self.picked.clear();
+        }
         if index < self.active || self.active == self.sessions.len() {
             self.active = self.active.saturating_sub(1);
         }
@@ -958,6 +1084,7 @@ impl Client {
     fn select(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         if index < self.sessions.len() && !self.asking() {
             self.active = index;
+            self.picked.clear();
             self.show(window, cx);
         }
     }
@@ -1050,8 +1177,17 @@ impl Client {
         game_area(self.sidebar.shown_width(window, cx.theme()), window, cx)
     }
 
+    fn stage_radius(&self, theme: &Theme) -> Pixels {
+        if self.sidebar.open {
+            theme.radius.control
+        } else {
+            Pixels::ZERO
+        }
+    }
+
     fn prepare_players(&self, window: &Window, cx: &mut Context<Self>) {
         let area = self.games_area(window, cx);
+        let bottom_left_radius = self.stage_radius(cx.theme());
         let shape = grid_shape(self.sessions.len());
         let scale = window.scale_factor();
         for (index, session) in self.sessions.iter().enumerate() {
@@ -1061,7 +1197,11 @@ impl Client {
                 Layout::Grid => Tile::new(area, shape, index, scale).game_area(),
             };
             session.view.update(cx, |view, cx| {
-                view.dialog_area = Some(DialogArea { tile, games: area });
+                view.dialog_area = Some(DialogArea {
+                    tile,
+                    games: area,
+                    bottom_left_radius,
+                });
                 let bounds = view.layout(tile, window);
                 if self.resizing.is_some() {
                     return;
@@ -1085,10 +1225,14 @@ impl Client {
         }
     }
 
-    fn move_session(&mut self, from: usize, to: usize, cx: &mut Context<Self>) {
+    fn move_sessions(&mut self, rows: &[usize], to: usize, cx: &mut Context<Self>) {
         let active = self.sessions[self.active].number;
-        let session = self.sessions.remove(from);
-        self.sessions.insert(to, session);
+        let (moving, mut order): (Vec<_>, Vec<_>) = std::mem::take(&mut self.sessions)
+            .into_iter()
+            .enumerate()
+            .partition(|(row, _)| rows.contains(row));
+        order.splice(to..to, moving);
+        self.sessions = order.into_iter().map(|(_, session)| session).collect();
         cx.emit(TabsChanged);
         self.active = self
             .sessions
@@ -1250,28 +1394,29 @@ impl Client {
 
     fn rows(&self, cx: &App) -> Rc<[TabRow]> {
         let now = Instant::now();
-        self.sessions
-            .iter()
-            .enumerate()
-            .map(|(index, session)| {
-                let glance = session.view.read(cx).glance(now, cx);
-                TabRow {
-                    number: session.number,
-                    view: session.view.entity_id(),
-                    title: session.title(cx),
-                    glance: if self.waits_to_log_in(session, cx) {
-                        glance.waiting_to_log_in()
-                    } else {
-                        glance
-                    },
-                    unseen: session.unseen,
-                    hint: self
-                        .shortcut_hints
-                        .then(|| keys_for(&SelectSession(index), cx))
-                        .flatten(),
-                }
-            })
+        (0..self.sessions.len())
+            .map(|index| self.row(index, now, cx))
             .collect()
+    }
+
+    fn row(&self, index: usize, now: Instant, cx: &App) -> TabRow {
+        let session = &self.sessions[index];
+        let glance = session.view.read(cx).glance(now, cx);
+        TabRow {
+            number: session.number,
+            view: session.view.entity_id(),
+            title: super::redacted::tab(session.view.read(cx), cx),
+            glance: if self.waits_to_log_in(session, cx) {
+                glance.waiting_to_log_in()
+            } else {
+                glance
+            },
+            unseen: session.unseen,
+            hint: self
+                .shortcut_hints
+                .then(|| keys_for(&SelectSession(index), cx))
+                .flatten(),
+        }
     }
 
     fn sidebar(
@@ -1293,7 +1438,15 @@ impl Client {
         let selector = client.clone();
         let opener = client.clone();
         let mover = client.clone();
+        let picker = client.clone();
+        let carrier = client.clone();
+        let host = client.clone();
+        let keys: Vec<_> = rows.iter().map(|row| ("session", row.number)).collect();
         let face_theme = theme.clone();
+        let held_rows = rows.clone();
+        let (moved_rows, carried_rows) = (rows.clone(), rows.clone());
+        let card_is_drawn = self.card_is_drawn();
+        let guests = self.visit.as_ref().map(|visit| visit.guests.clone());
         let tabs = Tabs::new("sessions", "Tabs", rows.len(), move |index| {
             let row = &rows[index];
             let tab = row.tab(&face_theme).context_menu({
@@ -1304,15 +1457,19 @@ impl Client {
             if row.hint.is_some() {
                 return tab;
             }
-            let client = client.clone();
-            tab.on_close(move |window, cx| {
-                client
-                    .update(cx, |client, cx| client.request_close(index, window, cx))
-                    .ok();
-            })
+            tab.on_close(on_client(&client, {
+                let view = row.view;
+                move |client, window, cx| client.request_close(vec![view], window, cx)
+            }))
         })
         .vertical()
+        .keys(keys)
         .selected(active)
+        .picked(self.picked_rows())
+        .hosts(guests, move |at, window, cx| {
+            host.update(cx, |client, cx| client.arrive(at, window, cx))
+                .ok();
+        })
         .track_scroll(&self.tab_scroll)
         .on_select(move |index, window, cx| {
             selector
@@ -1324,11 +1481,39 @@ impl Client {
                 .update(cx, |client, cx| client.show_single(index, window, cx))
                 .ok();
         })
-        .on_reorder(move |from, to, _, cx| {
+        .on_pick(move |pick, _, cx| {
+            picker.update(cx, |client, cx| client.pick(pick, cx)).ok();
+        })
+        .on_move(move |rows, to, _, cx| {
             mover
-                .update(cx, |client, cx| client.move_session(from, to, cx))
+                .update(cx, |client, cx| {
+                    if client.lists(&moved_rows) {
+                        client.move_sessions(rows, to, cx);
+                    }
+                })
                 .ok();
-        });
+        })
+        .roams(
+            self.sidebar_bounds(window, cx),
+            move |carried, _, cx| {
+                let row = held_rows.get(carried.grabbed).filter(|_| !card_is_drawn)?;
+                let held = held_tabs(row, carried.rows.len(), cx.theme());
+                let size = carried.size();
+                Some(held.w(size.width).h(size.height).into_any_element())
+            },
+            move |carry, window, cx| {
+                carrier
+                    .update(cx, |client, cx| {
+                        let carry = if client.lists(&carried_rows) {
+                            carry
+                        } else {
+                            Carry::Ended
+                        };
+                        client.carry(carry, window, cx);
+                    })
+                    .ok();
+            },
+        );
         let list = EdgePills::over(
             tabs,
             &self.tab_scroll,
@@ -1341,7 +1526,8 @@ impl Client {
         );
         theme
             .sidebar_pane()
-            .w(self.sidebar.shown_width(window, cx.theme()))
+            .when(self.sidebar.open, |sidebar| sidebar.border_r_0())
+            .w(self.sidebar.full_width(window, cx.theme()))
             .h_full()
             .child(
                 div()
@@ -1486,7 +1672,6 @@ impl Client {
             .w_full()
             .items_center()
             .justify_center()
-            .bg(cx.theme().background)
             .child(
                 drag_area()
                     .absolute()
@@ -1534,8 +1719,9 @@ fn tab_items(
             let select = on_client(client, move |client, window, cx| {
                 client.select(index, window, cx)
             });
+            let view = row.view;
             let close = on_client(client, move |client, window, cx| {
-                client.request_close(index, window, cx)
+                client.request_close(vec![view], window, cx)
             });
             let item = row.item(theme, index == active, select, close);
             match keys_for(&SelectSession(index), cx) {
@@ -1606,6 +1792,28 @@ fn bar_layout(window: &Window, sidebar: Sidebar, theme: &Theme) -> BarLayout {
         },
         sidebar_hidden: !sidebar.open,
     }
+}
+
+// GPUI clips children to rectangles, so the game would square off the stage's rounded corner.
+fn bottom_left_corner(radius: Pixels, outside: Hsla) -> gpui::Div {
+    let border = radius / 2.0;
+    div()
+        .absolute()
+        .left_0()
+        .bottom_0()
+        .size(radius)
+        .overflow_hidden()
+        .child(
+            div()
+                .absolute()
+                .left(-border)
+                .bottom(-border)
+                .size((radius + border) * 2.0)
+                .rounded_bl(radius + border)
+                .border_l(border)
+                .border_b(border)
+                .border_color(outside),
+        )
 }
 
 pub(crate) fn drag_area() -> gpui::Div {
@@ -1728,7 +1936,12 @@ impl Client {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> gpui::Stateful<gpui::Div> {
-        let shown = self.sidebar.open;
+        let peeked = self.peeked(window, cx);
+        let shown = self.sidebar.open || peeked.is_some();
+        if !shown && self.carrying.is_some() {
+            cx.stop_active_drag(window);
+            self.put_down(cx);
+        }
         let rows = shown.then(|| self.rows(cx));
         let ticking = window.is_visible()
             && rows
@@ -1744,8 +1957,25 @@ impl Client {
                     .map(|session| (self.standing(session, cx), session.unseen)),
             )
         };
-        let sidebar = rows.map(|rows| self.sidebar(rows, window, cx));
-        let edge = shown.then(|| self.sidebar_edge(window, cx));
+        let edge = self.sidebar.open.then(|| self.sidebar_edge(window, cx));
+        let sidebar = rows.map(|rows| self.sidebar(rows, window, cx).into_any_element());
+        let (beside, over) = match peeked {
+            Some(shown) => (None, sidebar.map(|sidebar| (sidebar, shown))),
+            None => (sidebar, None),
+        };
+        let over = over.map(|(sidebar, shown)| {
+            let theme = cx.theme();
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .h_full()
+                .w(self.sidebar.full_width(window, theme) * shown)
+                .overflow_hidden()
+                .occlude()
+                .shadow(theme.popup_shadow())
+                .child(sidebar)
+        });
         let dialogs = self
             .sessions
             .get(self.active)
@@ -1753,26 +1983,54 @@ impl Client {
             .into_iter()
             .flatten()
             .flatten();
+        let theme = cx.theme();
+        let radius = self.stage_radius(theme);
+        let stage = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .relative()
+            .min_w_0()
+            .h_full()
+            .bg(theme.background)
+            .rounded_l(radius)
+            .child(body)
+            .when(self.sidebar.open, |stage| {
+                stage.child(bottom_left_corner(radius, theme.frame))
+            })
+            .children(status)
+            .children(
+                self.visit
+                    .is_some()
+                    .then(|| div().absolute().inset_0().occlude()),
+            );
         div()
-            .window_text(cx.theme())
+            .window_text(theme)
+            .bg(theme.frame)
             .id("client")
             .role(Role::Group)
             .track_focus(&self.focus)
             .flex()
             .size_full()
             .child(mira_ui::nav::pointer_probe())
+            .child(Self::missed_release())
             .child(crate::windows::quit::Overlay)
             .on_action(cx.listener(|this, _: &NewSession, window, cx| this.new_tab(window, cx)))
             .on_action(
                 cx.listener(|this, _: &ReopenSession, window, cx| this.reopen_tab(window, cx)),
             )
             .on_action(cx.listener(|this, _: &CloseSession, window, cx| {
-                if this.sessions.is_empty() {
-                    window.remove_window();
-                } else {
-                    this.request_close(this.active, window, cx);
+                match this.sessions.get(this.active) {
+                    None => window.remove_window(),
+                    Some(session) => {
+                        let tabs = this.chosen_with(session.view.entity_id());
+                        this.request_close(tabs, window, cx);
+                    }
                 }
             }))
+            .when(self.can_move_out(), |root| {
+                root.on_action(cx.listener(|this, _: &MoveToNewWindow, _, cx| this.move_out(cx)))
+            })
             .on_action(cx.listener(|this, _: &NextSession, window, cx| this.step(1, window, cx)))
             .on_action(
                 cx.listener(|this, _: &PreviousSession, window, cx| this.step(-1, window, cx)),
@@ -1796,19 +2054,10 @@ impl Client {
             .on_action(cx.listener(|this, action: &SelectSession, window, cx| {
                 this.select(action.0, window, cx)
             }))
-            .children(sidebar)
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .flex_1()
-                    .relative()
-                    .min_w_0()
-                    .h_full()
-                    .child(body)
-                    .children(status),
-            )
+            .children(beside)
+            .child(stage)
             .children(edge)
+            .children(over)
             .child(self.bar_start(tally, window, cx))
             .children(self.sidebar_drag(cx))
             .children(

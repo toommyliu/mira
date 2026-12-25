@@ -114,6 +114,15 @@ impl Launches {
             .find(|launch| &launch.account == account)
     }
 
+    pub(crate) fn take(&mut self, account: &AccountId) -> Option<Launch> {
+        let (at, _) = self.position(account)?;
+        self.waiting.remove(at - 1)
+    }
+
+    pub(crate) fn join(&mut self, launch: Launch) {
+        self.waiting.push_back(launch);
+    }
+
     pub(crate) fn remove(&mut self, account: &AccountId) -> bool {
         let before = self.waiting.len();
         self.waiting.retain(|launch| &launch.account != account);

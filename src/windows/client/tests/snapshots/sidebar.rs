@@ -6,7 +6,7 @@ use semver::Version;
 use super::*;
 use crate::{
     accounts::account_settings,
-    automation::sign_in::SignInStatus,
+    automation::sign_in::ConnectionStatus,
     ruffle::Runtime,
     settings::SidebarWidth,
     updates::{UpdateController, UpdateState},
@@ -94,8 +94,9 @@ fn bank_is_full() -> ScriptPhase {
 
 fn needs_you() -> Vec<Look> {
     use ScriptPhase::{NeedsInput, Queued};
-    let gave_up = Login::Disconnected { gave_up: true };
-    let off = Login::Disconnected { gave_up: false };
+    let gave_up = Login::Disconnected(Relogin::GaveUp("no server".into()));
+    let off = Login::Disconnected(Relogin::Off);
+    let dropped = Login::Disconnected(Relogin::On);
     vec![
         Look::new("asking", "Drakath", in_game(NeedsInput, RAN)),
         Look {
@@ -124,6 +125,12 @@ fn needs_you() -> Vec<Look> {
             "relogin-gave-up-script",
             "Gravelyn",
             at_login(gave_up, Some(Queued)),
+        ),
+        Look::new("disconnected", "Lim", at_login(dropped.clone(), None)),
+        Look::new(
+            "disconnected-script",
+            "Lim",
+            at_login(dropped, Some(Queued)),
         ),
         Look::new("login-failed", "Robina", at_login(wrong_password(), None)),
         Look::new(
@@ -236,11 +243,13 @@ fn every_tab_state() -> Vec<Look> {
         Login::Loading(Some(46)),
         Login::LoggingIn { attempt: 1, of: 4 },
         Login::LoggingIn { attempt: 2, of: 4 },
+        Login::Joining,
         Login::ChooseServer,
         Login::Online,
         Login::Reconnecting,
-        Login::Disconnected { gave_up: true },
-        Login::Disconnected { gave_up: false },
+        Login::Disconnected(Relogin::GaveUp("no server".into())),
+        Login::Disconnected(Relogin::Off),
+        Login::Disconnected(Relogin::On),
         Login::LoggedOut,
         wrong_password(),
         crashed(),
@@ -747,7 +756,7 @@ fn snapshot_sidebar_in_a_window() {
                     let offline = hold_player(client, Runtime::observed().0, window, cx);
                     offline.update(cx, |tab, cx| {
                         tab.adopt(&account("Beleen"), Queue::default(), cx);
-                        tab.signed_in(SignInStatus::LoggedOut, cx);
+                        tab.signed_in(ConnectionStatus::LoggedOut, cx);
                     });
                     client.show(window, cx);
                 });

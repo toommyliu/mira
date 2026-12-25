@@ -465,9 +465,10 @@ impl Projection<'_> {
             Some(Login::Loading(p)) => ("loading", *p, None),
             Some(Login::LoggingIn { attempt, of }) => ("loggingIn", None, Some([*attempt, *of])),
             Some(Login::ChooseServer) => ("chooseServer", None, None),
+            Some(Login::Joining) => ("loggingIn", None, None),
             Some(Login::Online) => ("online", None, None),
             Some(Login::Reconnecting) => ("reconnecting", None, None),
-            Some(Login::Disconnected { .. }) => ("disconnected", None, None),
+            Some(Login::Disconnected(_)) => ("disconnected", None, None),
             Some(Login::LoggedOut) => ("loggedOut", None, None),
             Some(Login::Failed(_)) => ("failed", None, None),
             Some(Login::Broken(_)) => ("broken", None, None),
@@ -591,11 +592,12 @@ fn blocker(presence: &Presence, tab: Option<&TabSummary>) -> Value {
         Presence::Open(summary) => match summary.login {
             Login::ChooseServer => ("chooseServer", "Choose server"),
             Login::Failed(_) => ("loginFailed", "Login failed"),
-            Login::Disconnected { .. } => ("disconnected", "Disconnected"),
+            Login::Disconnected(_) => ("disconnected", "Disconnected"),
             Login::LoggedOut if summary.asking() => ("disconnected", "Not logged in"),
             Login::Broken(_) => ("gameFailed", "Couldn't start"),
             Login::Loading(_)
             | Login::LoggingIn { .. }
+            | Login::Joining
             | Login::Online
             | Login::Reconnecting
             | Login::LoggedOut => match summary.leading_script().map(|script| &script.phase) {

@@ -23,14 +23,15 @@ use mira_ui::{
     v_flex,
 };
 
-use super::{OpenTool, PlayerView, Tool, shortcuts};
+use super::{OpenTool, PlayerView, Tool, redacted, shortcuts};
 use crate::{
     accounts::combat_profiles,
     automation::{
         auto_attack,
-        auto_relogin::{self, Countdown, ReloginPhase},
+        auto_relogin::{self, Countdown, Recovery},
         game_settings::{FrameRate, RenderingMode, Settings as GameSettings},
         settings::Automation,
+        sign_in::ConnectionStatus,
     },
     domain::{
         player::Identity,
@@ -372,6 +373,26 @@ pub(super) struct BarState {
 impl BarState {
     pub(super) fn new(window: &mut Window, cx: &mut Context<PlayerView>) -> Self {
         let inputs = GameBarInputs::new(cx);
+        let subscriptions = Self::watch(&inputs, window, cx);
+        Self {
+            inputs,
+            location: None,
+            map_revision: 0,
+            identity: None,
+            toggle_panel: None,
+            _subscriptions: subscriptions,
+        }
+    }
+
+    pub(super) fn move_to(&mut self, window: &mut Window, cx: &mut Context<PlayerView>) {
+        self._subscriptions = Self::watch(&self.inputs, window, cx);
+    }
+
+    fn watch(
+        inputs: &GameBarInputs,
+        window: &mut Window,
+        cx: &mut Context<PlayerView>,
+    ) -> Vec<Subscription> {
         let mut subscriptions = Vec::new();
         for setting in Setting::ALL {
             let input = inputs.get(setting);
@@ -386,14 +407,7 @@ impl BarState {
                 }),
             );
         }
-        Self {
-            inputs,
-            location: None,
-            map_revision: 0,
-            identity: None,
-            toggle_panel: None,
-            _subscriptions: subscriptions,
-        }
+        subscriptions
     }
 
     pub(super) fn located(&mut self, arrival: Option<Arrival>) -> Option<Identity> {
@@ -438,6 +452,7 @@ struct Options {
     name: SharedString,
     guild: SharedString,
     inputs: GameBarInputs,
+    redacted: bool,
 }
 
 struct Relogin {
@@ -445,6 +460,7 @@ struct Relogin {
     status: Option<String>,
     servers: Vec<String>,
     inputs: GameBarInputs,
+    redacted: bool,
 }
 
 pub(super) fn on_actions<E: gpui::InteractiveElement>(
@@ -578,11 +594,14 @@ impl PlayerView {
         }
     }
 
-    fn options(&self) -> Options {
-        let identity = self.bar.identity.as_ref();
-        let name = identity
-            .map(|identity| identity.name.clone())
-            .or_else(|| self.username().map(str::to_owned));
+    fn options(&self, cx: &App) -> Options {
+        let redact = redacted::on(cx);
+        let identity = self.bar.identity.as_ref().filter(|_| !redact);
+        let name = match identity {
+            _ if redact => Some("Player".to_owned()),
+            Some(identity) => Some(identity.name.clone()),
+            None => self.username().map(str::to_owned),
+        };
         let guild = identity.and_then(|identity| identity.guild.clone());
         Options {
             automation: self.automation.clone(),
@@ -590,15 +609,17 @@ impl PlayerView {
             name: name.unwrap_or_default().into(),
             guild: guild.unwrap_or_default().into(),
             inputs: self.bar.inputs.clone(),
+            redacted: redact,
         }
     }
 
-    fn relogin(&self) -> Relogin {
+    fn relogin(&self, cx: &App) -> Relogin {
         Relogin {
             automation: self.automation.clone(),
-            status: status(&self.auto_relogin),
+            status: self.login_status().ok().flatten().and_then(status),
             servers: self.servers.clone(),
             inputs: self.bar.inputs.clone(),
+            redacted: redacted::on(cx),
         }
     }
 }
@@ -809,29 +830,33 @@ fn relogin_value(view: &PlayerView) -> Option<Detail> {
     if !view.automation.auto_relogin().enabled {
         return None;
     }
-    match &view.auto_relogin {
-        ReloginPhase::Attempt { attempt, of } => {
+    match view.login_status().ok()?? {
+        ConnectionStatus::Reconnecting(Recovery::Attempt { attempt, of }) => {
             Some(Detail::Working(format!("Attempt {attempt} of {of}").into()))
         }
-        ReloginPhase::Waiting(countdown) | ReloginPhase::Backoff { countdown, .. } => {
-            Some(Detail::Counting("Waiting".into(), *countdown))
-        }
-        ReloginPhase::Failed(_) => Some(Detail::Stopped),
-        ReloginPhase::Off | ReloginPhase::Armed => None,
+        ConnectionStatus::Reconnecting(
+            Recovery::Waiting(countdown) | Recovery::Backoff { countdown, .. },
+        ) => Some(Detail::Counting("Waiting".into(), *countdown)),
+        ConnectionStatus::Disconnected(auto_relogin::Relogin::GaveUp(_)) => Some(Detail::Stopped),
+        _ => None,
     }
 }
 
-fn status(phase: &ReloginPhase) -> Option<String> {
-    match phase {
-        ReloginPhase::Off | ReloginPhase::Armed => None,
-        ReloginPhase::Waiting(_) => Some("Connection lost, waiting to log in".into()),
-        ReloginPhase::Attempt { attempt, of } => {
-            Some(format!("Logging in, attempt {attempt} of {of}"))
+fn status(connection: &ConnectionStatus) -> Option<String> {
+    match connection {
+        ConnectionStatus::Reconnecting(recovery) => Some(match recovery {
+            Recovery::Waiting(_) => "Connection lost, waiting to log in".into(),
+            Recovery::Attempt { attempt, of } => {
+                format!("Logging in, attempt {attempt} of {of}")
+            }
+            Recovery::Backoff { attempt, of, .. } => {
+                format!("Attempt {attempt} of {of} failed, waiting to retry")
+            }
+        }),
+        ConnectionStatus::Disconnected(auto_relogin::Relogin::GaveUp(reason)) => {
+            Some(format!("Stopped: {}", super::capitalized(reason)))
         }
-        ReloginPhase::Backoff { attempt, of, .. } => Some(format!(
-            "Attempt {attempt} of {of} failed, waiting to retry"
-        )),
-        ReloginPhase::Failed(reason) => Some(format!("Stopped: {}", super::capitalized(reason))),
+        _ => None,
     }
 }
 
@@ -965,7 +990,7 @@ pub(super) fn bar(view: &mut PlayerView, cx: &mut Context<PlayerView>) -> impl I
     let available = view.player_running();
     let bar = Bar {
         inset: view.bar_layout.inset,
-        activity: if view.tiled || view.bar_layout.sidebar_hidden {
+        activity: if !super::redacted::on(cx) && (view.tiled || view.bar_layout.sidebar_hidden) {
             view.script_activity()
         } else {
             None
@@ -996,16 +1021,13 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
         .h(cx.theme().layout.chrome)
         .gap(layout.space(0.5))
         .pr(layout.space(1.5))
-        .bg(theme.frame)
-        .border_b_1()
-        .border_color(theme.border)
         .child(super::client::drag_area().flex_none().w(bar.inset))
         .menu(trigger("windows", "Windows", None, None, cx), |_, cx| {
             windows_menu(cx)
         })
         .popover(trigger("options", "Options", None, None, cx), {
             let this = this.clone();
-            move |close, window, cx| match this.read_with(cx, |view, _| view.options()) {
+            move |close, window, cx| match this.read_with(cx, |view, cx| view.options(cx)) {
                 Ok(options) => options_panel(options, &this, close, window, cx),
                 Err(_) => div().into_any_element(),
             }
@@ -1021,7 +1043,7 @@ fn menubar(bar: Bar, this: WeakEntity<PlayerView>, cx: &App) -> Menubar {
             .disabled(!bar.relogin && !bar.login_captured),
             {
                 let this = this.clone();
-                move |_, window, cx| match this.read_with(cx, |view, _| view.relogin()) {
+                move |_, window, cx| match this.read_with(cx, |view, cx| view.relogin(cx)) {
                     Ok(relogin) => relogin_panel(relogin, &this, window, cx),
                     Err(_) => div().into_any_element(),
                 }
@@ -1388,6 +1410,7 @@ fn options_panel(
         name,
         guild,
         inputs,
+        redacted: redact,
     } = options;
     let mut settings = automation.game_settings();
     let mode = settings.rendering.mode();
@@ -1445,17 +1468,26 @@ fn options_panel(
                     .into()
             })
     };
-    for (setting, placeholder) in [(Setting::CustomName, name), (Setting::CustomGuild, guild)] {
-        inputs
-            .get(setting)
-            .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
-    }
-    let field =
-        |setting: Setting, window: &mut Window, cx: &mut App| {
+    let identity = if redact {
+        redacted::hidden(cx).into_any_element()
+    } else {
+        for (setting, placeholder) in [(Setting::CustomName, name), (Setting::CustomGuild, guild)] {
+            inputs
+                .get(setting)
+                .update(cx, |input, cx| input.set_placeholder(placeholder, cx));
+        }
+        let field = |setting: Setting, window: &mut Window, cx: &mut App| {
             let enabled = setting.enabled(&automation, live);
             setting_field(setting, &automation, enabled, &inputs, window, cx)
                 .end_slot(reset_button(setting, &automation, enabled, this))
         };
+        pair(
+            layout,
+            field(Setting::CustomName, window, cx),
+            field(Setting::CustomGuild, window, cx),
+        )
+        .into_any_element()
+    };
     let chip = |setting: Setting, window: &mut Window, cx: &mut App| {
         let enabled = setting.enabled(&automation, live);
         h_flex()
@@ -1501,8 +1533,6 @@ fn options_panel(
             .into_any_element(),
     };
     let cells = GAMEPLAY.map(|each| cell(each, cx));
-    let custom_name = field(Setting::CustomName, window, cx);
-    let custom_guild = field(Setting::CustomGuild, window, cx);
     let command = |id: &'static str, label: &'static str, command: Command| {
         let this = this.clone();
         let close = close.clone();
@@ -1536,7 +1566,7 @@ fn options_panel(
             v_flex()
                 .gap(layout.space(2.0))
                 .child(heading("Identity", cx))
-                .child(pair(layout, custom_name, custom_guild)),
+                .child(identity),
         )
         .child(
             v_flex()
@@ -1587,22 +1617,29 @@ fn relogin_panel(
     let server = {
         let this = this.clone();
         let current = settings.server.clone();
-        let value = current.clone().unwrap_or_else(|| LAST_SERVER.to_owned());
-        DropdownMenu::row("server", "Server", value, cx).items(move |_, _| {
-            let choices = std::iter::once(None).chain(servers.iter().cloned().map(Some));
-            choices
-                .map(|server| {
-                    let this = this.clone();
-                    let label = server.clone().unwrap_or_else(|| LAST_SERVER.to_owned());
-                    MenuItem::radio(label, server == current, move |_, cx| {
-                        let server = server.clone();
-                        update(&this, cx, |view, cx| {
-                            view.change_auto_relogin(|settings| settings.server = server, cx)
+        let redact = relogin.redacted;
+        let value = match &current {
+            Some(_) if redact => redacted::HIDDEN_VALUE.to_owned(),
+            Some(server) => server.clone(),
+            None => LAST_SERVER.to_owned(),
+        };
+        DropdownMenu::row("server", "Server", value, cx)
+            .disabled(redact)
+            .items(move |_, _| {
+                let choices = std::iter::once(None).chain(servers.iter().cloned().map(Some));
+                choices
+                    .map(|server| {
+                        let this = this.clone();
+                        let label = server.clone().unwrap_or_else(|| LAST_SERVER.to_owned());
+                        MenuItem::radio(label, server == current, move |_, cx| {
+                            let server = server.clone();
+                            update(&this, cx, |view, cx| {
+                                view.change_auto_relogin(|settings| settings.server = server, cx)
+                            })
                         })
                     })
-                })
-                .collect()
-        })
+                    .collect()
+            })
     };
     let row = || h_flex().h(layout.control).px(layout.space(2.0));
     let server_hint = relogin.servers.is_empty().then(|| {
@@ -2224,6 +2261,7 @@ mod tests {
             name: "Artix".into(),
             guild: "Battleon Bunch".into(),
             inputs: inputs.clone(),
+            redacted: false,
         }
     }
 
@@ -2266,6 +2304,51 @@ mod tests {
             "Frame rate sits beside it"
         );
         assert!(frame_rate.left() > walk_speed.right());
+    }
+
+    #[gpui::test]
+    fn redacted_options_hides_saved_identity_without_clearing_it(cx: &mut gpui::TestAppContext) {
+        cx.update(mira_ui::init);
+        let automation = Automation::default();
+        automation.update_game_settings(|settings| {
+            settings.custom_name = Some("Canary Alias".into());
+            settings.custom_guild = Some("Canary Guild".into());
+        });
+        let inputs = cx.update(GameBarInputs::new);
+        let scene = Scene {
+            title: "Options",
+            rows: false,
+            panel: Rc::new({
+                let automation = automation.clone();
+                let inputs = inputs.clone();
+                move |close, window, cx| {
+                    let options = Options {
+                        redacted: true,
+                        ..in_game_options(&automation, &inputs)
+                    };
+                    options_panel(options, &WeakEntity::new_invalid(), close, window, cx)
+                }
+            }),
+        };
+        let (_, cx) = cx.add_window_view(|_, _| scene);
+        cx.simulate_resize(gpui::size(px(500.0), px(520.0)));
+        cx.run_until_parked();
+        assert!(cx.debug_bounds("options-form").is_some());
+        assert_eq!(
+            inputs
+                .get(Setting::CustomName)
+                .read_with(cx, |i, _| i.text().to_owned()),
+            ""
+        );
+        assert_eq!(
+            inputs
+                .get(Setting::CustomGuild)
+                .read_with(cx, |i, _| i.text().to_owned()),
+            ""
+        );
+        let saved = automation.game_settings();
+        assert_eq!(saved.custom_name.as_deref(), Some("Canary Alias"));
+        assert_eq!(saved.custom_guild.as_deref(), Some("Canary Guild"));
     }
 
     #[gpui::test]
@@ -2882,16 +2965,16 @@ mod tests {
     }
 
     fn relogin_scene(tuned: bool, servers: Vec<String>, inputs: GameBarInputs) -> Scene {
-        let phase = if tuned {
-            ReloginPhase::Armed
+        let connection = if tuned {
+            ConnectionStatus::Disconnected(auto_relogin::Relogin::On)
         } else {
-            ReloginPhase::Attempt { attempt: 2, of: 3 }
+            ConnectionStatus::Reconnecting(Recovery::Attempt { attempt: 2, of: 3 })
         };
-        relogin_scene_in(phase, tuned, servers, inputs)
+        relogin_scene_in(connection, tuned, servers, inputs)
     }
 
     fn relogin_scene_in(
-        phase: ReloginPhase,
+        connection: ConnectionStatus,
         tuned: bool,
         servers: Vec<String>,
         inputs: GameBarInputs,
@@ -2911,9 +2994,10 @@ mod tests {
             panel: Rc::new(move |_, window, cx| {
                 let relogin = Relogin {
                     automation: automation.clone(),
-                    status: status(&phase),
+                    status: status(&connection),
                     servers: servers.clone(),
                     inputs: inputs.clone(),
+                    redacted: false,
                 };
                 relogin_panel(relogin, &WeakEntity::new_invalid(), window, cx)
             }),
@@ -2930,8 +3014,10 @@ mod tests {
             relogin_fixture(true, Vec::new(), cx)
         });
         snapshot("game-relogin-stopped", 400.0, move |cx| {
-            let failed = ReloginPhase::Failed("login didn't reach server selection".into());
-            relogin_scene_in(failed, false, few(), GameBarInputs::new(cx))
+            let gave_up = ConnectionStatus::Disconnected(auto_relogin::Relogin::GaveUp(
+                "login didn't reach server selection".into(),
+            ));
+            relogin_scene_in(gave_up, false, few(), GameBarInputs::new(cx))
         });
         for (name, keys) in [
             ("game-relogin-focus-server", &["down", "down"][..]),
@@ -3006,9 +3092,11 @@ mod tests {
                 .font_family(theme.font_family.clone())
                 .text_body(typography)
                 .children((self.0)().into_iter().enumerate().map(|(index, bar)| {
-                    div()
-                        .id(("bar", index))
-                        .child(menubar(bar, self.1.clone(), cx))
+                    div().id(("bar", index)).bg(theme.background).child(menubar(
+                        bar,
+                        self.1.clone(),
+                        cx,
+                    ))
                 }))
         }
     }

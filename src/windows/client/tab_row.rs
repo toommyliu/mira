@@ -6,6 +6,7 @@ use mira_ui::{
     StyledExt as _, Theme, Tone, h_flex,
     primitives::{Align, HoverCard, Icon, Kbd, MenuItem, Placement, Side, Tab, icon},
     theme::tabular,
+    v_flex,
 };
 
 use super::super::account_card::Glance;
@@ -136,6 +137,19 @@ impl TabRow {
             .child(self.title.clone())
     }
 
+    fn marked_name(&self, theme: &Theme, ink: &Ink) -> Div {
+        h_flex()
+            .flex_1()
+            .min_w_0()
+            .gap(theme.space(2.0))
+            .child(self.mark(theme, ink))
+            .child(self.name(theme, ink))
+    }
+
+    fn line_under_name(&self, theme: &Theme, ink: &Ink) -> Div {
+        self.line(theme, ink).pl(DOT + theme.space(2.0))
+    }
+
     fn status(&self, theme: &Theme, ink: &Ink) -> Div {
         label(theme, self.glance.standing, self.glance.label(), ink.label)
     }
@@ -219,17 +233,25 @@ impl TabRow {
         };
         Tab::new(self.title.clone())
             .description(self.glance.sentence())
+            .child(self.marked_name(theme, &ink))
+            .end_slot(end)
+            .detail(self.line_under_name(theme, &ink))
+            .hover_card(self.card())
+    }
+
+    pub(super) fn card_face(&self, theme: &Theme) -> Div {
+        let ink = self.ink(theme);
+        v_flex()
+            .px(theme.space(2.0))
+            .py(theme.space(1.5))
+            .text_body(theme.typography)
             .child(
                 h_flex()
-                    .flex_1()
-                    .min_w_0()
                     .gap(theme.space(2.0))
-                    .child(self.mark(theme, &ink))
-                    .child(self.name(theme, &ink)),
+                    .child(self.marked_name(theme, &ink))
+                    .child(self.status(theme, &ink)),
             )
-            .end_slot(end)
-            .detail(self.line(theme, &ink).pl(DOT + theme.space(2.0)))
-            .hover_card(self.card())
+            .child(self.line_under_name(theme, &ink))
     }
 
     pub(super) fn item(

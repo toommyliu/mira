@@ -5,6 +5,7 @@ package mira.ui {
   import flash.ui.Keyboard;
 
   import mira.Main;
+  import mira.module.Redact;
 
   public class ChatRecall {
     private static const LIMIT:int = 50;
@@ -41,10 +42,10 @@ package mira.ui {
           record(field.text);
           break;
         case Keyboard.UP:
-          step(field, -1);
-          break;
         case Keyboard.DOWN:
-          step(field, 1);
+          if (!Redact.instance.enabled) {
+            step(field, event.keyCode == Keyboard.UP ? -1 : 1);
+          }
           break;
       }
     }

@@ -185,9 +185,18 @@ impl World {
             trail.push(format!("{event:?} as {who}"));
         }
         let ran = matches!(event, JobEvent::RunEnded(_)) && self.ran.is_some();
+        let (planned, status) = (self.planned(), self.jobs.status.clone());
         let effects = self.jobs.handle(event, &self.tab);
         self.published();
+        if planned != self.planned() && Arc::ptr_eq(&status, &self.jobs.status) {
+            self.fail("what runs next changed without a new status");
+        }
         self.carry_out(effects, ran);
+    }
+
+    fn planned(&self) -> impl PartialEq + use<> {
+        let rows: Vec<_> = self.jobs.summaries().collect();
+        (rows, self.jobs.upcoming().cloned())
     }
 
     fn published(&mut self) {

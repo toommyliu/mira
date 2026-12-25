@@ -1,3 +1,4 @@
+pub(crate) mod arguments;
 pub(crate) mod auras;
 pub(crate) mod auth;
 pub(crate) mod bank;
@@ -45,15 +46,15 @@ const AFTER_COMBAT_LIMIT: Duration = Duration::from_secs(10);
 const AFTER_COMBAT: Duration = Duration::from_millis(1_500);
 
 pub(crate) fn same_name(a: &str, b: &str) -> bool {
-    eq_ignore_case(a.trim(), b.trim())
+    if a.is_ascii() && b.is_ascii() {
+        a.trim().eq_ignore_ascii_case(b.trim())
+    } else {
+        name_key(a) == name_key(b)
+    }
 }
 
-fn eq_ignore_case(a: &str, b: &str) -> bool {
-    if a.is_ascii() && b.is_ascii() {
-        a.eq_ignore_ascii_case(b)
-    } else {
-        a.to_lowercase() == b.to_lowercase()
-    }
+pub(crate) fn name_key(name: &str) -> String {
+    name.trim().to_lowercase()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

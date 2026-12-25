@@ -5,6 +5,8 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use url::Url;
 
+use crate::domain::arguments::Millis;
+
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(20);
 const MAX_BODY: usize = 8 * 1024 * 1024;
 const USER_AGENT: &str = concat!("Mira/", env!("CARGO_PKG_VERSION"));
@@ -18,7 +20,7 @@ pub(crate) struct Request {
     #[serde(default)]
     pub(super) headers: BTreeMap<String, String>,
     pub(super) body: Option<String>,
-    pub(super) timeout_ms: Option<u64>,
+    pub(super) timeout_ms: Option<Millis>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize)]
@@ -127,11 +129,7 @@ async fn send(client: &Client, request: Request) -> Result<Value, Failure> {
         .get()?
         .request(request.method.into(), url)
         .headers(headers)
-        .timeout(
-            request
-                .timeout_ms
-                .map_or(DEFAULT_TIMEOUT, Duration::from_millis),
-        );
+        .timeout(request.timeout_ms.map_or(DEFAULT_TIMEOUT, Duration::from));
     if let Some(body) = request.body {
         builder = builder.body(body);
     }
@@ -303,7 +301,7 @@ mod tests {
         let silent = listener.local_addr().unwrap();
         assert_eq!(
             reason(Request {
-                timeout_ms: Some(50),
+                timeout_ms: Some(50.into()),
                 ..request(format!("http://{silent}/"))
             })
             .await,

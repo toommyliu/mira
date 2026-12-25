@@ -72,7 +72,7 @@ impl Aura {
     }
 
     pub(crate) fn is_named(&self, name: &str) -> bool {
-        super::eq_ignore_case(&self.name, name)
+        super::same_name(&self.name, name)
     }
 }
 
@@ -205,7 +205,7 @@ mod tests {
         let auras = player(&loader).unwrap();
         assert!(has_any(&auras, &["Negative Charge?", "positive charge"]));
         assert!(!has_any(&auras, &["Positive Charge?"]));
-        assert!(!has_any(&auras, &[" Positive Charge "]));
+        assert!(has_any(&auras, &[" Positive Charge "]));
         assert!(auras[0].is_named("POSITIVE CHARGE"));
     }
 }
