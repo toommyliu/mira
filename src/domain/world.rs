@@ -168,10 +168,12 @@ pub(crate) fn cell_state(loader: &impl Loader) -> String {
     state.join(" ")
 }
 
+#[expect(clippy::disallowed_methods, reason = "lists every cell on the map")]
 pub(crate) fn cells(loader: &impl Loader) -> Result<Vec<String>, BridgeError> {
     Ok(texts(bridge::world::get_cells(loader)?))
 }
 
+#[expect(clippy::disallowed_methods, reason = "lists all pads in the cell")]
 pub(crate) fn cell_pads(loader: &impl Loader) -> Result<Vec<String>, BridgeError> {
     Ok(texts(bridge::world::get_cell_pads(loader)?))
 }
@@ -230,6 +232,10 @@ pub(crate) async fn jump_choices(
     include_cells: bool,
 ) -> Result<Option<JumpChoices>, BridgeError> {
     let choices = poll(POLL, MOVE_TIMEOUT, || {
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the jump menu needs all choices from the same map and cell"
+        )]
         let mut fields = match bridge::world::get_jump_choices(loader, include_cells) {
             Ok(Value::Null) => return Ok(Some(None)),
             Ok(Value::Object(fields)) => fields,
@@ -493,6 +499,10 @@ pub(crate) fn monsters(
     let scope = cell
         .map(str::trim)
         .filter(|name| !name.contains(char::REPLACEMENT_CHARACTER));
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "lists every monster in the requested scope"
+    )]
     let Value::List(rows) = bridge::world::get_monsters(loader, scope)? else {
         return Ok(Vec::new());
     };
@@ -554,6 +564,10 @@ pub(crate) fn first_available_mon_map_id(
     if queries.is_empty() {
         return Ok(None);
     }
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "priority and counter filters need all available IDs and names in one call"
+    )]
     let Value::List(rows) = bridge::world::get_available_monsters_here(loader)? else {
         return Ok(None);
     };
@@ -1624,6 +1638,10 @@ mod tests {
         ]});
         bridge.call("setWorld", vec![from_json(world)]).unwrap();
         let ids = |cell| {
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "verifies which rows cross the bridge"
+            )]
             let rows = to_json(bridge::world::get_monsters(&bridge, cell).unwrap());
             rows.as_array()
                 .unwrap()

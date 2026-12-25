@@ -148,6 +148,10 @@ pub(super) fn targeting(loader: &impl Loader, id: MonMapId) -> Result<bool, Brid
 }
 
 fn attack_any(loader: &impl Loader, counter_attacks: &CounterAttacks) -> Result<bool, BridgeError> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "Rust filters out monsters that are countering"
+    )]
     let Value::List(ids) = bridge::world::get_available_monster_map_ids(loader)? else {
         return Ok(false);
     };

@@ -147,6 +147,7 @@ fn faction_from(value: Value) -> Option<Faction> {
     })
 }
 
+#[expect(clippy::disallowed_methods, reason = "lists all factions")]
 pub(crate) fn factions(loader: &impl Loader) -> Result<Vec<Faction>, BridgeError> {
     Ok(inventory::rows(
         bridge::player::get_factions(loader)?,
@@ -208,6 +209,7 @@ pub(super) fn identity_of(data: &Value) -> Option<Identity> {
 }
 
 pub(crate) fn outfit_names(loader: &impl Loader) -> Result<Vec<String>, BridgeError> {
+    #[expect(clippy::disallowed_methods, reason = "collects every outfit name")]
     let Value::List(outfits) = bridge::outfits::get_all(loader)? else {
         return Ok(Vec::new());
     };

@@ -259,11 +259,17 @@ pub(super) async fn serve(
         Request::MapLoaded => Ok(json!(skua::map_loaded(loader)?)),
         Request::MapTitle => Ok(json!(skua::map_title(loader)?)),
         Request::IsConnected => Ok(json!(auth::is_logged_in(loader)?)),
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "Skua requests the full cell roster"
+        )]
         Request::CurrentMonsters => Ok(json!(skua::current_monsters(loader)?)),
+        #[expect(clippy::disallowed_methods, reason = "Skua requests all player auras")]
         Request::SelfAuras => Ok(match skua::self_auras(loader) {
             Ok(auras) => json!({"auras": auras}),
             Err(error) => json!({"error": error.to_string()}),
         }),
+        #[expect(clippy::disallowed_methods, reason = "Skua requests all target auras")]
         Request::TargetAuras => Ok(json!(skua::target_auras(loader)?)),
     }
 }

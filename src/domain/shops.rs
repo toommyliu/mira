@@ -144,6 +144,10 @@ fn shop_from(value: Value) -> Option<Shop> {
     })
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "returns the shop with its full catalog"
+)]
 pub(crate) fn current(loader: &impl Loader) -> Result<Option<Shop>, BridgeError> {
     Ok(shop_from(bridge::shops::get_shop(loader)?))
 }

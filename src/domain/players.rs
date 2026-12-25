@@ -176,6 +176,7 @@ pub(crate) fn player_from(value: Value) -> Option<RoomPlayer> {
     })
 }
 
+#[expect(clippy::disallowed_methods, reason = "lists everyone in the room")]
 pub(crate) fn all(loader: &impl Loader) -> Result<Vec<RoomPlayer>, BridgeError> {
     Ok(rows(bridge::players::get_all(loader)?, player_from))
 }
