@@ -369,8 +369,11 @@ impl PackageStore {
                 Err(fs::TryLockError::Error(error)) => return Err(error),
             }
             staging.check(&path)?;
-            candidate.check(&dir)?;
-            (self.trash)(&dir)?;
+            match candidate.check(&dir) {
+                Ok(()) => (self.trash)(&dir)?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            }
         }
         Ok(())
     }
