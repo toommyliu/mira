@@ -372,18 +372,11 @@ impl Taunting {
                 }
             }
             for sighted in resighted.into_iter().flatten() {
-                let life = if sighted.alive {
-                    Seen::Respawned
-                } else {
-                    Seen::Died
+                let sighting = Sighting {
+                    alive: sighted.alive,
+                    focus: sighted.focus,
                 };
-                let focus = if sighted.focus {
-                    Seen::FocusAdded(None)
-                } else {
-                    Seen::FocusRemoved
-                };
-                taunt.saw(player, sighted.mon_map_id, life, now);
-                taunt.saw(player, sighted.mon_map_id, focus, now);
+                taunt.saw(player, sighted.mon_map_id, Seen::Resighted(sighting), now);
             }
         })?;
         Ok(true)
