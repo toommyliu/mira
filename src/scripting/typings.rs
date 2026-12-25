@@ -13,6 +13,7 @@ use serde_json::Value;
 use tracing::warn;
 
 use super::modules::importable;
+use crate::data_file;
 
 include!(concat!(env!("OUT_DIR"), "/script_types.rs"));
 
@@ -78,12 +79,8 @@ fn remove_unlisted(root: &Path, dir: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn link_packages(types: &Path, packages: &Path) {
-    let mut latest = writing();
     let revision = begin_package_link();
-    let mapped = importable(packages);
-    if let Err(error) = map_packages(types, &mapped, revision, &mut latest) {
-        warn!(%error, path = %types.display(), "couldn't map the installed packages for editors");
-    }
+    link_importable(types, &importable(packages), revision);
 }
 
 pub(crate) fn link_importable(types: &Path, importable: &[(String, PathBuf)], revision: u64) {
@@ -119,20 +116,14 @@ fn map_packages(
     }
     let text = format!("{}\n", serde_json::to_string_pretty(&config)?);
     let target = types.join(CONFIG);
-    if fs::read_to_string(&target).is_ok_and(|current| current == text) {
-        latest.insert(types.to_path_buf(), revision);
-        return Ok(());
-    }
-    let partial = target.with_extension("json.partial");
-    match fs::write(&partial, text) {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-        Err(error) => Err(error),
-        Ok(()) => {
-            fs::rename(partial, target)?;
-            latest.insert(types.to_path_buf(), revision);
-            Ok(())
+    if !fs::read_to_string(&target).is_ok_and(|current| current == text) {
+        if !types.try_exists()? {
+            return Ok(());
         }
+        data_file::write(&target, text.as_bytes())?;
     }
+    latest.insert(types.to_path_buf(), revision);
+    Ok(())
 }
 
 pub(crate) fn link_types<'a>(folders: impl IntoIterator<Item = &'a Path>, types: &Path) {
@@ -243,7 +234,11 @@ mod tests {
         let root = scratch();
         let types = root.join("types");
         let packages = root.join("packages");
+        link_packages(&types, &packages);
+        assert!(!types.exists());
         install_types(&types).unwrap();
+        let neighbor = types.join("tsconfig.json.partial");
+        fs::write(&neighbor, "in progress").unwrap();
         let add = |dir: &str, name: &str| {
             let package = packages.join(dir);
             fs::create_dir_all(&package).unwrap();
@@ -275,6 +270,7 @@ mod tests {
         link_packages(&types, &packages);
         assert!(paths().get("@mira/dailies").is_none());
         assert!(paths().get("effect").is_some());
+        assert_eq!(fs::read_to_string(neighbor).unwrap(), "in progress");
 
         fs::remove_dir_all(root).unwrap();
     }

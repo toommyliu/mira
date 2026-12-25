@@ -56,6 +56,12 @@ public class ProtocolTests
 
                     public void ScriptMain(IScriptInterface bot)
                     {
+                        switch (bot.Config.Get<string>("Note"))
+                        {
+                            case "large request": bot.ShowMessageBox(new string('x', 16 << 20), "Trip", true); break;
+                            case "large log": bot.Log(new string('x', 16 << 20)); break;
+                            case "large error": throw new Exception("Missing item: " + new string('x', 16 << 20));
+                        }
                         string map = "";
                         int quest = 0;
                         bot.Events.MapChanged += value => map = value;
@@ -157,6 +163,35 @@ public class ProtocolTests
             Check(Frame("ready"), Read());
             Send(start);
             Check(Frame("events"), Read());
+
+            // Keep the first run waiting for its subscription while a second run fails.
+            var loud = start.DeepClone().AsObject();
+            loud["run"] = 8;
+            foreach (var note in new[] { "large request", "large log", "large error" })
+            {
+                loud["options"]!["Note"] = note;
+                Send(loud);
+                JsonObject frame;
+                while (true)
+                {
+                    frame = Read();
+                    Assert.Equal(8, frame["run"]!.GetValue<long>());
+                    if (frame["type"]!.ToString() == "ended")
+                        break;
+                    if (frame["type"]!.ToString() == "call" && frame["request"]!["op"]!.ToString() != "next")
+                    {
+                        var reply = Frame("subscribed", frame["id"]!.GetValue<long>());
+                        reply["run"] = 8;
+                        Send(reply);
+                    }
+                }
+                Assert.Equal("failed", frame["outcome"]!["kind"]!.ToString());
+                var message = frame["outcome"]!["message"]!.ToString();
+                Assert.Contains("16 MiB", message);
+                if (note == "large error")
+                    Assert.Contains("Missing item", message);
+            }
+
             Send(Frame("subscribed"));
             var first = Read();
             while (first["request"]?["domain"]?.ToString() is "dropRegistry" or "questRegistry" or "boostRegistry")

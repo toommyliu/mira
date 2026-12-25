@@ -47,7 +47,7 @@ public class BotTests
     [Fact]
     public void A_jump_keeps_its_pad_correction_and_client_only_flags()
     {
-        var game = new Offline();
+        var game = new Offline(answers: new() { ["skua.wait"] = true });
         var bot = game.Bot();
 
         bot.Map.Jump("r2", "Left");
@@ -56,6 +56,19 @@ public class BotTests
         Assert.Equal(["""["r2","Left",true,false]""", """["r3","Right",false,true]"""], game.Calls
             .Where(call => (string?)call["function"] == "skua.jumpCorrectRoom")
             .Select(call => call["args"]!.ToJsonString()));
+    }
+
+    [Fact]
+    public void Walking_at_the_default_speed_leaves_speed_unspecified()
+    {
+        var game = new Offline();
+        var player = game.Bot().Player;
+        player.WalkTo(1, 2);
+        player.WalkTo(3, 4, 12);
+
+        var walks = game.Calls.ToArray();
+        Assert.False(walks[0].ContainsKey("speed"));
+        Assert.Equal(12, (int?)walks[1]["speed"]);
     }
 
     [Fact]
@@ -81,7 +94,7 @@ public class BotTests
         {
             if (key.StartsWith("skua.jumpCorrectRoom:"))
                 jumped = clock.Elapsed;
-            return null;
+            return key == "skua.wait" ? true : null;
         }).Bot();
         bot.Options.ActionDelay = 200;
 
@@ -116,6 +129,7 @@ public class BotTests
 
         var requests = game.Calls.Where(call => (string?)call["op"] == "complete").ToList();
         Assert.Equal([1, 1], requests.Select(call => (int?)call["turnIns"]));
+        Assert.False(requests[0].ContainsKey("rewardItemId"));
         Assert.Equal(42, (int?)requests[1]["rewardItemId"]);
     }
 

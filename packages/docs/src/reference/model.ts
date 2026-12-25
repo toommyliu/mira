@@ -8,7 +8,6 @@ export type Comment = J.Comment;
 export type Signature = {
   readonly typeParameters: readonly J.TypeParameterReflection[];
   readonly parameters: readonly J.ParameterReflection[];
-  readonly comment: Comment | undefined;
   readonly result:
     | { readonly kind: "yields"; readonly type: TypeNode; readonly error: TypeNode | undefined }
     | { readonly kind: "returns"; readonly type: TypeNode };
@@ -51,6 +50,11 @@ export type Declaration = {
         readonly methods: readonly Member[];
       };
 };
+
+export function typeMembers({ body }: Declaration): readonly Member[] {
+  if (body.kind === "variants") return [];
+  return body.kind === "shape" ? [...body.properties, ...body.methods] : body.properties;
+}
 
 export type Module = {
   readonly specifier: string;
@@ -127,7 +131,6 @@ function signature(sig: J.SignatureReflection): Signature {
   return {
     typeParameters: sig.typeParameters ?? [],
     parameters: named(sig.parameters ?? []),
-    comment: sig.comment,
     result:
       value === undefined
         ? { kind: "returns", type }
@@ -200,10 +203,10 @@ function members(children: readonly J.DeclarationReflection[], prefix: string): 
           id: child.id,
           anchor,
           path: anchor,
-          comment: child.comment,
+          comment: mergeComments(child.comment, child.getSignature?.comment),
           body: {
             kind: "value",
-            type: child.type ?? { type: "intrinsic", name: "unknown" },
+            type: child.type ?? child.getSignature?.type ?? { type: "intrinsic", name: "unknown" },
             optional: child.flags.isOptional === true,
           },
         },
@@ -416,14 +419,8 @@ export function reference(project: J.ProjectReflection, modules: readonly Module
       const owner = owned.get(id);
       const slug = owner === undefined ? moduleSlug : namespaceSlug(owner);
       links.set(id, href(slug, type.anchor));
-      if (type.body.kind === "shape") {
-        for (const member of [...type.body.properties, ...type.body.methods]) {
-          links.set(member.id, href(slug, `${type.anchor}.${member.anchor}`));
-        }
-      } else if (type.body.kind === "alias") {
-        for (const member of type.body.properties) {
-          links.set(member.id, href(slug, `${type.anchor}.${member.anchor}`));
-        }
+      for (const member of typeMembers(type)) {
+        links.set(member.id, href(slug, `${type.anchor}.${member.anchor}`));
       }
     }
   }

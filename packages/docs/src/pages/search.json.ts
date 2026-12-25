@@ -47,7 +47,7 @@ export const GET: APIRoute = async () => {
       });
     }
   }
-  const { pages, links } = await load();
+  const { pages } = await load();
   for (const page of pages) {
     const href = url(page.slug === "" ? "/reference/" : `/reference/${page.slug}/`);
     const owner = page.binding?.name;
@@ -87,13 +87,11 @@ export const GET: APIRoute = async () => {
       if (type.body.kind === "shape") {
         for (const member of [...type.body.properties, ...type.body.methods]) {
           if (!isDeprecated(member.comment)) continue;
-          const target = links.get(member.id);
-          if (target === undefined) continue;
           entries.push({
             title: `${type.name}.${member.path}`,
             kind: member.body.kind === "call" ? "method" : "field",
             group: "type",
-            href: target,
+            href: `${href}#${type.anchor}.${member.anchor}`,
             context: page.title,
             code: true,
             deprecated: true,

@@ -131,7 +131,8 @@ public sealed class Player(Game game, Paths paths, IFlashUtil flash) : IScriptPl
 
     public void SetSpawnPoint(string cell, string pad) => game.Request("world", "setSpawnPoint", new { cell, pad });
 
-    public void WalkTo(int x, int y, int speed = 8) => game.Request("player", "walkTo", new { x, y, speed = speed == 8 ? (int?)null : speed });
+    public void WalkTo(int x, int y, int speed = 8) =>
+        game.Request("player", "walkTo", speed == 8 ? new { x, y } : new { x, y, speed });
 
     public void Rest(bool full = false) => game.Request("player", "rest", new { untilFull = full });
 }

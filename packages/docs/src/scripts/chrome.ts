@@ -1,16 +1,10 @@
 import { navigate } from "astro:transitions/client";
 
 const root = document.documentElement;
-const modes = ["system", "light", "dark"] as const;
-type Mode = (typeof modes)[number];
 const MENU_OFFSET = 4;
 const COPIED_FOR = 1500;
 
-function isMode(value: string | undefined): value is Mode {
-  return modes.some((mode) => mode === value);
-}
-
-function mode(): Mode {
+function mode() {
   const theme = root.dataset.theme;
   return theme === "light" || theme === "dark" ? theme : "system";
 }
@@ -43,18 +37,17 @@ document.addEventListener("click", (event) => {
   const target = event.target instanceof Element ? event.target : null;
   if (target === null) return;
   const choice = target.closest<HTMLElement>("[data-theme-choice]");
+  const button = target.closest("[data-code-action='copy']");
   if (choice !== null) {
     const chosen = choice.dataset.themeChoice;
-    if (!isMode(chosen)) return;
     if (chosen === "system") delete root.dataset.theme;
     else root.dataset.theme = chosen;
     remember("theme", chosen === "system" ? undefined : chosen);
     sync();
     choice.closest<HTMLElement>("[popover]")?.hidePopover();
-  } else if (target.closest("[data-code-action='copy']")) {
-    const button = target.closest<HTMLElement>("[data-code-action='copy']");
-    const code = button?.closest(".code-block")?.querySelector("pre")?.textContent;
-    if (button === null || code === undefined || code === null) return;
+  } else if (button !== null) {
+    const code = button.closest(".code-block")?.querySelector("pre")?.textContent;
+    if (code === undefined) return;
     void navigator.clipboard.writeText(code).then(() => {
       button.toggleAttribute("data-copied", true);
       button.setAttribute("aria-label", "Copied");
@@ -121,13 +114,7 @@ document.addEventListener(
   "beforetoggle",
   (event) => {
     const menu = event.target;
-    if (
-      !(menu instanceof HTMLElement) ||
-      !menu.matches(".menu") ||
-      !(event instanceof ToggleEvent)
-    ) {
-      return;
-    }
+    if (!(menu instanceof HTMLElement) || !menu.matches(".menu")) return;
     if (event.newState !== "open") return;
     const trigger = document.querySelector(`[popovertarget="${menu.id}"]`);
     if (trigger === null) return;
@@ -142,13 +129,7 @@ document.addEventListener(
   "toggle",
   (event) => {
     const menu = event.target;
-    if (
-      !(menu instanceof HTMLElement) ||
-      !menu.matches(".menu") ||
-      !(event instanceof ToggleEvent)
-    ) {
-      return;
-    }
+    if (!(menu instanceof HTMLElement) || !menu.matches(".menu")) return;
     if (event.newState !== "open") return;
     const items = choices(menu);
     (items.find((item) => item.getAttribute("aria-checked") === "true") ?? items[0])?.focus();

@@ -2,6 +2,7 @@ use serde::Deserialize;
 
 use super::calls::CallResult;
 use crate::{
+    automation::config::present,
     bridge::{self, Event, Loader, Subscription},
     domain::{
         self,
@@ -31,13 +32,16 @@ pub(crate) enum Request {
         query: ShopItemQuery,
     },
     IsOpen {
+        #[serde(default, deserialize_with = "present")]
         shop_id: Option<i32>,
     },
     Close {
+        #[serde(default, deserialize_with = "present")]
         shop_id: Option<i32>,
     },
     CanBuy {
         query: ShopItemQuery,
+        #[serde(default, deserialize_with = "present")]
         quantity: Option<i32>,
     },
     MaxBuyQuantity {
@@ -45,10 +49,12 @@ pub(crate) enum Request {
     },
     Buy {
         query: ShopItemQuery,
+        #[serde(default, deserialize_with = "present")]
         quantity: Option<i32>,
     },
     Sell {
         query: ItemQuery,
+        #[serde(default, deserialize_with = "present")]
         quantity: Option<i32>,
     },
     EnhanceItem {
@@ -65,7 +71,7 @@ pub(super) async fn serve(
     request: Request,
 ) -> CallResult {
     Ok(match request {
-        Request::Load { shop_id } => reply!(bool, shops::load(loader, shop_id).await?),
+        Request::Load { shop_id } => reply!(bool, shops::load(loader, subscribe, shop_id).await?),
         Request::LoadHairShop { shop_id } => {
             reply!(bool, shops::load_hair_shop(loader, shop_id).await?)
         }

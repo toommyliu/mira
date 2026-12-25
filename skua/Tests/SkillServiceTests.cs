@@ -40,7 +40,7 @@ public class SkillServiceTests
         var game = new Offline((key, _) => key switch
         {
             "skua.findItemsByName:world.myAvatar.items" => """[{"ItemID":23,"sName":"Nova","bEquip":1,"sType":"Class"}]""",
-            "player.state" => "idle",
+            "skua.wait" => true,
             _ => null,
         });
         using var run = new CancellationTokenSource();

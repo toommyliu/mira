@@ -1,5 +1,6 @@
 import { callDomain, callHttp, type Args } from "../src/call.ts";
 import type * as Sdk from "../src/mira.ts";
+import type { eventFields } from "../src/wire.generated.ts";
 
 type Check<T extends never> = T;
 type Extra<Options, Args, Tag extends keyof Options & keyof Args = never> = Options extends unknown
@@ -50,7 +51,23 @@ export type SpreadKeys = [
 ];
 
 type Difference<A, B> = Exclude<A, B> | Exclude<B, A>;
+type EventScalars = { string: string; boolean: boolean; integer: number; number: number };
+type FieldValue<F> = F extends readonly string[]
+  ? F[number]
+  : F extends keyof EventScalars
+    ? EventScalars[F]
+    : F extends `${infer Inner extends keyof EventScalars}?`
+      ? EventScalars[Inner] | null
+      : never;
+type EventFields = typeof eventFields;
+type EventRow = {
+  [K in keyof EventFields]: { type: K } & {
+    [F in keyof EventFields[K]]: FieldValue<EventFields[K][F]>;
+  };
+}[keyof EventFields];
+
 export type Queries = [
+  Check<Difference<Sdk.GameEvent, EventRow>>,
   Check<Difference<Sdk.Skill, Args<"combat", "useSkill">["skill"]>>,
   Check<Difference<Sdk.ItemQuery, Args<"inventory", "item">["query"]>>,
   Check<Difference<Sdk.InventoryPool, NonNullable<Args<"inventory", "usedSlots">["pool"]>>>,

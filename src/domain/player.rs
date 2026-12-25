@@ -7,11 +7,13 @@ use super::{
     POLL, Readiness, State, WarningLine,
     arguments::Name,
     arrive, bank, combat,
-    events::{GameEventKind, LoaderIdentity, own_state},
+    events::{LoaderIdentity, own_change, updates_players},
     inventory::{self, ItemQuery, Row},
     players, poll,
     rooms::{self, Rooms},
-    same_name, wait_for_action, wait_until_ready, world,
+    same_name,
+    wait::{self, Waited},
+    wait_for_action, wait_until_ready, world,
 };
 use crate::bridge::{
     self, BridgeError, Event, Format, GameAction, Interruption, Loader, Packet, Packets,
@@ -78,29 +80,24 @@ pub(crate) async fn wait_for_combat_exit(
     subscribe: impl FnOnce(fn(&Event) -> bool) -> Subscription,
     timeout: Option<Duration>,
 ) -> Result<bool, BridgeError> {
-    let events = subscribe(|event| GameEventKind::PlayerState.wants(event));
-    let deadline = timeout.and_then(|duration| Instant::now().checked_add(duration));
-    while state(loader)? == Some(State::Combat) {
-        let now = Instant::now();
-        if deadline.is_some_and(|end| now >= end) {
-            return Ok(false);
-        }
-        // Local state can change without a packet, even during an unbounded wait.
-        let fallback = now + Duration::from_secs(1);
-        let wake = deadline.map_or(fallback, |end| end.min(fallback));
-        while let Ok(Ok(event)) = timeout_at(wake, events.next()).await {
-            if disconnected(&event) {
-                return Ok(true);
-            }
-            if matches!(
-                own_state(&event, &LoaderIdentity(loader)),
+    let waited = wait::until(
+        subscribe(updates_players),
+        timeout,
+        wait::RECHECK,
+        |event| {
+            matches!(
+                own_change(
+                    event,
+                    &LoaderIdentity(loader),
+                    players::Vitals::combat_state
+                ),
                 Some(State::Idle | State::Dead)
-            ) {
-                break;
-            }
-        }
-    }
-    Ok(true)
+            )
+        },
+        || Ok((state(loader)? != Some(State::Combat)).then_some(())),
+    )
+    .await?;
+    Ok(waited != Waited::TimedOut)
 }
 
 pub(crate) fn alive(loader: &impl Loader) -> Result<bool, BridgeError> {
@@ -149,6 +146,7 @@ fn faction_from(value: Value) -> Option<Faction> {
     })
 }
 
+#[expect(clippy::disallowed_methods, reason = "lists all factions")]
 pub(crate) fn factions(loader: &impl Loader) -> Result<Vec<Faction>, BridgeError> {
     Ok(inventory::rows(
         bridge::player::get_factions(loader)?,
@@ -210,6 +208,7 @@ pub(super) fn identity_of(data: &Value) -> Option<Identity> {
 }
 
 pub(crate) fn outfit_names(loader: &impl Loader) -> Result<Vec<String>, BridgeError> {
+    #[expect(clippy::disallowed_methods, reason = "collects every outfit name")]
     let Value::List(outfits) = bridge::outfits::get_all(loader)? else {
         return Ok(Vec::new());
     };
@@ -281,7 +280,7 @@ pub(super) async fn transfer(
     let pad = pad.unwrap_or(DEFAULT_PAD);
     let cell = cell.unwrap_or(DEFAULT_CELL);
     let _moving = loader.moves().begin();
-    if !ready_to_transfer(loader).await? {
+    if !ready_to_transfer(loader, subscribe).await? {
         return Ok(false);
     }
     let deadline = Instant::now() + JOIN_TIMEOUT;
@@ -392,7 +391,7 @@ pub(crate) async fn go_to(
         return Ok(Arrival::Missed);
     }
     let _moving = loader.moves().begin();
-    if !ready_to_transfer(loader).await? {
+    if !ready_to_transfer(loader, subscribe).await? {
         return Ok(Arrival::Missed);
     }
     let deadline = Instant::now() + JOIN_TIMEOUT;
@@ -603,17 +602,32 @@ async fn landed(loader: &impl Loader, flying: &world::Departure, departure: u64)
     }
 }
 
-pub(crate) async fn respawned(loader: &impl Loader) -> Result<bool, BridgeError> {
-    Ok(
-        poll(POLL, RESPAWN_TIMEOUT, || Ok(alive(loader)?.then_some(())))
-            .await?
-            .is_some(),
+pub(crate) async fn respawned(
+    loader: &impl Loader,
+    subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
+) -> Result<bool, BridgeError> {
+    let revived = wait::until(
+        subscribe(updates_players),
+        Some(RESPAWN_TIMEOUT),
+        wait::RECHECK,
+        |event| {
+            own_change(event, &LoaderIdentity(loader), |v| {
+                v.may_revive().then_some(())
+            })
+            .is_some()
+        },
+        || Ok(alive(loader)?.then_some(())),
     )
+    .await?;
+    Ok(revived == Waited::Ready(()))
 }
 
-pub(super) async fn ready_to_transfer(loader: &impl Loader) -> Result<bool, BridgeError> {
-    Ok(respawned(loader).await?
-        && combat::exit(loader).await?
+pub(super) async fn ready_to_transfer(
+    loader: &impl Loader,
+    subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
+) -> Result<bool, BridgeError> {
+    Ok(respawned(loader, subscribe).await?
+        && combat::exit(loader, subscribe).await?
         && wait_for_action(loader, GameAction::Tfer).await?)
 }
 
@@ -733,7 +747,11 @@ pub(crate) async fn walk_and_arrive(
     }
 }
 
-pub(crate) async fn rest(loader: &impl Loader, until_full: bool) -> Result<bool, BridgeError> {
+pub(crate) async fn rest(
+    loader: &impl Loader,
+    subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
+    until_full: bool,
+) -> Result<bool, BridgeError> {
     if !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -747,13 +765,30 @@ pub(crate) async fn rest(loader: &impl Loader, until_full: bool) -> Result<bool,
     if until_full && let Some(result) = recovery()? {
         return Ok(result);
     }
-    if !wait_for_action(loader, GameAction::Rest).await? || !bridge::player::rest(loader)? {
+    if !wait_for_action(loader, GameAction::Rest).await? {
         return Ok(false);
     }
-    if !until_full {
-        return Ok(true);
+    let changes = until_full.then(|| subscribe(updates_players));
+    if !bridge::player::rest(loader)? {
+        return Ok(false);
     }
-    Ok(poll(POLL, REST_TIMEOUT, recovery).await?.unwrap_or(false))
+    let Some(changes) = changes else {
+        return Ok(true);
+    };
+    let rested = wait::until(
+        changes,
+        Some(REST_TIMEOUT),
+        wait::RECHECK,
+        |event| {
+            own_change(event, &LoaderIdentity(loader), |v| {
+                v.recovery().then_some(())
+            })
+            .is_some()
+        },
+        recovery,
+    )
+    .await?;
+    Ok(rested == Waited::Ready(true))
 }
 
 pub(crate) async fn equip_outfit(
@@ -788,27 +823,23 @@ pub(crate) async fn equip_outfit(
     if !bridge::outfits::equip(loader, name, keep_colors)? {
         return Ok(false);
     }
-    let deadline = Instant::now() + OUTFIT_TIMEOUT;
     let ids = Value::List(
         items
             .into_iter()
             .map(|id| Value::Number(f64::from(id)))
             .collect(),
     );
-    while !bridge::outfits::is_equipped(loader, ids.clone())? {
-        let now = Instant::now();
-        if now >= deadline {
-            return Ok(false);
-        }
-        // Some slots can settle locally without another equipItem packet.
-        let wake = deadline.min(now + Duration::from_secs(1));
-        if let Ok(batch) = timeout_at(wake, changes.drain()).await
-            && batch.events.iter().any(disconnected)
-        {
-            return Ok(false);
-        }
+    let equipped = wait::until(
+        changes,
+        Some(OUTFIT_TIMEOUT),
+        wait::RECHECK,
+        |_| true,
+        || Ok(bridge::outfits::is_equipped(loader, ids.clone())?.then_some(())),
+    )
+    .await?;
+    if equipped != Waited::Ready(()) {
+        return Ok(false);
     }
-    drop(changes);
     wear_outfit(loader, Packets::subscribe(&subscribe), name, keep_colors).await
 }
 
@@ -849,7 +880,10 @@ pub(crate) async fn wear_outfit(
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, rc::Rc};
+    use std::{
+        cell::{Cell, RefCell},
+        rc::Rc,
+    };
 
     use super::Rooms::Public;
     use super::*;
@@ -2202,6 +2236,94 @@ mod tests {
         assert_eq!(position(), Ok(Some((10.5, 20.0))));
         set_world(json!(null));
         assert_eq!(position(), Ok(None));
+    }
+
+    fn updates(name: &str, changes: serde_json::Value) -> [Event; 3] {
+        [
+            serde_json::json!({ "cmd": "uotls", "unm": name, "o": changes }),
+            serde_json::json!({ "cmd": "cb", "p": { name: changes } }),
+            serde_json::json!({ "cmd": "ct", "p": { name: changes } }),
+        ]
+        .map(|data| Event::ExtensionResponse {
+            packet: serde_json::json!({ "type": "json", "dataObj": data })
+                .to_string()
+                .into(),
+        })
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_respawn_wait_ends_when_the_player_revives() {
+        let alive = Rc::new(Cell::new(false));
+        let state = alive.clone();
+        let loader = FakeLoader::new(move |callback, _| {
+            Ok(match callback {
+                "player.isAlive" => Value::Bool(state.get()),
+                "flash.getGameObjectS" => Value::String(r#""Hero""#.into()),
+                other => panic!("unexpected call {other}"),
+            })
+        });
+        let events = Events::default();
+        let subscribe = |wants| events.subscribe(wants);
+        let hurt = updates("Rival", serde_json::json!({ "intHP": 50 }));
+        let moving = updates("Hero", serde_json::json!({ "strFrame": "r2" }));
+        for revival in updates("hero", serde_json::json!({ "intHP": 100, "intState": 1 })) {
+            alive.set(false);
+            let before = loader.count("player.isAlive");
+            let started = Instant::now();
+            let (revived, ()) = tokio::join!(respawned(&loader, &subscribe), async {
+                for _ in 0..29 {
+                    sleep(Duration::from_millis(100)).await;
+                    for update in hurt.iter().chain(&moving) {
+                        events.publish(update);
+                    }
+                }
+                sleep(Duration::from_millis(50)).await;
+                alive.set(true);
+                events.publish(&revival);
+            });
+            assert_eq!(revived, Ok(true));
+            assert_eq!(started.elapsed(), Duration::from_millis(2_950));
+            assert_eq!(loader.count("player.isAlive") - before, 4);
+        }
+
+        alive.set(false);
+        let before = loader.count("player.isAlive");
+        let started = Instant::now();
+        assert_eq!(respawned(&loader, &subscribe).await, Ok(false));
+        assert_eq!(started.elapsed(), RESPAWN_TIMEOUT);
+        assert_eq!(loader.count("player.isAlive") - before, 13);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn resting_until_full_ends_when_the_last_recovery_arrives() {
+        let hp = Rc::new(Cell::new(40));
+        let state = hp.clone();
+        let loader = FakeLoader::new(move |callback, _| {
+            Ok(match callback {
+                "player.getReadiness" => readiness(true, true, true),
+                "world.isActionAvailable" | "player.rest" => Value::Bool(true),
+                "player.isFullyRested" => Value::Bool(state.get() == 100),
+                "flash.getGameObjectS" => Value::String(r#""Hero""#.into()),
+                other => panic!("unexpected call {other}"),
+            })
+        });
+        let events = Events::default();
+        let subscribe = |wants| events.subscribe(wants);
+        for kind in 0..3 {
+            hp.set(40);
+            let before = loader.count("player.isFullyRested");
+            let started = Instant::now();
+            let (rested, ()) = tokio::join!(rest(&loader, &subscribe, true), async {
+                for (stat, healed) in [("intHP", 60), ("intHP", 80), ("intMP", 100)] {
+                    sleep(Duration::from_millis(1_950)).await;
+                    hp.set(healed);
+                    events.publish(&updates("Hero", serde_json::json!({ stat: healed }))[kind]);
+                }
+            });
+            assert_eq!(rested, Ok(true));
+            assert_eq!(started.elapsed(), Duration::from_millis(5_850));
+            assert_eq!(loader.count("player.isFullyRested") - before, 8);
+        }
     }
 
     #[tokio::test(start_paused = true)]

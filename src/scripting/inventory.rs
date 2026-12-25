@@ -2,6 +2,7 @@ use serde::Deserialize;
 
 use super::calls::CallResult;
 use crate::{
+    automation::config::present,
     bridge::{self, Event, Loader, Subscription},
     domain::{
         CombatCooldown,
@@ -28,6 +29,7 @@ pub(crate) enum Request {
     },
     Contains {
         query: ItemQuery,
+        #[serde(default, deserialize_with = "present")]
         quantity: Option<Wanted>,
     },
     Equipped {
@@ -141,6 +143,7 @@ pub(crate) enum TempRequest {
     },
     Contains {
         query: ItemQuery,
+        #[serde(default, deserialize_with = "present")]
         quantity: Option<Wanted>,
     },
 }

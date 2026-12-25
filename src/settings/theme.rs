@@ -92,7 +92,10 @@ impl<'de, const MIN: u8, const MAX: u8, const DEFAULT: u8> Deserialize<'de>
     for FontSize<MIN, MAX, DEFAULT>
 {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        Ok(Self(u8::deserialize(deserializer)?.clamp(MIN, MAX)))
+        let size = f64::deserialize(deserializer)?;
+        Ok(Self(
+            size.clamp(f64::from(MIN), f64::from(MAX)).round() as u8
+        ))
     }
 }
 

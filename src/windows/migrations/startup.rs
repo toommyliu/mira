@@ -4,6 +4,8 @@ use gpui::{App, AppContext as _, AsyncApp, Entity, Global, Task};
 
 use super::{Choice, Counts, State, close, open};
 use crate::{
+    accounts::AccountsStore,
+    schedules::{self, ScheduleDriver},
     script_inputs::{RecoveryProblem, ScriptInputStore},
     windows,
 };
@@ -15,6 +17,12 @@ struct MigrationState(Option<Entity<State>>);
 
 impl Global for MigrationState {}
 
+pub(crate) struct Stores {
+    pub(crate) inputs: ScriptInputStore,
+    pub(crate) accounts: AccountsStore,
+    pub(crate) schedules: ScheduleDriver,
+}
+
 pub(crate) fn reopen(cx: &mut App) {
     match cx.try_global::<MigrationState>() {
         Some(MigrationState(Some(state))) => open(&state.clone(), cx).detach(),
@@ -24,20 +32,28 @@ pub(crate) fn reopen(cx: &mut App) {
 }
 
 pub(crate) fn start(
-    legacy: PathBuf,
+    data: PathBuf,
     folder: PathBuf,
-    launch: impl FnOnce(ScriptInputStore, &mut App) -> Task<bool> + 'static,
+    launch: impl FnOnce(Stores, &mut App) -> Task<bool> + 'static,
     cx: &mut App,
 ) {
     cx.set_global(MigrationState(None));
     let task = cx.spawn(async move |cx| {
-        let store = open_inputs(legacy, folder, None, cx).await;
+        let inputs = open_inputs(data.join("script-inputs.json"), folder, None, cx).await;
+        let (accounts, schedules) = cx
+            .background_spawn(async move { schedules::load_with_accounts(&data) })
+            .await;
         let launched = cx.update(|cx| {
-            if store.open_error().is_none() {
+            if inputs.open_error().is_none() {
                 cx.global_mut::<MigrationState>().0 = None;
                 close(cx);
             }
-            launch(store, cx)
+            let stores = Stores {
+                inputs,
+                accounts: AccountsStore::from_loaded(accounts),
+                schedules: ScheduleDriver::from_loaded(schedules, cx),
+            };
+            launch(stores, cx)
         });
         let opened = launched.await;
         cx.update(|cx| {
@@ -59,16 +75,6 @@ pub(crate) fn start(
     .detach();
 }
 
-struct Step {
-    id: &'static str,
-    label: &'static str,
-}
-
-const INPUTS: Step = Step {
-    id: "script-inputs-v1",
-    label: "Restoring your saved inputs",
-};
-
 async fn open_inputs(
     legacy: PathBuf,
     folder: PathBuf,
@@ -77,56 +83,53 @@ async fn open_inputs(
 ) -> ScriptInputStore {
     let (send, updates) = async_channel::bounded(1);
     let job = cx.background_spawn(async move {
-        let _span = tracing::info_span!("migration", step = INPUTS.id).entered();
+        let _span = tracing::info_span!("migration", step = "script-inputs-v1").entered();
         ScriptInputStore::open_with_progress(legacy, folder, move |completed, total| {
             let _ = send.force_send(Counts { completed, total });
         })
     });
-    INPUTS.run(job, updates, state, cx).await
+    show_progress(job, updates, state, cx).await
 }
 
-impl Step {
-    fn working(&self, counts: Option<Counts>) -> State {
-        State::Working {
-            step: self.label.into(),
-            counts,
-        }
+fn working(counts: Option<Counts>) -> State {
+    State::Working {
+        step: "Restoring your saved inputs".into(),
+        counts,
     }
+}
 
-    async fn run<T: Unpin + 'static>(
-        &self,
-        mut job: Task<T>,
-        updates: async_channel::Receiver<Counts>,
-        mut state: Option<Entity<State>>,
-        cx: &mut AsyncApp,
-    ) -> T {
-        let progress = async {
-            while let Ok(first) = updates.recv().await {
-                let delay = if state.is_some() {
-                    PROGRESS_INTERVAL
+async fn show_progress<T: Unpin + 'static>(
+    mut job: Task<T>,
+    updates: async_channel::Receiver<Counts>,
+    mut state: Option<Entity<State>>,
+    cx: &mut AsyncApp,
+) -> T {
+    let progress = async {
+        while let Ok(first) = updates.recv().await {
+            let delay = if state.is_some() {
+                PROGRESS_INTERVAL
+            } else {
+                SHOW_AFTER
+            };
+            cx.background_executor().timer(delay).await;
+            let next = working(Some(updates.try_recv().unwrap_or(first)));
+            cx.update(|cx| {
+                if let Some(state) = &state {
+                    state.write(cx, next);
                 } else {
-                    SHOW_AFTER
-                };
-                cx.background_executor().timer(delay).await;
-                let next = self.working(Some(updates.try_recv().unwrap_or(first)));
-                cx.update(|cx| {
-                    if let Some(state) = &state {
-                        state.write(cx, next);
-                    } else {
-                        let shown = cx.new(|_| next);
-                        cx.global_mut::<MigrationState>().0 = Some(shown.clone());
-                        open(&shown, cx).detach();
-                        cx.activate(true);
-                        state = Some(shown);
-                    }
-                });
-            }
-        };
-        tokio::select! {
-            biased;
-            result = &mut job => result,
-            () = progress => job.await,
+                    let shown = cx.new(|_| next);
+                    cx.global_mut::<MigrationState>().0 = Some(shown.clone());
+                    open(&shown, cx).detach();
+                    cx.activate(true);
+                    state = Some(shown);
+                }
+            });
         }
+    };
+    tokio::select! {
+        biased;
+        result = &mut job => result,
+        () = progress => job.await,
     }
 }
 
@@ -162,7 +165,7 @@ fn show_failure(progress: Option<Entity<State>>, failure: State, cx: &mut App) {
             let store = cx.global::<ScriptInputStore>();
             if let Some(problem) = store.open_error() {
                 *state = if store.recovering() {
-                    INPUTS.working(None)
+                    working(None)
                 } else {
                     problem_state(problem)
                 };
@@ -192,19 +195,173 @@ fn show_failure(progress: Option<Entity<State>>, failure: State, cx: &mut App) {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::Cell, fs, rc::Rc};
+    use std::{cell::Cell, fs, path::Path, rc::Rc};
 
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
     use crate::{
-        script_inputs,
+        data_file, script_inputs,
         windows::migrations::{MigrationWindow, window_size},
     };
 
-    fn launch(inputs: ScriptInputStore, cx: &mut App) -> Task<bool> {
-        script_inputs::install(inputs, cx);
+    fn launch(stores: Stores, cx: &mut App) -> Task<bool> {
+        script_inputs::install(stores.inputs, cx);
+        stores.accounts.install(cx);
+        cx.set_global(stores.schedules);
         Task::ready(true)
+    }
+
+    fn startup(data: &Path) -> TestAppContext {
+        let cx = TestAppContext::single();
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            start(data.to_owned(), data.join("inputs"), launch, cx);
+        });
+        cx.run_until_parked();
+        cx
+    }
+
+    fn fixture(release: &str) -> tempfile::TempDir {
+        let fixtures =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("src/windows/migrations/fixtures");
+        let source = fixtures.join(release);
+        let dir = tempfile::tempdir().unwrap();
+        let data = dir.path();
+        fs::copy(
+            fixtures.join("0.5/script-inputs.json"),
+            data.join("script-inputs.json"),
+        )
+        .unwrap();
+        for name in [
+            "accounts.json",
+            "schedules.json",
+            "script-inputs.migration.json",
+        ] {
+            if source.join(name).exists() {
+                fs::copy(source.join(name), data.join(name)).unwrap();
+            }
+        }
+        if source.join("inputs").exists() {
+            fs::create_dir(data.join("inputs")).unwrap();
+            for entry in fs::read_dir(source.join("inputs")).unwrap() {
+                let entry = entry.unwrap();
+                fs::copy(entry.path(), data.join("inputs").join(entry.file_name())).unwrap();
+            }
+        }
+        dir
+    }
+
+    #[test]
+    fn unnumbered_and_numbered_setups_open_with_their_saved_inputs() {
+        for release in ["0.4", "0.5"] {
+            let dir = fixture(release);
+            let cx = startup(dir.path());
+            cx.read(|cx| {
+                let setup = &AccountsStore::read(cx).setups()[0];
+                let script = &setup.queue[0].script;
+                assert_eq!(script_inputs::values(script, cx).unwrap()["kills"], 17);
+                let planned = schedules::planned(setup.id(), cx);
+                if release == "0.4" {
+                    assert!(planned.is_none());
+                } else {
+                    assert_eq!(planned.unwrap().trigger.at.to_string(), "03:00:00");
+                }
+            });
+            cx.quit();
+        }
+    }
+
+    #[test]
+    fn split_setups_keep_their_presets_and_schedule_history_across_restarts() {
+        let dir = fixture("0.6");
+        let data = dir.path();
+        let check = || {
+            let cx = startup(data);
+            cx.read(|cx| {
+                let setups = AccountsStore::read(cx).setups();
+                assert_eq!(setups.len(), 2);
+                let step = &setups[1].queue[0];
+                let inputs = script_inputs::inputs(&step.script, cx).unwrap();
+                assert_eq!(inputs.current["kills"], 20);
+                let selected = inputs.selected().unwrap();
+                assert_eq!(Some(selected.id), step.preset);
+                assert_eq!(selected.values["kills"], 30);
+                for setup in setups {
+                    let planned = schedules::planned(setup.id(), cx).unwrap();
+                    assert_eq!(planned.last.unwrap().result, schedules::RunResult::Started);
+                }
+            });
+            cx.quit();
+            [
+                "accounts.json",
+                "schedules.json",
+                "script-inputs.migration.json",
+            ]
+            .map(|file| fs::read(data.join(file)).unwrap())
+        };
+        let first = check();
+        let schedules: serde_json::Value = serde_json::from_slice(&first[1]).unwrap();
+        let entries = schedules["setups"].as_object().unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(
+            entries
+                .values()
+                .all(|entry| entry["trigger"]["at"].is_string())
+        );
+        assert_eq!(check(), first);
+    }
+
+    #[test]
+    fn a_locked_conversion_keeps_its_schedule_and_retries_the_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("schedules.json");
+        let old = include_str!("fixtures/0.6/schedules.json")
+            .replace("\"7\"", "\"00000000-0000-4000-8000-000000000001\"");
+        fs::write(&path, &old).unwrap();
+        let blocked = data_file::block_replacement(&path);
+        let cx = startup(dir.path());
+        assert!(cx.read(schedules::unsaved).is_some());
+        assert_eq!(fs::read_to_string(&path).unwrap(), old);
+        drop(blocked);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        assert!(cx.read(schedules::unsaved).is_none());
+        let saved: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert!(
+            saved["setups"]["00000000-0000-4000-8000-000000000001"]["trigger"]["at"].is_string()
+        );
+        cx.quit();
+    }
+
+    #[test]
+    fn retry_leaves_newer_accounts_and_input_records_untouched() {
+        let dir = fixture("0.5");
+        let accounts = dir.path().join("accounts.json");
+        let record = dir.path().join("script-inputs.migration.json");
+        let future_accounts = r#"{"version":3,"accounts":[],"setups":[]}"#;
+        let future_record = r#"{"version":2,"entries":[]}"#;
+        fs::write(&accounts, future_accounts).unwrap();
+        fs::write(&record, future_record).unwrap();
+        let mut cx = startup(dir.path());
+        let [failure] = cx.windows().try_into().unwrap();
+        cx.simulate_keystrokes(failure, "enter");
+        cx.run_until_parked();
+        cx.update(|cx| {
+            assert!(AccountsStore::create_setup(vec![], vec![], cx).is_err());
+            assert!(matches!(
+                cx.global::<ScriptInputStore>().open_error(),
+                Some(RecoveryProblem::Unsupported)
+            ));
+        });
+        cx.quit();
+        assert_eq!(fs::read_to_string(accounts).unwrap(), future_accounts);
+        assert_eq!(fs::read_to_string(record).unwrap(), future_record);
+        assert!(
+            fs::read_dir(dir.path().join("inputs"))
+                .unwrap()
+                .next()
+                .is_none()
+        );
     }
 
     #[test]
@@ -218,7 +375,7 @@ mod tests {
                 mira_ui::init(cx);
                 cx.on_window_closed(|_, _| panic!("unexpected startup window"))
                     .detach();
-                start(legacy.clone(), dir.path().join("inputs"), launch, cx);
+                start(dir.path().to_owned(), dir.path().join("inputs"), launch, cx);
             });
             cx.run_until_parked();
             cx.executor().advance_clock(Duration::from_secs(1));
@@ -242,7 +399,7 @@ mod tests {
         let cx = TestAppContext::single();
         cx.update(|cx| {
             start(
-                dir.path().join("script-inputs.json"),
+                dir.path().to_owned(),
                 dir.path().join("inputs"),
                 |_, _| panic!("launched after shutdown"),
                 cx,
@@ -262,7 +419,7 @@ mod tests {
             cx.set_global(MigrationState(None));
             let job = cx.background_spawn(async move { done.await.unwrap() });
             cx.spawn(async move |cx| {
-                INPUTS.run(job, updates, None, cx).await;
+                show_progress(job, updates, None, cx).await;
                 cx.update(close);
             })
             .detach();
@@ -334,12 +491,12 @@ mod tests {
             mira_ui::init(cx);
             let launches = launches.clone();
             start(
-                legacy.clone(),
+                dir.path().to_owned(),
                 dir.path().join("inputs"),
-                move |inputs, cx| {
-                    assert!(inputs.open_error().is_some());
+                move |stores, cx| {
+                    assert!(stores.inputs.open_error().is_some());
                     launches.set(launches.get() + 1);
-                    launch(inputs, cx)
+                    launch(stores, cx)
                 },
                 cx,
             );
@@ -375,7 +532,7 @@ mod tests {
         fs::write(&legacy, "{").unwrap();
         cx.update(|cx| {
             mira_ui::init(cx);
-            start(legacy.clone(), dir.path().join("inputs"), launch, cx);
+            start(dir.path().to_owned(), dir.path().join("inputs"), launch, cx);
         });
         cx.run_until_parked();
         let [failure] = cx.windows().try_into().unwrap();

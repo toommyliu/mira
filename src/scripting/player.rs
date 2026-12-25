@@ -2,6 +2,7 @@ use serde::Deserialize;
 
 use super::calls::CallResult;
 use crate::{
+    automation::config::present,
     bridge::{self, BridgeError, Event, Loader, Packets, Subscription},
     domain::{
         self,
@@ -76,6 +77,7 @@ pub(crate) enum Request {
     WalkTo {
         x: f64,
         y: f64,
+        #[serde(default, deserialize_with = "present")]
         speed: Option<f64>,
     },
     Rest {
@@ -149,7 +151,7 @@ pub(super) async fn serve(
             let username = username.as_str();
             if username.is_empty()
                 || !domain::wait_until_ready(loader).await?
-                || !domain::player::respawned(loader).await?
+                || !domain::player::respawned(loader, &subscribe).await?
             {
                 false
             } else {
@@ -168,7 +170,7 @@ pub(super) async fn serve(
         ),
         Request::Rest { until_full } => reply!(
             bool,
-            domain::player::rest(loader, until_full.unwrap_or(false)).await?
+            domain::player::rest(loader, &subscribe, until_full.unwrap_or(false)).await?
         ),
         Request::EquipOutfit { name, keep_colors } => reply!(
             bool,
@@ -376,11 +378,15 @@ mod tests {
         assert_eq!(loader.count("flash.getGameObjectS"), 2);
         assert!(futures::poll!(&mut wait).is_pending());
         assert_eq!(loader.total_calls(), 3);
-        events.publish(&update("hero", 1));
+        for _ in 0..100 {
+            events.publish(&update("hero", 1));
+        }
         assert!(futures::poll!(&mut wait).is_pending());
         assert_eq!(loader.count("player.getAvatarState"), 2);
         state.set(0);
-        events.publish(&update("hero", 0));
+        events.publish(&Event::ExtensionResponse {
+            packet: r#"{"type":"json","dataObj":{"cmd":"cb","p":{"hero":{"intState":0}}}}"#.into(),
+        });
         assert_eq!(
             futures::poll!(wait),
             std::task::Poll::Ready(Ok(json!(true)))

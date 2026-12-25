@@ -9,6 +9,9 @@
   --inset-x: 64px;
   --inset-top: 48px;
   --focus: color-mix(in oklch, var(--ring) 50%, transparent);
+  --shadow-popover:
+    inset 0 0 0 1px var(--surface-edge), 0 4px 6px -1px rgb(0 0 0 / 0.1),
+    0 2px 4px -2px rgb(0 0 0 / 0.1);
 
   --hls-keyword: light-dark(#a449ab, #b477cf);
   --hls-keyword-import: var(--hls-keyword);
@@ -33,7 +36,7 @@
   --hls-function-method: var(--hls-function);
   --hls-function-definition: var(--hls-function);
   --hls-property: light-dark(#c4473a, #d07277);
-  --hls-property-json_key: var(--hls-property);
+  --hls-property-json-key: var(--hls-property);
   --hls-attribute: var(--hls-property);
   --hls-tag: var(--hls-property);
   --hls-comment: var(--muted-foreground);
@@ -79,6 +82,7 @@ body {
 
 a {
   color: inherit;
+  border-radius: var(--radius-xs);
 }
 
 svg {
@@ -90,10 +94,6 @@ svg {
 :focus-visible {
   outline: 3px solid var(--focus);
   outline-offset: 0;
-}
-
-a {
-  border-radius: var(--radius-xs);
 }
 
 .skip {
@@ -428,11 +428,7 @@ a {
   color: var(--muted-foreground);
 }
 
-.nav .nested a:hover {
-  background: none;
-  color: var(--foreground);
-}
-
+.nav .nested a:hover,
 .nav .nested a[aria-current="page"] {
   background: none;
   color: var(--foreground);
@@ -519,10 +515,7 @@ main:focus {
   border: 0;
   border-radius: 999px;
   background: var(--popover);
-  box-shadow:
-    inset 0 0 0 1px var(--surface-edge),
-    0 4px 6px -1px rgb(0 0 0 / 0.1),
-    0 2px 4px -2px rgb(0 0 0 / 0.1);
+  box-shadow: var(--shadow-popover);
   color: var(--foreground);
   font: 12px/16px var(--font-mono);
   cursor: pointer;
@@ -742,8 +735,6 @@ main:focus {
 
 .prose .nightly > summary svg {
   flex: none;
-  width: 16px;
-  height: 16px;
 }
 
 .prose .nightly[open] > summary svg {
@@ -796,7 +787,10 @@ main:focus {
 }
 
 .code-block pre.code {
-  margin: 0;
+  padding: 12px 16px;
+  border-radius: var(--radius-panel);
+  background: var(--frame);
+  box-shadow: inset 0 0 0 1px var(--surface-edge);
 }
 
 .code-actions {
@@ -861,12 +855,8 @@ main:focus {
 }
 
 pre.code {
-  margin: 0 0 16px;
-  padding: 12px 16px;
+  margin: 0;
   overflow-x: auto;
-  border-radius: var(--radius-panel);
-  background: var(--frame);
-  box-shadow: inset 0 0 0 1px var(--surface-edge);
   font: 13px/20px var(--font-mono);
   tab-size: 2;
 }
@@ -875,15 +865,12 @@ pre.code code {
   font: inherit;
 }
 
-pre.code a,
-code.type a {
-  text-decoration: underline;
+pre.code a {
   text-decoration-color: color-mix(in oklch, currentColor 35%, transparent);
   text-underline-offset: 3px;
 }
 
-pre.code a:hover,
-code.type a:hover {
+pre.code a:hover {
   text-decoration-color: currentColor;
 }
 
@@ -920,7 +907,6 @@ code.type a:hover {
 }
 
 .entry {
-  margin: 0;
   padding: 20px 0 24px;
 }
 
@@ -946,7 +932,6 @@ code.type a:hover {
   color: var(--muted-foreground);
   font-family: var(--font-sans);
   font-size: 11px;
-  font-weight: 500;
   line-height: 16px;
 }
 
@@ -957,10 +942,6 @@ code.type a:hover {
 .entry h3 a:hover {
   text-decoration: underline;
   text-decoration-color: color-mix(in oklch, currentColor 35%, transparent);
-}
-
-.comment > :last-child {
-  margin-bottom: 0;
 }
 
 .deprecation {
@@ -1005,6 +986,10 @@ dt > code.deprecated {
   align-items: baseline;
   margin: 0 0 16px;
   font-size: 14px;
+}
+
+.comment > :last-child {
+  margin-bottom: 0;
 }
 
 .comment-meta > div {
@@ -1101,14 +1086,6 @@ code.type {
 
 .shape-row .comment-meta:first-child {
   margin-top: 0;
-}
-
-.shape-row > pre.code {
-  margin: 0;
-  padding: 0;
-  border-radius: 0;
-  background: none;
-  box-shadow: none;
 }
 
 .shape-row > pre.code + .comment {
@@ -1248,10 +1225,7 @@ code.type {
     padding: 8px 12px 8px 4px;
     border-radius: var(--radius-panel);
     background: var(--popover);
-    box-shadow:
-      inset 0 0 0 1px var(--surface-edge),
-      0 4px 6px -1px rgb(0 0 0 / 0.1),
-      0 2px 4px -2px rgb(0 0 0 / 0.1);
+    box-shadow: var(--shadow-popover);
   }
 
   .page-contents-panel .contents-list {
@@ -1318,10 +1292,7 @@ code.type {
   border-radius: var(--radius-panel);
   background: var(--popover);
   color: var(--popover-foreground);
-  box-shadow:
-    inset 0 0 0 1px var(--surface-edge),
-    0 4px 6px -1px rgb(0 0 0 / 0.1),
-    0 2px 4px -2px rgb(0 0 0 / 0.1);
+  box-shadow: var(--shadow-popover);
   font-size: 13px;
   line-height: 20px;
 }
@@ -1329,10 +1300,6 @@ code.type {
 .hover-card:not([hidden]) {
   display: flex;
   flex-direction: column;
-}
-
-.hover-card[hidden] {
-  display: none;
 }
 
 .card-head {
@@ -1386,11 +1353,7 @@ code.type {
 }
 
 .hover-card pre.code {
-  margin: 0;
-  padding: 0;
   overflow: visible;
-  background: none;
-  box-shadow: none;
 }
 
 .hover-card.wrap pre.code {
@@ -1569,6 +1532,7 @@ kbd {
 
 .search [role="option"] a {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   gap: 12px;
   min-height: 32px;
@@ -1592,10 +1556,6 @@ kbd {
 .search-title.code {
   font-family: var(--font-mono);
   font-size: 12px;
-}
-
-.search [role="option"] a {
-  flex-wrap: wrap;
 }
 
 .search-snippet {
@@ -1635,7 +1595,6 @@ kbd {
 
   .search-button {
     width: 28px;
-    margin-right: 0;
     padding: 0;
     justify-content: center;
     background: none;
@@ -1699,10 +1658,7 @@ kbd {
   border: 0;
   border-radius: var(--radius-panel);
   background: var(--popover);
-  box-shadow:
-    inset 0 0 0 1px var(--surface-edge),
-    0 4px 6px -1px rgb(0 0 0 / 0.1),
-    0 2px 4px -2px rgb(0 0 0 / 0.1);
+  box-shadow: var(--shadow-popover);
   color: var(--popover-foreground);
   font-size: 13px;
   line-height: 20px;
@@ -1805,7 +1761,6 @@ main:has(> .landing) {
 }
 
 .landing {
-  width: 100%;
   max-width: 600px;
   margin-inline: auto;
   overflow-wrap: anywhere;

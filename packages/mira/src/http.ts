@@ -54,18 +54,18 @@ export class ResponseError extends Data.TaggedError("ResponseError")<{
 }> {}
 
 const send = (url: string, options: Options): WireArgs["http"] => {
-  const { method, timeout } = options;
+  const { method, timeout, headers } = options;
   const timeoutMs = timeout === Infinity ? Number.MAX_SAFE_INTEGER : millis("timeout", timeout);
   const shared = { domain: "http" as const, url, method, timeoutMs };
-  if (options.json === undefined)
-    return { ...shared, headers: options.headers, body: options.body };
-  const typed = Object.keys(options.headers ?? {}).some(
-    (name) => name.toLowerCase() === "content-type",
-  );
-  const headers = typed
-    ? options.headers
-    : { ...options.headers, "content-type": "application/json" };
-  return { ...shared, headers, body: JSON.stringify(options.json) };
+  if (!("json" in options)) return { ...shared, headers, body: options.body };
+  const body: string | undefined = JSON.stringify(options.json);
+  if (body === undefined) throw new TypeError("the value has no JSON form");
+  const typed = Object.keys(headers ?? {}).some((name) => name.toLowerCase() === "content-type");
+  return {
+    ...shared,
+    headers: typed ? headers : { ...headers, "content-type": "application/json" },
+    body,
+  };
 };
 
 /**

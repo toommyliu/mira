@@ -123,11 +123,15 @@ mod tests {
 
     #[tokio::test]
     async fn out_of_game_reads_are_empty_and_actions_do_nothing() {
-        let loader = FakeLoader::new(|callback, _| match callback {
+        let loader = FakeLoader::new(|callback, args| match callback {
             "auth.isLoggedIn" => Ok(Value::Bool(false)),
             "world.getAreaId" => Ok(Value::Number(0.0)),
             "world.getAreaName" | "player.getCell" | "world.findMonster" => Ok(Value::Null),
-            "world.getMonsters" | "world.getAvailableMonstersHere" => Ok(Value::List(vec![])),
+            "world.getMonsters" => {
+                assert_eq!(args, [Value::String("R2".into())]);
+                Ok(Value::List(vec![]))
+            }
+            "world.getAvailableMonstersHere" => Ok(Value::List(vec![])),
             "player.getReadiness" => Ok(readiness(false, false, false)),
             other => panic!("{other} was called while out of game"),
         });
@@ -138,7 +142,12 @@ mod tests {
             (Request::RoomNumber, json!(null)),
             (Request::Cells, json!([])),
             (Request::CellPads, json!([])),
-            (Request::Monsters { cell: None }, json!([])),
+            (
+                Request::Monsters {
+                    cell: Some("R2".into()),
+                },
+                json!([]),
+            ),
             (Request::Monster { query: frogzard() }, json!(null)),
             (
                 Request::MonsterAvailable { query: frogzard() },

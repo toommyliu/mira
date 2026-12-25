@@ -46,7 +46,7 @@ export function defaultMarkdown(comment: Comment | undefined, links: Links): str
 }
 
 export function returnsMarkdown(comment: Comment | undefined, links: Links): string {
-  const value = tag(comment, "@returns", "@return");
+  const value = tag(comment, "@returns");
   return value === undefined ? "" : text(value, links).trim();
 }
 
@@ -61,7 +61,7 @@ export function examplesMarkdown(comment: Comment | undefined, links: Links): st
 export function commentText(comment: Comment | undefined): string {
   if (comment === undefined) return "";
   const notice = deprecation(comment);
-  const returns = tag(comment, "@returns", "@return");
+  const returns = tag(comment, "@returns");
   return [
     notice && `Deprecated ${text(notice)}`,
     text(comment.summary),
@@ -72,19 +72,4 @@ export function commentText(comment: Comment | undefined): string {
     .replaceAll("`", "")
     .replace(/\s+/g, " ")
     .trim();
-}
-
-export function commentMarkdown(comment: Comment, links: Links): string {
-  const summary = summaryMarkdown(comment, links);
-  const value = defaultMarkdown(comment, links);
-  const returns = returnsMarkdown(comment, links);
-  const examples = examplesMarkdown(comment, links);
-  return [
-    summary,
-    value === "" ? "" : `Default: ${value}`,
-    returns === "" ? "" : `Returns: ${returns}`,
-    examples,
-  ]
-    .filter((block) => block !== "")
-    .join("\n\n");
 }

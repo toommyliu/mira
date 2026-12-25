@@ -5,10 +5,10 @@ mod migration;
 pub(crate) mod setups;
 mod store;
 
-pub(crate) use migration::{with_migrated_schedules, with_schedule_lock};
-pub(crate) use store::AccountsStore;
+pub(crate) use migration::{read_schedules, with_migrated_schedules, with_schedule_lock};
 #[cfg(test)]
 pub(crate) use store::READS;
+pub(crate) use store::{AccountsStore, Loaded as LoadedAccounts};
 
 #[cfg(test)]
 use std::path::Path;
@@ -86,16 +86,6 @@ impl fmt::Debug for Account {
     }
 }
 
-impl fmt::Debug for Draft {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Draft")
-            .field("name", &self.name)
-            .field("username", &self.username)
-            .field("server", &self.server)
-            .finish_non_exhaustive()
-    }
-}
-
 impl Draft {
     pub(crate) fn of(account: &Account) -> Self {
         Self {
@@ -105,11 +95,6 @@ impl Draft {
             server: account.server.clone(),
         }
     }
-}
-
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(crate) struct Change {
-    pub(crate) server: Option<Option<String>>,
 }
 
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
@@ -219,10 +204,6 @@ impl Accounts {
         self.by_id.get(id).map(|&index| &self.list[index])
     }
 
-    pub(crate) fn named(&self, ids: &[AccountId]) -> Vec<Account> {
-        ids.iter().filter_map(|id| self.get(id).cloned()).collect()
-    }
-
     pub(crate) fn check(&self, editing: Option<&AccountId>, draft: &Draft) -> Result<(), Invalid> {
         let username = draft.username.trim();
         if username.is_empty() {
@@ -264,12 +245,11 @@ impl Accounts {
         Ok(id)
     }
 
-    fn change(&mut self, ids: &HashSet<AccountId>, change: Change) {
-        if let Some(server) = change.server.map(server_name) {
-            for account in &mut self.list {
-                if ids.contains(&account.id()) {
-                    account.server = server.clone();
-                }
+    fn set_server(&mut self, ids: &HashSet<AccountId>, server: Option<String>) {
+        let server = server_name(server);
+        for account in &mut self.list {
+            if ids.contains(&account.id()) {
+                account.server = server.clone();
             }
         }
     }
@@ -305,9 +285,9 @@ impl AccountsStore {
     }
 
     pub(crate) fn named(&self, ids: &[AccountId]) -> Vec<Account> {
-        self.loaded()
-            .map(|accounts| accounts.named(ids))
-            .unwrap_or_default()
+        ids.iter()
+            .filter_map(|id| self.account(id).cloned())
+            .collect()
     }
 
     pub(crate) fn save_account(
@@ -339,13 +319,13 @@ impl AccountsStore {
         Ok(())
     }
 
-    pub(crate) fn change_accounts(
+    pub(crate) fn set_server(
         ids: &HashSet<AccountId>,
-        change: Change,
+        server: Option<String>,
         cx: &mut App,
     ) -> io::Result<()> {
         Self::edit(cx, |accounts| {
-            accounts.change(ids, change);
+            accounts.set_server(ids, server);
             Ok(())
         })
     }

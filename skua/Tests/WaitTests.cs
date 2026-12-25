@@ -2,12 +2,42 @@ using System.Diagnostics;
 using System.Text.Json.Nodes;
 using Mira.Skua.Protocol;
 using Newtonsoft.Json.Linq;
+using Skua.Core.Interfaces;
 using Skua.Core.Models;
 
 namespace Mira.Skua.Tests;
 
 public class WaitTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void Each_built_in_predicate_takes_one_request_per_phase(bool ready)
+    {
+        foreach (var method in typeof(IScriptWait).GetMethods())
+        {
+            if (!method.Name.StartsWith("For") || method.Name is nameof(IScriptWait.ForBankLoad)
+                or nameof(IScriptWait.ForItemBuy) or nameof(IScriptWait.ForItemSell))
+                continue;
+            var parameters = method.GetParameters();
+            if (parameters.Any(parameter => typeof(Delegate).IsAssignableFrom(parameter.ParameterType)))
+                continue;
+
+            var game = new Offline((key, _) => key switch
+            {
+                "flash.getGameObject:world.questTree" when method.Name == nameof(IScriptWait.ForQuestLoad) && parameters.Length == 3 => "{}",
+                "skua.wait" or "player.waitForCombatExit" => ready,
+                _ => throw new InvalidOperationException($"{method} requested {key}"),
+            });
+            object?[] arguments = parameters.Select(parameter => parameter.HasDefaultValue ? parameter.DefaultValue
+                : parameter.ParameterType == typeof(string) ? "Test" : Activator.CreateInstance(parameter.ParameterType)).ToArray();
+            Assert.Equal(ready, method.Invoke(game.Bot().Wait, arguments));
+            int phases = ready && method.Name == nameof(IScriptWait.ForMapLoad) ? 2 : 1;
+            int setup = method.Name == nameof(IScriptWait.ForQuestLoad) && parameters.Length == 3 ? 1 : 0;
+            Assert.Equal(phases + setup, game.Calls.Count);
+        }
+    }
+
     [Theory]
     [InlineData(5, 20, false, 100L)]
     [InlineData(1, 100, true, 1500L)]
@@ -129,43 +159,17 @@ public class WaitTests
     [Fact]
     public void The_destination_must_match_before_the_map_finishes_loading()
     {
-        var game = new Offline(new Dictionary<string, JsonNode?>
-        {
-            ["player.state"] = "idle",
-            ["flash.getGameObject:world.strFrame"] = "\"Enter\"",
-            ["skua.mapName"] = "Town",
-            ["skua.mapLoaded"] = true,
-        });
-        var wait = game.Bot().Wait;
-        wait.WAIT_SLEEP = 1;
-        Assert.True(wait.ForMapLoad("TOWN-123", 1));
-        Assert.True(wait.ForCellChange("enter"));
-        wait.OverrideTimeout = true;
-        wait.MapActionTimeout = 3;
-        game.Calls.Clear();
-        Assert.False(wait.ForMapLoad("township", 1));
-        Assert.Equal(4, game.Calls.Count(call => call["op"]?.ToString() == "mapName"));
-        Assert.DoesNotContain(game.Calls, call => call["op"]?.ToString() == "state");
-    }
-
-    [Theory]
-    [InlineData(false, 3)]
-    [InlineData(true, 5)]
-    public void Cell_changes_use_the_sleep_setting_or_the_map_override(bool useOverride, int expectedChecks)
-    {
-        var checks = 0;
-        var game = new Offline((key, _) => key switch
-        {
-            "player.state" => "idle",
-            "flash.getGameObject:world.strFrame" => ++checks > 5 ? "\"Enter\"" : "\"Start\"",
-            _ => null,
-        });
+        var game = new Offline((key, call) => key == "skua.wait" && (string?)call["condition"]?["map"] == "TOWN");
         var wait = game.Bot().Wait;
         wait.WAIT_SLEEP = 8;
-        wait.OverrideTimeout = useOverride;
-        wait.MapActionTimeout = 4;
-        Assert.False(wait.ForCellChange("Enter"));
-        Assert.Equal(expectedChecks, checks);
+        wait.OverrideTimeout = true;
+        wait.MapActionTimeout = 3;
+        Assert.False(wait.ForMapLoad("TOWN-123", 1));
+        Assert.Equal(["mapName", "mapLoaded"], game.Calls.Select(call => (string?)call["condition"]?["kind"]));
+        Assert.All(game.Calls, call => Assert.Equal(24, (long?)call["timeoutMs"]));
+        game.Calls.Clear();
+        Assert.False(wait.ForMapLoad("township", 1));
+        Assert.Equal("township", (string?)Assert.Single(game.Calls)["condition"]?["map"]);
     }
 
     [Fact]
@@ -506,62 +510,14 @@ public class WaitTests
         {
             ["player.state"] = "idle",
             ["flash.getGameObject:world.lock.tfer"] = "{}",
-            ["flash.getGameObject:world.lock.doIA"] = "{}",
             ["flash.getGameObject:world.lock.LoadShop"] = "{}",
         });
         var wait = game.Bot().Wait;
-        wait.WAIT_SLEEP = 1;
         Assert.True(wait.IsActionAvailable(GameActions.Transfer));
-        Assert.True(wait.ForActionCooldown(GameActions.DoIA, timeout: 1));
         Assert.True(wait.IsActionAvailable("LoadShop"));
         Assert.False(wait.IsActionAvailable(GameActions.LoadShop));
         Assert.Throws<KeyNotFoundException>(() => wait.IsActionAvailable((GameActions)999));
-        wait.OverrideTimeout = true;
-        wait.GameActionTimeout = 2;
-        game.Calls.Clear();
-        Assert.False(wait.ForActionCooldown("Custom", 1));
-        Assert.Equal(3, game.Calls.Count(call => call["args"]?[0]?.ToString() == "world.lock.Custom"));
-    }
-
-    [Theory]
-    [InlineData(true)]
-    [InlineData(false)]
-    public void House_deposits_allow_a_full_sleep_per_retry(bool byName)
-    {
-        var reads = new List<long>();
-        var clock = Stopwatch.StartNew();
-        var game = new Offline((key, _) =>
-        {
-            if (key == "player.state")
-                return "idle";
-            reads.Add(clock.ElapsedMilliseconds);
-            return """[{"sName":"Chair","ItemID":5,"iQty":1,"CharItemID":9}]""";
-        });
-        var wait = game.Bot().Wait;
-        wait.WAIT_SLEEP = 40;
-        Assert.False(byName ? wait.ForHouseInventoryToBank("Chair", 3) : wait.ForHouseInventoryToBank(5, 3));
-        Assert.Equal(4, reads.Count);
-        Assert.True(reads[^1] - reads[0] >= 115);
-        Assert.Equal(8, game.Calls.Count);
-    }
-
-    [Fact]
-    public void Only_the_name_overload_finishes_when_the_item_is_missing()
-    {
-        var rows = "[]";
-        var game = new Offline((key, _) => key == "player.state" ? "idle" : rows);
-        var wait = game.Bot().Wait;
-        wait.WAIT_SLEEP = 0;
-        Assert.True(wait.ForItemEquip("Hat", 2));
-        Assert.Equal(2, game.Calls.Count);
-        Assert.False(wait.ForItemEquip(5, 2));
-        Assert.Equal(8, game.Calls.Count);
-        rows = """[{"sName":"Hat","ItemID":5,"bEquip":0}]""";
-        Assert.False(wait.ForItemEquip("Hat", 1));
-        Assert.False(wait.ForItemEquip(5, 1));
-        rows = """[{"sName":"Hat","ItemID":5,"bEquip":1}]""";
-        Assert.True(wait.ForItemEquip("Hat", 1));
-        Assert.True(wait.ForItemEquip(5, 1));
+        Assert.Throws<KeyNotFoundException>(() => wait.ForActionCooldown((GameActions)999));
     }
 
     [Fact]
@@ -607,35 +563,28 @@ public class WaitTests
     }
 
     [Fact]
-    public void Only_the_requested_game_conditions_end_a_wait_while_playing()
+    public void Quest_range_counts_the_tree_once_before_waiting_and_ignores_the_quest_override()
     {
-        var game = new Offline(new Dictionary<string, JsonNode?>
+        var game = new Offline((key, _) => key switch
         {
-            ["player.state"] = "idle",
-            ["flash.getGameObject:world.questTree.12"] = """{"QuestID":12}""",
-            ["flash.getGameObject:world.questTree.13"] = """{"QuestID":12}""",
-            ["flash.getGameObject:world.questTree"] = """{"12":{"QuestID":12}}""",
-            ["skua.availableMonsters:"] = """[{"MonMapID":8,"MonID":9,"strMonName":"Wisp"}]""",
-            ["combat.canUseSkill"] = true,
-            ["flash.getGameObject:world.myAvatar.pMC.x"] = 10,
-            ["flash.getGameObject:world.myAvatar.pMC.y"] = 20,
+            "flash.getGameObject:world.questTree" => """{"12":{"QuestID":12},"15":{"QuestID":15}}""",
+            "skua.wait" => true,
+            _ => throw new InvalidOperationException(key),
         });
         var wait = game.Bot().Wait;
-        wait.WAIT_SLEEP = 1;
-        Assert.True(wait.ForQuestLoad(12, timeout: 1));
-        Assert.False(wait.ForQuestLoad(13, timeout: 1));
-        Assert.True(wait.ForQuestLoad(10, 12, 1));
-        Assert.False(wait.ForQuestLoad(10, 11, 1));
-        Assert.True(wait.ForMonsterSpawn(" wisp ", 1));
-        Assert.True(wait.ForMonsterSpawn(8, 1));
-        Assert.True(wait.ForMonsterSpawn(9, 1));
-        Assert.True(wait.ForSkillCooldown(2, 1));
-        Assert.False(wait.ForPlayerPosition(10, 21, 1));
-        Assert.True(wait.ForPlayerPosition(10, 20, 1));
+        wait.OverrideTimeout = true;
+        Assert.True(wait.ForQuestLoad(10, 12, 3));
+        Assert.Collection(game.Calls,
+            read => Assert.Equal("world.questTree", (string?)read["args"]?[0]),
+            call =>
+            {
+                Assert.Equal(300, (long?)call["timeoutMs"]);
+                Assert.True(JsonNode.DeepEquals(JsonNode.Parse("""{"kind":"questRange","startId":10,"endId":12,"initial":2}"""), call["condition"]));
+            });
     }
 
     [Fact]
-    public void Packet_waits_send_one_request_with_the_original_timeout_and_condition()
+    public void Waits_send_one_request_with_the_original_timeout_and_condition()
     {
         var game = new Offline((key, _) => key == "skua.wait" ? false : throw new InvalidOperationException(key));
         var wait = game.Bot().Wait;
@@ -649,11 +598,30 @@ public class WaitTests
             Assert.Empty(game.Calls);
         }
 
+        Check(wait.ForFullyRested(), null, """{"kind":"fullyRested"}""");
+        Check(wait.ForPlayerPosition(10, 21, 3), 309, """{"kind":"playerPosition","x":10,"y":21,"intervalMs":103}""");
+        Check(wait.ForCellChange("Enter"), 2575, """{"kind":"cellChange","name":"Enter","intervalMs":103}""");
+        Check(wait.ForActionCooldown(GameActions.DoIA, 1), 103, """{"kind":"actionCooldown","action":"doIA","intervalMs":103}""");
+        Check(wait.ForMonsterSpawn(" wisp ", 2), 206, """{"kind":"monsterSpawn","query":" wisp ","intervalMs":103}""");
+        Check(wait.ForItemEquip("Hat", 2), 206, """{"kind":"itemEquip","query":"Hat"}""");
+        Check(wait.ForBankToInventory(7, 3), 153, """{"kind":"transfer","query":7,"house":false,"present":true}""");
+        Check(wait.ForHouseInventoryToBank("Chair", 3), 309, """{"kind":"transfer","query":"Chair","house":true,"present":false}""");
         Check(wait.ForMonsterDeath(), null, """{"kind":"monsterDeath"}""");
         Check(wait.ForQuestAccept(12), 714, """{"kind":"quest","questId":12,"inProgress":true}""");
         Check(wait.ForDrop("ORE", 1), 103, """{"kind":"drop","query":"ORE","present":true}""");
         Check(wait.ForPickup(8, 0), null, """{"kind":"drop","query":{"itemId":8},"present":false}""");
         wait.OverrideTimeout = true;
+        wait.MapActionTimeout = 4;
+        Check(wait.ForCellChange("Den"), 412, """{"kind":"cellChange","name":"Den","intervalMs":103}""");
+        Check(wait.ForActionCooldown("Custom", 1), 4120, """{"kind":"actionCooldown","action":"Custom","intervalMs":103}""");
+        Check(wait.ForSkillCooldown(2, 1), 103, """{"kind":"skillCooldown","skill":2,"intervalMs":103}""");
+        Check(wait.ForPlayerPosition(1, 2, 1), 1545, """{"kind":"playerPosition","x":1,"y":2,"intervalMs":103}""");
+        Check(wait.ForMonsterSpawn(8, 1), 1545, """{"kind":"monsterSpawn","query":8,"intervalMs":103}""");
+        Check(wait.ForQuestLoad(12, timeout: 3), 309, """{"kind":"questLoad","questId":12}""");
+        Check(wait.ForItemEquip(5, 1), 1442, """{"kind":"itemEquip","query":5}""");
+        Check(wait.ForInventoryToBank("Ink", 1), 714, """{"kind":"transfer","query":"Ink","house":false,"present":false}""");
+        Check(wait.ForBankToHouseInventory("Chair", 1), 714, """{"kind":"transfer","query":"Chair","house":true,"present":true}""");
+        Check(wait.ForHouseInventoryToBank(5, 1), 1442, """{"kind":"transfer","query":5,"house":true,"present":false}""");
         Check(wait.ForMonsterDeath(2), 40, """{"kind":"monsterDeath"}""");
         Check(wait.ForQuestComplete(5, 1), 714, """{"kind":"quest","questId":5,"inProgress":false}""");
         Check(wait.ForDrop(7, 1), 1030, """{"kind":"drop","query":{"itemId":7},"present":true}""");
@@ -673,6 +641,17 @@ public class WaitTests
         wait.WAIT_SLEEP = sleep;
         Assert.True(wait.ForMonsterDeath(2));
         Assert.Single(game.Calls);
+    }
+
+    [Fact]
+    public void Waits_keep_the_error_and_cancellation_behavior_of_their_predicates()
+    {
+        var bot = new Offline((_, _) => throw new MiraException("The loader is not ready.")).Bot();
+        Assert.True(bot.Wait.ForMonsterSpawn("Wisp"));
+        Assert.Throws<MiraException>(() => bot.Wait.ForSkillCooldown(6));
+        Assert.Throws<MiraException>(() => bot.Wait.ForMapLoad("Town"));
+        bot.Stop();
+        Assert.ThrowsAny<OperationCanceledException>(() => bot.Wait.ForMonsterSpawn("Wisp"));
     }
 
     [Fact]

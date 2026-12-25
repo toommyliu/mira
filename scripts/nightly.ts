@@ -7,6 +7,7 @@ import {
   published,
   publishAssets,
   releaseCommit,
+  releaseFiles,
   run,
   withVersion,
   type Version,
@@ -88,10 +89,10 @@ function releases(slug: string, sha: string): History {
 function testedCommit(sha: string): string {
   const subject = run("git", ["log", "-1", "--format=%s", sha]).trim();
   if (!releaseCommit.test(subject)) return sha;
-  const files = run("git", ["diff", "--name-only", `${sha}^`, sha])
+  const files = run("git", ["diff", "--no-renames", "--name-only", `${sha}^`, sha])
     .trim()
     .split("\n");
-  if (!files.every((file) => file === "Cargo.toml" || file === "Cargo.lock")) return sha;
+  if (!files.every((file) => releaseFiles.includes(file))) return sha;
   return run("git", ["rev-parse", `${sha}^`]).trim();
 }
 

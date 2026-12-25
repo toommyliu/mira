@@ -1,0 +1,9 @@
+{
+  "setups": {
+    "7": {
+      "trigger": { "kind": "reset", "days": ["Mon", "Wed", "Fri"] },
+      "through": "2026-12-09T05:02:00Z",
+      "last": { "at": "2026-12-09T05:02:00Z", "result": "started" }
+    }
+  }
+}

@@ -24,6 +24,7 @@ public class HouseTests
             {
                 "flash.getGameObject:world.curRoom" => 12,
                 "player.state" => "idle",
+                "skua.wait" => attempts >= 2,
                 _ => attempts < 2 ? Chair : "[]",
             };
         });
@@ -36,7 +37,7 @@ public class HouseTests
 
         Assert.Equal(success, bot.House.EnsureToBank("chair"));
         Assert.Equal(expected, attempts);
-        Assert.Equal(success ? 15 : 10, game.Calls.Count);
+        Assert.Equal(success ? 12 : 8, game.Calls.Count);
     }
 
     [Fact]

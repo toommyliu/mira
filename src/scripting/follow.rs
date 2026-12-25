@@ -3,7 +3,10 @@ use std::{cell::RefCell, rc::Rc};
 use serde::Deserialize;
 use tokio::sync::{Mutex, watch};
 
-use super::{OperationError, calls::CallResult};
+use super::{
+    OperationError,
+    calls::{CallId, CallResult},
+};
 use crate::{
     bridge::{self, Event, Loader, Subscription},
     domain::{
@@ -31,8 +34,15 @@ pub(crate) enum Request {
 pub(crate) struct Following(RefCell<Option<Rc<Leading>>>);
 
 struct Leading {
+    owner: CallId,
     stop: watch::Sender<bool>,
     follow: Mutex<Follow>,
+}
+
+impl Following {
+    pub(super) fn cancel(&self, id: CallId) {
+        self.0.borrow_mut().take_if(|leading| leading.owner == id);
+    }
 }
 
 pub(super) async fn serve(
@@ -41,6 +51,7 @@ pub(super) async fn serve(
     roster: &Viewer,
     logins: &Logins,
     following: &Following,
+    id: CallId,
     request: Request,
 ) -> CallResult {
     Ok(match request {
@@ -64,6 +75,7 @@ pub(super) async fn serve(
                 ));
             }
             *following.0.borrow_mut() = Some(Rc::new(Leading {
+                owner: id,
                 stop: watch::Sender::new(false),
                 follow: Mutex::new(Follow::new(leader, &me, &subscribe)),
             }));
@@ -134,6 +146,7 @@ mod tests {
             &roster.seat().viewer(),
             &Logins::default(),
             &Following::default(),
+            CallId(1),
             start("Leader"),
         )
         .await;
@@ -195,6 +208,7 @@ mod tests {
                             &viewer,
                             &logins,
                             &following,
+                            CallId(1),
                             request,
                         )
                         .await

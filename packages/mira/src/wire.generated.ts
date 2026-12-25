@@ -72,8 +72,41 @@ type GameEventKind =
   | "itemAdded"
   | "questCompleted";
 type Field = string | boolean | { number: string } | null;
-type Filter = { type: GameEventKind; fields: ReadonlyArray<readonly [string, Field]> };
+type WireFilter = { type: GameEventKind; fields: ReadonlyArray<readonly [string, Field]> };
 type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
+
+export const eventFields = {
+  monsterDeath: { monMapId: "integer" },
+  itemDrop: { itemId: "integer", name: "string", quantity: "integer" },
+  afk: { username: "string", self: "boolean", afk: "boolean" },
+  zone: { zone: "string" },
+  mapJoined: { map: "string" },
+  cellChanged: { username: "string", self: "boolean", cell: "string", pad: "string" },
+  playerJoined: { username: "string", self: "boolean" },
+  playerLeft: { username: "string", self: "boolean" },
+  logout: {},
+  playerState: { username: "string", self: "boolean", state: ["dead", "idle", "combat"] },
+  monsterRespawn: { monMapId: "integer" },
+  counterAttackStart: { monMapId: "integer" },
+  counterAttackStop: { monMapId: "integer" },
+  auraAdded: {
+    name: "string",
+    targetType: ["monster", "player"],
+    targetId: "integer",
+    self: "boolean",
+    duration: "number?",
+    icon: "string?",
+  },
+  auraRemoved: {
+    name: "string",
+    targetType: ["monster", "player"],
+    targetId: "integer",
+    self: "boolean",
+  },
+  message: { text: "string", monMapId: "integer?" },
+  itemAdded: { itemId: "integer", name: "string", quantity: "integer", temp: "boolean" },
+  questCompleted: { questId: "integer", name: "string" },
+} as const;
 
 export type WireFields = { readonly [key: string]: WireShape };
 export type WireShape =
@@ -130,7 +163,7 @@ const profile = {
 } as const;
 const shopItemQuery = { shopItemId: "scalar", itemId: "scalar" } as const;
 const field = { number: "scalar" } as const;
-const filter = { type: "scalar", fields: [[field]] } as const;
+const wireFilter = { type: "scalar", fields: [[field]] } as const;
 
 export const wireFields: {
   readonly [D in Exclude<keyof WireArgs, "http">]: { readonly [op: string]: WireFields };
@@ -347,7 +380,7 @@ export const wireFields: {
     sendToServer: { packet: "scalar" },
     sendToClient: { data: "json" },
   },
-  events: { subscribe: { id: "scalar", filter: filter } },
+  events: { subscribe: { id: "scalar", filter: wireFilter } },
   feeds: { next: { id: "scalar" }, close: { id: "scalar" } },
   flash: {
     get: { path: "scalar" },
@@ -648,6 +681,7 @@ export type ReplyContracts = [
         readonly coins: boolean;
         readonly pool: Sdk.ItemPool;
         readonly classRank: number | null;
+        readonly classPoints: number | null;
         readonly enhancement: Sdk.Enhancement | null;
       }
     >
@@ -1310,7 +1344,7 @@ export type WireArgs = {
       ]
     | [op: "jumpToCell", args: { cell: string; pad?: string | null | undefined }]
     | [op: "goToPlayer", args: { username: string }]
-    | [op: "walkTo", args: { x: number; y: number; speed?: number | null | undefined }]
+    | [op: "walkTo", args: { x: number; y: number; speed?: number | undefined }]
     | [op: "rest", args?: { untilFull?: boolean | null | undefined }]
     | [op: "outfits"]
     | [op: "auras"]
@@ -1370,7 +1404,7 @@ export type WireArgs = {
         args: {
           monster: MonsterQuery;
           item: ItemQuery;
-          quantity?: number | null | undefined;
+          quantity?: number | undefined;
           stayInCell?: boolean | null | undefined;
           preferMostMatches?: boolean | null | undefined;
           skills?: ReadonlyArray<Skill> | null | undefined;
@@ -1383,7 +1417,7 @@ export type WireArgs = {
     | [op: "items"]
     | [op: "item", args: { query: ItemQuery }]
     | [op: "quantity", args: { query: ItemQuery }]
-    | [op: "contains", args: { query: ItemQuery; quantity?: number | null | undefined }]
+    | [op: "contains", args: { query: ItemQuery; quantity?: number | undefined }]
     | [op: "equipped", args: { query: ItemQuery }]
     | [op: "slots"]
     | [op: "usedSlots", args?: { pool?: Pool | null | undefined }]
@@ -1405,13 +1439,13 @@ export type WireArgs = {
     | [op: "items"]
     | [op: "item", args: { query: ItemQuery }]
     | [op: "quantity", args: { query: ItemQuery }]
-    | [op: "contains", args: { query: ItemQuery; quantity?: number | null | undefined }];
+    | [op: "contains", args: { query: ItemQuery; quantity?: number | undefined }];
   bank:
     | [op: "load"]
     | [op: "items"]
     | [op: "item", args: { query: ItemQuery }]
     | [op: "quantity", args: { query: ItemQuery }]
-    | [op: "contains", args: { query: ItemQuery; quantity?: number | null | undefined }]
+    | [op: "contains", args: { query: ItemQuery; quantity?: number | undefined }]
     | [op: "slots"]
     | [op: "usedSlots"]
     | [op: "availableSlots"]
@@ -1424,13 +1458,13 @@ export type WireArgs = {
     | [op: "items"]
     | [op: "item", args: { query: ItemQuery }]
     | [op: "quantity", args: { query: ItemQuery }]
-    | [op: "contains", args: { query: ItemQuery; quantity?: number | null | undefined }]
+    | [op: "contains", args: { query: ItemQuery; quantity?: number | undefined }]
     | [op: "slots"]
     | [op: "usedSlots"]
     | [op: "availableSlots"];
   items:
-    | [op: "contains", args: { query: ItemQuery; quantity?: number | null | undefined }]
-    | [op: "ensure", args: { query: ItemQuery; quantity?: number | null | undefined }];
+    | [op: "contains", args: { query: ItemQuery; quantity?: number | undefined }]
+    | [op: "ensure", args: { query: ItemQuery; quantity?: number | undefined }];
   quests:
     | [op: "get", args: { questId: number; silent?: boolean | null | undefined }]
     | [
@@ -1449,11 +1483,7 @@ export type WireArgs = {
       ]
     | [
         op: "complete",
-        args: {
-          questId: number;
-          turnIns?: number | undefined;
-          rewardItemId?: number | null | undefined;
-        },
+        args: { questId: number; turnIns?: number | undefined; rewardItemId?: number | undefined },
       ]
     | [op: "abandon", args: { questId: number }]
     | [op: "history", args: { questId: number; silent?: boolean | null | undefined }]
@@ -1463,7 +1493,7 @@ export type WireArgs = {
     | [op: "item", args: { query: ItemQuery }]
     | [
         op: "contains",
-        args?: { query?: ItemQuery | null | undefined; quantity?: number | null | undefined },
+        args?: { query?: ItemQuery | null | undefined; quantity?: number | undefined },
       ]
     | [op: "accept", args: { query: ItemQuery }]
     | [op: "reject", args: { query: ItemQuery }];
@@ -1473,12 +1503,12 @@ export type WireArgs = {
     | [op: "current"]
     | [op: "items"]
     | [op: "item", args: { query: ShopItemQuery }]
-    | [op: "isOpen", args?: { shopId?: number | null | undefined }]
-    | [op: "close", args?: { shopId?: number | null | undefined }]
-    | [op: "canBuy", args: { query: ShopItemQuery; quantity?: number | null | undefined }]
+    | [op: "isOpen", args?: { shopId?: number | undefined }]
+    | [op: "close", args?: { shopId?: number | undefined }]
+    | [op: "canBuy", args: { query: ShopItemQuery; quantity?: number | undefined }]
     | [op: "maxBuyQuantity", args: { query: ShopItemQuery }]
-    | [op: "buy", args: { query: ShopItemQuery; quantity?: number | null | undefined }]
-    | [op: "sell", args: { query: ItemQuery; quantity?: number | null | undefined }]
+    | [op: "buy", args: { query: ShopItemQuery; quantity?: number | undefined }]
+    | [op: "sell", args: { query: ItemQuery; quantity?: number | undefined }]
     | [
         op: "enhanceItem",
         args: { query: ItemQuery; enhancement: string; special?: string | null | undefined },
@@ -1494,7 +1524,7 @@ export type WireArgs = {
       ]
     | [op: "sendToServer", args: { packet: string }]
     | [op: "sendToClient", args: { data: Readonly<Record<string, Json>> }];
-  events: [op: "subscribe", args: { id: number; filter: Filter }];
+  events: [op: "subscribe", args: { id: number; filter: WireFilter }];
   feeds: [op: "next", args: { id: number }] | [op: "close", args: { id: number }];
   flash:
     | [op: "get", args: { path: string }]

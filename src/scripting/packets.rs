@@ -64,7 +64,10 @@ fn wants(from: Option<Sender>, cmds: Option<Vec<String>>) -> impl Fn(&Event) -> 
             packet.from == Sender::Client
                 && from != Some(Sender::Server)
                 && cmds.as_ref().is_none_or(|cmds| {
-                    let cmd = packet.text.split('%').nth(3);
+                    let cmd = packet
+                        .text
+                        .split_once("%xt%")
+                        .and_then(|(_, body)| body.split('%').nth(1));
                     cmds.iter().any(|wanted| Some(wanted.as_str()) == cmd)
                 })
         }),
@@ -157,6 +160,9 @@ mod tests {
                 line: "[Sending - STR]: %xt%zm%afkx%1%".into(),
             },
             Event::SmartFoxDebug {
+                line: "[Sending]: %other%zm%afk%1%xt%zm%moveToCell%1%".into(),
+            },
+            Event::SmartFoxDebug {
                 line: "[ RECEIVED ]: %xt%afk%-1%, (len: 11)".into(),
             },
             Event::ExtensionResponse {
@@ -185,7 +191,7 @@ mod tests {
             ] })
         );
         let everything = next(&feeds, 3).await;
-        assert_eq!(everything["items"].as_array().unwrap().len(), 6);
+        assert_eq!(everything["items"].as_array().unwrap().len(), 7);
     }
 
     #[tokio::test]
@@ -261,18 +267,70 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn a_closed_feed_reports_that_it_is_closed() {
+    async fn overflow_keeps_the_disconnect_before_packets_from_the_next_connection() {
+        let events = Events::default();
+        let tab = Tab::default();
+        let feeds = tab.feeds();
+        subscribe(&events, &feeds, 1, json!({}));
+        subscribe(&events, &feeds, 2, json!({"from": "client"}));
+        for disconnect in [MAILBOX_CAPACITY, 0] {
+            for i in 0..=MAILBOX_CAPACITY {
+                let event = if i == disconnect {
+                    Event::Connection {
+                        status: "OnConnectionLost".into(),
+                    }
+                } else {
+                    Event::SmartFoxDebug {
+                        line: "[Sending]: %xt%zm%afk%1%true%".into(),
+                    }
+                };
+                events.publish(&event);
+            }
+            events.publish(&Event::SmartFoxDebug {
+                line: "[Sending]: %xt%zm%afk%1%false%".into(),
+            });
+            tab.turn();
+            for id in [1, 2] {
+                assert_eq!(
+                    next(&feeds, id).await,
+                    json!({"lagged": true, "items": [
+                        {"lost": true},
+                        {"from": "client", "packet": "%xt%zm%afk%1%false%"}
+                    ]})
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn closing_a_feed_wakes_pending_reads_and_rejects_later_ones() {
+        use crate::scripting::OperationError;
+        use futures::{StreamExt, stream::FuturesUnordered};
+        use std::task::Poll;
+
         let events = Events::default();
         let tab = Tab::default();
         let feeds = tab.feeds();
         subscribe(&events, &feeds, 1, json!({}));
         tab.turn();
+        let request = feeds::Request::Next { id: FeedId(1) };
+        let mut pending = FuturesUnordered::new();
+        pending.push(feeds::serve(&feeds, request.clone()));
+        pending.push(feeds::serve(&feeds, request.clone()));
+        assert!(futures::poll!(pending.next()).is_pending());
         let close = serde_json::from_value(json!({ "op": "close", "id": 1 })).unwrap();
         assert_eq!(feeds::serve(&feeds, close).await, Ok(Value::Null));
-        let request = serde_json::from_value(json!({ "op": "next", "id": 1 })).unwrap();
+        tab.turn();
+        assert_eq!(events.subscribers(), 0);
+        for _ in 0..2 {
+            assert_eq!(
+                futures::poll!(pending.next()),
+                Poll::Ready(Some(Err(OperationError::Closed)))
+            );
+        }
         assert_eq!(
             feeds::serve(&feeds, request).await,
-            Err(crate::scripting::OperationError::Closed)
+            Err(OperationError::Closed)
         );
     }
 }

@@ -133,8 +133,8 @@ pub(crate) async fn reach(
         FollowStep::Stay => None,
         FollowStep::Jump { cell, pad } => {
             let pad = (!pad.is_empty()).then_some(pad.as_str());
-            let jumped =
-                player::respawned(loader).await? && player::jump(loader, &cell, pad, true).await?;
+            let jumped = player::respawned(loader, subscribe).await?
+                && player::jump(loader, &cell, pad, true).await?;
             (!jumped).then_some(Lost::Cell)
         }
         FollowStep::Join(place) => {

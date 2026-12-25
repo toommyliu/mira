@@ -24,7 +24,7 @@ package mira.game {
 
     [BridgeExport]
     public static function getQuantity(selector:Object):int {
-      return ItemLookup.rawQuantity(Player.hasAvatar() ? find(selector) : null);
+      return ItemLookup.checkedQuantity(Player.hasAvatar() ? find(selector) : null);
     }
 
     [BridgeExport]

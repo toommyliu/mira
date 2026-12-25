@@ -2,6 +2,7 @@ use serde::Deserialize;
 
 use super::calls::CallResult;
 use crate::{
+    automation::config::present,
     bridge::{Event, Loader, Subscription},
     domain::{
         self,
@@ -25,6 +26,7 @@ pub(crate) enum Request {
     },
     Contains {
         query: Option<ItemQuery>,
+        #[serde(default, deserialize_with = "present")]
         quantity: Option<Wanted>,
     },
     Accept {

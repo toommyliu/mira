@@ -10,6 +10,7 @@ import * as Scope from "effect/Scope";
 
 import { callDomain } from "./call.ts";
 import { drive, type Yielded } from "./drive.ts";
+import { connected } from "./native.ts";
 import { background, exited, exiting, failed, stopping, type ExitRequest } from "./run.ts";
 
 export { preserveThrow } from "./drive.ts";
@@ -17,13 +18,16 @@ export { preserveThrow } from "./drive.ts";
 type Settle = {
   (outcome: "completed" | "stopped"): void;
   (outcome: "exited", request: ExitRequest): void;
+  (outcome: "failed", error: Error): void;
   (outcome: "failed", message: string, stack?: string): void;
 };
 
 type ConsoleLevel = "debug" | "info" | "warn" | "error";
 
 declare const console: Record<ConsoleLevel, (...values: unknown[]) => void>;
+declare const Error: ErrorConstructor & { isError(value: unknown): value is Error };
 
+const isError = Error.isError;
 const GeneratorFunction = Object.getPrototypeOf(function* () {}).constructor;
 
 const consoleLevel = (level: LogLevel.LogLevel): ConsoleLevel => {
@@ -102,6 +106,8 @@ export function start(exported: unknown, settle: Settle): () => void {
           return result;
         }
         if (!request.logout) return Effect.void;
+        if (!connected().beginLogout())
+          return Effect.die(new Error("Script.exit cleanup timed out"));
         const logout = callDomain("auth")("logout").pipe(Effect.asVoid);
         return request.closeTab ? Effect.andThen(logout, Effect.sleep("1 second")) : logout;
       }),
@@ -117,6 +123,7 @@ export function start(exported: unknown, settle: Settle): () => void {
       return request === undefined ? settle("stopped") : settle("exited", request);
     }
     const error = Cause.squash(exit.cause);
+    if (isError(error)) return settle("failed", error);
     if (error instanceof Error) return settle("failed", error.message, error.stack);
     settle("failed", String(error), Cause.pretty(exit.cause));
   });

@@ -164,6 +164,10 @@ impl Server {
 }
 
 pub(crate) fn servers(loader: &impl Loader) -> Result<Vec<Server>, BridgeError> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "server selection needs the full roster"
+    )]
     let Value::List(rows) = bridge::auth::get_servers(loader)? else {
         return Ok(Vec::new());
     };

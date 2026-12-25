@@ -157,7 +157,7 @@ pub(crate) async fn install(
             StoreError::Exists(dir) => Failure::Other(format!(
                 "A folder named {dir} is already in your packages folder."
             )),
-            StoreError::Io(error) => Failure::Other(format!("Couldn't install it: {error}.")),
+            StoreError::Io(error) => Failure::Other(file_error("install it", error)),
         })?;
     verify_collection(store, &receipt)?;
     Ok(Installed {
@@ -253,7 +253,7 @@ pub(super) async fn update(
             Ok(PackageUpdated::Replaced)
         }
         Err(ReplaceError::Edited(edits)) => Ok(PackageUpdated::Edited(edits)),
-        Err(ReplaceError::Io(error)) => Err(format!("Couldn't update it: {error}.")),
+        Err(ReplaceError::Io(error)) => Err(file_error("update it", error)),
     }
 }
 
@@ -338,7 +338,7 @@ async fn fetch(
     };
     let staged = store
         .stage()
-        .map_err(|error| Failure::Other(format!("Couldn't prepare the download: {error}.")))?;
+        .map_err(|error| Failure::Other(file_error("prepare the download", error)))?;
     let download = staged.file("download.zip");
     github
         .download(
@@ -354,7 +354,7 @@ async fn fetch(
             error => explain(error, github, &label),
         })?;
     let files = archive::extract(&download, &source.path, &staged.unpacked(), limits)
-        .map_err(|error| Failure::Other(format!("Couldn't install it: {error}.")))?;
+        .map_err(|error| Failure::Other(file_error("install it", error)))?;
     tokio::task::yield_now().await;
     let unpacked = staged.unpacked();
     let name = match manifest {
@@ -456,6 +456,13 @@ fn has_scripts(dir: &Path) -> bool {
     })
 }
 
+pub(super) fn file_error(action: &str, error: impl std::fmt::Display) -> String {
+    format!(
+        "Couldn't {action}: {}.",
+        error.to_string().trim_end_matches('.')
+    )
+}
+
 fn explain(error: GitHubError, github: &GitHub, label: &str) -> String {
     match error {
         GitHubError::NotFound | GitHubError::NoBranch | GitHubError::NoFolder => {
@@ -493,7 +500,7 @@ fn explain(error: GitHubError, github: &GitHub, label: &str) -> String {
             }
             format!("{message}.")
         }
-        error => format!("Couldn't install {label}: {error}."),
+        error => format!("Couldn't read {label} from GitHub: {error}."),
     }
 }
 
@@ -564,12 +571,6 @@ mod tests {
             files: &[(&str, &str)],
         ) {
             self.fake.route(
-                &format!("/repos/o/{repo}/branches/main"),
-                Reply::json(format!(
-                    r#"{{"commit":{{"sha":"{commit}","commit":{{"tree":{{"sha":"{commit}"}}}}}}}}"#
-                )),
-            );
-            self.fake.route(
                 &format!("/repos/o/{repo}/contents/pkgs?ref={commit}"),
                 Reply::json(format!(
                     r#"[{{"name":"dailies","type":"dir","sha":"{tree}"}}]"#
@@ -581,23 +582,15 @@ mod tests {
                     Reply::bytes(manifest.as_bytes().to_vec()),
                 );
             }
-            let top = format!("o-{repo}-{}", &commit[..7]);
-            let names: Vec<String> = files
+            let paths: Vec<String> = files
                 .iter()
-                .map(|(path, _)| format!("{top}/pkgs/dailies/{path}"))
+                .map(|(path, _)| format!("pkgs/dailies/{path}"))
                 .collect();
-            let mut items = Vec::new();
-            let readme = format!("{top}/README.md");
-            items.push(Item::File(&readme, b"repo"));
-            for ((_, text), name) in files.iter().zip(&names) {
-                items.push(Item::File(name, text.as_bytes()));
+            let mut entries = vec![("README.md", "repo")];
+            for (path, (_, text)) in paths.iter().zip(files) {
+                entries.push((path, text));
             }
-            let zip = self.root.join(format!("{commit}.zip"));
-            write_zip(&zip, &items);
-            self.fake.route(
-                &format!("/repos/o/{repo}/zipball/{commit}"),
-                Reply::bytes(fs::read(&zip).unwrap()),
-            );
+            self.serve_root_at(&format!("o/{repo}"), "main", (commit, tree), &entries);
         }
 
         fn serve_root(&self, release: (&str, &str), files: &[(&str, &str)]) {

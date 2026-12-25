@@ -3,6 +3,7 @@ import { isDeepStrictEqual, parseArgs } from "node:util";
 
 import { format } from "oxfmt";
 
+import { eventFields } from "./event-fields.ts";
 import { Replies } from "./rust-replies.ts";
 import { RustModule, split, tokens } from "./rust-wire.ts";
 
@@ -18,7 +19,7 @@ const visibility = /^(?:pub |pub\((?:crate|super)\))/;
 const structs = new Map<string, readonly string[]>([
   ["scripting::automation::RulePatch", structRules],
   ["automation::quests::Registered", structRules],
-  ["scripting::events::Filter", []],
+  ["scripting::events::WireFilter", ["deny_unknown_fields"]],
   ["scripting::loop_taunt::Target", structRules],
   ["scripting::loop_taunt::Answered", ["deny_unknown_fields"]],
   ["domain::profiles::Profile", structRules],
@@ -144,9 +145,6 @@ function fieldType(
         return method === "present" ? type.slice("Option<".length, -1) : type;
       break;
     }
-    case 'deserialize_with="decimal"':
-      if (module.path === "scripting::events" && type === "f64") return "String";
-      break;
     case 'default,skip_serializing_if="Millis::is_zero"':
       if (module.resolve(type) === "domain::arguments::Millis") return type;
       break;
@@ -350,7 +348,14 @@ class WireTypes {
       switch (path) {
         case "scripting::loop_taunt::Trigger":
           return this.union(this.module(owner), name, ['tag="type"', ...structRules]);
+        case "scripting::events::Filter": {
+          const module = this.module(owner);
+          module.members("struct", name, ['try_from="WireFilter"']);
+          return this.named(module.resolve("WireFilter"), context);
+        }
         case "scripting::events::Field":
+          definition = this.union(this.module(owner), name, ["untagged", "deny_unknown_fields"]);
+          break;
         case "domain::inventory::ItemQuery":
         case "domain::player::FactionQuery":
         case "domain::shops::ShopItemQuery":
@@ -509,9 +514,9 @@ class WireTypes {
   }
 }
 
-export function requestTuples(source: string, name: string): string[] {
+export function requestTuples(source: string): string[] {
   return new WireTypes()
-    .requests(new RustModule(`scripting::${name}`, source), name)
+    .requests(new RustModule("scripting::Request", source), "Request")
     .map(({ tuple }) => tuple);
 }
 
@@ -578,11 +583,16 @@ export async function generateWire(read = rust): Promise<string> {
     );
     return `${domain}: { ${picked.join(", ")} },`;
   });
+  const filters = domains.has("events")
+    ? `export const eventFields = ${JSON.stringify(eventFields(read).schema)} as const;`
+    : "";
   const source = `import type { Equals } from "effect/Types";
 import type * as Sdk from "./mira.ts";
 ${header}
 
 ${definitions.join("\n")}
+
+${filters}
 
 export type WireFields = { readonly [key: string]: WireShape };
 export type WireShape =
@@ -619,13 +629,17 @@ ${[...domains].map(([name, args]) => `${name}: ${args};`).join("\n")}
 
 if (import.meta.main) {
   const { values } = parseArgs({ options: { check: { type: "boolean" } } });
-  const code = await generateWire();
-  if (!existsSync(output) || readFileSync(output, "utf8") !== code) {
+  const fields = new URL("../src/scripting/events/fields.rs", import.meta.url);
+  for (const [file, code] of [
+    [output, await generateWire()],
+    [fields, eventFields(rust).rust],
+  ] as const) {
+    if (existsSync(file) && readFileSync(file, "utf8") === code) continue;
     if (values.check) {
-      console.error("Wire types are out of date. Run pnpm gen:wire");
+      console.error(`${file.pathname} is out of date. Run pnpm gen:wire`);
       process.exitCode = 1;
     } else {
-      writeFileSync(output, code);
+      writeFileSync(file, code);
     }
   }
 }
