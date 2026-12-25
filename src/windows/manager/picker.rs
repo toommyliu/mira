@@ -138,6 +138,10 @@ impl Listing {
         self.searching() && self.items.is_empty()
     }
 
+    pub(super) fn keeps(&self, script: Option<&Path>) -> bool {
+        script.is_some() && (!self.searching() || self.at(script).is_some())
+    }
+
     pub(super) fn first(&self) -> Option<&Path> {
         self.rows().next().map(|(_, script)| script)
     }
@@ -418,10 +422,7 @@ impl Manager {
             return;
         };
         let listing = run.picker.listing(cx);
-        let kept = match run.script() {
-            Some(script) => !listing.searching() || listing.at(Some(script)).is_some(),
-            None => false,
-        };
+        let kept = listing.keeps(run.script());
         let next = listing.first().filter(|_| !kept).map(Path::to_owned);
         if let Some(next) = next {
             self.choose_script(next, cx);

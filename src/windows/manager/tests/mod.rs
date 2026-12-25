@@ -387,6 +387,7 @@ case "$script" in
     Nulgath.cs) options='"fields":[],"unread":"Inventory unavailable"' ;;
     *) options='"fields":[]' ;;
 esac
+[ -e "$MIRA_SKUA_DIR/unread" ] && options='"fields":[],"unread":"Inventory unavailable"'
 echo "{\"ok\":{\"assembly\":\"Script.dll\",\"class\":\"Script\",\"options\":{$options}}}" | /usr/bin/tr -d '\n'
 "#;
 

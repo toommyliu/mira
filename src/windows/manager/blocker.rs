@@ -785,7 +785,7 @@ impl Manager {
             return;
         };
         let typed = match &missing.state {
-            MissingState::Ready { form, .. } => form.read(cx).changed_from(&[]),
+            MissingState::Ready { form, .. } => form.read(cx).usable_values(),
             MissingState::Loading { .. } | MissingState::Unread(_) => Values::new(),
         };
         missing.state = match read {

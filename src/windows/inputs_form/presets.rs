@@ -65,12 +65,12 @@ impl InputsForm {
             drafts: std::mem::replace(fields, next),
         });
         self.saved = Some(current.clone());
-        self.touched = true;
         show_drafts(definition, fields, texts, &self.visits, cx);
         script_inputs::edit(script, cx, |inputs| {
             inputs.current = current;
             inputs.selected_preset_id = Some(id);
         });
+        self.touch(|_| true);
         cx.emit(Edited(self.edited()));
         cx.notify();
     }

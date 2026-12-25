@@ -28,7 +28,7 @@ use super::{
     script_form::{Draft, FieldDraft, drafts, error, starting, usable, values, with_entries},
 };
 use crate::{
-    script_inputs::{self, Declared, Definition, InputKind, Meta, Values},
+    script_inputs::{self, Declared, Definition, InputField, InputKind, Meta, Values},
     tabs::inspector::{InputError, InputRead},
 };
 
@@ -120,7 +120,7 @@ pub(super) struct InputsForm {
     pub(super) meta: Meta,
     pub(super) state: FormState,
     saved: Option<Values>,
-    touched: bool,
+    touched: HashSet<usize>,
     visits: Visits,
     reload_requested: bool,
     presets: presets::State,
@@ -261,7 +261,7 @@ impl InputsForm {
             meta,
             state,
             saved: None,
-            touched: false,
+            touched: HashSet::new(),
             visits: Visits::default(),
             reload_requested: false,
             presets: presets::State::default(),
@@ -324,13 +324,21 @@ impl InputsForm {
         }
     }
 
-    pub(super) fn changed_from(&self, start: &[FieldDraft]) -> Values {
+    pub(super) fn usable_values(&self) -> Values {
+        self.usable(|_| true)
+    }
+
+    pub(super) fn touched_values(&self) -> Values {
+        self.usable(|index| self.touched.contains(&index))
+    }
+
+    fn usable(&self, wanted: impl Fn(usize) -> bool) -> Values {
         let fields = self.definition().map_or(&[][..], Definition::fields);
         fields
             .iter()
             .zip(self.drafts())
             .enumerate()
-            .filter(|(at, (_, draft))| start.get(*at) != Some(*draft))
+            .filter(|(index, _)| wanted(*index))
             .filter_map(|(_, (field, draft))| Some((field.key.clone(), usable(field, draft)?)))
             .collect()
     }
@@ -485,7 +493,7 @@ impl InputsForm {
             return;
         }
         *slot = FieldDraft { draft, stale: None };
-        self.touched = true;
+        self.touched.insert(index);
         if let Some(Some(input)) = texts.get(index) {
             let invalid = self.visits.shows_error(index) && error(field, slot).is_some();
             input.update(cx, |input, cx| input.set_invalid(invalid, cx));
@@ -510,12 +518,50 @@ impl InputsForm {
             };
         }
         show_drafts(definition, drafts, texts, &self.visits, cx);
-        self.touched = true;
+        self.touch(|_| true);
         self.store(cx);
     }
 
+    pub(super) fn touched(&self) -> bool {
+        !self.touched.is_empty()
+    }
+
+    pub(super) fn touch(&mut self, wanted: impl Fn(&InputField) -> bool) {
+        let fields = self.definition().map_or(&[][..], Definition::fields);
+        let touched: Vec<usize> = fields
+            .iter()
+            .enumerate()
+            .filter(|(_, field)| wanted(field))
+            .map(|(index, _)| index)
+            .collect();
+        self.touched.extend(touched);
+    }
+
+    pub(super) fn refill(&mut self, fresh: &[FieldDraft], cx: &mut Context<Self>) {
+        let FormState::Fields {
+            definition,
+            drafts,
+            texts,
+            ..
+        } = &mut self.state
+        else {
+            return;
+        };
+        let mut changed = false;
+        for (index, (draft, fresh)) in drafts.iter_mut().zip(fresh).enumerate() {
+            if !self.touched.contains(&index) && draft != fresh {
+                draft.clone_from(fresh);
+                changed = true;
+            }
+        }
+        if changed {
+            show_drafts(definition, drafts, texts, &self.visits, cx);
+            cx.notify();
+        }
+    }
+
     pub(super) fn holds_edits(&self) -> bool {
-        self.touched && self.edited() != self.saved
+        self.touched() && self.edited() != self.saved
     }
 
     pub(super) fn detach(&mut self) -> Option<Unfinished> {
@@ -527,7 +573,7 @@ impl InputsForm {
         else {
             return None;
         };
-        if !self.touched
+        if !self.touched()
             || (self.source.script().is_none() || self.saved.is_some())
                 && values(&definition, &drafts).is_some()
         {
@@ -559,8 +605,8 @@ impl InputsForm {
             && (self.saved == unfinished.saved || recovered)
         {
             *drafts = unfinished.drafts;
-            self.touched = true;
             show_drafts(definition, drafts, texts, &self.visits, cx);
+            self.touch(|_| true);
             if recovered {
                 self.store(cx);
             }
@@ -595,7 +641,7 @@ impl InputsForm {
         }
         if reloaded {
             self.reload_requested = false;
-            self.touched = false;
+            self.touched.clear();
         }
         self.presets.undo = None;
         let unfinished = self.holds_edits() && self.edited().is_none();
