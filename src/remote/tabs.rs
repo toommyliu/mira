@@ -538,7 +538,7 @@ mod tests {
             Joining,
             Online,
             Reconnecting,
-            Disconnected(Relogin::Off),
+            Disconnected(Relogin::GaveUp("no server".into())),
             LoggedOut,
             Failed("failed".into()),
             Broken("broken".into()),

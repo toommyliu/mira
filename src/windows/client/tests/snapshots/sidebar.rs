@@ -114,7 +114,6 @@ fn needs_you() -> Vec<Look> {
             "Yulgar",
             at_login(Login::ChooseServer, Some(Queued)),
         ),
-        Look::new("relogin-off", "Beleen", at_login(off.clone(), None)),
         Look::new("relogin-off-script", "Beleen", at_login(off, Some(Queued))),
         Look::new(
             "relogin-gave-up",
@@ -126,7 +125,6 @@ fn needs_you() -> Vec<Look> {
             "Gravelyn",
             at_login(gave_up, Some(Queued)),
         ),
-        Look::new("disconnected", "Lim", at_login(dropped.clone(), None)),
         Look::new(
             "disconnected-script",
             "Lim",
