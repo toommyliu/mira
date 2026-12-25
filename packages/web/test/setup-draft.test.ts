@@ -15,6 +15,7 @@ import {
   pruneMissing,
   reasonOf,
   removed,
+  scriptIds,
   wire,
   withPreset,
   withScript,
@@ -179,4 +180,47 @@ test("pruning against a refreshed library marks removed scripts stale so hydrati
   );
   assert.equal(hydrated(pruned, open(daily(true))), pruned);
   assert.equal(pruneMissing(edited, LIBRARY), edited);
+});
+
+test("a stale step recovers with its preset when its script is listed again", () => {
+  const opened = open(daily(true));
+  const pruned = pruneMissing(opened, [FARM]);
+  assert.equal(reasonOf(pruned), "Replace missing scripts before saving");
+  const back = pruneMissing(pruned, [entry("hunt", { name: "Hunt Ultra 2" }), FARM]);
+  assert.equal(reasonOf(back), null);
+  assert.deepEqual(wire(back), wire(opened));
+  assert.deepEqual(scripts(back), ["Hunt Ultra 2", "Farm gold", "Hunt Ultra 2"]);
+});
+
+test("steps follow a script's new ID unless they were given another script", () => {
+  const opened = open(daily(true));
+  const edited = picked(
+    picked(opened, stepAt(opened, 2).key, (pick) => withScript(pick, FARM)),
+    stepAt(opened, 0).key,
+    (pick) => withPreset(pick, preset("solo", "Solo")),
+  );
+  const updated = open(
+    fleet({
+      accounts: [account("ana")],
+      setups: [
+        setup({
+          steps: [
+            step("hunt-v2", "Hunt Ultra 2", engineer),
+            step("farm", "Farm gold"),
+            step("hunt-v2", "Hunt Ultra 2"),
+          ],
+        }),
+      ],
+    }),
+  );
+  for (const current of [edited, pruneMissing(edited, [FARM])]) {
+    const draft = hydrated(current, updated, scriptIds(opened));
+    assert.deepEqual(scripts(draft), ["Hunt Ultra 2", "Farm gold", "Farm gold"]);
+    assert.deepEqual(wire(draft).steps, [
+      { scriptId: "hunt-v2", presetId: "solo" },
+      { scriptId: "farm", presetId: null },
+      { scriptId: "farm", presetId: null },
+    ]);
+    assert.equal(hydrated(draft, updated, scriptIds(updated)), draft);
+  }
 });

@@ -11,15 +11,16 @@ import type {
 import type { SetupDraft } from "./commands.ts";
 import { setupOf } from "./fleet.ts";
 
+type Known = {
+  scriptId: ScriptId;
+  name: string;
+  preset: { id: PresetId; name: string | null } | null;
+};
+
 export type Pick =
-  | {
-      kind: "script";
-      scriptId: ScriptId;
-      name: string;
-      preset: { id: PresetId; name: string | null } | null;
-    }
-  | { kind: "missing"; name: string }
-  | { kind: "stale"; name: string };
+  | ({ kind: "script" } & Known)
+  | ({ kind: "stale" } & Known)
+  | { kind: "missing"; name: string };
 
 export const isMissing = (pick: Pick) => pick.kind === "missing" || pick.kind === "stale";
 
@@ -80,27 +81,42 @@ export function withPreset(pick: Pick, preset: Preset | null): Pick {
   return pick.kind === "script" ? { ...pick, preset } : pick;
 }
 
-export const hasMissing = (draft: Draft) =>
-  draft.steps.some((step) => step.pick.kind === "missing");
+export const scriptIds = (draft: Draft): ReadonlyMap<string, ScriptId> =>
+  new Map(
+    draft.steps.flatMap(({ key, pick }) =>
+      pick.kind === "missing" ? [] : [[key, pick.scriptId] as const],
+    ),
+  );
 
-export function hydrated(current: Draft, fresh: Draft): Draft {
+export function hydrated(
+  current: Draft,
+  fresh: Draft,
+  synced: ReadonlyMap<string, ScriptId> = new Map(),
+): Draft {
   const found = new Map(
     fresh.steps.flatMap(({ key, pick }) => (pick.kind === "script" ? [[key, pick]] : [])),
   );
   const steps = current.steps.map((step) => {
-    const pick = step.pick.kind === "missing" ? found.get(step.key) : undefined;
-    return pick === undefined ? step : { ...step, pick };
+    const { key, pick } = step;
+    const next = found.get(key);
+    if (next === undefined) return step;
+    if (pick.kind === "missing") return { ...step, pick: next };
+    if (pick.scriptId !== synced.get(key) || pick.scriptId === next.scriptId) return step;
+    return { ...step, pick: { ...next, preset: pick.preset } };
   });
   return steps.every((step, at) => step === current.steps[at]) ? current : { ...current, steps };
 }
 
 export function pruneMissing(draft: Draft, entries: readonly Entry[]): Draft {
-  const known = new Set(entries.map((entry) => entry.id));
-  const steps = draft.steps.map((step) =>
-    step.pick.kind === "script" && !known.has(step.pick.scriptId)
-      ? { ...step, pick: { kind: "stale" as const, name: step.pick.name } }
-      : step,
-  );
+  const names = new Map(entries.map(({ id, name }) => [id, name]));
+  const steps = draft.steps.map((step): Step => {
+    const { pick } = step;
+    if (pick.kind === "missing") return step;
+    const name = names.get(pick.scriptId);
+    if (pick.kind === "script")
+      return name === undefined ? { ...step, pick: { ...pick, kind: "stale" } } : step;
+    return name === undefined ? step : { ...step, pick: { ...pick, kind: "script", name } };
+  });
   return steps.every((step, at) => step === draft.steps[at]) ? draft : { ...draft, steps };
 }
 

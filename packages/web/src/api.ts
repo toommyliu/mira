@@ -247,6 +247,7 @@ export const Fleet = Schema.Struct({
   instance: Instance,
   revision: Schema.Int,
   accountsRevision: Schema.Int,
+  scriptsRevision: Schema.Int,
   clock: Schema.Struct({ zone: Text, refresh: Schema.String }),
   accounts: Schema.Array(Account),
   tabs: Schema.Array(Row),
@@ -302,6 +303,7 @@ export const Library = Schema.Struct({
       tags: Schema.Array(Schema.String),
       kind: Schema.Literals(["typescript", "skua"]),
       presets: Schema.Array(Preset),
+      presetsRevision: Schema.optionalKey(Schema.Int),
     }),
   ),
   recents: Schema.Array(ScriptId),
@@ -493,7 +495,8 @@ async function read<T>(
     : { kind: "refused", error: UNREADABLE };
 }
 
-export const library = (token: Token) => read(token, "/api/v1/scripts", decodeLibrary);
+export const library = (token: Token, signal?: AbortSignal) =>
+  read(token, "/api/v1/scripts", decodeLibrary, signal);
 export const inputs = (token: Token, id: ScriptId, signal: AbortSignal) =>
   read(token, `/api/v1/scripts/${encodeURIComponent(id)}/inputs`, decodeInputs, signal);
 export const servers = (token: Token) => read(token, "/api/v1/servers", decodeServers);

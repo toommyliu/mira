@@ -50,20 +50,25 @@ export function PresetMenu(props: {
                 props.onChange(props.presets.find(({ id }) => id === next)?.id ?? null)
               }
             >
-              <For each={[NONE, ...props.presets]} keyed={({ id }) => id}>
-                {(preset) => (
-                  <MenuRadioItem class="select-item" value={preset().id} closeOnSelect>
-                    <span class="select-text">{preset().name}</span>
-                    <MenuItemIndicator class="select-check">
-                      <Icon name="check" class="small" />
-                    </MenuItemIndicator>
-                  </MenuRadioItem>
-                )}
+              <PresetItem {...NONE} />
+              <For each={props.presets} keyed={({ id }) => id}>
+                {(preset) => <PresetItem id={preset().id} name={preset().name} />}
               </For>
             </MenuRadioGroup>
           </Scroller>
         </MenuContent>
       </Menu>
     </div>
+  );
+}
+
+function PresetItem(props: { id: string; name: string }) {
+  return (
+    <MenuRadioItem class="select-item" value={props.id} closeOnSelect>
+      <span class="select-text">{props.name}</span>
+      <MenuItemIndicator class="select-check">
+        <Icon name="check" class="small" />
+      </MenuItemIndicator>
+    </MenuRadioItem>
   );
 }

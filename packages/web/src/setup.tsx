@@ -13,7 +13,7 @@ import {
 } from "solid-js";
 
 import { AccountPicker } from "./account-picker.tsx";
-import { type Entry, type SetupId, library } from "./api.ts";
+import { type Entry, type SetupId } from "./api.ts";
 import { keyText, members, setupOf } from "./fleet.ts";
 import { recoverFocus, returnFocus, scrollToRow } from "./focus.ts";
 import { PresetMenu } from "./preset-menu.tsx";
@@ -25,7 +25,6 @@ import {
   type Step,
   added,
   draftOf,
-  hasMissing,
   hydrated,
   isMissing,
   ordered,
@@ -34,13 +33,14 @@ import {
   pruneMissing,
   reasonOf,
   removed,
+  scriptIds,
   wire,
   withPreset,
   withScript,
 } from "./setup-draft.ts";
 import { Sortable, SortableGrip, SortableItem } from "./sortable.ts";
 import type { Keys } from "./targets.ts";
-import { Act, Blocked, Icon, LoadProblem, createLoad, problem, useRemote } from "./ui.tsx";
+import { Act, Blocked, Icon, LoadProblem, createLibrary, problem, useRemote } from "./ui.tsx";
 
 const LAUNCH = [
   { key: "newWindow", label: "Open in a new window" },
@@ -54,10 +54,7 @@ export function SetupDialog(props: {
   onDeleted: () => void;
 }) {
   const remote = useRemote();
-  const load = createLoad(
-    () => true,
-    () => library(remote.token),
-  );
+  const load = createLibrary();
   const lib = createMemo(() => {
     const state = load.state();
     return state?.kind === "ok" ? state.value : null;
@@ -80,17 +77,19 @@ export function SetupDialog(props: {
   createEffect(lib, (loaded) => {
     if (loaded !== null) setDraft((current) => pruneMissing(current, loaded.entries));
   });
+  let synced = scriptIds(opened.draft);
   createEffect(remote.fleet, (fleet) => {
     const id = props.id;
     if (
       id === null ||
       fleet.instance !== opened.instance ||
-      fleet.accountsRevision !== opened.accountsRevision ||
-      !hasMissing(untrack(draft))
+      fleet.accountsRevision !== opened.accountsRevision
     )
       return;
     const fresh = draftOf(fleet, id);
-    setDraft((current) => hydrated(current, fresh));
+    const before = synced;
+    setDraft((current) => hydrated(current, fresh, before));
+    synced = new Map([...before, ...scriptIds(fresh)]);
   });
   const [error, setError] = createSignal<string | null>(null);
   const [deleting, setDeleting] = createSignal(false);
@@ -230,7 +229,11 @@ export function SetupDialog(props: {
               </h3>
             </div>
             <ColumnScroller class="step-list" tabindex={-1}>
-              <LoadProblem state={load.state()} onRetry={load.retry} loading="Loading scripts…" />
+              <LoadProblem
+                state={load.problem()}
+                onRetry={load.refresh}
+                loading="Loading scripts…"
+              />
               <Sortable
                 aria-labelledby="setup-scripts"
                 value={steps().map((step) => step.key)}
