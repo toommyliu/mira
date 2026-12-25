@@ -512,9 +512,9 @@ impl BarrierStep {
         }
         self.arrivals
             .iter()
-            .filter_map(|arrival| match arrival {
-                Some(MemberArrival::Gathered(value)) => Some(value.clone()),
-                _ => None,
+            .map(|arrival| match arrival {
+                Some(MemberArrival::Gathered(value)) => value.clone(),
+                _ => Value::Null,
             })
             .collect()
     }
