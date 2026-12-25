@@ -76,28 +76,31 @@ async function git(...args: string[]): Promise<string> {
   return stdout.trim();
 }
 
+export async function releaseTags(cwd: string): Promise<Release[]> {
+  const list = await git(
+    "-C",
+    cwd,
+    "tag",
+    "--merged",
+    "HEAD",
+    "--list",
+    "v*",
+    "--format=%(objectname) %(refname:strip=2)",
+  );
+  return list.split("\n").flatMap((line) => {
+    const [ref, tag] = line.split(" ");
+    return tag && ref && stableTag.test(tag) ? [{ tag, ref }] : [];
+  });
+}
+
 async function releases(): Promise<Release[]> {
-  const tags = async () => {
-    const list = await git(
-      "tag",
-      "--merged",
-      "HEAD",
-      "--list",
-      "v*",
-      "--format=%(objectname) %(refname:strip=2)",
-    );
-    return list.split("\n").flatMap((line) => {
-      const [ref, tag] = line.split(" ");
-      return tag && ref && stableTag.test(tag) ? [{ tag, ref }] : [];
-    });
-  };
   if ((await git("rev-parse", "--is-shallow-repository")) === "true") {
     await git("fetch", "--quiet", "--unshallow", "--tags", "origin");
   }
-  let found = await tags();
+  let found = await releaseTags(root);
   if (found.length === 0) {
     await git("fetch", "--quiet", "--tags", "origin");
-    found = await tags();
+    found = await releaseTags(root);
   }
   const current = manifestVersion(await readFile(join(root, "Cargo.toml"), "utf8"));
   const tag = `v${formatVersion(current)}`;
