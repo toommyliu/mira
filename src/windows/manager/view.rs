@@ -853,7 +853,7 @@ impl Manager {
                     .unwrap_or(Presence::Closed(None));
                 let card = if redact {
                     let alias = redacted::account_name(&account.id(), account.name.clone(), cx);
-                    redacted_card(alias, &redacted::presence(presence, cx), now)
+                    redacted_card(alias, &account, &redacted::presence(presence, cx), now)
                 } else {
                     card(&account, &presence, now)
                 };
@@ -1916,11 +1916,6 @@ impl Manager {
         let servers = ServerDirectory::servers(cx).to_vec();
         let this = cx.weak_entity();
         let server_items: Items = Rc::new(move |_, cx| {
-            if redacted::on(cx) {
-                return vec![
-                    MenuItem::action("Hidden while Redact is on", |_, _| {}).disabled(true),
-                ];
-            }
             let this = this.clone();
             let ids = ids.clone();
             let pick: PickServer = Rc::new(move |server, _, cx| {
