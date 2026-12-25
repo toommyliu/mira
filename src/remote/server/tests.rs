@@ -610,6 +610,33 @@ fn a_device_revoked_while_a_log_page_is_read_never_receives_it() {
 }
 
 #[test]
+fn log_lines_match_the_web_contract() {
+    let lines = [
+        script_log::ScriptLogLine {
+            id: 1,
+            at: 1000,
+            level: Level::Debug,
+            text: "Checking".into(),
+            detail: None,
+            run: false,
+            repeats: 2,
+        },
+        script_log::ScriptLogLine {
+            id: 2,
+            at: 2000,
+            level: Level::Error,
+            text: "Hunt failed".into(),
+            detail: Some("Timed out".into()),
+            run: true,
+            repeats: 1,
+        },
+    ];
+    let fixture: Value =
+        serde_json::from_str(include_str!("../../../packages/web/test/fixtures/log.json")).unwrap();
+    assert_eq!(json!(lines.each_ref().map(LineJson::of)), fixture);
+}
+
+#[test]
 fn a_pairing_body_that_stops_arriving_is_cut_off() {
     let harness = harness();
     let mut stream = connect(harness.port);

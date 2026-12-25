@@ -1,4 +1,5 @@
 import * as Schema from "effect/Schema";
+import type * as Wire from "./wire.generated.ts";
 
 export const API = 5;
 
@@ -255,7 +256,7 @@ export const Fleet = Schema.Struct({
 });
 export type Fleet = typeof Fleet.Type;
 
-const Hello = Schema.Struct({ api: Schema.Finite, instance: Instance, streamId: StreamId });
+export const Hello = Schema.Struct({ api: Schema.Finite, instance: Instance, streamId: StreamId });
 export type Hello = typeof Hello.Type;
 
 const Level = Schema.Literals(["debug", "info", "warn", "error"]);
@@ -386,12 +387,12 @@ export const Servers = Schema.Struct({
 export type Servers = typeof Servers.Type;
 export type Server = Servers["servers"][number];
 
-const Problem = Schema.Struct({
+export const Problem = Schema.Struct({
   error: Schema.String,
   names: Schema.optionalKey(Schema.Array(Schema.String)),
   confirm: Schema.optionalKey(Schema.String),
 });
-const Created = Schema.Struct({ setupId: Schema.optionalKey(SetupId) });
+export const Created = Schema.Struct({ setupId: Schema.optionalKey(SetupId) });
 
 export const decodeFleet = Schema.decodeUnknownExit(Schema.fromJsonString(Fleet));
 export const decodeHello = Schema.decodeUnknownExit(Schema.fromJsonString(Hello));
@@ -404,7 +405,7 @@ const decodeCreated = Schema.decodeUnknownExit(Created);
 
 export const Token = Schema.String.pipe(Schema.brand("Token"));
 export type Token = typeof Token.Type;
-const Paired = Schema.Struct({ token: Token });
+export const Paired = Schema.Struct({ token: Token });
 export type Session = typeof Paired.Type;
 const decodePaired = Schema.decodeUnknownExit(Paired);
 const decodeSession = Schema.decodeUnknownExit(Schema.fromJsonString(Paired));
@@ -434,7 +435,7 @@ export async function pair(grant: string): Promise<PairResult> {
       "Content-Type": "application/json",
       ...(previous === null ? {} : { Authorization: `Bearer ${previous.token}` }),
     },
-    body: JSON.stringify({ grant }),
+    body: JSON.stringify({ grant } satisfies Wire.Pairing),
   }).catch(() => null);
   if (response === null) return { kind: "failed" };
   if (response.status === 410) return { kind: "expired" };
@@ -507,10 +508,15 @@ export type Posted =
   | { kind: "signedOut" }
   | { kind: "unreachable" };
 
-export async function post(
+type Requests = {
+  "/api/v1/commands": Wire.Command;
+  "/api/v1/events/follow": Wire.Follow;
+};
+
+export async function post<Path extends keyof Requests>(
   token: Token,
-  path: string,
-  body: unknown,
+  path: Path,
+  body: Requests[Path],
   signal?: AbortSignal,
 ): Promise<Posted> {
   const response = await fetch(path, {

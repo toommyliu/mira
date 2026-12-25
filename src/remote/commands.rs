@@ -1,6 +1,6 @@
 use gpui::{App, AsyncApp, Task};
 use hyper::StatusCode;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use uuid::Uuid;
@@ -496,24 +496,33 @@ pub(super) fn handle(device: DeviceId, command: Command, mut reply: Reply, cx: &
     .detach();
 }
 
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Created {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    setup_id: Option<SetupId>,
+}
+
 enum Executed {
-    Done(Value),
+    Done(Option<SetupId>),
     Account(Task<DispatchOutcome>),
     Setup(Task<DispatchOutcome>),
 }
 
 impl Executed {
     async fn finish(self) -> Result<Value, Refusal> {
+        let done = |setup_id| Ok(json!(Created { setup_id }));
         let (outcome, withdrawn) = match self {
-            Self::Done(value) => return Ok(value),
+            Self::Done(setup_id) => return done(setup_id),
             Self::Account(task) => (task.await, Err(Refusal::Stale)),
-            Self::Setup(task) => (task.await, Ok(json!({}))),
+            Self::Setup(task) => (task.await, Ok(())),
         };
         match outcome {
-            DispatchOutcome::Reached => Ok(json!({})),
-            DispatchOutcome::Withdrawn => withdrawn,
-            DispatchOutcome::Unreached => Err(Refusal::Window),
+            DispatchOutcome::Reached => (),
+            DispatchOutcome::Withdrawn => withdrawn?,
+            DispatchOutcome::Unreached => return Err(Refusal::Window),
         }
+        done(None)
     }
 }
 
@@ -635,7 +644,7 @@ impl Action {
                 setup,
             } => {
                 let id = fleet::create_setup(setup.into(), Some(accounts_revision), cx).await?;
-                return Ok(Executed::Done(json!({"setupId":id})));
+                return Ok(Executed::Done(Some(id)));
             }
             UpdateSetup {
                 accounts_revision,
@@ -647,7 +656,7 @@ impl Action {
                 setup_id,
             } => {
                 let id = fleet::duplicate_setup(setup_id, Some(accounts_revision), cx).await?;
-                return Ok(Executed::Done(json!({"setupId":id})));
+                return Ok(Executed::Done(Some(id)));
             }
             DeleteSetup {
                 accounts_revision,
@@ -695,7 +704,7 @@ impl Action {
                 Ok::<_, Refusal>(())
             })?,
         }
-        Ok(Executed::Done(json!({})))
+        Ok(Executed::Done(None))
     }
 }
 

@@ -113,7 +113,22 @@ struct Library<'a> {
 struct Source<'a> {
     id: usize,
     name: &'a str,
-    kind: &'static str,
+    kind: SourceType,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum SourceType {
+    Folder,
+    Package,
+    Skua,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum ScriptKind {
+    TypeScript,
+    Skua,
 }
 
 #[derive(Serialize)]
@@ -124,7 +139,7 @@ struct Entry<'a> {
     folder: Option<&'a str>,
     description: Option<&'a str>,
     tags: &'a [gpui::SharedString],
-    kind: &'static str,
+    kind: ScriptKind,
     presets: Vec<commands::PresetSummary>,
     #[serde(rename = "presetsRevision")]
     presets_revision: u64,
@@ -141,9 +156,9 @@ fn serialize(
         .enumerate()
         .map(|(id, s)| {
             let kind = match s.kind {
-                SourceKind::Folder => "folder",
-                SourceKind::Package { .. } => "package",
-                SourceKind::Skua { .. } => "skua",
+                SourceKind::Folder => SourceType::Folder,
+                SourceKind::Package { .. } => SourceType::Package,
+                SourceKind::Skua { .. } => SourceType::Skua,
             };
             Source {
                 id,
@@ -166,9 +181,9 @@ fn serialize(
                 description: entry.description.as_deref(),
                 tags: &entry.tags,
                 kind: if crate::packages::is_skua_script(&entry.path) {
-                    "skua"
+                    ScriptKind::Skua
                 } else {
-                    "typescript"
+                    ScriptKind::TypeScript
                 },
                 presets: presets
                     .into_iter()
@@ -201,6 +216,15 @@ pub(super) fn inputs(id: String, mut reply: Reply, cx: &mut App) {
     .detach();
 }
 
+#[derive(Serialize)]
+struct ScriptInputs<'a> {
+    fields: &'a [script_inputs::InputField],
+    unread: bool,
+    presets: Vec<script_inputs::Preset>,
+    current: script_inputs::Values,
+    defaults: script_inputs::Values,
+}
+
 async fn inspect(id: &str, cx: &mut gpui::AsyncApp) -> Result<Value, Refusal> {
     let (path, identity) = cx
         .update(|cx| ScriptCatalog::resolve_id(id, cx))
@@ -230,12 +254,12 @@ async fn inspect(id: &str, cx: &mut gpui::AsyncApp) -> Result<Value, Refusal> {
             if let Some(reason) = &unread {
                 tracing::warn!(%reason, "couldn't read the script's options");
             }
-            Ok(json!({
-                "fields": definition.as_ref().map_or(&[][..], |d| d.fields()),
-                "unread": unread.is_some(),
-                "presets": presets,
-                "current": current,
-                "defaults": defaults,
+            Ok(json!(ScriptInputs {
+                fields: definition.as_ref().map_or(&[], |d| d.fields()),
+                unread: unread.is_some(),
+                presets,
+                current,
+                defaults,
             }))
         }
         ScriptInputsSnapshot::Broken(detail) => {

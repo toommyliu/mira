@@ -1,0 +1,25 @@
+{
+  "presence": "open",
+  "status": "needsYou",
+  "statusLabel": "Needs you",
+  "login": "online",
+  "percent": null,
+  "attempt": null,
+  "tabId": null,
+  "revision": null,
+  "title": null,
+  "setup": null,
+  "place": null,
+  "character": null,
+  "script": {
+    "id": null,
+    "name": "hunt.ts",
+    "path": "Bosses/hunt.ts",
+    "phase": "needsInput",
+    "activity": null,
+    "since": null
+  },
+  "blocker": { "kind": "missingInput", "label": "Missing input" },
+  "queue": { "paused": false, "waiting": [] },
+  "actions": ["close", "stop", "enqueue", "replace"]
+}
