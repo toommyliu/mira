@@ -63,6 +63,17 @@ export function split(input: string[], context: string): string[] {
   return members;
 }
 
+export function rustField(field: string, context: string, camel: boolean) {
+  const match = field.match(
+    /^(?:#\[serde\(([^)]*)\)\])?(?:pub |pub\((?:crate|super)\))?([a-z][a-z0-9]*(?:_[a-z0-9]+)*):(.+)$/,
+  );
+  if (!match?.[2] || !match[3]) throw new Error(`Unsupported field in ${context}: ${field}`);
+  const [, rule, name, type] = match;
+  const rename = rule?.match(/^rename="([A-Za-z_]\w*)"$/)?.[1];
+  const key = rename ?? (camel ? name.replace(/_(\w)/g, (_, c: string) => c.toUpperCase()) : name);
+  return { key, type, rule: rename ? undefined : rule };
+}
+
 const builtin = /^(?:String|bool|Option|Vec|Box|[iu](?:8|16|32|64|size)|f32|f64)$/;
 
 function imports(tree: string, prefix: string, bind: (local: string, path: string) => void) {
@@ -95,7 +106,7 @@ export class RustModule {
     for (const [i, token] of input.entries()) {
       if (token === "{") depth++;
       else if (token === "}") depth--;
-      else if (depth === 0 && token === "use") {
+      else if (depth === 0 && token === "use" && input[i + 1] !== "<") {
         const end = input.indexOf(";", i);
         if (end < 0) throw new Error(`Unterminated import in ${path}`);
         uses.push(joinTokens(input.slice(i + 1, end)));
@@ -200,7 +211,8 @@ export class RustModule {
       .slice(start + 2, start + 5)
       .join("")
       .match(/^<([PT])>$/)?.[1];
-    const open = start + (generic ? 5 : 2);
+    const lifetime = /^<'\w+>$/.test(input.slice(start + 2, start + 6).join(""));
+    const open = start + (generic ? 5 : lifetime ? 6 : 2);
     const serde = header.match(/^#\[serde\(([^)]*)\)\]$/)?.[1];
     const actual = serde ? split(tokens(serde), context) : [];
     const [left, right] = kind === "newtype" ? ["(", ")"] : ["{", "}"];
