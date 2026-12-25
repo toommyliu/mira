@@ -137,11 +137,6 @@ impl DropRegistryState {
     }
 }
 
-enum DropAction {
-    Accept,
-    Reject,
-}
-
 enum DropCheck {
     Done,
     RetryOnDrop,
@@ -427,30 +422,25 @@ async fn settle(
         if state.held.contains(&item.item_id()) {
             continue;
         }
-        let action = if state.registered(Some(item.item_id()), item.name(), &cache.names)
-            || config.accepts(&item)
-        {
-            DropAction::Accept
-        } else if config.reject_others && cache.loaded {
-            DropAction::Reject
-        } else {
+        let wanted = state.registered(Some(item.item_id()), item.name(), &cache.names)
+            || config.accepts(&item);
+        if !(wanted || config.reject_others && cache.loaded) {
             continue;
-        };
+        }
         if live.has_changed().unwrap_or(true) || live_quests.has_changed().unwrap_or(true) {
             return Ok(DropCheck::Done);
         }
         let query = item.query();
-        let done = match action {
-            DropAction::Accept => {
-                let (mut changes, mut quest_changes) = (live.clone(), live_quests.clone());
-                tokio::select! {
-                    biased;
-                    _ = changes.changed() => return Ok(DropCheck::Done),
-                    _ = quest_changes.changed() => return Ok(DropCheck::Done),
-                    done = drops::accept(loader, &listener.subscribe, &query) => done?,
-                }
+        let done = if wanted {
+            let (mut changes, mut quest_changes) = (live.clone(), live_quests.clone());
+            tokio::select! {
+                biased;
+                _ = changes.changed() => return Ok(DropCheck::Done),
+                _ = quest_changes.changed() => return Ok(DropCheck::Done),
+                done = drops::accept(loader, &listener.subscribe, &query) => done?,
             }
-            DropAction::Reject => drops::reject(loader, &query)?,
+        } else {
+            drops::reject(loader, &query)?
         };
         if listener.take_invalidation() {
             return Ok(DropCheck::RefreshQuests);
@@ -526,7 +516,7 @@ mod tests {
     use crate::{
         automation::{quests::Registered, register_items},
         bridge::{Events, Value},
-        domain::testing::{FakeLoader, readiness},
+        domain::testing::{FakeLoader, readiness, value},
     };
 
     #[derive(Clone, Copy)]
@@ -579,23 +569,14 @@ mod tests {
         quest_items: Vec<String>,
     }
 
-    fn object(fields: Vec<(&str, Value)>) -> Value {
-        Value::Object(
-            fields
-                .into_iter()
-                .map(|(key, value)| (key.to_owned(), value))
-                .collect(),
-        )
-    }
-
     fn row(drop: &Drop) -> Value {
-        object(vec![
-            ("itemId", Value::Number(drop.id)),
-            ("name", Value::String(drop.name.into())),
-            ("quantity", Value::Number(1.0)),
-            ("coins", Value::Bool(drop.coins)),
-            ("member", Value::Bool(drop.member)),
-        ])
+        value(json!({
+            "itemId": drop.id,
+            "name": drop.name,
+            "quantity": 1,
+            "coins": drop.coins,
+            "member": drop.member,
+        }))
     }
 
     fn selected(list: &List, args: &[Value]) -> Option<usize> {

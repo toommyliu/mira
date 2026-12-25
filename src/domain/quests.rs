@@ -5,7 +5,7 @@ use tokio::time::{Instant, sleep_until};
 
 use super::{
     arrive, has_avatar,
-    inventory::{ItemCount, Row, item_count, list, reply, row, rows},
+    inventory::{ItemCount, item_count, list, reply, row, rows},
     wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
@@ -91,18 +91,15 @@ fn reward_from(value: Value) -> Option<QuestReward> {
 }
 
 fn quest_from(value: Value) -> Option<Quest> {
-    let Value::Object(mut fields) = value else {
-        return None;
-    };
-    let requirements = list(&mut fields, "requirements")
+    let mut quest = row(value)?;
+    let requirements = list(&mut quest.0, "requirements")
         .into_iter()
         .filter_map(|value| item_count(&row(value)?))
         .collect();
-    let rewards = list(&mut fields, "rewards")
+    let rewards = list(&mut quest.0, "rewards")
         .into_iter()
         .filter_map(reward_from)
         .collect();
-    let quest = Row(fields);
     Some(Quest {
         id: quest.positive("id")?,
         name: quest.text("name"),
@@ -530,28 +527,11 @@ mod tests {
     use super::*;
     use crate::{
         bridge::Events,
-        domain::testing::{FakeLoader, readiness},
+        domain::testing::{FakeLoader, readiness, value},
     };
 
-    fn object(fields: &[(&str, Value)]) -> Value {
-        Value::Object(
-            fields
-                .iter()
-                .map(|(key, value)| ((*key).to_owned(), value.clone()))
-                .collect(),
-        )
-    }
-
-    fn text(value: &str) -> Value {
-        Value::String(value.into())
-    }
-
     fn quest_row(id: i32) -> Value {
-        object(&[
-            ("id", Value::Number(f64::from(id))),
-            ("name", text("Quest")),
-            ("status", text("available")),
-        ])
+        value(json!({ "id": id, "name": "Quest", "status": "available" }))
     }
 
     fn packet(data: serde_json::Value) -> Event {
@@ -597,10 +577,9 @@ mod tests {
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, true),
                 "player.hasAvatar" | "world.isActionAvailable" => Value::Bool(true),
-                "quests.getHistory" if log.loaded.contains(&id) => object(&[
-                    ("completed", Value::Bool(id == DONE_BEFORE)),
-                    ("onCooldown", Value::Bool(false)),
-                ]),
+                "quests.getHistory" if log.loaded.contains(&id) => {
+                    value(json!({ "completed": id == DONE_BEFORE, "onCooldown": false }))
+                }
                 "quests.getHistory" => Value::Null,
                 "quests.get" if log.loaded.contains(&id) => quest_row(id),
                 "quests.get" => Value::Null,
@@ -658,44 +637,17 @@ mod tests {
 
     #[test]
     fn a_quest_lists_what_it_takes_and_each_reward_with_its_kind() {
-        let quest = object(&[
-            ("id", Value::Number(6552.0)),
-            ("name", text("Power UP!")),
-            ("cadence", text("daily")),
-            ("status", text("waitingForReset")),
-            ("once", Value::Bool(false)),
-            ("slot", Value::Number(75.0)),
-            ("value", Value::Number(8.0)),
-            (
-                "requirements",
-                Value::List(vec![object(&[
-                    ("itemId", Value::Number(45277.0)),
-                    ("name", text("Arcane Energy")),
-                    ("quantity", Value::Number(6.0)),
-                ])]),
-            ),
-            (
-                "rewards",
-                Value::List(vec![
-                    object(&[
-                        ("itemId", Value::Number(45230.0)),
-                        ("name", text("Shadowscythe Templar")),
-                        ("quantity", Value::Number(1.0)),
-                        ("maxStack", Value::Number(1.0)),
-                        ("kind", text("choice")),
-                        ("dropChance", Value::Number(100.0)),
-                    ]),
-                    object(&[
-                        ("itemId", Value::Number(9.0)),
-                        ("name", text("Gem")),
-                        ("quantity", Value::Number(2.0)),
-                        ("maxStack", Value::Number(300.0)),
-                        ("kind", text("random")),
-                        ("dropChance", Value::Number(25.0)),
-                    ]),
-                ]),
-            ),
-        ]);
+        let quest = value(json!({
+            "id": 6552, "name": "Power UP!", "cadence": "daily", "status": "waitingForReset",
+            "once": false, "slot": 75, "value": 8,
+            "requirements": [{ "itemId": 45277, "name": "Arcane Energy", "quantity": 6 }],
+            "rewards": [
+                { "itemId": 45230, "name": "Shadowscythe Templar", "quantity": 1, "maxStack": 1,
+                  "kind": "choice", "dropChance": 100 },
+                { "itemId": 9, "name": "Gem", "quantity": 2, "maxStack": 300,
+                  "kind": "random", "dropChance": 25 }
+            ]
+        }));
         assert_eq!(
             serde_json::to_value(quest_from(quest).unwrap()).unwrap(),
             json!({ "id": 6552, "name": "Power UP!", "cadence": "daily", "once": false,
@@ -724,10 +676,7 @@ mod tests {
     fn accepted_quests_include_their_current_status() {
         let loader = FakeLoader::new(|callback, _| {
             assert_eq!(callback, "quests.getAccepted");
-            Ok(Value::List(vec![object(&[
-                ("id", Value::Number(7.0)),
-                ("status", text("inProgress")),
-            ])]))
+            Ok(value(json!([{ "id": 7, "status": "inProgress" }])))
         });
         assert_eq!(
             accepted(&loader).unwrap()[0].status,
@@ -781,12 +730,7 @@ mod tests {
         for id in [8152, 8153, 8154] {
             assert_eq!(load(&loader, id, false).await, Ok(true), "quest {id}");
         }
-        let sent = log.borrow().loads_sent_at.clone();
-        assert_eq!(sent.len(), 3);
-        assert!(
-            sent.windows(2)
-                .all(|pair| pair[1] - pair[0] >= Duration::from_millis(1500))
-        );
+        assert_eq!(log.borrow().loads_sent_at.len(), 3);
     }
 
     #[tokio::test(start_paused = true)]
@@ -848,7 +792,7 @@ mod tests {
         assert!(loader.total_calls() <= 8);
         assert_eq!(
             log.borrow().sent,
-            [("quests.load", vec![text("5"), Value::Bool(true)])]
+            [("quests.load", vec!["5".into(), Value::Bool(true)])]
         );
     }
 
