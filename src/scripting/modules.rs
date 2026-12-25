@@ -439,7 +439,9 @@ fn compile(
     Ok((generated.code, LineMap(tokens)))
 }
 
-impl Resolver for Modules {
+pub(super) struct ModuleResolver(pub(super) Modules);
+
+impl Resolver for ModuleResolver {
     fn resolve<'js>(
         &mut self,
         ctx: &Ctx<'js>,
@@ -447,13 +449,15 @@ impl Resolver for Modules {
         name: &str,
         _attributes: Option<ImportAttributes<'js>>,
     ) -> Result<String> {
-        self.resolve_name(base, name).map_err(|reason| {
-            Exception::throw_message(ctx, &self.import_error(base, name, &reason))
+        self.0.resolve_name(base, name).map_err(|reason| {
+            Exception::throw_message(ctx, &self.0.import_error(base, name, &reason))
         })
     }
 }
 
-impl Loader for Modules {
+pub(super) struct ModuleLoader(pub(super) Modules);
+
+impl Loader for ModuleLoader {
     fn load<'js>(
         &mut self,
         ctx: &Ctx<'js>,
@@ -461,6 +465,7 @@ impl Loader for Modules {
         _attributes: Option<ImportAttributes<'js>>,
     ) -> Result<Module<'js, Declared>> {
         let (source, cleanup) = self
+            .0
             .source(name)
             .map_err(|message| Exception::throw_message(ctx, &message))?;
         let module = Module::declare(ctx.clone(), name, source)?;
