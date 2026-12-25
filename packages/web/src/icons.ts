@@ -11,6 +11,7 @@ import download from "lucide-static/icons/download.svg?raw";
 import more from "lucide-static/icons/ellipsis.svg?raw";
 import redacted from "lucide-static/icons/eye-off.svg?raw";
 import visible from "lucide-static/icons/eye.svg?raw";
+import grip from "lucide-static/icons/grip-vertical.svg?raw";
 import overview from "lucide-static/icons/house.svg?raw";
 import clear from "lucide-static/icons/list-x.svg?raw";
 import login from "lucide-static/icons/log-in.svg?raw";
@@ -18,6 +19,7 @@ import system from "lucide-static/icons/monitor.svg?raw";
 import some from "lucide-static/icons/minus.svg?raw";
 import dark from "lucide-static/icons/moon.svg?raw";
 import pause from "lucide-static/icons/pause.svg?raw";
+import pencil from "lucide-static/icons/pencil.svg?raw";
 import play from "lucide-static/icons/play.svg?raw";
 import plus from "lucide-static/icons/plus.svg?raw";
 import restart from "lucide-static/icons/rotate-ccw.svg?raw";
@@ -48,12 +50,14 @@ export const ICONS = {
   down,
   download,
   failed,
+  grip,
   launch,
   light,
   login,
   more,
   overview,
   pause,
+  pencil,
   play,
   plus,
   redacted,

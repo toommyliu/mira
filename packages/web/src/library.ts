@@ -1,11 +1,11 @@
 import type { Entry, Library, ScriptId } from "./api.ts";
-import type { Options } from "./select.tsx";
 import { hasWords } from "./words.ts";
 
+export const matchesScript = ({ name, folder, description, tags }: Entry, query: string) =>
+  hasWords([name, folder, description, ...tags], query);
+
 export function searchScripts(entries: readonly Entry[], query: string): Entry[] {
-  return entries.filter((entry) =>
-    hasWords([entry.name, entry.folder, entry.description, ...entry.tags], query),
-  );
+  return entries.filter((entry) => matchesScript(entry, query));
 }
 
 export function folders(entries: readonly Entry[]): { folder: string | null; entries: Entry[] }[] {
@@ -36,11 +36,4 @@ export function lookalikeSources({ sources, entries }: Library): ReadonlyMap<Scr
       return shared && name !== undefined ? [[entry.id, name] as const] : [];
     }),
   );
-}
-
-export function scriptOptions(entries: readonly Entry[]): Options {
-  return folders(entries).flatMap((group): Options => {
-    const items = group.entries.map((entry) => ({ value: entry.id, label: entry.name }));
-    return group.folder === null ? items : [{ type: "group", label: group.folder, items }];
-  });
 }

@@ -379,7 +379,7 @@ test("a preset deleted on the Mac has to be chosen again", async () => {
   replies.push({ ...REFUSED, status: 422, error: "The preset was deleted." });
   await act(["Run on 1 account", "press"]);
 
-  await vi.waitFor(() => find("button", "Missing preset"));
+  await vi.waitFor(() => find("button", "Presets: Missing preset"));
   expect(why()).toContain("Couldn't run on 1 account. See why in the list.");
   expect(why()).toContain("Choose another preset");
   expect(find("button", "Run on 1 account").ariaDisabled).toBe("true");
@@ -1303,59 +1303,72 @@ test("only the current server and offline servers can't be picked", async () => 
 });
 
 const stepNames = () =>
-  [...document.querySelectorAll(".step-row")].map(
-    (row) => row.querySelector(".select-value")?.textContent,
+  [...document.querySelectorAll(".step-row")].map((row) =>
+    row.querySelector(".step-script")?.textContent.trim(),
   );
 
-async function name(value: string) {
-  const input = find<HTMLInputElement>(".setup-dialog input:not([type])");
+async function type(input: HTMLInputElement, value: string) {
   input.value = value;
   input.dispatchEvent(new InputEvent("input", { bubbles: true }));
   await settle();
 }
 
-test("a new setup saves its scripts in order with the accounts checked", async () => {
+const name = (value: string) => type(find<HTMLInputElement>("input", "Setup name"), value);
+
+const offered = () =>
+  [...document.querySelectorAll<HTMLElement>(".script-list [role=option]:not([hidden])")].map(
+    (option) => option.textContent.trim(),
+  );
+
+async function pickFrom(opener: string, script: string) {
+  await press(opener);
+  find(".script-list [role=option]", script).click();
+  await settle();
+}
+
+async function keys(element: HTMLElement, ...pressed: KeyboardEventInit[]) {
+  for (const init of pressed) {
+    element.dispatchEvent(
+      new KeyboardEvent("keydown", { ...init, bubbles: true, cancelable: true }),
+    );
+    await settle();
+  }
+}
+
+test("a new setup saves its scripts in order with the accounts picked", async () => {
   const { orders } = show(daily(), editor(null));
   await settle();
-  await name("Farm");
-  await press("Add script");
-  expect(document.activeElement).toBe(find("button", "Step 1 script"));
-  await press("Add script");
-  await press("Add script");
-  expect(document.activeElement).toBe(find("button", "Step 3 script"));
+  expect(document.activeElement).toBe(find("input", "Setup name"));
   await press("Create setup");
-  expect(described(find("button", "Create setup"))).toContain("Choose a script for every step");
-
-  await act(
-    ["Step 1 script", "setValue", "farm"],
-    ["Step 2 script", "setValue", "hunt"],
-    ["Step 2 inputs", "setValue", "engineer"],
-    ["Step 3 script", "setValue", "hunt"],
-    ["ruby", "setChecked", true],
-    ["jade", "setChecked", true],
-  );
+  expect(described(find("button", "Create setup"))).toContain("Name the setup");
+  await name("Farm");
+  await pickFrom("Add script", "Farm gold");
+  expect(document.activeElement).toBe(find("button", "Add script"));
+  await pickFrom("Add script", "Hunt Ultra");
+  await pickFrom("Add script", "Hunt Ultra");
   expect(stepNames()).toEqual(["Farm gold", "Hunt Ultra", "Hunt Ultra"]);
+  await act(
+    ["Step 2 presets", "setValue", "engineer"],
+    ["Accounts", "setValue", ["account:jade", "account:ruby"]],
+  );
 
   const farm = find("button", "Step 1 script");
   farm.focus();
-  farm.dispatchEvent(
-    new KeyboardEvent("keydown", {
-      key: "ArrowDown",
-      altKey: true,
-      bubbles: true,
-      cancelable: true,
-    }),
-  );
-  await settle();
+  await keys(farm, { key: "ArrowDown", altKey: true });
   expect(stepNames()).toEqual(["Hunt Ultra", "Farm gold", "Hunt Ultra"]);
   expect(document.activeElement).toBe(farm);
   expect(farm.ariaLabel).toBe("Step 2 script");
   expect(farm.ariaExpanded).toBe("false");
 
-  await press("Move step 2 down");
+  const grip = find("button", "Reorder step 2");
+  grip.focus();
+  await keys(grip, { key: " " }, { key: "ArrowDown" }, { key: " " });
+  expect(stepNames()).toEqual(["Hunt Ultra", "Hunt Ultra", "Farm gold"]);
+  expect(document.activeElement).toBe(find("button", "Reorder step 3"));
+
   await press("Remove step 2");
   expect(document.activeElement).toBe(find("button", "Remove step 2"));
-  await act(["jade", "setChecked", false]);
+  await act(["Accounts", "setValue", ["account:ruby"]]);
   await press("Create setup");
   expect(orders).toEqual([
     {
@@ -1374,15 +1387,166 @@ test("a new setup saves its scripts in order with the accounts checked", async (
   ]);
 });
 
+test("adding a script searches names and folders like the Run dialog", async () => {
+  show(daily(), editor(null));
+  await settle();
+  await press("Add script");
+  expect(offered()).toEqual(["Hunt Ultra", "Farm gold"]);
+  const search = find<HTMLInputElement>(".script-list:not([hidden]) input", "Search scripts");
+  await type(search, "bosses gold");
+  expect(offered()).toEqual(["Farm gold"]);
+  await type(search, "void");
+  expect(offered()).toEqual([]);
+  expect(find(".script-list:not([hidden]) .empty").textContent).toBe("No scripts match.");
+});
+
+test("a step shows its presets only while its script has some", async () => {
+  const current = daily();
+  show(current, editor(only(current.setups).id));
+  await settle();
+  expect(find("button", "Step 1 presets: No preset")).toBeTruthy();
+  await pickFrom("Step 1 script", "Farm gold");
+  expect(stepNames()).toEqual(["Farm gold"]);
+  expect(document.querySelectorAll(".step-row .presets")).toHaveLength(0);
+});
+
+test("a step whose preset was deleted says so", async () => {
+  const current = daily({ steps: [step("hunt", "Hunt Ultra", { presetId: "old" })] });
+  show(current, editor(only(current.setups).id));
+  await settle();
+  expect(find("button", "Step 1 presets: Missing preset")).toBeTruthy();
+});
+
+const threeSteps = () =>
+  daily({
+    steps: [step("hunt", "Hunt Ultra"), step("farm", "Farm gold"), step("hunt", "Hunt Ultra")],
+  });
+
+test("Alt and an arrow keep moving the same step", async () => {
+  const current = threeSteps();
+  show(current, editor(only(current.setups).id));
+  await settle();
+  const farm = find("button", "Step 2 script");
+  farm.focus();
+  await keys(farm, { key: "ArrowDown", altKey: true });
+  expect(stepNames()).toEqual(["Hunt Ultra", "Hunt Ultra", "Farm gold"]);
+  await keys(farm, { key: "ArrowUp", altKey: true });
+  expect(document.activeElement).toBe(farm);
+  await keys(farm, { key: "ArrowUp", altKey: true });
+  expect(stepNames()).toEqual(["Farm gold", "Hunt Ultra", "Hunt Ultra"]);
+  expect(document.activeElement).toBe(farm);
+});
+
+test("Alt and an arrow leave the steps alone while a step's list is open", async () => {
+  const current = threeSteps();
+  show(current, editor(only(current.setups).id));
+  await settle();
+  const before = stepNames();
+  await press("Step 2 script");
+  await keys(find(".script-list:not([hidden]) input", "Search scripts"), {
+    key: "ArrowUp",
+    altKey: true,
+  });
+  expect(stepNames()).toEqual(before);
+  await press("Step 1 presets: No preset");
+  await keys(find("[role=menuitemradio]", "No preset"), { key: "ArrowDown", altKey: true });
+  expect(stepNames()).toEqual(before);
+});
+
+test("saving with a step picked up keeps the order on screen", async () => {
+  const current = threeSteps();
+  const { orders } = show(current, editor(only(current.setups).id));
+  await settle();
+  const grip = find("button", "Reorder step 2");
+  grip.focus();
+  await keys(grip, { key: " " }, { key: "ArrowUp" });
+  expect(stepNames()).toEqual(["Farm gold", "Hunt Ultra", "Hunt Ultra"]);
+  find("button", "Save").focus();
+  await settle();
+  await press("Save");
+  expect(orders).toMatchObject([
+    { setup: { steps: [{ scriptId: "farm" }, { scriptId: "hunt" }, { scriptId: "hunt" }] } },
+  ]);
+});
+
+test("clearing a deleted preset leaves focus on the step's script", async () => {
+  const current = daily({ steps: [step("farm", "Farm gold", { presetId: "old" })] });
+  show(current, editor(only(current.setups).id));
+  await settle();
+  const menu = find("button", "Step 1 presets: Missing preset");
+  menu.focus();
+  await press("Step 1 presets: Missing preset");
+  find("[role=menuitemradio]", "No preset").click();
+  await settle();
+  expect(document.querySelectorAll(".step-row .presets")).toHaveLength(0);
+  expect(document.activeElement).toBe(find("button", "Step 1 script"));
+});
+
 test("a lone step can't move and removing it leaves focus on Add script", async () => {
   const current = daily();
   show(current, editor(only(current.setups).id));
   await settle();
   expect(stepNames()).toEqual(["Hunt Ultra"]);
-  expect(document.querySelectorAll("[aria-label^='Move step']")).toHaveLength(0);
+  expect(document.querySelectorAll("[aria-label^='Reorder step']")).toHaveLength(0);
+  const script = find("button", "Step 1 script");
+  script.focus();
+  await keys(script, { key: "ArrowDown", altKey: true });
+  expect(script.ariaExpanded).toBe("true");
+  await keys(find(".script-list:not([hidden]) input", "Search scripts"), { key: "Escape" });
   await press("Remove step 1");
   expect(stepNames()).toEqual([]);
   expect(document.activeElement).toBe(find("button", "Add script"));
+});
+
+test("Enter in the name saves the setup once it can be saved", async () => {
+  const { orders } = show(daily(), editor(null));
+  await settle();
+  const submit = () => {
+    find<HTMLFormElement>(".setup-dialog form").requestSubmit();
+    return settle();
+  };
+  await submit();
+  expect(orders).toEqual([]);
+  await name("Farm");
+  await submit();
+  expect(orders).toMatchObject([{ type: "create_setup", setup: { name: "Farm" } }]);
+});
+
+test("backing out of deleting a setup keeps the editor open", async () => {
+  const current = daily();
+  const onClose = vi.fn();
+  const { orders } = show(current, () => (
+    <SetupDialog
+      id={only(current.setups).id}
+      onClose={onClose}
+      onSaved={() => {}}
+      onDeleted={() => {}}
+    />
+  ));
+  await settle();
+  await press("Delete");
+  const keep = find("button", "Keep setup");
+  expect(document.activeElement).toBe(keep);
+  expect(described(keep).join()).toContain("Delete Daily?");
+  await keys(keep, { key: "Escape" });
+  expect(document.activeElement).toBe(find("button", "Delete"));
+  expect(onClose).not.toHaveBeenCalled();
+
+  await press("Delete");
+  await press("Delete setup");
+  expect(orders).toMatchObject([{ type: "delete_setup", setupId: DAILY }]);
+});
+
+test("a setup deleted elsewhere takes its delete question with it", async () => {
+  const current = daily();
+  const { update } = show(current, editor(only(current.setups).id));
+  await settle();
+  await press("Delete");
+  update(fleet({ ...current, setups: [] }));
+  await settle();
+  const buttons = [...document.querySelectorAll(".setup-dialog .dialog-foot button")];
+  expect(buttons.map((button) => button.textContent)).toEqual(["Save"]);
+  expect(find("[role=dialog]").contains(document.activeElement)).toBe(true);
 });
 
 test("a script Mira hasn't found yet fills in without losing edits", async () => {
@@ -1391,11 +1555,11 @@ test("a script Mira hasn't found yet fills in without losing edits", async () =>
   const current = saved(null);
   const { orders, update } = show(current, editor(only(current.setups).id));
   await settle();
-  expect(stepNames()).toEqual(["Hunt Ultra · missing", "Farm gold"]);
+  expect(stepNames()).toEqual(["Hunt UltraMissing", "Farm gold"]);
   expect(find("button", "Step 1 script").ariaInvalid).toBe("true");
   expect(find("button", "Step 2 script").ariaInvalid).toBe("false");
   await name("Dailies");
-  await press("Move step 1 down");
+  await keys(find("button", "Step 1 script"), { key: "ArrowDown", altKey: true });
   await press("Save");
   expect(described(find("button", "Save"))).toContain("Replace missing scripts before saving");
 
@@ -1740,11 +1904,11 @@ test("a restarted Mira closes the open schedule", async () => {
   expect(schedule()).toBeNull();
 });
 
-const setupName = () => find<HTMLInputElement>(".setup-dialog input:not([type])").value;
+const setupName = () => find<HTMLInputElement>("input", "Setup name").value;
 
 for (const [action, type, submit] of [
   ["save", "update_setup", () => press("Save")],
-  ["delete", "delete_setup", () => press("Delete").then(() => press("Delete"))],
+  ["delete", "delete_setup", () => press("Delete").then(() => press("Delete setup"))],
 ] as const) {
   for (const [outcome, answer] of [
     ["accepted", accepted],
@@ -1756,7 +1920,7 @@ for (const [action, type, submit] of [
       await submit();
       const { body, answer: resolve } = only(commands);
       expect(body).toMatchObject({ type, setupId: DAILY });
-      await press("Cancel");
+      await press("Close");
 
       await goTo("Boss");
       await press("Edit setup");
@@ -1782,7 +1946,7 @@ test("deleting a setup closes its editor and shows every account", async () => {
   const { commands } = await openDashboard(`/setup/${DAILY}`);
   await press("Edit setup");
   await press("Delete");
-  await press("Delete");
+  await press("Delete setup");
   await only(commands).answer(accepted());
   expect(document.querySelector(".setup-dialog")).toBeNull();
   await vi.waitFor(() => expect(heading()).toBe("All accounts"));
@@ -2036,7 +2200,7 @@ test("a refused 422 setup save marks an edited script stale and fleet updates ne
   const { commands, update } = await openDashboard(`/setup/${DAILY}`, start, [LIBRARY, refreshed]);
   await press("Edit setup");
   await name("Daily renamed");
-  await act(["Step 1 script", "setValue", "farm"]);
+  await pickFrom("Step 1 script", "Farm gold");
   await press("Save");
   await only(commands).answer(
     Response.json({ error: "The script changed or moved." }, { status: 422 }),
@@ -2049,7 +2213,7 @@ test("a refused 422 setup save marks an edited script stale and fleet updates ne
   await press("Save");
   expect(commands).toHaveLength(1);
 
-  await act(["Step 1 script", "setValue", "farm-v2"]);
+  await pickFrom("Step 1 script", "Farm gold");
   expect(find("button", "Save").getAttribute("aria-disabled")).toBeNull();
   await press("Save");
   expect(commands).toHaveLength(2);
@@ -2555,7 +2719,7 @@ test("search opens setups and the dialogs its actions name", async () => {
   await vi.waitFor(() => expect(heading()).toBe("Daily"));
 
   await choose("new setup");
-  expect(dialogTitle()).toBe("New setup");
+  expect(find('[role="dialog"]').ariaLabel).toBe("New setup");
   await key(find('[role="dialog"]'), { key: "Escape" });
   expect(document.activeElement).toBe(find("h1"));
 
@@ -2736,7 +2900,7 @@ test("the sidebar lists every setup, marks the open one and starts a new one", a
   expect(marked()).toBe("WeeklyNo script");
 
   await press("New setup");
-  expect(find('[role="dialog"] h2').textContent).toBe("New setup");
+  expect(find('[role="dialog"]').ariaLabel).toBe("New setup");
 });
 
 const chooseFrom = async (name: string, item: string) => {
@@ -2754,7 +2918,7 @@ for (const [where, path] of [
     const { commands } = await openDashboard(path);
     await chooseFrom("Boss", "Edit");
     expect(setupName()).toBe("Boss");
-    await press("Cancel");
+    await press("Close");
     await vi.waitFor(() => expect(document.activeElement).toBe(find("button", "Boss actions")));
     expect(commands).toEqual([]);
   });
@@ -3178,8 +3342,8 @@ test("with Redact on, a setup starts and saves under its real name", async () =>
   commands.length = 0;
 
   await press("Edit setup");
-  expect(find(".setup-dialog").textContent).toContain("Hidden while Redact is on");
-  expect(document.querySelector(".setup-dialog input:not([type])")).toBeNull();
+  expect(find(".setup-dialog").textContent).toContain("The real name is hidden");
+  expect(document.querySelector("input[aria-label='Setup name']")).toBeNull();
   expect(leaks()).toBe(false);
   await press("Save");
   expect(only(commands).body).toMatchObject({

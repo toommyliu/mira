@@ -9,14 +9,12 @@ import {
   added,
   draftOf,
   hydrated,
-  moved,
+  ordered,
   picked,
-  presetOptions,
+  presetsFor,
   pruneMissing,
   reasonOf,
   removed,
-  toggled,
-  unlisted,
   wire,
   withPreset,
   withScript,
@@ -25,10 +23,9 @@ import { account, entry, fleet, only, setup, step } from "./fixtures.ts";
 
 const preset = (id: string, name: string) => ({ id: Schema.decodeSync(PresetId)(id), name });
 
-const LIBRARY = [
-  entry("hunt", { name: "Hunt Ultra", presets: [preset("engineer", "Engineer")] }),
-  entry("farm", { name: "Farm gold" }),
-];
+const HUNT = entry("hunt", { name: "Hunt Ultra", presets: [preset("engineer", "Engineer")] });
+const FARM = entry("farm", { name: "Farm gold" });
+const LIBRARY = [HUNT, FARM];
 
 const engineer = { presetId: "engineer", presetName: "Engineer" };
 
@@ -56,19 +53,11 @@ const stepAt = (draft: Draft, at: number) => {
   return found;
 };
 
-const scripts = (draft: Draft) => draft.steps.map(({ pick }) => ("name" in pick ? pick.name : ""));
+const scripts = (draft: Draft) => draft.steps.map(({ pick }) => pick.name);
 
 test("a saved setup opens with its steps and its accounts in account order", () => {
   const draft = open(daily(true));
   assert.equal(reasonOf(draft), null);
-  assert.deepEqual(
-    draft.rows.map((row) => [row.name, row.on]),
-    [
-      ["ana", true],
-      ["bo", false],
-      ["cy", true],
-    ],
-  );
   assert.deepEqual(wire(draft), {
     name: "Daily",
     steps: [
@@ -82,17 +71,14 @@ test("a saved setup opens with its steps and its accounts in account order", () 
 });
 
 test("a new setup starts empty and needs only a name", () => {
-  const current = daily(true);
-  const blank = draftOf(current, null);
+  const blank = draftOf(daily(true), null);
   assert.equal(reasonOf(blank), "Name the setup");
   const named = { ...blank, name: " Farm " };
   assert.equal(reasonOf(named), null);
-  assert.deepEqual(wire(named).members, []);
-  const draft = toggled(named, only(current.accounts.slice(1, 2)).id, true);
-  assert.deepEqual(wire(draft), {
+  assert.deepEqual(wire(named), {
     name: "Farm",
     steps: [],
-    members: ["bo"],
+    members: [],
     launch: { grid: false, newWindow: false },
   });
 });
@@ -102,8 +88,8 @@ test("scripts the library hadn't scanned yet fill in once their IDs arrive", () 
   assert.equal(reasonOf(opened), "Replace missing scripts before saving");
 
   const edited = {
-    ...picked(moved(opened, stepAt(opened, 0).key, 1), stepAt(opened, 2).key, (pick) =>
-      withScript(pick, LIBRARY, "farm"),
+    ...picked(ordered(opened, ["1", "0", "2"]), stepAt(opened, 2).key, (pick) =>
+      withScript(pick, FARM),
     ),
     name: "Daily runs",
   };
@@ -119,76 +105,68 @@ test("scripts the library hadn't scanned yet fill in once their IDs arrive", () 
   assert.equal(hydrated(draft, fresh), draft);
 });
 
-test("a step added after removing a missing one stays blank when IDs arrive", () => {
+test("a script added after removing a missing one stays itself when IDs arrive", () => {
   const opened = open(daily(false));
-  const replaced = added(removed(opened, stepAt(opened, 2).key));
-  assert.deepEqual(scripts(hydrated(replaced, open(daily(true)))), ["Hunt Ultra", "Farm gold", ""]);
-});
-
-test("every added step needs a script before the setup can be saved", () => {
-  const opened = open(daily(true));
-  const draft = added(opened);
-  assert.equal(reasonOf(draft), "Choose a script for every step");
-  const { key } = stepAt(draft, 3);
-  const chosen = picked(draft, key, (pick) => withScript(pick, LIBRARY, "farm"));
-  assert.equal(reasonOf(chosen), null);
-  assert.deepEqual(scripts(chosen), ["Hunt Ultra", "Farm gold", "Hunt Ultra", "Farm gold"]);
-  assert.deepEqual(wire(removed(draft, key)), wire(opened));
-});
-
-test("moves stay within the list and removing a step keeps the others", () => {
-  const draft = open(daily(true));
-  const { key } = stepAt(draft, 1);
-  assert.deepEqual(scripts(moved(draft, key, -1)), ["Farm gold", "Hunt Ultra", "Hunt Ultra"]);
-  assert.deepEqual(scripts(moved(draft, key, 1)), ["Hunt Ultra", "Hunt Ultra", "Farm gold"]);
-  assert.equal(moved(draft, stepAt(draft, 0).key, -1), draft);
-  assert.equal(moved(draft, stepAt(draft, 2).key, 1), draft);
-  assert.deepEqual(scripts(removed(draft, key)), ["Hunt Ultra", "Hunt Ultra"]);
-});
-
-test("a step keeps offering the script it uses until the library lists it", () => {
-  assert.deepEqual(unlisted(stepAt(open(daily(false)), 0).pick, []), [
-    { value: "missing", label: "Hunt Ultra · missing" },
+  const replaced = added(removed(opened, stepAt(opened, 2).key), FARM);
+  assert.deepEqual(scripts(hydrated(replaced, open(daily(true)))), [
+    "Hunt Ultra",
+    "Farm gold",
+    "Farm gold",
   ]);
+});
+
+test("an added script goes last with no preset and can be removed again", () => {
+  const opened = open(daily(true));
+  const draft = added(opened, HUNT);
+  assert.equal(reasonOf(draft), null);
+  assert.deepEqual(wire(draft).steps.at(-1), { scriptId: "hunt", presetId: null });
+  assert.deepEqual(wire(removed(draft, stepAt(draft, 3).key)), wire(opened));
+});
+
+test("reordering keeps each script's preset", () => {
+  const draft = ordered(open(daily(true)), ["1", "2", "0"]);
+  assert.deepEqual(wire(draft).steps, [
+    { scriptId: "farm", presetId: null },
+    { scriptId: "hunt", presetId: null },
+    { scriptId: "hunt", presetId: "engineer" },
+  ]);
+});
+
+test("a step offers its script's presets, or its saved one until the library loads", () => {
   const { pick } = stepAt(open(daily(true)), 0);
-  assert.deepEqual(unlisted(pick, [entry("farm")]), [{ value: "hunt", label: "Hunt Ultra" }]);
-  assert.deepEqual(unlisted(pick, LIBRARY), []);
-  assert.deepEqual(unlisted({ kind: "none" }, []), []);
+  assert.deepEqual(presetsFor(pick, LIBRARY), HUNT.presets);
+  assert.deepEqual(presetsFor(pick, []), [preset("engineer", "Engineer")]);
+  assert.deepEqual(presetsFor(withScript(pick, FARM), LIBRARY), []);
+  assert.deepEqual(presetsFor(stepAt(open(daily(false)), 0).pick, LIBRARY), []);
 });
 
 test("a step keeps its preset until another preset or script is chosen", () => {
-  const { pick } = stepAt(open(daily(true)), 0);
-  const saved = { value: "", label: "Current inputs" };
-  assert.deepEqual(presetOptions(pick, LIBRARY), [saved, { value: "engineer", label: "Engineer" }]);
-  assert.equal(withScript(pick, LIBRARY, "hunt"), pick);
-  assert.deepEqual(presetOptions(withScript(pick, LIBRARY, "farm"), LIBRARY), [saved]);
-
-  const gone = fleet({
-    setups: [setup({ steps: [step("hunt", "Hunt Ultra", { presetId: "old" })] })],
-  });
-  const missing = stepAt(open(gone), 0).pick;
-  assert.deepEqual(presetOptions(missing, LIBRARY), [
-    saved,
-    { value: "old", label: "Missing preset" },
-    { value: "engineer", label: "Engineer" },
-  ]);
-  assert.equal(withPreset(missing, LIBRARY, "old"), missing);
-
-  const presetFor = (value: string) =>
-    only(
-      wire({
-        ...open(gone),
-        steps: [{ key: 0, pick: withPreset(missing, LIBRARY, value) }],
-      }).steps,
-    ).presetId;
-  assert.equal(presetFor("engineer"), "engineer");
-  assert.equal(presetFor(""), null);
+  const draft = open(daily(true));
+  const { key, pick } = stepAt(draft, 0);
+  const presetAfter = (change: (current: typeof pick) => typeof pick) =>
+    wire(picked(draft, key, change)).steps[0]?.presetId;
+  assert.equal(
+    presetAfter((current) => withScript(current, HUNT)),
+    "engineer",
+  );
+  assert.equal(
+    presetAfter((current) => withScript(current, FARM)),
+    null,
+  );
+  assert.equal(
+    presetAfter((current) => withPreset(current, preset("solo", "Solo"))),
+    "solo",
+  );
+  assert.equal(
+    presetAfter((current) => withPreset(current, null)),
+    null,
+  );
 });
 
 test("pruning against a refreshed library marks removed scripts stale so hydration never reverts edits", () => {
   const edited = {
     ...picked(open(daily(true)), stepAt(open(daily(true)), 0).key, (pick) =>
-      withScript(pick, LIBRARY, "farm"),
+      withScript(pick, FARM),
     ),
     name: "Edited",
   };

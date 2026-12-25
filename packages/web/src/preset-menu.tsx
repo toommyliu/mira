@@ -15,6 +15,7 @@ import { Icon } from "./ui.tsx";
 const NONE = { id: "", name: "No preset" };
 
 export function PresetMenu(props: {
+  label?: string;
   presets: readonly Preset[];
   value: PresetId | null;
   edited: boolean;
@@ -22,6 +23,7 @@ export function PresetMenu(props: {
 }) {
   const chosen = () => props.presets.find(({ id }) => id === props.value);
   const missing = () => props.value !== null && chosen() === undefined;
+  const label = () => props.label ?? "Presets";
   return (
     <div class="presets">
       <Show when={props.edited && chosen() !== undefined}>
@@ -31,7 +33,7 @@ export function PresetMenu(props: {
         <MenuTrigger
           class="btn"
           data-variant="secondary"
-          aria-label={missing() ? "Missing preset" : `Presets: ${(chosen() ?? NONE).name}`}
+          aria-label={`${label()}: ${missing() ? "Missing preset" : (chosen() ?? NONE).name}`}
         >
           <Icon name={missing() ? "alert" : "bookmark"} />
           <span class="presets-name">
@@ -42,7 +44,7 @@ export function PresetMenu(props: {
         <MenuContent class="select-list" align="end" sideOffset={4}>
           <Scroller class="select-options" tabindex={-1}>
             <MenuRadioGroup
-              aria-label="Presets"
+              aria-label={label()}
               value={props.value ?? NONE.id}
               onValueChange={(next) =>
                 props.onChange(props.presets.find(({ id }) => id === next)?.id ?? null)
