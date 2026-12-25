@@ -543,7 +543,7 @@ fn setup<'js>(
             ctx.clone(),
             move |ctx: Ctx<'js>, id: u64, request: String| -> rquickjs::Result<()> {
                 let request: ScriptRequest = serde_json::from_str(&request).map_err(|error| {
-                    Exception::throw_type(&ctx, &format!("Mira can't send {request}: {error}"))
+                    Exception::throw_type(&ctx, &format!("Mira can't send this request: {error}"))
                 })?;
                 let id = CallId(id);
                 if matches!(request, ScriptRequest::Follow(super::follow::Request::Stop)) {

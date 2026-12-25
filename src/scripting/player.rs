@@ -3,6 +3,7 @@ use serde_json::json;
 
 use super::calls::CallResult;
 use crate::{
+    automation::config::present,
     bridge::{self, BridgeError, Event, Loader, Packets, Subscription},
     domain::{
         self,
@@ -76,6 +77,7 @@ pub(crate) enum Request {
     WalkTo {
         x: f64,
         y: f64,
+        #[serde(default, deserialize_with = "present")]
         speed: Option<f64>,
     },
     Rest {

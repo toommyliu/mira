@@ -3,6 +3,7 @@ use serde_json::json;
 
 use super::calls::CallResult;
 use crate::{
+    automation::config::present,
     bridge::{self, Event, Loader, Subscription},
     domain::{
         self,
@@ -32,13 +33,16 @@ pub(crate) enum Request {
         query: ShopItemQuery,
     },
     IsOpen {
+        #[serde(default, deserialize_with = "present")]
         shop_id: Option<i32>,
     },
     Close {
+        #[serde(default, deserialize_with = "present")]
         shop_id: Option<i32>,
     },
     CanBuy {
         query: ShopItemQuery,
+        #[serde(default, deserialize_with = "present")]
         quantity: Option<i32>,
     },
     MaxBuyQuantity {
@@ -46,10 +50,12 @@ pub(crate) enum Request {
     },
     Buy {
         query: ShopItemQuery,
+        #[serde(default, deserialize_with = "present")]
         quantity: Option<i32>,
     },
     Sell {
         query: ItemQuery,
+        #[serde(default, deserialize_with = "present")]
         quantity: Option<i32>,
     },
     EnhanceItem {

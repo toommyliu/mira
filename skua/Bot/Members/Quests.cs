@@ -137,12 +137,9 @@ public sealed class Quests(Game game, Paths paths, Func<IScriptInterface> bot) :
     public bool CanCompleteFullCheck(int id) => CanComplete(id);
 
     public bool Complete(int id, int itemId = -1, bool special = false) =>
-        game.Request("quests", "complete", new
-        {
-            questId = id,
-            turnIns = 1,
-            rewardItemId = itemId > 0 ? itemId : (int?)null,
-        })?.GetValue<bool>() == true
+        game.Request("quests", "complete", itemId > 0
+            ? new { questId = id, turnIns = 1, rewardItemId = itemId }
+            : new { questId = id, turnIns = 1 })?.GetValue<bool>() == true
         || !IsInProgress(id);
 
     public void Complete(params int[] ids)

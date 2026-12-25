@@ -3,6 +3,7 @@ use serde_json::json;
 
 use super::calls::CallResult;
 use crate::{
+    automation::config::present,
     bridge::{self, Loader},
     domain::{arguments::Wanted, house, inventory::ItemQuery},
 };
@@ -24,6 +25,7 @@ pub(crate) enum Request {
     },
     Contains {
         query: ItemQuery,
+        #[serde(default, deserialize_with = "present")]
         quantity: Option<Wanted>,
     },
     Slots,

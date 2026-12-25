@@ -68,6 +68,7 @@ pub(crate) enum Request {
 pub(crate) struct Farm {
     pub(crate) monster: MonsterQuery,
     pub(crate) item: ItemQuery,
+    #[serde(default, deserialize_with = "present")]
     pub(crate) quantity: Option<Wanted>,
     pub(crate) stay_in_cell: Option<bool>,
     pub(crate) prefer_most_matches: Option<bool>,

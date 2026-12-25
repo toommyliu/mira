@@ -97,14 +97,16 @@ public sealed class Shops : IScriptShop
             Sell(item!, quantity);
     }
 
-    private void Buy(object query, int quantity) =>
-        game.Request("shops", "buy", new { query, quantity = quantity == -1 ? (int?)null : quantity });
+    private static object Order(object query, int quantity) =>
+        quantity == -1 ? new { query } : new { query, quantity };
+
+    private void Buy(object query, int quantity) => game.Request("shops", "buy", Order(query, quantity));
 
     private void Sell(InventoryItem item, int quantity)
     {
         if (ProtectFavorites && bot().Inventory.IsFavorited(item.ID))
             return;
-        game.Request("shops", "sell", new { query = new { itemId = item.ID }, quantity = quantity == -1 ? (int?)null : quantity });
+        game.Request("shops", "sell", Order(new { itemId = item.ID }, quantity));
     }
 
     private void Remember()
