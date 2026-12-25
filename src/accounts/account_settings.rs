@@ -1,17 +1,20 @@
 use std::{
-    collections::{HashMap, hash_map::Entry},
+    collections::{HashMap, HashSet},
     fs, io,
     path::PathBuf,
+    sync::{Arc, Mutex},
 };
 
+use futures::{FutureExt as _, channel::oneshot, future::Shared};
 use gpui::{App, Global};
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    accounts::AccountId,
+    accounts::{AccountId, AccountsStore},
     automation::{auto_relogin, game_settings, scripts, settings::Automation},
     data_file,
     domain::same_name,
+    settings::save::{Queue, SaveState, Writer},
 };
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -19,6 +22,33 @@ use crate::{
 pub(crate) struct AccountSettings {
     pub(crate) scripts: scripts::Settings,
     pub(crate) options: GameOptions,
+}
+
+impl AccountSettings {
+    // A tab opened before a retry can have older values for untouched options.
+    pub(crate) fn edit_scripts(&mut self, before: scripts::Settings, after: scripts::Settings) {
+        let scripts = &mut self.scripts;
+        if before.safe_start_stop != after.safe_start_stop {
+            scripts.safe_start_stop = after.safe_start_stop;
+        }
+        if before.restart_after_reconnect != after.restart_after_reconnect {
+            scripts.restart_after_reconnect = after.restart_after_reconnect;
+        }
+        if before.rooms != after.rooms {
+            scripts.rooms = after.rooms;
+        }
+        for (rule, old, new) in [
+            (&mut scripts.stalled, before.stalled, after.stalled),
+            (&mut scripts.every, before.every, after.every),
+        ] {
+            if old.action != new.action {
+                rule.action = new.action;
+            }
+            if old.minutes != new.minutes {
+                rule.minutes = new.minutes;
+            }
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,28 +78,94 @@ impl GameOptions {
 
 const SETTINGS: &str = "settings.json";
 
-pub(crate) struct AccountSettingsStore {
+type Operation = Box<dyn FnOnce(&mut Files) + Send>;
+type Edit = Box<dyn FnOnce(&mut AccountSettings) + Send>;
+
+enum Unsaved {
+    // Don't apply an edit to defaults if we couldn't read or back up the original.
+    Unread(Vec<Edit>),
+    Edited(Box<AccountSettings>),
+}
+
+struct Failure {
+    error: io::ErrorKind,
+    pending: Unsaved,
+}
+
+struct FolderMove {
+    from: AccountId,
+    to: AccountId,
+    error: io::ErrorKind,
+}
+
+struct Saved {
     root: PathBuf,
-    settings: HashMap<AccountId, AccountSettings>,
+    settings: Mutex<HashMap<AccountId, AccountSettings>>,
+}
+
+impl Saved {
+    fn get(&self, account: &AccountId) -> AccountSettings {
+        self.settings
+            .lock()
+            .unwrap()
+            .get(account)
+            .cloned()
+            .unwrap_or_default()
+    }
+
+    fn read(&self, account: &AccountId) -> io::Result<(PathBuf, AccountSettings)> {
+        let path = self.folder(account)?.join(SETTINGS);
+        if let Some(settings) = self.settings.lock().unwrap().get(account) {
+            return Ok((path, settings.clone()));
+        }
+        let settings: AccountSettings = data_file::load_json(&path)?;
+        self.settings
+            .lock()
+            .unwrap()
+            .insert(account.clone(), settings.clone());
+        Ok((path, settings))
+    }
+
+    fn folder(&self, account: &AccountId) -> io::Result<PathBuf> {
+        let name = account.as_str();
+        if name.is_empty() || name.starts_with('.') || name.contains(['/', '\0']) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                format!("{name:?} can't name a folder"),
+            ));
+        }
+        Ok(self.root.join(name))
+    }
+}
+
+pub(crate) struct Files {
+    saved: Arc<Saved>,
+    failed: HashMap<AccountId, Failure>,
+    // Keep the order when the next account takes the first one's old name.
+    moves: Vec<FolderMove>,
+    removals: HashMap<AccountId, io::ErrorKind>,
+}
+
+type FolderChange = Shared<oneshot::Receiver<Vec<AccountId>>>;
+
+pub(crate) struct AccountSettingsStore {
+    saved: Arc<Saved>,
+    writer: Writer<Operation>,
+    folders: Option<FolderChange>,
 }
 
 impl Global for AccountSettingsStore {}
 
 impl AccountSettingsStore {
-    pub(crate) fn open(root: PathBuf) -> Self {
-        let entries = match fs::read_dir(&root) {
-            Ok(entries) => entries,
-            Err(error) => {
-                if error.kind() != io::ErrorKind::NotFound {
-                    tracing::warn!(%error, folder = %root.display(), "couldn't read character settings");
-                }
-                return Self {
-                    root,
-                    settings: HashMap::new(),
-                };
+    pub(crate) fn open(root: PathBuf) -> Files {
+        let entries = fs::read_dir(&root).inspect_err(|error| {
+            if error.kind() != io::ErrorKind::NotFound {
+                tracing::warn!(%error, folder = %root.display(), "couldn't read character settings");
             }
-        };
+        });
         let settings = entries
+            .into_iter()
+            .flatten()
             .filter_map(|entry| {
                 let folder = entry.ok()?.path();
                 let path = folder.join(SETTINGS);
@@ -80,78 +176,257 @@ impl AccountSettingsStore {
                 Some((AccountId::of(name), data_file::load_json(&path).ok()?))
             })
             .collect();
-        Self { root, settings }
-    }
-
-    pub(crate) fn get(&self, account_id: &AccountId) -> AccountSettings {
-        self.settings.get(account_id).cloned().unwrap_or_default()
-    }
-
-    pub(crate) fn change(
-        &mut self,
-        account_id: &AccountId,
-        edit: impl FnOnce(&mut AccountSettings),
-    ) -> io::Result<()> {
-        let path = self.folder(account_id)?.join(SETTINGS);
-        let previous = match self.settings.entry(account_id.clone()) {
-            Entry::Occupied(entry) => entry.into_mut(),
-            Entry::Vacant(entry) => entry.insert(data_file::load_json(&path)?),
-        };
-        let mut settings = previous.clone();
-        edit(&mut settings);
-        if settings != *previous {
-            data_file::write_json(&path, &settings)?;
-            *previous = settings;
+        Files {
+            saved: Arc::new(Saved {
+                root,
+                settings: Mutex::new(settings),
+            }),
+            failed: HashMap::new(),
+            moves: Vec::new(),
+            removals: HashMap::new(),
         }
-        Ok(())
     }
 
-    pub(crate) fn rename(&mut self, from: &AccountId, to: &AccountId) -> io::Result<()> {
-        let (old, new) = (self.folder(from)?, self.folder(to)?);
-        if !old.try_exists()? || new.try_exists()? {
+    pub(crate) fn folder(&self, account: &AccountId) -> io::Result<PathBuf> {
+        self.saved.folder(account)
+    }
+}
+
+impl Files {
+    pub(crate) fn install(mut self, cx: &mut App) {
+        let saved = self.saved.clone();
+        let writer = Writer::new(
+            Queue::All,
+            move |operation: Operation| {
+                operation(&mut self);
+                self.problem()
+            },
+            cx,
+        );
+        cx.set_global(AccountSettingsStore {
+            saved,
+            writer,
+            folders: None,
+        });
+    }
+
+    fn change(
+        &mut self,
+        account: &AccountId,
+        edit: impl FnOnce(&mut AccountSettings) + Send + 'static,
+    ) -> io::Result<()> {
+        // A manual sign-in can edit a character without adding it back to Manager.
+        self.removals.remove(account);
+        self.save(account, Some(Box::new(edit)))
+    }
+
+    fn save(&mut self, account: &AccountId, edit: Option<Edit>) -> io::Result<()> {
+        let loaded = match self
+            .moves
+            .iter()
+            .find(|m| &m.from == account || &m.to == account)
+        {
+            Some(m) => Err(io::Error::from(m.error)),
+            None => self.saved.read(account),
+        };
+        let (path, previous) = match loaded {
+            Ok(loaded) => loaded,
+            Err(error) => {
+                let pending = self.failed.remove(account).map(|failure| failure.pending);
+                let mut pending = pending.unwrap_or_else(|| Unsaved::Unread(Vec::new()));
+                if let Some(edit) = edit {
+                    match &mut pending {
+                        Unsaved::Unread(edits) => edits.push(edit),
+                        Unsaved::Edited(settings) => edit(settings),
+                    }
+                }
+                self.failed.insert(
+                    account.clone(),
+                    Failure {
+                        error: error.kind(),
+                        pending,
+                    },
+                );
+                return Err(error);
+            }
+        };
+        let mut next = match self.failed.remove(account).map(|failure| failure.pending) {
+            Some(Unsaved::Edited(settings)) => *settings,
+            Some(Unsaved::Unread(edits)) => {
+                let mut settings = previous.clone();
+                for edit in edits {
+                    edit(&mut settings);
+                }
+                settings
+            }
+            None => previous.clone(),
+        };
+        if let Some(edit) = edit {
+            edit(&mut next);
+        }
+        if next == previous {
             return Ok(());
         }
-        fs::rename(old, &new)?;
-        if let Some(settings) = self.settings.remove(from) {
-            self.settings.insert(to.clone(), settings);
-        } else {
-            self.settings.remove(to);
+        if let Err(error) = data_file::write_json(&path, &next) {
+            self.failed.insert(
+                account.clone(),
+                Failure {
+                    error: error.kind(),
+                    pending: Unsaved::Edited(Box::new(next)),
+                },
+            );
+            return Err(error);
+        }
+        self.saved
+            .settings
+            .lock()
+            .unwrap()
+            .insert(account.clone(), next);
+        Ok(())
+    }
+
+    fn move_folder(&self, from: &AccountId, to: &AccountId) -> io::Result<()> {
+        if from == to {
+            return Ok(());
+        }
+        let (old, new) = (self.saved.folder(from)?, self.saved.folder(to)?);
+        if new.try_exists()? {
+            return Err(io::ErrorKind::AlreadyExists.into());
+        }
+        if old.try_exists()? {
+            fs::rename(old, new)?;
         }
         Ok(())
     }
 
-    pub(crate) fn forget(&mut self, account_id: &AccountId) -> io::Result<()> {
-        self.settings.remove(account_id);
-        data_file::remove_folder(&self.folder(account_id)?)
+    fn take_source(&mut self, account: &AccountId) -> AccountId {
+        match self.moves.iter().position(|m| &m.to == account) {
+            Some(index) => self.moves.remove(index).from,
+            None => account.clone(),
+        }
     }
 
-    pub(crate) fn folder(&self, account_id: &AccountId) -> io::Result<PathBuf> {
-        let name = account_id.as_str();
-        if name.is_empty() || name.starts_with('.') || name.contains(['/', '\0']) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("{name:?} can't name a folder"),
-            ));
+    fn rename(&mut self, from: &AccountId, to: &AccountId) -> io::Result<()> {
+        self.removals.remove(from);
+        self.removals.remove(to);
+        let source = self.take_source(from);
+        if self.moves.iter().any(|m| m.from == source) || self.failed.contains_key(to) {
+            return Ok(());
         }
-        Ok(self.root.join(name))
+        let moved = self.move_folder(&source, to);
+        if let Err(error) = &moved {
+            if error.kind() == io::ErrorKind::AlreadyExists
+                && !self.failed.contains_key(from)
+                && !self.moves.iter().any(|m| &m.from == to)
+            {
+                // A previous character already owns this folder. Keep both files intact.
+                return Ok(());
+            }
+            self.moves.push(FolderMove {
+                from: source,
+                to: to.clone(),
+                error: error.kind(),
+            });
+        }
+        if let Some(pending) = self.failed.remove(from) {
+            self.failed.insert(to.clone(), pending);
+        }
+        let mut saved = self.saved.settings.lock().unwrap();
+        if let Some(settings) = saved.remove(from) {
+            saved.insert(to.clone(), settings);
+        } else {
+            saved.remove(to);
+        }
+        moved
+    }
+
+    fn forget(&mut self, account: &AccountId) -> io::Result<()> {
+        self.failed.remove(account);
+        self.saved.settings.lock().unwrap().remove(account);
+        let source = self.take_source(account);
+        if self.moves.iter().any(|m| m.from == source) {
+            return Ok(());
+        }
+        self.removals.remove(&source);
+        let result = self
+            .saved
+            .folder(&source)
+            .and_then(|folder| data_file::remove_folder(&folder));
+        if let Err(error) = &result {
+            self.removals.insert(source, error.kind());
+        }
+        result
+    }
+
+    fn retry(&mut self, current: Option<&HashSet<AccountId>>) {
+        for mut pending in std::mem::take(&mut self.moves) {
+            if let Err(error) = self.move_folder(&pending.from, &pending.to) {
+                tracing::error!(%error, "couldn't move the character folder");
+                pending.error = error.kind();
+                self.moves.push(pending);
+            }
+        }
+        let mut retry: Vec<_> = self.failed.keys().cloned().collect();
+        if let Some(current) = current {
+            for account in std::mem::take(&mut self.removals).into_keys() {
+                if current.contains(&account) {
+                    // A partial removal may have left settings on disk. Read them again.
+                    retry.push(account);
+                } else if let Err(error) = self.forget(&account) {
+                    tracing::error!(%error, "couldn't remove the character folder");
+                }
+            }
+        }
+        for account in retry {
+            if let Err(error) = self.save(&account, None) {
+                tracing::error!(%error, "couldn't retry account settings");
+            }
+        }
+    }
+
+    fn problem(&self) -> Option<io::ErrorKind> {
+        self.moves
+            .first()
+            .map(|m| m.error)
+            .or_else(|| self.removals.values().next().copied())
+            .or_else(|| self.failed.values().next().map(|failure| failure.error))
     }
 
     fn move_auto_attack_profile(&mut self, from: &str, to: Option<&str>) {
-        let using: Vec<AccountId> = self
+        let uses = |settings: &AccountSettings| {
+            settings
+                .options
+                .auto_attack_profile
+                .as_deref()
+                .is_some_and(|name| same_name(name, from))
+        };
+        let using: Vec<_> = self
+            .saved
             .settings
+            .lock()
+            .unwrap()
             .iter()
-            .filter(|(_, settings)| {
-                settings
-                    .options
-                    .auto_attack_profile
-                    .as_deref()
-                    .is_some_and(|name| same_name(name, from))
-            })
-            .map(|(account, _)| account.clone())
+            .filter(|(id, settings)| !self.failed.contains_key(id) && uses(settings))
+            .map(|(id, _)| id.clone())
+            .chain(
+                self.failed
+                    .iter()
+                    .filter_map(|(id, failure)| match &failure.pending {
+                        Unsaved::Edited(settings) if !uses(settings) => None,
+                        _ => Some(id.clone()),
+                    }),
+            )
             .collect();
         for account in using {
-            if let Err(error) = self.change(&account, |settings| {
-                settings.options.auto_attack_profile = to.map(str::to_owned);
+            let (from, to) = (from.to_owned(), to.map(str::to_owned));
+            if let Err(error) = self.change(&account, move |settings| {
+                let profile = &mut settings.options.auto_attack_profile;
+                if profile
+                    .as_deref()
+                    .is_some_and(|name| same_name(name, &from))
+                {
+                    *profile = to;
+                }
             }) {
                 tracing::error!(%error, "couldn't update the auto attack profile in account settings");
             }
@@ -161,7 +436,7 @@ impl AccountSettingsStore {
 
 #[cfg(test)]
 pub(crate) fn init(root: PathBuf, cx: &mut App) {
-    cx.set_global(AccountSettingsStore::open(root));
+    AccountSettingsStore::open(root).install(cx);
 }
 
 pub(crate) fn folder(account_id: &AccountId, cx: &App) -> io::Result<PathBuf> {
@@ -169,33 +444,104 @@ pub(crate) fn folder(account_id: &AccountId, cx: &App) -> io::Result<PathBuf> {
 }
 
 pub(crate) fn get(account: &AccountId, cx: &App) -> AccountSettings {
-    cx.global::<AccountSettingsStore>().get(account)
+    cx.global::<AccountSettingsStore>().saved.get(account)
 }
 
-pub(crate) fn change(account: &AccountId, cx: &mut App, edit: impl FnOnce(&mut AccountSettings)) {
-    if let Err(error) = cx
-        .global_mut::<AccountSettingsStore>()
-        .change(account, edit)
-    {
-        tracing::error!(%error, "couldn't save account settings");
+pub(crate) fn save_state(cx: &App) -> SaveState {
+    cx.try_global::<AccountSettingsStore>()
+        .map_or(SaveState::Saved, |store| store.writer.state())
+}
+
+fn submit(cx: &App, operation: impl FnOnce(&mut Files) + Send + 'static) {
+    cx.global::<AccountSettingsStore>()
+        .writer
+        .submit(Box::new(operation));
+}
+
+fn change_folders(cx: &mut App, operation: impl FnOnce(&mut Files) + Send + 'static) {
+    let (done, pending) = oneshot::channel();
+    cx.global_mut::<AccountSettingsStore>().folders = Some(pending.shared());
+    submit(cx, move |files| {
+        operation(files);
+        let blocked = files
+            .moves
+            .iter()
+            .flat_map(|m| [m.from.clone(), m.to.clone()])
+            .collect();
+        let _ = done.send(blocked);
+    });
+}
+
+pub(crate) fn pending_folders(cx: &App) -> Option<impl Future<Output = ()> + use<>> {
+    let folders = cx.try_global::<AccountSettingsStore>()?.folders.as_ref()?;
+    folders
+        .peek()
+        .is_none()
+        .then(|| folders.clone().map(|_| ()))
+}
+
+pub(crate) fn move_failed(account: &AccountId, cx: &App) -> bool {
+    cx.try_global::<AccountSettingsStore>()
+        .and_then(|store| store.folders.as_ref()?.peek())
+        .is_some_and(|result| {
+            result
+                .as_ref()
+                .map_or(true, |failed| failed.contains(account))
+        })
+}
+
+pub(crate) fn retry(cx: &mut App) {
+    if matches!(save_state(cx), SaveState::Failed(_)) {
+        let current = cx
+            .try_global::<AccountsStore>()
+            .filter(|store| store.open_error().is_none())
+            .map(|store| {
+                store
+                    .accounts()
+                    .iter()
+                    .map(|account| account.id())
+                    .collect()
+            });
+        change_folders(cx, move |store| store.retry(current.as_ref()));
     }
+}
+
+pub(crate) fn change(
+    account: &AccountId,
+    cx: &App,
+    edit: impl FnOnce(&mut AccountSettings) + Send + 'static,
+) {
+    let account = account.clone();
+    submit(cx, move |store| {
+        if let Err(error) = store.change(&account, edit) {
+            tracing::error!(%error, "couldn't save account settings");
+        }
+    });
 }
 
 pub(crate) fn rename(from: &AccountId, to: &AccountId, cx: &mut App) {
-    if let Err(error) = cx.global_mut::<AccountSettingsStore>().rename(from, to) {
-        tracing::error!(%error, "couldn't move a character's settings and shared objects to the new username");
-    }
+    let (from, to) = (from.clone(), to.clone());
+    change_folders(cx, move |store| {
+        if let Err(error) = store.rename(&from, &to) {
+            tracing::error!(%error, "couldn't move a character's settings and shared objects to the new username");
+        }
+    });
 }
 
 pub(crate) fn forget(account: &AccountId, cx: &mut App) {
-    if let Err(error) = cx.global_mut::<AccountSettingsStore>().forget(account) {
-        tracing::error!(%error, "couldn't delete a removed account's settings and shared objects");
-    }
+    let account = account.clone();
+    change_folders(cx, move |store| {
+        if let Err(error) = store.forget(&account) {
+            tracing::error!(%error, "couldn't delete a removed account's settings and shared objects");
+        }
+    });
 }
 
-pub(crate) fn move_auto_attack_profile(from: &str, to: Option<&str>, cx: &mut App) {
-    cx.global_mut::<AccountSettingsStore>()
-        .move_auto_attack_profile(from, to);
+pub(crate) fn move_auto_attack_profile(from: &str, to: Option<&str>, cx: &App) {
+    let (from, to) = (from.to_owned(), to.map(str::to_owned));
+    submit(cx, move |store| {
+        store.move_auto_attack_profile(&from, to.as_deref())
+    });
 }
 
 #[cfg(test)]
@@ -231,10 +577,13 @@ mod tests {
         let mut store = AccountSettingsStore::open(folder.clone());
         let alice = AccountId::of("Alice");
         let bob = AccountId::of("bob");
-        assert_eq!(store.get(&alice).scripts, scripts::Settings::default());
-        assert!(store.get(&alice).scripts.safe_start_stop);
         assert_eq!(
-            store.get(&alice).scripts.rooms,
+            store.saved.get(&alice).scripts,
+            scripts::Settings::default()
+        );
+        assert!(store.saved.get(&alice).scripts.safe_start_stop);
+        assert_eq!(
+            store.saved.get(&alice).scripts.rooms,
             Rooms::Private { room: None }
         );
         store
@@ -256,7 +605,7 @@ mod tests {
         assert_eq!(files(&folder), ["alice", "bob"]);
         assert_eq!(files(&folder.join("alice")), ["settings.json"]);
         let reopened = AccountSettingsStore::open(folder.clone());
-        let saved = reopened.get(&AccountId::of("ALICE"));
+        let saved = reopened.saved.get(&AccountId::of("ALICE"));
         assert!(saved.scripts.restart_after_reconnect);
         assert_eq!(
             saved.scripts.rooms,
@@ -268,7 +617,7 @@ mod tests {
         assert!(saved.options.game.rendering.minimal());
         assert_eq!(saved.options.frame_rate, Some(30));
         assert_eq!(saved.options.relogin.delay_seconds, 20);
-        let bob = reopened.get(&bob);
+        let bob = reopened.saved.get(&bob);
         assert!(!bob.scripts.safe_start_stop);
         assert!(!bob.scripts.restart_after_reconnect);
         assert!(!bob.options.game.hide_players);
@@ -292,7 +641,7 @@ mod tests {
         let folder = tempfile::tempdir().unwrap();
         let alice = AccountId::of("alice");
         let mut store = AccountSettingsStore::open(folder.path().to_owned());
-        let account = store.folder(&alice).unwrap();
+        let account = store.saved.folder(&alice).unwrap();
         fs::create_dir_all(&account).unwrap();
         let path = account.join(SETTINGS);
         let saved = r#"{"options":{"frameRate":30}}"#;
@@ -301,7 +650,7 @@ mod tests {
         store
             .change(&alice, |settings| settings.options.frame_rate = Some(30))
             .unwrap();
-        assert_eq!(store.get(&alice).options.frame_rate, Some(30));
+        assert_eq!(store.saved.get(&alice).options.frame_rate, Some(30));
         assert_eq!(fs::read_to_string(path).unwrap(), saved);
     }
 
@@ -313,25 +662,180 @@ mod tests {
         store
             .change(&alice, |settings| settings.options.frame_rate = Some(30))
             .unwrap();
-        let path = store.folder(&alice).unwrap().join(SETTINGS);
+        let path = store.saved.folder(&alice).unwrap().join(SETTINGS);
         fs::remove_file(&path).unwrap();
         fs::create_dir(&path).unwrap();
 
         let edit = |settings: &mut AccountSettings| settings.options.frame_rate = Some(60);
         store.change(&alice, edit).unwrap_err();
-        assert_eq!(store.get(&alice).options.frame_rate, Some(30));
+        assert_eq!(store.saved.get(&alice).options.frame_rate, Some(30));
 
         fs::remove_dir(path).unwrap();
         store.change(&alice, edit).unwrap();
-        assert_eq!(store.get(&alice).options.frame_rate, Some(60));
+        assert_eq!(store.saved.get(&alice).options.frame_rate, Some(60));
         assert_eq!(
             AccountSettingsStore::open(folder.clone())
+                .saved
                 .get(&alice)
                 .options
                 .frame_rate,
             Some(60)
         );
         fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[gpui::test]
+    fn retry_applies_blocked_edits_to_the_recovered_file(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let alice = AccountId::of("alice");
+        let path = dir.path().join("alice/settings.json");
+        fs::create_dir(path.parent().unwrap()).unwrap();
+        fs::write(&path, "{").unwrap();
+        let lock = data_file::block_replacement(&path);
+        cx.update(|cx| {
+            init(dir.path().into(), cx);
+            change(&alice, cx, |s| s.options.frame_rate = Some(30));
+            change(&alice, cx, |s| s.options.frame_rate = Some(60));
+            move_auto_attack_profile("Boss", Some("Raid"), cx);
+        });
+        cx.run_until_parked();
+        assert!(matches!(cx.read(save_state), SaveState::Failed(_)));
+        assert_eq!(fs::read_to_string(&path).unwrap(), "{");
+        drop(lock);
+        fs::write(
+            &path,
+            r#"{"scripts":{"safeStartStop":false},"options":{"autoAttackProfile":"Boss"}}"#,
+        )
+        .unwrap();
+        cx.update(retry);
+        cx.run_until_parked();
+        assert_eq!(cx.read(save_state), SaveState::Saved);
+        let saved = AccountSettingsStore::open(dir.path().into())
+            .saved
+            .get(&alice);
+        assert_eq!(saved.options.frame_rate, Some(60));
+        assert_eq!(saved.options.auto_attack_profile.as_deref(), Some("Raid"));
+        assert!(!saved.scripts.safe_start_stop);
+    }
+
+    #[gpui::test]
+    fn retry_keeps_the_latest_edits_and_profile_moves_for_each_account(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let alice = AccountId::of("alice");
+        let bob = AccountId::of("bob");
+        cx.update(|cx| {
+            init(dir.path().into(), cx);
+            change(&alice, cx, |s| {
+                s.options.frame_rate = Some(30);
+                s.options.auto_attack_profile = Some("Boss".into());
+            });
+        });
+        cx.run_until_parked();
+        let lock = data_file::block_replacement(dir.path().join("alice/settings.json"));
+        cx.update(|cx| {
+            change(&alice, cx, |s| s.options.frame_rate = Some(40));
+            change(&alice, cx, |s| s.scripts.safe_start_stop = false);
+            move_auto_attack_profile("Boss", Some("Raid"), cx);
+            move_auto_attack_profile("Raid", Some("Solo"), cx);
+            change(&bob, cx, |s| s.options.frame_rate = Some(15));
+        });
+        cx.run_until_parked();
+        cx.read(|cx| {
+            assert_eq!(get(&bob, cx).options.frame_rate, Some(15));
+            assert_eq!(get(&alice, cx).options.frame_rate, Some(30));
+            assert!(get(&alice, cx).scripts.safe_start_stop);
+            assert!(matches!(save_state(cx), SaveState::Failed(_)));
+        });
+        drop(lock);
+        cx.update(|cx| {
+            retry(cx);
+            change(&alice, cx, |s| s.options.frame_rate = Some(60));
+            retry(cx);
+        });
+        cx.run_until_parked();
+        assert_eq!(cx.read(save_state), SaveState::Saved);
+        let saved = AccountSettingsStore::open(dir.path().into())
+            .saved
+            .get(&alice);
+        assert_eq!(saved.options.frame_rate, Some(60));
+        assert_eq!(saved.options.auto_attack_profile.as_deref(), Some("Solo"));
+        assert!(!saved.scripts.safe_start_stop);
+    }
+
+    #[gpui::test]
+    fn retry_follows_a_rename_and_cannot_recreate_a_forgotten_account(
+        cx: &mut gpui::TestAppContext,
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (a, b, c) = (
+            AccountId::of("alice"),
+            AccountId::of("bob"),
+            AccountId::of("carol"),
+        );
+        cx.update(|cx| {
+            init(dir.path().into(), cx);
+            for id in [&a, &b] {
+                change(id, cx, |s| s.options.frame_rate = Some(24));
+            }
+        });
+        cx.run_until_parked();
+        let locks = ["alice", "bob"]
+            .map(|name| data_file::block_replacement(dir.path().join(name).join(SETTINGS)));
+        cx.update(|cx| {
+            for id in [&a, &b] {
+                change(id, cx, |s| s.options.frame_rate = Some(48));
+            }
+        });
+        cx.run_until_parked();
+        drop(locks);
+        cx.update(|cx| {
+            rename(&a, &c, cx);
+            forget(&b, cx);
+        });
+        cx.run_until_parked();
+        cx.update(retry);
+        cx.run_until_parked();
+        assert_eq!(files(dir.path()), ["carol"]);
+        assert_eq!(
+            AccountSettingsStore::open(dir.path().into())
+                .saved
+                .get(&c)
+                .options
+                .frame_rate,
+            Some(48)
+        );
+        assert_eq!(cx.read(save_state), SaveState::Saved);
+    }
+
+    #[test]
+    fn retry_moves_folders_in_order_when_another_character_takes_the_old_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut store = AccountSettingsStore::open(dir.path().into());
+        let alice = AccountId::of("alice");
+        let bob = AccountId::of("bob");
+        let carol = AccountId::of("carol");
+        store
+            .change(&alice, |s| s.options.frame_rate = Some(24))
+            .unwrap();
+        store
+            .change(&bob, |s| s.options.frame_rate = Some(48))
+            .unwrap();
+        let lock = data_file::block_replacement(dir.path().join("alice"));
+        store.rename(&alice, &carol).unwrap_err();
+        store.rename(&bob, &alice).unwrap_err();
+        store
+            .change(&alice, |s| s.scripts.safe_start_stop = false)
+            .unwrap_err();
+        drop(lock);
+        store.retry(None);
+        assert!(store.problem().is_none());
+        let saved = AccountSettingsStore::open(dir.path().into());
+        assert_eq!(saved.saved.get(&carol).options.frame_rate, Some(24));
+        assert_eq!(saved.saved.get(&alice).options.frame_rate, Some(48));
+        assert!(!saved.saved.get(&alice).scripts.safe_start_stop);
+        assert!(!dir.path().join("bob").exists());
     }
 
     #[test]
@@ -354,12 +858,18 @@ mod tests {
         let lock = data_file::block_replacement(folder.join("carol").join(SETTINGS));
         let mut store = AccountSettingsStore::open(folder.clone());
         assert_eq!(
-            store.get(&AccountId::of("alice")),
+            store.saved.get(&AccountId::of("alice")),
             AccountSettings::default()
         );
-        assert!(!store.get(&AccountId::of("bob")).scripts.safe_start_stop);
+        assert!(
+            !store
+                .saved
+                .get(&AccountId::of("bob"))
+                .scripts
+                .safe_start_stop
+        );
         assert_eq!(
-            store.get(&AccountId::of("carol")),
+            store.saved.get(&AccountId::of("carol")),
             AccountSettings::default()
         );
         let carol = AccountId::of("carol");
@@ -408,8 +918,8 @@ mod tests {
             .unwrap();
         store.rename(&alice, &alicia).unwrap();
         store.rename(&bob, &robert).unwrap();
-        assert_eq!(store.get(&alicia).options.frame_rate, Some(30));
-        assert_eq!(store.get(&robert).options.frame_rate, Some(12));
+        assert_eq!(store.saved.get(&alicia).options.frame_rate, Some(30));
+        assert_eq!(store.saved.get(&robert).options.frame_rate, Some(12));
         assert_eq!(files(&folder), ["alicia", "robert"]);
         assert_eq!(
             fs::read_to_string(folder.join("alicia/shared-objects/localhost/AQLite_Data.sol"))
@@ -418,6 +928,7 @@ mod tests {
         );
         assert_eq!(
             AccountSettingsStore::open(folder.clone())
+                .saved
                 .get(&alicia)
                 .options
                 .frame_rate,
@@ -425,9 +936,9 @@ mod tests {
         );
         store.forget(&alicia).unwrap();
         store.forget(&alicia).unwrap();
-        assert_eq!(store.get(&alicia), AccountSettings::default());
+        assert_eq!(store.saved.get(&alicia), AccountSettings::default());
         assert_eq!(files(&folder), ["robert"]);
-        assert!(store.folder(&AccountId::of("..")).is_err());
+        assert!(store.saved.folder(&AccountId::of("..")).is_err());
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -446,10 +957,10 @@ mod tests {
             .change(&alice, |settings| settings.options.frame_rate = Some(30))
             .unwrap();
         store.rename(&alice, &bob).unwrap();
-        assert_eq!(store.get(&bob).options.frame_rate, Some(12));
+        assert_eq!(store.saved.get(&bob).options.frame_rate, Some(12));
         let reopened = AccountSettingsStore::open(folder.clone());
-        assert_eq!(reopened.get(&bob).options.frame_rate, Some(12));
-        assert_eq!(reopened.get(&alice).options.frame_rate, Some(30));
+        assert_eq!(reopened.saved.get(&bob).options.frame_rate, Some(12));
+        assert_eq!(reopened.saved.get(&alice).options.frame_rate, Some(30));
         fs::remove_dir_all(folder).unwrap();
     }
 
@@ -474,10 +985,11 @@ mod tests {
         let folder = temporary_folder();
         let alice = AccountId::of("Alice");
         let mut store = AccountSettingsStore::open(folder.clone());
+        let initial = options.clone();
         store
-            .change(&alice, |account| account.options = options.clone())
+            .change(&alice, |account| account.options = initial)
             .unwrap();
-        store.get(&alice).options.apply_to(&tab);
+        store.saved.get(&alice).options.apply_to(&tab);
         let live = tab.game_settings();
         assert!(!live.hide_players);
         assert_eq!(live.custom_name, None);
@@ -500,6 +1012,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             AccountSettingsStore::open(folder.clone())
+                .saved
                 .get(&alice)
                 .options,
             options
@@ -517,6 +1030,7 @@ mod tests {
         assert_eq!(tab.game_settings(), options.game);
         assert_eq!(
             AccountSettingsStore::open(folder.clone())
+                .saved
                 .get(&alice)
                 .options,
             options
@@ -576,7 +1090,7 @@ mod tests {
         );
         for (account, profile) in [(&alice, "Boss"), (&bob, "boss"), (&carol, "Solo")] {
             store
-                .change(account, |settings| {
+                .change(account, move |settings| {
                     settings.options.auto_attack_profile = Some(profile.into())
                 })
                 .unwrap();
@@ -584,7 +1098,7 @@ mod tests {
         store.move_auto_attack_profile("BOSS", Some("Raid"));
         store.move_auto_attack_profile("Solo", None);
         let reopened = AccountSettingsStore::open(folder.clone());
-        let profile = |account| reopened.get(account).options.auto_attack_profile;
+        let profile = |account| reopened.saved.get(account).options.auto_attack_profile;
         assert_eq!(profile(&alice).as_deref(), Some("Raid"));
         assert_eq!(profile(&bob).as_deref(), Some("Raid"));
         assert_eq!(profile(&carol), None);
@@ -602,14 +1116,28 @@ mod tests {
                 })
                 .unwrap();
         }
-        let first = store.settings.keys().next().unwrap().clone();
-        let _lock = data_file::block_replacement(store.folder(&first).unwrap().join(SETTINGS));
+        let first = store
+            .saved
+            .settings
+            .lock()
+            .unwrap()
+            .keys()
+            .next()
+            .unwrap()
+            .clone();
+        let _lock =
+            data_file::block_replacement(store.saved.folder(&first).unwrap().join(SETTINGS));
         store.move_auto_attack_profile("Boss", Some("Raid"));
         let reopened = AccountSettingsStore::open(dir.path().into());
-        for account in store.settings.keys() {
+        for account in store.saved.settings.lock().unwrap().keys() {
             let expected = if account == &first { "Boss" } else { "Raid" };
             assert_eq!(
-                reopened.get(account).options.auto_attack_profile.as_deref(),
+                reopened
+                    .saved
+                    .get(account)
+                    .options
+                    .auto_attack_profile
+                    .as_deref(),
                 Some(expected)
             );
         }

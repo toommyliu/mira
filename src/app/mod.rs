@@ -159,7 +159,7 @@ fn start(startup: Startup, inputs: ScriptInputStore, cx: &mut App) -> Task<bool>
     let remote = RemoteService::new(data.clone(), io.clone());
     let updates = UpdateController::new(io);
 
-    cx.set_global(account_settings);
+    account_settings.install(cx);
     cx.set_global(profiles);
     script_inputs::install(inputs, cx);
     cx.set_global(catalog);

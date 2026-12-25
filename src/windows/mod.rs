@@ -173,6 +173,7 @@ pub struct PlayerView {
     automation: Automation,
     packets: Entity<packet_log::PacketLog>,
     settings_account: Option<AccountId>,
+    script_options: ScriptOptions,
     extras: Rc<ExtrasStore>,
     login_captured: bool,
     servers: Vec<String>,
@@ -254,7 +255,6 @@ impl PlayerView {
         let quest_changes = automation.watch_quests();
         let drop_changes = automation.watch_drops();
         let boost_changes = automation.watch_boosts();
-        let mut script_option_changes = automation.watch_scripts();
         Ok(cx.new(|cx| {
             notify_on_change(quest_changes, cx);
             notify_on_change(drop_changes, cx);
@@ -275,25 +275,7 @@ impl PlayerView {
             })
             .detach();
             notify_on_change(frame_rate_changes, cx);
-            cx.spawn(async move |this, cx| {
-                while script_option_changes.changed().await.is_ok() {
-                    if this
-                        .update(cx, |this: &mut Self, cx| {
-                            if let Some(account) = &this.settings_account {
-                                let options = this.automation.scripts();
-                                account_settings::change(account, cx, |settings| {
-                                    settings.scripts = options
-                                });
-                            }
-                            this.changed(cx);
-                        })
-                        .is_err()
-                    {
-                        break;
-                    }
-                }
-            })
-            .detach();
+            Self::watch_script_options(&automation, cx);
             let packets =
                 cx.new(|cx| packet_log::PacketLog::new(captured, session.exit.clone(), cx));
             let outputs = Self::watch_player(session.exit.clone(), exited, outputs, stats, cx);
@@ -330,6 +312,7 @@ impl PlayerView {
                 automation,
                 packets,
                 settings_account: None,
+                script_options: ScriptOptions::default(),
                 extras,
                 login_captured: false,
                 servers: Vec::new(),
@@ -739,6 +722,7 @@ impl PlayerView {
             automation: Automation::default(),
             packets,
             settings_account: None,
+            script_options: ScriptOptions::default(),
             extras: Rc::new(ExtrasStore::new(Default::default())),
             login_captured: false,
             servers: Vec::new(),
@@ -927,19 +911,51 @@ impl PlayerView {
         self.player_bounds
     }
 
+    fn watch_script_options(automation: &Automation, cx: &mut Context<Self>) {
+        let mut changes = automation.watch_scripts();
+        cx.spawn(async move |this, cx| {
+            while changes.changed().await.is_ok() {
+                if this
+                    .update(cx, |this, cx| {
+                        let options = this.automation.scripts();
+                        if let Some(account) = &this.settings_account
+                            && options != this.script_options
+                        {
+                            let before = std::mem::replace(&mut this.script_options, options);
+                            account_settings::change(account, cx, move |settings| {
+                                settings.edit_scripts(before, options)
+                            });
+                        }
+                        this.changed(cx);
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        })
+        .detach();
+    }
+
     fn use_account_settings(&mut self, account: AccountId, cx: &mut Context<Self>) {
         if self.settings_account.as_ref() == Some(&account) {
             return;
         }
         let settings = account_settings::get(&account, cx);
         settings.options.apply_to(&self.automation);
-        self.automation
+        // Loading the last committed options also wakes the script watcher.
+        self.script_options = self
+            .automation
             .update_scripts(|scripts| *scripts = settings.scripts);
         self.settings_account = Some(account);
         cx.notify();
     }
 
-    fn save_options(&self, edit: impl FnOnce(&mut GameOptions), cx: &mut Context<Self>) {
+    fn save_options(
+        &self,
+        edit: impl FnOnce(&mut GameOptions) + Send + 'static,
+        cx: &mut Context<Self>,
+    ) {
         if let Some(account) = &self.settings_account {
             account_settings::change(account, cx, |settings| edit(&mut settings.options));
         }
@@ -953,11 +969,17 @@ impl PlayerView {
 
     fn change_auto_relogin(
         &mut self,
-        change: impl FnOnce(&mut auto_relogin::Settings),
+        change: impl FnOnce(&mut auto_relogin::Settings) + Clone + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        let relogin = self.automation.update_auto_relogin(change);
-        self.save_options(|options| options.relogin = relogin, cx);
+        self.automation.update_auto_relogin(change.clone());
+        self.save_options(
+            |options| {
+                change(&mut options.relogin);
+                options.relogin = std::mem::take(&mut options.relogin).normalized();
+            },
+            cx,
+        );
         cx.notify();
     }
 
@@ -978,8 +1000,11 @@ impl PlayerView {
         change: impl FnOnce(&mut auto_attack::Settings),
         cx: &mut Context<Self>,
     ) {
+        let previous = self.automation.auto_attack().profile;
         let attack = self.automation.update_auto_attack(change);
-        self.save_options(|options| options.auto_attack_profile = attack.profile, cx);
+        if attack.profile != previous {
+            self.save_options(|options| options.auto_attack_profile = attack.profile, cx);
+        }
         cx.notify();
     }
 
@@ -995,17 +1020,23 @@ impl PlayerView {
 
     fn change_game_settings(
         &mut self,
-        change: impl FnOnce(&mut game_settings::Settings) + Clone,
+        change: impl FnOnce(&mut game_settings::Settings) + Clone + Send + 'static,
         cx: &mut Context<Self>,
     ) {
-        let game = self.automation.update_game_settings(change);
-        self.save_options(|options| options.game = game, cx);
+        self.automation.update_game_settings(change.clone());
+        self.save_options(
+            |options| {
+                change(&mut options.game);
+                options.game = std::mem::take(&mut options.game).normalized();
+            },
+            cx,
+        );
         cx.notify();
     }
 
     fn change_frame_rate(&mut self, fps: u32, cx: &mut Context<Self>) {
         if let Some(fps) = self.automation.set_frame_rate(fps) {
-            self.save_options(|options| options.frame_rate = Some(fps), cx);
+            self.save_options(move |options| options.frame_rate = Some(fps), cx);
         }
         cx.notify();
     }
@@ -1436,7 +1467,7 @@ impl Render for PlayerView {
                                     let mut rendering = this.automation.game_settings().rendering;
                                     rendering.resume();
                                     this.change_game_settings(
-                                        |settings| settings.rendering.set(rendering.mode()),
+                                        move |settings| settings.rendering.set(rendering.mode()),
                                         cx,
                                     )
                                 }),
@@ -1493,6 +1524,73 @@ mod tests {
         presence::{Login, ScriptState, Summary},
     };
     use gpui::{MouseButton, PlatformInput, point, size};
+
+    #[gpui::test]
+    fn signing_in_again_does_not_replace_unsaved_script_options(cx: &mut gpui::TestAppContext) {
+        use crate::automation::watchdog::WatchdogAction;
+        use crate::settings::save::SaveState;
+        let root = tempfile::tempdir().unwrap();
+        let id = AccountId::of("alice");
+        cx.update(|cx| {
+            mira_ui::init(cx);
+            account_settings::init(root.path().into(), cx);
+            account_settings::change(&id, cx, |s| s.scripts.safe_start_stop = false);
+        });
+        cx.run_until_parked();
+        let lock = crate::data_file::block_replacement(root.path().join("alice/settings.json"));
+        cx.update(|cx| {
+            account_settings::change(&id, cx, |s| {
+                s.scripts.safe_start_stop = true;
+                s.scripts.stalled.minutes = 30;
+                s.scripts.every.action = Some(WatchdogAction::Restart);
+                s.options.game.hide_players = true;
+                s.options.relogin.delay_seconds = 12;
+                s.options.auto_attack_profile = Some("Boss".into());
+            })
+        });
+        cx.run_until_parked();
+        drop(lock);
+
+        let (tab, cx) = cx.add_window_view(PlayerView::detached);
+        tab.update(cx, |view, cx| {
+            PlayerView::watch_script_options(&view.automation, cx);
+            view.use_account_settings(id.clone(), cx);
+            assert!(!view.automation.scripts().safe_start_stop);
+        });
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            assert!(matches!(
+                account_settings::save_state(cx),
+                SaveState::Failed(_)
+            ));
+            account_settings::retry(cx);
+        });
+        cx.run_until_parked();
+        assert!(cx.update(|_, cx| account_settings::get(&id, cx).scripts.safe_start_stop));
+        tab.update(cx, |view, cx| {
+            view.change_script_options(|s| {
+                s.restart_after_reconnect = true;
+                s.stalled.action = Some(WatchdogAction::Relogin);
+                s.every.minutes = 60;
+            });
+            view.change_game_settings(|s| s.anti_afk = true, cx);
+            view.change_auto_relogin(|s| s.retries = 5, cx);
+            view.change_auto_attack(|s| s.enabled = true, cx);
+        });
+        cx.run_until_parked();
+        let saved = cx.update(|_, cx| account_settings::get(&id, cx));
+        assert!(saved.scripts.restart_after_reconnect);
+        assert!(saved.scripts.safe_start_stop);
+        assert_eq!(saved.scripts.stalled.minutes, 30);
+        assert_eq!(saved.scripts.stalled.action, Some(WatchdogAction::Relogin));
+        assert_eq!(saved.scripts.every.minutes, 60);
+        assert_eq!(saved.scripts.every.action, Some(WatchdogAction::Restart));
+        assert!(saved.options.game.anti_afk);
+        assert!(saved.options.game.hide_players);
+        assert_eq!(saved.options.relogin.retries, 5);
+        assert_eq!(saved.options.relogin.delay_seconds, 12);
+        assert_eq!(saved.options.auto_attack_profile.as_deref(), Some("Boss"));
+    }
 
     fn online() -> Glance {
         account_card::glance(&Summary::test(Login::Online, None), None, Instant::now())

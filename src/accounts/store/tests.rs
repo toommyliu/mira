@@ -260,6 +260,33 @@ fn remove(username: &str, cx: &mut gpui::App) {
 }
 
 #[gpui::test]
+fn quit_finishes_character_writes_and_the_moves_queued_by_account_saves(
+    cx: &mut gpui::TestAppContext,
+) {
+    let dir = tempfile::tempdir().unwrap();
+    setup_of(&["main", "alt"], dir.path(), cx);
+    cx.update(|cx| {
+        for name in ["main", "alt"] {
+            account_settings::change(&AccountId::of(name), cx, |s| {
+                s.options.frame_rate = Some(48)
+            });
+        }
+        rename("main", "prime", cx);
+        remove("alt", cx);
+    });
+    cx.quit();
+    let characters = dir.path().join("characters");
+    let prime = data_file::read_json::<account_settings::AccountSettings>(
+        &characters.join("prime/settings.json"),
+    )
+    .unwrap()
+    .unwrap();
+    assert_eq!(prime.options.frame_rate, Some(48));
+    assert!(!characters.join("main").exists());
+    assert!(!characters.join("alt").exists());
+}
+
+#[gpui::test]
 fn an_account_and_its_setups_change_together_or_not_at_all(cx: &mut gpui::TestAppContext) {
     let dir = tempfile::tempdir().unwrap();
     let characters = dir.path().join("characters");
@@ -320,6 +347,68 @@ fn an_account_change_never_replaces_a_file_that_changed_outside_mira(
         &["prime", "alt"],
         cx,
     );
+}
+
+#[gpui::test]
+fn retry_removes_only_folders_whose_accounts_are_still_gone(cx: &mut gpui::TestAppContext) {
+    use crate::settings::save::SaveState;
+
+    let dir = tempfile::tempdir().unwrap();
+    setup_of(&["main", "alt", "manual"], dir.path(), cx);
+    let root = dir.path().join("characters");
+    let saved = r#"{"options":{"frameRate":24}}"#;
+    let locks = ["main", "alt", "manual"].map(|name| {
+        let path = root.join(name).join("settings.json");
+        fs::write(&path, saved).unwrap();
+        data_file::block_replacement(path)
+    });
+    cx.update(|cx| {
+        remove("main", cx);
+        remove("alt", cx);
+        remove("manual", cx);
+    });
+    cx.run_until_parked();
+    assert!(matches!(
+        cx.read(account_settings::save_state),
+        SaveState::Failed(_)
+    ));
+    cx.update(|cx| {
+        account_settings::change(&AccountId::of("manual"), cx, |s| {
+            s.options.frame_rate = Some(48)
+        });
+    });
+    cx.run_until_parked();
+    drop(locks);
+    cx.update(|cx| AccountsStore::save_account(None, draft("Main"), cx))
+        .unwrap();
+    cx.run_until_parked();
+    let path = dir.path().join("accounts.json");
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o000)).unwrap();
+    cx.update(AccountsStore::reload);
+    cx.update(account_settings::retry);
+    cx.run_until_parked();
+    assert!(root.join("main/settings.json").is_file());
+    assert!(root.join("alt/settings.json").is_file());
+    fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
+    cx.update(AccountsStore::reload);
+    cx.update(account_settings::retry);
+    cx.run_until_parked();
+    assert_eq!(cx.read(account_settings::save_state), SaveState::Saved);
+    let rate = |name: &str| {
+        cx.read(|cx| {
+            account_settings::get(&AccountId::of(name), cx)
+                .options
+                .frame_rate
+        })
+    };
+    assert_eq!(rate("manual"), Some(48));
+    assert_eq!(rate("main"), Some(24));
+    assert_eq!(
+        fs::read_to_string(root.join("main/settings.json")).unwrap(),
+        saved
+    );
+    assert!(root.join("manual/settings.json").is_file());
+    assert!(!root.join("alt").exists());
 }
 
 #[gpui::test]
