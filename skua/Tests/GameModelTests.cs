@@ -38,6 +38,20 @@ public class GameModelTests
     }
 
     [Fact]
+    public void A_fractional_duration_keeps_the_other_auras_and_exposes_whole_seconds()
+    {
+        const string rows = """[{"nam":"Haste","dur":4.75},{"nam":"Ward","dur":6}]""";
+        var bot = new Offline(answers: new()
+        {
+            ["skua.selfAuras"] = new JsonObject { ["auras"] = rows },
+            ["skua.targetAuras"] = rows,
+        }).Bot();
+
+        Assert.Equal([4, 6], bot.Self.Auras.Select(aura => aura.Duration));
+        Assert.Equal(["Haste", "Ward"], bot.Target.Auras.Select(aura => aura.Name));
+    }
+
+    [Fact]
     public void The_aura_clock_handles_missing_and_out_of_range_timestamps()
     {
         var aura = new Aura();

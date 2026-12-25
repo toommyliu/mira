@@ -15,7 +15,7 @@ public class Aura
     [JsonProperty("nam")] public string Name { get; set; } = "";
     [JsonProperty("t")] public string Type { get; set; } = "";
     [JsonProperty("cLeaf")] public string cLeaf { get; set; } = "";
-    [JsonProperty("dur")] public int Duration { get; set; }
+    [JsonProperty("dur"), JsonConverter(typeof(DurationConverter))] public int Duration { get; set; }
     [JsonProperty("isNew")] public bool IsNew { get; set; } = true;
     [JsonProperty("ts")] public long UnixTimeStamp { get; set; }
     [JsonProperty("passive")] public bool Passive { get; set; }
@@ -25,6 +25,16 @@ public class Aura
     [JsonProperty("msgOn")] public string MsgOn { get; set; } = "";
     [JsonProperty("animOn")] public string AnimationOn { get; set; } = "";
     [JsonProperty("animOff")] public string AnimationOff { get; set; } = "";
+
+    private sealed class DurationConverter : JsonConverter<int>
+    {
+        public override int ReadJson(JsonReader reader, Type type, int current, bool hasCurrent, JsonSerializer serializer) =>
+            reader.TokenType == JsonToken.Float
+                ? checked((int)Convert.ToDouble(reader.Value, System.Globalization.CultureInfo.InvariantCulture))
+                : serializer.Deserialize<int>(reader);
+
+        public override void WriteJson(JsonWriter writer, int value, JsonSerializer serializer) => writer.WriteValue(value);
+    }
 
     [JsonIgnore]
     public DateTimeOffset TimeStamp => UnixTimeStamp <= 0
