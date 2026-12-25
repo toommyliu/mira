@@ -3297,7 +3297,7 @@ test("Redact swaps names for aliases and hides room numbers, now and on the next
   );
   await follow(link, "Account 1");
   expect(location.pathname).toBe("/account/1");
-  expect(document.body.textContent).toContain("Battleon");
+  expect(document.body.textContent).toContain("battleon");
   expect(leaks()).toBe(false);
 
   await revisit("/account/1");

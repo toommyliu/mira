@@ -68,7 +68,7 @@ test("only ids survive of who, and only the room number goes from where", () => 
   assert.doesNotMatch(text, /4242/);
   assert.deepEqual(
     members(shown).map((member) => place(member.row)),
-    ["Artix · Battleon · Enter", null, "Twig · Yulgar"],
+    ["Artix · battleon · Enter", null, "Twig · yulgar"],
   );
   assert.deepEqual(
     shown.accounts.map(({ id, tabId, revision, actions }) => ({ id, tabId, revision, actions })),
@@ -90,16 +90,16 @@ test("search finds an account by its alias and not by anything Redact hides", ()
   for (const query of ["canary", "canarymain", "4242"]) assert.deepEqual(found(query), [], query);
 });
 
-test("map names drop the room number and start with a capital", () => {
+test("map names drop only the room number", () => {
   const cases: [area: string, shown: string][] = [
-    ["battleon-12345", "Battleon"],
-    ["house-98765", "House"],
-    ["yulgar", "Yulgar"],
+    ["battleon-12345", "battleon"],
+    ["house-98765", "house"],
+    ["yulgar", "yulgar"],
     ["Battleon", "Battleon"],
-    ["doom-wood", "Doom-wood"],
-    ["tercessuinotlim-1-2", "Tercessuinotlim-1"],
+    ["doom-wood", "doom-wood"],
+    ["tercessuinotlim-1-2", "tercessuinotlim-1"],
     ["-42", "-42"],
-    ["bludrut-", "Bludrut-"],
+    ["bludrut-", "bludrut-"],
     ["", ""],
   ];
   for (const [area, shown] of cases) assert.equal(mapName(area), shown, area);

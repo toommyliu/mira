@@ -218,9 +218,7 @@ const alias = (label: string, number: number | undefined) =>
   number === undefined ? label : `${label} ${number}`;
 
 export function mapName(area: string): string {
-  const [, map = area] = /^(.+)-\d+$/.exec(area) ?? [];
-  const [first = "", ...rest] = map;
-  return first.toUpperCase() + rest.join("");
+  return /^(.+)-\d+$/.exec(area)?.[1] ?? area;
 }
 
 function hidden<T extends Row>(row: T, name: string | null): T {
