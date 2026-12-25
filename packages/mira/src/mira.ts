@@ -11,10 +11,10 @@ import { drive, type Yielded } from "./drive.ts";
 import { millis, waitMillis } from "./duration.ts";
 import { inputs } from "./inputs.ts";
 import { snapshotJsonObject } from "./json.ts";
-import { publishStatus } from "./native.ts";
+import { connected, publishStatus } from "./native.ts";
 import { background, exited, exiting, failed, stopping } from "./run.ts";
 import { ask, callDomain, callPatch, finite, prepared } from "./call.ts";
-import type { WireArgs } from "./wire.generated.ts";
+import { eventFields, type WireArgs } from "./wire.generated.ts";
 
 export type { AbortEvent, AbortListener, AbortSignal } from "./abort.ts";
 
@@ -594,6 +594,7 @@ export type Item = {
   readonly charItemId: number | null;
   readonly name: string;
   readonly description: string;
+  /** Each owned class counts as one. Its progress is in classPoints. */
   readonly quantity: number;
   readonly maxStack: number;
   readonly category: string;
@@ -609,6 +610,7 @@ export type Item = {
   readonly coins: boolean;
   readonly pool: ItemPool;
   readonly classRank: number | null;
+  readonly classPoints: number | null;
   readonly enhancement: Enhancement | null;
 };
 export type TempItem = {
@@ -1262,9 +1264,13 @@ export const Script = {
   /** Stops the script from anywhere, running cleanup before any requested logout or tab close. */
   exit: ({ logout = false, closeTab = false }: ExitOptions = {}): Effect.Effect<never> =>
     Effect.withFiber((fiber) => {
+      if (typeof logout !== "boolean") throw new TypeError("logout must be a boolean");
+      if (typeof closeTab !== "boolean") throw new TypeError("closeTab must be a boolean");
       if (!stopping.signal.aborted) {
-        exiting.request = { logout, closeTab };
-        Deferred.doneUnsafe(exited, Effect.void);
+        if (connected().beginExit()) {
+          exiting.request = { logout, closeTab };
+          Deferred.doneUnsafe(exited, Effect.void);
+        }
         stopping.abort();
       }
       fiber.interruptUnsafe(fiber.id);
@@ -1634,34 +1640,30 @@ export type EventFilter<T extends EventType> = { readonly type: T } & Partial<
   Omit<EventOf<T>, "type">
 >;
 
-const eventFields: {
-  readonly [T in EventType]: Readonly<Record<keyof Omit<EventOf<T>, "type">, true>>;
-} = {
-  monsterDeath: { monMapId: true },
-  itemDrop: { itemId: true, name: true, quantity: true },
-  afk: { username: true, self: true, afk: true },
-  zone: { zone: true },
-  mapJoined: { map: true },
-  cellChanged: { username: true, self: true, cell: true, pad: true },
-  playerJoined: { username: true, self: true },
-  playerLeft: { username: true, self: true },
-  logout: {},
-  playerState: { username: true, self: true, state: true },
-  monsterRespawn: { monMapId: true },
-  counterAttackStart: { monMapId: true },
-  counterAttackStop: { monMapId: true },
-  auraAdded: {
-    name: true,
-    targetType: true,
-    targetId: true,
-    self: true,
-    duration: true,
-    icon: true,
-  },
-  auraRemoved: { name: true, targetType: true, targetId: true, self: true },
-  message: { text: true, monMapId: true },
-  itemAdded: { itemId: true, name: true, quantity: true, temp: true },
-  questCompleted: { questId: true, name: true },
+type EventScalar = "string" | "boolean" | "integer" | "number";
+type EventRule = EventScalar | `${EventScalar}?` | readonly string[];
+
+const checkEventField = (key: string, rule: EventRule, value: unknown) => {
+  if (typeof value === "number") finite(key, value);
+  if (typeof rule !== "string") {
+    if (typeof value === "string" && rule.includes(value)) return;
+    throw new RangeError(`${key} must be one of ${rule.join(", ")}`);
+  }
+  const nullable = rule.endsWith("?");
+  if (nullable && value === null) return;
+  const expected = nullable ? rule.slice(0, -1) : rule;
+  if (expected === "integer") {
+    if (
+      typeof value === "number" &&
+      Number.isInteger(value) &&
+      value >= -2147483648 &&
+      value <= 2147483647
+    )
+      return;
+    throw new RangeError(`${key} must be a 32-bit integer${nullable ? " or null" : ""}`);
+  }
+  if (typeof value !== expected)
+    throw new RangeError(`${key} must be a ${expected}${nullable ? " or null" : ""}`);
 };
 
 const wireEventFilter = (filter: {
@@ -1669,14 +1671,15 @@ const wireEventFilter = (filter: {
   [key: string]: string | number | boolean | null | undefined;
 }): WireArgs["events"][1]["filter"] => {
   const { type } = filter;
+  if (typeof type !== "string" || !Object.hasOwn(eventFields, type))
+    throw new RangeError("type must be a known event type");
+  const fields: Readonly<Record<string, EventRule>> = eventFields[type];
   const encoded = [];
-  for (const key of Object.keys(eventFields[type] ?? {})) {
+  for (const [key, rule] of Object.entries(fields)) {
     const value = filter[key];
-    if (value !== undefined)
-      encoded.push([
-        key,
-        typeof value === "number" ? { number: String(finite(key, value)) } : value,
-      ] as const);
+    if (value === undefined) continue;
+    checkEventField(key, rule, value);
+    encoded.push([key, typeof value === "number" ? { number: String(value) } : value] as const);
   }
   return { type, fields: encoded };
 };
@@ -2093,7 +2096,9 @@ const joinMap = (map: string, options: ArmyMapOptions = {}): Effect.Effect<boole
     const { timeout } = options;
     const [base = ""] = map.split("-", 1);
     const name = base.trim();
-    const label = name ? `joinMap ${name}` : "joinMap";
+    // Match the ASCII case comparison used to confirm a map arrival.
+    const key = name.replace(/[A-Z]+/g, (letters) => letters.toLowerCase());
+    const label = key ? `joinMap ${key}` : "joinMap";
     yield* sync(label, { timeout });
     const room = joined?.room;
     const arrived =
@@ -2138,33 +2143,66 @@ const equipSet = (name: string, { timeout }: ArmyStepOptions = {}): Effect.Effec
     return results.every(Boolean);
   });
 
-const requireBackground = Effect.suspend(() =>
-  stopping.signal.aborted || background.state._tag === "Closed"
-    ? Effect.die(new Error("Cannot start background work during script cleanup."))
-    : Effect.void,
-);
+const checkBackground = () => {
+  if (stopping.signal.aborted || background.state._tag === "Closed")
+    throw new Error("Cannot start background work during script cleanup.");
+};
 
-const inBackground = <E, R>(work: Effect.Effect<void, E, R>) =>
-  Effect.map(
-    Effect.forkIn(failingTheScript(work), background, { startImmediately: true }),
-    (fiber) => ({ stop: () => Fiber.interrupt(fiber) }),
-  );
+const requireBackground = Effect.sync(checkBackground);
+
+const requireMembership = Effect.sync(() => {
+  // A rotation must not outlive a cancelled Army.start whose reply is still in flight.
+  if (joined === undefined) throw new Error("Call Army.start before other army calls.");
+});
+
+const inBackground = (
+  acquire: Effect.Effect<boolean | null>,
+  release: Effect.Effect<null>,
+  work: Effect.Effect<void, unknown>,
+) =>
+  Effect.withFiber(({ context }) => {
+    checkBackground();
+    let rollback = Effect.void;
+    return Effect.uninterruptibleMask((restore) => {
+      // A yield between accepting the reply and returning stop can strand the worker.
+      const start = Effect.map(restore(acquire), (active) => {
+        if (active === false) return { stop: () => Effect.void };
+        rollback = Effect.asVoid(release);
+        checkBackground();
+        // Each worker installs its cleanup before making its loop interruptible.
+        const fiber = Effect.runForkWith(context)(failingTheScript(work), {
+          uninterruptible: true,
+        });
+        Fiber.runIn(fiber, background);
+        return { stop: () => Fiber.interrupt(fiber) };
+      });
+      return Effect.catchCause(start, (cause) =>
+        Effect.ensuring(Effect.failCause(cause), rollback),
+      );
+    });
+  });
+
+const runTurn = <A>(body: Body<A>) => Effect.scoped(Effect.suspend(() => run(body())));
 
 const takeTurns = <RunScope extends Scope.Scope = never>(
   label: string,
   { players, turn }: ArmyTurns<RunScope>,
 ): Effect.Effect<Rotation, never, RunScope> =>
-  Effect.gen(function* () {
-    yield* requireBackground;
-    if (!(yield* army<boolean>("rotate", { label, players }))) return { stop: () => Effect.void };
+  Effect.suspend(() => {
+    const rotate = army<boolean>("rotate", { label, players });
+    const leave = army<null>("leave", { label });
     const taking = Effect.gen(function* () {
       let acted: boolean | null = null;
       while (true) {
         yield* army<null>("turn", { label, acted });
-        acted = (yield* run(turn())) ?? false;
+        acted = (yield* runTurn(turn)) ?? false;
       }
     });
-    return yield* inBackground(Effect.ensuring(taking, army<null>("leave", { label })));
+    return inBackground(
+      Effect.andThen(requireMembership, rotate),
+      leave,
+      Effect.ensuring(Effect.interruptible(taking), leave),
+    );
   });
 
 type TauntTurn = { readonly lease: number; readonly assignment: number };
@@ -2195,25 +2233,26 @@ const unreachable = (leader: string, why: Unreachable): string => {
 };
 
 const followPlayer = (username: string): Effect.Effect<Following> =>
-  Effect.gen(function* () {
-    yield* requireBackground;
-    yield* follow<null>("start", { username });
+  Effect.suspend(() => {
+    const stop = follow<null>("stop");
     const leader = username.trim();
     let stopped = false;
     const following = Effect.gen(function* () {
-      while (true) {
+      while (!stopped) {
         const why = yield* follow<Unreachable | null>("next");
         if (stopped || why === null) return;
         console.warn(unreachable(leader, why));
       }
     });
-    return yield* inBackground(
+    return inBackground(
+      follow<null>("start", { username }),
+      stop,
       Effect.gen(function* () {
         const fiber = yield* Effect.forkChild(following, { startImmediately: true });
         // Cancelling next mid-switch can strand the tab between logout and login.
-        yield* Effect.onInterrupt(Fiber.join(fiber), () => {
+        yield* Effect.onInterrupt(Effect.interruptible(Fiber.join(fiber)), () => {
           stopped = true;
-          return Effect.andThen(follow<null>("stop"), Fiber.join(fiber));
+          return Effect.andThen(stop, Fiber.join(fiber));
         });
       }),
     );
@@ -2223,10 +2262,9 @@ const loopTaunt = <RunScope extends Scope.Scope = never>(
   plan: LoopTauntPlan<RunScope>,
   { timeout }: ArmyStepOptions = {},
 ): Effect.Effect<Rotation, never, RunScope> =>
-  Effect.gen(function* () {
-    yield* requireBackground;
+  Effect.suspend(() => {
     const targets = plan.flat();
-    yield* army<null>("loopTaunt", {
+    const join = army<null>("loopTaunt", {
       plan: plan.map((group) =>
         group.map(({ target, players, on, skipWhen }) => ({
           target,
@@ -2246,13 +2284,18 @@ const loopTaunt = <RunScope extends Scope.Scope = never>(
         const skip: boolean =
           skipWhen !== undefined &&
           Option.getOrElse(
-            yield* failingTheScript(run(skipWhen())).pipe(Effect.timeoutOption("1 second")),
+            yield* failingTheScript(runTurn(skipWhen)).pipe(Effect.timeoutOption("1 second")),
             () => true,
           );
         answered = { lease: turn.lease, cast: !skip };
       }
     });
-    return yield* inBackground(Effect.ensuring(taunting, army<null>("tauntLeave")));
+    const leave = army<null>("tauntLeave");
+    return inBackground(
+      Effect.andThen(requireMembership, join),
+      leave,
+      Effect.ensuring(Effect.interruptible(taunting), leave),
+    );
   });
 
 /** Coordinates multiple accounts running the same script; every member must reach shared steps in the same order. */

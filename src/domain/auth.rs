@@ -164,6 +164,10 @@ impl Server {
 }
 
 pub(crate) fn servers(loader: &impl Loader) -> Result<Vec<Server>, BridgeError> {
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "server selection needs the full roster"
+    )]
     let Value::List(rows) = bridge::auth::get_servers(loader)? else {
         return Ok(Vec::new());
     };
@@ -241,34 +245,24 @@ impl ConnectProgress {
 }
 
 pub(crate) async fn connect(loader: &impl Loader, server: &str) -> Result<(), ConnectError> {
-    connect_tracked(loader, server, None).await
+    connect_tracked(loader, server, &Cell::default()).await
 }
 
 async fn connect_tracked(
     loader: &impl Loader,
     server: &str,
-    progress: Option<&Cell<ConnectProgress>>,
+    progress: &Cell<ConnectProgress>,
 ) -> Result<(), ConnectError> {
     let deadline = Instant::now() + SELECTION_RETRY;
     loop {
         match Selection::parse(bridge::auth::connect_to(loader, server.trim())?) {
             Selection::Selected => {
-                if let Some(progress) = progress {
-                    progress.set(ConnectProgress::Selected);
-                }
+                progress.set(ConnectProgress::Selected);
                 break;
             }
             Selection::NotReady if Instant::now() < deadline => sleep(POLL).await,
-            Selection::NotReady => {
-                if let Some(progress) = progress {
-                    progress.set(ConnectProgress::Idle);
-                }
-                return Err(ConnectError::SelectionNotReady);
-            }
+            Selection::NotReady => return Err(ConnectError::SelectionNotReady),
             Selection::Refused(refusal, message) => {
-                if let Some(progress) = progress {
-                    progress.set(ConnectProgress::Idle);
-                }
                 return Err(ConnectError::Refused { refusal, message });
             }
         }
@@ -276,14 +270,10 @@ async fn connect_tracked(
     player_ready(loader).await?;
     if !matches_server(Some(server), current_server(loader)?.as_deref()) {
         bridge::auth::logout(loader)?;
-        if let Some(progress) = progress {
-            progress.set(ConnectProgress::Idle);
-        }
+        progress.set(ConnectProgress::Idle);
         return Err(ConnectError::WrongServer);
     }
-    if let Some(progress) = progress {
-        progress.set(ConnectProgress::Idle);
-    }
+    progress.set(ConnectProgress::Idle);
     Ok(())
 }
 
@@ -396,7 +386,7 @@ impl ScriptRequest {
                 .await;
             }
             Self::Connect { server, reply } => {
-                respond(reply, connect_tracked(loader, &server, Some(progress))).await;
+                respond(reply, connect_tracked(loader, &server, progress)).await;
             }
             Self::SwitchServer {
                 server,
@@ -461,10 +451,8 @@ impl Logins {
         tokio::select! {
             result = task => result,
             () = async {
-                let progress = Cell::new(ConnectProgress::Idle);
                 while let Request::Script(request) = self.next().await {
-                    progress.set(ConnectProgress::Idle);
-                    request.run(loader, self, &progress).await;
+                    request.run(loader, self, &Cell::default()).await;
                 }
             } => unreachable!(),
         }
@@ -476,11 +464,12 @@ impl Logins {
         })
     }
 
-    async fn space_out(&self) {
+    async fn space_out(&self) -> bool {
         let wait = self.reserve_slot();
         if !wait.is_zero() {
             sleep(wait).await;
         }
+        !wait.is_zero()
     }
 
     #[cfg(test)]
@@ -541,13 +530,18 @@ impl Logins {
     }
 
     async fn restore(&self, loader: &impl Loader) -> Result<bool, BridgeError> {
-        self.space_out().await;
-        if bridge::auth::is_logged_in(loader)? || server_selection_shown(loader)? {
+        let ready = || -> Result<bool, BridgeError> {
+            Ok(bridge::auth::is_logged_in(loader)? || server_selection_shown(loader)?)
+        };
+        if ready()? {
             return Ok(true);
         }
         let Some(last) = self.last() else {
             return Ok(false);
         };
+        if self.space_out().await && ready()? {
+            return Ok(true);
+        }
         match login(loader, &last.credentials).await {
             Ok(_) => Ok(true),
             Err(LoginError::Call(error)) => Err(error),
@@ -574,31 +568,23 @@ impl Logins {
             tokio::select! {
                 biased;
                 _ = stop.changed() => return Ok(false),
-                () = self.space_out() => {}
+                _ = self.space_out() => {}
             }
             if connected {
                 self.log_out_now(loader)?;
             }
             progress.set(ConnectProgress::Selected);
-            let logged_in = match login(loader, &last.credentials).await {
-                Ok(outcome) => outcome,
-                Err(error) => {
-                    progress.set(ConnectProgress::Idle);
-                    return Err(error.into());
-                }
-            };
-            if logged_in == LoginOutcome::InGame {
+            let logged_in = login(loader, &last.credentials).await;
+            progress.set(ConnectProgress::Idle);
+            if logged_in? == LoginOutcome::InGame {
                 if matches_server(Some(server), current_server(loader)?.as_deref()) {
-                    progress.set(ConnectProgress::Idle);
                     return Ok(true);
                 }
                 self.log_out_now(loader)?;
-                progress.set(ConnectProgress::Idle);
                 return Err(ConnectError::WrongServer.into());
             }
-            progress.set(ConnectProgress::Idle);
         }
-        connect_tracked(loader, server, Some(progress)).await?;
+        connect_tracked(loader, server, progress).await?;
         Ok(true)
     }
 }
@@ -672,10 +658,12 @@ impl Selection {
 
 #[cfg(test)]
 mod tests {
-    use std::{cell::RefCell, collections::BTreeMap};
+    use std::cell::RefCell;
+
+    use serde_json::json;
 
     use super::*;
-    use crate::domain::testing::{FakeLoader, readiness};
+    use crate::domain::testing::{FakeLoader, readiness, value};
 
     #[test]
     fn logins_across_tabs_wait_their_turn_at_the_gate() {
@@ -688,6 +676,18 @@ mod tests {
         assert_eq!(gate.reserve(now + gap * 5, gap), gap);
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn a_tab_already_signed_in_leaves_the_next_login_slot_free() {
+        static GATE: LoginGate = LoginGate::new();
+        let logins = Logins::gated(&GATE);
+        let loader = FakeLoader::new(|name, _| {
+            assert_eq!(name, "auth.isLoggedIn");
+            Ok(Value::Bool(true))
+        });
+        assert!(logins.restore(&loader).await.unwrap());
+        assert_eq!(logins.reserve_slot(), Duration::ZERO);
+    }
+
     fn credentials() -> Credentials {
         Credentials {
             username: "player1".into(),
@@ -696,14 +696,7 @@ mod tests {
     }
 
     fn selection(status: &str, reason: Option<&str>, message: &str) -> Value {
-        let mut fields = BTreeMap::from([
-            ("status".to_owned(), Value::from(status.to_owned())),
-            ("message".to_owned(), Value::from(message.to_owned())),
-        ]);
-        if let Some(reason) = reason {
-            fields.insert("reason".into(), Value::from(reason.to_owned()));
-        }
-        Value::Object(fields)
+        value(json!({ "status": status, "reason": reason, "message": message }))
     }
 
     struct LoginScreen {
@@ -714,8 +707,16 @@ mod tests {
     }
 
     impl LoginScreen {
-        fn loader(self) -> (FakeLoader, std::rc::Rc<Self>) {
-            let screen = std::rc::Rc::new(self);
+        fn loader(
+            kicked_for: Duration,
+            list_after: Option<Duration>,
+        ) -> (FakeLoader, std::rc::Rc<Self>) {
+            let screen = std::rc::Rc::new(Self {
+                start: Instant::now(),
+                kicked_for,
+                list_after,
+                submitted_at: RefCell::default(),
+            });
             let state = screen.clone();
             let loader = FakeLoader::new(move |callback, args| {
                 let elapsed = state.start.elapsed();
@@ -744,13 +745,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn login_submits_and_waits_for_the_server_list() {
-        let (loader, screen) = LoginScreen {
-            start: Instant::now(),
-            kicked_for: Duration::ZERO,
-            list_after: Some(Duration::from_secs(3)),
-            submitted_at: RefCell::default(),
-        }
-        .loader();
+        let (loader, screen) = LoginScreen::loader(Duration::ZERO, Some(Duration::from_secs(3)));
         assert_eq!(
             login(&loader, &credentials()).await,
             Ok(LoginOutcome::ServerSelection)
@@ -760,13 +755,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn login_waits_out_a_temporary_kick_before_submitting() {
-        let (loader, screen) = LoginScreen {
-            start: Instant::now(),
-            kicked_for: Duration::from_secs(30),
-            list_after: Some(Duration::ZERO),
-            submitted_at: RefCell::default(),
-        }
-        .loader();
+        let (loader, screen) = LoginScreen::loader(Duration::from_secs(30), Some(Duration::ZERO));
         assert_eq!(
             login(&loader, &credentials()).await,
             Ok(LoginOutcome::ServerSelection)
@@ -780,13 +769,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn login_gives_up_when_the_kick_outlasts_its_limit() {
-        let (loader, screen) = LoginScreen {
-            start: Instant::now(),
-            kicked_for: Duration::from_secs(600),
-            list_after: Some(Duration::ZERO),
-            submitted_at: RefCell::default(),
-        }
-        .loader();
+        let (loader, screen) = LoginScreen::loader(Duration::from_secs(600), Some(Duration::ZERO));
         assert_eq!(
             login(&loader, &credentials()).await,
             Err(LoginError::StillKicked)
@@ -796,13 +779,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn login_fails_when_server_selection_never_appears() {
-        let (loader, _) = LoginScreen {
-            start: Instant::now(),
-            kicked_for: Duration::ZERO,
-            list_after: None,
-            submitted_at: RefCell::default(),
-        }
-        .loader();
+        let (loader, _) = LoginScreen::loader(Duration::ZERO, None);
         let started = Instant::now();
         assert_eq!(
             login(&loader, &credentials()).await,
@@ -811,18 +788,12 @@ mod tests {
         assert!(started.elapsed() >= LOGIN_OUTCOME);
     }
 
-    fn server_list(
-        replies: Vec<Value>,
-        ready_after: Option<Duration>,
-    ) -> (FakeLoader, std::rc::Rc<RefCell<Vec<Value>>>) {
+    fn server_list(mut replies: Vec<Value>, ready_after: Option<Duration>) -> FakeLoader {
         let start = Instant::now();
-        let replies = std::rc::Rc::new(RefCell::new(replies));
-        let remaining = replies.clone();
-        let loader = FakeLoader::new(move |callback, args| {
+        FakeLoader::new(move |callback, args| {
             Ok(match callback {
                 "auth.connectTo" => {
                     assert_eq!(args, ["Twilly".into()]);
-                    let mut replies = remaining.borrow_mut();
                     if replies.len() > 1 {
                         replies.remove(0)
                     } else {
@@ -836,13 +807,12 @@ mod tests {
                 "flash.getGameObject" => Value::from(r#"" Twilly ""#.to_owned()),
                 other => panic!("unexpected call {other}"),
             })
-        });
-        (loader, replies)
+        })
     }
 
     #[tokio::test(start_paused = true)]
     async fn connect_retries_until_the_list_is_ready_then_waits_for_the_world() {
-        let (loader, _) = server_list(
+        let loader = server_list(
             vec![
                 selection("not-ready", None, "server selection is not ready"),
                 selection("not-ready", None, "server selection is not ready"),
@@ -856,7 +826,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn connect_reports_why_a_server_refused() {
-        let (loader, _) = server_list(
+        let loader = server_list(
             vec![selection("blocked", Some("full"), "server is full")],
             None,
         );
@@ -867,7 +837,7 @@ mod tests {
                 message: "server is full".into()
             })
         );
-        let (loader, _) = server_list(
+        let loader = server_list(
             vec![selection("blocked", Some("member-only"), "member-only")],
             None,
         );
@@ -882,7 +852,7 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn connect_fails_when_the_player_never_becomes_ready() {
-        let (loader, _) = server_list(vec![selection("selected", None, "server selected")], None);
+        let loader = server_list(vec![selection("selected", None, "server selected")], None);
         assert_eq!(
             connect(&loader, "Twilly").await,
             Err(ConnectError::PlayerUnready)
@@ -891,37 +861,17 @@ mod tests {
 
     #[test]
     fn servers_report_their_population_and_access() {
-        let row = |fields: &[(&str, Value)]| {
-            Value::Object(
-                fields
-                    .iter()
-                    .map(|(key, value)| ((*key).to_owned(), value.clone()))
-                    .collect(),
-            )
-        };
         let loader = FakeLoader::new(move |callback, _| {
             assert_eq!(callback, "auth.getServers");
-            Ok(Value::List(vec![
-                row(&[
-                    ("sName", Value::from("Twilly".to_owned())),
-                    ("iCount", Value::Number(412.0)),
-                    ("iMax", Value::Number(1000.0)),
-                    ("bOnline", Value::Number(1.0)),
-                    ("bUpg", Value::Number(0.0)),
-                ]),
-                row(&[
-                    ("sName", Value::from("Yorumi".to_owned())),
-                    ("iCount", Value::Number(0.0)),
-                    ("iMax", Value::Number(500.0)),
-                    ("bOnline", Value::Number(0.0)),
-                    ("bUpg", Value::Number(1.0)),
-                ]),
-                row(&[("sName", Value::from(" ".to_owned()))]),
-            ]))
+            Ok(value(json!([
+                { "sName": "Twilly", "iCount": 412, "iMax": 1000, "bOnline": 1, "bUpg": 0 },
+                { "sName": "Yorumi", "iCount": 0, "iMax": 500, "bOnline": 0, "bUpg": 1 },
+                { "sName": " " }
+            ])))
         });
         assert_eq!(
             serde_json::to_value(servers(&loader).unwrap()).unwrap(),
-            serde_json::json!([
+            json!([
                 { "name": "Twilly", "players": 412.0, "maxPlayers": 1000.0, "online": true, "membersOnly": false },
                 { "name": "Yorumi", "players": 0.0, "maxPlayers": 500.0, "online": false, "membersOnly": true },
             ])
@@ -942,14 +892,8 @@ mod tests {
                 _ => panic!("unexpected path {args:?}"),
             })
         });
-        assert!(credentials_of(&loader) == Some(("player1".into(), "hunter2".into())));
+        assert!(super::credentials(&loader) == Ok(Some(credentials())));
         let empty = FakeLoader::new(|_, _| Ok(Value::from(r#""""#.to_owned())));
-        assert!(credentials_of(&empty).is_none());
-    }
-
-    fn credentials_of(loader: &FakeLoader) -> Option<(String, String)> {
-        super::credentials(loader)
-            .unwrap()
-            .map(|credentials| (credentials.username, credentials.password))
+        assert!(super::credentials(&empty) == Ok(None));
     }
 }

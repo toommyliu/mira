@@ -111,6 +111,7 @@ pub(crate) struct Item {
     coins: bool,
     pool: ItemPool,
     pub(super) class_rank: Option<i32>,
+    pub(super) class_points: Option<i32>,
     pub(super) enhancement: Option<Enhancement>,
 }
 
@@ -377,6 +378,7 @@ pub(super) fn item_from(value: Value) -> Option<Item> {
             _ => ItemPool::Bag,
         },
         class_rank: row.integer("classRank"),
+        class_points: row.integer("classPoints"),
         enhancement: row.positive("enhId").map(|id| Enhancement {
             id,
             level: row.integer("enhLevel").unwrap_or(0),
@@ -417,10 +419,15 @@ pub(super) fn rows<T>(value: Value, parse: fn(Value) -> Option<T>) -> Vec<T> {
     }
 }
 
+#[expect(clippy::disallowed_methods, reason = "lists the entire inventory")]
 pub(crate) fn items(loader: &impl Loader) -> Result<Vec<Item>, BridgeError> {
     Ok(rows(bridge::inventory::get_items(loader)?, item_from))
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "boost selection compares all carried candidates"
+)]
 pub(crate) fn boost_items(loader: &impl Loader) -> Result<Vec<BoostItem>, BridgeError> {
     Ok(rows(
         bridge::inventory::get_boost_candidates(loader)?,
@@ -443,6 +450,10 @@ pub(crate) fn is_equipped(loader: &impl Loader, query: &ItemQuery) -> Result<boo
     bridge::inventory::is_equipped(loader, query.selector())
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "lists the entire temporary inventory"
+)]
 pub(crate) fn temp_items(loader: &impl Loader) -> Result<Vec<TempItem>, BridgeError> {
     Ok(rows(
         bridge::temp_inventory::get_items(loader)?,
@@ -501,10 +512,18 @@ pub(crate) struct AddedItem {
     pub(crate) name: String,
     #[serde(rename = "iQty", default, deserialize_with = "wire::integer")]
     pub(crate) quantity: Option<i32>,
-    #[serde(rename = "bTemp", default, deserialize_with = "wire::flag")]
-    pub(crate) temp: bool,
+    #[serde(rename = "bTemp", default, deserialize_with = "temp_flag")]
+    pub(super) temp: Option<bool>,
+    #[serde(rename = "bBank", default, deserialize_with = "wire::flag")]
+    pub(super) banked: bool,
+    #[serde(rename = "sType", default, deserialize_with = "wire::text")]
+    pub(super) category: String,
     #[serde(skip)]
     pub(crate) key_id: Option<i32>,
+}
+
+fn temp_flag<'de, D: serde::Deserializer<'de>>(input: D) -> Result<Option<bool>, D::Error> {
+    wire::flag(input).map(Some)
 }
 
 #[derive(Deserialize)]
@@ -983,7 +1002,8 @@ mod tests {
                     "description": "Restores health.", "quantity": 3, "maxStack": 1,
                     "category": "Item", "slot": "co", "link": "potion", "meta": "214", "boosts": [],
                     "file": "", "equipped": false, "wearable": false, "worn": false, "member": false,
-                    "coins": false, "pool": "misc", "classRank": null, "enhancement": null })
+                    "coins": false, "pool": "misc", "classRank": null, "classPoints": null,
+                    "enhancement": null })
         );
 
         let class = with(
@@ -992,6 +1012,7 @@ mod tests {
                 ("slot", text("ar")),
                 ("pool", text("class")),
                 ("classRank", Value::Number(10.0)),
+                ("classPoints", Value::Number(302500.0)),
                 ("enhId", Value::Number(55.0)),
                 ("enhLevel", Value::Number(100.0)),
                 ("enhPatternId", Value::Number(0.0)),
@@ -1003,6 +1024,7 @@ mod tests {
         );
         let class = serde_json::to_value(item_from(Value::Object(class)).unwrap()).unwrap();
         assert_eq!(class["classRank"], json!(10));
+        assert_eq!(class["classPoints"], json!(302500));
         assert_eq!(
             class["enhancement"],
             json!({ "id": 55, "level": 100, "patternId": null, "procId": 3,

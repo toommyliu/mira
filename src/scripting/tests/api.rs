@@ -2841,7 +2841,7 @@ fn join_map_joins_the_army_room_and_agrees_on_the_result() {
 export default function* () {
   yield* Army.start("ultras");
   const destination = { map: "other", cell: "Enter", timeout: "1 second", label: "boss" } as const;
-  console.log(yield* Army.joinMap("bossmap", destination));
+  console.log(yield* Army.joinMap("BossMap", destination));
 }
 "#,
         )]),
@@ -2881,7 +2881,7 @@ export default function* () {
                 timeout_ms: Some(1000.into())
             }),
             Request::Player(P::JoinMap {
-                map: "bossmap-4321".into(),
+                map: "BossMap-4321".into(),
                 cell: Some("Enter".into()),
                 pad: None,
                 rooms: None
@@ -3136,6 +3136,224 @@ export default function* () {
             },
         ]
     );
+}
+
+#[test]
+fn cancelling_before_or_during_delivery_identifies_the_original_acquisition() {
+    use scripting::army::Request as AY;
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Deferred, Effect, Fiber, Scheduler } from "effect";
+import { Army, Player } from "mira";
+
+export default function* () {
+  const start = Army.start("ultras");
+  const rotations = [
+    Army.takeTurns("heal", { players: [1], turn: function* () {} }),
+    Army.loopTaunt([[{ target: "Boss", players: [1], on: "focus" }]]),
+  ];
+  function* cancel(acquire) {
+    for (const duringDelivery of [false, true]) {
+      const delivering = yield* Deferred.make();
+      let pause = false;
+      const scheduler = new Scheduler.MixedScheduler();
+      scheduler.shouldYield = () => {
+        if (!pause) return false;
+        pause = false;
+        Deferred.doneUnsafe(delivering, Effect.void);
+        return true;
+      };
+      const pending = yield* Effect.forkChild(
+        Effect.provideService(acquire, Scheduler.Scheduler, scheduler),
+        { startImmediately: true },
+      );
+      if (duringDelivery) {
+        pause = true;
+        yield* Deferred.await(delivering);
+        if (acquire === start) {
+          for (const rotation of rotations) {
+            try {
+              yield* rotation;
+            } catch (error) {
+              console.log(error.message);
+            }
+          }
+        }
+      }
+      yield* Fiber.interrupt(pending);
+    }
+  }
+  yield* cancel(Player.follow("Leader"));
+  yield* cancel(start);
+  yield* start;
+  for (const rotation of rotations) yield* cancel(rotation);
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| {
+            Some(Ok(match request {
+                Request::Army(AY::Start { .. }) => army_info(),
+                Request::Army(AY::Rotate { .. }) => json!(true),
+                _ => json!(null),
+            }))
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        finished.logs,
+        ["Call Army.start before other army calls."; 2]
+    );
+    let mut seen = player.seen();
+    assert_eq!(seen.pop(), Some(Seen::Ended));
+    // The successful start separates the follow/start races from the rotation races.
+    assert!(matches!(
+        seen.remove(8),
+        Seen::Call(_, Request::Army(AY::Start { .. }))
+    ));
+    assert_eq!(seen.len(), 16, "{seen:?}");
+    for pair in seen.chunks(2) {
+        assert!(
+            matches!(pair, [Seen::Call(id, _), Seen::Cancel(cancelled)] if id == cancelled),
+            "{pair:?}"
+        );
+    }
+}
+
+#[test]
+fn each_rotation_callback_closes_its_subscriptions_before_the_next_turn_or_stop() {
+    use scripting::{army::Request as AY, feeds::Request as F, packets::Request as PK};
+    let player = FakePlayer::default();
+    let finished = start(
+        &Folder::new(&[(
+            "main.ts",
+            r#"import { Deferred, Effect } from "effect";
+import { Army, Packets } from "mira";
+
+export default function* () {
+  yield* Army.start("ultras");
+  for (const taunting of [false, true]) {
+    const ready = yield* Deferred.make();
+    let count = 0;
+    function* act() {
+      yield* Packets.subscribe();
+      count++;
+      if (taunting && count === 1) yield* Effect.never; // skipWhen times out.
+      if (count === 3) {
+        yield* Deferred.succeed(ready, undefined);
+        yield* Effect.never;
+      }
+      return false;
+    }
+    const rotation = taunting
+      ? yield* Army.loopTaunt([[{ target: "Boss", players: [1], on: "focus", skipWhen: act }]])
+      : yield* Army.takeTurns("heal", { players: [1], turn: act });
+    yield* Deferred.await(ready);
+    yield* rotation.stop();
+  }
+}
+"#,
+        )]),
+        "main.ts",
+        Limits::default(),
+        player.answering(|request, _| {
+            Some(Ok(match request {
+                Request::Army(AY::Start { .. }) => army_info(),
+                Request::Army(AY::Rotate { .. }) => json!(true),
+                Request::Army(AY::TauntTurn { .. }) => json!({ "lease": 1, "assignment": 0 }),
+                _ => json!(null),
+            }))
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    let mut open = None;
+    let mut closed = 0;
+    for event in player.seen() {
+        match event {
+            Seen::Call(_, Request::Packets(PK::Subscribe { id, .. })) => {
+                assert!(open.replace(id).is_none());
+            }
+            Seen::Call(_, Request::Feeds(F::Close { id })) => {
+                assert_eq!(open.take(), Some(id));
+                closed += 1;
+            }
+            Seen::Call(_, Request::Army(_)) => assert_eq!(open, None),
+            _ => {}
+        }
+    }
+    assert_eq!(closed, 6);
+}
+
+#[test]
+fn a_background_acquisition_that_finishes_during_cleanup_is_released_once() {
+    use scripting::{army::Request as AY, follow::Request as FO};
+    for (acquire, release) in [
+        (r#"Player.follow("Leader")"#, Request::Follow(FO::Stop)),
+        (
+            r#"Army.takeTurns("heal", { players: [1], turn: function* () {} })"#,
+            Request::Army(AY::Leave {
+                label: "heal".into(),
+            }),
+        ),
+        (
+            r#"Army.loopTaunt([[{ target: "Boss", players: [1], on: "focus" }]])"#,
+            Request::Army(AY::TauntLeave),
+        ),
+    ] {
+        let player = FakePlayer::default();
+        let source = r#"import { Effect, Fiber } from "effect";
+import { Army, Player, Script } from "mira";
+
+export default function* () {
+  yield* Army.start("ultras");
+  const pending = yield* Effect.forkChild(Effect.uninterruptible(ACQUIRE), { startImmediately: true });
+  try {
+    yield* Script.exit();
+  } finally {
+    yield* Player.getHp();
+    console.log((yield* Fiber.await(pending))._tag);
+  }
+}
+"#.replace("ACQUIRE", acquire);
+        let finished = start(
+            &Folder::new(&[("main.ts", &source)]),
+            "main.ts",
+            Limits::default(),
+            player.answering(|request, held| match request {
+                Request::Army(AY::Start { .. }) => Some(Ok(army_info())),
+                Request::Follow(FO::Start { .. })
+                | Request::Army(AY::Rotate { .. } | AY::LoopTaunt { .. }) => None,
+                Request::Player(P::Hp) => {
+                    let call = held.pop().unwrap();
+                    let active = matches!(call.request, Request::Army(AY::Rotate { .. }));
+                    call.reply
+                        .send(Ok(if active { json!(true) } else { json!(null) }));
+                    Some(Ok(json!(100)))
+                }
+                _ => Some(Ok(json!(null))),
+            }),
+        )
+        .finish();
+        assert!(
+            matches!(finished.outcome, Outcome::Exited { .. }),
+            "{:?}",
+            finished.outcome
+        );
+        let seen = player.seen();
+        assert!(
+            matches!(seen.as_slice(), [
+            Seen::Call(_, Request::Army(AY::Start { .. })),
+            Seen::Call(_, _), Seen::Call(_, Request::Player(P::Hp)), Seen::Call(_, request), Seen::Ended
+        ] if *request == release),
+            "{acquire}: {seen:?}"
+        );
+        assert_eq!(finished.logs, ["Failure"]);
+    }
 }
 
 #[test]

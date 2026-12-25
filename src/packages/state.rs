@@ -1,5 +1,5 @@
 use std::{
-    collections::HashMap,
+    collections::{HashMap, VecDeque},
     future::Future,
     path::{Path, PathBuf},
     sync::Arc,
@@ -20,6 +20,12 @@ use crate::worker::AppIoRuntime;
 
 pub(crate) const BUSY: &str = "Wait for the current package action to finish.";
 type InstallResult = Result<Installed, Failure>;
+type UpdateResult = Result<PackageUpdated, String>;
+
+struct QueuedUpdate {
+    root: PathBuf,
+    started: oneshot::Sender<Task<UpdateResult>>,
+}
 
 pub(crate) struct PackagesChanged;
 impl gpui::EventEmitter<PackagesChanged> for Packages {}
@@ -71,6 +77,7 @@ pub(crate) struct Packages {
     pub(crate) install_notice: Option<InstallResult>,
     status: HashMap<PathBuf, PackageStatus>,
     queued_check: Option<bool>,
+    queued_updates: VecDeque<QueuedUpdate>,
 }
 
 pub(crate) struct PackageManager(Entity<Packages>);
@@ -178,6 +185,7 @@ impl Packages {
             install_notice: None,
             status: HashMap::new(),
             queued_check: None,
+            queued_updates: VecDeque::new(),
         }
     }
 
@@ -281,6 +289,15 @@ impl Packages {
     fn finish(&mut self, cx: &mut Context<Self>) {
         self.activity = None;
         cx.notify();
+        while let Some(next) = self.queued_updates.pop_front() {
+            if next.started.is_closed() {
+                continue;
+            }
+            let _ = next.started.send(self.update(next.root, false, cx));
+            if self.activity.is_some() {
+                return;
+            }
+        }
         if let Some(quiet) = self.queued_check.take() {
             self.check_when_idle(quiet, cx);
         }
@@ -358,7 +375,16 @@ impl Packages {
         root: PathBuf,
         overwrite_edits: bool,
         cx: &mut Context<Self>,
-    ) -> Task<Result<PackageUpdated, String>> {
+    ) -> Task<UpdateResult> {
+        // Queue only updates that will still ask before replacing local edits.
+        if !overwrite_edits && self.activity.is_some() {
+            let (started, waiting) = oneshot::channel();
+            self.queued_updates
+                .push_back(QueuedUpdate { root, started });
+            return cx.spawn(async move |_, _| {
+                waiting.await.map_err(|_| "Cancelled.".to_owned())?.await
+            });
+        }
         let Some((store, dir)) = self.locate(&root) else {
             return Task::ready(Err(NOT_INSTALLED.into()));
         };
@@ -396,7 +422,7 @@ impl Packages {
             let canonical = crate::data_file::canonical(&store.package(&dir));
             store
                 .uninstall(&dir)
-                .map_err(|error| format!("Couldn't move it to the Trash: {error}."))?;
+                .map_err(|error| service::file_error("move it to the Trash", error))?;
             Ok::<_, String>(canonical)
         });
         cx.spawn(async move |this, cx| {

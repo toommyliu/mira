@@ -170,6 +170,8 @@ package {
 
     public function getFilePath():String { return "https://game.aq.com/game/gamefiles/"; }
 
+    public function getRankFromPoints(points:int):int { return points >= 900 ? 2 : 1; }
+
     public function setupRedact():void {
       sfc = new MovieClip();
       var me:Object = world.myAvatar;

@@ -72,13 +72,19 @@ pub(crate) fn is_damaged(error: &io::Error) -> bool {
     )
 }
 
-pub(crate) fn load_json<T: DeserializeOwned + Default>(path: &Path) -> T {
-    read_json(path)
-        .unwrap_or_else(|error| {
-            set_aside(path, &error);
-            None
-        })
-        .unwrap_or_default()
+pub(crate) fn load_json<T: DeserializeOwned + Default>(path: &Path) -> io::Result<T> {
+    match read_json(path) {
+        Ok(value) => Ok(value.unwrap_or_default()),
+        Err(error) if set_aside(path, &error) => Ok(T::default()),
+        Err(error) => Err(error),
+    }
+}
+
+pub(crate) fn remove_folder(path: &Path) -> io::Result<()> {
+    match fs::remove_dir_all(path) {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        removed => removed,
+    }
 }
 
 pub(crate) fn set_aside(path: &Path, problem: &dyn fmt::Display) -> bool {
@@ -309,12 +315,16 @@ mod tests {
         let existing = folder.join("missing-0.json.bad");
         fs::write(&existing, "previous").unwrap();
 
-        for operation in [Backup::Copy, Backup::Move] {
-            let error = backup_at(&path, operation, UNIX_EPOCH).unwrap_err();
-            assert_eq!(error.kind(), io::ErrorKind::NotFound);
-            assert_eq!(fs::read(&existing).unwrap(), b"previous");
-            assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
-        }
+        let error = backup_at(&path, Backup::Copy, UNIX_EPOCH).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 1);
+        fs::write(&path, "current").unwrap();
+        let lock = block_replacement(&path);
+        assert!(backup_at(&path, Backup::Move, UNIX_EPOCH).is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"current");
+        assert_eq!(fs::read(&existing).unwrap(), b"previous");
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 2);
+        drop(lock);
         fs::remove_dir_all(folder).unwrap();
     }
 

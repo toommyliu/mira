@@ -28,6 +28,7 @@ pub(crate) async fn load(loader: &impl Loader) -> Result<bool, BridgeError> {
     .await
 }
 
+#[expect(clippy::disallowed_methods, reason = "lists every banked item")]
 pub(crate) async fn items(loader: &impl Loader) -> Result<Vec<Item>, BridgeError> {
     if !load(loader).await? {
         return Ok(Vec::new());
@@ -35,6 +36,10 @@ pub(crate) async fn items(loader: &impl Loader) -> Result<Vec<Item>, BridgeError
     Ok(rows(bridge::bank::get_items(loader)?, item_from))
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "boost selection compares all banked candidates"
+)]
 pub(crate) async fn boost_items(loader: &impl Loader) -> Result<Vec<BoostItem>, BridgeError> {
     if !load(loader).await? {
         return Ok(Vec::new());

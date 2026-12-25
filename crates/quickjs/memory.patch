@@ -6,13 +6,19 @@
 +    JSValue out_of_memory_error;
      JSValue error_ctor;
      JSValue error_back_trace;
+@@ -1164,4 +1165,5 @@
+     uint8_t tmp_mark : 1; /* used in JS_WriteObjectRec() */
+     uint8_t is_HTMLDDA : 1; /* specific annex B IsHtmlDDA behavior */
++    uint8_t is_out_of_memory_error : 1;
+     uint16_t class_id; /* see JS_CLASS_x */
+     /* byte offsets: 16/24 */
 @@ -2949,4 +2950,5 @@
      ctx->regexp_ctor = JS_NULL;
      ctx->promise_ctor = JS_NULL;
 +    ctx->out_of_memory_error = JS_NULL;
      ctx->error_ctor = JS_NULL;
      ctx->error_back_trace = JS_UNDEFINED;
-@@ -2964,3 +2966,9 @@
+@@ -2964,5 +2967,12 @@
      if (JS_AddIntrinsicBasicObjects(ctx)) {
 +        JS_FreeContext(ctx);
 +        return NULL;
@@ -22,6 +28,9 @@
 +        JS_FreezeObject(ctx, ctx->out_of_memory_error) < 0) {
          JS_FreeContext(ctx);
          return NULL;
+     }
++    JS_VALUE_GET_OBJ(ctx->out_of_memory_error)->is_out_of_memory_error = true;
+     return ctx;
 @@ -3084,4 +3092,5 @@
          JS_MarkValue(rt, ctx->native_error_proto[i], mark_func);
      }
@@ -80,6 +89,12 @@
 +        return JS_EXCEPTION;
      return JS_MKPTR(JS_TAG_SYMBOL, rt->atom_array[atom]);
  }
+@@ -6385,4 +6404,5 @@
+     p->is_constructor = 0;
+     p->is_uncatchable_error = 0;
++    p->is_out_of_memory_error = 0;
+     p->tmp_mark = 0;
+     p->is_HTMLDDA = 0;
 @@ -8661,9 +8678,10 @@
          return JS_EXCEPTION;
      msg = JS_NewString(ctx, message);
@@ -96,13 +111,15 @@
 +        return JS_EXCEPTION;
      }
      if (add_backtrace)
-@@ -8691,6 +8709,6 @@
+@@ -8691,6 +8712,8 @@
      obj = JS_MakeError(ctx, error_num, add_backtrace, fmt, ap);
      if (unlikely(JS_IsException(obj))) {
 -        /* out of memory: throw JS_NULL to avoid recursing */
 -        obj = JS_NULL;
 +        /* The heap is full. Keep this distinct from a script throwing null. */
 +        obj = js_dup(ctx->out_of_memory_error);
++    } else if (ctx->rt->in_out_of_memory) {
++        JS_VALUE_GET_OBJ(obj)->is_out_of_memory_error = true;
      }
      return JS_Throw(ctx, obj);
 @@ -10645,4 +10663,6 @@
@@ -112,6 +129,14 @@
 +                        return -1;
                      ret = delete_property(ctx, p, atom);
                      JS_FreeAtom(ctx, atom);
+@@ -12308,2 +12333,7 @@
++bool JS_IsOutOfMemoryError(JSValueConst val)
++{
++    return JS_IsError(val) && JS_VALUE_GET_OBJ(val)->is_out_of_memory_error;
++}
++
+ /* used to avoid catching interrupt exceptions */
+ bool JS_IsUncatchableError(JSValueConst val)
 @@ -24461,5 +24481,7 @@
          js_dup(val);
          atom = JS_NewAtomStr(s->ctx, JS_VALUE_GET_STRING(val));

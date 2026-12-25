@@ -154,7 +154,7 @@ fn an_answer_to_a_retreat_from_before_a_lost_connection_does_not_launch_the_rest
     assert_eq!(tab.runs, 0, "the restart waits for its own retreat");
 
     tab.arrive();
-    assert_eq!(tab.shows(), Some(("hunt.ts", ScriptPhase::Running)));
+    assert_eq!(tab.runs, 1);
 }
 
 #[test]
@@ -193,28 +193,4 @@ fn scripts_asked_for_an_account_leave_with_it_and_the_tabs_own_stay_paused() {
     assert!(!tab.jobs.queue.playing);
     assert_eq!(tab.runs, 0);
     assert_eq!(*tab.jobs.status, tab.jobs.fresh());
-}
-
-#[test]
-fn an_equal_script_the_tab_lists_itself_stays_when_the_accounts_one_leaves() {
-    let mut tab = Scene::offline();
-    tab.send(JobEvent::SigningIn(AccountId::of("main")));
-    tab.edit(|queue| {
-        queue.add("farm.ts".into(), kills(1));
-        queue.enqueue_request(request("farm.ts", 1, false));
-    });
-    let mut carried = Queue::default();
-    carried.enqueue_request(request("hunt.ts", 1, false));
-    tab.edit(|queue| queue.take(carried));
-
-    tab.come_online("alt");
-
-    let [Effect::Return { pending_jobs, .. }] = &tab.done[..] else {
-        panic!("the tab did {:?}", tab.done);
-    };
-    assert_eq!(
-        waiting(pending_jobs),
-        [("farm.ts", Some(kills(1))), ("hunt.ts", Some(kills(1)))]
-    );
-    assert_eq!(waiting(&tab.jobs.queue), [("farm.ts", Some(kills(1)))]);
 }

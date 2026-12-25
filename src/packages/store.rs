@@ -1,12 +1,8 @@
 use std::{
     collections::HashSet,
-    ffi::CString,
     fs::{self, File},
     io::{self, Write as _},
-    os::unix::{
-        ffi::OsStrExt as _,
-        fs::{MetadataExt as _, OpenOptionsExt as _},
-    },
+    os::unix::fs::{MetadataExt as _, OpenOptionsExt as _},
     path::{Component, Path, PathBuf},
     sync::Arc,
 };
@@ -16,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use super::{
     Kind, PackagePath, RECEIPT, Sha,
     archive::{self, Files},
+    dotnet::rename,
 };
 
 const STAGING: &str = ".staging";
@@ -74,7 +71,9 @@ impl Edits {
         let mut seen = HashSet::with_capacity(baseline.len());
         let mut unreadable = Vec::new();
         let tracked = |path: &PackagePath| {
-            path.as_str() != RECEIPT && !kind.rewritten().contains(&path.as_str())
+            path.as_str() != RECEIPT
+                && !kind.rewritten().contains(&path.as_str())
+                && !path.segments().any(|part| IGNORED.contains(&part))
         };
         visit(package, package, &mut unreadable, &mut |path, file| {
             if !tracked(&path) {
@@ -84,7 +83,10 @@ impl Edits {
                 Some(hash) => {
                     match archive::hash(file) {
                         Ok(actual) if actual == *hash => {}
-                        Err(error) if error.kind() != io::ErrorKind::PermissionDenied => {
+                        Err(error)
+                            if error.kind() != io::ErrorKind::PermissionDenied
+                                && error.raw_os_error() != Some(libc::ELOOP) =>
+                        {
                             return Err(error);
                         }
                         _ => edits.changed.push(path.clone()),
@@ -349,11 +351,28 @@ impl PackageStore {
         };
         for item in fs::read_dir(&path)? {
             let item = item?;
-            let metadata = item.metadata()?;
+            if !item.file_type()?.is_dir() {
+                continue;
+            }
             let dir = item.path();
-            if metadata.is_dir() && Staged::marked(&dir, &metadata) {
-                staging.check(&path)?;
-                (self.trash)(&dir)?;
+            let candidate = match Directory::open(&dir) {
+                Ok(candidate) => candidate,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
+            };
+            if !Staged::marked(&dir, &candidate.0.metadata()?) {
+                continue;
+            }
+            match candidate.0.try_lock() {
+                Ok(()) => {}
+                Err(fs::TryLockError::WouldBlock) => continue,
+                Err(fs::TryLockError::Error(error)) => return Err(error),
+            }
+            staging.check(&path)?;
+            match candidate.check(&dir) {
+                Ok(()) => (self.trash)(&dir)?,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error),
             }
         }
         Ok(())
@@ -497,6 +516,11 @@ pub(crate) struct Staged {
 }
 
 impl Staged {
+    #[cfg(test)]
+    pub(super) fn abandon(mut self) {
+        self.kept = true;
+    }
+
     fn marked(dir: &Path, metadata: &fs::Metadata) -> bool {
         let marker = dir.join(MARKER);
         marker
@@ -508,6 +532,8 @@ impl Staged {
     fn new(dir: PathBuf) -> io::Result<Self> {
         fs::create_dir(&dir)?;
         let container = Directory::open(&dir)?;
+        // A second copy of Mira can sweep the folder as soon as the marker is visible.
+        container.0.try_lock_shared()?;
         let mut marker = File::create_new(dir.join(MARKER))?;
         write!(marker, "{}", container.0.metadata()?.ino())?;
         fs::create_dir(dir.join(UNPACKED))?;
@@ -527,12 +553,12 @@ impl Staged {
         self.unpacked.check(target)
     }
 
-    fn swap<E: From<io::Error>>(
+    fn swap(
         &mut self,
         target: &Path,
         original: Directory,
-        verify: impl FnOnce(&Path) -> Result<(), E>,
-    ) -> Result<(), E> {
+        verify: impl FnOnce(&Path) -> Result<(), ReplaceError>,
+    ) -> Result<(), ReplaceError> {
         let displaced = self.unpacked();
         let new = &self.unpacked;
         new.check(&displaced)?;
@@ -541,9 +567,9 @@ impl Staged {
         self.kept = true;
         let verified = original
             .check(&displaced)
-            .map_err(E::from)
+            .map_err(ReplaceError::from)
             .and_then(|()| verify(&displaced))
-            .and_then(|()| new.check(target).map_err(E::from));
+            .and_then(|()| new.check(target).map_err(ReplaceError::from));
         if let Err(error) = verified {
             new.check(target)?;
             rename(&displaced, target, libc::RENAME_SWAP)?;
@@ -595,17 +621,6 @@ impl Drop for Staged {
     }
 }
 
-fn rename(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
-    let from = CString::new(from.as_os_str().as_bytes())?;
-    let to = CString::new(to.as_os_str().as_bytes())?;
-    // SAFETY: both arguments are valid NUL-terminated paths that outlive the call.
-    if unsafe { libc::renamex_np(from.as_ptr(), to.as_ptr(), flags) } == 0 {
-        Ok(())
-    } else {
-        Err(io::Error::last_os_error())
-    }
-}
-
 pub(crate) fn move_to_trash(path: &Path) -> io::Result<()> {
     use objc2_foundation::{NSFileManager, NSString, NSURL};
 
@@ -638,9 +653,7 @@ pub(crate) mod tests {
                 if *failing.lock().unwrap() {
                     return Err(io::Error::other("the Trash is full"));
                 }
-                let mut random = [0; 8];
-                getrandom::getrandom(&mut random).unwrap();
-                fs::rename(path, into.join(format!("{:x}", u64::from_ne_bytes(random))))
+                fs::rename(path, into.join(random_name()?))
             });
             (Self { dir, broken }, trash)
         }
@@ -940,6 +953,7 @@ pub(crate) mod tests {
                 ("scripts/a.ts", "a"),
                 ("scripts/b.ts", "b"),
                 ("lib/c.ts", "c"),
+                ("lib/.DS_Store", "finder"),
             ],
         );
         let installed = store
@@ -1007,6 +1021,30 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn replacing_a_script_with_a_link_counts_as_an_edit_without_reading_its_target() {
+        let root = tempfile::tempdir().unwrap();
+        let (_, trash) = Bin::new(root.path());
+        let store = PackageStore::new(root.path().join("packages"), trash, Kind::Mira);
+        let (staged, files) = stage_files(&store, &[("a.ts", "a")]);
+        let script = staged.unpacked().join("a.ts");
+        fs::write(root.path().join("copy.ts"), "a").unwrap();
+        for target in [
+            Path::new("missing"),
+            Path::new("."),
+            &root.path().join("copy.ts"),
+        ] {
+            fs::remove_file(&script).unwrap();
+            std::os::unix::fs::symlink(target, &script).unwrap();
+            assert_eq!(
+                Edits::find(&staged.unpacked(), &files, Kind::Mira)
+                    .unwrap()
+                    .changed,
+                [PackagePath::parse("a.ts").unwrap()]
+            );
+        }
+    }
+
+    #[test]
     fn a_previous_copy_that_couldnt_be_trashed_is_trashed_on_the_next_sweep() {
         let root = scratch("store");
         let (bin, trash) = Bin::new(&root);
@@ -1034,11 +1072,17 @@ pub(crate) mod tests {
         );
         assert!(!staging_is_empty(&store));
         let (abandoned, _) = stage_files(&store, &[("scripts/a.ts", "half")]);
-        std::mem::forget(abandoned);
+        abandoned.abandon();
+        let (active, _) = stage_files(&store, &[("scripts/a.ts", "downloading")]);
 
         *bin.broken.lock().unwrap() = false;
         store.sweep().unwrap();
         store.sweep().unwrap();
+        assert_eq!(
+            fs::read(active.unpacked().join("scripts/a.ts")).unwrap(),
+            b"downloading"
+        );
+        drop(active);
         assert!(staging_is_empty(&store));
         assert_eq!(bin.contents(), [b"half".to_vec(), b"old".to_vec()]);
         assert_eq!(

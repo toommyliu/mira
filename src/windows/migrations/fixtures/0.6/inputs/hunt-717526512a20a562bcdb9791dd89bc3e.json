@@ -1,0 +1,9 @@
+{
+  "version": 1,
+  "script": { "path": "/mira-fixtures/hunt.ts" },
+  "current": { "kills": 20 },
+  "selectedPresetId": "00000000-0000-4000-8000-000000000001",
+  "presets": [
+    { "id": "00000000-0000-4000-8000-000000000001", "name": "Daily", "values": { "kills": 30 } }
+  ]
+}

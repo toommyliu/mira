@@ -3,12 +3,13 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 
 use super::{
-    arrive,
+    POLL, Readiness,
     combat::selector,
     enhancements::{self, EnhancementKind, Slot},
     inventory::{ItemCount, ItemQuery, Row, by_id, item_count, list, ready_item, reply, row},
     player,
     rooms::{self, Rooms},
+    wait::{self, Waited},
     wait_for_action, wait_until_ready,
 };
 use crate::bridge::{
@@ -144,6 +145,10 @@ fn shop_from(value: Value) -> Option<Shop> {
     })
 }
 
+#[expect(
+    clippy::disallowed_methods,
+    reason = "returns the shop with its full catalog"
+)]
 pub(crate) fn current(loader: &impl Loader) -> Result<Option<Shop>, BridgeError> {
     Ok(shop_from(bridge::shops::get_shop(loader)?))
 }
@@ -173,7 +178,27 @@ pub(crate) fn max_buy_quantity(
     bridge::shops::get_max_buy_quantity(loader, query.selector())
 }
 
-pub(crate) async fn load(loader: &impl Loader, shop_id: i32) -> Result<bool, BridgeError> {
+#[derive(Deserialize)]
+struct LoadShopPacket {
+    shopinfo: Option<ShopInfo>,
+}
+
+#[derive(Deserialize)]
+struct ShopInfo {
+    #[serde(rename = "ShopID", default, deserialize_with = "wire::integer")]
+    id: Option<i32>,
+}
+
+impl Packet for LoadShopPacket {
+    const FORMAT: Format = Format::Json;
+    const CMD: &'static str = "loadShop";
+}
+
+pub(crate) async fn load(
+    loader: &impl Loader,
+    subscribe: impl FnOnce(fn(&Event) -> bool) -> Subscription,
+    shop_id: i32,
+) -> Result<bool, BridgeError> {
     if shop_id <= 0 || !wait_until_ready(loader).await? {
         return Ok(false);
     }
@@ -186,11 +211,31 @@ pub(crate) async fn load(loader: &impl Loader, shop_id: i32) -> Result<bool, Bri
     // The client's popup ignores fOpen("Shop") while it already shows a shop, so another open
     // shop would stay on screen after this one loads.
     bridge::shops::close(loader, None)?;
+    let changes = subscribe(Packets::<LoadShopPacket>::wants);
     bridge::shops::load(loader, shop_id)?;
-    arrive(loader, LOAD_TIMEOUT, |_| {
-        Ok(bridge::shops::is_open(loader, Some(shop_id))?.then_some(true))
-    })
-    .await
+    let opened = wait::until(
+        changes,
+        Some(LOAD_TIMEOUT),
+        // A matching reply can reach the bridge just before the popup appears.
+        wait::Recheck {
+            quiet: wait::RECHECK,
+            after_packet: POLL,
+        },
+        |event| {
+            matches!(event, Event::ExtensionResponse { packet }
+            if packet.read::<LoadShopPacket>()
+                .and_then(|reply| reply.shopinfo.as_ref()?.id)
+                .is_none_or(|id| id == shop_id))
+        },
+        || {
+            if Readiness::read(loader)? == Readiness::Offline {
+                return Ok(Some(false));
+            }
+            Ok(bridge::shops::is_open(loader, Some(shop_id))?.then_some(true))
+        },
+    )
+    .await?;
+    Ok(opened == Waited::Ready(true))
 }
 
 pub(crate) async fn load_hair_shop(
@@ -342,7 +387,7 @@ pub(crate) async fn enhance_item(
     {
         return Ok(false);
     }
-    if !load(loader, strategy.shop_id(level)).await? {
+    if !load(loader, &subscribe, strategy.shop_id(level)).await? {
         return Ok(false);
     }
     let member = bridge::player::is_member(loader)?;
@@ -506,23 +551,35 @@ mod tests {
 
     #[tokio::test(start_paused = true)]
     async fn loading_finishes_once_that_shop_is_open() {
-        let (loader, _, _) = game(None, Vec::new());
-        assert_eq!(load(&loader, 2114).await, Ok(true));
+        let (loader, events, _) = game(None, Vec::new());
+        assert_eq!(
+            load(&loader, |wants| events.subscribe(wants), 2114).await,
+            Ok(true)
+        );
         assert_eq!(loader.count("shops.load"), 1);
 
-        let (loader, _, _) = game(Some(2114), Vec::new());
-        assert_eq!(load(&loader, 2114).await, Ok(true));
+        let (loader, events, _) = game(Some(2114), Vec::new());
+        assert_eq!(
+            load(&loader, |wants| events.subscribe(wants), 2114).await,
+            Ok(true)
+        );
         assert_eq!(loader.count("shops.load"), 0);
 
-        let (loader, _, _) = game(Some(2114), Vec::new());
-        assert_eq!(load(&loader, 0).await, Ok(false));
+        let (loader, events, _) = game(Some(2114), Vec::new());
+        assert_eq!(
+            load(&loader, |wants| events.subscribe(wants), 0).await,
+            Ok(false)
+        );
         assert_eq!(loader.count("shops.isOpen"), 0);
     }
 
     #[tokio::test(start_paused = true)]
     async fn loading_another_shop_replaces_the_one_on_screen() {
-        let (loader, _, game) = game(Some(2114), Vec::new());
-        assert_eq!(load(&loader, 211).await, Ok(true));
+        let (loader, events, game) = game(Some(2114), Vec::new());
+        assert_eq!(
+            load(&loader, |wants| events.subscribe(wants), 211).await,
+            Ok(true)
+        );
         assert_eq!(game.borrow().shown, Some(211));
     }
 
@@ -538,9 +595,90 @@ mod tests {
                 other => panic!("unexpected call {other}"),
             })
         });
+        let events = Events::default();
         let started = tokio::time::Instant::now();
-        assert_eq!(load(&loader, 2114).await, Ok(false));
+        assert_eq!(
+            load(&loader, |wants| events.subscribe(wants), 2114).await,
+            Ok(false)
+        );
         assert_eq!(started.elapsed(), LOAD_TIMEOUT);
+        assert_eq!(loader.count("shops.isOpen"), 7);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn loading_a_shop_ends_when_the_server_sends_it() {
+        let open = Rc::new(std::cell::Cell::new(false));
+        let state = open.clone();
+        let loader = FakeLoader::new(move |callback, _| {
+            Ok(match callback {
+                "player.getReadiness" => readiness(true, true, true),
+                "world.isActionAvailable" => Value::Bool(true),
+                "shops.isOpen" => Value::Bool(state.get()),
+                "shops.close" => Value::Bool(false),
+                "shops.load" => Value::Null,
+                other => panic!("unexpected call {other}"),
+            })
+        });
+        let events = Events::default();
+        let started = tokio::time::Instant::now();
+        let (loaded, ()) = tokio::join!(
+            load(&loader, |wants| events.subscribe(wants), 2114),
+            async {
+                tokio::time::sleep(Duration::from_millis(500)).await;
+                events.publish(&packet(
+                    json!({ "cmd": "loadShop", "shopinfo": {"ShopID": 99} }),
+                ));
+                tokio::time::sleep(Duration::from_millis(1_450)).await;
+                open.set(true);
+                events.publish(&packet(
+                    json!({ "cmd": "loadShop", "shopinfo": {"ShopID": "2114"} }),
+                ));
+            }
+        );
+        assert_eq!(loaded, Ok(true));
+        assert_eq!(started.elapsed(), Duration::from_millis(1_950));
+        assert_eq!(loader.count("shops.isOpen"), 4);
+        assert_eq!(loader.count("player.getReadiness"), 4);
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_popup_can_open_locally_just_after_the_shop_reply() {
+        for delay in [0, 995] {
+            let events = Rc::new(Events::default());
+            let publisher = events.clone();
+            let started = tokio::time::Instant::now();
+            let reply = || packet(json!({"cmd":"loadShop", "shopinfo":{}}));
+            let loader = FakeLoader::new(move |callback, _| {
+                Ok(match callback {
+                    "player.getReadiness" => readiness(true, true, true),
+                    "world.isActionAvailable" => Value::Bool(true),
+                    "shops.isOpen" => {
+                        Value::Bool(started.elapsed() >= Duration::from_millis(delay + 20))
+                    }
+                    "shops.close" => Value::Bool(false),
+                    "shops.load" => {
+                        if delay == 0 {
+                            publisher.publish(&reply());
+                        }
+                        Value::Null
+                    }
+                    other => panic!("unexpected call {other}"),
+                })
+            });
+            let (opened, ()) = tokio::join!(
+                load(&loader, |wants| events.subscribe(wants), 2114),
+                async {
+                    if delay > 0 {
+                        tokio::time::sleep(Duration::from_millis(delay)).await;
+                        events.publish(&reply());
+                    }
+                }
+            );
+            assert_eq!(opened, Ok(true));
+            assert_eq!(started.elapsed(), Duration::from_millis(delay) + POLL);
+            assert_eq!(loader.count("shops.isOpen"), 4);
+            assert_eq!(events.subscribers(), 0);
+        }
     }
 
     fn by_shop_item(shop_item_id: i32) -> ShopItemQuery {

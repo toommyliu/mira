@@ -43,7 +43,7 @@ pub(crate) async fn retreat(
         }
         let moved = match &spot {
             Spot::House { .. } if home(loader)? => true,
-            Spot::House { username } => visit_house(loader, username).await?,
+            Spot::House { username } => visit_house(loader, subscribe, username).await?,
             Spot::Buyhouse => {
                 player::join(loader, subscribe, "buyhouse", rooms, None, None).await?
             }
@@ -68,8 +68,12 @@ fn in_own_house(loader: &impl Loader) -> Result<bool, BridgeError> {
     Ok(bridge::flash::call_game_function0(loader, "world.isMyHouse")?.as_deref() == Some("true"))
 }
 
-async fn visit_house(loader: &impl Loader, username: &str) -> Result<bool, BridgeError> {
-    if !player::ready_to_transfer(loader).await? {
+async fn visit_house(
+    loader: &impl Loader,
+    subscribe: &impl Fn(fn(&Event) -> bool) -> Subscription,
+    username: &str,
+) -> Result<bool, BridgeError> {
+    if !player::ready_to_transfer(loader, subscribe).await? {
         return Ok(false);
     }
     if !packets::send_to_server(loader, &format!("%xt%zm%house%1%{username}%"))? {
