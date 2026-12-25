@@ -1913,6 +1913,12 @@ fn undo_treats_composition_and_commit_as_one_edit(cx: &mut TestAppContext) {
         });
     });
     assert_eq!(text(&input, cx), "塔");
+    cx.update(|window, cx| {
+        input.update(cx, |input, cx| {
+            input.replace_and_mark_text_in_range(None, "k", None, window, cx);
+            input.replace_and_mark_text_in_range(None, "", None, window, cx);
+        });
+    });
     press(cx, "cmd-z");
     assert_eq!(text(&input, cx), "Swordhaven");
     press(cx, "cmd-shift-z");
@@ -1938,6 +1944,13 @@ fn numeric_input_takes_digits_and_steps_within_its_range(cx: &mut TestAppContext
             input.replace_and_mark_text_in_range(None, "´", None, window, cx);
             input.replace_text_in_range(None, "é", window, cx);
             assert_eq!(input.text(), "");
+            input.replace_and_mark_text_in_range(None, "10", None, window, cx);
+            input.replace_and_mark_text_in_range(None, "１０", None, window, cx);
+            input.replace_text_in_range(None, "１０", window, cx);
+            assert_eq!(input.marked_text_range(window, cx), None);
+            input.replace_text_in_range(None, "5", window, cx);
+            assert_eq!(input.text(), "105");
+            input.select_all(cx);
             input.replace_and_mark_text_in_range(None, "029", None, window, cx);
         });
     });

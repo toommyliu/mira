@@ -367,6 +367,9 @@ impl Input {
         cx: &mut Context<Self>,
     ) {
         if !self.accepts(text) {
+            if !composing && self.marked.take().is_some() {
+                cx.notify();
+            }
             return;
         }
         let range = range
@@ -381,6 +384,15 @@ impl Input {
         self.remember(!composing && range.is_empty());
         self.content =
             (self.content[..range.start].to_owned() + text + &self.content[range.end..]).into();
+        if self.marked.is_some()
+            && text.is_empty()
+            && self
+                .undo
+                .last()
+                .is_some_and(|before| before.content == self.content)
+        {
+            self.undo.pop();
+        }
         let end = range.start + text.len();
         self.marked = (composing && !text.is_empty()).then_some(range.start..end);
         self.selected = selected
