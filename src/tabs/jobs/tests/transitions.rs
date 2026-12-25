@@ -482,6 +482,27 @@ fn an_entry_without_inputs_holds_the_list_until_it_gets_them() {
 }
 
 #[test]
+fn emptying_a_queue_offline_does_not_start_new_entries_at_login() {
+    for clear in [true, false] {
+        let mut tab = Scene::offline();
+        tab.queue(&["hunt.ts"]);
+        tab.edit(|queue| {
+            if clear {
+                queue.clear();
+            } else {
+                queue.remove(queue.waiting[0].id);
+            }
+        });
+        tab.edit(|queue| {
+            queue.add("boss.ts".into(), Values::new());
+        });
+        tab.come_online("main");
+        assert_eq!(tab.rows(), ["boss.ts waiting"]);
+        assert_eq!(tab.runs, 0);
+    }
+}
+
+#[test]
 fn skipping_goes_on_with_the_list_and_stopping_pauses_it() {
     let mut tab = Scene::online("main");
     tab.queue(&["a.ts", "b.ts", "c.ts"]);
