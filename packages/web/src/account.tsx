@@ -10,7 +10,7 @@ import {
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
 import type { LogLine, QueuedJob } from "./api.ts";
-import { BlockerCard, REPAIR_LABEL, ServerDialog } from "./blocker.tsx";
+import { BlockerCard, REPAIR_LABEL, ServerPicker } from "./blocker.tsx";
 import { clock, count, scriptTime } from "./facts.ts";
 import {
   type Member,
@@ -24,7 +24,7 @@ import {
   simpleOrder,
   tabTarget,
 } from "./fleet.ts";
-import { keepFocusInOrder, recoverFocus } from "./focus.ts";
+import { keepFocusInOrder, pageTitle, recoverFocus } from "./focus.ts";
 import { type Log, type LogItem, TRIMMED, createLogScroll, logText, searchLog } from "./log.ts";
 import { usePhone } from "./phone.ts";
 import type { RunRequest } from "./run.tsx";
@@ -33,6 +33,7 @@ import { Scroller } from "./scroller.tsx";
 import { SearchField } from "./search-field.tsx";
 import {
   Act,
+  Blocked,
   type Confirmation,
   ConfirmOrders,
   Icon,
@@ -105,7 +106,15 @@ function Header(props: { member: Member }) {
         <StatusWord row={row()} />
       </div>
       <dl class="facts">
-        <Fact label="Server" value={row().place?.server} />
+        <Show
+          when={can(row(), "select_server") && fixOf(row()).kind !== "server"}
+          fallback={<Fact label="Server" value={row().place?.server} />}
+        >
+          <dt>Server</dt>
+          <dd>
+            <ServerMenu member={props.member} />
+          </dd>
+        </Show>
         <Fact label="Map" value={row().place?.area} note={row().place?.cell} />
         <Fact label="Class" value={row().character?.class} note={level()} />
         <Fact
@@ -116,6 +125,47 @@ function Header(props: { member: Member }) {
         />
       </dl>
     </header>
+  );
+}
+
+function ServerMenu(props: { member: Member }) {
+  const tab = createMemo(() => props.member.row.tabId);
+  const [open, setOpen] = createSignal(() => {
+    tab();
+    return false;
+  });
+  onCleanup(() => {
+    if (open()) pageTitle()?.focus();
+  });
+  const server = () => props.member.row.place?.server;
+  return (
+    <Popover open={open()} onOpenChange={(next) => setOpen(next)}>
+      <PopoverTrigger
+        class="server-trigger"
+        aria-label={server() ? `Server: ${server()}` : undefined}
+        ref={recoverFocus()}
+      >
+        <span class="fact-value">{server() ?? "Choose server"}</span>
+        <Icon name="down" class="small" />
+      </PopoverTrigger>
+      <PopoverContent
+        class="popover server-menu"
+        side="bottom"
+        align="start"
+        sideOffset={4}
+        aria-label="Choose server"
+      >
+        <Scroller class="select-options" tabindex={-1}>
+          <Blocked class="note" />
+          <ServerPicker
+            members={[props.member]}
+            onSent={(failed) => {
+              if (failed.size === 0) setOpen(false);
+            }}
+          />
+        </Scroller>
+      </PopoverContent>
+    </Popover>
   );
 }
 
@@ -157,14 +207,11 @@ function Fact(props: { label: string; value: Text; note?: Text; path?: Text }) {
 function Actions(props: { member: Member; onRun: () => void }) {
   const remote = useRemote();
   const [confirming, setConfirming] = createSignal<Confirmation | null>(null);
-  const [picking, setPicking] = createSignal(false);
   const row = () => props.member.row;
   const fix = createMemo(() => fixOf(row()));
-  const shows = (action: "launch" | "login" | "restart" | "stop" | "close" | "select_server") => {
-    if (!can(row(), action)) return false;
+  const shows = (action: "launch" | "login" | "restart" | "stop" | "close") => {
     const current = fix();
-    if (current.kind === "repair" && current.action === action) return false;
-    return !(current.kind === "server" && action === "select_server");
+    return can(row(), action) && !(current.kind === "repair" && current.action === action);
   };
   const runnable = () => can(row(), "run") || can(row(), "replace") || can(row(), "enqueue");
   const simple = (action: Simple) => {
@@ -229,12 +276,6 @@ function Actions(props: { member: Member; onRun: () => void }) {
           {REPAIR_LABEL.restart}
         </Act>
       </Show>
-      <Show when={shows("select_server")}>
-        <Act variant="outline" onPress={() => setPicking(true)}>
-          <Icon name="server" />
-          Server…
-        </Act>
-      </Show>
       <Show when={shows("close")}>
         <Act variant="outline" onPress={() => confirm("close")}>
           <Icon name="close" />
@@ -242,12 +283,6 @@ function Actions(props: { member: Member; onRun: () => void }) {
         </Act>
       </Show>
       <ConfirmOrders confirmation={confirming()} onClose={() => setConfirming(null)} />
-      <ServerDialog
-        open={picking()}
-        title="Choose server"
-        members={[props.member]}
-        onClose={() => setPicking(false)}
-      />
     </div>
   );
 }

@@ -1829,6 +1829,57 @@ dd:has(> .fact-note) > .fact-value {
   text-decoration-color: currentColor;
 }
 
+.server-trigger {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-4);
+  max-width: 100%;
+  margin: calc(-1 * var(--space-2)) calc(-1 * var(--space-6));
+  padding: var(--space-2) var(--space-6);
+  border: 0;
+  border-radius: var(--radius-small);
+  background: none;
+  cursor: pointer;
+}
+
+.server-trigger:is(:hover, [aria-expanded="true"]) {
+  background: var(--ghost-hover);
+}
+
+.server-trigger > .icon {
+  color: var(--muted-foreground);
+}
+
+@media (pointer: coarse) {
+  .server-trigger {
+    position: relative;
+  }
+
+  .server-trigger::after {
+    content: "";
+    position: absolute;
+    inset: -11px calc(-1 * var(--space-8));
+  }
+}
+
+.server-menu {
+  display: flex;
+  flex-direction: column;
+  width: 380px;
+  max-height: min(var(--available-height), 360px);
+  outline: none;
+}
+
+.server-menu .servers {
+  margin: 0;
+  padding: 0;
+}
+
+.server-menu .scroller-content > .note,
+.server-menu .servers-panel > :not(.servers) {
+  margin: var(--space-6) var(--space-10);
+}
+
 .script-popover {
   width: max-content;
   max-width: min(420px, calc(100vw - 24px));
@@ -1957,6 +2008,8 @@ dd:has(> .fact-note) > .fact-value {
 }
 
 .servers {
+  display: flex;
+  flex-direction: column;
   margin-inline: calc(-1 * var(--space-10));
   padding-top: var(--space-4);
 }
@@ -1967,6 +2020,7 @@ dd:has(> .fact-note) > .fact-value {
   width: 100%;
   height: 32px;
   border: 0;
+  outline-offset: -2px;
   font-weight: 400;
 }
 

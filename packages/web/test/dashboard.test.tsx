@@ -1906,7 +1906,7 @@ test("only the current server and offline servers can't be picked", async () => 
     <ServerPicker members={list()} />
   ));
   await settle();
-  const rows = [...document.querySelectorAll<HTMLElement>("button.server")];
+  const rows = [...document.querySelectorAll<HTMLElement>(".server")];
   expect(rows.map((row) => [row.textContent, row.ariaDisabled])).toEqual([
     ["ArtixCurrent542 ms", "true"],
     ["SafiriaMembers5118 ms", null],
@@ -1917,8 +1917,10 @@ test("only the current server and offline servers can't be picked", async () => 
   const bars = [...document.querySelectorAll<HTMLElement>(".signal")];
   expect(bars.map((bar) => bar.dataset["level"])).toEqual(["3", "2", "1", "0", "0"]);
 
-  for (const row of rows) row.click();
-  await settle();
+  for (const row of rows) {
+    row.click();
+    await settle();
+  }
   expect(orders.map((order) => order.type === "select_server" && order.server)).toEqual([
     "Safiria",
     "Galanoth",
@@ -4089,12 +4091,117 @@ test("with Redact on, an account's server still shows and can be changed", async
   );
   expect(heading()).toBe("Account 1");
   expect(find(".facts").textContent).toContain("ServerArtix");
-  const rows = [...document.querySelectorAll<HTMLElement>("button.server")];
+  const rows = [...document.querySelectorAll<HTMLElement>(".server")];
   expect(rows.map((row) => row.textContent)).toEqual(["ArtixCurrent542 ms", "Yokai542 ms"]);
 
   only(rows.slice(1)).click();
   await settle();
   expect(only(commands).body).toMatchObject({ type: "select_server", server: "Yokai" });
+});
+
+const serversNamed = (...names: string[]) => ({
+  status: "done",
+  ageMs: 0,
+  ready: true,
+  stale: false,
+  servers: names.map((name) => ({
+    name,
+    players: 5,
+    capacity: 10,
+    online: name !== "Twilly",
+    members: false,
+    pingMs: 42,
+  })),
+});
+const SERVERS = serversNamed("Artix", "Yokai");
+const onServer = (server: string | null, actions: readonly string[]) =>
+  fleet({
+    accounts: [
+      account("ruby", { place: server && { server, area: "battleon", cell: "Enter" }, actions }),
+    ],
+  });
+const serverRows = () => [...document.querySelectorAll<HTMLElement>(".server-menu .server")];
+
+test("an online account changes server from its Server row", async () => {
+  const { commands, update } = await openDashboard(
+    "/account/ruby",
+    onServer("Artix", ["close", "select_server"]),
+    [SERVERS],
+  );
+  expect(find(".account-actions").textContent).not.toContain("Server");
+  await press("Server: Artix");
+  expect(serverRows().map((row) => row.textContent)).toEqual(["ArtixCurrent542 ms", "Yokai542 ms"]);
+
+  only(serverRows().slice(1)).click();
+  await settle();
+  const { body, answer } = only(commands);
+  expect(body).toMatchObject({ type: "select_server", server: "Yokai" });
+  await answer(accepted());
+  expect(serverRows()).toEqual([]);
+  expect(document.activeElement).toBe(find("button", "Server: Artix"));
+
+  await update(onServer("Yokai", ["close", "select_server"]));
+  find("button", "Server: Yokai");
+});
+
+test("arrow keys move through the servers an account can switch to and Enter picks one", async () => {
+  const { commands } = await openDashboard(
+    "/account/ruby",
+    onServer("Artix", ["close", "select_server"]),
+    [serversNamed("Artix", "Galanoth", "Twilly", "Yokai")],
+  );
+  await press("Server: Artix");
+  const focused = () =>
+    document.activeElement?.querySelector(".server-name")?.textContent ??
+    document.activeElement?.className;
+  const move = async (name: string) => {
+    const from = document.activeElement;
+    if (!(from instanceof HTMLElement)) throw new Error("nothing has focus");
+    await key(from, { key: name });
+    return focused();
+  };
+  expect(focused()).toBe("Galanoth");
+  expect(await move("ArrowDown")).toBe("Yokai");
+  expect(await move("ArrowUp")).toBe("Galanoth");
+  expect(await move("End")).toBe("Yokai");
+  expect(commands).toEqual([]);
+
+  await move("Enter");
+  await move("ArrowUp");
+  await move("Enter");
+  expect(only(commands).body).toMatchObject({ type: "select_server", server: "Yokai" });
+});
+
+test("a server change Mira turns down leaves the list open", async () => {
+  const { commands } = await openDashboard(
+    "/account/ruby",
+    onServer("Artix", ["close", "select_server"]),
+    [SERVERS],
+  );
+  await press("Server: Artix");
+  only(serverRows().slice(1)).click();
+  await settle();
+  await only(commands).answer(refused());
+  expect(serverRows()).toHaveLength(2);
+});
+
+test("an account that starts switching while its server list is open moves focus to the page title", async () => {
+  const { update } = await openDashboard(
+    "/account/ruby",
+    onServer("Artix", ["close", "select_server"]),
+    [SERVERS],
+  );
+  await press("Server: Artix");
+  only(serverRows().slice(1)).focus();
+  await update(onServer(null, ["close"]));
+  expect(serverRows()).toEqual([]);
+  expect(document.activeElement).toBe(find("h1"));
+});
+
+test("an account that can't change server shows its name as plain text", async () => {
+  await openDashboard("/account/ruby", onServer("Artix", ["close"]));
+  expect(find(".facts").textContent).toContain("ServerArtix");
+  expect(document.querySelector(".server-trigger")).toBeNull();
 });
 
 test("turning Redact on takes the username out of the address bar", async () => {
