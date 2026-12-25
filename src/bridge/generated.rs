@@ -212,6 +212,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "skua.hasInventoryCategories",
     "skua.hasItem",
     "skua.hasTarget",
+    "skua.houseItemStacks",
     "skua.inventoryBagUsedSlots",
     "skua.inventoryHasSpaceFor",
     "skua.inventoryMiscSlots",
@@ -1990,6 +1991,15 @@ pub(crate) mod skua {
         let call_args = vec![];
         let reply = loader.call("skua.hasTarget", call_args)?;
         Ok(decode("skua.hasTarget", reply)?)
+    }
+
+    pub(crate) fn house_item_stacks(
+        loader: &impl Loader,
+        name: &str,
+    ) -> Result<Option<String>, BridgeError> {
+        let call_args = vec![Value::String(name.to_owned())];
+        let reply = loader.call("skua.houseItemStacks", call_args)?;
+        Ok(decode("skua.houseItemStacks", reply)?)
     }
 
     pub(crate) fn inventory_bag_used_slots(loader: &impl Loader) -> Result<i32, BridgeError> {

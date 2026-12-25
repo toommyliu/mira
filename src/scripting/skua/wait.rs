@@ -10,7 +10,7 @@ use crate::{
     },
     domain::{
         self, State,
-        combat::{Skill, selector},
+        combat::Skill,
         drops::{DropItemPacket, GetDropPacket},
         quests::{AcceptQuestPacket, CompleteQuestPacket},
     },
@@ -122,17 +122,47 @@ struct Item {
     equipped: bool,
     #[serde(rename = "iQty", default, deserialize_with = "integer")]
     quantity: i32,
-    #[serde(rename = "sType", default, deserialize_with = "wire::text")]
-    category: String,
+    #[serde(rename = "sType", default, deserialize_with = "class_category")]
+    is_class: bool,
 }
 
 impl Item {
     fn held(self) -> bool {
-        // Enum.TryParse<ItemCategory> also accepts the numeric value of Class.
-        const CLASS: &str = "14";
-        let category = self.category.trim();
-        self.quantity > 0 || category.eq_ignore_ascii_case("class") || category == CLASS
+        self.quantity > 0 || self.is_class
     }
+}
+
+fn class_category<'de, D: Deserializer<'de>>(input: D) -> Result<bool, D::Error> {
+    const CLASS: i32 = 14;
+    let value = serde_json::Value::deserialize(input)?;
+    let Some(category) = value.as_str() else {
+        return Ok(value == CLASS);
+    };
+    let category = category.trim();
+    if !category.contains(',') {
+        return Ok(category.eq_ignore_ascii_case("Class") || category.parse::<i32>() == Ok(CLASS));
+    }
+
+    // Enum.TryParse combines comma-separated names with OR. Only these ItemCategory
+    // values can contribute bits to Class without setting any other bit.
+    const PARTS: [(&str, i32); 8] = [
+        ("Unknown", 0),
+        ("Axe", 2),
+        ("Gun", 4),
+        ("Rifle", 6),
+        ("Mace", 8),
+        ("Polearm", 10),
+        ("Wand", 12),
+        ("Class", CLASS),
+    ];
+    let combined = category.split(',').try_fold(0, |bits, part| {
+        let part = part.trim();
+        PARTS
+            .iter()
+            .find(|(name, _)| name.eq_ignore_ascii_case(part))
+            .map(|(_, value)| bits | value)
+    });
+    Ok(combined == Some(CLASS))
 }
 
 #[derive(Deserialize)]
@@ -202,34 +232,16 @@ impl NameOrId {
     }
 
     fn held(&self, loader: &impl Loader, house: bool) -> bool {
+        if house && let Self::Name(name) = self {
+            return name.trim() == name
+                && read::<Vec<Item>>(bridge::skua::house_item_stacks(loader, name))
+                    .is_some_and(|items| items.into_iter().any(Item::held));
+        }
         let path = if house {
             "world.myAvatar.houseitems"
         } else {
             "world.myAvatar.items"
         };
-        if house && let Self::Name(name) = self {
-            // Skua's house name lookup ignores case, but findItemsByName is case sensitive.
-            if name.trim() != name {
-                return false;
-            }
-            let query = selector("name", Value::String(name.clone()));
-            let Ok(Value::Object(mut item)) = bridge::house::get_item(loader, query) else {
-                return false;
-            };
-            let quantity = item
-                .remove("quantity")
-                .and_then(|value| integer::<_, i32>(bridge::to_json(value)).ok());
-            if quantity.is_some_and(|n| n > 0) {
-                return true;
-            }
-            // Contains accepts any qualifying stack. Use the game's spelling for the other rows.
-            let Some(Value::String(stored)) = item.get("name") else {
-                return false;
-            };
-            return Self::Name(stored.trim().to_owned())
-                .items(loader, path)
-                .any(Item::held);
-        }
         self.items(loader, path).any(Item::held)
     }
 }
@@ -664,46 +676,62 @@ mod tests {
     }
 
     #[test]
-    fn house_names_ignore_case_and_accept_a_later_stack() {
-        let mut quantities = [json!(0), json!("1")].into_iter();
-        let loader = FakeLoader::new(move |name, args| {
+    fn transfers_recognize_skuas_zero_quantity_class_categories() {
+        for (category, held) in [
+            (json!(" +014 "), true),
+            (json!(14), true),
+            (json!(" Axe, waND "), true),
+            (json!("Class, Unknown"), true),
+            (json!("Class, Sword"), false),
+            (json!("Class, 0"), false),
+            (json!("Class,"), false),
+            (json!("14.0"), false),
+        ] {
+            let rows = json!([{"ItemID":"7","iQty":0,"sType":category}]).to_string();
+            let loader = FakeLoader::new(move |name, _| {
+                Ok(match name {
+                    "player.getAvatarState" => Value::Number(1.0),
+                    "skua.findItemsById" => Value::String(rows.clone()),
+                    other => panic!("{other}"),
+                })
+            });
+            for present in [true, false] {
+                let wait = Condition::Transfer {
+                    query: NameOrId::Id(7),
+                    house: false,
+                    present,
+                };
+                assert_eq!(wait.ready(&loader), Ok(held == present), "{category}");
+            }
+            assert_eq!(loader.total_calls(), 4);
+        }
+    }
+
+    #[test]
+    fn house_transfers_check_all_matching_stacks_in_one_read() {
+        let loader = FakeLoader::new(|name, args| {
             Ok(match name {
                 "player.getAvatarState" => Value::Number(1.0),
-                "house.getItem" => {
-                    assert_eq!(args, &[bridge::from_json(json!({"name":"chair"}))]);
-                    bridge::from_json(
-                        json!({"itemId":"1","name":" Chair ","quantity":quantities.next().unwrap()}),
-                    )
-                }
-                "skua.findItemsByName" => {
-                    assert_eq!(
-                        args,
-                        &[
-                            Value::String("world.myAvatar.houseitems".into()),
-                            Value::String("Chair".into())
-                        ]
-                    );
-                    Value::String(
-                        r#"[{"sName":" Chair ","iQty":0},{"sName":"Chair","iQty":1}]"#.into(),
-                    )
+                "skua.houseItemStacks" => {
+                    assert_eq!(args, &[Value::String("chair".into())]);
+                    Value::String(r#"[{"iQty":0},{"iQty":"1"}]"#.into())
                 }
                 other => panic!("{other}"),
             })
         });
-        let held = |name: &str| {
+        let ready = |name: &str, present| {
             Condition::Transfer {
                 query: NameOrId::Name(name.into()),
                 house: true,
-                present: true,
+                present,
             }
             .ready(&loader)
         };
-        assert_eq!(held("chair"), Ok(true));
-        assert_eq!(loader.total_calls(), 3);
-        assert_eq!(held("chair"), Ok(true));
+        assert_eq!(ready("chair", true), Ok(true));
+        assert_eq!(ready("chair", false), Ok(false));
+        assert_eq!(loader.total_calls(), 4);
+        assert_eq!(ready(" chair ", true), Ok(false));
         assert_eq!(loader.total_calls(), 5);
-        assert_eq!(held(" chair "), Ok(false));
-        assert_eq!(loader.total_calls(), 6);
     }
 
     #[tokio::test(start_paused = true)]
