@@ -941,6 +941,31 @@ fn a_name_mira_cannot_use_keeps_the_setup_being_edited_in_view(cx: &mut gpui::Te
 }
 
 #[gpui::test]
+fn a_name_mira_cannot_use_is_dropped_while_redact_hides_it(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_manager("edit-invalid-redacted", Some("Daily"), cx);
+    for name in ["", "Warlord farm"] {
+        cx.update(|window, cx| {
+            manager.update(cx, |manager, cx| {
+                let daily = id_of("Daily", cx);
+                crate::settings::set_redact(false, cx);
+                manager.rename(daily, name, window, cx);
+                assert!(manager.editing.is_some(), "{name:?}");
+
+                crate::settings::set_redact(true, cx);
+                manager.finish_edit(window, cx);
+                assert!(manager.editing.is_none(), "{name:?}");
+                assert_eq!(AccountsStore::read(cx).setup(daily).unwrap().name, "Daily");
+            })
+        });
+        assert_eq!(
+            notice(&manager, cx).as_deref(),
+            Some(super::super::NAME_KEPT)
+        );
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
 fn leaving_a_setup_deleted_outside_mira_drops_what_was_picked_in_it(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_manager("deleted-view", Some("Daily"), cx);
     manager.update(cx, |manager, cx| {
