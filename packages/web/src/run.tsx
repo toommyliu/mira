@@ -34,9 +34,9 @@ import { SearchField } from "./search-field.tsx";
 import {
   type Keys,
   eligible,
+  firstPicks,
   keysOf,
   quickPicks,
-  ready,
   rowNote,
   type RunEffect,
   runEffect,
@@ -45,7 +45,9 @@ import {
 import { Act, Icon, LoadProblem, createLibrary, createLoad, problem, useRemote } from "./ui.tsx";
 import { cleanValues, firstInvalid, initialValues, sameValues } from "./values.ts";
 
-export type RunRequest = { kind: "scope"; scope: Scope } | { kind: "member"; key: MemberKey };
+export type RunRequest =
+  | { kind: "scope"; scope: Scope; picks: Keys | null }
+  | { kind: "member"; key: MemberKey };
 
 type Draft = { preset: PresetId | null; edits: Values };
 
@@ -99,7 +101,8 @@ export function RunDialog(props: { request: RunRequest; onClose: () => void }) {
   createEffect(pool, (list) => {
     if (seeded || list.length === 0) return;
     seeded = true;
-    setPicked(keysOf(list.filter(ready)));
+    const { request } = props;
+    setPicked((request.kind === "scope" ? request.picks : null) ?? firstPicks(list, null));
   });
   const targets = createMemo((): readonly Member[] => {
     const one = single();

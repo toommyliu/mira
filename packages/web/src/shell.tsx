@@ -420,7 +420,8 @@ export function Dashboard(props: { session: Session; onSignedOut: (token: Token)
   );
   const follow = (event: MouseEvent) => {
     const modified = event.metaKey || event.ctrlKey || event.shiftKey || event.altKey;
-    if (modified || event.button !== 0 || !(event.target instanceof Element)) return;
+    if (modified || event.defaultPrevented || event.button !== 0) return;
+    if (!(event.target instanceof Element)) return;
     const link = event.target.closest<HTMLAnchorElement>('a[href^="/"]');
     if (link === null) return;
     event.preventDefault();

@@ -38,6 +38,7 @@ import {
   UNREACHABLE,
   library,
 } from "./api.ts";
+import { type Change, bulkFailure, bulkOrder } from "./bulk.ts";
 import type { Captured, Order, Sent } from "./commands.ts";
 import { type Tone, statusTone } from "./facts.ts";
 import { recoverFocus } from "./focus.ts";
@@ -46,6 +47,7 @@ import { ICONS, type IconName } from "./icons.ts";
 import type { View } from "./route.ts";
 import { Scroller } from "./scroller.tsx";
 import { type Link, reconnecting } from "./stream.ts";
+import { type Keys, keysOf } from "./targets.ts";
 import type { Loaded } from "./values.ts";
 
 export function Icon(props: { name: IconName; class?: string }) {
@@ -323,6 +325,25 @@ export function problem(sent: Sent): string | null {
     case "unreachable":
       return UNREACHABLE;
   }
+}
+
+export async function sendBulk(
+  remote: Remote,
+  change: Change,
+  to: readonly Member[],
+): Promise<Keys> {
+  const sent = await Promise.all(
+    to.map(async (member) => {
+      const order = bulkOrder(change, member, remote.fleet());
+      return { member, error: order === null ? null : problem(await remote.send(order)) };
+    }),
+  );
+  const refused = sent.flatMap(({ member, error }) => (error === null ? [] : [{ member, error }]));
+  for (const reason of new Set(refused.map(({ error }) => error))) {
+    const list = refused.filter(({ error }) => error === reason).map(({ member }) => member);
+    remote.fail(bulkFailure(change.action, list, reason));
+  }
+  return keysOf(refused.map(({ member }) => member));
 }
 
 const RETRY_MS = [1_000, 2_000, 4_000];

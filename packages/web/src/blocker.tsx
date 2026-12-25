@@ -1,3 +1,10 @@
+import {
+  Dialog,
+  DialogBackdrop,
+  DialogClose,
+  DialogContent,
+  DialogTitle,
+} from "@ui-sdk/solid/dialog";
 import { Input } from "@ui-sdk/solid/input";
 import {
   For,
@@ -27,12 +34,14 @@ import {
   type Repair,
   fixOf,
   runOrder,
+  serverOf,
   simpleOrder,
-  tabTarget,
 } from "./fleet.ts";
 import { recoverFocus } from "./focus.ts";
 import { InputFields } from "./inputs.tsx";
-import { Act, Icon, LoadProblem, createLoad, useRemote } from "./ui.tsx";
+import { Scroller } from "./scroller.tsx";
+import type { Keys } from "./targets.ts";
+import { Act, Blocked, Icon, LoadProblem, createLoad, sendBulk, useRemote } from "./ui.tsx";
 import { cleanValues, firstInvalid, missingForm } from "./values.ts";
 
 export const REPAIR_LABEL: Record<Repair, string> = {
@@ -194,7 +203,7 @@ export function BlockerCard(props: { member: Member }) {
               {(scriptId) => <MissingInputs member={props.member} scriptId={scriptId} />}
             </Match>
             <Match when={fix().kind === "server"}>
-              <ServerPicker member={props.member} />
+              <ServerPicker members={[props.member]} />
             </Match>
             <Match when={repair()}>
               {(action) => (
@@ -375,7 +384,10 @@ function signal(pingMs: number | null): 0 | 1 | 2 | 3 {
   return pingMs < 200 ? 2 : 1;
 }
 
-export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
+export function ServerPicker(props: {
+  members: readonly Member[];
+  onSent?: (failed: Keys) => void;
+}) {
   const remote = useRemote();
   const load = createLoad(
     () => true,
@@ -396,7 +408,12 @@ export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
     }, SERVER_POLL_MS);
     return () => clearTimeout(timer);
   });
-  const here = () => props.member.row.place?.server ?? null;
+  const on = (server: string) =>
+    props.members.filter((member) => serverOf(member) === server).length;
+  const current = () => {
+    const [first, ...rest] = new Set(props.members.map(serverOf));
+    return rest.length === 0 ? (first ?? null) : null;
+  };
   const list = () => {
     const state = load.state();
     return state?.kind === "ok" ? state.value : null;
@@ -418,10 +435,8 @@ export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
     }, wait);
   };
   const choose = async (server: string) => {
-    const tab = tabTarget(props.member.row);
-    if (tab === null) return;
-    const sent = await remote.act({ type: "select_server", server, ...tab });
-    if (sent.kind === "ok") props.onPicked?.();
+    const failed = await sendBulk(remote, { action: "select_server", server }, props.members);
+    props.onSent?.(failed);
   };
   return (
     <div class="servers-panel">
@@ -429,7 +444,7 @@ export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
         <LoadProblem state={load.state()} onRetry={load.retry} loading="Checking servers…" />
       </Show>
       <Show when={list()}>
-        {(current) => (
+        {(loaded) => (
           <>
             <Show when={checking()}>
               <p class="muted note">
@@ -450,25 +465,27 @@ export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
               </div>
             </Show>
             <Show
-              when={current().servers.length > 0}
+              when={loaded().servers.length > 0}
               fallback={<p class="empty">No servers found.</p>}
             >
               <ul class="servers">
-                <For each={current().servers}>
+                <For each={loaded().servers}>
                   {(server) => (
                     <li>
                       <Act
                         class="server"
                         variant="ghost"
                         onPress={() => choose(server.name)}
-                        disabled={!server.online || server.name === here()}
+                        disabled={!server.online || server.name === current()}
                       >
                         <strong class="server-name">{server.name}</strong>
                         <Show when={server.members}>
                           <span class="server-note members">Members</span>
                         </Show>
-                        <Show when={server.name === here()}>
-                          <span class="server-note">Current</span>
+                        <Show when={on(server.name) > 0}>
+                          <span class="server-note">
+                            {server.name === current() ? "Current" : `${on(server.name)} here`}
+                          </span>
                         </Show>
                         <span class="server-count tnum">{population(server)}</span>
                         <span class="server-ping tnum">
@@ -489,5 +506,43 @@ export function ServerPicker(props: { member: Member; onPicked?: () => void }) {
         )}
       </Show>
     </div>
+  );
+}
+
+export function ServerDialog(props: {
+  open: boolean;
+  title: string;
+  members: readonly Member[];
+  onClose: () => void;
+  onSent?: (failed: Keys) => void;
+}) {
+  return (
+    <Dialog
+      open={props.open}
+      onOpenChange={(open) => {
+        if (!open) props.onClose();
+      }}
+      presentation="auto"
+    >
+      <DialogBackdrop class="backdrop" />
+      <DialogContent class="dialog narrow">
+        <div class="dialog-head">
+          <DialogTitle class="dialog-title">{props.title}</DialogTitle>
+        </div>
+        <Scroller class="dialog-scroll">
+          <Blocked class="note" />
+          <ServerPicker
+            members={props.members}
+            onSent={(failed) => {
+              props.onSent?.(failed);
+              if (failed.size < props.members.length) props.onClose();
+            }}
+          />
+        </Scroller>
+        <DialogClose class="btn icon dialog-close" data-variant="ghost" aria-label="Close">
+          <Icon name="close" />
+        </DialogClose>
+      </DialogContent>
+    </Dialog>
   );
 }

@@ -1,13 +1,6 @@
 import { announce } from "@ui-sdk/core";
 import { Button } from "@ui-sdk/solid/button";
 import {
-  Dialog,
-  DialogBackdrop,
-  DialogClose,
-  DialogContent,
-  DialogTitle,
-} from "@ui-sdk/solid/dialog";
-import {
   Popover,
   PopoverContent,
   PopoverDescription,
@@ -17,7 +10,7 @@ import {
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "solid-js";
 
 import type { LogLine, QueuedJob } from "./api.ts";
-import { BlockerCard, REPAIR_LABEL, ServerPicker } from "./blocker.tsx";
+import { BlockerCard, REPAIR_LABEL, ServerDialog } from "./blocker.tsx";
 import { clock, count, scriptTime } from "./facts.ts";
 import {
   type Member,
@@ -40,7 +33,6 @@ import { Scroller } from "./scroller.tsx";
 import { SearchField } from "./search-field.tsx";
 import {
   Act,
-  Blocked,
   type Confirmation,
   ConfirmOrders,
   Icon,
@@ -250,21 +242,12 @@ function Actions(props: { member: Member; onRun: () => void }) {
         </Act>
       </Show>
       <ConfirmOrders confirmation={confirming()} onClose={() => setConfirming(null)} />
-      <Dialog open={picking()} onOpenChange={setPicking} presentation="auto">
-        <DialogBackdrop class="backdrop" />
-        <DialogContent class="dialog narrow">
-          <div class="dialog-head">
-            <DialogTitle class="dialog-title">Choose server</DialogTitle>
-          </div>
-          <Scroller class="dialog-scroll">
-            <Blocked class="note" />
-            <ServerPicker member={props.member} onPicked={() => setPicking(false)} />
-          </Scroller>
-          <DialogClose class="btn icon dialog-close" data-variant="ghost" aria-label="Close">
-            <Icon name="close" />
-          </DialogClose>
-        </DialogContent>
-      </Dialog>
+      <ServerDialog
+        open={picking()}
+        title="Choose server"
+        members={[props.member]}
+        onClose={() => setPicking(false)}
+      />
     </div>
   );
 }

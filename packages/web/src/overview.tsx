@@ -1,4 +1,5 @@
 import { Button } from "@ui-sdk/solid/button";
+import { Checkbox, CheckboxIndicator } from "@ui-sdk/solid/checkbox";
 import { Popover, PopoverContent, PopoverTitle, PopoverTrigger } from "@ui-sdk/solid/popover";
 import { TimeInput } from "@ui-sdk/solid/time-input";
 import { Toggle, ToggleGroup } from "@ui-sdk/solid/toggle";
@@ -6,7 +7,9 @@ import { For, Show, createEffect, createMemo, createSignal, onCleanup } from "so
 
 import type { Day, Instance, Row, Setup, SetupId, Status, Trigger } from "./api.ts";
 import { QuickFix } from "./blocker.tsx";
+import { type Ask, BulkAsk, BulkBar, PickTools } from "./bulk-bar.tsx";
 import type { StartConflicts } from "./commands.ts";
+import { createDragPick } from "./drag-pick.ts";
 import {
   DAYS,
   HOUR_CYCLE,
@@ -21,21 +24,13 @@ import {
   scheduleText,
   serverMidnight,
 } from "./facts.ts";
-import {
-  type Member,
-  type Scope,
-  blocked,
-  can,
-  inScope,
-  keyText,
-  ordersFor,
-  setupOf,
-} from "./fleet.ts";
+import { type Member, type Scope, blocked, can, inScope, keyText, setupOf } from "./fleet.ts";
 import { keepFocusInOrder, recoverFocus } from "./focus.ts";
 import { usePhone } from "./phone.ts";
 import type { RunRequest } from "./run.tsx";
 import { SchedulesPaused } from "./setups.tsx";
 import { TabRowLink } from "./tab-row.tsx";
+import { type Keys, eligible, firstPicks, keysOf, mark, tick } from "./targets.ts";
 import {
   Act,
   Answer,
@@ -59,6 +54,8 @@ const COUNTS: readonly { of: Status; text: (n: number) => string }[] = [
   { of: "offline", text: (n) => `${n} offline` },
 ];
 
+const NONE: Keys = new Set();
+
 function summary(list: readonly Member[]): { of: Status; text: string }[] {
   return COUNTS.flatMap(({ of, text }) => {
     const n = list.filter((member) => member.row.status === of).length;
@@ -77,6 +74,7 @@ export function Overview(props: {
   const remote = useRemote();
   const phone = usePhone();
   const list = createMemo(() => inScope(remote.members(), remote.fleet(), props.scope));
+  const scopeKey = createMemo(() => (props.scope.kind === "setup" ? props.scope.id : null));
   const rows = createMemo(() => {
     const waiting = list().filter((member) => blocked(member.row));
     const rest = list().filter((member) => !blocked(member.row));
@@ -98,6 +96,63 @@ export function Overview(props: {
   const fillable = () =>
     remote.members().some(({ key }) => key.kind === "account") ? setup() : null;
   const parts = createMemo(() => summary(list()));
+  const order = () => rows().map(({ key }) => keyText(key));
+  const instance = createMemo(() => remote.fleet().instance);
+  const [ticked, setTicked] = createSignal((): Keys => {
+    scopeKey();
+    instance();
+    return NONE;
+  });
+  const picked = createMemo(() => rows().filter(({ key }) => ticked().has(keyText(key))));
+  const picking = {
+    get picked() {
+      return picked();
+    },
+    get shown() {
+      return rows().length;
+    },
+    onAll: () => setTicked(keysOf(rows())),
+    onClear: () => setTicked(NONE),
+  };
+  const choosing = () => !phone() && picked().length > 0;
+  const [ask, setAsk] = createSignal((): Ask | null => {
+    instance();
+    return null;
+  });
+  const stoppable = createMemo(() => rows().filter(({ row }) => can(row, "stop")));
+  let last: string | null = null;
+  const pick = (member: Member, on: boolean, range: boolean) => {
+    const key = keyText(member.key);
+    const from = range ? last : null;
+    last = key;
+    setTicked((before) => tick(order(), before, { key, on, from }));
+  };
+  const drag = createDragPick({
+    row: ".accounts > li",
+    view: ".pane",
+    order,
+    picked: ticked,
+    onPick: (keys, from) => {
+      last = from;
+      setTicked(keys);
+    },
+  });
+  const settle = (picks: Keys, failed: Keys) => {
+    const sent = [...picks].filter((key) => !failed.has(key));
+    setTicked((before) => mark(before, sent, false));
+  };
+  const run = () => {
+    const able = picked().filter(eligible);
+    props.onRun({
+      kind: "scope",
+      scope: props.scope,
+      picks: able.length > 0 ? keysOf(able) : firstPicks(list().filter(eligible), keysOf(rows())),
+    });
+  };
+  const stopAll = () => {
+    const members = stoppable();
+    setAsk({ action: "stop", members, picks: keysOf(members) });
+  };
   createEffect(
     () => props.filter !== null && !parts().some(({ of }) => of === props.filter),
     (emptied) => {
@@ -164,19 +219,30 @@ export function Overview(props: {
               </For>
             </ToggleGroup>
           </div>
-          <Show
-            when={setup()}
-            fallback={
-              <FleetActions
-                list={list()}
-                onRun={() => props.onRun({ kind: "scope", scope: props.scope })}
-              />
-            }
-          >
-            {(current) => (
-              <SetupActions setup={current()} onEdit={() => props.onEditSetup(current().id)} />
-            )}
-          </Show>
+          <div class="head-actions" data-picking={choosing() ? "" : undefined}>
+            <Show
+              when={setup()}
+              fallback={
+                <div class="actions">
+                  <Show when={stoppable().length > 0}>
+                    <Act onPress={stopAll}>Stop all</Act>
+                  </Show>
+                  <Act variant="primary" onPress={run}>
+                    Run…
+                  </Act>
+                </div>
+              }
+            >
+              {(current) => (
+                <SetupActions setup={current()} onEdit={() => props.onEditSetup(current().id)} />
+              )}
+            </Show>
+            <Show when={choosing()}>
+              <div class="actions">
+                <PickTools {...picking} variant="secondary" />
+              </div>
+            </Show>
+          </div>
         </header>
       </PaneTop>
       <SchedulesPaused scope={props.scope} />
@@ -194,10 +260,26 @@ export function Overview(props: {
           </Show>
         }
       >
-        <ul class="accounts">
+        <ul
+          class="accounts"
+          onPointerDown={(event) => {
+            if (event.target.closest(".quick-fix") === null) drag(event);
+          }}
+        >
           <For each={rows()} keyed={(member: Member) => keyText(member.key)}>
             {(member) => (
-              <li>
+              <li
+                onClick={(event) => {
+                  if (picked().length === 0 || !pointsAtRow(event)) return;
+                  event.preventDefault();
+                  pick(member(), !ticked().has(keyText(member().key)), event.shiftKey);
+                }}
+              >
+                <PickBox
+                  name={member().name}
+                  picked={ticked().has(keyText(member().key))}
+                  onPick={(on, range) => pick(member(), on, range)}
+                />
                 <TabRowLink member={member()} />
                 <Show when={fixable(member().row)}>
                   <QuickFix member={member()} choices={phone() ? 3 : 2} />
@@ -207,41 +289,46 @@ export function Overview(props: {
           </For>
         </ul>
       </Show>
+      <BulkBar {...picking} onRun={run} onAsk={setAsk} onSent={settle} />
+      <BulkAsk ask={ask()} onClose={() => setAsk(null)} onSent={settle} />
     </section>
   );
 }
 
-function FleetActions(props: { list: readonly Member[]; onRun: () => void }) {
-  const remote = useRemote();
-  const [stopping, setStopping] = createSignal<Confirmation | null>(null);
-  const launch = () =>
-    Promise.all(
-      ordersFor(props.list, remote.fleet(), "launch").map(({ order }) => remote.act(order)),
-    );
-  const confirmStop = () => {
-    const targets = ordersFor(props.list, remote.fleet(), "stop");
-    const one = targets.length === 1;
-    setStopping({
-      instance: remote.fleet().instance,
-      orders: targets.map(({ order }) => order),
-      title: `Stop ${count(targets.length, "script", "scripts")}?`,
-      body: `${names(targets.map(({ name }) => name))} ${one ? "stays" : "stay"} logged in.`,
-      confirm: one ? "Stop script" : "Stop scripts",
-    });
-  };
+const pointsAtRow = (event: MouseEvent) =>
+  event.detail > 0 &&
+  !event.metaKey &&
+  !event.ctrlKey &&
+  event.target instanceof Element &&
+  event.target.closest(".tab-row") !== null;
+
+function PickBox(props: {
+  name: string;
+  picked: boolean;
+  onPick: (on: boolean, range: boolean) => void;
+}) {
+  let range = false;
   return (
-    <div class="actions">
-      <Act onPress={launch} disabled={!props.list.some(({ row }) => can(row, "launch"))}>
-        Launch all
-      </Act>
-      <Act onPress={confirmStop} disabled={!props.list.some(({ row }) => can(row, "stop"))}>
-        Stop running
-      </Act>
-      <Act variant="primary" onPress={props.onRun}>
-        Run…
-      </Act>
-      <ConfirmOrders confirmation={stopping()} onClose={() => setStopping(null)} />
-    </div>
+    <label
+      class="pick"
+      onPointerDown={(event) => {
+        range = event.shiftKey;
+      }}
+    >
+      <Checkbox
+        class="checkbox"
+        aria-label={`Select ${props.name}`}
+        checked={props.picked}
+        onCheckedChange={(on) => {
+          props.onPick(on === true, range);
+          range = false;
+        }}
+      >
+        <CheckboxIndicator class="checkbox-mark">
+          <Icon name="check" />
+        </CheckboxIndicator>
+      </Checkbox>
+    </label>
   );
 }
 

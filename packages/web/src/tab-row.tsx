@@ -12,6 +12,7 @@ export function TabRowLink(props: { member: Member }) {
   return (
     <a
       class="nav tab-row"
+      draggable="false"
       data-status={row().status}
       ref={recoverFocus()}
       href={remote.path({ kind: "member", key: props.member.key })}
