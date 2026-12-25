@@ -358,16 +358,73 @@ impl Input {
             .all(|ch| ch.is_ascii_digit() || (ch == '-' && numeric.min < 0))
     }
 
+    fn replace(
+        &mut self,
+        range: Option<Range<usize>>,
+        text: &str,
+        composing: bool,
+        selected: Option<Range<usize>>,
+        cx: &mut Context<Self>,
+    ) {
+        if !self.accepts(text) {
+            if !composing && self.marked.is_some() {
+                self.finish_edit();
+                cx.notify();
+            }
+            return;
+        }
+        let range = range
+            .as_ref()
+            .map(|range| self.range_from_utf16(range))
+            .or(self.marked.clone())
+            .unwrap_or(self.selected.clone());
+        let text = self.fit(&range, text);
+        if range.is_empty() && text.is_empty() {
+            return;
+        }
+        self.remember(!composing && range.is_empty());
+        self.content =
+            (self.content[..range.start].to_owned() + text + &self.content[range.end..]).into();
+        let end = range.start + text.len();
+        if composing && !text.is_empty() {
+            self.marked = Some(range.start..end);
+        } else {
+            self.finish_edit();
+        }
+        self.selected = selected
+            .map(|new| {
+                range.start + utf8_offset(text, new.start)..range.start + utf8_offset(text, new.end)
+            })
+            .unwrap_or(end..end);
+        self.reversed = false;
+        cx.emit(InputEvent::Changed);
+        cx.notify();
+    }
+
     fn remember(&mut self, typing: bool) {
-        if typing && self.typing {
+        // Marked text and its eventual commit form a single undo step.
+        if self.marked.is_some() || (typing && self.typing) {
             return;
         }
         self.typing = typing;
-        self.redo.clear();
         self.undo.push(Snapshot {
             content: self.content.clone(),
             selected: self.selected.clone(),
         });
+    }
+
+    fn finish_edit(&mut self) {
+        // A cancelled composition must leave both history stacks intact.
+        if self.marked.take().is_some()
+            && self
+                .undo
+                .last()
+                .is_some_and(|before| before.content == self.content)
+        {
+            self.undo.pop();
+            return;
+        }
+        self.redo.clear();
         if self.undo.len() > HISTORY {
             self.undo.remove(0);
         }
@@ -387,6 +444,9 @@ impl Input {
     }
 
     fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.marked.is_some() {
+            self.finish_edit();
+        }
         if let Some(snapshot) = self.undo.pop() {
             let current = self.restore(snapshot, cx);
             self.redo.push(current);
@@ -394,6 +454,9 @@ impl Input {
     }
 
     fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        if self.marked.is_some() {
+            return;
+        }
         if let Some(snapshot) = self.redo.pop() {
             let current = self.restore(snapshot, cx);
             self.undo.push(current);
@@ -410,10 +473,9 @@ impl Input {
             .saturating_add(steps.saturating_mul(numeric.step))
             .clamp(numeric.min, numeric.max);
         self.remember(false);
-        self.typing = false;
         self.content = next.to_string().into();
-        self.selected = 0..self.content.len();
-        self.reversed = false;
+        self.finish_edit();
+        self.select_text();
         cx.emit(InputEvent::Changed);
         cx.notify();
     }
@@ -457,12 +519,10 @@ impl Input {
     }
 
     fn word_left(&mut self, _: &WordLeft, _: &mut Window, cx: &mut Context<Self>) {
-        self.typing = false;
         self.move_to(self.previous_word(self.cursor()), cx);
     }
 
     fn word_right(&mut self, _: &WordRight, _: &mut Window, cx: &mut Context<Self>) {
-        self.typing = false;
         self.move_to(self.next_word(self.cursor()), cx);
     }
 
@@ -474,23 +534,29 @@ impl Input {
         self.select_to(self.next_word(self.cursor()), cx);
     }
 
+    fn delete_to(
+        &mut self,
+        offset: impl FnOnce(&Self) -> usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.selected.is_empty() {
+            self.select_to(offset(self), cx);
+        }
+        self.replace_text_in_range(None, "", window, cx);
+    }
+
     fn delete_word_left(
         &mut self,
         _: &DeleteWordLeft,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        if self.selected.is_empty() {
-            self.select_to(self.previous_word(self.cursor()), cx);
-        }
-        self.replace_text_in_range(None, "", window, cx);
+        self.delete_to(|field| field.previous_word(field.cursor()), window, cx);
     }
 
     fn delete_to_start(&mut self, _: &DeleteToStart, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected.is_empty() {
-            self.select_to(0, cx);
-        }
-        self.replace_text_in_range(None, "", window, cx);
+        self.delete_to(|_| 0, window, cx);
     }
 
     fn fit<'a>(&self, range: &Range<usize>, text: &'a str) -> &'a str {
@@ -610,17 +676,11 @@ impl Input {
     }
 
     fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected.is_empty() {
-            self.select_to(self.previous_boundary(self.cursor()), cx);
-        }
-        self.replace_text_in_range(None, "", window, cx);
+        self.delete_to(|field| field.previous_boundary(field.cursor()), window, cx);
     }
 
     fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected.is_empty() {
-            self.select_to(self.next_boundary(self.cursor()), cx);
-        }
-        self.replace_text_in_range(None, "", window, cx);
+        self.delete_to(|field| field.next_boundary(field.cursor()), window, cx);
     }
 
     fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
@@ -653,7 +713,7 @@ impl Input {
         self.content = SharedString::default();
         self.selected = 0..0;
         self.reversed = false;
-        self.marked = None;
+        self.finish_edit();
         cx.emit(InputEvent::Changed);
         cx.notify();
     }
@@ -690,8 +750,7 @@ impl Input {
         if event.modifiers.shift {
             self.select_to(index, cx);
         } else if event.click_count >= 2 {
-            self.move_to(0, cx);
-            self.select_to(self.content.len(), cx);
+            self.select_all(cx);
         } else {
             self.move_to(index, cx);
         }
@@ -823,7 +882,9 @@ impl EntityInputHandler for Input {
     }
 
     fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
-        self.marked = None;
+        if self.marked.is_some() {
+            self.finish_edit();
+        }
     }
 
     fn replace_text_in_range(
@@ -833,26 +894,7 @@ impl EntityInputHandler for Input {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range
-            .as_ref()
-            .map(|range| self.range_from_utf16(range))
-            .or(self.marked.clone())
-            .unwrap_or(self.selected.clone());
-        if !self.accepts(text) {
-            return;
-        }
-        let text = self.fit(&range, text);
-        if range.is_empty() && text.is_empty() {
-            return;
-        }
-        self.remember(range.is_empty() && !text.is_empty());
-        self.content =
-            (self.content[..range.start].to_owned() + text + &self.content[range.end..]).into();
-        self.selected = range.start + text.len()..range.start + text.len();
-        self.reversed = false;
-        self.marked = None;
-        cx.emit(InputEvent::Changed);
-        cx.notify();
+        self.replace(range, text, false, None, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -863,23 +905,7 @@ impl EntityInputHandler for Input {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range
-            .as_ref()
-            .map(|range| self.range_from_utf16(range))
-            .or(self.marked.clone())
-            .unwrap_or(self.selected.clone());
-        let text = self.fit(&range, text);
-        self.content =
-            (self.content[..range.start].to_owned() + text + &self.content[range.end..]).into();
-        self.marked = (!text.is_empty()).then(|| range.start..range.start + text.len());
-        self.selected = selected
-            .as_ref()
-            .map(|new| {
-                range.start + utf8_offset(text, new.start)..range.start + utf8_offset(text, new.end)
-            })
-            .unwrap_or_else(|| range.start + text.len()..range.start + text.len());
-        cx.emit(InputEvent::Changed);
-        cx.notify();
+        self.replace(range, text, true, selected, cx);
     }
 
     fn bounds_for_range(
@@ -1253,7 +1279,6 @@ impl gpui::Element for TextElement {
         window: &mut Window,
         cx: &mut App,
     ) -> Prepainted {
-        let theme = cx.theme().clone();
         let field = self.field.read(cx);
         let line = shape(field, window, cx);
         let bounds = if field.pill {
@@ -1318,7 +1343,7 @@ impl gpui::Element for TextElement {
                             bounds.bottom(),
                         ),
                     ),
-                    theme.ring.opacity(0.35),
+                    cx.theme().ring.opacity(0.35),
                 )),
                 None,
             )
