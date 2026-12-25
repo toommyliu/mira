@@ -9,6 +9,8 @@ test("shop rows select a listing to buy and an inventory item to sell", async ()
   const requests: unknown[] = [];
   const item = { shopItemId: 9740, itemId: 11482, name: "Gem", quantity: 5 };
   connect({
+    beginExit: () => assert.fail(),
+    beginLogout: () => assert.fail(),
     call(id, request) {
       requests.push(JSON.parse(request));
       queueMicrotask(() => deliver(id, '{"ok":true}'));

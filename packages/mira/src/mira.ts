@@ -11,7 +11,7 @@ import { drive, type Yielded } from "./drive.ts";
 import { millis, waitMillis } from "./duration.ts";
 import { inputs } from "./inputs.ts";
 import { snapshotJsonObject } from "./json.ts";
-import { publishStatus } from "./native.ts";
+import { connected, publishStatus } from "./native.ts";
 import { background, exited, exiting, failed, stopping } from "./run.ts";
 import { ask, callDomain, callPatch, finite, prepared } from "./call.ts";
 import type { WireArgs } from "./wire.generated.ts";
@@ -1264,9 +1264,13 @@ export const Script = {
   /** Stops the script from anywhere, running cleanup before any requested logout or tab close. */
   exit: ({ logout = false, closeTab = false }: ExitOptions = {}): Effect.Effect<never> =>
     Effect.withFiber((fiber) => {
+      if (typeof logout !== "boolean") throw new TypeError("logout must be a boolean");
+      if (typeof closeTab !== "boolean") throw new TypeError("closeTab must be a boolean");
       if (!stopping.signal.aborted) {
-        exiting.request = { logout, closeTab };
-        Deferred.doneUnsafe(exited, Effect.void);
+        if (connected().beginExit()) {
+          exiting.request = { logout, closeTab };
+          Deferred.doneUnsafe(exited, Effect.void);
+        }
         stopping.abort();
       }
       fiber.interruptUnsafe(fiber.id);
