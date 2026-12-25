@@ -99,6 +99,8 @@ pub(crate) struct Bridge(Rc<Shared>);
 #[derive(Default)]
 struct Shared {
     player: RefCell<sync::Weak<Mutex<Player>>>,
+    #[cfg(test)]
+    loader: Option<Rc<dyn Loader>>,
     loaded: Cell<bool>,
     identity: RefCell<Rc<packets::SessionIdentity>>,
     dialog: tokio::sync::watch::Sender<bool>,
@@ -107,6 +109,15 @@ struct Shared {
 }
 
 impl Bridge {
+    #[cfg(test)]
+    pub(crate) fn with_loader(loader: Rc<dyn Loader>) -> Self {
+        Self(Rc::new(Shared {
+            loader: Some(loader),
+            loaded: Cell::new(true),
+            ..Shared::default()
+        }))
+    }
+
     pub(crate) fn attach(&self, player: &Arc<Mutex<Player>>) {
         self.0.player.replace(Arc::downgrade(player));
     }
@@ -202,6 +213,10 @@ impl Events {
 
 impl Loader for Bridge {
     fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {
+        #[cfg(test)]
+        if let Some(loader) = &self.0.loader {
+            return loader.call(callback, args);
+        }
         let player = self
             .0
             .player
