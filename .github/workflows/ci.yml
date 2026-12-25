@@ -23,10 +23,10 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 2
-      - name: Check the C# runner on main and on changes to its inputs
+      - name: Check the C# runner on pushes and on PRs that change its inputs
         id: skua
         run: |
-          if [ "$GITHUB_REF" = refs/heads/main ] || ! git diff --quiet HEAD^ HEAD -- \
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] || ! git diff --quiet HEAD^ HEAD -- \
             .github/workflows/ci.yml skua 'scripts/*skua*' LICENSE global.json \
             scripts/build-app scripts/bundle-app scripts/bundle-sparkle scripts/install-app scripts/run-dev scripts/package-app \
             scripts/package_mira.py scripts/test_package_app.py scripts/smoke-sparkle scripts/release.ts .github/workflows/release.yml \
@@ -113,10 +113,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.event_name == 'push' }}
-      - name: Run the GPUI and license checks on main and on changes to what they read
+      - name: Run the GPUI and license checks on pushes and on PRs that change what they read
         id: dependencies
         run: |
-          if [ "$GITHUB_REF" = refs/heads/main ] || ! git diff --quiet HEAD^ HEAD -- \
+          if [ "$GITHUB_EVENT_NAME" != pull_request ] || ! git diff --quiet HEAD^ HEAD -- \
             .github/workflows/ci.yml Cargo.toml Cargo.lock 'crates/*/Cargo.toml' crates/platform \
             crates/ui/assets/icons/lucide/LICENSE pnpm-lock.yaml rust-toolchain.toml \
             scripts/licenses scripts/licenses.ts scripts/update-gpui.ts; then
