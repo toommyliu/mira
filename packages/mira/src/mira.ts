@@ -8,7 +8,7 @@ import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 
 import { drive, type Yielded } from "./drive.ts";
-import { millis } from "./duration.ts";
+import { millis, waitMillis } from "./duration.ts";
 import { inputs } from "./inputs.ts";
 import { snapshotJsonObject } from "./json.ts";
 import { publishStatus } from "./native.ts";
@@ -1251,7 +1251,8 @@ export const Script = {
    */
   inputs: <const D extends Inputs = Inputs>(_definition?: D): InputValues<D> =>
     inputs.values as InputValues<D>,
-  sleep: (duration: Duration) => Effect.sleep(duration),
+  sleep: (duration: Duration): Effect.Effect<void> =>
+    Effect.suspend(prepared(() => Effect.sleep(waitMillis("duration", duration)))),
   /** Aborts when the run ends, firing before cleanup on stop or {@link Script.exit}. */
   signal: stopping.signal,
   /** Stops the script from anywhere, running cleanup before any requested logout or tab close. */
@@ -1451,17 +1452,22 @@ export type ForOptions = {
 const waitFor = <A>(
   open: Effect.Effect<Subscription<A | Lost>, never, Scope.Scope>,
   { timeout, trigger }: ForOptions,
-): Effect.Effect<A | null> =>
-  Effect.scoped(
+): Effect.Effect<A | null> => {
+  const limit = prepared(() =>
+    timeout === undefined ? undefined : waitMillis("timeout", timeout),
+  );
+  return Effect.scoped(
     Effect.gen(function* () {
+      const timeoutMs = limit();
       const { take } = yield* open;
       if (trigger !== undefined && !(yield* perform(trigger))) return null;
       const first = Effect.map(take(), (value) => (value === lost ? null : value));
-      return timeout === undefined
+      return timeoutMs === undefined
         ? yield* first
-        : Option.getOrNull(yield* Effect.timeoutOption(first, timeout));
+        : Option.getOrNull(yield* Effect.timeoutOption(first, timeoutMs));
     }),
   );
+};
 
 type RawPacket = { readonly from: "client" | "server"; readonly packet: string };
 
@@ -1737,10 +1743,10 @@ export type UntilOptions = {
 
 const poll = <RunScope extends Scope.Scope>(
   condition: Body<boolean, RunScope>,
-  interval: Duration,
+  intervalMs: number,
 ) =>
   Effect.gen(function* () {
-    while (!(yield* perform(condition))) yield* Effect.sleep(interval);
+    while (!(yield* perform(condition))) yield* Effect.sleep(intervalMs);
     return true;
   });
 
@@ -1763,9 +1769,14 @@ export const Wait = {
     condition: Body<boolean, RunScope>,
     { interval = "100 millis", timeout }: UntilOptions = {},
   ): Effect.Effect<boolean, never, RunScope> =>
-    timeout === undefined
-      ? poll(condition, interval)
-      : poll(condition, interval).pipe(Effect.timeoutOption(timeout), Effect.map(Option.isSome)),
+    Effect.suspend(
+      prepared(() => {
+        const met = poll(condition, waitMillis("interval", interval));
+        if (timeout === undefined) return met;
+        const limit = waitMillis("timeout", timeout);
+        return Effect.map(Effect.timeoutOption(met, limit), Option.isSome);
+      }),
+    ),
   /**
    * Waits for the next packet matching `filter`.
    * @returns The matching packet, or `null` on timeout, disconnect, or if `trigger` returns `false`.
@@ -2040,10 +2051,11 @@ const until = <RunScope extends Scope.Scope = never>(
 ): Effect.Effect<void, never, RunScope> =>
   Effect.gen(function* () {
     const timeoutMs = armyTimeoutMs(timeout);
+    const intervalMs = waitMillis("interval", interval);
     let last = yield* perform(done);
     if (yield* army<boolean>("until", { label, done: last })) return;
     const round = Effect.gen(function* () {
-      yield* Effect.all([perform(work), Effect.sleep(interval)], { concurrency: 2 });
+      yield* Effect.all([perform(work), Effect.sleep(intervalMs)], { concurrency: 2 });
       const now = yield* perform(done);
       if (now === last) return;
       last = now;

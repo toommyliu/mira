@@ -1559,38 +1559,65 @@ export default function* () {
 fn invalid_durations_throw_range_errors_when_yielded_before_any_player_call() {
     let folder = Folder::new(&[(
         "main.js",
-        r#"import { Army, Combat, Player } from "mira";
+        r#"import { Army, Combat, Player, Script, Wait } from "mira";
+import * as Http from "mira/http";
+
+const steps = (step) => ({ onCooldown: "wait", steps: [{ skill: 1, ...step }] });
+const priority = (step) => ({ onCooldown: "wait", priority: [{ skill: 1, ...step }], steps: [] });
+const never = () => { throw new Error("the condition ran"); };
+const work = { done: Player.isReady, work: Player.rest };
+const intervals = [
+  ["skillInterval", (skillInterval) => Combat.kill("*", { skillInterval })],
+  ["skillInterval", (skillInterval) => Combat.farm("*", "Gem", { skillInterval })],
+  ["pauseAfter", (pauseAfter) => Combat.kill("*", { profile: steps({ pauseAfter }) })],
+  ["pauseAfter", (pauseAfter) => Combat.farm("*", "Gem", { profile: priority({ pauseAfter }) })],
+];
+const timeouts = [
+  ["timeout", (timeout) => Army.start("ultras", { timeout })],
+  ["timeout", (timeout) => Army.sync("ready", { timeout })],
+  ["timeout", (timeout) => Army.gather("count", 1, { timeout })],
+  ["timeout", (timeout) => Army.joinMap("bossmap", { timeout })],
+  ["timeout", (timeout) => Army.until("ready", work, { timeout })],
+  ["timeout", (timeout) => Army.equipSet("boss", { timeout })],
+  ["timeout", (timeout) => Army.loopTaunt([], { timeout })],
+  ["timeout", (timeout) => Http.request("https://example.com", { timeout })],
+];
+const waits = [
+  ["duration", (duration) => Script.sleep(duration)],
+  ["interval", (interval) => Wait.until(never, { interval })],
+  ["timeout", (timeout) => Wait.until(never, { timeout })],
+  ["timeout", (timeout) => Wait.forPacket({ cmd: "ct" }, { timeout, trigger: never })],
+  ["timeout", (timeout) => Wait.forEvent({ type: "mapJoined" }, { timeout, trigger: never })],
+  ["interval", (interval) => Army.until("ready", work, { interval })],
+];
+const malformed = [
+  NaN, "", ".5 seconds", "1e3 millis", "+5 seconds", "500ms", "NaN millis",
+  [0, -1_000_000_000], null, 5n, Symbol(),
+];
+const outOfRange = [
+  -100, -0.5, -Infinity, "-1 second", "-0.0000001 millis", "-Infinity",
+  "Infinity", "9".repeat(308) + " weeks",
+];
 
 export default function* () {
-  function* reject(field, action) {
-    try {
-      yield* action;
-      throw new Error(`accepted invalid ${field}`);
-    } catch (error) {
-      if (!(error instanceof RangeError) || !error.message.includes(field)) throw error;
+  function* reject(calls, durations) {
+    for (const [field, call] of calls) {
+      for (const duration of durations) {
+        const action = call(duration);
+        try {
+          yield* action;
+        } catch (error) {
+          const invalid = error instanceof RangeError || error.reason === "invalidRequest";
+          if (invalid && error.message.includes(`${field} must be`)) continue;
+          throw error;
+        }
+        throw new Error(`accepted ${String(duration)} as ${field}`);
+      }
     }
   }
-  for (const skillInterval of [
-    -100, -0.5, NaN, -Infinity, Infinity, "-1 second", "-0.0000001 millis",
-    ".5 seconds", "1e3 millis", "+5 seconds", "500ms", "Infinity", "9".repeat(308) + " weeks",
-    [0, -1_000_000_000], Symbol(),
-  ]) {
-    yield* reject("skillInterval", Combat.kill("*", { skillInterval }));
-  }
-  yield* reject("skillInterval", Combat.farm("*", "Gem", { skillInterval: NaN }));
-  const step = { skill: 1, pauseAfter: Infinity };
-  yield* reject("pauseAfter", Combat.kill("*", { profile: { onCooldown: "wait", steps: [step] } }));
-  yield* reject("pauseAfter", Combat.farm("*", "Gem", {
-    profile: { onCooldown: "wait", priority: [step], steps: [] },
-  }));
-  const options = { timeout: -1 };
-  yield* reject("timeout", Army.start("ultras", options));
-  yield* reject("timeout", Army.sync("ready", options));
-  yield* reject("timeout", Army.gather("count", 1, options));
-  yield* reject("timeout", Army.joinMap("bossmap", options));
-  yield* reject("timeout", Army.until("ready", { done: Player.isReady, work: Player.rest }, options));
-  yield* reject("timeout", Army.equipSet("boss", options));
-  yield* reject("timeout", Army.loopTaunt([], options));
+  yield* reject([...intervals, ...timeouts, ...waits], malformed);
+  yield* reject([...intervals, ...timeouts], outOfRange);
+  yield* reject(intervals, [Infinity]);
 }
 "#,
     )]);
@@ -1604,6 +1631,68 @@ export default function* () {
     .finish();
     assert_eq!(finished.outcome, Outcome::Completed);
     assert_eq!(player.seen(), [Seen::Ended]);
+}
+
+#[test]
+fn waits_treat_a_past_deadline_as_no_wait_and_infinity_as_no_limit() {
+    use scripting::{army::Request as AY, feeds::Request as F};
+
+    let folder = Folder::new(&[(
+        "main.ts",
+        r#"import { Effect } from "effect";
+import { Army, Script, Wait, type Duration } from "mira";
+
+const no = () => Effect.succeed(false);
+const third = () => {
+  let checks = 0;
+  return () => Effect.sync(() => ++checks === 3);
+};
+
+export default function* () {
+  const past: Duration[] = [0, -5000, -Infinity, "0 millis", "-1 minute"];
+  for (const wait of past) {
+    yield* Script.sleep(wait);
+    const met = yield* Wait.until(third(), { interval: wait });
+    const late = yield* Wait.until(no, { interval: "1 hour", timeout: wait });
+    const packet = yield* Wait.forPacket({ cmd: "ct" }, { timeout: wait });
+    const event = yield* Wait.forEvent({ type: "mapJoined" }, { timeout: wait });
+    yield* Army.until("ready", { done: no, work: no }, { interval: wait });
+    console.log(met, late, packet, event);
+  }
+  for (const forever of [Infinity, "Infinity"] as Duration[]) {
+    console.log(yield* Wait.until(third(), { interval: "1 millis", timeout: forever }));
+    const endless = [
+      Script.sleep(forever),
+      Wait.until(third(), { interval: forever }),
+      Wait.forPacket({ cmd: "ct" }, { timeout: forever }),
+      Wait.forEvent({ type: "mapJoined" }, { timeout: forever }),
+    ];
+    for (const wait of endless) {
+      const ended = yield* Effect.raceFirst(
+        Effect.as(wait, "ended"),
+        Effect.as(Script.sleep(20), "waiting"),
+      );
+      console.log(ended);
+    }
+  }
+}
+"#,
+    )]);
+    let finished = start(
+        &folder,
+        "main.ts",
+        Limits::default(),
+        FakePlayer::default().answering(|request, _| match request {
+            Request::Feeds(F::Next { .. }) => None,
+            Request::Army(AY::Until { .. }) => Some(Ok(json!(false))),
+            _ => Some(Ok(json!(null))),
+        }),
+    )
+    .finish();
+    assert_eq!(finished.outcome, Outcome::Completed);
+    let forever = ["true", "waiting", "waiting", "waiting", "waiting"];
+    let expected = [["true false null null"; 5], forever, forever].concat();
+    assert_eq!(finished.logs, expected);
 }
 
 #[test]
