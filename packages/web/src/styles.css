@@ -3029,9 +3029,7 @@ span.log-text[data-tone] {
   .elsewhere > .need-you {
     flex: 0 1 auto;
     font-size: 13px;
-    line-height: 1.25;
-    text-align: end;
-    text-wrap: balance;
+    white-space: nowrap;
   }
 
   .topbar > .btn > .icon {
@@ -3271,5 +3269,24 @@ span.log-text[data-tone] {
 
   .connection > .btn[data-pending] {
     animation: none;
+  }
+}
+
+@media (width < 380px) {
+  .elsewhere > .need-you {
+    min-width: 24px;
+    padding: 0 var(--space-8);
+    border-radius: 12px;
+    background: color-mix(in srgb, currentColor 14%, transparent);
+    line-height: 24px;
+    text-align: center;
+  }
+
+  .need-words {
+    position: absolute;
+    overflow: hidden;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
   }
 }

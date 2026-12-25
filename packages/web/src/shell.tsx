@@ -7,7 +7,7 @@ import type { JSX } from "@solidjs/web";
 
 import type { Fleet, Session, SetupId, Status, Token } from "./api.ts";
 import { type Order, type Sent, blocked, send } from "./commands.ts";
-import { needYou, span } from "./facts.ts";
+import { needWords, span } from "./facts.ts";
 import {
   type MemberKey,
   type Scope,
@@ -850,7 +850,7 @@ function Sections(props: { current: Section; at: "page" | "true"; onAgain: () =>
 function NeedYou(props: { count: number }) {
   return (
     <span class="need-you tnum" data-tone="attention">
-      {needYou(props.count)}
+      {props.count} <span class="need-words">{needWords(props.count)}</span>
     </span>
   );
 }
