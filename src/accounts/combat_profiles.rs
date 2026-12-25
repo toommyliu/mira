@@ -16,6 +16,7 @@ pub(crate) struct CombatProfileStore {
     path: PathBuf,
     library: watch::Sender<Arc<ProfileLibrary>>,
     issues: Vec<Issue>,
+    needs_backup: bool,
     moved: Vec<(String, Option<String>)>,
 }
 
@@ -23,18 +24,14 @@ impl Global for CombatProfileStore {}
 
 impl CombatProfileStore {
     pub(crate) fn open(path: PathBuf) -> Self {
-        let (library, issues) = match fs::read(&path) {
-            Ok(bytes) => ProfileLibrary::parse(&bytes).unwrap_or_else(|problem| {
-                data_file::set_aside(&path, &problem);
+        let mut needs_backup = false;
+        let (library, issues) = fs::read(&path)
+            .and_then(|bytes| ProfileLibrary::parse(&bytes).map_err(io::Error::other))
+            .unwrap_or_else(|problem| {
+                needs_backup = problem.kind() != io::ErrorKind::NotFound
+                    && !data_file::set_aside(&path, &problem);
                 (ProfileLibrary::default(), Vec::new())
-            }),
-            Err(error) => {
-                if error.kind() != io::ErrorKind::NotFound {
-                    data_file::set_aside(&path, &error);
-                }
-                (ProfileLibrary::default(), Vec::new())
-            }
-        };
+            });
         for issue in &issues {
             tracing::warn!(profile = %issue.name, problem = %issue.problem, "skipped a combat profile");
         }
@@ -47,6 +44,7 @@ impl CombatProfileStore {
                     }
                 }
                 Err(error) => {
+                    needs_backup = true;
                     tracing::error!(%error, path = %path.display(), "couldn't keep a copy of the combat profiles");
                 }
             }
@@ -55,11 +53,18 @@ impl CombatProfileStore {
             path,
             library: watch::Sender::new(Arc::new(library)),
             issues,
+            needs_backup,
             moved: Vec::new(),
         }
     }
 
-    fn write(&self, library: ProfileLibrary) -> io::Result<()> {
+    fn write(&mut self, library: ProfileLibrary) -> io::Result<()> {
+        if self.needs_backup {
+            if self.path.try_exists()? {
+                data_file::move_aside(&self.path)?;
+            }
+            self.needs_backup = false;
+        }
         data_file::write(&self.path, &library.to_json())?;
         self.library.send_replace(Arc::new(library));
         Ok(())
@@ -139,8 +144,7 @@ mod tests {
 
     #[test]
     fn saving_keeps_a_file_that_couldnt_be_read_in_full() {
-        let folder = scratch("combat-profiles");
-        let path = folder.join("combat-profiles.json");
+        use std::os::unix::fs::PermissionsExt as _;
         let generic = serde_json::to_value(Profile::generic()).unwrap();
         let partly = serde_json::json!({
             "version": 1,
@@ -148,25 +152,33 @@ mod tests {
         })
         .to_string();
         for (damaged, readable) in [("{ not json", &["New"][..]), (&partly, &["Kept", "New"])] {
-            fs::write(&path, damaged).unwrap();
-            let store = CombatProfileStore::open(path.clone());
-            assert!(data_file::backed_up(&folder, damaged));
-            if let Ok(bytes) = fs::read(&path) {
-                assert!(ProfileLibrary::parse(&bytes).unwrap().1.is_empty());
+            for locked in [false, true] {
+                let folder = scratch("combat-profiles");
+                let path = folder.join("combat-profiles.json");
+                fs::write(&path, damaged).unwrap();
+                if locked {
+                    fs::set_permissions(&folder, fs::Permissions::from_mode(0o555)).unwrap();
+                }
+                let mut store = CombatProfileStore::open(path.clone());
+                fs::set_permissions(&folder, fs::Permissions::from_mode(0o755)).unwrap();
+                assert_eq!(data_file::backed_up(&folder, damaged), !locked);
+                if !locked && let Ok(bytes) = fs::read(&path) {
+                    assert!(ProfileLibrary::parse(&bytes).unwrap().1.is_empty());
+                }
+                let mut library = ProfileLibrary::clone(&store.library.borrow());
+                library.put(None, "New".into(), Profile::generic());
+                store.write(library).unwrap();
+                assert!(data_file::backed_up(&folder, damaged));
+                let reopened = CombatProfileStore::open(path.clone());
+                assert!(
+                    reopened
+                        .library
+                        .borrow()
+                        .names()
+                        .eq(readable.iter().copied())
+                );
+                fs::remove_dir_all(folder).unwrap();
             }
-            let mut library = ProfileLibrary::clone(&store.library.borrow());
-            library.put(None, "New".into(), Profile::generic());
-            store.write(library).unwrap();
-            assert!(data_file::backed_up(&folder, damaged));
-            let reopened = CombatProfileStore::open(path.clone());
-            assert!(
-                reopened
-                    .library
-                    .borrow()
-                    .names()
-                    .eq(readable.iter().copied())
-            );
         }
-        fs::remove_dir_all(folder).unwrap();
     }
 }

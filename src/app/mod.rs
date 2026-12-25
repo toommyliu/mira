@@ -2,7 +2,11 @@ mod logging;
 
 use std::{iter, path::PathBuf, sync::Arc};
 
+use anyhow::Context as _;
 use gpui::{App, AppContext as _, Task};
+use objc2::MainThreadMarker;
+use objc2_app_kit::{NSAlertStyle, NSApplication};
+use reqwest::header::HeaderValue;
 
 use crate::{
     accounts::{
@@ -10,9 +14,9 @@ use crate::{
     },
     army::Armies,
     data_file,
-    packages::{self, PackageManager, dotnet::DotnetProgress, github::Account},
+    packages::{self, PackageManager, github::Account},
     remote::RemoteService,
-    ruffle::net::DeviceId,
+    ruffle::net::load_device_id,
     schedules::{self, ScheduleDriver},
     script_inputs::{self, ScriptInputStore},
     scripting, settings,
@@ -22,28 +26,54 @@ use crate::{
     worker::AppIoRuntime,
 };
 
-struct AppPaths {
+struct Startup {
     data: PathBuf,
     files: PathBuf,
+    device: HeaderValue,
 }
 
-impl AppPaths {
+impl Startup {
     fn open() -> anyhow::Result<Self> {
         let data = dirs::data_dir()
             .ok_or_else(|| anyhow::anyhow!("No application data directory"))?
             .join("Mira");
-        std::fs::create_dir_all(&data)?;
+        std::fs::create_dir_all(&data)
+            .with_context(|| format!("couldn't create {}", data.display()))?;
         let files = dirs::home_dir()
             .ok_or_else(|| anyhow::anyhow!("No home directory"))?
             .join("Mira");
-        Ok(Self { data, files })
+        let device = load_device_id(&data.join("device-id"))?;
+        Ok(Self {
+            data,
+            files,
+            device,
+        })
     }
+}
+
+fn startup_error(error: &anyhow::Error) {
+    tracing::error!(error = %format_args!("{error:#}"), "Mira couldn’t start");
+    let Some(main) = MainThreadMarker::new() else {
+        return;
+    };
+    NSApplication::sharedApplication(main);
+    let detail = if error.is::<std::io::Error>() {
+        "Check the free space on your Mac and your access to the Mira folder in Application Support. Then try again.".to_owned()
+    } else {
+        error.to_string()
+    };
+    crate::native_alert::alert(
+        main,
+        NSAlertStyle::Critical,
+        "Mira couldn’t start",
+        Some(&detail),
+        &["Quit"],
+    );
 }
 
 pub(crate) fn run() -> anyhow::Result<()> {
     let logging = logging::init();
-    let paths = AppPaths::open()?;
-    let device = DeviceId::load(&paths.data.join("device-id"))?;
+    let startup = Startup::open().inspect_err(startup_error)?;
     let app = mira_platform::application();
     app.on_reopen(migrations::reopen);
     app.with_quit_mode(gpui::QuitMode::Explicit)
@@ -54,7 +84,7 @@ pub(crate) fn run() -> anyhow::Result<()> {
                 scripting::drain_compiler();
                 drop(logging);
             });
-            let folder = paths.data.clone();
+            let folder = startup.data.clone();
             cx.background_spawn(async move { data_file::sweep(&folder) })
                 .detach();
             mira_ui::init(cx);
@@ -65,13 +95,13 @@ pub(crate) fn run() -> anyhow::Result<()> {
                     return;
                 }
                 cx.update(|cx| {
-                    settings::load(paths.data.join("settings.json"), settings_changed, cx);
+                    settings::load(startup.data.join("settings.json"), settings_changed, cx);
                     quit::init(cx);
                     windows::bind_keys(cx);
                     migrations::start(
-                        paths.data.join("script-inputs.json"),
-                        paths.files.join("inputs"),
-                        move |inputs, cx| AppServices::build(paths, device, inputs, cx).start(cx),
+                        startup.data.join("script-inputs.json"),
+                        startup.files.join("inputs"),
+                        move |inputs, cx| start(startup, inputs, cx),
                         cx,
                     );
                 });
@@ -81,151 +111,111 @@ pub(crate) fn run() -> anyhow::Result<()> {
     Ok(())
 }
 
-struct AppServices {
-    paths: AppPaths,
-    account_settings: AccountSettingsStore,
-    profiles: CombatProfileStore,
-    inputs: ScriptInputStore,
-    packages: PackageManager,
-    dotnet: Option<Arc<DotnetProgress>>,
-    catalog: ScriptCatalog,
-    accounts: AccountsStore,
-    tabs: TabRegistry,
-    schedules: ScheduleDriver,
-    remote: RemoteService,
-    updates: UpdateController,
-}
+fn start(startup: Startup, inputs: ScriptInputStore, cx: &mut App) -> Task<bool> {
+    let Startup {
+        data,
+        files,
+        device,
+    } = startup;
+    let accounts = AccountsStore::open(data.join("accounts.json"));
+    let account_settings = AccountSettingsStore::open(data.join("characters"));
+    let profiles = CombatProfileStore::open(data.join("combat-profiles.json"));
 
-impl AppServices {
-    fn build(paths: AppPaths, device: DeviceId, inputs: ScriptInputStore, cx: &mut App) -> Self {
-        let AppPaths { data, files } = &paths;
-        let accounts = AccountsStore::open(data.join("accounts.json"));
-        let account_settings = AccountSettingsStore::open(data.join("characters"));
-        let profiles = CombatProfileStore::open(data.join("combat-profiles.json"));
-
-        let io = Arc::new(AppIoRuntime::default());
-        let github = Account::new(data.join("github-token"));
-        let skua = files.join("skua");
-        let installed = files.join("packages");
-        let packages = PackageManager::new(
-            installed.clone(),
-            skua.clone(),
-            github.clone(),
-            script_inputs::PACKAGE_HOOKS,
-            io.clone(),
-            cx,
+    let io = Arc::new(AppIoRuntime::default());
+    let github = Account::new(data.join("github-token"));
+    let skua = files.join("skua");
+    let installed = files.join("packages");
+    let packages = PackageManager::new(
+        installed.clone(),
+        skua.clone(),
+        github.clone(),
+        script_inputs::PACKAGE_HOOKS,
+        io.clone(),
+        cx,
+    );
+    let dotnet = packages::resources().map(|resources| {
+        let runtime = packages::dotnet::init(&resources, data.join("dotnet"), github, io.clone());
+        scripting::init_skua_runner(
+            runtime.clone(),
+            skua,
+            installed,
+            dirs::cache_dir().map_or_else(|| data.join("skua"), |cache| cache.join("Mira/skua")),
         );
-        let dotnet = packages::resources().map(|resources| {
-            let runtime =
-                packages::dotnet::init(&resources, data.join("dotnet"), github, io.clone());
-            scripting::init_skua_runner(
-                runtime.clone(),
-                skua,
-                installed,
-                dirs::cache_dir()
-                    .unwrap_or_else(|| data.clone())
-                    .join("Mira/skua"),
-            );
-            runtime
-        });
-        let catalog = ScriptCatalog::new(files.join("scripts"));
-        let device = device.into_header();
-        cx.set_global(crate::fleet::servers::ServerDirectory::new(
-            io.clone(),
-            device.clone(),
-        ));
-        let tabs = TabRegistry::new(
-            data.clone(),
-            device,
-            Armies::new(files.join("armies")),
-            io.clone(),
-            cx,
-        );
-        let schedules = ScheduleDriver::open(data.join("schedules.json"), chrono::Utc::now);
-        let remote = RemoteService::new(data.clone(), io.clone());
-        let updates = UpdateController::new(io);
-        Self {
-            paths,
-            account_settings,
-            profiles,
-            inputs,
-            packages,
-            dotnet,
-            catalog,
-            accounts,
-            tabs,
-            schedules,
-            remote,
-            updates,
-        }
-    }
+        runtime
+    });
+    let catalog = ScriptCatalog::new(files.join("scripts"));
+    cx.set_global(crate::fleet::servers::ServerDirectory::new(
+        io.clone(),
+        device.clone(),
+    ));
+    let tabs = TabRegistry::new(
+        data.clone(),
+        device,
+        Armies::new(files.join("armies")),
+        io.clone(),
+        cx,
+    );
+    let schedules = ScheduleDriver::open(data.join("schedules.json"), chrono::Utc::now);
+    let remote = RemoteService::new(data.clone(), io.clone());
+    let updates = UpdateController::new(io);
 
-    fn start(self, cx: &mut App) -> Task<bool> {
-        let AppPaths { data, files } = self.paths;
-        cx.set_global(self.account_settings);
-        cx.set_global(self.profiles);
-        script_inputs::install(self.inputs, cx);
-        cx.set_global(self.catalog);
-        self.accounts.install(cx);
-        windows::register_client(self.tabs, cx);
-        scripting::init_files(files.join("data"));
-        if let Some(runtime) = self.dotnet {
-            let home = files.join("skua");
-            cx.background_spawn(async move { runtime.startup(&home) })
-                .detach();
-        }
-        let scripts = files.join("scripts");
-        let types = data.join("types");
-        let prepared = self.packages.start(cx);
-        cx.subscribe(
-            &packages::packages(cx),
-            |_, _: &packages::PackagesChanged, cx| {
-                ScriptCatalog::invalidate(cx);
-                drop(ScriptCatalog::ensure_fresh(cx));
-            },
-        )
-        .detach();
-        link_scripts(scripts.clone(), types.clone(), files.join("packages"), cx);
-        self.schedules
-            .start(crate::fleet::commands::start_scheduled, cx);
-        schedules::wake_on_system_changes(cx);
-        self.remote.start(cx);
-        self.updates.start(prepared, cx);
-
-        windows::settings::bind_actions(cx);
-        windows::bind_profile_keys(cx);
-        shortcuts::apply(cx);
-        cx.on_keyboard_layout_change(keyboard_layout_changed)
+    cx.set_global(account_settings);
+    cx.set_global(profiles);
+    script_inputs::install(inputs, cx);
+    cx.set_global(catalog);
+    accounts.install(cx);
+    windows::register_client(tabs, cx);
+    scripting::init_files(files.join("data"));
+    if let Some(runtime) = dotnet {
+        let home = files.join("skua");
+        cx.background_spawn(async move { runtime.startup(&home) })
             .detach();
-        app_menu::set_menus(cx);
-        windows::init_tools(scripts, types, cx);
-        cx.on_action(|_: &windows::OpenClient, cx| {
-            cx.defer(windows::show_client);
-        });
-        cx.on_action(|_: &windows::OpenCombatProfiles, cx| {
-            cx.defer(|cx| windows::open_combat_profiles(None, cx));
-        });
-        cx.on_action(|_: &windows::OpenManager, cx| {
-            cx.defer(|cx| {
-                windows::open_manager(cx).detach();
-            });
-        });
-        cx.activate(true);
-        windows::open_initial_window(cx)
     }
+    let scripts = files.join("scripts");
+    let types = data.join("types");
+    let prepared = packages.start(cx);
+    link_scripts(scripts.clone(), types.clone(), files.join("packages"), cx);
+    schedules.start(crate::fleet::commands::start_scheduled, cx);
+    schedules::wake_on_system_changes(cx);
+    remote.start(cx);
+    updates.start(prepared, cx);
+
+    windows::settings::bind_actions(cx);
+    windows::bind_profile_keys(cx);
+    shortcuts::apply(cx);
+    cx.on_keyboard_layout_change(keyboard_layout_changed)
+        .detach();
+    app_menu::set_menus(cx);
+    windows::init_tools(scripts, types, cx);
+    cx.on_action(|_: &windows::OpenClient, cx| {
+        cx.defer(windows::show_client);
+    });
+    cx.on_action(|_: &windows::OpenCombatProfiles, cx| {
+        cx.defer(|cx| windows::open_combat_profiles(None, cx));
+    });
+    cx.on_action(|_: &windows::OpenManager, cx| {
+        cx.defer(|cx| {
+            windows::open_manager(cx).detach();
+        });
+    });
+    cx.activate(true);
+    windows::open_initial_window(cx)
 }
 
 fn link_scripts(scripts: PathBuf, types: PathBuf, installed: PathBuf, cx: &mut App) {
     let (mapped, mapping) = (types.clone(), installed.clone());
-    cx.observe(&packages::packages(cx), move |state, cx| {
-        if state.read(cx).activity().is_none() {
+    cx.subscribe(
+        &packages::packages(cx),
+        move |_, _: &packages::PackagesChanged, cx| {
+            ScriptCatalog::invalidate(cx);
+            drop(ScriptCatalog::ensure_fresh(cx));
             let (types, packages) = (mapped.clone(), mapping.clone());
             cx.background_spawn(async move {
                 scripting::link_packages(&types, &packages);
             })
             .detach();
-        }
-    })
+        },
+    )
     .detach();
     let folders: Vec<_> = iter::once(scripts)
         .chain(settings::script_folders(cx).iter().cloned())
@@ -291,5 +281,33 @@ mod tests {
             assert_eq!(bank(cx).as_deref(), Some("⌘K"));
         });
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_startup_error_reaches_the_log_file() {
+        use std::{env, fs, process};
+
+        const CHILD: &str = "MIRA_TEST_STARTUP_HOME";
+        if let Some(home) = env::var_os(CHILD) {
+            assert_eq!(dirs::home_dir().unwrap().as_os_str(), home);
+            assert!(dirs::data_dir().unwrap().starts_with(&home));
+            super::run().unwrap_err();
+            return;
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let home = dir.path();
+        let data = home.join("Library/Application Support/Mira");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("device-id"), "").unwrap();
+        let launch = process::Command::new(env::current_exe().unwrap())
+            .args(["--exact", "--nocapture"])
+            .arg(std::thread::current().name().unwrap())
+            .env("HOME", home)
+            .env(CHILD, home)
+            .output()
+            .unwrap();
+        assert!(launch.status.success());
+        let log = fs::read_to_string(home.join("Library/Logs/Mira/mira.log")).unwrap();
+        assert!(log.contains("Invalid device ID"), "{log}");
     }
 }

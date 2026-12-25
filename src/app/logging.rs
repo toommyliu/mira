@@ -258,13 +258,12 @@ mod tests {
 
     #[test]
     fn repeated_lines_collapse_in_any_sink() {
-        let written = Arc::new(Mutex::new(Vec::new()));
-        let sink = output(Box::new(Shared(written.clone())));
-        let mut writer = CoalescingWriter(sink.clone());
+        let (written, sink) = shared();
+        let mut writer = CoalescingWriter(sink);
         for line in ["a\n", "b\n", "b\n", "b\n", "c\n"] {
             writer.write_all(line.as_bytes()).unwrap();
         }
-        let text = String::from_utf8(written.lock().unwrap().clone()).unwrap();
+        let text = text(&written);
         let lines: Vec<&str> = text
             .lines()
             .map(|line| line.split_once(' ').unwrap().1)

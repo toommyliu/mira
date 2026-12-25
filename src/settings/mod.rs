@@ -75,12 +75,7 @@ impl ChangeImpact {
     };
 
     fn any(self) -> bool {
-        self.theme
-            || self.font_smoothing
-            || self.appearance
-            || self.shortcuts
-            || self.settings_window
-            || self.redact
+        self != Self::NONE
     }
 
     fn apply(self, cx: &mut App) {
@@ -113,16 +108,11 @@ impl Global for PreferencesStore {}
 
 impl PreferencesStore {
     fn open(path: PathBuf, on_change: fn(ChangeImpact, &mut App)) -> Self {
-        let (settings, needs_backup) = match data_file::read_json(&path) {
-            Ok(value) => (value.unwrap_or_default(), false),
-            Err(error) => {
-                data_file::set_aside(&path, &error);
-                (Settings::default(), !matches!(path.try_exists(), Ok(false)))
-            }
-        };
+        let settings = data_file::load_json(&path);
+        let needs_backup = settings.is_err();
         let mut store = Self {
             path,
-            settings,
+            settings: settings.unwrap_or_default(),
             pending: !needs_backup,
             needs_backup,
             on_change,
