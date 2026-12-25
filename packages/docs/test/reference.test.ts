@@ -15,7 +15,12 @@ import {
 } from "../src/reference/comment.ts";
 import { failure, reference, type Reference } from "../src/reference/model.ts";
 import { convert, load } from "../src/reference/project.ts";
-import { previewTokens, signatureTokens, typeTokens } from "../src/reference/tokens.ts";
+import {
+  listsMethods,
+  previewTokens,
+  signatureTokens,
+  typeTokens,
+} from "../src/reference/tokens.ts";
 
 const fixture = (file: string) => fileURLToPath(new URL(`fixture/${file}`, import.meta.url));
 const modules = [
@@ -127,45 +132,35 @@ test("a member shows what yield* gives back and how it fails", () => {
   );
 });
 
-test("the Markdown preview shows the call, the other fields and the failure", () => {
+test("a method list keeps other fields and describes failures", () => {
   const text = referenceMarkdown(page("combat"), links, new URL("https://example.org"));
-  assert.match(text, /const value = yield\* aura\.refresh\(\); \/\/ boolean/);
-  assert.match(text, /name: string\nlabel: string/);
+  assert.match(text, /name: string\nlabel: string\nrefresh\(\) yields boolean/);
   assert.match(text, /`refresh`: Refreshes the timer\. Fails with `KillError`\./);
   assert.doesNotMatch(text, /Effect\.Effect/);
 });
 
-test("runtime previews parse as declarations or calls inside a script", async () => {
+test("a subscription lists its methods and the values they yield", async () => {
+  const { pages, links } = await load();
+  const root = pages.find((page) => page.slug === "");
+  assert.ok(root);
+  const text = referenceMarkdown(root, links, new URL("https://example.org"));
+  assert.match(text, /### Subscription\n\n```text\ntake\(\) yields A\nclose\(\) yields void\n```/);
+});
+
+test("the TypeScript previews in the reference parse as declarations", async () => {
   const { declarations, links } = await load();
   for (const declaration of declarations.values()) {
+    if (listsMethods(declaration)) continue;
     const source = previewTokens(declaration, links)
       .map((token) => token.text)
       .join("");
-    const { diagnostics } = ts.transpileModule(`function* script() {\n${source}\n}`, {
-      reportDiagnostics: true,
-    });
+    const { diagnostics } = ts.transpileModule(source, { reportDiagnostics: true });
     assert.deepEqual(
       diagnostics?.map((diagnostic) => diagnostic.messageText),
       [],
       source,
     );
   }
-});
-
-test("a subscription shows how to read a value and close it", async () => {
-  const { pages, links } = await load();
-  const root = pages.find((page) => page.slug === "");
-  assert.ok(root);
-  const text = referenceMarkdown(root, links, new URL("https://example.org"));
-  assert.ok(
-    text.includes(
-      [
-        "// subscription: Subscription<A>",
-        "const value = yield* subscription.take(); // A",
-        "yield* subscription.close();",
-      ].join("\n"),
-    ),
-  );
 });
 
 test("a member separates summary, @returns, and @defaultValue tags cleanly", () => {

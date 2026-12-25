@@ -98,25 +98,18 @@ function typeArguments(args: readonly TypeNode[] | undefined, links: Links): Tok
 export function typeParameters(
   parameters: readonly J.TypeParameterReflection[],
   links: Links,
-  namesOnly = false,
 ): Token[] {
   parameters = parameters.filter((parameter) => !isRunScope(parameter));
   if (parameters.length === 0) return [];
   return [
     punctuation("<"),
     ...join(
-      parameters.map((parameter): Token[] => {
-        const label: Token = { text: parameter.name, kind: "type" };
-        if (namesOnly) return [label];
-        return [
-          ...(parameter.flags.isConst ? [keyword("const ")] : []),
-          label,
-          ...(parameter.type ? [keyword(" extends "), ...typeTokens(parameter.type, links)] : []),
-          ...(parameter.default
-            ? [punctuation(" = "), ...typeTokens(parameter.default, links)]
-            : []),
-        ];
-      }),
+      parameters.map((parameter) => [
+        ...(parameter.flags.isConst ? [keyword("const ")] : []),
+        { text: parameter.name, kind: "type" },
+        ...(parameter.type ? [keyword(" extends "), ...typeTokens(parameter.type, links)] : []),
+        ...(parameter.default ? [punctuation(" = "), ...typeTokens(parameter.default, links)] : []),
+      ]),
       [punctuation(", ")],
     ),
     punctuation(">"),
@@ -339,13 +332,22 @@ export function importTokens(binding: NonNullable<Page["binding"]>, specifier: s
   ];
 }
 
-export function signatureTokens(path: string, signature: Signature, links: Links): Token[] {
+export function signatureTokens(
+  path: string,
+  signature: Signature,
+  links: Links,
+  asMethod = false,
+): Token[] {
+  const yields = signature.result.kind === "yields";
   const head: Token[] = [
-    ...(signature.result.kind === "yields" ? [keyword("yield* ")] : []),
+    ...(yields && !asMethod ? [keyword("yield* ")] : []),
     { text: path, kind: "function" },
     ...typeParameters(signature.typeParameters, links),
   ];
-  const result = [punctuation(": "), ...typeTokens(signature.result.type, links)];
+  const result = [
+    yields && asMethod ? keyword(" yields ") : punctuation(": "),
+    ...typeTokens(signature.result.type, links),
+  ];
   return [
     ...head,
     ...parameterList(signature.parameters, links, WIDTH - length(head) - length(result)),
@@ -372,57 +374,27 @@ export function declarationTokens(declaration: Declaration, links: Links): Token
   return [...head, punctuation(body[0]?.text.startsWith("\n") ? " =" : " = "), ...body];
 }
 
-function scriptCall(path: string, { parameters, result }: Signature, links: Links): Token[] {
-  const returnsValue = result.type.type !== "intrinsic" || result.type.name !== "void";
-  return [
-    ...parameters.flatMap((parameter) => [
-      punctuation("// "),
-      ...parameterTokens(parameter, links),
-      text("\n"),
-    ]),
-    ...(returnsValue ? [keyword("const "), name("value"), punctuation(" = ")] : []),
-    keyword("yield* "),
-    { text: path, kind: "function" },
-    punctuation("("),
-    ...join(
-      parameters.map((parameter) => [name(parameter.name)]),
-      [punctuation(", ")],
-    ),
-    punctuation(");"),
-    ...(returnsValue ? [punctuation(" // "), ...typeTokens(result.type, links)] : []),
-  ];
+export function listsMethods({ body }: Declaration): boolean {
+  return (
+    body.kind === "shape" &&
+    body.methods.some(
+      (method) =>
+        method.body.kind === "call" &&
+        method.body.signatures.some((signature) => signature.result.kind === "yields"),
+    )
+  );
 }
 
 export function previewTokens(declaration: Declaration, links: Links): Token[] {
   if (declaration.body.kind !== "shape") return declarationTokens(declaration, links);
-  const receiver = declaration.name.charAt(0).toLowerCase() + declaration.name.slice(1);
-  const calls: Token[][] = [];
-  const entries: Token[][] = [];
-  for (const member of typeMembers(declaration)) {
-    const { body, path } = member;
-    if (body.kind === "value") {
-      entries.push(valueTokens({ ...member, body }, links));
-      continue;
-    }
-    for (const sig of body.signatures) {
-      if (sig.result.kind === "yields") calls.push(scriptCall(`${receiver}.${path}`, sig, links));
-      else entries.push(signatureTokens(path, sig, links));
-    }
-  }
-  if (calls.length > 0) {
-    return [
-      punctuation("// "),
-      name(receiver),
-      punctuation(": "),
-      { text: declaration.name, kind: "type" },
-      ...typeParameters(declaration.typeParameters, links, true),
-      text("\n"),
-      ...join(calls, [text("\n")]),
-      ...(entries.length
-        ? [text("\n\n"), punctuation("/*\n"), ...join(entries, [text("\n")]), punctuation("\n*/")]
-        : []),
-    ];
-  }
+  const entries = typeMembers(declaration).flatMap((member) =>
+    member.body.kind === "value"
+      ? [valueTokens({ ...member, body: member.body }, links)]
+      : member.body.signatures.map((signature) =>
+          signatureTokens(member.path, signature, links, true),
+        ),
+  );
+  if (listsMethods(declaration)) return join(entries, [text("\n")]);
   return [
     ...declarationTokens(declaration, links),
     punctuation(declaration.keyword === "type" ? " = " : " "),
