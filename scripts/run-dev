@@ -14,7 +14,7 @@ relative=../../../..
 if [ "$resources/$relative" -ef "$target" ]; then
     target=$relative
 fi
-rm -rf "$resources/skua" "$app/Contents/skua-built"
+rm -rf "$resources/skua"
 ln -s "$target/Resources/skua" "$resources/skua"
 shift
 exec "$app/Contents/MacOS/mira" "$@"

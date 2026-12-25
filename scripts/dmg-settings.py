@@ -12,11 +12,5 @@ if not os.path.exists(icon):
 background = defines["background"]
 
 window_rect = ((200, 200), (640, 400 + title_bar))
-show_status_bar = False
-show_tab_view = False
-show_toolbar = False
-show_pathbar = False
-show_sidebar = False
-icon_size = 128
 text_size = 13
 icon_locations = {os.path.basename(app): (190, 180), "Applications": (450, 180)}

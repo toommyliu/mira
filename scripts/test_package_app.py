@@ -21,7 +21,7 @@ class PackageAppTest(unittest.TestCase):
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(work.name)
         self.env = dict(
-            PATH=f"{work.name}/bin:/usr/bin:/bin", HOME=work.name, SHELL=f"{work.name}/bin/login",
+            PATH=f"{work.name}/bin:/usr/bin:/bin", HOME=work.name,
             MIRA_LICENSE_DIR=work.name, CARGO_PKG_VERSION="0.6.0", TMPDIR=work.name,
         )
         Path("bin").mkdir()
@@ -45,8 +45,9 @@ class PackageAppTest(unittest.TestCase):
             self.command(directory / "mira", 'test "$*" = arg')
         self.command("bin/cargo", 'if [ "$1" = pkgid ]; then echo "mira@$CARGO_PKG_VERSION"; fi')
         self.command("bin/xcrun", "exit 0")
-        self.command("bin/git", "exit 1")
-        self.command("bin/login", "touch probed; exit 1")
+        Path("script-packages").mkdir()
+        Path("script-packages/example.ts").write_text("bundled")
+        self.command("bin/git", 'test "$1" = archive; tar -cf "$3" "$5"')
         self.command("bin/swift", "exit 0")
         self.command("bin/node", 'test "$1" = scripts/licenses.ts; echo generated > "$2"')
         self.command("scripts/bundle-sparkle", '''
@@ -103,7 +104,6 @@ class PackageAppTest(unittest.TestCase):
         self.assertFalse(link.exists())
         self.assertFalse(bundle.exists())
         self.assertFalse(Path("dotnet.log").exists())
-        self.assertFalse(Path("probed").exists())
 
         subprocess.run(["scripts/build-skua"], env=self.env, check=True)
         subprocess.run(dev, env=self.env, check=True)
@@ -111,7 +111,6 @@ class PackageAppTest(unittest.TestCase):
         self.assertTrue(link.samefile(local))
         self.assertEqual((bundle / "Mira.Skua.dll").read_text(), "local\n")
         self.assertEqual(len(Path("dotnet.log").read_text().splitlines()), 1)
-        self.assertFalse(Path("probed").exists())
 
     def test_copied_dev_app_uses_its_own_worktree_runner(self):
         subprocess.run(["scripts/run-dev", "target/debug/mira", "arg"], env=self.env, check=True)
@@ -138,6 +137,7 @@ class PackageAppTest(unittest.TestCase):
             for filename in ["Mira.zip", "Mira.dmg"]:
                 with ZipFile(out / filename) as bundle:
                     self.assertTrue(bundle.getinfo("Mira.app/Contents/MacOS/BinaryDelta").external_attr >> 16 & 0o111)
+                    self.assertEqual(bundle.read("Mira.app/Contents/Resources/script-packages/example.ts"), b"bundled")
                     notices = bundle.read("Mira.app/Contents/Resources/THIRD_PARTY_LICENSES.md")
                     self.assertIn(b"cached" if "nightly" in version else b"generated", notices)
                     self.assertEqual(notices.count(b"Sparkle license"), 1)
@@ -147,6 +147,11 @@ class PackageAppTest(unittest.TestCase):
                     self.assertFalse(any(name.endswith(self.runtime) for name in bundle.namelist()))
                     self.assertEqual(bundle.read(folder + "notices/README.txt"), b"Skua fixture")
         self.assertEqual(Path("target/Resources/skua/Mira.Skua.dll").read_text(), "local\n")
+
+    def test_build_stops_when_git_cannot_archive_the_bundled_scripts(self):
+        self.command("bin/git", "exit 1")
+        self.assertNotEqual(subprocess.run(["scripts/build-app"], env=self.env).returncode, 0)
+        self.assertFalse(Path("target/Mira.app").exists())
 
     def test_build_recovers_from_a_bad_cache_and_rejects_unverified_downloads(self):
         cached = Path("target") / self.runtime
