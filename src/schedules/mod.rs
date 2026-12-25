@@ -1,8 +1,6 @@
 mod schedule;
 
-use std::{
-    collections::BTreeMap, fs, future, io, iter, path::PathBuf, ptr::NonNull, time::Duration,
-};
+use std::{collections::BTreeMap, future, io, iter, path::PathBuf, ptr::NonNull, time::Duration};
 
 use block2::RcBlock;
 use chrono::{
@@ -73,11 +71,6 @@ impl ScheduleError {
     pub(crate) fn retries(&self) -> bool {
         matches!(self, Self::Backup(_) | Self::Write(_))
     }
-}
-
-#[derive(Deserialize)]
-struct Saved {
-    setups: serde_json::Map<String, serde_json::Value>,
 }
 
 #[derive(Deserialize)]
@@ -264,36 +257,27 @@ impl ScheduleStore {
         let mut store = Self::unread(path);
         store.unread = false;
         store.revision = FileRevision::of(&store.path).ok().flatten();
-        match fs::read(&store.path) {
-            Ok(bytes) => match serde_json::from_slice::<Saved>(&bytes) {
-                Ok(saved) => {
-                    let zone = system_zone();
-                    for (key, entry) in saved.setups {
-                        match read_entry(&key, entry) {
-                            Ok((setup, schedule)) => {
-                                let (schedule, converted) = match &zone {
-                                    Some(zone) => schedule.load(now, zone),
-                                    None => schedule.load(now, &Local),
-                                };
-                                store.converted |= converted;
-                                store.schedules.insert(setup, schedule);
-                            }
-                            Err(error) => {
-                                tracing::warn!(%error, key, "left out a schedule that couldn't be read");
-                                store.left_out = true;
-                            }
+        match accounts::read_schedules(&store.path) {
+            Ok(Some(setups)) => {
+                let zone = system_zone();
+                for (key, entry) in setups {
+                    match read_entry(&key, entry) {
+                        Ok((setup, schedule)) => {
+                            let (schedule, converted) = match &zone {
+                                Some(zone) => schedule.load(now, zone),
+                                None => schedule.load(now, &Local),
+                            };
+                            store.converted |= converted;
+                            store.schedules.insert(setup, schedule);
+                        }
+                        Err(error) => {
+                            tracing::warn!(%error, key, "left out a schedule that couldn't be read");
+                            store.left_out = true;
                         }
                     }
                 }
-                Err(error) => {
-                    if data_file::set_aside(&store.path, &error) {
-                        store.revision = None;
-                    } else {
-                        store.unread = true;
-                    }
-                }
-            },
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            }
+            Ok(None) => {}
             Err(error) if data_file::is_damaged(&error) => {
                 if data_file::set_aside(&store.path, &error) {
                     store.revision = None;

@@ -5,7 +5,7 @@ mod migration;
 pub(crate) mod setups;
 mod store;
 
-pub(crate) use migration::{with_migrated_schedules, with_schedule_lock};
+pub(crate) use migration::{read_schedules, with_migrated_schedules, with_schedule_lock};
 pub(crate) use store::AccountsStore;
 #[cfg(test)]
 pub(crate) use store::READS;

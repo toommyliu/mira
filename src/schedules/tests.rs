@@ -1224,6 +1224,28 @@ const OLD_SCHEDULES: &str = r#"{ "setups": { "7": {
 }}}"#;
 
 #[gpui::test]
+fn a_versioned_schedule_file_prevents_rekeying_and_saving(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let accounts = dir.path().join("accounts.json");
+    let schedules = dir.path().join("schedules.json");
+    let future = OLD_SCHEDULES.replacen('{', r#"{ "version": 1,"#, 1);
+    fs::write(&accounts, OLD_ACCOUNTS).unwrap();
+    fs::write(&schedules, &future).unwrap();
+
+    open_scheduler(dir.path(), "2026-12-10T09:00:00Z".parse().unwrap(), cx);
+    assert!(cx.read(|cx| AccountsStore::read(cx).unmigrated()));
+    assert_eq!(fs::read_to_string(&accounts).unwrap(), OLD_ACCOUNTS);
+    assert_eq!(fs::read_to_string(&schedules).unwrap(), future);
+
+    fs::write(&accounts, r#"{"version":2,"accounts":[],"setups":[]}"#).unwrap();
+    cx.update(AccountsStore::reload);
+    let save = cx.update(|cx| super::save(id(1), december_trigger(), cx));
+    assert!(matches!(save, Err(super::ScheduleError::Unread)));
+    assert_eq!(fs::read_to_string(&schedules).unwrap(), future);
+    assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 2);
+}
+
+#[gpui::test]
 async fn schedules_wait_for_a_move_that_accounts_json_holds_up_and_then_run(
     cx: &mut gpui::TestAppContext,
 ) {
