@@ -43,7 +43,7 @@ package mira.game {
       var best:String = null;
       for (var name:String in leaf.hudAuras) {
         var hud:Object = leaf.hudAuras[name];
-        if (!active(hud, clock) || name.toLowerCase() != wanted) {
+        if (!active(hud, clock) || !Names.matches(name, wanted)) {
           continue;
         }
         if (!earliest) {

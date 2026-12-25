@@ -488,7 +488,9 @@ pub(crate) fn monsters(
     cell: Option<&str>,
 ) -> Result<Vec<Monster>, BridgeError> {
     // Ruffle replaces unpaired UTF-16 surrogates when a cell name reaches Rust.
-    let scope = cell.filter(|name| !name.contains(char::REPLACEMENT_CHARACTER));
+    let scope = cell
+        .map(str::trim)
+        .filter(|name| !name.contains(char::REPLACEMENT_CHARACTER));
     let Value::List(rows) = bridge::world::get_monsters(loader, scope)? else {
         return Ok(Vec::new());
     };

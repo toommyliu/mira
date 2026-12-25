@@ -219,7 +219,9 @@ pub(crate) async fn login(
 }
 
 pub(crate) fn matches_server(desired: Option<&str>, actual: Option<&str>) -> bool {
-    desired.is_none_or(|server| actual.is_some_and(|here| here.eq_ignore_ascii_case(server.trim())))
+    desired.is_none_or(|server| {
+        actual.is_some_and(|here| here.trim().eq_ignore_ascii_case(server.trim()))
+    })
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq)]
@@ -833,7 +835,7 @@ mod tests {
                     let ready = ready_after.is_some_and(|after| start.elapsed() >= after);
                     readiness(ready, ready, ready)
                 }
-                "flash.getGameObject" => Value::from(r#""Twilly""#.to_owned()),
+                "flash.getGameObject" => Value::from(r#"" Twilly ""#.to_owned()),
                 other => panic!("unexpected call {other}"),
             })
         });

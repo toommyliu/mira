@@ -148,6 +148,9 @@ fn loader_callbacks() {
         game.check_added_items();
     });
     with_game(&root, loader, |game, _| {
+        game.check_padded_names();
+    });
+    with_game(&root, loader, |game, _| {
         game.check_sparse_monsters();
         game.check_skua_reads();
         game.check_sparse_drops();
@@ -484,6 +487,7 @@ impl Callbacks<'_> {
                 "Ward":{"n":3,"seq":2,"end":0,"persist":true,"icon":"hat","dur":6},
                 "Burn":{"n":1,"seq":1,"end":1},
                 "Élan":{"n":2,"seq":13,"end":0},
+                " Frost ":{"n":1,"seq":14,"end":0},
                 "Empty":null
             }),
         );
@@ -504,6 +508,11 @@ impl Callbacks<'_> {
         assert!(self.call("player.getAura", json!(["burn"]))["expiresAt"].is_number());
         assert_eq!(self.call("player.hasAura", json!(["ÉLAN"])), true);
         assert_eq!(self.call("player.getAura", json!(["éLAN"]))["name"], "Élan");
+        assert_eq!(self.call("player.hasAura", json!(["frost"])), true);
+        assert_eq!(
+            self.call("player.getAura", json!(["Frost"]))["name"],
+            " Frost "
+        );
         for missing in [" ward", "empty", "hidden", "elan", ""] {
             assert_eq!(self.call("player.hasAura", json!([missing])), false);
             assert_eq!(self.call("player.getAura", json!([missing])), Json::Null);
@@ -666,6 +675,36 @@ impl Callbacks<'_> {
         assert_eq!(find(), json!({"bank":bank}));
         self.set("world.bankinfo", Json::Null);
         assert_eq!(find(), json!({"bank":[]}));
+    }
+
+    fn check_padded_names(&self) {
+        let gem = json!({"ItemID":1, "sName":" Gem ", "iQty":2});
+        let marked = json!({"ItemID":2, "sName":"\u{feff}Ore", "iQty":5});
+        self.set("world.myAvatar.items", json!([gem, marked]));
+        self.set("world.shopinfo.items", json!([gem]));
+        let good = json!({"FactionID":2, "sName":" Good ", "iRank":3});
+        self.set("world.myAvatar.factions", json!([good]));
+        self.set("world.invTree.2.sName", json!(" Ore "));
+        self.set("cDropsUI", Json::Null);
+        self.set("server.sName", json!(" Twilly "));
+        for name in ["Gem", "gEM"] {
+            let query = json!([{ "name": name }]);
+            assert_eq!(self.call("inventory.getQuantity", query.clone()), 2.0);
+            assert_eq!(self.call("shops.getItem", query)["itemId"], 1.0);
+        }
+        for (name, quantity) in [("Ge", 0.0), ("\u{feff}Ore", 5.0)] {
+            let query = json!([{ "name": name }]);
+            assert_eq!(self.call("inventory.getQuantity", query), quantity);
+        }
+        assert_eq!(self.call("player.getFactionRank", json!(["good"])), 3.0);
+        assert_eq!(
+            self.call("drops.contains", json!([{ "name": "Ore" }, 3])),
+            true
+        );
+        assert_eq!(
+            self.call("auth.connectTo", json!(["Twilly"]))["status"],
+            "selected"
+        );
     }
 
     fn check_skua_jumps(&self, advance: &mut dyn FnMut(u32)) {

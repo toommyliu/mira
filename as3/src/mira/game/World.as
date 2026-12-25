@@ -284,8 +284,7 @@ public class World
         {
           continue;
         }
-        if (name != null && name != "*" &&
-            String(mon.objData.strMonName || "").replace(/^\s+|\s+$/g, "").toLowerCase() != name)
+        if (name != null && name != "*" && !Names.matches(mon.objData.strMonName, name))
         {
           continue;
         }
@@ -312,7 +311,7 @@ public class World
       for each (var mon:Object in game.world.monsters)
       {
         if (!mon || !mon.objData || !mon.dataLeaf
-            || (wanted != null && String(mon.dataLeaf.strFrame || "").toLowerCase() != wanted))
+            || (wanted != null && !Names.matches(mon.dataLeaf.strFrame, wanted)))
         {
           continue;
         }
