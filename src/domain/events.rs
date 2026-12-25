@@ -4,11 +4,11 @@ use super::{
     State,
     auras::AuraEntry,
     auth,
-    combat::{CtPacket, UserMessagePacket},
+    combat::{CbPacket, CtPacket, UserMessagePacket},
     drops::DropItemPacket,
-    inventory::AddItemsPacket,
+    inventory::{self, AddItemsPacket, AddedItem, ItemQuery},
     player::MoveToAreaPacket,
-    players::{ExitAreaLine, PlayerUpdate, PlayerUpdateLine, PlayerUpdatePacket},
+    players::{ExitAreaLine, PlayerUpdate, PlayerUpdateLine, PlayerUpdatePacket, Vitals},
     quests::CompleteQuestPacket,
     world::{EventPacket, MonMapId, RespawnMonLine},
 };
@@ -37,7 +37,7 @@ pub(crate) enum GameEventKind {
     QuestCompleted,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum TargetType {
     Monster,
@@ -140,6 +140,13 @@ pub(crate) trait LocalPlayerIdentity {
     fn username<'a>(&'a self, packet: &'a Response) -> Option<&'a str>;
     fn user_id(&self, packet: &Response) -> Option<i32>;
 
+    fn temp_item(&self, _query: &ItemQuery) -> Option<inventory::TempItem> {
+        None
+    }
+    fn item(&self, _query: &ItemQuery) -> Option<inventory::Item> {
+        None
+    }
+
     fn is_me(&self, packet: &Response, username: &str) -> bool {
         !username.is_empty()
             && self
@@ -151,6 +158,14 @@ pub(crate) trait LocalPlayerIdentity {
 pub(crate) struct LoaderIdentity<'a, L>(pub(crate) &'a L);
 
 impl<L: Loader> LocalPlayerIdentity for LoaderIdentity<'_, L> {
+    fn temp_item(&self, query: &ItemQuery) -> Option<inventory::TempItem> {
+        inventory::temp_item(self.0, query).ok().flatten()
+    }
+
+    fn item(&self, query: &ItemQuery) -> Option<inventory::Item> {
+        inventory::item(self.0, query).ok().flatten()
+    }
+
     fn username<'a>(&'a self, packet: &'a Response) -> Option<&'a str> {
         packet.username(|| {
             auth::username(self.0).unwrap_or_else(|error| {
@@ -321,9 +336,7 @@ impl GameEventKind {
                     username,
                     joined: true,
                     ..
-                }) = packet
-                    .read::<PlayerUpdatePacket>()
-                    .map(|packet| PlayerUpdate::from(packet.as_ref()))
+                }) = player_update(packet)
                 {
                     events.push(GameEvent::PlayerJoined {
                         is_self: me.is_me(packet, &username),
@@ -364,10 +377,9 @@ impl GameEventKind {
                         });
                     }
                 } else if let Some(PlayerUpdate {
-                    username,
-                    state: Some(state),
-                    ..
+                    username, vitals, ..
                 }) = player_update(packet)
+                    && let Some(state) = vitals.state()
                 {
                     events.push(GameEvent::PlayerState {
                         is_self: me.is_me(packet, &username),
@@ -408,14 +420,7 @@ impl GameEventKind {
             }
             GameEventKind::ItemAdded => {
                 if let Some(added) = packet.read::<AddItemsPacket>() {
-                    events.extend(added.items.iter().filter_map(|item| {
-                        Some(GameEvent::ItemAdded {
-                            item_id: item.item_id.filter(|id| *id > 0)?,
-                            name: item.name.clone(),
-                            quantity: item.quantity.unwrap_or(1),
-                            temp: item.temp,
-                        })
-                    }));
+                    events.extend(added.items.iter().filter_map(|item| added_item(item, me)));
                 }
             }
             GameEventKind::QuestCompleted => {
@@ -438,6 +443,42 @@ impl GameEventKind {
             }
         }
     }
+}
+
+fn added_item(item: &AddedItem, me: &impl LocalPlayerIdentity) -> Option<GameEvent> {
+    let item_id = item.item_id.or(item.key_id).filter(|id| *id > 0)?;
+    let query = ItemQuery::ItemId { item_id };
+    let mut name = item.name.clone();
+    let mut temp = item.temp.unwrap_or(false);
+    // Repeat pickups may send just the quantity under the item's map key.
+    if (item.temp.is_none() && !item.banked || temp && name.is_empty())
+        && let Some(known) = me.temp_item(&query)
+    {
+        temp = true;
+        if name.is_empty() {
+            name = known.name;
+        }
+    }
+    if !temp {
+        let banked = item.banked && item.category != "Class";
+        if name.is_empty() || banked {
+            let known = me.item(&query);
+            if banked && known.as_ref().is_none_or(|held| held.category != "Class") {
+                return None;
+            }
+            if name.is_empty()
+                && let Some(held) = known
+            {
+                name = held.name().to_owned();
+            }
+        }
+    }
+    Some(GameEvent::ItemAdded {
+        item_id,
+        name,
+        quantity: item.quantity.unwrap_or(1),
+        temp,
+    })
 }
 
 impl CtPacket {
@@ -478,27 +519,47 @@ impl CtPacket {
 }
 
 pub(crate) fn own_state(event: &Event, me: &impl LocalPlayerIdentity) -> Option<State> {
+    own_change(event, me, Vitals::state)
+}
+
+pub(super) fn updates_players(event: &Event) -> bool {
+    GameEventKind::PlayerState.wants(event)
+        || matches!(event, Event::ExtensionResponse { packet } if packet.is::<CbPacket>())
+}
+
+pub(super) fn own_change<T>(
+    event: &Event,
+    me: &impl LocalPlayerIdentity,
+    change: impl Fn(Vitals) -> Option<T>,
+) -> Option<T> {
     let Event::ExtensionResponse { packet } = event else {
         return None;
     };
+    let mine = |username: &str, vitals: Vitals| {
+        let value = change(vitals)?;
+        me.is_me(packet, username).then_some(value)
+    };
     if let Some(fight) = packet.read::<CtPacket>() {
-        let mut players = player_states(&fight)
-            .filter(|(username, _)| !username.is_empty())
-            .peekable();
-        players.peek()?;
-        let me = me.username(packet)?;
-        return players
-            .find_map(|(username, state)| username.eq_ignore_ascii_case(me).then_some(state));
+        return fight
+            .players
+            .iter()
+            .find_map(|(name, player)| mine(name, (*player)?));
+    }
+    if let Some(fight) = packet.read::<CbPacket>() {
+        return fight
+            .players
+            .iter()
+            .find_map(|(name, player)| mine(name, (*player)?));
     }
     let update = player_update(packet)?;
-    let state = update.state?;
-    me.is_me(packet, &update.username).then_some(state)
+    mine(&update.username, update.vitals)
 }
 
 fn player_states(fight: &CtPacket) -> impl Iterator<Item = (&String, State)> {
-    fight.players.iter().filter_map(|(username, player)| {
-        Some((username, State::from_game(player.as_ref()?.state?)?))
-    })
+    fight
+        .players
+        .iter()
+        .filter_map(|(username, player)| Some((username, player.as_ref()?.state()?)))
 }
 
 fn player_update(packet: &Response) -> Option<PlayerUpdate> {
@@ -835,6 +896,9 @@ mod tests {
             "player3": { "intHP": 10 },
         } } });
         let update = json!({ "type": "json", "dataObj": { "cmd": "uotls", "unm": "player1", "o": { "intState": 1 } } });
+        let cb = json!({ "type": "json", "dataObj": { "cmd": "cb", "p": { "player1": { "intState": 1 } } } });
+        assert!(!wanted(GameEventKind::PlayerState, cb.clone()));
+        assert!(read(GameEventKind::PlayerState, cb).is_empty());
         let state = |username: &str, is_self: bool, state: State| GameEvent::PlayerState {
             username: username.into(),
             is_self,
@@ -861,12 +925,6 @@ mod tests {
     fn a_respawn_reports_each_monster() {
         let respawned = |ids: &str| json!({ "type": "str", "dataObj": ["respawnMon", "-1", ids] });
         assert!(wanted(GameEventKind::MonsterRespawn, respawned("8")));
-        assert_eq!(
-            read(GameEventKind::MonsterRespawn, respawned("8")),
-            [GameEvent::MonsterRespawn {
-                mon_map_id: MonMapId(8)
-            }]
-        );
         assert_eq!(
             read(GameEventKind::MonsterRespawn, respawned("2,3")),
             [

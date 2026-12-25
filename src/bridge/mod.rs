@@ -99,6 +99,8 @@ pub(crate) struct Bridge(Rc<Shared>);
 #[derive(Default)]
 struct Shared {
     player: RefCell<sync::Weak<Mutex<Player>>>,
+    #[cfg(test)]
+    loader: Option<Rc<dyn Loader>>,
     loaded: Cell<bool>,
     identity: RefCell<Rc<packets::SessionIdentity>>,
     dialog: tokio::sync::watch::Sender<bool>,
@@ -107,6 +109,15 @@ struct Shared {
 }
 
 impl Bridge {
+    #[cfg(test)]
+    pub(crate) fn with_loader(loader: Rc<dyn Loader>) -> Self {
+        Self(Rc::new(Shared {
+            loader: Some(loader),
+            loaded: Cell::new(true),
+            ..Shared::default()
+        }))
+    }
+
     pub(crate) fn attach(&self, player: &Arc<Mutex<Player>>) {
         self.0.player.replace(Arc::downgrade(player));
     }
@@ -165,6 +176,7 @@ impl Events {
         let mailbox = Rc::new(Mailbox {
             wants: Box::new(wants),
             queue: Queue::new(capacity),
+            disconnected: Cell::new(false),
         });
         let mut mailboxes = self.0.borrow_mut();
         if mailboxes.len() == mailboxes.capacity() {
@@ -194,14 +206,19 @@ impl Events {
             mailboxes.retain(|mailbox| mailbox.strong_count() > 0);
             mailboxes.iter().filter_map(Weak::upgrade).collect()
         };
+        let disconnected = packets::disconnected(event);
         for mailbox in mailboxes {
-            mailbox.deliver(event);
+            mailbox.deliver(event, disconnected);
         }
     }
 }
 
 impl Loader for Bridge {
     fn call(&self, callback: &'static str, args: Vec<Value>) -> Result<Value, BridgeError> {
+        #[cfg(test)]
+        if let Some(loader) = &self.0.loader {
+            return loader.call(callback, args);
+        }
         let player = self
             .0
             .player
@@ -282,10 +299,21 @@ impl Subscription {
 
     pub(crate) fn clear(&self) {
         self.0.queue.clear();
+        self.0.disconnected.set(false);
+    }
+
+    pub(crate) fn saw_disconnect(&self) -> bool {
+        self.0.disconnected.get()
     }
 }
 
 pub(crate) struct UnboundedSubscription(Rc<Mailbox>);
+
+impl From<UnboundedSubscription> for Subscription {
+    fn from(events: UnboundedSubscription) -> Self {
+        Self(events.0)
+    }
+}
 
 impl UnboundedSubscription {
     pub(crate) async fn next(&self) -> Event {
@@ -401,11 +429,16 @@ impl<T> Queue<T> {
 struct Mailbox {
     wants: Box<dyn Fn(&Event) -> bool>,
     queue: Queue<Event>,
+    // A bounded queue can lose the disconnect itself when it overflows.
+    disconnected: Cell<bool>,
 }
 
 impl Mailbox {
-    fn deliver(&self, event: &Event) {
+    fn deliver(&self, event: &Event, disconnected: bool) {
         if (self.wants)(event) {
+            if disconnected {
+                self.disconnected.set(true);
+            }
             self.queue.push(event.clone());
         }
     }
@@ -662,7 +695,7 @@ pub(crate) mod tests {
         }
     }
 
-    fn connection(status: &str) -> Event {
+    pub(crate) fn connection(status: &str) -> Event {
         Event::Connection {
             status: status.into(),
         }
@@ -722,6 +755,10 @@ pub(crate) mod tests {
 
     #[test]
     #[ignore = "requires AS3_SDK or FLEX_HOME with bin/mxmlc"]
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "checks both candidate lists before Rust filters them"
+    )]
     fn boost_reads_only_transfer_server_use_candidates_from_each_list() {
         use serde_json::json;
 

@@ -70,8 +70,41 @@ type GameEventKind =
   | "itemAdded"
   | "questCompleted";
 type Field = string | boolean | { number: string } | null;
-type Filter = { type: GameEventKind; fields: ReadonlyArray<readonly [string, Field]> };
+type WireFilter = { type: GameEventKind; fields: ReadonlyArray<readonly [string, Field]> };
 type Method = "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS";
+
+export const eventFields = {
+  monsterDeath: { monMapId: "integer" },
+  itemDrop: { itemId: "integer", name: "string", quantity: "integer" },
+  afk: { username: "string", self: "boolean", afk: "boolean" },
+  zone: { zone: "string" },
+  mapJoined: { map: "string" },
+  cellChanged: { username: "string", self: "boolean", cell: "string", pad: "string" },
+  playerJoined: { username: "string", self: "boolean" },
+  playerLeft: { username: "string", self: "boolean" },
+  logout: {},
+  playerState: { username: "string", self: "boolean", state: ["dead", "idle", "combat"] },
+  monsterRespawn: { monMapId: "integer" },
+  counterAttackStart: { monMapId: "integer" },
+  counterAttackStop: { monMapId: "integer" },
+  auraAdded: {
+    name: "string",
+    targetType: ["monster", "player"],
+    targetId: "integer",
+    self: "boolean",
+    duration: "number?",
+    icon: "string?",
+  },
+  auraRemoved: {
+    name: "string",
+    targetType: ["monster", "player"],
+    targetId: "integer",
+    self: "boolean",
+  },
+  message: { text: "string", monMapId: "integer?" },
+  itemAdded: { itemId: "integer", name: "string", quantity: "integer", temp: "boolean" },
+  questCompleted: { questId: "integer", name: "string" },
+} as const;
 
 export type WireFields = { readonly [key: string]: WireShape };
 export type WireShape =
@@ -128,7 +161,7 @@ const profile = {
 } as const;
 const shopItemQuery = { shopItemId: "scalar", itemId: "scalar" } as const;
 const field = { number: "scalar" } as const;
-const filter = { type: "scalar", fields: [[field]] } as const;
+const wireFilter = { type: "scalar", fields: [[field]] } as const;
 
 export const wireFields: {
   readonly [D in Exclude<keyof WireArgs, "http">]: { readonly [op: string]: WireFields };
@@ -345,7 +378,7 @@ export const wireFields: {
     sendToServer: { packet: "scalar" },
     sendToClient: { data: "json" },
   },
-  events: { subscribe: { id: "scalar", filter: filter } },
+  events: { subscribe: { id: "scalar", filter: wireFilter } },
   feeds: { next: { id: "scalar" }, close: { id: "scalar" } },
   flash: {
     get: { path: "scalar" },
@@ -701,7 +734,7 @@ export type WireArgs = {
       ]
     | [op: "sendToServer", args: { packet: string }]
     | [op: "sendToClient", args: { data: Readonly<Record<string, Json>> }];
-  events: [op: "subscribe", args: { id: number; filter: Filter }];
+  events: [op: "subscribe", args: { id: number; filter: WireFilter }];
   feeds: [op: "next", args: { id: number }] | [op: "close", args: { id: number }];
   flash:
     | [op: "get", args: { path: string }]

@@ -72,7 +72,7 @@ pub(super) async fn serve(
     request: Request,
 ) -> CallResult {
     Ok(match request {
-        Request::Load { shop_id } => json!(shops::load(loader, shop_id).await?),
+        Request::Load { shop_id } => json!(shops::load(loader, subscribe, shop_id).await?),
         Request::LoadHairShop { shop_id } => json!(shops::load_hair_shop(loader, shop_id).await?),
         Request::Buy { query, quantity } => {
             json!(shops::buy(loader, subscribe, &query, quantity.unwrap_or(1)).await?)

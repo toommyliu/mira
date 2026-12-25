@@ -6,7 +6,7 @@ use std::{
 
 use serde::de::IgnoredAny;
 
-use crate::accounts::AccountId;
+use crate::{accounts::AccountId, data_file};
 
 pub(crate) fn file(skua_scripts: &Path, account: &AccountId) -> PathBuf {
     skua_scripts
@@ -39,12 +39,7 @@ impl CoreBotOptions {
     }
 
     pub(crate) fn save(&self, path: &Path) -> io::Result<()> {
-        if let Some(folder) = path.parent() {
-            fs::create_dir_all(folder)?;
-        }
-        let temporary = path.with_extension("txt.tmp");
-        fs::write(&temporary, self.text())?;
-        fs::rename(temporary, path)
+        data_file::write(path, self.text().as_bytes())
     }
 
     pub(crate) fn text(&self) -> String {

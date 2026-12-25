@@ -15,3 +15,7 @@ include!(concat!(
 ));
 include!(concat!(env!("SYS_SRC"), "/inlines/ptr_64.rs"));
 include!(concat!(env!("SYS_SRC"), "/inlines/common.rs"));
+
+unsafe extern "C" {
+    pub fn JS_IsOutOfMemoryError(val: JSValue) -> bool;
+}

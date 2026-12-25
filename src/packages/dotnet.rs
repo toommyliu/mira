@@ -446,7 +446,7 @@ async fn install(
     Ok(lease)
 }
 
-fn rename(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
+pub(super) fn rename(from: &Path, to: &Path, flags: libc::c_uint) -> io::Result<()> {
     let from = CString::new(from.as_os_str().as_bytes())?;
     let to = CString::new(to.as_os_str().as_bytes())?;
     // SAFETY: both NUL-terminated paths outlive the call.
@@ -574,6 +574,17 @@ mod tests {
         output.stdout
     }
 
+    fn runtime(root: impl Into<PathBuf>, data: &[u8], github: Account) -> Arc<DotnetProgress> {
+        DotnetProgress::from_source(
+            PathBuf::new(),
+            root.into(),
+            pin(data),
+            github,
+            None,
+            Arc::default(),
+        )
+    }
+
     #[tokio::test]
     async fn only_a_verified_complete_runtime_is_published_and_reused_offline() {
         let api = Fake::start();
@@ -635,13 +646,10 @@ mod tests {
             }
             release_asset(&api, RELEASE, &PIN.version, Reply::status(status));
             api.route(&public_path(), Reply::bytes(data.clone()));
-            let runtime = DotnetProgress::from_source(
-                PathBuf::new(),
+            let runtime = runtime(
                 root.path().join(status.to_string()),
-                pin(&data),
+                &data,
                 Account::against(api.url(), token.clone()),
-                None,
-                Arc::default(),
             );
             runtime.ensure(false).await.unwrap();
             let requests = api.requests();
@@ -664,13 +672,10 @@ mod tests {
         let data = archive(&PIN.version);
         let api = Fake::start();
         api.route(&public_path(), Reply::bytes(data.clone()));
-        let runtime = DotnetProgress::from_source(
-            PathBuf::new(),
+        let runtime = runtime(
             root.path().join("private"),
-            pin(&data),
+            &data,
             Account::against(api.url(), token.clone()),
-            None,
-            Arc::default(),
         );
         for size in [data.len(), data.len() + 1] {
             release_asset(&api, RELEASE, &PIN.version, Reply::bytes(vec![0; size]));
@@ -741,15 +746,7 @@ mod tests {
         let token = root.path().join("github-token");
         let github = Account::against(api.url(), token.clone());
         let data = archive(&PIN.version);
-        let pin = pin(&data);
-        let runtime = DotnetProgress::from_source(
-            PathBuf::new(),
-            root.path().to_owned(),
-            pin,
-            github,
-            None,
-            Arc::default(),
-        );
+        let runtime = runtime(root.path(), &data, github);
         let start = || runtime.ensure(false);
         api.route(&public_path(), Reply::status(503));
         let (first, second) = tokio::join!(start(), start());
@@ -846,14 +843,7 @@ mod tests {
             PathBuf::new(),
         );
         let data = archive(&PIN.version);
-        let runtime = DotnetProgress::from_source(
-            PathBuf::new(),
-            root.path().to_owned(),
-            pin(&data),
-            github,
-            None,
-            Arc::default(),
-        );
+        let runtime = runtime(root.path(), &data, github);
         let mut state = runtime.progress.subscribe();
         let stop = Arc::new(tokio::sync::Notify::new());
         let (checked, mut checks) = tokio::sync::mpsc::unbounded_channel();

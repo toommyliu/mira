@@ -5,6 +5,7 @@ mod inputs;
 mod lifecycle;
 mod limits;
 mod modules;
+mod reads;
 
 use std::{
     fs,

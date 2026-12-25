@@ -531,11 +531,7 @@ impl World {
     fn ask(&mut self) {
         let replace = self.dice.chance(1, 2);
         let request = self.request(replace);
-        let (script, values, replace) = (
-            request.script.clone(),
-            request.values.clone(),
-            request.replace,
-        );
+        let (script, values) = (request.script.clone(), request.values.clone());
         let before = self.listed(&script, Some(&values));
         if !before.is_empty() {
             self.reach(if replace {

@@ -453,6 +453,10 @@ impl Fighter {
         player_auras: Option<Vec<Aura>>,
     ) -> Result<(), BridgeError> {
         let needs = &self.rotation.needs;
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "the rotation samples all skills and only the requested conditions together"
+        )]
         let value = bridge::combat::get_snapshot(
             loader,
             Some(needs.player_auras && player_auras.is_none()),

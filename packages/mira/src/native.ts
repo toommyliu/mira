@@ -1,4 +1,6 @@
 export type Native = {
+  readonly beginExit: () => boolean;
+  readonly beginLogout: () => boolean;
   readonly status: (message: string | null) => void;
   readonly call: (id: number, request: string) => void;
   readonly cancel: (id: number) => void;
@@ -21,7 +23,7 @@ export const connect = (host: Native): void => {
   native = host;
 };
 
-const connected = (): Native => {
+export const connected = (): Native => {
   if (native === undefined) throw new Error("Mira's runtime isn't connected");
   return native;
 };
@@ -61,9 +63,12 @@ export const send = (
   pending.set(id, settle);
   if (channel === "ask") dialogs.add(id);
   return () => {
-    if (!pending.delete(id)) return;
-    dialogs.delete(id);
+    // Delivery removes the entry before the waiting fiber accepts the reply.
+    const waiting = pending.delete(id);
     if (channel === "call") host.cancel(id);
-    else host.dismiss(id);
+    else if (waiting) {
+      dialogs.delete(id);
+      host.dismiss(id);
+    }
   };
 };

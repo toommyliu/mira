@@ -1,0 +1,17 @@
+{
+  "version": 1,
+  "source": [
+    190, 49, 137, 145, 188, 198, 228, 253, 110, 75, 122, 165, 133, 217, 72, 57,
+    46, 216, 141, 223, 190, 167, 216, 94, 190, 149, 88, 183, 89, 130, 239, 33
+  ],
+  "paths": {
+    "/mira-fixtures/hunt.ts": {
+      "owner": { "path": "/mira-fixtures/hunt.ts" },
+      "seen": { "kills": 17 }
+    }
+  },
+  "baselines": {
+    "hunt-717526512a20a562bcdb9791dd89bc3e.json": { "kills": { "Imported": 17 } }
+  },
+  "conflicts": {}
+}

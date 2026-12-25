@@ -44,15 +44,23 @@ impl Locator {
         let unusable = || "Use a link like github.com/owner/repo.".to_owned();
         let link = link.trim();
         let link = link.split(['?', '#']).next().unwrap_or_default();
-        let link = link
-            .strip_prefix("https://")
-            .or_else(|| link.strip_prefix("http://"))
-            .unwrap_or(link);
-        let link = link.strip_prefix("www.").unwrap_or(link);
-        let rest = match link.split_once('/') {
-            Some(("github.com", rest)) => rest,
-            Some((host, _)) if host.contains('.') => return Err(unusable()),
-            _ => link,
+        let (host, path) = match link.split_once("://") {
+            Some((scheme, link))
+                if scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https") =>
+            {
+                link.split_once('/').ok_or_else(unusable)?
+            }
+            Some(_) => return Err(unusable()),
+            None => link.split_once('/').ok_or_else(unusable)?,
+        };
+        let rest = if host.eq_ignore_ascii_case("github.com")
+            || host.eq_ignore_ascii_case("www.github.com")
+        {
+            path
+        } else if host.contains('.') || link.contains("://") {
+            return Err(unusable());
+        } else {
+            link
         };
         let mut segments = rest.trim_end_matches('/').split('/');
         let owner = segments
@@ -149,10 +157,22 @@ pub(crate) enum GitHubError {
     Network(String),
 }
 
+fn timed_out() -> GitHubError {
+    GitHubError::Network("GitHub took too long to answer".into())
+}
+
+async fn metadata<T>(
+    request: impl Future<Output = Result<T, GitHubError>>,
+) -> Result<T, GitHubError> {
+    tokio::time::timeout(Duration::from_secs(300), request)
+        .await
+        .map_err(|_| timed_out())?
+}
+
 impl From<reqwest::Error> for GitHubError {
     fn from(error: reqwest::Error) -> Self {
         if error.is_timeout() {
-            Self::Network("GitHub took too long to answer".into())
+            timed_out()
         } else {
             Self::Network(format!("couldn't reach GitHub: {}", error.without_url()))
         }
@@ -272,19 +292,16 @@ impl GitHub {
 
     fn build(account: &Account, requests: Requests) -> Result<Self, GitHubError> {
         let api = Url::parse(&account.api).map_err(|_| GitHubError::Unexpected)?;
-        let builder = reqwest::Client::builder()
+        let client = reqwest::Client::builder()
             .user_agent(USER_AGENT)
             .https_only(api.scheme() == "https")
-            .redirect(reqwest::redirect::Policy::none());
-        let client = match requests {
-            Requests::Api => builder
-                .connect_timeout(Duration::from_secs(10))
-                .timeout(Duration::from_secs(300)),
-            Requests::PublicAsset => builder
-                .connect_timeout(Duration::from_secs(15))
-                .read_timeout(Duration::from_secs(30)),
-        }
-        .build()?;
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(match requests {
+                Requests::Api => Duration::from_secs(10),
+                Requests::PublicAsset => Duration::from_secs(15),
+            })
+            .read_timeout(Duration::from_secs(30))
+            .build()?;
         let token = account.token().map(|secret| Token {
             secret,
             rejected: AtomicBool::new(false),
@@ -412,19 +429,22 @@ impl GitHub {
         path: &PackagePath,
         max: u64,
     ) -> Result<Vec<u8>, GitHubError> {
-        let mut segments = vec!["repos", owner, repo, "contents"];
-        segments.extend(path.segments());
-        let mut response = self
-            .send(&segments, Some(("ref", commit.as_str())), RAW)
-            .await?;
-        let mut body = Vec::new();
-        while let Some(chunk) = response.chunk().await? {
-            body.extend_from_slice(&chunk);
-            if body.len() as u64 > max {
-                return Err(GitHubError::TooLarge(max));
+        metadata(async {
+            let mut segments = vec!["repos", owner, repo, "contents"];
+            segments.extend(path.segments());
+            let mut response = self
+                .send(&segments, Some(("ref", commit.as_str())), RAW)
+                .await?;
+            let mut body = Vec::new();
+            while let Some(chunk) = response.chunk().await? {
+                body.extend_from_slice(&chunk);
+                if body.len() as u64 > max {
+                    return Err(GitHubError::TooLarge(max));
+                }
             }
-        }
-        Ok(body)
+            Ok(body)
+        })
+        .await
     }
 
     pub(crate) async fn download(
@@ -558,9 +578,12 @@ impl GitHub {
         segments: &[&str],
         query: Option<(&str, &str)>,
     ) -> Result<T, GitHubError> {
-        let response = self.send(segments, query, JSON).await?;
-        let body = response.bytes().await?;
-        serde_json::from_slice(&body).map_err(|_| GitHubError::Unexpected)
+        metadata(async {
+            let response = self.send(segments, query, JSON).await?;
+            let body = response.bytes().await?;
+            serde_json::from_slice(&body).map_err(|_| GitHubError::Unexpected)
+        })
+        .await
     }
 
     async fn fetch(
@@ -684,6 +707,7 @@ mod tests {
         for link in [
             "https://github.com/toommyliu/mira",
             "github.com/toommyliu/mira/",
+            "GitHub.com/toommyliu/mira",
             "https://www.github.com/toommyliu/mira.git",
             "toommyliu/mira",
             "https://github.com/toommyliu/mira?tab=readme#install",
@@ -695,12 +719,14 @@ mod tests {
             );
         }
         assert_eq!(
-            Locator::parse("https://github.com/toommyliu/mira/tree/main/script-packages/dailies"),
+            Locator::parse(
+                "HTTPS://WWW.GitHub.com/toommyliu/mira/tree/Main/script-packages/Dailies"
+            ),
             Ok(located(
                 "toommyliu",
                 "mira",
-                Some("main"),
-                "script-packages/dailies"
+                Some("Main"),
+                "script-packages/Dailies"
             ))
         );
         assert_eq!(
@@ -739,6 +765,27 @@ mod tests {
         ] {
             assert_eq!(Locator::parse(link), Err(problem.into()), "{link}");
         }
+    }
+
+    #[test]
+    fn package_links_keep_the_installed_branch_and_encode_each_segment() {
+        let mut receipt = crate::packages::store::tests::receipt(Default::default());
+        receipt.branch = "feat/dev#1".into();
+        receipt.path = PackagePath::parse("c#-bots/quests?").unwrap();
+        let link = receipt.origin().url;
+        assert_eq!(
+            link,
+            "https://github.com/o/r/tree/feat%2Fdev%231/c%23-bots/quests%3F"
+        );
+        assert_eq!(
+            Locator::parse(&link),
+            Ok(located(
+                "o",
+                "r",
+                Some(&receipt.branch),
+                receipt.path.as_str()
+            ))
+        );
     }
 
     fn branch_reply() -> Reply {
@@ -954,6 +1001,43 @@ mod tests {
             .await;
         assert!(matches!(small, Err(GitHubError::TooLarge(4))));
         std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_download_can_keep_making_progress_for_more_than_five_minutes() {
+        use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+        use tokio::time::{advance, pause, resume};
+
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let github = GitHub::at(&url, None).unwrap();
+        let folder = tempfile::tempdir().unwrap();
+        let target = folder.path().join("Mira.zip");
+        let received = std::sync::Arc::new(tokio::sync::Notify::new());
+        let next = received.clone();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                request.push(socket.read_u8().await.unwrap());
+            }
+            socket
+                .write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 17\r\n\r\n.")
+                .await
+                .unwrap();
+            for _ in 0..16 {
+                next.notified().await;
+                pause();
+                advance(Duration::from_secs(20)).await;
+                resume();
+                socket.write_all(b".").await.unwrap();
+            }
+        });
+        github
+            .download_asset("o", "r", 1, &target, 17, |_| received.notify_one())
+            .await
+            .unwrap();
+        assert_eq!(std::fs::read(target).unwrap(), [b'.'; 17]);
     }
 
     fn tempfile() -> std::path::PathBuf {

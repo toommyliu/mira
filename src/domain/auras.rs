@@ -102,6 +102,7 @@ fn aura_from(value: Value) -> Option<Aura> {
     })
 }
 
+#[expect(clippy::disallowed_methods, reason = "lists all auras on the player")]
 pub(crate) fn player(loader: &impl Loader) -> Result<Vec<Aura>, BridgeError> {
     Ok(from_rows(bridge::player::get_auras(loader)?))
 }

@@ -238,19 +238,38 @@ impl Render for Sources {
                 DropdownMenu::new("sources")
                     .trigger(Button::new("sources", "Sources"))
                     .items(|_, _| {
-                        (0..30usize)
-                            .map(|index| {
-                                let item = MenuItem::submenu(
-                                    format!("~/scripts/folder-{index}"),
+                        let mut scripts = (0..30)
+                            .map(|i| MenuItem::action(format!("Script {i}"), |_, _| {}))
+                            .collect::<Vec<_>>();
+                        scripts.push(
+                            MenuItem::action("Browse", |_, _| {})
+                                .start_slot(div().debug_selector(|| "last-script".into())),
+                        );
+                        let mut folders = (0..30)
+                            .map(|i| {
+                                MenuItem::submenu(
+                                    format!("Folder {i}"),
                                     vec![MenuItem::action("Show in Finder", |_, _| {})],
-                                );
-                                if index == 29 {
-                                    item.start_slot(div().debug_selector(|| "last".into()))
-                                } else {
-                                    item
-                                }
+                                )
                             })
-                            .collect()
+                            .collect::<Vec<_>>();
+                        folders.insert(
+                            1,
+                            MenuItem::submenu(
+                                "Missing",
+                                vec![
+                                    MenuItem::action("Retry", |_, _| {})
+                                        .start_slot(div().debug_selector(|| "retry".into())),
+                                ],
+                            )
+                            .disabled(true)
+                            .start_slot(div().debug_selector(|| "disabled".into())),
+                        );
+                        folders.push(
+                            MenuItem::submenu("Recent", scripts)
+                                .start_slot(div().debug_selector(|| "last".into())),
+                        );
+                        folders
                     }),
             )
     }
@@ -268,16 +287,24 @@ fn a_long_menu_with_submenus_scrolls_inside_the_window(cx: &mut TestAppContext) 
     });
     cx.simulate_resize(size(px(600.0), px(360.0)));
     cx.run_until_parked();
-    for key in ["tab", "enter", "end"] {
-        press(cx, key);
-    }
-    cx.update(|window, _| window.refresh());
+    press(cx, "tab");
+    press(cx, "enter");
+    let disabled = cx.debug_bounds("disabled").unwrap().center();
+    cx.simulate_click(disabled, gpui::Modifiers::none());
     cx.run_until_parked();
-    let last = cx.debug_bounds("last").unwrap();
-    assert!(
-        last.top() >= px(0.0) && last.bottom() <= px(360.0),
-        "{last:?}"
-    );
+    assert!(cx.debug_bounds("retry").is_none());
+    for (keys, selector) in [("end", "last"), ("right end", "last-script")] {
+        for key in keys.split(' ') {
+            press(cx, key);
+        }
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+        let last = cx.debug_bounds(selector).unwrap();
+        assert!(
+            last.top() >= px(0.0) && last.bottom() <= px(360.0),
+            "{last:?}"
+        );
+    }
 }
 
 struct Presets {
@@ -3615,10 +3642,12 @@ fn menubar_ignores_a_return_held_from_before(cx: &mut TestAppContext) {
     bar.hold("enter");
     assert_eq!(bar.chosen(), Vec::<&str>::new());
     bar.keys("enter");
+    bar.hold("enter");
+    bar.hold("space");
     assert_eq!(
         bar.chosen(),
         Vec::<&str>::new(),
-        "a fresh Return only opens File"
+        "holding the key after File opens must not choose an item"
     );
     bar.keys("enter");
     assert_eq!(bar.chosen(), ["new"]);

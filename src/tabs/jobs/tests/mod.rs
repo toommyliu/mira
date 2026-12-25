@@ -128,6 +128,10 @@ impl Scene {
 
     fn watchdog(&mut self, action: WatchdogAction) {
         let run = self.jobs.status.watched.unwrap_or(self.tab.now);
+        self.fire(run, action);
+    }
+
+    fn fire(&mut self, run: Instant, action: WatchdogAction) {
         let fired = Fired {
             run,
             trigger: WatchdogTrigger::Stalled,

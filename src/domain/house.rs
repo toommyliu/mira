@@ -1,6 +1,7 @@
 use super::inventory::{Item, ItemQuery, item_from, rows};
 use crate::bridge::{self, BridgeError, Loader};
 
+#[expect(clippy::disallowed_methods, reason = "lists every house item")]
 pub(crate) fn items(loader: &impl Loader) -> Result<Vec<Item>, BridgeError> {
     Ok(rows(bridge::house::get_items(loader)?, item_from))
 }
