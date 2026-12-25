@@ -505,9 +505,9 @@ class WireTypes {
   }
 }
 
-export function requestTuples(source: string, name: string): string[] {
+export function requestTuples(source: string): string[] {
   return new WireTypes()
-    .requests(new RustModule(`scripting::${name}`, source), name)
+    .requests(new RustModule("scripting::Request", source), "Request")
     .map(({ tuple }) => tuple);
 }
 
