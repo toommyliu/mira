@@ -337,6 +337,11 @@ impl Taunting {
         let player = self.taunter.player();
         let now = Instant::now();
         self.taunter.with(|taunt| {
+            if !drained.lagged {
+                taunt.start_batch(player, |id| {
+                    seen.iter().any(|event| matches!(event, GameEvent::MonsterDeath { mon_map_id } if *mon_map_id == id))
+                });
+            }
             for event in seen {
                 match event {
                     GameEvent::MonsterDeath { mon_map_id } => {

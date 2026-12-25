@@ -125,8 +125,8 @@ impl Orchestrator {
             .into_iter()
             .enumerate()
             .map(|(index, assignment)| {
-                // A mixed first sighting can straddle a respawn. Life zero ends
-                // when a player who saw the monster dead sees it come back.
+                // An initial live sighting is ambiguous if another player saw a corpse.
+                // Reserve life zero for that first, possibly unfinished transition.
                 let started_alive = sightings.iter().all(|sighted| sighted[index].alive);
                 let lives: Vec<Life> = sightings
                     .iter()
@@ -170,6 +170,22 @@ impl Orchestrator {
         };
         orchestrator.tick(now);
         orchestrator
+    }
+
+    pub(crate) fn start_batch(&mut self, player: usize, queued_death: impl Fn(MonMapId) -> bool) {
+        for target in &mut self.targets {
+            let local = &mut target.lives[player];
+            // A queued death belongs to the initial life. Let that player's own
+            // respawn advance it instead of counting the same respawn twice.
+            if local.number == 0
+                && !local.over
+                && target.life.number == 1
+                && !target.life.over
+                && !queued_death(target.mon_map_id)
+            {
+                *local = target.life;
+            }
+        }
     }
 
     pub(crate) fn saw(&mut self, player: usize, mon_map_id: MonMapId, seen: Seen, now: Instant) {
@@ -322,7 +338,9 @@ impl Orchestrator {
 impl TauntTarget {
     fn saw(&mut self, player: usize, seen: Seen, now: Instant) {
         match seen {
-            Seen::Died => self.lives[player].over = true,
+            Seen::Died | Seen::Resighted(Sighting { alive: false, .. }) => {
+                self.lives[player].over = true;
+            }
             Seen::Respawned if self.lives[player].over => {
                 self.lives[player] = Life {
                     number: self.lives[player].number + 1,
@@ -330,10 +348,10 @@ impl TauntTarget {
                 };
             }
             Seen::Respawned => {}
-            Seen::Resighted(sighting) => {
+            Seen::Resighted(_) => {
                 self.lives[player] = Life {
-                    number: self.life.number + u32::from(self.life.over && sighting.alive),
-                    over: !sighting.alive,
+                    number: self.life.number + u32::from(self.life.over),
+                    over: false,
                 };
             }
             Seen::FocusAdded(_) | Seen::FocusRemoved => {
@@ -345,13 +363,6 @@ impl TauntTarget {
         }
         if self.lives[player] > self.life {
             let renewed = self.lives[player].number > self.life.number;
-            if renewed && self.life.number == 0 {
-                for life in &mut self.lives {
-                    if !life.over {
-                        life.number = 1;
-                    }
-                }
-            }
             self.life = self.lives[player];
             if renewed {
                 self.next = 0;
@@ -360,8 +371,8 @@ impl TauntTarget {
                 self.trigger.renew();
             }
         }
-        if let Seen::Resighted(sighting) = seen {
-            let focus = if sighting.focus {
+        if let Seen::Resighted(Sighting { alive: true, focus }) = seen {
+            let focus = if focus {
                 Seen::FocusAdded(None)
             } else {
                 Seen::FocusRemoved
@@ -727,10 +738,56 @@ mod tests {
         };
         let mut taunt = Orchestrator::new(vec![target], &[sighting(false), sighting(true)], now);
         taunt.saw(0, BOSS, Seen::Respawned, now);
-        taunt.leave(0, now);
+        taunt.start_batch(1, |_| false);
         taunt.heard(1, Some(BOSS), "attack", now);
         assert_eq!(offered(&taunt, 2), [1]);
         taunt.saw(1, BOSS, Seen::Died, now);
+        assert_eq!(offered(&taunt, 2), NOBODY);
+    }
+
+    #[test]
+    fn a_delayed_first_death_does_not_count_the_respawn_twice() {
+        let now = Instant::now();
+        let target = on(0, BOSS, &[0, 1], TauntCondition::Focus);
+        let sighting = |alive| {
+            vec![Sighting {
+                alive,
+                focus: false,
+            }]
+        };
+        let mut taunt = Orchestrator::new(vec![target], &[sighting(false), sighting(true)], now);
+        taunt.saw(0, BOSS, Seen::Respawned, now);
+        let lease = taunt.offer(0).unwrap().lease;
+        taunt.start_batch(1, |id| id == BOSS);
+        taunt.saw(1, BOSS, Seen::FocusAdded(None), now);
+        taunt.saw(1, BOSS, Seen::Died, now);
+        taunt.saw(1, BOSS, Seen::Respawned, now);
+        assert_eq!(taunt.cast(0, lease), Some(BOSS));
+        taunt.answer(0, lease, Answer::Landed, now);
+        taunt.saw(0, BOSS, Seen::FocusAdded(None), now);
+        taunt.saw(0, BOSS, Seen::FocusRemoved, now);
+        assert_eq!(offered(&taunt, 2), [1]);
+    }
+
+    #[test]
+    fn resighting_a_dead_monster_cannot_end_a_newer_life() {
+        let now = Instant::now();
+        let mut taunt = focus(&[0, 1], 2, false, now);
+        taunt.saw(0, BOSS, Seen::Died, now);
+        taunt.saw(0, BOSS, Seen::Respawned, now);
+        let offer = taunt.offer(0).unwrap();
+        taunt.saw(
+            1,
+            BOSS,
+            Seen::Resighted(Sighting {
+                alive: false,
+                focus: false,
+            }),
+            now,
+        );
+        assert_eq!(taunt.offer(0), Some(offer));
+        taunt.saw(1, BOSS, Seen::Respawned, now);
+        taunt.saw(1, BOSS, Seen::FocusAdded(None), now);
         assert_eq!(offered(&taunt, 2), NOBODY);
     }
 
