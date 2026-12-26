@@ -16,7 +16,7 @@ use mira_ui::{
     h_flex,
     primitives::{
         Align, Badge, Button, DropdownMenu, Icon, Input, InputEvent, List, ListItem, MenuItem,
-        Numeric, Scrollbar, Select, Tab, Tabs,
+        Numeric, Scrollbar, Select, Tab, Tabs, Toast, Toaster,
         button::{Size, Variant},
         text_field::Find,
     },
@@ -136,6 +136,7 @@ pub(super) struct Packets {
     composer: Entity<Input>,
     target: PacketTarget,
     notice: Option<Notice>,
+    toasts: Entity<Toaster>,
     sending: Option<Task<()>>,
     adding: Entity<Input>,
     add_problem: Option<PacketProblem>,
@@ -182,7 +183,7 @@ impl TabTool for Packets {
         self.visible = Visible::default();
         self.log_lines = Rc::default();
         self.send_scroll = ScrollHandle::new();
-        self.select(None);
+        self.selection = None;
         self.queued = None;
         self.notice = None;
         self.cancel_edit(cx);
@@ -217,6 +218,7 @@ impl Packets {
             cx.subscribe(&search, |this, input, event, cx| {
                 if let InputEvent::Changed = event {
                     this.filter.query = input.read(cx).text().to_owned();
+                    this.log_lines.filter_changed();
                     cx.notify();
                 }
             }),
@@ -228,12 +230,8 @@ impl Packets {
                 }
                 InputEvent::Submitted => this.send_composed(cx),
             }),
-            cx.subscribe(&adding, |this, input, event, cx| match event {
-                InputEvent::Changed => {
-                    input.update(cx, |input, cx| input.set_invalid(false, cx));
-                    this.add_problem = None;
-                    cx.notify();
-                }
+            cx.subscribe(&adding, |this, _, event, cx| match event {
+                InputEvent::Changed => this.clear_add_problem(cx),
                 InputEvent::Submitted => this.add_typed(cx),
             }),
             cx.subscribe(&delay, |this, _, event, cx| {
@@ -272,6 +270,7 @@ impl Packets {
             composer,
             target: PacketTarget::Server,
             notice: None,
+            toasts: Toaster::new(window, cx),
             sending: None,
             adding,
             add_problem: None,
@@ -412,6 +411,13 @@ impl Packets {
         cx.notify();
     }
 
+    fn clear_add_problem(&mut self, cx: &mut Context<Self>) {
+        self.add_problem = None;
+        self.adding
+            .update(cx, |input, cx| input.set_invalid(false, cx));
+        cx.notify();
+    }
+
     fn add_typed(&mut self, cx: &mut Context<Self>) {
         let Some(automation) = self.automation().cloned() else {
             return;
@@ -453,12 +459,8 @@ impl Packets {
 
     fn cancel_edit(&mut self, cx: &mut Context<Self>) {
         self.editing = None;
-        self.add_problem = None;
-        self.adding.update(cx, |input, cx| {
-            input.set_invalid(false, cx);
-            input.set_text("", cx);
-        });
-        cx.notify();
+        self.adding.update(cx, |input, cx| input.set_text("", cx));
+        self.clear_add_problem(cx);
     }
 
     fn remove_queued(&mut self, index: usize, cx: &mut Context<Self>) {
@@ -537,7 +539,11 @@ impl Packets {
     }
 
     fn set_direction(&mut self, from: Option<Sender>, cx: &mut Context<Self>) {
+        if self.filter.from == from {
+            return;
+        }
         self.filter.from = from;
+        self.log_lines.filter_changed();
         self.search.update(cx, |input, cx| {
             input.set_placeholder(
                 match from {
@@ -573,10 +579,7 @@ impl Packets {
                 .collect::<Vec<_>>()
                 .join("\n")
         });
-        let directory = dirs::document_dir()
-            .or_else(dirs::home_dir)
-            .unwrap_or_default();
-        let chosen = file_panel::save(&directory, "packets.txt", window, cx);
+        let chosen = file_panel::save("packets.txt", window, cx);
         cx.spawn(async move |this, cx| {
             let Some(path) = chosen.await else {
                 return;
@@ -588,8 +591,13 @@ impl Packets {
                 return;
             };
             let _ = this.update(cx, |this, cx| {
-                this.notice = Some(Notice::new(format!("Couldn't save: {error}"), Tone::Danger));
-                cx.notify();
+                Toaster::push(
+                    &this.toasts,
+                    Toast::new("Couldn't save packets")
+                        .tone(Tone::Danger)
+                        .body(error.to_string()),
+                    cx,
+                );
             });
         })
         .detach();
@@ -778,7 +786,8 @@ impl Packets {
                                 log.clear();
                                 cx.notify();
                             });
-                            this.select(None);
+                            this.log_lines = Rc::default();
+                            this.selection = None;
                         })
                     }),
             )
@@ -914,10 +923,6 @@ impl Packets {
         .into_any_element()
     }
 
-    fn select(&mut self, packet: Option<u64>) {
-        self.selection = packet.map(Selection::one);
-    }
-
     fn pick(&mut self, pick: Pick, cx: &App) {
         let first = self.log.as_ref().map_or(0, |log| log.read(cx).dropped());
         let visible = &self.visible;
@@ -1007,7 +1012,7 @@ impl Packets {
                     .size(Size::Small)
                     .variant(Variant::Ghost)
                     .on_click(cx.listener(|this, _, _, cx| {
-                        this.select(None);
+                        this.selection = None;
                         cx.notify();
                     })),
             );
@@ -1090,7 +1095,7 @@ impl Packets {
     fn send_page(&mut self, theme: &Theme, automation: &Automation, cx: &mut Context<Self>) -> Div {
         let settings = automation.spammer();
         let toolbar = self.queue_toolbar(theme, automation, &settings, cx);
-        let bar = self.queue_bar(theme, automation, settings.target, cx);
+        let bar = self.queue_bar(theme, settings.target, cx);
         let list = if settings.packets.is_empty() {
             div()
                 .size_full()
@@ -1257,13 +1262,7 @@ impl Packets {
             .into_any_element()
     }
 
-    fn queue_bar(
-        &self,
-        theme: &Theme,
-        automation: &Automation,
-        queue_target: PacketTarget,
-        cx: &mut Context<Self>,
-    ) -> Div {
+    fn queue_bar(&self, theme: &Theme, queue_target: PacketTarget, cx: &mut Context<Self>) -> Div {
         let empty = Self::typed(&self.adding, cx).is_empty();
         let field = div().child(self.adding.clone()).on_key_down(cx.listener(
             |this, event: &KeyDownEvent, _, cx| {
@@ -1295,9 +1294,16 @@ impl Packets {
         let note = self
             .add_problem
             .map(|problem| (problem.message().into(), theme.destructive));
-        let targeting = automation.clone();
-        let target = target_select("queue-target", queue_target).on_select(move |index, _, _| {
-            targeting.update_spammer(|settings| settings.target = TARGETS[index]);
+        let this = cx.weak_entity();
+        let target = target_select("queue-target", queue_target).on_select(move |index, _, cx| {
+            let _ = this.update(cx, |this, cx| {
+                if queue_target != TARGETS[index]
+                    && let Some(automation) = this.automation()
+                {
+                    automation.update_spammer(|settings| settings.target = TARGETS[index]);
+                    this.clear_add_problem(cx);
+                }
+            });
         });
         composer(theme, field, commit, target, note, actions)
     }
@@ -1560,6 +1566,7 @@ impl Render for Packets {
             .child(crate::windows::quit::Overlay)
             .child(header)
             .child(body)
+            .child(Toaster::layer(&self.toasts, window, cx))
     }
 }
 
@@ -1860,7 +1867,7 @@ mod tests {
                     .collect(),
             );
             packets.log = Some(cx.new(|_| log));
-            packets.select(Some(0));
+            packets.selection = Some(Selection::one(0));
             packets.page = Page::Log;
             cx.notify();
         });
@@ -1880,7 +1887,7 @@ mod tests {
         cx.run_until_parked();
         packets.update(cx, |packets, cx| {
             assert_eq!(packets.inspector_scroll.offset(), offset);
-            packets.select(Some(1));
+            packets.selection = Some(Selection::one(1));
             cx.notify();
         });
         cx.run_until_parked();

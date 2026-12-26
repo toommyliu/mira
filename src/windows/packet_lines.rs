@@ -135,6 +135,17 @@ pub(super) struct LinesState {
     replay_on_click: Cell<Option<u64>>,
 }
 
+impl LinesState {
+    pub(super) fn filter_changed(&self) {
+        self.shown.set(Shown {
+            left_at: None,
+            ..self.shown.get()
+        });
+        self.reveal.set(None);
+        self.replay_on_click.set(None);
+    }
+}
+
 impl RenderOnce for PacketLines {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scroll = self.state.scroll.clone();
