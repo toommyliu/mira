@@ -13,8 +13,8 @@ use std::{
 };
 
 use rquickjs::{
-    CatchResultExt, CaughtError, Context, Ctx, Exception, Function, Module, Object, Persistent,
-    Promise, Runtime, function::Opt, promise::PromiseState,
+    CatchResultExt, CaughtError, Coerced, Context, Ctx, Exception, Function, Module, Object,
+    Persistent, Promise, Runtime, function::Opt, promise::PromiseState,
 };
 use tokio::sync::{oneshot, watch};
 
@@ -404,19 +404,19 @@ fn run(
             }
             Ok(Command::Reply { id, reply }) => {
                 clock.replied(id, stopping);
-                hooks.call(
+                call_hook(
+                    &hooks.deliver,
                     context,
                     clock,
                     modules,
-                    |hooks| &hooks.deliver,
                     (id.0, calls::encode(reply)),
                 )
             }
             Ok(Command::Stop | Command::Skua(_)) | Err(mpsc::RecvTimeoutError::Timeout) => Ok(()),
             Err(mpsc::RecvTimeoutError::Disconnected) => return Outcome::Stopped,
         };
-        let fired = delivered
-            .and_then(|()| hooks.call(context, clock, modules, |hooks| &hooks.run_timers, ()));
+        let fired =
+            delivered.and_then(|()| call_hook(&hooks.run_timers, context, clock, modules, ()));
         if let Err(outcome) = fired {
             return clock_outcome(clock).unwrap_or_else(|| finalize(outcome, stopping, &**log));
         }
@@ -429,26 +429,23 @@ struct Hooks {
     deliver: Persistent<Function<'static>>,
 }
 
-impl Hooks {
-    fn call<A: for<'js> rquickjs::function::IntoArgs<'js>>(
-        &self,
-        context: &Context,
-        clock: &Deadlines,
-        modules: &Modules,
-        hook: impl Fn(&Self) -> &Persistent<Function<'static>>,
-        args: A,
-    ) -> Result<(), Outcome> {
-        context.with(|ctx| {
-            let function = hook(self)
-                .clone()
-                .restore(&ctx)
-                .map_err(|_| failed("lost the runtime hooks".into()))?;
-            clock
-                .turn(|| function.call::<_, ()>(args))
-                .catch(&ctx)
-                .map_err(|error| describe(error, modules))
-        })
-    }
+fn call_hook<A: for<'js> rquickjs::function::IntoArgs<'js>>(
+    hook: &Persistent<Function<'static>>,
+    context: &Context,
+    clock: &Deadlines,
+    modules: &Modules,
+    args: A,
+) -> Result<(), Outcome> {
+    context.with(|ctx| {
+        let function = hook
+            .clone()
+            .restore(&ctx)
+            .map_err(|_| failed("lost the runtime hooks".into()))?;
+        clock
+            .turn(|| function.call::<_, ()>(args))
+            .catch(&ctx)
+            .map_err(|error| describe(error, modules))
+    })
 }
 
 fn activity_line(message: &str) -> Option<String> {
@@ -628,7 +625,7 @@ fn settle_function<'js>(
 ) -> rquickjs::Result<Function<'js>> {
     Function::new(
         ctx.clone(),
-        move |kind: String, detail: Opt<rquickjs::Value<'js>>, stack: Opt<String>| {
+        move |kind: String, detail: Opt<rquickjs::Value<'js>>, stack: Opt<rquickjs::Value<'js>>| {
             let outcome = match kind.as_str() {
                 "completed" => Outcome::Completed,
                 "stopped" => Outcome::Stopped,
@@ -652,14 +649,36 @@ fn settle_function<'js>(
                     message: detail
                         .0
                         .and_then(|detail| detail.into_string())
-                        .and_then(|message| message.to_string().ok())
+                        .and_then(error_text)
                         .unwrap_or_default(),
-                    stack: stack.0.map(|stack| modules.rewrite_stack(&stack)),
+                    stack: stack
+                        .0
+                        .and_then(|stack| stack.into_string())
+                        .and_then(error_text)
+                        .map(|stack| modules.rewrite_stack(&stack)),
                 },
             };
             settled.borrow_mut().get_or_insert(outcome);
         },
     )
+}
+
+// A JavaScript string can end halfway through a surrogate pair. Read its code units
+// so one broken character doesn't discard the whole message or stack.
+fn error_text(text: rquickjs::String<'_>) -> Option<String> {
+    let ctx = text.ctx().as_raw().as_ptr();
+    let mut len = 0;
+    // SAFETY: QuickJS retains the string for this context until the matching free.
+    // The returned length counts u16 elements, and the copy owns its text.
+    unsafe {
+        let ptr = rquickjs::qjs::JS_ToCStringLenUTF16(ctx, &mut len, text.as_raw());
+        if ptr.is_null() {
+            return None;
+        }
+        let result = String::from_utf16_lossy(std::slice::from_raw_parts(ptr, len as usize));
+        rquickjs::qjs::JS_FreeCStringUTF16(ctx, ptr);
+        Some(result)
+    }
 }
 
 fn describe(error: CaughtError<'_>, modules: &Modules) -> Outcome {
@@ -668,10 +687,15 @@ fn describe(error: CaughtError<'_>, modules: &Modules) -> Outcome {
             if unsafe { rquickjs::qjs::JS_IsOutOfMemoryError(exception.as_raw()) } {
                 return Outcome::Killed(Limit::Memory);
             }
+            let field = |name: &str| {
+                let text = exception
+                    .get::<_, Option<Coerced<rquickjs::String>>>(name)
+                    .ok()??;
+                error_text(text.0)
+            };
             Outcome::Failed {
-                message: exception.message().unwrap_or_default(),
-                stack: exception
-                    .stack()
+                message: field("message").unwrap_or_default(),
+                stack: field("stack")
                     .filter(|stack| !stack.trim().is_empty())
                     .map(|stack| modules.rewrite_stack(&stack)),
             }
