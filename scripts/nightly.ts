@@ -193,8 +193,6 @@ async function main() {
     return;
   }
   const tag = `v${plan.version}`;
-  const ref = run("git", ["ls-remote", "origin", `refs/tags/${tag}`]).trim();
-  if (ref && ref.split("\t")[0] !== sha) throw new Error(`${tag} points to another commit`);
   const existing = published(slug, tag);
   if (existing && (!existing.draft || existing.target !== sha || !existing.prerelease)) {
     throw new Error(`${tag} already exists outside this nightly build`);
