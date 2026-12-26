@@ -68,6 +68,37 @@ package mira.game {
       return rows;
     }
 
+    // Match the integer fields accepted by the inventory row decoder.
+    private static function whole(value:*):int {
+      return value is Number && value == int(value) ? int(value) : 0;
+    }
+
+    [BridgeExport]
+    public static function bestEnhancedItem(wanted:Object):int {
+      var me:Object = Player.avatar();
+      if (!me) {
+        return 0;
+      }
+      var bestId:int = 0;
+      var bestLevel:int = 0;
+      for each (var item:Object in me.items) {
+        if (!(item.sES is String) || !wanted.hasOwnProperty(item.sES)) {
+          continue;
+        }
+        var kind:Object = wanted[item.sES];
+        if (!ItemLookup.validItem(item) || whole(item.EnhID) <= 0 ||
+            whole(item.EnhPatternID) != kind.patternId || Math.max(0, whole(item.ProcID)) != kind.procId) {
+          continue;
+        }
+        var level:int = whole(item.EnhLvl);
+        if (!bestId || level > bestLevel) {
+          bestId = item.ItemID;
+          bestLevel = level;
+        }
+      }
+      return bestId;
+    }
+
     [BridgeIgnore]
     public static function boostCandidates(items:Array):Array {
       var rows:Array = [];

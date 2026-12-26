@@ -73,6 +73,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "house.getQuantity",
     "house.getSlots",
     "house.getUsedSlots",
+    "inventory.bestEnhancedItem",
     "inventory.equip",
     "inventory.getAvailableSlots",
     "inventory.getBoostCandidates",
@@ -894,6 +895,15 @@ pub(crate) mod house {
 
 pub(crate) mod inventory {
     use crate::bridge::{BridgeError, Loader, Value, decode};
+
+    pub(crate) fn best_enhanced_item(
+        loader: &impl Loader,
+        wanted: Value,
+    ) -> Result<i32, BridgeError> {
+        let call_args = vec![wanted];
+        let reply = loader.call("inventory.bestEnhancedItem", call_args)?;
+        Ok(decode("inventory.bestEnhancedItem", reply)?)
+    }
 
     pub(crate) fn equip(loader: &impl Loader, selector: Value) -> Result<bool, BridgeError> {
         let call_args = vec![selector];

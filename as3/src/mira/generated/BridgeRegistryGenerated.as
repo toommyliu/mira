@@ -97,6 +97,7 @@ package mira.generated
       external.externalize("house.getQuantity", House.getQuantity);
       external.externalize("house.getSlots", House.getSlots);
       external.externalize("house.getUsedSlots", House.getUsedSlots);
+      external.externalize("inventory.bestEnhancedItem", Inventory.bestEnhancedItem);
       external.externalize("inventory.equip", Inventory.equip);
       external.externalize("inventory.getAvailableSlots", Inventory.getAvailableSlots);
       external.externalize("inventory.getBoostCandidates", Inventory.getBoostCandidates);
