@@ -68,13 +68,12 @@ impl RenderOnce for Kbd {
                 .opacity(0.6)
                 .children(glyphs(&self.keys).into_iter().map(|glyph| glyph.to_owned()));
         }
-        let caps: Vec<String> = self.keys.split_whitespace().map(str::to_owned).collect();
         div()
             .flex()
             .flex_none()
             .gap(px(3.0))
-            .children(caps.into_iter().map(|key| {
-                let symbol = Icon::for_key(&key);
+            .children(self.keys.split_whitespace().map(|key| {
+                let symbol = Icon::for_key(key);
                 div()
                     .flex()
                     .items_center()
@@ -92,19 +91,16 @@ impl RenderOnce for Kbd {
                     .text_caption(typography)
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(theme.muted_foreground)
-                    .map(|cap| match symbol {
-                        Some(symbol) => cap.child(small_icon(symbol, theme.muted_foreground)),
-                        None => {
-                            cap.children(glyphs(&key).into_iter().map(|glyph| match Icon::for_key(
-                                glyph,
-                            ) {
+                    .children(
+                        glyphs(key)
+                            .into_iter()
+                            .map(|glyph| match Icon::for_key(glyph) {
                                 Some(symbol) => {
                                     small_icon(symbol, theme.muted_foreground).into_any_element()
                                 }
                                 None => glyph.to_owned().into_any_element(),
-                            }))
-                        }
-                    })
+                            }),
+                    )
             }))
     }
 }

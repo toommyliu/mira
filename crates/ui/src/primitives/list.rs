@@ -577,11 +577,7 @@ impl RenderOnce for List {
             None => list
                 .overflow_y_scroll()
                 .track_scroll(&scroll)
-                .children(
-                    (0..count)
-                        .map(|index| options.render(index, Pose::Rest, window, cx))
-                        .collect::<Vec<_>>(),
-                )
+                .children((0..count).map(|index| options.render(index, Pose::Rest, window, cx)))
                 .into_any_element(),
         };
         div()
@@ -748,7 +744,6 @@ impl RenderOnce for VirtualList {
             scroll.scroll_to_item(selected, ScrollStrategy::Nearest);
         }
         let reveal = scroll.clone();
-        let render_options = options.clone();
         let bar = Scrollbar::new(
             (self.id.clone(), "scrollbar"),
             scroll.0.borrow().base_handle.clone(),
@@ -769,12 +764,9 @@ impl RenderOnce for VirtualList {
                 uniform_list((self.id, "rows"), self.count, move |range, window, cx| {
                     range
                         .map(|index| {
-                            div().pb(px(1.0)).child(render_options.render(
-                                index,
-                                Pose::Rest,
-                                window,
-                                cx,
-                            ))
+                            div()
+                                .pb(px(1.0))
+                                .child(options.render(index, Pose::Rest, window, cx))
                         })
                         .collect()
                 })

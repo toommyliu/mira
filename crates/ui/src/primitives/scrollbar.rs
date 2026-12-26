@@ -151,13 +151,13 @@ impl Scrolled {
         }
     }
 
-    fn scroll_to(&self, scrolled: f32, extent: Extent) {
-        let target = scrolled.clamp(0.0, extent.max);
+    fn scroll_to(&self, scrolled: f32, max: f32) {
+        let target = scrolled.clamp(0.0, max);
         match self {
             Scrolled::Handle(handle) => {
                 handle.set_offset(point(handle.offset().x, px(-target)));
             }
-            Scrolled::List(list) if target >= extent.max => list.scroll_to_end(),
+            Scrolled::List(list) if target >= max => list.scroll_to_end(),
             Scrolled::List(list) => {
                 let item_ix = target as usize;
                 let height = list
@@ -251,20 +251,14 @@ impl RenderOnce for Scrollbar {
                         |_, _, _| (),
                         move |_, _, window, _| {
                             window.on_mouse_event(move |event: &MouseMoveEvent, _, window, _| {
-                                let (Some(mut drag), Some(extent)) =
-                                    (follow.drag.get(), follow.last.get())
-                                else {
+                                let Some(mut drag) = follow.drag.get() else {
                                     return;
                                 };
                                 drag.at = event.position.y;
                                 follow.drag.set(Some(drag));
                                 let moved = (event.position.y - drag.from) / px(1.0);
                                 let per_pixel = drag.max / (drag.travel / px(1.0));
-                                let bounds = Extent {
-                                    max: drag.max,
-                                    ..extent
-                                };
-                                dragged.scroll_to(drag.scrolled + moved * per_pixel, bounds);
+                                dragged.scroll_to(drag.scrolled + moved * per_pixel, drag.max);
                                 window.refresh();
                             });
                             window.on_mouse_event(move |_: &MouseUpEvent, _, window, cx| {
@@ -316,7 +310,8 @@ impl RenderOnce for Scrollbar {
         }
         if opacity < 1.0 {
             window.request_animation_frame();
-        } else if let Some(at) = state.scrolled.get()
+        } else if !self.persistent
+            && let Some(at) = state.scrolled.get()
             && let Some(left) = HOLD.checked_sub(now.duration_since(at))
         {
             let task = window.spawn(cx, async move |cx| {
@@ -337,19 +332,17 @@ impl RenderOnce for Scrollbar {
             Some(drag) => (drag.top + drag.at - drag.from).clamp(INSET, INSET + travel),
             None => INSET + travel * (extent.scrolled.clamp(0.0, max) / max),
         };
-        let theme = cx.theme().clone();
-        let page = handle.clone();
-        let grab = state.clone();
+        let theme = cx.theme();
         strip
             .opacity(opacity)
             .on_mouse_down(MouseButton::Left, move |event, window, cx| {
-                let local = event.position.y - page.bounds().top();
+                let local = event.position.y - handle.bounds().top();
                 let target = if local < top {
                     extent.scrolled - extent.shown
                 } else {
                     extent.scrolled + extent.shown
                 };
-                page.scroll_to(target, extent);
+                handle.scroll_to(target, extent.max);
                 window.refresh();
                 cx.stop_propagation();
             })
@@ -367,7 +360,7 @@ impl RenderOnce for Scrollbar {
                     .hover(|style| style.bg(theme.ring))
                     .on_mouse_down(MouseButton::Left, move |event, window, cx| {
                         if travel > px(0.0) {
-                            grab.drag.set(Some(Drag {
+                            state.drag.set(Some(Drag {
                                 from: event.position.y,
                                 at: event.position.y,
                                 top,
