@@ -16,7 +16,7 @@ use mira_ui::{
     h_flex,
     primitives::{
         Align, Badge, Button, DropdownMenu, Icon, Input, InputEvent, List, ListItem, MenuItem,
-        Numeric, Scrollbar, Select, Tab, Tabs, Toast, Toaster,
+        Numeric, Scrollbar, Select, Tab, Tabs, Toast,
         button::{Size, Variant},
         text_field::Find,
     },
@@ -28,6 +28,7 @@ use super::{
     Client,
     client::CloseSession,
     clock, file_panel,
+    notices::Notices,
     packet_lines::{LinesState, PacketLines, Pick, Row},
     packet_log::{Filter, Line, Packet, PacketLog, Visible},
     shown_tab::{self, Followed, ShownTab, TabBinding, TabTool, ToolTarget, watch_changes},
@@ -136,7 +137,7 @@ pub(super) struct Packets {
     composer: Entity<Input>,
     target: PacketTarget,
     notice: Option<Notice>,
-    toasts: Entity<Toaster>,
+    notices: Notices,
     sending: Option<Task<()>>,
     adding: Entity<Input>,
     add_problem: Option<PacketProblem>,
@@ -270,7 +271,7 @@ impl Packets {
             composer,
             target: PacketTarget::Server,
             notice: None,
-            toasts: Toaster::new(window, cx),
+            notices: Notices::default(),
             sending: None,
             adding,
             add_problem: None,
@@ -580,7 +581,7 @@ impl Packets {
                 .join("\n")
         });
         let chosen = file_panel::save("packets.txt", window, cx);
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let Some(path) = chosen.await else {
                 return;
             };
@@ -590,14 +591,18 @@ impl Packets {
             else {
                 return;
             };
-            let _ = this.update(cx, |this, cx| {
-                Toaster::push(
-                    &this.toasts,
-                    Toast::new("Couldn't save packets")
-                        .tone(Tone::Danger)
-                        .body(error.to_string()),
-                    cx,
-                );
+            let _ = cx.update(|window, cx| {
+                let _ = this.update(cx, |this, cx| {
+                    this.notices.show(
+                        None,
+                        Toast::new("Couldn't save packets")
+                            .tone(Tone::Danger)
+                            .body(error.to_string()),
+                        window,
+                        cx,
+                    );
+                    cx.notify();
+                });
             });
         })
         .detach();
@@ -1566,7 +1571,7 @@ impl Render for Packets {
             .child(crate::windows::quit::Overlay)
             .child(header)
             .child(body)
-            .child(Toaster::layer(&self.toasts, window, cx))
+            .children(self.notices.layer(window, cx))
     }
 }
 

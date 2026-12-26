@@ -141,8 +141,6 @@ impl LinesState {
             left_at: None,
             ..self.shown.get()
         });
-        self.reveal.set(None);
-        self.replay_on_click.set(None);
     }
 }
 
