@@ -67,7 +67,6 @@ fn press(cx: &mut VisualTestContext, key: &'static str) {
     cx.simulate_event(KeyUpEvent {
         keystroke: Keystroke::parse(key).unwrap(),
     });
-    cx.run_until_parked();
 }
 
 fn wheel(cx: &mut VisualTestContext, position: gpui::Point<gpui::Pixels>, dy: f32) {
@@ -300,7 +299,6 @@ fn a_long_menu_with_submenus_scrolls_inside_the_window(cx: &mut TestAppContext) 
     press(cx, "enter");
     let disabled = cx.debug_bounds("disabled").unwrap().center();
     cx.simulate_click(disabled, gpui::Modifiers::none());
-    cx.run_until_parked();
     assert!(cx.debug_bounds("retry").is_none());
     for (keys, selector) in [("end", "last"), ("right end", "last-script")] {
         for key in keys.split(' ') {
@@ -424,14 +422,11 @@ fn right_clicking_an_open_dropdown_trigger_leaves_one_menu_open(cx: &mut TestApp
         window.activate_window();
         SessionRow
     });
-    cx.run_until_parked();
     let trigger = cx.debug_bounds("more-trigger").unwrap().center();
     cx.simulate_click(trigger, Modifiers::none());
-    cx.run_until_parked();
     assert!(cx.debug_bounds("dropdown").is_some());
     cx.simulate_mouse_down(trigger, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(trigger, MouseButton::Right, Modifiers::none());
-    cx.run_until_parked();
     assert!(cx.debug_bounds("context").is_some());
     assert!(cx.debug_bounds("dropdown").is_none());
 }
@@ -466,10 +461,8 @@ fn disabling_a_trigger_closes_its_open_menu(cx: &mut TestAppContext) {
         window.activate_window();
         Tabs { disabled: false }
     });
-    cx.run_until_parked();
     let trigger = cx.debug_bounds("tabs-trigger").unwrap().center();
     cx.simulate_click(trigger, Modifiers::none());
-    cx.run_until_parked();
     assert!(cx.debug_bounds("tab").is_some());
     let set = |disabled, cx: &mut VisualTestContext| {
         tabs.update(cx, |tabs, cx| {
@@ -680,7 +673,6 @@ fn closable(cx: &mut TestAppContext) -> (Entity<Closable>, &mut VisualTestContex
             closed: Rc::default(),
         }
     });
-    cx.run_until_parked();
     for key in ["tab", "enter"] {
         press(cx, key);
     }
@@ -776,13 +768,11 @@ fn dismiss_takes_the_place_of_the_end_slot_on_the_lit_row(cx: &mut TestAppContex
         chosen: Rc::default(),
         closed: Rc::default(),
     });
-    cx.run_until_parked();
     let trigger = cx.debug_bounds("trigger").unwrap().center();
     cx.simulate_click(trigger, gpui::Modifiers::none());
     let status = cx.debug_bounds("status").unwrap();
     let corner = gpui::point(status.right() - gpui::px(4.0), status.center().y);
     cx.simulate_mouse_move(corner, None, gpui::Modifiers::none());
-    cx.run_until_parked();
     assert!(cx.debug_bounds("status").is_none());
     assert!(cx.debug_bounds("menu-panel").is_some());
     cx.simulate_click(corner, gpui::Modifiers::none());
@@ -1054,13 +1044,11 @@ fn hovering_a_disabled_menu_row_leaves_its_menu_closed(cx: &mut TestAppContext) 
         cx.set_reduce_motion(true);
     });
     let (_, cx) = cx.add_window_view(|_, _| RenderingRow { disabled: true });
-    cx.run_until_parked();
     for x in [100.0, 101.0] {
         cx.simulate_event(MouseMoveEvent {
             position: point(px(x), px(54.0)),
             ..Default::default()
         });
-        cx.run_until_parked();
     }
     assert!(cx.debug_bounds("full").is_none());
 }
@@ -1073,14 +1061,12 @@ fn a_menu_row_opens_beside_itself_on_hover_and_closes_on_another_row(cx: &mut Te
         cx.set_reduce_motion(true);
     });
     let (_, cx) = cx.add_window_view(|_, _| RenderingRow { disabled: false });
-    cx.run_until_parked();
     let pointer = |cx: &mut VisualTestContext, at: Point<Pixels>| {
         for position in [at, at + point(px(1.0), px(0.0))] {
             cx.simulate_event(MouseMoveEvent {
                 position,
                 ..Default::default()
             });
-            cx.run_until_parked();
         }
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
@@ -1195,10 +1181,8 @@ fn scrolling_over_a_content_height_list_scrolls_the_page(cx: &mut TestAppContext
     cx.update(mira_ui::init);
     let page = gpui::ScrollHandle::new();
     let (_, cx) = cx.add_window_view(|_, _| QueueOnAPage { page: page.clone() });
-    cx.run_until_parked();
     let over = cx.debug_bounds("queue").unwrap().origin + point(px(40.0), px(40.0));
     wheel(cx, over, -120.0);
-    cx.run_until_parked();
     assert!(page.offset().y < px(0.0), "{:?}", page.offset());
 }
 
@@ -1290,7 +1274,6 @@ fn a_dialog_leaves_focus_where_its_response_moved_it(cx: &mut TestAppContext) {
         window.focus(&view.closing, cx);
         view
     });
-    cx.run_until_parked();
     let (closing, next) = view.read_with(cx, |view, _| (view.closing.clone(), view.next.clone()));
     let open = |cx: &mut VisualTestContext| {
         view.update(cx, |view, cx| {
@@ -1412,7 +1395,6 @@ fn return_in_a_dialog_starts_on_its_default_action_or_its_first_end_action(
                 saves_by_default,
             }
         });
-        cx.run_until_parked();
         press(cx, "enter");
         assert_eq!(pressed.get(), Some(starts_on));
     }
@@ -1507,7 +1489,6 @@ fn dialog_opens_on_its_first_field_and_reaches_close_last(cx: &mut TestAppContex
             closed: closed.clone(),
         }
     });
-    cx.run_until_parked();
     let username = view.read_with(cx, |view, cx| view.username.focus_handle(cx));
     assert!(cx.update(|window, _| username.is_focused(window)));
     for key in ["tab", "tab", "enter"] {
@@ -1553,12 +1534,10 @@ fn toggling_a_popover_in_a_dialog_keeps_focus_off_the_dialog_search(cx: &mut Tes
             search: cx.new(|cx| mira_ui::primitives::Input::new("Search", cx).search()),
         }
     });
-    cx.run_until_parked();
     let trigger = cx.debug_bounds("options").unwrap().center();
     let search = view.read_with(cx, |view, cx| view.search.focus_handle(cx));
     for _ in 0..2 {
         cx.simulate_click(trigger, gpui::Modifiers::none());
-        cx.run_until_parked();
         assert!(!cx.update(|window, _| search.is_focused(window)));
     }
 }
@@ -1616,7 +1595,6 @@ fn tab_cycles_inside_an_open_popover_and_escape_still_closes_it(cx: &mut TestApp
             toggled: Rc::clone(&toggled),
         }
     });
-    cx.run_until_parked();
     for key in [
         "tab",
         "enter",
@@ -1673,10 +1651,8 @@ fn a_select_in_a_popover_picks_options_that_hang_below_the_popover(cx: &mut Test
             picked: picked.clone(),
         }
     });
-    cx.run_until_parked();
     let select = cx.debug_bounds("server").unwrap();
     cx.simulate_click(select.center(), Modifiers::none());
-    cx.run_until_parked();
     let eighth = point(
         select.center().x,
         select.bottom() + px(4.0 + 4.0 + 28.0 * 8.0 + 14.0),
@@ -1687,7 +1663,6 @@ fn a_select_in_a_popover_picks_options_that_hang_below_the_popover(cx: &mut Test
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     cx.simulate_mouse_up(eighth, MouseButton::Left, Modifiers::none());
-    cx.run_until_parked();
     assert_eq!(picked.get(), Some(8));
 }
 
@@ -1945,10 +1920,8 @@ fn text(input: &gpui::Entity<mira_ui::primitives::Input>, cx: &mut VisualTestCon
 fn clearing_a_search_keeps_it_ready_for_the_next_query(cx: &mut TestAppContext) {
     let (input, cx) = focused_input(|input| input.search(), cx);
     cx.simulate_input("Twig");
-    cx.run_until_parked();
     let clear = cx.debug_bounds("clear-search").unwrap().center();
     cx.simulate_click(clear, gpui::Modifiers::none());
-    cx.run_until_parked();
     assert_eq!(text(&input, cx), "");
     press(cx, "cmd-z");
     assert_eq!(text(&input, cx), "Twig");
@@ -2280,7 +2253,6 @@ impl Render for NarrowStatus {
 fn status_label_wraps_inside_a_narrow_container(cx: &mut TestAppContext) {
     cx.update(mira_ui::init);
     let (_, cx) = cx.add_window_view(|_, _| NarrowStatus);
-    cx.run_until_parked();
     let bounds = cx.debug_bounds("status").unwrap();
     assert!(bounds.size.width <= gpui::px(120.0));
     assert!(bounds.size.height > mira_ui::theme::LINE_BODY);
@@ -2332,7 +2304,6 @@ impl Render for NarrowSwitch {
 fn switch_description_wraps_inside_a_narrow_container(cx: &mut TestAppContext) {
     cx.update(mira_ui::init);
     let (_, cx) = cx.add_window_view(|_, _| NarrowSwitch);
-    cx.run_until_parked();
     let one_line = gpui::px(6.0) + mira_ui::theme::LINE_BODY + mira_ui::theme::LINE_CAPTION;
     assert!(cx.debug_bounds("switch").unwrap().size.height > one_line);
 }
@@ -2537,7 +2508,6 @@ fn an_entering_toast_leaves_controls_outside_its_pane_clickable(cx: &mut TestApp
         stack: Toaster::new(window, cx),
         clicks: clicks.clone(),
     });
-    cx.run_until_parked();
     let run = cx.debug_bounds("footer-action").unwrap();
     let stack = pane.read_with(cx, |pane, _| pane.stack.clone());
     cx.update(|window, cx| {
@@ -2587,7 +2557,6 @@ fn a_runtime_theme_changes_the_toolbar_and_its_controls_together(cx: &mut TestAp
     use gpui::px;
     cx.update(mira_ui::init);
     let (_, cx) = cx.add_window_view(|_, _| ThemedToolbar);
-    cx.run_until_parked();
     let sizes = |cx: &mut VisualTestContext| {
         let bar = cx.debug_bounds("tools").unwrap();
         let first = cx.debug_bounds("first").unwrap();
@@ -2630,8 +2599,7 @@ impl Render for Loot {
 #[gpui::test]
 fn table_skips_cells_without_a_column(cx: &mut TestAppContext) {
     cx.update(mira_ui::init);
-    let (_, cx) = cx.add_window_view(|_, _| Loot);
-    cx.run_until_parked();
+    cx.add_window_view(|_, _| Loot);
 }
 
 struct TooltipBesideFocus {
@@ -2675,7 +2643,6 @@ fn tab_opens_a_focusable_tooltip_and_escape_dismisses_it(cx: &mut TestAppContext
         TooltipBesideFocus { focus }
     });
     cx.simulate_accessibility_activation();
-    cx.run_until_parked();
     assert!(cx.debug_bounds("version-tooltip").is_none());
     press(cx, "tab");
     assert!(cx.debug_bounds("version-tooltip").is_some());
@@ -2710,7 +2677,6 @@ fn clicking_a_tooltip_trigger_leaves_focus_where_it_was(cx: &mut TestAppContext)
 fn a_tooltip_fades_as_soon_as_the_pointer_leaves_its_trigger(cx: &mut TestAppContext) {
     fn move_to(cx: &mut VisualTestContext, at: gpui::Point<gpui::Pixels>) {
         cx.simulate_mouse_move(at, None, gpui::Modifiers::none());
-        cx.run_until_parked();
     }
     fn gone_after_fade(cx: &mut VisualTestContext) -> bool {
         cx.executor()
@@ -2725,7 +2691,6 @@ fn a_tooltip_fades_as_soon_as_the_pointer_leaves_its_trigger(cx: &mut TestAppCon
         window.activate_window();
         TooltipBesideFocus { focus }
     });
-    cx.run_until_parked();
     let trigger = gpui::point(gpui::px(13.0), gpui::px(13.0));
 
     move_to(cx, trigger);
@@ -2767,7 +2732,6 @@ fn hover_cards_wait_for_a_rest_hand_off_without_stacking_and_close_at_once(
     fn move_to(cx: &mut VisualTestContext, x: f32, y: f32) -> (bool, bool) {
         use gpui::{Modifiers, point, px};
         cx.simulate_mouse_move(point(px(x), px(y)), None, Modifiers::none());
-        cx.run_until_parked();
         (
             cx.debug_bounds("a-card").is_some(),
             cx.debug_bounds("b-card").is_some(),
@@ -2781,7 +2745,6 @@ fn hover_cards_wait_for_a_rest_hand_off_without_stacking_and_close_at_once(
 
     cx.update(mira_ui::init);
     let (_, cx) = cx.add_window_view(|_, _| Cards);
-    cx.run_until_parked();
     let shown = move_to(cx, 50.0, 15.0);
     assert_eq!(shown, (false, false), "a passing pointer opens nothing");
     wait(cx, 1000);
@@ -2853,7 +2816,6 @@ fn a_resting_invalid_field_leaves_the_reveal_to_the_focused_control(cx: &mut Tes
             field,
         }
     });
-    cx.run_until_parked();
     let field = view.read_with(cx, |view, _| view.field.clone());
     cx.update(|window, cx| window.focus(&field.focus_handle(cx), cx));
     cx.run_until_parked();
@@ -2926,13 +2888,11 @@ fn an_open_hover_card_keeps_the_pointer_and_wheel_from_what_lies_beneath(cx: &mu
             }
         }
     });
-    cx.run_until_parked();
     cx.simulate_mouse_move(point(px(50.0), px(15.0)), None, Modifiers::none());
     cx.executor()
         .advance_clock(std::time::Duration::from_millis(1000));
     cx.run_until_parked();
     cx.simulate_mouse_move(point(px(50.0), px(16.0)), None, Modifiers::none());
-    cx.run_until_parked();
     let card = cx
         .debug_bounds("card-card")
         .expect("resting opens the card");
@@ -2948,9 +2908,7 @@ fn an_open_hover_card_keeps_the_pointer_and_wheel_from_what_lies_beneath(cx: &mu
     );
 
     cx.simulate_mouse_move(card.center(), None, Modifiers::none());
-    cx.run_until_parked();
     wheel(cx, card.center(), -80.0);
-    cx.run_until_parked();
 
     assert!(
         cx.debug_bounds("card-card").is_some(),
@@ -3010,13 +2968,11 @@ fn a_fitted_hover_card_is_as_wide_as_its_text_up_to_the_popover_width(cx: &mut T
             window.activate_window();
             FittedCard(body)
         });
-        cx.run_until_parked();
         cx.simulate_mouse_move(point(px(20.0), px(10.0)), None, Modifiers::none());
         cx.executor()
             .advance_clock(std::time::Duration::from_millis(1000));
         cx.run_until_parked();
         cx.simulate_mouse_move(point(px(20.0), px(11.0)), None, Modifiers::none());
-        cx.run_until_parked();
         cx.debug_bounds("fit-card")
             .expect("resting opens the card")
             .size
@@ -3058,7 +3014,6 @@ fn the_focus_ring_survives_pointer_moves_until_a_click(cx: &mut TestAppContext) 
             target: cx.focus_handle().tab_stop(true),
         }
     });
-    cx.run_until_parked();
     let target = view.read_with(cx, |view, _| view.target.clone());
     let ring = |cx: &mut VisualTestContext| {
         cx.update(|window, cx| mira_ui::nav::keyboard_focused(&target, window, cx))
@@ -3137,7 +3092,6 @@ fn show(
             moves: Rc::clone(&moves),
         }
     });
-    cx.run_until_parked();
     (moves, cx)
 }
 
@@ -3165,7 +3119,6 @@ fn lift(cx: &mut VisualTestContext, x: f32, from_y: f32, to_y: f32) {
 fn release(cx: &mut VisualTestContext, x: f32, y: f32) {
     use gpui::{Modifiers, MouseButton, point, px};
     cx.simulate_mouse_up(point(px(x), px(y)), MouseButton::Left, Modifiers::none());
-    cx.run_until_parked();
 }
 
 #[gpui::test]
@@ -3327,7 +3280,6 @@ fn roamers<'a>(
             heard: heard.clone(),
         }
     });
-    cx.run_until_parked();
     (view, heard, cx)
 }
 
@@ -3654,14 +3606,12 @@ impl Bar<'_> {
         use gpui::{Modifiers, point, px};
         self.cx
             .simulate_click(point(px(x), px(y)), Modifiers::none());
-        self.cx.run_until_parked();
     }
 
     fn hover(&mut self, (x, y): (f32, f32)) {
         use gpui::{Modifiers, point, px};
         self.cx
             .simulate_mouse_move(point(px(x), px(y)), None, Modifiers::none());
-        self.cx.run_until_parked();
     }
 
     fn keys(&mut self, keys: &'static str) {
@@ -3676,7 +3626,6 @@ impl Bar<'_> {
             is_held: true,
             prefer_character_input: false,
         });
-        self.cx.run_until_parked();
     }
 
     fn chosen(&self) -> Vec<&'static str> {
@@ -3925,7 +3874,6 @@ fn attack_bar(
             chosen: Rc::clone(&chosen),
         }
     });
-    cx.run_until_parked();
     (chosen, cx)
 }
 
@@ -3956,7 +3904,6 @@ fn an_open_popover_closes_when_its_window_stops_being_active(cx: &mut TestAppCon
     press(cx, "enter");
     assert!(cx.debug_bounds("popover-panel").is_some());
     cx.deactivate_window();
-    cx.run_until_parked();
     assert!(
         cx.debug_bounds("popover-panel").is_none(),
         "a popover left open behind another window would still react to the pointer"
@@ -3997,10 +3944,8 @@ fn an_open_popover_closes_once_its_trigger_scrolls_out_of_view(cx: &mut TestAppC
             PopoverInPane { pane }
         }
     });
-    cx.run_until_parked();
     let scroll = |cx: &mut VisualTestContext, dy: f32| {
         wheel(cx, point(px(600.0), px(600.0)), dy);
-        cx.run_until_parked();
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
     };
@@ -4032,7 +3977,6 @@ fn arrows_continue_from_a_clicked_row_in_a_row_popover(cx: &mut TestAppContext) 
         point(panel.left() + px(40.0), panel.top() + px(18.0)),
         Modifiers::none(),
     );
-    cx.run_until_parked();
     for key in ["down", "down", "enter"] {
         press(cx, key);
     }
@@ -4065,7 +4009,6 @@ fn a_row_popover_reached_by_hover_starts_like_a_clicked_one(cx: &mut TestAppCont
     }
     for x in [40.0, 41.0] {
         cx.simulate_mouse_move(point(px(x), px(13.0)), None, Modifiers::none());
-        cx.run_until_parked();
     }
     assert!(cx.debug_bounds("popover-panel").is_some());
     press(cx, "down");
@@ -4079,7 +4022,6 @@ fn the_first_arrow_in_a_clicked_row_popover_lands_on_an_end_row(cx: &mut TestApp
     let (chosen, cx) = attack_bar(cx);
     for keys in ["down space escape", "up enter"] {
         cx.simulate_click(point(px(40.0), px(13.0)), Modifiers::none());
-        cx.run_until_parked();
         for key in keys.split(' ') {
             press(cx, key);
         }
@@ -4213,7 +4155,6 @@ fn double_clicking_a_tab_or_pressing_enter_on_it_opens_it(cx: &mut TestAppContex
 
     let second = cx.debug_bounds("profile-1").unwrap().center();
     cx.simulate_click(second, Modifiers::none());
-    cx.run_until_parked();
     assert_eq!(profiles.read_with(cx, |view, _| view.selected), 1);
     assert!(chosen.borrow().is_empty());
     cx.simulate_event(MouseDownEvent {
@@ -4228,7 +4169,6 @@ fn double_clicking_a_tab_or_pressing_enter_on_it_opens_it(cx: &mut TestAppContex
         click_count: 2,
         ..Default::default()
     });
-    cx.run_until_parked();
     assert_eq!(*chosen.borrow(), ["open 1"]);
 
     press(cx, "down");
@@ -4264,10 +4204,8 @@ fn a_tab_menu_opens_for_the_selected_tab_from_the_keyboard(cx: &mut TestAppConte
 
     let third = cx.debug_bounds("profile-2").unwrap().center();
     cx.simulate_mouse_move(third, None, Modifiers::none());
-    cx.run_until_parked();
     cx.simulate_mouse_down(third, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(third, MouseButton::Right, Modifiers::none());
-    cx.run_until_parked();
     cx.executor()
         .advance_clock(std::time::Duration::from_secs(1));
     cx.run_until_parked();
@@ -4343,7 +4281,6 @@ fn a_row_menu_opens_for_the_selected_row_from_the_keyboard(cx: &mut TestAppConte
     let third = cx.debug_bounds("row-2").unwrap().center();
     cx.simulate_mouse_down(third, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(third, MouseButton::Right, Modifiers::none());
-    cx.run_until_parked();
     press(cx, "down");
     press(cx, "enter");
     assert_eq!(*chosen.borrow(), ["copy Helm", "copy Cape"]);
@@ -4358,7 +4295,6 @@ fn a_row_menu_opens_for_the_selected_row_from_the_keyboard(cx: &mut TestAppConte
     cx.run_until_parked();
     let cape = cx.debug_bounds("row-1").unwrap().center();
     cx.simulate_click(cape, Modifiers::none());
-    cx.run_until_parked();
     assert!(cx.debug_bounds("menu-panel").is_none());
 }
 
@@ -4696,10 +4632,8 @@ fn scrolling_a_popup_over_a_pane_leaves_the_panes_scrollbar_hidden(cx: &mut Test
             pane: gpui::ScrollHandle::new(),
         }
     });
-    cx.run_until_parked();
     let scroll = |cx: &mut VisualTestContext, x: f32, y: f32| {
         wheel(cx, point(px(x), px(y)), -80.0);
-        cx.run_until_parked();
         cx.update(|window, cx| window.simulate_next_frame(cx));
         cx.run_until_parked();
     };
@@ -4741,7 +4675,6 @@ fn a_virtual_list_reports_the_rows_it_shows_as_it_scrolls(cx: &mut TestAppContex
             WatchedList(seen)
         }
     });
-    cx.run_until_parked();
     let first = seen
         .borrow()
         .last()
@@ -4750,7 +4683,6 @@ fn a_virtual_list_reports_the_rows_it_shows_as_it_scrolls(cx: &mut TestAppContex
     assert_eq!(first.start, 0);
     assert!(first.len() < 20, "{first:?}");
     wheel(cx, point(px(100.0), px(100.0)), -2000.0);
-    cx.run_until_parked();
     cx.update(|window, cx| window.simulate_next_frame(cx));
     cx.run_until_parked();
     let scrolled = seen.borrow().last().cloned().unwrap();
@@ -4843,9 +4775,7 @@ fn a_shortcut_field_started_by_a_click_hands_keys_back_when_done(cx: &mut TestAp
             next: next.clone(),
         }
     });
-    cx.run_until_parked();
     cx.simulate_click(point(px(20.0), px(12.0)), Modifiers::none());
-    cx.run_until_parked();
     press(cx, "backspace");
     assert_eq!(recorded.take(), None);
     press(cx, "cmd-w");
@@ -4914,7 +4844,6 @@ fn a_keyboard_restart_after_a_click_shows_its_ring_when_done(cx: &mut TestAppCon
     });
     cx.run_until_parked();
     cx.simulate_click(point(px(20.0), px(12.0)), Modifiers::none());
-    cx.run_until_parked();
     press(cx, "cmd-k");
     assert!(cx.debug_bounds("shortcut-ring").is_none());
     press(cx, "enter");
@@ -4946,9 +4875,7 @@ fn clicking_a_trailing_switch_label_toggles_it(cx: &mut TestAppContext) {
     cx.update(mira_ui::init);
     let toggled = Rc::new(Cell::new(None));
     let (_, cx) = cx.add_window_view(|_, _| TrailingSwitch(toggled.clone()));
-    cx.run_until_parked();
     cx.simulate_click(point(px(20.0), px(14.0)), Modifiers::none());
-    cx.run_until_parked();
     assert_eq!(toggled.get(), Some(true));
 }
 
@@ -4991,7 +4918,6 @@ fn a_scrolling_tab_list_scrolls_inside_a_short_sidebar(cx: &mut TestAppContext) 
     let list = scroll.bounds();
     assert!(list.bottom() <= px(300.0), "{list:?}");
     wheel(cx, list.origin + point(px(40.0), px(40.0)), -120.0);
-    cx.run_until_parked();
     assert!(scroll.offset().y < px(0.0), "{:?}", scroll.offset());
 }
 
@@ -5083,7 +5009,6 @@ fn picking_a_row_on_screen_keeps_the_log_following(cx: &mut TestAppContext) {
 
     cx.simulate_mouse_down(middle, MouseButton::Right, Modifiers::none());
     cx.simulate_mouse_up(middle, MouseButton::Right, Modifiers::none());
-    cx.run_until_parked();
     assert!(state.selection().is_some());
     assert!(
         cx.debug_bounds("log-jump").is_none(),
@@ -5091,14 +5016,12 @@ fn picking_a_row_on_screen_keeps_the_log_following(cx: &mut TestAppContext) {
     );
     cx.simulate_keystrokes("escape");
     cx.simulate_click(point(middle.x, middle.y + px(40.0)), Modifiers::none());
-    cx.run_until_parked();
     assert!(
         cx.debug_bounds("log-jump").is_none(),
         "clicking a row on screen offered Jump to latest"
     );
 
     wheel(cx, middle, 200.0);
-    cx.run_until_parked();
     assert!(
         cx.debug_bounds("log-jump").is_some(),
         "scrolling up didn't offer Jump to latest"
@@ -5122,7 +5045,6 @@ fn a_log_shows_its_scrollbar_only_when_the_reader_scrolls(cx: &mut TestAppContex
 
     let size = cx.update(|window, _| window.viewport_size());
     wheel(cx, point(size.width / 2.0, size.height / 2.0), 200.0);
-    cx.run_until_parked();
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     assert!(
@@ -5214,7 +5136,6 @@ fn dragging_past_the_bottom_and_back_keeps_the_thumb_on_the_pointer_and_lets_go_
         for step in 1..=steps {
             let y = from + (to - from) * (step as f32 / steps as f32);
             cx.simulate_mouse_move(point(edge, y), MouseButton::Left, Modifiers::none());
-            cx.run_until_parked();
         }
     };
     drag_to(cx, thumb.center().y, size.height / 3.0);
@@ -5253,7 +5174,6 @@ fn clicking_a_stack_taller_than_the_pane_keeps_the_log_where_it_is(cx: &mut Test
         point(size.width / 2.0, size.height / 2.0),
         Modifiers::none(),
     );
-    cx.run_until_parked();
     assert_eq!(state.selection(), Some(39..40));
     assert!(
         cx.debug_bounds("log-jump").is_none(),
@@ -5272,7 +5192,6 @@ fn dragging_a_short_log_of_tall_rows_keeps_the_thumb_on_the_pointer(cx: &mut Tes
     for step in 1..=10 {
         let pointer = grab.y - travel * (step as f32 / 10.0);
         cx.simulate_mouse_move(point(edge, pointer), MouseButton::Left, Modifiers::none());
-        cx.run_until_parked();
         let moved = cx
             .debug_bounds("scrollbar-thumb")
             .expect("the thumb stays shown");
@@ -5313,7 +5232,6 @@ fn the_pinned_header_settles_on_the_next_frame_as_rows_arrive(cx: &mut TestAppCo
         let state = state.clone();
         move |_, _| SectionedTrace { state }
     });
-    cx.run_until_parked();
     for _ in 0..60 {
         let len = state.len();
         state.splice(len..len, 1);
@@ -5350,7 +5268,6 @@ fn dragging_through_short_rows_between_tall_ones_never_jumps_to_the_end(cx: &mut
     for step in 1..=6 {
         let pointer = grab.y + travel * (step as f32 / 12.0);
         cx.simulate_mouse_move(point(edge, pointer), MouseButton::Left, Modifiers::none());
-        cx.run_until_parked();
         assert!(
             !state.following(),
             "step {step}: the list jumped to the end with the thumb halfway down"
@@ -5375,7 +5292,6 @@ fn dragging_halfway_down_a_log_with_a_short_tail_stays_halfway(cx: &mut TestAppC
     for step in 1..=5 {
         let pointer = grab.y + travel * (step as f32 / 10.0);
         cx.simulate_mouse_move(point(edge, pointer), MouseButton::Left, Modifiers::none());
-        cx.run_until_parked();
         let moved = cx
             .debug_bounds("scrollbar-thumb")
             .expect("the thumb stays shown");
@@ -5413,9 +5329,7 @@ fn resizing_a_paused_log_keeps_its_scrollbar_from_jumping_to_the_end(cx: &mut Te
     cx.simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
     let up = point(edge, thumb.center().y - px(5.0));
     cx.simulate_mouse_move(up, MouseButton::Left, Modifiers::none());
-    cx.run_until_parked();
     cx.simulate_mouse_up(up, MouseButton::Left, Modifiers::none());
-    cx.run_until_parked();
     assert!(
         !state.following(),
         "dragging the thumb up jumped the log to its newest row"
@@ -5447,7 +5361,6 @@ fn a_scrolled_path_keeps_its_end_in_view_when_its_box_narrows(cx: &mut TestAppCo
     let (view, cx) = cx.add_window_view(|_, _| ScriptPath {
         width: width.clone(),
     });
-    cx.run_until_parked();
     let pointer = cx.debug_bounds("marquee-box").unwrap().center();
     cx.simulate_mouse_move(pointer, None, gpui::Modifiers::none());
     cx.executor()
@@ -5544,7 +5457,6 @@ fn a_held_key_toggles_a_multiple_toggle_group_segment_once(cx: &mut TestAppConte
             is_held,
             prefer_character_input: false,
         });
-        cx.run_until_parked();
     }
     let on = days.read_with(cx, |days, _| days.on.clone());
     assert_eq!(on, [false, false, false, false, true]);
