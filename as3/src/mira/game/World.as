@@ -318,7 +318,7 @@ public class World
     }
 
     [BridgeExport]
-    public static function getAvailableMonstersHere():Array
+    public static function getAvailableMonstersHere(first:Object = null):*
     {
       var game:Object = Main.Game;
       var monsters:Array = [];
@@ -327,19 +327,45 @@ public class World
         return monsters;
       }
 
-      var cell:String = String(game.world.strFrame || "").toLowerCase();
+      var cell:String = String(game.world.strFrame || "");
+      var lowerCell:String = cell.toLowerCase();
       for each (var mon:Object in game.world.monsters)
       {
-        if (!mon || !mon.objData || !mon.dataLeaf || !mon.pMC || !(mon.dataLeaf.intState > 0)
-            || String(mon.dataLeaf.strFrame || "").toLowerCase() != cell)
+        var leaf:Object = mon ? mon.dataLeaf : null;
+        if (!leaf || !mon.objData || !mon.pMC || !(leaf.intState > 0)
+            || (leaf.strFrame !== cell && String(leaf.strFrame || "").toLowerCase() != lowerCell))
         {
           continue;
         }
 
-        monsters.push({
-          monMapId: Number(mon.dataLeaf.MonMapID),
-          name: String(mon.objData.strMonName || "")
-        });
+        var id:Number = Number(leaf.MonMapID);
+        if (first != null)
+        {
+          if (!(id > 0) || id != int(id))
+          {
+            continue;
+          }
+          if (id === first || first === "*")
+          {
+            return id;
+          }
+          if (first is Number)
+          {
+            continue;
+          }
+          var name:* = mon.objData.strMonName;
+          if (!Names.NON_ASCII.test(name))
+          {
+            if (Names.matches(name, String(first)))
+            {
+              return id;
+            }
+            continue;
+          }
+          // Rust compares Unicode names. Keep this row and all later candidates in order.
+          first = null;
+        }
+        monsters.push({monMapId: id, name: String(mon.objData.strMonName || "")});
       }
 
       return monsters;

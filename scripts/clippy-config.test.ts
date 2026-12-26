@@ -50,6 +50,7 @@ const embeddedLists = new Set([
   "combat.getSnapshot",
   "flash.selectArrayObjects",
   "shops.getShop",
+  "world.getAvailableMonstersHere",
   "world.getJumpChoices",
 ]);
 
