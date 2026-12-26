@@ -1158,11 +1158,26 @@ impl Callbacks<'_> {
         for name in ["skua.availableMonsters", "skua.getMonsters"] {
             assert_eq!(self.json_text(name, json!([])), json!([rat]));
         }
+        let spawned = |query: Json| self.call("skua.monsterSpawnReady", json!([query]));
+        assert_eq!(spawned(json!(8)), true);
+        self.set("world.myAvatar.dataLeaf.intState", json!(1));
+        for query in [json!(null), json!("rat"), json!(52), json!(9)] {
+            assert_eq!(spawned(query), true);
+        }
+        assert_eq!(spawned(json!(8)), false);
+        assert_eq!(spawned(json!("*")), false);
         assert_eq!(
             self.json_text("skua.GetMonsterAuraByName", json!(["rat"])),
             json!([{"nam":"Weak","val":4}])
         );
         assert_eq!(self.get("world.monsters"), before);
+        self.set("world.monsters.0.objData.strMonName", json!("Rät"));
+        assert_eq!(spawned(json!("rät")), Json::Null);
+        self.set("world.monsters.0.objData.strMonName", json!("Rat"));
+        self.set("world.monsters.3.objData.strMonName", json!("Bat"));
+        self.set("world.monsters.3.objData.MonID", json!("bad"));
+        assert_eq!(spawned(json!("rat")), Json::Null);
+        self.set("world.monsters.3", before[3].clone());
     }
 
     fn check_skua_reads(&self) {
