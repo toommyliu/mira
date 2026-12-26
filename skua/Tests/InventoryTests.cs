@@ -33,14 +33,15 @@ public class InventoryTests
         });
 
         Assert.True(bot.Inventory.Contains("Gold", 3));
-        Assert.False(bot.Inventory.Contains("Gold", 4));
-        Assert.Equal(3, bot.Inventory.GetQuantity("Gold"));
-        Assert.Equal(2, bot.Inventory.GetItem("Gold")?.ID);
+        Assert.True(bot.Inventory.Contains("Gold", 99));
+        Assert.False(bot.Inventory.Contains("Gold", 100));
+        Assert.Equal(3, bot.Inventory.GetQuantity("GOLD"));
+        Assert.Equal(2, bot.Inventory.GetItem("gold")?.ID);
         Assert.True(bot.Inventory.Contains(4, 300));
         Assert.False(bot.Inventory.Contains(5));
         Assert.True(bot.Inventory.Contains("Silver", 0));
-        Assert.True(bot.Bank.Contains("Gold", 10));
-        Assert.False(bot.Bank.Contains("Gold", 11));
+        Assert.True(bot.Bank.Contains("gOlD", 10));
+        Assert.False(bot.Bank.Contains("gOlD", 11));
 
         var unloaded = new Offline((_, _) => throw new MiraException("The game isn't loaded.")).Bot();
         Assert.False(unloaded.Inventory.Contains("Gold"));

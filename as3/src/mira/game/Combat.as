@@ -121,14 +121,14 @@ package mira.game {
       return skill.actID !== previousActionId || skill.ts !== previousTimestamp;
     }
 
+    private static function activeSkill(world:Object, index:Number):Object {
+      return world.actions && world.actions.active ? world.actions.active[index] : null;
+    }
+
     [BridgeExport]
     public static function getConsumableSkillItem():Object {
       var game:Object = Main.Game;
-      if (!game.world.actions || !game.world.actions.active) {
-        return null;
-      }
-
-      var skill:Object = game.world.actions.active[CONSUMABLE_SKILL_INDEX];
+      var skill:Object = activeSkill(game.world, CONSUMABLE_SKILL_INDEX);
       if (!skill || skill.ref != "i1" || skill.sArg1 == null) {
         return null;
       }
@@ -153,7 +153,7 @@ package mira.game {
     [BridgeExport]
     public static function useSkill(index:String, selector:Object = null, force:Boolean = false):Boolean {
       var game:Object = Main.Game;
-      var skill:Object = game.world.actions.active[parseInt(index)];
+      var skill:Object = activeSkill(game.world, parseInt(index));
       if (!skill || !World.hasCellUserData(game.world)) {
         return false;
       }
@@ -189,16 +189,8 @@ package mira.game {
 
     [BridgeExport]
     public static function getSkillCooldownRemaining(index:int):int {
-      if (!Player.hasAvatar()) {
-        return 0;
-      }
-      var game:Object = Main.Game;
-      var skill:* = game.world.actions.active[index];
-      if (!skill) {
-        return 0;
-      }
-
-      return cooldown(skill);
+      var skill:Object = Player.hasAvatar() ? activeSkill(Main.Game.world, index) : null;
+      return skill ? cooldown(skill) : 0;
     }
 
     private static function hasSpiritPower(leaf:Object, needed:int):Boolean {
@@ -230,7 +222,7 @@ package mira.game {
 
     internal static function skillReady(index:int, ignoreTarget:Boolean):Boolean {
       var world:Object = Main.Game.world;
-      var skill:Object = world.actions && world.actions.active ? world.actions.active[index] : null;
+      var skill:Object = activeSkill(world, index);
       return skill != null && isCastable(world, skill, null, ignoreTarget) && !isCoolingDown(world, skill);
     }
 

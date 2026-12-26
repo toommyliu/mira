@@ -582,7 +582,7 @@ mod tests {
         let loader = FakeLoader::new(|callback, _| match callback {
             "player.getReadiness" => Ok(readiness(false, false, false)),
             "player.getFactions" | "player.getAura" | "player.getMap" => Ok(Value::Null),
-            "player.getAuras" | "outfits.getAll" => Ok(Value::List(vec![])),
+            "player.getAuras" | "outfits.getNames" => Ok(Value::List(vec![])),
             "player.hasAura" | "player.isAlive" => Ok(Value::Bool(false)),
             "player.getHp" | "player.getAcs" => Ok(Value::Number(0.0)),
             "player.getAvatarState" => Ok(Value::Null),
@@ -713,7 +713,7 @@ mod tests {
                     asked.borrow_mut().push(args[0].clone());
                     Value::Bool(true)
                 }
-                "outfits.getAll" => value(json!([{ "name": "Farming" }, { "name": "Boss" }])),
+                "outfits.getNames" => value(json!(["Farming", "Boss"])),
                 other => panic!("unexpected call {other}"),
             })
         });

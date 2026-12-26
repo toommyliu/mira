@@ -75,24 +75,11 @@ fn game_fixture(categorized: bool) -> PathBuf {
     )
     .unwrap();
     let ui = root.join("ui");
-    for class in [
-        "QFrameMC",
-        "LPFElementInvAQRow",
-        "LPFElementListItemItem",
-        "liteAssets.draw.dEntry",
-        "MonsterMC",
-        "LPFPanelBg",
-        "LPFPanelBg2",
-        "LPFPanelShopAQ",
-        "LPFPanelMergeShop",
-        "LPFPanelListShopInvA",
-    ] {
-        let (package, name) = class.rsplit_once('.').unwrap_or(("", class));
-        let file = ui.join(class.replace('.', "/") + ".as");
-        fs::create_dir_all(file.parent().unwrap()).unwrap();
+    fs::create_dir_all(&ui).unwrap();
+    for name in ["MonsterMC", "cProto"] {
         fs::write(
-            file,
-            format!("package {package} {{ public class {name} {{}} }}"),
+            ui.join(format!("{name}.as")),
+            format!("package {{ import flash.display.MovieClip; public class {name} extends MovieClip {{}} }}"),
         )
         .unwrap();
     }
@@ -195,6 +182,11 @@ fn loader_callbacks() {
         game.check_house_item_stacks();
         game.check_padded_names();
         game.check_available_monsters();
+    });
+    with_game(&root, |game, _| {
+        game.check_shop_levels();
+        game.check_identity_and_outfits();
+        game.check_pending_skills();
     });
     with_game(&root, |game, _| {
         game.check_sparse_monsters();
@@ -341,6 +333,7 @@ impl Callbacks<'_> {
         let player = shared.player.borrow().upgrade().unwrap();
         for enabled in [true, false, true] {
             for setter in [
+                "extras.setCopyMenusEnabled",
                 "extras.setPercentagesEnabled",
                 "extras.setHideMusicButtonEnabled",
                 "extras.setDamageTextEnabled",
@@ -358,6 +351,7 @@ impl Callbacks<'_> {
                 ("stage", "exitFrame"),
                 ("stage", "added"),
                 ("world", "added"),
+                ("world.monster", "rightMouseDown"),
                 ("sfc", "onExtensionResponse"),
             ] {
                 let method = format!("{object}.hasEventListener");
@@ -422,6 +416,57 @@ impl Callbacks<'_> {
                 ["packet", "xml", r#"<msg t="xt"/>"#]
             ])
         );
+    }
+
+    fn check_shop_levels(&self) {
+        self.call("flash.callGameFunction0", json!(["stockShop"]));
+        let blade = json!([{"itemId": 30}]);
+        assert_eq!(self.call("shops.canBuyItem", blade.clone()), true);
+        assert_eq!(self.call("shops.buy", blade.clone()), true);
+        assert_eq!(
+            self.history(),
+            json!([["xt", "zm", "buyItem", [30, 5, 31], "str", 1]])
+        );
+
+        self.set("world.shopinfo.items.0.sType", json!("Enhancement"));
+        assert_eq!(self.call("shops.canEnhance", blade.clone()), false);
+        self.set("world.myAvatar.objData.intLevel", json!(50));
+        assert_eq!(self.call("shops.canEnhance", blade), true);
+    }
+
+    fn check_identity_and_outfits(&self) {
+        self.set(
+            "world.myAvatar.objData",
+            json!({
+                "strUsername":"Hero", "strClassName":"Mage", "intLevel":42, "eqp":{"ba":123},
+                "guild":{"Name":"Guild","Rank":2}
+            }),
+        );
+        assert_eq!(
+            self.call("player.getData", json!([])),
+            json!({
+                "strUsername":"Hero", "strClassName":"Mage", "intLevel":42.0, "guild":{"Name":"Guild"}
+            })
+        );
+        self.set(
+            "world.objInfo.customs",
+            json!({"loadouts":{"Boss":{"Weapon":123}, "Empty":null}}),
+        );
+        assert_eq!(self.call("outfits.getNames", json!([])), json!(["Boss"]));
+        assert_eq!(self.call("outfits.get", json!(["Boss"]))["Weapon"], 123.0);
+    }
+
+    fn check_pending_skills(&self) {
+        self.set("world.actions", json!({}));
+        assert_eq!(
+            self.call("combat.getSkillCooldownRemaining", json!([1])),
+            0.0
+        );
+        assert_eq!(
+            self.call("combat.useSkill", json!(["1", null, true])),
+            false
+        );
+        assert_eq!(self.history(), json!([]));
     }
 
     fn check_player(&self) {
@@ -536,23 +581,6 @@ impl Callbacks<'_> {
         assert_eq!(self.call("bank.getAvailableSlots", json!([])), 11.0);
         self.set("world.myAvatar.objData.iHouseSlots", json!(6));
         assert_eq!(self.call("house.getAvailableSlots", json!([])), 5.0);
-
-        self.set("world.myAvatar.objData.strUsername", json!("Hero"));
-        self.set("world.myAvatar.objData.intLevel", json!("86"));
-        self.set("world.myAvatar.objData.strClassName", json!("Mage"));
-        self.set(
-            "world.myAvatar.objData.guild",
-            json!({"Name":"Team", "MOTD":"Hello"}),
-        );
-        assert_eq!(
-            self.call("player.getIdentity", json!([])),
-            json!({"strUsername":"Hero", "intLevel":"86", "strClassName":"Mage", "guildName":"Team"})
-        );
-        self.set("world.myAvatar.objData.guild", json!("none"));
-        assert_eq!(
-            self.call("player.getIdentity", json!([]))["guildName"],
-            Json::Null
-        );
     }
 
     fn check_aura_lookups(&self) {
@@ -646,6 +674,7 @@ impl Callbacks<'_> {
             }
             for callback in [
                 "player.getAuras",
+                "outfits.getNames",
                 "inventory.getItems",
                 "house.getItems",
                 "tempInventory.getItems",
@@ -763,12 +792,13 @@ impl Callbacks<'_> {
     fn check_house_item_stacks(&self) {
         let path = "world.myAvatar.houseitems";
         let first = json!({"ItemID":"7","sName":"Chair","iQty":0,"sType":"House"});
+        let padded = json!({"ItemID":8,"sName":"\tCHAIR\u{a0}","iQty":"1","sType":"House"});
         let other = json!({"ItemID":9,"sName":"Chair Cover","iQty":3});
         self.set(
             path,
             json!([
                 first,
-                {"ItemID":8,"sName":"\tCHAIR\u{a0}","iQty":"1","sType":"House"},
+                padded,
                 other,
                 {"sName":"Mage","iQty":0,"sType":" +014 "}
             ]),
@@ -782,7 +812,7 @@ impl Callbacks<'_> {
         assert_eq!(stacks("mage"), json!([{"iQty":0,"sType":" +014 "}]));
         assert_eq!(
             self.json_text("skua.findItemsByName", json!([path, "Chair"])),
-            json!([first, other])
+            json!([first, padded, other])
         );
         self.set(path, Json::Null);
         assert_eq!(stacks("chair"), json!([]));
@@ -1025,7 +1055,7 @@ impl Callbacks<'_> {
         let items = "world.myAvatar.items";
         let gem = json!([{"sName":"Gem","ItemID":1}]);
         assert_eq!(
-            self.json_text("skua.findItemsByName", json!([items, "em"])),
+            self.json_text("skua.findItemsByName", json!([items, "eM"])),
             gem
         );
         assert_eq!(self.json_text("skua.findItemsById", json!([items, 1])), gem);

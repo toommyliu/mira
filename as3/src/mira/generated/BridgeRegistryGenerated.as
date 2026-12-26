@@ -115,7 +115,7 @@ package mira.generated
       external.externalize("items.locate", Items.locate);
       external.externalize("outfits.equip", Outfits.equip);
       external.externalize("outfits.get", Outfits.get);
-      external.externalize("outfits.getAll", Outfits.getAll);
+      external.externalize("outfits.getNames", Outfits.getNames);
       external.externalize("outfits.isEquipped", Outfits.isEquipped);
       external.externalize("outfits.wear", Outfits.wear);
       external.externalize("player.getAcs", Player.getAcs);
@@ -125,6 +125,7 @@ package mira.generated
       external.externalize("player.getCell", Player.getCell);
       external.externalize("player.getCharId", Player.getCharId);
       external.externalize("player.getClassName", Player.getClassName);
+      external.externalize("player.getData", Player.getData);
       external.externalize("player.getFaction", Player.getFaction);
       external.externalize("player.getFactionRank", Player.getFactionRank);
       external.externalize("player.getFactionRep", Player.getFactionRep);
@@ -132,7 +133,6 @@ package mira.generated
       external.externalize("player.getGender", Player.getGender);
       external.externalize("player.getGold", Player.getGold);
       external.externalize("player.getHp", Player.getHp);
-      external.externalize("player.getIdentity", Player.getIdentity);
       external.externalize("player.getLevel", Player.getLevel);
       external.externalize("player.getMap", Player.getMap);
       external.externalize("player.getMaxHp", Player.getMaxHp);
