@@ -243,6 +243,13 @@ fn snapshot_missing_inputs() {
 }
 
 #[test]
+fn snapshot_an_account_logging_in() {
+    at_both_sizes("manager-account-logging-in", |manager, _, cx| {
+        show_login(Login::LoggingIn { attempt: 1, of: 3 }, manager, cx)
+    });
+}
+
+#[test]
 fn snapshot_choosing_a_server() {
     at_both_sizes("manager-account-server", |manager, _, cx| {
         cx.set_global(ServerDirectory::sample(servers()));

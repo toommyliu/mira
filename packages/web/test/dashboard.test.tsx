@@ -3164,6 +3164,18 @@ test("on a phone, accounts that need you always show their fixes", async () => {
   expect(fixes()).toEqual(["Log in"]);
 });
 
+test("the account title shows one status while logging in", () => {
+  const ruby = account("ruby", {
+    status: "starting",
+    statusLabel: "Starting",
+    login: "loggingIn",
+    attempt: [1, 3],
+    script: null,
+  });
+  show(fleet({ accounts: [ruby] }), page);
+  expect(find(".account-title").textContent).toBe("rubyStarting");
+});
+
 test("the account page says which script is waiting and sends it the choice", async () => {
   const request = { op: "choose", title: null, message: "Which reward?", choices: ["Axe", "Cape"] };
   const asking = account("ruby", {
