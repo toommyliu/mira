@@ -1177,16 +1177,30 @@ mod tests {
     use super::*;
     use crate::domain::testing::{FakeLoader, readiness, value};
 
+    fn matching(args: &[Value], items: serde_json::Value) -> Value {
+        let [Value::List(ids)] = args else {
+            panic!("expected a list of item IDs");
+        };
+        let Value::List(mut rows) = value(items) else {
+            panic!("expected a list of items");
+        };
+        rows.retain(|row| matches!(row, Value::Object(row) if ids.contains(&row["itemId"])));
+        Value::List(rows)
+    }
+
     fn game(quests: serde_json::Value) -> FakeLoader {
         FakeLoader::new(move |callback, args| {
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, true),
                 "bank.isLoaded" => Value::Bool(true),
                 "quests.getLoaded" => value(quests.clone()),
-                "items.holdings" => value(json!([
-                   {"itemId":1,"quantity":3}, {"itemId":1,"quantity":4,"bank":true},
-                   {"itemId":2,"quantity":5}
-                ])),
+                "items.holdings" => matching(
+                    args,
+                    json!([
+                       {"itemId":1,"quantity":3}, {"itemId":1,"quantity":4,"bank":true},
+                       {"itemId":2,"quantity":5}
+                    ]),
+                ),
                 "inventory.getItems" => value(json!([
                     { "itemId": 1, "name": "Bone Dust", "quantity": 3, "maxStack": 99 },
                     { "itemId": 10, "name": "Echo", "quantity": 1, "maxStack": 1,
@@ -1475,10 +1489,10 @@ mod tests {
     }
 
     fn blacksmith() -> FakeLoader {
-        FakeLoader::new(|callback, _| {
+        FakeLoader::new(|callback, args| {
             Ok(match callback {
                 "player.getReadiness" => readiness(true, true, true),
-                "items.holdings" => value(json!([{"itemId":10, "quantity":1, "rank":10}])),
+                "items.holdings" => matching(args, json!([{"itemId":10, "quantity":1, "rank":10}])),
                 "shops.getShop" => value(json!({
                     "id": 1234, "name": "Blacksmith", "items": [
                         { "shopItemId": 7, "itemId": 70, "name": "Iron Helm", "cost": 10 },
