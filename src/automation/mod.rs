@@ -130,8 +130,13 @@ mod tests {
         task::{Context, Wake, Waker},
     };
 
+    use serde_json::json;
+
     use super::*;
-    use crate::bridge::{Bridge, Event, Events};
+    use crate::{
+        bridge::{Bridge, Event, Events},
+        domain::testing::packet,
+    };
     use settings::Automation;
 
     #[derive(Default)]
@@ -168,12 +173,8 @@ mod tests {
         let wakes = Arc::new(Wakes::default());
         let waker = Waker::from(wakes.clone());
         let mut cx = Context::from_waker(&waker);
-        let afk = Event::ExtensionResponse {
-            packet: r#"{"type":"str","dataObj":["uotls","-1","player1","afk:true"]}"#.into(),
-        };
-        let zone = Event::ExtensionResponse {
-            packet: r#"{"type":"json","dataObj":{"cmd":"event","args":{"zoneSet":"A"}}}"#.into(),
-        };
+        let afk = packet(json!(["uotls", "-1", "player1", "afk:true"]));
+        let zone = packet(json!({ "cmd": "event", "args": { "zoneSet": "A" } }));
         assert!(tasks.as_mut().poll(&mut cx).is_pending());
         assert_eq!(events.mailbox_capacity(), 0);
         for (anti_afk, auto_zone) in [

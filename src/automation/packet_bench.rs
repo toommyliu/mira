@@ -1,6 +1,6 @@
 use std::{hint::black_box, time::Instant};
 
-use super::{anti_afk, game_settings, sign_in};
+use super::{anti_afk, sign_in};
 use crate::{
     bridge::{Event, Events, Packets, Value},
     domain::{
@@ -63,9 +63,7 @@ pub(crate) async fn run<F: Fn() -> usize>(packet_feeds: impl Fn(&Events, u64) ->
 
     let events = Events::default();
     let cooldown = events.subscribe(CombatCooldown::wants);
-    let counter = game_settings::Settings::default()
-        .anti_counter
-        .then(|| events.subscribe(counter_attack::wants));
+    let counter = events.subscribe(counter_attack::wants);
     let _afk = events.subscribe(anti_afk::wants);
     let _sign_in = events.subscribe(sign_in::wants);
     let _zone = Packets::<EventPacket>::subscribe(|wants| events.subscribe(wants));
@@ -90,10 +88,8 @@ pub(crate) async fn run<F: Fn() -> usize>(packet_feeds: impl Fn(&Events, u64) ->
             GameEventKind::Message.read(&messages.next().await.unwrap(), &PLAYER, &mut read);
             outputs += black_box(&read).len();
             read.clear();
-            if let Some(counter) = &counter {
-                let signals = counter_attack::signals(&counter.next().await.unwrap(), &PLAYER);
-                outputs += black_box(&signals).len();
-            }
+            let signals = counter_attack::signals(&counter.next().await.unwrap(), &PLAYER);
+            outputs += black_box(&signals).len();
         }
         let elapsed = start.elapsed();
         assert_eq!(outputs, packets / STREAM.len() * 14);

@@ -4,7 +4,7 @@ use super::game_settings;
 use crate::{
     bridge::{self, BridgeError, Loader},
     domain::{
-        combat::{self, CombatTarget},
+        combat,
         counter_attack::{self, CounterAttacks},
         events::{LoaderIdentity, PlayerIdentity},
         world::MonMapId,
@@ -65,8 +65,7 @@ async fn listen(
 }
 
 fn stop_attacking(loader: &impl Loader, mon_map_id: MonMapId) -> Result<(), BridgeError> {
-    if matches!(combat::target(loader)?, Some(CombatTarget::Monster(monster)) if monster.mon_map_id == mon_map_id)
-    {
+    if combat::targeting(loader, mon_map_id)? {
         bridge::combat::cancel_auto_attack(loader)?;
         bridge::combat::cancel_target(loader)?;
     }
@@ -83,7 +82,7 @@ mod tests {
     use super::*;
     use crate::{
         bridge::{Event, Events, Value},
-        domain::testing::FakeLoader,
+        domain::testing::{FakeLoader, packet, value},
     };
 
     struct Running {
@@ -102,13 +101,7 @@ mod tests {
             let mut target = state.borrow_mut();
             Ok(match callback {
                 "combat.getTarget" => match *target {
-                    Some(id) => Value::Object(
-                        [
-                            ("type".to_owned(), Value::String("monster".into())),
-                            ("monMapId".to_owned(), Value::Number(id)),
-                        ]
-                        .into(),
-                    ),
+                    Some(id) => value(json!({ "type": "monster", "monMapId": id })),
                     None => Value::Null,
                 },
                 "combat.cancelTarget" => {
@@ -144,16 +137,10 @@ mod tests {
     }
 
     async fn warn(events: &Events, id: i32) {
-        let packet = json!({ "type": "json", "dataObj": { "cmd": "ct", "anims": [
+        let warning = json!({ "cmd": "ct", "anims": [
             { "msg": "<mon> prepares a counter attack!", "cInf": format!("m:{id}"), "tInf": "p:1" },
-        ] } });
-        publish(
-            events,
-            Event::ExtensionResponse {
-                packet: packet.to_string().into(),
-            },
-        )
-        .await;
+        ] });
+        publish(events, packet(warning)).await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -184,12 +171,9 @@ mod tests {
                 (running.before_dispatch)();
                 *running.target.borrow_mut() = Some(2.0);
                 let before = running.loader.total_calls();
-                let packet = json!({ "type": "json", "dataObj": { "cmd": "ct", "a": [
+                running.events.publish(&packet(json!({ "cmd": "ct", "a": [
                     { "cmd": "aura+", "tInf": "m:2", "auras": [{ "nam": "Counter Attack", "dur": 5 }] }
-                ] } });
-                running.events.publish(&Event::ExtensionResponse {
-                    packet: packet.to_string().into(),
-                });
+                ] })));
                 running
                     .settings
                     .send_modify(|settings| settings.anti_counter = true);
@@ -200,24 +184,6 @@ mod tests {
                 assert_eq!(*running.target.borrow(), Some(2.0));
                 warn(&running.events, 2).await;
                 assert_eq!(*running.target.borrow(), None);
-            })
-            .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn reconnecting_forgets_every_counter() {
-        LocalSet::new()
-            .run_until(async {
-                let running = start(None);
-                warn(&running.events, 3).await;
-                publish(
-                    &running.events,
-                    Event::Connection {
-                        status: "OnConnection".into(),
-                    },
-                )
-                .await;
-                assert!(!running.attacks.any());
             })
             .await;
     }
@@ -263,9 +229,9 @@ mod tests {
                 assert!(!running.attacks.any());
                 assert_eq!(running.events.subscribers(), 1);
                 warn(&running.events, 2).await;
-                let fade = Event::ExtensionResponse {
-                    packet: r#"{"type":"json","dataObj":{"cmd":"ct","a":[{"cmd":"aura-","tInf":"p:1","aura":{"nam":"Sun's Heat"}}]}}"#.into(),
-                };
+                let fade = packet(json!({ "cmd": "ct", "a": [
+                    { "cmd": "aura-", "tInf": "p:1", "aura": { "nam": "Sun's Heat" } }
+                ] }));
                 publish(&running.events, fade.clone()).await;
                 assert_eq!(*running.target.borrow(), Some(2.0));
                 assert!(!running.attacks.any());

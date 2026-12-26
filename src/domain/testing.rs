@@ -49,6 +49,15 @@ impl FakeLoader {
 
 pub(crate) use crate::bridge::from_json as value;
 
+pub(crate) fn packet(data: serde_json::Value) -> crate::bridge::Event {
+    let format = if data.is_array() { "str" } else { "json" };
+    crate::bridge::Event::ExtensionResponse {
+        packet: serde_json::json!({ "type": format, "dataObj": data })
+            .to_string()
+            .into(),
+    }
+}
+
 pub(crate) fn selects(selector: &Value, id: f64, name: &str) -> bool {
     let Value::Object(selector) = selector else {
         panic!("expected an item selector, got {selector:?}");
