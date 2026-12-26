@@ -1190,7 +1190,15 @@ impl Callbacks<'_> {
         assert_eq!(available(json!("*")), 3.0);
         assert_eq!(available(json!(4)), 4.0);
         assert_eq!(available(json!(52)), json!([]));
+        let hunt =
+            |query: Json, here: Json| self.call("world.getMonsters", json!([null, query, here]));
+        let local = hunt(json!("rat"), json!("ENTER"));
+        assert_eq!(local.as_array().unwrap().len(), 3);
+        assert_eq!(local[2]["monMapId"], 3.0);
+        assert_eq!(hunt(json!("rat"), Json::Null).as_array().unwrap().len(), 4);
+        assert_eq!(hunt(json!(4), json!("ENTER"))[0]["monMapId"], 4.0);
         self.set("world.monsters.2.objData.strMonName", json!("Zhenzhu Shé"));
+        assert_eq!(hunt(json!("rat"), json!("ENTER"))[3]["monMapId"], 4.0);
         assert_eq!(
             available(json!("rat")),
             json!([

@@ -124,7 +124,7 @@ mod tests {
             "world.getAreaId" => Ok(Value::Number(0.0)),
             "world.getAreaName" | "player.getCell" | "world.findMonster" => Ok(Value::Null),
             "world.getMonsters" => {
-                assert_eq!(args, [Value::String("R2".into())]);
+                assert_eq!(args, [Value::String("R2".into()), Value::Null, Value::Null]);
                 Ok(Value::List(vec![]))
             }
             "world.getAvailableMonstersHere" => Ok(Value::List(vec![])),

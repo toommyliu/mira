@@ -267,12 +267,16 @@ async fn wait_for_target(
     let Some(here) = bridge::player::get_cell(loader)? else {
         return Ok(Sought::OutOfGame);
     };
-    let cell = match search {
-        TargetSearch::Cell => Some(here.as_str()),
-        TargetSearch::Map { .. } => None,
+    let local = Some(here.as_str());
+    let (cell, first_here) = match search {
+        TargetSearch::Cell => (local, local),
+        TargetSearch::Map {
+            most_matches: false,
+        } => (None, local),
+        TargetSearch::Map { most_matches: true } => (None, None),
     };
     loop {
-        let mut matches = world::monsters(loader, cell)?;
+        let mut matches = world::monster_candidates(loader, cell, Some(query), first_here)?;
         matches.retain(|monster| !monster.cell.is_empty() && query.matches(monster));
         if matches.is_empty() {
             return Ok(Sought::Absent);
@@ -1238,8 +1242,8 @@ mod tests {
                         .monsters
                         .iter()
                         .filter(|_| match args {
-                            [Value::Null] => true,
-                            [Value::String(cell)] => fight.lair().eq_ignore_ascii_case(cell),
+                            [Value::Null, ..] => true,
+                            [Value::String(cell), ..] => fight.lair().eq_ignore_ascii_case(cell),
                             _ => panic!("unexpected monster scope {args:?}"),
                         })
                         .map(|monster| {
@@ -1519,7 +1523,14 @@ mod tests {
         });
         let loader = FakeLoader::new(move |callback, args| {
             if callback == "world.getMonsters" {
-                assert_eq!(args, [Value::String("Enter".into())]);
+                assert_eq!(
+                    args,
+                    [
+                        Value::String("Enter".into()),
+                        Value::String("frogzard".into()),
+                        Value::String("Enter".into()),
+                    ]
+                );
             }
             game.call(callback, args.to_vec())
         });
