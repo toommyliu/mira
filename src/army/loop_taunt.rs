@@ -392,18 +392,24 @@ impl TauntTarget {
     }
 
     fn reconcile_death(&mut self, here: &[bool]) {
-        // A lagging client may be looking at the previous corpse. Once every
-        // remaining observer sees a corpse, the next respawn must clear focus.
-        if !self.life.over
-            && self
-                .lives
-                .iter()
-                .zip(here)
-                .all(|(life, present)| !present || life.over)
-        {
-            self.life.over = true;
-            self.lives.fill(self.life);
+        // When the only witness to a respawn leaves, restart from the most
+        // recent remaining corpse. Each observer still has its own queue to drain.
+        if self.life.over {
+            return;
         }
+        let mut latest = Life {
+            number: 0,
+            over: true,
+        };
+        for (&life, &present) in self.lives.iter().zip(here) {
+            if present {
+                if !life.over {
+                    return;
+                }
+                latest = latest.max(life);
+            }
+        }
+        self.life = latest;
     }
 
     fn holding(&self) -> Option<(Lease, usize)> {
@@ -854,6 +860,26 @@ mod tests {
             taunt.saw(1, BOSS, Seen::Respawned, now);
             assert_eq!(offered(&taunt, 2), [1]);
         }
+    }
+
+    #[test]
+    fn queued_respawns_stay_in_sync_when_the_first_observer_leaves() {
+        let now = Instant::now();
+        let mut taunt = focus(&[1, 2], 3, false, now);
+        for player in [0, 0, 2] {
+            taunt.saw(player, BOSS, Seen::Died, now);
+            taunt.saw(player, BOSS, Seen::Respawned, now);
+        }
+        taunt.saw(1, BOSS, Seen::Died, now);
+        taunt.saw(2, BOSS, Seen::Died, now);
+        taunt.leave(0, now);
+        taunt.saw(1, BOSS, Seen::Respawned, now);
+        taunt.saw(1, BOSS, Seen::Died, now);
+        taunt.saw(1, BOSS, Seen::Respawned, now);
+        taunt.saw(2, BOSS, Seen::Respawned, now);
+        assert_eq!(offered(&taunt, 3), [1]);
+        taunt.saw(2, BOSS, Seen::FocusAdded(None), now);
+        assert_eq!(offered(&taunt, 3), NOBODY);
     }
 
     #[test]
