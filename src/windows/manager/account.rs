@@ -22,7 +22,7 @@ use super::{
     Ask, Manager, Scope,
     blocker::{Answering, Blocker, MissingInputs, Quick, SERVER_ROW, ServerList, server_of},
     overview::{can_launch, edit_item, remove_item, small},
-    run::{RunRequest, quiet},
+    run::RunRequest,
     tab_of,
     view::{back_link, title},
     with,
@@ -581,13 +581,11 @@ impl Manager {
         &self,
         theme: &Theme,
         account: &Account,
-        glance: &Glance,
+        standing: Standing,
         facts: Vec<Fact>,
         switch: Option<&TabSummary>,
         cx: &Context<Self>,
     ) -> Div {
-        let step = glance.step.clone();
-        let step = step.filter(|_| glance.standing != Standing::Idle);
         let fact = |fact: Fact| {
             let value = match (&fact.opens, switch) {
                 (Some(Opens::Path(path)), _) => {
@@ -641,8 +639,7 @@ impl Manager {
                             .min_w_0()
                             .truncate(),
                     )
-                    .child(state(theme, glance.standing).flex_none())
-                    .children(step.map(|step| quiet(theme, step).min_w_0().truncate())),
+                    .child(state(theme, standing).flex_none()),
             )
             .child(
                 h_flex()
@@ -1009,7 +1006,7 @@ impl Manager {
         let choosing = matches!(blocker, Some(Blocker::ChooseServer { .. }));
         let switch = tab.filter(|tab| can_switch(tab) && !choosing);
         let facts = facts(presence, &glance, switch.is_some(), now);
-        let head = self.account_head(theme, &account, &glance, facts, switch, cx);
+        let head = self.account_head(theme, &account, glance.standing, facts, switch, cx);
         let actions = self.account_actions(theme, &account, presence, tab, blocker.as_ref(), cx);
         let divided = || div().flex_none().border_t_1().border_color(theme.border);
         let blocked = blocker.map(|blocker| {

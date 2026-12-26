@@ -1020,7 +1020,7 @@ fn inputs_note(theme: &Theme, text: &'static str) -> AnyElement {
         .into_any_element()
 }
 
-pub(super) fn quiet(theme: &Theme, text: impl Into<SharedString>) -> Div {
+fn quiet(theme: &Theme, text: impl Into<SharedString>) -> Div {
     div()
         .text_size(small(theme))
         .text_color(theme.muted_foreground)

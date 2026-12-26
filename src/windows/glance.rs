@@ -23,7 +23,7 @@ pub(super) struct Glance {
     pub(super) script: Option<SharedString>,
     pub(super) path: Option<SharedString>,
     pub(super) detail: Option<SharedString>,
-    pub(super) step: Option<SharedString>,
+    step: Option<SharedString>,
     problem: Option<&'static str>,
     open: bool,
     pub(super) queued: usize,
@@ -983,12 +983,12 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn a_paused_queue_leaves_the_login_step_to_the_account_page() {
+    fn a_paused_queue_takes_the_place_of_the_login_step_on_the_card() {
         let presence = with_queue(signing_in(Login::Reconnecting), 2, false);
         let glance = Glance::of(&presence, None, Instant::now());
         assert_eq!(glance.detail, None);
         assert_eq!(glance.unnamed(), "2 queued · paused");
-        assert_eq!(glance.step.as_deref(), Some(RECONNECTING));
+        assert_eq!(glance.sentence(), RECONNECTING);
     }
 
     #[test]
