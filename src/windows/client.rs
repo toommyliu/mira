@@ -1555,7 +1555,7 @@ impl Client {
                     .when(self.sidebar.open, |row| row.child(self.grid_toggle(cx))),
             )
             .child(list)
-            .child(drag_area().flex_1())
+            .child(div().flex_1())
             .children(
                 crate::windows::updates::button(Placement::new(Side::Right, Align::End), cx).map(
                     |update| {

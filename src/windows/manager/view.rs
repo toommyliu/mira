@@ -191,6 +191,7 @@ pub(super) fn back_link(
         .min_w_0()
         .ml(-theme.space(1.5))
         .occlude()
+        .debug_selector(|| "back-link".into())
         .child(link)
 }
 
@@ -292,7 +293,14 @@ impl Manager {
             .left(traffic_lights_inset(window))
             .h(layout.chrome)
             .gap(layout.space(1.5))
-            .child(div().relative().occlude().child(toggle).children(update))
+            .child(
+                div()
+                    .relative()
+                    .occlude()
+                    .debug_selector(|| "manager-toggle".into())
+                    .child(toggle)
+                    .children(update),
+            )
             .when(open, |lead| {
                 lead.child(div().font_weight(FontWeight::SEMIBOLD).child("Manager"))
             })
@@ -341,13 +349,17 @@ impl Manager {
         let side = || h_flex().flex_1().flex_basis(px(0.0)).min_w_0();
         h_flex()
             .flex_none()
-            .relative()
             .h(layout.chrome + layout.space(1.0))
             .pb(layout.space(1.0))
             .gap(layout.space(4.0))
-            .child(drag_area().absolute().inset_0())
             .child(side().child(h_flex().min_w_0().pl(beside_toggle).child(here)))
-            .child(div().flex_none().occlude().child(search))
+            .child(
+                div()
+                    .flex_none()
+                    .occlude()
+                    .debug_selector(|| "manager-search".into())
+                    .child(search),
+            )
             .child(
                 side()
                     .justify_end()
@@ -496,7 +508,7 @@ impl Manager {
             .w(layout.sidebar)
             .min_h_0()
             .text_color(theme.sidebar_foreground)
-            .child(drag_area().flex_none().h(layout.chrome))
+            .child(div().flex_none().h(layout.chrome))
             .child(overview)
             .child(
                 v_flex()
@@ -563,7 +575,7 @@ impl Manager {
             .flex_1()
             .min_w_0()
             .pb(theme.space(4.0))
-            .child(drag_area().flex_none().h(theme.layout.chrome))
+            .child(div().flex_none().h(theme.layout.chrome))
             .children(self.notices(theme, cx))
             .child(
                 div().flex().flex_1().items_center().justify_center().child(
@@ -992,6 +1004,14 @@ impl Render for Manager {
             .on_key_down(cx.listener(Self::key_down))
             .child(mira_ui::nav::pointer_probe())
             .child(crate::windows::quit::Overlay)
+            .child(
+                drag_area()
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .right_0()
+                    .h(theme.layout.chrome),
+            )
             .children(sidebar)
             .child(
                 h_flex()
