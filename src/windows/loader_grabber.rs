@@ -158,9 +158,21 @@ impl Loader {
     }
 }
 
+#[derive(Default)]
 struct ShopWarning {
-    load: Load,
+    load: Option<Load>,
+    title: SharedString,
     quiet: bool,
+}
+
+impl ShopWarning {
+    fn new(load: Load) -> Self {
+        Self {
+            title: format!("Load {}?", describe(&load)).into(),
+            load: Some(load),
+            quiet: false,
+        }
+    }
 }
 
 struct Listed {
@@ -205,7 +217,7 @@ pub(super) struct LoaderGrabber {
     located: Option<Location>,
     status: Option<Outcome>,
     taking: Option<Task<()>>,
-    shop_warning: Option<ShopWarning>,
+    shop_warning: ShopWarning,
     _subscriptions: [Subscription; 2],
 }
 
@@ -260,7 +272,7 @@ impl TabTool for LoaderGrabber {
         self.acting = None;
         self.status = None;
         self.taking = None;
-        self.shop_warning = None;
+        self.shop_warning.load = None;
         self.start_over(cx);
     }
 }
@@ -313,7 +325,7 @@ impl LoaderGrabber {
             located: None,
             status: None,
             taking: None,
-            shop_warning: None,
+            shop_warning: ShopWarning::default(),
             _subscriptions: subscriptions,
         };
         grabber.show(cx);
@@ -575,7 +587,7 @@ impl LoaderGrabber {
             }
         };
         if matches!(load, Load::Shop(_)) && settings::shop_warning(cx) {
-            self.shop_warning = Some(ShopWarning { load, quiet: false });
+            self.shop_warning = ShopWarning::new(load);
             cx.notify();
             return;
         }
@@ -583,17 +595,17 @@ impl LoaderGrabber {
     }
 
     fn confirm_shop_warning(&mut self, cx: &mut Context<Self>) {
-        let Some(warning) = self.shop_warning.take() else {
+        let Some(load) = self.shop_warning.load.take() else {
             return;
         };
-        if warning.quiet {
+        if self.shop_warning.quiet {
             settings::set_shop_warning(false, cx);
         }
-        self.start(GrabSource::Shop, warning.load, cx);
+        self.start(GrabSource::Shop, load, cx);
     }
 
     fn dismiss_shop_warning(&mut self, cx: &mut Context<Self>) {
-        self.shop_warning = None;
+        self.shop_warning.load = None;
         cx.notify();
     }
 
@@ -958,27 +970,23 @@ impl LoaderGrabber {
     }
 
     fn shop_warning_dialog(&self, cx: &mut Context<Self>) -> Dialog {
-        let warning = self.shop_warning.as_ref();
-        let title = warning.map_or_else(String::new, |warning| {
-            format!("Load {}?", describe(&warning.load))
-        });
-        let quiet = if warning.is_some_and(|warning| warning.quiet) {
+        let warning = &self.shop_warning;
+        let quiet = if warning.quiet {
             CheckedState::Checked
         } else {
             CheckedState::Unchecked
         };
         let toggling = cx.weak_entity();
         let closing = cx.weak_entity();
-        Dialog::new("shop-warning", warning.is_some(), title)
+        let open = warning.load.is_some();
+        Dialog::new("shop-warning", open, warning.title.clone())
             .alert()
             .description("Make sure you're in the correct map when loading this shop.")
             .footer_start_slot(
                 Checkbox::new("shop-warning-quiet", "Don't warn me again", quiet).on_toggle(
                     move |on, _, cx| {
                         let _ = toggling.update(cx, |this, cx| {
-                            if let Some(warning) = &mut this.shop_warning {
-                                warning.quiet = on;
-                            }
+                            this.shop_warning.quiet = on;
                             cx.notify();
                         });
                     },
@@ -1863,8 +1871,8 @@ mod tests {
         cx: &mut VisualTestContext,
     ) -> Option<(String, bool)> {
         grabber.read_with(cx, |grabber, _| {
-            let warning = grabber.shop_warning.as_ref()?;
-            Some((describe(&warning.load), warning.quiet))
+            let warning = &grabber.shop_warning;
+            Some((describe(warning.load.as_ref()?), warning.quiet))
         })
     }
 
@@ -2081,12 +2089,15 @@ mod tests {
             Some(("shop 1234".into(), false))
         );
 
+        cx.simulate_accessibility_activation();
         let dialog_focus = cx.update(|window, cx| window.focused(cx).unwrap());
         press(cx, "cmd-f");
         assert!(cx.update(|window, _| dialog_focus.is_focused(window)));
         press(cx, "escape");
         assert_eq!(shop_warning(&grabber, cx), None);
         assert!(cx.update(|_, cx| settings::shop_warning(cx)));
+        let fading = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
+        assert!(fading.contains("Load shop 1234?"));
 
         press(cx, "enter");
         assert_eq!(
@@ -2713,10 +2724,7 @@ mod tests {
                     },
                     cx,
                 );
-                grabber.shop_warning = Some(ShopWarning {
-                    load: Load::Shop(1234),
-                    quiet: false,
-                });
+                grabber.shop_warning = ShopWarning::new(Load::Shop(1234));
                 grabber
             })
         }) {
