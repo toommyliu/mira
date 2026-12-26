@@ -111,7 +111,7 @@ pub(super) enum Quick {
 
 const QUICK_CHOICES: usize = 2;
 const FORM_WIDTH: Pixels = px(420.0);
-const SERVER_ROW: Pixels = px(32.0);
+pub(super) const SERVER_ROW: Pixels = px(32.0);
 const ERROR_LINES: usize = 4;
 const PROMPT: &str = "ManagerPrompt";
 
