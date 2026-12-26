@@ -1020,9 +1020,15 @@ impl ScriptsWindow {
             self.picks
                 .retain(|path, _| present.contains(path.as_path()));
         }
-        if let Page::Library(root) = &self.page
-            && scope(&scanned, root.as_deref(), &self.folder).is_none()
-        {
+        let missing = match &self.page {
+            Page::Library(root) => scope(&scanned, root.as_deref(), &self.folder).is_none(),
+            Page::CoreBots => !scanned
+                .sources
+                .iter()
+                .any(|source| matches!(source.kind, SourceKind::Skua { .. })),
+            Page::Queue | Page::Log => false,
+        };
+        if missing {
             self.page = Page::Library(None);
         }
         if self.library.is_none()
@@ -1307,13 +1313,8 @@ impl ScriptsWindow {
             .library
             .as_ref()
             .and_then(|library| library.sources.iter().find(|source| source.root == root));
-        let readable = source.is_none_or(|source| {
-            source.problem.is_none()
-                || matches!(
-                    source.kind,
-                    SourceKind::Package { .. } | SourceKind::Skua { .. }
-                )
-        });
+        let readable = source
+            .is_none_or(|source| source.problem.is_none() || source.kind != SourceKind::Folder);
         let mut items = Vec::new();
         if readable {
             let (this, root) = (this.clone(), root.to_owned());
@@ -1398,15 +1399,7 @@ impl ScriptsWindow {
                 .library
                 .iter()
                 .flat_map(|library| &library.sources)
-                .any(|source| {
-                    matches!(
-                        source.kind,
-                        SourceKind::Package {
-                            origin: Some(_),
-                            ..
-                        }
-                    )
-                });
+                .any(|source| source.kind.origin().is_some());
             return checkable.then(|| {
                 Button::icon(
                     "check-package-updates",
@@ -2775,6 +2768,7 @@ impl ScriptsWindow {
         )
         .action(
             Button::new("empty-add", "Add folder…")
+                .variant(Variant::Primary)
                 .size(Size::Small)
                 .on_click(cx.listener(|this, _, window, cx| this.add_folder(window, cx))),
         )
@@ -2787,7 +2781,7 @@ impl ScriptsWindow {
         if self.searching(cx) {
             return Some(Empty::new("No scripts match", "Try a different search."));
         }
-        if no_scripts {
+        if no_scripts || self.page == Page::Library(None) {
             return Some(self.no_scripts(cx));
         }
         let Page::Library(Some(root)) = &self.page else {
