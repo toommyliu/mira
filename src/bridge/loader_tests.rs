@@ -194,6 +194,7 @@ fn loader_callbacks() {
     with_game(&root, |game, _| {
         game.check_house_item_stacks();
         game.check_padded_names();
+        game.check_available_monsters();
     });
     with_game(&root, |game, _| {
         game.check_sparse_monsters();
@@ -1146,6 +1147,35 @@ impl Callbacks<'_> {
             self.call("settings.enemyMagnet", json!([]));
             assert_eq!(&self.get(position), expected);
         }
+    }
+
+    fn check_available_monsters(&self) {
+        let monster = |id: f64, name: &str, state: i32| {
+            json!({"pMC":{}, "objData":{"strMonName":name, "MonID":52},
+                "dataLeaf":{"strFrame":"ENTER", "MonMapID":id, "intState":state}})
+        };
+        self.set(
+            "world.monsters",
+            json!([
+                monster(1.5, "Rat", 1),
+                monster(2.0, "Rat", 0),
+                monster(3.0, " Rat ", 1),
+                monster(4.0, "Rat", 1),
+            ]),
+        );
+        let available = |first: Json| self.call("world.getAvailableMonstersHere", json!([first]));
+        assert_eq!(available(json!("rat")), 3.0);
+        assert_eq!(available(json!("*")), 3.0);
+        assert_eq!(available(json!(4)), 4.0);
+        assert_eq!(available(json!(52)), json!([]));
+        self.set("world.monsters.2.objData.strMonName", json!("Zhenzhu Shé"));
+        assert_eq!(
+            available(json!("rat")),
+            json!([
+                {"monMapId":3.0,"name":"Zhenzhu Shé"}, {"monMapId":4.0,"name":"Rat"}
+            ])
+        );
+        assert_eq!(available(Json::Null).as_array().unwrap().len(), 3);
     }
 
     fn check_sparse_monsters(&self) {

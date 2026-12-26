@@ -266,8 +266,6 @@ package mira.game {
       return canonicalInt(mana) ? int(mana) >= int(leaf.intMPMax) : null;
     }
 
-    private static const NON_ASCII:RegExp = /[^\x00-\x7f]/;
-
     [BridgeExport]
     public static function monsterSpawnReady(query:Object):* {
       if (!playing()) {
@@ -283,7 +281,7 @@ package mira.game {
         var data:Object = monster.objData;
         // Rust decodes the whole list before matching and folds Unicode names.
         if (!canonicalInt(data.MonID) || !canonicalInt(data.MonMapID) ||
-            (query is String && NON_ASCII.test(data.strMonName))) {
+            (query is String && Names.NON_ASCII.test(data.strMonName))) {
           return null;
         }
         matched ||= query is String
