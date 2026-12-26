@@ -1,4 +1,4 @@
-use std::{cell::Cell, future::Future, path::Path, path::PathBuf};
+use std::{cell::Cell, future::Future, path::PathBuf};
 
 use block2::RcBlock;
 use gpui::{App, Window};
@@ -62,14 +62,15 @@ pub(crate) fn open(
 }
 
 pub(crate) fn save(
-    directory: &Path,
     name: &str,
     window: &Window,
     cx: &App,
 ) -> impl Future<Output = Option<PathBuf>> + use<> {
     let (done, chosen) = oneshot::channel();
     if let Some(parent) = ns_window(window) {
-        let directory = NSURL::from_directory_path(directory);
+        let directory = dirs::document_dir()
+            .or_else(dirs::home_dir)
+            .and_then(NSURL::from_directory_path);
         let name = NSString::from_str(name);
         cx.foreground_executor()
             .spawn(async move {

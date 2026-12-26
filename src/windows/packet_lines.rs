@@ -135,6 +135,15 @@ pub(super) struct LinesState {
     replay_on_click: Cell<Option<u64>>,
 }
 
+impl LinesState {
+    pub(super) fn filter_changed(&self) {
+        self.shown.set(Shown {
+            left_at: None,
+            ..self.shown.get()
+        });
+    }
+}
+
 impl RenderOnce for PacketLines {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let scroll = self.state.scroll.clone();
@@ -373,7 +382,7 @@ mod tests {
     use std::{cell::RefCell, rc::Rc};
 
     use gpui::{
-        Context, Render, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point,
+        Context, Entity, Render, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext, point,
     };
 
     use mira_ui::components::LogLevel;
@@ -430,18 +439,27 @@ mod tests {
         }
     }
 
-    #[gpui::test]
-    fn the_log_follows_new_lines_until_scrolled_up_then_keeps_its_place_as_old_lines_drop(
+    fn open_log(
+        selected: Option<usize>,
         cx: &mut TestAppContext,
-    ) {
+    ) -> (Rc<RefCell<Feed>>, Entity<Lines>, &mut VisualTestContext) {
         cx.update(mira_ui::init);
         let feed = Rc::new(RefCell::new(Feed {
             open: true,
             dropped: 0,
             lines: (0..40).map(|line| format!("line {line}")).collect(),
-            selected: Some(39),
+            selected,
         }));
-        let (view, cx) = cx.add_window_view(|_, _| Lines(Rc::clone(&feed), Rc::default()));
+        let (view, cx) = cx.add_window_view(|_, _| Lines(feed.clone(), Rc::default()));
+        cx.run_until_parked();
+        (feed, view, cx)
+    }
+
+    #[gpui::test]
+    fn the_log_follows_new_lines_until_scrolled_up_then_keeps_its_place_as_old_lines_drop(
+        cx: &mut TestAppContext,
+    ) {
+        let (feed, view, cx) = open_log(Some(39), cx);
         let log = |change: &dyn Fn(&mut Feed), cx: &mut VisualTestContext| {
             change(&mut feed.borrow_mut());
             view.update(cx, |_, cx| cx.notify());
@@ -450,7 +468,6 @@ mod tests {
         let shown = |cx: &mut VisualTestContext, index: usize| {
             cx.debug_bounds(Box::leak(format!("line-{index}").into_boxed_str()))
         };
-        cx.run_until_parked();
         let last = shown(cx, 39).expect("the log follows the latest packet");
         cx.simulate_mouse_down(last.center(), MouseButton::Left, gpui::Modifiers::none());
         log(&|feed| feed.lines.push("line 40".into()), cx);
@@ -489,15 +506,7 @@ mod tests {
 
     #[gpui::test]
     fn home_reveals_the_first_line_while_the_log_follows(cx: &mut TestAppContext) {
-        cx.update(mira_ui::init);
-        let feed = Rc::new(RefCell::new(Feed {
-            open: true,
-            dropped: 0,
-            lines: (0..40).map(|line| format!("line {line}")).collect(),
-            selected: None,
-        }));
-        let (_, cx) = cx.add_window_view(|_, _| Lines(Rc::clone(&feed), Rc::default()));
-        cx.run_until_parked();
+        let (feed, _, cx) = open_log(None, cx);
         let last = cx.debug_bounds("line-39").expect("the log follows");
         cx.simulate_click(last.center(), gpui::Modifiers::default());
         cx.simulate_keystrokes("home");
@@ -510,14 +519,7 @@ mod tests {
     fn a_selection_drag_can_scroll_back_from_the_packet_log_tail(cx: &mut TestAppContext) {
         use gpui::Modifiers;
 
-        cx.update(mira_ui::init);
-        let feed = Rc::new(RefCell::new(Feed {
-            open: true,
-            dropped: 0,
-            lines: (0..40).map(|line| format!("line {line}")).collect(),
-            selected: None,
-        }));
-        let (_, cx) = cx.add_window_view(|_, _| Lines(feed.clone(), Rc::default()));
+        let (feed, _, cx) = open_log(None, cx);
         let last = cx.debug_bounds("line-39").unwrap().center();
         let above = point(last.x, px(-2.0));
         cx.simulate_mouse_down(last, MouseButton::Left, Modifiers::none());

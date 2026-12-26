@@ -738,12 +738,8 @@ impl LoaderGrabber {
                     .ok()
                     .map(|()| Outcome::done("Copied")),
                 (Ok(text), true) => {
-                    let directory = dirs::document_dir()
-                        .or_else(dirs::home_dir)
-                        .unwrap_or_default();
                     let name = format!("{}.json", source.name().to_lowercase().replace(' ', "-"));
-                    let Ok(chosen) =
-                        cx.update(|window, cx| file_panel::save(&directory, &name, window, cx))
+                    let Ok(chosen) = cx.update(|window, cx| file_panel::save(&name, window, cx))
                     else {
                         return;
                     };
