@@ -76,7 +76,8 @@ actions!(
         NextSession,
         PreviousSession,
         ToggleSidebar,
-        ToggleGrid
+        ToggleGrid,
+        ToggleTabMenu
     ]
 );
 
@@ -135,6 +136,7 @@ pub struct Client {
     numbered: usize,
     focus: FocusHandle,
     tab_scroll: ScrollHandle,
+    toggle_tab_menu: bool,
     shortcut_hints: bool,
     shortcut_hint_delay: Option<Task<()>>,
     status: Option<Status>,
@@ -574,6 +576,7 @@ impl Client {
                 numbered: 0,
                 focus: cx.focus_handle(),
                 tab_scroll: ScrollHandle::new(),
+                toggle_tab_menu: false,
                 shortcut_hints: false,
                 shortcut_hint_delay: None,
                 status: None,
@@ -652,6 +655,7 @@ impl Client {
                 numbered: 0,
                 focus: cx.focus_handle(),
                 tab_scroll: ScrollHandle::new(),
+                toggle_tab_menu: false,
                 shortcut_hints: false,
                 shortcut_hint_delay: None,
                 status: None,
@@ -1564,7 +1568,7 @@ impl Client {
     }
 
     fn bar_start(
-        &self,
+        &mut self,
         tally: Option<Tally>,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -1586,6 +1590,7 @@ impl Client {
         let toggle = bar_icon_button("sidebar-toggle", glyph, label)
             .when_some(keys_for(&ToggleSidebar, cx), Button::shortcut)
             .on_click(cx.listener(|this, _, window, cx| this.toggle_sidebar(window, cx)));
+        let toggle_menu = std::mem::take(&mut self.toggle_tab_menu);
         h_flex()
             .absolute()
             .left(traffic_lights_inset(window))
@@ -1594,7 +1599,7 @@ impl Client {
             .occlude()
             .child(div().relative().child(toggle).children(dot))
             .when(!self.sidebar.open, |row| {
-                let menu = self.tab_menu(tally, cx);
+                let menu = self.tab_menu(tally, cx).toggle(toggle_menu);
                 row.child(with_tally_dot(menu, tally, cx.theme()))
             })
     }
@@ -1602,7 +1607,7 @@ impl Client {
     fn tab_menu(&self, tally: Option<Tally>, cx: &mut Context<Self>) -> DropdownMenu {
         let client = cx.weak_entity();
         DropdownMenu::new("tab-menu")
-            .trigger(tab_menu_button(tally))
+            .trigger(tab_menu_button(tally, cx))
             .disabled(self.asking())
             .width(TAB_MENU_WIDTH)
             .items(move |_, cx| {
@@ -1700,12 +1705,13 @@ fn with_tally_dot(menu: DropdownMenu, tally: Option<Tally>, theme: &Theme) -> gp
         .children(tally.map(|tally| tally.dot(theme).absolute().top(px(2.0)).right(px(2.0))))
 }
 
-fn tab_menu_button(tally: Option<Tally>) -> Button {
+fn tab_menu_button(tally: Option<Tally>, cx: &App) -> Button {
     let label = match tally {
         Some(tally) => format!("Tabs · {}", tally.says()).into(),
         None => SharedString::from("Tabs"),
     };
     bar_icon_button("tab-menu", Icon::GalleryVerticalEnd, label)
+        .when_some(keys_for(&ToggleTabMenu, cx), Button::shortcut)
 }
 
 fn tab_items(
@@ -2075,6 +2081,14 @@ impl Client {
                     }
                 }
             }))
+            .when(!self.sidebar.open, |root| {
+                root.on_action(cx.listener(|this, _: &ToggleTabMenu, window, cx| {
+                    if !mira_ui::nav::in_modal(window) {
+                        this.toggle_tab_menu = true;
+                        cx.notify();
+                    }
+                }))
+            })
             .when(self.can_move_out(), |root| {
                 root.on_action(cx.listener(|this, _: &MoveToNewWindow, _, cx| this.move_out(cx)))
             })

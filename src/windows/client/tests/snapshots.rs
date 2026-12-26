@@ -963,7 +963,7 @@ impl Render for TabMenu {
                 .map(|row| (row.glance.standing, row.unseen)),
         );
         let menu = DropdownMenu::new("tab-menu")
-            .trigger(tab_menu_button(tally))
+            .trigger(tab_menu_button(tally, cx))
             .width(TAB_MENU_WIDTH)
             .default_open(true)
             .items(move |_, cx| {
@@ -1122,6 +1122,17 @@ fn snapshot_tool_header() {
             assert!(path.exists(), "{} was not written", path.display());
         }
     }
+    let folder = crate::test_support::scratch("tool-header-hover");
+    mira_ui::snapshot_with(
+        "tool-header-hover",
+        gpui::size(px(560.0), px(80.0)),
+        move |_, cx| {
+            crate::settings::init(folder.join("settings.json"), cx);
+            crate::windows::shortcuts::apply(cx);
+            cx.new(|_| bar(every_status, 6, None, false))
+        },
+        sidebar::hover(220.0, 19.0),
+    );
 }
 
 #[test]

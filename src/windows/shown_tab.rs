@@ -17,8 +17,9 @@ use tokio::sync::watch;
 
 use super::{
     Client, PlayerView,
-    client::{TAB_MENU_WIDTH, bar_separator, bar_title, drag_area, window_bar},
+    client::{TAB_MENU_WIDTH, ToggleTabMenu, bar_separator, bar_title, drag_area, window_bar},
     redacted,
+    shortcuts::keys_for,
     single_window::{self, Spec},
 };
 use crate::automation::settings::Automation;
@@ -69,6 +70,7 @@ impl ShownTab {
 pub(super) struct Followed {
     client: Entity<Client>,
     several: bool,
+    toggle_menu: bool,
     _changes: Subscription,
 }
 
@@ -78,6 +80,7 @@ impl Followed {
             _changes: cx.observe(&client, |tool, _, cx| tool.show(cx)),
             client,
             several: false,
+            toggle_menu: false,
         }
     }
 
@@ -86,6 +89,7 @@ impl Followed {
         Self {
             client,
             several: false,
+            toggle_menu: false,
             _changes: Subscription::new(|| {}),
         }
     }
@@ -116,6 +120,13 @@ pub(super) trait TabTool: gpui::Render {
         *self.binding().target = target;
         cx.notify();
         self.show(cx);
+    }
+
+    fn toggle_tab_menu(&mut self, _: &ToggleTabMenu, window: &mut Window, cx: &mut Context<Self>) {
+        if !mira_ui::nav::in_modal(window) {
+            self.binding().client.toggle_menu = true;
+            cx.notify();
+        }
     }
 
     fn header(&mut self, title: &'static str, window: &Window, cx: &mut Context<Self>) -> Div {
@@ -272,6 +283,7 @@ pub(super) fn header<W: 'static>(
     window: &Window,
     cx: &mut Context<W>,
 ) -> Div {
+    let toggle_menu = std::mem::take(&mut client.toggle_menu);
     let target = *target;
     let follows = target == ToolTarget::Selected && client.several;
     let Some(shown) = shown else {
@@ -286,12 +298,14 @@ pub(super) fn header<W: 'static>(
         this.update(cx, |this, cx| retarget(this, target, cx)).ok();
     };
     let source = client.downgrade();
-    let menu = tab_menu(title, follows, window, cx).items(move |_, cx| {
-        source
-            .upgrade()
-            .map(|client| client.read(cx).tab_choices(target, choose.clone(), cx))
-            .unwrap_or_default()
-    });
+    let menu = tab_menu(title, follows, window, cx)
+        .items(move |_, cx| {
+            source
+                .upgrade()
+                .map(|client| client.read(cx).tab_choices(target, choose.clone(), cx))
+                .unwrap_or_default()
+        })
+        .toggle(toggle_menu);
     title_bar(tool, Some(menu), window, cx)
 }
 
@@ -315,6 +329,7 @@ pub(super) fn tab_menu(
                 .size(Size::Small)
                 .shows_value()
                 .tooltip("Choose tab")
+                .when_some(keys_for(&ToggleTabMenu, cx), Button::shortcut)
                 .flex_shrink(1.0)
                 .min_w_0()
                 .child(div().min_w_0().max_w(px(180.0)).truncate().child(title))
@@ -414,7 +429,10 @@ mod tests {
         let environment = handle.root(cx).unwrap();
         let mut tool = VisualTestContext::from_window(handle.into(), cx);
         tool.simulate_accessibility_activation();
-        tool.update(|window, _| window.activate_window());
+        tool.update(|window, cx| {
+            window.activate_window();
+            crate::windows::shortcuts::apply(cx);
+        });
         let mut after = |keys: &[&'static str]| {
             for keys in keys {
                 tool.simulate_keystrokes(keys);
@@ -434,14 +452,19 @@ mod tests {
             after(&["tab", "enter", "down", "down", "enter"]),
             (ToolTarget::Pinned(alt), alt)
         );
-        assert_eq!(after(&["enter", "enter"]), (ToolTarget::Selected, main));
+        assert_eq!(after(&["cmd-k", "enter"]), (ToolTarget::Selected, main));
         assert_eq!(
-            after(&["enter", "down", "enter"]),
+            after(&["cmd-k", "down", "enter"]),
             (ToolTarget::Pinned(main), main),
             "a tab can be kept while the client has it selected"
         );
+        assert_eq!(
+            after(&["cmd-k", "cmd-k", "down", "down", "enter", "escape"]),
+            (ToolTarget::Pinned(main), main),
+            "the shortcut also closes the menu"
+        );
 
-        after(&["enter", "enter"]);
+        after(&["cmd-k", "enter"]);
         let mut says_following = || {
             tool.run_until_parked();
             tool.update(|window, _| window.debug_a11y_tree_json())
