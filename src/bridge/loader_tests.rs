@@ -184,6 +184,7 @@ fn loader_callbacks() {
     });
     with_game(&root, |game, _| {
         game.check_shop_levels();
+        game.check_pending_skills();
     });
     with_game(&root, |game, _| {
         game.check_sparse_monsters();
@@ -429,6 +430,19 @@ impl Callbacks<'_> {
         assert_eq!(self.call("shops.canEnhance", blade.clone()), false);
         self.set("world.myAvatar.objData.intLevel", json!(50));
         assert_eq!(self.call("shops.canEnhance", blade), true);
+    }
+
+    fn check_pending_skills(&self) {
+        self.set("world.actions", json!({}));
+        assert_eq!(
+            self.call("combat.getSkillCooldownRemaining", json!([1])),
+            0.0
+        );
+        assert_eq!(
+            self.call("combat.useSkill", json!(["1", null, true])),
+            false
+        );
+        assert_eq!(self.history(), json!([]));
     }
 
     fn check_player(&self) {
