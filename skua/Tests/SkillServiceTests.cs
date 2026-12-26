@@ -326,6 +326,30 @@ public class SkillServiceTests
     }
 
     [Fact]
+    public void The_skill_timer_makes_no_calls_until_the_last_counter_fades()
+    {
+        var fight = new Fight();
+        var game = new Offline(fight.Answer);
+        var bot = game.Bot();
+        bot.Combat.EnableCounterHandler = true;
+        var version = (int)Assert.Single(game.Calls)["version"]!;
+        bot.EventSource.Counters.Deliver(version, faded: false);
+        game.Calls.Clear();
+        bot.Skills.SkillInterval = 20;
+        bot.Skills.StartAdvanced("2");
+        try
+        {
+            Assert.False(SpinWait.SpinUntil(() => !game.Calls.IsEmpty, 100));
+            bot.EventSource.Counters.Deliver(version, faded: true);
+            Assert.True(SpinWait.SpinUntil(() => !fight.Used.IsEmpty, Limit));
+        }
+        finally
+        {
+            bot.Skills.Stop();
+        }
+    }
+
+    [Fact]
     public void Counterattack_release_only_applies_while_the_timer_is_listening()
     {
         var fight = new Fight();

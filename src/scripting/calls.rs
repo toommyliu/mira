@@ -310,6 +310,7 @@ async fn serve(
                 bridge,
                 bridge.loaded(),
                 |wants| bridge.subscribe_unbounded(wants),
+                counter_attacks,
                 feeds,
                 request,
             )
@@ -345,7 +346,10 @@ async fn serve(
             combat::serve(
                 bridge,
                 |wants| bridge.subscribe(wants),
-                counter_attacks,
+                crate::domain::combat::AttackGuard {
+                    counters: counter_attacks,
+                    pause_on_counter: &|| feeds.protects_combat(),
+                },
                 profiles,
                 request,
             )

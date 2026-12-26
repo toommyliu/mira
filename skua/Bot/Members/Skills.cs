@@ -67,7 +67,7 @@ internal sealed class Skills(MiraBot bot, IAdvancedSkillContainer rotations, Gam
     public bool CanUseSkill(int index) => game.Send<bool>(Request.CombatCanUseSkill(index));
     public int SkillCooldownRemaining(int index) => (int)(game.Send(Request.CombatSkillCooldown(index))?.GetValue<double>() ?? 0);
     public int GlobalCooldownRemaining() => game.Send<int>(Request.CallbackGlobalCooldownRemaining());
-    public bool UseSkill(int index) => game.Send<bool>(Request.CombatUseSkill(index));
+    public bool UseSkill(int index) => game.Counters.Pause is null && game.Send<bool>(Request.CombatUseSkill(index));
 
     private bool CallerRetired => game.WorkerCalls is { IsCancellationRequested: true };
 
@@ -178,8 +178,15 @@ internal sealed class Skills(MiraBot bot, IAdvancedSkillContainer rotations, Gam
     {
         const int counterLimitMs = 30_000;
         var combat = (Combat)bot.Combat;
-        while (combat.AttackPause is { } pause)
+        while (true)
         {
+            if (game.Counters.Pause is { } counter)
+            {
+                counter.Wait(cancel);
+                continue;
+            }
+            if (combat.AttackPause is not { } pause)
+                return;
             if (pause.Wait(StopFallbackMs, cancel))
                 continue;
             if (counterActive && pause.Wait(counterLimitMs - StopFallbackMs, cancel))

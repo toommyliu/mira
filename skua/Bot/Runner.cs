@@ -9,6 +9,7 @@ namespace Mira.Skua.Bot;
 
 public sealed class Runner : IRunner
 {
+    internal const long EventFeed = 1;
     private static readonly TimeSpan Cleanup = TimeSpan.FromSeconds(5);
 
     public byte[] Describe(Start start)
@@ -46,7 +47,7 @@ public sealed class Runner : IRunner
         var handlers = Start(() => bot.HandlerSource.Run(bot, run.Token));
         try
         {
-            game.Send(Request.SkuaEvents(1), game.Stopping);
+            game.Send(Request.SkuaEvents(EventFeed), game.Stopping);
             drops.Remember();
             quests.Remember();
             events = Start(() => Listen(bot, game));
@@ -135,9 +136,12 @@ public sealed class Runner : IRunner
         var flash = (Flash)bot.Flash;
         while (!game.Stopping.IsCancellationRequested)
         {
-            var next = game.Send(Request.FeedsNext(1), game.Stopping);
+            var next = game.Send(Request.FeedsNext(EventFeed), game.Stopping);
             if (next?["lagged"]?.GetValue<bool>() == true)
+            {
                 game.Warn("Mira fell behind on game packets and dropped some, so this script may miss one it's waiting for.");
+                game.Counters.Resync();
+            }
             foreach (var item in next?["items"]?.AsArray() ?? [])
                 Deliver(bot, flash, item!.AsObject());
         }
@@ -147,6 +151,9 @@ public sealed class Runner : IRunner
     {
         switch (Json.Text(item["event"]))
         {
+            case "counterAttack":
+                bot.EventSource.Counters.Deliver((int)item["version"]!, (bool)item["faded"]!);
+                break;
             case "extensionResponse":
                 var packet = new JObject { ["params"] = JToken.Parse(Json.Text(item["packet"]) ?? "null") };
                 flash.Raise("pext", packet.ToString(Newtonsoft.Json.Formatting.None));

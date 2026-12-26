@@ -94,14 +94,38 @@ pub(crate) fn target(loader: &impl Loader) -> Result<Option<CombatTarget>, Bridg
     })
 }
 
+pub(crate) struct AttackGuard<'a> {
+    pub(crate) counters: &'a CounterAttacks,
+    pub(crate) pause_on_counter: &'a dyn Fn() -> bool,
+}
+
+impl AttackGuard<'_> {
+    fn paused(&self) -> bool {
+        (self.pause_on_counter)() && self.counters.active()
+    }
+}
+
+#[cfg(test)]
+impl<'a> From<&'a CounterAttacks> for AttackGuard<'a> {
+    fn from(counters: &'a CounterAttacks) -> Self {
+        Self {
+            counters,
+            pause_on_counter: &|| false,
+        }
+    }
+}
+
 pub(crate) async fn attack(
     loader: &impl Loader,
-    counter_attacks: &CounterAttacks,
+    guard: AttackGuard<'_>,
     query: &MonsterQuery,
 ) -> Result<bool, BridgeError> {
     loader.moves().calm().await;
+    if guard.paused() {
+        return Ok(false);
+    }
     match world::available_mon_map_id(loader, query)? {
-        Some(id) if !counter_attacks.countering(id) => attack_id(loader, id),
+        Some(id) if !guard.counters.countering(id) => attack_id(loader, id),
         _ => Ok(false),
     }
 }
@@ -458,7 +482,7 @@ async fn settle(
 pub(crate) async fn use_skill(
     loader: &impl Loader,
     turn_ins: Packets<TurnInPacket>,
-    counter_attacks: &CounterAttacks,
+    guard: AttackGuard<'_>,
     skill: Skill,
     target: Option<&MonsterQuery>,
     force: bool,
@@ -468,7 +492,8 @@ pub(crate) async fn use_skill(
         return Ok(false);
     }
     loader.moves().calm().await;
-    if !has_avatar(loader)? || counter_attacks.holds_skills(loader)? {
+    let counter_attacks = guard.counters;
+    if guard.paused() || !has_avatar(loader)? || counter_attacks.holds_skills(loader)? {
         return Ok(false);
     }
     let selector = match target {
@@ -1788,7 +1813,7 @@ mod tests {
             use_skill(
                 &loader,
                 turn_ins(),
-                &CounterAttacks::default(),
+                (&CounterAttacks::default()).into(),
                 skill,
                 None,
                 false,
@@ -1802,7 +1827,7 @@ mod tests {
             use_skill(
                 &loader,
                 turn_ins(),
-                &CounterAttacks::default(),
+                (&CounterAttacks::default()).into(),
                 skill,
                 None,
                 false,
@@ -1829,7 +1854,7 @@ mod tests {
             use_skill(
                 &loader,
                 turn_ins(),
-                &CounterAttacks::default(),
+                (&CounterAttacks::default()).into(),
                 Skill(1),
                 None,
                 false,
@@ -1854,7 +1879,7 @@ mod tests {
             use_skill(
                 &loader,
                 turn_ins(),
-                &CounterAttacks::default(),
+                (&CounterAttacks::default()).into(),
                 Skill(1),
                 Some(&dragon),
                 false,
@@ -1868,7 +1893,7 @@ mod tests {
             use_skill(
                 &loader,
                 turn_ins(),
-                &CounterAttacks::default(),
+                (&CounterAttacks::default()).into(),
                 Skill(1),
                 Some(&frogzard),
                 false,
@@ -1897,7 +1922,7 @@ mod tests {
                 use_skill(
                     &loader,
                     Packets::subscribe(|wants| events.subscribe(wants)),
-                    &CounterAttacks::default(),
+                    (&CounterAttacks::default()).into(),
                     Skill(5),
                     None,
                     false,
@@ -2400,14 +2425,14 @@ mod tests {
         let counter_attacks = countering(&[2]);
         let frogzard = named("Frogzard");
         assert_eq!(
-            attack(&loader, &counter_attacks, &frogzard).await,
+            attack(&loader, (&counter_attacks).into(), &frogzard).await,
             Ok(false)
         );
         assert_eq!(
             use_skill(
                 &loader,
                 turn_ins(),
-                &counter_attacks,
+                (&counter_attacks).into(),
                 Skill(1),
                 None,
                 false,
@@ -2420,7 +2445,7 @@ mod tests {
             use_skill(
                 &loader,
                 turn_ins(),
-                &counter_attacks,
+                (&counter_attacks).into(),
                 Skill(1),
                 Some(&frogzard),
                 false,
@@ -2840,7 +2865,7 @@ mod tests {
             use_skill(
                 &loader,
                 turn_ins(),
-                &counter_attacks,
+                (&counter_attacks).into(),
                 Skill(2),
                 None,
                 false,
@@ -2866,7 +2891,7 @@ mod tests {
         });
         let (counter_attacks, frogzard) = (CounterAttacks::default(), named("Frogzard"));
         let moving = loader.moves().begin();
-        let attack = attack(&loader, &counter_attacks, &frogzard);
+        let attack = attack(&loader, (&counter_attacks).into(), &frogzard);
         pin!(attack);
         assert!(timeout(Duration::from_secs(5), &mut attack).await.is_err());
         assert_eq!(loader.total_calls(), 0);
