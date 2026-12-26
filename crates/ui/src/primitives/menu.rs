@@ -64,7 +64,6 @@ pub struct MenuItem {
     shortcut: Option<SharedString>,
     key: Option<SharedString>,
     checked: Option<bool>,
-    current: Option<SharedString>,
     lead: Option<AnyElement>,
     mark: Mark,
     disabled: bool,
@@ -88,7 +87,6 @@ impl MenuItem {
             shortcut: None,
             key: None,
             checked: None,
-            current: None,
             lead: None,
             mark: Mark::Check,
             disabled: false,
@@ -175,11 +173,6 @@ impl MenuItem {
 
     pub fn checked(mut self, on: bool) -> Self {
         self.checked = Some(on);
-        self
-    }
-
-    pub fn current(mut self, label: impl Into<SharedString>) -> Self {
-        self.current = Some(label.into());
         self
     }
 
@@ -894,10 +887,7 @@ fn rows(
     let dismissible = items
         .iter()
         .any(|item| item.dismiss.is_some() && item.end.is_none());
-    let lead = checks_lead
-        || items
-            .iter()
-            .any(|item| item.current.is_some() || item.lead.is_some());
+    let lead = checks_lead || items.iter().any(|item| item.lead.is_some());
     let lead_slot = LEAD_SLOT;
     let count = metas.iter().filter(|meta| meta.navigable).count();
     let mut position = 0;
@@ -916,7 +906,6 @@ fn rows(
                 shortcut,
                 key,
                 checked,
-                current,
                 lead: mark_slot,
                 mark,
                 disabled,
@@ -1062,15 +1051,9 @@ fn rows(
                         .when(!disabled, |row| row.pointer_cursor(theme))
                         .role(role)
                         .aria_label(label.clone())
-                        .when_some(
-                            match (description, current.clone()) {
-                                (Some(description), Some(current)) => {
-                                    Some(SharedString::from(format!("{current}, {description}")))
-                                }
-                                (description, current) => description.or(current),
-                            },
-                            |row, description| row.aria_description(description),
-                        )
+                        .when_some(description, |row, description| {
+                            row.aria_description(description)
+                        })
                         .aria_position_in_set(position)
                         .aria_size_of_set(count)
                         .when_some(shortcut.clone().or(key), |row, keys| {
@@ -1106,16 +1089,10 @@ fn rows(
                                 .justify_center();
                             row.child(match mark_slot {
                                 Some(mark) => slot.child(mark),
-                                None => slot
-                                    .when(current.is_some(), |slot| {
-                                        slot.child(div().size(px(6.0)).rounded_full().bg(fg))
-                                    })
-                                    .when(
-                                        checks_lead
-                                            && checked == Some(true)
-                                            && mark != Mark::Switch,
-                                        |slot| slot.child(Icon::Check),
-                                    ),
+                                None => slot.when(
+                                    checks_lead && checked == Some(true) && mark != Mark::Switch,
+                                    |slot| slot.child(Icon::Check),
+                                ),
                             })
                         })
                         .when_some(start, |row, start| {

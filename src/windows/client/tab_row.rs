@@ -259,7 +259,6 @@ impl TabRow {
         theme: &Theme,
         active: bool,
         select: impl Fn(&mut Window, &mut gpui::App) + 'static,
-        close: impl Fn(&mut Window, &mut gpui::App) + 'static,
     ) -> MenuItem {
         let ink = self.ink(theme);
         let item = MenuItem::action(self.title.clone(), select)
@@ -268,15 +267,13 @@ impl TabRow {
             .detail(self.line(theme, &ink))
             .checked(active);
         let item = match (active, ink.dot) {
-            (true, None) => item,
+            (true, None) => item.lead_slot(Icon::Check),
             (true, Some(loud)) => item.lead_slot(icon(Icon::Check, loud)),
             (false, _) => item.lead_slot(self.mark(theme, &ink)),
         };
         match &self.hint {
             Some(hint) => item.shortcut(hint.clone()),
-            None => item
-                .end_slot(self.status(theme, &ink))
-                .dismiss("Close tab", close),
+            None => item.end_slot(self.status(theme, &ink)),
         }
     }
 }

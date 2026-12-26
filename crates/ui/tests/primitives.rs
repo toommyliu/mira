@@ -1,9 +1,10 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyUpEvent, Keystroke,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestAppContext, VisualTestContext, Window, div, prelude::FluentBuilder as _,
+    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyUpEvent, Keystroke, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestAppContext, VisualTestContext, Window, div,
+    prelude::FluentBuilder as _,
 };
 use mira_ui::{
     FOCUS_SCOPE,
@@ -278,6 +279,73 @@ fn a_long_menu_with_submenus_scrolls_inside_the_window(cx: &mut TestAppContext) 
         last.top() >= px(0.0) && last.bottom() <= px(360.0),
         "{last:?}"
     );
+}
+
+struct Statuses {
+    focus: FocusHandle,
+    status: Entity<&'static str>,
+    renders: usize,
+}
+
+impl Render for Statuses {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        let status = self.status.clone();
+        div()
+            .key_context(FOCUS_SCOPE)
+            .track_focus(&self.focus)
+            .size_full()
+            .child(
+                DropdownMenu::new("statuses")
+                    .trigger(Button::new("statuses", "Statuses"))
+                    .items(move |_, cx| {
+                        let status = *status.read(cx);
+                        vec![
+                            MenuItem::action("Alt 1", |_, _| {})
+                                .end_slot(div().debug_selector(|| status.into()).child(status)),
+                        ]
+                    }),
+            )
+    }
+}
+
+#[gpui::test]
+fn an_open_menu_redraws_with_what_its_items_read_and_a_closed_one_ignores_it(
+    cx: &mut TestAppContext,
+) {
+    cx.update(mira_ui::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        Statuses {
+            focus,
+            status: cx.new(|_| "queued"),
+            renders: 0,
+        }
+    });
+    cx.run_until_parked();
+    let becomes = |status, cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.status.update(cx, |shown, cx| {
+                *shown = status;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| view.renders)
+    };
+
+    let closed = view.read_with(cx, |view, _| view.renders);
+    assert_eq!(becomes("starting", cx), closed);
+    press(cx, "tab");
+    press(cx, "enter");
+    assert!(cx.debug_bounds("starting").is_some());
+    becomes("running", cx);
+    assert!(cx.debug_bounds("running").is_some());
+    press(cx, "escape");
+    let closed = view.read_with(cx, |view, _| view.renders);
+    assert_eq!(becomes("done", cx), closed);
 }
 
 struct Presets {

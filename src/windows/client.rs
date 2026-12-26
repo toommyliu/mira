@@ -90,7 +90,7 @@ const SHORTCUT_HINT_DELAY: Duration = Duration::from_millis(400);
 const EXPANSION_TIMEOUT: Duration = Duration::from_millis(80);
 const STATUS_LINGER: Duration = Duration::from_millis(1500);
 const STATUS_PADDING: Pixels = px(16.0);
-const TAB_MENU_WIDTH: Pixels = px(304.0);
+pub(super) const TAB_MENU_WIDTH: Pixels = px(304.0);
 
 pub(crate) fn bind_keys(cx: &mut App) {
     super::script_dialog::bind_keys(cx);
@@ -830,6 +830,15 @@ impl Client {
                 (session.view.clone(), title)
             })
             .collect()
+    }
+
+    pub(super) fn tab_choices(
+        &self,
+        target: ToolTarget,
+        choose: impl Fn(ToolTarget, &mut App) + Clone + 'static,
+        cx: &App,
+    ) -> Vec<MenuItem> {
+        tab_choices(&self.rows(cx), self.active, target, choose, cx.theme())
     }
 
     pub(super) fn views(&self) -> Vec<Entity<PlayerView>> {
@@ -1713,11 +1722,18 @@ fn tab_items(
             let select = on_client(client, move |client, window, cx| {
                 client.select(index, window, cx)
             });
-            let view = row.view;
-            let close = on_client(client, move |client, window, cx| {
-                client.request_close(vec![view], window, cx)
-            });
-            let item = row.item(theme, index == active, select, close);
+            let item = row.item(theme, index == active, select);
+            let item = if row.hint.is_some() {
+                item
+            } else {
+                let view = row.view;
+                item.dismiss(
+                    "Close tab",
+                    on_client(client, move |client, window, cx| {
+                        client.request_close(vec![view], window, cx)
+                    }),
+                )
+            };
             match keys_for(&SelectSession(index), cx) {
                 Some(keys) => item.key(keys),
                 None => item,
@@ -1734,6 +1750,43 @@ fn tab_items(
         cx,
     ));
     items
+}
+
+fn tab_choices(
+    rows: &[TabRow],
+    active: usize,
+    target: ToolTarget,
+    choose: impl Fn(ToolTarget, &mut App) + Clone + 'static,
+    theme: &Theme,
+) -> Vec<MenuItem> {
+    let choice = |target| {
+        let choose = choose.clone();
+        move |_: &mut Window, cx: &mut App| choose(target, cx)
+    };
+    let following = target == ToolTarget::Selected;
+    let mut follow = MenuItem::action("Follow selected tab", choice(ToolTarget::Selected))
+        .checked(following)
+        .pinned();
+    if following {
+        follow = follow.lead_slot(Icon::Check);
+    }
+    if let Some(selected) = rows.get(active) {
+        let now = SharedString::from(format!("Now on {}", selected.title));
+        follow = follow.description(now.clone()).detail(
+            div()
+                .truncate()
+                .text_caption(theme.typography)
+                .text_color(theme.muted_foreground)
+                .child(now),
+        );
+    }
+    [follow, MenuItem::separator().pinned()]
+        .into_iter()
+        .chain(rows.iter().map(|row| {
+            let tab = ToolTarget::Pinned(row.view);
+            row.item(theme, target == tab, choice(tab))
+        }))
+        .collect()
 }
 
 fn on_client(
