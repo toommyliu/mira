@@ -6,13 +6,13 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, Hsla, InteractiveElement as _,
+    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Pixels, Role, SharedString, StatefulInteractiveElement as _,
-    Styled as _, Task, TextRun, Window, deferred, div, prelude::FluentBuilder as _, px,
+    Styled as _, Task, Window, deferred, div, prelude::FluentBuilder as _, px,
 };
 
 use super::{Button, Icon, Spinner, button::Size, icon};
-use crate::{ActiveTheme as _, StyledExt as _, Tone, motion, nav, style::probe};
+use crate::{ActiveTheme as _, StyledExt as _, Tone, motion, nav, style::probe, text_width};
 
 const LINGER: Duration = Duration::from_secs(5);
 const LIMIT: usize = 3;
@@ -638,23 +638,7 @@ impl Toaster {
 fn natural_width(toast: &Toast, window: &Window, theme: &crate::Theme) -> Pixels {
     let line = |text: &SharedString, weight: FontWeight| {
         text.split('\n')
-            .map(|part| {
-                let run = TextRun {
-                    len: part.len(),
-                    font: gpui::Font {
-                        weight,
-                        ..gpui::font(theme.font_family.clone())
-                    },
-                    color: Hsla::default(),
-                    background_color: None,
-                    underline: None,
-                    strikethrough: None,
-                };
-                window
-                    .text_system()
-                    .layout_line(part, theme.typography.body, &[run], None)
-                    .width
-            })
+            .map(|part| text_width(part, theme.typography.body, weight, window, theme))
             .fold(Pixels::ZERO, Pixels::max)
     };
     let gap = theme.space(3.0);

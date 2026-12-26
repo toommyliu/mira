@@ -18,7 +18,7 @@ pub use recording::{FRAME, Frame, Motion, observe, record};
 pub use snapshot::{
     click, hover, mouse_down, move_pointer, press_keys, snapshot, snapshot_after, snapshot_with,
 };
-pub use style::{StyledExt, h_flex, v_flex};
+pub use style::{StyledExt, h_flex, text_width, v_flex};
 pub use theme::{ActiveTheme, ColorToken, PointerCursor, Theme, Tone};
 
 use std::rc::Rc;

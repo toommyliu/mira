@@ -95,7 +95,7 @@ use mira_ui::{
         button::{self, Variant},
         text_field,
     },
-    v_flex,
+    text_width, v_flex,
 };
 use native::NativeView;
 use ruffle_core::backend::ui::MouseCursor;
@@ -1136,30 +1136,6 @@ fn loading(
                     .child(label),
             )
         })
-}
-
-fn text_width(
-    text: &SharedString,
-    size: Pixels,
-    weight: gpui::FontWeight,
-    window: &Window,
-    theme: &Theme,
-) -> Pixels {
-    let run = gpui::TextRun {
-        len: text.len(),
-        font: gpui::Font {
-            weight,
-            ..gpui::font(theme.font_family.clone())
-        },
-        color: gpui::Hsla::default(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    window
-        .text_system()
-        .shape_line(text.clone(), size, &[run], None)
-        .width
 }
 
 fn minimal_rendering(

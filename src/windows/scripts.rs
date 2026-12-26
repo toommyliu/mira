@@ -17,8 +17,8 @@ use gpui::{
     AnyElement, App, AppContext as _, Context, Div, Entity, EntityId, FocusHandle, Focusable as _,
     FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _,
     Pixels, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TextRun, WeakEntity, Window, actions, div, linear_color_stop,
-    linear_gradient, prelude::FluentBuilder as _, px, size,
+    Subscription, Task, WeakEntity, Window, actions, div, linear_color_stop, linear_gradient,
+    prelude::FluentBuilder as _, px, size,
 };
 use mira_ui::{
     ActiveTheme as _, FOCUS_SCOPE, Theme, Tone,
@@ -32,6 +32,7 @@ use mira_ui::{
         icon, small_icon,
         text_field::Find,
     },
+    text_width,
     theme::RING_ROOM,
     v_flex,
 };
@@ -2937,23 +2938,8 @@ pub(super) fn fit_path_to(
 }
 
 fn caption_width(text: &str, window: &Window, theme: &Theme) -> Pixels {
-    let run = TextRun {
-        len: text.len(),
-        font: gpui::font(theme.font_family.clone()),
-        color: Hsla::default(),
-        background_color: None,
-        underline: None,
-        strikethrough: None,
-    };
-    window
-        .text_system()
-        .shape_line(
-            text.to_owned().into(),
-            theme.typography.secondary,
-            &[run],
-            None,
-        )
-        .width
+    let size = theme.typography.secondary;
+    text_width(text, size, FontWeight::NORMAL, window, theme)
 }
 
 impl Render for ScriptsWindow {
