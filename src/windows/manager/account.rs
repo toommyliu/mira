@@ -1098,6 +1098,7 @@ mod tests {
         let failed = ScriptPhase::Failed("bank is full".into());
         for (phase, note) in [
             (ScriptPhase::Running, "20m"),
+            (ScriptPhase::Stopping, "20m"),
             (ScriptPhase::Finished, "20m ago"),
             (failed, "20m ago"),
             (ScriptPhase::Stopped, "stopped 20m ago"),

@@ -444,8 +444,7 @@ impl RenderOnce for Button {
         let tip = self.tooltip.clone();
         let describe = self
             .description
-            .or_else(|| tip.clone().filter(|tip| *tip != self.label))
-            .or_else(|| self.shortcut.clone());
+            .or_else(|| tip.clone().filter(|tip| *tip != self.label));
         let glyph = self.icon.map(|glyph| {
             icon(glyph, fg)
                 .size(icon_size)
@@ -500,6 +499,9 @@ impl RenderOnce for Button {
             .aria_label(self.label.clone())
             .when_some(self.value.clone(), |button, value| button.aria_value(value))
             .when_some(describe, |button, tip| button.aria_description(tip))
+            .when_some(self.shortcut.clone(), |button, keys| {
+                button.aria_keyshortcuts(keys)
+            })
             .when_some(self.selected, |button, pressed| {
                 button.aria_toggled(if pressed {
                     gpui::Toggled::True
@@ -660,7 +662,8 @@ impl RenderOnce for Button {
                 .group_hover(group, |button| button.opacity(1.0)),
             None => button,
         };
-        if tip.is_none() && (self.disabled || self.shortcut.is_none()) {
+        let help = tip.is_some() || (self.shortcut.is_some() && !self.disabled);
+        if !help || self.expanded == Some(true) {
             return button;
         }
         let id = (self.id, "tooltip");

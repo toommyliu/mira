@@ -5,7 +5,7 @@ use gpui::{Context, Task};
 use objc2::rc::Retained;
 use objc2_foundation::{NSDate, NSDateFormatter, NSLocale, NSString};
 
-const TICK: Duration = Duration::from_secs(30);
+pub(super) const TICK: Duration = Duration::from_secs(30);
 
 pub(super) fn keep<T: 'static>(clock: &mut Option<Task<()>>, ticking: bool, cx: &mut Context<T>) {
     if !ticking {

@@ -36,7 +36,6 @@ impl AssetSource for Assets {
             "icons/info.svg" => include_str!("../assets/icons/lucide/info.svg"),
             "icons/layout-grid.svg" => include_str!("../assets/icons/lucide/layout-grid.svg"),
             "icons/minus.svg" => include_str!("../assets/icons/lucide/minus.svg"),
-            "icons/pin.svg" => include_str!("../assets/icons/lucide/pin.svg"),
             "icons/plus.svg" => include_str!("../assets/icons/lucide/plus.svg"),
             "icons/refresh-cw.svg" => include_str!("../assets/icons/lucide/refresh-cw.svg"),
             "icons/rotate-cw.svg" => include_str!("../assets/icons/lucide/rotate-cw.svg"),

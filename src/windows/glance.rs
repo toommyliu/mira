@@ -10,7 +10,7 @@ use super::{capitalized, scripts::home_relative};
 use crate::{
     automation::auto_relogin::Relogin,
     tabs::{
-        jobs::{ScriptPhase, ScriptSummary},
+        jobs::{ScriptPhase, ScriptSummary, ScriptTime},
         presence::{Login, Presence, Standing, Summary, Waits},
     },
 };
@@ -218,20 +218,19 @@ pub(super) fn ended(last: &ScriptSummary, now: Instant) -> String {
         ScriptPhase::Finished => "finished",
         _ => "stopped",
     };
-    match last.since {
-        Some(since) => format!("{verb} {}", ago(now.saturating_duration_since(since))),
-        None => verb.to_owned(),
+    match last.time() {
+        Some(ScriptTime::Ended(at)) => {
+            format!("{verb} {}", ago(now.saturating_duration_since(at)))
+        }
+        _ => verb.to_owned(),
     }
 }
 
 fn time(summary: &Summary, now: Instant) -> Option<String> {
-    let script = summary.leading_script()?;
-    let elapsed = now.saturating_duration_since(script.since?);
-    match script.phase {
-        ScriptPhase::Running => Some(span(elapsed)),
-        ScriptPhase::Finished | ScriptPhase::Stopped | ScriptPhase::Failed(_) => Some(ago(elapsed)),
-        _ => None,
-    }
+    Some(match summary.leading_script()?.time()? {
+        ScriptTime::Running(since) => span(now.saturating_duration_since(since)),
+        ScriptTime::Ended(at) => ago(now.saturating_duration_since(at)),
+    })
 }
 
 fn says(summary: &Summary, asked: bool, time: Option<&str>) -> String {
@@ -702,6 +701,25 @@ pub(super) mod tests {
     }
 
     #[test]
+    fn a_tab_that_reads_running_or_done_always_says_for_how_long() {
+        let now = Instant::now();
+        let since = Some(now - Duration::from_secs(14 * 60));
+        for login in [Login::Online, Login::LoggedOut] {
+            for phase in phases() {
+                let script = ScriptState::test("/s/daily.ts", phase.clone(), since);
+                let summary = Summary::test(login.clone(), Some(script));
+                let label = Glance::open(&summary, None, now).label();
+                let expected = match summary.standing() {
+                    Standing::Running => "Running 14m",
+                    Standing::Done => "Done 14m ago",
+                    standing => standing.label(),
+                };
+                assert_eq!(label, expected, "{login:?} {phase:?}");
+            }
+        }
+    }
+
+    #[test]
     fn a_tab_glance_names_its_script_and_says_what_it_waits_for_or_does() {
         let now = Instant::now();
         let minutes = |minutes: u64| Some(now - Duration::from_secs(minutes * 60));
@@ -776,7 +794,7 @@ pub(super) mod tests {
             ),
             (
                 online(ScriptPhase::Stopping, minutes(14)),
-                "Running",
+                "Running 14m",
                 "Stopping",
                 script,
                 None,
@@ -923,7 +941,11 @@ pub(super) mod tests {
                 Some("Waiting to restart"),
             ),
             (ran(ScriptPhase::Running), "Running 2h 0m", None),
-            (ran(ScriptPhase::Stopping), "Running", Some("Stopping")),
+            (
+                ran(ScriptPhase::Stopping),
+                "Running 2h 0m",
+                Some("Stopping"),
+            ),
             (ran(ScriptPhase::Stopped), "Idle", Some("Stopped 2h ago")),
             (ran(ScriptPhase::Finished), "Done 2h ago", None),
             (

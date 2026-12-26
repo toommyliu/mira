@@ -3,6 +3,7 @@ use mira_ui::{components::format_keystroke, keyboard};
 
 use super::{
     LoadScript, OpenCombatProfiles, OpenManager, OpenTool, ToggleGrid, ToggleSidebar, Tool,
+    client::ToggleTabMenu,
     game_bar::{
         GameOption, OpenBank, OpenJump, ToggleAutoAttack, ToggleInterfaceRendering,
         ToggleMinimalRendering, ToggleOption, ToggleOptionsMenu, ToggleScript,
@@ -73,6 +74,7 @@ impl Shortcut {
             | Shortcut::Jump
             | Shortcut::Sidebar
             | Shortcut::GridView
+            | Shortcut::TabMenu
             | Shortcut::Redact => Category::Game,
             Shortcut::OptionsMenu
             | Shortcut::MinimalRendering
@@ -100,6 +102,7 @@ impl Shortcut {
             Shortcut::InterfaceOnlyRendering => "Interface-only rendering",
             Shortcut::Sidebar => "Sidebar",
             Shortcut::GridView => "Grid view",
+            Shortcut::TabMenu => "Tab menu",
             Shortcut::Redact => "Redact",
             Shortcut::Manager => "Manager",
             Shortcut::CombatProfiles => "Combat profiles",
@@ -125,6 +128,7 @@ impl Shortcut {
             Shortcut::InterfaceOnlyRendering => Box::new(ToggleInterfaceRendering),
             Shortcut::Sidebar => Box::new(ToggleSidebar),
             Shortcut::GridView => Box::new(ToggleGrid),
+            Shortcut::TabMenu => Box::new(ToggleTabMenu),
             Shortcut::Redact => Box::new(ToggleRedact),
             Shortcut::Manager => Box::new(OpenManager),
             Shortcut::CombatProfiles => Box::new(OpenCombatProfiles),

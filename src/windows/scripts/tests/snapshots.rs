@@ -728,7 +728,10 @@ fn snapshot_core_bots() {
             |cx, window| {
                 cx.update_window(window, |root, _, cx| {
                     let scripts = root.downcast::<ScriptsWindow>().unwrap();
-                    let page = scripts.read(cx).core_bots.clone();
+                    let page = scripts.update(cx, |scripts, _| {
+                        scripts.shown = Some(ShownTab::fake("Alt 1", Default::default()));
+                        scripts.core_bots.clone()
+                    });
                     page.update(cx, |page, cx| {
                         page.fake(
                             "hero",
@@ -1068,8 +1071,8 @@ const LONG_ERROR: &str = "Couldn't find Ultra Avatar Tyndarius in r4 of ultratyn
 Cells visited: Enter, r1, r2, r3, r4.";
 
 struct Headers {
-    client: Entity<Client>,
-    shown: ShownTab,
+    client: Followed,
+    shown: Option<ShownTab>,
     statuses: Vec<(String, Activity, bool)>,
 }
 
@@ -1087,9 +1090,11 @@ impl Render for Headers {
                 });
                 shown_tab::header(
                     "Scripts",
-                    &self.client,
-                    Some(&self.shown),
-                    ToolTarget::Selected,
+                    TabBinding {
+                        client: &mut self.client,
+                        target: &mut ToolTarget::Selected,
+                        shown: &mut self.shown,
+                    },
                     |_, _, _| {},
                     window,
                     cx,
@@ -1124,8 +1129,8 @@ fn snapshot_headers(
     let build = |_: &mut Window, cx: &mut App| {
         crate::settings::init(temp.join("settings.json"), cx);
         cx.new(|cx| Headers {
-            client: scripts_client(&temp, cx),
-            shown: ShownTab::fake("Alt 1", crate::automation::settings::Automation::default()),
+            client: Followed::fake(scripts_client(&temp, cx)),
+            shown: Some(ShownTab::fake("Alt 1", Default::default())),
             statuses: statuses.clone(),
         })
     };

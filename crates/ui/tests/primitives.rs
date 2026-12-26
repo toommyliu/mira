@@ -1,9 +1,10 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyUpEvent, Keystroke,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestAppContext, VisualTestContext, Window, div, prelude::FluentBuilder as _,
+    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyUpEvent, Keystroke, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestAppContext, VisualTestContext, Window, div,
+    prelude::FluentBuilder as _,
 };
 use mira_ui::{
     FOCUS_SCOPE,
@@ -280,6 +281,106 @@ fn a_long_menu_with_submenus_scrolls_inside_the_window(cx: &mut TestAppContext) 
     );
 }
 
+const MINUTE: std::time::Duration = std::time::Duration::from_secs(60);
+
+struct Statuses {
+    focus: FocusHandle,
+    status: Entity<&'static str>,
+    renders: usize,
+}
+
+impl Render for Statuses {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        let status = self.status.clone();
+        div()
+            .key_context(FOCUS_SCOPE)
+            .track_focus(&self.focus)
+            .size_full()
+            .child(
+                DropdownMenu::new("statuses")
+                    .trigger(Button::new("statuses", "Statuses"))
+                    .refreshes_every(MINUTE)
+                    .items(move |_, cx| {
+                        let status = *status.read(cx);
+                        vec![
+                            MenuItem::action("Alt 1", |_, _| {})
+                                .end_slot(div().debug_selector(|| status.into()).child(status)),
+                        ]
+                    }),
+            )
+    }
+}
+
+#[gpui::test]
+fn an_open_menu_redraws_with_what_its_items_read_and_a_closed_one_ignores_it(
+    cx: &mut TestAppContext,
+) {
+    cx.update(mira_ui::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        Statuses {
+            focus,
+            status: cx.new(|_| "queued"),
+            renders: 0,
+        }
+    });
+    cx.run_until_parked();
+    let becomes = |status, cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.status.update(cx, |shown, cx| {
+                *shown = status;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| view.renders)
+    };
+
+    let closed = view.read_with(cx, |view, _| view.renders);
+    assert_eq!(becomes("starting", cx), closed);
+    press(cx, "tab");
+    press(cx, "enter");
+    assert!(cx.debug_bounds("starting").is_some());
+    becomes("running", cx);
+    assert!(cx.debug_bounds("running").is_some());
+    press(cx, "escape");
+    let closed = view.read_with(cx, |view, _| view.renders);
+    assert_eq!(becomes("done", cx), closed);
+}
+
+#[gpui::test]
+fn a_menu_that_shows_times_refreshes_only_while_it_is_open(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        Statuses {
+            focus,
+            status: cx.new(|_| "queued"),
+            renders: 0,
+        }
+    });
+    let minutes_redraw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let before = view.read_with(cx, |view, _| view.renders);
+        for _ in 0..2 {
+            cx.executor().advance_clock(MINUTE);
+            cx.run_until_parked();
+        }
+        view.read_with(cx, |view, _| view.renders) - before
+    };
+    assert_eq!(minutes_redraw(cx), 0);
+    press(cx, "tab");
+    press(cx, "enter");
+    assert_eq!(minutes_redraw(cx), 2);
+    press(cx, "escape");
+    assert_eq!(minutes_redraw(cx), 0);
+}
+
 struct Presets {
     focus: FocusHandle,
 }
@@ -502,11 +603,16 @@ fn pinned_rows_at_the_end_stay_below_a_list_that_scrolls(cx: &mut TestAppContext
 }
 
 struct CheckedFarAway {
+    checked: usize,
+    nested: bool,
     focus: FocusHandle,
 }
 
 impl Render for CheckedFarAway {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use mira_ui::ActiveTheme as _;
+        let (checked, nested) = (self.checked, self.nested);
+        let row_height = cx.theme().layout.control;
         div()
             .key_context(FOCUS_SCOPE)
             .track_focus(&self.focus)
@@ -514,54 +620,124 @@ impl Render for CheckedFarAway {
             .child(
                 DropdownMenu::new("tabs")
                     .trigger(Button::new("tabs", "Tabs"))
-                    .items(|_, _| {
-                        (0..30usize)
+                    .items(move |_, _| {
+                        let rows = (0..30usize)
                             .map(|index| {
-                                let item = MenuItem::action(format!("Tab {index}"), |_, _| {})
-                                    .checked(index == 25);
-                                if index == 25 {
-                                    item.start_slot(div().debug_selector(|| "current".into()))
-                                } else {
-                                    item
-                                }
+                                MenuItem::action(format!("Tab {index}"), |_, _| {})
+                                    .checked(index == checked)
+                                    .start_slot(
+                                        div()
+                                            .h(row_height)
+                                            .debug_selector(move || format!("row-{index}")),
+                                    )
                             })
-                            .collect()
+                            .collect();
+                        if nested {
+                            vec![MenuItem::submenu("Tabs", rows)]
+                        } else {
+                            rows
+                        }
                     }),
             )
     }
 }
 
-#[gpui::test]
-fn an_arrow_scrolls_back_to_the_checked_row(cx: &mut TestAppContext) {
-    use gpui::{Modifiers, px, size};
+fn checked_far_away(
+    checked: usize,
+    nested: bool,
+    cx: &mut TestAppContext,
+) -> &mut VisualTestContext {
+    use gpui::{px, size};
     cx.update(mira_ui::init);
     let (_, cx) = cx.add_window_view(|window, cx| {
         let focus = cx.focus_handle();
         window.activate_window();
         window.focus(&focus, cx);
-        CheckedFarAway { focus }
+        CheckedFarAway {
+            checked,
+            nested,
+            focus,
+        }
     });
     cx.simulate_resize(size(px(600.0), px(240.0)));
     cx.run_until_parked();
     for key in ["tab", "enter"] {
         press(cx, key);
     }
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let current = cx.debug_bounds("current").unwrap();
+    if nested {
+        press(cx, "right");
+    }
+    settle(cx);
+    cx
+}
+
+fn settle(cx: &mut VisualTestContext) {
+    for _ in 0..3 {
+        cx.update(|window, _| window.refresh());
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+fn an_arrow_scrolls_back_to_the_checked_row(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, px};
+    let cx = checked_far_away(25, false, cx);
+    let current = cx.debug_bounds("row-25").unwrap();
     assert!(current.top() > px(240.0), "{current:?}");
     let arrow = cx.debug_bounds("scroll-to-checked").unwrap();
     let panel = cx.debug_bounds("menu-panel").unwrap();
     assert!(
-        arrow.left() > panel.center().x && arrow.right() < panel.right(),
-        "the arrow sits over the check column, clear of the row labels: {arrow:?} in {panel:?}"
+        (arrow.center().x - panel.center().x).abs() < px(1.0),
+        "{arrow:?} in {panel:?}"
     );
     cx.simulate_click(arrow.center(), Modifiers::none());
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let current = cx.debug_bounds("current").unwrap();
+    settle(cx);
+    let current = cx.debug_bounds("row-25").unwrap();
     assert!(current.bottom() <= px(240.0), "{current:?}");
     assert!(cx.debug_bounds("scroll-to-checked").is_none());
+}
+
+fn assert_clear_of_arrow(row: &'static str, cx: &mut VisualTestContext) {
+    use gpui::px;
+    settle(cx);
+    let bounds = cx.debug_bounds(row).unwrap();
+    let arrow = cx.debug_bounds("scroll-to-checked").unwrap();
+    assert!(
+        bounds.top() >= px(0.0) && bounds.bottom() <= px(240.0),
+        "{row} is out of view: {bounds:?}"
+    );
+    assert!(
+        bounds.bottom() <= arrow.top() || bounds.top() >= arrow.bottom(),
+        "{row} is under the arrow: {bounds:?} and {arrow:?}"
+    );
+}
+
+fn assert_moving_keeps_rows_clear_of_the_arrow(nested: bool, cx: &mut TestAppContext) {
+    let down = checked_far_away(25, nested, cx);
+    for row in [
+        "row-1", "row-2", "row-3", "row-4", "row-5", "row-6", "row-7", "row-8", "row-9",
+    ] {
+        press(down, "down");
+        assert_clear_of_arrow(row, down);
+    }
+    let up = checked_far_away(4, nested, cx);
+    press(up, "end");
+    for row in [
+        "row-28", "row-27", "row-26", "row-25", "row-24", "row-23", "row-22", "row-21", "row-20",
+    ] {
+        press(up, "up");
+        assert_clear_of_arrow(row, up);
+    }
+}
+
+#[gpui::test]
+fn the_keyboard_keeps_a_menu_row_clear_of_the_arrow(cx: &mut TestAppContext) {
+    assert_moving_keeps_rows_clear_of_the_arrow(false, cx);
+}
+
+#[gpui::test]
+fn the_keyboard_keeps_a_submenu_row_clear_of_the_arrow(cx: &mut TestAppContext) {
+    assert_moving_keeps_rows_clear_of_the_arrow(true, cx);
 }
 
 struct Closable {
@@ -2690,6 +2866,65 @@ fn a_button_offers_its_shortcut_only_while_it_works(cx: &mut TestAppContext) {
         cx.run_until_parked();
         assert_eq!(cx.debug_bounds(tip).is_some(), offered, "{button}");
     }
+}
+
+struct HelpfulMenu {
+    toggle: bool,
+}
+
+impl Render for HelpfulMenu {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            div().w(gpui::px(80.0)).child(
+                DropdownMenu::new("tabs")
+                    .trigger(
+                        Button::new("tabs-trigger", "Artix")
+                            .tooltip("Choose tab")
+                            .shortcut("⌘K"),
+                    )
+                    .toggle(std::mem::take(&mut self.toggle))
+                    .items(|_, _| vec![MenuItem::action("Artix", |_, _| {})]),
+            ),
+        )
+    }
+}
+
+#[gpui::test]
+fn a_tooltip_names_its_shortcut_and_makes_way_for_the_menu_it_opens(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let (view, cx) = cx.add_window_view(|window, _| {
+        window.activate_window();
+        HelpfulMenu { toggle: false }
+    });
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    let shown = |cx: &mut VisualTestContext| {
+        (
+            cx.debug_bounds("tabs-trigger-tooltip").is_some(),
+            cx.debug_bounds("menu-panel").is_some(),
+        )
+    };
+    let trigger = gpui::point(gpui::px(20.0), gpui::px(14.0));
+
+    cx.simulate_mouse_move(trigger, None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(shown(cx), (true, false));
+    let tree = accessibility_tree(cx);
+    let button = tree["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|node| node["aria"]["label"] == "Artix")
+        .unwrap();
+    assert_eq!(button["aria"]["description"], "Choose tab");
+    assert_eq!(button["aria"]["keyboard_shortcut"], "⌘K");
+
+    view.update(cx, |view, cx| {
+        view.toggle = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(shown(cx), (false, true));
 }
 
 struct Cards;

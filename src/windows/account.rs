@@ -11,7 +11,7 @@ use crate::{
         roster::{PlayerPlace, PlayerPresence},
     },
     tabs::{
-        jobs::{Queue, ScriptSummary},
+        jobs::Queue,
         presence::{
             Character, Login, Place, PlayerIdentified, PresenceChanged, ScriptState, Summary,
             TabSummaryChanged,
@@ -187,10 +187,7 @@ impl PlayerView {
         let left = self.script.status().left.clone()?;
         Some(ScriptState {
             name: script_catalog::name(&left.entry, cx),
-            shown: ScriptSummary {
-                since: left.since.or_else(|| Some(Instant::now())),
-                ..left
-            },
+            shown: left.ended_by(Instant::now()),
         })
     }
 

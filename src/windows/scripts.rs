@@ -43,7 +43,6 @@ use super::{
     inputs_form::{self, Edited, FormState, InputsForm, reveal_item},
     log_page::LogPage,
     package_dialogs::{PackageDialogs, PackageEvent, Pending},
-    redacted,
     script::failure,
     script_form::{ROOM_NOTE, room_text, rows},
     shortcuts,
@@ -3264,6 +3263,7 @@ impl Render for ScriptsWindow {
             .id("scripts")
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &CloseSession, window, _| window.remove_window()))
+            .on_action(cx.listener(Self::toggle_tab_menu))
             .on_action(cx.listener(|this, _: &AddToQueue, _, cx| {
                 if matches!(this.shown_page(cx), Page::Library(_)) {
                     this.add_to_queue(cx);
@@ -3704,13 +3704,7 @@ fn options_panel(
                         .gap(layout.space(3.0))
                         .min_h(layout.control)
                         .child(row_label("Room", rooms_editable && private))
-                        .child(div().flex_none().w(px(96.0)).map(|slot| {
-                            if redacted::on(cx) {
-                                slot.child(redacted::hidden_value(cx))
-                            } else {
-                                slot.child(room_input)
-                            }
-                        })),
+                        .child(div().flex_none().w(px(96.0)).child(room_input)),
                 )
                 .child(note(ROOM_NOTE, rooms_editable && private, &theme)),
         )
