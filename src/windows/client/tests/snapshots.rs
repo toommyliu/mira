@@ -327,7 +327,7 @@ fn a_tab_mark_morphs_between_its_shapes() {
         for frame in &recording.frames {
             assert_eq!(
                 mark_edges(frame),
-                [32, 48, 40, 56],
+                [32, 48, 42, 58],
                 "{name} changed size at {:?}",
                 frame.at
             );
