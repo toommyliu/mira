@@ -131,6 +131,68 @@ fn thrown_strings_and_errors_keep_the_text_around_a_lone_surrogate() {
 }
 
 #[test]
+fn utf8_round_trips_views_and_replaces_unpaired_surrogates() {
+    let finished = run(&[(
+        "main.ts",
+        r#"export default function* () {
+  const encoder = new TextEncoder();
+  const decoder = new TextDecoder();
+  const bytes = encoder.encode("!Aé水😀\u{10ffff}!");
+  console.log(decoder.decode(new DataView(bytes.buffer, 1, bytes.length - 2)));
+  console.log(Array.from(encoder.encode("\ud800A\udfff")));
+}"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        finished.logs,
+        ["Aé水😀\u{10ffff}", "[239,191,189,65,239,191,189]"]
+    );
+}
+
+#[test]
+fn utf8_streams_handle_a_split_bom_invalid_sequences_and_truncated_input() {
+    let finished = run(&[(
+        "main.ts",
+        r#"export default function* () {
+  const valid = new TextEncoder().encode("\ufeffAé€😀\ufeff");
+  const invalid = [0x80, 0xc0, 0x80, 0xe0, 0x9f, 0xed, 0xa0, 0xf0, 0x8f, 0xf4, 0x90, 0xff];
+  const bytes = Uint8Array.of(...valid, ...invalid, 0xe2, 0x82, 0x41, 0xf0, 0x9f);
+  for (const ignoreBOM of [false, true]) {
+    const decoder = new TextDecoder("utf-8", { ignoreBOM });
+    for (let i = 0; i <= bytes.length; i++) {
+      const first = decoder.decode(bytes.subarray(0, i), { stream: true });
+      const last = decoder.decode(bytes.subarray(i), { stream: true });
+      const expected = (ignoreBOM ? "\ufeff" : "") + "Aé€😀\ufeff" + "�".repeat(invalid.length) + "�A";
+      if (first + last !== expected || decoder.decode() !== "�") throw new Error("split " + i);
+    }
+  }
+}"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Completed);
+}
+
+#[test]
+fn fatal_utf8_errors_reset_partial_characters_and_bom_handling() {
+    let finished = run(&[(
+        "main.ts",
+        r#"export default function* () {
+  const decoder = new TextDecoder("UTF8", { fatal: true });
+  console.log(decoder.encoding, decoder.fatal, decoder.ignoreBOM);
+  console.log(decoder.decode(Uint8Array.of(0x41, 0xe2), { stream: true }));
+  try { decoder.decode(Uint8Array.of(0x41), { stream: true }); } catch (e) { console.log(e.name); }
+  console.log(decoder.decode(Uint8Array.of(0xef, 0xbb, 0xbf, 0xc2), { stream: true }));
+  try { decoder.decode(); } catch (e) { console.log(e.name); }
+  console.log(decoder.decode(Uint8Array.of(0x41).buffer));
+}"#,
+    )]);
+    assert_eq!(finished.outcome, Outcome::Completed);
+    assert_eq!(
+        finished.logs,
+        ["utf-8 true false", "A", "TypeError", "", "TypeError", "A"]
+    );
+}
+
+#[test]
 fn effect_streams_decode_split_utf8_and_flush_incomplete_characters() {
     let finished = run(&[(
         "main.ts",
