@@ -55,6 +55,7 @@ const WIDTH: Pixels = px(960.0);
 const WIDTH_FOR_ONE: Pixels = px(720.0);
 const HEIGHT: Pixels = px(720.0);
 const SCRIPTS: Pixels = px(260.0);
+const DETAIL_MIN: Pixels = px(320.0);
 pub(super) const ACCOUNTS: Pixels = px(280.0);
 const PRESETS_MIN: Pixels = px(96.0);
 const FOOTER_LINES: usize = 3;
@@ -866,9 +867,15 @@ impl Manager {
                 Some(self.account_list(theme, picks, roster, window, cx))
             }
         };
-        let one = accounts.is_none();
         let viewport = window.viewport_size();
-        let stacked = viewport.width <= WIDTH;
+        let max_width = if accounts.is_none() {
+            WIDTH_FOR_ONE
+        } else {
+            WIDTH
+        };
+        let width = max_width.min(viewport.width * 0.88);
+        let height = HEIGHT.min(viewport.height * 0.8);
+        let stacked = width < SCRIPTS + DETAIL_MIN + ACCOUNTS;
         let scripts = div()
             .flex_none()
             .w(SCRIPTS)
@@ -959,8 +966,8 @@ impl Manager {
             ));
         let close = cx.listener(|this, _: &(), _, cx| this.close_run(cx));
         dialog
-            .width(if one { WIDTH_FOR_ONE } else { WIDTH })
-            .panes(HEIGHT, columns)
+            .width(width)
+            .panes(height, columns)
             .footer_start_slot(start)
             .when_some(queue, Dialog::action)
             .action(primary)
