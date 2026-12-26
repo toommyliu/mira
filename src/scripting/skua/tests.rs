@@ -1215,7 +1215,7 @@ async fn auto_attack_holds_its_fire_while_a_skua_map_reload_lands() {
                 args: vec![json!("world.reloadCurrentMap")],
             };
             assert_eq!(fighting.skua(reload).await, Ok(Json::Null));
-            tokio::time::sleep(Duration::from_secs(1)).await;
+            fighting.holds_fire(Duration::from_secs(1)).await;
             fighting.room.borrow_mut().reloading = false;
             fighting.game_sends("%xt%zm%moveToCell%1%Enter%Spawn%");
             fighting.holds_fire_until_the_cell_is_ready().await;
