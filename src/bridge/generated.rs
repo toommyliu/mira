@@ -92,7 +92,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "items.locate",
     "outfits.equip",
     "outfits.get",
-    "outfits.getAll",
+    "outfits.getNames",
     "outfits.isEquipped",
     "outfits.wear",
     "player.getAcs",
@@ -102,6 +102,7 @@ pub(crate) const EXPORTS: &[&str] = &[
     "player.getCell",
     "player.getCharId",
     "player.getClassName",
+    "player.getData",
     "player.getFaction",
     "player.getFactionRank",
     "player.getFactionRep",
@@ -109,7 +110,6 @@ pub(crate) const EXPORTS: &[&str] = &[
     "player.getGender",
     "player.getGold",
     "player.getHp",
-    "player.getIdentity",
     "player.getLevel",
     "player.getMap",
     "player.getMaxHp",
@@ -1031,10 +1031,10 @@ pub(crate) mod outfits {
         Ok(decode("outfits.get", reply)?)
     }
 
-    pub(crate) fn get_all(loader: &impl Loader) -> Result<Value, BridgeError> {
+    pub(crate) fn get_names(loader: &impl Loader) -> Result<Value, BridgeError> {
         let call_args = vec![];
-        let reply = loader.call("outfits.getAll", call_args)?;
-        Ok(decode("outfits.getAll", reply)?)
+        let reply = loader.call("outfits.getNames", call_args)?;
+        Ok(decode("outfits.getNames", reply)?)
     }
 
     pub(crate) fn is_equipped(loader: &impl Loader, item_ids: Value) -> Result<bool, BridgeError> {
@@ -1102,6 +1102,12 @@ pub(crate) mod player {
         Ok(decode("player.getClassName", reply)?)
     }
 
+    pub(crate) fn get_data(loader: &impl Loader) -> Result<Value, BridgeError> {
+        let call_args = vec![];
+        let reply = loader.call("player.getData", call_args)?;
+        Ok(decode("player.getData", reply)?)
+    }
+
     pub(crate) fn get_faction(loader: &impl Loader, query: Value) -> Result<Value, BridgeError> {
         let call_args = vec![query];
         let reply = loader.call("player.getFaction", call_args)?;
@@ -1142,12 +1148,6 @@ pub(crate) mod player {
         let call_args = vec![];
         let reply = loader.call("player.getHp", call_args)?;
         Ok(decode("player.getHp", reply)?)
-    }
-
-    pub(crate) fn get_identity(loader: &impl Loader) -> Result<Value, BridgeError> {
-        let call_args = vec![];
-        let reply = loader.call("player.getIdentity", call_args)?;
-        Ok(decode("player.getIdentity", reply)?)
     }
 
     pub(crate) fn get_level(loader: &impl Loader) -> Result<i32, BridgeError> {

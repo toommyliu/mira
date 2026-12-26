@@ -94,7 +94,7 @@ sealed partial class Compiler(
 
     private (Built Build, HashSet<string> Paths) BuildCore()
     {
-        var sources = files.Closure(CoreFiles.Select(files.Find).OfType<Source>());
+        var sources = files.Closure(CoreFiles.Select(path => files.Find(path)).OfType<Source>());
         var build = Build(RunContext.Core, sources, references, "the Skua core scripts");
         return (build, sources.Select(source => source.Path).ToHashSet(StringComparer.Ordinal));
     }
@@ -427,10 +427,10 @@ sealed partial class Compiler(
             return null;
         }
 
-        public Source? Find(string relative)
+        public Source? Find(string relative, bool include = false)
         {
             var normalized = relative.Trim().Replace('\\', '/');
-            if (normalized.StartsWith(ScriptsFolder, StringComparison.OrdinalIgnoreCase))
+            if (include && normalized.StartsWith(ScriptsFolder, StringComparison.OrdinalIgnoreCase))
                 normalized = normalized[ScriptsFolder.Length..];
             if (!Path.IsPathRooted(normalized) && (Packaged(normalized) ?? Resolve(normalized)) is { } actual)
                 return Read(actual);
@@ -482,7 +482,7 @@ sealed partial class Compiler(
                     if (!trimmed.StartsWith(Include, StringComparison.Ordinal))
                         continue;
                     var included = trimmed[Include.Length..];
-                    Visit(Find(included) ?? throw new Failure($"{source.Path} includes {included.Trim()}, which isn't in the Skua scripts."));
+                    Visit(Find(included, include: true) ?? throw new Failure($"{source.Path} includes {included.Trim()}, which isn't in the Skua scripts."));
                 }
                 order.Add(source);
             }

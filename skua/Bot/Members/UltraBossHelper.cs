@@ -8,9 +8,9 @@ public sealed class UltraBossHelper(Game game, Func<IScriptCombat> combat) : IUl
     public bool IsCounterAttackEnabled => game.Send(Request.SettingsGet())?["antiCounter"]?.GetValue<bool>() ?? false;
     public bool IsCounterAttackActive => throw Unsupported.Member("UltraBossHelper.IsCounterAttackActive");
 
-    public void EnableCounterAttack() => game.Send(new Request.Patch.SettingsUpdate { AntiCounter = true });
+    public void EnableCounterAttack() => game.Send(new Request.Patch.SettingsUpdate { AntiCounter = true, Temporary = true });
 
-    public void DisableCounterAttack() => game.Send(new Request.Patch.SettingsUpdate { AntiCounter = false });
+    public void DisableCounterAttack() => game.Send(new Request.Patch.SettingsUpdate { AntiCounter = false, Temporary = true });
 
     public void SetAttacksStopped(bool shouldStop) => combat().StopAttacking = shouldStop;
 

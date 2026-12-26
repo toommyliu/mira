@@ -68,21 +68,15 @@ package mira.game {
     }
 
     [BridgeExport]
-    public static function getAll():Array {
+    public static function getNames():Array {
       var loadouts:Object = Player.hasAvatar() ? getLoadouts() : null;
-      var outfits:Array = [];
-      if (!loadouts) {
-        return outfits;
-      }
-
+      var names:Array = [];
       for (var name:String in loadouts) {
-        var outfit:Object = toOutfit(name, loadouts[name]);
-        if (outfit) {
-          outfits.push(outfit);
+        if (name && loadouts[name] && loadouts[name] is Object) {
+          names.push(name);
         }
       }
-
-      return outfits;
+      return names;
     }
 
     [BridgeExport]

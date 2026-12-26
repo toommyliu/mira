@@ -130,7 +130,7 @@ async fn direct_reads_with_loaded_data_only_make_their_budgeted_game_calls() {
             FactionRank { query: faction() } => {"player.getFactionRank": 1},
             FactionRep { query: faction() } => {"player.getFactionRep": 20},
             HasBoost { kind: Boost::Gold } => {"player.hasActiveBoost": true},
-            Outfits => {"outfits.getAll": [{"name": "Farming"}]},
+            Outfits => {"outfits.getNames": ["Farming"]},
             Auras => {"player.getAuras": [{"name": "Focus"}]},
             Aura { name: "Focus".into() } => {"player.getAura": {"name": "Focus"}},
             HasAura { name: "Focus".into() } => {"player.hasAura": true},
