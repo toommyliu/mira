@@ -39,6 +39,7 @@ pub(super) struct Card {
     rows: Vec<(SharedString, Value)>,
     body: Option<SharedString>,
     notes: Vec<Note>,
+    after: Option<SharedString>,
     link: Option<(SharedString, Link)>,
     scroll: ScrollHandle,
     fit: bool,
@@ -61,6 +62,7 @@ impl HoverCard {
                 rows: Vec::new(),
                 body: None,
                 notes: Vec::new(),
+                after: None,
                 link: None,
                 scroll: ScrollHandle::new(),
                 fit: false,
@@ -115,6 +117,11 @@ impl HoverCard {
 
     pub fn heading(mut self, text: impl Into<SharedString>) -> Self {
         self.card.notes.push(Note::Heading(text.into()));
+        self
+    }
+
+    pub fn after_notes(mut self, text: impl Into<SharedString>) -> Self {
+        self.card.after = Some(text.into());
         self
     }
 
@@ -268,83 +275,90 @@ pub(super) fn popup(card: Card, theme: &crate::Theme, window: &Window) -> gpui::
                 )
                 .child(cell)
         }))
-        .when(card.body.is_some() || !card.notes.is_empty(), |popup| {
-            let scroll = card.scroll.clone();
-            let overflows = scroll.max_offset().y > Pixels::ZERO;
-            let measured = scroll.clone();
-            popup.child(
-                div()
-                    .relative()
-                    .flex()
-                    .flex_col()
-                    .min_h_0()
-                    .mr(-inset)
-                    .child(
-                        div()
-                            .id("hover-card-notes")
-                            .flex()
-                            .flex_col()
-                            .gap(layout.space(1.5))
-                            .max_h(NOTES_MAX_HEIGHT)
-                            .pr(if overflows {
-                                Scrollbar::GUTTER + px(2.0)
-                            } else {
-                                inset
-                            })
-                            .overflow_y_scroll()
-                            .track_scroll(&scroll)
-                            .text_size(typography.secondary)
-                            .line_height(typography.secondary_line)
-                            .text_color(theme.muted_foreground)
-                            .children(
-                                card.body
-                                    .map(|body| div().mt(layout.space(0.5)).child(body)),
-                            )
-                            .children(card.notes.into_iter().map(|note| {
-                                let (lead, text) = match note {
-                                    Note::Heading(text) => {
-                                        return div()
-                                            .mt(layout.space(1.0))
-                                            .font_weight(FontWeight::MEDIUM)
-                                            .text_color(theme.foreground)
-                                            .child(text);
-                                    }
-                                    Note::Item(lead, text) => (lead, text),
-                                };
-                                let (line, bold) = match lead {
-                                    Some(lead) => (format!("{lead} {text}"), lead.len()),
-                                    None => (text.to_string(), 0),
-                                };
-                                let lead = HighlightStyle {
-                                    font_weight: Some(FontWeight::MEDIUM),
-                                    color: Some(theme.foreground),
-                                    ..Default::default()
-                                };
-                                div()
-                                    .flex()
-                                    .flex_none()
-                                    .gap(layout.space(2.0))
-                                    .child(div().flex_none().child("•"))
-                                    .child(div().flex_1().min_w_0().child(
-                                        StyledText::new(line).with_highlights([(0..bold, lead)]),
-                                    ))
-                            })),
-                    )
-                    .child(
-                        canvas(
-                            move |_, window, _| {
-                                if (measured.max_offset().y > Pixels::ZERO) != overflows {
-                                    window.request_animation_frame();
-                                }
-                            },
-                            |_, _, _, _| {},
+        .when(
+            card.body.is_some() || !card.notes.is_empty() || card.after.is_some(),
+            |popup| {
+                let scroll = card.scroll.clone();
+                let overflows = scroll.max_offset().y > Pixels::ZERO;
+                let measured = scroll.clone();
+                popup.child(
+                    div()
+                        .relative()
+                        .flex()
+                        .flex_col()
+                        .min_h_0()
+                        .mr(-inset)
+                        .child(
+                            div()
+                                .id("hover-card-notes")
+                                .flex()
+                                .flex_col()
+                                .gap(layout.space(1.5))
+                                .max_h(NOTES_MAX_HEIGHT)
+                                .pr(if overflows {
+                                    Scrollbar::GUTTER + px(2.0)
+                                } else {
+                                    inset
+                                })
+                                .overflow_y_scroll()
+                                .track_scroll(&scroll)
+                                .text_size(typography.secondary)
+                                .line_height(typography.secondary_line)
+                                .text_color(theme.muted_foreground)
+                                .children(
+                                    card.body
+                                        .map(|body| div().mt(layout.space(0.5)).child(body)),
+                                )
+                                .children(card.notes.into_iter().map(|note| {
+                                    let (lead, text) = match note {
+                                        Note::Heading(text) => {
+                                            return div()
+                                                .mt(layout.space(1.0))
+                                                .font_weight(FontWeight::MEDIUM)
+                                                .text_color(theme.foreground)
+                                                .child(text);
+                                        }
+                                        Note::Item(lead, text) => (lead, text),
+                                    };
+                                    let (line, bold) = match lead {
+                                        Some(lead) => (format!("{lead} {text}"), lead.len()),
+                                        None => (text.to_string(), 0),
+                                    };
+                                    let lead = HighlightStyle {
+                                        font_weight: Some(FontWeight::MEDIUM),
+                                        color: Some(theme.foreground),
+                                        ..Default::default()
+                                    };
+                                    div()
+                                        .flex()
+                                        .flex_none()
+                                        .gap(layout.space(2.0))
+                                        .child(div().flex_none().child("•"))
+                                        .child(
+                                            div().flex_1().min_w_0().child(
+                                                StyledText::new(line)
+                                                    .with_highlights([(0..bold, lead)]),
+                                            ),
+                                        )
+                                }))
+                                .children(card.after.map(|after| div().child(after))),
                         )
-                        .absolute()
-                        .size_0(),
-                    )
-                    .child(Scrollbar::new("hover-card-notes-scrollbar", scroll).persistent()),
-            )
-        })
+                        .child(
+                            canvas(
+                                move |_, window, _| {
+                                    if (measured.max_offset().y > Pixels::ZERO) != overflows {
+                                        window.request_animation_frame();
+                                    }
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_0(),
+                        )
+                        .child(Scrollbar::new("hover-card-notes-scrollbar", scroll).persistent()),
+                )
+            },
+        )
         .when_some(card.link, |popup, (label, link)| {
             let button = Button::new("hover-card-link", label)
                 .variant(Variant::Ghost)

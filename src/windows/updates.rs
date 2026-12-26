@@ -185,7 +185,10 @@ pub(super) fn button(placement: Placement, cx: &App) -> Option<impl IntoElement>
                 Note::Heading(text) => card.heading(text.clone()),
                 Note::Item(lead, text) => card.note(lead.clone(), text.clone()),
             });
-        card.link("Release notes", update.page.clone())
+        card.when_some(update.notes.after.clone(), |card, text| {
+            card.after_notes(text)
+        })
+        .link("Release notes", update.page.clone())
     };
     let with_error = |card: HoverCard, error: &Option<SharedString>| match error {
         Some(error) => card.row("Error", error.clone(), Tone::Attention),
