@@ -177,6 +177,18 @@ public sealed class Options(Game game, Paths paths, Func<Drops> drops) : IScript
 
     public void ResetToDefault()
     {
+        // The regular drop setters also start pickup, which the script may have stopped.
+        if (values.ContainsKey(nameof(AcceptACDrops)) || values.ContainsKey(nameof(AcceptAllDrops)))
+        {
+            drops().ResetAcceptance();
+            values.Remove(nameof(AcceptACDrops));
+            values.Remove(nameof(AcceptAllDrops));
+        }
+        if (values.ContainsKey(nameof(RejectAllDrops)))
+        {
+            drops().ResetRejection();
+            values.Remove(nameof(RejectAllDrops));
+        }
         foreach (var name in values.Keys.ToArray())
             typeof(IScriptOption).GetProperty(name)!.SetValue(this, Defaults.GetValueOrDefault(name),
                 BindingFlags.DoNotWrapExceptions, null, null, null);

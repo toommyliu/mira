@@ -135,6 +135,9 @@ public class RunnerTests
         options.InfiniteRange = true;
         options.CustomName = "Farmer";
         options.AcceptAllDrops = true;
+        options.AcceptACDrops = true;
+        options.RejectAllDrops = true;
+        bot.Drops.Stop();
         options.AutoRelogin = true;
         options.ActionDelay = 75;
         if (toDefault)
@@ -146,7 +149,10 @@ public class RunnerTests
         Assert.Equal(800, options.ActionDelay);
         Assert.False((bool)registry.Settings["infiniteRange"]!);
         Assert.Null(registry.Settings["customName"]);
+        Assert.False((bool)registry.DropConfig["acceptAc"]!);
         Assert.False((bool)registry.DropConfig["acceptNonAc"]!);
+        Assert.False((bool)registry.DropConfig["rejectOthers"]!);
+        Assert.False((bool)registry.DropConfig["enabled"]!);
         Assert.False((bool)registry.Relogin["enabled"]!);
 
         options.Restore(TestContext.Current.CancellationToken);
