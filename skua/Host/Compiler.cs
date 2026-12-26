@@ -17,7 +17,6 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
     private readonly Lazy<List<MetadataReference>> references = new(References);
     private Lazy<(Built Build, HashSet<string> Paths)>? snapshotCore;
 
-    private const string Version = "mira-skua-compile-7";
     private const string Include = "//cs_include ";
     private const string Pruned = ".pruned-";
     private const string Staging = ".tmp-";
@@ -270,7 +269,7 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
                 var digest = SHA256.HashData(bytes);
                 var checksum = Checksum(digest);
                 if (File.ReadAllText(described + ".sha256") == checksum
-                    && JsonNode.Parse(bytes) is JsonObject cached && cached["unread"] is null)
+                    && JsonNode.Parse(bytes) is JsonObject cached)
                 {
                     Record(digest, checksum);
                     return cached;
@@ -302,17 +301,14 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
             context.Unload();
         }
         var result = JsonNode.Parse(options)!;
-        if (result["unread"] is null)
-        {
-            var staging = described + ".tmp-" + Guid.NewGuid().ToString("N");
-            File.WriteAllBytes(staging, options);
-            File.Move(staging, described, overwrite: true);
-            var digest = SHA256.HashData(options);
-            var checksum = Checksum(digest);
-            File.WriteAllText(staging, checksum);
-            File.Move(staging, described + ".sha256", overwrite: true);
-            Record(digest, checksum);
-        }
+        var staging = described + ".tmp-" + Guid.NewGuid().ToString("N");
+        File.WriteAllBytes(staging, options);
+        File.Move(staging, described, overwrite: true);
+        var optionsDigest = SHA256.HashData(options);
+        var optionsChecksum = Checksum(optionsDigest);
+        File.WriteAllText(staging, optionsChecksum);
+        File.Move(staging, described + ".sha256", overwrite: true);
+        Record(optionsDigest, optionsChecksum);
         return result;
     }
 
@@ -335,7 +331,6 @@ sealed partial class Compiler(string scripts, string cache, IReadOnlyDictionary<
     {
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
         void Add(string text) => hash.AppendData(Encoding.UTF8.GetBytes(text + "\0"));
-        Add(Version);
         Add(typeof(Compiler).Module.ModuleVersionId.ToString());
         Add(typeof(CSharpCompilation).Module.ModuleVersionId.ToString());
         Add(Environment.GetEnvironmentVariable("MIRA_SKUA_COMPILER_ID") ?? string.Empty);
