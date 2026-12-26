@@ -245,6 +245,158 @@ impl Render for Rows {
     }
 }
 
+struct Changing(Vec<Summary>);
+
+impl Render for Changing {
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let tabs = self.0.iter().map(|summary| ("Artix", summary.clone()));
+        let rows = tab_rows(cx.entity_id(), tabs);
+        rows_in_a_sidebar(cx.theme(), rows, 0)
+    }
+}
+
+impl Changing {
+    fn set(
+        tab: usize,
+        to: Summary,
+        cx: &mut gpui::HeadlessAppContext,
+        owner: gpui::AnyWindowHandle,
+    ) {
+        cx.update_window(owner, |root, _, cx| {
+            root.downcast::<Changing>().unwrap().update(cx, |tabs, cx| {
+                tabs.0[tab] = to;
+                cx.notify();
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+}
+
+fn mark_edges(mira_ui::Frame { image, .. }: &mira_ui::Frame) -> [u32; 4] {
+    let bare = image.get_pixel(18, 34).0[1];
+    let inked: Vec<_> = (18..60)
+        .flat_map(|x| (34..62).map(move |y| (x, y)))
+        .filter(|&(x, y)| image.get_pixel(x, y).0[1].abs_diff(bare) > 12)
+        .collect();
+    let columns = || inked.iter().map(|&(x, _)| x);
+    let lines = || inked.iter().map(|&(_, y)| y);
+    [
+        columns().min().unwrap(),
+        columns().max().unwrap() + 1,
+        lines().min().unwrap(),
+        lines().max().unwrap() + 1,
+    ]
+}
+
+fn starting() -> Summary {
+    Summary::test(Login::Loading(None), None)
+}
+
+fn running() -> Summary {
+    playing("/s/daily.ts", ScriptPhase::Running, 14)
+}
+
+fn offline() -> Summary {
+    Summary::test(Login::LoggedOut, None)
+}
+
+fn needs_you() -> Summary {
+    Summary::test(Login::Failed("wrong password".into()), None)
+}
+
+#[test]
+fn a_tab_mark_morphs_between_its_shapes() {
+    use mira_ui::{FRAME, motion::MORPH};
+
+    for (name, from, to) in [
+        ("tab-mark-gathers", starting(), offline()),
+        ("tab-mark-gathers-loud", starting(), needs_you()),
+        ("tab-mark-opens", offline(), starting()),
+        ("tab-mark-opens-loud", needs_you(), starting()),
+        ("tab-mark-runs", starting(), running()),
+        ("tab-mark-stops", running(), offline()),
+    ] {
+        let recording = mira_ui::record(
+            name,
+            size(px(240.0), px(64.0)),
+            MORPH * 2,
+            |_, cx| cx.new(|_| Changing(vec![from])),
+            |cx, owner| Changing::set(0, to, cx, owner),
+        );
+        for frame in &recording.frames {
+            assert_eq!(
+                mark_edges(frame),
+                [32, 48, 40, 56],
+                "{name} changed size at {:?}",
+                frame.at
+            );
+        }
+        let moving = recording.frames.iter().filter(|f| f.changed > 0).count();
+        assert!(moving > 8, "{name} jumped within {moving} frames");
+        assert!(recording.settled_at() <= MORPH + FRAME * 2);
+        assert_eq!(
+            recording.frames.last().unwrap().callbacks,
+            0,
+            "{name} asks for no frames at rest"
+        );
+    }
+}
+
+#[test]
+fn a_tab_mark_turns_around_from_the_frame_it_shows() {
+    use mira_ui::motion::MORPH;
+
+    for to in [needs_you, running, offline] {
+        mira_ui::observe(
+            size(px(240.0), px(64.0)),
+            Duration::ZERO,
+            |_, cx| cx.new(|_| Changing(vec![offline()])),
+            |cx, owner| {
+                let mark = |cx: &mut gpui::HeadlessAppContext| {
+                    let shown = cx.capture_screenshot(owner).unwrap();
+                    let scale = shown.width() / 240;
+                    (0..14 * scale)
+                        .flat_map(|x| (0..14 * scale).map(move |y| (x, y)))
+                        .map(|(x, y)| *shown.get_pixel(12 * scale + x, 17 * scale + y))
+                        .collect::<Vec<_>>()
+                };
+                let resting = mark(cx);
+                Changing::set(0, starting(), cx, owner);
+                cx.advance_clock(MORPH / 2);
+                cx.update_window(owner, |_, window, cx| window.simulate_next_frame(cx))
+                    .unwrap();
+                cx.run_until_parked();
+                let halfway = mark(cx);
+                assert!(halfway != resting, "the ring is opening");
+                Changing::set(0, to(), cx, owner);
+                assert!(mark(cx) == halfway, "the mark jumped when it turned around");
+                cx.advance_clock(MORPH);
+                cx.update_window(owner, |_, window, cx| window.simulate_next_frame(cx))
+                    .unwrap();
+                cx.run_until_parked();
+                assert!(mark(cx) != halfway, "the mark went on to its new shape");
+            },
+        );
+    }
+}
+
+#[test]
+fn a_tab_mark_out_of_view_asks_for_no_frames() {
+    use mira_ui::motion::MORPH;
+
+    for (tab, moves) in [(0, true), (3, false)] {
+        let changing = mira_ui::observe(
+            size(px(240.0), px(64.0)),
+            MORPH,
+            |_, cx| cx.new(|_| Changing(vec![starting(); 4])),
+            |cx, owner| Changing::set(tab, offline(), cx, owner),
+        );
+        let frames: usize = changing.frames.iter().map(|f| f.callbacks).sum();
+        assert_eq!(frames > 0, moves, "tab {tab} asked for {frames} frames");
+    }
+}
+
 fn one_row(view: EntityId) -> Vec<TabRow> {
     let artix = doing(
         "18/50 Bone Dust",
