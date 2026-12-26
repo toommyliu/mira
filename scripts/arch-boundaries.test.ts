@@ -223,6 +223,8 @@ function parse(source: string, scope: string[]) {
       } else if (take("impl")) {
         nextBlock = isPacketImpl(i) ? "packet" : undefined;
       } else if (take("match")) {
+        // A leading block is the value being matched, before the arms.
+        if (take("{")) scan(scope, test, "}", fn);
         nextBlock = "match";
       } else if (take("mod")) {
         const visible = tokens[i - 2] === "pub" || tokens[i - 2] === ")";
@@ -232,12 +234,12 @@ function parse(source: string, scope: string[]) {
         test = inherited;
         nextBlock = undefined;
       } else if (take("{")) {
-        const constArgument = angles > 0 && (tokens[i - 2] === "<" || tokens[i - 2] === ",");
+        const inType = angles > 0 && ["<", ",", "!"].includes(tokens[i - 2]!);
         scan(scope, test, "}", fn, nextBlock);
         nextBlock = undefined;
-        // A const generic or struct pattern can end before the attributed item.
-        const pattern = block === "match" && (tokens[i] === "=>" || tokens[i] === "if");
-        if (test && !inherited && (constArgument || pattern)) continue;
+        // A type argument or struct pattern can end before the attributed item.
+        const pattern = tokens[i] === "=>" || (block === "match" && tokens[i] === "if");
+        if (test && !inherited && (inType || pattern)) continue;
         fn = owner;
         test = inherited;
       } else if (take("(")) {
@@ -622,9 +624,10 @@ test("commas in a test item and its nested types stay test-only", () => {
       }
       struct Player { #[cfg(test)] view: Result<fn() -> Vec<(u32, u32)>, gpui::View>, id: u32 }
       struct Flags { #[cfg(test)] view: Pair<T<{ 1 + 2 }>, gpui::View>, id: u32 }
+      struct Panel { #[cfg(test)] view: Result<ty!{}, gpui::View>, id: u32 }
       fn choose(x: X) {
         #[cfg(test)] let check = |a, b| gpui::test(a, b);
-        match x {
+        match { x } {
           #[cfg(test)] X::A => |a, b| -> Result<(), gpui::Error> { todo!() },
           #[cfg(test)] X::B => async |a, b| gpui::test(a, b).await,
           #[cfg(test)] X::C { n } if n < 1 => gpui::probe(n),
