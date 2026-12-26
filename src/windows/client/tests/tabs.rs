@@ -510,6 +510,24 @@ async fn each_tool_window_opens_from_its_saved_shortcut_and_closes_with_its_clie
 }
 
 #[gpui::test]
+async fn a_new_client_focuses_its_first_game(cx: &mut gpui::TestAppContext) {
+    let folder = init_tool_windows(cx);
+    let game = cx
+        .update(|cx| {
+            cx.default_global::<TabRegistry>().detached = true;
+            Client::open(Home::Shared, true, Attention::Front, cx)
+        })
+        .await
+        .unwrap();
+    game.update(cx, |client, window, cx| {
+        let player = &client.sessions[client.active].view;
+        assert!(player.focus_handle(cx).is_focused(window));
+    })
+    .unwrap();
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
 fn only_a_window_opened_in_front_appears_and_takes_focus(cx: &mut gpui::TestAppContext) {
     cx.update(|cx| {
         mira_ui::init(cx);
@@ -528,10 +546,16 @@ fn only_a_window_opened_in_front_appears_and_takes_focus(cx: &mut gpui::TestAppC
     assert_eq!(opened(Attention::Background), (false, false));
 }
 
-#[gpui::test]
-fn a_status_fits_its_text_replaces_the_last_one_and_clears_itself(cx: &mut gpui::TestAppContext) {
-    cx.update(|cx| cx.set_reduce_motion(true));
-    let (client, cx) = client_window(cx);
+#[test]
+fn a_status_fits_its_text_replaces_the_last_one_and_clears_itself() {
+    let mut app = gpui::TestAppContext::build_with_text_system(
+        gpui::TestDispatcher::new(0),
+        None,
+        std::sync::Arc::new(mira_platform::AppleTextSystem::new()),
+    );
+    app.update(|cx| cx.set_reduce_motion(true));
+    let (client, cx) = client_window(&mut app);
+    cx.update(|_, cx| cx.global_mut::<mira_ui::Theme>().font_family = "Menlo".into());
     let show = |option: &str, on: bool, cx: &mut gpui::VisualTestContext| {
         client.update(cx, |client, cx| client.show_status(option, on, cx));
         cx.run_until_parked();
@@ -543,6 +567,16 @@ fn a_status_fits_its_text_replaces_the_last_one_and_clears_itself(cx: &mut gpui:
     let long = show("Skip cutscenes", false, cx);
     assert!(short.is_some());
     assert!(long > short);
+    let off = cx.update(|window, cx| {
+        crate::windows::text_width(
+            &"Skip cutscenes: Off".into(),
+            cx.theme().typography.body,
+            gpui::FontWeight::MEDIUM,
+            window,
+            cx.theme(),
+        )
+    });
+    assert!(long.unwrap() >= off + STATUS_PADDING * 2.0);
     assert_eq!(show("Skip cutscenes", true, cx), long);
     cx.executor().advance_clock(STATUS_LINGER * 3 / 4);
     cx.run_until_parked();
@@ -552,6 +586,7 @@ fn a_status_fits_its_text_replaces_the_last_one_and_clears_itself(cx: &mut gpui:
     cx.update(|window, _| window.refresh());
     cx.run_until_parked();
     assert!(cx.debug_bounds("hotkey-status").is_none());
+    app.quit();
 }
 
 #[gpui::test]
