@@ -248,13 +248,28 @@ fn snapshot_choosing_a_server() {
         cx.set_global(ServerDirectory::sample(servers()));
         show_login(Login::ChooseServer, manager, cx)
     });
-    at_both_sizes("manager-account-server-dialog", |manager, _, cx| {
-        let mut list = servers();
-        list[0].name = "Twig".into();
-        cx.set_global(ServerDirectory::sample(list));
-        show_running(manager, false, cx);
-        manager.pick_server(cx);
-    });
+    for (name, window) in [
+        ("manager-account-server-menu", opening()),
+        ("manager-account-server-menu-min", minimum()),
+    ] {
+        shoot_with(
+            name,
+            window,
+            Scene::MidRun,
+            None,
+            click_at(284.0, 84.0),
+            |manager, _, cx| {
+                let mut list = servers();
+                list[0].name = "Twig".into();
+                list.extend(
+                    ["Espada", "Sepulchure", "Alteon", "Gravelyn", "Yorumi (EU)"]
+                        .map(|name| Server::sample(name, 412, 2000, 88)),
+                );
+                cx.set_global(ServerDirectory::sample(list));
+                show_running(manager, false, cx);
+            },
+        );
+    }
     shoot(
         "manager-account-server-none",
         opening(),
@@ -481,6 +496,10 @@ fn ask(manager: &Entity<Manager>, dialog: u64, request: DialogRequest, cx: &mut 
     cx.run_until_parked();
 }
 
+fn menu_open(cx: &mut VisualTestContext) -> bool {
+    cx.debug_bounds("popover-panel").is_some()
+}
+
 fn prompt() -> DialogRequest {
     DialogRequest::Prompt {
         message: "Room number".into(),
@@ -636,18 +655,25 @@ fn escape_closes_what_is_open_on_the_page_before_it_leaves_the_page(cx: &mut gpu
     let on_page = |cx: &mut VisualTestContext| {
         manager.read_with(cx, |manager, _| manager.page.account().is_some())
     };
-    for (opens, inside) in [("More", "Edit account"), ("Server…", "Choose server")] {
+    press("More", cx);
+    assert!(shows("Edit account", cx));
+    cx.simulate_keystrokes("escape");
+    assert!(!shows("Edit account", cx) && on_page(cx));
+    for opens in ["Server: Twig", "Hunt Ultra"] {
         press(opens, cx);
-        assert!(shows(inside, cx), "{opens} didn't open");
+        assert!(menu_open(cx), "{opens} didn't open");
         cx.simulate_keystrokes("escape");
-        assert!(!shows(inside, cx), "escape left {opens} open");
+        assert!(!menu_open(cx), "escape left {opens} open");
         assert!(on_page(cx), "escape in {opens} left the page");
     }
-    press("Hunt Ultra", cx);
-    assert!(cx.debug_bounds("popover-panel").is_some());
+    press("Server: Twig", cx);
+    cx.simulate_keystrokes("cmd-k");
+    cx.run_until_parked();
+    assert!(!menu_open(cx) && manager.read_with(cx, |manager, _| manager.dialog_open()));
     cx.simulate_keystrokes("escape");
-    assert!(cx.debug_bounds("popover-panel").is_none());
-    assert!(on_page(cx));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(!menu_open(cx) && on_page(cx));
     cx.simulate_keystrokes("escape");
     assert!(!on_page(cx));
 
@@ -964,13 +990,25 @@ fn choosing_a_server_connects_this_tab_to_it(cx: &mut gpui::TestAppContext) {
         show_running(manager, false, cx);
     });
     cx.run_until_parked();
-    press("Server…", cx);
+    press("Server: Twig", cx);
     assert!(!tab_to("Twig", cx));
     press("Artix", cx);
     assert!(matches!(only(sent(cx)), TabCommand::SelectServer(server) if server == "Artix"));
-    assert!(!shows("Choose server", cx));
+    assert!(!menu_open(cx));
 
-    press("Server…", cx);
+    press("Server: Twig", cx);
+    for (key, reaches) in [
+        ("down", "Galanoth"),
+        ("down", "Safiria"),
+        ("end", "Yokai"),
+        ("down", "Artix"),
+        ("up", "Yokai"),
+    ] {
+        cx.simulate_keystrokes(key);
+        assert_eq!(focused(cx), reaches, "{key}");
+    }
+    cx.simulate_keystrokes("escape");
+
     cx.update(|_, cx| cx.set_global(ServerDirectory::sample(servers()[1..].to_vec())));
     manager.update(cx, |manager, cx| {
         let tab = cx.global::<FakeTab>().number;
@@ -980,8 +1018,70 @@ fn choosing_a_server_connects_this_tab_to_it(cx: &mut gpui::TestAppContext) {
     assert!(sent(cx).is_empty());
     assert_eq!(
         notice(&manager, cx).as_deref(),
-        Some("Choose a server from the latest list.")
+        Some("Couldn't change server on main. Choose a server from the latest list.")
     );
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn the_server_menu_keeps_focus_while_it_checks_servers(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_page("account-server-check", cx);
+    let unchecked = |cx: &mut VisualTestContext| {
+        cx.update(|_, cx| cx.set_global(ServerDirectory::sample_after_failure(servers())));
+        cx.run_until_parked();
+    };
+    let list_arrives = |cx: &mut VisualTestContext| {
+        assert!(menu_open(cx) && shows("Checking servers…", cx));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        assert_eq!(focused(cx), "Artix");
+        cx.simulate_keystrokes("down");
+        assert_eq!(focused(cx), "Galanoth");
+    };
+    manager.update(cx, |manager, cx| show_running(manager, false, cx));
+    unchecked(cx);
+    press("Server: Twig", cx);
+    list_arrives(cx);
+
+    unchecked(cx);
+    press("Check again", cx);
+    list_arrives(cx);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[gpui::test]
+fn arrow_keys_scroll_the_server_menu_to_the_focused_server(cx: &mut gpui::TestAppContext) {
+    let (manager, cx, dir) = open_page("account-server-scroll", cx);
+    cx.simulate_resize(minimum());
+    manager.update(cx, |manager, cx| {
+        let list = (0..20).map(|n| Server::sample(&format!("Server {n}"), 100, 2000, 50));
+        cx.set_global(ServerDirectory::sample(list.collect()));
+        show_running(manager, false, cx);
+    });
+    cx.run_until_parked();
+    let menu = |cx: &mut VisualTestContext| cx.debug_bounds("popover-panel").unwrap();
+    let chosen = |at: gpui::Point<gpui::Pixels>, cx: &mut VisualTestContext| {
+        click(at, 1, cx);
+        match only(sent(cx)) {
+            TabCommand::SelectServer(server) => server,
+            _ => panic!("the wrong command"),
+        }
+    };
+    let row = px(20.0);
+    press("Server: Twig", cx);
+    let opened = menu(cx);
+    cx.simulate_keystrokes("end");
+    assert_eq!(focused(cx), "Server 19");
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    assert_eq!(menu(cx), opened);
+    let last = gpui::point(opened.center().x, opened.bottom() - row);
+    assert_eq!(chosen(last, cx), "Server 19");
+
+    press("Server: Twig", cx);
+    assert_eq!(focused(cx), "Server 0");
+    let first = gpui::point(opened.center().x, opened.top() + row);
+    assert_eq!(chosen(first, cx), "Server 0");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -1114,7 +1214,7 @@ fn find_searches_the_log_on_an_account_and_every_account_elsewhere(cx: &mut gpui
     manager.update(cx, |manager, cx| manager.back(cx));
     cx.simulate_resize(minimum());
     manager.update(cx, |manager, cx| {
-        let choices = (0..12).map(|n| format!("Choice {n}")).collect();
+        let choices = (0..24).map(|n| format!("Choice {n}")).collect();
         let message = "Which quest first?".into();
         show_question(
             DialogRequest::Choose {

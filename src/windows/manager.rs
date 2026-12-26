@@ -1375,7 +1375,6 @@ impl Manager {
             || self.search.as_ref().is_some_and(|search| search.open)
             || self.confirm.as_ref().is_some_and(|confirm| confirm.open)
             || self.moving.as_ref().is_some_and(|moving| moving.open)
-            || self.detail.as_ref().is_some_and(Detail::picking)
     }
 
     fn ask(&mut self, ask: Ask, cx: &mut Context<Self>) {

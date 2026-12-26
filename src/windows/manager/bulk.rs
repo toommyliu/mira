@@ -248,7 +248,10 @@ impl Manager {
         cx: &mut Context<Self>,
     ) -> impl IntoElement + use<> {
         let accounts = AccountsStore::read(cx).named(&moving.accounts);
-        let tabs = accounts.iter().map(|account| tab_of(fleet, &account.id()));
+        let here = accounts
+            .iter()
+            .map(|account| tab_of(fleet, &account.id()).and_then(server_of))
+            .collect();
         let choose = with(cx, Self::move_to);
         let close = with(cx, |this, (), cx| this.stop_moving(cx));
         Dialog::new(
@@ -257,7 +260,7 @@ impl Manager {
             format!("Change server on {}", plural(accounts.len(), "account")),
         )
         .width(PICKER_WIDTH)
-        .body(ServerList::new("move", tabs, choose))
+        .body(ServerList::new("move", here, choose))
         .on_close(move |window, cx| close((), window, cx))
     }
 

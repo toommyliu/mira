@@ -1,4 +1,4 @@
-use std::{collections::HashSet, path::PathBuf, time::Instant};
+use std::{collections::HashSet, path::PathBuf, rc::Rc, time::Instant};
 
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle,
@@ -10,7 +10,7 @@ use gpui::{
 use mira_ui::{
     Theme, h_flex, nav,
     primitives::{
-        Align, Button, Dialog, DropdownMenu, Icon, Input, Popover, Scrollbar,
+        Align, Button, DropdownMenu, Icon, Input, Popover, Scrollbar,
         button::{Size, Variant},
         icon, small_icon,
     },
@@ -20,11 +20,12 @@ use mira_ui::{
 
 use super::{
     Ask, Manager, Scope,
-    blocker::{Answering, Blocker, MissingInputs, Quick},
+    blocker::{Answering, Blocker, MissingInputs, Quick, ServerList, server_of},
     overview::{can_launch, edit_item, remove_item, small},
     run::{RunRequest, quiet},
     tab_of,
     view::{back_link, title},
+    with,
 };
 use crate::{
     accounts::{Account, AccountId, AccountsStore},
@@ -54,6 +55,8 @@ use crate::{
 };
 
 const FACT_LINE: Pixels = px(20.0);
+const SERVER_TRIGGER: Pixels = px(24.0);
+const SERVER_MENU_HEIGHT: Pixels = px(360.0);
 const QUEUE_ROW: Pixels = px(32.0);
 const LOG_MIN: Pixels = px(240.0);
 pub(super) const PICKER_WIDTH: Pixels = px(380.0);
@@ -68,7 +71,7 @@ pub(super) struct Detail {
     missing: Option<MissingInputs>,
     typed_in: Option<FocusHandle>,
     choosing_server: bool,
-    picking: bool,
+    servers: ScrollHandle,
     queue: FocusHandle,
     cursor: Option<QueuedJobId>,
     _export: Subscription,
@@ -88,15 +91,11 @@ impl Detail {
             missing: None,
             typed_in: None,
             choosing_server: false,
-            picking: false,
+            servers: ScrollHandle::new(),
             queue: cx.focus_handle(),
             cursor: None,
             _export: export,
         }
-    }
-
-    pub(super) fn picking(&self) -> bool {
-        self.picking
     }
 
     fn next_prompt(&mut self) -> Option<(FocusHandle, Entity<Input>)> {
@@ -196,7 +195,7 @@ impl Action {
             Quick::Launch => self == Self::Launch,
             Quick::Close => self == Self::Close,
             Quick::Restart | Quick::RunAgain(_) => self == Self::Restart,
-            _ => self == Self::Server && matches!(blocker, Blocker::ChooseServer { .. }),
+            _ => false,
         }
     }
 
@@ -213,7 +212,7 @@ impl Action {
             Self::Run => manager.open_run(RunRequest::Account(account.id()), window, cx),
             Self::Stop => manager.stop(vec![account], HashSet::new(), cx),
             Self::Restart => manager.restart(vec![account], HashSet::new(), cx),
-            Self::Server => manager.pick_server(cx),
+            Self::Server => manager.move_servers(vec![account.id()], HashSet::new(), cx),
             Self::Close => manager.close(vec![account], HashSet::new(), cx),
         }
     }
@@ -223,23 +222,28 @@ struct Fact {
     label: &'static str,
     value: SharedString,
     note: Option<SharedString>,
-    path: Option<PathBuf>,
+    opens: Option<Opens>,
 }
 
-fn facts(presence: &Presence, glance: &Glance, now: Instant) -> Vec<Fact> {
+enum Opens {
+    Path(PathBuf),
+    Servers,
+}
+
+fn facts(presence: &Presence, glance: &Glance, switches: bool, now: Instant) -> Vec<Fact> {
     let plain = |label, value: &Option<SharedString>, note: Option<SharedString>| {
         Some(Fact {
             label,
             value: value.clone()?,
             note,
-            path: None,
+            opens: None,
         })
     };
     let script = |name: &SharedString, path: &std::path::Path, note| Fact {
         label: "Script",
         value: name.clone(),
         note,
-        path: Some(path.to_owned()),
+        opens: Some(Opens::Path(path.to_owned())),
     };
     if let Some(summary) = presence.live() {
         let place = summary.place.as_ref();
@@ -258,8 +262,19 @@ fn facts(presence: &Presence, glance: &Glance, now: Instant) -> Vec<Fact> {
             .collect::<Vec<_>>()
             .join(" · ");
         let note = (!progress.is_empty()).then(|| progress.into());
+        let server = place.and_then(|place| place.server.clone());
+        let server = if switches {
+            Some(Fact {
+                label: "Server",
+                value: server.unwrap_or_else(|| "Choose server".into()),
+                note: None,
+                opens: Some(Opens::Servers),
+            })
+        } else {
+            plain("Server", &server, None)
+        };
         return [
-            place.and_then(|place| plain("Server", &place.server, None)),
+            server,
             place.and_then(|place| plain("Map", &place.area, place.cell.clone())),
             character.and_then(|character| plain("Class", &character.class, level)),
             summary
@@ -370,7 +385,6 @@ impl Manager {
             self.check_stale_servers(cx);
         }
         detail.choosing_server = choosing;
-        detail.picking &= !choosing && tab.is_some_and(can_switch);
         self.detail = Some(detail);
     }
 
@@ -449,21 +463,6 @@ impl Manager {
             detail.missing = None;
         }
         self.sync_detail(cx);
-        cx.notify();
-    }
-
-    pub(super) fn pick_server(&mut self, cx: &mut Context<Self>) {
-        self.check_stale_servers(cx);
-        if let Some(detail) = &mut self.detail {
-            detail.picking = true;
-        }
-        cx.notify();
-    }
-
-    pub(super) fn stop_picking(&mut self, cx: &mut Context<Self>) {
-        if let Some(detail) = &mut self.detail {
-            detail.picking = false;
-        }
         cx.notify();
     }
 
@@ -584,14 +583,20 @@ impl Manager {
         account: &Account,
         glance: &Glance,
         facts: Vec<Fact>,
-        cx: &App,
+        switch: Option<&TabSummary>,
+        cx: &Context<Self>,
     ) -> Div {
         let step = glance.step.clone();
         let step = step.filter(|_| glance.standing != Standing::Idle);
         let fact = |fact: Fact| {
-            let value = match &fact.path {
-                Some(path) => script_name(theme, fact.value, path).into_any_element(),
-                None => div()
+            let value = match (&fact.opens, switch) {
+                (Some(Opens::Path(path)), _) => {
+                    script_name(theme, fact.value, path).into_any_element()
+                }
+                (Some(Opens::Servers), Some(tab)) => self
+                    .server_menu(theme, fact.value, tab, cx)
+                    .into_any_element(),
+                _ => div()
                     .min_w_0()
                     .truncate()
                     .child(fact.value)
@@ -651,6 +656,77 @@ impl Manager {
             )
     }
 
+    fn server_menu(
+        &self,
+        theme: &Theme,
+        value: SharedString,
+        tab: &TabSummary,
+        cx: &Context<Self>,
+    ) -> Popover {
+        let number = tab.id.number();
+        let here = server_of(tab);
+        let label = here
+            .as_ref()
+            .map_or_else(|| value.clone(), |here| format!("Server: {here}").into());
+        let trigger = Button::new("server-menu-trigger", label)
+            .variant(Variant::Ghost)
+            .flex_initial()
+            .min_w_0()
+            .h(SERVER_TRIGGER)
+            .mx(-theme.space(1.5))
+            .px(theme.space(1.5))
+            .text_size(small(theme))
+            .font_weight(FontWeight::NORMAL)
+            .child(div().min_w_0().truncate().child(value))
+            .end_slot(small_icon(Icon::ChevronDown, theme.muted_foreground));
+        let scroll = self.detail.as_ref().map(|detail| detail.servers.clone());
+        let scroll = scroll.unwrap_or_default();
+        let opened = with(cx, |this, open: bool, cx| {
+            if open {
+                if let Some(detail) = &this.detail {
+                    detail.servers.set_offset(Default::default());
+                }
+                this.check_stale_servers(cx)
+            }
+        });
+        let connect = Rc::new(with(cx, move |this, server, cx| {
+            this.connect(number, server, cx)
+        }));
+        let inset = theme.space(2.5);
+        Popover::new(("server-menu", number))
+            .align(Align::Start)
+            .width(PICKER_WIDTH)
+            .max_height(SERVER_MENU_HEIGHT)
+            .inset(theme.space(1.5))
+            .trigger(trigger)
+            .on_open_change(opened)
+            .content(move |close, _, _| {
+                let (close, connect) = (close.clone(), connect.clone());
+                let choose = move |server, window: &mut Window, cx: &mut App| {
+                    close.close(window, cx);
+                    connect(server, window, cx);
+                };
+                div()
+                    .relative()
+                    .flex()
+                    .flex_col()
+                    .min_h_0()
+                    .child(
+                        div()
+                            .id("server-menu-scroll")
+                            .min_h_0()
+                            .overflow_y_scroll()
+                            .track_scroll(&scroll)
+                            .px(inset)
+                            .child(nav::pane_start(scroll.clone()))
+                            .child(ServerList::new("switch", vec![here.clone()], choose))
+                            .child(nav::pane_end()),
+                    )
+                    .child(Scrollbar::new("server-menu-scrollbar", scroll.clone()))
+                    .into_any_element()
+            })
+    }
+
     fn account_actions(
         &self,
         theme: &Theme,
@@ -662,7 +738,8 @@ impl Manager {
     ) -> Div {
         let id = account.id();
         let shown = Action::ALL.into_iter().filter(|action| {
-            action.applies(&id, presence, tab, cx)
+            *action != Action::Server
+                && action.applies(&id, presence, tab, cx)
                 && !blocker.is_some_and(|blocker| action.offered_by(blocker))
         });
         let shown: Vec<Action> = shown.collect();
@@ -899,18 +976,6 @@ impl Manager {
             })
     }
 
-    fn server_picker(&self, tab: &TabSummary, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let close = cx.listener(|this, _: &(), _, cx| this.stop_picking(cx));
-        Dialog::new(
-            "server-picker",
-            self.detail.as_ref().is_some_and(Detail::picking),
-            "Choose server",
-        )
-        .width(PICKER_WIDTH)
-        .body(self.servers_of("switch", tab, cx))
-        .on_close(move |window, cx| close(&(), window, cx))
-    }
-
     pub(super) fn account_page(
         &mut self,
         theme: &Theme,
@@ -937,8 +1002,10 @@ impl Manager {
         let blocker = Blocker::of(presence, tab);
         let now = Instant::now();
         let glance = Glance::of(presence, None, now);
-        let facts = facts(presence, &glance, now);
-        let head = self.account_head(theme, &account, &glance, facts, cx);
+        let choosing = matches!(blocker, Some(Blocker::ChooseServer { .. }));
+        let switch = tab.filter(|tab| can_switch(tab) && !choosing);
+        let facts = facts(presence, &glance, switch.is_some(), now);
+        let head = self.account_head(theme, &account, &glance, facts, switch, cx);
         let actions = self.account_actions(theme, &account, presence, tab, blocker.as_ref(), cx);
         let divided = || div().flex_none().border_t_1().border_color(theme.border);
         let blocked = blocker.map(|blocker| {
@@ -947,9 +1014,6 @@ impl Manager {
         let queue = tab
             .and_then(|tab| self.queue_section(theme, &account, tab, window, cx))
             .map(|queue| divided().pb(theme.space(4.0)).child(queue));
-        let picker = tab
-            .filter(|tab| can_switch(tab))
-            .map(|tab| self.server_picker(tab, cx));
         let Some(detail) = &self.detail else {
             return page.child(head).child(actions).into_any_element();
         };
@@ -986,7 +1050,6 @@ impl Manager {
                 )
                 .child(Scrollbar::new("account-scrollbar", detail.scroll.clone())),
         )
-        .children(picker)
         .into_any_element()
     }
 }
@@ -1001,7 +1064,7 @@ mod tests {
     fn listed(presence: &Presence) -> Vec<(&'static str, String, Option<String>)> {
         let now = Instant::now();
         let glance = Glance::of(presence, None, now);
-        facts(presence, &glance, now)
+        facts(presence, &glance, false, now)
             .into_iter()
             .map(|fact| {
                 let note = fact.note.map(|note| note.to_string());

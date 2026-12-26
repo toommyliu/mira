@@ -1530,6 +1530,58 @@ fn tab_cycles_inside_an_open_popover_and_escape_still_closes_it(cx: &mut TestApp
     assert!(!pressed.get());
 }
 
+struct RetryInPopover {
+    retried: Rc<Cell<bool>>,
+}
+
+impl Render for RetryInPopover {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = cx.focus_handle();
+        cx.on_focus_lost(window, move |_, window, cx| {
+            let survivor = window.focus_lost_restore_target(cx);
+            window.focus(survivor.as_ref().unwrap_or(&root), cx);
+        })
+        .detach();
+        let retried = self.retried.clone();
+        div().size_full().child(
+            mira_ui::primitives::Popover::new("servers")
+                .default_open(true)
+                .trigger(Button::new("servers", "Servers"))
+                .content(move |_, _, _| {
+                    let press = retried.clone();
+                    div()
+                        .children((!retried.get()).then(|| {
+                            Button::new("retry", "Check again").on_click(move |_, window, _| {
+                                press.set(true);
+                                window.refresh();
+                            })
+                        }))
+                        .into_any_element()
+                }),
+        )
+    }
+}
+
+#[gpui::test]
+fn a_popover_stays_open_when_its_focused_control_goes_away(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let retried = Rc::new(Cell::new(false));
+    let (_, cx) = cx.add_window_view(|window, _| {
+        window.activate_window();
+        RetryInPopover {
+            retried: retried.clone(),
+        }
+    });
+    cx.run_until_parked();
+    cx.simulate_keystrokes("space");
+    cx.simulate_event(gpui::KeyUpEvent {
+        keystroke: gpui::Keystroke::parse("space").unwrap(),
+    });
+    cx.run_until_parked();
+    assert!(retried.get());
+    assert!(cx.debug_bounds("popover-panel").is_some());
+}
+
 struct ServerInPopover {
     picked: Rc<Cell<Option<usize>>>,
 }

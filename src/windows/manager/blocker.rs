@@ -1,13 +1,14 @@
-use std::{path::PathBuf, rc::Rc, sync::Arc};
+use std::{collections::HashSet, path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui::{
-    App, AppContext as _, ClickEvent, Context, Div, Entity, Focusable as _, FontWeight,
-    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, NoAction, ParentElement as _,
-    Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
+    App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle, Focusable as _,
+    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, NoAction,
+    ParentElement as _, Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     ActiveTheme as _, Theme, h_flex,
+    nav::{self, Axis, Step},
     primitives::{
         Button, Input,
         button::{Size, Variant},
@@ -25,7 +26,7 @@ use super::{
     with,
 };
 use crate::{
-    accounts::Account,
+    accounts::{Account, AccountsStore},
     automation::auto_relogin::Relogin,
     fleet::{
         commands::{
@@ -374,25 +375,31 @@ pub(super) struct ServerList {
 }
 
 impl ServerList {
-    pub(super) fn new<'a>(
+    pub(super) fn new(
         id: &'static str,
-        tabs: impl IntoIterator<Item = Option<&'a TabSummary>>,
+        here: Vec<Option<SharedString>>,
         choose: impl Fn(String, &mut Window, &mut App) + 'static,
     ) -> Self {
         Self {
             id,
-            here: tabs.into_iter().map(|tab| server_of(tab?)).collect(),
+            here,
             choose: Rc::new(choose),
         }
     }
 
-    fn row(&self, theme: &Theme, server: &Server) -> Button {
+    fn on(&self, server: &Server) -> usize {
         let on = |here: &&SharedString| here.eq_ignore_ascii_case(&server.name);
-        let on = self.here.iter().flatten().filter(on).count();
-        let current = on > 0 && on == self.here.len();
-        let here: Option<SharedString> = match on {
+        self.here.iter().flatten().filter(on).count()
+    }
+
+    fn offers(&self, server: &Server) -> bool {
+        server.online && self.on(server) < self.here.len()
+    }
+
+    fn row(&self, theme: &Theme, server: &Server, focus: &FocusHandle) -> Button {
+        let here: Option<SharedString> = match self.on(server) {
             0 => None,
-            _ if current => Some("Current".into()),
+            on if on == self.here.len() => Some("Current".into()),
             on => Some(format!("{on} here").into()),
         };
         let ping = server.ping.map(|ping| format!("{} ms", ping.as_millis()));
@@ -423,7 +430,8 @@ impl ServerList {
                 .collect::<Vec<_>>()
                 .join(", "),
         )
-        .disabled(!server.online || current)
+        .focus(focus.clone())
+        .disabled(!self.offers(server))
         .w_full()
         .h(SERVER_ROW)
         .px(theme.space(2.5))
@@ -447,10 +455,34 @@ impl ServerList {
 }
 
 impl RenderOnce for ServerList {
-    fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let theme = cx.theme().clone();
+        let ids: Vec<String> = ServerDirectory::servers(cx)
+            .iter()
+            .map(|server| format!("{}-focus-{}", self.id, server.name))
+            .collect();
+        let focuses: Vec<FocusHandle> = ids
+            .into_iter()
+            .map(|id| nav::focus_handle(SharedString::from(id), window, cx))
+            .collect();
+        let [list, loading_note] = ["list", "loading"].map(|part| {
+            nav::focus_handle(
+                SharedString::from(format!("{}-{part}", self.id)),
+                window,
+                cx,
+            )
+        });
+        let arriving = loading_note.is_focused(window);
         let status = ServerDirectory::status(cx);
         let servers = ServerDirectory::servers(cx);
+        let offered: Vec<bool> = servers.iter().map(|server| self.offers(server)).collect();
+        let first = offered.iter().position(|offered| *offered);
+        let recheck = loading_note.clone();
+        let rows: Vec<Button> = servers
+            .iter()
+            .zip(&focuses)
+            .map(|(server, focus)| self.row(&theme, server, focus))
+            .collect();
         let note = |text: &'static str| {
             div()
                 .text_size(small(&theme))
@@ -459,7 +491,8 @@ impl RenderOnce for ServerList {
         };
         let checked = match status {
             ServerCheckStatus::Idle | ServerCheckStatus::Running => {
-                Some(loading(&theme, self.id, "Checking servers…"))
+                let note = loading(&theme, self.id, "Checking servers…");
+                Some(note.track_focus(&loading_note.tab_stop(servers.is_empty())))
             }
             ServerCheckStatus::Failed(_) => Some(
                 h_flex()
@@ -478,7 +511,10 @@ impl RenderOnce for ServerList {
                             .variant(Variant::Ghost)
                             .size(Size::Small)
                             .disabled(!status.ready())
-                            .on_click(|_, _, cx| ServerDirectory::refresh(cx)),
+                            .on_click(move |_, window, cx| {
+                                window.focus(&recheck, cx);
+                                ServerDirectory::refresh(cx)
+                            }),
                     ),
             ),
             ServerCheckStatus::Done(_) if servers.is_empty() => {
@@ -486,16 +522,32 @@ impl RenderOnce for ServerList {
             }
             ServerCheckStatus::Done(_) => None,
         };
+        if let Some(first) = first.filter(|_| arriving) {
+            let first = focuses[first].clone();
+            window.defer(cx, move |window, cx| window.focus(&first, cx));
+        }
         v_flex()
+            .id(SharedString::from(format!("{}-servers", self.id)))
+            .role(Role::Group)
+            .aria_label("Servers")
+            .track_focus(&list)
             .w_full()
             .max_w(FORM_WIDTH)
             .gap(theme.space(1.0))
+            .on_key_down(move |event, window, cx| {
+                let Some(step) = Step::from_key(event, Axis::Vertical) else {
+                    return;
+                };
+                let at = focuses.iter().position(|focus| focus.is_focused(window));
+                let to = nav::step(at, focuses.len(), step, true, |row| offered[row]);
+                if let Some(to) = to {
+                    nav::request_reveal(cx);
+                    window.focus(&focuses[to], cx);
+                    cx.stop_propagation();
+                }
+            })
             .children(checked)
-            .child(
-                v_flex()
-                    .mx(-theme.space(2.5))
-                    .children(servers.iter().map(|server| self.row(&theme, server))),
-            )
+            .child(v_flex().mx(-theme.space(2.5)).children(rows))
     }
 }
 
@@ -569,9 +621,11 @@ impl Manager {
         let body = match blocker {
             Blocker::Dialog { tab, dialog } => self.dialog_reply(theme, *tab, dialog, cx),
             Blocker::MissingInput => self.missing_inputs(theme, cx),
-            Blocker::ChooseServer { .. } => div()
-                .mt(theme.space(1.5))
-                .children(tab.map(|tab| self.servers_of("server", tab, cx))),
+            Blocker::ChooseServer { .. } => div().mt(theme.space(1.5)).children(tab.map(|tab| {
+                let number = tab.id.number();
+                let connect = with(cx, move |this, server, cx| this.connect(number, server, cx));
+                ServerList::new("server", vec![server_of(tab)], connect)
+            })),
             _ => {
                 let mut fixes = self.quick_fix(account, blocker, cx).into_iter();
                 actions()
@@ -885,23 +939,12 @@ impl Manager {
         .detach();
     }
 
-    pub(super) fn servers_of(
-        &self,
-        id: &'static str,
-        tab: &TabSummary,
-        cx: &Context<Self>,
-    ) -> ServerList {
-        let number = tab.id.number();
-        let connect = with(cx, move |this, server, cx| this.connect(number, server, cx));
-        ServerList::new(id, [Some(tab)], connect)
-    }
-
     pub(super) fn connect(&mut self, tab: u64, server: String, cx: &mut Context<Self>) {
-        self.stop_picking(cx);
-        match change_server(tab, server, cx) {
-            Ok(()) => self.command(Ok(()), cx),
-            Err(why) => self.refuse(why, cx),
-        }
+        let refused = change_server(tab, server, cx).err();
+        let account = self.page.account().map(std::slice::from_ref);
+        let named = AccountsStore::read(cx).named(account.unwrap_or_default());
+        let refused = named.into_iter().zip(refused).collect();
+        self.answered("change server on", HashSet::new(), refused, cx);
     }
 }
 

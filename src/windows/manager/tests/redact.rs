@@ -163,8 +163,7 @@ const SCENES: &[(&str, Act)] = &[
         manager.open_page(cast.id(6), cx)
     }),
     ("switching-server", |cast, manager, _, cx| {
-        manager.open_page(cast.id(1), cx);
-        manager.pick_server(cx)
+        manager.move_servers(vec![cast.id(1)], HashSet::new(), cx)
     }),
     ("search", |_, manager, window, cx| {
         manager.open_search(window, cx)
