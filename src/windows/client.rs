@@ -1770,9 +1770,12 @@ fn tab_choices(
         move |_: &mut Window, cx: &mut App| choose(target, cx)
     };
     let following = target == ToolTarget::Selected;
-    let mut follow = MenuItem::action("Follow selected tab", choice(ToolTarget::Selected))
-        .checked(following)
-        .pinned();
+    let mut follow = MenuItem::radio(
+        "Follow selected tab",
+        following,
+        choice(ToolTarget::Selected),
+    )
+    .pinned();
     if following {
         follow = follow.lead_slot(Icon::Check);
     }

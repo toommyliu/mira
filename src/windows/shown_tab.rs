@@ -465,17 +465,24 @@ mod tests {
         );
 
         after(&["cmd-k", "enter"]);
-        let mut says_following = || {
+        let announces = |text, tool: &mut VisualTestContext| {
             tool.run_until_parked();
             tool.update(|window, _| window.debug_a11y_tree_json())
                 .unwrap()
-                .contains("following the selected tab")
+                .contains(text)
         };
-        assert!(says_following());
+        assert!(announces("following the selected tab", &mut tool));
         game.update(cx, |_, window, cx| {
             client.update(cx, |client, cx| client.close_tab(1, window, cx))
         })
         .unwrap();
-        assert!(!says_following(), "one tab has nothing to follow");
+        assert!(
+            !announces("following the selected tab", &mut tool),
+            "one tab has nothing to follow"
+        );
+
+        tool.simulate_keystrokes("cmd-k");
+        assert!(announces("MenuItemRadio", &mut tool));
+        assert!(!announces("MenuItemCheckBox", &mut tool));
     }
 }

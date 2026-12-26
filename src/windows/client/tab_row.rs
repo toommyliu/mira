@@ -261,11 +261,10 @@ impl TabRow {
         select: impl Fn(&mut Window, &mut gpui::App) + 'static,
     ) -> MenuItem {
         let ink = self.ink(theme);
-        let item = MenuItem::action(self.title.clone(), select)
+        let item = MenuItem::radio(self.title.clone(), active, select)
             .description(self.glance.sentence())
             .child(self.name(theme, &ink))
-            .detail(self.line(theme, &ink))
-            .checked(active);
+            .detail(self.line(theme, &ink));
         let item = match (active, ink.dot) {
             (true, None) => item.lead_slot(Icon::Check),
             (true, Some(loud)) => item.lead_slot(icon(Icon::Check, loud)),
