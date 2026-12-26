@@ -161,7 +161,7 @@ export function Act(props: {
   disabled?: boolean;
   reason?: string | null;
   label?: string;
-  tip?: string;
+  tip?: string | null;
   shortcut?: string;
   class?: string;
   offline?: boolean;
@@ -445,6 +445,7 @@ export function LoadProblem(props: {
   state: Loaded<unknown> | null;
   onRetry: () => void;
   loading: string;
+  refused?: string;
 }) {
   const remote = useRemote();
   const waiting = () => {
@@ -453,6 +454,7 @@ export function LoadProblem(props: {
       ? "Waiting for Mira to reconnect…"
       : null;
   };
+  const refused = () => (props.state?.kind === "refused" ? props.refused : undefined);
   return (
     <Show when={props.state !== null && props.state.kind !== "ok" ? props.state : null}>
       {(state) => (
@@ -461,8 +463,13 @@ export function LoadProblem(props: {
             when={waiting()}
             fallback={
               <>
-                <span class="error">{loadError(state())}</span>
-                <Act variant="ghost" offline onPress={props.onRetry}>
+                <span class="error">{refused() ?? loadError(state())}</span>
+                <Act
+                  variant="ghost"
+                  offline
+                  tip={refused() === undefined ? null : loadError(state())}
+                  onPress={props.onRetry}
+                >
                   Try again
                 </Act>
               </>

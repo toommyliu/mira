@@ -2117,7 +2117,9 @@ test("a refused script refresh keeps the setup picker's list and draft until Try
   await name("Dailies");
   vi.stubGlobal("fetch", refuseBusy);
   update(daily({}, { scriptsRevision: 2 }));
-  await vi.waitFor(() => expect(find(".steps .load-note").textContent).toContain(BUSY));
+  await vi.waitFor(() =>
+    expect(find(".steps .load-note").textContent).toContain("Couldn't load scripts"),
+  );
   await press("Add script");
   expect(offered()).toEqual(["Hunt Ultra", "Farm gold"]);
   await press("Add script");
