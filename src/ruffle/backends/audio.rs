@@ -139,6 +139,10 @@ impl AudioBackend for Audio {
         self.output.stop_all_sounds();
     }
 
+    fn advance_time(&mut self, dt: FloatDuration) {
+        self.output.advance_time(dt);
+    }
+
     fn get_sound_position(&self, instance: SoundInstanceHandle) -> Option<f64> {
         self.output.get_sound_position(instance)
     }
@@ -201,6 +205,41 @@ mod tests {
         }
     }
 
+    fn clip() -> swf::Sound<'static> {
+        swf::Sound {
+            id: 1,
+            format: swf::SoundFormat {
+                compression: swf::AudioCompression::UncompressedUnknownEndian,
+                sample_rate: 44_100,
+                is_stereo: false,
+                is_16_bit: false,
+            },
+            num_samples: 4_410,
+            data: &[0; 4_410],
+        }
+    }
+
+    fn play(num_loops: u16) -> swf::SoundInfo {
+        swf::SoundInfo {
+            event: swf::SoundEvent::Event,
+            in_sample: None,
+            out_sample: None,
+            num_loops,
+            envelope: None,
+        }
+    }
+
+    #[test]
+    fn sounds_finish_even_without_an_audio_device() {
+        let mut audio = Audio::new(Box::new(NullAudioBackend::new()));
+        let sound = audio.register_sound(&clip()).unwrap();
+        let effect = audio.start_sound(sound, &play(1)).unwrap();
+        let looping = audio.start_sound(sound, &play(2)).unwrap();
+        audio.advance_time(FloatDuration::from_millis(150.0));
+        assert!(!audio.is_sound_playing(effect));
+        assert!(audio.is_sound_playing(looping));
+    }
+
     #[test]
     fn a_muted_game_stops_its_output_and_resumes_looping_sounds_when_it_unmutes() {
         let playing = Rc::new(Cell::new(true));
@@ -208,28 +247,9 @@ mod tests {
             mixer: AudioMixer::new(2, 44_100),
             playing: playing.clone(),
         }));
-        let format = swf::SoundFormat {
-            compression: swf::AudioCompression::UncompressedUnknownEndian,
-            sample_rate: 44_100,
-            is_stereo: false,
-            is_16_bit: false,
-        };
-        let samples = [0u8; 4_410];
-        let sound = audio
-            .register_sound(&swf::Sound {
-                id: 1,
-                format: format.clone(),
-                num_samples: 4_410,
-                data: &samples,
-            })
-            .unwrap();
-        let play = |num_loops| swf::SoundInfo {
-            event: swf::SoundEvent::Event,
-            in_sample: None,
-            out_sample: None,
-            num_loops,
-            envelope: None,
-        };
+        let sample = clip();
+        let sound = audio.register_sound(&sample).unwrap();
+        let format = sample.format;
         let head = swf::SoundStreamHead {
             stream_format: format.clone(),
             playback_format: format,
