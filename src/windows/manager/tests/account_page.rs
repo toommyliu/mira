@@ -46,7 +46,7 @@ fn write_log(lines: usize, cx: &mut gpui::App) {
     });
 }
 
-fn servers() -> Vec<Server> {
+pub(super) fn servers() -> Vec<Server> {
     let mut safiria = Server::sample("Safiria", 320, 2000, 51);
     let mut twilly = Server::sample("Twilly", 0, 2000, 20);
     safiria.members = true;

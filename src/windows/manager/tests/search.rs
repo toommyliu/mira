@@ -154,7 +154,7 @@ fn actions_that_cannot_run_are_left_out(cx: &mut gpui::TestAppContext) {
     click("Actions", cx);
     assert_eq!(
         options(cx),
-        ["[New setup]", "Run script…", "Launch all", "Add account"]
+        ["[New setup]", "Run…", "Launch all", "Add account"]
     );
     cx.update(|_, cx| {
         let online = |account: &Account| (account.id(), signing_in(Login::Online));
@@ -162,9 +162,9 @@ fn actions_that_cannot_run_are_left_out(cx: &mut gpui::TestAppContext) {
         supply(accounts.iter().map(online).collect(), cx);
     });
     cx.run_until_parked();
-    assert_eq!(options(cx), ["[New setup]", "Run script…", "Add account"]);
+    assert_eq!(options(cx), ["[New setup]", "Run…", "Add account"]);
     cx.simulate_keystrokes("down down");
-    assert_eq!(options(cx), ["New setup", "Run script…", "[Add account]"]);
+    assert_eq!(options(cx), ["New setup", "Run…", "[Add account]"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

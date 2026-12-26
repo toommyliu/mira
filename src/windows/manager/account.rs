@@ -1,4 +1,4 @@
-use std::{path::PathBuf, time::Instant};
+use std::{collections::HashSet, path::PathBuf, time::Instant};
 
 use gpui::{
     AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, FocusHandle,
@@ -20,7 +20,7 @@ use mira_ui::{
 
 use super::{
     Ask, Manager, Scope,
-    blocker::{Answering, Blocker, MissingInputs, Quick, ServerList},
+    blocker::{Answering, Blocker, MissingInputs, Quick},
     overview::{can_launch, edit_item, remove_item, small},
     run::{RunRequest, quiet},
     tab_of,
@@ -56,7 +56,7 @@ use crate::{
 const FACT_LINE: Pixels = px(20.0);
 const QUEUE_ROW: Pixels = px(32.0);
 const LOG_MIN: Pixels = px(240.0);
-const PICKER_WIDTH: Pixels = px(380.0);
+pub(super) const PICKER_WIDTH: Pixels = px(380.0);
 const PATH_WIDTHS: [Pixels; 2] = [px(200.0), px(420.0)];
 const EXPORT_FAILED: &str = "Couldn't save the log. Try again in a different folder.";
 
@@ -152,7 +152,7 @@ impl Action {
             Self::Launch => "Launch",
             Self::Show => "Show tab",
             Self::LogIn => "Log in",
-            Self::Run => "Run script…",
+            Self::Run => "Run…",
             Self::Stop => "Stop",
             Self::Restart => "Restart",
             Self::Server => "Server…",
@@ -160,7 +160,7 @@ impl Action {
         }
     }
 
-    fn icon(self) -> Icon {
+    pub(super) fn icon(self) -> Icon {
         match self {
             Self::Launch | Self::Show => Icon::AppWindow,
             Self::LogIn => Icon::LogIn,
@@ -172,7 +172,7 @@ impl Action {
         }
     }
 
-    fn applies(
+    pub(super) fn applies(
         self,
         id: &AccountId,
         presence: &Presence,
@@ -211,10 +211,10 @@ impl Action {
             Self::Launch | Self::LogIn => manager.launch(vec![account], cx),
             Self::Show => manager.show_account(account, cx),
             Self::Run => manager.open_run(RunRequest::Account(account.id()), window, cx),
-            Self::Stop => manager.stop(vec![account], cx),
-            Self::Restart => manager.restart(&account, cx),
+            Self::Stop => manager.stop(vec![account], HashSet::new(), cx),
+            Self::Restart => manager.restart(vec![account], HashSet::new(), cx),
             Self::Server => manager.pick_server(cx),
-            Self::Close => manager.close(vec![account], cx),
+            Self::Close => manager.close(vec![account], HashSet::new(), cx),
         }
     }
 }
@@ -907,7 +907,7 @@ impl Manager {
             "Choose server",
         )
         .width(PICKER_WIDTH)
-        .body(ServerList::new("switch", tab, cx.weak_entity()))
+        .body(self.servers_of("switch", tab, cx))
         .on_close(move |window, cx| close(&(), window, cx))
     }
 

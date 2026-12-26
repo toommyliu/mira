@@ -3,7 +3,7 @@ use std::{collections::HashSet, rc::Rc, time::Instant};
 use gpui::{
     AnyElement, App, ClickEvent, Context, Div, FontWeight, InteractiveElement as _, IntoElement,
     MouseButton, MouseDownEvent, ParentElement as _, Pixels, Role, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Toggled, WeakEntity, Window, div,
+    StatefulInteractiveElement as _, Styled as _, Toggled, WeakEntity, Window, canvas, div,
     prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
@@ -11,29 +11,25 @@ use mira_ui::{
     components::Empty,
     h_flex, nav,
     primitives::{
-        Align, Button, ContextMenu, DropdownMenu, Icon, MenuItem, Scrollbar,
-        button::{Size, Variant},
-        icon, small_icon,
+        Button, Checkbox, CheckedState, ContextMenu, Icon, MenuItem, Scrollbar, button::Variant,
+        icon,
     },
     theme::tabular,
     v_flex,
 };
 
 use super::{
-    Ask, Manager, PickServer, Scope,
+    Ask, Manager, Scope,
     account::Action,
     blocker::{Blocker, Quick},
     drag::{Over, Rows},
     run::RunRequest,
-    shared, tab_of,
-    view::{Items, back_link, list_fade, server_items, targets_item, title},
+    tab_of,
+    view::{Items, back_link, list_fade, targets_item, title},
 };
 use crate::{
-    accounts::{Account, AccountId, AccountsStore, setups::SetupId},
-    fleet::{
-        servers::ServerDirectory,
-        view::{FleetSnapshot, SetupView},
-    },
+    accounts::{Account, AccountId},
+    fleet::view::{FleetSnapshot, SetupView},
     settings,
     tabs::{
         dialogs::DialogReply,
@@ -47,14 +43,12 @@ use crate::{
     },
 };
 
-const ROW_MIN: Pixels = px(280.0);
+const ROW_MIN: Pixels = px(320.0);
 const ROW_HEIGHT: Pixels = px(44.0);
 const ROW_LINE: Pixels = px(18.0);
+const PICK: &str = "pick";
 const TITLE_MIN: Pixels = px(200.0);
 const BAR_ROOM: Pixels = px(64.0);
-const NARROW_BAR: Pixels = px(640.0);
-const MENU_WIDTH: Pixels = px(200.0);
-const SERVER_MENU_WIDTH: Pixels = px(280.0);
 
 const COUNTED: [Standing; 6] = [
     Standing::NeedsYou,
@@ -148,7 +142,25 @@ impl Manager {
             Scope::All => None,
             Scope::Setup(id) => fleet.setup(id),
         };
-        let header = self.overview_header(theme, setup, &rows, fleet, window, cx);
+        let empty = rows.is_empty();
+        let order: Vec<Account> = rows
+            .iter()
+            .filter(|row| self.shows(row))
+            .map(|row| row.account.clone())
+            .collect();
+        let mut picked = order.clone();
+        picked.retain(|account| self.checked.contains(&account.id()));
+        let picking = !picked.is_empty();
+        let actions = if picking {
+            self.pick_tools(picked.len() < order.len(), cx)
+        } else {
+            match setup {
+                Some(view) => self.setup_actions(theme, view, cx),
+                None => self.fleet_actions(&order, fleet, cx),
+            }
+        };
+        let actions = self.header_actions(theme, actions, picking);
+        let header = self.overview_header(theme, setup, &rows, actions, window, cx);
         let schedulable =
             setup.filter(|view| view.planned.is_some() || start_blocked(view).is_none());
         let schedule = schedulable.map(|view| {
@@ -159,18 +171,11 @@ impl Manager {
                 .pb(theme.space(2.0))
                 .child(self.schedule_control(theme, view, window, cx))
         });
-        let empty = rows.is_empty();
         let shown: Vec<Row> = rows.into_iter().filter(|row| self.shows(row)).collect();
-        if self.filter.is_some() && !self.checked.is_empty() {
-            let shown: HashSet<AccountId> = shown.iter().map(|row| row.account.id()).collect();
-            self.checked.retain(|id| shown.contains(id));
-        }
-        let selected = self.checked_accounts(cx);
-        let bar_shown = !selected.is_empty();
         let dragged = self.dragging_grid().then(|| {
             let rows = Rows {
                 scroll: self.grid_scroll.clone(),
-                ids: shown.iter().map(|row| row.account.id()).collect(),
+                ids: order.iter().map(Account::id).collect(),
                 first: 0,
             };
             self.drag_layer(rows, cx)
@@ -185,7 +190,7 @@ impl Manager {
         let shown: Vec<AnyElement> = shown
             .into_iter()
             .zip(centered)
-            .map(|(row, centered)| self.account_row(theme, row, centered, window, cx))
+            .map(|(row, centered)| self.account_row(theme, row, centered, picking, window, cx))
             .collect();
         let list = if let Some(view) = setup.filter(|_| empty) {
             empty_setup(theme, view, cx).into_any_element()
@@ -206,9 +211,17 @@ impl Manager {
                         .on_mouse_down(
                             MouseButton::Left,
                             cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                                let add = event.modifiers.platform || event.modifiers.shift;
+                                if event.modifiers.shift {
+                                    return;
+                                }
                                 let scroll = this.grid_scroll.clone();
-                                this.press(Over::Grid { add }, &scroll, event, cx);
+                                let rows = Rows {
+                                    scroll: scroll.clone(),
+                                    ids: this.shown(cx).iter().map(Account::id).collect(),
+                                    first: 0,
+                                };
+                                let from = rows.at(event.position);
+                                this.press(Over::Grid { from }, &scroll, event, cx);
                             }),
                         )
                         .grid()
@@ -217,11 +230,7 @@ impl Manager {
                         .gap_x(theme.space(8.0))
                         .px(theme.space(4.0))
                         .pt(theme.space(1.0))
-                        .pb(if bar_shown {
-                            BAR_ROOM
-                        } else {
-                            theme.space(6.0)
-                        })
+                        .pb(if picking { BAR_ROOM } else { theme.space(6.0) })
                         .children(shown),
                 )
                 .child(list_fade(
@@ -244,10 +253,33 @@ impl Manager {
             .children(self.notices(theme, cx))
             .children(schedule)
             .child(list)
-            .when(bar_shown, |content| {
-                content.child(self.selection_bar(theme, selected, fleet, window, cx))
+            .when(picking, |content| {
+                content.child(self.selection_bar(theme, picked, fleet, window, cx))
             })
             .into_any_element()
+    }
+
+    fn header_actions(&self, theme: &Theme, actions: Vec<Button>, picking: bool) -> Div {
+        let room = self.actions_room.clone();
+        h_flex()
+            .relative()
+            .flex_none()
+            .occlude()
+            .justify_end()
+            .gap(theme.space(1.5))
+            .debug_selector(|| "overview-actions".into())
+            .children(actions)
+            .map(|actions| {
+                if picking {
+                    actions.min_w(room.get())
+                } else {
+                    let measure = canvas(
+                        move |bounds, _, _| room.set(bounds.size.width),
+                        |_, _, _, _| {},
+                    );
+                    actions.child(measure.absolute().size_full())
+                }
+            })
     }
 
     fn overview_header(
@@ -255,20 +287,11 @@ impl Manager {
         theme: &Theme,
         setup: Option<&SetupView>,
         rows: &[Row],
-        fleet: &FleetSnapshot,
+        actions: Div,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Div {
         let status = self.status_line(theme, rows, window, cx);
-        let actions = h_flex()
-            .flex_none()
-            .occlude()
-            .gap(theme.space(1.5))
-            .debug_selector(|| "overview-actions".into())
-            .map(|actions| match setup {
-                Some(view) => actions.children(self.setup_actions(theme, view, cx)),
-                None => actions.children(self.fleet_actions(rows, fleet, cx)),
-            });
         let about = v_flex()
             .flex_1()
             .min_w(TITLE_MIN)
@@ -403,38 +426,42 @@ impl Manager {
             .map(|line| div().child(line))
     }
 
+    fn pick_tools(&self, more: bool, cx: &mut Context<Self>) -> Vec<Button> {
+        let all = more.then(|| {
+            Button::new("select-all", "Select all")
+                .on_click(cx.listener(|this, _, _, cx| this.select_shown(cx)))
+        });
+        let clear = Button::new("clear-selection", "Clear")
+            .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx)));
+        all.into_iter().chain([clear]).collect()
+    }
+
     fn fleet_actions(
         &self,
-        rows: &[Row],
+        order: &[Account],
         fleet: &FleetSnapshot,
         cx: &mut Context<Self>,
     ) -> Vec<Button> {
-        let accounts = |keep: &dyn Fn(&Account) -> bool| -> Vec<Account> {
-            rows.iter()
-                .filter(|row| self.shows(row) && keep(&row.account))
-                .map(|row| row.account.clone())
-                .collect()
-        };
-        let closed = accounts(&|account| can_launch(fleet.presence(&account.id())));
-        let working = accounts(&|account| {
+        let mut working = order.to_vec();
+        working.retain(|account| {
+            let id = account.id();
             fleet
-                .presence(&account.id())
-                .is_some_and(|presence| busy(&account.id(), presence, cx))
-        });
-        let launch = (!closed.is_empty()).then(|| {
-            Button::new("launch-all", "Launch all")
-                .on_click(cx.listener(move |this, _, _, cx| this.launch(closed.clone(), cx)))
+                .presence(&id)
+                .is_some_and(|presence| busy(&id, presence, cx))
         });
         let stop = (!working.is_empty()).then(|| {
-            Button::new("stop-all", "Stop all")
-                .on_click(cx.listener(move |this, _, _, cx| this.stop(working.clone(), cx)))
+            Button::new("stop-all", "Stop all").on_click(
+                cx.listener(move |this, _, _, cx| this.stop(working.clone(), HashSet::new(), cx)),
+            )
         });
-        let run = Button::new("run", "Run script…")
+        let shown: Vec<AccountId> = order.iter().map(Account::id).collect();
+        let run = Button::new("run", "Run…")
             .variant(Variant::Primary)
-            .on_click(
-                cx.listener(|this, _, window, cx| this.open_run(RunRequest::All, window, cx)),
-            );
-        launch.into_iter().chain(stop).chain([run]).collect()
+            .on_click(cx.listener(move |this, _, window, cx| {
+                let shown = shown.clone();
+                this.open_run(RunRequest::All { shown }, window, cx)
+            }));
+        stop.into_iter().chain([run]).collect()
     }
 
     fn setup_actions(
@@ -490,6 +517,7 @@ impl Manager {
         theme: &Theme,
         row: Row,
         centered: bool,
+        picking: bool,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -507,6 +535,7 @@ impl Manager {
             && self.focus.is_focused(window)
             && nav::keyboard_input(window, cx);
         let bleed = theme.space(2.0);
+        let box_gap = theme.space(2.5);
         let has_line = glance.has_line();
         let fixes = blocker
             .filter(|_| self.filter == Some(Standing::NeedsYou))
@@ -515,41 +544,65 @@ impl Manager {
                     .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                     .flex_wrap()
                     .gap(theme.space(1.5))
+                    .pl(theme.layout.check + box_gap)
                     .pb(theme.space(2.5))
                     .children(self.quick_fix(&account, &blocker, cx))
             });
         let items = account_menu(cx.weak_entity(), account.clone());
-        let selector = username.clone();
-        let line = div()
+        let state = if checked {
+            CheckedState::Checked
+        } else {
+            CheckedState::Unchecked
+        };
+        let (selector, box_selector) = (username.clone(), username.clone());
+        let ticked = id.clone();
+        let pick = div()
+            .id(SharedString::from(format!("pick-{username}")))
+            .debug_selector(move || format!("pick-{box_selector}"))
+            .role(Role::CheckBox)
+            .aria_label(format!("Select {name}"))
+            .aria_toggled(if checked {
+                Toggled::True
+            } else {
+                Toggled::False
+            })
+            .when(!picking, |pick| pick.group(PICK))
+            .flex()
+            .flex_none()
+            .pl(bleed)
+            .pr(box_gap)
+            .map(|pick| {
+                if centered {
+                    pick.items_center()
+                } else {
+                    pick.pt(theme.space(1.0) + (ROW_LINE - theme.layout.check) / 2.0)
+                }
+            })
+            .pointer_cursor(theme)
+            .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                window.focus(&this.focus, cx);
+                this.pick(ticked.clone(), event.modifiers().shift, cx);
+            }))
+            .child(Checkbox::indicator(state, theme).when(!checked, |mark| {
+                mark.group_hover(PICK, |mark| mark.border_color(theme.muted_foreground))
+            }));
+        let about = div()
             .id(SharedString::from(format!("account-{username}")))
-            .debug_selector(move || format!("account-{selector}"))
             .role(Role::Button)
             .aria_label(name.clone())
             .aria_description(glance.sentence())
-            .aria_selected(checked)
-            .relative()
-            .mx(-bleed)
-            .my(theme.space(1.0))
-            .px(bleed)
+            .flex_1()
+            .min_w_0()
+            .pr(bleed)
             .py(theme.space(1.0))
-            .min_h(ROW_HEIGHT)
-            .when(centered, |line| line.flex().flex_col().justify_center())
-            .rounded(theme.radius.small)
+            .when(centered, |about| about.flex().flex_col().justify_center())
             .pointer_cursor(theme)
-            .map(|line| {
-                if checked {
-                    line.bg(theme.accent)
-                } else {
-                    line.hover(|line| line.bg(theme.ghost_hover()))
-                }
-            })
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 window.focus(&this.focus, cx);
                 let modifiers = event.modifiers();
-                if modifiers.platform {
-                    this.toggle(id.clone(), cx);
-                } else if modifiers.shift {
-                    this.select_through(id.clone(), cx);
+                let pointed = matches!(event, ClickEvent::Mouse(_) | ClickEvent::Touch(_));
+                if pointed && (picking || modifiers.platform || modifiers.shift) {
+                    this.pick(id.clone(), modifiers.shift, cx);
                 } else {
                     this.open_page(id.clone(), cx);
                 }
@@ -572,13 +625,25 @@ impl Manager {
                     .when(ink.dot.is_some(), |line| line.child(dot(ink.dot)))
                     .child(glance.status(theme, &ink)),
             )
-            .when(has_line, |line| {
-                line.child(if fixes.is_some() {
+            .when(has_line, |about| {
+                about.child(if fixes.is_some() {
                     glance.paragraph(theme, &ink)
                 } else {
                     glance.line(theme, &ink)
                 })
-            })
+            });
+        let line = div()
+            .debug_selector(move || format!("account-{selector}"))
+            .when(picking, |line| line.group(PICK))
+            .relative()
+            .flex()
+            .mx(-bleed)
+            .my(theme.space(1.0))
+            .min_h(ROW_HEIGHT)
+            .rounded(theme.radius.small)
+            .hover(|line| line.bg(theme.ghost_hover()))
+            .child(pick)
+            .child(about)
             .when(focused, |line| {
                 line.child(theme.ring_around(theme.ring, theme.radius.small, px(0.0)))
             });
@@ -681,13 +746,13 @@ impl Manager {
             Quick::Close => vec![act(
                 0,
                 "Close tab",
-                |this, account, cx| this.close(vec![account], cx),
+                |this, account, cx| this.close(vec![account], HashSet::new(), cx),
                 cx,
             )],
             Quick::Restart => vec![act(
                 0,
                 "Restart",
-                |this, account, cx| this.restart(&account, cx),
+                |this, account, cx| this.restart(vec![account], HashSet::new(), cx),
                 cx,
             )],
             Quick::RunAgain(script) => {
@@ -701,216 +766,6 @@ impl Manager {
                 ))]
             }
         }
-    }
-
-    fn selection_bar(
-        &self,
-        theme: &Theme,
-        selected: Vec<Account>,
-        fleet: &FleetSnapshot,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> impl IntoElement + use<> {
-        let layout = theme.layout;
-        let narrow = window.viewport_size().width - self.sidebar_width(theme, cx) < NARROW_BAR;
-        let separator = || {
-            div()
-                .flex_none()
-                .mx(layout.space(1.0))
-                .w(px(1.0))
-                .h(px(16.0))
-                .bg(theme.border)
-        };
-        let presence = |account: &Account| fleet.presence(&account.id());
-        let bulk = |id: &'static str,
-                    label: &'static str,
-                    targets: Vec<Account>,
-                    run: fn(&mut Manager, Vec<Account>, &mut Context<Manager>),
-                    cx: &mut Context<Self>| {
-            Button::new(id, label)
-                .variant(Variant::Ghost)
-                .size(Size::Small)
-                .on_click(cx.listener(move |this, _, _, cx| run(this, targets.clone(), cx)))
-        };
-        let menu_button = |id: &'static str, label: &'static str| {
-            Button::new(id, label)
-                .variant(Variant::Ghost)
-                .size(Size::Small)
-                .end_slot(small_icon(Icon::ChevronDown, theme.muted_foreground))
-        };
-        let runnable = selected
-            .iter()
-            .any(|account| !presence(account).is_some_and(Presence::broken));
-        let ids: Vec<AccountId> = selected.iter().map(Account::id).collect();
-        let run = runnable.then(|| {
-            Button::new("run-selected", "Run script…")
-                .variant(Variant::Ghost)
-                .size(Size::Small)
-                .on_click(cx.listener(move |this, _, window, cx| {
-                    this.open_run(RunRequest::Accounts(ids.clone()), window, cx)
-                }))
-        });
-        let (open, closed): (Vec<Account>, Vec<Account>) = selected
-            .iter()
-            .cloned()
-            .partition(|account| presence(account).is_some_and(Presence::opened));
-        let stoppable_any = !stoppable(
-            selected
-                .iter()
-                .filter_map(|account| Some((account.id(), presence(account)?))),
-            cx,
-        )
-        .is_empty();
-        let ids: HashSet<AccountId> = selected.iter().map(Account::id).collect();
-        let current = shared(&selected, |account| &account.server);
-        let servers = ServerDirectory::servers(cx).to_vec();
-        let this = cx.weak_entity();
-        let server_items: Items = Rc::new(move |_, cx| {
-            let this = this.clone();
-            let ids = ids.clone();
-            let pick: PickServer = Rc::new(move |server, _, cx| {
-                this.update(cx, |manager, cx| {
-                    manager.set_servers(ids.clone(), server, cx)
-                })
-                .ok();
-            });
-            server_items(&servers, current.as_ref().map(Option::as_deref), &pick, cx)
-        });
-        let add_items: Option<Items> = (self.page.scope() == Scope::All).then(|| {
-            let setups: Vec<(SetupId, SharedString)> = AccountsStore::read(cx)
-                .setups()
-                .iter()
-                .map(|setup| {
-                    let name = redacted::setup(setup.id(), setup.name.clone(), cx);
-                    (setup.id(), name)
-                })
-                .collect();
-            let this = cx.weak_entity();
-            let targets = selected.clone();
-            Rc::new(move |_: &mut Window, _: &mut App| {
-                let mut items: Vec<MenuItem> = setups
-                    .iter()
-                    .map(|(id, name)| {
-                        let id = *id;
-                        targets_item(
-                            &this,
-                            &targets,
-                            name.clone(),
-                            move |manager, targets, _, cx| manager.add_to_setup(id, targets, cx),
-                        )
-                    })
-                    .collect();
-                if !items.is_empty() {
-                    items.push(MenuItem::separator());
-                }
-                items.push(targets_item(
-                    &this,
-                    &targets,
-                    "New setup",
-                    |manager, targets, window, cx| manager.new_setup_from(targets, window, cx),
-                ));
-                items
-            }) as Items
-        });
-        let settings: Vec<AnyElement> = if narrow {
-            let add = add_items.clone();
-            vec![
-                DropdownMenu::new("selected-more")
-                    .width(MENU_WIDTH)
-                    .align(Align::End)
-                    .trigger(menu_button("selected-more-trigger", "More"))
-                    .items(move |window, cx| {
-                        let mut items =
-                            vec![MenuItem::submenu("Login server", server_items(window, cx))];
-                        if let Some(add) = &add {
-                            items.push(MenuItem::submenu("Add to setup", add(window, cx)));
-                        }
-                        items
-                    })
-                    .into_any_element(),
-            ]
-        } else {
-            let mut menus = vec![
-                DropdownMenu::new("selected-server")
-                    .width(SERVER_MENU_WIDTH)
-                    .max_height(px(360.0))
-                    .trigger(menu_button("selected-server-trigger", "Login server"))
-                    .items(move |window, cx| server_items(window, cx))
-                    .into_any_element(),
-            ];
-            if let Some(add) = add_items {
-                menus.push(
-                    DropdownMenu::new("add-to-setup")
-                        .width(MENU_WIDTH)
-                        .max_height(px(320.0))
-                        .trigger(menu_button("add-to-setup-trigger", "Add to setup"))
-                        .items(move |window, cx| add(window, cx))
-                        .into_any_element(),
-                );
-            }
-            menus
-        };
-        h_flex()
-            .absolute()
-            .left_0()
-            .right_0()
-            .bottom_0()
-            .justify_center()
-            .px(layout.space(3.0))
-            .pt(layout.space(6.0))
-            .pb(layout.space(3.0))
-            .bg(gpui::linear_gradient(
-                180.0,
-                gpui::linear_color_stop(theme.background.opacity(0.0), 0.0),
-                gpui::linear_color_stop(theme.background, 0.45),
-            ))
-            .child(
-                theme
-                    .floating_bar()
-                    .id("selection-bar")
-                    .debug_selector(|| "selection-bar".into())
-                    .occlude()
-                    .role(Role::Toolbar)
-                    .aria_label("Selected accounts")
-                    .max_w_full()
-                    .child(
-                        div()
-                            .pr(px(2.0))
-                            .font_weight(FontWeight::MEDIUM)
-                            .font_features(tabular())
-                            .whitespace_nowrap()
-                            .child(format!("{} selected", selected.len())),
-                    )
-                    .child(
-                        Button::icon("clear-selection", Icon::X, "Clear selection")
-                            .size(Size::Small)
-                            .on_click(cx.listener(|this, _, _, cx| this.clear_selection(cx))),
-                    )
-                    .child(separator())
-                    .when(!closed.is_empty(), |bar| {
-                        bar.child(bulk(
-                            "launch-selected",
-                            "Launch",
-                            closed,
-                            Manager::launch,
-                            cx,
-                        ))
-                    })
-                    .children(run)
-                    .when(stoppable_any, |bar| {
-                        bar.child(bulk("stop-selected", "Stop", selected, Manager::stop, cx))
-                    })
-                    .when(!open.is_empty(), |bar| {
-                        let label = if open.len() == 1 {
-                            "Close tab"
-                        } else {
-                            "Close tabs"
-                        };
-                        bar.child(bulk("close-selected", label, open, Manager::close, cx))
-                    })
-                    .child(separator())
-                    .children(settings),
-            )
     }
 
     pub(super) fn no_accounts(
@@ -1009,7 +864,7 @@ fn account_menu(this: WeakEntity<Manager>, account: Account) -> Items {
         items.extend([
             MenuItem::separator(),
             targets_item(&this, &[], select, move |manager, _, _, cx| {
-                manager.toggle(id.clone(), cx)
+                manager.pick(id.clone(), false, cx)
             }),
             edit_item(&this, &account),
             remove_item(&this, &account, cx),

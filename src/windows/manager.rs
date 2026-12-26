@@ -1,5 +1,6 @@
 mod account;
 mod blocker;
+mod bulk;
 mod drag;
 mod library;
 mod overview;
@@ -14,6 +15,7 @@ mod targets;
 mod view;
 
 use std::{
+    cell::Cell,
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
     rc::Rc,
@@ -22,12 +24,17 @@ use std::{
 };
 
 use gpui::{
-    App, AppContext as _, Context, Entity, FocusHandle, KeyBinding, KeyDownEvent, ScrollHandle,
-    SharedString, Subscription, Task, Window, WindowHandle, actions, px, size,
+    App, AppContext as _, Context, Entity, FocusHandle, KeyBinding, KeyDownEvent, Pixels,
+    ScrollHandle, SharedString, Subscription, Task, Window, WindowHandle, actions, px, size,
 };
 
 use self::{
-    account::Detail, drag::Drag, run::RunDialog, schedule::ScheduleForm, search::Search,
+    account::Detail,
+    bulk::{Moving, Refused, Seen},
+    drag::Drag,
+    run::RunDialog,
+    schedule::ScheduleForm,
+    search::Search,
     setup_form::SetupForm,
 };
 use super::{
@@ -78,6 +85,7 @@ type PickServer = Rc<dyn Fn(Option<String>, &mut Window, &mut App)>;
 
 const CONTEXT: &str = "Manager";
 const MAX_FIELD: usize = 64;
+const NAMED: usize = 3;
 const UNAVAILABLE: &str = "Mira couldn't open a window. Try again.";
 const INPUTS_UNREADABLE: &str =
     "Mira can't open your saved script inputs. Open Scripts to fix this.";
@@ -179,6 +187,8 @@ pub(crate) struct Manager {
     run: Option<RunDialog>,
     search: Option<Search>,
     confirm: Option<Confirming>,
+    moving: Option<Moving>,
+    actions_room: Rc<Cell<Pixels>>,
     notice: Option<Notice>,
     grid_scroll: ScrollHandle,
     focus: FocusHandle,
@@ -197,24 +207,43 @@ enum Topic {
 
 struct Notice {
     topic: Topic,
-    text: SharedString,
-    refused: Vec<(Account, &'static str)>,
+    says: Says,
+}
+
+enum Says {
+    Text(SharedString),
+    Refused {
+        doing: &'static str,
+        accounts: Refused,
+    },
 }
 
 impl Notice {
     fn says(&self, cx: &App) -> SharedString {
-        if self.refused.is_empty() {
-            return self.text.clone();
+        let (doing, accounts) = match &self.says {
+            Says::Text(text) => return text.clone(),
+            Says::Refused { doing, accounts } => (doing, accounts),
+        };
+        let mut reasons: Vec<(&str, Vec<String>)> = Vec::new();
+        for (account, why) in accounts {
+            let name = redacted::account(account, cx).to_string();
+            match reasons.iter_mut().find(|(reason, _)| reason == why) {
+                Some((_, names)) => names.push(name),
+                None => reasons.push((why, vec![name])),
+            }
         }
-        let each = self
-            .refused
-            .iter()
-            .map(|(account, why)| format!("{}: {why}", redacted::account(account, cx)));
-        std::iter::once(self.text.to_string())
-            .chain(each)
-            .collect::<Vec<_>>()
-            .join(" ")
-            .into()
+        let sentences: Vec<String> = reasons
+            .into_iter()
+            .map(|(why, names)| {
+                let who = if names.len() > NAMED {
+                    plural(names.len(), "account")
+                } else {
+                    join_names(&names)
+                };
+                format!("Couldn't {doing} {who}. {why}")
+            })
+            .collect();
+        sentences.join(" ").into()
     }
 }
 
@@ -308,11 +337,13 @@ enum Ask {
         agreed: Agreed,
     },
     Stop {
-        targets: Vec<AccountId>,
+        targets: Vec<Seen>,
+        picks: HashSet<AccountId>,
         prompt: StopPrompt,
     },
     Close {
-        targets: Vec<Account>,
+        targets: Vec<Seen>,
+        picks: HashSet<AccountId>,
         running: usize,
     },
     Remove {
@@ -344,7 +375,7 @@ struct StopPrompt {
     one: Option<Account>,
     script: Option<SharedString>,
     count: usize,
-    logged_in: bool,
+    stays: Vec<Account>,
     queue_pauses: bool,
 }
 
@@ -362,15 +393,30 @@ impl StopPrompt {
     }
 
     fn description(&self, cx: &App) -> String {
-        let stops = self.setup.is_some().then(|| STOPS_SETUP.to_owned());
-        let one = self.one.as_ref().map(|one| redacted::account(one, cx));
-        let stays = self.logged_in.then(|| match (one, self.queue_pauses) {
-            (Some(name), true) => format!("{name} stays logged in and its queue pauses."),
-            (Some(name), false) => format!("{name} stays logged in."),
-            (None, true) => "The accounts stay logged in and their queues pause.".to_owned(),
-            (None, false) => "The accounts stay logged in.".to_owned(),
-        });
-        let sentences: Vec<String> = stops.into_iter().chain(stays).collect();
+        let setup = self.setup.is_some();
+        let stops = setup.then(|| STOPS_SETUP.to_owned());
+        let names: Vec<String> = self
+            .stays
+            .iter()
+            .map(|account| redacted::account(account, cx).to_string())
+            .collect();
+        let named = names.len() <= NAMED && (!setup || self.one.is_some());
+        let who = if named {
+            join_names(&names)
+        } else {
+            "The accounts".to_owned()
+        };
+        let stays =
+            (!names.is_empty()).then(|| match (named && names.len() == 1, self.queue_pauses) {
+                (true, true) => format!("{who} stays logged in and its queue pauses."),
+                (true, false) => format!("{who} stays logged in."),
+                (false, true) => format!("{who} stay logged in and their queues pause."),
+                (false, false) => format!("{who} stay logged in."),
+            });
+        let unopened = self.count - self.stays.len();
+        let cancels = (!setup && unopened > 0)
+            .then(|| format!("{} won't open.", plural(unopened, "account")));
+        let sentences: Vec<String> = stops.into_iter().chain(stays).chain(cancels).collect();
         sentences.join(" ")
     }
 
@@ -648,10 +694,11 @@ impl Manager {
             run: None,
             search: None,
             confirm: None,
+            moving: None,
+            actions_room: Rc::default(),
             notice: AccountsStore::read(cx).save_error().map(|text| Notice {
                 topic: Topic::Edits,
-                text,
-                refused: Vec::new(),
+                says: Says::Text(text),
             }),
             grid_scroll: ScrollHandle::new(),
             focus,
@@ -721,7 +768,7 @@ impl Manager {
     fn dismiss_key(&mut self, cx: &mut Context<Self>) {
         if self.page.account().is_some() {
             self.back(cx);
-        } else if !self.checked.is_empty() {
+        } else if !self.picked(cx).is_empty() {
             self.clear_selection(cx);
         } else if self.filter.is_some() {
             self.set_filter(None, cx);
@@ -756,15 +803,6 @@ impl Manager {
         )
     }
 
-    fn checked_accounts(&self, cx: &App) -> Vec<Account> {
-        AccountsStore::read(cx)
-            .accounts()
-            .iter()
-            .filter(|account| self.checked.contains(&account.id()))
-            .cloned()
-            .collect()
-    }
-
     fn report(
         &mut self,
         acted: impl Future<Output = DispatchOutcome> + 'static,
@@ -795,9 +833,28 @@ impl Manager {
     fn warn(&mut self, topic: Topic, text: impl Into<SharedString>) {
         self.notice = Some(Notice {
             topic,
-            text: text.into(),
-            refused: Vec::new(),
+            says: Says::Text(text.into()),
         });
+    }
+
+    fn answered(
+        &mut self,
+        doing: &'static str,
+        picks: HashSet<AccountId>,
+        refused: Refused,
+        cx: &mut Context<Self>,
+    ) {
+        self.settle(Topic::Actions);
+        self.untick(picks, &refused, cx);
+        if !refused.is_empty() {
+            self.notice = Some(Notice {
+                topic: Topic::Actions,
+                says: Says::Refused {
+                    doing,
+                    accounts: refused,
+                },
+            });
+        }
     }
 
     fn settle(&mut self, topic: Topic) {
@@ -1014,7 +1071,7 @@ impl Manager {
         redacted::fleet(self.fleet.read(cx).snapshot(), cx)
     }
 
-    fn stop(&mut self, targets: Vec<Account>, cx: &mut Context<Self>) {
+    fn stop(&mut self, targets: Vec<Account>, picks: HashSet<AccountId>, cx: &mut Context<Self>) {
         let presences = self.presences(cx);
         let found = stoppable(
             targets
@@ -1022,7 +1079,7 @@ impl Manager {
                 .filter_map(|account| Some((account.id(), presences.get(&account.id())?))),
             cx,
         );
-        self.ask_stop(found, None, &presences, cx);
+        self.ask_stop(found, None, picks, &presences, cx);
     }
 
     fn stop_setup(&mut self, cx: &mut Context<Self>) {
@@ -1038,13 +1095,14 @@ impl Manager {
             cx,
         );
         let setup = (setup.id(), setup.name.clone());
-        self.ask_stop(found, Some(setup), &presences, cx);
+        self.ask_stop(found, Some(setup), HashSet::new(), &presences, cx);
     }
 
     fn ask_stop(
         &mut self,
         found: StoppableMembers,
         setup: Option<(SetupId, String)>,
+        picks: HashSet<AccountId>,
         presences: &HashMap<AccountId, Presence>,
         cx: &mut Context<Self>,
     ) {
@@ -1052,50 +1110,99 @@ impl Manager {
             return;
         }
         let targets = found.all();
-        let mut named = AccountsStore::read(cx).named(&targets);
+        let named = AccountsStore::read(cx).named(&targets);
         let scripts: Option<HashSet<&Path>> = targets
             .iter()
-            .map(|id| {
-                let presence = presences.get(id)?;
-                presence.running().or_else(|| presence.queued())
-            })
+            .map(|id| presences.get(id)?.running_or_queued())
             .collect();
         let script = scripts
             .filter(|scripts| scripts.len() == 1)
             .and_then(|scripts| scripts.into_iter().next())
             .map(|script| script_catalog::name(script, cx));
-        let live = |id: &AccountId| presences.get(id).and_then(Presence::live);
+        let live = |account: &Account| presences.get(&account.id()).and_then(Presence::live);
         let prompt = StopPrompt {
             setup,
-            one: named.pop().filter(|_| named.is_empty()),
+            one: match named.as_slice() {
+                [one] => Some(one.clone()),
+                _ => None,
+            },
             script,
-            count: targets.len(),
-            logged_in: targets.iter().any(|id| live(id).is_some()),
-            queue_pauses: targets
+            count: named.len(),
+            stays: named
+                .iter()
+                .filter(|account| live(account).is_some())
+                .cloned()
+                .collect(),
+            queue_pauses: named
                 .iter()
                 .filter_map(live)
                 .any(|summary| summary.script.waiting > 0 && summary.script.playing),
         };
-        self.ask(Ask::Stop { targets, prompt }, cx);
+        let targets = named
+            .into_iter()
+            .map(|account| Seen::now(account, presences, cx))
+            .collect();
+        self.ask(
+            Ask::Stop {
+                targets,
+                picks,
+                prompt,
+            },
+            cx,
+        );
     }
 
-    fn stop_now(&mut self, targets: &[AccountId], cx: &mut Context<Self>) {
-        commands::stop_accounts(targets, cx);
-        self.settle(Topic::Actions);
-        cx.notify();
+    fn stop_now(
+        &mut self,
+        targets: Vec<Seen>,
+        picks: HashSet<AccountId>,
+        whole_setup: bool,
+        cx: &mut Context<Self>,
+    ) {
+        let (targets, refused) = if whole_setup {
+            let everyone = targets.into_iter().map(|seen| seen.account);
+            (everyone.collect(), Vec::new())
+        } else {
+            Seen::split_changed(targets, &self.presences(cx))
+        };
+        let ids: Vec<AccountId> = targets.iter().map(Account::id).collect();
+        commands::stop_accounts(&ids, cx);
+        self.answered("stop the script on", picks, refused, cx);
     }
 
-    fn close(&mut self, targets: Vec<Account>, cx: &mut Context<Self>) {
+    fn close(&mut self, targets: Vec<Account>, picks: HashSet<AccountId>, cx: &mut Context<Self>) {
         let presences = self.presences(cx);
         let running = targets
             .iter()
             .filter(|account| presences.get(&account.id()).is_some_and(Presence::mid_run))
             .count();
+        let targets = targets
+            .into_iter()
+            .map(|account| Seen::now(account, &presences, cx))
+            .collect();
         if running == 0 || !crate::settings::confirm_close(cx) {
-            self.close_now(targets, cx);
+            self.close_seen(targets, picks, cx);
         } else {
-            self.ask(Ask::Close { targets, running }, cx);
+            self.ask(
+                Ask::Close {
+                    targets,
+                    picks,
+                    running,
+                },
+                cx,
+            );
         }
+    }
+
+    fn close_seen(
+        &mut self,
+        targets: Vec<Seen>,
+        picks: HashSet<AccountId>,
+        cx: &mut Context<Self>,
+    ) {
+        let (targets, refused) = Seen::split_changed(targets, &self.presences(cx));
+        self.close_now(targets, cx);
+        self.answered("close", picks, refused, cx);
     }
 
     fn close_now(&mut self, targets: Vec<Account>, cx: &mut Context<Self>) {
@@ -1106,19 +1213,21 @@ impl Manager {
         self.report(commands::show_account(account, cx), cx);
     }
 
-    fn restart(&mut self, account: &Account, cx: &mut Context<Self>) {
-        let target = commands::ScriptTarget::Account(account.id(), Attention::Background);
-        let done = commands::restart_script(target, cx);
-        self.command(done, cx);
-    }
-
-    fn toggle(&mut self, id: AccountId, cx: &mut Context<Self>) {
-        if !self.checked.remove(&id) {
-            self.checked.insert(id.clone());
-            self.check_stale_servers(cx);
-        }
-        self.cursor = Some(id);
-        cx.notify();
+    fn restart(
+        &mut self,
+        targets: Vec<Account>,
+        picks: HashSet<AccountId>,
+        cx: &mut Context<Self>,
+    ) {
+        let refused = targets
+            .into_iter()
+            .filter_map(|account| {
+                let target = commands::ScriptTarget::Account(account.id(), Attention::Background);
+                let refused = commands::restart_script(target, cx).err()?;
+                Some((account, refusal(&refused)))
+            })
+            .collect();
+        self.answered("restart the script on", picks, refused, cx);
     }
 
     fn set_filter(&mut self, filter: Option<Standing>, cx: &mut Context<Self>) {
@@ -1126,7 +1235,6 @@ impl Manager {
             return;
         }
         self.filter = filter;
-        self.checked.clear();
         self.grid_scroll.set_offset(Default::default());
         cx.notify();
     }
@@ -1139,6 +1247,12 @@ impl Manager {
             .collect()
     }
 
+    fn picked(&self, cx: &App) -> Vec<Account> {
+        let mut shown = self.shown(cx);
+        shown.retain(|account| self.checked.contains(&account.id()));
+        shown
+    }
+
     fn select_shown(&mut self, cx: &mut Context<Self>) {
         if self.page.account().is_some() {
             return;
@@ -1148,17 +1262,22 @@ impl Manager {
         cx.notify();
     }
 
-    fn select_through(&mut self, id: AccountId, cx: &mut Context<Self>) {
+    fn pick(&mut self, id: AccountId, reach: bool, cx: &mut Context<Self>) {
         let shown: Vec<AccountId> = self.shown(cx).iter().map(Account::id).collect();
         let at = |wanted: &AccountId| shown.iter().position(|id| id == wanted);
         let Some(to) = at(&id) else {
             return;
         };
-        let from = self.cursor.as_ref().and_then(at).unwrap_or(to);
-        self.checked
-            .extend(shown[from.min(to)..=from.max(to)].iter().cloned());
-        self.cursor = Some(shown[from].clone());
-        self.check_stale_servers(cx);
+        let last = self.cursor.as_ref().filter(|_| reach);
+        let from = last.and_then(at).unwrap_or(to);
+        let reached = &shown[from.min(to)..=from.max(to)];
+        if self.checked.contains(&id) {
+            self.checked.retain(|id| !reached.contains(id));
+        } else {
+            self.checked.extend(reached.iter().cloned());
+            self.check_stale_servers(cx);
+        }
+        self.cursor = Some(id);
         cx.notify();
     }
 
@@ -1225,7 +1344,7 @@ impl Manager {
             ("up", Some(at)) => Some(at.saturating_sub(columns)),
             ("down", Some(at)) => Some((at + columns).min(last)),
             ("space", Some(at)) => {
-                self.toggle(shown[at].id(), cx);
+                self.pick(shown[at].id(), false, cx);
                 cx.stop_propagation();
                 return;
             }
@@ -1255,6 +1374,7 @@ impl Manager {
             || self.run.as_ref().is_some_and(|run| run.open)
             || self.search.as_ref().is_some_and(|search| search.open)
             || self.confirm.as_ref().is_some_and(|confirm| confirm.open)
+            || self.moving.as_ref().is_some_and(|moving| moving.open)
             || self.detail.as_ref().is_some_and(Detail::picking)
     }
 
@@ -1298,8 +1418,12 @@ impl Manager {
                 let values = Arc::unwrap_or_clone(values);
                 self.check_run(targets, script, values, agreed, cx)
             }
-            Ask::Stop { targets, .. } => self.stop_now(&targets, cx),
-            Ask::Close { targets, .. } => self.close_now(targets, cx),
+            Ask::Stop {
+                targets,
+                picks,
+                prompt,
+            } => self.stop_now(targets, picks, prompt.setup.is_some(), cx),
+            Ask::Close { targets, picks, .. } => self.close_seen(targets, picks, cx),
             Ask::Delete {
                 setup, revision, ..
             } => match self.delete_setup(setup, revision, cx) {
@@ -1322,7 +1446,7 @@ impl Manager {
     }
 
     fn start_current(&mut self, cx: &mut Context<Self>) {
-        if self.page.account().is_some() {
+        if self.page.account().is_some() || !self.picked(cx).is_empty() {
             return;
         }
         let startable = self

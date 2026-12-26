@@ -741,7 +741,13 @@ impl Manager {
             }
             self.confirmation(confirm, cx).into_any_element()
         });
-        [search, run, setup, account, confirm]
+        let moving = self.moving.as_ref().map(|moving| {
+            if moving.fade.over(moving.open, window, cx) {
+                return closed("server-mover");
+            }
+            self.server_mover(moving, fleet, cx).into_any_element()
+        });
+        [search, run, setup, account, confirm, moving]
             .into_iter()
             .flatten()
             .collect()
@@ -835,9 +841,11 @@ impl Manager {
                     confirmed("confirm-stop", prompt.button(), Variant::Danger),
                 ],
             ),
-            Ask::Close { targets, running } => (
+            Ask::Close {
+                targets, running, ..
+            } => (
                 match targets.as_slice() {
-                    [one] => format!("Close {}?", redacted::account(one, cx)),
+                    [one] => format!("Close {}?", redacted::account(&one.account, cx)),
                     many => format!("Close {} tabs?", many.len()),
                 },
                 games_close(targets.len(), *running).into(),

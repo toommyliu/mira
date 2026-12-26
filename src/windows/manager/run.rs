@@ -22,7 +22,7 @@ use mira_ui::{
 use uuid::Uuid;
 
 use super::{
-    Manager, Noted, Notice, RunPlan, Scope, Topic, blocker, dotnet_refusal,
+    Manager, Noted, Notice, RunPlan, Says, Scope, Topic, blocker, dotnet_refusal,
     overview::small,
     picker::{About, Picker, tag},
     plural,
@@ -64,7 +64,7 @@ const SCRIPT_UNREAD: &str = "Mira couldn't read this script";
 const INPUTS_UNREAD: &str = "Inputs haven't loaded";
 
 pub(super) enum RunRequest {
-    All,
+    All { shown: Vec<AccountId> },
     Accounts(Vec<AccountId>),
     Account(AccountId),
 }
@@ -468,11 +468,14 @@ impl RunDialog {
 
 impl Manager {
     pub(super) fn open_run(&mut self, request: RunRequest, _: &mut Window, cx: &mut Context<Self>) {
-        let everyone = matches!(request, RunRequest::All);
+        let mut seen = None;
         let targets = match request {
             RunRequest::Account(id) => Targets::One(id),
             RunRequest::Accounts(given) => Targets::Many(Picks::new(self.page.scope(), given, cx)),
-            RunRequest::All => Targets::Many(Picks::new(Scope::All, Vec::new(), cx)),
+            RunRequest::All { shown } => {
+                seen = Some(shown);
+                Targets::Many(Picks::new(Scope::All, Vec::new(), cx))
+            }
         };
         self.run = Some(RunDialog {
             open: true,
@@ -489,8 +492,8 @@ impl Manager {
             ],
         });
         drop(ScriptCatalog::ensure_fresh(cx));
-        if everyone {
-            self.pick_ready(cx);
+        if let Some(seen) = seen {
+            self.pick_free(&seen, cx);
         }
         self.sync_script(cx);
     }
@@ -828,15 +831,16 @@ impl Manager {
             }
             return;
         }
-        let queues = plural(failures.len(), "queue");
-        let refused = failures
+        let accounts = failures
             .into_iter()
             .map(|(account, refused)| (account, refusal(&refused)))
             .collect();
         self.notice = Some(Notice {
             topic: Topic::Actions,
-            text: format!("Couldn't add the script to {queues}.").into(),
-            refused,
+            says: Says::Refused {
+                doing: "add the script to the queue on",
+                accounts,
+            },
         });
     }
 

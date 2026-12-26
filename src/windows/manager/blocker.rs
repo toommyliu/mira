@@ -1,10 +1,10 @@
-use std::{path::PathBuf, sync::Arc};
+use std::{path::PathBuf, rc::Rc, sync::Arc};
 
 use gpui::{
     App, AppContext as _, ClickEvent, Context, Div, Entity, Focusable as _, FontWeight,
     InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, NoAction, ParentElement as _,
     Pixels, RenderOnce, Role, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, WeakEntity, Window, div, prelude::FluentBuilder as _, px,
+    Subscription, Task, Window, div, prelude::FluentBuilder as _, px,
 };
 use mira_ui::{
     ActiveTheme as _, Theme, h_flex,
@@ -22,6 +22,7 @@ use super::{
     run::fitting,
     schedule::loading,
     view::{members_only, server_load, server_players},
+    with,
 };
 use crate::{
     accounts::Account,
@@ -363,38 +364,45 @@ pub(super) fn problem(form: &InputsForm) -> Option<SharedString> {
         .find_map(|(field, draft)| script_form::error(field, draft))
 }
 
+type Choose = Rc<dyn Fn(String, &mut Window, &mut App)>;
+
 #[derive(IntoElement)]
 pub(super) struct ServerList {
     id: &'static str,
-    manager: WeakEntity<Manager>,
-    tab: u64,
-    here: Option<SharedString>,
+    here: Vec<Option<SharedString>>,
+    choose: Choose,
 }
 
 impl ServerList {
-    pub(super) fn new(id: &'static str, tab: &TabSummary, manager: WeakEntity<Manager>) -> Self {
-        let place = tab.status.place.as_ref();
+    pub(super) fn new<'a>(
+        id: &'static str,
+        tabs: impl IntoIterator<Item = Option<&'a TabSummary>>,
+        choose: impl Fn(String, &mut Window, &mut App) + 'static,
+    ) -> Self {
         Self {
             id,
-            manager,
-            tab: tab.id.number(),
-            here: place.and_then(|place| place.server.clone()),
+            here: tabs.into_iter().map(|tab| server_of(tab?)).collect(),
+            choose: Rc::new(choose),
         }
     }
 
     fn row(&self, theme: &Theme, server: &Server) -> Button {
-        let here = self
-            .here
-            .as_ref()
-            .is_some_and(|here| here.eq_ignore_ascii_case(&server.name));
+        let on = |here: &&SharedString| here.eq_ignore_ascii_case(&server.name);
+        let on = self.here.iter().flatten().filter(on).count();
+        let current = on > 0 && on == self.here.len();
+        let here: Option<SharedString> = match on {
+            0 => None,
+            _ if current => Some("Current".into()),
+            on => Some(format!("{on} here").into()),
+        };
         let ping = server.ping.map(|ping| format!("{} ms", ping.as_millis()));
         let described = [
             Some(server_players(server)),
             server.members.then(|| "Members".into()),
-            here.then(|| "Current".into()),
+            here.clone(),
             ping.map(SharedString::from),
         ];
-        let note = |text: &'static str| {
+        let note = |text: SharedString| {
             div()
                 .flex_none()
                 .text_size(small(theme))
@@ -402,7 +410,7 @@ impl ServerList {
                 .text_color(theme.muted_foreground)
                 .child(text)
         };
-        let (manager, tab, name) = (self.manager.clone(), self.tab, server.name.clone());
+        let (choose, name) = (self.choose.clone(), server.name.clone());
         Button::new(
             SharedString::from(format!("{}-{}", self.id, server.name)),
             server.name.clone(),
@@ -415,13 +423,13 @@ impl ServerList {
                 .collect::<Vec<_>>()
                 .join(", "),
         )
-        .disabled(!server.online || here)
+        .disabled(!server.online || current)
         .w_full()
         .h(SERVER_ROW)
         .px(theme.space(2.5))
-        .on_click(move |event, _, cx| {
+        .on_click(move |event, window, cx| {
             if event.click_count() == 1 {
-                let _ = manager.update(cx, |manager, cx| manager.connect(tab, name.clone(), cx));
+                choose(name.clone(), window, cx);
             }
         })
         .child(
@@ -431,7 +439,7 @@ impl ServerList {
                 .gap(theme.space(2.5))
                 .child(div().min_w_0().truncate().child(server.name.clone()))
                 .children(server.members.then(|| members_only(theme)))
-                .when(here, |row| row.child(note("Current")))
+                .children(here.map(note))
                 .child(div().flex_1())
                 .child(server_load(server, theme).font_weight(FontWeight::NORMAL)),
         )
@@ -563,7 +571,7 @@ impl Manager {
             Blocker::MissingInput => self.missing_inputs(theme, cx),
             Blocker::ChooseServer { .. } => div()
                 .mt(theme.space(1.5))
-                .children(tab.map(|tab| ServerList::new("server", tab, cx.weak_entity()))),
+                .children(tab.map(|tab| self.servers_of("server", tab, cx))),
             _ => {
                 let mut fixes = self.quick_fix(account, blocker, cx).into_iter();
                 actions()
@@ -877,20 +885,40 @@ impl Manager {
         .detach();
     }
 
+    pub(super) fn servers_of(
+        &self,
+        id: &'static str,
+        tab: &TabSummary,
+        cx: &Context<Self>,
+    ) -> ServerList {
+        let number = tab.id.number();
+        let connect = with(cx, move |this, server, cx| this.connect(number, server, cx));
+        ServerList::new(id, [Some(tab)], connect)
+    }
+
     pub(super) fn connect(&mut self, tab: u64, server: String, cx: &mut Context<Self>) {
         self.stop_picking(cx);
-        let selection = ServerSelection::Connect { tab, server };
-        let refused = match commands::select_server(selection, cx) {
-            Ok(()) => return self.command(Ok(()), cx),
-            Err(ServerSelectionError::Gone) => TabRefusal::Gone,
-            Err(ServerSelectionError::UnknownServer) => {
-                ServerDirectory::refresh(cx);
-                return self.refuse("Choose a server from the latest list.", cx);
-            }
-            Err(_) => TabRefusal::NotNow,
-        };
-        self.command(Err(refused), cx);
+        match change_server(tab, server, cx) {
+            Ok(()) => self.command(Ok(()), cx),
+            Err(why) => self.refuse(why, cx),
+        }
     }
+}
+
+pub(super) fn server_of(tab: &TabSummary) -> Option<SharedString> {
+    tab.status.place.as_ref()?.server.clone()
+}
+
+pub(super) fn change_server(tab: u64, server: String, cx: &mut App) -> Result<(), &'static str> {
+    let selection = ServerSelection::Connect { tab, server };
+    commands::select_server(selection, cx).map_err(|error| match error {
+        ServerSelectionError::Gone => refusal(&TabRefusal::Gone),
+        ServerSelectionError::UnknownServer => {
+            ServerDirectory::refresh(cx);
+            "Choose a server from the latest list."
+        }
+        _ => refusal(&TabRefusal::NotNow),
+    })
 }
 
 fn label(label: Option<&str>, fallback: &'static str) -> SharedString {
