@@ -1516,7 +1516,12 @@ fn options_panel(
         Gameplay::Option(option) => switch(option, cx),
         Gameplay::Rendering => div()
             .min_w_0()
-            .child(div().mx(-layout.space(2.0)).children(rendering.take()))
+            .child(
+                div()
+                    .ml(-layout.space(2.0))
+                    .mr(-layout.space(0.5))
+                    .children(rendering.take()),
+            )
             .into_any_element(),
         Gameplay::WalkSpeed => div()
             .col_start(1)

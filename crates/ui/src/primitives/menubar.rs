@@ -12,6 +12,7 @@ use super::{
     button::PressHandler,
     menu::{self, ItemsBuilder, MENU_MAX_HEIGHT, MenuState},
     popover::{self, Content},
+    safe_triangle::SafeTriangle,
 };
 use crate::{
     ActiveTheme as _, FOCUS_SCOPE, h_flex,
@@ -275,6 +276,16 @@ impl Menubar {
                 bar.show(entry, true, false, window, cx);
             }
         }
+        let aim = bar.open_entry(cx).map(|open| {
+            let aim = SafeTriangle::for_panel(&entry_id(open), window, cx);
+            let at = window.mouse_position();
+            if !window.last_input_was_keyboard()
+                && bar.states[open].read(cx).trigger_bounds().contains(&at)
+            {
+                aim.start(at);
+            }
+            aim
+        });
         let mut index = 0;
         let mut children = Vec::with_capacity(self.slots.len());
         for slot in self.slots {
@@ -282,7 +293,8 @@ impl Menubar {
                 Slot::Element(element) => element,
                 Slot::Entry(entry) => {
                     let on_dismiss = self.on_dismiss.clone();
-                    let element = render_entry(index, *entry, &bar, on_dismiss, window, cx);
+                    let element =
+                        render_entry(index, *entry, &bar, aim.as_ref(), on_dismiss, window, cx);
                     index += 1;
                     element
                 }
@@ -309,6 +321,7 @@ fn render_entry(
     index: usize,
     entry: Entry,
     bar: &Rc<Bar>,
+    aim: Option<&Rc<SafeTriangle>>,
     on_dismiss: Option<PressHandler>,
     window: &mut Window,
     cx: &mut App,
@@ -353,30 +366,40 @@ fn render_entry(
             },
         )
     };
-    let hover = {
-        let bar = bar.clone();
-        div()
-            .id((id.clone(), "hover"))
-            .absolute()
-            .inset_0()
-            .on_mouse_move(move |_, window, cx| {
-                if bar.enabled[index] && bar.open_entry(cx).is_some_and(|open| open != index) {
-                    bar.show(index, false, false, window, cx);
-                }
-            })
-    };
     let mut trigger = entry
         .trigger
         .focus(bar.triggers[index].clone())
         .trigger(is_open, press, keys)
-        .attach(menu::trigger_probe(&state).into_any_element())
-        .attach(hover.into_any_element());
+        .attach(menu::trigger_probe(&state).into_any_element());
+    if let Some(aim) = aim
+        && bar.enabled[index]
+    {
+        let bar = bar.clone();
+        let aim = aim.clone();
+        let hover = div()
+            .id((id.clone(), "hover"))
+            .absolute()
+            .inset_0()
+            .on_mouse_move(move |event, window, cx| {
+                if is_open {
+                    aim.start(event.position);
+                } else {
+                    let bar = bar.clone();
+                    aim.select(window, cx, move |window, cx| {
+                        if bar.open_entry(cx).is_some() {
+                            bar.show(index, false, false, window, cx);
+                        }
+                    });
+                }
+            });
+        trigger = trigger.attach(hover.into_any_element());
+    }
     if let Panel::Popover { rows, .. } = &panel {
         popover::focus_first_on_open(&id, &state, *rows, window, cx);
     }
-    if !is_open {
+    let Some(aim) = aim.filter(|_| is_open) else {
         return trigger.into_any_element();
-    }
+    };
     let on_outside: PressHandler = {
         let bar = bar.clone();
         Rc::new(move |event, window, cx| {
@@ -392,35 +415,37 @@ fn render_entry(
     let panel = match panel {
         Panel::Menu(items) => {
             let items = items(window, cx);
-            menu::attach(
-                super::Placement::menubar(),
-                anchor,
+            menu::popup_panel(
+                &id,
+                items,
+                menu::PopupKind::Menu,
+                MENU_MAX_HEIGHT,
                 &state,
-                on_outside,
                 window,
-                |window| menu::popup(&id, label, items, MENU_MAX_HEIGHT, &state, window, cx),
+                cx,
             )
+            .aria_label(label)
         }
         Panel::Popover { content, rows } => {
             let close = PopoverClose::returning_focus(state.clone());
             let content = content(&close, window, cx);
             let panel = popover::panel(&id, label, close.clone(), None, window, cx);
-            let panel = if rows {
+            if rows {
                 popover::rows(panel, &id, &close, window, cx)
             } else {
                 panel.p(cx.theme().space(3.0))
             }
-            .child(content);
-            menu::attach(
-                super::Placement::menubar(),
-                anchor,
-                &state,
-                on_outside,
-                window,
-                |_| panel.into_any_element(),
-            )
+            .child(content)
         }
-    };
-    trigger = trigger.attach(panel.into_any_element());
-    trigger.into_any_element()
+    }
+    .child(aim.watch(gpui::Axis::Vertical));
+    let panel = menu::attach(
+        super::Placement::menubar(),
+        anchor,
+        &state,
+        on_outside,
+        window,
+        |_| panel.into_any_element(),
+    );
+    trigger.attach(panel.into_any_element()).into_any_element()
 }

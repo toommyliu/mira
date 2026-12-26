@@ -11,7 +11,10 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
-use super::{Align, Kbd, Placement, Side, hover_card::Card, placement::COLLISION_MARGIN};
+use super::{
+    Align, Kbd, Placement, Side, hover_card::Card, placement::COLLISION_MARGIN,
+    safe_triangle::SafeTriangle,
+};
 use crate::{ActiveTheme as _, Theme, motion, motion::From, nav};
 
 #[derive(IntoElement)]
@@ -393,7 +396,25 @@ pub(crate) fn hover(
     let press = tip.clone();
     let escape = tip.clone();
     trigger
-        .on_hover(move |over, _, cx| {
+        .on_hover(move |over, window, cx| {
+            if matches!(kind, Kind::Card)
+                && let Some(aim) = SafeTriangle::active(window, cx)
+            {
+                hover.update(cx, |tip, _| tip.over_trigger = *over);
+                if *over {
+                    let next = hover.downgrade();
+                    aim.on_enter(move |window, cx| {
+                        let _ = next.update(cx, |tip, cx| {
+                            if tip.over_trigger
+                                && tip.trigger.get().contains(&window.mouse_position())
+                            {
+                                tip.pointer(Over::Trigger, true, cx);
+                            }
+                        });
+                    });
+                }
+                return;
+            }
             hover.update(cx, |tip, cx| tip.pointer(Over::Trigger, *over, cx))
         })
         .on_key_down(move |event, _, cx| {
@@ -427,6 +448,27 @@ pub(crate) fn hover(
                 ..placement
             }
             .resolve(at, measured.get(), viewport);
+            let guard =
+                if matches!(kind, Kind::Card) && matches!(tip.read(cx).phase, Phase::Open { .. }) {
+                    let aim = SafeTriangle::for_panel(&id, window, cx);
+                    let current = tip.downgrade();
+                    let axis = match from {
+                        From::Above | From::Below => gpui::Axis::Vertical,
+                        From::Left | From::Right => gpui::Axis::Horizontal,
+                    };
+                    Some(aim.hover(at, axis, move |_, cx| {
+                        let _ = current.update(cx, |tip, cx| {
+                            if !tip.over_trigger
+                                && !tip.over_panel
+                                && matches!(tip.phase, Phase::Open { .. })
+                            {
+                                tip.pointer(Over::Trigger, false, cx);
+                            }
+                        });
+                    }))
+                } else {
+                    None
+                };
             let theme = cx.theme();
             let content = help
                 .panel(theme, window)
@@ -452,6 +494,7 @@ pub(crate) fn hover(
                     })
                 })
                 .child(content)
+                .children(guard)
                 .child(
                     canvas(
                         move |area, window, _| {
