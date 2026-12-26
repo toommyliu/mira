@@ -50,7 +50,5 @@ export default function* () {
   yield* messages.stop();
   console.log(death === null ? "nothing died in time" : `monster ${death.monMapId} died`);
 
-  while (!Script.signal.aborted) {
-    yield* Script.sleep("1 second");
-  }
+  yield* Script.sleep(Infinity);
 }

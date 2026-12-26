@@ -11,6 +11,7 @@ const ITEMS = [
   "Essence of Nulgath",
 ];
 const QUESTS = [609, 2857];
+const MONSTER = "Tainted Elemental";
 
 export default function* () {
   const temporary = { temporary: true };
@@ -24,6 +25,10 @@ export default function* () {
     return;
   }
   while (!Script.signal.aborted) {
-    if (!(yield* Combat.kill("Tainted Elemental"))) return;
+    if (yield* Combat.kill(MONSTER)) continue;
+    if ((yield* Player.getMap())?.toLowerCase() !== "evilmarsh" || !(yield* Combat.hunt(MONSTER))) {
+      console.log("Couldn't reach a Tainted Elemental in evilmarsh.");
+      return;
+    }
   }
 }

@@ -1,8 +1,7 @@
 import { Bank, Inventory, Player } from "mira";
 
-const DEPOSIT = "crag & bamboozle";
-const SWAP_FOR = "beetle general pet";
-const reverse = false;
+const DEPOSIT = "beetle general pet";
+const SWAP_FOR = "crag & bamboozle";
 
 function* where(name: string) {
   const banked = yield* Bank.contains(name);
@@ -30,8 +29,7 @@ export default function* () {
 
   console.log(`isOpen: ${yield* Bank.isOpen()}`);
 
-  const [fromBag, fromBank] = reverse ? [DEPOSIT, SWAP_FOR] : [SWAP_FOR, DEPOSIT];
   console.log(`before: ${yield* where(DEPOSIT)}, ${yield* where(SWAP_FOR)}`);
-  console.log(`swap ${fromBag} for ${fromBank}: ${yield* Bank.swap(fromBag, fromBank)}`);
+  console.log(`swap ${DEPOSIT} for ${SWAP_FOR}: ${yield* Bank.swap(DEPOSIT, SWAP_FOR)}`);
   console.log(`after: ${yield* where(DEPOSIT)}, ${yield* where(SWAP_FOR)}`);
 }

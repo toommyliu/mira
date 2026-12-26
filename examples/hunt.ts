@@ -31,7 +31,7 @@ export default function* () {
       return;
     }
     console.log(`hunting ${prey.name} (#${prey.monMapId}) in ${prey.cell}`);
-    if (!(yield* Combat.kill({ monMapId: prey.monMapId }))) return;
+    if (!(yield* Combat.kill({ monMapId: prey.monMapId }))) continue;
     kills += 1;
     console.log(`killed ${kills}/${goal}`);
   }
