@@ -5016,19 +5016,21 @@ fn a_scrolling_tab_list_scrolls_inside_a_short_sidebar(cx: &mut TestAppContext) 
 
 struct Trace {
     state: mira_ui::components::LogState,
+    body: fn(usize) -> String,
 }
 
 impl Render for Trace {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         use mira_ui::components::{LogBody, LogLevel, LogRow, LogView};
+        let body = self.body;
         div().size_full().flex().child(LogView::new(
             "trace",
             "Trace",
             self.state.clone(),
-            |ix, _| LogRow {
+            move |ix, _| LogRow {
                 time: "12:00:00.000".into(),
                 level: LogLevel::Info,
-                body: LogBody::Text(format!("line {ix}").into()),
+                body: LogBody::Text(body(ix).into()),
                 repeats: 1,
                 opens_section: false,
             },
@@ -5036,15 +5038,61 @@ impl Render for Trace {
     }
 }
 
+fn one_line(ix: usize) -> String {
+    format!("line {ix}")
+}
+
+fn uneven(ix: usize) -> String {
+    if ix.is_multiple_of(7) {
+        format!("Run {ix} failed\nboom\n  at a\n  at b\n  at c\n  at d\n  at e")
+    } else {
+        one_line(ix)
+    }
+}
+
+fn stack_when(tall: bool, ix: usize) -> String {
+    if tall {
+        (0..80)
+            .map(|line| format!("  at frame {line}"))
+            .collect::<Vec<_>>()
+            .join("\n")
+    } else {
+        one_line(ix)
+    }
+}
+
+fn trace(
+    rows: usize,
+    body: fn(usize) -> String,
+    cx: &mut TestAppContext,
+) -> (mira_ui::components::LogState, &mut VisualTestContext) {
+    cx.update(mira_ui::init);
+    let state = mira_ui::components::LogState::default();
+    state.reset(rows);
+    let (_, cx) = cx.add_window_view(|_, _| Trace {
+        state: state.clone(),
+        body,
+    });
+    (state, cx)
+}
+
+fn rest_on_scrollbar(cx: &mut VisualTestContext) -> (gpui::Pixels, gpui::Bounds<gpui::Pixels>) {
+    use gpui::{Modifiers, point, px};
+    let size = cx.update(|window, _| window.viewport_size());
+    let edge = size.width - px(3.0);
+    cx.simulate_mouse_move(point(edge, size.height / 2.0), None, Modifiers::none());
+    cx.update(|window, _| window.refresh());
+    cx.run_until_parked();
+    let thumb = cx
+        .debug_bounds("scrollbar-thumb")
+        .expect("resting on the edge shows the scrollbar");
+    (edge, thumb)
+}
+
 #[gpui::test]
 fn picking_a_row_on_screen_keeps_the_log_following(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px};
-    cx.update(mira_ui::init);
-    let state = mira_ui::components::LogState::default();
-    let (_, cx) = cx.add_window_view({
-        let state = state.clone();
-        move |_, _| Trace { state }
-    });
+    let (state, cx) = trace(0, one_line, cx);
     let size = cx.update(|window, _| window.viewport_size());
     state.reset((size.height / px(20.0)) as usize + 1);
     cx.update(|window, _| window.refresh());
@@ -5083,14 +5131,7 @@ fn picking_a_row_on_screen_keeps_the_log_following(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_log_shows_its_scrollbar_only_when_the_reader_scrolls(cx: &mut TestAppContext) {
     use gpui::{ScrollDelta, ScrollEvent, point, px};
-    cx.update(mira_ui::init);
-    let state = mira_ui::components::LogState::default();
-    state.reset(200);
-    let (_, cx) = cx.add_window_view({
-        let state = state.clone();
-        move |_, _| Trace { state }
-    });
-    cx.run_until_parked();
+    let (state, cx) = trace(200, one_line, cx);
     for _ in 0..5 {
         let len = state.len();
         state.splice(len..len, 20);
@@ -5117,43 +5158,11 @@ fn a_log_shows_its_scrollbar_only_when_the_reader_scrolls(cx: &mut TestAppContex
     );
 }
 
-struct UnevenTrace {
-    state: mira_ui::components::LogState,
-}
-
-impl Render for UnevenTrace {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        use mira_ui::components::{LogBody, LogLevel, LogRow, LogView};
-        div().size_full().flex().child(LogView::new(
-            "trace",
-            "Trace",
-            self.state.clone(),
-            |ix, _| LogRow {
-                time: "12:00:00.000".into(),
-                level: LogLevel::Info,
-                body: LogBody::Text(if ix % 7 == 0 {
-                    format!("Run {ix} failed\nboom\n  at a\n  at b\n  at c\n  at d\n  at e").into()
-                } else {
-                    format!("line {ix}").into()
-                }),
-                repeats: 1,
-                opens_section: false,
-            },
-        ))
-    }
-}
-
 #[gpui::test]
 fn dragging_selects_whole_log_rows_in_either_direction(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton};
 
-    cx.update(mira_ui::init);
-    let state = mira_ui::components::LogState::default();
-    state.reset(10);
-    let (_, cx) = cx.add_window_view({
-        let state = state.clone();
-        move |_, _| UnevenTrace { state }
-    });
+    let (state, cx) = trace(10, uneven, cx);
     let first = cx.debug_bounds("line-0").unwrap().center();
     let start = cx.debug_bounds("line-3").unwrap().center();
     let last = cx.debug_bounds("line-7").unwrap().center();
@@ -5176,13 +5185,7 @@ fn dragging_selects_whole_log_rows_in_either_direction(cx: &mut TestAppContext) 
 fn holding_a_log_selection_past_the_edge_scrolls_until_release(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton, point, px, size};
 
-    cx.update(mira_ui::init);
-    let state = mira_ui::components::LogState::default();
-    state.reset(200);
-    let (_, cx) = cx.add_window_view({
-        let state = state.clone();
-        move |_, _| UnevenTrace { state }
-    });
+    let (state, cx) = trace(200, uneven, cx);
     cx.simulate_resize(size(px(400.0), px(160.0)));
     cx.run_until_parked();
     let last = cx.debug_bounds("line-199").unwrap().center();
@@ -5222,27 +5225,15 @@ fn dragging_past_the_bottom_and_back_keeps_the_thumb_on_the_pointer_and_lets_go_
     cx: &mut TestAppContext,
 ) {
     use gpui::{Modifiers, MouseButton, point, px};
-    cx.update(mira_ui::init);
-    let state = mira_ui::components::LogState::default();
-    state.reset(5000);
-    let (_, cx) = cx.add_window_view({
-        let state = state.clone();
-        move |_, _| UnevenTrace { state }
-    });
-    cx.run_until_parked();
+    let (_, cx) = trace(5000, uneven, cx);
     let size = cx.update(|window, _| window.viewport_size());
-    let edge = size.width - px(3.0);
     let frame = |cx: &mut VisualTestContext| {
         for _ in 0..2 {
             cx.update(|window, _| window.refresh());
             cx.run_until_parked();
         }
     };
-    cx.simulate_mouse_move(point(edge, size.height / 2.0), None, Modifiers::none());
-    frame(cx);
-    let thumb = cx
-        .debug_bounds("scrollbar-thumb")
-        .expect("the scrollbar shows");
+    let (edge, thumb) = rest_on_scrollbar(cx);
 
     cx.simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
     let drag_to = |cx: &mut VisualTestContext, from: gpui::Pixels, to: gpui::Pixels| {
@@ -5280,52 +5271,10 @@ fn dragging_past_the_bottom_and_back_keeps_the_thumb_on_the_pointer_and_lets_go_
     );
 }
 
-struct TallTrace {
-    state: mira_ui::components::LogState,
-    tall: fn(usize) -> bool,
-}
-
-impl Render for TallTrace {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        use mira_ui::components::{LogBody, LogLevel, LogRow, LogView};
-        let tall = self.tall;
-        div().size_full().flex().child(LogView::new(
-            "trace",
-            "Trace",
-            self.state.clone(),
-            move |ix, _| LogRow {
-                time: "12:00:00.000".into(),
-                level: LogLevel::Info,
-                body: LogBody::Text(if tall(ix) {
-                    (0..80)
-                        .map(|line| format!("  at frame {line}"))
-                        .collect::<Vec<_>>()
-                        .join("\n")
-                        .into()
-                } else {
-                    format!("line {ix}").into()
-                }),
-                repeats: 1,
-                opens_section: false,
-            },
-        ))
-    }
-}
-
 #[gpui::test]
 fn clicking_a_stack_taller_than_the_pane_keeps_the_log_where_it_is(cx: &mut TestAppContext) {
     use gpui::{Modifiers, point};
-    cx.update(mira_ui::init);
-    let state = mira_ui::components::LogState::default();
-    state.reset(40);
-    let (_, cx) = cx.add_window_view({
-        let state = state.clone();
-        move |_, _| TallTrace {
-            state,
-            tall: |ix| ix == 39,
-        }
-    });
-    cx.run_until_parked();
+    let (state, cx) = trace(40, |ix| stack_when(ix == 39, ix), cx);
     let size = cx.update(|window, _| window.viewport_size());
     cx.simulate_click(
         point(size.width / 2.0, size.height / 2.0),
@@ -5342,25 +5291,8 @@ fn clicking_a_stack_taller_than_the_pane_keeps_the_log_where_it_is(cx: &mut Test
 #[gpui::test]
 fn dragging_a_short_log_of_tall_rows_keeps_the_thumb_on_the_pointer(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton, point, px};
-    cx.update(mira_ui::init);
-    let state = mira_ui::components::LogState::default();
-    state.reset(24);
-    let (_, cx) = cx.add_window_view({
-        let state = state.clone();
-        move |_, _| TallTrace {
-            state,
-            tall: |ix| ix % 6 == 3,
-        }
-    });
-    cx.run_until_parked();
-    let size = cx.update(|window, _| window.viewport_size());
-    let edge = size.width - px(3.0);
-    cx.simulate_mouse_move(point(edge, size.height / 2.0), None, Modifiers::none());
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let thumb = cx
-        .debug_bounds("scrollbar-thumb")
-        .expect("the scrollbar shows");
+    let (_, cx) = trace(24, |ix| stack_when(ix % 6 == 3, ix), cx);
+    let (edge, thumb) = rest_on_scrollbar(cx);
     let grab = thumb.center();
     cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
     let travel = grab.y - thumb.size.height / 2.0;
@@ -5431,19 +5363,8 @@ fn the_pinned_header_settles_on_the_next_frame_as_rows_arrive(cx: &mut TestAppCo
 #[gpui::test]
 fn dragging_through_short_rows_between_tall_ones_never_jumps_to_the_end(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px};
-    cx.update(mira_ui::init);
-    let state = mira_ui::components::LogState::default();
-    state.reset(60);
-    let (_, cx) = cx.add_window_view({
-        let state = state.clone();
-        move |_, _| TallTrace {
-            state,
-            tall: |ix| ix < 2 || ix >= 58,
-        }
-    });
-    cx.run_until_parked();
+    let (state, cx) = trace(60, |ix| stack_when(!(2..58).contains(&ix), ix), cx);
     let size = cx.update(|window, _| window.viewport_size());
-    let edge = size.width - px(3.0);
     for _ in 0..4 {
         cx.simulate_event(ScrollEvent {
             position: point(size.width / 2.0, size.height / 2.0),
@@ -5453,12 +5374,7 @@ fn dragging_through_short_rows_between_tall_ones_never_jumps_to_the_end(cx: &mut
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
     }
-    cx.simulate_mouse_move(point(edge, size.height / 2.0), None, Modifiers::none());
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let thumb = cx
-        .debug_bounds("scrollbar-thumb")
-        .expect("the scrollbar shows");
+    let (edge, thumb) = rest_on_scrollbar(cx);
     let grab = thumb.center();
     cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
     let travel = size.height - thumb.size.height - grab.y;
@@ -5476,19 +5392,8 @@ fn dragging_through_short_rows_between_tall_ones_never_jumps_to_the_end(cx: &mut
 #[gpui::test]
 fn dragging_halfway_down_a_log_with_a_short_tail_stays_halfway(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px};
-    cx.update(mira_ui::init);
-    let state = mira_ui::components::LogState::default();
-    state.reset(60);
-    let (_, cx) = cx.add_window_view({
-        let state = state.clone();
-        move |_, _| TallTrace {
-            state,
-            tall: |ix| ix < 2,
-        }
-    });
-    cx.run_until_parked();
+    let (state, cx) = trace(60, |ix| stack_when(ix < 2, ix), cx);
     let size = cx.update(|window, _| window.viewport_size());
-    let edge = size.width - px(3.0);
     for _ in 0..4 {
         cx.simulate_event(ScrollEvent {
             position: point(size.width / 2.0, size.height / 2.0),
@@ -5498,12 +5403,7 @@ fn dragging_halfway_down_a_log_with_a_short_tail_stays_halfway(cx: &mut TestAppC
         cx.update(|window, _| window.refresh());
         cx.run_until_parked();
     }
-    cx.simulate_mouse_move(point(edge, size.height / 2.0), None, Modifiers::none());
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let thumb = cx
-        .debug_bounds("scrollbar-thumb")
-        .expect("the scrollbar shows");
+    let (edge, thumb) = rest_on_scrollbar(cx);
     let grab = thumb.center();
     cx.simulate_mouse_down(grab, MouseButton::Left, Modifiers::none());
     let travel = size.height - thumb.size.height - grab.y;
@@ -5530,14 +5430,7 @@ fn dragging_halfway_down_a_log_with_a_short_tail_stays_halfway(cx: &mut TestAppC
 #[gpui::test]
 fn resizing_a_paused_log_keeps_its_scrollbar_from_jumping_to_the_end(cx: &mut TestAppContext) {
     use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px, size};
-    cx.update(mira_ui::init);
-    let state = mira_ui::components::LogState::default();
-    state.reset(60);
-    let (_, cx) = cx.add_window_view({
-        let state = state.clone();
-        move |_, _| Trace { state }
-    });
-    cx.run_until_parked();
+    let (state, cx) = trace(60, one_line, cx);
     let full = cx.update(|window, _| window.viewport_size());
     let scroll = |cx: &mut VisualTestContext, by: gpui::Pixels| {
         cx.simulate_event(ScrollEvent {
@@ -5555,13 +5448,7 @@ fn resizing_a_paused_log_keeps_its_scrollbar_from_jumping_to_the_end(cx: &mut Te
     scroll(cx, px(-400.0));
     assert!(!state.following());
 
-    let edge = full.width - px(3.0);
-    cx.simulate_mouse_move(point(edge, px(160.0)), None, Modifiers::none());
-    cx.update(|window, _| window.refresh());
-    cx.run_until_parked();
-    let thumb = cx
-        .debug_bounds("scrollbar-thumb")
-        .expect("the scrollbar shows");
+    let (edge, thumb) = rest_on_scrollbar(cx);
     cx.simulate_mouse_down(thumb.center(), MouseButton::Left, Modifiers::none());
     let up = point(edge, thumb.center().y - px(5.0));
     cx.simulate_mouse_move(up, MouseButton::Left, Modifiers::none());
