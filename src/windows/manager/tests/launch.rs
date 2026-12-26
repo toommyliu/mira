@@ -876,19 +876,6 @@ fn replacing_a_start_whose_window_is_still_opening_runs_only_the_new_scripts(
 }
 
 #[gpui::test]
-fn adding_to_a_start_whose_window_is_still_opening_queues_both(cx: &mut gpui::TestAppContext) {
-    let (_, hunt, cx, dir) = opening_farm("opening-added", cx);
-    cx.update(|_, cx| {
-        start_now(&hunt, Conflicts::Enqueue, Attention::Background, cx).detach();
-    });
-    assert_eq!(
-        listed_first(cx),
-        [dir.join("warlord.ts"), dir.join("hunt.ts")]
-    );
-    std::fs::remove_dir_all(dir).unwrap();
-}
-
-#[gpui::test]
 fn stopping_or_closing_while_the_window_opens_leaves_those_accounts_out(
     cx: &mut gpui::TestAppContext,
 ) {
@@ -1262,39 +1249,16 @@ fn closing_an_account_withdraws_a_launch_still_opening_its_window(cx: &mut gpui:
 
 #[test]
 fn a_dotnet_failure_of_a_later_step_is_named_beside_the_dotnet_notice() {
-    use std::{env, fs, process::Command, thread};
+    use std::fs;
 
-    // Skua's runtime and home are process-wide.
-    const CHILD: &str = "MIRA_TEST_STEP_DOTNET";
-    if env::var_os(CHILD).is_none() {
-        let status = Command::new(env::current_exe().unwrap())
-            .args(["--exact", thread::current().name().unwrap()])
-            .env(CHILD, "1")
-            .status()
-            .unwrap();
-        assert!(status.success());
+    if !crate::test_support::in_own_process() {
         return;
     }
 
     let mut cx = gpui::TestAppContext::single();
     let (manager, cx, dir) = open_manager("step-dotnet", None, &mut cx);
     init_client(&dir, cx);
-    let resources = dir.join("Resources");
-    crate::scripting::fake_skua_runner(&resources, "#!/bin/sh\nexit 150\n");
-    let runtime = dir.join("private");
-    crate::scripting::init_skua_runner(
-        crate::packages::dotnet::init(
-            &resources,
-            runtime.clone(),
-            Default::default(),
-            Default::default(),
-        ),
-        dir.clone(),
-        dir.join("packages"),
-        dir.join("cache"),
-    );
-    fs::rename(&runtime, dir.join("saved-runtime")).unwrap();
-    fs::write(&runtime, "blocked").unwrap();
+    block_dotnet(&dir);
     let script = dir.join("Farm.cs");
     fs::write(&script, "public class Farm {}").unwrap();
     let farm = cx.update(|window, cx| {

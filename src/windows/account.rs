@@ -70,7 +70,7 @@ impl PlayerView {
     }
 
     fn link(&mut self, account: &Account) {
-        if self.linked_account() != Some(account.id()) {
+        if self.account_id() != Some(account.id()) {
             self.span
                 .in_scope(|| tracing::trace!(account = %account.username, "linked an account"));
         }
@@ -128,10 +128,6 @@ impl PlayerView {
         self.status = Ok(Some(status));
         self.connection_changed(lost, cx);
         self.changed(cx);
-    }
-
-    pub(super) fn linked_account(&self) -> Option<AccountId> {
-        self.account.as_ref().map(Link::id)
     }
 
     pub(super) fn login_status(&self) -> Result<Option<&ConnectionStatus>, &str> {
@@ -196,10 +192,6 @@ impl PlayerView {
         let question = asking.as_ref().map(|dialog| dialog.request.message());
         let summary = super::redacted::summary(self.summary(cx), cx);
         Glance::open(&summary, question, now)
-    }
-
-    pub(super) fn character(&self) -> Option<&str> {
-        self.bar.character()
     }
 
     pub(super) fn username(&self) -> Option<&str> {
@@ -283,7 +275,7 @@ impl TabPlayer for PlayerView {
 
     fn title(&self) -> SharedString {
         self.account_name()
-            .or_else(|| self.character())
+            .or_else(|| self.bar.character())
             .map_or_else(|| "New tab".into(), |title| title.to_owned().into())
     }
 

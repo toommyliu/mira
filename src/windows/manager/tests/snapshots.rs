@@ -387,16 +387,7 @@ fn snapshot_every_confirmation() {
         opening(),
         Scene::NotStarted,
         Some("Daily"),
-        |manager, _, cx| {
-            manager.ask(
-                super::Ask::Delete {
-                    revision: AccountsStore::read(cx).generation(),
-                    setup: id_of("Daily", cx),
-                    name: "Daily".into(),
-                },
-                cx,
-            )
-        },
+        |manager, _, cx| manager.ask_delete(id_of("Daily", cx), cx),
     );
     shoot(
         "manager-dialog-account",
@@ -445,28 +436,19 @@ fn snapshot_every_confirmation() {
     );
 }
 
+fn farming(script: Option<ScriptState>) -> Presence {
+    let playing = online("main", "battleon", "Enter", script);
+    Presence::Open(Summary {
+        activity: Some("18/50 Bone Dust".into()),
+        ..playing.live().unwrap().clone()
+    })
+}
+
 #[test]
 fn snapshot_every_card_state() {
     let now = Instant::now();
     let minutes = |count: u64| now - Duration::from_secs(count * 60);
-    let playing = |script: Option<ScriptState>| {
-        Presence::Open(Summary {
-            activity: script
-                .as_ref()
-                .filter(|script| script.shown.phase == ScriptPhase::Running)
-                .map(|_| "18/50 Bone Dust".into()),
-            place: Some(Place {
-                server: Some("Twig".into()),
-                area: Some("battleon".into()),
-                cell: Some("Enter".into()),
-            }),
-            character: Some(Character {
-                level: Some(100),
-                class: Some("ArchPaladin".into()),
-            }),
-            ..Summary::test(Login::Online, script)
-        })
-    };
+    let playing = |script| online("main", "battleon", "Enter", script);
     let daily = |phase, at| Some(ended("daily.ts", phase, at));
     let states: Vec<(&str, Presence)> = vec![
         ("not-open", Presence::Closed(None)),
@@ -500,7 +482,7 @@ fn snapshot_every_card_state() {
             "waiting-to-restart",
             playing(daily(ScriptPhase::Held, minutes(2))),
         ),
-        ("running", playing(daily(ScriptPhase::Running, minutes(14)))),
+        ("running", farming(daily(ScriptPhase::Running, minutes(14)))),
         (
             "stopping",
             playing(daily(ScriptPhase::Stopping, minutes(14))),
@@ -566,10 +548,10 @@ fn snapshot_every_card_state() {
             Presence::Unopened("Couldn't read accounts.json".into()),
         ),
     ];
-    shoot_states("manager-states", size(px(1000.0), px(1272.0)), states);
+    shoot_states("manager-states", size(px(1000.0), px(1272.0)), &states);
 }
 
-fn shoot_states(name: &str, window_size: Size<gpui::Pixels>, states: Vec<(&str, Presence)>) {
+fn shoot_states(name: &str, window_size: Size<gpui::Pixels>, states: &[(&str, Presence)]) {
     let dir = std::env::temp_dir().join(format!("mira-manager-{name}-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let accounts: Vec<_> = states
@@ -626,13 +608,7 @@ fn snapshot_cards_with_scripts_queued() {
     let playing = |script| online("main", "battleon", "Enter", script);
     let signed_out = |login, script| Presence::Open(Summary::test(login, script));
     let long = "legion-revenant-fealty-and-exalted-crown-farm.ts";
-    let farming = Presence::Open(Summary {
-        activity: Some("18/50 Bone Dust".into()),
-        ..playing(ended("daily.ts", ScriptPhase::Running, 14))
-            .live()
-            .unwrap()
-            .clone()
-    });
+    let farming = farming(ended("daily.ts", ScriptPhase::Running, 14));
     let states = vec![
         ("running", with_queue(farming, 2, true)),
         (
@@ -700,12 +676,8 @@ fn snapshot_cards_with_scripts_queued() {
             ),
         ),
     ];
-    shoot_states(
-        "manager-queues-min",
-        size(px(720.0), px(680.0)),
-        states.clone(),
-    );
-    shoot_states("manager-queues", opening(), states);
+    shoot_states("manager-queues-min", size(px(720.0), px(680.0)), &states);
+    shoot_states("manager-queues", opening(), &states);
 }
 
 #[test]

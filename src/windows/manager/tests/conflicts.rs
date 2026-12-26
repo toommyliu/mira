@@ -30,15 +30,8 @@ fn a_manual_run_checks_live_work_after_reading_and_again_at_confirmation(
     });
     cx.run_until_parked();
     let check_prompt = |cx: &mut gpui::VisualTestContext| {
-        manager.read_with(cx, |manager, cx| {
-            assert!(Client::clients(cx).is_empty());
-            assert!(
-                manager
-                    .confirm
-                    .as_ref()
-                    .is_some_and(|c| c.open && matches!(c.ask, Ask::Run { .. }))
-            );
-        });
+        assert!(cx.read(|cx| Client::clients(cx).is_empty()));
+        assert_eq!(busy_in_prompt(&manager, cx).unwrap(), ["main"]);
     };
     check_prompt(cx);
     cx.update(|_, cx| {
@@ -136,15 +129,8 @@ fn a_manual_run_matches_effective_inputs_and_asks_before_replacing_different_val
         manager.run(accounts(cx, &["main"]), hunt.clone(), cx);
     });
     cx.run_until_parked();
-    manager.read_with(cx, |manager, cx| {
-        assert!(Client::clients(cx).is_empty());
-        assert!(
-            manager
-                .confirm
-                .as_ref()
-                .is_some_and(|c| c.open && matches!(c.ask, Ask::Run { .. }))
-        );
-    });
+    assert!(cx.read(|cx| Client::clients(cx).is_empty()));
+    assert_eq!(busy_in_prompt(&manager, cx).unwrap(), ["main"]);
     std::fs::remove_dir_all(dir).unwrap();
 }
 

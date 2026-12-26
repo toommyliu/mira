@@ -266,7 +266,7 @@ fn row_menu(
     items
 }
 
-fn with_shortcut(item: MenuItem, action: &dyn gpui::Action, cx: &App) -> MenuItem {
+pub(super) fn with_shortcut(item: MenuItem, action: &dyn gpui::Action, cx: &App) -> MenuItem {
     match keys_for(action, cx) {
         Some(keys) => item.shortcut(keys),
         None => item,
@@ -369,9 +369,7 @@ pub(crate) fn open_launch_window(cx: &mut App) -> Task<bool> {
     let front = Client::live(cx).next().map(|game| game.handle);
     let none_shown = Client::live(cx).all(|game| !game.shown);
     if let Some(front) = front.filter(|_| none_shown) {
-        front
-            .update(cx, |_, window, _| window.activate_window())
-            .ok();
+        Client::apply(front, WindowEffect::Activate, cx);
         return Task::ready(true);
     }
     if !cx.windows().is_empty() {
@@ -1116,9 +1114,6 @@ impl Client {
     }
 
     fn close_session(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
-        if index >= self.sessions.len() {
-            return;
-        }
         if !self.sessions[index].view.read(cx).closing() {
             self.release_account(index, cx);
         }
@@ -1206,7 +1201,7 @@ impl Client {
             return false;
         };
         view.stage.is_some()
-            && !view.minimal()
+            && !view.automation.minimal_rendering()
             && super::input::viewport(Self::full_stage(view, window, cx), window.scale_factor())
                 .is_some_and(|full| !frame.covers(full))
     }
@@ -1403,9 +1398,7 @@ impl Client {
             .bg(theme.popover)
             .shadow(theme.popup_shadow())
             .child(theme.surface_ring(theme.radius.panel))
-            .text_size(typography.body)
-            .line_height(typography.body_line)
-            .font_weight(gpui::FontWeight::MEDIUM)
+            .text_title(typography)
             .text_color(theme.foreground)
             .whitespace_nowrap()
             .child(div().overflow_hidden().child(text));
@@ -1998,9 +1991,7 @@ pub(crate) fn bar_title(title: impl Into<SharedString>, cx: &App) -> gpui::Div {
         .flex()
         .items_center()
         .px(layout.space(2.0))
-        .text_size(typography.body)
-        .line_height(typography.body_line)
-        .font_weight(gpui::FontWeight::MEDIUM)
+        .text_title(typography)
         .text_color(cx.theme().muted_foreground)
         .child(title.into())
 }
