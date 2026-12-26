@@ -2616,6 +2616,88 @@ test("a restarted Mira closes the open schedule", async () => {
 
 const setupName = () => find<HTMLInputElement>("input", "Setup name").value;
 
+test("a stale setup save can retry after another setup changes without losing the draft", async () => {
+  const { commands, update } = await openDashboard(`/setup/${DAILY}`);
+  await press("Edit");
+  await name("Dailies");
+  await press("Save");
+  await only(commands).answer(Response.json({ error: "Reload the page." }, { status: 412 }));
+  expect(find(".setup-dialog").textContent).not.toContain("Reload the page");
+  await update(twoSetups({ accountsRevision: 4, setups: [setup({ members: ["ruby"] })] }));
+  await press("Save");
+  expect(commands.map(({ body }) => body)).toMatchObject([
+    { accountsRevision: 3, setup: { name: "Dailies" } },
+    { accountsRevision: 4, setup: { name: "Dailies" } },
+  ]);
+  await only(commands.slice(1)).answer(accepted());
+  expect(document.querySelector(".setup-dialog")).toBeNull();
+});
+
+test("retrying a setup save whose reply was lost doesn't warn about matching changes", async () => {
+  const current = daily();
+  const { orders, replies, update } = show(current, editor(only(current.setups).id));
+  await settle();
+  await pickFrom("Step 1 script", "Farm gold");
+  replies.push({ kind: "unreachable" });
+  await press("Save");
+  update(daily({ steps: [step("farm", "Farm gold")] }, { accountsRevision: 4 }));
+  await settle();
+  await name("Dailies");
+  await press("Save");
+  expect(orders).toMatchObject([
+    { accountsRevision: 3 },
+    { accountsRevision: 4, setup: { name: "Dailies", steps: [{ scriptId: "farm" }] } },
+  ]);
+});
+
+test("a new setup keeps its draft when a picked account disappears", async () => {
+  const { orders, update } = show(daily(), editor(null));
+  await settle();
+  await name("Farm");
+  await act(["Accounts", "setValue", ["account:ruby", "account:onyx"]]);
+  update(fleet({ accountsRevision: 4, accounts: [account("ruby"), account("opal")] }));
+  await settle();
+  await press("Create setup");
+  expect(orders).toEqual([]);
+  expect(find(".setup-dialog [role=alert]").textContent).toContain("accounts were removed");
+  await act(["Accounts", "setValue", ["account:ruby", "account:opal"]]);
+  await press("Create setup");
+  expect(only(orders)).toMatchObject({
+    type: "create_setup",
+    accountsRevision: 4,
+    setup: { name: "Farm", members: ["ruby", "opal"] },
+  });
+});
+
+test("replacing an edited setup requires reviewing the version being replaced", async () => {
+  const current = daily();
+  const { orders, update } = show(current, editor(only(current.setups).id));
+  await settle();
+  await name("Dailies");
+  update(daily({ steps: [step("farm", "Farm gold")] }, { accountsRevision: 4 }));
+  await settle();
+  await press("Save");
+  expect(orders).toEqual([]);
+  expect(asking()?.textContent).toContain("Farm gold");
+  await press("Cancel");
+  expect(setupName()).toBe("Dailies");
+  expect(stepNames()).toEqual(["Hunt Ultra"]);
+  await press("Save");
+  update(daily({ name: "Dailies", members: ["jade"] }, { accountsRevision: 5 }));
+  await settle();
+  await press("Replace setup");
+  expect(orders).toEqual([]);
+  await press("Save");
+  expect(asking()?.textContent).toContain("jade");
+  expect(asking()?.textContent).not.toContain("Dailies");
+  await press("Replace setup");
+  expect(only(orders)).toMatchObject({
+    type: "update_setup",
+    accountsRevision: 5,
+    setup: { name: "Dailies", members: ["ruby", "onyx"] },
+  });
+});
+
 for (const [outcome, answer] of [
   ["accepted", accepted],
   ["refused", refused],
@@ -4213,7 +4295,7 @@ test("turning Redact on takes the username out of the address bar", async () => 
 
 test("with Redact on, a setup starts and saves under its real name", async () => {
   localStorage.setItem("mira.redact", "on");
-  const { commands } = await openDashboard(`/setup/${BOSS}`, exposed());
+  const { commands, update } = await openDashboard(`/setup/${BOSS}`, exposed());
   expect(heading()).toBe("Setup 1");
 
   await press("Start");
@@ -4235,6 +4317,12 @@ test("with Redact on, a setup starts and saves under its real name", async () =>
   commands.length = 0;
 
   await press("Edit");
+  const current = exposed();
+  await update({
+    ...current,
+    accountsRevision: 4,
+    setups: [{ ...only(current.setups), name: "Canary renamed" }],
+  });
   expect(find(".setup-dialog").textContent).toContain("The real name is hidden");
   expect(document.querySelector("input[aria-label='Setup name']")).toBeNull();
   expect(leaks()).toBe(false);
@@ -4242,7 +4330,8 @@ test("with Redact on, a setup starts and saves under its real name", async () =>
   expect(only(commands).body).toMatchObject({
     type: "update_setup",
     setupId: BOSS,
-    setup: { name: "Canary Setup", members: ["canary"] },
+    accountsRevision: 4,
+    setup: { name: "Canary renamed", members: ["canary"] },
   });
 });
 
