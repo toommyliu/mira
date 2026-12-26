@@ -524,25 +524,23 @@ impl RunPlan {
     }
 }
 
-fn busy(account: &AccountId, action: &str, cx: &App) -> Option<String> {
+fn busy(account: &AccountId, cx: &App) -> Option<&'static str> {
     let clients = games(cx);
     if clients
         .iter()
         .any(|client| client.uses_settings_of(account, cx))
     {
-        Some(format!("Close this account's tab before {action}."))
+        Some("Close the tab first")
     } else if clients
         .iter()
         .any(|client| client.waiting(account).is_some())
     {
-        Some(format!("Stop this account's launch before {action}."))
+        Some("Stop the launch first")
     } else if let Some(store) = cx.try_global::<AccountSettingsStore>()
         && let Ok(folder) = store.folder(account)
         && TabRegistry::uses_folder(&folder, cx)
     {
-        Some(format!(
-            "Wait for this account's game settings to finish saving before {action}."
-        ))
+        Some("Wait for settings to save")
     } else {
         None
     }
@@ -1617,7 +1615,7 @@ impl Manager {
             .editing
             .as_ref()
             .filter(|editing| **editing != AccountId::of(draft.username.trim()));
-        if let Some(blocked) = renamed.and_then(|old| busy(old, "changing its username", cx)) {
+        if let Some(blocked) = renamed.and_then(|old| busy(old, cx)) {
             form.error = Some(Problem::Username(blocked.into()));
             cx.notify();
             return;
@@ -1663,7 +1661,7 @@ impl Manager {
 
     fn remove(&mut self, id: &AccountId, cx: &mut Context<Self>) {
         self.settle(Topic::Actions);
-        if let Some(blocked) = busy(id, "removing it", cx) {
+        if let Some(blocked) = busy(id, cx) {
             self.warn(Topic::Actions, blocked);
             cx.notify();
             return;

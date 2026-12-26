@@ -318,7 +318,7 @@ impl Manager {
                 }
                 None => title(theme, "Overview"),
             };
-            self.search_line(theme, here, window, cx)
+            self.search_line(theme, here, None, window, cx)
         });
         v_flex().flex_none().children(line).child(
             self.pane_top(theme, cx).child(
@@ -716,7 +716,7 @@ impl Manager {
                     |this, account, cx| this.launch(vec![account], cx),
                     cx,
                 )];
-                if edit {
+                if edit && self.page.account().is_none() {
                     fixes.push(act(
                         1,
                         "Edit account",
@@ -766,7 +766,7 @@ impl Manager {
         let top = if settings::manager_sidebar(cx) {
             div().flex_none().h(theme.layout.chrome)
         } else {
-            self.search_line(theme, title(theme, "Overview"), window, cx)
+            self.search_line(theme, title(theme, "Overview"), None, window, cx)
         };
         v_flex()
             .flex_1()
@@ -862,14 +862,14 @@ fn account_menu(this: WeakEntity<Manager>, account: Account) -> Items {
     })
 }
 
-pub(super) fn edit_item(this: &WeakEntity<Manager>, account: &Account) -> MenuItem {
+fn edit_item(this: &WeakEntity<Manager>, account: &Account) -> MenuItem {
     let edited = account.clone();
     targets_item(this, &[], "Edit account", move |manager, _, _, cx| {
         manager.edit(Some(&edited), cx)
     })
 }
 
-pub(super) fn remove_item(this: &WeakEntity<Manager>, account: &Account, cx: &App) -> MenuItem {
+fn remove_item(this: &WeakEntity<Manager>, account: &Account, cx: &App) -> MenuItem {
     let ask = Ask::Remove {
         account: account.clone(),
     };
@@ -877,7 +877,7 @@ pub(super) fn remove_item(this: &WeakEntity<Manager>, account: &Account, cx: &Ap
         manager.ask(ask.clone(), cx)
     })
     .danger();
-    match super::busy(&account.id(), "removing it", cx) {
+    match super::busy(&account.id(), cx) {
         Some(blocked) => remove.disabled(true).description(blocked),
         None => remove,
     }

@@ -316,6 +316,7 @@ impl Manager {
         &self,
         theme: &Theme,
         here: impl IntoElement,
+        tools: Option<Div>,
         window: &Window,
         cx: &mut Context<Self>,
     ) -> Div {
@@ -346,7 +347,11 @@ impl Manager {
             .child(drag_area().absolute().inset_0())
             .child(side().child(h_flex().min_w_0().pl(beside_toggle).child(here)))
             .child(div().flex_none().occlude().child(search))
-            .child(side())
+            .child(
+                side()
+                    .justify_end()
+                    .children(tools.map(|tools| tools.mr(layout.space(2.5)))),
+            )
     }
 
     pub(super) fn notices(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {

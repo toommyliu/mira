@@ -365,7 +365,7 @@ fn snapshot_a_closed_account() {
     });
     shoot(
         "manager-account-no-sidebar",
-        opening(),
+        minimum(),
         Scene::MidRun,
         Some("Daily"),
         |manager, _, cx| {
@@ -657,15 +657,23 @@ fn leaving_the_page_drops_what_was_typed_in_it(cx: &mut gpui::TestAppContext) {
 #[gpui::test]
 fn escape_closes_what_is_open_on_the_page_before_it_leaves_the_page(cx: &mut gpui::TestAppContext) {
     let (manager, cx, dir) = open_page("account-escape", cx);
-    manager.update(cx, |manager, cx| show_running(manager, false, cx));
+    manager.update(cx, |manager, cx| show(manager, "alt4", cx));
     cx.run_until_parked();
     let on_page = |cx: &mut VisualTestContext| {
         manager.read_with(cx, |manager, _| manager.page.account().is_some())
     };
-    press("More", cx);
-    assert!(shows("Edit account", cx));
-    cx.simulate_keystrokes("escape");
-    assert!(!shows("Edit account", cx) && on_page(cx));
+    assert!(!shows("More", cx));
+    for (action, dialog) in [
+        ("Edit account", "Save"),
+        ("Remove account…", "Remove alt4?"),
+    ] {
+        press(action, cx);
+        assert!(shows(dialog, cx));
+        cx.simulate_keystrokes("escape");
+        assert!(!shows(dialog, cx) && on_page(cx));
+    }
+    manager.update(cx, |manager, cx| show_running(manager, false, cx));
+    cx.run_until_parked();
     for opens in ["Server: Twig", "Hunt Ultra"] {
         press(opens, cx);
         assert!(menu_open(cx), "{opens} didn't open");
