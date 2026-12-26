@@ -180,6 +180,10 @@ impl Scene {
         Some((shown.entry.to_str()?, shown.phase.clone()))
     }
 
+    fn since(&self) -> Option<Instant> {
+        self.jobs.status.shown.as_ref()?.since
+    }
+
     fn can_stop(&self) -> bool {
         self.jobs.status.can_stop
     }

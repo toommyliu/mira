@@ -441,7 +441,7 @@ fn pressed(x: f32, y: f32, button: MouseButton) -> PlatformInput {
     })
 }
 
-fn hover(x: f32, y: f32) -> impl Fn(&mut HeadlessAppContext, AnyWindowHandle) {
+pub(super) fn hover(x: f32, y: f32) -> impl Fn(&mut HeadlessAppContext, AnyWindowHandle) {
     move |cx, owner| {
         for nudge in [0.0, 1.0] {
             send(cx, owner, moved(x + nudge, y, None));
@@ -688,6 +688,13 @@ fn snapshot_hidden_sidebar() {
         None,
         |_| {},
         Box::new(hover(90.0, 19.0)),
+    );
+    shoot(
+        "sidebar-hidden-hover-tabs",
+        90.0,
+        None,
+        |_| {},
+        Box::new(hover(116.0, 19.0)),
     );
     shoot(
         "sidebar-hidden-hover-toggle-update",

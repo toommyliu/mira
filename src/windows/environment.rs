@@ -1533,6 +1533,7 @@ impl Render for Environment {
             .id("environment")
             .track_focus(&self.focus)
             .on_action(cx.listener(|_, _: &CloseSession, window, _| window.remove_window()))
+            .on_action(cx.listener(Self::toggle_tab_menu))
             .child(mira_ui::nav::pointer_probe())
             .child(crate::windows::quit::Overlay)
             .child(header.child(self.bulk_actions(
@@ -1588,6 +1589,29 @@ mod tests {
         });
         cx.run_until_parked();
         (environment, automation, cx)
+    }
+
+    #[gpui::test]
+    fn the_tab_menu_shortcut_waits_for_a_confirmation(cx: &mut TestAppContext) {
+        let (environment, _, cx) = open(cx);
+        cx.update(|_, cx| {
+            let folder = crate::test_support::scratch("environment-tab-menu");
+            crate::settings::init(folder.join("settings.json"), cx);
+            crate::windows::shortcuts::apply(cx);
+        });
+        focus(&environment, List::ALL[0], cx);
+        let confirm = |confirm, cx: &mut VisualTestContext| {
+            environment.update(cx, |environment, cx| {
+                environment.confirm = confirm;
+                cx.notify();
+            });
+            cx.run_until_parked();
+            cx.simulate_keystrokes("cmd-k");
+            cx.run_until_parked();
+            cx.debug_bounds("menu-panel").is_some()
+        };
+        assert!(!confirm(Some(Confirm::ClearAll), cx));
+        assert!(confirm(None, cx));
     }
 
     #[gpui::test]

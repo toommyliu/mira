@@ -193,14 +193,9 @@ pub(crate) const GENERAL: &[CoreBotField] = &[
 ];
 
 pub(crate) const TIMING: &[CoreBotField] = &[
-    number("ActionDelayNr", "Action delay", Some("Milliseconds."), 700),
-    number(
-        "ExitCombatNr",
-        "Exit combat delay",
-        Some("Milliseconds."),
-        1600,
-    ),
-    number("HuntDelayNr", "Hunt delay", Some("Milliseconds."), 1000),
+    number("ActionDelayNr", "Action delay (ms)", None, 700),
+    number("ExitCombatNr", "Exit combat delay (ms)", None, 1600),
+    number("HuntDelayNr", "Hunt delay (ms)", None, 1000),
     number("QuestTriesNr", "Accept and complete tries", None, 20),
     number("QuestMaxNr", "Loaded quests limit", None, 150),
 ];

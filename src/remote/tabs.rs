@@ -20,7 +20,7 @@ use crate::{
     fleet::view::{FleetView, FleetViewLease},
     tabs::{
         access::TabSummary,
-        jobs::ScriptPhase,
+        jobs::{ScriptPhase, ScriptTime},
         presence::{Login, Summary},
         registry::TabRegistry,
         script_log::ScriptLog,
@@ -393,7 +393,9 @@ fn row(
                 name,
                 phase: Phase::of(&shown.phase),
                 activity: summary.activity,
-                since: shown.since.map(|since| clock.unix_ms(since)),
+                since: shown
+                    .time()
+                    .map(|(ScriptTime::Running(at) | ScriptTime::Ended(at))| clock.unix_ms(at)),
             }),
         queue: (script.waiting > 0).then_some(Queue {
             waiting: script.waiting,

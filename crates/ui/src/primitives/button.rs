@@ -129,6 +129,7 @@ pub struct Button {
     selected: Option<bool>,
     expanded: Option<bool>,
     tooltip: Option<SharedString>,
+    shortcut: Option<SharedString>,
     description: Option<SharedString>,
     focus: Option<gpui::FocusHandle>,
     focusable: bool,
@@ -164,6 +165,7 @@ impl Button {
             selected: None,
             expanded: None,
             tooltip: None,
+            shortcut: None,
             description: None,
             focus: None,
             focusable: true,
@@ -253,6 +255,11 @@ impl Button {
 
     pub fn tooltip(mut self, tooltip: impl Into<SharedString>) -> Self {
         self.tooltip = Some(tooltip.into());
+        self
+    }
+
+    pub fn shortcut(mut self, keys: impl Into<SharedString>) -> Self {
+        self.shortcut = Some(keys.into());
         self
     }
 
@@ -495,6 +502,9 @@ impl RenderOnce for Button {
             .aria_label(self.label.clone())
             .when_some(self.value.clone(), |button, value| button.aria_value(value))
             .when_some(describe, |button, tip| button.aria_description(tip))
+            .when_some(self.shortcut.clone(), |button, keys| {
+                button.aria_keyshortcuts(keys)
+            })
             .when_some(self.selected, |button, pressed| {
                 button.aria_toggled(if pressed {
                     gpui::Toggled::True
@@ -655,8 +665,16 @@ impl RenderOnce for Button {
                 .group_hover(group, |button| button.opacity(1.0)),
             None => button,
         };
-        match tip {
-            Some(tip) => tooltip::attach(button, (self.id, "tooltip"), tip, ring, window, cx),
+        match tip.filter(|_| self.expanded != Some(true)) {
+            Some(tip) => tooltip::attach(
+                button,
+                (self.id, "tooltip"),
+                tip,
+                self.shortcut,
+                ring,
+                window,
+                cx,
+            ),
             None => button,
         }
     }

@@ -4,14 +4,15 @@ use std::{
     collections::HashMap,
     ops::Range,
     rc::Rc,
+    time::Duration,
 };
 
 use gpui::{
     Anchored, AnyElement, App, Bounds, Context, DispatchPhase, Div, ElementId, Entity, FocusHandle,
     HitboxBehavior, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, RenderOnce, Role, ScrollHandle, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Toggled, Window, canvas,
-    deferred, div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Toggled, Window,
+    canvas, deferred, div, linear_color_stop, linear_gradient, prelude::FluentBuilder as _, px,
 };
 
 use super::{
@@ -66,7 +67,6 @@ pub struct MenuItem {
     shortcut: Option<SharedString>,
     key: Option<SharedString>,
     checked: Option<bool>,
-    current: Option<SharedString>,
     lead: Option<AnyElement>,
     mark: Mark,
     disabled: bool,
@@ -90,7 +90,6 @@ impl MenuItem {
             shortcut: None,
             key: None,
             checked: None,
-            current: None,
             lead: None,
             mark: Mark::Check,
             disabled: false,
@@ -177,11 +176,6 @@ impl MenuItem {
 
     pub fn checked(mut self, on: bool) -> Self {
         self.checked = Some(on);
-        self
-    }
-
-    pub fn current(mut self, label: impl Into<SharedString>) -> Self {
-        self.current = Some(label.into());
         self
     }
 
@@ -899,10 +893,7 @@ fn rows(
     let dismissible = items
         .iter()
         .any(|item| item.dismiss.is_some() && item.end.is_none());
-    let lead = checks_lead
-        || items
-            .iter()
-            .any(|item| item.current.is_some() || item.lead.is_some());
+    let lead = checks_lead || items.iter().any(|item| item.lead.is_some());
     let lead_slot = LEAD_SLOT;
     let count = metas.iter().filter(|meta| meta.navigable).count();
     let mut position = 0;
@@ -921,7 +912,6 @@ fn rows(
                 shortcut,
                 key,
                 checked,
-                current,
                 lead: mark_slot,
                 mark,
                 disabled,
@@ -1067,15 +1057,9 @@ fn rows(
                         .when(!disabled, |row| row.pointer_cursor(theme))
                         .role(role)
                         .aria_label(label.clone())
-                        .when_some(
-                            match (description, current.clone()) {
-                                (Some(description), Some(current)) => {
-                                    Some(SharedString::from(format!("{current}, {description}")))
-                                }
-                                (description, current) => description.or(current),
-                            },
-                            |row, description| row.aria_description(description),
-                        )
+                        .when_some(description, |row, description| {
+                            row.aria_description(description)
+                        })
                         .aria_position_in_set(position)
                         .aria_size_of_set(count)
                         .when_some(shortcut.clone().or(key), |row, keys| {
@@ -1111,16 +1095,10 @@ fn rows(
                                 .justify_center();
                             row.child(match mark_slot {
                                 Some(mark) => slot.child(mark),
-                                None => slot
-                                    .when(current.is_some(), |slot| {
-                                        slot.child(div().size(px(6.0)).rounded_full().bg(fg))
-                                    })
-                                    .when(
-                                        checks_lead
-                                            && checked == Some(true)
-                                            && mark != Mark::Switch,
-                                        |slot| slot.child(Icon::Check),
-                                    ),
+                                None => slot.when(
+                                    checks_lead && checked == Some(true) && mark != Mark::Switch,
+                                    |slot| slot.child(Icon::Check),
+                                ),
                             })
                         })
                         .when_some(start, |row, start| {
@@ -1702,6 +1680,8 @@ pub struct DropdownMenu {
     default_open: bool,
     beside: bool,
     state: Option<Entity<MenuState>>,
+    refresh: Option<Duration>,
+    toggle: bool,
 }
 
 impl DropdownMenu {
@@ -1716,6 +1696,8 @@ impl DropdownMenu {
             default_open: false,
             beside: false,
             state: None,
+            refresh: None,
+            toggle: false,
         }
     }
 
@@ -1765,6 +1747,16 @@ impl DropdownMenu {
 
     pub fn items(mut self, f: impl Fn(&mut Window, &mut App) -> Vec<MenuItem> + 'static) -> Self {
         self.items = Rc::new(f);
+        self
+    }
+
+    pub fn refreshes_every(mut self, period: Duration) -> Self {
+        self.refresh = Some(period);
+        self
+    }
+
+    pub fn toggle(mut self, requested: bool) -> Self {
+        self.toggle = requested;
         self
     }
 
@@ -1824,8 +1816,12 @@ impl RenderOnce for DropdownMenu {
             .unwrap_or_else(|| Button::new((self.id.clone(), "trigger"), "Menu"));
         let label = trigger.label().clone();
         let disabled = trigger.is_disabled();
-        if disabled && state.read(cx).open {
+        let open_now = state.read(cx).open;
+        if open_now && (disabled || self.toggle) {
             close(&state, true, window, cx);
+        } else if self.toggle && !disabled {
+            let first = first_navigable(&(self.items)(window, cx), false);
+            open(&state, first, None, window, cx);
         }
         let is_open = state.read(cx).open;
         let (press, keys) = trigger_handlers(&state, Some(self.items.clone()), None, self.beside);
@@ -1846,6 +1842,21 @@ impl RenderOnce for DropdownMenu {
             .trigger(is_open, press, keys)
             .attach(trigger_probe(&state).into_any_element());
         if is_open {
+            if let Some(period) = self.refresh {
+                window.use_keyed_state((self.id.clone(), "refresh"), cx, |_, cx| {
+                    cx.spawn(async move |timer, cx| {
+                        loop {
+                            cx.background_executor().timer(period).await;
+                            if timer
+                                .update(cx, |_: &mut Task<()>, cx| cx.notify())
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    })
+                });
+            }
             let mut items = (self.items)(window, cx);
             let id = self.id.clone();
             let has_preview = items.iter().any(|item| item.preview.is_some());

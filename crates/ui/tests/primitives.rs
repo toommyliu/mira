@@ -1,9 +1,10 @@
 use std::{cell::Cell, rc::Rc};
 
 use gpui::{
-    Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyUpEvent, Keystroke,
-    ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    TestAppContext, VisualTestContext, Window, div, prelude::FluentBuilder as _,
+    AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyUpEvent, Keystroke, ParentElement as _, Render, SharedString,
+    StatefulInteractiveElement as _, Styled as _, TestAppContext, VisualTestContext, Window, div,
+    prelude::FluentBuilder as _,
 };
 use mira_ui::{
     FOCUS_SCOPE,
@@ -349,6 +350,106 @@ fn crossing_a_sibling_keeps_a_left_opening_submenu_until_the_pointer_rests(
         .advance_clock(std::time::Duration::from_millis(450));
     cx.run_until_parked();
     assert!(cx.debug_bounds("Weekly").is_some());
+}
+
+const MINUTE: std::time::Duration = std::time::Duration::from_secs(60);
+
+struct Statuses {
+    focus: FocusHandle,
+    status: Entity<&'static str>,
+    renders: usize,
+}
+
+impl Render for Statuses {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        self.renders += 1;
+        let status = self.status.clone();
+        div()
+            .key_context(FOCUS_SCOPE)
+            .track_focus(&self.focus)
+            .size_full()
+            .child(
+                DropdownMenu::new("statuses")
+                    .trigger(Button::new("statuses", "Statuses"))
+                    .refreshes_every(MINUTE)
+                    .items(move |_, cx| {
+                        let status = *status.read(cx);
+                        vec![
+                            MenuItem::action("Alt 1", |_, _| {})
+                                .end_slot(div().debug_selector(|| status.into()).child(status)),
+                        ]
+                    }),
+            )
+    }
+}
+
+#[gpui::test]
+fn an_open_menu_redraws_with_what_its_items_read_and_a_closed_one_ignores_it(
+    cx: &mut TestAppContext,
+) {
+    cx.update(mira_ui::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        Statuses {
+            focus,
+            status: cx.new(|_| "queued"),
+            renders: 0,
+        }
+    });
+    cx.run_until_parked();
+    let becomes = |status, cx: &mut VisualTestContext| {
+        view.update(cx, |view, cx| {
+            view.status.update(cx, |shown, cx| {
+                *shown = status;
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        view.read_with(cx, |view, _| view.renders)
+    };
+
+    let closed = view.read_with(cx, |view, _| view.renders);
+    assert_eq!(becomes("starting", cx), closed);
+    press(cx, "tab");
+    press(cx, "enter");
+    assert!(cx.debug_bounds("starting").is_some());
+    becomes("running", cx);
+    assert!(cx.debug_bounds("running").is_some());
+    press(cx, "escape");
+    let closed = view.read_with(cx, |view, _| view.renders);
+    assert_eq!(becomes("done", cx), closed);
+}
+
+#[gpui::test]
+fn a_menu_that_shows_times_refreshes_only_while_it_is_open(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let (view, cx) = cx.add_window_view(|window, cx| {
+        let focus = cx.focus_handle();
+        window.activate_window();
+        window.focus(&focus, cx);
+        Statuses {
+            focus,
+            status: cx.new(|_| "queued"),
+            renders: 0,
+        }
+    });
+    let minutes_redraw = |cx: &mut VisualTestContext| {
+        cx.run_until_parked();
+        let before = view.read_with(cx, |view, _| view.renders);
+        for _ in 0..2 {
+            cx.executor().advance_clock(MINUTE);
+            cx.run_until_parked();
+        }
+        view.read_with(cx, |view, _| view.renders) - before
+    };
+    assert_eq!(minutes_redraw(cx), 0);
+    press(cx, "tab");
+    press(cx, "enter");
+    assert_eq!(minutes_redraw(cx), 2);
+    press(cx, "escape");
+    assert_eq!(minutes_redraw(cx), 0);
 }
 
 struct Presets {
@@ -2850,6 +2951,65 @@ fn a_tooltip_fades_as_soon_as_the_pointer_leaves_its_trigger(cx: &mut TestAppCon
     move_to(cx, trigger);
     move_to(cx, panel.center());
     assert!(gone_after_fade(cx), "leaving onto the tooltip itself");
+}
+
+struct HelpfulMenu {
+    toggle: bool,
+}
+
+impl Render for HelpfulMenu {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            div().w(gpui::px(80.0)).child(
+                DropdownMenu::new("tabs")
+                    .trigger(
+                        Button::new("tabs-trigger", "Artix")
+                            .tooltip("Choose tab")
+                            .shortcut("⌘K"),
+                    )
+                    .toggle(std::mem::take(&mut self.toggle))
+                    .items(|_, _| vec![MenuItem::action("Artix", |_, _| {})]),
+            ),
+        )
+    }
+}
+
+#[gpui::test]
+fn a_tooltip_names_its_shortcut_and_makes_way_for_the_menu_it_opens(cx: &mut TestAppContext) {
+    cx.update(mira_ui::init);
+    let (view, cx) = cx.add_window_view(|window, _| {
+        window.activate_window();
+        HelpfulMenu { toggle: false }
+    });
+    cx.simulate_accessibility_activation();
+    cx.run_until_parked();
+    let shown = |cx: &mut VisualTestContext| {
+        (
+            cx.debug_bounds("tabs-trigger-tooltip").is_some(),
+            cx.debug_bounds("menu-panel").is_some(),
+        )
+    };
+    let trigger = gpui::point(gpui::px(20.0), gpui::px(14.0));
+
+    cx.simulate_mouse_move(trigger, None, gpui::Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(shown(cx), (true, false));
+    let tree = accessibility_tree(cx);
+    let button = tree["nodes"]
+        .as_object()
+        .unwrap()
+        .values()
+        .find(|node| node["aria"]["label"] == "Artix")
+        .unwrap();
+    assert_eq!(button["aria"]["description"], "Choose tab");
+    assert_eq!(button["aria"]["keyboard_shortcut"], "⌘K");
+
+    view.update(cx, |view, cx| {
+        view.toggle = true;
+        cx.notify();
+    });
+    cx.run_until_parked();
+    assert_eq!(shown(cx), (false, true));
 }
 
 struct Cards;

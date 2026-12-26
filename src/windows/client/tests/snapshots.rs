@@ -3,7 +3,10 @@ mod sidebar;
 use super::*;
 use crate::{
     tabs::presence::{Login, Place, ScriptState, Summary},
-    windows::account_card,
+    windows::{
+        account_card,
+        shown_tab::{tab_menu, title_bar},
+    },
 };
 
 #[test]
@@ -960,7 +963,7 @@ impl Render for TabMenu {
                 .map(|row| (row.glance.standing, row.unseen)),
         );
         let menu = DropdownMenu::new("tab-menu")
-            .trigger(tab_menu_button(tally))
+            .trigger(tab_menu_button(tally, cx))
             .width(TAB_MENU_WIDTH)
             .default_open(true)
             .items(move |_, cx| {
@@ -1036,6 +1039,100 @@ fn snapshot_long_tab_menu() {
             assert!(path.exists(), "{} was not written", path.display());
         }
     }
+}
+
+struct ToolBar {
+    rows: fn(EntityId) -> Vec<TabRow>,
+    active: usize,
+    kept: Option<usize>,
+    follows: bool,
+    open: bool,
+}
+
+impl Render for ToolBar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme().clone();
+        let mut rows = (self.rows)(cx.entity_id());
+        for (index, row) in rows.iter_mut().enumerate() {
+            row.view = EntityId::from(index as u64 + 1);
+        }
+        let active = self.active;
+        let target = self.kept.map_or(ToolTarget::Selected, |kept| {
+            ToolTarget::Pinned(rows[kept].view)
+        });
+        let title = rows[self.kept.unwrap_or(active)].title.clone();
+        let menu = tab_menu(title, self.follows, window, cx)
+            .items(move |_, cx| tab_choices(&rows, active, target, |_, _| {}, cx.theme()))
+            .default_open(self.open);
+        div()
+            .window_text(&theme)
+            .size_full()
+            .bg(theme.background)
+            .child(title_bar("Environment", Some(menu), window, cx))
+    }
+}
+
+#[test]
+fn snapshot_tool_header() {
+    let bar = |rows, active, kept: Option<usize>, open| ToolBar {
+        rows,
+        active,
+        kept,
+        follows: kept.is_none(),
+        open,
+    };
+    let one_tab = ToolBar {
+        follows: false,
+        ..bar(one_row, 0, None, true)
+    };
+    let narrow = bar(long_rows, 1, None, true);
+    for (name, width, height, bar) in [
+        (
+            "tool-header-following",
+            560.0,
+            80.0,
+            bar(every_status, 6, None, false),
+        ),
+        (
+            "tool-header-kept",
+            560.0,
+            80.0,
+            bar(every_status, 5, Some(6), false),
+        ),
+        ("tool-header-one-tab", 560.0, 200.0, one_tab),
+        (
+            "tool-header-menu-following",
+            560.0,
+            400.0,
+            bar(every_status, 6, None, true),
+        ),
+        (
+            "tool-header-menu-kept",
+            560.0,
+            400.0,
+            bar(every_status, 5, Some(6), true),
+        ),
+        ("tool-header-narrow", 340.0, 400.0, narrow),
+    ] {
+        let folder = crate::test_support::scratch(name);
+        for path in mira_ui::snapshot(name, gpui::size(px(width), px(height)), move |_, cx| {
+            crate::settings::init(folder.join("settings.json"), cx);
+            cx.new(|_| ToolBar { ..bar })
+        }) {
+            assert!(path.exists(), "{} was not written", path.display());
+        }
+    }
+    let folder = crate::test_support::scratch("tool-header-hover");
+    mira_ui::snapshot_with(
+        "tool-header-hover",
+        gpui::size(px(560.0), px(80.0)),
+        move |_, cx| {
+            crate::settings::init(folder.join("settings.json"), cx);
+            crate::windows::shortcuts::apply(cx);
+            cx.new(|_| bar(every_status, 6, None, false))
+        },
+        sidebar::hover(220.0, 19.0),
+    );
 }
 
 #[test]
