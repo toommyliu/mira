@@ -18,6 +18,7 @@ import {
 import { load } from "./reference/project.ts";
 import {
   importTokens,
+  listsMethods,
   previewTokens,
   signatureTokens,
   type Token,
@@ -27,7 +28,7 @@ import {
 import { url } from "./version.ts";
 
 const text = (tokens: readonly Token[]) => tokens.map((token) => token.text).join("");
-const fence = (code: string) => `\`\`\`ts\n${code}\n\`\`\``;
+const fence = (code: string, language = "ts") => `\`\`\`${language}\n${code}\n\`\`\``;
 
 function comment(
   value: Comment | undefined,
@@ -84,7 +85,7 @@ function declaration(entry: Declaration, links: ReadonlyMap<number, string>) {
   }
   return [
     ...head,
-    fence(text(previewTokens(entry, links))),
+    fence(text(previewTokens(entry, links)), listsMethods(entry) ? "text" : "ts"),
     ...comment(entry.comment, links),
     ...fields(typeMembers(entry), links),
   ];

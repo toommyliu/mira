@@ -61,6 +61,7 @@ function needsParens(type: TypeNode): boolean {
     type.type === "union" ||
     type.type === "intersection" ||
     type.type === "conditional" ||
+    type.type === "inferred" ||
     (type.type === "reflection" &&
       type.declaration.children === undefined &&
       type.declaration.signatures?.length === 1)
@@ -142,17 +143,17 @@ function parameterList(
 }
 
 function propertyTokens(property: J.DeclarationReflection, links: Links): Token[] {
+  const key = /^[$A-Z_a-z][$\w]*$/.test(property.name)
+    ? name(property.name)
+    : literal(property.name);
   if (property.signatures !== undefined) {
     return join(
-      property.signatures.map((signature) => [
-        name(property.name),
-        ...functionTokens(signature, links, ": "),
-      ]),
+      property.signatures.map((signature) => [key, ...functionTokens(signature, links, ": ")]),
       [punctuation("; ")],
     );
   }
   return [
-    name(property.name),
+    key,
     punctuation(property.flags.isOptional ? "?: " : ": "),
     ...typeTokens(property.type ?? { type: "intrinsic", name: "unknown" }, links),
   ];
@@ -331,13 +332,22 @@ export function importTokens(binding: NonNullable<Page["binding"]>, specifier: s
   ];
 }
 
-export function signatureTokens(path: string, signature: Signature, links: Links): Token[] {
+export function signatureTokens(
+  path: string,
+  signature: Signature,
+  links: Links,
+  asMethod = false,
+): Token[] {
+  const yields = signature.result.kind === "yields";
   const head: Token[] = [
-    ...(signature.result.kind === "yields" ? [keyword("yield* ")] : []),
+    ...(yields && !asMethod ? [keyword("yield* ")] : []),
     { text: path, kind: "function" },
     ...typeParameters(signature.typeParameters, links),
   ];
-  const result = [punctuation(": "), ...typeTokens(signature.result.type, links)];
+  const result = [
+    yields && asMethod ? keyword(" yields ") : punctuation(": "),
+    ...typeTokens(signature.result.type, links),
+  ];
   return [
     ...head,
     ...parameterList(signature.parameters, links, WIDTH - length(head) - length(result)),
@@ -364,13 +374,27 @@ export function declarationTokens(declaration: Declaration, links: Links): Token
   return [...head, punctuation(body[0]?.text.startsWith("\n") ? " =" : " = "), ...body];
 }
 
+export function listsMethods({ body }: Declaration): boolean {
+  return (
+    body.kind === "shape" &&
+    body.methods.some(
+      (method) =>
+        method.body.kind === "call" &&
+        method.body.signatures.some((signature) => signature.result.kind === "yields"),
+    )
+  );
+}
+
 export function previewTokens(declaration: Declaration, links: Links): Token[] {
   if (declaration.body.kind !== "shape") return declarationTokens(declaration, links);
   const entries = typeMembers(declaration).flatMap((member) =>
     member.body.kind === "value"
       ? [valueTokens({ ...member, body: member.body }, links)]
-      : member.body.signatures.map((signature) => signatureTokens(member.path, signature, links)),
+      : member.body.signatures.map((signature) =>
+          signatureTokens(member.path, signature, links, true),
+        ),
   );
+  if (listsMethods(declaration)) return join(entries, [text("\n")]);
   return [
     ...declarationTokens(declaration, links),
     punctuation(declaration.keyword === "type" ? " = " : " "),
