@@ -349,12 +349,6 @@ impl CoreBotsPage {
                 })
                 .into_any_element()
             }
-            CoreBotFieldKind::Number(_) if field.key == core_bots::ROOM && redacted::on(cx) => {
-                div()
-                    .w(NARROW)
-                    .child(redacted::hidden_value(cx))
-                    .into_any_element()
-            }
             CoreBotFieldKind::Number(_) => {
                 let input = self.input(field);
                 input.update(cx, |input, cx| input.set_disabled(!enabled, cx));
