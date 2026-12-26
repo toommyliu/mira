@@ -24,20 +24,35 @@ package mira.ui {
     private static const GAME_WIDTH:int = 960;
     private static const GAME_HEIGHT:int = 500;
 
-    private static const MENUS:Array = [QuestCopyMenu, ItemCopyMenu, MonsterCopyMenu, ShopCopyMenu];
-
+    private static var menus:Array;
     private static var options:Array = [];
     private static var attached:Dictionary = new Dictionary(true);
 
-    public static function init(domain:ApplicationDomain):void {
-      for each (var menu:Object in MENUS) {
-        menu.init(domain);
+    private static function availableMenus(domain:ApplicationDomain):Array {
+      var found:Array = [];
+      if (!domain.hasDefinition("cProto")) {
+        return found;
       }
+      for each (var menu:Object in [QuestCopyMenu, ItemCopyMenu, MonsterCopyMenu, ShopCopyMenu]) {
+        try {
+          menu.init(domain);
+          found.push(menu);
+        } catch (missing:ReferenceError) {
+          // A renamed game class disables only the menu that needs it.
+        }
+      }
+      return found;
     }
 
     public static function setEnabled(enabled:Boolean):void {
       var stage:Stage = Main.getInstance().getStage();
       if (enabled) {
+        if (!menus) {
+          menus = availableMenus(Main.getInstance().getGameDomain());
+        }
+        if (!menus.length) {
+          return;
+        }
         stage.addEventListener(Event.ADDED, onAdded);
         attachWithin(stage);
         return;
@@ -66,7 +81,7 @@ package mira.ui {
     }
 
     private static function attach(target:Object):void {
-      for each (var menu:Object in MENUS) {
+      for each (var menu:Object in menus) {
         var listener:Object = menu.listenerFor(target);
         if (listener) {
           listener.addEventListener(MouseEvent.RIGHT_MOUSE_DOWN, onRightMouseDown);

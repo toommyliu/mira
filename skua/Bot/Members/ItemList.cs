@@ -28,7 +28,8 @@ public sealed class ItemList(Game game, Paths paths, string path)
     internal static bool Holds(ItemBase item, int quantity) => item.Quantity >= quantity || item.Category == ItemCategory.Class;
 
     private List<InventoryItem> Named(string name) =>
-        Find<InventoryItem>(game, Request.CallbackFindItemsByName(path, name)).FindAll(item => item.Name == name);
+        Find<InventoryItem>(game, Request.CallbackFindItemsByName(path, name))
+            .FindAll(item => string.Equals(item.Name, name, StringComparison.OrdinalIgnoreCase));
 
     private List<InventoryItem> WithId(int id) => WithId<InventoryItem>(game, path, id);
 
@@ -52,7 +53,6 @@ public sealed class ItemList(Game game, Paths paths, string path)
     }
 }
 
-// The default name lookups ignore case. Flash's findItemsByName would discard valid matches.
 internal abstract class AvatarItems<T>(Game game, Paths paths, string path) : ICheckInventory<T> where T : ItemBase
 {
     protected Game Game => game;

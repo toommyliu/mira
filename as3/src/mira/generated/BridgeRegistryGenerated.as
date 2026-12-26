@@ -115,7 +115,7 @@ package mira.generated
       external.externalize("items.locate", Items.locate);
       external.externalize("outfits.equip", Outfits.equip);
       external.externalize("outfits.get", Outfits.get);
-      external.externalize("outfits.getAll", Outfits.getAll);
+      external.externalize("outfits.getNames", Outfits.getNames);
       external.externalize("outfits.isEquipped", Outfits.isEquipped);
       external.externalize("outfits.wear", Outfits.wear);
       external.externalize("player.getAcs", Player.getAcs);

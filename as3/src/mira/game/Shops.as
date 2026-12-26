@@ -155,9 +155,6 @@ package mira.game {
       else if (item.bUpg == 1 && !avatar.isUpgraded()) {
         return false;
       }
-      else if (int(item.iLvl) > int(avatar.objData.intLevel)) {
-        return false;
-      }
       else if (item.FactionID > 1 && avatar.getRep(item.FactionID) < item.iReqRep) {
         return false;
       }
@@ -295,7 +292,9 @@ package mira.game {
     [BridgeExport]
     public static function canEnhance(selector:Object):Boolean {
       var enhancement:Object = find(selector);
-      return enhancement != null && isEnhancement(enhancement) && canBuyShopItem(enhancement, 1, false);
+      return enhancement != null && isEnhancement(enhancement) &&
+        int(enhancement.iLvl) <= int(Main.Game.world.myAvatar.objData.intLevel) &&
+        canBuyShopItem(enhancement, 1, false);
     }
 
     // Mirrors the refusals in the client's World.sendEnhItemRequestShop, without its message box and confirmation.
