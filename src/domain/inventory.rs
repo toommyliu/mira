@@ -668,21 +668,30 @@ pub(crate) async fn equip_by_enhancement(
     {
         return Ok(false);
     }
-    let best = items(loader)?
-        .into_iter()
-        .filter_map(|item| {
-            let item_slot = item.enhancement_slot()?;
-            if slot.is_some_and(|slot| slot != item_slot) {
-                return None;
-            }
-            let strategy = enhancements::resolve(item_slot, enhancement, special)?;
-            let level = item.enhancement_level(strategy.kind)?;
-            Some((item.item_id, level))
-        })
-        .min_by_key(|(_, level)| std::cmp::Reverse(*level));
-    let Some((item_id, _)) = best else {
+    let mut wanted = BTreeMap::new();
+    for (key, candidate) in Slot::EQUIPMENT {
+        if slot.is_some_and(|slot| slot != candidate) {
+            continue;
+        }
+        if let Some(strategy) = enhancements::resolve(candidate, enhancement, special) {
+            let kind = strategy.kind;
+            let fields = [
+                (
+                    "patternId".into(),
+                    Value::Number(f64::from(kind.pattern_id)),
+                ),
+                ("procId".into(), Value::Number(f64::from(kind.proc_id))),
+            ];
+            wanted.insert(key.to_owned(), Value::Object(fields.into()));
+        }
+    }
+    if wanted.is_empty() {
         return Ok(false);
-    };
+    }
+    let item_id = bridge::inventory::best_enhanced_item(loader, Value::Object(wanted))?;
+    if item_id <= 0 {
+        return Ok(false);
+    }
     equip(
         loader,
         subscribe,
@@ -1185,49 +1194,49 @@ mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn equipping_by_enhancement_picks_the_highest_level_match() {
-        let gear = |id: f64, slot: &str, level: f64, pattern_id: f64, proc_id: f64| {
-            with(
-                item(id, "Gear", "Gear"),
-                &[
-                    ("slot", text(slot)),
-                    ("enhId", Value::Number(1.0)),
-                    ("enhLevel", Value::Number(level)),
-                    ("enhPatternId", Value::Number(pattern_id)),
-                    ("enhProcId", Value::Number(proc_id)),
-                ],
-            )
-        };
-        let items = || {
-            vec![
-                gear(1.0, "Weapon", 80.0, 9.0, 0.0),
-                gear(2.0, "Weapon", 100.0, 9.0, 0.0),
-                gear(3.0, "he", 100.0, 10.0, 0.0),
-                gear(4.0, "ba", 90.0, 10.0, 0.0),
-                gear(5.0, "Weapon", 100.0, 9.0, 2.0),
-                gear(6.0, "he", 100.0, 9.0, 0.0),
-            ]
-        };
-        for (enhancement, special, slot, expected) in [
-            ("lucky", None, None, Some(2)),
-            ("lucky", None, Some(Slot::Helm), Some(6)),
-            ("forge", None, Some(Slot::Cape), Some(4)),
-            ("forge", Some("vim"), None, None),
-            ("lucky", Some("spiral carve"), None, Some(5)),
-            ("forge", None, None, None),
+    async fn equipping_by_enhancement_uses_the_matching_slots_and_selected_id() {
+        let lucky = json!({"patternId":9, "procId":0});
+        for (enhancement, special, slot, wanted) in [
+            (
+                "lucky",
+                None,
+                None,
+                json!({"Weapon":lucky, "ar":lucky, "he":lucky, "ba":lucky}),
+            ),
+            ("lucky", None, Some(Slot::Helm), json!({"he":lucky})),
+            (
+                "forge",
+                None,
+                Some(Slot::Cape),
+                json!({"ba":{"patternId":10,"procId":0}}),
+            ),
+            (
+                "lucky",
+                Some("spiral carve"),
+                None,
+                json!({"Weapon":{"patternId":9,"procId":2}}),
+            ),
+            ("forge", None, None, json!(null)),
         ] {
-            let replies = expected.map_or_else(Vec::new, |id: u32| {
-                vec![(
-                    "inventory.equip",
-                    vec![json!({ "cmd": "equipItem", "ItemID": id, "uid": UID })],
-                )]
+            let valid = !wanted.is_null();
+            let loader = FakeLoader::new(move |callback, args| {
+                Ok(match callback {
+                    "player.getReadiness" => readiness(true, true, true),
+                    "inventory.bestEnhancedItem" => {
+                        assert_eq!(args, &[bridge::from_json(wanted.clone())]);
+                        Value::Number(5.0)
+                    }
+                    "inventory.getItem" => {
+                        assert_eq!(args, &[by_id(5)]);
+                        bridge::from_json(json!({"itemId":5, "equipped":true}))
+                    }
+                    _ => panic!("unexpected {callback}"),
+                })
             });
-            let (loader, events, bag) = bag(items(), replies);
-            let subscribe = |wants| events.subscribe(wants);
             assert_eq!(
                 equip_by_enhancement(
                     &loader,
-                    subscribe,
+                    |_| unreachable!(),
                     &CombatCooldown::default(),
                     enhancement,
                     special,
@@ -1235,20 +1244,8 @@ mod tests {
                     false
                 )
                 .await,
-                Ok(expected.is_some()),
-                "{enhancement} {special:?} {slot:?}"
+                Ok(valid)
             );
-            let equipped: Vec<u32> = bag
-                .borrow()
-                .items
-                .iter()
-                .filter(|row| row.get("equipped") == Some(&Value::Bool(true)))
-                .filter_map(|row| match row.get("itemId") {
-                    Some(Value::Number(id)) => Some(*id as u32),
-                    _ => None,
-                })
-                .collect();
-            assert_eq!(equipped, expected.into_iter().collect::<Vec<_>>());
         }
     }
 
