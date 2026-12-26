@@ -127,7 +127,7 @@ fn snapshot_sidebar_update_card() {
     let folder = crate::test_support::scratch("client-update-card");
     for path in mira_ui::snapshot_with(
         "client-update-card",
-        gpui::size(px(720.0), px(360.0)),
+        gpui::size(px(960.0), px(360.0)),
         move |_, cx| {
             crate::settings::init(folder.join("settings.json"), cx);
             cx.set_global(crate::updates::UpdateController::preview(
@@ -138,21 +138,9 @@ fn snapshot_sidebar_update_card() {
             cx.new(|_| Shown(client))
         },
         |cx, owner| {
-            for nudge in [0.0, 1.0] {
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: gpui::point(px(188.0 + nudge), px(340.0)),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                    window.refresh();
-                })
-                .unwrap();
-                cx.run_until_parked();
-            }
+            sidebar::hover(188.0, 340.0)(cx, owner);
             cx.advance_clock(std::time::Duration::from_secs(1));
+            sidebar::hover(245.0, 338.0)(cx, owner);
         },
     ) {
         assert!(path.exists(), "{} was not written", path.display());
