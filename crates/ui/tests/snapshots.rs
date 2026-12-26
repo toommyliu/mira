@@ -8,7 +8,7 @@ use mira_ui::{
     ActiveTheme as _, FOCUS_SCOPE, Tone, click, hover, mouse_down, move_pointer,
     primitives::{
         Button, Checkbox, CheckedState, Dot, DropdownMenu, Icon, List, ListItem, MenuItem, Popover,
-        Select, SelectOption, Switch, Tab, Tabs,
+        Select, Switch, Tab, Tabs,
         button::{Size, Variant},
     },
     snapshot,
@@ -536,16 +536,8 @@ fn snapshot_menu() {
                     }),
             )
             .child(
-                Select::new(
-                    "room",
-                    "Room",
-                    vec![
-                        SelectOption::new("Ledgermayne").description("Default room"),
-                        SelectOption::new("Moreskulls"),
-                    ],
-                    Some(0),
-                )
-                .width(px(180.0)),
+                Select::new("room", "Room", ["Ledgermayne", "Moreskulls"], Some(0))
+                    .width(px(180.0)),
             )
             .into_any_element()
     });
