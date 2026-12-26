@@ -41,7 +41,9 @@ use crate::{
             CloseSession, ToggleSidebar, bar_icon_button, drag_area, games_close,
             traffic_lights_inset,
         },
-        redacted, updates,
+        redacted,
+        shortcuts::keys_for,
+        updates,
     },
 };
 
@@ -286,6 +288,7 @@ impl Manager {
                 .opacity(updates::arrival(window, cx))
         });
         let toggle = bar_icon_button("sidebar-toggle", glyph, label)
+            .when_some(keys_for(&ToggleSidebar, cx), Button::shortcut)
             .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)));
         h_flex()
             .absolute()
