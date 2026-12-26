@@ -272,7 +272,7 @@ export function rootChangelog(docs: string): string {
 
 export type Plan = "bump" | "resume";
 
-export const releaseCommit = /^chore: release \d+\.\d+\.\d+$/;
+export const releaseCommit = /^chore: release (\d+\.\d+\.\d+)(?: \(#\d+\))?$/;
 
 export function releaseSubject(version: Version): string {
   return `chore: release ${formatVersion(version)}`;
@@ -285,7 +285,7 @@ export function plan(
   latest: string | null,
 ): Plan {
   const name = formatVersion(version);
-  const resumable = name === formatVersion(current) && head === releaseSubject(version);
+  const resumable = name === formatVersion(current) && releaseCommit.exec(head)?.[1] === name;
   if (latest === `v${name}`) {
     if (resumable) return "resume";
     throw new Error(`${name} is already published`);
@@ -477,6 +477,123 @@ async function publish(versionText: string, notesPath: string, dryRun: boolean):
   console.log(afterPublish);
 }
 
+function githubApi(
+  method: "POST" | "PUT",
+  path: string,
+  fields: Record<string, string>,
+  select: string,
+) {
+  const args = Object.entries(fields).flatMap(([key, value]) => ["-f", `${key}=${value}`]);
+  return execFileSync("gh", ["api", "-X", method, path, ...args, "--jq", select], {
+    cwd: root,
+    encoding: "utf8",
+    stdio: "pipe",
+  }).trim();
+}
+
+// GitHub signs the squash. Build that exact commit before moving the default branch.
+async function squashRelease(slug: string, remote: string, tip: string, version: Version) {
+  const title = releaseSubject(version);
+  const tree = run("git", ["rev-parse", "HEAD^{tree}"]).trim();
+  const base = `mira-release/${formatVersion(version)}-${tip.slice(0, 12)}-${tree.slice(0, 12)}`;
+  const head = `${base}-changes`;
+  const baseRef = `refs/heads/${base}`;
+  const headRef = `refs/heads/${head}`;
+  const pulls = `repos/${slug}/pulls`;
+
+  function findPull() {
+    const matches: { number: number; head: string; sha: string | null }[] = JSON.parse(
+      run("gh", [
+        "api",
+        `${pulls}?base=${base}&state=all`,
+        "--jq",
+        `[.[] | select(.head.ref == "${head}" and .head.repo.full_name == "${slug}" and
+          .user.login == "github-actions[bot]" and (.merged_at or .state == "open")) |
+          {number, head: .head.sha, sha: (if .merged_at then .merge_commit_sha else null end)}]`,
+      ]),
+    );
+    return matches[0];
+  }
+
+  const prior = findPull();
+  let proposal = prior?.head ?? run("git", ["rev-parse", "HEAD"]).trim();
+  let sha = prior?.sha;
+  let number = prior?.number;
+  let cleanupFailed = false;
+  function cleanup() {
+    const refs = run("git", ["ls-remote", remote, headRef, baseRef]);
+    const deletions = [];
+    for (const line of refs.trim().split("\n")) {
+      const [oid, ref] = line.split("\t");
+      if (
+        (ref === headRef && oid === proposal) ||
+        (ref === baseRef && (oid === tip || oid === sha))
+      ) {
+        deletions.push(`--force-with-lease=${ref}:${oid}`, `:${ref}`);
+      }
+    }
+    if (deletions.length) run("git", ["push", "--atomic", remote, ...deletions], true);
+  }
+  try {
+    if (!sha) {
+      const pending = run("git", ["ls-remote", remote, headRef]).split("\t")[0];
+      if (pending) {
+        fetchCommit(remote, pending);
+        if (run("git", ["show", "-s", "--format=%P %T", pending]).trim() !== `${tip} ${tree}`) {
+          throw new Error(`Unexpected release changes on ${head}`);
+        }
+        proposal = pending;
+      }
+      // Empty leases let a retry restore either missing ref without overwriting another commit.
+      const leases = [baseRef, headRef].map((ref) => `--force-with-lease=${ref}:`);
+      const changes = [`${tip}:${baseRef}`, `${proposal}:${headRef}`];
+      run("git", ["push", "--atomic", ...leases, remote, ...changes], true);
+      number ??= Number(githubApi("POST", pulls, { title, head, base }, ".number"));
+      const squash = {
+        sha: proposal,
+        merge_method: "squash",
+        commit_title: `${title} (#${number})`,
+        commit_message: "",
+      };
+      for (let attempt = 0; ; attempt++) {
+        try {
+          sha = githubApi("PUT", `${pulls}/${number}/merge`, squash, ".sha");
+          break;
+        } catch (error) {
+          const merged = findPull();
+          if (merged?.number === number && merged.sha) {
+            sha = merged.sha;
+            break;
+          }
+          // GitHub can return 405 while it computes mergeability for a new PR.
+          if (attempt >= 2 || !(error instanceof Error && error.message.includes("HTTP 405")))
+            throw error;
+          await new Promise((resolve) => setTimeout(resolve, 1000 * (attempt + 1)));
+        }
+      }
+    }
+    if (
+      !sha ||
+      !/^[a-f0-9]{40}$/.test(sha) ||
+      fetchCommit(remote, sha) !== sha ||
+      run("git", ["show", "-s", "--format=%P %T %s", sha]).trim() !==
+        `${tip} ${tree} ${title} (#${number})`
+    ) {
+      throw new Error(`Unexpected squash commit for ${title}`);
+    }
+    run("git", ["checkout", "--quiet", "--detach", sha]);
+  } finally {
+    try {
+      cleanup();
+    } catch (error) {
+      console.warn("Could not remove release branches", error);
+      cleanupFailed = true;
+    }
+  }
+  // GitHub may have auto-deleted the head between ls-remote and push.
+  if (cleanupFailed) cleanup();
+}
+
 async function ci(versionText: string, notesPath: string): Promise<void> {
   if (process.env["GITHUB_ACTIONS"] !== "true") {
     throw new Error("Releases run in the Release workflow. Start one with pnpm release publish");
@@ -507,8 +624,27 @@ async function ci(versionText: string, notesPath: string): Promise<void> {
       changelogPath,
       rootChangelogPath,
     ]);
+    await squashRelease(slug, remote, tip, version);
   }
   const sha = run("git", ["rev-parse", "HEAD"]).trim();
+  const tagName = `v${formatVersion(version)}`;
+  const [target] = run("git", ["ls-remote", remote, `refs/tags/${tagName}`]).split("\t");
+  if (target && target !== sha) throw new Error(`${tagName} points to another commit`);
+  const { owner, name } = manifestRepository(manifest);
+  const query = `query($owner: String!, $name: String!, $sha: GitObjectID!) {
+      repository(owner: $owner, name: $name) {
+        object(oid: $sha) {
+          ... on Commit { signature { ... on GpgSignature { isValid wasSignedByGitHub } } }
+        }
+      }
+    }`;
+  const signed = githubApi(
+    "POST",
+    "graphql",
+    { query, owner, name, sha },
+    ".data.repository.object.signature | .isValid and .wasSignedByGitHub",
+  );
+  if (signed !== "true") throw new Error(`Missing GitHub signature on ${sha}`);
   await publishAssets(slug, sha, formatVersion(version), body, existing, {
     kind: "stable",
     previous: tag,

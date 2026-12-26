@@ -67,6 +67,7 @@ test("the body is the condensed notes, then the full changelog in a disclosure",
     [
       "a1b2c3d4e5\x1ffeat: show updates in the sidebar\x1fLonger body\x1e",
       "f6e5d4c3b2\x1fchore: release 0.1.2\x1f\x1e",
+      "e4a5d4c3b2\x1fchore: release 0.1.3 (#42)\x1f\x1e",
       "0011223344\x1ffix: stop the spinner outgrowing its icon\x1f\x1e",
     ].join("\n"),
   );
@@ -255,6 +256,8 @@ test("the root changelog is the docs changelog under a heading instead of frontm
 
 test("a publish bumps a newer version, resumes its own release commit, and refuses the rest", () => {
   const v = parseVersion;
+  assert.equal(plan(v("0.1.8"), v("0.1.8"), "chore: release 0.1.8 (#42)", "v0.1.7"), "resume");
+  assert.throws(() => plan(v("0.1.8"), v("0.1.8"), "chore: release 0.1.9 (#42)", "v0.1.7"));
   assert.equal(plan(v("0.1.8"), v("0.1.7"), "fix: something", "v0.1.7"), "bump");
   assert.equal(plan(v("0.1.8"), v("0.1.8"), "chore: release 0.1.8", "v0.1.7"), "resume");
   assert.equal(plan(v("0.1.8"), v("0.1.8"), "chore: release 0.1.8", "v0.1.8"), "resume");

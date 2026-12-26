@@ -70,6 +70,7 @@ jobs:
     needs: plan
     permissions:
       contents: write
+      pull-requests: write
       actions: read
     name: Release
     if: |
