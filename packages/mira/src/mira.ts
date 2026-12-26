@@ -765,7 +765,7 @@ const moveEach = (op: "deposit" | "withdraw", queries: readonly ItemQuery[]) =>
   });
 
 export const Bank = {
-  /** @deprecated Since 0.6.0. Use {@link Bank.open} before removal in 0.7.0. */
+  /** @deprecated Since 0.6.0. Use {@link Bank.open} before removal in 0.8.0. */
   load: () => bank<boolean>("load"),
   getItems: () => bank<readonly Item[]>("items"),
   getItem: (query: ItemQuery) => bank<Item | null>("item", { query }),
@@ -884,7 +884,7 @@ export const Quests = {
   /** @returns `false` if the quest isn't available or hasn't been loaded with {@link Quests.get}. */
   isAvailable: (questId: number) => quests<boolean>("available", { questId }),
   canComplete: (questId: number) => quests<boolean>("canComplete", { questId }),
-  /** @deprecated Since 0.6.0. Use {@link Quests.canComplete} before removal in 0.7.0. */
+  /** @deprecated Since 0.6.0. Use {@link Quests.canComplete} before removal in 0.8.0. */
   getMaxTurnIns: (questId: number) => quests<number>("maxTurnIns", { questId }),
   /** @returns `true` if accepted or already in progress. */
   accept: (questId: number, options: QuestLoadOptions = {}) =>
