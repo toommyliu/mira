@@ -9,16 +9,11 @@ package {
   import flash.utils.Dictionary;
   import flash.utils.getQualifiedClassName;
   import it.gotoandplay.smartfoxserver.handlers.ExtHandler;
-  import liteAssets.draw.dEntry;
   import liteAssets.draw.FavStore;
 
   public class Game extends MovieClip {
-    // The loader resolves these classes by name through the game domain.
-    private static const LINKED:Array = [
-      ExtHandler, QFrameMC, LPFElementInvAQRow, LPFElementListItemItem, dEntry, DFrame2MC,
-      MonsterMC, LPFPanelBg, LPFPanelBg2, LPFPanelShopAQ, LPFPanelMergeShop,
-      LPFPanelListShopInvA, FavStore
-    ];
+    // Only the monster copy menu has all its classes in this client.
+    private static const LINKED:Array = [ExtHandler, cProto, MonsterMC, DFrame2MC, FavStore];
 
     public static var objLogin:Object = {iAge: 20, iUpgDays: 1, iEmailStatus: 3};
     public var params:Object = {};
@@ -144,6 +139,23 @@ package {
         world.actions.active.push({index: i, isOK: true, mp: 2, cd: 100, ts: 0, tgt: "h", ref: "a" + i, range: 15});
       }
     }
+
+    public function stockShop():void {
+      var blade:Object = {
+        ItemID: 30, ShopItemID: 31, sName: "Blade", sType: "Sword", iLvl: 50,
+        iCost: 100, bCoins: 0, iQSindex: -1
+      };
+      var me:Object = world.myAvatar;
+      me.objData = {intLevel: 20, intGold: 5000, iBagSlots: 20};
+      me.isItemInInventory = me.isItemInBank = function(id:int):Boolean { return false; };
+      world.shopinfo = {ShopID: 5, sField: "", items: [blade]};
+      world.curRoom = 1;
+      world.coolDown = function(action:String):Boolean { return true; };
+      world.maximumShopBuys = function(item:Object):int { return 1; };
+      sfc.sendXtMessage = record("xt");
+    }
+
+    public function isHouseItem(item:Object):Boolean { return item.sType == "House"; }
 
     public function showDialog(shown:Boolean):void {
       if (shown) addChild(mcConnDetail);
@@ -532,6 +544,7 @@ package {
 
     public function setupExtras():void {
       world = new MovieClip();
+      world.monster = addChild(new MonsterMC());
       world.map = new MovieClip();
       world.CHARS = world.addChild(new MovieClip());
       sfc = new MovieClip();

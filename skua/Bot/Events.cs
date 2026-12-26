@@ -115,8 +115,15 @@ public sealed class Events(Game game, Func<IScriptInterface> bot) : IScriptEvent
                 bot().Map.LastMap = map;
                 Raise(nameof(MapChanged), map);
                 break;
-            case "ct" when Subscribed(nameof(PlayerDeath)) && data["p"] is JObject players
-                && players[bot().Player.Username.ToLowerInvariant()] is JObject player && player.Value<int?>("intHP") == 0:
+            case "ct" when data["p"] is JObject players:
+                var combat = (Members.Combat)bot().Combat;
+                var pause = combat.AttackPause;
+                if (pause is null && !Subscribed(nameof(PlayerDeath)))
+                    break;
+                if (!PlayerDied(players))
+                    break;
+                if (pause is not null)
+                    combat.ResumeAttacks(pause);
                 Raise(nameof(PlayerDeath));
                 break;
             case "sellItem":
@@ -160,6 +167,20 @@ public sealed class Events(Game game, Func<IScriptInterface> bot) : IScriptEvent
                 Messenger.Send(new BankLoadedMessage());
                 break;
         }
+    }
+
+    private bool PlayerDied(JObject players)
+    {
+        string? username = null;
+        foreach (var (name, data) in players)
+        {
+            if (data is not JObject player || player.Value<int?>("intHP") != 0)
+                continue;
+            username ??= bot().Player.Username.ToLowerInvariant();
+            if (name == username)
+                return true;
+        }
+        return false;
     }
 
     private static bool? Flag(JToken? value) => value?.ToString() switch
