@@ -806,6 +806,27 @@ fn an_arrow_scrolls_back_to_the_checked_row(cx: &mut TestAppContext) {
     assert!(cx.debug_bounds("scroll-to-checked").is_none());
 }
 
+#[gpui::test]
+fn scrolling_past_either_end_does_not_flash_the_arrow(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, point, px};
+    for (index, row, delta) in [(28, "row-28", -1000.0), (1, "row-1", 1000.0)] {
+        let cx = checked_far_away(index, true, cx);
+        let position = cx.debug_bounds("row-2").unwrap().center();
+        cx.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.0), px(delta))),
+            ..Default::default()
+        });
+        // Check the first frame, before a second layout could hide a stray arrow.
+        let checked = cx.debug_bounds(row).unwrap();
+        assert!(
+            checked.top() >= px(0.0) && checked.bottom() <= px(240.0),
+            "{checked:?}"
+        );
+        assert!(cx.debug_bounds("scroll-to-checked").is_none());
+    }
+}
+
 fn assert_clear_of_arrow(row: &'static str, cx: &mut VisualTestContext) {
     use gpui::px;
     settle(cx);
