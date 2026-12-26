@@ -464,8 +464,8 @@ test("unsupported reply serialization and duplicate flattened fields fail genera
     ["../domain/players", "x: f64,", "x: Unknown,", /Unresolved Unknown/],
     [
       "../domain/world",
-      "serializer.serialize_f64(f64::from(self.0))",
-      'serializer.serialize_str("text")',
+      "pub(crate) mon_map_id: MonMapId,",
+      '#[serde(serialize_with = "MonMapId::as_text")] pub(crate) mon_map_id: MonMapId,',
       /Unsupported reply serializer/,
     ],
     ["reply", "serializer.serialize_bool(OK)", "serializer.serialize_bool(!OK)", /success flag/],

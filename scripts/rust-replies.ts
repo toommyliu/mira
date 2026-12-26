@@ -359,20 +359,7 @@ export class Replies {
       throw new Error(`Missing reply type arguments for ${path}`);
     const params = new Map(parameters.map((key, i) => [key, args[i]!]));
     const resolve: Resolve = (type, serializer) => {
-      if (
-        serializer &&
-        !(
-          path === "domain::world::Monster" &&
-          ["MonMapId", "MonsterId"].includes(type) &&
-          serializer === `${type}::serialize_number` &&
-          owner
-            .implementation(type)
-            .includes(
-              "fn serialize_number<S:Serializer>(&self,serializer:S)->Result<S::Ok,S::Error>{serializer.serialize_f64(f64::from(self.0))}",
-            )
-        )
-      )
-        throw new Error(`Unsupported reply serializer ${serializer} in ${path}`);
+      if (serializer) throw new Error(`Unsupported reply serializer ${serializer} in ${path}`);
       return this.resolve(owner, type, path, params);
     };
     for (const rule of rules) {
