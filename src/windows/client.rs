@@ -524,6 +524,7 @@ impl Client {
     ) -> Task<anyhow::Result<WindowHandle<Self>>> {
         cx.open_window(options, move |window, cx| {
             settings::follow_system(window);
+            super::native::anchor_content_during_resize(window, cx);
             let view =
                 Client::new(shared, blank_tab, window, cx).expect("create the AQW player view");
             let weak = view.downgrade();
