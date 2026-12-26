@@ -1,7 +1,7 @@
 use super::*;
 use crate::scripting::{
-    feeds::Request as F, inventory::Request as I, packets::Request as PK, player::Request as P,
-    quests::Request as Q,
+    feeds::Request as F, inventory::Request as I, items::Request as Items, packets::Request as PK,
+    player::Request as P, quests::Request as Q,
 };
 
 #[test]
@@ -488,7 +488,7 @@ fn vendored_scripts() -> (Folder, Vec<String>) {
 #[test]
 fn dailies_report_load_failures_maxed_rewards_and_each_spin_separately() {
     let (folder, _) = vendored_scripts();
-    let run = |script: &str, loaded: bool| {
+    let run = |script: &str, loaded: bool, gear: &'static str| {
         let player = FakePlayer::default().answering(move |request, _| match request {
             Request::Player(P::Ready | P::Member | P::JoinMap { .. }) => Some(Ok(json!(true))),
             Request::Quests(Q::LoadBatch {
@@ -501,7 +501,11 @@ fn dailies_report_load_failures_maxed_rewards_and_each_spin_separately() {
                 "rewards": [{ "itemId": 5586, "maxStack": 5 }]
             }))),
             Request::Inventory(I::Item { .. }) => Some(Ok(json!({ "quantity": 5 }))),
-            Request::Inventory(I::Contains { .. }) => Some(Ok(json!(true))),
+            Request::Items(Items::Ensure {
+                query: crate::domain::inventory::ItemQuery::ItemId { item_id: 45739 },
+                quantity: Some(quantity),
+            }) if quantity.needed() == Some(3) => Some(Ok(json!(gear))),
+            Request::Inventory(I::Quantity { .. }) => Some(Ok(json!(0))),
             Request::Quests(Q::Available {
                 quest_id: 3075 | 3076,
             }) => Some(Ok(json!(false))),
@@ -524,22 +528,30 @@ fn dailies_report_load_failures_maxed_rewards_and_each_spin_separately() {
     };
 
     for (script, id) in [("elders-blood", 802), ("wheel-of-doom", 3075)] {
-        let failed = run(script, false);
+        let failed = run(script, false, "held");
         assert_eq!(
             failure(&failed.outcome).0,
             format!("Quest {id} didn't load.")
         );
     }
 
-    let elders = run("elders-blood", true);
+    let elders = run("elders-blood", true, "held");
     assert_eq!(elders.outcome, Outcome::Completed);
     assert_eq!(elders.logs, ["You already have 5/5 Elders' Blood."]);
 
-    let wheel = run("wheel-of-doom", true);
+    let wheel = run("wheel-of-doom", true, "held");
     assert_eq!(wheel.outcome, Outcome::Completed);
     assert_eq!(
         wheel.logs,
         ["Daily spin: already spun.", "Weekly spin: won Prize."]
+    );
+
+    let stuck = run("wheel-of-doom", true, "stuck");
+    assert_eq!(stuck.outcome, Outcome::Completed);
+    assert!(stuck.logs[0].contains("couldn't be withdrawn"));
+    assert_eq!(
+        stuck.logs[2],
+        "Weekly spin: needs 3 Gear of Doom, you have 0 in your bag."
     );
 }
 
