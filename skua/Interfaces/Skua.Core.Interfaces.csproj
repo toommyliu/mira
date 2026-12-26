@@ -1,7 +1,6 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <Nullable>annotations</Nullable>
-    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
     <NoWarn>$(NoWarn);CS0108;SYSLIB0014</NoWarn>
     <WeaverConfiguration>
       <Weavers>
@@ -10,7 +9,6 @@
     </WeaverConfiguration>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="*.cs" />
     <PackageReference Include="Caseless.Fody" Version="1.9.1" PrivateAssets="all" />
     <ProjectReference Include="../Models/Skua.Core.Models.csproj" />
     <ProjectReference Include="../Api/Mira.Skua.Api.csproj" />
