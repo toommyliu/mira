@@ -257,6 +257,11 @@ fn skua_reloads_options_when_a_missing_core_helper_appears(cx: &mut gpui::TestAp
         assert!(scripts.launch(cx).unwrap().1.is_empty())
     });
     load(9, cx);
+    let calls = fs::read_to_string(calls).unwrap();
+    assert!(
+        !calls.contains("--packages"),
+        "a folder with its own CoreBots.cs compiles only its own files"
+    );
 }
 
 #[gpui::test]

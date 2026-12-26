@@ -11,7 +11,7 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 
-use super::{Align, Placement, Side, hover_card::Card, placement::COLLISION_MARGIN};
+use super::{Align, Kbd, Placement, Side, hover_card::Card, placement::COLLISION_MARGIN};
 use crate::{ActiveTheme as _, Theme, motion, motion::From, nav};
 
 #[derive(IntoElement)]
@@ -78,7 +78,7 @@ impl RenderOnce for Tooltip {
         hover(
             trigger,
             (self.id, "tooltip").into(),
-            Help::Label(self.label),
+            Help::Label(self.label, None),
             focused,
             self.placement,
             window,
@@ -88,21 +88,21 @@ impl RenderOnce for Tooltip {
 }
 
 pub(crate) enum Help {
-    Label(SharedString),
+    Label(SharedString, Option<SharedString>),
     Card(Card),
 }
 
 impl Help {
     fn kind(&self) -> Kind {
         match self {
-            Help::Label(_) => Kind::Tooltip,
+            Help::Label(..) => Kind::Tooltip,
             Help::Card(_) => Kind::Card,
         }
     }
 
     fn panel(self, theme: &Theme, window: &Window) -> Div {
         match self {
-            Help::Label(label) => panel(label, theme),
+            Help::Label(label, keys) => panel(label, keys, theme),
             Help::Card(card) => super::hover_card::popup(card, theme, window),
         }
     }
@@ -339,6 +339,7 @@ pub fn attach(
     trigger: Stateful<Div>,
     id: impl Into<ElementId>,
     label: SharedString,
+    keys: Option<SharedString>,
     focused: bool,
     window: &mut Window,
     cx: &mut App,
@@ -346,7 +347,7 @@ pub fn attach(
     hover(
         trigger,
         id.into(),
-        Help::Label(label),
+        Help::Label(label, keys),
         focused,
         Placement::new(Side::Top, Align::Center),
         window,
@@ -467,8 +468,8 @@ pub(crate) fn hover(
         })
 }
 
-fn panel(label: SharedString, theme: &Theme) -> Div {
-    div()
+fn panel(label: SharedString, keys: Option<SharedString>, theme: &Theme) -> Div {
+    let panel = div()
         .max_w(px(320.0))
         .py(theme.space(1.0))
         .px(theme.space(2.0))
@@ -476,6 +477,13 @@ fn panel(label: SharedString, theme: &Theme) -> Div {
         .bg(theme.foreground)
         .text_color(theme.background)
         .text_size(theme.typography.secondary)
-        .line_height(theme.typography.secondary_line)
-        .child(label)
+        .line_height(theme.typography.secondary_line);
+    match keys {
+        Some(keys) => panel
+            .flex()
+            .gap(theme.space(2.0))
+            .child(div().min_w_0().child(label))
+            .child(Kbd::hint(keys)),
+        None => panel.child(label),
+    }
 }

@@ -168,7 +168,9 @@ const rowFields = {
       path: Schema.String,
       phase: Phase,
       activity: Text,
-      since: Schema.NullOr(Millis),
+      time: Schema.NullOr(
+        Schema.Struct({ kind: Schema.Literals(["running", "ended"]), at: Millis }),
+      ),
     }),
   ),
   blocker: Schema.NullOr(Blocker),

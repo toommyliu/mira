@@ -1027,7 +1027,7 @@ impl Manager {
                     .child(
                         Button::icon("new-setup", Icon::Plus, "New setup")
                             .size(Size::Small)
-                            .tooltip("New setup (⌘N)")
+                            .shortcut("⌘N")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.new_setup(window, cx)),
                             ),

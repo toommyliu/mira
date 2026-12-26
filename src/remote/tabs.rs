@@ -25,7 +25,7 @@ use crate::{
     scripting::{DialogId, DialogRequest},
     tabs::{
         access::TabSummary,
-        jobs::ScriptPhase,
+        jobs::{ScriptPhase, ScriptTime},
         presence::{Character, Login, Place, Presence, Standing, Waits},
         queue::QueuedJobId,
         registry::TabRegistry,
@@ -504,7 +504,14 @@ struct TabScript<'a> {
     path: String,
     phase: Phase,
     activity: Option<SharedString>,
-    since: Option<u64>,
+    time: Option<Time>,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+enum Time {
+    Running { at: u64 },
+    Ended { at: u64 },
 }
 
 #[derive(Serialize)]
@@ -732,7 +739,14 @@ impl Projection<'_> {
             path: short_path(&shown.entry),
             phase: phase(&shown.phase),
             activity: live.and_then(|s| s.activity.clone()),
-            since: shown.since.map(|at| self.clock.unix_ms(at)),
+            time: shown.time().map(|time| match time {
+                ScriptTime::Running(at) => Time::Running {
+                    at: self.clock.unix_ms(at),
+                },
+                ScriptTime::Ended(at) => Time::Ended {
+                    at: self.clock.unix_ms(at),
+                },
+            }),
         });
         let (login, percent, attempt) = match live.map(|s| &s.login) {
             Some(Login::Loading(p)) => (LoginState::Loading, *p, None),
@@ -972,7 +986,7 @@ mod tests {
             self, AccountId,
             setups::{Setup, SetupId, Step},
         },
-        tabs::presence::fixtures::online,
+        tabs::presence::{ScriptState, Summary, fixtures::online},
     };
     use tokio::sync::oneshot;
     #[gpui::test]
@@ -1474,6 +1488,33 @@ mod tests {
             serde_json::from_str(include_str!("../../packages/web/test/fixtures/row.json"))
                 .unwrap();
         assert_eq!(json!(projection.row(&presence, None)), row);
+    }
+
+    #[test]
+    fn a_row_says_whether_its_scripts_time_is_its_start_or_its_end() {
+        let clock = Clock {
+            instant: Instant::now(),
+            unix_ms: 1_700_000_090_000,
+        };
+        let projection = Projection {
+            clock: &clock,
+            library: None,
+        };
+        let at = clock.instant - Duration::from_secs(90);
+        let running = json!({ "kind": "running", "at": 1_700_000_000_000_u64 });
+        let ended = json!({ "kind": "ended", "at": 1_700_000_000_000_u64 });
+        for (phase, time) in [
+            (ScriptPhase::Running, &running),
+            (ScriptPhase::Stopping, &running),
+            (ScriptPhase::Finished, &ended),
+            (ScriptPhase::Stopped, &ended),
+            (ScriptPhase::Held, &Value::Null),
+        ] {
+            let script = ScriptState::test("/s/hunt.ts", phase.clone(), Some(at));
+            let presence = Presence::Open(Summary::test(Login::Online, Some(script)));
+            let row = json!(projection.row(&presence, None));
+            assert_eq!(&row["script"]["time"], time, "{phase:?}");
+        }
     }
 
     #[gpui::test]

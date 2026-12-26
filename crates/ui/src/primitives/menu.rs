@@ -1,16 +1,19 @@
 use std::{
     cell::{Cell, RefCell},
+    cmp::Ordering,
     collections::HashMap,
     ops::Range,
     rc::Rc,
+    time::Duration,
 };
 
 use gpui::{
     Anchored, AnyElement, App, Bounds, Context, DispatchPhase, Div, ElementId, Entity, FocusHandle,
-    HitboxBehavior, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    HitboxBehavior, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
     MouseDownEvent, ParentElement, Pixels, Point, RenderOnce, Role, ScrollHandle, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Toggled, Window, canvas,
-    deferred, div, point, prelude::FluentBuilder as _, px,
+    Stateful, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Toggled, Window,
+    canvas, deferred, div, linear_color_stop, linear_gradient, point, prelude::FluentBuilder as _,
+    px,
 };
 
 use super::{
@@ -64,7 +67,6 @@ pub struct MenuItem {
     shortcut: Option<SharedString>,
     key: Option<SharedString>,
     checked: Option<bool>,
-    current: Option<SharedString>,
     lead: Option<AnyElement>,
     mark: Mark,
     disabled: bool,
@@ -88,7 +90,6 @@ impl MenuItem {
             shortcut: None,
             key: None,
             checked: None,
-            current: None,
             lead: None,
             mark: Mark::Check,
             disabled: false,
@@ -175,11 +176,6 @@ impl MenuItem {
 
     pub fn checked(mut self, on: bool) -> Self {
         self.checked = Some(on);
-        self
-    }
-
-    pub fn current(mut self, label: impl Into<SharedString>) -> Self {
-        self.current = Some(label.into());
         self
     }
 
@@ -321,6 +317,7 @@ pub(crate) struct MenuState {
     row: Option<FocusHandle>,
     trigger_bounds: Rc<Cell<Bounds<Pixels>>>,
     reveal: Cell<bool>,
+    reveal_submenu: Cell<bool>,
     pointer: Option<Point<Pixels>>,
     started: bool,
     pub(crate) opened_from_keyboard: bool,
@@ -359,6 +356,7 @@ impl MenuState {
             row: None,
             trigger_bounds: Rc::default(),
             reveal: Cell::new(false),
+            reveal_submenu: Cell::new(false),
             pointer: None,
             started: false,
             opened_from_keyboard: false,
@@ -567,6 +565,7 @@ fn activate(
         state.update(cx, |menu, cx| {
             menu.highlighted = Some(index);
             menu.submenu = Some((index, first));
+            menu.reveal_submenu.set(first.is_some());
             cx.notify();
         });
         return;
@@ -666,6 +665,7 @@ fn key_down(
         if let Some(next) = next {
             state.update(cx, |menu, cx| {
                 menu.submenu = Some((parent, Some(next)));
+                menu.reveal_submenu.set(true);
                 cx.notify();
             });
         }
@@ -743,28 +743,52 @@ fn back_to_row(state: &Entity<MenuState>, window: &mut Window, cx: &mut App) {
 }
 
 fn reveal_highlighted(
-    menu: &MenuState,
+    pending: &Cell<bool>,
+    handle: &ScrollHandle,
     highlighted: Option<usize>,
-    scrolled: Range<usize>,
+    scrolled: &Range<usize>,
+    checked: Option<&Checked>,
+    layout: Layout,
     window: &mut Window,
 ) -> Option<usize> {
-    if !menu.reveal.get() {
+    if !pending.get() {
         return None;
     }
     let Some(index) = highlighted
         .filter(|index| scrolled.contains(index))
         .map(|index| index - scrolled.start)
     else {
-        menu.reveal.set(false);
+        pending.set(false);
         return None;
     };
-    if menu.rest_scroll.bounds().size.height <= Pixels::ZERO {
+    if handle.bounds().size.height <= Pixels::ZERO {
         window.request_animation_frame();
         return Some(index);
     }
-    menu.reveal.set(false);
-    menu.rest_scroll.scroll_to_item(index);
+    pending.set(false);
+    if let Some(checked) = checked {
+        scroll_clear_of_arrow(handle, index, checked.index, arrow_fade(layout));
+    }
+    handle.scroll_to_item(index);
     Some(index)
+}
+
+fn arrow_fade(layout: Layout) -> Pixels {
+    layout.control * 1.5
+}
+
+fn scroll_clear_of_arrow(handle: &ScrollHandle, index: usize, checked: usize, fade: Pixels) {
+    let Some(row) = handle.bounds_for_item(index) else {
+        return;
+    };
+    let viewport = handle.bounds();
+    let mut offset = handle.offset();
+    offset.y = match checked.cmp(&index) {
+        Ordering::Less => offset.y.max(viewport.top() + fade - row.top()),
+        Ordering::Greater => offset.y.min(viewport.bottom() - fade - row.bottom()),
+        Ordering::Equal => return,
+    };
+    handle.set_offset(offset);
 }
 
 fn current(metas: &[Meta], menu: &MenuState) -> (Option<usize>, Option<(usize, Option<usize>)>) {
@@ -794,7 +818,7 @@ fn scrolled(items: &[MenuItem]) -> Range<usize> {
 struct Checked {
     index: usize,
     label: SharedString,
-    leads: bool,
+    surface: Hsla,
 }
 
 fn checks_lead(items: &[MenuItem]) -> bool {
@@ -806,7 +830,7 @@ fn checks_lead(items: &[MenuItem]) -> bool {
             .any(|item| item.shortcut.is_some() || item.lead.is_some())
 }
 
-fn checked(items: &[MenuItem], scrolled: &Range<usize>) -> Option<Checked> {
+fn checked(items: &[MenuItem], scrolled: &Range<usize>, surface: Hsla) -> Option<Checked> {
     let mut checked = items
         .iter()
         .enumerate()
@@ -815,7 +839,7 @@ fn checked(items: &[MenuItem], scrolled: &Range<usize>) -> Option<Checked> {
     scrolled.contains(&index).then(|| Checked {
         index: index - scrolled.start,
         label: item.label.clone(),
-        leads: checks_lead(items),
+        surface,
     })
 }
 
@@ -894,10 +918,7 @@ fn rows(
     let dismissible = items
         .iter()
         .any(|item| item.dismiss.is_some() && item.end.is_none());
-    let lead = checks_lead
-        || items
-            .iter()
-            .any(|item| item.current.is_some() || item.lead.is_some());
+    let lead = checks_lead || items.iter().any(|item| item.lead.is_some());
     let lead_slot = LEAD_SLOT;
     let count = metas.iter().filter(|meta| meta.navigable).count();
     let mut position = 0;
@@ -916,7 +937,6 @@ fn rows(
                 shortcut,
                 key,
                 checked,
-                current,
                 lead: mark_slot,
                 mark,
                 disabled,
@@ -1062,15 +1082,9 @@ fn rows(
                         .when(!disabled, |row| row.pointer_cursor(theme))
                         .role(role)
                         .aria_label(label.clone())
-                        .when_some(
-                            match (description, current.clone()) {
-                                (Some(description), Some(current)) => {
-                                    Some(SharedString::from(format!("{current}, {description}")))
-                                }
-                                (description, current) => description.or(current),
-                            },
-                            |row, description| row.aria_description(description),
-                        )
+                        .when_some(description, |row, description| {
+                            row.aria_description(description)
+                        })
                         .aria_position_in_set(position)
                         .aria_size_of_set(count)
                         .when_some(shortcut.clone().or(key), |row, keys| {
@@ -1106,16 +1120,10 @@ fn rows(
                                 .justify_center();
                             row.child(match mark_slot {
                                 Some(mark) => slot.child(mark),
-                                None => slot
-                                    .when(current.is_some(), |slot| {
-                                        slot.child(div().size(px(6.0)).rounded_full().bg(fg))
-                                    })
-                                    .when(
-                                        checks_lead
-                                            && checked == Some(true)
-                                            && mark != Mark::Switch,
-                                        |slot| slot.child(Icon::Check),
-                                    ),
+                                None => slot.when(
+                                    checks_lead && checked == Some(true) && mark != Mark::Switch,
+                                    |slot| slot.child(Icon::Check),
+                                ),
                             })
                         })
                         .when_some(start, |row, start| {
@@ -1193,9 +1201,19 @@ impl RenderOnce for OpenSubmenu {
         };
         let index = self.index;
         let max_height = MENU_MAX_HEIGHT.min(window.viewport_size().height - WINDOW_MARGIN * 2.0);
-        let scroll = self.state.read(cx).submenu_scroll.clone();
+        let scroll = menu.submenu_scroll.clone();
         let scrolled = scrolled(&self.items);
-        let checked = checked(&self.items, &scrolled);
+        let checked = checked(&self.items, &scrolled, theme.popover);
+        let revealing = reveal_highlighted(
+            &menu.reveal_submenu,
+            &scroll,
+            self.highlighted,
+            &scrolled,
+            checked.as_ref(),
+            theme.layout,
+            window,
+        );
+        let checked = checked.filter(|checked| revealing != Some(checked.index));
         let [before, rest, after] = split(
             rows(
                 self.items,
@@ -1321,8 +1339,17 @@ pub(super) fn popup_panel(
     let prev_state = state.clone();
     let rest_scroll = menu.rest_scroll.clone();
     let scrolled = scrolled(&items);
-    let revealing = reveal_highlighted(menu, highlighted, scrolled.clone(), window);
-    let checked = checked(&items, &scrolled).filter(|checked| revealing != Some(checked.index));
+    let checked = checked(&items, &scrolled, theme.popover);
+    let revealing = reveal_highlighted(
+        &menu.reveal,
+        &rest_scroll,
+        highlighted,
+        &scrolled,
+        checked.as_ref(),
+        theme.layout,
+        window,
+    );
+    let checked = checked.filter(|checked| revealing != Some(checked.index));
     let [before, rest, after] = split(
         rows(
             items,
@@ -1408,17 +1435,17 @@ fn scroll_to_checked(
     Checked {
         index,
         label,
-        leads,
+        surface,
     }: Checked,
     handle: &ScrollHandle,
     theme: &Theme,
 ) -> Div {
     let handle = handle.clone();
     let layout = theme.layout;
-    let half = layout.space(3.0);
-    let glyph = match away {
-        Away::Above => Icon::ArrowUp,
-        Away::Below => Icon::ArrowDown,
+    let size = layout.space(6.0);
+    let (glyph, angle) = match away {
+        Away::Above => (Icon::ArrowUp, 180.0),
+        Away::Below => (Icon::ArrowDown, 0.0),
     };
     let button = div()
         .id(id)
@@ -1430,11 +1457,11 @@ fn scroll_to_checked(
         .flex()
         .items_center()
         .justify_center()
-        .size(half * 2.0)
+        .size(size)
         .rounded_full()
         .bg(theme.popover)
         .shadow(theme.popup_shadow())
-        .child(theme.surface_ring(theme.layout.space(3.0)))
+        .child(theme.surface_ring(size / 2.0))
         .hover(|button| button.bg(theme.accent))
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .on_click(move |_, window, cx| {
@@ -1445,24 +1472,20 @@ fn scroll_to_checked(
         .child(small_icon(glyph, theme.popover_foreground));
     div()
         .absolute()
-        .left_0()
-        .right_0()
+        .left(PANEL_INSET)
+        .right(PANEL_INSET)
         .map(|edge| match away {
-            Away::Above => edge.top(PANEL_INSET),
-            Away::Below => edge.bottom(PANEL_INSET),
+            Away::Above => edge.top_0().pt(PANEL_INSET),
+            Away::Below => edge.bottom_0().items_end().pb(PANEL_INSET),
         })
         .flex()
-        .map(|edge| {
-            if leads {
-                edge.pl(PANEL_INSET + layout.space(2.0) + LEAD_SLOT / 2.0 - half)
-            } else {
-                edge.justify_end().pr(Scrollbar::GUTTER
-                    + px(2.0)
-                    + layout.space(2.0)
-                    + CHECK_SLOT / 2.0
-                    - half)
-            }
-        })
+        .justify_center()
+        .h(arrow_fade(layout))
+        .bg(linear_gradient(
+            angle,
+            linear_color_stop(surface.opacity(0.8), 0.0),
+            linear_color_stop(surface.opacity(0.0), 1.0),
+        ))
         .child(button)
 }
 
@@ -1568,9 +1591,17 @@ impl RenderOnce for MenuList {
         let keys_metas = metas.clone();
         let leave_state = state.clone();
         let scrolled = scrolled(&self.items);
-        let revealing = reveal_highlighted(state.read(cx), highlighted, scrolled.clone(), window);
-        let checked =
-            checked(&self.items, &scrolled).filter(|checked| revealing != Some(checked.index));
+        let checked = checked(&self.items, &scrolled, theme.card);
+        let revealing = reveal_highlighted(
+            &state.read(cx).reveal,
+            &rest_scroll,
+            highlighted,
+            &scrolled,
+            checked.as_ref(),
+            theme.layout,
+            window,
+        );
+        let checked = checked.filter(|checked| revealing != Some(checked.index));
         let [before, rest, after] = split(
             rows(
                 self.items,
@@ -1684,6 +1715,8 @@ pub struct DropdownMenu {
     default_open: bool,
     beside: bool,
     state: Option<Entity<MenuState>>,
+    refresh: Option<Duration>,
+    toggle: bool,
 }
 
 impl DropdownMenu {
@@ -1698,6 +1731,8 @@ impl DropdownMenu {
             default_open: false,
             beside: false,
             state: None,
+            refresh: None,
+            toggle: false,
         }
     }
 
@@ -1754,6 +1789,16 @@ impl DropdownMenu {
         self
     }
 
+    pub fn refreshes_every(mut self, period: Duration) -> Self {
+        self.refresh = Some(period);
+        self
+    }
+
+    pub fn toggle(mut self, requested: bool) -> Self {
+        self.toggle = requested;
+        self
+    }
+
     pub fn placement(mut self, placement: Placement) -> Self {
         self.placement = placement;
         self
@@ -1804,8 +1849,12 @@ impl RenderOnce for DropdownMenu {
             .unwrap_or_else(|| Button::new((self.id.clone(), "trigger"), "Menu"));
         let label = trigger.label().clone();
         let disabled = trigger.is_disabled();
-        if disabled && state.read(cx).open {
+        let open_now = state.read(cx).open;
+        if open_now && (disabled || self.toggle) {
             close(&state, true, window, cx);
+        } else if self.toggle && !disabled {
+            let first = first_navigable(&(self.items)(window, cx), false);
+            open(&state, first, None, window, cx);
         }
         let is_open = state.read(cx).open;
         let (press, keys) = trigger_handlers(&state, Some(self.items.clone()), None, self.beside);
@@ -1826,6 +1875,21 @@ impl RenderOnce for DropdownMenu {
             .trigger(is_open, press, keys)
             .attach(trigger_probe(&state).into_any_element());
         if is_open {
+            if let Some(period) = self.refresh {
+                window.use_keyed_state((self.id.clone(), "refresh"), cx, |_, cx| {
+                    cx.spawn(async move |timer, cx| {
+                        loop {
+                            cx.background_executor().timer(period).await;
+                            if timer
+                                .update(cx, |_: &mut Task<()>, cx| cx.notify())
+                                .is_err()
+                            {
+                                break;
+                            }
+                        }
+                    })
+                });
+            }
             let mut items = (self.items)(window, cx);
             let id = self.id.clone();
             let has_preview = items.iter().any(|item| item.preview.is_some());

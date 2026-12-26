@@ -17,7 +17,7 @@
     "path": "Bosses/hunt.ts",
     "phase": "needsInput",
     "activity": null,
-    "since": null
+    "time": null
   },
   "blocker": { "kind": "missingInput", "label": "Missing input" },
   "queue": { "paused": false, "waiting": [] },

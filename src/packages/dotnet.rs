@@ -191,7 +191,7 @@ impl DotnetProgress {
             return;
         }
         sweep(&self.root, None);
-        let scripts = home.join(super::SKUA_FOLDER);
+        let scripts = home.join(super::SKUA.folder);
         if !scripts.is_symlink()
             && scripts
                 .join(super::RECEIPT)

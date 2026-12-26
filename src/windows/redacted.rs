@@ -15,7 +15,6 @@ use crate::{
 };
 
 const HIDDEN: &str = "Hidden while Redact is on";
-const HIDDEN_VALUE: &str = "Hidden";
 
 #[derive(Default)]
 struct Store {
@@ -66,19 +65,11 @@ pub(crate) fn on(cx: &App) -> bool {
 }
 
 pub(crate) fn hidden(cx: &App) -> Div {
-    muted(HIDDEN, cx)
-}
-
-pub(crate) fn hidden_value(cx: &App) -> Div {
-    muted(HIDDEN_VALUE, cx)
-}
-
-fn muted(text: &'static str, cx: &App) -> Div {
     let theme = cx.theme();
     div()
         .text_body(theme.typography)
         .text_color(theme.muted_foreground)
-        .child(text)
+        .child(HIDDEN)
 }
 
 pub(crate) fn account_name(

@@ -263,6 +263,7 @@ impl RenderOnce for RadioGroup {
                                 radio,
                                 (id.clone(), SharedString::from(format!("tip-{index}"))),
                                 tip,
+                                None,
                                 checked && ring,
                                 window,
                                 cx,

@@ -95,11 +95,7 @@ impl ScriptState {
     pub(crate) fn queued(entry: &Path, cx: &App) -> Self {
         Self {
             name: script_catalog::name(entry, cx),
-            shown: ScriptSummary {
-                entry: entry.to_path_buf(),
-                phase: ScriptPhase::Queued,
-                since: None,
-            },
+            shown: ScriptSummary::new(entry, ScriptPhase::Queued, None),
         }
     }
 }
@@ -109,11 +105,7 @@ impl ScriptState {
     pub(crate) fn test(entry: &str, phase: ScriptPhase, since: Option<Instant>) -> Self {
         Self {
             name: crate::scripting::catalog::file_name(Path::new(entry)).into(),
-            shown: ScriptSummary {
-                entry: entry.into(),
-                phase,
-                since,
-            },
+            shown: ScriptSummary::new(entry, phase, since),
         }
     }
 }
@@ -132,10 +124,7 @@ pub(crate) struct Summary {
 impl Summary {
     pub(crate) fn test(login: Login, script: Option<ScriptState>) -> Self {
         let (name, status) = match script {
-            Some(ScriptState { name, shown }) => (
-                Some(name),
-                ScriptStatus::showing(shown.entry, shown.phase, shown.since),
-            ),
+            Some(ScriptState { name, shown }) => (Some(name), ScriptStatus::of(shown)),
             None => (None, ScriptStatus::default()),
         };
         Self {

@@ -5,10 +5,9 @@ use std::{
 };
 
 use super::{
-    Kind, Manifest, PackagePath,
+    Collection, Kind, Manifest, PackagePath,
     archive::{self, Limits},
     github::{Auth, GitHub, GitHubError, Head, Locator},
-    skua,
     store::{Directory, Edits, PackageStore, Receipt, ReplaceError, Staged, StoreError},
 };
 
@@ -23,11 +22,9 @@ const SKUA_LIMITS: Limits = Limits {
     ..LIMITS
 };
 const MANIFEST_LIMIT: u64 = 256 * 1024;
+const NOT_A_COLLECTION: &str = "Mira doesn’t manage this Skua folder.";
 const NO_SCRIPTS: &str =
     "This package has no scripts. Add a .ts, .mts, .js or .mjs file under scripts/.";
-const NOT_SKUA: &str = "CoreBots.cs is missing, empty or unreadable.";
-const NO_SKUA_LIST: &str =
-    "Mira needs a readable scripts.json that lists at least one usable C# script.";
 
 #[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
 pub(crate) enum Failure {
@@ -57,14 +54,16 @@ fn verify_collection(store: &PackageStore, expected: &Receipt) -> Result<(), Str
     if store.kind() != Kind::Skua {
         return Ok(());
     }
-    let root = store.package(skua::FOLDER);
-    if skua::receipt(store)?.as_ref() != Some(expected) {
+    let collection = Collection::of(expected).ok_or(NOT_A_COLLECTION)?;
+    let root = store.package(collection.folder);
+    if collection.receipt(store)?.as_ref() != Some(expected) {
         return Err(format!(
-            "The Skua installation at {} changed. Try again.",
+            "The {} installation at {} changed. Try again.",
+            collection.name,
             root.display()
         ));
     }
-    validate_skua(&root, &expected.files)
+    validate_collection(collection, &root, &expected.files)
         .map_err(|error| format!("Check your scripts in {}. {error}", root.display()))
 }
 
@@ -80,12 +79,26 @@ pub(crate) async fn install(
     store: &PackageStore,
     locator: &Locator,
 ) -> Result<Installed, Failure> {
-    if store.kind() == Kind::Skua
-        && let Some(receipt) = skua::receipt(store)?
-    {
-        verify_collection(store, &receipt)?;
-        return Err(Failure::AlreadyInstalled(store.package(skua::FOLDER)));
-    }
+    let collection = match store.kind() {
+        Kind::Mira => None,
+        Kind::Skua => {
+            let collection = Collection::at(locator).ok_or_else(|| NOT_A_COLLECTION.to_owned())?;
+            if let Some(receipt) = collection.receipt(store)? {
+                verify_collection(store, &receipt)?;
+                return Err(Failure::AlreadyInstalled(store.package(collection.folder)));
+            }
+            if let Some(needed) = collection.needs
+                && needed.receipt(store)?.is_none()
+            {
+                return Err(Failure::Other(format!(
+                    "{} needs the {needed} package. Install {needed} first.",
+                    collection.name,
+                    needed = needed.name,
+                )));
+            }
+            Some(collection)
+        }
+    };
     let label = format!("{}/{}", locator.owner, locator.repo);
     let repository = github
         .repository(&locator.owner, &locator.repo)
@@ -106,15 +119,15 @@ pub(crate) async fn install(
         branch: locator.branch.clone().unwrap_or(repository.default_branch),
         path: locator.path.clone(),
     };
-    if store.kind() == Kind::Skua
+    if let Some(collection) = collection
         && (repository.id == 0
-            || !skua::repository(&source.owner, &source.repo)
-            || !skua::is(locator)
+            || !collection.repository(&source.owner, &source.repo)
             || locator.branch.is_none())
     {
-        return Err(Failure::Other(
-            "GitHub didn’t return the Skua script repository.".into(),
-        ));
+        return Err(Failure::Other(format!(
+            "GitHub didn’t return the {} script repository.",
+            collection.name
+        )));
     }
     let linked = tree_path(&source.branch, &source.path);
     if let Some(same) = receipts
@@ -130,15 +143,15 @@ pub(crate) async fn install(
     {
         return Err(already(same));
     }
-    let (staged, files, name) = fetch(github, store, &source, &head).await?;
-    let dir = match store.kind() {
-        Kind::Mira => match source.path.split_last() {
+    let (staged, files, name) = fetch(github, store, collection, &source, &head).await?;
+    let dir = match collection {
+        None => match source.path.split_last() {
             Some((_, last)) => format!("{}-{}-{last}", source.owner, source.repo),
             None => format!("{}-{}", source.owner, source.repo),
         },
-        Kind::Skua => {
+        Some(collection) => {
             super::dotnet::install_for_skua().await?;
-            skua::FOLDER.to_owned()
+            collection.folder.to_owned()
         }
     };
     let receipt = Receipt {
@@ -195,11 +208,16 @@ async fn latest(
                 &format!("{}/{}", receipt.owner, receipt.repo),
             )
         })?;
-    if store.kind() == Kind::Skua
-        && (repository.id != receipt.repository
-            || !skua::repository(&repository.owner, &repository.name))
-    {
-        return Err("GitHub didn’t return the installed Skua repository.".into());
+    if store.kind() == Kind::Skua {
+        let collection = Collection::of(receipt).ok_or(NOT_A_COLLECTION)?;
+        if repository.id != receipt.repository
+            || !collection.repository(&repository.owner, &repository.name)
+        {
+            return Err(format!(
+                "GitHub didn’t return the installed {} repository.",
+                collection.name
+            ));
+        }
     }
     let source = Source {
         owner: repository.owner,
@@ -219,14 +237,15 @@ pub(super) async fn update(
     dir: &str,
     overwrite_edits: bool,
 ) -> Result<PackageUpdated, String> {
-    if store.kind() == Kind::Skua && dir != skua::FOLDER {
-        return Err("Mira can only update Skua in its Scripts folder.".into());
-    }
+    let collection = match store.kind() {
+        Kind::Mira => None,
+        Kind::Skua => Some(Collection::in_folder(dir).ok_or(NOT_A_COLLECTION)?),
+    };
     let package = store.package(dir);
     let original = Directory::open(&package).map_err(|e| e.to_string())?;
-    let receipt = match store.kind() {
-        Kind::Skua => skua::receipt(store)?,
-        Kind::Mira => Receipt::read(&package)?,
+    let receipt = match collection {
+        Some(collection) => collection.receipt(store)?,
+        None => Receipt::read(&package)?,
     }
     .ok_or("This package wasn't installed from GitHub, so Mira can't update it.")?;
     let Some((source, head)) = latest(github, store, &receipt).await? else {
@@ -234,7 +253,7 @@ pub(super) async fn update(
         verify_collection(store, &receipt)?;
         return Ok(PackageUpdated::Current);
     };
-    let (staged, files, _) = fetch(github, store, &source, &head)
+    let (staged, files, _) = fetch(github, store, collection, &source, &head)
         .await
         .map_err(|failure| failure.to_string())?;
     let next = Receipt {
@@ -325,16 +344,25 @@ async fn locate(github: &GitHub, mut source: Source) -> Result<(Source, Head), S
     }
 }
 
+enum Contents<'a> {
+    Package((Vec<u8>, Manifest)),
+    Collection(&'a Collection),
+}
+
 async fn fetch(
     github: &GitHub,
     store: &PackageStore,
+    collection: Option<&Collection>,
     source: &Source,
     head: &Head,
 ) -> Result<(Staged, archive::Files, String), Failure> {
     let label = source.label();
-    let (manifest, limits) = match store.kind() {
-        Kind::Mira => (Some(manifest(github, source, head).await?), LIMITS),
-        Kind::Skua => (None, SKUA_LIMITS),
+    let (contents, limits) = match collection {
+        None => (
+            Contents::Package(manifest(github, source, head).await?),
+            LIMITS,
+        ),
+        Some(collection) => (Contents::Collection(collection), SKUA_LIMITS),
     };
     let staged = store
         .stage()
@@ -357,8 +385,8 @@ async fn fetch(
         .map_err(|error| Failure::Other(format!("Couldn't install it: {error}.")))?;
     tokio::task::yield_now().await;
     let unpacked = staged.unpacked();
-    let name = match manifest {
-        Some((manifest, parsed)) => {
+    let name = match contents {
+        Contents::Package((manifest, parsed)) => {
             if fs::read(unpacked.join("package.json")).ok().as_deref() != Some(&manifest[..]) {
                 return Err(Failure::Other(
                     "The download didn't match what GitHub reported. Try again.".into(),
@@ -369,15 +397,19 @@ async fn fetch(
             }
             parsed.name
         }
-        None => {
-            validate_skua(&unpacked, &files)?;
-            skua::NAME.to_owned()
+        Contents::Collection(collection) => {
+            validate_collection(collection, &unpacked, &files)?;
+            collection.name.to_owned()
         }
     };
     Ok((staged, files, name))
 }
 
-fn validate_skua(root: &Path, files: &archive::Files) -> Result<(), Failure> {
+fn validate_collection(
+    collection: &Collection,
+    root: &Path,
+    files: &archive::Files,
+) -> Result<(), Failure> {
     let usable = |path: &Path| {
         path.symlink_metadata()
             .is_ok_and(|m| m.is_file() && m.len() > 0)
@@ -386,11 +418,13 @@ fn validate_skua(root: &Path, files: &archive::Files) -> Result<(), Failure> {
     let required = |name: &str| {
         files.contains_key(&PackagePath::parse(name).unwrap()) && usable(&root.join(name))
     };
-    if !required("CoreBots.cs") {
-        return Err(Failure::Other(NOT_SKUA.into()));
+    if let Some(missing) = collection.required().iter().find(|name| !required(name)) {
+        return Err(Failure::Other(format!(
+            "{missing} is missing, empty or unreadable."
+        )));
     }
-    if !required("scripts.json")
-        || !skua::listed(root).is_ok_and(|scripts| {
+    if !collection.index().is_none_or(required)
+        || !collection.listed(root).is_ok_and(|scripts| {
             scripts.iter().any(|script| {
                 let file = root.join(script.path.as_str());
                 file.ancestors()
@@ -401,7 +435,12 @@ fn validate_skua(root: &Path, files: &archive::Files) -> Result<(), Failure> {
             })
         })
     {
-        return Err(Failure::Other(NO_SKUA_LIST.into()));
+        return Err(Failure::Other(match collection.index() {
+            Some(index) => {
+                format!("Mira needs a readable {index} that lists at least one usable C# script.")
+            }
+            None => "Mira needs at least one usable C# script.".into(),
+        }));
     }
     Ok(())
 }
@@ -503,7 +542,7 @@ mod tests {
 
     use super::*;
     use crate::packages::{
-        RECEIPT,
+        RECEIPT, SKUA,
         archive::tests::{Item, scratch, write_zip},
         fake::{Fake, Reply},
         store::tests::Bin,
@@ -517,6 +556,8 @@ mod tests {
         "2222222222222222222222222222222222222222",
         "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
     );
+    const NO_LIST: &str =
+        "Mira needs a readable scripts.json that lists at least one usable C# script.";
     const MANIFEST: &str = r#"{"name":"Dailies","mira":{}}"#;
 
     struct World {
@@ -1013,7 +1054,7 @@ mod tests {
     #[tokio::test]
     async fn skua_scripts_install_without_a_manifest_and_tolerate_the_quest_cache() {
         let world = World::of(Kind::Skua);
-        let root = skua::locator();
+        let root = SKUA.locator();
         let repo = r#"{"id":42,"name":"Scripts","owner":{"login":"auqw"},"default_branch":"main"}"#;
         world.fake.route("/repos/auqw/Scripts", Reply::json(repo));
         world.fake.route("/repositories/42", Reply::json(repo));
@@ -1021,7 +1062,9 @@ mod tests {
         let github = world.github(None);
         assert_eq!(
             install(&github, &world.store, &root).await,
-            Err(Failure::Other(NOT_SKUA.into()))
+            Err(Failure::Other(
+                "CoreBots.cs is missing, empty or unreadable.".into()
+            ))
         );
         assert!(world.packages().is_empty());
 
@@ -1034,7 +1077,7 @@ mod tests {
         );
         assert_eq!(
             install(&github, &world.store, &root).await,
-            Err(Failure::Other(NO_SKUA_LIST.into()))
+            Err(Failure::Other(NO_LIST.into()))
         );
         assert!(world.packages().is_empty());
 
@@ -1046,7 +1089,9 @@ mod tests {
         world.serve_root(FIRST, &wrong_case);
         assert_eq!(
             install(&github, &world.store, &root).await,
-            Err(Failure::Other(NOT_SKUA.into()))
+            Err(Failure::Other(
+                "CoreBots.cs is missing, empty or unreadable.".into()
+            ))
         );
         assert!(world.packages().is_empty());
 
@@ -1094,7 +1139,7 @@ mod tests {
         );
         assert_eq!(
             update(&github, &world.store, "Scripts", false).await,
-            Err(NO_SKUA_LIST.into())
+            Err(NO_LIST.into())
         );
         assert_eq!(
             fs::read_to_string(installed.join("CoreBots.cs")).unwrap(),

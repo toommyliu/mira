@@ -31,19 +31,14 @@ export const exactClock = (at: number) =>
 
 export function scriptTime(row: Row, now: number): string | null {
   const script = row.script;
-  if (script === null || script.since === null) return null;
+  if (script === null || script.time === null) return null;
   if (row.login !== "online" && row.login !== "loggedOut") return null;
-  const elapsed = now - script.since;
-  switch (script.phase) {
+  const elapsed = now - script.time.at;
+  switch (script.time.kind) {
     case "running":
       return span(elapsed);
-    case "stopped":
-      return `stopped ${ago(elapsed)}`;
-    case "finished":
-    case "failed":
-      return ago(elapsed);
-    default:
-      return null;
+    case "ended":
+      return script.phase === "stopped" ? `stopped ${ago(elapsed)}` : ago(elapsed);
   }
 }
 
@@ -58,7 +53,7 @@ export const blockerText = ({ blocker }: Row) =>
 
 function ended(script: NonNullable<Row["script"]>, now: number): string {
   const text = `${script.name} ${script.phase}`;
-  return script.since === null ? text : `${text} ${ago(now - script.since)}`;
+  return script.time === null ? text : `${text} ${ago(now - script.time.at)}`;
 }
 
 export function sidebarLine(

@@ -243,6 +243,7 @@ pub(crate) trait TabWindow: Render + Sized + EventEmitter<TabsChanged> {
     type Player: TabPlayer;
 
     fn close_tab(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>);
+    fn show_account(&mut self, account: &AccountId, window: &mut Window, cx: &mut Context<Self>);
     fn show_grid(&mut self, window: &mut Window, cx: &mut Context<Self>);
 
     fn sessions(&self) -> &[GameTab<Self::Player>];

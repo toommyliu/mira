@@ -316,10 +316,13 @@ fn install_controls_describe_the_source(cx: &mut TestAppContext) {
     cx.simulate_resize(gpui::size(px(800.0), px(400.0)));
     cx.simulate_accessibility_activation();
     cx.run_until_parked();
-    let check = |cx: &mut VisualTestContext, label: &str| {
+    let check_for = |cx: &mut VisualTestContext, label: &str, description: &str| {
         let control = focused_control(cx);
         assert_eq!(control["label"], label);
-        assert_eq!(control["description"], "Skua scripts from auqw/Scripts.");
+        assert_eq!(control["description"], description);
+    };
+    let check = |cx: &mut VisualTestContext, label: &str| {
+        check_for(cx, label, "Skua scripts from auqw/Scripts.")
     };
     press(cx, "tab");
     check(cx, "Install");
@@ -329,6 +332,13 @@ fn install_controls_describe_the_source(cx: &mut TestAppContext) {
     check(cx, "GitHub link");
     press(cx, "tab tab");
     check(cx, "Install");
+    press(cx, "shift-tab shift-tab cmd-a");
+    cx.simulate_input("github.com/l0newolf12/UltrasLW");
+    cx.run_until_parked();
+    let ultras = "Army scripts for ultra bosses and dungeons from l0newolf12/UltrasLW.";
+    check_for(cx, "GitHub link", ultras);
+    press(cx, "tab tab");
+    check_for(cx, "Install", ultras);
     press(cx, "shift-tab shift-tab cmd-a");
     cx.simulate_input("github.com/auqw/Scripts/tree/main");
     cx.run_until_parked();
@@ -359,6 +369,13 @@ fn snapshot_skua_install() {
         let install = dialogs.install.as_mut().unwrap();
         install.link.update(cx, |input, cx| {
             input.set_text("https://github.com/auqw/Scripts/tree/Skua", cx)
+        });
+    });
+    dialogs("ultras-link", |dialogs, window, cx| {
+        dialogs.open_install(window, cx);
+        let install = dialogs.install.as_mut().unwrap();
+        install.link.update(cx, |input, cx| {
+            input.set_text("https://github.com/l0newolf12/UltrasLW", cx)
         });
     });
 }

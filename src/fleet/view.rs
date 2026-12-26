@@ -90,7 +90,7 @@ impl FleetSnapshot {
                     .live()
                     .and_then(|summary| summary.script.shown.as_ref()),
             }
-            .is_some_and(|script| script.since.is_some())
+            .is_some_and(|script| script.time().is_some())
         });
         let store = AccountsStore::read(cx);
         let setups = store

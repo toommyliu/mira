@@ -225,6 +225,50 @@ async fn the_sidebar_shortcut_works_after_it_hides_the_open_tab_menu(
 }
 
 #[gpui::test]
+fn the_tab_menu_shortcut_switches_tabs_while_the_sidebar_is_hidden(cx: &mut gpui::TestAppContext) {
+    let (client, cx, folder) = launching("tab-menu-shortcut", cx);
+    cx.update(|_, cx| {
+        bind_keys(cx);
+        crate::windows::shortcuts::apply(cx);
+    });
+    for name in ["main", "alt"] {
+        signed_out_tab(&client, &account(name), cx);
+    }
+    let press = |keys, cx: &mut gpui::VisualTestContext| {
+        cx.simulate_keystrokes(keys);
+        cx.run_until_parked();
+        let active = client.read_with(cx, |client, _| client.active);
+        (cx.debug_bounds("menu-panel").is_some(), active)
+    };
+    let show_sidebar = |open, cx: &mut gpui::VisualTestContext| {
+        client.update(cx, |client, cx| {
+            client.sidebar.open = open;
+            cx.notify();
+        });
+        cx.run_until_parked();
+    };
+
+    show_sidebar(false, cx);
+    cx.update(|window, cx| {
+        window.activate_window();
+        client.update(cx, |client, cx| client.select(0, window, cx));
+    });
+    assert_eq!(press("cmd-k", cx), (true, 0));
+    assert_eq!(press("down enter", cx), (false, 1));
+    assert_eq!(press("cmd-k", cx), (true, 1));
+    assert_eq!(press("cmd-k", cx), (false, 1));
+
+    show_sidebar(true, cx);
+    assert_eq!(press("cmd-k", cx), (false, 1));
+    show_sidebar(false, cx);
+    assert!(
+        cx.debug_bounds("menu-panel").is_none(),
+        "a press with the sidebar open waits for nothing"
+    );
+    std::fs::remove_dir_all(folder).unwrap();
+}
+
+#[gpui::test]
 fn holding_command_shows_tab_numbers_while_the_tab_menu_is_open(cx: &mut gpui::TestAppContext) {
     let (client, cx, folder) = launching("tab-menu-numbers", cx);
     cx.simulate_accessibility_activation();

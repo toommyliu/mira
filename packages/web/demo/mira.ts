@@ -92,6 +92,14 @@ const PHASE_STATUS: Record<Phase, Status> = {
   failed: "needsYou",
 };
 
+const PHASE_TIME: Partial<Record<Phase, "running" | "ended">> = {
+  running: "running",
+  stopping: "running",
+  finished: "ended",
+  stopped: "ended",
+  failed: "ended",
+};
+
 const LOGIN_STATUS: Record<Exclude<typeof Login.Type, "online">, Status> = {
   offline: "offline",
   loading: "starting",
@@ -181,6 +189,7 @@ function rowOf(account: Account, owned: boolean): Row {
   const online = tab?.login === "online";
   const before = tab?.run ? 1 : 0;
   const status = statusOf(tab);
+  const time = run === null ? undefined : PHASE_TIME[run.phase];
   return {
     presence: tab === null ? "closed" : "open",
     status,
@@ -204,7 +213,7 @@ function rowOf(account: Account, owned: boolean): Row {
             tab !== null && run.phase === "running"
               ? (ACTIVITY[tab.id % ACTIVITY.length] ?? null)
               : null,
-          since: run.since,
+          time: time === undefined ? null : { kind: time, at: run.since },
         }
       : null,
     blocker: blockerOf(tab),

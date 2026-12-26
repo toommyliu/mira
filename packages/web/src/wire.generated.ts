@@ -102,6 +102,7 @@ export type Blocker =
 export type Next =
   | ({ readonly kind: "at" } & { readonly at: string })
   | { readonly kind: "paused" | "overdue" };
+export type Time = { readonly kind: "running" | "ended" } & { readonly at: number };
 export type QueuedJob = {
   readonly id: QueuedJobId;
   readonly index: number;
@@ -115,7 +116,7 @@ export type TabScript = {
   readonly path: string;
   readonly phase: Phase;
   readonly activity: string | null;
-  readonly since: number | null;
+  readonly time: Time | null;
 };
 export type FleetClock = { readonly zone: string | null; readonly refresh: string };
 export type Plan = {

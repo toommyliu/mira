@@ -28,7 +28,7 @@ export function row(over: Record<string, unknown> = {}) {
       path: "scripts/hunt.ts",
       phase: "running",
       activity: "Killing",
-      since: 0,
+      time: { kind: "running", at: 0 },
     },
     blocker: null,
     queue: { paused: false, waiting: [] },

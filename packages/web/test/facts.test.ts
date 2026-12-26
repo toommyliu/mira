@@ -18,14 +18,14 @@ import { account, fleet, only, setup } from "./fixtures.ts";
 const START = 1_000_000;
 const NOW = START + 75 * 60_000;
 
-const ended = (phase: string) => ({
+const ended = (phase: string, kind = "ended") => ({
   script: {
     id: "hunt",
     name: "Hunt",
     path: "scripts/hunt.ts",
     phase,
     activity: null,
-    since: START,
+    time: { kind, at: START },
   },
 });
 
@@ -36,8 +36,9 @@ function shown(over: Record<string, unknown>) {
 }
 
 test("a sidebar row says its status, how long for, its script and what it's doing", () => {
-  const running = { ...ended("running").script, activity: "18/50 Bone Dust" };
+  const running = { ...ended("running", "running").script, activity: "18/50 Bone Dust" };
   assert.deepEqual(shown({ script: running }), ["Running 1h 15m", "Hunt", "18/50 Bone Dust"]);
+  assert.deepEqual(shown(ended("stopping", "running")), ["Running 1h 15m", "Hunt", null]);
   assert.deepEqual(shown({ status: "done", statusLabel: "Done", ...ended("finished") }), [
     "Done 1h ago",
     "Hunt",

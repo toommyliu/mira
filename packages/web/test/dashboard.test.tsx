@@ -875,7 +875,7 @@ test("an account's facts are labeled, and unknown ones are left out", async () =
     path: "scripts/hunt.ts",
     phase: "needsInput",
     activity: null,
-    since: 0,
+    time: null,
   };
   const place = { server: "Artix", area: null, cell: null };
   const character = { class: null, level: 80 };
@@ -3879,7 +3879,7 @@ test("on a phone, each account shows its status, script and activity", async () 
     name: "Hunt Ultra",
     path: "scripts/hunt.ts",
     phase: "running",
-    since: Date.now() - 47 * 60_000,
+    time: { kind: "running", at: Date.now() - 47 * 60_000 },
     activity: "Joining battleon",
   };
   await openDashboard(
