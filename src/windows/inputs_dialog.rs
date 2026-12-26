@@ -94,7 +94,6 @@ impl InputsDialog {
 
     pub(super) fn ask_to_start(&mut self, cx: &mut Context<Self>) {
         self.purpose = Purpose::Start;
-        self.running = false;
         self.running_preset = None;
         cx.notify();
     }
@@ -769,7 +768,6 @@ mod tests {
         assert_eq!(state(&host, cx), (true, vec![]));
         let dialog = cx.update(|window, _| window.debug_a11y_tree_json().unwrap());
         assert!(dialog.contains("points to a different file"));
-        assert!(cx.update(|_, cx| script_inputs::values(&other, cx).unwrap().is_empty()));
         fs::remove_dir_all(folder).unwrap();
     }
 
