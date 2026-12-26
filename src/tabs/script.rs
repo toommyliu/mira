@@ -12,7 +12,7 @@ use crate::{
     bridge::BridgeError,
     packages::{self, is_skua_script},
     ruffle::{Command, Msg, Runtime},
-    script_inputs::{self, Declared, Supplied},
+    script_inputs::{self, Declared},
     scripting::{Launch, Level, Limits, Outcome, Run, ScriptExecution, SkuaDiscovery, ToDialogs},
     tabs::{
         access::PendingRuns,
@@ -54,26 +54,6 @@ pub(crate) enum Purpose {
     Fill,
     Start,
     Edit,
-}
-
-#[derive(Debug, PartialEq, Eq)]
-enum Preflight {
-    Start,
-    Ask,
-}
-
-fn preflight(read: &InputRead, saved: &Supplied) -> Preflight {
-    let Ok(Declared {
-        inputs: Ok(Some(definition)),
-        ..
-    }) = read
-    else {
-        return Preflight::Start;
-    };
-    match saved {
-        Supplied::Values(values) if definition.resolve(values).is_ok() => Preflight::Start,
-        Supplied::Values(_) | Supplied::StoreUnreadable => Preflight::Ask,
-    }
 }
 
 #[derive(Default)]
@@ -464,9 +444,14 @@ pub(crate) trait ScriptHost:
                 if !latest || this.script().jobs.upcoming() != Some(&entry) {
                     return;
                 }
-                if (purpose == Purpose::Edit && (options || declares_inputs(&read.0)))
-                    || preflight(&read.0, &script_inputs::saved(&entry, cx)) == Preflight::Ask
-                {
+                let ask = if purpose == Purpose::Edit {
+                    options || declares_inputs(&read.0)
+                } else {
+                    declares_inputs(&read.0)
+                        && ready_to_run(&read.0, &script_inputs::saved(&entry, cx))
+                            == Err(StartBlocker::Inputs)
+                };
+                if ask {
                     this.ask_inputs(entry, read, purpose, cx);
                 }
             },
@@ -554,9 +539,6 @@ pub(crate) trait ScriptHost:
     }
 
     fn launch(&mut self, launch: Launch, cx: &mut Context<Self>) -> Result<Run, String> {
-        if self.runtime().closing() {
-            return Err("The tab is closing.".into());
-        }
         #[cfg(test)]
         if launch.entry.ends_with(UNLAUNCHABLE) {
             return Err("couldn't spawn the script thread".into());
@@ -707,11 +689,19 @@ pub(crate) trait ScriptHost:
     }
 
     fn apply_queue_edit(&mut self, cx: &mut Context<Self>, edit: impl FnOnce(&mut Queue)) {
+        self.change_jobs(cx, |jobs, tab| jobs.edit(edit, tab));
+    }
+
+    fn change_jobs(
+        &mut self,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Jobs<Run>, &Tab) -> Vec<Effect>,
+    ) {
         if !self.ensure_player(cx) {
             return;
         }
         let tab = self.tab();
-        let effects = self.script_mut().jobs.edit(edit, &tab);
+        let effects = change(&mut self.script_mut().jobs, &tab);
         self.carry_out(effects, cx);
         self.changed(cx);
     }
@@ -736,27 +726,14 @@ pub(crate) trait ScriptHost:
     }
 
     fn enqueue_script(&mut self, request: JobRequest, cx: &mut Context<Self>) {
-        if !self.ensure_player(cx) {
-            return;
-        }
-        let tab = self.tab();
-        let effects = self.script_mut().jobs.enqueue(request, &tab);
-        self.carry_out(effects, cx);
-        self.changed(cx);
+        self.change_jobs(cx, |jobs, tab| jobs.enqueue(request, tab));
     }
 
     fn run_batch(&mut self, mode: BatchMode, steps: &[ResolvedStep], cx: &mut Context<Self>) {
-        if !self.ensure_player(cx) {
-            return;
-        }
-        let tab = self.tab();
-        let jobs = &mut self.script_mut().jobs;
-        let effects = match mode {
-            BatchMode::Replace => jobs.replace_batch(steps, &tab),
-            BatchMode::Enqueue => jobs.enqueue_batch(steps, &tab),
-        };
-        self.carry_out(effects, cx);
-        self.changed(cx);
+        self.change_jobs(cx, |jobs, tab| match mode {
+            BatchMode::Replace => jobs.replace_batch(steps, tab),
+            BatchMode::Enqueue => jobs.enqueue_batch(steps, tab),
+        });
     }
 
     fn signing_in(&mut self, account: AccountId, pending_jobs: Queue, cx: &mut Context<Self>) {
@@ -842,61 +819,13 @@ pub(crate) trait ScriptHost:
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::scripting;
+    use crate::{script_inputs::Supplied, scripting};
     use serde_json::json;
 
     fn read(source: &str) -> InputRead {
         script_inputs::extract("hunt.ts", Path::new("hunt.ts"), source).map_err(|error| {
             inspector::InputError::Script("This script has an error", error.into_message())
         })
-    }
-
-    #[test]
-    fn only_inputs_that_cant_resolve_hold_up_a_start() {
-        let declared = read(
-            r#"export const inputs = {
-                kills: { type: "number", label: "Kills", integer: true, min: 1, default: 5 },
-                monster: { type: "string", label: "Monster", required: true },
-            };"#,
-        );
-        let saved = |value: serde_json::Value| Supplied::Values(value.as_object().unwrap().clone());
-        assert_eq!(
-            preflight(&declared, &saved(json!({ "monster": "Frogzard" }))),
-            Preflight::Start
-        );
-        assert_eq!(
-            preflight(&declared, &saved(json!({}))),
-            Preflight::Ask,
-            "Monster has no default"
-        );
-        assert_eq!(
-            preflight(
-                &declared,
-                &saved(json!({ "monster": "Frogzard", "kills": 0 }))
-            ),
-            Preflight::Ask
-        );
-        assert_eq!(
-            preflight(&declared, &Supplied::StoreUnreadable),
-            Preflight::Ask
-        );
-
-        assert_eq!(
-            preflight(
-                &read("export default function* () {}"),
-                &Supplied::StoreUnreadable
-            ),
-            Preflight::Start
-        );
-        let broken: InputRead = Err(inspector::InputError::Script(
-            "This script has a syntax error",
-            "hunt.ts:1:1".into(),
-        ));
-        assert_eq!(
-            preflight(&broken, &saved(json!({}))),
-            Preflight::Start,
-            "the run reports it"
-        );
     }
 
     #[test]
@@ -946,10 +875,10 @@ mod tests {
             ready_to_run(&read(kills), &saved(Some(5))),
             Ok(saved(Some(5)))
         );
-        assert_eq!(
-            ready_to_run(&read("export default function* () {}"), &saved(None)),
-            Ok(saved(None))
-        );
+        let without_inputs = read("export default function* () {}");
+        for saved in [saved(None), Supplied::StoreUnreadable] {
+            assert_eq!(ready_to_run(&without_inputs, &saved), Ok(saved));
+        }
     }
 
     #[test]
