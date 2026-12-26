@@ -28,6 +28,35 @@ fn harness() -> Harness {
     harness_with(|request, _| answer(request))
 }
 
+fn paired_app() -> (
+    State,
+    DeviceId,
+    async_channel::Receiver<Request>,
+    watch::Sender<Bytes>,
+) {
+    let folder = crate::test_support::scratch("remote-deadlines");
+    let lock = File::create(folder.join("remote.lock")).unwrap();
+    let devices = Devices::load(folder.join("remote-devices.json"), lock, now()).unwrap();
+    let grant = devices.grant(LOOPBACK, now());
+    let (device, _) = devices
+        .redeem(&grant, LOOPBACK, "Test".into(), now())
+        .unwrap();
+    let (requests, received) = async_channel::unbounded();
+    let snapshots = watch::Sender::new(Bytes::from_static(SNAPSHOT.as_bytes()));
+    let state = State {
+        shared: Shared {
+            devices: Arc::new(devices),
+            requests,
+            snapshots: snapshots.subscribe(),
+            serve: watch::channel(None).1,
+            instance: "abc".into(),
+        },
+        streams: Mutex::default(),
+        asks: Semaphore::new(MAX_ASKS),
+    };
+    (state, device.id, received, snapshots)
+}
+
 fn answer(request: Request) {
     match request {
         Request::Attach(reply) => {
@@ -833,6 +862,51 @@ fn a_fleet_update_during_a_log_read_does_not_read_the_page_again() {
     assert!(!stream.text().contains("read again"));
 }
 
+#[tokio::test(start_paused = true)]
+async fn a_log_timeout_ends_the_stream_without_claiming_the_tab_closed() {
+    let (state, device, requests, _snapshots) = paired_app();
+    for read in [false, true] {
+        let (sender, body) = Channel::new(4);
+        let mut writer = Writer {
+            devices: state.shared.devices.clone(),
+            device: device.clone(),
+            sender,
+            gzip: None,
+        };
+        let (target, log) = watch::channel(None);
+        target.send_replace(Some(7));
+        let stream = feed(&state, uuid::Uuid::nil(), log, &mut writer);
+        let app = async {
+            let Request::Follow { mut reply, .. } = requests.recv().await.unwrap() else {
+                panic!()
+            };
+            if read {
+                let (_tick, changes) = watch::channel(());
+                reply.send(Some(changes)).unwrap();
+                let Request::Read { mut reply, .. } = requests.recv().await.unwrap() else {
+                    panic!()
+                };
+                reply.closed().await;
+            } else {
+                reply.closed().await;
+            }
+        };
+        let (ended, ()) = time::timeout(ASK_DEADLINE * 2, async { tokio::join!(stream, app) })
+            .await
+            .expect("a stalled log should end the stream");
+        assert!(ended.is_none());
+        drop(writer);
+        let frames = body.collect().await.unwrap().to_bytes();
+        let text = std::str::from_utf8(&frames).unwrap();
+        assert!(text.contains("event: fleet"));
+        assert!(!text.contains("event: log"), "{text}");
+        assert!(matches!(
+            requests.try_recv(),
+            Ok(Request::Unfollow { tab: 7 })
+        ));
+    }
+}
+
 #[test]
 fn a_follow_the_app_refuses_releases_no_other_follower() {
     let (unfollowed, received) = std::sync::mpsc::channel();
@@ -846,8 +920,8 @@ fn a_follow_the_app_refuses_releases_no_other_follower() {
             let _ = reply.send(Some(tick.subscribe()));
             ticks.push(tick);
         }
-        Request::Read { reply, .. } => {
-            let _ = reply.send(Some(page("following")));
+        Request::Read { tab, reply, .. } => {
+            let _ = reply.send((tab != 4).then(|| page("following")));
         }
         Request::Unfollow { tab } => unfollowed.send(tab).unwrap(),
         request => answer(request),
@@ -866,10 +940,61 @@ fn a_follow_the_app_refuses_releases_no_other_follower() {
     };
     assert_eq!(follow(json!(3)), 204);
     stream.until(r#"{"tabId":3,"closed":true}"#);
+    assert_eq!(follow(json!(4)), 204);
+    stream.until(r#"{"tabId":4,"closed":true}"#);
+    assert_eq!(received.recv_timeout(Duration::from_secs(2)), Ok(4));
     assert_eq!(follow(json!(5)), 204);
     stream.until("following");
     assert_eq!(follow(Value::Null), 204);
     assert_eq!(received.recv_timeout(Duration::from_secs(2)), Ok(5));
+}
+
+#[tokio::test(start_paused = true)]
+async fn only_accepted_script_starts_can_wait_for_queued_compiles() {
+    let (state, device, requests, _snapshots) = paired_app();
+    for action in ["run", "replace", "enqueue", "start_setup", "stop"] {
+        let target = json!({"tabId": 7, "revision": 1});
+        let mut order = match action {
+            "start_setup" => {
+                json!({"setupId": "00000000-0000-4000-8000-000000000001", "name": "Daily"})
+            }
+            "stop" => json!({"target": target}),
+            _ => json!({"target": target, "scriptId": "hunt"}),
+        };
+        order["instance"] = json!("abc");
+        order["type"] = json!(action);
+        let command = serde_json::from_value(order).unwrap();
+        let send = send_command(&state, device.clone(), command);
+        let slow = async {
+            let Request::Command {
+                accepted, reply, ..
+            } = requests.recv().await.unwrap()
+            else {
+                panic!()
+            };
+            if let Some(ack) = accepted {
+                ack.send(()).unwrap();
+            }
+            time::sleep(SKUA_COMPILE_TIMEOUT * 2).await;
+            let _ = reply.send(Ok(Value::Null));
+        };
+        let (response, ()) = tokio::join!(send, slow);
+        assert_eq!(response.is_some(), action != "stop", "{action}");
+    }
+    let unclaimed = serde_json::from_value(json!({
+        "type": "run", "instance": "abc", "scriptId": "hunt",
+        "target": {"tabId": 7, "revision": 1}
+    }))
+    .unwrap();
+    assert!(send_command(&state, device, unclaimed).await.is_none());
+    let Request::Command {
+        accepted, reply, ..
+    } = requests.recv().await.unwrap()
+    else {
+        panic!()
+    };
+    assert!(accepted.unwrap().send(()).is_err());
+    assert!(reply.is_closed());
 }
 
 #[test]
@@ -882,12 +1007,17 @@ fn operational_routes_require_a_device_and_edits_require_its_origin() {
             .send(Bytes::from_static(br#"{"servers":[]}"#))
             .unwrap(),
         Request::Inputs { id, reply } => reply.send(Ok(json!({"id":id}))).unwrap(),
-        Request::Command { reply, .. } => reply
-            .send(Err(Refusal::Conflicts {
-                names: vec!["Main".into()],
-                confirm: "seen".into(),
-            }))
-            .unwrap(),
+        Request::Command {
+            accepted, reply, ..
+        } => {
+            accepted.unwrap().send(()).unwrap();
+            reply
+                .send(Err(Refusal::Conflicts {
+                    names: vec!["Main".into()],
+                    confirm: "seen".into(),
+                }))
+                .unwrap();
+        }
         other => answer(other),
     });
     let bearer = pair(&harness);
