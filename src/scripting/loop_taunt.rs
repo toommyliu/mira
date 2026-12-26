@@ -337,6 +337,11 @@ impl Taunting {
         let player = self.taunter.player();
         let now = Instant::now();
         self.taunter.with(|taunt| {
+            if !drained.lagged {
+                taunt.start_batch(player, |id| {
+                    seen.iter().any(|event| matches!(event, GameEvent::MonsterDeath { mon_map_id } if *mon_map_id == id))
+                });
+            }
             for event in seen {
                 match event {
                     GameEvent::MonsterDeath { mon_map_id } => {
@@ -372,18 +377,11 @@ impl Taunting {
                 }
             }
             for sighted in resighted.into_iter().flatten() {
-                let life = if sighted.alive {
-                    Seen::Respawned
-                } else {
-                    Seen::Died
+                let sighting = Sighting {
+                    alive: sighted.alive,
+                    focus: sighted.focus,
                 };
-                let focus = if sighted.focus {
-                    Seen::FocusAdded(None)
-                } else {
-                    Seen::FocusRemoved
-                };
-                taunt.saw(player, sighted.mon_map_id, life, now);
-                taunt.saw(player, sighted.mon_map_id, focus, now);
+                taunt.saw(player, sighted.mon_map_id, Seen::Resighted(sighting), now);
             }
         })?;
         Ok(true)
