@@ -19,7 +19,31 @@ pub(super) fn start(window: &Window) {
     if available!(macos = 27.2) && !window.is_simple_fullscreen() && !window.is_fullscreen() {
         ACTIVE.set(Monitor::for_current_press());
     }
+    #[cfg(not(test))]
     window.start_window_move();
+    #[cfg(test)]
+    STARTED.set(true);
+}
+
+#[cfg(test)]
+thread_local! {
+    static STARTED: Cell<bool> = const { Cell::new(false) };
+}
+
+#[cfg(test)]
+pub(super) fn starts_at(
+    position: gpui::Point<gpui::Pixels>,
+    cx: &mut gpui::VisualTestContext,
+) -> bool {
+    STARTED.set(false);
+    cx.simulate_mouse_down(position, gpui::MouseButton::Left, Default::default());
+    let started = STARTED.get();
+    cx.simulate_mouse_up(
+        Default::default(),
+        gpui::MouseButton::Left,
+        Default::default(),
+    );
+    started
 }
 
 // AppKit may omit mouse-up once it takes over a drag. There is only one

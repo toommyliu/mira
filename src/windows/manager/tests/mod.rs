@@ -10,6 +10,7 @@ mod search;
 mod setup_form;
 mod setup_menu;
 mod snapshots;
+mod window_drag;
 
 use std::{
     collections::{HashMap, HashSet},

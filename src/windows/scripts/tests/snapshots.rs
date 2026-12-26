@@ -566,6 +566,21 @@ fn snapshot_empty_library_input_recovery() {
 
 #[test]
 fn snapshot_skua_input_recovery() {
+    let mut damaged = SKUA.to_vec();
+    damaged.push(("skua/Scripts/.mira-install.json", "{"));
+    snapshot_window(
+        "scripts-skua-install-record",
+        (MIN_WIDTH, MIN_HEIGHT),
+        "Alt 1",
+        &damaged,
+        |scripts| {
+            scripts.page = Page::Library(Some(scripts.skua.clone()));
+            let path = scripts.skua.join("Dailies/FreeDailyBoost.cs");
+            scripts
+                .skua_options
+                .insert(path.clone(), count_options(&path));
+        },
+    );
     snapshot_window(
         "scripts-skua-retry",
         (MIN_WIDTH, MIN_HEIGHT),

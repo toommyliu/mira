@@ -264,9 +264,8 @@ impl Manager {
             .relative()
             .flex_none()
             .justify_end()
-            .gap(theme.space(1.5))
             .debug_selector(|| "overview-actions".into())
-            .children(actions)
+            .child(h_flex().occlude().gap(theme.space(1.5)).children(actions))
             .map(|actions| {
                 if picking {
                     actions.min_w(room.get())
@@ -397,6 +396,7 @@ impl Manager {
                                     })
                                     .track_focus(&focus.tab_stop(true))
                                     .relative()
+                                    .occlude()
                                     .px(hit)
                                     .rounded(theme.radius.tag)
                                     .pointer_cursor(theme)

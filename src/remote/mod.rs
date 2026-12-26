@@ -59,6 +59,7 @@ enum Request {
     Command {
         command: Box<commands::Command>,
         device: DeviceId,
+        accepted: Option<oneshot::Sender<()>>,
         reply: commands::Reply,
     },
     Scripts(oneshot::Sender<Bytes>),
