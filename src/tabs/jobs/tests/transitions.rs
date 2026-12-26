@@ -705,3 +705,18 @@ fn replacement_keeps_its_inputs_while_the_previous_run_stops() {
     assert_eq!(tab.launches[1].entry, Path::new("next.ts"));
     assert_eq!(tab.launches[1].inputs, Supplied::Values(kills(17)));
 }
+
+#[test]
+fn the_queue_plays_on_after_a_replacement_answers_the_question() {
+    for (replacement, then) in [("hunt.ts", "running"), ("boss.ts", "waiting")] {
+        let mut tab = Scene::online("main");
+        tab.send(load("hunt.ts", true));
+        tab.answer_check(None);
+        tab.queue(&["later.ts"]);
+        tab.send(JobEvent::Replace(launch(replacement)));
+        assert!(tab.done.contains(&Effect::Unask));
+        assert_eq!(tab.shows(), Some((replacement, ScriptPhase::Running)));
+        tab.end(Outcome::Completed);
+        assert_eq!(tab.rows(), [format!("later.ts {then}")], "{replacement}");
+    }
+}

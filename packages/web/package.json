@@ -3,9 +3,10 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "demo": "vite --config demo/vite.config.ts",
+    "live": "vite --config live/vite.config.ts",
     "build": "vite build",
-    "test": "node --test test/*.test.ts",
+    "test": "export LC_ALL=en_US.UTF-8 && node --test test/*.test.ts && vitest run",
     "typecheck": "effect-tsgo tsrs --noEmit",
     "lint": "oxlint .",
     "fmt": "oxfmt .",
@@ -16,14 +17,17 @@
     "@ui-sdk/core": "0.1.0-beta.24",
     "@ui-sdk/solid": "0.1.0-beta.24",
     "effect": "catalog:",
+    "lucide-static": "catalog:",
     "solid-js": "^2.0.4"
   },
   "devDependencies": {
     "@effect/tsgo": "catalog:",
     "@solidjs/vite-plugin": "3.0.1",
     "@types/node": "catalog:",
+    "jsdom": "^31.3.0",
     "oxfmt": "catalog:",
     "oxlint": "catalog:",
-    "vite": "^8.3.8"
+    "vite": "^8.3.8",
+    "vitest": "^5.1.2"
   }
 }

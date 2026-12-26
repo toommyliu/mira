@@ -710,8 +710,24 @@ pub(crate) fn default_start(cx: &App) -> NaiveTime {
     start_after_refresh(refresh_time(cx))
 }
 
+pub(crate) fn until_next_refresh(cx: &App) -> Option<Duration> {
+    let now = now(cx);
+    let next = next_ny_midnight_after(now)?;
+    Some(
+        (next - now)
+            .to_std()
+            .unwrap_or_default()
+            .max(Duration::from_secs(1))
+            .min(LONGEST_WAIT),
+    )
+}
+
 fn start_after_refresh(refresh: NaiveTime) -> NaiveTime {
     refresh + TimeDelta::minutes(5)
+}
+
+pub(crate) fn zone() -> Option<&'static str> {
+    system_zone().map(|zone| zone.name())
 }
 
 pub(crate) fn now(cx: &App) -> DateTime<Utc> {

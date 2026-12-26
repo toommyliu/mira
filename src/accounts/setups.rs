@@ -233,6 +233,12 @@ impl Setups {
         }
     }
 
+    pub(super) fn sort_members(&mut self, position: impl Fn(&AccountId) -> usize) {
+        for setup in &mut self.0 {
+            setup.members.sort_by_cached_key(&position);
+        }
+    }
+
     pub(super) fn remove_member(&mut self, account: &AccountId) {
         for setup in &mut self.0 {
             setup.remove(account);

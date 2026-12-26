@@ -283,3 +283,51 @@ fn a_file_is_read_only_in_a_format_this_mira_knows() {
         assert!(parse(refused.clone()).is_err(), "{refused}");
     }
 }
+
+#[gpui::test]
+fn setup_members_follow_the_account_list(cx: &mut gpui::TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("accounts.json");
+    let account = |name| serde_json::json!({ "name": name, "username": name, "password": "p" });
+    let ids = |names: &[&str]| -> Vec<_> { names.iter().map(|name| AccountId::of(name)).collect() };
+    let dailies = SetupId::numbered(1);
+    fs::write(
+        &path,
+        serde_json::json!({
+            "version": 2,
+            "accounts": (["main", "alt1", "alt2"].map(account)),
+            "setups": [{
+                "id": dailies,
+                "name": "Dailies",
+                "members": ["removed", "alt2", "Main"],
+                "queue": [],
+            }],
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let bosses = cx.update(|cx| {
+        install(&path, cx);
+        let members = |id, cx: &App| AccountsStore::read(cx).setup(id).unwrap().members.clone();
+        assert_eq!(members(dailies, cx), ids(&["main", "alt2", "removed"]));
+        AccountsStore::edit_setup(dailies, |setup| setup.add(ids(&["alt1"])), cx).unwrap();
+        assert_eq!(
+            members(dailies, cx),
+            ids(&["main", "alt1", "alt2", "removed"])
+        );
+        let bosses = AccountsStore::create_setup(ids(&["alt2", "main"]), vec![], cx).unwrap();
+        assert_eq!(members(bosses, cx), ids(&["main", "alt2"]));
+        bosses
+    });
+    cx.run_until_parked();
+    let saved: serde_json::Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    assert_eq!(
+        saved["setups"][0]["members"],
+        serde_json::json!(["main", "alt1", "alt2", "removed"])
+    );
+    assert_eq!(saved["setups"][1]["id"], serde_json::json!(bosses));
+    assert_eq!(
+        saved["setups"][1]["members"],
+        serde_json::json!(["main", "alt2"])
+    );
+}

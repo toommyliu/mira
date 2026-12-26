@@ -1,18 +1,69 @@
 import * as Schema from "effect/Schema";
+import type * as Wire from "./wire.generated.ts";
+
+export const API = 5;
+
+const Text = Schema.NullOr(Schema.String);
+const Millis = Schema.Finite;
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+export const AccountId = Schema.String.pipe(Schema.brand("AccountId"));
+export type AccountId = typeof AccountId.Type;
+export const TabId = Schema.Int.pipe(Schema.brand("TabId"));
+export type TabId = typeof TabId.Type;
+export const SetupId = Schema.String.pipe(
+  Schema.check(Schema.isPattern(UUID)),
+  Schema.brand("SetupId"),
+);
+export type SetupId = typeof SetupId.Type;
+export const ScriptId = Schema.String.pipe(Schema.brand("ScriptId"));
+export type ScriptId = typeof ScriptId.Type;
+export const PresetId = Schema.String.pipe(Schema.brand("PresetId"));
+export type PresetId = typeof PresetId.Type;
+const JobId = Schema.Int.pipe(Schema.brand("JobId"));
+export type JobId = typeof JobId.Type;
+const DialogId = Schema.Int.pipe(Schema.brand("DialogId"));
+export type DialogId = typeof DialogId.Type;
+export const StreamId = Schema.String.pipe(Schema.brand("StreamId"));
+export type StreamId = typeof StreamId.Type;
+const Instance = Schema.String.pipe(Schema.brand("Instance"));
+export type Instance = typeof Instance.Type;
+
+export const Status = Schema.Literals([
+  "needsYou",
+  "starting",
+  "running",
+  "done",
+  "idle",
+  "offline",
+]);
+export type Status = typeof Status.Type;
+
+export const Presence = Schema.Literals([
+  "open",
+  "waitingToLogIn",
+  "waitingToOpen",
+  "unopened",
+  "closed",
+]);
 
 export const Login = Schema.Literals([
+  "offline",
   "loading",
   "loggingIn",
   "chooseServer",
   "online",
   "reconnecting",
   "disconnected",
+  "loggedOut",
   "failed",
   "broken",
 ]);
 
 export const Phase = Schema.Literals([
+  "loaded",
   "queued",
+  "held",
   "running",
   "needsInput",
   "stopping",
@@ -20,121 +71,348 @@ export const Phase = Schema.Literals([
   "stopped",
   "failed",
 ]);
+export type Phase = typeof Phase.Type;
 
-export const Action = Schema.Literals(["run", "replace", "stop", "login"]);
+export const Action = Schema.Literals([
+  "launch",
+  "close",
+  "login",
+  "stop",
+  "restart",
+  "run",
+  "replace",
+  "enqueue",
+  "reply_dialog",
+  "select_server",
+  "pause_queue",
+  "resume_queue",
+  "skip_current",
+  "move_queued",
+  "remove_queued",
+  "clear_queue",
+]);
 export type Action = typeof Action.Type;
 
-const Text = Schema.optionalKey(Schema.String);
+const DialogRequest = Schema.Union([
+  Schema.Struct({ op: Schema.Literal("alert"), message: Schema.String, title: Text }),
+  Schema.Struct({
+    op: Schema.Literal("confirm"),
+    message: Schema.String,
+    title: Text,
+    confirm: Text,
+    cancel: Text,
+  }),
+  Schema.Struct({
+    op: Schema.Literal("prompt"),
+    message: Schema.String,
+    title: Text,
+    default: Text,
+    placeholder: Text,
+  }),
+  Schema.Struct({
+    op: Schema.Literal("choose"),
+    message: Schema.String,
+    title: Text,
+    choices: Schema.Array(Schema.String),
+  }),
+]);
+export type DialogRequest = typeof DialogRequest.Type;
 
-export const Row = Schema.Struct({
-  id: Schema.String,
-  setup: Text,
-  title: Schema.String,
+const Blocker = Schema.Union([
+  Schema.Struct({
+    kind: Schema.Literal("dialog"),
+    label: Schema.String,
+    dialogId: DialogId,
+    request: DialogRequest,
+  }),
+  Schema.Struct({
+    kind: Schema.Literals([
+      "missingInput",
+      "chooseServer",
+      "loginFailed",
+      "disconnected",
+      "gameFailed",
+      "scriptError",
+      "openFailed",
+    ]),
+    label: Schema.String,
+  }),
+]);
+export type Blocker = typeof Blocker.Type;
+
+const QueuedJob = Schema.Struct({
+  id: JobId,
+  index: Schema.Int,
+  scriptId: Schema.NullOr(ScriptId),
+  name: Schema.String,
+});
+export type QueuedJob = typeof QueuedJob.Type;
+
+const rowFields = {
+  presence: Presence,
+  status: Status,
+  statusLabel: Schema.String,
   login: Login,
-  percent: Schema.optionalKey(Schema.Int),
-  attempt: Schema.optionalKey(Schema.Tuple([Schema.Int, Schema.Int])),
-  server: Text,
-  area: Text,
-  cell: Text,
-  class: Text,
-  level: Schema.optionalKey(Schema.Int),
-  script: Schema.optionalKey(
+  percent: Schema.NullOr(Schema.Finite),
+  attempt: Schema.NullOr(Schema.Tuple([Schema.Int, Schema.Int])),
+  tabId: Schema.NullOr(TabId),
+  revision: Schema.NullOr(Schema.Int),
+  title: Text,
+  setup: Text,
+  place: Schema.NullOr(Schema.Struct({ server: Text, area: Text, cell: Text })),
+  character: Schema.NullOr(Schema.Struct({ class: Text, level: Schema.NullOr(Schema.Int) })),
+  script: Schema.NullOr(
     Schema.Struct({
-      name: Schema.String,
+      id: Schema.NullOr(ScriptId),
+      name: Text,
+      path: Schema.String,
       phase: Phase,
       activity: Text,
-      since: Schema.optionalKey(Schema.Int),
+      time: Schema.NullOr(
+        Schema.Struct({ kind: Schema.Literals(["running", "ended"]), at: Millis }),
+      ),
     }),
   ),
-  queue: Schema.optionalKey(
-    Schema.Struct({
-      waiting: Schema.Int,
-      paused: Schema.optionalKey(Schema.Boolean),
-    }),
-  ),
-  revision: Schema.Int,
-  actions: Schema.optionalKey(Schema.Array(Action)),
-});
+  blocker: Schema.NullOr(Blocker),
+  queue: Schema.Struct({ paused: Schema.Boolean, waiting: Schema.Array(QueuedJob) }),
+  actions: Schema.Array(Action),
+};
+
+const Row = Schema.Struct(rowFields);
 export type Row = typeof Row.Type;
 
-const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-
-export const Setup = Schema.Struct({
-  id: Schema.String.pipe(Schema.check(Schema.isPattern(UUID)), Schema.brand("SetupId")),
+const Account = Schema.Struct({
+  ...rowFields,
+  id: AccountId,
   name: Schema.String,
-  script: Text,
-  members: Schema.Int,
+  username: Schema.String,
+  preferredServer: Text,
+});
+export type Account = typeof Account.Type;
+
+const SetupStep = Schema.Struct({
+  scriptId: Schema.NullOr(ScriptId),
+  name: Schema.String,
+  presetId: Schema.NullOr(PresetId),
+  presetName: Text,
+});
+export type SetupStep = typeof SetupStep.Type;
+
+export const Day = Schema.Literals(["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]);
+export type Day = typeof Day.Type;
+
+const Trigger = Schema.Struct({ at: Schema.String, days: Schema.Array(Day) });
+export type Trigger = typeof Trigger.Type;
+
+export const RunResult = Schema.Literals([
+  "started",
+  "noSetup",
+  "accountsUnreadable",
+  "noScript",
+  "noMembers",
+  "scriptBroken",
+  "dotnetUnavailable",
+  "needsInputs",
+  "inputsUnreadable",
+  "unavailable",
+]);
+export type RunResult = typeof RunResult.Type;
+
+const Planned = Schema.Struct({
+  trigger: Trigger,
+  last: Schema.NullOr(Schema.Struct({ at: Schema.String, result: RunResult })),
+  next: Schema.NullOr(
+    Schema.Union([
+      Schema.Struct({ kind: Schema.Literal("at"), at: Schema.String }),
+      Schema.Struct({ kind: Schema.Literals(["paused", "overdue"]) }),
+    ]),
+  ),
+});
+export type Planned = typeof Planned.Type;
+
+const Setup = Schema.Struct({
+  id: SetupId,
+  name: Schema.String,
+  steps: Schema.Array(SetupStep),
+  summary: Text,
+  members: Schema.Array(AccountId),
+  launch: Schema.Struct({ grid: Schema.Boolean, newWindow: Schema.Boolean }),
   running: Schema.Int,
-  waiting: Schema.optionalKey(Schema.Int),
-  done: Schema.Int,
+  waiting: Schema.Int,
+  needsYou: Schema.Int,
+  stoppable: Schema.Boolean,
+  planned: Schema.NullOr(Planned),
 });
 export type Setup = typeof Setup.Type;
 
-export const Snapshot = Schema.Struct({
-  api: Schema.Literal(4),
+export const Fleet = Schema.Struct({
+  api: Schema.Literal(API),
+  instance: Instance,
   revision: Schema.Int,
+  accountsRevision: Schema.Int,
+  scriptsRevision: Schema.Int,
+  clock: Schema.Struct({ zone: Text, refresh: Schema.String }),
+  accounts: Schema.Array(Account),
   tabs: Schema.Array(Row),
-  setups: Schema.optionalKey(Schema.Array(Setup)),
+  setups: Schema.Array(Setup),
 });
-export type Snapshot = typeof Snapshot.Type;
+export type Fleet = typeof Fleet.Type;
 
-export const Line = Schema.Struct({
+export const Hello = Schema.Struct({ api: Schema.Finite, instance: Instance, streamId: StreamId });
+export type Hello = typeof Hello.Type;
+
+const Level = Schema.Literals(["debug", "info", "warn", "error"]);
+const LogLine = Schema.Struct({
   id: Schema.Int,
-  at: Schema.Int,
-  level: Schema.Literals(["debug", "info", "warn", "error"]),
+  at: Millis,
+  level: Level,
   text: Schema.String,
-  detail: Text,
-  run: Schema.optionalKey(Schema.Boolean),
+  detail: Schema.optionalKey(Schema.String),
+  run: Schema.optionalKey(Schema.Literal(true)),
   repeats: Schema.optionalKey(Schema.Int),
 });
-export type Line = typeof Line.Type;
+export type LogLine = typeof LogLine.Type;
 
-export const LogEvent = Schema.Struct({
-  reset: Schema.optionalKey(Schema.Int),
-  gap: Schema.optionalKey(Schema.Boolean),
-  closed: Schema.optionalKey(Schema.Boolean),
-  repeat: Schema.optionalKey(Line),
-  lines: Schema.optionalKey(Schema.Array(Line)),
-});
-export type LogEvent = typeof LogEvent.Type;
-
-export const Script = Schema.Struct({
-  id: Schema.String,
-  name: Schema.String,
-  folder: Text,
-  source: Text,
-});
-export type Script = typeof Script.Type;
-
-const Catalog = Schema.Struct({ scripts: Schema.Array(Script) });
-const Paired = Schema.Struct({ token: Schema.String });
-const ScriptProblem = Schema.Literals(["script", "broken", "inputs", "dotnet"]);
-const Problem = Schema.Struct({ error: ScriptProblem });
-
-export const decodeSnapshot = Schema.decodeUnknownExit(Schema.fromJsonString(Snapshot));
-export const decodeLog = Schema.decodeUnknownExit(Schema.fromJsonString(LogEvent));
-const decodePaired = Schema.decodeUnknownExit(Paired);
-const decodeCatalog = Schema.decodeUnknownExit(Catalog);
-const decodeProblem = Schema.decodeUnknownExit(Problem);
-const SetupProblem = Schema.Union([
+export const LogEvent = Schema.Union([
+  Schema.Struct({ tabId: TabId, closed: Schema.Literal(true) }),
   Schema.Struct({
-    error: Schema.Literal("conflicts"),
-    names: Schema.Array(Schema.String),
-    confirm: Schema.NonEmptyString,
-  }),
-  Schema.Struct({
-    error: Schema.Union([
-      ScriptProblem,
-      Schema.Literals(["members", "players", "window", "accounts"]),
-    ]),
+    tabId: TabId,
+    reset: Schema.optionalKey(Schema.Int),
+    gap: Schema.optionalKey(Schema.Literal(true)),
+    repeat: Schema.optionalKey(LogLine),
+    lines: Schema.optionalKey(Schema.Array(LogLine)),
   }),
 ]);
-const decodeSetupProblem = Schema.decodeUnknownExit(SetupProblem);
+export type LogEvent = typeof LogEvent.Type;
+
+const Preset = Schema.Struct({ id: PresetId, name: Schema.String });
+export type Preset = typeof Preset.Type;
+
+export const Library = Schema.Struct({
+  sources: Schema.Array(
+    Schema.Struct({
+      id: Schema.Int,
+      name: Schema.String,
+      kind: Schema.Literals(["folder", "package", "skua"]),
+    }),
+  ),
+  entries: Schema.Array(
+    Schema.Struct({
+      id: ScriptId,
+      source: Schema.NullOr(Schema.Int),
+      folder: Text,
+      name: Schema.String,
+      description: Text,
+      tags: Schema.Array(Schema.String),
+      kind: Schema.Literals(["typescript", "skua"]),
+      presets: Schema.Array(Preset),
+      presetsRevision: Schema.optionalKey(Schema.Int),
+    }),
+  ),
+  recents: Schema.Array(ScriptId),
+});
+export type Library = typeof Library.Type;
+export type Entry = Library["entries"][number];
+export type Source = Library["sources"][number];
+
+const fieldBase = {
+  key: Schema.String,
+  label: Schema.String,
+  group: Text,
+  description: Text,
+};
+
+const InputField = Schema.Union([
+  Schema.Struct({
+    ...fieldBase,
+    kind: Schema.Literal("text"),
+    required: Schema.Boolean,
+    default: Schema.String,
+  }),
+  Schema.Struct({
+    ...fieldBase,
+    kind: Schema.Literal("multiText"),
+    required: Schema.Boolean,
+    default: Schema.Array(Schema.String),
+  }),
+  Schema.Struct({
+    ...fieldBase,
+    kind: Schema.Literal("number"),
+    integer: Schema.Boolean,
+    min: Schema.NullOr(Schema.Finite),
+    max: Schema.NullOr(Schema.Finite),
+    default: Schema.NullOr(Schema.Finite),
+  }),
+  Schema.Struct({ ...fieldBase, kind: Schema.Literal("boolean"), default: Schema.Boolean }),
+  Schema.Struct({
+    ...fieldBase,
+    kind: Schema.Literal("select"),
+    options: Schema.Array(Schema.String),
+    default: Text,
+  }),
+  Schema.Struct({
+    ...fieldBase,
+    kind: Schema.Literal("multiSelect"),
+    options: Schema.Array(Schema.String),
+    default: Schema.Array(Schema.String),
+  }),
+]);
+export type InputField = typeof InputField.Type;
+
+const Values = Schema.Record(Schema.String, Schema.Unknown);
+
+export const ScriptInputs = Schema.Struct({
+  fields: Schema.Array(InputField),
+  unread: Schema.Boolean,
+  presets: Schema.Array(Schema.Struct({ ...Preset.fields, values: Values })),
+  current: Values,
+  defaults: Values,
+});
+export type ScriptInputs = typeof ScriptInputs.Type;
+
+export const Servers = Schema.Struct({
+  status: Schema.Literals(["idle", "running", "done", "failed"]),
+  ageMs: Schema.NullOr(Millis),
+  ready: Schema.Boolean,
+  stale: Schema.Boolean,
+  servers: Schema.Array(
+    Schema.Struct({
+      name: Schema.String,
+      players: Schema.Int,
+      capacity: Schema.Int,
+      online: Schema.Boolean,
+      members: Schema.Boolean,
+      pingMs: Schema.NullOr(Millis),
+    }),
+  ),
+});
+export type Servers = typeof Servers.Type;
+export type Server = Servers["servers"][number];
+
+export const Problem = Schema.Struct({
+  error: Schema.String,
+  names: Schema.optionalKey(Schema.Array(Schema.String)),
+  confirm: Schema.optionalKey(Schema.String),
+});
+export const Created = Schema.Struct({ setupId: Schema.optionalKey(SetupId) });
+
+export const decodeFleet = Schema.decodeUnknownExit(Schema.fromJsonString(Fleet));
+export const decodeHello = Schema.decodeUnknownExit(Schema.fromJsonString(Hello));
+export const decodeLog = Schema.decodeUnknownExit(Schema.fromJsonString(LogEvent));
+const decodeLibrary = Schema.decodeUnknownExit(Library);
+const decodeInputs = Schema.decodeUnknownExit(ScriptInputs);
+const decodeServers = Schema.decodeUnknownExit(Servers);
+const decodeProblem = Schema.decodeUnknownExit(Problem);
+const decodeCreated = Schema.decodeUnknownExit(Created);
+
+export const Token = Schema.String.pipe(Schema.brand("Token"));
+export type Token = typeof Token.Type;
+export const Paired = Schema.Struct({ token: Token });
+export type Session = typeof Paired.Type;
+const decodePaired = Schema.decodeUnknownExit(Paired);
 const decodeSession = Schema.decodeUnknownExit(Schema.fromJsonString(Paired));
 
-const SESSION = "mira.session";
-
-export type Session = typeof Paired.Type;
+export const SESSION = "mira.session";
 
 export function savedSession(): Session | null {
   try {
@@ -159,7 +437,7 @@ export async function pair(grant: string): Promise<PairResult> {
       "Content-Type": "application/json",
       ...(previous === null ? {} : { Authorization: `Bearer ${previous.token}` }),
     },
-    body: JSON.stringify({ grant }),
+    body: JSON.stringify({ grant } satisfies Wire.Pairing),
   }).catch(() => null);
   if (response === null) return { kind: "failed" };
   if (response.status === 410) return { kind: "expired" };
@@ -175,104 +453,92 @@ export async function pair(grant: string): Promise<PairResult> {
   return { kind: "paired", session: paired.value };
 }
 
-export type Sent =
-  | "sent"
-  | "signedOut"
-  | "gone"
-  | "notNow"
-  | "stale"
-  | typeof ScriptProblem.Type
-  | "failed";
+export type Fetched<T> =
+  | { kind: "ok"; value: T }
+  | { kind: "refused"; error: string }
+  | { kind: "signedOut" }
+  | { kind: "unreachable" };
 
-export async function command(
-  token: string,
-  tab: string,
-  action: Action,
-  revision: number,
-  script?: string,
-): Promise<Sent> {
-  const response = await fetch(`/api/v1/tabs/${encodeURIComponent(tab)}/${action}`, {
-    method: "POST",
-    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify(script === undefined ? { revision } : { revision, script }),
-  }).catch(() => null);
-  switch (response?.status) {
-    case 202:
-      return "sent";
-    case 401:
-      return "signedOut";
-    case 404:
-      return "gone";
-    case 409:
-      return "notNow";
-    case 412:
-      return "stale";
-    case 422: {
-      const problem = decodeProblem(await response?.json().catch(() => null));
-      return problem._tag === "Success" ? problem.value.error : "failed";
-    }
-    default:
-      return "failed";
-  }
+export const UNREACHABLE = "Couldn't reach Mira. Check that it's open on your Mac, then try again.";
+const UNREADABLE = "Mira sent something this page can't read. Reload the page.";
+const REFUSED = "Mira refused the request. Reload the page and try again.";
+
+type Refusal = { error: string; names: readonly string[]; confirm: string | null };
+
+async function problem(response: Response): Promise<Refusal> {
+  const decoded = decodeProblem(await response.json().catch(() => null));
+  if (decoded._tag === "Failure") return { error: REFUSED, names: [], confirm: null };
+  const { error, names = [], confirm = null } = decoded.value;
+  return { error, names, confirm };
 }
 
-export type Listed =
-  | { kind: "listed"; scripts: readonly Script[] }
-  | { kind: "signedOut" }
-  | { kind: "failed" };
-
-export async function scripts(token: string): Promise<Listed> {
-  const response = await fetch("/api/v1/scripts", {
+async function read<T>(
+  token: Token,
+  path: string,
+  decode: (input: unknown) => { _tag: "Success"; value: T } | { _tag: "Failure" },
+  signal?: AbortSignal,
+): Promise<Fetched<T>> {
+  const response = await fetch(path, {
     headers: { Authorization: `Bearer ${token}` },
     cache: "no-store",
+    signal: signal ?? null,
   }).catch(() => null);
-  if (response?.status === 401) return { kind: "signedOut" };
-  if (response === null || !response.ok) return { kind: "failed" };
-  const catalog = decodeCatalog(await response.json().catch(() => null));
-  return catalog._tag === "Success"
-    ? { kind: "listed", scripts: catalog.value.scripts }
-    : { kind: "failed" };
+  if (response === null) return { kind: "unreachable" };
+  if (response.status === 401) return { kind: "signedOut" };
+  if (!response.ok) return { kind: "refused", error: (await problem(response)).error };
+  let body: unknown = null;
+  try {
+    body = await response.json();
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) return { kind: "unreachable" };
+  }
+  const decoded = decode(body);
+  return decoded._tag === "Success"
+    ? { kind: "ok", value: decoded.value }
+    : { kind: "refused", error: UNREADABLE };
 }
 
-export type SetupOrder =
-  | { action: "start"; conflicts?: "enqueue" | "skip" }
-  | { action: "start"; conflicts: "replace"; confirm: string }
-  | { action: "stop" };
+export const library = (token: Token, signal?: AbortSignal) =>
+  read(token, "/api/v1/scripts", decodeLibrary, signal);
+export const inputs = (token: Token, id: ScriptId, signal: AbortSignal) =>
+  read(token, `/api/v1/scripts/${encodeURIComponent(id)}/inputs`, decodeInputs, signal);
+export const servers = (token: Token) => read(token, "/api/v1/servers", decodeServers);
 
-export type SetupSent =
-  | { kind: "sent" | "signedOut" | "gone" | "failed" }
-  | { kind: Exclude<(typeof SetupProblem.Type)["error"], "conflicts"> }
-  | { kind: "conflicts"; names: readonly string[]; confirm: string };
+export type Posted =
+  | { kind: "ok"; setupId: SetupId | null }
+  | ({ kind: "refused"; status: number } & Refusal)
+  | { kind: "signedOut" }
+  | { kind: "unreachable" };
 
-export async function setupCommand(
-  token: string,
-  { id, name }: Pick<Setup, "id" | "name">,
-  order: SetupOrder,
-): Promise<SetupSent> {
-  const { action, ...rest } = order;
-  const response = await fetch(`/api/v1/setups/${action}`, {
+type Requests = {
+  "/api/v1/commands": Wire.Command;
+  "/api/v1/events/follow": Wire.Follow;
+};
+
+export async function post<Path extends keyof Requests>(
+  token: Token,
+  path: Path,
+  body: Requests[Path],
+  signal?: AbortSignal,
+): Promise<Posted> {
+  const response = await fetch(path, {
     method: "POST",
     headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ id, name, ...rest }),
+    body: JSON.stringify(body),
+    signal: signal ?? null,
   }).catch(() => null);
-  switch (response?.status) {
-    case 202:
-      return { kind: "sent" };
-    case 401:
-      return { kind: "signedOut" };
-    case 404:
-      return { kind: "gone" };
-    case 409:
-    case 422:
-    case 500: {
-      const problem = decodeSetupProblem(await response?.json().catch(() => null));
-      if (problem._tag === "Failure") return { kind: "failed" };
-      const value = problem.value;
-      return value.error === "conflicts"
-        ? { kind: "conflicts", names: value.names, confirm: value.confirm }
-        : { kind: value.error };
-    }
-    default:
-      return { kind: "failed" };
-  }
+  if (response === null) return { kind: "unreachable" };
+  if (response.status === 401) return { kind: "signedOut" };
+  if (response.status === 204) return { kind: "ok", setupId: null };
+  if (!response.ok)
+    return { kind: "refused", status: response.status, ...(await problem(response)) };
+  const created = decodeCreated(await response.json().catch(() => null));
+  return {
+    kind: "ok",
+    setupId: created._tag === "Success" ? (created.value.setupId ?? null) : null,
+  };
 }
+
+export const isAccountId = Schema.is(AccountId);
+export const isTabId = Schema.is(TabId);
+export const isSetupId = Schema.is(SetupId);
