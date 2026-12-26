@@ -19,7 +19,7 @@ use super::{compile::compile, worker::read, worker::write, *};
 use crate::ids::RunId;
 use crate::{
     bridge::{Events, Value as Flash},
-    domain::testing::FakeLoader,
+    domain::testing::{FakeLoader, packet},
     script_inputs::Definition,
     scripting::{
         RunTerminal,
@@ -1245,9 +1245,11 @@ async fn a_skua_goto_the_game_ignores_or_refuses_holds_fire_no_longer() {
     fighting.room.borrow_mut().ignores_goto = false;
     assert_eq!(fighting.skua(goto()).await, Ok(Json::Null));
     fighting.holds_fire(Duration::from_secs(1)).await;
-    fighting.events.publish(&LoaderEvent::ExtensionResponse {
-        packet: r#"{"type":"str","dataObj":["warning","-1","Ally could not be found."]}"#.into(),
-    });
+    fighting.events.publish(&packet(json!([
+        "warning",
+        "-1",
+        "Ally could not be found."
+    ])));
     assert!(fighting.fires_again().await);
 }
 

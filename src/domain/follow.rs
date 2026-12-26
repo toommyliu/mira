@@ -955,7 +955,11 @@ pub(crate) mod tests {
         assert_eq!(scene.moves(), ["jump r2"]);
 
         let calls = scene.loader.total_calls();
-        scene.events.publish(&packet(json!({ "cmd": "uotls", "unm": "Leader", "o": { "strFrame": "r2", "strPad": "Right" } })));
+        scene.events.publish(&packet(json!({
+            "cmd": "uotls",
+            "unm": "Leader",
+            "o": { "strFrame": "r2", "strPad": "Right" }
+        })));
         settle().await;
         assert_eq!(scene.moves(), Vec::<String>::new());
         assert_eq!(

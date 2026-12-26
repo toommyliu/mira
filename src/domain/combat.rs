@@ -1343,9 +1343,7 @@ mod tests {
                     }
                     fight.cast.push(skill.parse().unwrap());
                     if let (Some(items), "5") = (fight.taken_on_cast, skill.as_str()) {
-                        publisher.publish(&packet(
-                            json!({ "cmd": "turnIn", "sItems": items.to_string() }),
-                        ));
+                        publisher.publish(&packet(json!({ "cmd": "turnIn", "sItems": items })));
                     }
                     publisher.publish(&struck(1.0, 0));
                     let target = fight.target;

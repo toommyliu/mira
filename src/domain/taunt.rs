@@ -274,8 +274,8 @@ mod tests {
                 moving.take();
             }
             events.publish(&packet(json!({ "cmd": "ct", "sara": [
-                    { "actionResult": { "actID": 9, "cInf": "p:28552", "tInf": "m:7" }, "iRes": 1 },
-                ] })));
+                { "actionResult": { "actID": 9, "cInf": "p:28552", "tInf": "m:7" }, "iRes": 1 },
+            ] })));
             assert_eq!(cast.await, Ok(true));
             assert_eq!(
                 loader.count("combat.attackMonster"),

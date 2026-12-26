@@ -458,7 +458,7 @@ mod tests {
         bridge::Value,
         domain::{
             events::{LoaderIdentity, PlayerIdentity},
-            testing::{FakeLoader, packet as server},
+            testing::{FakeLoader, packet},
         },
     };
 
@@ -479,7 +479,7 @@ mod tests {
     }
 
     fn aura(cmd: &str, target: &str, name: &str) -> Event {
-        server(json!({ "cmd": "ct", "a": [
+        packet(json!({ "cmd": "ct", "a": [
             { "cmd": cmd, "tInf": target, "auras": [{ "nam": name, "dur": 5 }] },
         ] }))
     }
@@ -494,14 +494,14 @@ mod tests {
     #[test]
     fn warnings_and_counter_auras_on_monsters_begin_a_counter() {
         assert_eq!(
-            read(&server(warning(1, "<mon> prepares   a Counter Attack!"))),
+            read(&packet(warning(1, "<mon> prepares   a Counter Attack!"))),
             [begin(1, 7)]
         );
         assert_eq!(
             read(&aura("aura++", "m:2", "Empowered Counter Attack")),
             [begin(2, 12)]
         );
-        assert!(read(&server(warning(1, "<mon> prepares an attack"))).is_empty());
+        assert!(read(&packet(warning(1, "<mon> prepares an attack"))).is_empty());
         assert!(read(&aura("aura+", "m:2", "Focus")).is_empty());
         assert!(read(&aura("aura+", "p:1", "Counter Attack")).is_empty());
     }
@@ -519,7 +519,7 @@ mod tests {
             replies.next().unwrap()
         });
         let me = LoaderIdentity(&loader);
-        let irrelevant = server(json!({ "cmd": "ct", "a": [
+        let irrelevant = packet(json!({ "cmd": "ct", "a": [
             { "cmd": "aura+", "tInf": "p:1", "auras": [{"nam": "Sun's Heat"}] },
             { "cmd": "aura-", "tInf": "p:1", "aura": {"nam": "Focus"} },
             { "cmd": "aura--", "tInf": "p:1", "aura": {"nam": "Sun's Heat", "stk": 1} }
@@ -548,14 +548,14 @@ mod tests {
 
     #[test]
     fn a_warning_lasts_through_the_monster_s_own_cast() {
-        let mut packet = warning(3, "<mon> prepares a counter attack!");
-        packet["sara"] = json!([
+        let mut body = warning(3, "<mon> prepares a counter attack!");
+        body["sara"] = json!([
             { "actionResult": { "cInf": "m:3", "ct": 4500 } },
             { "actionResult": { "cInf": "m:4", "ct": 9000 } },
             { "actionResult": null },
         ]);
         assert_eq!(
-            read(&server(packet)),
+            read(&packet(body)),
             [Signal::Begin {
                 mon_map_id: MonMapId(3),
                 lasts: Duration::from_millis(11_500),
@@ -572,7 +572,7 @@ mod tests {
             }]
         );
         assert_eq!(
-            read(&server(
+            read(&packet(
                 json!({ "cmd": "ct", "m": { "2": { "intState": 0 } } })
             )),
             [Signal::End {
@@ -580,13 +580,13 @@ mod tests {
             }]
         );
         assert_eq!(
-            read(&server(json!(["respawnMon", "-1", "2"]))),
+            read(&packet(json!(["respawnMon", "-1", "2"]))),
             [Signal::End {
                 mon_map_id: MonMapId(2)
             }]
         );
         assert_eq!(
-            read(&server(
+            read(&packet(
                 json!({ "cmd": "moveToArea", "strMapName": "ultraezrajal" })
             )),
             [Signal::Reset]
@@ -628,7 +628,7 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn no_counter_holds_a_monster_past_thirty_seconds() {
         let attacks = CounterAttacks::default();
-        let endless = server(json!({ "cmd": "ct", "a": [
+        let endless = packet(json!({ "cmd": "ct", "a": [
             { "cmd": "aura+", "tInf": "m:1", "auras": [{ "nam": "Counter Attack", "dur": 1e300 }] },
         ] }));
         for signal in read(&endless) {

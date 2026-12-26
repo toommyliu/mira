@@ -849,13 +849,13 @@ mod tests {
         );
         tab.turn();
         events.publish(&packet(json!({ "cmd": "ct", "a": [{
-                "cmd": "aura+", "tInf": "m:4", "auras": [
-                    { "nam": "First", "dur": "3.9999999999999996" },
-                    { "nam": "Wrong duration", "dur": 4 },
-                    { "nam": "Wrong icon", "dur": "3.9999999999999996", "icon": "buff" },
-                    { "nam": "Last", "dur": "3.9999999999999996" },
-                ]
-            }] })));
+            "cmd": "aura+", "tInf": "m:4", "auras": [
+                { "nam": "First", "dur": "3.9999999999999996" },
+                { "nam": "Wrong duration", "dur": 4 },
+                { "nam": "Wrong icon", "dur": "3.9999999999999996", "icon": "buff" },
+                { "nam": "Last", "dur": "3.9999999999999996" },
+            ]
+        }] })));
         tab.turn();
         let aura = |name| {
             json!({
