@@ -228,7 +228,7 @@ fn tab_rows(
     clippy::disallowed_methods,
     reason = "black stands in for the game beside the sidebar"
 )]
-fn rows_in_a_sidebar(theme: &Theme, rows: Vec<TabRow>, current: usize) -> impl IntoElement + use<> {
+fn rows_in_a_sidebar(theme: &Theme, rows: Vec<TabRow>) -> impl IntoElement + use<> {
     let face = theme.clone();
     div()
         .size_full()
@@ -252,7 +252,7 @@ fn rows_in_a_sidebar(theme: &Theme, rows: Vec<TabRow>, current: usize) -> impl I
                         tab.on_close(|_, _| {})
                     })
                     .vertical()
-                    .selected(current)
+                    .selected(0)
                     .on_move(|_, _, _, _| {}),
                 ),
         )
@@ -262,7 +262,7 @@ struct Rows(fn(EntityId) -> Vec<TabRow>);
 
 impl Render for Rows {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        rows_in_a_sidebar(cx.theme(), self.0(cx.entity_id()), 0)
+        rows_in_a_sidebar(cx.theme(), self.0(cx.entity_id()))
     }
 }
 
@@ -400,20 +400,7 @@ fn a_row_shows_its_state_until_hover_swaps_it_for_close() {
             let rest = cx.capture_screenshot(owner).unwrap();
             let state = tinted(rest.width(), |x, y| rest.get_pixel(x, y).0);
             assert!(state > 0, "the state shows at rest");
-            for nudge in [0.0, 1.0] {
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: point(px(60.0 + nudge), px(82.0)),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                    window.refresh();
-                })
-                .unwrap();
-                cx.run_until_parked();
-            }
+            mira_ui::hover(cx, owner, 60.0, 82.0);
             let hovered = cx.capture_screenshot(owner).unwrap();
             let state = tinted(hovered.width(), |x, y| hovered.get_pixel(x, y).0);
             assert_eq!(state, 0, "Close replaces the state on hover");
@@ -453,20 +440,7 @@ fn snapshot_stress_sessions() {
         gpui::size(px(600.0), px(320.0)),
         |_, cx| cx.new(|_| Rows(long_rows_with_shortcuts)),
         |cx, owner| {
-            for nudge in [0.0, 1.0] {
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: point(px(42.0 + nudge), px(80.0)),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                    window.refresh();
-                })
-                .unwrap();
-                cx.run_until_parked();
-            }
+            mira_ui::hover(cx, owner, 42.0, 80.0);
             cx.advance_clock(std::time::Duration::from_secs(1));
         },
     );
@@ -480,20 +454,7 @@ fn session_hover_card_opens_beside_the_whole_row() {
         |_, cx| cx.new(|_| Rows(one_row)),
         |cx, owner| {
             let before = cx.capture_screenshot(owner).unwrap();
-            for nudge in [0.0, 1.0] {
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: point(px(42.0 + nudge), px(24.0)),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                    window.refresh();
-                })
-                .unwrap();
-                cx.run_until_parked();
-            }
+            mira_ui::hover(cx, owner, 42.0, 24.0);
             cx.advance_clock(std::time::Duration::from_secs(1));
             cx.update_window(owner, |_, window, _| window.refresh())
                 .unwrap();
@@ -535,20 +496,7 @@ fn hovered_close_button_stands_out_from_the_current_row() {
         gpui::size(px(220.0), px(60.0)),
         |_, cx| cx.new(|_| Rows(one_row)),
         |cx, owner| {
-            for nudge in [0.0, 1.0] {
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: point(px(186.0 + nudge), px(30.0)),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                    window.refresh();
-                })
-                .unwrap();
-                cx.run_until_parked();
-            }
+            mira_ui::hover(cx, owner, 186.0, 30.0);
             let image = cx.capture_screenshot(owner).unwrap();
             let scale = image.width() / 220;
             let lightness = |x: u32, y: u32| image.get_pixel(x * scale, y * scale).0[0];
@@ -573,21 +521,7 @@ fn snapshot_session_tool_menu() {
             crate::windows::shortcuts::apply(cx);
             cx.new(|_| Rows(one_row))
         },
-        |cx, owner| {
-            cx.update_window(owner, |_, window, cx| {
-                window.dispatch_event(
-                    gpui::PlatformInput::MouseDown(MouseDownEvent {
-                        button: MouseButton::Right,
-                        position: point(px(42.0), px(16.0)),
-                        click_count: 1,
-                        ..Default::default()
-                    }),
-                    cx,
-                );
-            })
-            .unwrap();
-            cx.run_until_parked();
-        },
+        |cx, owner| mira_ui::mouse_down(cx, owner, MouseButton::Right, 42.0, 16.0),
     );
 }
 
@@ -1099,22 +1033,7 @@ fn snapshot_tab_menu() {
                 active: 0,
             })
         },
-        |cx, owner| {
-            for nudge in [0.0, 1.0] {
-                cx.update_window(owner, |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: point(px(160.0 + nudge), px(104.0)),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                    window.refresh();
-                })
-                .unwrap();
-                cx.run_until_parked();
-            }
-        },
+        |cx, owner| mira_ui::hover(cx, owner, 160.0, 104.0),
     );
 }
 

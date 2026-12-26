@@ -781,28 +781,13 @@ fn snapshot_options_open_from_the_sidebar() {
 }
 
 fn open_options(cx: &mut gpui::HeadlessAppContext, window: gpui::AnyWindowHandle) {
-    let position = gpui::point(px(100.0), px(MIN_HEIGHT - 50.0));
-    for event in [
-        gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-            position,
-            button: gpui::MouseButton::Left,
-            click_count: 1,
-            first_mouse: false,
-            modifiers: Default::default(),
-        }),
-        gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-            position,
-            button: gpui::MouseButton::Left,
-            click_count: 1,
-            modifiers: Default::default(),
-        }),
-    ] {
-        cx.update_window(window, |_, window, cx| {
-            window.dispatch_event(event, cx);
-        })
-        .expect("click Options");
-        cx.run_until_parked();
-    }
+    mira_ui::click(
+        cx,
+        window,
+        gpui::MouseButton::Left,
+        100.0,
+        MIN_HEIGHT - 50.0,
+    );
 }
 
 fn fill_log(log: &mut ScriptLog, cx: &mut Context<ScriptLog>) {

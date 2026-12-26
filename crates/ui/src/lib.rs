@@ -15,7 +15,9 @@ pub use assets::Assets;
 #[cfg(feature = "test-support")]
 pub use recording::{FRAME, Frame, Motion, observe, record};
 #[cfg(feature = "test-support")]
-pub use snapshot::{snapshot, snapshot_after, snapshot_with};
+pub use snapshot::{
+    click, hover, mouse_down, move_pointer, press_keys, snapshot, snapshot_after, snapshot_with,
+};
 pub use style::{StyledExt, h_flex, v_flex};
 pub use theme::{ActiveTheme, ColorToken, PointerCursor, Theme, Tone};
 

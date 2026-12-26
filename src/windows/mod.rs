@@ -1460,7 +1460,7 @@ mod tests {
         jobs::ScriptPhase,
         presence::{Login, ScriptState, Summary},
     };
-    use gpui::{MouseButton, PlatformInput, point, size};
+    use gpui::{MouseButton, size};
 
     #[gpui::test]
     fn signing_in_again_does_not_replace_unsaved_script_options(cx: &mut gpui::TestAppContext) {
@@ -1658,25 +1658,7 @@ mod tests {
             |_, cx| cx.new(|_| Grid::default()),
             |cx, owner| {
                 let mut click = |x, y, button| {
-                    let position = point(px(x), px(y));
-                    for event in [
-                        PlatformInput::MouseDown(MouseDownEvent {
-                            button,
-                            position,
-                            click_count: 1,
-                            ..Default::default()
-                        }),
-                        PlatformInput::MouseUp(MouseUpEvent {
-                            button,
-                            position,
-                            click_count: 1,
-                            ..Default::default()
-                        }),
-                    ] {
-                        cx.update_window(owner, |_, window, cx| window.dispatch_event(event, cx))
-                            .unwrap();
-                        cx.run_until_parked();
-                    }
+                    mira_ui::click(cx, owner, button, x, y);
                     cx.update_window(owner, |_, window, cx| {
                         let grid = window.root::<Grid>().unwrap().unwrap();
                         let grid = grid.read(cx);

@@ -2246,7 +2246,7 @@ mod tests {
                     grabber
                 })
             },
-            right_click_at(690.0, 205.0),
+            |cx, window| mira_ui::click(cx, window, gpui::MouseButton::Right, 690.0, 205.0),
         ) {
             assert!(written.exists(), "{} was not written", written.display());
         }
@@ -2263,36 +2263,6 @@ mod tests {
             max_stack: None,
             varies: false,
             facts: Vec::new(),
-        }
-    }
-
-    fn right_click_at(
-        x: f32,
-        y: f32,
-    ) -> impl Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHandle) {
-        move |cx, window| {
-            let (position, button) = (gpui::point(px(x), px(y)), gpui::MouseButton::Right);
-            cx.update_window(window, |_, window, cx| {
-                for event in [
-                    gpui::PlatformInput::MouseDown(gpui::MouseDownEvent {
-                        button,
-                        position,
-                        click_count: 1,
-                        ..Default::default()
-                    }),
-                    gpui::PlatformInput::MouseUp(gpui::MouseUpEvent {
-                        button,
-                        position,
-                        click_count: 1,
-                        ..Default::default()
-                    }),
-                ] {
-                    window.dispatch_event(event, cx);
-                }
-                window.refresh();
-            })
-            .unwrap();
-            cx.run_until_parked();
         }
     }
 
@@ -2506,20 +2476,7 @@ mod tests {
         let (monster, drops) = (frogzard(), frogzard_drops());
         let size = gpui::size(px(WIDTH), px(HEIGHT));
         let hover_line = |cx: &mut gpui::HeadlessAppContext, window: gpui::AnyWindowHandle| {
-            for nudge in [0.0, 1.0] {
-                cx.update_window(window, |_, window, cx| {
-                    window.dispatch_event(
-                        gpui::PlatformInput::MouseMove(gpui::MouseMoveEvent {
-                            position: gpui::point(px(640.0 + nudge), px(LINE_Y)),
-                            ..Default::default()
-                        }),
-                        cx,
-                    );
-                    window.refresh();
-                })
-                .unwrap();
-                cx.run_until_parked();
-            }
+            mira_ui::hover(cx, window, 640.0, LINE_Y);
         };
         for written in mira_ui::snapshot_with(
             "grabber-quest",
@@ -2571,7 +2528,7 @@ mod tests {
                     grabber
                 })
             },
-            right_click_at(700.0, 273.0),
+            |cx, window| mira_ui::click(cx, window, gpui::MouseButton::Right, 700.0, 273.0),
         )) {
             assert!(written.exists(), "{} was not written", written.display());
         }
