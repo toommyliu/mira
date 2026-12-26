@@ -8,7 +8,7 @@ use std::{
 
 use tracing_subscriber::{Layer, layer::SubscriberExt as _, util::SubscriberInitExt as _};
 
-use crate::bridge::{BridgeError, Loader, Moves, Value};
+use crate::bridge::{BridgeError, Event, Loader, Moves, Value};
 
 type Handler = Box<dyn FnMut(&'static str, &[Value]) -> Result<Value, BridgeError>>;
 
@@ -47,6 +47,15 @@ impl FakeLoader {
 }
 
 pub(crate) use crate::bridge::from_json as value;
+
+pub(crate) fn packet(data: serde_json::Value) -> Event {
+    let format = if data.is_array() { "str" } else { "json" };
+    Event::ExtensionResponse {
+        packet: serde_json::json!({ "type": format, "dataObj": data })
+            .to_string()
+            .into(),
+    }
+}
 
 pub(crate) fn selects(selector: &Value, id: f64, name: &str) -> bool {
     let Value::Object(selector) = selector else {

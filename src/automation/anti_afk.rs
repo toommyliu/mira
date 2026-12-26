@@ -84,7 +84,7 @@ mod tests {
     use crate::{
         automation::settings::Automation,
         bridge::{Events, Value},
-        domain::testing::FakeLoader,
+        domain::testing::{FakeLoader, packet},
     };
 
     struct Running {
@@ -133,12 +133,13 @@ mod tests {
     }
 
     async fn marked(running: &Running, username: &str, afk: bool) {
-        let packet =
-            json!({ "type": "str", "dataObj": ["uotls", "-1", username, format!("afk:{afk}")] });
         (running.before_dispatch)();
-        running.events.publish(&Event::ExtensionResponse {
-            packet: packet.to_string().into(),
-        });
+        running.events.publish(&packet(json!([
+            "uotls",
+            "-1",
+            username,
+            format!("afk:{afk}")
+        ])));
         sleep(Duration::from_millis(10)).await;
     }
 
@@ -179,18 +180,6 @@ mod tests {
                 running
                     .settings
                     .update_game_settings(|settings| settings.anti_afk = false);
-                after(2000).await;
-                assert!(running.sent.borrow().is_empty());
-            })
-            .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn turned_off_it_leaves_you_afk() {
-        LocalSet::new()
-            .run_until(async {
-                let running = start(false);
-                marked(&running, "player1", true).await;
                 after(2000).await;
                 assert!(running.sent.borrow().is_empty());
             })

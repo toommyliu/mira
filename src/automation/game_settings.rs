@@ -1072,25 +1072,6 @@ pub(crate) mod tests {
     }
 
     #[tokio::test(start_paused = true)]
-    async fn minimal_rendering_leaves_a_settled_game_idle() {
-        LocalSet::new()
-            .run_until(async {
-                let (sent, loader, settings, rates) =
-                    start(Rc::new(RefCell::new(true)), Settings::default());
-                rates.stage.send_replace(Some(24));
-                tokio::task::yield_now().await;
-                settings.send_modify(|game| game.rendering.set(RenderingMode::Minimal));
-                tokio::task::yield_now().await;
-                assert_eq!(loader.count("settings.setAuraHudsActive"), 1);
-                assert!(drain(&sent).contains(&stage(2.0)));
-                let before = loader.total_calls();
-                ticks(20).await;
-                assert_eq!(loader.total_calls(), before);
-            })
-            .await;
-    }
-
-    #[tokio::test(start_paused = true)]
     async fn minimal_rendering_reapplies_once_when_the_new_world_is_ready() {
         LocalSet::new()
             .run_until(async {

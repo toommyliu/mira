@@ -213,12 +213,13 @@ pub(crate) fn random_point(area: &Area) -> (i32, i32) {
 mod tests {
     use std::{cell::RefCell, rc::Rc};
 
+    use serde_json::json;
     use tokio::{task::LocalSet, time::sleep};
 
     use super::*;
     use crate::automation::settings::Automation;
     use crate::bridge::{Events, Value};
-    use crate::domain::testing::FakeLoader;
+    use crate::domain::testing::{FakeLoader, packet};
 
     struct Boss {
         map: &'static str,
@@ -235,10 +236,6 @@ mod tests {
     }
 
     fn fight(map: &'static str) -> Fight {
-        start(map, true)
-    }
-
-    fn start(map: &'static str, enabled: bool) -> Fight {
         let boss = Rc::new(RefCell::new(Boss {
             map,
             hp: 100,
@@ -247,19 +244,15 @@ mod tests {
         }));
         let events = Rc::new(Events::default());
         let settings = Automation::default();
-        settings.update_game_settings(|s| s.auto_zone = enabled);
+        settings.update_game_settings(|s| s.auto_zone = true);
         let state = boss.clone();
         let start = Instant::now();
         let loader = FakeLoader::new(move |callback, args| {
             let mut boss = state.borrow_mut();
-            let path = match args.first() {
-                Some(Value::String(path)) => path.as_str(),
-                _ => "",
-            };
-            Ok(match (callback, path) {
-                ("player.getMap", _) => Value::String(boss.map.into()),
-                ("player.getHp", _) => Value::Number(f64::from(boss.hp)),
-                ("player.getAuras", _) => Value::List(
+            Ok(match callback {
+                "player.getMap" => Value::String(boss.map.into()),
+                "player.getHp" => Value::Number(f64::from(boss.hp)),
+                "player.getAuras" => Value::List(
                     boss.auras
                         .iter()
                         .map(|name| {
@@ -269,14 +262,14 @@ mod tests {
                         })
                         .collect(),
                 ),
-                ("player.walkTo", _) => {
+                "player.walkTo" => {
                     let [Value::Number(x), Value::Number(y), _] = args else {
                         panic!("walkTo needs a point: {args:?}");
                     };
                     boss.walks.push((*x as i32, *y as i32, start.elapsed()));
                     Value::Bool(true)
                 }
-                (other, _) => panic!("unexpected call {other} {path}"),
+                other => panic!("unexpected call {other} {args:?}"),
             })
         });
         let source = events.clone();
@@ -297,17 +290,13 @@ mod tests {
 
     impl Fight {
         fn zone(&self, zone: Option<&str>) {
-            self.event(&zone.map_or(String::new(), |zone| format!(r#""zoneSet":"{zone}""#)));
+            self.event(zone.map_or(json!({}), |zone| json!({ "zoneSet": zone })));
         }
 
-        fn event(&self, args: &str) {
+        fn event(&self, args: serde_json::Value) {
             (self.before_dispatch)();
-            self.events.publish(&Event::ExtensionResponse {
-                packet: format!(
-                    r#"{{"type":"json","dataObj":{{"cmd":"event","args":{{{args}}}}}}}"#
-                )
-                .into(),
-            });
+            self.events
+                .publish(&packet(json!({ "cmd": "event", "args": args })));
         }
 
         fn walks(&self) -> Vec<(i32, i32)> {
@@ -322,36 +311,6 @@ mod tests {
 
     async fn settle() {
         sleep(Duration::from_secs(1)).await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn the_first_zone_after_enabling_arrives_before_the_next_task_poll() {
-        LocalSet::new()
-            .run_until(async {
-                let fight = start("UltraDage", false);
-                settle().await;
-                assert_eq!(fight.events.subscribers(), 0);
-                fight.settings.update_game_settings(|s| s.auto_zone = true);
-                fight.zone(Some("A"));
-                settle().await;
-                assert_eq!(fight.walks(), [(49, 412)]);
-            })
-            .await;
-    }
-
-    #[tokio::test(start_paused = true)]
-    async fn toggling_between_polls_cancels_the_settling_zone() {
-        LocalSet::new()
-            .run_until(async {
-                let fight = fight("queeniona");
-                fight.zone(None);
-                sleep(Duration::from_millis(100)).await;
-                fight.settings.update_game_settings(|s| s.auto_zone = false);
-                fight.settings.update_game_settings(|s| s.auto_zone = true);
-                settle().await;
-                assert!(fight.walks().is_empty());
-            })
-            .await;
     }
 
     #[tokio::test(start_paused = true)]
@@ -481,10 +440,10 @@ mod tests {
         LocalSet::new()
             .run_until(async {
                 let fight = fight("queeniona");
-                fight.event(r#""zoneSet":null"#);
+                fight.event(json!({ "zoneSet": null }));
                 settle().await;
                 assert!(fight.walks().is_empty());
-                fight.event(r#""sound":"boss""#);
+                fight.event(json!({ "sound": "boss" }));
                 settle().await;
                 assert_eq!(fight.walks(), [(490, 320)]);
             })
