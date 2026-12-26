@@ -352,7 +352,7 @@ fn skua_drafts_survive_matching_options_but_follow_changed_includes(cx: &mut gpu
     }
     scripts.read_with(cx, |scripts, cx| {
         assert_eq!(scripts.launch(cx).unwrap().1["Items"], true);
-        assert_eq!(scripts.queue(cx)[0].values, Some(Values::new()));
+        assert_eq!(scripts.queue(cx)[0].values, Some(Values::new().into()));
     });
     fs::remove_dir_all(temp).unwrap();
 }

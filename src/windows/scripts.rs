@@ -2145,7 +2145,7 @@ impl ScriptsWindow {
             FormKey::Entry(_) => {
                 let empty = Values::new();
                 let values = queued
-                    .and_then(|entry| entry.values.as_ref())
+                    .and_then(|entry| entry.values.as_deref())
                     .unwrap_or(&empty);
                 let file =
                     queued.map(|entry| inputs_form::ScriptFile::new(&entry.script, selected));

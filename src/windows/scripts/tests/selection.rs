@@ -225,7 +225,7 @@ fn only_selected_skua_scripts_load_automatically(cx: &mut gpui::TestAppContext) 
     let entry = scripts.read_with(cx, |scripts, cx| {
         let entries = scripts.queue(cx);
         assert_eq!(entries[0].script, script);
-        assert_eq!(entries[0].values, Some(values(7)));
+        assert_eq!(entries[0].values, Some(values(7).into()));
         entries[0].id
     });
 
@@ -261,7 +261,7 @@ fn only_selected_skua_scripts_load_automatically(cx: &mut gpui::TestAppContext) 
     });
     cx.run_until_parked();
     scripts.update(cx, |scripts, cx| {
-        assert_eq!(scripts.queue(cx)[0].values, Some(values(9)));
+        assert_eq!(scripts.queue(cx)[0].values, Some(values(9).into()));
         scripts.set_page(Page::Library(Some(skua.clone())), cx);
     });
     cx.run_until_parked();
@@ -284,7 +284,7 @@ fn only_selected_skua_scripts_load_automatically(cx: &mut gpui::TestAppContext) 
     cx.run_until_parked();
     assert_eq!(fs::read_to_string(&calls).unwrap(), inspected);
     scripts.read_with(cx, |scripts, cx| {
-        assert_eq!(scripts.queue(cx)[0].values, Some(values(9)));
+        assert_eq!(scripts.queue(cx)[0].values, Some(values(9).into()));
     });
     scripts.update(cx, |scripts, cx| {
         scripts.set_page(Page::Library(Some(skua.clone())), cx);
@@ -312,7 +312,7 @@ fn only_selected_skua_scripts_load_automatically(cx: &mut gpui::TestAppContext) 
     cx.run_until_parked();
     scripts.read_with(cx, |scripts, cx| {
         assert!(scripts.skua_options.contains_key(&script));
-        assert_eq!(scripts.queue(cx)[0].values, Some(values(9)));
+        assert_eq!(scripts.queue(cx)[0].values, Some(values(9).into()));
     });
     assert_eq!(fs::read_to_string(&calls).unwrap(), inspected);
 

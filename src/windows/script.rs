@@ -826,7 +826,7 @@ export default function* () { yield* Player.getMap(); }"#,
             assert_eq!(tab.script.status().waiting, 1);
             let rows = tab.script.entries();
             assert_eq!(rows.len(), 2);
-            assert_eq!(rows[0].values, Some(kills(7)));
+            assert_eq!(rows[0].values, Some(kills(7).into()));
             assert!(matches!(
                 rows[0].state,
                 QueueState::Ended {
@@ -2035,7 +2035,7 @@ export default function* () {
             let tab = &client.sessions()[client.session_of(&id, cx).unwrap()].view;
             let entries = tab.read(cx).script.entries();
             assert_eq!(entries[0].script, entry);
-            assert_eq!(entries[0].values, Some(kills(7)));
+            assert_eq!(entries[0].values, Some(kills(7).into()));
         })
         .unwrap();
         cx.update(|cx| commands::close_account(&id, cx))
@@ -3090,7 +3090,7 @@ export default function* () {
         cx.update(|cx| script_inputs::save(&script, kills(9), cx));
         assert!(waits_for_a_launch(game, &tab, cx));
         let values = tab.read_with(cx, |tab, _| tab.script.entries()[0].values.clone());
-        assert_eq!(values, Some(kills(5)));
+        assert_eq!(values, Some(kills(5).into()));
 
         stop_setup(setup, cx);
         assert!(!waits_for_a_launch(game, &tab, cx));
@@ -3128,14 +3128,14 @@ export default function* () {
             tab.stop_script(cx);
             tab.signed_in(online_as("main"), cx);
             assert!(!tab.script.status().playing);
-            assert_eq!(tab.script.entries()[0].values, Some(kills(1)));
+            assert_eq!(tab.script.entries()[0].values, Some(kills(1).into()));
         });
         choose(second, cx);
         start_setup(setup, Conflicts::Replace, cx).await.unwrap();
         tab.update(cx, |tab, cx| {
             let entries = tab.script.entries();
             assert_eq!(entries.len(), 1);
-            assert_eq!(entries[0].values, Some(kills(2)));
+            assert_eq!(entries[0].values, Some(kills(2).into()));
             assert!(entries[0].underway());
             assert_eq!(tab.script.jobs.preset(), Some(second));
             tab.stop_script(cx);

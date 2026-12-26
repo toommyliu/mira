@@ -385,7 +385,7 @@ fn listed_in(
         let entries = tab.read(cx).script.entries();
         entries
             .into_iter()
-            .map(|entry| (entry.script, entry.values))
+            .map(|entry| (entry.script, entry.values.as_deref().cloned()))
             .collect()
     })
 }
