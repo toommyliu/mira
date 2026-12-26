@@ -161,7 +161,7 @@ export function Act(props: {
   disabled?: boolean;
   reason?: string | null;
   label?: string;
-  tip?: string;
+  tip?: string | null;
   shortcut?: string;
   class?: string;
   offline?: boolean;
@@ -177,6 +177,8 @@ export function Act(props: {
     reason() !== null ||
     (props.offline !== true && remote.blocked() !== null);
   const tip = () => reason() ?? props.tip ?? props.label ?? null;
+  const tipDescribes = () =>
+    reason() !== null || (props.label === undefined && (props.tip ?? null) !== null);
   const recover = recoverFocus(() => props.next?.());
   const hover = createHoverTip();
   return (
@@ -194,7 +196,7 @@ export function Act(props: {
             {...trigger}
             ref={[trigger.ref, recover, props.ref]}
             type={props.submit === true ? "submit" : "button"}
-            aria-describedby={reason() === null ? props.describedBy : trigger["aria-describedby"]}
+            aria-describedby={tipDescribes() ? trigger["aria-describedby"] : props.describedBy}
             class={`btn ${props.class ?? ""}`}
             data-variant={props.variant ?? "secondary"}
             aria-label={props.label}
@@ -445,6 +447,7 @@ export function LoadProblem(props: {
   state: Loaded<unknown> | null;
   onRetry: () => void;
   loading: string;
+  refused?: string;
 }) {
   const remote = useRemote();
   const waiting = () => {
@@ -453,6 +456,7 @@ export function LoadProblem(props: {
       ? "Waiting for Mira to reconnect…"
       : null;
   };
+  const refused = () => (props.state?.kind === "refused" ? props.refused : undefined);
   return (
     <Show when={props.state !== null && props.state.kind !== "ok" ? props.state : null}>
       {(state) => (
@@ -461,8 +465,13 @@ export function LoadProblem(props: {
             when={waiting()}
             fallback={
               <>
-                <span class="error">{loadError(state())}</span>
-                <Act variant="ghost" offline onPress={props.onRetry}>
+                <span class="error">{refused() ?? loadError(state())}</span>
+                <Act
+                  variant="ghost"
+                  offline
+                  tip={refused() === undefined ? null : loadError(state())}
+                  onPress={props.onRetry}
+                >
                   Try again
                 </Act>
               </>
