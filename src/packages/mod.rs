@@ -28,7 +28,7 @@ pub(crate) use state::{
 };
 #[cfg(test)]
 pub(crate) use state::{init, init_against, prepare, skua_tests::Fixture as SkuaFixture};
-pub(crate) use store::{Edits, Receipt, SkuaScripts};
+pub(crate) use store::{Edits, Receipt, SkuaScripts, move_to_trash};
 
 pub(crate) const SCRIPT_EXTENSIONS: [&str; 4] = ["ts", "mts", "js", "mjs"];
 

@@ -198,9 +198,7 @@ pub(super) fn reopen(app: &Path) -> Result<()> {
 }
 
 pub(super) fn release_version(app: &Path) -> Result<Version> {
-    let version =
-        info(app, "MiraReleaseVersion").or_else(|_| info(app, "CFBundleShortVersionString"))?;
-    Ok(Version::parse(&version)?)
+    Ok(Version::parse(&info(app, "MiraReleaseVersion")?)?)
 }
 
 pub(super) fn info(app: &Path, key: &str) -> Result<String> {
@@ -219,10 +217,11 @@ pub(super) fn run(command: &mut Command) -> Result<Vec<u8>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
 
-    fn app(root: &Path, version: &str, marker: &str) -> PathBuf {
+    pub(in crate::updates) fn app(root: &Path, id: &str, version: &str, marker: &str) -> PathBuf {
+        let short = version.split_once('-').map_or(version, |(base, _)| base);
         let app = root.join(APP);
         fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
         fs::write(app.join("Contents/MacOS/mira"), marker).unwrap();
@@ -232,8 +231,9 @@ mod tests {
             format!(
                 r#"<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
-<key>CFBundleIdentifier</key><string>{ID}</string>
-<key>CFBundleShortVersionString</key><string>{version}</string>
+<key>CFBundleIdentifier</key><string>{id}</string>
+<key>CFBundleShortVersionString</key><string>{short}</string>
+<key>MiraReleaseVersion</key><string>{version}</string>
 </dict></plist>"#
             ),
         )
@@ -243,18 +243,7 @@ mod tests {
 
     fn zip(root: &Path, version: &str) -> PathBuf {
         let source = root.join(format!("build-{version}"));
-        let app = app(&source, version, version);
-        if let Some((base, _)) = version.split_once('-') {
-            let plist = app.join("Contents/Info.plist");
-            run(Command::new("/usr/bin/plutil")
-                .args(["-replace", "CFBundleShortVersionString", "-string", base])
-                .arg(&plist))
-            .unwrap();
-            run(Command::new("/usr/bin/plutil")
-                .args(["-insert", "MiraReleaseVersion", "-string", version])
-                .arg(plist))
-            .unwrap();
-        }
+        let app = app(&source, ID, version, version);
         let zip = root.join(format!("{version}.zip"));
         run(Command::new("/usr/bin/ditto")
             .args(["-c", "-k", "--keepParent"])
@@ -284,7 +273,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let root = crate::test_support::scratch("update-fallback");
-        let target = app(&root.join("Applications"), "0.1.0", "old");
+        let target = app(&root.join("Applications"), ID, "0.1.0", "old");
         let api = Fake::start();
         let token = root.join("github-token");
         fs::write(&token, "fixture-token").unwrap();
@@ -347,7 +336,7 @@ mod tests {
     fn quarantine_on_a_bundle_or_its_contents_rules_out_a_patch() {
         let root = crate::test_support::scratch("update-quarantine");
         for (folder, path) in [("bundle", ""), ("binary", "Contents/MacOS/mira")] {
-            let target = app(&root.join(folder), "0.1.0", "old");
+            let target = app(&root.join(folder), ID, "0.1.0", "old");
             fs::write(target.join(BINARY_DELTA), "helper").unwrap();
             assert!(can_patch(&target));
             run(Command::new("/usr/bin/xattr")
@@ -363,7 +352,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt as _;
 
         let root = crate::test_support::scratch("update-patch");
-        let target = app(&root.join("Applications"), "0.1.0", "old");
+        let target = app(&root.join("Applications"), ID, "0.1.0", "old");
         let tool = target.join(BINARY_DELTA);
         fs::write(
             &tool,
@@ -372,7 +361,7 @@ mod tests {
         .unwrap();
         fs::set_permissions(&tool, fs::Permissions::from_mode(0o755)).unwrap();
 
-        let next = app(&root, "0.2.0", "new");
+        let next = app(&root, ID, "0.2.0", "new");
         fs::remove_file(next.join("Contents/link")).unwrap();
         let binary = next.join("Contents/MacOS/mira");
         fs::copy("/usr/bin/true", &binary).unwrap();
@@ -401,33 +390,22 @@ mod tests {
     #[test]
     fn installs_a_downloaded_zip_over_the_running_app() {
         let root = crate::test_support::scratch("update-install");
-        let target = app(&root.join("Applications"), "0.1.0", "old");
-        let new = Version::new(0, 2, 0);
+        let target = app(&root.join("Applications"), ID, "0.1.0", "old");
+        let unpack = |zipped: &str, expected: &str| {
+            Staged::unpack(
+                target.clone(),
+                Staged::workspace(&target).unwrap(),
+                Archive::Zip(&zip(&root, zipped)),
+                Version::parse(expected).unwrap(),
+            )
+        };
 
-        let wrong = Staged::unpack(
-            target.clone(),
-            Staged::workspace(&target).unwrap(),
-            Archive::Zip(&zip(&root, "0.1.9")),
-            new.clone(),
-        );
-        assert!(wrong.is_err());
+        assert!(unpack("0.1.9", "0.2.0").is_err());
 
-        let staged = Staged::unpack(
-            target.clone(),
-            Staged::workspace(&target).unwrap(),
-            Archive::Zip(&zip(&root, "0.2.0")),
-            new,
-        )
-        .unwrap();
-        assert_eq!(
-            info(&target, "CFBundleShortVersionString").unwrap(),
-            "0.1.0"
-        );
+        let staged = unpack("0.2.0", "0.2.0").unwrap();
+        assert_eq!(release_version(&target).unwrap(), Version::new(0, 1, 0));
         staged.install().unwrap();
-        assert_eq!(
-            info(&target, "CFBundleShortVersionString").unwrap(),
-            "0.2.0"
-        );
+        assert_eq!(release_version(&target).unwrap(), Version::new(0, 2, 0));
         assert_eq!(
             fs::read_to_string(target.join("Contents/link")).unwrap(),
             "0.2.0"
@@ -436,26 +414,13 @@ mod tests {
 
         for run in [41, 42] {
             let version = format!("0.2.1-nightly.20261127.{run}");
-            let staged = Staged::unpack(
-                target.clone(),
-                Staged::workspace(&target).unwrap(),
-                Archive::Zip(&zip(&root, &version)),
-                Version::parse(&version).unwrap(),
-            )
-            .unwrap();
-            staged.install().unwrap();
+            unpack(&version, &version).unwrap().install().unwrap();
             assert_eq!(
                 info(&target, "CFBundleShortVersionString").unwrap(),
                 "0.2.1"
             );
             assert_eq!(release_version(&target).unwrap().to_string(), version);
         }
-        let mismatch = Staged::unpack(
-            target.clone(),
-            Staged::workspace(&target).unwrap(),
-            Archive::Zip(&zip(&root, "0.2.1-nightly.20261127.43")),
-            Version::parse("0.2.1-nightly.20261127.44").unwrap(),
-        );
-        assert!(mismatch.is_err());
+        assert!(unpack("0.2.1-nightly.20261127.43", "0.2.1-nightly.20261127.44").is_err());
     }
 }
