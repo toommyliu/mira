@@ -1671,6 +1671,7 @@ mod tests {
     use serde_json::json;
 
     use super::*;
+    use crate::test_support::press;
 
     fn library_file(name: &str) -> std::path::PathBuf {
         let mut library = ProfileLibrary::default();
@@ -1820,21 +1821,6 @@ mod tests {
         (editor, cx)
     }
 
-    fn press(cx: &mut gpui::VisualTestContext, keys: &'static str) {
-        for key in keys.split(' ') {
-            cx.simulate_keystrokes(key);
-            cx.simulate_event(gpui::KeyUpEvent {
-                keystroke: gpui::Keystroke::parse(key).unwrap(),
-            });
-            cx.run_until_parked();
-        }
-    }
-
-    fn type_text(cx: &mut gpui::VisualTestContext, text: &str) {
-        cx.simulate_input(text);
-        cx.run_until_parked();
-    }
-
     fn click(cx: &mut gpui::VisualTestContext, at: gpui::Point<gpui::Pixels>) {
         cx.simulate_click(at, gpui::Modifiers::none());
         cx.run_until_parked();
@@ -1874,7 +1860,7 @@ mod tests {
         assert_eq!(shown(&editor, cx).as_deref(), Some("Ultra speaker"));
         press(cx, "down n enter");
         assert_eq!(shown(&editor, cx).as_deref(), Some(NEW_NAME));
-        type_text(cx, "Boss rush");
+        cx.simulate_input("Boss rush");
         assert_eq!(shown(&editor, cx).as_deref(), Some("Boss rush"));
     }
 
@@ -1891,7 +1877,7 @@ mod tests {
         let actions = cx.debug_bounds("profile-actions").expect("the footer");
         click(cx, actions.origin + gpui::point(px(20.0), px(10.0)));
         assert_eq!(shown(&editor, cx).as_deref(), Some("Farming copy"));
-        type_text(cx, "Grinding");
+        cx.simulate_input("Grinding");
         press(cx, "enter cmd-s");
         assert_eq!(
             saved(cx),
@@ -1986,11 +1972,11 @@ mod tests {
         let (editor, cx) = open_editor("new", cx);
         cx.update(|window, cx| editor.update(cx, |editor, cx| editor.new_profile(window, cx)));
         cx.run_until_parked();
-        type_text(cx, "Boss rush");
+        cx.simulate_input("Boss rush");
         assert_eq!(shown(&editor, cx).as_deref(), Some("Boss rush"));
         press(cx, "cmd-s cmd-n");
         assert_eq!(shown(&editor, cx).as_deref(), Some(NEW_NAME));
-        type_text(cx, "Void solo");
+        cx.simulate_input("Void solo");
         press(cx, "cmd-s");
         assert_eq!(
             saved(cx),
@@ -2019,7 +2005,7 @@ mod tests {
         });
         press(cx, "cmd-s");
         assert_eq!(saved(cx), ["Daily boss", "Farming", "Ultra speaker"]);
-        type_text(cx, "Grinding");
+        cx.simulate_input("Grinding");
         press(cx, "cmd-s");
         assert_eq!(saved(cx), ["Daily boss", "Grinding", "Ultra speaker"]);
     }

@@ -400,6 +400,7 @@ mod tests {
     use gpui::{AppContext as _, TestAppContext, VisualContext as _, VisualTestContext};
 
     use super::*;
+    use crate::test_support::press;
 
     #[test]
     fn a_tool_follows_the_selected_tab_until_pinned_and_follows_again_when_its_tab_closes() {
@@ -460,11 +461,7 @@ mod tests {
         });
         let mut after = |keys: &[&'static str]| {
             for keys in keys {
-                tool.simulate_keystrokes(keys);
-                tool.simulate_event(gpui::KeyUpEvent {
-                    keystroke: gpui::Keystroke::parse(keys).unwrap(),
-                });
-                tool.run_until_parked();
+                press(&mut tool, keys);
             }
             environment.update(&mut tool, |tool, _| {
                 let tab = tool.binding();

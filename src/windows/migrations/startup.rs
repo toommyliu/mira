@@ -202,6 +202,7 @@ mod tests {
     use super::*;
     use crate::{
         data_file, script_inputs,
+        test_support::{press, screen},
         windows::migrations::{MigrationWindow, window_size},
     };
 
@@ -448,13 +449,7 @@ mod tests {
         let [first] = cx.windows().try_into().unwrap();
         let mut window = VisualTestContext::from_window(first, cx);
         window.simulate_accessibility_activation();
-        window.run_until_parked();
-        assert!(
-            window
-                .update(|window, _| window.debug_a11y_tree_json())
-                .unwrap()
-                .contains("427 of 500")
-        );
+        assert!(screen(&mut window).contains("427 of 500"));
         window.simulate_keystrokes("cmd-w");
         cx.run_until_parked();
         report(500);
@@ -468,13 +463,7 @@ mod tests {
         assert_ne!(first, second);
         let mut window = VisualTestContext::from_window(second, cx);
         window.simulate_accessibility_activation();
-        window.run_until_parked();
-        assert!(
-            window
-                .update(|window, _| window.debug_a11y_tree_json())
-                .unwrap()
-                .contains("500 of 500")
-        );
+        assert!(screen(&mut window).contains("500 of 500"));
         finish.send(()).unwrap();
         cx.run_until_parked();
         assert!(cx.windows().is_empty());
@@ -538,13 +527,7 @@ mod tests {
         let [failure] = cx.windows().try_into().unwrap();
         let mut window = VisualTestContext::from_window(failure, cx);
         window.update(|window, _| window.activate_window());
-        for key in ["tab", "tab", "space"] {
-            window.simulate_keystrokes(key);
-            window.simulate_event(gpui::KeyUpEvent {
-                keystroke: gpui::Keystroke::parse(key).unwrap(),
-            });
-            window.run_until_parked();
-        }
+        press(&mut window, "tab tab space");
         assert!(cx.windows().is_empty());
         assert!(cx.read(|cx| script_inputs::values(&script, cx).is_err()));
         fs::write(&legacy, "{}").unwrap();

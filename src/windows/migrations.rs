@@ -243,22 +243,7 @@ mod tests {
     use gpui::{TestAppContext, VisualTestContext};
 
     use super::*;
-
-    fn press(cx: &mut VisualTestContext, keys: &'static str) {
-        for key in keys.split(' ') {
-            cx.simulate_keystrokes(key);
-            cx.simulate_event(gpui::KeyUpEvent {
-                keystroke: gpui::Keystroke::parse(key).unwrap(),
-            });
-            cx.run_until_parked();
-        }
-    }
-
-    fn screen(cx: &mut VisualTestContext) -> String {
-        cx.run_until_parked();
-        cx.update(|window, _| window.debug_a11y_tree_json())
-            .unwrap()
-    }
+    use crate::test_support::{press, screen};
 
     fn progress(completed: usize) -> State {
         State::Working {

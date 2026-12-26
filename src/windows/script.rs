@@ -2223,10 +2223,7 @@ export default function* () {
     }
 
     fn confirm_close(window: &mut gpui::VisualTestContext) {
-        window.simulate_keystrokes("tab enter");
-        window.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse("enter").unwrap(),
-        });
+        crate::test_support::press(window, "tab enter");
     }
 
     #[gpui::test]

@@ -2,18 +2,11 @@ use super::{
     tests::{dialogs, open_host},
     *,
 };
-use crate::packages::SkuaFixture;
+use crate::{
+    packages::SkuaFixture,
+    test_support::{accessibility_tree, press},
+};
 use gpui::{Focusable as _, TestAppContext, VisualTestContext};
-
-fn press(cx: &mut VisualTestContext, keys: &'static str) {
-    for key in keys.split(' ') {
-        cx.simulate_keystrokes(key);
-        cx.simulate_event(gpui::KeyUpEvent {
-            keystroke: gpui::Keystroke::parse(key).unwrap(),
-        });
-        cx.run_until_parked();
-    }
-}
 
 fn open<'a>(
     fixture: &SkuaFixture,
@@ -302,10 +295,7 @@ fn background_install_reports_script_errors_on_reopen(cx: &mut TestAppContext) {
 }
 
 fn focused_control(cx: &mut VisualTestContext) -> serde_json::Value {
-    let tree = cx
-        .update(|window, _| window.debug_a11y_tree_json())
-        .unwrap();
-    let tree: serde_json::Value = serde_json::from_str(&tree).unwrap();
+    let tree = accessibility_tree(cx);
     tree["nodes"][tree["gpui_focus"].as_str().unwrap()]["aria"].clone()
 }
 

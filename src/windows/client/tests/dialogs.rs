@@ -1,8 +1,10 @@
-use gpui::KeyUpEvent;
 use serde_json::{Value as Json, json};
 
 use super::*;
-use crate::scripting::{Dialog as Asked, DialogRequest, ToDialogs};
+use crate::{
+    scripting::{Dialog as Asked, DialogRequest, ToDialogs},
+    test_support::press,
+};
 
 fn prompt(message: &str) -> DialogRequest {
     DialogRequest::Prompt {
@@ -65,14 +67,6 @@ fn two_tabs(
     });
     cx.run_until_parked();
     (client, tabs, cx)
-}
-
-fn press(cx: &mut gpui::VisualTestContext, keys: &'static str) {
-    cx.simulate_keystrokes(keys);
-    cx.simulate_event(KeyUpEvent {
-        keystroke: gpui::Keystroke::parse(keys).unwrap(),
-    });
-    cx.run_until_parked();
 }
 
 fn shows(client: &Entity<Client>, tab: &Entity<PlayerView>, cx: &gpui::VisualTestContext) -> bool {

@@ -47,7 +47,7 @@ fn skua_queue_rejects_defaults_and_edits_from_a_retargeted_form(cx: &mut gpui::T
     cx.run_until_parked();
     tab_to(&scripts, "Use defaults", cx);
     retarget(&alias, &b);
-    press_enter(cx);
+    press(cx, "enter");
     let count = scripts.read_with(cx, |scripts, cx| {
         let queued = &scripts.queue(cx)[0];
         assert!(queued.values.is_none());
@@ -103,7 +103,7 @@ fn skua_unread_queue_options_keep_the_draft_until_defaults_are_accepted(
         assert!(enabled("Use defaults", cx));
         if accept {
             tab_to(&scripts, "Use defaults", cx);
-            press_enter(cx);
+            press(cx, "enter");
             assert!(enabled("Start queue", cx));
             scripts.read_with(cx, |scripts, cx| {
                 assert_eq!(scripts.queue(cx)[0].values, Some(Values::new().into()))
@@ -152,7 +152,7 @@ fn reopening_the_queue_requires_accepting_defaults_for_an_incomplete_entry(
     insert_options(&scripts, &path, count_options(&path), cx);
     assert!(!enabled("Start queue", cx));
     tab_to(&scripts, "Use defaults", cx);
-    press_enter(cx);
+    press(cx, "enter");
     assert!(enabled("Start queue", cx));
     scripts.read_with(cx, |scripts, cx| {
         let queue = scripts.queue(cx);
@@ -309,7 +309,7 @@ export default function* () {}
             if removes { "Remove" } else { "Use defaults" },
             cx,
         );
-        press_enter(cx);
+        press(cx, "enter");
         let (playing, rows) = queue(cx);
         assert!(playing);
         if removes {

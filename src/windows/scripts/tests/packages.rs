@@ -194,7 +194,7 @@ fn dotnet_retry_resumes_automatic_skua_options(cx: &mut gpui::TestAppContext) {
     let (temp, _, scripts, cx) = skua_fixture(cx, "{}");
     assert!(enabled("Try again", cx));
     tab_to(&scripts, "Try again", cx);
-    press_enter(cx);
+    press(cx, "enter");
     assert!(tree(cx).to_string().contains("Checking .NET"));
     progress.send_replace(RuntimeState::Downloading {
         received: 11_000_000,
@@ -267,7 +267,7 @@ fn skua_package_replacements_discard_stale_discovery(cx: &mut gpui::TestAppConte
     tab_to(&scripts, "Try again", cx);
     let result = tree(cx).to_string();
     assert!(result.contains("The script changed while Mira was reading its options."));
-    press_enter(cx);
+    press(cx, "enter");
     scripts.read_with(cx, |scripts, cx| {
         assert_eq!(scripts.launch(cx).unwrap().1["Count"], 9)
     });

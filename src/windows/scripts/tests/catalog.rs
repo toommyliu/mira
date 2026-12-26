@@ -287,9 +287,7 @@ fn snapshot_script_sources() {
         ),
     ];
     for (name, interact) in shots {
-        for written in mira_ui::snapshot_with(name, size, build, interact) {
-            assert!(written.exists(), "{} was not written", written.display());
-        }
+        mira_ui::snapshot_with(name, size, build, interact);
     }
     let smallest = gpui::size(px(MIN_WIDTH), px(MIN_HEIGHT));
     let shots: [(&str, Interaction); 4] = [
@@ -317,9 +315,7 @@ fn snapshot_script_sources() {
         ),
     ];
     for (name, interact) in shots {
-        for written in mira_ui::snapshot_with(name, smallest, build, interact) {
-            assert!(written.exists(), "{} was not written", written.display());
-        }
+        mira_ui::snapshot_with(name, smallest, build, interact);
     }
     fs::remove_dir_all(temp).unwrap();
 }
