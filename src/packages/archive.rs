@@ -148,6 +148,7 @@ pub(crate) mod tests {
     use zip::{ZipWriter, write::SimpleFileOptions};
 
     use super::*;
+    use crate::test_support::scratch;
 
     pub(crate) const ROOMY: Limits = Limits {
         download: 1_000_000,
@@ -160,15 +161,6 @@ pub(crate) mod tests {
         File(&'a str, &'a [u8]),
         Dir(&'a str),
         Link(&'a str, &'a str),
-    }
-
-    pub(crate) fn scratch(label: &str) -> PathBuf {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        let folder =
-            std::env::temp_dir().join(format!("mira-{label}-{:x}", u64::from_ne_bytes(random)));
-        fs::create_dir_all(&folder).unwrap();
-        folder
     }
 
     pub(crate) fn write_zip(to: &Path, items: &[Item]) {

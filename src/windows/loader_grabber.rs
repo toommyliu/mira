@@ -1759,11 +1759,8 @@ mod tests {
     };
 
     fn open(cx: &mut TestAppContext) -> (Entity<LoaderGrabber>, &mut VisualTestContext) {
-        let folder = std::env::temp_dir().join(format!("mira-grabber-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        let settings = folder.join(format!("settings-{:x}.json", u64::from_ne_bytes(random)));
+        let folder = crate::test_support::scratch("grabber");
+        let settings = folder.join("settings.json");
         cx.update(|cx| {
             mira_ui::init(cx);
             settings::init(settings, cx);
@@ -2524,8 +2521,7 @@ mod tests {
 
     #[test]
     fn snapshot_narrow_toolbar() {
-        let folder = std::env::temp_dir().join(format!("mira-grabber-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = crate::test_support::scratch("grabber");
         let size = gpui::size(px(MIN_WIDTH), px(MIN_HEIGHT));
         for written in mira_ui::snapshot("grabber-narrow", size, move |window, cx| {
             cx.new(|cx| {
@@ -2642,8 +2638,7 @@ mod tests {
 
     #[test]
     fn snapshot_shop_warning() {
-        let folder = std::env::temp_dir().join(format!("mira-grabber-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = crate::test_support::scratch("grabber");
         let size = gpui::size(px(WIDTH), px(HEIGHT));
         for written in mira_ui::snapshot("grabber-shop-warning", size, move |window, cx| {
             cx.new(|cx| {

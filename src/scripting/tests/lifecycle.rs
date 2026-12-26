@@ -885,10 +885,10 @@ fn dropping_a_run_cancels_it_without_waiting_for_a_blocked_script() {
         let (run, _, worker) = Run::start(
             ScriptExecution {
                 launch: Launch {
-                    entry: folder.0.join("main.js"),
+                    entry: folder.0.path().join("main.js"),
                     inputs: Supplied::Values(Values::new()),
                 },
-                packages: folder.0.join("packages"),
+                packages: folder.0.path().join("packages"),
                 limits: Limits::default(),
                 log: Box::new(move |_, _| {
                     entered.send(()).unwrap();
@@ -1036,10 +1036,10 @@ fn an_error_the_script_raised_survives_a_shutdown_at_the_same_moment() {
     let (run, _, worker) = Run::start(
         ScriptExecution {
             launch: Launch {
-                entry: folder.0.join("main.js"),
+                entry: folder.0.path().join("main.js"),
                 inputs: Supplied::Values(Values::new()),
             },
-            packages: folder.0.join("packages"),
+            packages: folder.0.path().join("packages"),
             limits: Limits::default(),
             log: Box::new(move |_, _| {
                 entered.send(()).unwrap();
@@ -1224,7 +1224,7 @@ export default function* () {
     );
     let (message, stack) = failure(&finished.outcome);
     assert_eq!(message, "player.getMp threw: boom");
-    let main = fs::canonicalize(folder.0.join("main.ts")).unwrap();
+    let main = fs::canonicalize(folder.0.path().join("main.ts")).unwrap();
     assert_eq!(stack, format!("    at default ({}:18:21)", main.display()));
 }
 

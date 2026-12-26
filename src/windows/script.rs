@@ -437,19 +437,10 @@ export default function* () {
 }
 "#;
 
-    fn scratch(name: &str) -> PathBuf {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        let folder =
-            std::env::temp_dir().join(format!("mira-{name}-{:x}", u64::from_ne_bytes(random)));
-        std::fs::create_dir_all(&folder).unwrap();
-        folder
-    }
-
     fn tab(
         cx: &mut gpui::TestAppContext,
     ) -> (Entity<PlayerView>, PathBuf, &mut gpui::VisualTestContext) {
-        let folder = scratch("tab-script");
+        let folder = crate::test_support::scratch("tab-script");
         cx.update(|cx| {
             mira_ui::init(cx);
             account_settings::init(folder.join("characters"), cx);
@@ -1629,7 +1620,7 @@ export default function* () {
 
     fn init_client(cx: &mut gpui::TestAppContext) -> PathBuf {
         cx.executor().allow_parking();
-        let folder = scratch("live-client");
+        let folder = crate::test_support::scratch("live-client");
         cx.update(|cx| {
             mira_ui::init(cx);
             crate::settings::init(folder.join("settings.json"), cx);

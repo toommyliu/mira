@@ -319,9 +319,7 @@ fn only_selected_skua_scripts_load_automatically(cx: &mut gpui::TestAppContext) 
 
 #[gpui::test]
 fn arrowing_through_sources_keeps_the_selected_one_in_view(cx: &mut gpui::TestAppContext) {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-arrow-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("arrow");
     let folders: Vec<PathBuf> = (0..8)
         .map(|index| temp.join(format!("folder-{index}")))
         .collect();

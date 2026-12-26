@@ -636,7 +636,7 @@ pub(crate) mod tests {
     use std::sync::Mutex;
 
     use super::*;
-    use crate::packages::archive::tests::scratch;
+    use crate::test_support::scratch;
 
     pub(crate) struct Bin {
         pub(crate) dir: PathBuf,

@@ -216,11 +216,8 @@ mod tests {
 
     #[gpui::test]
     fn saved_shortcuts_replace_the_defaults_they_override(cx: &mut gpui::TestAppContext) {
-        let path = std::env::temp_dir().join(format!(
-            "mira-shortcuts-{}-{:?}.json",
-            std::process::id(),
-            std::thread::current().id()
-        ));
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.json");
         std::fs::write(
             &path,
             r#"{"appearance":"light","shortcuts":{"follower":"cmd-shift-f","packets":"cmd-shift-k","bank":null,"jump":"cmd-c","interfaceOnlyRendering":"cmd-i"}}"#,
@@ -270,6 +267,5 @@ mod tests {
             serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         assert_eq!(saved["appearance"], "light");
         assert!(saved["shortcuts"].get("follower").is_none());
-        std::fs::remove_file(path).unwrap();
     }
 }

@@ -423,10 +423,7 @@ mod tests {
 
     #[test]
     fn saving_creates_the_options_folder_and_reloads_the_same_lines() {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        let home =
-            std::env::temp_dir().join(format!("mira-core-bots-{:x}", u64::from_ne_bytes(random)));
+        let home = crate::test_support::scratch("core-bots");
         let path = file(&home.join("Scripts"), &AccountId::of("Hero"));
         assert_eq!(path, home.join("options").join("CBO_Storage(hero).txt"));
         assert_eq!(

@@ -608,10 +608,7 @@ mod tests {
         name: &str,
         cx: &mut gpui::TestAppContext,
     ) -> (PathBuf, Entity<CoreBotsPage>, gpui::VisualTestContext) {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        let temp =
-            std::env::temp_dir().join(format!("mira-{name}-{:x}", u64::from_ne_bytes(random)));
+        let temp = crate::test_support::scratch(name);
         let skua = temp.join("skua/Scripts");
         cx.update(|cx| {
             mira_ui::init(cx);

@@ -83,8 +83,7 @@ fn launching<'a>(
     cx: &'a mut gpui::TestAppContext,
 ) -> (Entity<Client>, &'a mut gpui::VisualTestContext, PathBuf) {
     let (client, cx) = client_window(cx);
-    let folder = std::env::temp_dir().join(format!("mira-{name}-{}", std::process::id()));
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = crate::test_support::scratch(name);
     crate::accounts::write_accounts(&folder, &["main", "alt"]);
     cx.update(|_, cx| {
         cx.default_global::<TabRegistry>().detached = true;

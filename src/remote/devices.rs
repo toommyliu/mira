@@ -343,18 +343,10 @@ mod tests {
     use std::path::Path;
 
     use super::*;
+    use crate::test_support::scratch;
 
     const ORIGIN: &str = "http://127.0.0.1:47613";
     const NOW: u64 = 1_800_000_000;
-
-    fn scratch() -> PathBuf {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        let folder =
-            std::env::temp_dir().join(format!("mira-remote-{:x}", u64::from_ne_bytes(random)));
-        std::fs::create_dir_all(&folder).unwrap();
-        folder
-    }
 
     fn devices(folder: &Path) -> Devices {
         let lock = File::create(folder.join("remote.lock")).unwrap();
@@ -363,7 +355,7 @@ mod tests {
 
     #[test]
     fn a_grant_pairs_one_device_on_its_own_origin_once() {
-        let folder = scratch();
+        let folder = scratch("remote");
         let devices = devices(&folder);
         let grant = devices.grant(ORIGIN, NOW);
 
@@ -395,7 +387,7 @@ mod tests {
 
     #[test]
     fn a_grant_expires_after_five_minutes_and_a_new_one_replaces_it() {
-        let folder = scratch();
+        let folder = scratch("remote");
         let devices = devices(&folder);
         let first = devices.grant(ORIGIN, NOW);
         let second = devices.grant(ORIGIN, NOW);
@@ -415,7 +407,7 @@ mod tests {
 
     #[test]
     fn a_device_expires_after_thirty_days_without_use() {
-        let folder = scratch();
+        let folder = scratch("remote");
         let devices = devices(&folder);
         let grant = devices.grant(ORIGIN, NOW);
         let (_, token) = devices
@@ -434,7 +426,7 @@ mod tests {
 
     #[test]
     fn last_use_is_written_at_most_once_a_day() {
-        let folder = scratch();
+        let folder = scratch("remote");
         let devices = devices(&folder);
         let grant = devices.grant(ORIGIN, NOW);
         let (_, token) = devices
@@ -476,7 +468,7 @@ mod tests {
 
     #[test]
     fn paired_devices_survive_a_restart_and_revoked_ones_do_not() {
-        let folder = scratch();
+        let folder = scratch("remote");
         let first = devices(&folder);
         let mut tokens = Vec::new();
         for _ in 0..2 {
@@ -502,7 +494,7 @@ mod tests {
 
     #[test]
     fn revoking_wakes_streams_and_revoke_all_clears_the_list() {
-        let folder = scratch();
+        let folder = scratch("remote");
         let devices = devices(&folder);
         let grant = devices.grant(ORIGIN, NOW);
         let (device, token) = devices

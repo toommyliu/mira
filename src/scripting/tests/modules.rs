@@ -316,8 +316,8 @@ fn scripts_can_only_import_effect_and_their_own_folder() {
         ),
     ]);
     std::os::unix::fs::symlink(
-        packages.0.join("outside.ts"),
-        packages.0.join("dailies/lib/link.ts"),
+        packages.0.path().join("outside.ts"),
+        packages.0.path().join("dailies/lib/link.ts"),
     )
     .unwrap();
     let finished = run_in(

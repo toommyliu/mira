@@ -26,10 +26,7 @@ impl Render for SkuaInputs {
 
 #[test]
 fn snapshot_skua_inputs() {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp =
-        std::env::temp_dir().join(format!("mira-skua-inputs-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("skua-inputs");
     let field =
         |key: &str, group: Option<&str>, label: &str, kind: InputKind| script_inputs::InputField {
             key: key.into(),
@@ -168,9 +165,7 @@ impl Render for OptionsPanels {
 
 #[test]
 fn snapshot_options() {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-options-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("options");
     let size = gpui::size(px(2008.0), px(540.0));
     for written in mira_ui::snapshot("scripts-options", size, move |window, cx| {
         init_stores(&temp, cx);
@@ -1041,9 +1036,7 @@ fn snapshot_headers(
     statuses: Vec<(String, Activity, bool)>,
     interact: impl Fn(&mut gpui::HeadlessAppContext, gpui::AnyWindowHandle),
 ) {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-headers-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("headers");
     let size = gpui::size(px(MIN_WIDTH), px(height));
     let build = |_: &mut Window, cx: &mut App| {
         crate::settings::init(temp.join("settings.json"), cx);
@@ -1105,9 +1098,7 @@ fn snapshot_run_status_in_the_header() {
 
 #[test]
 fn snapshot_queue() {
-    let mut random = [0; 8];
-    getrandom::getrandom(&mut random).unwrap();
-    let temp = std::env::temp_dir().join(format!("mira-queue-{:x}", u64::from_ne_bytes(random)));
+    let temp = crate::test_support::scratch("queue");
     let scripts = [
         (
             "scripts/hunt.ts",

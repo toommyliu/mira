@@ -74,18 +74,13 @@ fn replace(path: &Path, value: &[u8], writes: &SaveOrder) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temporary_folder() -> PathBuf {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        std::env::temp_dir().join(format!("mira-storage-{:x}", u64::from_ne_bytes(random)))
-    }
+    use crate::test_support::scratch;
 
     #[test]
     fn a_delayed_final_save_cannot_overwrite_a_later_close() {
         use crate::ruffle::{Runtime, shared_objects::Folders};
 
-        let folder = temporary_folder();
+        let folder = scratch("storage");
         let mut folders = Folders::default();
         let mut player = || {
             let storage = folders.storage(folder.clone(), None, |_| Vec::new());
@@ -118,7 +113,7 @@ mod tests {
 
     #[test]
     fn players_sharing_a_folder_never_read_a_partial_save() {
-        let folder = temporary_folder();
+        let folder = scratch("storage");
         let old = vec![1; 256 * 1024];
         let new = vec![2; 128 * 1024];
         let mut writer = Storage::new(folder.clone(), SaveOrder::default());
@@ -147,13 +142,13 @@ mod tests {
 
     #[test]
     fn names_that_leave_the_folder_are_refused() {
-        let folder = temporary_folder();
+        let folder = scratch("storage");
         let mut storage = Storage::new(folder.join("default"), SaveOrder::default());
         for name in ["../escaped", "/escaped", "localhost/../../escaped"] {
             assert!(!storage.put(name, b"data"), "{name}");
             assert_eq!(storage.get(name), None, "{name}");
         }
-        assert!(!folder.join("escaped.sol").exists());
-        assert!(!folder.exists());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        fs::remove_dir_all(folder).unwrap();
     }
 }

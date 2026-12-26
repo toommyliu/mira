@@ -326,8 +326,7 @@ async fn tools_open_for_an_open_client_and_never_open_one(cx: &mut gpui::TestApp
 
 pub(super) fn init_tool_windows(cx: &mut gpui::TestAppContext) -> PathBuf {
     use crate::windows::init_tools;
-    let folder = std::env::temp_dir().join(uuid::Uuid::new_v4().to_string());
-    std::fs::create_dir_all(&folder).unwrap();
+    let folder = crate::test_support::scratch("tool-windows");
     std::fs::write(
         folder.join("settings.json"),
         r#"{"shortcuts":{"scripts":"ctrl-alt-s","environment":"ctrl-alt-e","loaderGrabber":"ctrl-alt-l","packets":"ctrl-alt-p"}}"#,

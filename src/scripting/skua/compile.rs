@@ -930,10 +930,7 @@ mod tests {
 
     #[test]
     fn a_script_compiles_against_the_nearest_folder_with_core_bots_or_the_package() {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        let temp =
-            std::env::temp_dir().join(format!("mira-skua-locate-{:x}", u64::from_ne_bytes(random)));
+        let temp = crate::test_support::scratch("skua-locate");
         let package = temp.join("skua/Scripts");
         let clone = temp.join("dev/Scripts");
         for folder in [&package, &clone] {
@@ -959,10 +956,7 @@ mod tests {
         use std::{env, os::unix::fs::symlink, process::Command as Process};
         const CHILD: &str = "MIRA_TEST_COMPILE_CACHE";
         let Some(root) = env::var_os(CHILD) else {
-            let root = fs::canonicalize(env::temp_dir())
-                .unwrap()
-                .join(format!("mira-compile-{}", uuid::Uuid::new_v4()));
-            fs::create_dir(&root).unwrap();
+            let root = fs::canonicalize(crate::test_support::scratch("compile")).unwrap();
             let status = Process::new(env::current_exe().unwrap())
                 .args(["--exact", thread::current().name().unwrap()])
                 .env(CHILD, &root)

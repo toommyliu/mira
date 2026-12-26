@@ -155,25 +155,14 @@ fn link(folder: &Path, types: &Path) -> io::Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use std::{
-        os::unix::fs::{MetadataExt, symlink},
-        path::PathBuf,
-    };
+    use std::os::unix::fs::{MetadataExt, symlink};
 
     use super::*;
-
-    fn scratch() -> PathBuf {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        let dir =
-            std::env::temp_dir().join(format!("mira-typings-{:x}", u64::from_ne_bytes(random)));
-        fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::test_support::scratch;
 
     #[test]
     fn install_writes_once_and_replaces_stale_types() {
-        let root = scratch();
+        let root = scratch("typings");
         let types = root.join("types");
 
         install_types(&types).unwrap();
@@ -247,7 +236,7 @@ mod tests {
 
     #[test]
     fn installed_packages_map_to_their_main_for_editors() {
-        let root = scratch();
+        let root = scratch("typings");
         let types = root.join("types");
         let packages = root.join("packages");
         link_packages(&types, &packages);
@@ -278,7 +267,7 @@ mod tests {
 
     #[test]
     fn link_creates_a_tsconfig_only_where_none_exists() {
-        let root = scratch();
+        let root = scratch("typings");
         let types = root.join("types");
         let empty = root.join("empty");
         let owned = root.join("owned");
@@ -310,7 +299,7 @@ mod tests {
 
     #[test]
     fn stale_package_mapping_cannot_overwrite_a_newer_package_link() {
-        let root = scratch();
+        let root = scratch("typings");
         let types = root.join("types");
         let packages = root.join("packages");
         install_types(&types).unwrap();

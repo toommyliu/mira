@@ -1591,8 +1591,7 @@ mod tests {
     use crate::windows::PlayerView;
 
     fn open(cx: &mut TestAppContext) -> (Entity<Packets>, Automation, &mut VisualTestContext) {
-        let folder = std::env::temp_dir().join(format!("mira-packets-{}", std::process::id()));
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = crate::test_support::scratch("packets");
         cx.update(mira_ui::init);
         let automation = Automation::default();
         automation.update_spammer(|settings| {
@@ -1694,8 +1693,7 @@ mod tests {
     #[test]
     fn snapshot_log_and_send_at_opening_and_minimum_size() {
         use crate::automation::packets::Captured;
-        let dir = std::env::temp_dir().join(format!("mira-packets-layout-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::scratch("packets-layout");
         let traffic = [
             (Sender::Client, "%xt%zm%moveToCell%84251%Enter%Spawn%"),
             (

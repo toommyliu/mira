@@ -9,7 +9,6 @@ mod reads;
 
 use std::{
     fs,
-    path::PathBuf,
     sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
@@ -23,24 +22,15 @@ use super::{
 };
 use crate::script_inputs::{Supplied, Values};
 
-struct Folder(PathBuf);
+struct Folder(tempfile::TempDir);
 
 impl Folder {
     fn new(files: &[(&str, &str)]) -> Self {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        let root =
-            std::env::temp_dir().join(format!("mira-script-{:x}", u64::from_ne_bytes(random)));
+        let root = tempfile::tempdir().unwrap();
         for (path, text) in files {
-            crate::test_support::write(&root.join(path), text);
+            crate::test_support::write(&root.path().join(path), text);
         }
         Self(root)
-    }
-}
-
-impl Drop for Folder {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
     }
 }
 
@@ -122,10 +112,10 @@ fn start_with(
     let (run, _, worker) = Run::start(
         ScriptExecution {
             launch: Launch {
-                entry: folder.0.join(entry),
+                entry: folder.0.path().join(entry),
                 inputs,
             },
-            packages: folder.0.join("packages"),
+            packages: folder.0.path().join("packages"),
             limits,
             log: Box::new(move |level, message| {
                 let prefix = match level {

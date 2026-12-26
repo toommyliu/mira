@@ -399,11 +399,7 @@ mod tests {
     }
 
     fn armies(players: &str) -> (Armies, std::path::PathBuf) {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        let folder =
-            std::env::temp_dir().join(format!("mira-army-taunt-{:x}", u64::from_ne_bytes(random)));
-        std::fs::create_dir_all(&folder).unwrap();
+        let folder = crate::test_support::scratch("army-taunt");
         std::fs::write(
             folder.join("army.yaml"),
             format!("players: [{players}]\nroom: 7\n"),

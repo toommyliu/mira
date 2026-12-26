@@ -693,9 +693,12 @@ mod tests {
     use gpui::size;
 
     use super::*;
-    use crate::packages::{
-        PackagePath,
-        fake::{Fake, Reply},
+    use crate::{
+        packages::{
+            PackagePath,
+            fake::{Fake, Reply},
+        },
+        test_support::scratch,
     };
 
     pub(super) fn dialogs(
@@ -824,10 +827,7 @@ mod tests {
 
     #[gpui::test]
     fn a_failed_uninstall_keeps_its_dialog_open_with_the_error(cx: &mut gpui::TestAppContext) {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        let root =
-            std::env::temp_dir().join(format!("mira-uninstall-{:x}", u64::from_ne_bytes(random)));
+        let root = scratch("uninstall");
         std::fs::create_dir_all(root.join("packages")).unwrap();
         let fake = Fake::start();
         cx.update(mira_ui::init);
@@ -896,12 +896,6 @@ mod tests {
         let input = dialogs.install.as_ref().unwrap().link.clone();
         input.update(cx, |input, cx| input.set_text(link.to_owned(), cx));
         dialogs.install_link(cx);
-    }
-
-    fn scratch(label: &str) -> std::path::PathBuf {
-        let mut random = [0; 8];
-        getrandom::getrandom(&mut random).unwrap();
-        std::env::temp_dir().join(format!("mira-{label}-{:x}", u64::from_ne_bytes(random)))
     }
 
     struct Host {
