@@ -154,7 +154,7 @@ export function install(host: Host) {
   inputs.values = freeze(JSON.parse(host.inputs)) as Readonly<Record<string, unknown>>;
   const timers = new Map<number, Timer>();
   let lastId = 0;
-  let earliest: number | undefined;
+  let earliest: number | undefined = Infinity;
   const nextDeadline = () => {
     if (earliest === undefined) {
       earliest = Infinity;
@@ -163,11 +163,14 @@ export function install(host: Host) {
     return earliest;
   };
   const schedule = (id: number, delay: unknown, run: () => void) => {
-    timers.set(id, { id, at: host.now() + Math.max(0, Number(delay) || 0), run });
-    earliest = undefined;
+    const at = host.now() + Math.max(0, Number(delay) || 0);
+    timers.set(id, { id, at, run });
+    if (earliest !== undefined && at < earliest) earliest = at;
   };
   const clear = (id: unknown) => {
-    if (timers.delete(Number(id))) earliest = undefined;
+    const key = Number(id);
+    if (timers.get(key)?.at === earliest) earliest = undefined;
+    timers.delete(key);
   };
   const log = (level: Level, message: string) => host.log(level, message.toWellFormed());
   const console = Object.fromEntries(
