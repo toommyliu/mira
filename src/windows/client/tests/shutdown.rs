@@ -170,10 +170,36 @@ pub(super) fn player_channels(
             exited,
             outputs,
             stats,
+            |_, _, cx| cx.spawn(async |_, _| std::future::pending().await),
             cx,
         ));
     });
     (exit, send, sample)
+}
+
+#[gpui::test]
+fn a_connection_change_reaches_the_tab_while_its_context_menu_is_open(
+    cx: &mut gpui::TestAppContext,
+) {
+    use crate::ruffle::{Output, context_menu::ContextMenu, view::StagePoint};
+
+    let (client, cx, folder) = launching("open-player-menu", cx);
+    let tab = opened_by_hand(&client, cx);
+    let (_exit, send, _stats) = player_channels(&tab, cx);
+    send.try_send(Output::Menu(ContextMenu {
+        items: Vec::new(),
+        at: StagePoint { x: 0.5, y: 0.5 },
+        smooth_motion: false,
+        stats: false,
+    }))
+    .unwrap();
+    cx.run_until_parked();
+
+    send.try_send(Output::Connection(online_as("main")))
+        .unwrap();
+    cx.run_until_parked();
+    assert!(tab.read_with(cx, |tab, _| tab.online()));
+    std::fs::remove_dir_all(folder).unwrap();
 }
 
 #[gpui::test]
